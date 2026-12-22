@@ -3,7 +3,7 @@
 //! and bounded server-event buffering while a plugin stays in `Life::Loading`.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use opencode_kit::client_mcp::{McpCall, McpResult};
@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::App;
-use crate::plugin_host::commands::Cmd;
+use crate::plugin_host::commands::{Cmd, SlashRun};
 use crate::plugin_host::{Life, Tier};
 use crate::servers::runtime::same_peer_key;
 
@@ -56,9 +56,11 @@ pub(super) enum PendingAction {
     Command {
         id: String,
         input: Option<String>,
+        restore_input: Option<String>,
         slash_raw: Option<String>,
         session_scoped: bool,
         origin: OriginContext,
+        on_ran: Option<Box<dyn FnOnce(&mut App) + 'static>>,
     },
     MenuItem {
         key: String,
@@ -311,12 +313,41 @@ pub(super) fn loading_commands_from_record(entries: &[Entry]) -> Vec<LoadingComm
         .collect()
 }
 
+/// Returns `(order, default_first_chord)` for the first recorded command matching `id` across
+/// currently `Life::Loading` plugins, matching [`extend_loading_commands`] without building `Cmd`
+/// entries or interning strings; parsing the single matched keybind string still allocates a short
+/// chord `Vec` inside Rune.
+pub(crate) fn loading_command_chord(app: &App, id: &str) -> Option<(i64, Option<rune::Chord>)> {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    for (plugin_id, queue) in &plugins.pending_wakes.queues {
+        if queue.commands.is_empty() {
+            continue;
+        }
+        let Some(p) = plugins.find(plugin_id).map(|i| &plugins.list[i]) else { continue };
+        if !matches!(p.life, Life::Loading) {
+            continue;
+        }
+        if let Some(cmd) = queue.commands.iter().find(|cmd| cmd.key == id) {
+            let order = cmd.spec.order.unwrap_or(i64::MAX);
+            let chord = cmd
+                .spec
+                .bind
+                .as_deref()
+                .and_then(|b| b.parse::<Keybind>().ok())
+                .and_then(|k| k.chords().first().copied());
+            return Some((order, chord));
+        }
+    }
+    None
+}
+
 /// Appends recorded commands belonging to currently `Life::Loading` plugins to `out`, using the
 /// same native bundled flag predicates as `bridge::commands::flag`.
 pub(crate) fn extend_loading_commands(app: &App, out: &mut Vec<Cmd>) {
     use crate::plugin_host::bridge::command_flags;
     use crate::plugin_host::icons::intern;
     let plugins = rune::Tracked::untracked(&app.plugins);
+    let mut seen_ids: Option<HashSet<&'static str>> = None;
     for (plugin_id, queue) in &plugins.pending_wakes.queues {
         if queue.commands.is_empty() {
             continue;
@@ -327,7 +358,17 @@ pub(crate) fn extend_loading_commands(app: &App, out: &mut Vec<Cmd>) {
         }
         let bundled = p.tier == Tier::Bundled;
         for cmd in &queue.commands {
-            if out.iter().any(|existing| existing.id == cmd.key) {
+            let duplicate = match &mut seen_ids {
+                Some(set) => !set.insert(cmd.key),
+                None if out.len() > 8 => {
+                    let mut set: HashSet<&'static str> = out.iter().map(|existing| existing.id).collect();
+                    let inserted = set.insert(cmd.key);
+                    seen_ids = Some(set);
+                    !inserted
+                }
+                None => out.iter().any(|existing| existing.id == cmd.key),
+            };
+            if duplicate {
                 continue;
             }
             let s = &cmd.spec;
@@ -353,6 +394,7 @@ pub(crate) fn extend_loading_commands(app: &App, out: &mut Vec<Cmd>) {
                 order: s.order,
                 section: s.section.map(command_flags::section),
                 hidden: eval_flag("hidden", cmd.has_hidden_fn, s.hidden, false),
+                slash_only: crate::plugin_host::commands::is_slash_only_spec(s, cmd.has_hidden_fn),
                 follows: s.follows.as_deref().map(intern),
                 featured: s.featured == Some(true),
                 editable: s.editable == Some(true),
@@ -411,6 +453,8 @@ pub(crate) fn queue_command_if_loading(
     known: Option<CommandWakeMeta>,
     id: &str,
     input: Option<&str>,
+    restore_input: Option<&str>,
+    on_ran: &mut Option<Box<dyn FnOnce(&mut App) + 'static>>,
 ) -> bool {
     let (plugin, mut session_scoped, slash_name) = match known {
         Some(m) => (m.owner, m.session_scoped, m.slash_name),
@@ -429,18 +473,27 @@ pub(crate) fn queue_command_if_loading(
     if input.is_some() {
         session_scoped = true;
     }
-    let slash_raw = input.map(|text| {
+    let slash_raw = restore_input.or(input).map(|text| {
         let name = slash_name.as_deref().unwrap_or(&plugin);
         if text.trim().is_empty() { format!("/{name}") } else { format!("/{name} {text}") }
     });
     let action = PendingAction::Command {
         id: id.to_owned(),
         input: input.map(str::to_owned),
+        restore_input: restore_input.map(str::to_owned),
         slash_raw,
         session_scoped,
         origin: OriginContext::capture(app),
+        on_ran: on_ran.take(),
     };
-    enqueue_for_loading(app, &plugin, action).is_none()
+    match enqueue_for_loading(app, &plugin, action) {
+        None => true,
+        Some(PendingAction::Command { on_ran: returned, .. }) => {
+            *on_ran = returned;
+            false
+        }
+        Some(_) => false,
+    }
 }
 
 /// Resolves the dormant owner of menu item `key` before `wake_owners` clears its recorded contribs.
@@ -605,7 +658,15 @@ pub(super) fn replay_actions(
             return;
         }
         match action {
-            PendingAction::Command { id, input, slash_raw, session_scoped, origin } => {
+            PendingAction::Command {
+                id,
+                input,
+                restore_input,
+                slash_raw,
+                session_scoped,
+                origin,
+                on_ran,
+            } => {
                 if session_scoped && !origin.matches(app) {
                     if let Some(raw) = slash_raw {
                         restore_or_notify_slash(
@@ -618,8 +679,17 @@ pub(super) fn replay_actions(
                     }
                     continue;
                 }
-                let ran = crate::plugin_host::bridge::commands::run(app, &id, input.as_deref(), tx);
-                if !ran && let Some(raw) = slash_raw {
+                let outcome = crate::plugin_host::bridge::commands::run_with_on_ran(
+                    app,
+                    &id,
+                    input.as_deref(),
+                    restore_input.as_deref(),
+                    tx,
+                    on_ran,
+                );
+                if matches!(outcome, SlashRun::Failed | SlashRun::NotHandled)
+                    && let Some(raw) = slash_raw
+                {
                     restore_or_notify_slash(
                         app,
                         &id,

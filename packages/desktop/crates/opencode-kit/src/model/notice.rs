@@ -135,12 +135,23 @@ fn idle_created(v: &Value) -> i64 {
         .unwrap_or(0)
 }
 
+/// Retained output and exit metadata from a finished background shell notice.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ShellFinished {
+    pub body: Option<Arc<str>>,
+    pub exit: Option<i64>,
+    pub signal: Option<Box<str>>,
+    pub timeout: bool,
+    pub killed: bool,
+    pub truncated: bool,
+}
+
 /// A synthetic message a background shell or subagent sends back when it ends, as Desktop's
 /// timeline shows it: who (`Shell`, or the agent's name), how it ended, and what it was.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finished {
     /// The subagent's agent (`explore`); `None` for a shell.
-    pub agent: Option<String>,
+    pub agent: Option<Box<str>>,
     pub subagent: bool,
     pub outcome: Outcome,
     /// Its `description`: the subagent's task, or the command that failed to start.
@@ -150,26 +161,113 @@ pub struct Finished {
     /// The shell (`metadata.shellID`) or child session (`metadata.childID`) it came from.
     pub shell: Option<String>,
     pub child: Option<String>,
+    /// Output and exit metadata retained for a background shell completion notice; `None` for
+    /// subagents or sparse legacy shell notices.
+    pub shell_result: Option<Arc<ShellFinished>>,
 }
 
-/// Hard ceiling on retained background Code Mode script notice output bytes in memory.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Finished>() == 104);
+
+impl Finished {
+    /// Heap bytes owned by this notice (excluding the inline `Finished` struct itself).
+    pub fn heap_bytes(&self) -> usize {
+        self.agent
+            .as_deref()
+            .map_or(0, str::len)
+            .saturating_add(self.data.as_ref().map_or(0, String::capacity))
+            .saturating_add(self.shell.as_ref().map_or(0, String::capacity))
+            .saturating_add(self.child.as_ref().map_or(0, String::capacity))
+            .saturating_add(self.shell_result.as_deref().map_or(0, |r| {
+                std::mem::size_of_val(r)
+                    .saturating_add(r.body.as_deref().map_or(0, str::len))
+                    .saturating_add(r.signal.as_deref().map_or(0, str::len))
+            }))
+    }
+}
+
+/// Hard ceiling on retained background Code Mode script and shell notice output bytes in memory.
 const MAX_JOB_BODY_BYTES: usize = 256 * 1024;
 const JOB_BODY_ELLIPSIS: &str = "\n\u{2026}";
 
-pub(super) fn cap_job_body(raw: &str) -> Option<Box<str>> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed == "undefined" {
-        return None;
+fn cap_body(raw: &str, trim_all: bool, drop_undefined: bool) -> (Option<Box<str>>, bool) {
+    let body = if trim_all {
+        raw.trim()
+    } else {
+        raw.trim_start_matches(['\r', '\n']).trim_end_matches(['\r', '\n'])
+    };
+    let check = body.trim();
+    if check.is_empty() || (drop_undefined && check == "undefined") {
+        return (None, false);
     }
-    if trimmed.len() <= MAX_JOB_BODY_BYTES {
-        return Some(trimmed.into());
+    if body.len() <= MAX_JOB_BODY_BYTES {
+        return (Some(body.into()), false);
     }
-    let end = trimmed.floor_char_boundary(MAX_JOB_BODY_BYTES - JOB_BODY_ELLIPSIS.len());
-    let prefix = trimmed[..end].trim_end();
+    let end = body.floor_char_boundary(MAX_JOB_BODY_BYTES - JOB_BODY_ELLIPSIS.len());
+    let prefix = body[..end].trim_end();
     let mut capped = String::with_capacity(prefix.len() + JOB_BODY_ELLIPSIS.len());
     capped.push_str(prefix);
     capped.push_str(JOB_BODY_ELLIPSIS);
-    Some(capped.into_boxed_str())
+    (Some(capped.into_boxed_str()), true)
+}
+
+pub(super) fn cap_job_body(raw: &str) -> Option<Box<str>> {
+    cap_body(raw, true, true).0
+}
+
+pub(super) fn cap_shell_body(raw: &str) -> (Option<Arc<str>>, bool) {
+    let (body, truncated) = cap_body(raw, false, false);
+    (body.map(|b| Arc::<str>::from(&*b)), truncated)
+}
+
+fn strip_shell_tail(raw: &str, output_len_utf16: Option<usize>) -> &str {
+    let Some(target) = output_len_utf16 else {
+        return raw;
+    };
+    let mut utf16 = 0usize;
+    for (byte_idx, ch) in raw.char_indices() {
+        if utf16 == target {
+            return if raw[byte_idx..].starts_with("\n\n") { &raw[..byte_idx] } else { raw };
+        }
+        utf16 += ch.len_utf16();
+        if utf16 > target {
+            return raw;
+        }
+    }
+    raw
+}
+
+fn parse_shell_finished(
+    meta: &Value,
+    bg: Option<&super::BackgroundResult>,
+    raw_text: Option<&str>,
+) -> Option<Arc<ShellFinished>> {
+    let exit = meta["exit"].as_i64();
+    let signal: Option<Box<str>> = meta["signal"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Into::into)
+        .or_else(|| meta["signal"].as_i64().map(|n| n.to_string().into_boxed_str()));
+    let timeout = meta["timeout"].as_bool().unwrap_or(false);
+    let killed = meta["killed"].is_string() || meta["killed"].as_bool().unwrap_or(false);
+    let mut truncated = meta["truncated"].as_bool().unwrap_or(false);
+    let output_len = meta["outputLength"].as_u64().and_then(|n| usize::try_from(n).ok());
+    let raw_body = match bg {
+        Some(b) => Some(b.body.as_str()),
+        None => raw_text.filter(|t| {
+            !matches!(t.trim(), "" | "Shell finished" | "Shell failed" | "Shell cancelled")
+        }),
+    };
+    let body = raw_body.and_then(|raw| {
+        let (capped, did_cap) = cap_shell_body(strip_shell_tail(raw, output_len));
+        truncated |= did_cap;
+        capped
+    });
+    if body.is_none() && exit.is_none() && signal.is_none() && !timeout && !killed && !truncated {
+        return None;
+    }
+    Some(Arc::new(ShellFinished { body, exit, signal, timeout, killed, truncated }))
 }
 
 fn script_notice_body(bg: Option<&super::BackgroundResult>, raw_text: Option<&str>) -> Option<Box<str>> {
@@ -225,14 +323,16 @@ fn finished(m: &Value, description: Option<&str>, subagent: bool, bg: Option<&su
     }
     let outcome = outcome_of(state);
     let id = |k: &str| meta[k].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
+    let shell_result = (!subagent).then(|| parse_shell_finished(meta, bg, m["text"].as_str())).flatten();
     Some(NoticeKind::Finished(Finished {
-        agent: subagent.then(|| id("agent")).flatten(),
+        agent: subagent.then(|| id("agent").map(String::into_boxed_str)).flatten(),
         subagent,
         outcome,
         data,
         required,
         shell: (!subagent).then(|| id("shellID").or_else(|| bg.and_then(|b| b.id.clone()))).flatten(),
         child: subagent.then(|| id("childID").or_else(|| bg.and_then(|b| b.session_id.clone()))).flatten(),
+        shell_result,
     }))
 }
 

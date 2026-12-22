@@ -7,6 +7,9 @@
 # always verifies it against the hardcoded SHA-256 via `sha256sum -c`, extracts freshly into
 # `$RUNNER_TEMP/zig-toolchain/`, writes `zig-cc` and `zig-c++` wrappers into `$RUNNER_TEMP/zig-cc/`,
 # smoke-checks the C wrapper, and exports `ZIG` plus Cargo/cc-rs/linker variables to `$GITHUB_ENV`.
+# In `--mode desktop`, also exports `RUSTC_WRAPPER` pointing to
+# `apps/desktop/scripts/rustc-compact-unwind.sh` for `-Zshare-generics=yes`, unless
+# `RUSTC_WRAPPER`/`CARGO_BUILD_RUSTC_WRAPPER` is already set or `OPENCODE_RUNE_SHARE_GENERICS=0`.
 set -euo pipefail
 
 glibc="2.31"
@@ -122,8 +125,9 @@ if [ "$archive_ready" != "1" ]; then
   mkdir -p "$cache_root"
   stage=$(mktemp -d "$cache_root/.zig-download.XXXXXXXX")
   download_path="$stage/$archive"
-  sources=(
-    "https://ziglang.org/download/${zig_ver}/${archive}"
+  # Try shuffled community mirrors first and keep ziglang.org as the final fallback (matching the
+  # Zig Software Foundation CI mirror policy). Every download is verified against $zig_sha256 below.
+  mirrors=(
     "https://pkg.hexops.org/zig/${archive}"
     "https://zigmirror.hryx.net/zig/${archive}"
     "https://zig.linus.dev/zig/${archive}"
@@ -134,11 +138,35 @@ if [ "$archive_ready" != "1" ]; then
     "https://zig-mirror.tsimnet.eu/zig/${archive}"
     "https://zigmirror.com/${archive}"
   )
+  i=$((${#mirrors[@]} - 1))
+  while [ "$i" -gt 0 ]; do
+    j=$((RANDOM % (i + 1)))
+    tmp_mirror="${mirrors[i]}"
+    mirrors[i]="${mirrors[j]}"
+    mirrors[j]="$tmp_mirror"
+    i=$((i - 1))
+  done
+  fallback_url="https://ziglang.org/download/${zig_ver}/${archive}"
+  sources=("${mirrors[@]}" "$fallback_url")
   fetched=0
   for url in "${sources[@]}"; do
     rm -f "$download_path"
+    # Fail over quickly from stalled community mirrors; keep a wider window for ziglang.org last.
+    speed_limit=262144
+    speed_time=10
+    max_time=45
+    if [ "$url" = "$fallback_url" ]; then
+      speed_limit=65536
+      speed_time=15
+      max_time=180
+    fi
     echo "setup-linux-zig-cc: downloading $url" >&2
-    if ! curl --fail --silent --show-error --location --connect-timeout 15 --max-time 180 -o "$download_path" "$url"; then
+    if ! curl --fail --silent --show-error --location \
+      --connect-timeout 15 \
+      --speed-limit "$speed_limit" \
+      --speed-time "$speed_time" \
+      --max-time "$max_time" \
+      -o "$download_path" "$url"; then
       echo "setup-linux-zig-cc: download failed from $url; trying next source" >&2
       continue
     fi
@@ -256,6 +284,18 @@ export_var "CXXSTDLIB_${target_lower}" "c++"
 export_var "ZIG" "$zig_bin"
 if [ "$mode" = "desktop" ]; then
   export_var "OPENCODE_RUNE_CC" "$out/zig-cc"
+  # Reuse upstream generic monomorphizations on non-fat-LTO units (`-Zshare-generics=yes` via
+  # `rustc-compact-unwind.sh`, whose Darwin-only compact-unwind flags stay off on Linux), matching
+  # `apps/desktop/scripts/build-app.sh`. Respect caller-supplied `RUSTC_WRAPPER` (including empty
+  # `RUSTC_WRAPPER=""`) and `CARGO_BUILD_RUSTC_WRAPPER`; opt out via `OPENCODE_RUNE_SHARE_GENERICS=0`.
+  if [ -z "${RUSTC_WRAPPER+x}" ] && [ -z "${CARGO_BUILD_RUSTC_WRAPPER+x}" ] && [ "${OPENCODE_RUNE_SHARE_GENERICS:-1}" = 1 ]; then
+    wrapper="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")/.." >/dev/null && pwd -P)/apps/desktop/scripts/rustc-compact-unwind.sh"
+    if [ -f "$wrapper" ] && [ -x "$wrapper" ]; then
+      export_var "RUSTC_WRAPPER" "$wrapper"
+    else
+      echo "setup-linux-zig-cc: rustc wrapper not executable at $wrapper; leaving RUSTC_WRAPPER unset" >&2
+    fi
+  fi
 else
   export_var "CARGO_TARGET_${target_upper}_LINKER" "$out/zig-cc"
 fi

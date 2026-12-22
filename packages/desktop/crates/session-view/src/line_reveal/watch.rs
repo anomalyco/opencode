@@ -53,15 +53,23 @@ impl<'a> WatchPart<'a> {
     }
 }
 
-fn trailing_thought_settled_open(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ThoughtWatch {
+    Off,
+    Open,
+    Shutting,
+}
+
+fn trailing_thought_watch(
     t: &Transcript,
     detail: &crate::detail::Detail,
     executing: bool,
     expanded: &crate::disclosure::Disclosures,
     default_open: bool,
-) -> bool {
+) -> ThoughtWatch {
+    let default = if default_open { ThoughtWatch::Open } else { ThoughtWatch::Off };
     if expanded.none_touched() {
-        return default_open;
+        return default;
     }
     let (mut first_nonblank, mut first_any) = (None, None);
     crate::working::walk_trailing_thoughts(&t.messages, detail, executing, |msg, ord, body, _| {
@@ -71,8 +79,13 @@ fn trailing_thought_settled_open(
         }
         true
     });
-    let Some((msg, ord)) = first_nonblank.or(first_any) else { return false };
-    if msg.is_empty() { default_open } else { expanded.is_settled_open(&format!("r-{msg}-{ord}"), default_open) }
+    let Some((msg, ord)) = first_nonblank.or(first_any) else { return ThoughtWatch::Off };
+    crate::disclosure::with_thought_key(msg, ord, |key| match expanded.get(key) {
+        None => default,
+        Some(crate::disclosure::Disclosure::Open) => ThoughtWatch::Open,
+        Some(crate::disclosure::Disclosure::Shutting { .. }) => ThoughtWatch::Shutting,
+        Some(_) => ThoughtWatch::Off,
+    })
 }
 
 #[inline(never)]
@@ -318,7 +331,12 @@ fn step_transcript(
     let mut keep_len = 0usize;
     let mut live_keys = hold.live_keys_scratch.borrow_mut();
     live_keys.clear();
-    let mut reasoning_open: Option<bool> = None;
+    let mut reasoning_watch: Option<ThoughtWatch> = None;
+    // Cache the latest content/text part indices per message so suffix checks stay O(1) across
+    // repeated parts of the same message (and remain exact even if `pending` were unsorted).
+    let mut cached_mi: Option<usize> = None;
+    let mut last_content: Option<usize> = None;
+    let mut last_text: Option<Option<usize>> = None;
     for idx in 0..pending.len() {
         let (mi, i) = pending[idx];
         let Some(Message::Assistant(a)) = t.messages.get(mi) else {
@@ -352,12 +370,26 @@ fn step_transcript(
         } else {
             p.stopped || aborted
         };
-        let tail_part =
-            last_content_mi == Some(mi) && !a.parts[i + 1..].iter().any(part_has_content);
+        let is_tail_msg = last_content_mi == Some(mi);
         let is_reasoning = text.is_reasoning();
+        let need_text = is_reasoning && last_text_mi.is_none_or(|tmi| tmi <= mi);
+        if (is_tail_msg || need_text) && cached_mi != Some(mi) {
+            cached_mi = Some(mi);
+            last_content = if is_tail_msg {
+                a.parts.iter().rposition(part_has_content)
+            } else {
+                None
+            };
+            last_text = None;
+        }
+        let tail_part = is_tail_msg && last_content.is_none_or(|last| last <= i);
         let later_text = is_reasoning
-            && (last_text_mi.is_some_and(|tmi| tmi > mi)
-                || a.parts[i + 1..].iter().any(|part| matches!(part, Part::Text { .. })));
+            && (!need_text
+                || last_text
+                    .get_or_insert_with(|| {
+                        a.parts.iter().rposition(|part| matches!(part, Part::Text { .. }))
+                    })
+                    .is_some_and(|last| last > i));
         let superseded = !interrupted && (!tail_part || later_text);
         let part_live = p.live
             && !interrupted
@@ -365,14 +397,30 @@ fn step_transcript(
             && a.completed.is_none()
             && last_idle.is_none_or(|idle_mi| mi > idle_mi);
         if let WatchPart::Reasoning { completed, .. } = text {
-            let open_ok = !completed
-                && part_live
-                && *reasoning_open.get_or_insert_with(|| {
-                    trailing_thought_settled_open(t, &p.detail, p.executing, p.expanded, p.thinking.1)
-                });
-            if !open_ok {
-                if let Some((proof, _)) = t.reasoning_append_lineage(mi, i) {
+            let watch = if !completed && part_live {
+                *reasoning_watch.get_or_insert_with(|| {
+                    trailing_thought_watch(t, &p.detail, p.executing, p.expanded, p.thinking.1)
+                })
+            } else {
+                ThoughtWatch::Off
+            };
+            if watch != ThoughtWatch::Open {
+                let lineage = t.reasoning_append_lineage(mi, i);
+                if let Some((proof, _)) = lineage {
                     let _ = hold.observe(proof.epoch, text.len());
+                }
+                // Keep an active drip frozen at its last `shown` offset without advancing or arming
+                // a wake while the thought folds shut, unless the part was replaced or shrunk.
+                if watch == ThoughtWatch::Shutting
+                    && !p.instant
+                    && let Some(d) = drip_mut(&mut drip, sid, &a.id, i)
+                    && d.phase != DripPhase::AwaitingEnd
+                    && d.shown <= text.len()
+                    && (d.is_current(a.part_gen(i))
+                        || lineage.is_some_and(|(proof, _)| d.same_epoch(proof.epoch, text.len())))
+                {
+                    d.message = mi;
+                    live_keys.push((mi, i));
                 }
                 continue;
             }
@@ -546,15 +594,81 @@ fn finish_poll(
     apply_wake(&hold.wake, wake_event, tx);
 }
 
+mod ops {
+    use opencode_kit::model::Transcript;
+    use rune_knobs::Knobs;
+
+    use super::Hold;
+    use crate::TimelineHost;
+    use crate::detail::Detail;
+    use crate::disclosure::Disclosures;
+
+    pub(super) trait WatchOps: 'static {
+        fn is_session_stopped(&self, session: &str) -> bool;
+        fn is_session_live(&self, session: &str) -> bool;
+        fn reduced_motion(&self) -> bool;
+        fn knobs(&self) -> &Knobs;
+        fn software_decorative_reduced(&self) -> bool;
+        fn timeline_detail(&self) -> Detail;
+        fn expanded(&self) -> &Disclosures;
+        fn is_session_executing(&self, session: &str) -> bool;
+        fn transcript_version(&self, session: &str) -> Option<u64>;
+        fn line_hold(&self) -> &Hold;
+        fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize>;
+        fn display_hz(&self) -> Option<f64>;
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
+    }
+
+    const _: Option<&dyn WatchOps> = None;
+
+    impl<S: TimelineHost> WatchOps for S {
+        fn is_session_stopped(&self, session: &str) -> bool {
+            <S as TimelineHost>::is_session_stopped(self, session)
+        }
+        fn is_session_live(&self, session: &str) -> bool {
+            <S as TimelineHost>::is_session_live(self, session)
+        }
+        fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
+        fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
+        fn software_decorative_reduced(&self) -> bool {
+            <S as TimelineHost>::software_decorative_reduced(self)
+        }
+        fn timeline_detail(&self) -> Detail { <S as TimelineHost>::timeline_detail(self) }
+        fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
+        fn is_session_executing(&self, session: &str) -> bool {
+            <S as TimelineHost>::is_session_executing(self, session)
+        }
+        fn transcript_version(&self, session: &str) -> Option<u64> {
+            <S as TimelineHost>::transcript_version(self, session)
+        }
+        fn line_hold(&self) -> &Hold { <S as TimelineHost>::line_hold(self) }
+        fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize> {
+            <S as TimelineHost>::transcript_changed_from(self, session, since)
+        }
+        fn display_hz(&self) -> Option<f64> { <S as TimelineHost>::display_hz(self) }
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) {
+            let _ = <S as TimelineHost>::with_transcript(self, session, f);
+        }
+    }
+}
+
+#[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), inline)]
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
 pub(super) fn poll_watched<S: TimelineHost>(
     s: &S,
     sid: &str,
     now: f64,
     tx: &mut Tx,
 ) -> PollOutcome {
+    poll_watched_inner(s, sid, now, tx)
+}
+
+#[inline(never)]
+fn poll_watched_inner(s: &dyn ops::WatchOps, sid: &str, now: f64, tx: &mut Tx) -> PollOutcome {
     let stopped = s.is_session_stopped(sid);
     let live = !stopped && s.is_session_live(sid);
-    let instant = s.reduced_motion() || !crate::experiments::drip(s.knobs());
+    let visible = tx.window_visible();
+    let instant = !visible || s.reduced_motion() || !crate::experiments::drip(s.knobs());
     let coalesce = !instant && s.software_decorative_reduced();
     let detail = s.timeline_detail();
     let thinking = (
@@ -568,15 +682,15 @@ pub(super) fn poll_watched<S: TimelineHost>(
     let hold = s.line_hold();
     let check = check_poll_state(hold, sid, version, [live, instant, coalesce], expanded_stamp, thinking, now);
     match check.skip {
-        PollSkip::Armed => return PollOutcome::default(),
+        PollSkip::Armed if visible => return PollOutcome::default(),
         PollSkip::Steady => {
             apply_wake(&hold.wake, WakeEvent::Disarm, tx);
             return PollOutcome::default();
         }
-        PollSkip::None => {}
+        PollSkip::None | PollSkip::Armed => {}
     }
-    let retired = if check.prior_len.is_none() {
-        hold.retire_drips()
+    let retired = if check.prior_len.is_none() && !hold.is_empty() {
+        hold.retire_drips_impl()
     } else {
         false
     };
@@ -588,7 +702,7 @@ pub(super) fn poll_watched<S: TimelineHost>(
         }
     });
     let step_dt = drip_step(s.display_hz());
-    let fade = if s.reduced_motion() {
+    let fade = if !visible || s.reduced_motion() {
         0.0
     } else {
         f64::from(crate::experiments::stream_edge_for(s.knobs(), coalesce).word_fade)
@@ -596,7 +710,7 @@ pub(super) fn poll_watched<S: TimelineHost>(
     let mut next = f64::INFINITY;
     let mut checked = None;
     let mut tail_stepped = false;
-    s.with_transcript(sid, |t| {
+    s.visit_transcript(sid, &mut |t| {
         let (len, wake_next, stepped) = step_transcript(
             hold,
             sid,

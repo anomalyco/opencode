@@ -138,6 +138,9 @@ impl App {
         if prev.disable_local_server != self.settings.disable_local_server {
             self.apply_local_server_disabled(self.settings.disable_local_server, tx);
         }
+        if prev.worktree != self.settings.worktree {
+            self.sync_draft_worktree();
+        }
         crate::knobs::reseed_mirrors(self);
         // Run last so `sync_tab_layout`'s `tx.animated()` flight is not clobbered by `tx.instant()`.
         let nav_changed = prev.new_navigation.mode != self.settings.new_navigation.mode

@@ -21,17 +21,21 @@ perf-monitor = ["opencode-desktop/perf-monitor"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"
-opencode-desktop = { path = "../desktop", default-features = false }
+opencode-desktop = { path = "../desktop", default-features = false, features = ["embed-plugins"] }
 opencode-i18n = { path = "../../crates/opencode-i18n" }
 opencode-kit = { path = "../../crates/opencode-kit" }
 opencode-storage = { path = "../../crates/opencode-storage" }
 opencode-ui = { path = "../../crates/opencode-ui" }
 # `web-browser` enables browser JS bindings in `rune-image` (URL fetches, `createImageBitmap`,
 # WebCodecs `ImageDecoder`, Canvas 2D SVG rasterization) and `rune-text` (`document.fonts`
-# fallback, `Intl.Collator`, `Intl.Segmenter`, and Canvas 2D color SVG icons, anomalyco/rune#7227);
-# `web-video` enables browser `<video>`/`<audio>` playback (`Player`) for video previews.
-rune = { workspace = true, features = ["web-browser", "web-video"] }
+# fallback, `Intl.Collator`, and `Intl.Segmenter`, anomalyco/rune#7227); `rune-text-raster`'s
+# `web-color-icons` keeps synchronous Canvas 2D color SVG icons (for colored file/provider badges)
+# after anomalyco/rune#9879 decoupled `rune-svg/svg` from `web-browser`; `web-video` enables
+# browser `<video>`/`<audio>` playback (`Player`) for video previews; `woff2` keeps WOFF2 font
+# decoding (`rune-brotli`) enabled for fetched web fonts ahead of anomalyco/rune#10027.
+rune = { workspace = true, features = ["tt-hinting", "web-browser", "web-video", "woff2"] }
 rune-kit = { workspace = true, features = ["mermaid"] }
+rune-text-raster = { workspace = true, features = ["web-color-icons"] }
 rune-theme-opencode = { workspace = true, features = ["slim-web-icons"] }
 wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = ["Document", "History", "Location", "Navigator", "PopStateEvent", "UrlSearchParams", "Window", "console"] }

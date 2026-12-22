@@ -151,6 +151,7 @@ const executionNode = makeGlobalNode({
         isActive: () => Effect.succeed(false),
         resume: complete,
         wake: () => Effect.void,
+        poke: () => Effect.void,
         interrupt: () => Effect.succeed(false),
         awaitIdle: (id) => complete(id).pipe(Effect.exit, Effect.asVoid),
       })
@@ -336,6 +337,8 @@ const catCommand = (file: string) =>
   isWindows
     ? `$bytes = [IO.File]::ReadAllBytes('${file}'); $out = [Console]::OpenStandardOutput(); $out.Write($bytes, 0, $bytes.Length); $out.Flush()`
     : `cat '${file}'`
+const writePayload = (dir: string, name: string, payload: string) =>
+  Effect.promise(() => Bun.write(path.join(dir, name), payload)).pipe(Effect.as(catCommand(path.join(dir, name))))
 const progressOverflowCommand = (bytes: number, release: string) =>
   isWindows
     ? `[Console]::Out.Write(('x' * ${bytes})); while (!(Test-Path -LiteralPath '${release}')) { Start-Sleep -Milliseconds 50 }`
@@ -1066,7 +1069,8 @@ describe("ShellTool", () => {
                 tool.options = { ...tool.options, codemode: true }
               }),
             )
-            const command = `${overflowCommand(ToolOutput.MAX_BYTES + 1024)}${isWindows ? "; exit 3" : " && exit 3"}`
+            const cat = yield* writePayload(tmp.path, "cm-exec-truncated.txt", "x".repeat(ShellTool.CODEMODE_MAX_BYTES + 1024))
+            const command = `${cat}${isWindows ? "; exit 3" : " && exit 3"}`
             const result = yield* executeTool(registry, {
               sessionID,
               ...toolIdentity,
@@ -1098,12 +1102,10 @@ describe("ShellTool", () => {
     withTempDir((tmp) => {
       reset()
       return Effect.gen(function* () {
-        yield* Effect.promise(() =>
-          Bun.write(
-            path.join(tmp.path, "opencode.json"),
-            JSON.stringify({ tool_output: { max_lines: 2, max_bytes: 1_000 } }),
-          ),
-        )
+        const overflow =
+          Array.from({ length: 22_000 }, (_, i) => `line-${String(i + 1).padStart(5, "0")}-${"a".repeat(44)}`).join("\n") +
+          "\n"
+        const cutCommand = yield* writePayload(tmp.path, "cm-cut.txt", overflow)
         return yield* withSession(tmp.path, (registry) =>
           Effect.gen(function* () {
             const shortOk = yield* runScript(registry, "call-cm-short-ok", {
@@ -1129,7 +1131,7 @@ describe("ShellTool", () => {
             })
 
             const cut = yield* runScript(registry, "call-cm-truncated", {
-              code: `return await tools.shell(${JSON.stringify({ command: lineOverflowCommand })})`,
+              code: `return await tools.shell(${JSON.stringify({ command: cutCommand })})`,
             })
             expect(cut.status).toBe("completed")
             const parsed = JSON.parse(cut.output.output)
@@ -1140,8 +1142,67 @@ describe("ShellTool", () => {
               wallTimeSeconds: expect.any(Number),
               output: expect.stringContaining(`full output saved to ${parsed.fullOutputPath}]`),
             })
+            expect(parsed.output).toStartWith("line-00001-")
+            expect(parsed.output.trimEnd()).toEndWith(`line-22000-${"a".repeat(44)}`)
+            expect(Buffer.byteLength(parsed.output, "utf-8")).toBeGreaterThan(ShellTool.CODEMODE_MAX_BYTES - 8 * 1024)
             const full = yield* Effect.promise(() => Bun.file(parsed.fullOutputPath).text())
-            expect(full.replace(/\r\n/g, "\n").trimEnd()).toBe("one\ntwo\nthree")
+            expect(full.replace(/\r\n/g, "\n")).toBe(overflow)
+          }),
+        )
+      })
+    }),
+  )
+
+  codeModeIt.live("returns up to 1 MiB untruncated in Code Mode while keeping model-facing content capped", () =>
+    withTempDir((tmp) => {
+      reset()
+      return Effect.gen(function* () {
+        const payload =
+          Array.from({ length: ToolOutput.MAX_LINES + 500 }, (_, i) => `line-${i + 1}-${"x".repeat(20)}`).join("\n") +
+          "\n"
+        const command = yield* writePayload(tmp.path, "cm-medium.txt", payload)
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(tmp.path, "opencode.json"),
+            JSON.stringify({ tool_output: { max_lines: 2, max_bytes: 1_000 } }),
+          ),
+        )
+        return yield* withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const script = yield* runScript(registry, "call-cm-medium", {
+              code: `const r = await tools.shell(${JSON.stringify({ command })}); return { truncated: r.truncated, fullOutputPath: r.fullOutputPath, bytes: r.output.replace(/\\r\\n/g, "\\n").length }`,
+            })
+            expect(script.status).toBe("completed")
+            expect(JSON.parse(script.output.output)).toEqual({ truncated: false, bytes: payload.length })
+
+            const direct = yield* executeTool(registry, call({ command }, "call-direct-medium"))
+            expect(direct.status).toBe("completed")
+            expect(direct.metadata).toMatchObject({ exit: 0, truncated: true })
+          }),
+        )
+      })
+    }),
+  )
+
+  codeModeIt.live("lets an explicit larger tool_output.max_bytes raise the Code Mode shell cap", () =>
+    withTempDir((tmp) => {
+      reset()
+      return Effect.gen(function* () {
+        const payload = "a".repeat(ShellTool.CODEMODE_MAX_BYTES + 4096)
+        const command = yield* writePayload(tmp.path, "cm-large.txt", payload)
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(tmp.path, "opencode.json"),
+            JSON.stringify({ tool_output: { max_bytes: 2 * 1024 * 1024 } }),
+          ),
+        )
+        return yield* withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const script = yield* runScript(registry, "call-cm-large", {
+              code: `const r = await tools.shell(${JSON.stringify({ command })}); return { truncated: r.truncated, bytes: r.output.length }`,
+            })
+            expect(script.status).toBe("completed")
+            expect(JSON.parse(script.output.output)).toEqual({ truncated: false, bytes: payload.length })
           }),
         )
       })
@@ -3957,7 +4018,7 @@ describe("ShellTool persistent shells", () => {
             expect(settled.metadata?.status).toBe("running")
             expect(settled.content?.at(-1)).toEqual({
               type: "text",
-              text: ShellTool.backgroundInstruction(false),
+              text: ShellTool.BACKGROUND_INSTRUCTION,
             })
             const shellID = String(settled.metadata?.shellID)
             const jobs = yield* Job.Service
@@ -4368,6 +4429,129 @@ describe("ShellTool persistent shells", () => {
         }),
       )
     }),
+  )
+})
+
+describe("ShellTool.notify persistent shells", () => {
+  const reattachShell = (sessionID: Session.ID, marked = false) =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const real = yield* Session.Service
+      const recorded: Array<Parameters<Session.Interface["synthetic"]>[0]> = []
+      const sessions = {
+        synthetic: (input: Parameters<Session.Interface["synthetic"]>[0]) =>
+          Effect.sync(() => void recorded.push(input)).pipe(
+            Effect.andThen(real.synthetic({ ...input, resume: false })),
+          ),
+      }
+      const info = {
+        id: ID.create(),
+        status: "exited" as const,
+        command: "serve",
+        shell: "sh",
+        cwd: "/project",
+        file: "/project/serve.log",
+        metadata: marked ? ShellPersistent.marked : {},
+        time: { started: 0, completed: 1 },
+        exit: 0,
+      }
+      const shell = yield* Shell.Service.pipe(
+        Effect.provide(
+          Layer.mock(Shell.Service, {
+            handoffPrepared: () => false,
+            get: () => Effect.succeed(info),
+            result: () => Effect.succeed({ info, capture: { output: "done", truncated: false } }),
+            release: () => Effect.void,
+            stop: () => Effect.succeed(info),
+          }),
+        ),
+      )
+      yield* ShellTool.reattach({ shell, jobs, sessions, sessionID, info })
+      return recorded
+    })
+
+  it.live(
+    "a reattached persistent shell wakes a reported subagent with a normal notice, as well as a main session and a live subagent",
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const jobs = yield* Job.Service
+        const dir = yield* tmpdirScoped()
+        const parent = yield* sessions.create({
+          title: "notify-parent",
+          location: { directory: AbsolutePath.make(dir.path) },
+        })
+        const reportedChild = yield* sessions.create({ parentID: parent.id, title: "reported-child" })
+        const reportGate = yield* Deferred.make<void>()
+        const reportedJob = yield* jobs.start({
+          id: reportedChild.id,
+          type: "subagent",
+          background: true,
+          recovery: {
+            kind: "subagent",
+            parentSessionID: parent.id,
+            childSessionID: reportedChild.id,
+            agent: "explore",
+            description: "reported child",
+          },
+          run: Deferred.await(reportGate).pipe(Effect.as("")),
+        })
+        // The subagent has already reported: its report is settling while its own work continues.
+        expect(yield* jobs.prepareSubagentReport(reportedChild.id)).toMatchObject({ mode: "background" })
+
+        const reported = yield* reattachShell(reportedChild.id, true)
+        expect(reported).toHaveLength(1)
+        expect(reported[0]).toMatchObject({
+          sessionID: reportedChild.id,
+          description: "serve",
+          metadata: { source: "shell", state: "completed" },
+        })
+        expect(reported[0]?.resume).not.toBe(false)
+        expect(reported[0]?.text).toContain('<background-result kind="shell"')
+        expect(reported[0]?.text).toContain("serve")
+        expect(reported[0]?.metadata).not.toHaveProperty("persistent")
+        const shellID = reported[0]?.metadata?.shellID
+        expect(shellID).toEqual(expect.any(String))
+        expect((yield* jobs.pendingBackground).filter((item) => item.id === shellID)).toEqual([])
+
+        const unchanged = yield* reattachShell(reportedChild.id)
+        expect(unchanged).toMatchObject([{ sessionID: reportedChild.id }])
+        expect(unchanged[0]?.resume).not.toBe(false)
+        expect(unchanged[0]?.text).toContain('<background-result kind="shell"')
+
+        const main = yield* sessions.create({
+          title: "notify-main",
+          location: { directory: AbsolutePath.make(dir.path) },
+        })
+        const mainResult = yield* reattachShell(main.id, true)
+        expect(mainResult).toMatchObject([{ sessionID: main.id }])
+        expect(mainResult[0]?.resume).not.toBe(false)
+
+        const liveChild = yield* sessions.create({ parentID: parent.id, title: "notify-live-child" })
+        const gate = yield* Deferred.make<void>()
+        const subagentJob = yield* jobs.start({
+          id: liveChild.id,
+          type: "subagent",
+          background: true,
+          recovery: {
+            kind: "subagent",
+            parentSessionID: parent.id,
+            childSessionID: liveChild.id,
+            agent: "explore",
+            description: "live child",
+          },
+          run: Deferred.await(gate).pipe(Effect.as("")),
+        })
+        const live = yield* reattachShell(liveChild.id, true)
+        expect(live).toMatchObject([{ sessionID: liveChild.id }])
+        expect(live[0]?.resume).not.toBe(false)
+        expect(live[0]?.text).toContain('<background-result kind="shell"')
+
+        yield* jobs.cancel(subagentJob.id, { quiet: true })
+        yield* Deferred.succeed(gate, undefined)
+        yield* jobs.cancel(reportedJob.id, { quiet: true })
+        yield* Deferred.succeed(reportGate, undefined)
+      }),
   )
 })
 

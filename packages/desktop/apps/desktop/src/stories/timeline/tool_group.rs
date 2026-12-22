@@ -220,6 +220,7 @@ const EXEC_SHEET_VARIANTS: &[(&str, usize)] = &[
     ("Failed call, Calls open", 9),
     ("Large array (virtualized)", 10),
     ("Long text (virtualized)", 11),
+    ("Windows CRLF output", 12),
 ];
 
 const EXEC_SHEET_KEYS: &[Trigger] = &[replay(|s, _| execute_sheet_variant(s, *s.fixture_run.variant))];

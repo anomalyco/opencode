@@ -640,7 +640,7 @@ fn mount_tall(earlier: usize, prompt: usize, lines: usize, theme: Value) -> Harn
         MemoryRoute::json("GET", "/api/session/ses_tall/inbox", 200, &json!({ "data": [] })),
         MemoryRoute::json("GET", "/api/experimental/migration/v1", 200, &json!({ "status": "completed" })),
     ]);
-    let config = json!({ "animations": false, "theme": theme, "session": { "verbosity": "low" } });
+    let config = json!({ "animations": false, "theme": theme, "session": { "verbosity": "medium" } });
     let h = mount_with(100, "ses_tall", config, routes);
     // The rows below fill the view exactly at the height a footer with a row under it left them.
     h.app.resize(100, 29);

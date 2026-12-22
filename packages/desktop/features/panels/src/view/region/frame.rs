@@ -15,7 +15,7 @@ use crate::keys::closing_side_entry;
 use crate::resize::SlotPhase;
 use crate::state::flight::PaneFlight;
 use crate::state::{
-    CloseTabGuardEvent, ResolvedEntry, ResolvedRegion, resolve_side_region, side_open,
+    CloseTabGuardEvent, FocusMode, ResolvedEntry, ResolvedRegion, resolve_side_region, side_open,
 };
 use crate::{SessionPane, SessionTabs};
 use crate::width::{side_slot_width, side_width, split_ratio};
@@ -154,8 +154,13 @@ pub(super) fn prepare_side_frame(
 pub(super) fn side_region_outer_base() -> El {
     el().key("side-region")
         .role("complementary")
+        .label_static(opencode_i18n::t!("rune.settings.timeline.row.fileLinks.sidePanel"))
         .h_full()
-        .motion(SIDE_SPRING)
+        .motion(if opencode_ui::style::settled_software() {
+            rune::Spring::NONE
+        } else {
+            SIDE_SPRING
+        })
         // Desktop moves the side panel by layout (the chat's width springs, `session/screen.tsx`),
         // and Chromium paints a box layout moves on whole device pixels each frame, so the card's
         // ring and shadow keep their resting profile mid-flight instead of blending.
@@ -324,9 +329,11 @@ pub(super) fn prepare_open_side_body<'a>(
                     .filter(|(sid, _)| sid == &r.session_id)
                     .map(|(_, k)| k);
                 let pt = crate::menus::designated_pose_pane(host, r, body_w, bottom_w, geom_known);
-                let empty_tabs = SessionTabs::default();
-                let stored =
-                    side.sessions.get(&r.session_id).map_or(&empty_tabs, |st| &st.tab_state.tabs);
+                let stored = if let Some(st) = side.sessions.get(&r.session_id) {
+                    &st.tab_state.tabs
+                } else {
+                    SessionTabs::empty()
+                };
                 let follows = panes.iter().any(|&pane| {
                     let pane_held = if pane == SessionPane::Split { hsp } else { hs };
                     let selected = pane_held
@@ -361,6 +368,42 @@ pub(super) fn prepare_open_side_body<'a>(
         toggle_in_strip_when_open(host)
     };
     let bottom_corners = side_bottom_corners(panes, pose_target);
+    if prep.resizing_bottom && panes.len() > 1 {
+        // Keep the lower split pane's live height synced to exact `col_h` when `side-body-{id}`
+        // hits its memo on a commit (including if `bottom_reserve` changes while dragging).
+        side.live_size
+            .split_h
+            .snap((exact_col_h * (1.0 - ratio)).round());
+    }
+    // Hash `body_col_key` (held flat when `bucket_step` is false, else 32 pt quantized) instead of
+    // unquantized `exact_col_h` while dragging the bottom dock; `side-bottom-spacer` and
+    // `side.live_size.split_h` drive exact layout live, and release commits exact `exact_col_h`.
+    let col_h_key = if prep.resizing_bottom {
+        body_col_key
+    } else {
+        exact_col_h.to_bits()
+    };
+    // `strip::is_pane_focused` runs inside `side-body-{sid}`, so keep composer focus in the stamp
+    // whenever it can dim an active strip tab, while skipping rebuilds when the strip is quiet or
+    // unfocused with no focused plugin field in the displayed pane tab.
+    let composer_dims_strip = host.composer_focused_untracked()
+        && match side.focus.mode() {
+            FocusMode::Quiet => false,
+            FocusMode::Active => true,
+            FocusMode::Unfocused => reg.as_deref().is_some_and(|r| {
+                let stored = if let Some(st) = side.sessions.get(&r.session_id) {
+                    &st.tab_state.tabs
+                } else {
+                    SessionTabs::empty()
+                };
+                panes.iter().any(|&pane| {
+                    let pane_held = if pane == SessionPane::Split { held.1 } else { held.0 };
+                    pane_held
+                        .or_else(|| r.pane_active(pane, stored).and_then(|k| r.entry(&k)))
+                        .is_some_and(|e| host.plugin_field_focused(e.plugin))
+                })
+            }),
+        };
     let mut h = DefaultHasher::new();
     (
         (p.theme, p.generation, p.dark),
@@ -381,20 +424,11 @@ pub(super) fn prepare_open_side_body<'a>(
             flying_pose,
             geom_known,
         ),
-        (
-            body_w.to_bits(),
-            split_key,
-            body_col_key,
-            exact_col_h.to_bits(),
-            scale.to_bits(),
-        ),
-        (host.panel_tabs_stamp(), pose_chrome, reg_stamp),
+        (body_w.to_bits(), split_key, col_h_key, scale.to_bits()),
+        (host.panel_tabs_stamp(), pose_chrome, reg_stamp, host.panel_header_window_drag()),
         host.plugin_surfaces_version(),
         host.plugin_tooltip_version(),
-        (
-            host.composer_focused_untracked(),
-            opencode_ui::style::a11y_active(),
-        ),
+        (composer_dims_strip, opencode_ui::style::a11y_active()),
     )
         .hash(&mut h);
     OpenSideBodyPrep {
@@ -462,7 +496,13 @@ pub(super) fn finish_side_region(
             .corners([CARD_RADIUS; 4])
             .fill(p.bg_deep)
             .opacity(if prep.col_open { 0.0 } else { 1.0 })
-            .opacity_motion(if prep.col_open { OPEN_FADE } else { CLOSE_FADE })
+            .opacity_motion(if opencode_ui::style::settled_software() {
+                opencode_ui::style::INSTANT
+            } else if prep.col_open {
+                OPEN_FADE
+            } else {
+                CLOSE_FADE
+            })
             .a11y_hidden(),
     );
     if prep.col_open && prep.resizing_w {
@@ -607,7 +647,7 @@ pub(super) fn wrap_body_clip(
             // Drop bottom clip corner(s) on the certified `PoseOnly` column (leaving `10.0` on any
             // open `ui.panelSidebar` tree edge, while `files-panel` / `html::view` round their bottom
             // `bg_base` paint quads) so `trim_round_mask` clears inherited rounded clipping ahead of
-            // `El::retained_layer` without losing a single corner pixel.
+            // the scrollport without losing a single corner pixel.
             Some([br, bl]) => wrap.clip_corners([CARD_RADIUS, CARD_RADIUS, br, bl]),
             None => wrap.clip_rounded(CARD_RADIUS),
         }
@@ -633,6 +673,7 @@ pub(super) struct RegionBodyPrep {
     pub live_split: bool,
     pub pose_owner: Option<SessionPane>,
     pub split_h: f32,
+    pub body_split_h: f32,
     pub pane_hs: [f32; 2],
     pub anchor_h: f32,
 }
@@ -688,6 +729,7 @@ pub(super) fn prepare_region_body(
         live_split,
         pose_owner,
         split_h,
+        body_split_h,
         pane_hs,
         anchor_h,
     }
@@ -698,8 +740,7 @@ pub(super) fn assemble_region_body(
     host: &dyn PanelsHost,
     p: &Pal,
     mut body: El,
-    split_h: f32,
-    live_split: bool,
+    prep: &RegionBodyPrep,
     pane_els: [Option<El>; 2],
     handle: Option<El>,
 ) -> El {
@@ -710,15 +751,18 @@ pub(super) fn assemble_region_body(
         let sized = if idx == 0 {
             pane_el.grow(1.0).min_h(0.0)
         } else {
+            // Keep authored `.h(...)` on `body_split_h` so `side-body-{id}` debug reuse checks
+            // match across live-size drags while `live_height` drives exact `split_h`
+            // (at rest `body_split_h == split_h`).
             let mut lower = col()
                 .key("side-split-lower")
                 .w_full()
-                .h(split_h)
+                .h(prep.body_split_h)
                 .paint_contained_self()
                 .child(el().w_full().h(1.0).fill(p.border))
                 .child(pane_el.grow(1.0).min_h(0.0));
-            if live_split {
-                side.live_size.split_h.snap(split_h);
+            if prep.live_split {
+                side.live_size.split_h.snap(prep.split_h);
                 lower = lower.live_height(&side.live_size.split_h);
             }
             lower

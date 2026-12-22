@@ -1,31 +1,19 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
-
 pub fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|e| {
+    let file = File::open(path).map_err(|e| {
         format!(
             "terminal build: failed to open `{}` for SHA256 ({e})",
             path.display()
         )
     })?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf).map_err(|e| {
-            format!(
-                "terminal build: failed reading `{}` for SHA256 ({e})",
-                path.display()
-            )
-        })?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    let digest = hasher.finalize();
+    let digest = crate::sha256_reader(file).map_err(|e| {
+        format!(
+            "terminal build: failed reading `{}` for SHA256 ({e})",
+            path.display()
+        )
+    })?;
     let mut hex = String::with_capacity(64);
     for b in digest {
         use std::fmt::Write as _;

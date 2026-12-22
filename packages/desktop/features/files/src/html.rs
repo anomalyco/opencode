@@ -18,13 +18,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_search::{SlabFind, SlabMatch};
 use opencode_ui::palette::Pal;
-use rune::present::{PopulatedRange, RetainedLayerId, RetainedLayerSpec, ScrollConfig};
 use rune::{Color, El, GrowthSpec, ScrollSpec, Span, TextHighlight, TextStyle, Tx, col, el, row, text};
 use rune_kit::ScrollBar;
 
 use super::label_find::LabelDoc;
+use crate::markdown::ReadWidth;
 
-const READ_MAX_W: f32 = 820.0;
 const MIN_VIRTUAL_ITEMS: usize = 24;
 const ITEM_EST_H: f32 = 36.0;
 
@@ -320,11 +319,13 @@ fn resolve_spans(marks: &[SpanMark], p: &Pal, code_block: bool) -> Vec<Span> {
         .collect()
 }
 
+type HtmlMarks<'a> = &'a dyn Fn(&Arc<Page>, usize) -> Vec<TextHighlight>;
+
 fn paint_run(
     p: &Pal,
     doc: &Arc<Page>,
     n: usize,
-    marks: &impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight>,
+    marks: HtmlMarks<'_>,
 ) -> El {
     let run = &doc.runs[n];
     let code_block = run.kind == RunKind::CodeBlock;
@@ -351,7 +352,7 @@ fn paint_item(
     p: &Pal,
     doc: &Arc<Page>,
     item: &Item,
-    marks: &impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight>,
+    marks: HtmlMarks<'_>,
 ) -> El {
     match item {
         Item::Run(n) => {
@@ -450,39 +451,6 @@ fn paint_item(
     }
 }
 
-/// Computes a non-zero `RetainedLayerId` (`(owner32 << 32) | gen32`) scoped to `(window_id, owner_slot)`
-/// (`owner_slot` in `4..=7`, disjoint from `features/panels`'s launcher slots `1..=3`) and rotating
-/// across session, path, document/page revision, palette, locale/direction, and DPI scale changes.
-#[allow(clippy::too_many_arguments)]
-pub fn pose_layer_id(
-    window_id: u32,
-    owner_slot: u8,
-    sid: &str,
-    path: &str,
-    doc_rev: u64,
-    page: &Arc<Page>,
-    p: &Pal,
-    scale: f32,
-) -> RetainedLayerId {
-    let mut h = DefaultHasher::new();
-    (
-        sid,
-        path,
-        doc_rev,
-        page.id,
-        (p.theme, p.generation, p.dark),
-        opencode_i18n::locale().id(),
-        opencode_i18n::direction() == opencode_i18n::Direction::Rtl,
-        scale.to_bits(),
-    )
-        .hash(&mut h);
-    let raw = h.finish();
-    let gen32 = ((raw as u32) ^ ((raw >> 32) as u32)).max(1);
-    let slot32 = u32::from(owner_slot.clamp(4, 7)) & 0x7;
-    let owner32 = ((window_id.max(1) & 0x1FFF_FFFF) << 3) | slot32;
-    RetainedLayerId((u64::from(owner32) << 32) | u64::from(gen32))
-}
-
 #[inline]
 fn color_bits(c: Color) -> [u32; 4] {
     [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]
@@ -507,7 +475,7 @@ fn hash_highlights(highlights: &[TextHighlight], h: &mut impl Hasher) {
 fn item_find_hash(
     doc: &Arc<Page>,
     item: &Item,
-    marks: &impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight>,
+    marks: HtmlMarks<'_>,
 ) -> u64 {
     match item {
         Item::Rule { .. } => 0,
@@ -566,73 +534,78 @@ fn format_item_memo_key(scope: u64, n: usize, buf: &mut [u8; 64]) -> &str {
     std::str::from_utf8(&buf[pos..]).unwrap_or("html-v-0-0")
 }
 
-pub(crate) fn view<H: 'static>(
-    sid: &str,
-    path: &str,
-    p: &Pal,
-    doc: &Arc<Page>,
-    pose_layer: Option<RetainedLayerId>,
-    marks: impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight> + 'static,
-) -> El {
-    let pose_layer = pose_layer.filter(|_| doc.is_pose_scroll_certified());
-    let body = if pose_layer.is_none() && doc.items.len() >= MIN_VIRTUAL_ITEMS {
-        let doc_v = Arc::clone(doc);
-        let doc_id = doc.id;
-        let pal = *p;
-        let memo_scope = {
-            let mut h = DefaultHasher::new();
-            (sid, path).hash(&mut h);
-            h.finish()
-        };
-        let pal_stamp = {
-            let mut h = DefaultHasher::new();
-            (
-                (pal.theme, pal.generation, pal.dark, pal.forced, pal.readable),
-                opencode_ui::readability::stamp(),
-                rune::text::font_epoch(),
-                opencode_i18n::locale().id(),
-                opencode_i18n::direction() == opencode_i18n::Direction::Rtl,
-            )
-                .hash(&mut h);
-            h.finish()
-        };
+#[inline(never)]
+fn prepare_html_doc(path: &str, width: ReadWidth) -> El {
+    let mut doc_el = width.cap(
         col()
             .key("html-document")
             .role("document")
             .label(path.to_owned())
-            .w_full()
-            .max_w(READ_MAX_W)
-            .selection_group(true)
-            .growth(GrowthSpec::default())
-            .virtual_rows_key_with(
-                doc.items.len(),
-                ITEM_EST_H,
-                |_: &H, n, emit| opencode_ui::virtual_key::emit_index_key("html-item-", n, emit),
-                move |_: &H, n| {
-                    let Some(item) = doc_v.items.get(n) else {
-                        return el();
-                    };
-                    let item_find = item_find_hash(&doc_v, item, &marks);
-                    let mut key_buf = [0u8; 64];
-                    let memo_key = format_item_memo_key(memo_scope, n, &mut key_buf);
-                    rune::memo(memo_key, (doc_id, pal_stamp, item_find, n), || {
-                        col().w_full().child(paint_item(&pal, &doc_v, item, &marks))
-                    })
-                },
-            )
-            .virtual_overscan(0.5, 0.25)
-            .virtual_rows_version(doc_id)
-    } else {
-        doc.items.iter().fold(
-            col()
-                .key("html-document")
-                .role("document")
-                .label(path.to_owned())
-                .w_full()
-                .max_w(READ_MAX_W),
-            |body, item| body.child(paint_item(p, doc, item, &marks)),
-        )
+            .w_full(),
+    );
+    if opencode_ui::style::a11y_active() {
+        doc_el = doc_el.selection_group(true).caret_browsing(true).tab_index(-1).no_focus_ring();
+    }
+    doc_el
+}
+
+#[inline(never)]
+fn html_virtual_stamps(sid: &str, path: &str, p: &Pal) -> (u64, u64) {
+    let memo_scope = {
+        let mut h = DefaultHasher::new();
+        (sid, path).hash(&mut h);
+        h.finish()
     };
+    let pal_stamp = {
+        let mut h = DefaultHasher::new();
+        (
+            (p.theme, p.generation, p.dark, p.forced, p.readable),
+            opencode_ui::readability::stamp(),
+            rune::text::font_epoch(),
+            opencode_i18n::locale().id(),
+            opencode_i18n::direction() == opencode_i18n::Direction::Rtl,
+        )
+            .hash(&mut h);
+        h.finish()
+    };
+    (memo_scope, pal_stamp)
+}
+
+#[inline(never)]
+fn render_virtual_html_item(
+    doc_v: &Arc<Page>,
+    doc_id: u64,
+    pal: &Pal,
+    memo_scope: u64,
+    pal_stamp: u64,
+    n: usize,
+    marks: HtmlMarks<'_>,
+) -> El {
+    let Some(item) = doc_v.items.get(n) else {
+        return el();
+    };
+    let item_find = item_find_hash(doc_v, item, marks);
+    let mut key_buf = [0u8; 64];
+    let memo_key = format_item_memo_key(memo_scope, n, &mut key_buf);
+    rune::memo(memo_key, (doc_id, pal_stamp, item_find, n), || {
+        col().w_full().child(paint_item(pal, doc_v, item, marks))
+    })
+}
+
+#[inline(never)]
+fn render_eager_html_body(doc_el: El, p: &Pal, doc: &Arc<Page>, marks: HtmlMarks<'_>) -> El {
+    doc.items.iter().fold(doc_el, |body, item| body.child(paint_item(p, doc, item, marks)))
+}
+
+#[inline(never)]
+fn wrap_html_view(
+    sid: &str,
+    path: &str,
+    p: &Pal,
+    body: El,
+    certified: bool,
+    has_pose: bool,
+) -> El {
     let content = col()
         .w_full()
         .items_center()
@@ -641,7 +614,7 @@ pub(crate) fn view<H: 'static>(
         .pb(40.0)
         .child(body);
     let scroll_key = scope(sid, path);
-    let Some(layer_id) = pose_layer else {
+    if !certified {
         return col()
             .key(scroll_key)
             .w_full()
@@ -651,18 +624,16 @@ pub(crate) fn view<H: 'static>(
             .scroll(ScrollSpec { stick_bottom: false })
             .child(content)
             .scroll_bar_styled(opencode_ui::scroller::native_bar(p));
-    };
+    }
 
     // Certified `PoseOnly` vertical scroll (`R1-W2a` / `C7-3` Phase 1):
-    // - Keep the stationary `bg_base` background (with 10 pt bottom paint corners matching
-    //   `side-panel` / `bottom-panel`) and hard rectangular clip on the fixed outer container so
-    //   scrolling never translates the viewport background and `trim_round_mask` clears inherited
-    //   top rounded clipping on `{scroll_key}-stage` ahead of `El::retained_layer`.
-    // - Attach `El::retained_layer` with `PopulatedRange::default()` (resolved by Rune's
-    //   `effective_retained_scroll_spec` from live `ScrollState`) strictly before
-    //   `scroll_bar_styled(native_bar(p))` registers declarative `PathBind::native_scroll_chrome`.
-    let spec =
-        RetainedLayerSpec::new(layer_id).with_scroll(ScrollConfig::vertical(PopulatedRange::default(), 0.0));
+    // - Always keep `{scroll_key}-view` and `{scroll_key}-stage` mounted so veto flips (such as
+    //   opening or closing Find) never change `{scroll_key}`'s ancestor path or reset its
+    //   `ScrollState`, matching `CodeViewer`'s `PoseRoute::Pilot`.
+    // - Keep the stationary `bg_base` background on the fixed outer container so scrolling never
+    //   translates the viewport background; apply the 10 pt bottom paint corners (matching
+    //   `side-panel` / `bottom-panel`) and hard rectangular clip while `has_pose` is active so
+    //   `trim_round_mask` clears inherited top rounded clipping on `{scroll_key}-stage`.
     let scroller = col()
         .key(scroll_key.clone())
         .w_full()
@@ -670,22 +641,56 @@ pub(crate) fn view<H: 'static>(
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .child(content)
-        .retained_layer(spec)
         .scroll_bar_styled(opencode_ui::scroller::native_bar(p));
-    col()
+    let view = col()
         .key(format!("{scroll_key}-view"))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .corners([0.0, 0.0, 10.0, 10.0])
-        .fill(p.bg_base)
-        .clip_soft(0.0)
-        .child(
-            col()
-                .key(format!("{scroll_key}-stage"))
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(scroller),
-        )
+        .fill(p.bg_base);
+    let view = if has_pose {
+        view.corners([0.0, 0.0, 10.0, 10.0]).clip_soft(0.0)
+    } else {
+        view
+    };
+    view.child(
+        col()
+            .key(format!("{scroll_key}-stage"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(scroller),
+    )
+}
+
+pub(crate) fn view<H: 'static>(
+    sid: &str,
+    path: &str,
+    p: &Pal,
+    doc: &Arc<Page>,
+    width: ReadWidth,
+    has_pose: bool,
+    marks: impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight> + 'static,
+) -> El {
+    let certified = doc.is_pose_scroll_certified();
+    let has_pose = has_pose && certified;
+    let doc_el = prepare_html_doc(path, width);
+    let body = if !has_pose && doc.items.len() >= MIN_VIRTUAL_ITEMS {
+        let (doc_v, doc_id, pal) = (Arc::clone(doc), doc.id, *p);
+        let (memo_scope, pal_stamp) = html_virtual_stamps(sid, path, p);
+        doc_el
+            .selection_group(true)
+            .growth(GrowthSpec::default())
+            .virtual_rows_key_with(
+                doc.items.len(),
+                ITEM_EST_H,
+                |_: &H, n, emit| opencode_ui::virtual_key::emit_index_key("html-item-", n, emit),
+                move |_: &H, n| render_virtual_html_item(&doc_v, doc_id, &pal, memo_scope, pal_stamp, n, &marks),
+            )
+            .virtual_overscan(0.5, 0.25)
+            .virtual_rows_version(doc_id)
+    } else {
+        render_eager_html_body(doc_el, p, doc, &marks)
+    };
+    wrap_html_view(sid, path, p, body, certified, has_pose)
 }

@@ -6,6 +6,7 @@ use opencode_kit::model::SessionInfo;
 use opencode_ui::dialog as dlg;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::touch_controls;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, El};
 
 use super::entry_row::{entry_row, file_parts};
@@ -30,7 +31,11 @@ pub(super) fn memo_row<H: SwitcherHost + 'static>(
     fulltext: &[FullTextRow],
 ) -> El {
     let hash = memo_hash(s, p, e, lit, q, sq, w, place, fulltext);
-    rune::memo(format!("palette-row-{}", e.key), hash, || entry_row(s, p, e, lit, q, sq, w, fulltext).position_in_set(place.0, place.1))
+    // `rune::memo` assigns its ID as the root element's key, so reuse `sw-*` to match
+    // `switcher-input`'s `active_descendant` and `scroll_into_view_in` lookups.
+    with_prefixed_key("sw-", e.key.as_str(), |key| {
+        rune::memo(key, hash, || entry_row(s, p, e, lit, q, sq, w, fulltext).position_in_set(place.0, place.1))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -67,12 +72,26 @@ fn memo_hash(
         (Action::RemoteSession { server, id }, _) => Some((server, id, sw.remotes.iter().find(|r| r.server == *server))),
         _ => None,
     };
-    if let Action::Project { server, .. } = &e.action {
-        s.avatar_memo_version().hash(&mut v);
-        if let Some(proj) = project_of(s, server, &e.project) {
-            (&proj.name, &proj.directory, &proj.icon.color, proj.icon.source(&proj.id)).hash(&mut v);
+    match &e.action {
+        Action::Project { server, id, .. } => {
+            (crate::scope::picking(s) && crate::scope::is_checked(s, server, id)).hash(&mut v);
+            s.avatar_memo_version().hash(&mut v);
+            if let Some(proj) = project_of(s, server, &e.project) {
+                (&proj.name, &proj.directory, &proj.icon.color, proj.icon.source(&proj.id)).hash(&mut v);
+            }
         }
+        Action::AllProjects => {
+            (crate::scope::picking(s) && sw.filter.is_none()).hash(&mut v);
+        }
+        Action::NewSession { server, .. } => {
+            s.avatar_memo_version().hash(&mut v);
+            if let Some(proj) = project_of(s, server, &e.project) {
+                (&proj.name, &proj.directory, &proj.icon.color, proj.icon.source(&proj.id)).hash(&mut v);
+            }
+        }
+        _ => {}
     }
+    super::hides_session_description(s, e).hash(&mut v);
     if let Some((server, id, remote)) = session {
         let (marks, open) = match &e.action {
             Action::RemoteSession { server, .. } => (s.remote_session_marks(server, id, remote.and_then(|r| r.session(id))), false),

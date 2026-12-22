@@ -86,7 +86,7 @@ fn assistant_texts(messages: &[Message]) -> impl Iterator<Item = &opencode_kit::
         _ => &[],
     })
     .filter_map(|part| match part {
-        Part::Text { text } if text.may_have_tick() => Some(text),
+        Part::Text { text } if text.may_have_inline_media() => Some(text),
         _ => None,
     })
 }
@@ -274,7 +274,7 @@ pub(crate) fn turn_media_stamp<S: crate::TimelineHost>(
     media_cfg: u64,
     detail: Detail,
 ) -> u64 {
-    let last_text = crate::timeline::parts::last_reply_text(&t.messages[idx]).filter(|p| p.may_have_tick() || s.reply_index(&t.session).is_some()).map_or(std::borrow::Cow::Borrowed(""), opencode_kit::model::ProseText::as_cow);
+    let last_text = crate::timeline::parts::last_reply_text(&t.messages[idx]).filter(|p| p.may_have_inline_media() || s.reply_index(&t.session).is_some()).map_or(std::borrow::Cow::Borrowed(""), opencode_kit::model::ProseText::as_cow);
     let cfg = Config::read(true, s.knobs());
     let paths = gallery_for_turn(turn_id(t, idx), &t.messages[turn_range(t, idx)], &last_text, &cfg, detail, s.reply_index(&t.session))
         .map(|g| g.paths);

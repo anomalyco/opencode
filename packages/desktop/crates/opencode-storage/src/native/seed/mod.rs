@@ -11,7 +11,7 @@
 //! 1. **Zero writes to Official Desktop's folder:** `drafts.sqlite` is read `immutable` in place
 //!    when quiet, overlaid in memory via `image` when WAL-active, or copied into an isolated
 //!    scratch dir inside OUR profile (rejecting active rollback journals and oversized files).
-//!    Renderer `Local Storage/leveldb` is read into an in-memory `MemEnv` without touching `LOCK`.
+//!    Renderer `Local Storage/leveldb` is read into memory without touching `LOCK`.
 //!    Legacy `*.dat` files are read-only and never deleted.
 //! 2. **Strict channel isolation:** [`snapshot::pick_dir`] uses deterministic channel priority
 //!    from `dirs::official()`. A present-but-unreadable preferred source fails and retries rather
@@ -34,6 +34,7 @@
 mod commit;
 mod drafts;
 mod image;
+mod json;
 mod legacy;
 mod leveldb;
 mod merge;
@@ -48,7 +49,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use opencode_servers::tabs::Tab;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use crate::WindowFrame;
 
@@ -345,7 +346,7 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
     if let Some(def_url) = native_settings["defaultServerUrl"].as_str().and_then(strip_url_userinfo) {
         let norm = def_url.trim_end_matches('/');
         if globals.imported_server_urls.contains(norm) {
-            push_budgeted(&mut global_rows, &mut global_budget, 2048, "opencode.settings".into(), "defaultServerUrl".into(), json!(def_url).to_string(), &mut notes);
+            push_budgeted(&mut global_rows, &mut global_budget, 2048, "opencode.settings".into(), "defaultServerUrl".into(), Value::String(def_url).to_string(), &mut notes);
         }
     }
 
@@ -380,7 +381,7 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
         window_ids.push(id.to_owned());
     }
     if !window_ids.is_empty() {
-        push_budgeted(&mut window_rows, &mut window_budget, 16 * 1024, "opencode.settings".into(), "windowIds".into(), json!(&window_ids).to_string(), &mut notes);
+        push_budgeted(&mut window_rows, &mut window_budget, 16 * 1024, "opencode.settings".into(), "windowIds".into(), json::str_array(&window_ids).to_string(), &mut notes);
     }
     if let Some(snap_json) = globals.list_snapshot {
         // Window-linked: committed only when `import_windows` is true.

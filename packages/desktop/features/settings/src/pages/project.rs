@@ -23,6 +23,7 @@ use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
 use crate::{input_lift, list, setting};
 
+pub(crate) use avatar::read_icon_patch;
 pub use menu::{options, options_with};
 
 /// A project page's tab (`SettingsProjectTab`).
@@ -246,7 +247,7 @@ fn general<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project) -
         server_link_face(p, super::servers::inventory::selected(s).name)
             .on_press(|s: &mut H, tx: &mut Tx| super::open_page(s, Page::Servers, tx))
     });
-    let name_input = rune_kit::TextInput::new(&st.name)
+    let mut name_builder = rune_kit::TextInput::new(&st.name)
         .placeholder(folder)
         .label(t!("project.settings.name.title"))
         // `.project-settings-name { width: min(280px, 100%); }` inside `width: auto`
@@ -257,9 +258,16 @@ fn general<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project) -
         .height(28.0)
         .selection_style(p.field_selection)
         .invalid(name_failed)
-        .on_edit(|s: &mut H| &mut s.settings_pages_mut().project.name)
+        .on_edit(|s: &mut H| &mut s.settings_pages_mut().project.name);
+    if name_failed {
+        name_builder = name_builder.description(t!("common.requestFailed"));
+    }
+    let mut name_input = name_builder
         .build(&kit(p))
         .key("settings-project-name-input");
+    if name_failed {
+        name_input = name_input.described_by("project-settings-save-failed");
+    }
     let name_field = col().items_end().gap(6.0).child(name_input).children(name_failed.then(|| save_failed::<H>(p, Field::Name)));
     build_project_page(
         s,
@@ -530,7 +538,7 @@ fn save(s: &mut dyn SettingsHost, field: Field, _tx: &mut Tx) {
     patch(s, server, &x.id, field, body);
 }
 
-fn patch(s: &mut dyn SettingsHost, server: ServerKey, id: &str, field: Field, body: Value) {
+fn patch_request(s: &mut dyn SettingsHost, server: ServerKey, id: &str, field: Field, request: SettingsRequest) {
     let clear_failed = {
         let st = &s.settings_pages().project;
         st.server.as_ref() == Some(&server) && st.project_id == id && st.failed.contains(&field)
@@ -538,10 +546,12 @@ fn patch(s: &mut dyn SettingsHost, server: ServerKey, id: &str, field: Field, bo
     if clear_failed {
         s.settings_pages_mut().project.failed.retain(|f| *f != field);
     }
-    s.spawn_job(SettingsJob::ForServer {
-        server: server.clone(),
-        request: SettingsRequest::PatchProject { server, id: id.to_owned(), field, body },
-    });
+    s.spawn_job(SettingsJob::ForServer { server, request });
+}
+
+fn patch(s: &mut dyn SettingsHost, server: ServerKey, id: &str, field: Field, body: Value) {
+    let request = SettingsRequest::PatchProject { server: server.clone(), id: id.to_owned(), field, body };
+    patch_request(s, server, id, field, request);
 }
 
 /// Opens Settings on project `dir`'s own General page (Edit project).

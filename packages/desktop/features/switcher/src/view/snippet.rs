@@ -1,5 +1,7 @@
 //! A palette row's line of context: which full text row a session shows, and how the line draws.
 
+use std::collections::HashMap;
+
 use opencode_i18n::t;
 use opencode_search::fulltext::{Kind as FullTextKind, Snippet};
 use opencode_ui::palette::Pal;
@@ -8,7 +10,7 @@ use rune::{Direction, El, Span, row, text};
 
 use super::META;
 use crate::FullTextRow;
-use crate::entries::{Action, Entry};
+use crate::entries::{Action, Entry, contains_fold};
 
 /// A session only its messages matched: its title's line, and under it the line of context, each
 /// 16 tall and 2 apart, with 7 above and below.
@@ -16,32 +18,51 @@ pub(super) const SNIPPET_H: f32 = SNIPPET_PAD + LINE_H + SNIPPET_GAP + LINE_H + 
 pub(super) const SNIPPET_PAD: f32 = 7.0;
 pub(super) const SNIPPET_GAP: f32 = 2.0;
 pub(super) const LINE_H: f32 = 16.0;
-/// Precomputed query folding for [`snippet`], constructed once per dialog or section pass
-/// (`None` when full-text is empty or the query is blank).
-pub(super) struct SnippetQuery {
+/// Precomputed query folding and session index for [`snippet`], constructed once per dialog or
+/// section pass (`None` when full-text is empty or the query is blank).
+pub(super) struct SnippetQuery<'a> {
     fold: opencode_search::SearchFold,
     folded: String,
+    by_session: HashMap<&'a str, usize>,
 }
 
-impl SnippetQuery {
-    pub(super) fn new(q: &str, fulltext: &[FullTextRow]) -> Option<Self> {
+impl<'a> SnippetQuery<'a> {
+    pub(super) fn new(q: &str, fulltext: &'a [FullTextRow]) -> Option<Self> {
         let trimmed = q.trim();
         if fulltext.is_empty() || trimmed.is_empty() {
             return None;
         }
         let fold = opencode_search::SearchFold::for_query(trimmed);
         let folded = fold.fold(trimmed);
-        Some(Self { fold, folded })
+        let mut by_session = HashMap::with_capacity(fulltext.len());
+        for (idx, item) in fulltext.iter().enumerate() {
+            // Preserve `Iterator::find`'s first-match semantics on duplicate session IDs.
+            by_session.entry(item.session.as_str()).or_insert(idx);
+        }
+        Some(Self { fold, folded, by_session })
+    }
+
+    fn title_contains(&self, title: &str) -> bool {
+        if self.folded.is_empty() {
+            return true;
+        }
+        if title.is_ascii() {
+            // `SearchFold::fold` reduces ASCII input to `to_ascii_lowercase()` regardless of flags,
+            // so a non-ASCII folded needle can never match and an ASCII needle needs no allocation.
+            return self.folded.is_ascii() && contains_fold(title, &self.folded);
+        }
+        self.fold.fold(title).contains(&self.folded)
     }
 }
 
 /// The full text row a session's palette row shows under its title: when its messages matched
 /// and its title doesn't hold the query.
-pub(super) fn snippet<'a>(e: &Entry, sq: Option<&SnippetQuery>, fulltext: &'a [FullTextRow]) -> Option<&'a FullTextRow> {
+pub(super) fn snippet<'a>(e: &Entry, sq: Option<&SnippetQuery<'_>>, fulltext: &'a [FullTextRow]) -> Option<&'a FullTextRow> {
     let sq = sq?;
     let Action::Session(id) = &e.action else { return None };
-    let found = fulltext.iter().find(|r| r.session == *id)?;
-    (!sq.fold.fold(&e.title).contains(&sq.folded)).then_some(found)
+    let &idx = sq.by_session.get(id.as_str())?;
+    let found = fulltext.get(idx).filter(|r| r.session == *id)?;
+    (!sq.title_contains(&e.title)).then_some(found)
 }
 
 /// A full text row's line of context (`UI_SMALL`, `text-faint`): what matched in the accent, an

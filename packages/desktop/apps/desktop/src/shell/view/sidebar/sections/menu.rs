@@ -8,7 +8,10 @@ use crate::popup::{self, Item, Menu};
 use crate::session_menu::{self, Line};
 use crate::tabs::sections as sec;
 use opencode_i18n::{plural, t};
+use super::super::project_head;
+use opencode_kit::model::SharedStr;
 use rune::{PointerPress, PopupAnchor};
+use rune_kit::shell::TabItemStatus;
 
 /// `Bind::GroupTabs` (⌘G by default), as the menus show it.
 fn group_keys() -> Vec<String> {
@@ -49,18 +52,18 @@ fn batch(s: &mut App, uids: Vec<String>, at: PopupAnchor, tx: &mut Tx) {
     }
     menu = menu.separator().item(Item::new("sec:close", t!("rune.sections.close", count = n)));
     if sessions > 0 {
-        menu = menu
-            .submenu("sec:hide", t!("rune.navigation.rowAction.hide"), crate::shell::navigation::hide_menu(t!("rune.navigation.rowAction.hide"), false))
-            .item(Item::new("sec:delete", t!("rune.sections.delete", count = sessions)).danger(true));
+        menu = menu.item(Item::new("sec:delete", t!("rune.sections.delete", count = sessions)).danger(true));
     }
     menu = menu.separator().item(Item::new("sec:clear", t!("rune.sections.clearSelection")));
     tx.instant();
     let again = at.clone();
     popup::open(s, menu, at, tx, move |s: &mut App, picked, tx| {
         tx.instant();
+        let before = (*s.route).clone();
         if let Some(id) = picked {
             run(s, &uids, id, again, tx);
         }
+        crate::shell::navigation::archive::animate_unless_switched(s, &before, tx);
     });
 }
 
@@ -68,12 +71,8 @@ fn single(s: &mut App, uid: &str, at: PopupAnchor, tx: &mut Tx) {
     session_menu::hydrate(s);
     let Some(t) = s.tab(uid).cloned() else { return };
     let target = crate::view::tab_strip::target(s, &t);
-    let mut lines = session_menu::lines(s, &target);
-    // The session's own menu has no Hide on a tab; in the sidebar it's one press away.
-    if !t.is_draft() && matches!(lines.last(), Some(Line::Item(i)) if i.id == "delete") {
-        let hide = crate::shell::navigation::hide_menu(t!("rune.navigation.rowAction.hide"), false);
-        lines.insert(lines.len() - 2, Line::Sub { id: "hide".into(), title: t!("rune.navigation.rowAction.hide").into(), menu: hide });
-    }
+    // No Hide here: Manual lists open tabs, and a hidden session's tab would stay open.
+    let lines = session_menu::open_lines(s, &target);
     if lines.is_empty() {
         return;
     }
@@ -83,13 +82,11 @@ fn single(s: &mut App, uid: &str, at: PopupAnchor, tx: &mut Tx) {
     popup::open(s, session_menu::menu(&lines), at, tx, move |s: &mut App, picked, tx| {
         s.kernel.slots.get_mut(&session_menu::MENUS).on = None;
         tx.instant();
-        match picked {
-            Some(hide) if hide.starts_with("hide:") => {
-                crate::shell::navigation::apply_hide(s, &target.server, &target.id, 0, hide, tx);
-            }
-            Some(id) => session_menu::run(s, &target, id, tx),
-            None => {}
+        let before = (*s.route).clone();
+        if let Some(id) = picked {
+            session_menu::run(s, &target, id, tx);
         }
+        crate::shell::navigation::archive::animate_unless_switched(s, &before, tx);
     });
 }
 
@@ -99,7 +96,7 @@ pub(crate) fn tab_menu_lines(s: &App, uid: &str) -> Vec<Line> {
     if !sec::on(s) || s.tab(uid).is_none() {
         return Vec::new();
     }
-    vec![Line::Sub { id: "sec:add".into(), title: t!("rune.sections.addTo").into(), menu: add_to(s, uid, group_keys()) }]
+    vec![Line::Sub { id: "sec:add".into(), title: t!("rune.sections.addTo").into(), enabled: true, menu: add_to(s, uid, group_keys()) }]
 }
 
 /// Add to section ▸ for `uid`: a new section (`keys` beside it), every section (its own
@@ -163,7 +160,6 @@ fn run(s: &mut App, uids: &[String], id: &str, at: PopupAnchor, tx: &mut Tx) {
         "sec:new" => sec::create(s, uids, tx),
         "sec:out" => sec::ungroup(s, uids),
         "sec:close" => sec::close_tabs(s, uids, tx),
-        hide if hide.starts_with("hide:") => sec::hide(s, uids, hide, tx),
         "sec:delete" => confirm_delete(s, uids.to_vec(), at, tx),
         "sec:clear" => sec::clear_selection(s),
         _ => {
@@ -234,4 +230,38 @@ pub(super) fn header(s: &mut App, id: &str, at: PopupAnchor, tx: &mut Tx) {
             _ => {}
         }
     });
+}
+
+/// A right-click on project group `id`'s header (Manual's Group by Project): the project's menu
+/// over the group's open tabs (`project_head`), its Close all in place of Recent's Hide all.
+pub(super) fn project_group(s: &mut App, id: &str, at: PopupAnchor, tx: &mut Tx) {
+    let g = sec::grouping(s);
+    let Some((_, name)) = g.groups.iter().find(|(gid, _)| gid == id) else { return };
+    let name = name.clone();
+    let collapsed = g.folded.iter().any(|f| f == id);
+    let tabs: Vec<usize> = s.tabs.iter().enumerate().filter(|(_, t)| g.group_of(&t.uid()) == id).map(|(i, _)| i).collect();
+    let uids: Vec<String> = tabs.iter().filter_map(|&i| s.tabs.get(i)).map(crate::tabs::Tab::uid).collect();
+    let unread = tabs
+        .iter()
+        .filter_map(|&i| s.tabs.get(i))
+        .filter(|t| !t.is_draft() && matches!(crate::view::tab_strip::status(s, t), Some(TabItemStatus::Unread | TabItemStatus::Failed)))
+        .map(|t| (t.server.clone(), SharedStr::from(t.id.as_str())))
+        .collect();
+    let section = sec::Section { id: id.to_owned(), name: name.clone(), collapsed, members: uids.clone() };
+    let project = super::header::group_project(s, &section, &tabs);
+    let (server, place) = match super::header::group_place(s, &section, &tabs, project) {
+        Some((server, place)) => (server, Some(place)),
+        None => (crate::servers::runtime::active(s).clone(), None),
+    };
+    let fold_id = id.to_owned();
+    let group = project_head::Group {
+        server,
+        name,
+        place,
+        unread,
+        clear: project_head::Clear::Close(uids),
+        collapsed,
+        fold: std::rc::Rc::new(move |s: &mut App, tx: &mut Tx| sec::toggle(s, &fold_id, tx)),
+    };
+    project_head::open_menu(s, group, at, tx);
 }

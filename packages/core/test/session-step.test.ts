@@ -136,9 +136,7 @@ for (const fixture of [
       expect(Exit.isSuccess(result)).toBe(fixture.finish === "stop")
       expect(executions).toBe(fixture.lastStep ? 0 : 1)
       if (Exit.isSuccess(result))
-        expect(result.value).toEqual(
-          SessionStep.Outcome.Completed({ needsContinuation: !fixture.lastStep, cache: { started: 0, ttl: undefined } }),
-        )
+        expect(result.value).toEqual(SessionStep.Outcome.Completed({ needsContinuation: !fixture.lastStep }))
       expect(yield* llm.requests()).toHaveLength(1)
       expect(captures).toBe(2)
       const [message] = yield* SessionHistory.withParts(
@@ -721,17 +719,36 @@ const failTools = (locationClosed: boolean, ...errors: SessionModelRequest.Execu
     return { exit, stops, data: message?.data }
   })
 
+it.live("reports the cause even when its text also appears in the command", () =>
+  Effect.gen(function* () {
+    const { data } = yield* failTools(
+      false,
+      new Tool.Error({ message: "Unable to execute command: echo denied", error: new Error("denied") }),
+    )
+    expect(data).toMatchObject({
+      content: [{ type: "tool", state: { status: "error", error: { message: "denied" } } }],
+    })
+  }),
+)
+
 it.live("cuts a failed tool's message to the tool output limits", () =>
   Effect.gen(function* () {
     const lines = Array.from({ length: 2_400 }, (_, index) => `line ${index + 1}`)
-    const { data } = yield* failTools(false, new Tool.Error({ message: lines.join("\n") }))
+    const { data } = yield* failTools(
+      false,
+      new Tool.Error({ message: "Command failed", error: new Error(lines.join("\n")) }),
+    )
     expect(data).toMatchObject({
       content: [
         {
           type: "tool",
           state: {
             status: "error",
-            error: { message: expect.stringContaining("\nline 2000\n[showing lines 1-2000 of 2400;") },
+            error: {
+              message: expect.stringMatching(
+                /\nline 1000\n\n\[lines 1001-1400 of 2400 cut \(.+\); full output saved to .+\]\n\nline 1401\n[\s\S]+\nline 2400$/,
+              ),
+            },
           },
         },
       ],
@@ -903,4 +920,93 @@ for (const finish of ["stop", "content-filter"] as const) {
         expect((message?.data as { cost?: number } | undefined)?.cost).toBeCloseTo(0.01884, 10)
       }),
   )
+
 }
+
+it.effect("returns Outcome.EmptyResponse for a stop response without visible text or tool calls", () =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    const llm = yield* TestLLM.Test
+    const sessionID = Session.ID.create()
+    const steps = yield* SessionStep.make.pipe(
+      Effect.provide(
+        Layer.mock(Snapshot.Service)({
+          capture: () => Effect.succeed(undefined),
+          files: () => Effect.succeed([]),
+        }),
+      ),
+    )
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+      .run()
+    yield* db
+      .insert(SessionTable)
+      .values({
+        id: sessionID,
+        project_id: Project.ID.global,
+        slug: "step",
+        directory: "/project",
+        version: "test",
+      })
+      .run()
+    const model = SessionRunnerModel.resolved(
+      languageModel({
+        id: "test-model",
+        provider: "test",
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
+      {
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        limit: { context: 100_000, output: 1_000 },
+        cost: [],
+      },
+    )
+
+    const runAttempt = (events: readonly StreamEvent[]) =>
+      Effect.gen(function* () {
+        yield* llm.push(events)
+        return yield* steps.attempt({
+          isLocationClosed: () => false,
+          sessionID,
+          assistantMessageID: SessionMessage.ID.create(),
+          agent: Agent.defaultID,
+          model,
+          prepared: {
+            retry: () => Effect.void,
+            request: ai.request({ model: model.model, prompt: "hello" }),
+            options: {},
+            executeTool: () => Effect.die("no tools"),
+          },
+          retry: () => Effect.succeed({ retry: false }),
+          recoverContinuation: true,
+          recoverOverflow: Effect.succeed(false),
+          recoverSignature: Effect.succeed(false),
+        })
+      })
+
+    expect(
+      yield* runAttempt(
+        TestLLM.stop(
+          StreamEvent.reasoningStart({ id: "r" }),
+          StreamEvent.reasoningDelta({ id: "r", text: "thinking" }),
+          StreamEvent.reasoningEnd({ id: "r" }),
+        ),
+      ),
+    ).toMatchObject({ _tag: "EmptyResponse" })
+
+    expect(
+      yield* runAttempt(
+        TestLLM.stop(
+          StreamEvent.toolCall({ id: "hosted-1", name: "web_search", input: { query: "q" }, providerExecuted: true }),
+          StreamEvent.toolResult({
+            id: "hosted-1",
+            name: "web_search",
+            providerExecuted: true,
+            result: { type: "json", value: [] },
+          }),
+        ),
+      ),
+    ).toMatchObject({ _tag: "Completed", needsContinuation: false })
+  }),
+)

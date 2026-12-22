@@ -1,12 +1,156 @@
 //! Drive mention searches and apply the replies from the active server.
 
+use std::cell::Cell;
+
+use opencode_kit::async_task::AsyncLatest;
 use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
+use opencode_search::case_fold::LowerQuery;
 use opencode_search::query::percent_encode;
-use rune::Tx;
+use rune::{Tx, WakeKey, Waker};
 
 use crate::list::upsert_sessions;
 use crate::{Mentions, MentionsHost, search, wire};
+
+/// Unique even ASCII `WakeKey` (`b"mntn_srb"`, LSB `0`) for `@` mention search debounce and timeout wakes.
+const MENTIONS_SEARCH_WAKE_KEY: WakeKey = WakeKey::new(0x6d6e_746e_5f73_7262);
+
+/// Explicit gate tracking whether an [`AsyncLatest`] slot may still be running or holding an
+/// untaken reply so idle polls skip `Mutex` locks without dropping completions.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum FetchGate {
+    #[default]
+    Idle,
+    InFlight,
+}
+
+enum FetchGateEvent {
+    Armed,
+    Settled,
+    Cancelled,
+}
+
+fn step_fetch_gate(state: &mut FetchGate, event: FetchGateEvent) {
+    *state = match event {
+        FetchGateEvent::Armed => FetchGate::InFlight,
+        FetchGateEvent::Settled | FetchGateEvent::Cancelled => FetchGate::Idle,
+    };
+}
+
+/// [`AsyncLatest`] paired with a UI-thread [`FetchGate`] so idle checks and polls avoid locking
+/// the inner slot mutex when no request is in flight or waiting to be taken.
+pub(crate) struct FetchSlot<T: Send + 'static> {
+    latest: AsyncLatest<T>,
+    gate: Cell<FetchGate>,
+    /// Earliest deadline currently armed on the window clock (`Cell` avoids adding fields to `Mentions`).
+    armed_wake: Cell<Option<f64>>,
+}
+
+impl<T: Send + 'static> Default for FetchSlot<T> {
+    fn default() -> Self {
+        Self {
+            latest: AsyncLatest::default(),
+            gate: Cell::new(FetchGate::Idle),
+            armed_wake: Cell::new(None),
+        }
+    }
+}
+
+impl<T: Send + 'static> FetchSlot<T> {
+    fn step(&self, event: FetchGateEvent) {
+        let mut gate = self.gate.get();
+        step_fetch_gate(&mut gate, event);
+        self.gate.set(gate);
+    }
+
+    pub(crate) fn has_wake(&self) -> bool {
+        self.armed_wake.get().is_some()
+    }
+
+    pub(crate) fn disarm_wake(&self, key: WakeKey, tx: &mut Tx) {
+        if self.armed_wake.take().is_some() {
+            tx.cancel_wake(key);
+        }
+    }
+
+    pub(crate) fn sync_wake(&self, key: WakeKey, due: Option<f64>, tx: &mut Tx) {
+        let clock = tx.clock();
+        if clock.is_finite()
+            && let Some(at) = due.filter(|d| d.is_finite())
+        {
+            if self.armed_wake.get().is_some_and(|prev| prev > clock && prev.to_bits() == at.to_bits()) {
+                return;
+            }
+            self.armed_wake.set(Some(at));
+            tx.wake_at_key(key, at);
+            return;
+        }
+        self.disarm_wake(key, tx);
+    }
+
+    pub(crate) fn set_waker(&self, waker: Waker) {
+        self.latest.set_waker(waker);
+    }
+
+    /// True when a request was started and has neither been cancelled nor observed settled and
+    /// drained via [`Self::take`]. Zero locks.
+    pub(crate) fn is_armed(&self) -> bool {
+        self.gate.get() == FetchGate::InFlight
+    }
+
+    /// True when the underlying [`AsyncLatest`] is still waiting or running; returns `false`
+    /// without locking when [`Self::is_armed`] is `false`.
+    pub(crate) fn is_pending(&self) -> bool {
+        self.is_armed() && self.latest.is_pending()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn request<K, F, Fut>(&self, input: K, work: F)
+    where
+        K: Send + 'static,
+        F: FnOnce(K) -> Fut + Send + 'static,
+        Fut: Future<Output = T> + Send + 'static,
+    {
+        self.step(FetchGateEvent::Armed);
+        self.latest.request(input, work);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn request<K, F, Fut>(&self, input: K, work: F)
+    where
+        K: Send + 'static,
+        F: FnOnce(K) -> Fut + 'static,
+        Fut: Future<Output = T> + 'static,
+    {
+        self.step(FetchGateEvent::Armed);
+        self.latest.request(input, work);
+    }
+
+    pub(crate) fn cancel(&self) {
+        if self.is_armed() {
+            self.latest.cancel();
+            self.step(FetchGateEvent::Cancelled);
+        }
+    }
+
+    pub(crate) fn take(&self) -> Option<T> {
+        if !self.is_armed() {
+            return None;
+        }
+        if let Some(value) = self.latest.take() {
+            self.step(FetchGateEvent::Settled);
+            return Some(value);
+        }
+        if !self.latest.is_pending() {
+            // Re-check `take()` after `!is_pending()` so a worker landing between the two locks
+            // is never left unconsumed while the gate flips back to `Idle`.
+            let value = self.latest.take();
+            self.step(FetchGateEvent::Settled);
+            return value;
+        }
+        None
+    }
+}
 
 /// The open list's searches follow its query (`context.changed`, `context.closed`), and the
 /// directory's catalog is read once it opens.
@@ -19,9 +163,12 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
             && m.search_server.is_none()
             && m.search_directory.is_none()
         {
+            m.files_fetch.disarm_wake(MENTIONS_SEARCH_WAKE_KEY, tx);
             return;
         }
-        host.mentions_mut().close_search();
+        let m = host.mentions_mut();
+        m.close_search();
+        m.files_fetch.disarm_wake(MENTIONS_SEARCH_WAKE_KEY, tx);
         return;
     };
     let now = tx.clock();
@@ -57,7 +204,7 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
             search::Event::Changed { query: &query, root, files: live, sessions: live, literal: false, now },
         )
     };
-    run_search(host, effects, tx);
+    run_search(host, &mut effects.into_iter(), tx);
     let Some(server) = host.live_server() else { return };
     // Only retry a `Catalog::Failed` read for the same directory when the `@` popover just opened,
     // never on every keystroke while it stays open. Check all matching peer aliases so equivalent
@@ -161,13 +308,13 @@ pub(crate) fn parse_session_id_word(text: &str) -> Option<&str> {
     None
 }
 
-fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = search::Effect>, tx: &mut Tx) {
+#[inline(never)]
+fn run_search(host: &mut dyn MentionsHost, effects: &mut dyn Iterator<Item = search::Effect>, tx: &mut Tx) {
     let Some(server) = host.live_server() else {
         let (mut drop_files, mut drop_sessions) = (false, false);
-        let mut wakes = Vec::new();
         for effect in effects {
             match effect {
-                search::Effect::WakeAt(due) => wakes.push(due),
+                search::Effect::WakeAt(_) => {}
                 search::Effect::SearchFiles { .. } => drop_files = true,
                 search::Effect::SearchSessions { .. } => drop_sessions = true,
             }
@@ -177,13 +324,10 @@ fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = sea
             if drop_files { m.files_fetch.cancel(); }
             if drop_sessions { m.sessions_fetch.cancel(); }
             search::step(&mut m.seq, &mut m.search, search::Event::Cancelled { files: drop_files, sessions: drop_sessions });
-            if let Some(due) = m.search.next_due() {
-                tx.wake_at(due);
-            }
+            m.files_fetch.sync_wake(MENTIONS_SEARCH_WAKE_KEY, m.search.next_due(), tx);
         } else {
-            for due in wakes {
-                tx.wake_at(due);
-            }
+            let m = host.mentions();
+            m.files_fetch.sync_wake(MENTIONS_SEARCH_WAKE_KEY, m.search.next_due(), tx);
         }
         return;
     };
@@ -191,7 +335,7 @@ fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = sea
     let directory = host.active_directory();
     for effect in effects {
         match effect {
-            search::Effect::WakeAt(due) => tx.wake_at(due),
+            search::Effect::WakeAt(_) => {}
             search::Effect::SearchFiles { attempt, query, root } => {
                 let (server, server_key, directory) = (server.clone(), server_key.clone(), directory.clone());
                 match root {
@@ -241,38 +385,67 @@ fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = sea
             }
         }
     }
+    let m = host.mentions();
+    m.files_fetch.sync_wake(MENTIONS_SEARCH_WAKE_KEY, m.search.next_due(), tx);
 }
 
 /// Takes in what the searches answered and the timers that came due; the open list's rows
 /// land with this frame, without fading in or sliding.
 pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
+    // Fast-return with zero mutex locks, clock reads, or `ServerKey` `Arc` clones when no search
+    // is open, every fetch slot is idle, the fixture path index is not building, and no live `@`
+    // query needs a deferred catalog read.
+    let (search_open, any_fetch, fixture_building, has_wake) = {
+        let m = host.mentions();
+        (
+            !matches!(m.search, search::Search::Closed),
+            m.catalog_fetch.is_armed() || m.files_fetch.is_armed() || m.sessions_fetch.is_armed(),
+            m.fixture_paths.borrow().is_building(),
+            m.files_fetch.has_wake(),
+        )
+    };
+    if !search_open
+        && !any_fetch
+        && !fixture_building
+        && (host.mention_query().is_none() || !host.is_live())
+    {
+        if has_wake {
+            host.mentions().files_fetch.disarm_wake(MENTIONS_SEARCH_WAKE_KEY, tx);
+        }
+        return false;
+    }
     let now = tx.clock();
-    let live = host.is_live();
-    let active_server = host.server_key();
-    // Every poll comes here: what arrived is taken without writing, and the mentions are
-    // written only when something did or the search came due.
-    let (catalog, files, sessions, due, indexed, search_open) = {
+    // What arrived is taken without writing, and the mentions are written only when something did
+    // or the search came due.
+    let (catalog, files, sessions, due, indexed) = {
         let m = host.mentions();
         (
             m.catalog_fetch.take(),
             m.files_fetch.take(),
             m.sessions_fetch.take(),
-            m.search.next_due().is_some_and(|due| now + 1e-9 >= due),
-            m.fixture_paths.borrow_mut().poll(),
-            !matches!(m.search, search::Search::Closed),
+            search_open && m.search.next_due().is_some_and(|due| now + 1e-9 >= due),
+            fixture_building && m.fixture_paths.borrow_mut().poll(),
         )
     };
     if catalog.is_none() && files.is_none() && sessions.is_none() && !due {
         if indexed {
             host.mentions_mut().invalidate_cache();
         }
+        let live = host.is_live();
         if !search_open && !live {
+            if has_wake {
+                host.mentions().files_fetch.disarm_wake(MENTIONS_SEARCH_WAKE_KEY, tx);
+            }
             return indexed;
         }
         let has_query = host.mention_query().is_some();
         if !search_open && !has_query {
+            if has_wake {
+                host.mentions().files_fetch.disarm_wake(MENTIONS_SEARCH_WAKE_KEY, tx);
+            }
             return indexed;
         }
+        let active_server = host.server_key();
         let active_directory = host.active_directory();
         let scope_stale = search_open && {
             let m = host.mentions();
@@ -287,8 +460,12 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
             sync_search(host, tx);
             return true;
         }
+        let m = host.mentions();
+        m.files_fetch.sync_wake(MENTIONS_SEARCH_WAKE_KEY, m.search.next_due(), tx);
         return indexed;
     }
+    let live = host.is_live();
+    let active_server = host.server_key();
     let has_query = host.mention_query().is_some();
     let active_directory = host.active_directory();
     let (search_scope_matches, catalog_is_active, catalog_matches_search, files_match, sessions_match) = {
@@ -321,6 +498,8 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
         if indexed {
             host.mentions_mut().invalidate_cache();
         }
+        let m = host.mentions();
+        m.files_fetch.sync_wake(MENTIONS_SEARCH_WAKE_KEY, m.search.next_due(), tx);
         return indexed;
     }
     let catalog_aliases: Vec<ServerKey> = catalog.as_ref().map_or_else(Vec::new, |(srv, ..)| {
@@ -449,7 +628,7 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
     if needs_close && has_query {
         sync_search(host, tx);
     } else {
-        run_search(host, effects, tx);
+        run_search(host, &mut effects.into_iter(), tx);
     }
     if changed && has_query {
         host.refresh_suggestions(tx);
@@ -578,14 +757,14 @@ async fn list_reference_entries(
         };
     }
 
-    let needle = leaf.to_lowercase();
+    let needle = LowerQuery::new(leaf);
     let mut paths = Vec::new();
     for (raw, is_dir) in entries {
         let abs = resolve_listed_path(directory, &raw, windows);
         let Some((name, rel)) = direct_reference_child(&abs, &current_dir, reference_path, windows) else {
             continue;
         };
-        if !needle.is_empty() && !name.to_lowercase().contains(&needle) {
+        if !needle.matches(name) {
             continue;
         }
         let mut path = rel.to_owned();

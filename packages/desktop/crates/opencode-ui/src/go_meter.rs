@@ -11,6 +11,7 @@ use crate::focus::FocusExt as _;
 use crate::palette::Pal;
 use crate::popover::{self as pop, MENU};
 use crate::style::{UI, moment};
+use crate::virtual_key::with_u64_key;
 
 /// One OpenCode Go allowance window (`UsageLimitsGo` window).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -228,6 +229,7 @@ pub fn trigger<S: 'static>(
     trigger_shell(p, key, go, now_ms, open).on_press(on_press)
 }
 
+#[inline(never)]
 fn trigger_shell(p: &Pal, key: &'static str, go: &GoUsage, now_ms: i64, open: bool) -> El {
     let rows = go_rows(go);
     let status = go_meter(go);
@@ -280,7 +282,7 @@ fn bars(p: &Pal, rolling: GoWindow, weekly: GoWindow) -> El {
     let rolling_fill = if rolling.limited { p.v2.danger.fg } else { p.v2.bg_inverse };
     let weekly_fill = if weekly.limited { p.v2.danger.fg } else { p.v2.bg_inverse };
     let dashes = row().key("rolling").h(DASH_H).gap(2.0).children((0..DASHES).map(|i| {
-        el().key(format!("d-{i}")).size(2.0, DASH_H).fill(if i < filled { rolling_fill } else { p.q.layer4 })
+        with_u64_key("d-", i as u64, |k| el().key(k)).size(2.0, DASH_H).fill(if i < filled { rolling_fill } else { p.q.layer4 })
     }));
     let week = el().key("weekly").size(BAR_W, 2.0).fill(p.q.layer4).child(
         el().key("fill").size(weekly_w, 2.0).fill(weekly_fill),
@@ -322,6 +324,7 @@ pub fn popover<S: 'static>(
         .child(body)
 }
 
+#[inline(never)]
 fn popover_rows_body(p: &Pal, go: &GoUsage, now_ms: i64) -> El {
     let rows = go_rows(go);
     let mut body = col().key("go-meter-body").w_full().py(MENU.inset);

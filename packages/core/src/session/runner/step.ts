@@ -20,7 +20,7 @@ import { createStreamEventPublisher } from "./publish-stream-event.js"
 import { SessionRunnerRetry } from "./retry.js"
 
 export type Outcome = Data.TaggedEnum<{
-  Completed: { readonly needsContinuation: boolean; readonly cache?: { started: number; ttl?: string } }
+  Completed: { readonly needsContinuation: boolean }
   Retry: {
     readonly error: SessionError.Error
     readonly decision: SessionRunnerRetry.Decision
@@ -31,6 +31,7 @@ export type Outcome = Data.TaggedEnum<{
   TrimMedia: {}
   RequireSignature: {}
   OutputLimit: { readonly needsContinuation: boolean }
+  EmptyResponse: {}
 }>
 export const Outcome = Data.taggedEnum<Outcome>()
 
@@ -164,23 +165,12 @@ export const make = Effect.gen(function* () {
                   if (input.endsTurnTool !== undefined && event.name === input.endsTurnTool) endsTurn = true
                   return publisher.toolExecution(event.id, event.name, outcome)
                 }),
-                // A failed tool's message reaches the model like its output does, so it gets the same limits.
                 Effect.catchTag("Tool.Error", (error) =>
-                  toolOutput.truncate({ content: [{ type: "text", text: error.message }] }).pipe(
-                    Effect.flatMap((bounded) =>
-                      publisher.failTool(
-                        event.id,
-                        {
-                          ...toSessionError(error),
-                          message: bounded.content
-                            .flatMap((item) => (item.type === "text" ? [item.text] : []))
-                            .join("\n"),
-                        },
-                        error.metadata,
-                      ),
-                    ),
-                    Effect.asVoid,
-                  ),
+                  Effect.gen(function* () {
+                    const failure = toSessionError(error)
+                    const message = yield* ToolOutput.truncateText(toolOutput, failure.message)
+                    yield* publisher.failTool(event.id, { ...failure, message }, error.metadata)
+                  }),
                 ),
               ),
             ).pipe(Effect.forkScoped),
@@ -430,10 +420,8 @@ export const make = Effect.gen(function* () {
         if (record.failure) return yield* new StepFailedError({ error: record.failure })
         const needsContinuation = !endsTurn && !input.lastStep && record.needsContinuation
         if (record.finish?.finish === "length") return Outcome.OutputLimit({ needsContinuation })
-        return Outcome.Completed({
-          needsContinuation,
-          cache: { started, ttl: SessionUsage.cacheTTL(record.finish?.usage, metadataKey) },
-        })
+        if (record.finish?.finish === "stop" && !record.hasVisibleOutput) return Outcome.EmptyResponse()
+        return Outcome.Completed({ needsContinuation })
       }),
     )
   }, Effect.scoped)

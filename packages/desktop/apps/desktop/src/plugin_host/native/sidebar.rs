@@ -15,6 +15,7 @@ use std::cell::Cell;
 use rustc_hash::FxHashMap;
 
 use opencode_i18n::t;
+use opencode_ui::virtual_key::with_stack_key_parts;
 use rune::{Align, Cursor, Drag, El, KeyEvent, Phase, PointerPress, PopupAnchor, Tx, col, el, row};
 use rune_kit::headless::split_drag::{
     self, DragDirection, SplitDragConfig, SplitDragEffect, SplitDragEffects, SplitDragEvent,
@@ -458,11 +459,20 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             // The resize handle lies over the edge, above the content beside it.
             if opened {
                 let resize_inputs = (w.to_bits(), min.to_bits(), max.to_bits(), at);
-                let ck = custom_key.clone();
-                body = body.child(rune::memo(format!("{id}-sidebar-resize"), resize_inputs, || handle(w, min, max, at, ck.clone())));
+                body = body.child(with_stack_key_parts(
+                    &[id.as_str(), "-sidebar-resize"],
+                    |k| {
+                        rune::memo(k, resize_inputs, || {
+                            handle(w, min, max, at, custom_key.clone())
+                        })
+                    },
+                ));
             }
         }
-        let toggle_key = crate::plugin_host::icons::intern(&format!("{id}-tree-toggle"));
+        let toggle_key = with_stack_key_parts(
+            &[id.as_str(), "-tree-toggle"],
+            crate::plugin_host::icons::intern,
+        );
         col()
             .key(format!("{id}-panel"))
             .w_full()

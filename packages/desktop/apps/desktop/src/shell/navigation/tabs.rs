@@ -30,12 +30,12 @@ pub fn visible_uids(s: &App) -> Vec<String> {
 /// Side tabs: the pinned area, then the open tabs in their sections.
 pub fn vertical(s: &App, p: &Pal) -> El {
     let pinned = pinned_area::vertical(s, p, false);
-    let empty = crate::tabs::sections::shown(s).is_empty()
-        && pins::visible_items(s).is_empty()
+    let empty = pinned.is_none()
+        && !s.tabs.iter().any(|t| s.tab_in_strip(t) && !pins::holds(s, t))
         && !(s.live() && crate::launch::waiting(s));
     let lead = if empty {
         let note = row().key("nav-tabs-empty").w_full().py(24.0).center().child(text(t!("navigation.empty.title")).font(EMPTY_TEXT).color(p.faint));
-        Some(col().key("nav-tabs-lead").w_full().children(pinned).child(note))
+        Some(col().key("nav-tabs-lead").w_full().child(note))
     } else {
         pinned
     };

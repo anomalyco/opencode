@@ -2,22 +2,16 @@
 
 use std::collections::HashSet;
 
-use indexmap::IndexMap;
-
 use opencode_api::generated::SessionInfo;
 use opencode_store::State;
 
-use super::{Family, Glyph, Names, marker};
+use super::{Family, Glyph, Names};
 use crate::prelude::*;
 
 /// A popup row's identity, which the selection, folds and arming follow across rebuilds.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Key {
     Session(SessionID),
-    Script {
-        parent: SessionID,
-        run: String,
-    },
     Shell(String),
     Job(String),
     /// A terminal, or the `+ New terminal` row.
@@ -37,22 +31,28 @@ pub(super) enum Tone {
 pub(super) struct Row {
     pub key: Option<Key>,
     pub depth: usize,
-    /// `Some(open)` when the row has children to fold.
+    /// `Some(open)` when the row has children to fold. The indent shows them; folded, the badge counts them.
     pub fold: Option<bool>,
     pub glyph: Option<Glyph>,
+    /// A job's kind (`Script`, `Image`, `Video`), shown padded on the left while the Jobs tab mixes kinds.
+    pub kind: Option<&'static str>,
     pub title: String,
+    /// Inline detail right after the title (an image job's model), muted and truncated with it.
+    pub detail: Option<String>,
+    /// Live progress text (percent, message, or phase), shown muted before the elapsed clock.
+    pub progress: Option<String>,
     /// The model and variant, shown muted on the right where the row is wide.
     pub model: Option<String>,
     /// A live clock's start, in milliseconds; the badge counts from it.
     pub clock: Option<f64>,
     /// Shown while a filter flattens the tree.
     pub parent: Option<String>,
+    /// Formatted session spend (`$0.45`), shown before the badge when positive (muted, or focused foreground).
+    pub cost: Option<String>,
     pub badge: String,
     pub tone: Tone,
     /// The viewed session or the shown terminal: the subtle `▪` the model picker gives its current item.
     pub current: bool,
-    /// Sessions a stop of this row stops: itself, or a script's agents.
-    pub stops: Vec<SessionID>,
     /// Sessions working below it, which the stop takes along.
     pub below: usize,
     /// It works itself, whatever its glyph says: an ask shows over the work it interrupts.
@@ -79,7 +79,6 @@ pub(super) enum Show {
 /// How the tree is drawn: what is folded, what shows, the filter, and the catalog's model names.
 pub(super) struct Tree<'a> {
     pub folded: &'a HashSet<Key>,
-    pub unfolded: &'a HashSet<Key>,
     pub show: Show,
     pub filter: Option<&'a str>,
     pub names: &'a Names,
@@ -104,10 +103,8 @@ struct Facts {
     attention: Option<Glyph>,
     /// Itself or any session below failed.
     failed: bool,
-    /// Sessions working below it.
+    /// Sessions working below it, at any depth (`N agents`).
     below: usize,
-    /// Direct children active themselves or below (`N working`).
-    children: usize,
     /// When it or anything below last settled or changed, for the newest-first failed view.
     recent: f64,
 }
@@ -162,7 +159,7 @@ pub(super) fn build(state: &State, session: &SessionID, tree: &Tree<'_>) -> Buil
                 let parent = info.parent_id.as_ref().and_then(|parent| state.session(parent));
                 rows.push(Row {
                     parent: parent.filter(|parent| parent.parent_id.is_some()).map(super::title),
-                    ..session_row(info, facts, 0, None, id == session.as_str(), tree.names)
+                    ..session_row(info, facts, state.cost(id), 0, None, id == session.as_str(), tree.names)
                 });
             }
         }
@@ -171,7 +168,7 @@ pub(super) fn build(state: &State, session: &SessionID, tree: &Tree<'_>) -> Buil
     let viewing: HashSet<&str> = std::iter::once(session.as_str())
         .chain(super::ancestors(state, session).into_iter().map(|info| info.id.as_str()))
         .collect();
-    let cx = Level { family: &family, facts: &facts, session, viewing: &viewing, tree };
+    let cx = Level { state, family: &family, facts: &facts, session, viewing: &viewing, tree };
     level(&cx, family.root, 0, &mut rows, &mut HashSet::new());
     Built { rows, failed, working }
 }
@@ -196,7 +193,6 @@ fn fill<'a>(
         attention: own.attention().then_some(own),
         failed: own == Glyph::Failed,
         below: 0,
-        children: 0,
         recent: info.map_or(0.0, |info| info.time.idle.unwrap_or(info.time.updated)),
     };
     for child in family.children(id) {
@@ -205,7 +201,6 @@ fn fill<'a>(
         out.attention = strongest(out.attention, child.attention);
         out.failed |= child.failed;
         out.active |= child.active;
-        out.children += usize::from(child.active);
         out.recent = out.recent.max(child.recent);
     }
     out.active |= out.working || out.attention.is_some();
@@ -216,29 +211,32 @@ fn fill<'a>(
 fn session_row(
     info: &SessionInfo,
     facts: &Facts,
+    cost: f64,
     depth: usize,
     fold: Option<bool>,
     current: bool,
     names: &Names,
 ) -> Row {
-    // An ancestor shows the strongest ask in its subtree.
+    // An ancestor's glyph shows the strongest ask in its subtree; its badge, its own state and clock.
     let shown = facts.attention.unwrap_or(facts.glyph);
-    let (badge, tone, clock) = match shown {
-        Glyph::Permission if facts.glyph == Glyph::Permission => ("needs permission".to_owned(), Tone::Warning, None),
-        Glyph::Question if facts.glyph == Glyph::Question => ("has a question".to_owned(), Tone::Warning, None),
+    let (badge, tone, clock) = match facts.glyph {
+        Glyph::Permission => ("needs permission".to_owned(), Tone::Warning, None),
+        Glyph::Question => ("has a question".to_owned(), Tone::Warning, None),
         Glyph::Failed => ("failed".to_owned(), Tone::Error, None),
-        _ if facts.children > 0 => (format!("⠋ {} working", facts.children), Tone::Muted, None),
         Glyph::Working => (String::new(), Tone::Muted, Some(super::started(info))),
         Glyph::Idle => ("idle".to_owned(), Tone::Muted, None),
         Glyph::Interrupted => ("stopped".to_owned(), Tone::Muted, None),
-        _ => (super::clock(super::worked(info) as f64), Tone::Muted, None),
+        Glyph::Done => (super::clock(super::worked(info) as f64), Tone::Muted, None),
     };
     Row {
         key: Some(Key::Session(info.id.clone())),
         depth,
         fold,
         glyph: Some(shown),
+        kind: None,
         title: super::title(info),
+        detail: None,
+        progress: None,
         // The model's display name, and its variant as the prompt shows it, apart: `GPT 6 Astra · medium`.
         model: info.model.as_ref().map(|model| {
             let key = (model.provider_id.to_string(), model.id.clone());
@@ -250,16 +248,17 @@ fn session_row(
         }),
         clock,
         parent: None,
+        cost: (cost.is_finite() && cost > 0.0).then(|| crate::plugins::sidebar_context::money(cost)),
         badge,
         tone,
         current,
-        stops: vec![info.id.clone()],
         below: facts.below,
         working: facts.working,
     }
 }
 
 struct Level<'a, 'b> {
+    state: &'b State,
     family: &'b Family<'a>,
     facts: &'b HashMap<&'a str, Facts>,
     session: &'b SessionID,
@@ -287,19 +286,22 @@ impl<'a> Level<'a, '_> {
     fn unfolds(&self, info: &SessionInfo) -> bool {
         self.family.children(info.id.as_str()).iter().any(|child| self.shown(child))
     }
-}
 
-enum Item<'a> {
-    Session(&'a SessionInfo),
-    Script { run: String, members: Vec<&'a SessionInfo> },
-}
-
-impl<'a> Item<'a> {
-    fn members(&self) -> &[&'a SessionInfo] {
-        match self {
-            Item::Session(info) => std::slice::from_ref(info),
-            Item::Script { members, .. } => members,
+    /// Total shown descendants hidden beneath `id`, guarding against `parentID` cycles.
+    fn hidden_descendants(&self, id: &'a str) -> usize {
+        let mut visited: HashSet<&'a str> = HashSet::from([id]);
+        let mut stack: Vec<&'a str> = vec![id];
+        let mut count = 0;
+        while let Some(current) = stack.pop() {
+            for child in self.family.children(current) {
+                let child_id = child.id.as_str();
+                if visited.insert(child_id) && self.shown(child) {
+                    count += 1;
+                    stack.push(child_id);
+                }
+            }
         }
+        count
     }
 }
 
@@ -307,99 +309,34 @@ fn level<'a>(cx: &Level<'a, '_>, parent: &'a str, depth: usize, rows: &mut Vec<R
     if !seen.insert(parent) {
         return;
     }
-    // Code Mode children of one run fold under one script row. Workers and older children name no run and stay rows of
-    // their own, so unrelated scripts never merge or stop together.
-    let mut items: Vec<Item<'a>> = Vec::new();
-    // In the order the runs first appear, so runs started at once keep their places between rebuilds.
-    let mut runs: IndexMap<String, Vec<&'a SessionInfo>> = IndexMap::new();
-    for child in cx.family.children(parent) {
-        match marker(child).and_then(|marker| marker.run) {
-            Some(run) => runs.entry(run).or_default().push(child),
-            None => items.push(Item::Session(child)),
+    let mut children: Vec<(&'a SessionInfo, Facts)> = cx
+        .family
+        .children(parent)
+        .iter()
+        .filter(|info| cx.shown(info))
+        .filter_map(|info| Some((*info, cx.fact(info)?)))
+        .collect();
+    children.sort_by_cached_key(|(info, facts)| match cx.tree.show {
+        // Newest first.
+        Show::Failed => (false, false, -(facts.recent as i64)),
+        _ => order(info.time.created, facts.active, facts.attention.is_some(), facts.recent),
+    });
+    for (info, facts) in children {
+        let id = info.id.as_str();
+        let fold = cx.unfolds(info).then(|| !cx.tree.folded.contains(&Key::Session(info.id.clone())));
+        let mut row =
+            session_row(info, &facts, cx.state.cost(&info.id), depth, fold, info.id == *cx.session, cx.tree.names);
+        // A folded branch counts what it hides, unless it asks itself: the agents working in it, else its rows.
+        if fold == Some(false) && !facts.glyph.attention() {
+            let hidden = match facts.below {
+                0 => cx.hidden_descendants(id),
+                below => below,
+            };
+            (row.badge, row.tone, row.clock) = (super::agents(hidden), Tone::Muted, None);
         }
-    }
-    for (run, members) in runs {
-        match members.as_slice() {
-            [single] => items.push(Item::Session(single)),
-            _ => items.push(Item::Script { run, members }),
-        }
-    }
-    // A script's members sort as the level's items do, so an asking worker in a large batch leads it.
-    let rank = |members: &[&SessionInfo]| {
-        let facts: Vec<Facts> = members.iter().filter_map(|info| cx.fact(info)).collect();
-        let recent = facts.iter().map(|facts| facts.recent).fold(0.0, f64::max);
-        if cx.tree.show == Show::Failed {
-            // Newest first.
-            return (false, false, -(recent as i64));
-        }
-        let created = members.iter().map(|info| info.time.created).fold(f64::MAX, f64::min);
-        let asking = facts.iter().any(|facts| facts.attention.is_some());
-        order(created, facts.iter().any(|facts| facts.active), asking, recent)
-    };
-    items.sort_by_cached_key(|item| rank(item.members()));
-    let session = |info: &'a SessionInfo, depth: usize, rows: &mut Vec<Row>, seen: &mut HashSet<&'a str>| {
-        let Some(facts) = cx.fact(info) else { return };
-        let key = Key::Session(info.id.clone());
-        let fold = cx.unfolds(info).then(|| !cx.tree.folded.contains(&key));
-        rows.push(session_row(info, &facts, depth, fold, info.id == *cx.session, cx.tree.names));
+        rows.push(row);
         if fold == Some(true) {
-            level(cx, info.id.as_str(), depth + 1, rows, seen);
-        }
-    };
-    for item in items {
-        match item {
-            Item::Session(info) => {
-                if cx.shown(info) {
-                    session(info, depth, rows, seen);
-                }
-            }
-            Item::Script { run, mut members } => {
-                if !members.iter().any(|info| cx.shown(info)) {
-                    continue;
-                }
-                let key = Key::Script { parent: SessionID(parent.to_owned()), run };
-                let inside = members.iter().any(|info| cx.viewing.contains(info.id.as_str()));
-                let open = (inside || cx.tree.unfolded.contains(&key) || cx.tree.show == Show::Failed)
-                    && !cx.tree.folded.contains(&key);
-                let facts: Vec<Facts> = members.iter().filter_map(|info| cx.fact(info)).collect();
-                let active = facts.iter().filter(|facts| facts.active).count();
-                let failed = facts.iter().filter(|facts| facts.failed).count();
-                let attention = facts.iter().fold(None, |found, facts| strongest(found, facts.attention));
-                let glyph = attention.unwrap_or(match (active, failed) {
-                    (1.., _) => Glyph::Working,
-                    (0, 1..) => Glyph::Failed,
-                    _ => Glyph::Done,
-                });
-                let (badge, tone) = match glyph {
-                    Glyph::Permission => ("needs permission".to_owned(), Tone::Warning),
-                    Glyph::Question => ("has a question".to_owned(), Tone::Warning),
-                    Glyph::Working => (format!("⠋ {active}/{}", members.len()), Tone::Muted),
-                    Glyph::Failed => (format!("{failed} failed"), Tone::Error),
-                    _ => (format!("{} agents", members.len()), Tone::Muted),
-                };
-                let noun = if members.len() == 1 { "agent" } else { "agents" };
-                let marked =
-                    if failed > 0 && glyph != Glyph::Failed { format!(" ({failed} ✕)") } else { String::new() };
-                rows.push(Row {
-                    key: Some(key),
-                    depth,
-                    fold: Some(open),
-                    glyph: Some(glyph),
-                    title: format!("</> Script · {} {noun}{marked}", members.len()),
-                    badge,
-                    tone,
-                    stops: members.iter().map(|info| info.id.clone()).collect(),
-                    below: facts.iter().map(|facts| facts.below).sum(),
-                    working: facts.iter().any(|facts| facts.working),
-                    ..Row::default()
-                });
-                if open {
-                    members.sort_by_cached_key(|info| (rank(std::slice::from_ref(info)), info.id.as_str()));
-                    for info in members.into_iter().filter(|info| cx.shown(info)) {
-                        session(info, depth + 1, rows, seen);
-                    }
-                }
-            }
+            level(cx, id, depth + 1, rows, seen);
         }
     }
 }

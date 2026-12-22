@@ -2,6 +2,7 @@
 //! and flex width distribution (`tabs.css:501`).
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -52,7 +53,7 @@ struct MeasureEntry {
 
 struct MeasureCache {
     font_epoch: u64,
-    entries: Vec<MeasureEntry>,
+    entries: VecDeque<MeasureEntry>,
     /// Locale- and scale-keyed natural width for the `"New tab"` pill.
     new_tab: Option<(u32, &'static str, f32)>,
 }
@@ -61,7 +62,7 @@ thread_local! {
     static MEASURE_CACHE: RefCell<MeasureCache> = const {
         RefCell::new(MeasureCache {
             font_epoch: 0,
-            entries: Vec::new(),
+            entries: VecDeque::new(),
             new_tab: None,
         })
     };
@@ -119,16 +120,18 @@ fn cached_advance(text: &str, style_tag: StyleTag, style: TextStyle) -> f32 {
         }) {
             let advance = cache.entries[idx].advance;
             let len = cache.entries.len();
-            if idx + 1 < len {
-                cache.entries[idx..].rotate_left(1);
+            if idx + 1 < len
+                && let Some(item) = cache.entries.remove(idx)
+            {
+                cache.entries.push_back(item);
             }
             return advance;
         }
         let advance = rune::text::measure(text, &[], style, None).0;
         if cache.entries.len() >= CACHE_CAP {
-            cache.entries.remove(0);
+            cache.entries.pop_front();
         }
-        cache.entries.push(MeasureEntry {
+        cache.entries.push_back(MeasureEntry {
             style_tag,
             scale_bits,
             text_hash,

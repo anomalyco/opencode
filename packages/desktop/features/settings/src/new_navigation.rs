@@ -34,14 +34,17 @@ named_enum! {
 }
 
 impl GroupBy {
-    /// The Group by choices the sidebar offers: status, or no grouping.
+    /// The Group by choices the sidebar offers: status, project, or no grouping.
     pub fn for_servers(_servers: usize) -> Vec<Self> {
-        vec![Self::None, Self::Status]
+        vec![Self::None, Self::Status, Self::Project]
     }
 
-    /// Grouping the list uses: only Status groups; any other saved choice reads as None.
+    /// Grouping the list uses: Status and Project group; any other saved choice reads as None.
     pub fn effective(self, _servers: usize) -> Self {
-        if self == Self::Status { Self::Status } else { Self::None }
+        match self {
+            Self::Status | Self::Project => self,
+            Self::None | Self::Server | Self::Date => Self::None,
+        }
     }
 }
 
@@ -67,6 +70,19 @@ named_enum! {
         MarkRead => "markRead", "navigation.rowAction.markRead",
         HideUntilReply => "hideUntilReply", "rune.navigation.rowAction.hide",
     } optional
+}
+
+named_enum! {
+    /// What the Hide quick action does: ask each time, or always the one picked (`hide:<name>`).
+    HideAction {
+        Ask => "ask", "rune.navigation.hide.ask",
+        Hour => "1h", "rune.navigation.hide.1h",
+        FourHours => "4h", "rune.navigation.hide.4h",
+        Day => "1d", "rune.navigation.hide.1d",
+        Week => "1w", "rune.navigation.hide.1w",
+        Reply => "reply", "rune.navigation.hide.reply",
+        Forever => "forever", "rune.navigation.hide.forever",
+    } default Ask
 }
 
 /// A saved row action: Archive, since replaced by Hide, becomes Hide.
@@ -106,7 +122,10 @@ pub struct NavigationSettings {
     pub show_server: bool,
     /// Each row's first line shows how long ago the session last changed.
     pub show_time: bool,
+    /// A folded section's or group's header counts the sessions in it.
+    pub show_count: bool,
     pub row_actions: Vec<RowAction>,
+    pub hide_action: HideAction,
     /// Always off: the menu doesn't offer subagents, so a saved value is ignored.
     pub subagents: bool,
     /// Archived sessions and the running shelf are always off: the menu doesn't offer them.
@@ -127,7 +146,9 @@ impl Default for NavigationSettings {
             show_project: false,
             show_server: false,
             show_time: false,
+            show_count: true,
             row_actions: Vec::new(),
+            hide_action: HideAction::Ask,
             subagents: false,
             archived: false,
             running_at_bottom: false,
@@ -195,7 +216,9 @@ impl NavigationSettings {
             "showProject": self.show_project,
             "showServer": self.show_server,
             "showTime": self.show_time,
+            "showCount": self.show_count,
             "rowActions": actions,
+            "hideAction": self.hide_action.name(),
             "subagents": self.subagents,
         });
         if let Some(layout) = &self.row_layout {
@@ -226,8 +249,10 @@ impl NavigationSettings {
             show_project: v["showProject"].as_bool().unwrap_or(d.show_project),
             show_server: v["showServer"].as_bool().unwrap_or(d.show_server),
             show_time: v["showTime"].as_bool().unwrap_or(d.show_time),
+            show_count: v["showCount"].as_bool().unwrap_or(d.show_count),
             row_layout: RowLayout::from_json(&v["rowLayout"]),
             row_actions: actions,
+            hide_action: HideAction::parse(v["hideAction"].as_str()),
             subagents: false,
             archived: false,
             running_at_bottom: false,

@@ -20,9 +20,9 @@ use std::rc::Rc;
 
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popup::{Item, Menu, PopupHost, menu_button as ui_menu_button, open as ui_popup_open};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, Cursor, Drag, El, Icon, Phase, TextStyle, Tx, col, el, icon, row, text};
 use session_view::palette::{Elevate as _, Pal};
-use session_view::style::INSTANT;
 
 use super::machine::{Event, GripEvent};
 use super::{CommentMenuPick, LineComment, LineCommentsHost, Range, Spot, Surface, line_comment};
@@ -152,8 +152,7 @@ fn on_grip_drag(host: &mut dyn LineCommentsHost, spot: &Spot, height: f32, d: &D
 
 fn card_v2_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineComment) -> El {
     let tools = col().key("tools").h(25.33).child(menu_button(host, p, spot, c, false));
-    row()
-        .key(format!("line-comment-{}", c.id))
+    with_prefixed_key("line-comment-", &c.id, |k| row().key(k))
         .role("button")
         .label(c.comment.clone())
         .w_full()
@@ -166,7 +165,6 @@ fn card_v2_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineComm
         .elevate(p.raised)
         .focus_default(p)
         .hover(p.hover)
-        .hover_motion(INSTANT, INSTANT)
         .child(
             col()
                 .key("column")
@@ -208,8 +206,7 @@ fn menu_button(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineCommen
         .label(label)
         .focus_default(p)
         .hover(p.hover)
-        .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT);
+        .press(p.pressed);
     // `menu-v2` at its 160 floor, its end under the trigger's.
     let menu = Menu::new(label)
         .min_width(160.0)
@@ -236,8 +233,7 @@ fn card_v1_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineComm
         c.selection.label(),
         opencode_i18n::t!("ui.lineComment.label.suffix"),
     );
-    col()
-        .key(format!("line-comment-{}", c.id))
+    with_prefixed_key("line-comment-", &c.id, |k| col().key(k))
         .role("button")
         .label(c.comment.clone())
         .w_full()
@@ -248,7 +244,6 @@ fn card_v1_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineComm
         .box_shadow(Pal::ring_out(ring))
         .focus_default(p)
         .hover(p.hover)
-        .hover_motion(INSTANT, INSTANT)
         .child(
             row()
                 .key("head")

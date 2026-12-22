@@ -49,8 +49,8 @@ const MAX_DEFERRED_BYTES: usize = 1 << 20;
 const MAX_DEFERRED_BYTES: usize = 512 << 10;
 /// The copies, most recently written first (`[server, session]` pairs).
 const INDEX: (&str, &str) = ("rune.copies", "index");
-/// Replaceable keyed wake for deferred copy cooldowns and preview route settle (`"rst_copy"`).
-const COPIES_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7273_745f_636f_7079);
+/// Replaceable keyed wake for deferred copy cooldowns and preview route settle (`"rst_cpy0"`).
+const COPIES_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7273_745f_6370_7930);
 
 type CopyKey = (ServerKey, String);
 type PayloadSig = (usize, u64);
@@ -58,7 +58,7 @@ type PayloadSig = (usize, u64);
 type ArrivedCopy = (ServerKey, String, Vec<Message>, Option<PayloadSig>);
 #[cfg(target_arch = "wasm32")]
 type ArrivedCopy = (ServerKey, String, Option<Vec<u8>>);
-type EncodedCopy = (ServerKey, String, u64, Weak<()>, Vec<u8>);
+type EncodedCopy = (ServerKey, String, u64, Weak<()>, Vec<u8>, PayloadSig);
 
 fn copy_key(host: &dyn RestoreHost, server: &ServerKey, id: &str) -> CopyKey {
     (host.normalize_peer_key(server), id.to_owned())
@@ -514,9 +514,9 @@ fn consolidate_aliases(host: &mut dyn RestoreHost, only_id: Option<&str>) {
     if dropped { r.preview_poll_stamp.set(None); }
 }
 
-/// Encodes `messages` on a background worker thread and queues the compressed `v7` bytes for
+/// Encodes `messages` and its payload signature on a background worker thread, queuing them for
 /// [`flush_encoded`].
-pub(crate) fn queue_encode(host: &mut dyn RestoreHost, server: ServerKey, id: String, stamp: u64, messages: Vec<Message>) {
+pub(crate) fn queue_encode(host: &mut dyn RestoreHost, server: ServerKey, id: String, stamp: u64, messages: Arc<[Message]>) {
     consolidate_aliases(host, Some(&id));
     let server = host.normalize_peer_key(&server);
     let wake = host.waker();
@@ -530,11 +530,12 @@ pub(crate) fn queue_encode(host: &mut dyn RestoreHost, server: ServerKey, id: St
     host.run_background(Box::new(move || {
         rune::marks::mark("state.copy.encode");
         let bytes = encode(&messages);
+        let sig = crate::preview::payload_sig(server.as_str(), &bytes);
         rune::marks::mark("state.copy.encoded");
         encoded
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((server, id, stamp, weak, bytes));
+            .push((server, id, stamp, weak, bytes, sig));
         has_encoded.store(true, Ordering::Release);
         if let Some(w) = wake { w(); }
     }));
@@ -548,12 +549,13 @@ pub(crate) fn flush_encoded(host: &mut dyn RestoreHost, force: bool) {
     let ready = std::mem::take(
         &mut *host.restore().copies.encoded.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
     );
-    for (server, id, stamp, weak, bytes) in ready {
+    for (server, id, stamp, weak, bytes, sig) in ready {
         let Some(tok) = weak.upgrade() else { continue };
         consolidate_aliases(host, Some(&id));
         let entry = copy_key(host, &server, &id);
         if host.restore().copies.slots.get(&entry).is_some_and(|st| st.matches_token(&tok)) {
-            store_or_defer(host, &entry.0, &id, stamp, bytes, force);
+            let sig = (entry.0 == server).then_some(sig);
+            store_or_defer_with_sig(host, &entry.0, &id, stamp, bytes, sig, force);
         }
     }
 }
@@ -611,10 +613,14 @@ pub(crate) fn flush_due_deferred(
 /// its [`COPY_COOLDOWN_SECS`] cooldown has elapsed. Otherwise buffers the compressed bytes in
 /// `slots`, preserving the existing cooldown deadline and enforcing memory caps.
 pub(crate) fn store_or_defer(host: &mut dyn RestoreHost, server: &ServerKey, id: &str, stamp: u64, bytes: Vec<u8>, force: bool) {
+    store_or_defer_with_sig(host, server, id, stamp, bytes, None, force);
+}
+
+fn store_or_defer_with_sig(host: &mut dyn RestoreHost, server: &ServerKey, id: &str, stamp: u64, bytes: Vec<u8>, sig: Option<PayloadSig>, force: bool) {
     consolidate_aliases(host, Some(id));
     let entry = copy_key(host, server, id);
     let norm = entry.0.clone();
-    let sig = crate::preview::payload_sig(norm.as_str(), &bytes);
+    let sig = sig.filter(|_| *server == norm).unwrap_or_else(|| crate::preview::payload_sig(norm.as_str(), &bytes));
     let clock = host.clock();
     let is_shown = host
         .restore()

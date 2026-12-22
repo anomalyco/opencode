@@ -8,7 +8,9 @@ use rune_kit::diff::{DiffMode, Line, LineKind, LineRef, Side};
 
 use super::{BUCKETS, BandKind, MAX_TICKS, OverviewBand, OverviewTick, row_to_bucket, row_to_tick_bucket};
 use crate::diff::state::DiffDocState;
-use crate::notes::LineNotes;
+
+pub(super) type SavedCommentsVersion<'a> = &'a mut dyn FnMut(&str) -> u64;
+pub(super) type CommentedLines<'a> = &'a mut dyn FnMut(&str) -> Vec<(Side, u32)>;
 
 const BIT_ADD: u8 = 1;
 const BIT_DEL: u8 = 2;
@@ -69,14 +71,18 @@ fn visible_file_range(doc: &DiffDocState) -> Range<usize> {
     }
 }
 
-pub(super) fn compute_key<S>(s: &S, doc: &DiffDocState, notes: Option<&dyn LineNotes<S>>) -> OverviewKey {
-    let comments_rev = match notes {
-        Some(n) => {
+#[inline(never)]
+pub(super) fn compute_key(
+    doc: &DiffDocState,
+    saved_comments_version: Option<SavedCommentsVersion<'_>>,
+) -> OverviewKey {
+    let comments_rev = match saved_comments_version {
+        Some(version) => {
             let mut h = DefaultHasher::new();
             let files = doc.files();
             for f in visible_file_range(doc) {
                 if !doc.collapsed(f) {
-                    (f, n.saved_comments_version(s, files[f].path())).hash(&mut h);
+                    (f, version(files[f].path())).hash(&mut h);
                 }
             }
             h.finish()
@@ -147,10 +153,10 @@ impl ChangeRun {
     }
 }
 
-pub(super) fn build_index<S>(
-    s: &S,
+#[inline(never)]
+pub(super) fn build_index(
     doc: &DiffDocState,
-    notes: Option<&dyn LineNotes<S>>,
+    commented_lines: Option<CommentedLines<'_>>,
     key: OverviewKey,
 ) -> OverviewIndex {
     let total = doc.row_count();
@@ -236,12 +242,12 @@ pub(super) fn build_index<S>(
     bands.shrink_to_fit();
 
     let mut comment_slots = [u32::MAX; MAX_TICKS];
-    if let Some(n) = notes {
+    if let Some(lines) = commented_lines {
         for f in range.clone() {
             if doc.collapsed(f) {
                 continue;
             }
-            for (side, line) in n.commented_lines(s, files[f].path()) {
+            for (side, line) in lines(files[f].path()) {
                 if let Some(row) = doc.row_of_line(f, side, line) {
                     let tb = row_to_tick_bucket(row, total);
                     comment_slots[tb] = comment_slots[tb].min(row as u32);

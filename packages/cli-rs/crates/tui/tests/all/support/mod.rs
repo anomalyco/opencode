@@ -674,7 +674,12 @@ impl<H: std::ops::Deref<Target = Harness>> Mounted for H {
 
 fn switch_theme(harness: &impl Mounted, remount: bool) {
     let tui = harness.tui();
-    assert!(tui.theme.borrow_mut().set(SWITCHED));
+    {
+        let mut theme = tui.theme.borrow_mut();
+        assert!(theme.has(SWITCHED));
+        // Switch without persisting `cli.json`, so an async reload cannot wipe in-memory `Deps.config`.
+        theme.config_name(SWITCHED);
+    }
     tui.theme_changed();
     if remount {
         tui.navigate(Route::clone(&tui.route()));

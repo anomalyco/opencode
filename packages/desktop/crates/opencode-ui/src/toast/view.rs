@@ -7,15 +7,11 @@ use rune::{
     Anim, Color, Edge, El, Icon, Shadow, Spring, SpringPair, TextStyle, Transition, Tx, col, el,
     icon, row, spacer, text,
 };
-use rune_kit::{ToastEntry, ToastEvent};
-
-use super::state::{dismiss_id, stack_key, step};
+use super::state::{dismiss_id, sync_wake};
 use super::{
-    CONTENT_FADE, ComposerClearance, Entry, FADE, MOVE, STACK, Shown, ToastAction, ToastButton,
-    ToastHost,
+    CONTENT_FADE, ComposerClearance, Entry, FADE, MOVE, STACK, ToastAction, ToastButton, ToastHost,
 };
 
-const INSTANT: Anim = Anim::INSTANT;
 const TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
 const DESC: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 const PROGRESS_DESC: TextStyle = DESC.features("\"tnum\"");
@@ -23,6 +19,9 @@ const PROGRESS_DESC: TextStyle = DESC.features("\"tnum\"");
 // `packages/ui/src/feedback/toast/toast.css` keeps removal and stack movement animated.
 // Enter and leave from the lower edge; Rune reduces travel to a fade under Reduce Motion.
 fn presence_transition() -> Transition {
+    if crate::style::settled_software() {
+        return Transition::none();
+    }
     Transition::move_edge(Edge::Bottom)
         .combined(Transition::opacity())
         .springs(SpringPair {
@@ -53,10 +52,35 @@ fn stack_shell(w: f32) -> El {
         .tab_index(-1)
 }
 
+const STATUS_TOAST_PREFIX: &[u8] = b"status-toast-";
+const INLINE_TOAST_HEIGHTS: usize = 16;
+
+/// Formats `"status-toast-{id}"` or `"upload-toast"` into `buf` without heap allocation.
+/// `"status-toast-"` (13 bytes) plus at most 20 decimal digits for `u64` is 33 bytes (`<= 36`),
+/// preserving the full 64-bit id without narrowing to `usize` (32-bit on `wasm32`).
+fn format_toast_key(id: u64, is_status: bool, buf: &mut [u8; 36]) -> &str {
+    if !is_status {
+        return "upload-toast";
+    }
+    let mut n = id;
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let start = pos - STATUS_TOAST_PREFIX.len();
+    buf[start..pos].copy_from_slice(STATUS_TOAST_PREFIX);
+    std::str::from_utf8(&buf[start..]).unwrap_or("")
+}
+
 #[inline(never)]
 fn place_toast_card(
     card: El,
-    key: String,
+    key: &str,
     w: f32,
     order: i16,
     (lift, height, scale, visible, content): (f32, f32, f32, bool, bool),
@@ -70,6 +94,11 @@ fn place_toast_card(
     if !content {
         // Behind the front one, as tall as it (`--front-toast-height`).
         card = card.h(height).clip_soft(0.0);
+    }
+    if !content || !visible {
+        // Keep collapsed back-of-stack and overflow cards visually stacked while excluding their
+        // hidden content and controls from focus, hit-testing, and the accessibility tree.
+        card = card.inert().a11y_hidden();
     }
     let (pulse_scale, scale_motion) = pulse.unwrap_or((1.0, MOVE));
     card.offset(0.0, -lift)
@@ -106,25 +135,131 @@ fn finish_toast_stack(
     pinned.unmirrored().raise()
 }
 
-/// Match Electron's fixed bottom corner on desktop (`packages/ui/src/feedback/toast/toast.tsx`).
-/// At 600 pt or narrower the stack spans the window with 16 pt margins. Only there do we
-/// lift it above the composer so the full-width toast doesn't block Send.
-pub fn view<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
-    let entries = s.toast().stack.entries();
-    if entries.is_empty() {
+mod ops {
+    use crate::palette::Pal;
+    use rune::{Anim, El, Tx};
+    use rune_kit::ToastEvent;
+
+    use super::super::Shown;
+    use super::super::state::{stack_key, step};
+    use super::{ComposerClearance, MOVE, ToastHost, card, lookup_height};
+
+    pub(super) struct CardPlacement {
+        pub(super) lift: f32,
+        pub(super) height: f32,
+        pub(super) scale: f32,
+        pub(super) visible: bool,
+        pub(super) content: bool,
+    }
+
+    pub(super) trait ViewOps {
+        fn entry_count(&self) -> usize;
+        fn entry_meta(&self, index: usize) -> Option<(u64, bool)>;
+        fn viewport_width(&self) -> f32;
+        fn place(&self, id: u64, heights: &[(u64, f32)]) -> Option<CardPlacement>;
+        fn render_card(&self, p: &Pal, index: usize, content_shows: bool) -> Option<(El, bool)>;
+        fn pulse_of(&self, id: u64) -> Option<(f32, Anim)>;
+        fn composer_clearance(&self) -> ComposerClearance;
+        fn wire_key(&self, stack: El) -> El;
+        fn wire_hover(&self, stack: El) -> El;
+    }
+
+    const _: Option<&dyn ViewOps> = None;
+
+    impl<S: ToastHost> ViewOps for S {
+        fn entry_count(&self) -> usize {
+            self.toast().stack.entries().len()
+        }
+        fn entry_meta(&self, index: usize) -> Option<(u64, bool)> {
+            let e = self.toast().stack.entries().get(index)?;
+            Some((e.id, matches!(e.options, Shown::Status(_))))
+        }
+        fn viewport_width(&self) -> f32 {
+            ToastHost::viewport_width(self)
+        }
+        fn place(&self, id: u64, heights: &[(u64, f32)]) -> Option<CardPlacement> {
+            let at = self
+                .toast()
+                .stack
+                .place(id, |entry_id| lookup_height(heights, entry_id))?;
+            Some(CardPlacement {
+                lift: at.lift,
+                height: at.height,
+                scale: at.scale,
+                visible: at.visible,
+                content: at.content,
+            })
+        }
+        fn render_card(&self, p: &Pal, index: usize, content_shows: bool) -> Option<(El, bool)> {
+            let e = self.toast().stack.entries().get(index)?;
+            match &e.options {
+                Shown::Status(entry) => Some((card(self, p, entry, content_shows), true)),
+                Shown::Uploads => Some((ToastHost::uploads_card(self, p, content_shows)?, false)),
+            }
+        }
+        fn pulse_of(&self, id: u64) -> Option<(f32, Anim)> {
+            self.toast().pulse.of(id)
+        }
+        fn composer_clearance(&self) -> ComposerClearance {
+            ToastHost::composer_clearance(self)
+        }
+        fn wire_key(&self, stack: El) -> El {
+            stack.on_key(stack_key::<S>)
+        }
+        fn wire_hover(&self, stack: El) -> El {
+            stack.on_hover_change(on_stack_hover::<S>)
+        }
+    }
+
+    #[inline(never)]
+    fn on_stack_hover<S: ToastHost>(s: &mut S, inside: bool, tx: &mut Tx) {
+        let now = s.clock();
+        let event = if inside {
+            ToastEvent::PointerOver { now }
+        } else {
+            ToastEvent::PointerLeft { now }
+        };
+        let was = s.toast().stack.stack();
+        step(s, event, Some(tx));
+        if s.toast().stack.stack() != was {
+            // Every toast moves and resizes on Sonner's curve (`toast.css`).
+            tx.motion_curve(MOVE);
+        }
+    }
+}
+
+#[inline(never)]
+fn lookup_height(heights: &[(u64, f32)], id: u64) -> f32 {
+    heights
+        .iter()
+        .find_map(|&(entry_id, h)| (entry_id == id).then_some(h))
+        .unwrap_or(0.0)
+}
+
+#[inline(never)]
+fn view_ops(s: &dyn ops::ViewOps, p: &Pal) -> Option<El> {
+    let count = s.entry_count();
+    if count == 0 {
         return None;
     }
-    let key_of = |e: &ToastEntry<Shown<S::CustomAction>>| match e.options {
-        Shown::Status(_) => format!("status-toast-{}", e.id),
-        Shown::Uploads => "upload-toast".to_owned(),
+    let mut key_buf = [0u8; 36];
+    let mut inline_heights = [(0u64, 0.0f32); INLINE_TOAST_HEIGHTS];
+    let mut overflow_heights: Vec<(u64, f32)> = Vec::new();
+    let heights_mut: &mut [(u64, f32)] = if count <= INLINE_TOAST_HEIGHTS {
+        &mut inline_heights[..count]
+    } else {
+        overflow_heights.resize(count, (0, 0.0));
+        &mut overflow_heights
     };
-    let height = |id: u64| {
-        entries
-            .iter()
-            .find(|e| e.id == id)
-            .and_then(|e| rune::memo::layout_size(&key_of(e)))
-            .map_or(0.0, |[_, h]| h)
-    };
+    for (order, slot) in heights_mut.iter_mut().enumerate() {
+        let Some((id, is_status)) = s.entry_meta(order) else {
+            continue;
+        };
+        let h = rune::memo::layout_size(format_toast_key(id, is_status, &mut key_buf))
+            .map_or(0.0, |[_, h]| h);
+        *slot = (id, h);
+    }
+    let heights: &[(u64, f32)] = heights_mut;
     let width = s.viewport_width();
     let narrow = width > 0.0 && width <= 600.0;
     let w = if narrow {
@@ -133,19 +268,13 @@ pub fn view<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
         320.0
     };
     let mut reach = 0.0f32;
-    let mut stack = stack_shell(w).on_key(stack_key::<S>);
-    for (order, e) in entries.iter().enumerate() {
-        let Some(at) = s.toast().stack.place(e.id, height) else {
+    let mut stack = s.wire_key(stack_shell(w));
+    for (order, &(id, _)) in heights.iter().enumerate() {
+        let Some(at) = s.place(id, heights) else {
             continue;
         };
-        let card = match &e.options {
-            Shown::Status(entry) => card(s, p, entry, at.content),
-            Shown::Uploads => {
-                let Some(card) = s.uploads_card(p, at.content) else {
-                    continue;
-                };
-                card
-            }
+        let Some((card, is_status)) = s.render_card(p, order, at.content) else {
+            continue;
         };
         if at.visible {
             reach = reach.max(
@@ -159,27 +288,14 @@ pub fn view<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
         }
         stack = stack.child(place_toast_card(
             card,
-            key_of(e),
+            format_toast_key(id, is_status, &mut key_buf),
             w,
             order as i16,
             (at.lift, at.height, at.scale, at.visible, at.content),
-            s.toast().pulse.of(e.id),
+            s.pulse_of(id),
         ));
     }
-    let stack = stack.on_hover_change(|s: &mut S, inside, tx: &mut Tx| {
-        let now = s.clock();
-        let event = if inside {
-            ToastEvent::PointerOver { now }
-        } else {
-            ToastEvent::PointerLeft { now }
-        };
-        let was = s.toast().stack.stack();
-        step(s, event, Some(tx));
-        if s.toast().stack.stack() != was {
-            // Every toast moves and resizes on Sonner's curve (`toast.css`).
-            tx.motion_curve(MOVE);
-        }
-    });
+    let stack = s.wire_hover(stack);
     Some(finish_toast_stack(
         stack,
         narrow,
@@ -187,6 +303,23 @@ pub fn view<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
         reach,
         s.composer_clearance(),
     ))
+}
+
+/// Match Electron's fixed bottom corner on desktop (`packages/ui/src/feedback/toast/toast.tsx`).
+/// At 600 pt or narrower the stack spans the window with 16 pt margins. Only there do we
+/// lift it above the composer so the full-width toast doesn't block Send.
+pub fn view<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        view_ops(s, p)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    super::split::view(s, p)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn view_ready<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
+    view_ops(s, p)
 }
 
 fn rect_identity(r: [f32; 4]) -> [f32; 4] {
@@ -243,7 +376,6 @@ fn close_button_face(p: &Pal) -> El {
         .press(p.pressed)
         .focus_inset(p)
         .hover_group()
-        .hover_motion(INSTANT, INSTANT)
         // `icon-muted` at rest, `icon-base` under the pointer.
         .child(icon(&CLOSE, 16.0).color(p.icon_muted))
         .child(
@@ -405,6 +537,7 @@ fn card<S: ToastHost>(s: &S, p: &Pal, entry: &Entry<S::CustomAction>, content_sh
         dismiss_id(s, id);
         // `ToastOptions.onDismiss`: the person closed it.
         s.on_dismissed(id, tx);
+        sync_wake(s, tx);
         tx.animated();
     });
     let action_btn = entry
@@ -467,37 +600,46 @@ fn frame_base(p: &Pal, title: &str, body: El, progress: Option<f32>) -> El {
         .transition(Transition::none())
         .motion(Spring::NONE)
         .child(body)
-        .children(progress.map(|fraction| progress_bar(p, fraction)))
+        .children(progress.map(|fraction| progress_bar(p, title, fraction)))
 }
 
 /// The card's surface around `body`; each layout sets its own padding.
 fn frame<S: ToastHost>(p: &Pal, entry: &Entry<S::CustomAction>, body: El) -> El {
-    frame_base(p, &entry.title, body, entry.progress).on_press(|_: &mut S| {})
+    frame_base(p, &entry.title, body, entry.progress).on_background_press(|_: &mut S| {})
 }
 
 /// `rune_kit::Toast::progress`'s bar: 3 pt along the card's bottom edge, inside its rounded
 /// corners, on the kit's track. Filled in `icon-base`, the progress ring's ink
 /// (`ui.progressCircle`): the kit's active border barely shows on the dark toast.
 #[inline(never)]
-fn progress_bar(p: &Pal, fraction: f32) -> El {
+fn progress_bar(p: &Pal, title: &str, fraction: f32) -> El {
     let k = crate::palette::kit(p);
+    let clamped = if fraction.is_nan() || fraction <= 0.0 {
+        0.0
+    } else {
+        fraction.min(1.0)
+    };
+    let percent = (f64::from(clamped) * 100.0).round();
     let fill = el()
         .key("toast-progress-fill")
         .h_full()
-        .w_frac(fraction.clamp(0.0, 1.0))
+        .w_frac(clamped)
         .fill(p.icon)
         .a11y_hidden();
     let track = row()
         .key("toast-progress")
+        .role("progressbar")
+        .label(title.to_owned())
+        .range_value(percent, 0.0, 100.0)
+        .a11y_value(opencode_i18n::percent(f64::from(clamped)))
         .pin(Some(0.0), None, Some(0.0), Some(0.0))
         .h(3.0)
         .fill(k.c.surface_base)
-        .a11y_hidden()
         .child(fill);
     el().key("toast-progress-clip")
+        .role("none")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .clip_rounded(8.0)
-        .a11y_hidden()
         .child(track)
 }
 
@@ -520,7 +662,6 @@ fn toast_button_face(p: &Pal, key: String, label: String, secondary: bool) -> El
         .hover(p.hover)
         .press(p.pressed)
         .focus_inset(p)
-        .hover_motion(INSTANT, INSTANT)
         .child(text(label).font(TITLE).color(p.text))
 }
 
@@ -554,6 +695,7 @@ fn action_button<S: ToastHost>(
             }
             ToastAction::Custom(custom) => s.on_custom_action(id, custom, tx),
         }
+        sync_wake(s, tx);
     })
 }
 
@@ -573,6 +715,7 @@ fn extra_button<S: ToastHost>(
         move |s: &mut S, tx: &mut Tx| {
             let was = s.toast().stack.stack();
             s.on_custom_action(id, action.clone(), tx);
+            sync_wake(s, tx);
             if s.toast().stack.stack() != was {
                 tx.motion_curve(MOVE);
             }

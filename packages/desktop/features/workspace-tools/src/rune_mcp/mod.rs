@@ -4,7 +4,9 @@
 //! an actively busy open tab on the connected server (`name=rune`). Unopened sidebar projects and
 //! idle background tabs are intentionally excluded because holding a client MCP WebSocket for a
 //! directory boots its server location (plugins, file watchers, and configured stdio MCP servers)
-//! and its reconnect loop re-boots evicted idle locations. Multiple windows open on the same
+//! and its reconnect loop re-boots evicted idle locations. Departed folders remain warm for up to
+//! `RECENT_LEAVE_GRACE` (10 s, capped at `MAX_IDLE_GRACE_CONNECTIONS` = 2) while their server
+//! stays connected so quick tab switches reuse the live socket. Multiple windows open on the same
 //! folder share one [`ClientMcp`] connection through [`RuneMcpHub`], and every incoming
 //! `tools/call` is routed by `_meta["ai.opencode/sessionID"]` (and its parent chain) to the
 //! window and session tab showing it.
@@ -15,7 +17,7 @@ mod sync;
 pub mod tools;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -23,14 +25,15 @@ use std::time::Duration;
 
 use opencode_kit::client::Server;
 use opencode_kit::client_mcp::{
-    ClientMcp, ClientMcpOptions, McpCall, RECONNECT_MAX, RECONNECT_MIN, UNSUPPORTED_RETRY,
+    ClientMcp, ClientMcpOptions, McpCall, McpResult, RECONNECT_MAX, RECONNECT_MIN, UNSUPPORTED_RETRY,
 };
 use router::{RouterState, close_later};
 use opencode_kit::model::SessionInfo;
 use opencode_kit::path;
 use opencode_kit::servers::ServerKey;
+use rune::time::Instant;
 use rune::{Tx, Waker};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 pub use self::sync::sync_window;
 use self::sync::Registration;
@@ -82,7 +85,7 @@ static GLOBAL_HUB: OnceLock<Arc<RuneMcpHub>> = OnceLock::new();
 
 type EndpointKey = (String, u64);
 type FolderKey = (EndpointKey, String);
-type ParkedBusy = FxHashMap<ServerKey, BTreeMap<String, String>>;
+type ParkedBusy = HashMap<ServerKey, BTreeMap<String, String>>;
 
 fn global_hub() -> Arc<RuneMcpHub> {
     GLOBAL_HUB.get_or_init(RuneMcpHub::new).clone()
@@ -176,6 +179,7 @@ pub trait RuneMcpHost: opencode_kernel::AppEnv {
 pub struct RoutedCall {
     pub target_session: String,
     pub call: McpCall,
+    pub(super) folder: FolderKey,
 }
 
 /// What one window serves on one server. A window holds one for each server it has tabs on: the
@@ -189,22 +193,41 @@ struct WindowEntry {
     folders: BTreeMap<String, String>,
     routed_exact: Option<String>,
     routed_root: Option<String>,
-    open_roots: FxHashSet<String>,
+    open_roots: HashSet<String>,
     known_parents: parents::KnownParents,
     tx: Sender<RoutedCall>,
     waker: Waker,
 }
 
+/// Leave grace window keeping a recently departed folder's `client-mcp` WebSocket warm so quick
+/// tab switches across folders reuse the live socket instead of closing with HTTP `499`.
+const RECENT_LEAVE_GRACE: Duration = Duration::from_secs(10);
+
+/// Maximum number of departed folder connections kept warm in leave grace at once; when exceeded,
+/// the oldest `left_at` entries are evicted immediately.
+const MAX_IDLE_GRACE_CONNECTIONS: usize = 2;
+
+/// One open per-folder `ClientMcp` connection and its leave-grace timestamp (`None` while wanted).
+struct ConnectionEntry {
+    conn: ClientMcp,
+    was_suppressed: bool,
+    left_at: Option<Instant>,
+}
 struct HubInner {
     /// Per window, per server it has tabs on.
-    windows: FxHashMap<(u64, EndpointKey), WindowEntry>,
-    /// Open connections and whether `browser_*` tools were suppressed in the last pushed catalog.
-    connections: FxHashMap<FolderKey, (ClientMcp, bool)>,
+    windows: HashMap<(u64, EndpointKey), WindowEntry>,
+    /// Open connections (active or in leave grace) and their last pushed catalog suppression.
+    connections: HashMap<FolderKey, ConnectionEntry>,
+    /// Earliest `left_at + RECENT_LEAVE_GRACE` across connections currently in leave grace.
+    next_grace_due: Option<Instant>,
+    /// Registered window IDs currently resting (`App::on_rest`); idle grace connections are only
+    /// dropped on rest once every registered window is resting.
+    rested_windows: FxHashSet<u64>,
     /// Explicit lifecycle for the single shared `desktop-rune-mcp-router` service.
     router: RouterState,
     /// Per `(window_id, EndpointKey)` set of session IDs actively suppressing legacy `browser_*`
     /// calls because `experimental.browser` v4 is attached (or in short transient reconnect).
-    browser_rpc_attached: FxHashMap<(u64, EndpointKey), BTreeSet<String>>,
+    browser_rpc_attached: HashMap<(u64, EndpointKey), BTreeSet<String>>,
     /// `(provider_configured, tools::generation())` the open connections and `catalog` listed.
     tools_key: (bool, u64),
     /// Cached tool catalog (and lazy remote-filtered slice) for `tools_key`.
@@ -217,6 +240,10 @@ struct HubInner {
 /// Coordinates per-folder `rune` client MCP WebSockets across all open windows in the process.
 pub struct RuneMcpHub {
     inner: Mutex<HubInner>,
+    /// Lock-free mirror of `inner.next_grace_due.is_some()` so quiet ticks skip locking `inner`.
+    has_grace: AtomicBool,
+    /// Lock-free mirror of `!inner.rested_windows.is_empty()` so resume checks skip locking `inner`.
+    has_rested: AtomicBool,
 }
 
 impl RuneMcpHub {
@@ -227,16 +254,20 @@ impl RuneMcpHub {
     pub fn with_timings(reconnect_min: Duration, reconnect_max: Duration, unsupported_retry: Duration) -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(HubInner {
-                windows: FxHashMap::default(),
-                connections: FxHashMap::default(),
+                windows: HashMap::new(),
+                connections: HashMap::new(),
+                next_grace_due: None,
+                rested_windows: FxHashSet::default(),
                 router: RouterState::Stopped,
-                browser_rpc_attached: FxHashMap::default(),
+                browser_rpc_attached: HashMap::new(),
                 tools_key: tools::catalog_key(),
                 catalog: tools::LazyCatalog::default(),
                 reconnect_min,
                 reconnect_max,
                 unsupported_retry,
             }),
+            has_grace: AtomicBool::new(false),
+            has_rested: AtomicBool::new(false),
         })
     }
 
@@ -255,6 +286,23 @@ impl RuneMcpHub {
         } else {
             inner.browser_rpc_attached.insert((window_id, ep), sessions);
         }
+    }
+
+    /// Returns `true` only when `folder` has an open connection that is not in leave grace.
+    pub(super) fn is_connection_active(&self, folder: &FolderKey) -> bool {
+        let inner = lock(&self.inner);
+        inner.connections.get(folder).is_some_and(|entry| entry.left_at.is_none())
+    }
+
+    /// Revalidates immediately before UI-thread dispatch that `folder` is still actively attached
+    /// (not in leave grace) and still wanted by `window_id`.
+    fn is_folder_active_for_window(&self, window_id: u64, folder: &FolderKey) -> bool {
+        let inner = lock(&self.inner);
+        inner.connections.get(folder).is_some_and(|entry| entry.left_at.is_none())
+            && inner
+                .windows
+                .get(&(window_id, folder.0.clone()))
+                .is_some_and(|win| win.folders.contains_key(&folder.1))
     }
 
     fn is_remote_endpoint(&self, server: &Server) -> bool {
@@ -293,7 +341,7 @@ impl RuneMcpHub {
         self: &Arc<Self>,
         window_id: u64,
         entry: WindowEntry,
-        keep: &FxHashSet<ServerKey>,
+        keep: &HashSet<ServerKey>,
         parked_busy: &ParkedBusy,
         retired: Vec<parents::ParentsMap>,
     ) {
@@ -303,7 +351,21 @@ impl RuneMcpHub {
                 drop(inner);
                 return close_later(Vec::new(), [entry], retired);
             };
-            let dropped = take_windows(&mut inner.windows, |w, win| w == window_id && !keep.contains(&win.runtime));
+            if inner.rested_windows.remove(&window_id) {
+                self.has_rested.store(!inner.rested_windows.is_empty(), Ordering::Release);
+            }
+            let dropped = take_windows(&mut inner.windows, |w, k, win| {
+                w == window_id && (!keep.contains(&win.runtime) || (win.runtime == entry.runtime && *k != key))
+            });
+            let mut superseded: Vec<EndpointKey> = Vec::new();
+            for old in &dropped {
+                if let Some(old_ep) = old.server.as_ref().map(Server::endpoint_key) {
+                    inner.browser_rpc_attached.remove(&(window_id, old_ep.clone()));
+                    if old.runtime == entry.runtime && old_ep != key {
+                        superseded.push(old_ep);
+                    }
+                }
+            }
             let mut parked_changed = false;
             for win in inner.windows.iter_mut().filter_map(|((w, k), win)| (*w == window_id && *k != key).then_some(win)) {
                 win.routed_exact = None;
@@ -324,16 +386,18 @@ impl RuneMcpHub {
                     }
                 }
             }
+            let now = Instant::now();
             let needs_reconcile = !dropped.is_empty()
                 || parked_changed
                 || inner.tools_key != tools::catalog_key()
+                || inner.next_grace_due.is_some_and(|due| now >= due)
                 || inner.windows.get(&(window_id, key.clone())).is_none_or(|prev| {
                     prev.runtime.is_sidecar() != entry.runtime.is_sidecar()
                         || prev.server.as_ref().map(Server::is_local) != entry.server.as_ref().map(Server::is_local)
                         || prev.folders != entry.folders
                 });
             let old_entry = inner.windows.insert((window_id, key), entry);
-            let to_drop = if needs_reconcile { Self::reconcile_locked(self, &mut inner) } else { Vec::new() };
+            let to_drop = if needs_reconcile { Self::reconcile_locked(self, &mut inner, now, true, &superseded) } else { Vec::new() };
             (to_drop, old_entry, dropped)
         };
         close_later(to_drop, old_entry.into_iter().chain(dropped), retired);
@@ -357,23 +421,87 @@ impl RuneMcpHub {
     fn remove_window(self: &Arc<Self>, window_id: u64, retired: Vec<parents::ParentsMap>) {
         let (to_drop, dropped) = {
             let mut inner = lock(&self.inner);
+            if inner.rested_windows.remove(&window_id) {
+                self.has_rested.store(!inner.rested_windows.is_empty(), Ordering::Release);
+            }
             inner.browser_rpc_attached.retain(|(w, _), _| *w != window_id);
-            let dropped = take_windows(&mut inner.windows, |w, _| w == window_id);
-            if dropped.is_empty() {
+            let dropped = take_windows(&mut inner.windows, |w, _, _| w == window_id);
+            if dropped.is_empty() && (!inner.windows.is_empty() || inner.next_grace_due.is_none()) {
                 drop(inner);
                 return close_later(Vec::new(), dropped, retired);
             }
-            (Self::reconcile_locked(self, &mut inner), dropped)
+            let allow_grace = inner.windows.keys().any(|(w, _)| !inner.rested_windows.contains(w));
+            (Self::reconcile_locked(self, &mut inner, Instant::now(), allow_grace, &[]), dropped)
         };
         close_later(to_drop, dropped, retired);
     }
 
-    fn reconcile_locked(hub: &Arc<Self>, inner: &mut HubInner) -> Vec<ClientMcp> {
-        let mut wanted: FxHashMap<FolderKey, (Server, String)> = FxHashMap::default();
-        let mut remote_endpoints: FxHashSet<EndpointKey> = FxHashSet::default();
-        for win in inner.windows.values() {
+    fn sweep_grace(self: &Arc<Self>, now: Instant, drop_all: bool) -> Option<Instant> {
+        if !self.has_grace.load(Ordering::Acquire) {
+            return None;
+        }
+        let (to_drop, next_due) = {
+            let mut inner = lock(&self.inner);
+            if !drop_all && inner.next_grace_due.is_none_or(|due| now < due) {
+                return inner.next_grace_due;
+            }
+            let to_drop = Self::reconcile_locked(self, &mut inner, now, !drop_all, &[]);
+            (to_drop, inner.next_grace_due)
+        };
+        close_later(to_drop, std::iter::empty(), Vec::new());
+        next_due
+    }
+
+    fn mark_window_active_id(&self, window_id: u64) {
+        if !self.has_rested.load(Ordering::Acquire) {
+            return;
+        }
+        let mut inner = lock(&self.inner);
+        if inner.rested_windows.remove(&window_id) {
+            self.has_rested.store(!inner.rested_windows.is_empty(), Ordering::Release);
+        }
+    }
+
+    fn drop_idle_grace_for_window(self: &Arc<Self>, window_id: u64, now: Instant) -> bool {
+        let to_drop = {
+            let mut inner = lock(&self.inner);
+            if !inner.windows.keys().any(|(w, _)| *w == window_id) {
+                return false;
+            }
+            if inner.rested_windows.insert(window_id) {
+                self.has_rested.store(true, Ordering::Release);
+            }
+            if inner.next_grace_due.is_none() {
+                return true;
+            }
+            let all_rested = inner.windows.keys().all(|(w, _)| inner.rested_windows.contains(w));
+            if !all_rested && inner.next_grace_due.is_none_or(|due| now < due) {
+                return true;
+            }
+            Self::reconcile_locked(self, &mut inner, now, !all_rested, &[])
+        };
+        close_later(to_drop, std::iter::empty(), Vec::new());
+        true
+    }
+
+    fn reconcile_locked(
+        hub: &Arc<Self>,
+        inner: &mut HubInner,
+        now: Instant,
+        allow_grace: bool,
+        superseded: &[EndpointKey],
+    ) -> Vec<ClientMcp> {
+        let mut wanted: HashMap<FolderKey, (Server, String)> = HashMap::new();
+        let mut active_endpoints: HashSet<EndpointKey> = HashSet::new();
+        let mut remote_endpoints: HashSet<EndpointKey> = HashSet::new();
+        let mut windows: Vec<_> = inner.windows.iter().collect();
+        windows.sort_unstable_by(|(ka, _), (kb, _)| ka.cmp(kb));
+        for (_, win) in windows {
             let Some(srv) = &win.server else { continue };
             let ep = srv.endpoint_key();
+            if !superseded.contains(&ep) {
+                active_endpoints.insert(ep.clone());
+            }
             if !win.runtime.is_sidecar() || !srv.is_local() {
                 remote_endpoints.insert(ep.clone());
             }
@@ -402,27 +530,57 @@ impl RuneMcpHub {
         // (`packages/core/src/mcp/index.ts` `attach`), so open connections announce the new list
         // in place and keep calls in flight; reconnect only when a client lacks `list_changed`.
         let mut stale: Vec<FolderKey> = Vec::new();
-        for (k, (conn, was_suppressed)) in &mut inner.connections {
-            if !wanted.contains_key(k) {
-                stale.push(k.clone());
-                continue;
-            }
-            let want_suppressed = suppress_for(&k.0);
-            if retool || *was_suppressed != want_suppressed {
-                if conn.set_tools(inner.catalog.get(want_suppressed)) {
-                    *was_suppressed = want_suppressed;
-                } else {
+        let mut grace: Vec<(FolderKey, Instant)> = Vec::new();
+        for (k, entry) in &mut inner.connections {
+            let in_wanted = wanted.contains_key(k);
+            if in_wanted {
+                entry.left_at = None;
+            } else {
+                if !allow_grace || !active_endpoints.contains(&k.0) {
                     stale.push(k.clone());
+                    continue;
+                }
+                let left = *entry.left_at.get_or_insert(now);
+                if now.saturating_duration_since(left) >= RECENT_LEAVE_GRACE {
+                    stale.push(k.clone());
+                    continue;
                 }
             }
+            let want_suppressed = suppress_for(&k.0);
+            if retool || entry.was_suppressed != want_suppressed {
+                if entry.conn.set_tools(inner.catalog.get(want_suppressed)) {
+                    entry.was_suppressed = want_suppressed;
+                } else {
+                    stale.push(k.clone());
+                    continue;
+                }
+            }
+            if !in_wanted
+                && let Some(left) = entry.left_at
+            {
+                grace.push((k.clone(), left));
+            }
+        }
+        if grace.len() > MAX_IDLE_GRACE_CONNECTIONS {
+            grace.sort_by(|(ka, ta), (kb, tb)| ta.cmp(tb).then_with(|| ka.cmp(kb)));
+            let overflow = grace.len() - MAX_IDLE_GRACE_CONNECTIONS;
+            stale.extend(grace.drain(..overflow).map(|(k, _)| k));
         }
         for k in stale {
-            if let Some((conn, _)) = inner.connections.remove(&k) {
-                removed.push(conn);
+            if let Some(entry) = inner.connections.remove(&k) {
+                removed.push(entry.conn);
             }
         }
 
-        if wanted.is_empty() {
+        let next_due = inner
+            .connections
+            .values()
+            .filter_map(|entry| entry.left_at.map(|left| left + RECENT_LEAVE_GRACE))
+            .min();
+        inner.next_grace_due = next_due;
+        hub.has_grace.store(next_due.is_some(), Ordering::Release);
+
+        if wanted.is_empty() && inner.connections.is_empty() {
             inner.router.stop();
         }
 
@@ -443,7 +601,7 @@ impl RuneMcpHub {
             // `ClientMcpStatus` transitions are unobserved; incoming `tools/call` requests wake
             // the target window directly inside `route` via `win.waker`.
             let conn = srv.connect_client_mcp_routed(opts, call_tx, Arc::new(|| {}));
-            inner.connections.insert(key, (conn, suppress));
+            inner.connections.insert(key, ConnectionEntry { conn, was_suppressed: suppress, left_at: None });
         }
 
         removed
@@ -518,9 +676,32 @@ pub fn close_rune_mcp(host: &mut dyn RuneMcpHost) {
     mcp.registration.set(Registration::Absent);
 }
 
-pub fn poll(host: &mut dyn RuneMcpHost, tx: &mut Tx) -> bool {
-    sync_window(host);
-    poll_calls_only(host, tx)
+
+/// Lock-free O(1) check for whether any departed `client-mcp` connection is currently in leave grace.
+#[inline]
+pub fn has_idle_grace(host: &dyn RuneMcpHost) -> bool {
+    host.rune_mcp().hub.has_grace.load(Ordering::Acquire)
+}
+
+/// Drops any leave-grace `client-mcp` connections whose `RECENT_LEAVE_GRACE` window has elapsed at
+/// `now`, returning the earliest remaining expiry deadline (if any).
+pub fn sweep_expired_grace(host: &dyn RuneMcpHost, now: Instant) -> Option<Instant> {
+    host.rune_mcp().hub.sweep_grace(now, false)
+}
+
+/// Marks the calling window as resting and drops all leave-grace `client-mcp` connections once
+/// every registered window is resting. Returns `true` if the window was registered (a no-op
+/// returning `false` for unregistered windows so they never evict another window's leave grace).
+pub fn drop_idle_grace(host: &dyn RuneMcpHost) -> bool {
+    let mcp = host.rune_mcp();
+    mcp.hub.drop_idle_grace_for_window(mcp.window_id, Instant::now())
+}
+
+/// Clears the calling window's resting flag on real activity/resume (lock-free when no window is
+/// resting) so another window resting later will not prematurely evict unexpired grace.
+pub fn mark_window_active(host: &dyn RuneMcpHost) {
+    let mcp = host.rune_mcp();
+    mcp.hub.mark_window_active_id(mcp.window_id);
 }
 
 /// Lock-free O(1) check for whether any routed MCP call may be waiting on `WindowMcp::rx`.
@@ -552,20 +733,29 @@ pub fn try_recv_call(host: &dyn RuneMcpHost) -> Option<RoutedCall> {
 
 /// Executes an already-popped routed MCP call (`first`), drains any remaining queued calls, and
 /// expires timed-out plugin calls without re-running `sync_window`.
+fn dispatch_routed(host: &mut dyn RuneMcpHost, routed: RoutedCall, tx: &mut Tx) -> bool {
+    let mcp = host.rune_mcp();
+    if !mcp.hub.is_folder_active_for_window(mcp.window_id, &routed.folder) {
+        routed.call.respond(McpResult::error(SESSION_NOT_OPEN_ERROR));
+        return false;
+    }
+    tools::execute(host, &routed.target_session, routed.call, tx);
+    true
+}
+
 pub fn finish_poll_calls(host: &mut dyn RuneMcpHost, first: Option<RoutedCall>, tx: &mut Tx) -> bool {
     let mut changed = false;
     if let Some(routed) = first {
-        tools::execute(host, &routed.target_session, routed.call, tx);
-        changed = true;
+        changed |= dispatch_routed(host, routed, tx);
         loop {
             while let Ok(routed) = host.rune_mcp().rx.try_recv() {
-                tools::execute(host, &routed.target_session, routed.call, tx);
+                changed |= dispatch_routed(host, routed, tx);
             }
             host.rune_mcp().has_mail.swap(false, Ordering::SeqCst);
             match host.rune_mcp().rx.try_recv() {
                 Ok(routed) => {
                     host.rune_mcp().has_mail.store(true, Ordering::SeqCst);
-                    tools::execute(host, &routed.target_session, routed.call, tx);
+                    changed |= dispatch_routed(host, routed, tx);
                 }
                 Err(_) => break,
             }
@@ -580,8 +770,11 @@ pub fn poll_calls_only(host: &mut dyn RuneMcpHost, tx: &mut Tx) -> bool {
     finish_poll_calls(host, first, tx)
 }
 
-fn take_windows(windows: &mut FxHashMap<(u64, EndpointKey), WindowEntry>, mut pred: impl FnMut(u64, &WindowEntry) -> bool) -> Vec<WindowEntry> {
-    let keys: Vec<_> = windows.iter().filter(|((w, _), win)| pred(*w, win)).map(|(k, _)| k.clone()).collect();
+fn take_windows(
+    windows: &mut HashMap<(u64, EndpointKey), WindowEntry>,
+    mut pred: impl FnMut(u64, &EndpointKey, &WindowEntry) -> bool,
+) -> Vec<WindowEntry> {
+    let keys: Vec<_> = windows.iter().filter(|((w, k), win)| pred(*w, k, win)).map(|(k, _)| k.clone()).collect();
     keys.into_iter().filter_map(|k| windows.remove(&k)).collect()
 }
 

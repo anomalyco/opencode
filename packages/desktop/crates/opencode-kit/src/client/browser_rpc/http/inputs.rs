@@ -70,19 +70,6 @@ pub(super) struct TunnelOpenInput<'a> {
 }
 
 #[derive(Serialize)]
-pub(super) struct TunnelWriteInput<'a> {
-    #[serde(rename = "sessionID")]
-    pub(super) session_id: &'a str,
-    #[serde(rename = "connectionID")]
-    pub(super) connection_id: &'a str,
-    #[serde(rename = "tunnelID")]
-    pub(super) tunnel_id: &'a str,
-    pub(super) data: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) end: Option<bool>,
-}
-
-#[derive(Serialize)]
 pub(super) struct TunnelIdInput<'a> {
     #[serde(rename = "sessionID")]
     pub(super) session_id: &'a str,

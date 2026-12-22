@@ -1,5 +1,7 @@
 //! What a session row draws from its session: the status mark, the project and the server's name.
 
+use std::borrow::Cow;
+
 use opencode_ui::palette::Pal;
 use rune::{El, TextStyle};
 
@@ -45,10 +47,12 @@ pub(super) fn session_project<'a>(s: &'a App, sr: &SessionRow) -> Option<std::bo
 /// Resolves a session's server display label from the collected `NavServer` list, falling back to
 /// `servers::registry::label_of` (which yields display name or stripped address;
 /// `packages/app/src/shell/navigation/row.tsx:463`).
-pub(super) fn server_name(s: &App, servers: &[NavServer], key: &opencode_kit::servers::ServerKey) -> String {
+pub(super) fn server_name<'a>(s: &App, servers: &'a [NavServer], key: &opencode_kit::servers::ServerKey) -> Cow<'a, str> {
     servers
         .iter()
         .find(|srv| srv.key == *key && !srv.name.is_empty())
-        .map(|srv| srv.name.clone())
-        .unwrap_or_else(|| crate::servers::registry::label_of(s, key))
+        .map_or_else(
+            || Cow::Owned(crate::servers::registry::label_of(s, key)),
+            |srv| Cow::Borrowed(srv.name.as_str()),
+        )
 }

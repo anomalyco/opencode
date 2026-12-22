@@ -33,6 +33,15 @@ pub struct RemoteTarget {
     pub archived: bool,
 }
 
+/// Borrowed view of a [`RemoteTarget`] for allocation-free matching during polls.
+#[derive(Clone, Copy)]
+pub(crate) struct RemoteTargetRef<'a> {
+    pub(crate) server: &'a ServerKey,
+    pub(crate) scope: &'a str,
+    pub(crate) directories: Option<&'a [String]>,
+    pub(crate) archived: bool,
+}
+
 /// Debounced background server title search with placeholder retention across keystrokes on the
 /// same `(scope, archived)`.
 pub struct RemoteSearch {
@@ -189,16 +198,43 @@ impl RemoteSearch {
         self.results_key = None;
     }
 
-    /// True when `poll_with` would change state, start/cancel work, or arm a timer.
-    pub fn needs_sync(&self, query: &str, target: &RemoteTarget, connected: bool, now: f64) -> bool {
-        let active = !query.is_empty() && !looks_like_session_id(query);
-        if !active {
+    /// Whether a trimmed `query` triggers a debounced server-side title search (non-empty and not
+    /// a session ID).
+    pub(crate) fn is_active_query(query: &str) -> bool {
+        !query.is_empty() && !looks_like_session_id(query)
+    }
+
+    /// Borrowed equivalent of [`Self::needs_sync`] so callers can compare against the cached target
+    /// without constructing an owned [`RemoteTarget`].
+    pub(crate) fn needs_sync_ref(&self, query: &str, target: RemoteTargetRef<'_>, connected: bool, now: f64) -> bool {
+        if !Self::is_active_query(query) {
             return self.needs_clear();
         }
-        if self.query != query || self.target.as_ref() != Some(target) || self.connected != connected {
+        let target_matches = self.target.as_ref().is_some_and(|t| {
+            t.server == *target.server
+                && t.scope == target.scope
+                && t.directories.as_deref() == target.directories
+                && t.archived == target.archived
+        });
+        if self.query != query || !target_matches || self.connected != connected {
             return true;
         }
         self.due.is_some_and(|d| now + 1e-9 >= d)
+    }
+
+    /// True when `poll_with` would change state, start/cancel work, or arm a timer.
+    pub fn needs_sync(&self, query: &str, target: &RemoteTarget, connected: bool, now: f64) -> bool {
+        self.needs_sync_ref(
+            query,
+            RemoteTargetRef {
+                server: &target.server,
+                scope: &target.scope,
+                directories: target.directories.as_deref(),
+                archived: target.archived,
+            },
+            connected,
+            now,
+        )
     }
 
     /// Advances debounce, scope changes, and in-flight worker completion. Returns `true` when
@@ -224,7 +260,7 @@ impl RemoteSearch {
             changed = true;
         }
 
-        let active = !query.is_empty() && !looks_like_session_id(query);
+        let active = Self::is_active_query(query);
         if !active {
             if self.needs_clear() {
                 self.clear();

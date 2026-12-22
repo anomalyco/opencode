@@ -626,6 +626,12 @@ async fn load_pages(
             if !all {
                 break;
             }
+            if next.is_some() {
+                let (session, token) = (session.clone(), page.token);
+                if !remote.call(move |data| data.read(|state| state.owns_older(&session, token))).await? {
+                    return Ok(false);
+                }
+            }
         }
         let (session, keep) = (session.clone(), keep.clone());
         let moved = remote.call(move |data| {

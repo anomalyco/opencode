@@ -648,18 +648,24 @@ pub(crate) fn menu(app: &mut App, href: &str, press: PointerPress, tx: &mut Tx) 
     true
 }
 
-/// The menu for a right-clicked web link from `source` in the open session: Open link (the
-/// default browser, as a click), Open in OpenCode's browser where the pane can take it, and
-/// Copy link. False, with no menu, for anything but an `http(s)` address.
+/// The menu for a right-clicked web link from `source` in the open session: Open link (where a
+/// click opens it, per `Settings > Browser` (`Open links in`)), the other place where the pane can
+/// take it, and Copy link. False, with no menu, for anything but an `http(s)` address.
 pub(crate) fn web_menu(app: &mut App, href: &str, source: LinkSource, press: PointerPress, tx: &mut Tx) -> bool {
     if !web_url(href) {
         return false;
     }
     let sid = app.active_session_id().map(str::to_owned);
-    let mut menu = Menu::new(t!("ui.message.moreActions")).min_width(160.0)
-        .item(Item::new("external", t!("rune.link.menu.open")));
-    if app.links_open_in_pane(sid.as_deref()) {
-        menu = menu.item(Item::new("pane", t!("rune.link.menu.openInBrowser")));
+    let can_pane = app.links_open_in_pane(sid.as_deref());
+    let mut menu = Menu::new(t!("ui.message.moreActions")).min_width(160.0);
+    if can_pane && app.browser_links_in_opencode() {
+        menu = menu.item(Item::new("pane", t!("rune.link.menu.open")))
+            .item(Item::new("external", t!("rune.browser.menu.external")));
+    } else {
+        menu = menu.item(Item::new("external", t!("rune.link.menu.open")));
+        if can_pane {
+            menu = menu.item(Item::new("pane", t!("rune.link.menu.openInBrowser")));
+        }
     }
     let menu = menu.item(Item::new("copy", t!("rune.link.menu.copy")));
     let url = href.to_owned();

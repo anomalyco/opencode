@@ -4,7 +4,10 @@
 //! machine path, folders first. A relative path is 400, an unknown machine or a missing file
 //! 404, an offline machine 503.
 
+use serde_json::Value;
+
 use super::{Server, encode_component};
+use crate::async_task::BoxFuture;
 use crate::machine_path;
 use crate::wire_error::{WireError, WireKind};
 
@@ -24,6 +27,7 @@ pub fn machine_file_route(path: &str) -> String {
     route("read", path)
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn route(op: &str, path: &str) -> String {
     let path = machine_path::canonical(path).unwrap_or_else(|| path.to_owned());
     format!("/api/experimental/machine/file/{op}?path={}", encode_component(&path))
@@ -44,16 +48,20 @@ impl Server {
     /// Requests a signed read URL for machine file `path` so media players can stream range
     /// requests on password-protected servers without embedding credentials (`opencode#68279`).
     pub async fn machine_file_ticket(&self, path: &str) -> Result<MachineFileTicket, WireError> {
-        let req = route("ticket", path);
-        let v = self.write("POST", &req, None).await?;
-        let raw = v["data"]["url"]
-            .as_str()
-            .ok_or_else(|| WireError::new("POST", &req, WireKind::Shape("missing machine file ticket url".into())))?;
-        let url = self
-            .server_relative_url(raw)
-            .ok_or_else(|| WireError::new("POST", &req, WireKind::Shape("invalid machine file ticket url".into())))?;
-        let expires = v["data"]["expires"].as_u64();
-        Ok(MachineFileTicket { url, expires })
+        self.machine_file_ticket_boxed(path).await
+    }
+
+    // Cold machine-file methods are outlined behind `BoxFuture` (`Pin<Box<dyn Future>>`, `+ Send`
+    // on native, `!Send`-compatible on `wasm32`) to keep duplicated `Server` HTTP futures out of
+    // callers.
+    #[cold]
+    #[inline(never)]
+    fn machine_file_ticket_boxed<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<MachineFileTicket, WireError>> {
+        Box::pin(async move {
+            let req = route("ticket", path);
+            let res = self.write("POST", &req, None).await;
+            finish_machine_file_ticket(self, &req, res)
+        })
     }
 
     /// Probes a signed read URL with `HEAD` without `Authorization`, matching how a media
@@ -62,14 +70,16 @@ impl Server {
     /// expiry timing avoids client/server clock skew (`opencode#68381`).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn head_ticket(&self, url: &str) -> Option<Option<u64>> {
-        let resp = self
-            .agent()
-            .head(url)
-            .config()
-            .timeout_global(Some(std::time::Duration::from_secs(10)))
-            .build()
-            .call()
-            .ok()?;
+        let agent = self.agent();
+        let timeout = std::time::Duration::from_secs(10);
+        let resp = super::http::call_idempotent(Some(timeout), || {
+            agent
+                .head(url)
+                .config()
+                .timeout_global(Some(timeout))
+                .build()
+        })
+        .ok()?;
         if !(200..300).contains(&resp.status().as_u16()) {
             return None;
         }
@@ -83,24 +93,71 @@ impl Server {
 
     /// Machine file `path`'s bytes.
     pub async fn machine_file(&self, path: &str) -> Result<Vec<u8>, WireError> {
-        self.get_bytes(&machine_file_route(path)).await
+        self.machine_file_boxed(path).await
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn machine_file_boxed<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Vec<u8>, WireError>> {
+        Box::pin(async move { self.get_bytes(&machine_file_route(path)).await })
     }
 
     /// Machine file `path`'s bytes up to `limit` bytes (for large binary viewers such as PDFs).
     pub async fn machine_file_with_limit(&self, path: &str, limit: u64) -> Result<Vec<u8>, WireError> {
-        self.get_bytes_with_limit(&machine_file_route(path), limit).await
+        self.machine_file_with_limit_boxed(path, limit).await
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn machine_file_with_limit_boxed<'a>(&'a self, path: &'a str, limit: u64) -> BoxFuture<'a, Result<Vec<u8>, WireError>> {
+        Box::pin(async move { self.get_bytes_with_limit(&machine_file_route(path), limit).await })
     }
 
     /// Machine folder `path`'s entries: each one's machine path and whether it's a folder.
     pub async fn machine_files(&self, path: &str) -> Result<Vec<(String, bool)>, WireError> {
-        let v = self.get(&route("list", path)).await?;
-        Ok(v["data"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|e| Some((e["path"].as_str()?.to_owned(), e["type"].as_str() == Some("directory"))))
-            .collect())
+        self.machine_files_boxed(path).await
     }
+
+    #[cold]
+    #[inline(never)]
+    fn machine_files_boxed<'a>(&'a self, path: &'a str) -> BoxFuture<'a, MachineFilesResult> {
+        Box::pin(async move {
+            let req = route("list", path);
+            let res = self.get(&req).await;
+            drop(req);
+            finish_machine_files(res)
+        })
+    }
+}
+
+type MachineFilesResult = Result<Vec<(String, bool)>, WireError>;
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_machine_file_ticket(
+    server: &Server,
+    req: &str,
+    res: Result<Value, WireError>,
+) -> Result<MachineFileTicket, WireError> {
+    let v = res?;
+    let raw = v["data"]["url"]
+        .as_str()
+        .ok_or_else(|| WireError::new("POST", req, WireKind::Shape("missing machine file ticket url".into())))?;
+    let url = server
+        .server_relative_url(raw)
+        .ok_or_else(|| WireError::new("POST", req, WireKind::Shape("invalid machine file ticket url".into())))?;
+    let expires = v["data"]["expires"].as_u64();
+    Ok(MachineFileTicket { url, expires })
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_machine_files(res: Result<Value, WireError>) -> Result<Vec<(String, bool)>, WireError> {
+    let v = res?;
+    Ok(v["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some((e["path"].as_str()?.to_owned(), e["type"].as_str() == Some("directory"))))
+        .collect())
 }
 
 /// Parses an RFC 7231 IMF-fixdate HTTP `Date` header (e.g. `Fri, 04 Dec 2026 22:31:48 GMT`) into

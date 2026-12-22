@@ -8,7 +8,7 @@
 //! search, where the path itself or a unique or several files ending with it count; a click
 //! searches again and opens the file, or the Open file picker on the path when several match.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -56,9 +56,12 @@ impl CodePaths {
     }
 }
 
-/// How long an answer about a reply's path stands (`link-exists-machine.ts`): a yes 60 s, a no 5 s.
+/// How long a positive, confirmed-missing, missing-location, or transient-failed reply path
+/// answer stands. Negative entries clear early on file creation and stream reconnect (`watch.rs`).
 const FOUND_FOR: Duration = Duration::from_secs(60);
-const MISSING_FOR: Duration = Duration::from_secs(5);
+const MISSING_FOR: Duration = Duration::from_secs(120);
+const FAILED_FOR: Duration = Duration::from_secs(5);
+const MISSING_LOCATION_FOR: Duration = Duration::from_secs(300);
 
 /// What a finished reply's inline-code path resolved to on the server.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,7 +90,10 @@ use syntax::{file_link, is_absolute_link, strip_parent_prefix};
 
 /// The single-backtick code spans of Markdown `src` outside fenced blocks that read as paths.
 fn candidates(src: &str) -> Vec<String> {
+    const INDEX_THRESHOLD: usize = 16;
     let mut out: Vec<String> = Vec::new();
+    let mut refs: [&str; INDEX_THRESHOLD] = [""; INDEX_THRESHOLD];
+    let mut seen: Option<HashSet<&str>> = None;
     let mut fenced = false;
     for line in src.lines() {
         let lead = line.trim_start();
@@ -102,9 +108,27 @@ fn candidates(src: &str) -> Vec<String> {
         parts.next();
         while let (Some(code), Some(_)) = (parts.next(), parts.next()) {
             let code = code.trim();
-            if reads_as_path(code) && !out.iter().any(|c| c == code) {
-                out.push(code.to_owned());
+            if !reads_as_path(code) {
+                continue;
             }
+            if let Some(set) = &mut seen {
+                if !set.insert(code) {
+                    continue;
+                }
+            } else if out.len() >= INDEX_THRESHOLD {
+                let mut set = HashSet::with_capacity(INDEX_THRESHOLD * 2);
+                set.extend(refs);
+                let inserted = set.insert(code);
+                seen = Some(set);
+                if !inserted {
+                    continue;
+                }
+            } else if refs[..out.len()].contains(&code) {
+                continue;
+            } else {
+                refs[out.len()] = code;
+            }
+            out.push(code.to_owned());
         }
     }
     out
@@ -228,7 +252,7 @@ pub fn reply_code_links(host: &dyn FilesHost, session: &str, body: &str, live: b
     let dir = link_directory(host, sid);
     let home = host.home_directory().into_owned();
     let waker = host.waker();
-    let raw = host.files_untracked().replies.read(sid, codes, &server.base, || dir.clone(), &home, waker.as_ref(), || {
+    let raw = host.files_untracked().replies.read(sid, codes, &server.base, || dir.clone(), &home, waker.as_ref(), |_| {
         replies::Resolver::Reply { server: server.clone(), dir: dir.clone(), home: home.clone() }
     })?;
     let need_shadow_check = raw.iter().any(|(code, hit)| match hit {

@@ -10,7 +10,7 @@ use net_trust::sidecar::{
     BODY_LIMIT, NetReason, ReadChunk, RequestError, RequestErrorKind, STALL_TIMEOUT, WatchedReader,
     classify_io_error, classify_request_error, get_from, local_file_url_path, sidecar_body_agent,
 };
-use sha2::{Digest, Sha256};
+use rune_sha::Sha256;
 
 use super::installer::{Fault, Net, err_write};
 use super::source::Release;
@@ -56,13 +56,26 @@ pub(crate) fn fetch_archive(release: &Release, partial: &Path, mut on_progress: 
     file.flush().map_err(|e| err_write(&e))?;
     file.seek(SeekFrom::Start(0)).map_err(|e| err_write(&e))?;
     let mut hasher = Sha256::new();
-    let total = std::io::copy(&mut file, &mut hasher).map_err(|e| err_write(&e))?;
+    let total = std::io::copy(&mut file, &mut HashWriter(&mut hasher)).map_err(|e| err_write(&e))?;
     drop(file);
     verify_hash(partial, total, hasher, release)
 }
 
+struct HashWriter<'a>(&'a mut Sha256);
+
+impl Write for HashWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn verify_hash(path: &Path, total: u64, hasher: Sha256, release: &Release) -> Result<(), Fault> {
-    if total != release.size || format!("{:x}", hasher.finalize()) != release.sha256 {
+    if total != release.size || rune_sha::hex_lower(&hasher.finalize()) != release.sha256 {
         std::fs::remove_file(path).ok();
         return Err(Fault::Corrupt);
     }

@@ -8,6 +8,7 @@ use std::sync::{Arc, Weak};
 use rune::time::Instant;
 use rune::{Tx, WakeKey};
 use rustc_hash::FxHasher;
+use terminal::SessionStatus;
 
 use crate::{
     CursorBlink, HoverLink, PaintedTheme, StoryStage, TabBackend, TerminalSurfaceHost,
@@ -201,11 +202,195 @@ fn with_poller<R>(
     })
 }
 
+const VIS_CACHE_CAP: usize = 8;
+const VIS_KEY_CAP: usize = 64;
+const STATUS_CACHE_CAP: usize = 64;
+
+#[derive(Clone, Copy)]
+struct SideVisEntry {
+    key: [u8; VIS_KEY_CAP],
+    len: u8,
+    visible: bool,
+}
+
+const EMPTY_VIS_ENTRY: SideVisEntry = SideVisEntry {
+    key: [0; VIS_KEY_CAP],
+    len: 0,
+    visible: false,
+};
+
+#[derive(Clone, Copy, Default)]
+enum StripPresence {
+    #[default]
+    Unknown,
+    Absent,
+    Present,
+}
+
+/// Zero-allocation per-poll cache of `host.side_tab_visible("terminal:{id}")` lookups for the
+/// routed session, seeded from `focused_pane_shown_tab()` so `compute_poll_stamp`,
+/// `sync_terminal_mounts`, and `poll_hidden_grid_trim` share one pass of visibility reads.
+pub(crate) struct SideVisCache {
+    focus: Option<String>,
+    strip: StripPresence,
+    entries: [SideVisEntry; VIS_CACHE_CAP],
+    len: usize,
+}
+
+impl Default for SideVisCache {
+    fn default() -> Self {
+        Self {
+            focus: None,
+            strip: StripPresence::Unknown,
+            entries: [EMPTY_VIS_ENTRY; VIS_CACHE_CAP],
+            len: 0,
+        }
+    }
+}
+
+impl SideVisCache {
+    #[inline]
+    pub(super) fn set_focus(&mut self, focus: Option<String>) {
+        self.focus = focus;
+    }
+
+    #[inline]
+    pub(super) fn clear(&mut self) {
+        self.focus = None;
+        self.strip = StripPresence::Unknown;
+        self.len = 0;
+    }
+
+    #[inline]
+    pub(super) fn focus_key(&self) -> Option<&str> {
+        self.focus.as_deref()
+    }
+
+    #[inline]
+    pub(crate) fn focus_id(&self) -> Option<&str> {
+        self.focus.as_deref().map(focus_tab_id)
+    }
+
+    /// Returns a cached visibility result without calling `host.side_tab_visible`.
+    pub(crate) fn peek(&self, tab_id: &str) -> Option<bool> {
+        if self.focus_id() == Some(tab_id) {
+            return Some(true);
+        }
+        if matches!(self.strip, StripPresence::Absent) {
+            return Some(false);
+        }
+        let bytes = tab_id.as_bytes();
+        if bytes.len() <= VIS_KEY_CAP {
+            for entry in &self.entries[..self.len] {
+                if &entry.key[..usize::from(entry.len)] == bytes {
+                    return Some(entry.visible);
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns `host.side_tab_visible("terminal:{tab_id}")`, caching bounded entries per poll.
+    pub(crate) fn is_visible(&mut self, host: &dyn TerminalSurfaceHost, tab_id: &str) -> bool {
+        if let Some(cached) = self.peek(tab_id) {
+            return cached;
+        }
+        if matches!(self.strip, StripPresence::Unknown) {
+            let present = host
+                .active_session_id()
+                .is_some_and(|sid| host.session_has_terminal_tabs(sid));
+            self.strip = if present {
+                StripPresence::Present
+            } else {
+                StripPresence::Absent
+            };
+            if !present {
+                return false;
+            }
+        }
+        let visible = idle_detach::with_panel_key(tab_id, |k| host.side_tab_visible(k));
+        let bytes = tab_id.as_bytes();
+        if self.len < VIS_CACHE_CAP && bytes.len() <= VIS_KEY_CAP {
+            let slot = &mut self.entries[self.len];
+            slot.key[..bytes.len()].copy_from_slice(bytes);
+            slot.len = bytes.len() as u8;
+            slot.visible = visible;
+            self.len += 1;
+        }
+        visible
+    }
+}
+
+/// Tag-only projection of [`SessionStatus`] so `poll_terminal` and `sync_terminal_mounts` share
+/// one `tab.session.status()` read per attached tab on `pty_dirty` frames without retaining text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StatusKind {
+    Connecting,
+    Connected,
+    Exited,
+    Failed,
+}
+
+impl From<SessionStatus> for StatusKind {
+    #[inline]
+    fn from(status: SessionStatus) -> Self {
+        match status {
+            SessionStatus::Connecting => Self::Connecting,
+            SessionStatus::Connected => Self::Connected,
+            SessionStatus::Exited { .. } => Self::Exited,
+            SessionStatus::Failed(_) => Self::Failed,
+        }
+    }
+}
+
+/// Zero-allocation inline cache of tab [`StatusKind`]s captured during `pty_dirty` event drain.
+/// Valid only while `pane.workspaces` and every `ws.tabs` keep the same iteration order.
+pub(super) struct StatusCache {
+    kinds: [Option<StatusKind>; STATUS_CACHE_CAP],
+    len: usize,
+}
+
+impl Default for StatusCache {
+    fn default() -> Self {
+        Self {
+            kinds: [None; STATUS_CACHE_CAP],
+            len: 0,
+        }
+    }
+}
+
+impl StatusCache {
+    #[inline]
+    pub(super) fn push(&mut self, kind: Option<StatusKind>) {
+        if self.len < STATUS_CACHE_CAP {
+            self.kinds[self.len] = kind;
+            self.len += 1;
+        }
+    }
+
+    #[inline]
+    pub(super) fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    #[inline]
+    pub(super) fn get(&self, idx: usize) -> Option<StatusKind> {
+        if idx < self.len {
+            self.kinds[idx]
+        } else {
+            None
+        }
+    }
+}
+
 /// Outcome of the single-lookup pre-poll quiescence probe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ProbeOutcome {
     Skip,
-    /// Run the full pass; carries any already-sampled side-focus key to avoid sampling twice.
-    Run(Option<Option<String>>),
+    /// Run the full pass; side focus and visibility have not been sampled into `vis` yet.
+    RunUnsampled,
+    /// Run the full pass; `vis` already holds the sampled side focus and stamp visibility lookups.
+    RunSampled,
 }
 
 /// Lock-free structural/focus/visibility probe evaluated against `TerminalPollState::Quiescent`.
@@ -221,6 +406,7 @@ pub(super) struct PollProbe {
 /// or a wake/timer trigger is due.
 pub(super) fn try_skip_quiescent_poll(
     host: &dyn TerminalSurfaceHost,
+    vis: &mut SideVisCache,
     host_now: f64,
     claim_ran: bool,
     pty_peek: bool,
@@ -233,7 +419,7 @@ pub(super) fn try_skip_quiescent_poll(
             .iter_mut()
             .find(|e| std::ptr::eq(e.dirty.as_ptr(), ptr))
         else {
-            return ProbeOutcome::Run(None);
+            return ProbeOutcome::RunUnsampled;
         };
         let TerminalPollState::Quiescent {
             next_clock_due,
@@ -241,7 +427,7 @@ pub(super) fn try_skip_quiescent_poll(
             ..
         } = entry.poll
         else {
-            return ProbeOutcome::Run(None);
+            return ProbeOutcome::RunUnsampled;
         };
         if claim_ran
             || pty_peek
@@ -249,21 +435,19 @@ pub(super) fn try_skip_quiescent_poll(
             || next_clock_due.is_some_and(|due| host_now >= due)
         {
             entry.poll.step(TerminalPollEvent::Invalidate);
-            return ProbeOutcome::Run(None);
+            return ProbeOutcome::RunUnsampled;
         }
         let now_instant = grid_trim_at.map(|_| Instant::now());
         if let (Some(at), Some(now_i)) = (grid_trim_at, now_instant)
             && now_i >= at
         {
             entry.poll.step(TerminalPollEvent::Invalidate);
-            return ProbeOutcome::Run(None);
+            return ProbeOutcome::RunUnsampled;
         }
-        let focus = if pane.workspaces.is_empty() {
-            None
-        } else {
-            sample_side_focus(host)
-        };
-        let probe = compute_poll_stamp(host, focus.as_deref(), host_now);
+        if !pane.workspaces.is_empty() {
+            vis.set_focus(sample_side_focus(host));
+        }
+        let probe = compute_poll_stamp(host, vis, host_now);
         let effect = entry.poll.step(TerminalPollEvent::Probe {
             stamp: probe.stamp,
             host_now,
@@ -273,7 +457,7 @@ pub(super) fn try_skip_quiescent_poll(
         if effect == TerminalPollEffect::Skip {
             ProbeOutcome::Skip
         } else {
-            ProbeOutcome::Run(Some(focus))
+            ProbeOutcome::RunSampled
         }
     })
 }
@@ -363,8 +547,26 @@ pub(super) fn focus_matches(
 }
 
 #[inline]
-pub(super) fn wk_on_server(wk: &str, srv: &str) -> bool {
+fn wk_on_server(wk: &str, srv: &str) -> bool {
     wk.split_once('\0').is_some_and(|(s, _)| s == srv)
+}
+
+pub(super) fn ws_mount_flags(
+    wk: &str,
+    active_srv: Option<&str>,
+    active_root: Option<&str>,
+    active_wk: Option<&str>,
+) -> (bool, bool) {
+    if let Some(srv) = active_srv {
+        let on_srv = wk_on_server(wk, srv);
+        (on_srv, on_srv && active_wk == Some(wk))
+    } else {
+        // When offline, `server_id_str` falls back to `"fixture"`; match by session root so a
+        // visible terminal does not detach while hidden tabs still clean up.
+        let same_root =
+            active_root.is_some_and(|r| wk.split_once('\0').is_some_and(|(_, wr)| wr == r));
+        (false, same_root)
+    }
 }
 
 pub(super) fn active_workspace_key_untracked(host: &dyn TerminalSurfaceHost) -> Option<&str> {
@@ -395,7 +597,7 @@ pub(super) fn min_opt_f64(a: Option<f64>, b: Option<f64>) -> Option<f64> {
 /// focus, theme, timers, workspace/tab structure, and active-workspace tab visibility.
 pub(super) fn compute_poll_stamp(
     host: &dyn TerminalSurfaceHost,
-    side_focus: Option<&str>,
+    vis: &mut SideVisCache,
     host_now: f64,
 ) -> PollProbe {
     let pane = host.terminal_untracked();
@@ -445,6 +647,7 @@ pub(super) fn compute_poll_stamp(
         } => (2u8, next_check.to_bits(), deadline.to_bits()),
     };
     let active_wk = active_workspace_key_untracked(host);
+    let active_root = sid.map(|id| host.panel_root(id));
     let stored =
         active_wk.is_none() && !story && sid.is_some_and(|id| host.session_has_terminal_tabs(id));
     let waits = stored && sid.is_some_and(|id| ops::waits_for_folder(host, id));
@@ -467,9 +670,9 @@ pub(super) fn compute_poll_stamp(
         flags,
         active_srv,
         sid,
-        sid.map(|id| host.panel_root(id)),
+        active_root,
         story.then(|| host.story_workspace_key()),
-        side_focus.map(focus_tab_id),
+        vis.focus_id(),
         pane.last_theme == Some(painted),
         painted.theme,
         painted.generation,
@@ -505,7 +708,8 @@ pub(super) fn compute_poll_stamp(
     let (mut ws_xor, mut ws_sum) = (0u64, 0u64);
     for (wk, ws) in &pane.workspaces {
         let mut wh = FxHasher::default();
-        let on_active_srv = wk_on_server(wk, active_srv);
+        let (on_active_srv, is_mount_active) =
+            ws_mount_flags(wk, live.then_some(active_srv), active_root, active_wk);
         let active_id = ws_active_id(ws);
         let is_active_ws = active_wk == Some(wk.as_str());
         let call_active = ws.call != calls::Call::Idle;
@@ -538,13 +742,19 @@ pub(super) fn compute_poll_stamp(
             if on_active_srv && wants_reattach {
                 block_settle = true;
             }
-            if is_active_ws || !is_live {
-                idle_detach::with_panel_key(&tab.id, |k| host.side_tab_visible(k)).hash(&mut wh);
-                if has_cached_rows
-                    && ((is_active_ws && active_id == Some(tab.id.as_str())) || !is_live)
-                {
+            if is_active_ws {
+                vis.is_visible(host, &tab.id).hash(&mut wh);
+                if has_cached_rows && active_id == Some(tab.id.as_str()) {
                     grid::is_tab_narrow_shown(&tab.id).hash(&mut wh);
                 }
+            } else if !story
+                && is_mount_active
+                && !is_live
+                && !matches!(tab.mount, mount::Mount::Unmounted)
+            {
+                // Mirror `ws_mount_flags`'s offline `same_root` fallback so hiding a failed or
+                // retrying tab of the routed session while disconnected still busts the stamp.
+                vis.is_visible(host, &tab.id).hash(&mut wh);
             }
             if overdue_cold
                 && is_live

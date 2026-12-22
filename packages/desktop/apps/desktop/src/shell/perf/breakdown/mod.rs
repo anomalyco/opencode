@@ -62,6 +62,7 @@ use opencode_kit::model::{
 use rune::Tracked;
 use rune::time::Instant;
 use rune_psychoscript::Data;
+use rustc_hash::FxHashSet;
 
 pub(super) use self::tool_outputs::{AllocatorDiagnostics, ExportDiagnostics};
 use self::tool_outputs::TranscriptAccumulator;
@@ -78,14 +79,13 @@ pub(super) struct BreakdownReport {
 pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> BreakdownReport {
     let mut out = Vec::with_capacity(64);
     let mut push = |key: &'static str, bytes: usize| {
-        if bytes > 0 {
-            out.push((key, bytes as u64));
-        }
+        if bytes > 0 { out.push((key, bytes as u64)); }
     };
 
     // StreamMotion leases the encoded source to rune.image.caches, even when
     // a transcript, user attachment or promoted media ref shares that Arc.
     let mut seen_bytes = session_view::images::stream_sources();
+    seen_bytes.reserve(4096);
     let slots = &app.kernel.slots;
     let srv = collect_servers(app, now, &mut seen_bytes);
     push("app.transcripts", srv.transcripts);
@@ -211,7 +211,7 @@ struct ServerBreakdown {
 
 fn collect_servers(app: &App, now: Instant, seen_bytes: &mut HashSet<usize>) -> ServerBreakdown {
     let active_link = Tracked::untracked(&app.store);
-    let mut seen_peers: HashSet<usize> = active_link.peer_id().into_iter().collect();
+    let mut seen_peers: FxHashSet<usize> = active_link.peer_id().into_iter().collect();
     let mut seen_pickers: HashSet<usize> = HashSet::new();
 
     let cold_flags_bytes = string_map_bytes(&Tracked::untracked(&app.launch).cold_transcripts);
@@ -334,8 +334,8 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
     use opencode_plugin_spec::PanelTab;
 
     let plugins = Tracked::untracked(&app.plugins);
-    let mut seen_halves: HashSet<usize> = HashSet::new();
-    let mut seen_tabs: HashSet<usize> = HashSet::new();
+    let mut seen_halves: FxHashSet<usize> = FxHashSet::with_capacity_and_hasher(plugins.list.len(), Default::default());
+    let mut seen_tabs: FxHashSet<usize> = FxHashSet::with_capacity_and_hasher(64, Default::default());
     let mut vm_window = 0usize;
     let mut completions = 0usize;
     let mut resources = 0usize;
@@ -378,7 +378,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
 
     // One shared dedup set across all window and app VMs so shared `BootImage`, `Arc<ProtoMeta>`,
     // compiled modules, runtime host globals, and script host tables are counted once.
-    let mut seen_vm_shared: HashSet<usize> = HashSet::new();
+    let mut seen_vm_shared: HashSet<usize> = HashSet::with_capacity(128);
     let window_id = Tracked::untracked(&app.window).id.as_str();
     let mut live_win_vms: Vec<u64> = Vec::with_capacity(plugins.list.len());
     let mut live_app_vms: Vec<u64> = Vec::new();
@@ -602,13 +602,7 @@ fn notice_heap_bytes(n: &Notice, seen_bytes: &mut HashSet<usize>) -> usize {
             directory.capacity().saturating_add(previous.as_ref().map_or(0, String::capacity))
         }
         NoticeKind::Instructions { sources } => vec_bytes(sources).saturating_add(sat_sum(sources.iter().map(String::capacity))),
-        NoticeKind::Finished(f) => f
-            .agent
-            .as_ref()
-            .map_or(0, String::capacity)
-            .saturating_add(f.data.as_ref().map_or(0, String::capacity))
-            .saturating_add(f.shell.as_ref().map_or(0, String::capacity))
-            .saturating_add(f.child.as_ref().map_or(0, String::capacity)),
+        NoticeKind::Finished(f) => f.heap_bytes(),
         NoticeKind::Job { id, description, body, .. } => id
             .capacity()
             .saturating_add(description.capacity())
@@ -707,7 +701,7 @@ fn deps_bytes(deps: &Vec<crate::plugin_host::cx::Dep>) -> usize {
             | Dep::DiffMeta(s)
             | Dep::NarrowReview(s)
             | Dep::Files(s)
-            | Dep::FilesTree(s)
+            | Dep::FilesTree(s) | Dep::FilesTreeView(s)
             | Dep::Terminals(s)
             | Dep::TerminalScreen(s)
             | Dep::TimelineTurns(s)

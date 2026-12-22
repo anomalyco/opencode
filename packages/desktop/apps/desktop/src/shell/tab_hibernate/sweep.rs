@@ -4,13 +4,13 @@ use std::collections::HashSet;
 use std::collections::hash_map::Entry;
 
 use opencode_kit::servers::ServerKey;
-use rune::Tracked;
-use rustc_hash::{FxHashMap, FxHashSet};
-
-use super::{
+use opencode_runtime::machines::tab_hibernate::{
     BUSY_RECHECK_SECS, CLICK_EVICT_DEFER_SECS, CLOCK_EPS, CoolKind, SessionKey, SweepPolicy,
     TabWarmth, WarmthInput, WarmthOutcome, step_warmth,
 };
+use rune::Tracked;
+use rustc_hash::{FxHashMap, FxHashSet};
+
 use crate::{App, Route, Source, windows};
 
 fn warm_mru_tabs(
@@ -543,7 +543,7 @@ fn collect_protected(
         aux_ids.push(id);
     }
     for sid in resident {
-        if rewind.is_some_and(|r| r.busy(sid) || r.taking_back(sid))
+        if rewind.is_some_and(|r| r.busy(sid))
             || (!busy.contains(sid) && s.session_busy(sid))
         {
             aux_ids.push(sid);
@@ -629,7 +629,7 @@ fn trim_media_after_evict(s: &App, active_ids: &FxHashSet<String>) {
     if store.ref_bytes() == 0 {
         return;
     }
-    let mut active_refs = HashSet::new();
+    let mut active_refs = FxHashSet::default();
     let transcripts = Tracked::untracked(&s.transcripts);
     let inboxes = Tracked::untracked(&s.inboxes);
     let check_user_files = opencode_kit::model::has_user_files();

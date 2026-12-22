@@ -162,7 +162,7 @@ const PROVIDER_ICON_MEMO_PREFIXES: &[&str] = &[
 /// and diff-line (`df-*`, `nr:d:`, `nr:s:`) memos intact.
 const FILE_ICON_MEMO_PREFIXES: &[&str] = &[
     "timeline-fade-",
-    "palette-row-",
+    "sw-",
     "files-workspace-tree",
     "nr:h:",
     "tm-",

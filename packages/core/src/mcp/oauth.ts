@@ -53,13 +53,29 @@ const rejections = new Set<string>([
   OAuthErrorCode.UnauthorizedClient,
 ])
 
-export const loggedFetch = (fields: { readonly server: string; readonly directory?: string }) =>
+export const loggedFetch = ({
+  target,
+  ...fields
+}: {
+  readonly server: string
+  readonly directory?: string
+  readonly target?: McpTarget.Remote
+}) =>
   Effect.gen(function* () {
     const run = Effect.runPromiseWith(yield* Effect.context())
     const fetch = yield* FetchHttpClient.Fetch
+    const configured = target?.config.headers
     // Bun's idle deadline is off because a tool call can stay silent for minutes; the MCP execution timeout still
     // applies. Requests use `FetchHttpClient.Fetch`, which an embedder can replace, rather than the global fetch.
-    const send: FetchLike = (url, init) => fetch(url, { ...init, timeout: false } as BunFetchRequestInit)
+    // OAuth requests to the server's own origin carry its configured headers, which a gateway in front of it
+    // (Cloudflare Access) may require; other origins never receive them.
+    const send: FetchLike = (url, init) => {
+      if (!configured || (url instanceof URL ? url : URL.parse(url))?.origin !== target?.url.origin)
+        return fetch(url, { ...init, timeout: false } as BunFetchRequestInit)
+      const headers = new Headers(configured)
+      new Headers(init?.headers).forEach((value, key) => headers.set(key, value))
+      return fetch(url, { ...init, headers, timeout: false } as BunFetchRequestInit)
+    }
     const annotations = (url: string | URL, init: RequestInit | undefined, operation?: "refresh" | "exchange") => ({
       ...fields,
       requestID: crypto.randomUUID(),
@@ -144,19 +160,30 @@ const configuredDiscovery = async (input: {
   }
 }
 
+// Entra's multi-tenant authorities (common, organizations) name the literal `{tenantid}` template as the
+// issuer, which the SDK's check rejects. Forgive the tenant segment on the same origin and nothing else.
+const tenantTemplate = (expected: string, received: string) => {
+  const url = URL.parse(expected)
+  if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) return false
+  if (url.username || url.password || url.search || url.hash) return false
+  const segments = url.pathname.split("/")
+  return Boolean(segments[1]) && received === url.origin + ["", "{tenantid}", ...segments.slice(2)].join("/")
+}
+
 // RFC 8414 §3.3 compares the issuer with the URL its metadata was discovered at. The SDK forgives only the trailing slash
-// URL parsing adds to that URL, not one the authorization server adds to its issuer (JumpCloud), so that is forgiven here.
-const slashOnly = (error: unknown): error is IssuerMismatchError =>
+// URL parsing adds to that URL, not one the authorization server adds to its issuer (JumpCloud), nor Entra's template.
+const forgivableIssuer = (error: unknown): error is IssuerMismatchError =>
   error instanceof IssuerMismatchError &&
   error.kind === "metadata" &&
   error.received !== undefined &&
   error.expected !== undefined &&
-  error.expected.replace(/\/$/, "") === error.received.replace(/\/$/, "")
+  (error.expected.replace(/\/$/, "") === error.received.replace(/\/$/, "") ||
+    tenantTemplate(error.expected, error.received))
 
 // Without validation any issuer passes, so the retry holds it to the one the failed check reported.
 const discover = (serverUrl: URL, options: { readonly resourceMetadataUrl?: URL; readonly fetchFn: FetchLike }) =>
   discoverOAuthServerInfo(serverUrl, options).catch(async (error: unknown) => {
-    if (!slashOnly(error)) throw error
+    if (!forgivableIssuer(error)) throw error
     const info = await discoverOAuthServerInfo(serverUrl, { ...options, skipIssuerMetadataValidation: true })
     if (info.authorizationServerMetadata?.issuer !== error.received) throw error
     return info
@@ -165,7 +192,7 @@ const discover = (serverUrl: URL, options: { readonly resourceMetadataUrl?: URL;
 /** Authorization server metadata (RFC 8414 or OpenID Connect discovery) for an issuer URL. */
 export const discoverMetadata = (authorizationServer: string, fetchFn: FetchLike) =>
   discoverAuthorizationServerMetadata(authorizationServer, { fetchFn }).catch(async (error: unknown) => {
-    if (!slashOnly(error)) throw error
+    if (!forgivableIssuer(error)) throw error
     const metadata = await discoverAuthorizationServerMetadata(authorizationServer, {
       fetchFn,
       skipIssuerValidation: true,
@@ -359,10 +386,11 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
   if (found?.value.type !== "oauth") return { token: async () => undefined }
   const id = found.id
   const credentials = yield* Credential.Service
-  const fetchFn = yield* loggedFetch({ server: input.server })
+  const fetchFn = yield* loggedFetch({ server: input.server, target: input.target })
   const run = Effect.runPromiseWith(yield* Effect.context())
   const read = credentials.get(id).pipe(Effect.map((row) => (row?.value.type === "oauth" ? row.value : undefined)))
-  // Only a refresh after a 401 signs out: one ahead of expiry that is rejected still sends the current token.
+  // Only a refresh after a 401 signs out: one ahead of expiry that is rejected still sends the current token. Signing
+  // out invalidates the credential in place rather than removing it, which would select another saved account.
   const refresh = (
     stale: (current: Credential.OAuth, now: number) => boolean,
     options: { readonly signOut: boolean; readonly resourceMetadataUrl?: URL },
@@ -371,12 +399,12 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
       stale,
       refresh: (current) =>
         exchange({ target: input.target, fetchFn, current, resourceMetadataUrl: options.resourceMetadataUrl }).pipe(
-          Effect.tapError((error) =>
+          Effect.catch((error) =>
             options.signOut && error instanceof RefreshRejected
               ? Effect.logWarning("mcp oauth credential invalidated", { credentialID: id, reason: error.message }).pipe(
-                  Effect.andThen(credentials.remove(id)),
+                  Effect.as(Credential.invalidated(current)),
                 )
-              : Effect.void,
+              : Effect.fail(error),
           ),
         ),
     })
@@ -411,7 +439,8 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
                 Effect.orElseSucceed(() => current),
               )
             : current
-          presented = value?.access
+          // An invalidated credential sends no token, so the server's 401 ends in needs_auth.
+          presented = value?.access || undefined
           return presented
         }),
       ),
@@ -443,7 +472,7 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
                   ),
             ),
           )
-          if (!value) return yield* Effect.fail(refused())
+          if (!value?.access) return yield* Effect.fail(refused())
         }),
       ),
   }
@@ -477,6 +506,16 @@ export const identityProvider = Effect.fnUntraced(function* (input: {
   }
 })
 
+const decodeMisnamedError = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      error: Schema.optional(Schema.Unknown),
+      code: Schema.String,
+      description: Schema.optional(Schema.String),
+    }),
+  ),
+)
+
 // Refreshes with the discovery the login saved, or discovers as the login did and saves the result.
 const exchange = (input: {
   readonly target: McpTarget.Remote
@@ -491,7 +530,15 @@ const exchange = (input: {
         // A failing token endpoint says nothing about the login; report its status, not its body.
         if (init?.method === "POST" && (response.status === 429 || response.status >= 500))
           throw new Error(`HTTP ${response.status}`)
-        return response
+        if (init?.method !== "POST" || response.ok) return response
+        // Some servers (awork) name the OAuth error in `code` instead of `error`. The SDK reads only `error`, so a
+        // revoked refresh token would look like a server error and never sign out.
+        const misnamed = decodeMisnamedError(await response.clone().text())
+        if (Option.isNone(misnamed) || misnamed.value.error !== undefined) return response
+        return Response.json(
+          { error: misnamed.value.code, error_description: misnamed.value.description },
+          { status: response.status },
+        )
       }
       const oauth = input.target.config.oauth || undefined
       const metadata = metadataOf(input.current)
@@ -515,16 +562,23 @@ const exchange = (input: {
       if (issuer !== undefined && found.replace(/\/$/, "") !== issuer.replace(/\/$/, ""))
         throw new IssuerChanged({ message: `issued by ${issuer}, but discovery names ${found}` })
       const resource = saved?.resource ?? selectResource(input.target, server.resourceMetadata?.resource).toString()
-      // Some authorization servers (Microsoft Entra ID) refuse a refresh that names no scope.
       const scope = metadata.scope ?? oauth?.scope
-      const tokens = await refreshAuthorization(server.authorizationServerUrl, {
-        metadata: server.authorizationServerMetadata,
-        clientInformation: client,
-        refreshToken: input.current.refresh,
-        scope,
-        resource,
-        fetchFn,
-      })
+      const refresh = (scope: string | undefined) =>
+        refreshAuthorization(server.authorizationServerUrl, {
+          metadata: server.authorizationServerMetadata,
+          clientInformation: client,
+          refreshToken: input.current.refresh,
+          scope,
+          resource,
+          fetchFn,
+        })
+      // Some authorization servers (Microsoft Entra ID) refuse a refresh that names no scope, and others (Samokat) one
+      // that names any.
+      const tokens = await refresh(scope).catch((error: unknown) =>
+        scope !== undefined && error instanceof OAuthError && error.code === OAuthErrorCode.InvalidScope
+          ? refresh(undefined)
+          : Promise.reject(error),
+      )
       return {
         methodID: input.current.methodID,
         serverUrl: input.target.config.url,
@@ -559,7 +613,7 @@ export const authorize = (input: {
     const run = Effect.runPromiseWith(context)
     const runFork = Effect.runForkWith(context)
     const credentials = yield* Credential.Service
-    const fetchFn = yield* loggedFetch({ server: input.name }).pipe(Effect.annotateLogs(fields))
+    const fetchFn = yield* loggedFetch({ server: input.name, target: input.target }).pipe(Effect.annotateLogs(fields))
     yield* Effect.logInfo("mcp oauth authorization started", fields)
     const oauth = input.target.config.oauth || undefined
     const store = memoryStore()
@@ -639,7 +693,6 @@ export const authorize = (input: {
       fetchFn(input.target.url, {
         method: "POST",
         headers: {
-          ...input.target.config.headers,
           "content-type": "application/json",
           accept: "application/json, text/event-stream",
         },

@@ -8,13 +8,12 @@
 
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use super::{Field, FieldKind, FieldOption, Pending, PermissionAutomation};
+use super::{Field, FieldKind, FieldOption, Pending, PermissionAutomation, PermissionInput};
 use crate::json::lenient::{
     DataList, KeyStr, SeqItem, StrictIgnored, StrictLenientBool, StrictLenientString,
     StrictLenientU64, StrictSeq, StrictStringItem, lenient_arms, strict_drain_map,
     strict_drain_seq, strict_map,
 };
-use crate::model::{EnvSecretScope, SecretRequestMeta};
 
 struct NonEmptySeq(bool);
 
@@ -95,20 +94,19 @@ impl<'de> Deserialize<'de> for InputVal {
     }
 }
 
-struct InputLines(Vec<String>);
+struct InputLines(Option<Vec<(String, String)>>);
 
-strict_map!('de, InputLines, InputLines(Vec::new()), |map| {
+strict_map!('de, InputLines, InputLines(None), |map| {
     let mut entries: Vec<(String, String)> = Vec::new();
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         let val = map.next_value::<InputVal>()?.0;
-        let line = format!("{}: {val}", &*k);
         if let Some(slot) = entries.iter_mut().find(|(existing, _)| existing.as_str() == &*k) {
-            slot.1 = line;
+            slot.1 = val;
         } else {
-            entries.push((k.0.into_owned(), line));
+            entries.push((k.0.into_owned(), val));
         }
     }
-    Ok(InputLines(entries.into_iter().map(|(_, line)| line).collect()))
+    Ok(InputLines(Some(entries)))
 });
 
 #[derive(Default)]
@@ -119,7 +117,11 @@ struct PermissionMeta {
     code: String,
     command: String,
     prompt: String,
-    input: Vec<String>,
+    input: Option<Vec<(String, String)>>,
+    provider: String,
+    destination: String,
+    title: String,
+    visibility: String,
     required: bool,
 }
 
@@ -133,6 +135,10 @@ strict_map!('de, PermissionMeta, PermissionMeta::default(), |map| {
             "code" => out.code = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "command" => out.command = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "prompt" => out.prompt = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "provider" => out.provider = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "destination" => out.destination = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "title" => out.title = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "visibility" => out.visibility = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "input" => out.input = map.next_value::<InputLines>()?.0,
             "required" => out.required = map.next_value::<StrictLenientBool>()?.0 == Some(true),
             _ => {
@@ -156,6 +162,7 @@ strict_map!('de, WirePermission, WirePermission(None), |map| {
     let mut id = String::new();
     let mut session = String::new();
     let mut action = String::new();
+    let mut legacy_permission = None;
     let mut resources = Vec::new();
     let mut message = String::new();
     let mut meta = PermissionMeta::default();
@@ -166,6 +173,7 @@ strict_map!('de, WirePermission, WirePermission(None), |map| {
             "id" => id = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "sessionID" => session = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "action" => action = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "permission" => legacy_permission = map.next_value::<StrictLenientString>()?.0,
             "resources" => resources = map.next_value::<StrictSeq<StrictStringItem>>()?.0,
             "message" => message = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "metadata" => meta = map.next_value::<PermissionMeta>()?,
@@ -176,16 +184,32 @@ strict_map!('de, WirePermission, WirePermission(None), |map| {
         }
     }
 
+    if action.trim().is_empty()
+        && let Some(permission) = legacy_permission
+    {
+        action = permission;
+    }
+
     if id.is_empty() {
         return Ok(WirePermission(None));
     }
+    let input = if action == "artifact_publish" && !meta.title.is_empty() && !meta.destination.is_empty() {
+        Some(PermissionInput::Publish {
+            title: meta.title,
+            provider: meta.provider,
+            destination: meta.destination,
+            visibility: meta.visibility,
+        })
+    } else {
+        meta.input.map(PermissionInput::Arguments)
+    };
     Ok(WirePermission(Some(Pending::Permission {
         id,
         session,
         action,
         resources,
         message,
-        input: meta.input,
+        input: input.map(Into::into),
         can_save,
         automation: meta.automation.filter(|_| meta.unattended).map(|name| {
             PermissionAutomation {
@@ -243,76 +267,9 @@ strict_map!('de, FormStateStatus, FormStateStatus(None), |map| {
     Ok(FormStateStatus(status))
 });
 
-struct ToolId(Option<String>);
-
-strict_map!('de, ToolId, ToolId(None), |map| {
-    let mut id = None;
-    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-        if &*k == "id" {
-            id = map.next_value::<StrictLenientString>()?.0;
-        } else {
-            map.next_value::<StrictIgnored>()?;
-        }
-    }
-    Ok(ToolId(id))
-});
-
 #[derive(Default)]
 struct FormMeta {
     kind: Option<String>,
-    name: Option<String>,
-    reason: Option<String>,
-    project_id: Option<String>,
-    default_scope: Option<String>,
-    call_id: Option<String>,
-}
-
-impl FormMeta {
-    fn into_secret_and_kind(self) -> (Option<SecretRequestMeta>, Option<String>) {
-        let secret = if self.kind.as_deref() == Some("env-secret") {
-            self.name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|name| {
-                    let reason = self
-                        .reason
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned);
-                    let project_id = self
-                        .project_id
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned);
-                    let default_scope = match self.default_scope.as_deref() {
-                        Some("global") => EnvSecretScope::Global,
-                        Some("project") => EnvSecretScope::Project,
-                        _ if project_id.is_some() => EnvSecretScope::Project,
-                        _ => EnvSecretScope::Global,
-                    };
-                    let call_id = self
-                        .call_id
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned);
-                    SecretRequestMeta {
-                        name: name.to_owned(),
-                        reason,
-                        project_id,
-                        default_scope,
-                        call_id,
-                    }
-                })
-        } else {
-            None
-        };
-        let kind = self.kind.filter(|k| !k.is_empty());
-        (secret, kind)
-    }
 }
 
 strict_map!('de, FormMeta, FormMeta::default(), |map| {
@@ -320,11 +277,6 @@ strict_map!('de, FormMeta, FormMeta::default(), |map| {
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         match &*k {
             "kind" => out.kind = map.next_value::<StrictLenientString>()?.0,
-            "name" => out.name = map.next_value::<StrictLenientString>()?.0,
-            "reason" => out.reason = map.next_value::<StrictLenientString>()?.0,
-            "projectID" => out.project_id = map.next_value::<StrictLenientString>()?.0,
-            "defaultScope" => out.default_scope = map.next_value::<StrictLenientString>()?.0,
-            "tool" => out.call_id = map.next_value::<ToolId>()?.0,
             _ => {
                 map.next_value::<StrictIgnored>()?;
             }
@@ -476,15 +428,13 @@ impl FormBody {
                 .or(self.directory)
                 .filter(|d| !d.is_empty())
         });
-        let (secret, kind) = self.meta.into_secret_and_kind();
         Some(Pending::Form {
             id: self.id,
             session: self.session,
             directory,
             title: self.title,
             fields: self.fields,
-            secret,
-            kind,
+            kind: self.meta.kind.filter(|k| !k.is_empty()),
         })
     }
 }

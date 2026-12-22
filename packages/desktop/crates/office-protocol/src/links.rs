@@ -1,10 +1,15 @@
 //! Where a sheet's link goes (`@betteroffice/xlsx` `hyperlinks`, `spreadsheet.tsx` `sheetLinkUrl`
 //! and `links.ts` `externalUrl`): a web or mail address the host may open, or a cell of a sheet.
 
-use serde::{Deserialize, Serialize};
+#[cfg(feature = "engine")]
+use serde::Serialize;
+#[cfg(feature = "host")]
+use serde::Deserialize;
 
 /// A hyperlink region on a worksheet frame (zero-based inclusive cell rectangle).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "engine", derive(Serialize))]
+#[cfg_attr(feature = "host", derive(Deserialize))]
 pub struct HyperlinkRegion {
     pub top: u32,
     pub left: u32,

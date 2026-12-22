@@ -8,8 +8,7 @@ use opencode_code_view::find_bar::over;
 use opencode_ui::palette::Pal;
 use opencode_ui::panel_chrome::{BAR_H, TOGGLE_INSET};
 use opencode_ui::style::{UI, UI_MED, UI_SMALL};
-use rune::present::RetainedLayerId;
-use rune::{Anim, El, Icon, TextEdit, TextStyle, col, el, icon, row, text};
+use rune::{El, Icon, TextEdit, TextStyle, col, el, icon, row, text};
 
 use super::toolbar::{META_MIN_W, picture_meta};
 use crate::markdown;
@@ -17,7 +16,6 @@ use crate::{
     FilesHost, SessionFiles, delimited, html, image, label_find, links, mermaid, pdf, video,
 };
 
-const INSTANT: Anim = Anim::INSTANT;
 const MONO_TINY: TextStyle = TextStyle::new(11.0, 450.0)
     .mono()
     .lh(15.0)
@@ -200,7 +198,6 @@ pub(super) fn files_main_frame(
         .center_y()
         .fill(p.bg_base)
         .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
         .child(crumb)
         .children(meta.map(|items| picture_meta(p, items)))
         .children(actions);
@@ -221,7 +218,7 @@ pub(super) struct CodeAreaHooks<'a> {
     pub(super) find_bar: &'a dyn Fn(&TextEdit, usize, usize, bool) -> El,
     pub(super) html: &'a dyn Fn(
         &Arc<html::Page>,
-        Option<RetainedLayerId>,
+        bool,
         &label_find::LabelFind<Arc<html::Page>>,
     ) -> El,
     pub(super) table: &'a dyn Fn(&Arc<delimited::Table>, u64, u64, &label_find::TableFind) -> El,
@@ -230,7 +227,7 @@ pub(super) struct CodeAreaHooks<'a> {
     pub(super) video_stage: &'a dyn Fn(&video::FileVideo) -> El,
     pub(super) pdf_fallback: &'a dyn Fn(usize) -> El,
     pub(super) markdown: &'a dyn Fn(&CodeDocState) -> El,
-    pub(super) code_viewer: &'a dyn Fn(&Pal, Option<Option<RetainedLayerId>>) -> El,
+    pub(super) code_viewer: &'a dyn Fn(&Pal, bool) -> El,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -273,8 +270,10 @@ pub(super) fn code_area_inner(
     // `artifact-view-machine.ts` at 9ca3daec38: ordinary text has fixed source mode.
     // It shares the artifact toolbar's content actions with switchable previews.
     let loaded = doc.is_some_and(|d| d.content().has_content());
+    let too_large = ws.too_large.contains(path) && doc.is_some_and(|d| d.content().is_failed());
     let toolbar = artifact
         && (loaded
+            || too_large
             || picture.is_some()
             || evicted_picture.is_some()
             || clip.is_some()
@@ -296,6 +295,7 @@ pub(super) fn code_area_inner(
             (session_id, root, path),
             [rendered, previewable, source, menu_open],
             &meta,
+            s.files().read_width,
         );
         out = out.child(rune::memo("files-artifact-toolbar", tb_hash, || {
             (hooks.artifact_toolbar)(root, rendered, previewable, source, menu_open, meta)
@@ -317,12 +317,11 @@ pub(super) fn code_area_inner(
         } else {
             &label_find::LabelFind::Closed
         };
-        let pose_layer = if !find_open && bar.is_none() && page.is_pose_scroll_certified() {
-            s.html_pose_layer_id(p, session_id, path)
-        } else {
-            None
-        };
-        return out.child(over((hooks.html)(page, pose_layer, find), bar));
+        let has_pose = !find_open
+            && bar.is_none()
+            && page.is_pose_scroll_certified()
+            && s.html_owns_pose(session_id, path);
+        return out.child(over((hooks.html)(page, has_pose, find), bar));
     }
     if let Some(table) = ws.shown_table(path) {
         let find_open = doc.is_some_and(|d| d.find_open());
@@ -386,18 +385,15 @@ pub(super) fn code_area_inner(
     }
 
     // `C9-2` Phase 1: only the narrow Files view's plain source (every rendered, media, table,
-    // diagram, HTML and plugin viewer returned above) joins the `PoseOnly` scroll pilot, and
-    // only while Find's bar is closed; the host certifies ownership and the document.
-    let pose_layer = (route == Route::NarrowFiles && !artifact).then(|| {
-        doc.filter(|d| bar.is_none() && !d.find_open())
-            .and_then(|_| s.code_pose_layer_id(p, session_id, path))
-    });
+    // diagram, HTML and plugin viewer returned above) uses the `PoseOnly` pilot's stationary
+    // root and stage wrapper.
+    let pose_pilot = route == Route::NarrowFiles && !artifact;
     // An artifact view draws its code on `bg-layer-01`, under the rows and past the last
     // (`--opencode-diffs-bg`, `gui-plugins/src/file/artifact-view.css:3-7`). Plain text and code,
     // which have no preview to switch to, stay on the code view's own ground with their toolbar
     // (`[data-source-only]`, opencode#65976).
     let code_pal = code_view_palette(p, artifact, previewable);
-    out.child(over((hooks.code_viewer)(&code_pal, pose_layer), bar))
+    out.child(over((hooks.code_viewer)(&code_pal, pose_pilot), bar))
 }
 
 #[inline(never)]
@@ -406,6 +402,7 @@ fn artifact_toolbar_hash(
     ids: (&str, &str, &str),
     flags: [bool; 4],
     meta: &Option<Vec<String>>,
+    width: crate::markdown::ReadWidth,
 ) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
@@ -415,6 +412,7 @@ fn artifact_toolbar_hash(
         ids,
         flags,
         meta,
+        width,
     )
         .hash(&mut h);
     h.finish()

@@ -255,7 +255,7 @@ pub fn snapshot_directory<T>(
         return Err(ImportFailure::Read);
     }
     // The folder is copied file by file while its owner may still write it: a log flushed and
-    // deleted mid-copy leaves a copy that reads as empty, and rusty-leveldb does not notice a
+    // deleted mid-copy leaves a copy that reads as empty, and the LevelDB reader does not notice a
     // missing log. So the folder's files and sizes are listed before and after each copy, and a
     // copy is read only when nothing changed in between; three changed copies fail.
     for _ in 0..3 {

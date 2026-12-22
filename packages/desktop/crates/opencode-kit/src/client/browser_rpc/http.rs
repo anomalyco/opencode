@@ -6,6 +6,7 @@
 //! an abortable TCP connector so detaching or closing a session immediately shuts down the socket
 //! on both HTTP and HTTPS without hanging worker threads.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -20,7 +21,10 @@ use super::types::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::client::http;
-use crate::client::{Server, encode_component};
+use crate::client::{Server, base64_into, encode_component};
+use crate::json::lenient::{
+    KeyStr, StrictIgnored, StrictLenientBool, StrictLenientStr, strict_map,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::wire_error::{WireError, WireKind, transport};
 
@@ -28,13 +32,17 @@ mod abort;
 mod errors;
 mod inputs;
 
+#[cfg(not(target_arch = "wasm32"))]
+use abort::AgentKey;
 pub use abort::AbortHandle;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use abort::AbortWaitLease;
 pub use errors::{classify_attach_error, classify_error};
 
 use errors::classify_ticket_error;
 use inputs::{
     AttachInput, CommandInput, EmptyInput, ResultInput, RpcInput, StateInput, TunnelGrantInput,
-    TunnelIdInput, TunnelOpenInput, TunnelTicketInput, TunnelWriteInput,
+    TunnelIdInput, TunnelOpenInput, TunnelTicketInput,
 };
 
 const SHORT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -53,6 +61,78 @@ pub fn rpc_path(method: &str, location: &LocationRef) -> String {
         encode_component(method),
         encode_component(&location.directory),
     )
+}
+
+#[derive(Default)]
+struct TunnelReadFields<'a> {
+    data: Option<Cow<'a, str>>,
+    eof: bool,
+}
+
+strict_map!('de, TunnelReadFields<'de>, TunnelReadFields::default(), |map| {
+    let mut out = TunnelReadFields::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "data" => out.data = map.next_value::<StrictLenientStr<'de>>()?.0,
+            "eof" => out.eof = map.next_value::<StrictLenientBool>()?.0.unwrap_or(false),
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+    Ok(out)
+});
+
+struct TunnelReadEnvelope<'a>(TunnelReadFields<'a>);
+
+strict_map!('de, TunnelReadEnvelope<'de>, TunnelReadEnvelope(TunnelReadFields::default()), |map| {
+    let mut out = TunnelReadFields::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        if &*k == "output" {
+            out = map.next_value::<TunnelReadFields<'de>>()?;
+        } else {
+            map.next_value::<StrictIgnored>()?;
+        }
+    }
+    Ok(TunnelReadEnvelope(out))
+});
+
+/// Serializes one `tunnel.write` RPC envelope into a single pre-sized buffer, writing standard
+/// base64 directly without an intermediate `String` or `serde_json::to_vec` growth reallocations.
+fn encode_tunnel_write_payload(
+    session_id: &str,
+    connection_id: &str,
+    tunnel_id: &str,
+    data: &[u8],
+    end: bool,
+) -> Result<Vec<u8>, RpcCallError> {
+    let fixed = if end { 79usize } else { 68usize };
+    let cap = fixed
+        .saturating_add(session_id.len())
+        .saturating_add(connection_id.len())
+        .saturating_add(tunnel_id.len())
+        .saturating_add(data.len().div_ceil(3).saturating_mul(4));
+    let mut out = Vec::with_capacity(cap);
+    let map_err = |e: serde_json::Error| RpcCallError::invalid_input(e.to_string());
+    out.extend_from_slice(b"{\"input\":{\"sessionID\":");
+    serde_json::to_writer(&mut out, session_id).map_err(map_err)?;
+    out.extend_from_slice(b",\"connectionID\":");
+    serde_json::to_writer(&mut out, connection_id).map_err(map_err)?;
+    out.extend_from_slice(b",\"tunnelID\":");
+    serde_json::to_writer(&mut out, tunnel_id).map_err(map_err)?;
+    out.extend_from_slice(b",\"data\":\"");
+    // Standard base64 (`A-Za-z0-9+/=`) never contains characters that require JSON escaping.
+    base64_into(data, &mut out);
+    let tail: &[u8] = if end { b"\",\"end\":true}}" } else { b"\"}}" };
+    out.extend_from_slice(tail);
+    Ok(out)
+}
+
+fn decode_tunnel_read_payload(data_b64: &str, eof: bool) -> Result<TunnelRead, RpcCallError> {
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(data_b64)
+        .map_err(|e| RpcCallError::internal(format!("Invalid tunnel.read base64: {e}")))?;
+    Ok(TunnelRead { data, eof })
 }
 
 impl Server {
@@ -79,6 +159,7 @@ impl Server {
         Ok(val.get_mut("output").map_or(Value::Null, Value::take))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn abortable_rpc_post_encoded(
         &self,
         method: &str,
@@ -87,14 +168,16 @@ impl Server {
         abort: &AbortHandle,
         timeout: Option<Duration>,
         ok_limit: u64,
+        reuse: bool,
     ) -> Result<(String, Vec<u8>), RpcCallError> {
-        let (status, body) = self.abortable_post_limited(&path, payload, abort, timeout, ok_limit)?;
+        let (status, body) = self.abortable_post_limited(&path, payload, abort, timeout, ok_limit, reuse)?;
         if status >= 300 {
             return Err(classify_error(method, &path, status, &body));
         }
         Ok((path, body))
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[inline]
     fn abortable_rpc_post<I: Serialize + ?Sized>(
         &self,
@@ -104,11 +187,13 @@ impl Server {
         abort: &AbortHandle,
         timeout: Option<Duration>,
         ok_limit: u64,
+        reuse: bool,
     ) -> Result<(String, Vec<u8>), RpcCallError> {
         let (path, payload) = Self::encode_rpc_input(method, location, input)?;
-        self.abortable_rpc_post_encoded(method, path, &payload, abort, timeout, ok_limit)
+        self.abortable_rpc_post_encoded(method, path, &payload, abort, timeout, ok_limit, reuse)
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[inline]
     fn abortable_rpc_call<I: Serialize + ?Sized>(
         &self,
@@ -118,8 +203,9 @@ impl Server {
         abort: &AbortHandle,
         timeout: Option<Duration>,
         ok_limit: u64,
+        reuse: bool,
     ) -> Result<Value, RpcCallError> {
-        let (path, body) = self.abortable_rpc_post(method, location, input, abort, timeout, ok_limit)?;
+        let (path, body) = self.abortable_rpc_post(method, location, input, abort, timeout, ok_limit, reuse)?;
         Self::decode_rpc_output(method, &path, 200, &body)
     }
 
@@ -201,7 +287,7 @@ impl Server {
         abort: &AbortHandle,
     ) -> Result<Command, RpcCallError> {
         let input = CommandInput { session_id, connection_id, request_id };
-        let out = self.abortable_rpc_call("command", location, &input, abort, Some(SHORT_TIMEOUT), 10 << 20)?;
+        let out = self.abortable_rpc_call("command", location, &input, abort, Some(SHORT_TIMEOUT), 10 << 20, false)?;
         let cmd: Command = serde_json::from_value(out)
             .map_err(|e| RpcCallError::invalid_input(format!("Could not decode browser command: {e}")))?;
         WireFile::validate_batch(&cmd.files).map_err(RpcCallError::invalid_input)?;
@@ -239,7 +325,7 @@ impl Server {
             other => TunnelUpgradeError::new(TunnelUpgradeFailureKind::Ticket, other.to_string()),
         })?;
         let (status, body) = self
-            .abortable_post_limited(&path, &payload, abort, Some(TUNNEL_OPEN_TIMEOUT), DEFAULT_RPC_LIMIT)
+            .abortable_post_limited(&path, &payload, abort, Some(TUNNEL_OPEN_TIMEOUT), DEFAULT_RPC_LIMIT, false)
             .map_err(|e| classify_ticket_error(&e.to_string(), None))?;
         if status >= 300 {
             let err = classify_error("tunnel.ticket", &path, status, &body);
@@ -302,7 +388,7 @@ impl Server {
         abort: &AbortHandle,
     ) -> Result<String, RpcCallError> {
         let input = TunnelOpenInput { session_id, connection_id, target };
-        let out = self.abortable_rpc_call("tunnel.open", location, &input, abort, Some(TUNNEL_OPEN_TIMEOUT), DEFAULT_RPC_LIMIT)?;
+        let out = self.abortable_rpc_call("tunnel.open", location, &input, abort, Some(TUNNEL_OPEN_TIMEOUT), DEFAULT_RPC_LIMIT, true)?;
         out.as_str().map(str::to_owned).ok_or_else(|| RpcCallError::internal("tunnel.open did not return a tunnel ID"))
     }
 
@@ -323,14 +409,10 @@ impl Server {
         if data.len() > TUNNEL_CHUNK_BYTES {
             return Err(RpcCallError::invalid_input("Tunnel chunk exceeds 64 KiB."));
         }
-        let input = TunnelWriteInput {
-            session_id,
-            connection_id,
-            tunnel_id,
-            data: base64::engine::general_purpose::STANDARD.encode(data),
-            end: end.then_some(true),
-        };
-        self.abortable_rpc_post("tunnel.write", location, &input, abort, Some(SHORT_TIMEOUT), 64 << 10).map(|_| ())
+        let path = rpc_path("tunnel.write", location);
+        let payload = encode_tunnel_write_payload(session_id, connection_id, tunnel_id, data, end)?;
+        self.abortable_rpc_post_encoded("tunnel.write", path, &payload, abort, Some(SHORT_TIMEOUT), 64 << 10, true)
+            .map(|_| ())
     }
 
     /// Closes a server tunnel (`experimental.browser/tunnel.close`, 5 s timeout).
@@ -356,13 +438,25 @@ impl Server {
         abort: &AbortHandle,
     ) -> Result<TunnelRead, RpcCallError> {
         let input = TunnelIdInput { session_id, connection_id, tunnel_id };
-        let out = self.abortable_rpc_call("tunnel.read", location, &input, abort, None, DEFAULT_RPC_LIMIT)?;
-        let data_b64 = out.get("data").and_then(Value::as_str).unwrap_or("");
-        let eof = out.get("eof").and_then(Value::as_bool).unwrap_or(false);
-        let data = base64::engine::general_purpose::STANDARD
-            .decode(data_b64)
-            .map_err(|e| RpcCallError::internal(format!("Invalid tunnel.read base64: {e}")))?;
-        Ok(TunnelRead { data, eof })
+        let (path, body) = self.abortable_rpc_post("tunnel.read", location, &input, abort, None, DEFAULT_RPC_LIMIT, true)?;
+        if body.is_empty() {
+            return Ok(TunnelRead { data: Vec::new(), eof: false });
+        }
+        // Borrow unescaped `"data"` straight from `body` instead of materializing a `Value` DOM.
+        // Fall through on `\` (escapes / lone surrogates), `$` (`serde_json`'s `raw_value`
+        // sentinel), or invalid UTF-8 (preserves `crate::json::from_slice`'s error diagnostics).
+        if memchr::memchr2(b'\\', b'$', &body).is_none()
+            && let Ok(text) = std::str::from_utf8(&body)
+        {
+            let env: TunnelReadEnvelope<'_> = serde_json::from_str(text)
+                .map_err(|e| RpcCallError::internal(format!("Invalid JSON from browser.tunnel.read: {e}")))?;
+            return decode_tunnel_read_payload(env.0.data.as_deref().unwrap_or(""), env.0.eof);
+        }
+        let out = Self::decode_rpc_output("tunnel.read", &path, 200, &body)?;
+        decode_tunnel_read_payload(
+            out.get("data").and_then(Value::as_str).unwrap_or(""),
+            out.get("eof").and_then(Value::as_bool).unwrap_or(false),
+        )
     }
 
     /// Holds one `POST /api/rpc/experimental.browser/attach` connection open until the server
@@ -378,7 +472,7 @@ impl Server {
         let Ok((path, payload)) = Self::encode_rpc_input("attach", location, &input) else {
             return AttachOutcome::Closed;
         };
-        match self.abortable_post_limited(&path, &payload, abort, None, DEFAULT_RPC_LIMIT) {
+        match self.abortable_post_limited(&path, &payload, abort, None, DEFAULT_RPC_LIMIT, false) {
             Ok((status, body)) if status < 300 => {
                 let output = crate::json::from_slice::<Value>(&body)
                     .ok()
@@ -405,37 +499,40 @@ impl Server {
         abort: &AbortHandle,
         timeout: Option<Duration>,
         ok_limit: u64,
+        reuse: bool,
     ) -> Result<(u16, Vec<u8>), RpcCallError> {
         use std::io::Read as _;
-        if abort.is_aborted() {
-            return Err(RpcCallError::aborted());
-        }
         let is_loopback = http::loopback(&self.base);
-        let mut config_builder = net_trust::agent_config_for(&self.base)
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .max_idle_connections(0)
-            .timeout_connect(Some(CONNECT_TIMEOUT));
-        if !is_loopback {
-            config_builder = config_builder.timeout_resolve(Some(CONNECT_TIMEOUT));
-        }
-        if let Some(t) = timeout {
-            config_builder = config_builder.timeout_global(Some(t));
-        }
-        let config = if is_loopback {
-            config_builder.proxy(None).build()
-        } else {
-            config_builder.build()
-        };
-        let agent: ureq::Agent = net_trust::build_agent(config);
-        if !abort.register_agent(&agent) {
-            agent.shutdown();
+        let is_http = self.base.as_bytes().get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://"));
+        let key = AgentKey { is_loopback, is_http, reuse };
+        let Some(agent) = abort.acquire_agent(key, || {
+            let max_idle = usize::from(reuse);
+            let mut config_builder = net_trust::agent_config_for(&self.base)
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .max_idle_connections(max_idle)
+                .max_idle_connections_per_host(max_idle)
+                .max_idle_age(http::WRITE_IDLE_REUSE)
+                .timeout_connect(Some(CONNECT_TIMEOUT));
+            if !is_loopback {
+                config_builder = config_builder.timeout_resolve(Some(CONNECT_TIMEOUT));
+            }
+            let config = if is_loopback {
+                config_builder.proxy(None).build()
+            } else {
+                config_builder.build()
+            };
+            net_trust::build_agent(config)
+        }) else {
             return Err(RpcCallError::aborted());
-        }
+        };
         let url = format!("{}{path}", self.base);
         let mut req = agent.post(url).header("Content-Type", "application/json");
         if let Some(auth) = &self.auth {
             req = req.header("Authorization", auth);
+        }
+        if let Some(t) = timeout {
+            req = req.config().timeout_global(Some(t)).build();
         }
         let outcome = (|| {
             let mut resp = match req.send(payload) {
@@ -448,8 +545,17 @@ impl Server {
                 }
             };
             let status = resp.status().as_u16();
-            let mut body = Vec::new();
             let limit = if status >= 300 { 64 << 10 } else { ok_limit };
+            let reserve = if resp.headers().get("content-encoding").is_some() {
+                0
+            } else {
+                resp.headers()
+                    .get("content-length")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .map_or(0, |n| usize::try_from(n.min(limit).min(DEFAULT_RPC_LIMIT)).unwrap_or(0))
+            };
+            let mut body = Vec::with_capacity(reserve);
             if let Err(e) = resp.body_mut().as_reader().take(limit + 1).read_to_end(&mut body) {
                 if abort.is_aborted() {
                     return Err(RpcCallError::aborted());
@@ -464,7 +570,9 @@ impl Server {
             }
             Ok((status, body))
         })();
-        abort.clear_agent();
+        if !reuse {
+            abort.clear_agent();
+        }
         outcome
     }
 
@@ -476,6 +584,7 @@ impl Server {
         abort: &AbortHandle,
         timeout: Option<Duration>,
         ok_limit: u64,
+        _reuse: bool,
     ) -> Result<(u16, Vec<u8>), RpcCallError> {
         if abort.is_aborted() {
             return Err(RpcCallError::aborted());

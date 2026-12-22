@@ -67,6 +67,10 @@ const SourceCost = Schema.Struct({
 })
 type SourceCost = typeof SourceCost.Type
 
+const SourceReasoning = ConfigProvider.Reasoning.mapMembers(
+  ([off, on]) => [off, on.mapFields((fields) => ({ ...fields, default: Schema.optional(Schema.Unknown) }))] as const,
+)
+
 // API entries and modes are lists models.dev keeps adding to, so each is decoded on its own and an
 // entry this version doesn't understand is skipped instead of failing the model.
 const SourceApi = Schema.Struct({
@@ -75,6 +79,7 @@ const SourceApi = Schema.Struct({
     Schema.Struct({
       // Format names this version doesn't know are skipped when the route is built.
       tools: Schema.optional(Schema.Struct({ freeform: Schema.optional(Schema.Array(Schema.String)) })),
+      reasoning: Schema.optional(SourceReasoning),
       // Mid-conversation changes the API takes without breaking the prompt cache.
       effort_updates: Schema.optional(Schema.Boolean),
       system_updates: Schema.optional(Schema.Boolean),
@@ -91,6 +96,8 @@ const SourceApi = Schema.Struct({
     }),
   ),
 })
+
+type SourceApi = typeof SourceApi.Type
 
 const SourceMode = Schema.Struct({
   service_tier: Schema.optional(Schema.String),
@@ -110,10 +117,7 @@ const SourceModel = Schema.Struct({
   modalities: Schema.Struct({ input: Schema.Array(Schema.String), output: Schema.Array(Schema.String) }),
   capabilities: Schema.Struct({
     tools: Schema.Struct({ supported: Schema.Boolean }),
-    reasoning: ConfigProvider.Reasoning.mapMembers(
-      ([off, on]) =>
-        [off, on.mapFields((fields) => ({ ...fields, default: Schema.optional(Schema.Unknown) }))] as const,
-    ),
+    reasoning: SourceReasoning,
     temperature: Schema.optional(Schema.Boolean),
     // The faster and slower ways the provider serves the model, such as "priority" or "flex".
     service_tier: Schema.optional(Schema.Array(Schema.String)),
@@ -213,6 +217,7 @@ const decodeModalities = Schema.decodeUnknownOption(SourceModel.fields.modalitie
 
 type Route = {
   readonly protocol: string
+  readonly reasoning?: typeof SourceReasoning.Type
   /** Unset for a realtime model: a voice session starts through its API, not a package. */
   readonly package?: string
   readonly freeform?: Model.Capabilities["freeform"]
@@ -230,6 +235,7 @@ const INTERACTIONS_IMAGE_PACKAGES = new Set([
 const BUILDS_OWN_URL = new Set([
   "@opencode/ai/providers/amazon-bedrock",
   "@opencode/ai/providers/azure/chat",
+  "@opencode/ai/providers/azure/decisions",
   "@opencode/ai/providers/azure/images",
   "@opencode/ai/providers/azure/messages",
   "@opencode/ai/providers/azure/responses",
@@ -238,6 +244,7 @@ const BUILDS_OWN_URL = new Set([
   "@opencode/ai/providers/cloudflare-workers-ai",
   "@opencode/ai/providers/cloudflare-workers-ai/decisions",
   "@opencode/ai/providers/cloudflare-workers-ai/images",
+  "@opencode/ai/providers/google-vertex/decisions",
   "@opencode/ai/providers/google-vertex/gemini",
   "@opencode/ai/providers/google-vertex/images",
   "@opencode/ai/providers/google-vertex/interactions-images",
@@ -302,6 +309,7 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
       ...(baseURL ? { settings: { baseURL } } : {}),
     } satisfies Provider.Info
     const ids = new Set(sources.map((source) => source.model.id))
+    let needsSpeeds = false
     const build = (speeds: boolean) =>
       sources.flatMap((source) => {
         const baseCost = cost(source.model.cost)
@@ -315,10 +323,10 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
         const modes = entries(source.model.experimental?.modes, decodeMode)
         // Each service tier is a model of its own ("gpt-5.5-fast"), marked as a speed of this one. Only the request
         // code of an @opencode/ai package knows where a tier goes in the request.
-        const tiers =
-          speeds && !Provider.isAISDK(source.route.package)
-            ? [...(source.model.capabilities.service_tier ?? [])].sort((a, b) => tierRank(a) - tierRank(b))
-            : []
+        const supported = Provider.isAISDK(source.route.package) ? undefined : source.model.capabilities.service_tier
+        // Even non-tier modes can contribute dated prices on the second pass.
+        if (modes.length || supported?.length) needsSpeeds = true
+        const tiers = speeds && supported ? [...supported].sort((a, b) => tierRank(a) - tierRank(b)) : []
         const speed = (name: string, tier: string) => ({
           name: `${source.model.name} ${name.charAt(0).toUpperCase()}${name.slice(1)}`,
           variants,
@@ -358,13 +366,13 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
         ]
       })
     const models = build(false)
-    const speeds = build(true)
+    const speeds = needsSpeeds ? build(true) : undefined
     return [
       {
         info,
         models,
         // Only providers with a model served at other speeds carry the second list.
-        ...(speeds.some((model) => model.experimental?.speed) ? { speeds } : {}),
+        ...(speeds?.some((model) => model.experimental?.speed) ? { speeds } : {}),
         ...(voices.length > 0 ? { voices } : {}),
         environment: [...item.env],
         ...(providerID === Provider.ID.openai && Object.keys(subscriptions).length > 0 ? { subscriptions } : {}),
@@ -424,16 +432,26 @@ function route(
     if (!protocol || !api) return undefined
     return { protocol, ...(api.base_url ? { baseURL: api.base_url } : {}) }
   }
-  // A transcription model runs through its `transcriptions` API's entrypoint (`providers/<P>/transcriptions`), and is
-  // skipped when this build can't load one.
+  // A transcription model prefers its `transcriptions` API's entrypoint (`providers/<P>/transcriptions`). Without one,
+  // a `chat-completions` entrypoint serves it through the language-model path; other protocols are skipped.
   if (model.type === "transcription") {
     const [, api, opencodeai] =
       apis.find(([protocol, , opencodeai]) => protocol === "transcriptions" && opencodeai) ?? []
-    if (!api || !opencodeai) return undefined
+    if (api && opencodeai)
+      return {
+        protocol: "transcriptions",
+        package: opencodeai,
+        ...(api.base_url ? { baseURL: api.base_url } : {}),
+      }
+    const [, chatApi, chatOpencodeai] =
+      apis.find(([protocol, , opencodeai]) => protocol === "chat-completions" && opencodeai) ?? []
+    if (!chatApi || !chatOpencodeai) return undefined
+    const compatibility = routeCompatibility(chatApi)
     return {
-      protocol: "transcriptions",
-      package: opencodeai,
-      ...(api.base_url ? { baseURL: api.base_url } : {}),
+      protocol: "chat-completions",
+      package: chatOpencodeai,
+      ...(BUILDS_OWN_URL.has(chatOpencodeai) || !chatApi.base_url ? {} : { baseURL: chatApi.base_url }),
+      ...(compatibility ? { compatibility } : {}),
     }
   }
   // An entrypoint is named for its type's plural, but speech is its own plural (`providers/<P>/speech`).
@@ -457,6 +475,19 @@ function route(
       }) ??
         Provider.aisdk(aisdk)))
   if (!packageName) return undefined
+  const compatibility = routeCompatibility(api)
+  return {
+    protocol,
+    reasoning: api.capabilities?.reasoning,
+    package: packageName,
+    freeform: api.capabilities?.tools?.freeform?.filter(knownFreeformFormat),
+    // An empty base_url is how models.dev says it has no URL for the API.
+    ...(BUILDS_OWN_URL.has(packageName) || !api.base_url ? {} : { baseURL: api.base_url }),
+    ...(compatibility ? { compatibility } : {}),
+  }
+}
+
+function routeCompatibility(api: SourceApi): Route["compatibility"] {
   const maxTokensField = Option.getOrUndefined(decodeMaxTokensField(api.compatibility?.max_tokens_field))
   const mediaInput = Option.getOrUndefined(decodeMediaInput(api.compatibility?.media_input))
   const compatibility = {
@@ -468,14 +499,7 @@ function route(
     ...(api.capabilities?.effort_updates === true ? { supportsEffortUpdates: true } : {}),
     ...(api.capabilities?.system_updates === true ? { supportsSystemUpdates: true } : {}),
   }
-  return {
-    protocol,
-    package: packageName,
-    freeform: api.capabilities?.tools?.freeform?.filter(knownFreeformFormat),
-    // An empty base_url is how models.dev says it has no URL for the API.
-    ...(BUILDS_OWN_URL.has(packageName) || !api.base_url ? {} : { baseURL: api.base_url }),
-    ...(Object.keys(compatibility).length > 0 ? { compatibility } : {}),
-  }
+  return Object.keys(compatibility).length > 0 ? compatibility : undefined
 }
 
 // Newer catalogs may name @opencode/ai entrypoints that older builds don't ship, so those count as no package.
@@ -850,7 +874,7 @@ function modelInfo(
     body: input.request?.body ? { ...input.request.body } : undefined,
   }
   if (!source.route.package) return info
-  const reasoning = model.capabilities.reasoning
+  const reasoning = source.route.reasoning ?? model.capabilities.reasoning
   const variants =
     input.variants ?? Variant.resolve({ ...info, package: source.route.package }, Variant.supports(reasoning))
   const preferred = defaultVariant(reasoning, variants)
@@ -951,6 +975,7 @@ async function gunzipJson(input: string): Promise<unknown> {
 function isSnapshotArray(value: unknown): value is readonly Snapshot[] {
   return (
     Array.isArray(value) &&
+    value.length > 0 &&
     value.every((item) => {
       if (typeof item !== "object" || item === null || !("info" in item) || !("models" in item)) return false
       return (
@@ -1026,9 +1051,9 @@ const bundledSnapshot = Effect.suspend(() => {
 
 // Versioned so an entry cached for another catalog query or format is never read: v1 was the v1 API, v2 had no
 // realtime models, v3 no embedding or transcription models, v4 stored raw JSON bodies, v5 had no speeds, v6 no promotions,
-// v7 only stored subscription model IDs, v8 omitted declared effort defaults.
+// v7 only stored subscription model IDs, v8 omitted declared effort defaults, v9 omitted API-specific efforts.
 const cacheKey = (source: string) =>
-  source === defaultSource ? "models-dev:v9:catalog" : `models-dev:v9:catalog:${Hash.fast(source)}`
+  source === defaultSource ? "models-dev:v10:catalog" : `models-dev:v10:catalog:${Hash.fast(source)}`
 
 export const bodyDigest = (text: string) => Hash.sha256(text)
 
@@ -1068,8 +1093,8 @@ export const layer = (options?: Options) =>
 
       // Free the multi-MB rows cached under earlier keys.
       yield* Effect.forEach(
-        ["", "v2:", "v3:", "v4:", "v5:", "v6:", "v7:", "v8:"].map((version) =>
-          key.replace("models-dev:v9:", `models-dev:${version}`),
+        ["", "v2:", "v3:", "v4:", "v5:", "v6:", "v7:", "v8:", "v9:"].map((version) =>
+          key.replace("models-dev:v10:", `models-dev:${version}`),
         ),
         (old) => Effect.andThen(kv.remove(old), kv.remove(`${old}:meta`)),
         { discard: true },
@@ -1199,9 +1224,9 @@ export const layer = (options?: Options) =>
             const response = yield* fetchApi()
             if (!response) return []
             const catalog = yield* decodeCatalog(response.text)
-            if (Object.keys(catalog).length === 0) return []
             const dateCosts: DateCost[] = []
             const snapshots = yield* normalize(catalog, dateCosts)
+            if (snapshots.length === 0) return []
             yield* writeCache(snapshots, dateCosts, response.etag, bodyDigest(response.text))
             return applyDateCosts(snapshots, dateCosts, utcDay())
           }),
@@ -1245,12 +1270,13 @@ export const layer = (options?: Options) =>
               }
               if (!response || !digest) return
               const catalog = yield* decodeCatalog(response.text)
-              if (Object.keys(catalog).length === 0) {
+              const dateCosts: DateCost[] = []
+              const snapshots = yield* normalize(catalog, dateCosts)
+              // A nonempty response (e.g. an error object) can still have no usable providers.
+              if (snapshots.length === 0) {
                 yield* Effect.logWarning("Ignored empty models.dev catalog")
                 return
               }
-              const dateCosts: DateCost[] = []
-              const snapshots = yield* normalize(catalog, dateCosts)
               yield* writeCache(snapshots, dateCosts, response.etag, digest)
               memory.pending = { snapshots, dateCosts }
               yield* invalidate

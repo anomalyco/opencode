@@ -14,19 +14,37 @@ use crate::highlight::{
     queue_has_capacity, remove_file_doc, request_recovery, request_settle, settled_epoch,
     try_refresh_chunk, ui_chunk, worker_available,
 };
-use crate::{CHUNK_LINES, HighlightChunk, Prepared, lang_for_path};
+use crate::{CHUNK_LINES, HighlightChunk, Prepared};
 
 /// Minimum estimated heap bytes before handing dropped buffers to the off-UI drop worker.
-const OFF_UI_MIN_BYTES: usize = 64 * 1024;
+pub(super) const OFF_UI_MIN_BYTES: usize = 64 * 1024;
 
 impl CodeDocState {
     /// Whether any 128-line syntax highlight chunk is currently cached.
     pub fn has_cached_highlights(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::has_cached_highlights(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.has_cached_highlights_impl()
+    }
+
+    pub(super) fn has_cached_highlights_impl(&self) -> bool {
         !self.chunks.borrow().is_empty()
     }
 
     /// Approximate heap bytes held by cached 128-line syntax highlight chunks and map buckets.
     pub fn highlight_bytes(&self) -> usize {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::highlight_bytes(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.highlight_bytes_impl()
+    }
+
+    pub(super) fn highlight_bytes_impl(&self) -> usize {
         let Ok(cache) = self.chunks.try_borrow() else {
             return 0;
         };
@@ -77,10 +95,20 @@ impl CodeDocState {
     /// this tab stays instant (only the visible viewport re-lexes lazily). Returns `true` if
     /// anything was freed.
     pub fn clear_highlights_off_ui(&mut self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::clear_highlights_off_ui(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.clear_highlights_off_ui_impl()
+    }
+
+    pub(super) fn clear_highlights_off_ui_impl(&mut self) -> bool {
         self.last_web_gen.set(rune_kit::syntax::web_ready_generation());
         self.reset_fallback_count();
         self.has_pending.set(false);
         remove_file_doc(self.syntax_doc.id());
+        *self.recent.get_mut() = None;
         let mut cache = self.chunks.borrow_mut();
         if cache.is_empty() && cache.capacity() == 0 {
             return false;
@@ -99,6 +127,15 @@ impl CodeDocState {
     /// Re-showing the file calls `prepare_slab` to refold off-UI;
     /// editing the Find query also lazily rebuilds via `Slab::ready`. Returns `true` if dropped.
     pub fn drop_find_slab_off_ui(&mut self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::drop_find_slab_off_ui(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.drop_find_slab_off_ui_impl()
+    }
+
+    pub(super) fn drop_find_slab_off_ui_impl(&mut self) -> bool {
         if matches!(self.slab, Slab::Absent) {
             return false;
         }
@@ -114,6 +151,20 @@ impl CodeDocState {
     /// onto the background drop worker when large, resetting this doc to empty `Loading` state
     /// before removal.
     pub fn release_buffers_off_ui(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            super::split_bridge::release_buffers_off_ui(self);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.release_buffers_off_ui_impl();
+    }
+
+    pub(super) fn release_buffers_off_ui_impl(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.deferred_refind = false;
+        }
         self.reset_fallback_count();
         self.has_pending.set(false);
         remove_file_doc(self.syntax_doc.id());
@@ -121,6 +172,7 @@ impl CodeDocState {
             || self.source.len() > 512
             || !self.chunks.borrow().is_empty()
             || !matches!(self.slab, Slab::Absent);
+        *self.recent.get_mut() = None;
         let chunks: Vec<Arc<HighlightChunk>> = {
             let mut cache = self.chunks.borrow_mut();
             let out = cache.drain().map(|(_, c)| c).collect();
@@ -140,11 +192,22 @@ impl CodeDocState {
     }
 
     pub(super) fn reset_syntax_state(&mut self, floor: usize) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            super::split_bridge::reset_syntax_state(self, floor);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.reset_syntax_state_impl(floor);
+    }
+
+    pub(super) fn reset_syntax_state_impl(&mut self, floor: usize) {
         self.last_web_gen.set(rune_kit::syntax::web_ready_generation());
         self.reset_fallback_count();
         self.has_pending.set(false);
         remove_file_doc(self.syntax_doc.id());
         self.content_id = next_content_id();
+        *self.recent.get_mut() = None;
         crate::clear_shrink_map(&mut self.chunks.borrow_mut(), floor);
     }
 
@@ -165,7 +228,7 @@ impl CodeDocState {
             self.has_pending.set(false);
             return;
         };
-        let Some(lang) = lang_for_path(&self.path) else {
+        let Some(lang) = self.lang else {
             self.has_pending.set(false);
             return;
         };
@@ -240,6 +303,7 @@ impl CodeDocState {
         self.reset_fallback_count();
         self.has_pending.set(false);
         remove_file_doc(self.syntax_doc.id());
+        *self.recent.borrow_mut() = None;
         let mut cache = self.chunks.borrow_mut();
         let had = !cache.is_empty();
         cache.clear();
@@ -249,20 +313,41 @@ impl CodeDocState {
     /// Whether any cached chunk in this document still holds `LineStatus::Pending` lines, or
     /// settled fallback chunks need upgrading after browser `highlights.wasm` becomes ready.
     pub fn has_pending_highlights(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::has_pending_highlights(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.has_pending_highlights_impl()
+    }
+
+    pub(super) fn has_pending_highlights_impl(&self) -> bool {
         self.has_pending.get()
             || (self.last_web_gen.get() != rune_kit::syntax::web_ready_generation()
                 && self.has_fallback_auto_chunks())
     }
 
     pub(super) fn chunk_of_pooled(&self, line: u32) -> Option<Arc<HighlightChunk>> {
-        let lang = lang_for_path(&self.path)?;
+        let lang = self.lang?;
         let _ = self.sync_web_syntax_gen();
         let c = line.saturating_sub(1) / CHUNK_LINES;
+        {
+            let recent = self.recent.borrow();
+            if let Some((cached_c, ch)) = recent.as_ref()
+                && *cached_c == c
+                && !ch.is_pending()
+            {
+                return Some(Arc::clone(ch));
+            }
+        }
         let epoch_before = settled_epoch();
         let existing = self.chunks.borrow().get(&c).cloned();
         if let Some(cached) = &existing
             && (!cached.is_pending() || self.last_hl_epoch.get() == epoch_before)
         {
+            if !cached.is_pending() {
+                *self.recent.borrow_mut() = Some((c, Arc::clone(cached)));
+            }
             return Some(Arc::clone(cached));
         }
         let first_n = c * CHUNK_LINES + 1;
@@ -284,20 +369,56 @@ impl CodeDocState {
             self.last_hl_epoch.set(epoch_before);
             self.has_pending.set(true);
         }
-        let mut cache = self.chunks.borrow_mut();
-        crate::insert_chunk(&mut cache, c, Arc::clone(&built), |&k| {
-            k.abs_diff(c) <= crate::KEEP_CHUNK_RADIUS
-        });
-        self.sync_fallback_count(&cache);
-        if !built.is_pending() && self.has_pending.get() {
-            self.has_pending.set(cache.values().any(|ch| ch.is_pending()));
+        {
+            let mut cache = self.chunks.borrow_mut();
+            crate::insert_chunk(&mut cache, c, Arc::clone(&built), |&k| {
+                k.abs_diff(c) <= crate::KEEP_CHUNK_RADIUS
+            });
+            self.sync_fallback_count(&cache);
+            if !built.is_pending() && self.has_pending.get() {
+                self.has_pending.set(cache.values().any(|ch| ch.is_pending()));
+            }
         }
+        *self.recent.borrow_mut() = (!built.is_pending()).then(|| (c, Arc::clone(&built)));
         Some(built)
+    }
+
+    /// Whether [`Self::poll_highlights`] has web-upgrade, settled, or recoverable work to run.
+    pub fn needs_highlight_poll(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::needs_highlight_poll(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.needs_highlight_poll_impl()
+    }
+
+    pub(super) fn needs_highlight_poll_impl(&self) -> bool {
+        if self.last_web_gen.get() != rune_kit::syntax::web_ready_generation()
+            && self.has_fallback_auto_chunks()
+        {
+            return true;
+        }
+        if !self.has_pending.get() {
+            return false;
+        }
+        settled_epoch() != self.last_hl_epoch.get()
+            || (!has_job_for(SessionKey::File(self.syntax_doc.id()), self.content_id)
+                && queue_has_capacity())
     }
 
     /// Refreshes cached `Pending` chunks whose lines settled in the background syntax worker.
     /// Returns `true` when at least one chunk changed (bumping `self.rev`).
     pub fn poll_highlights(&mut self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::poll_highlights(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_highlights_impl()
+    }
+
+    pub(super) fn poll_highlights_impl(&mut self) -> bool {
         if self.sync_web_syntax_gen() {
             self.rev = self.rev.wrapping_add(1);
             return true;
@@ -312,7 +433,7 @@ impl CodeDocState {
         if epoch == self.last_hl_epoch.get() && !can_recover {
             return false;
         }
-        let Some(lang) = lang_for_path(&self.path) else {
+        let Some(lang) = self.lang else {
             self.has_pending.set(false);
             return false;
         };
@@ -329,6 +450,7 @@ impl CodeDocState {
             self.last_hl_epoch.set(epoch);
             return false;
         }
+        let prev_len = cache.len();
         let mut changed = false;
         let mut still_pending = false;
         let mut any_busy = false;
@@ -400,7 +522,11 @@ impl CodeDocState {
             }
         }
         self.sync_fallback_count(&cache);
+        let evicted = cache.len() != prev_len;
         drop(cache);
+        if changed || evicted {
+            *self.recent.get_mut() = None;
+        }
         if !any_busy {
             self.last_hl_epoch.set(epoch);
         }

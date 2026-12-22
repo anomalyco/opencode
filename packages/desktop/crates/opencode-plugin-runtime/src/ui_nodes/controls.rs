@@ -1,6 +1,7 @@
 //! Control `ui.*` host nodes split from `ui_nodes.rs`: `segmented`, `tabs`, `collapsible`, and `slider`.
 
 use opencode_ui::palette::{Pal, kit};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, El, Spring, TextStyle, el, icon as rune_icon, row, text};
 use rune_kit::{Collapsible, ControlSize, Slider};
 use rune_psychoscript::{Data, NodeArgs};
@@ -49,6 +50,7 @@ pub(super) fn segmented(a: &mut NodeArgs) -> Result<El, String> {
             .fill(if on { pal.bg_base } else { Color::TRANSPARENT })
             .box_shadow(Pal::ring_out(if on { pal.q.border_strong } else { Color::TRANSPARENT }))
             .role("button")
+            .checked(on)
             .label(help.clone())
             .help(help.clone())
             .hover_group();
@@ -100,8 +102,7 @@ pub(super) fn tabs(a: &mut NodeArgs) -> Result<El, String> {
         let badge = item.get("badge").as_str().filter(|s| !s.is_empty());
         let disabled = item.get("disabled").as_bool() == Some(true);
         let active = id == value;
-        let mut tab = row()
-            .key(format!("tab-{id}"))
+        let mut tab = with_prefixed_key("tab-", &id, |key| row().key(key))
             .role("tab")
             .label(label.clone())
             .focus_selected(active)
@@ -167,7 +168,101 @@ impl PillBarExt for El {
     }
 }
 
-pub(super) fn collapsible<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
+pub(super) mod wire_ops {
+    use std::marker::PhantomData;
+    #[cfg(not(target_arch = "wasm32"))]
+    use std::path::PathBuf;
+
+    use rune::{Chord, El, KeyEvent, PointerPress, Tx};
+    use rune_kit::{Collapsible, Slider};
+    use rune_psychoscript::{Data, Press};
+
+    pub(in super::super) struct Wire<S>(PhantomData<fn(&mut S)>);
+
+    pub(in super::super) const fn wire<S: 'static>() -> Wire<S> {
+        Wire(PhantomData)
+    }
+
+    pub(in super::super) trait NodeWireOps: 'static {
+        fn context_menu(&self, el: El, press: Press) -> El;
+        #[cfg(not(target_arch = "wasm32"))]
+        fn file_drop(&self, el: El, press: Press) -> El;
+        fn key(&self, el: El, keys: Vec<(Chord, String)>, press: Press) -> El;
+        fn toggle(&self, c: Collapsible, press: Press, next: bool) -> Collapsible;
+        fn slider_change(&self, s: Slider, press: Press) -> Slider;
+    }
+
+    const _: Option<&dyn NodeWireOps> = None;
+
+    impl<S: 'static> NodeWireOps for Wire<S> {
+        fn context_menu(&self, el: El, press: Press) -> El {
+            el.on_secondary_press(move |s: &mut S, at: PointerPress, tx: &mut Tx| {
+                press.run(
+                    s,
+                    tx,
+                    vec![
+                        ("x", Data::Number(f64::from(at.x))),
+                        ("y", Data::Number(f64::from(at.y))),
+                    ],
+                );
+            })
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        fn file_drop(&self, el: El, press: Press) -> El {
+            el.on_drop_files(move |s: &mut S, files: &[PathBuf], tx: &mut Tx| {
+                let paths = files
+                    .iter()
+                    .map(|p| Data::String(p.to_string_lossy().into_owned()))
+                    .collect();
+                let (x, y) = tx
+                    .drop_point()
+                    .map_or((0.0, 0.0), |pt| (f64::from(pt.x), f64::from(pt.y)));
+                press.run(
+                    s,
+                    tx,
+                    vec![
+                        ("paths", Data::List(paths)),
+                        ("x", Data::Number(x)),
+                        ("y", Data::Number(y)),
+                    ],
+                );
+            })
+        }
+
+        fn key(&self, el: El, keys: Vec<(Chord, String)>, press: Press) -> El {
+            el.on_key(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
+                let Some((_, name)) = keys.iter().find(|(chord, _)| chord.matches_tx(ev, tx)) else {
+                    return false;
+                };
+                press.run(s, tx, vec![("keyName", Data::String(name.clone()))]);
+                true
+            })
+        }
+
+        fn toggle(&self, c: Collapsible, press: Press, next: bool) -> Collapsible {
+            c.on_toggle_tx(move |s: &mut S, tx: &mut Tx| {
+                press.run(s, tx, vec![("open", Data::Bool(next))]);
+            })
+        }
+
+        fn slider_change(&self, s: Slider, press: Press) -> Slider {
+            s.on_change_tx(move |state: &mut S, v: f32, committed: bool, tx: &mut Tx| {
+                press.run(
+                    state,
+                    tx,
+                    vec![
+                        ("numberValue", Data::Number(f64::from(v))),
+                        ("committed", Data::Bool(committed)),
+                    ],
+                );
+            })
+        }
+    }
+}
+
+#[inline(never)]
+fn collapsible_inner(wire: &dyn wire_ops::NodeWireOps, a: &mut NodeArgs) -> Result<El, String> {
     let pal = p(a);
     let k = kit(&pal);
     let title = a.string("title").unwrap_or_default().to_owned();
@@ -194,15 +289,18 @@ pub(super) fn collapsible<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
         c = c.child(child);
     }
     if let Some(cb) = a.press_later("onToggle") {
-        let next = !open;
-        c = c.on_toggle_tx(move |s: &mut S, tx: &mut rune::Tx| {
-            cb.run(s, tx, vec![("open", Data::Bool(next))]);
-        });
+        c = wire.toggle(c, cb, !open);
     }
     Ok(c.build(&k))
 }
 
-pub(super) fn slider<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
+#[inline]
+pub(super) fn collapsible<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
+    collapsible_inner(&wire_ops::wire::<S>(), a)
+}
+
+#[inline(never)]
+fn slider_inner(wire: &dyn wire_ops::NodeWireOps, a: &mut NodeArgs) -> Result<El, String> {
     let pal = p(a);
     let k = kit(&pal);
     let finite_f32 = |v: f64| { let f = v as f32; f.is_finite().then_some(f) };
@@ -236,13 +334,7 @@ pub(super) fn slider<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
         s = s.hide_label();
     }
     if let Some(cb) = a.press_later("onChange") {
-        s = s.on_change_tx(move |state: &mut S, v: f32, committed: bool, tx: &mut rune::Tx| {
-            cb.run(
-                state,
-                tx,
-                vec![("numberValue", Data::Number(f64::from(v))), ("committed", Data::Bool(committed))],
-            );
-        });
+        s = wire.slider_change(s, cb);
     }
     let built = s.build(&k);
     if !show_value {
@@ -263,4 +355,9 @@ pub(super) fn slider<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
                 .font(TextStyle::new(12.0, 440.0).lh(16.0).features("\"tnum\""))
                 .color(pal.muted),
         ))
+}
+
+#[inline]
+pub(super) fn slider<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
+    slider_inner(&wire_ops::wire::<S>(), a)
 }

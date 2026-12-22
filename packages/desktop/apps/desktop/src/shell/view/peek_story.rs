@@ -106,19 +106,22 @@ fn view(s: &App, p: &Pal) -> El {
         .elevate(p.raised)
         .clip_soft(0.0)
         .child(page);
-    row()
-        .key("peek-window")
-        .w(720.0)
-        .h(520.0)
-        .radius(10.0)
-        .fill(p.bg_deep)
-        .box_shadow(Pal::ring_out(p.ring))
-        .clip_soft(0.0)
-        .child(sidebar_region(s, p))
-        .child(panel)
-        .children((*s.sidebar_open).then(|| resize_handle(s, sidebar::effective_w(s))))
-        .children(peek(s))
-        .children(chrome().sidebar_header().then(|| sidebar_toggle(s, p, *s.sidebar_open, sidebar::effective_w(s))))
+    track_peek(
+        s,
+        row()
+            .key("peek-window")
+            .w(720.0)
+            .h(520.0)
+            .radius(10.0)
+            .fill(p.bg_deep)
+            .box_shadow(Pal::ring_out(p.ring))
+            .clip_soft(0.0)
+            .child(sidebar_region(s, p))
+            .child(panel)
+            .children((*s.sidebar_open).then(|| resize_handle(s, sidebar::effective_w(s))))
+            .children(peek(s))
+            .children(chrome().sidebar_header().then(|| sidebar_toggle(s, p, *s.sidebar_open, sidebar::effective_w(s)))),
+    )
 }
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [

@@ -6,6 +6,7 @@ use std::rc::Rc;
 use opencode_ui::keymap::Bind;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{UI, UI_MED, align_baseline, bubble_font};
+use opencode_ui::virtual_key::with_u64_key;
 use rune::{Color, El, Icon, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -376,8 +377,7 @@ pub(super) fn build_full_slot(p: &Pal, r: &QueueRow, st: &RowState, prep: &Queue
     if has_words {
         full_launch = full_launch.h_full();
     }
-    let full = row()
-        .key(format!("full-{}", st.edit_gen))
+    let full = with_u64_key("full-", st.edit_gen, |k| row().key(k))
         .transition(rune::Transition::none())
         .w_full()
         .h_full()
@@ -433,8 +433,7 @@ pub(super) fn build_left_column(
         prep.pending_key.as_deref(),
         words_line,
     );
-    let mut words_launch = row()
-        .key(format!("words-{}", st.edit_gen))
+    let mut words_launch = with_u64_key("words-", st.edit_gen, |k| row().key(k))
         .transition(rune::Transition::none())
         .shrink()
         .min_w(0.0)
@@ -498,17 +497,19 @@ pub(super) fn build_actions_row(
     if inert { actions.inert() } else { actions }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(super) fn build_row_shell(
     p: &Pal,
     key: String,
     editing: bool,
+    active: bool,
     hover_entry: Rc<RefCell<RowRevealEntry>>,
     full_slot: El,
     left: El,
     actions: El,
 ) -> El {
-    row()
+    let shell = row()
         .key(key)
         .role("listitem")
         .w_full()
@@ -518,8 +519,11 @@ pub(super) fn build_row_shell(
         .pr(4.0)
         .gap(8.0)
         .center_y()
-        .radius(6.0)
-        .clip_soft(0.0)
+        .radius(6.0);
+    // Keep `COMPOSITE | CUT` unconditional for stationary hover/focus word crossfades
+    // and instant mount/drop transitions; gate only `.clip_soft(0.0)` on `active`.
+    let shell = if active { shell.clip_soft(0.0) } else { shell };
+    shell
         .motion_intent(rune::MotionIntent::COMPOSITE | rune::MotionIntent::CUT)
         .fill(if editing {
             p.hover

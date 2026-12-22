@@ -109,6 +109,7 @@ const executionNode = makeGlobalNode({
         isActive: () => Effect.succeed(false),
         resume: complete,
         wake: () => Effect.void,
+        poke: () => Effect.void,
         interrupt: () => Effect.succeed(false),
         awaitIdle: (sessionID) => complete(sessionID).pipe(Effect.exit, Effect.asVoid),
       })
@@ -231,19 +232,19 @@ const withSubagent = (location: Location.Ref) =>
 
 test("subagent_join wording simplifies idle wording while leaving flag-off unchanged", () => {
   const child = Session.ID.make("ses_wording_child")
-  const joined = SubagentTool.backgroundResult(child, false, true)
+  const joined = SubagentTool.backgroundResult(child, true)
   expect(joined.output).toContain(
     'The subagent is working in the background (sessionID: ses_wording_child). You will receive a <background-result kind="subagent"> message when it goes idle.',
   )
   expect(joined.output).not.toContain("later round of work")
-  expect(SubagentTool.description(false, true)).toContain(
+  expect(SubagentTool.description(true)).toContain(
     'Subagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message when the child goes idle.',
   )
-  expect(SubagentTool.description(false, true)).not.toContain("each time the child goes idle")
+  expect(SubagentTool.description(true)).not.toContain("each time the child goes idle")
 
-  const legacy = SubagentTool.backgroundResult(child, false)
+  const legacy = SubagentTool.backgroundResult(child)
   expect(legacy.output).toContain("when it goes idle, and again after each later round of work.")
-  expect(SubagentTool.description(false)).toContain("each time the child goes idle, including after later work.")
+  expect(SubagentTool.description()).toContain("each time the child goes idle, including after later work.")
 })
 
 describe("SubagentTool", () => {
@@ -1080,6 +1081,7 @@ describe("SubagentJob cancellation", () => {
             Effect.onInterrupt(() => Effect.sync(() => interrupted.add(sessionID))),
           ),
         wake: () => Effect.void,
+        poke: () => Effect.void,
         interrupt: (sessionID) =>
           Effect.sync(() => {
             interrupts.push(sessionID)

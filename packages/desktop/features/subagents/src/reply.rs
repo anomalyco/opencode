@@ -10,7 +10,7 @@ use rune::{El, Key, KeyEvent, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use session_view::focus::FocusExt;
 use session_view::palette::Pal;
-use session_view::style::{INSTANT, activity_ring_sized, activity_ring_static};
+use session_view::style::{activity_ring_sized, activity_ring_static};
 
 use crate::{SubagentModel, SubagentsHost, open_parent, run_clock, run_time, subtree_running};
 
@@ -101,7 +101,6 @@ fn build_back_shell(p: &Pal, show_esc: bool) -> El {
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .child(text(opencode_i18n::t!("session.child.backToParent")).font(BACK).color(p.faint))
         // The key shows only in a window at least 640 wide (`hidden sm:block`, `subagent-bar.tsx:110`).
         .children(show_esc.then(|| session_view::keycap::cap(p, opencode_i18n::t!("common.key.esc"), session_view::keycap::Size::Sm, session_view::keycap::Tone::Row).key("esc")))

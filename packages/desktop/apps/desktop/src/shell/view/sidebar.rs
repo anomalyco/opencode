@@ -13,15 +13,16 @@ pub(crate) mod list_stamp;
 mod peek_chrome;
 pub(crate) mod pinned_area;
 pub(crate) mod pins;
+pub(crate) mod project_head;
+pub(crate) mod row_motion;
 pub(crate) mod rows;
 pub(crate) mod section_head;
 pub(crate) mod sections;
 pub(crate) mod selection;
 
-pub(crate) use dock::{dock_arming, docked_flight, toggle_dock};
-use peek_chrome::CORRIDOR;
+pub(crate) use dock::{dock_arming, docked_flight, end_poll, toggle_dock};
 pub use peek_chrome::{PEEK_DELAY, PEEK_IN, PEEK_OUT, PEEK_SHADOW, PEEK_SHADOW_BLUR};
-pub(crate) use peek_chrome::{collapsed_slot, peek};
+pub(crate) use peek_chrome::{collapsed_slot, peek, peek_held, track_peek};
 pub(super) use peek_chrome::{collapsed_width, sidebar_toggle, toggle_button};
 
 // ---------------------------------------------------------------------------------------------
@@ -64,7 +65,6 @@ pub(super) fn action_row(p: &Pal, key: &str, glyph: &'static Icon, label: &str, 
         .hover_group_focus()
         .hover(if pressed { Color::TRANSPARENT } else { p.hover })
         .press(if pressed { Color::TRANSPARENT } else { p.pressed })
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(glyph, 16.0).color(ink).group_color(p.text));
     let r = if pressed { r.fill(p.pressed) } else { r };
     if keys.is_empty() {
@@ -104,19 +104,21 @@ pub(super) fn action_row(p: &Pal, key: &str, glyph: &'static Icon, label: &str, 
 /// from a peek only widens the aside under it.
 pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     let switching = s.switching_layout();
+    let sw = opencode_ui::style::settled_software();
     // The aside reaches into the gap before the panel, taking it back with its end margin so the
     // panel keeps its place: scroll thumbs can run past the sidebar's end inside the aside's clip.
     // Snap springs and live resize to whole device pixels so docked tabs stay on `PaintKeep::shift`.
-    let aside = el().key("sidebar").role("navigation").h_full().mr(-GAP_ROOM).motion(if switching { GLIDE } else { SIDEBAR_SPRING }).motion_snaps();
+    let aside_spring = if sw { Spring::NONE } else if switching { GLIDE } else { SIDEBAR_SPRING };
+    let aside = el().key("sidebar").role("navigation").label_static(t!("rune.a11y.sidebar")).h_full().mr(-GAP_ROOM).motion(aside_spring).motion_snaps();
     let lv = s.kernel.slots.untracked(&SIDEBAR_LIVE);
     if !s.shows_sidebar() {
         lv.dock.cancel();
-        return aside.w(GAP_ROOM).clip_soft(0.0);
+        return aside.w(GAP_ROOM).clip_soft(0.0).a11y_hidden();
     }
     let dragging = matches!(*s.gestures.sidebar_drag, Resize::Dragging(_));
     let (w, open, peek) = (effective_w(s), *s.sidebar_open, s.peek_state());
     let peek_shown = peek.shown();
-    let reduced = *s.appearance_state.reduced_motion;
+    let reduced = *s.appearance_state.reduced_motion || sw;
     // Past the window's start: closed, or a peek sliding away. Under Reduce Motion a peek fades
     // where it is instead.
     let away = !open && !peek.open();
@@ -125,10 +127,14 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     // Keep the dock's trailing edge on the split, including mid-reversal. A peek instead
     // pins to the window's start and stays there as the dock opens underneath it.
     let start = peek_shown.then_some(if away && !reduced { -surface } else { 0.0 });
-    let slide = match peek {
-        SidebarPeekState::Leaving { .. } => Spring::new(PEEK_OUT, 0.0),
-        _ if peek_shown => Spring::new(PEEK_IN, 0.0),
-        _ => SIDEBAR_SPRING,
+    let slide = if sw {
+        Spring::NONE
+    } else {
+        match peek {
+            SidebarPeekState::Leaving { .. } => Spring::new(PEEK_OUT, 0.0),
+            _ if peek_shown => Spring::new(PEEK_IN, 0.0),
+            _ => SIDEBAR_SPRING,
+        }
     };
     // Docked collapse/expand dims the sidebar into `p.bg_deep` with a leaf scrim instead of
     // animating `sidebar-inner`'s subtree opacity: fractional subtree opacity under `aside`'s
@@ -137,8 +143,8 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     // `p.bg_deep`-backed surface produces the same pixels in the main pass with zero extra passes.
     // A peek is solid from its first frame (fading in place over the panel only under Reduce Motion).
     let (inner_opacity, inner_fade): (f32, rune::Anim) = match () {
-        _ if peek_shown && reduced => (if away { 0.0 } else { 1.0 }, PEEK_FADE.into()),
-        _ if !peek_shown && reduced && !open => (0.0, SIDEBAR_SPRING.into()),
+        _ if peek_shown && reduced => (if away { 0.0 } else { 1.0 }, if sw { INSTANT } else { PEEK_FADE.into() }),
+        _ if !peek_shown && reduced && !open => (0.0, if sw { INSTANT } else { SIDEBAR_SPRING.into() }),
         _ => (1.0, INSTANT),
     };
     let (dim_opacity, dim_fade): (f32, rune::Anim) = if peek_shown || reduced {
@@ -195,7 +201,11 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
             inner.a11y_hidden()
         };
     }
-    let aside = dock::width(s, aside, w, open);
+    let mut aside = dock::width(s, aside, w, open);
+    // Wait for closing dock flights and leaving peeks to settle before hiding the landmark.
+    if away && !peek_shown && !docked_flight(s) {
+        aside = aside.a11y_hidden();
+    }
     if open && dragging {
         lv.inner_w.snap(surface);
         inner = inner.live_width(&lv.inner_w);
@@ -222,8 +232,6 @@ pub(crate) struct SidebarLive {
     pub(crate) aside_w: rune::Live<f32>,
     /// `sidebar-inner` surface width (`w + peek_gap`).
     pub(crate) inner_w: rune::Live<f32>,
-    /// `peek-corridor` width (`w + peek_gap + CORRIDOR`).
-    pub(crate) corridor_w: rune::Live<f32>,
     /// Space the header reserves for the toggle at the collapsed end of the flight.
     space_w: rune::Live<f32>,
     /// Physical displacement from the collapsed position, or from the drag anchor.
@@ -239,7 +247,6 @@ impl Default for SidebarLive {
             drag: std::cell::Cell::new(SplitDragState::Idle),
             aside_w: rune::Live::new(SIDEBAR_W + GAP_ROOM),
             inner_w: rune::Live::new(SIDEBAR_W),
-            corridor_w: rune::Live::new(SIDEBAR_W + CORRIDOR),
             space_w: rune::Live::new(0.0),
             toggle_offset: rune::Live::new([0.0, 0.0]),
             bottom_dock_w: rune::Live::new(0.0),
@@ -250,9 +257,9 @@ impl Default for SidebarLive {
 /// Kernel slot owning this window's live sidebar resize handles (keeps `App` field count flat).
 pub(crate) static SIDEBAR_LIVE: opencode_kernel::Slot<SidebarLive> = opencode_kernel::Slot::new();
 
-/// Effective sidebar width: active interior-mutable drag width while dragging, else `*s.sidebar_w`.
-pub(crate) fn effective_w(s: &App) -> f32 {
-    let base = *s.sidebar_w;
+/// Effective sidebar width without subscribing to `s.sidebar_w`.
+fn effective_w_untracked(s: &App) -> f32 {
+    let base = *rune::Tracked::untracked(&s.sidebar_w);
     if matches!(rune::Tracked::untracked(&s.gestures.sidebar_drag), Resize::Dragging(_))
         && let Some(w) = s.kernel.slots.untracked(&SIDEBAR_LIVE).drag.get().current_value()
     {
@@ -261,10 +268,10 @@ pub(crate) fn effective_w(s: &App) -> f32 {
     base
 }
 
-/// A floating mount covers the panel gutter as additional end padding
-/// (`shell/shell.tsx`, `sidebar-peek.css`, 9b57cc05cb). Rows stay docked in place.
-pub(super) fn surface_width(s: &App) -> f32 {
-    effective_w(s) + if s.peek_state().shown() { GAP_ROOM } else { 0.0 }
+/// Effective sidebar width: active interior-mutable drag width while dragging, else `*s.sidebar_w`.
+pub(crate) fn effective_w(s: &App) -> f32 {
+    let _ = *s.sidebar_w;
+    effective_w_untracked(s)
 }
 
 /// Narrow untracked `SessionInfo` stamp for the active sidebar surface: Tabs hashes
@@ -286,14 +293,32 @@ fn sidebar_sessions_stamp(s: &App) -> (u8, u64, u64) {
 /// Untracked inputs shared by every sidebar cache boundary. Nested regions propagate
 /// Tracked/Cx reads, not input hashes: the outer region must see gutter changes too.
 pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
+    let hover_none = opencode_ui::style::hover_none();
+    let touch_buckets = (hover_none
+        && s.shows_sidebar()
+        && s.nav_surface() == crate::tabs::actions::NavSurface::Tabs)
+        .then(|| {
+            sections::touch_action_buckets(
+                effective_w_untracked(s),
+                opencode_ui::scroller::gutter(crate::tabs::sections::SCROLL_KEY),
+                rune::Tracked::untracked(&s.settings).new_navigation.row_actions.len(),
+            )
+        });
     (
-        (p.theme, p.generation, p.dark),
+        (
+            p.theme,
+            p.generation,
+            p.dark,
+            opencode_ui::style::settled_software(),
+            hover_none,
+            touch_buckets,
+        ),
         chrome(),
         opencode_i18n::locale().id(),
         crate::plugin_host::sidebar_surfaces_version(s, chrome().layout != crate::layout_state::TabLayout::Horizontal),
         crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:sidebar.header:", "slot:sidebar.section:", "slot:sidebar.footer:", "titlebar:"]),
         crate::keymap::overrides::version(),
-        (sidebar_sessions_stamp(s), s.kernel.slots.version(&crate::subagents::WORKING_JOBS)),
+        (sidebar_sessions_stamp(s), if s.shows_sidebar() { list_stamp::working_jobs_sidebar_digest(s) } else { 0 }),
         s.browser_heard_stamp(),
         if s.shows_sidebar() { crate::shell::navigation::drafts::drafts_restore_stamp(s) } else { 0 },
         (
@@ -341,13 +366,14 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
             session_view::scroller::device_scale().to_bits(),
             crate::keymap::overrides::version(),
             (home, automations_open, settings_open),
+            s.search_label(),
         );
         rune::region_with("sidebar-actions", actions_inputs, || {
             col()
                 .key("sidebar-actions")
                 .w_full()
                 .gap(3.0)
-                .children(actions(p, home, automations_open))
+                .children(actions(p, home, automations_open, s.search_label()))
         })
     });
     let header_slots = crate::plugin_host::sidebar_header_slots(s, p);
@@ -381,7 +407,7 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
             let sections = crate::plugin_host::sidebar_section_slots(s, p);
             (!sections.is_empty()).then(|| col().key("plugin-sidebar-sections").w_full().mt(10.0).gap(8.0).children(sections))
         })
-        .children(show_actions.then(|| el().key("tabs-gap").w_full().h(16.0)))
+        .children(show_actions.then(|| el().key("tabs-gap").w_full().h(section_head::NAV_GAP)))
         // The history header reads sidebar_w to decide which buttons fit. Its resize must
         // not rebuild the session list, whose rows only need the new layout constraints.
         .child(rune::region_with("sidebar-list", inputs, || {
@@ -406,7 +432,7 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
 /// region when no dynamic plugin header slots are mounted so tab switches reuse it whole.
 fn native_header(s: &App, p: &Pal, lights_end: f32, header_slots: Vec<El>) -> El {
     let build_row = |slots: Option<Vec<El>>| {
-        row().w_full().h(48.0).mb(2.0).gap(8.0).center_y().window_drag()
+        row().w_full().h(48.0).mb(2.0).gap(8.0).center_y().window_drag_thresholded()
             .child(el().key("lights").w((lights_end - INSET_START).max(0.0)).h(28.0))
             .children(cfg!(target_os = "linux").then(|| crate::app_menu::button(s, p).ml(-2.0)))
             .child(spacer())
@@ -423,7 +449,7 @@ fn native_header(s: &App, p: &Pal, lights_end: f32, header_slots: Vec<El>) -> El
     rune::region_with("sidebar-header", inputs, || build_row(None))
 }
 
-fn actions(p: &Pal, home: bool, automations_open: bool) -> Vec<El> {
+fn actions(p: &Pal, home: bool, automations_open: bool, search_label: &'static str) -> Vec<El> {
     let new = action_row(p, "new", &ic::EDIT, t!("command.session.new"), crate::keymap::Bind::TabNew.keycaps(), false)
         .matched(super::titlebar::NAV_NEW).matched_crop().motion(GLIDE)
         .preserve_focus_on_press(true)
@@ -434,7 +460,7 @@ fn actions(p: &Pal, home: bool, automations_open: bool) -> Vec<El> {
         .on_press(|s: &mut App, tx: &mut Tx| {
             s.toggle_home(tx);
         });
-    let search = action_row(p, "search", &ic::MAGNIFYING_GLASS, t!("command.session.search"), crate::keymap::Bind::SessionSearch.keycaps(), false)
+    let search = action_row(p, "search", &ic::MAGNIFYING_GLASS, search_label, crate::keymap::Bind::SessionSearch.keycaps(), false)
         .matched(super::titlebar::NAV_SEARCH).matched_crop().motion(GLIDE)
         .on_press(|s: &mut App, tx: &mut Tx| {
             s.close_settings();
@@ -484,7 +510,6 @@ fn snap_sidebar_live(s: &App, width: f32, drag_from: Option<f32>) {
     let peek_gap = if s.peek_state().shown() { GAP_ROOM } else { 0.0 };
     lv.aside_w.snap(width + GAP_ROOM);
     lv.inner_w.snap(width + peek_gap);
-    lv.corridor_w.snap(width + peek_gap + CORRIDOR);
     let dx = drag_from.map_or(0.0, |from| sidebar_direction().apply(width - from));
     lv.toggle_offset.snap([dx, 0.0]);
     let laid_w = s.kernel.slots.untracked(&crate::panels::SIDE).laid_w.get();
@@ -534,6 +559,7 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
                     if !drag_changed && next_w.is_none() {
                         return tx.live_only();
                     }
+                    let prev_w = prev_state.current_value().unwrap_or(stored_w);
                     let width = next_w.or_else(|| next_state.current_value()).unwrap_or(stored_w);
                     let drag_from = match next_drag { Resize::Dragging(from) => Some(from), _ => None };
                     let on_session = s.active_session_id().is_some() && !s.settings_open();
@@ -585,6 +611,20 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
                                 s,
                                 crate::panels::SessionPane::Bottom,
                             ) && crate::panels::width::drag_bucket_crossed(&side.bottom_drag_w, pane_w));
+                    }
+                    if !need_commit
+                        && open_shown
+                        && opencode_ui::style::hover_none()
+                        && s.nav_surface() == crate::tabs::actions::NavSurface::Tabs
+                    {
+                        let max_actions =
+                            rune::Tracked::untracked(&s.settings).new_navigation.row_actions.len();
+                        if max_actions > 0 {
+                            let gutter_w =
+                                opencode_ui::scroller::gutter(crate::tabs::sections::SCROLL_KEY);
+                            need_commit |= sections::touch_action_buckets(prev_w, gutter_w, max_actions)
+                                != sections::touch_action_buckets(width, gutter_w, max_actions);
+                        }
                     }
                     if need_commit { tx.instant(); } else { tx.live_only(); }
                 }

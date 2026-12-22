@@ -35,6 +35,11 @@ const STAGE_CACHE = `${STAGE_PREFIX}${BUILD}`;
 // up on upgrade so installed PWAs don't retain stale ~40 MiB caches indefinitely.
 const LEGACY_CACHE = /^rune-v2-[0-9a-f]{12}$/;
 const WORKBOX_LEGACY_CACHE = `workbox-precache-v2-${scope.href}`;
+// Maximum wait on a network-first index navigation before falling back to cached HTML when offline
+// or on a stalled link (skipped after `BYPASS_NEXT_NAV` during an explicit proxy re-auth reload).
+const NAV_NETWORK_TIMEOUT_MS = 3000;
+const BYPASS_NAV_WINDOW_MS = 10000;
+let bypassNextNavUntil = 0;
 // Active window client IDs -> reported build ID (`CLIENT_BUILD` message), used to prune old
 // build caches once no live window clients remain on an older build.
 const clientBuilds = new Map();
@@ -159,7 +164,6 @@ async function verifyAndWrapIndexResponse(response) {
     'boot.js',
     'app.js',
     'app_bg.wasm',
-    ...(SHELL.includes('chunk-loader.js') ? ['chunk-loader.js'] : []),
     ...SHELL.filter(path => path.startsWith('snippets/')),
   ]);
   const seenPreloads = new Set();
@@ -435,6 +439,9 @@ self.addEventListener('message', event => {
     if (typeof event.waitUntil === 'function') event.waitUntil(wait);
   } else if (type === 'GET_BUILD') {
     event.ports?.[0]?.postMessage({ build: BUILD });
+  } else if (type === 'BYPASS_NEXT_NAV') {
+    bypassNextNavUntil = Date.now() + BYPASS_NAV_WINDOW_MS;
+    event.ports?.[0]?.postMessage({ ok: true });
   } else if (type === 'CLIENT_BUILD' && event.source?.id) {
     if (typeof event.data.build === 'string' && event.data.build) {
       clientBuilds.set(event.source.id, event.data.build);
@@ -442,6 +449,77 @@ self.addEventListener('message', event => {
     const wait = pruneOldBuildCaches(false);
     if (typeof event.waitUntil === 'function') event.waitUntil(wait);
   }
+});
+
+function normalizeNotificationServer(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return null;
+  }
+}
+
+function clientServerOf(clientUrl, mountBase) {
+  try {
+    const parsed = new URL(clientUrl);
+    const rawServers = parsed.searchParams.getAll('server');
+    if (rawServers.length > 0) {
+      let resolved = null;
+      for (const raw of rawServers) {
+        const norm = normalizeNotificationServer(raw);
+        if (!norm || (resolved !== null && resolved !== norm)) return null;
+        resolved = norm;
+      }
+      return resolved;
+    }
+    return mountBase;
+  } catch {
+    return null;
+  }
+}
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  const data = event.notification.data;
+  const id = typeof data?.id === 'string' ? data.id : (event.notification.tag || '');
+  const info = Array.isArray(data?.info) ? data.info : [];
+  const infoVal = key => info.find(pair => Array.isArray(pair) && pair[0] === key)?.[1];
+  const sid = typeof data?.session === 'string' ? data.session : infoVal('session');
+  const rawServer = typeof data?.server === 'string' && data.server ? data.server : infoVal('server');
+  const targetServer = rawServer && rawServer !== 'sidecar' ? normalizeNotificationServer(rawServer) : null;
+  const mountBase = scope.href.replace(/\/+$/, '');
+  event.waitUntil((async () => {
+    const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const inScope = list.filter(c => typeof c.url === 'string' && c.url.startsWith(scope.href));
+    const candidates = targetServer
+      ? inScope.filter(c => clientServerOf(c.url, mountBase) === targetServer)
+      : inScope;
+    const target = candidates.find(c => c.focused) ?? candidates[0];
+    if (target) {
+      try { target.postMessage({ type: 'NOTIFICATION_CLICK', id, info }); } catch {}
+      if (typeof target.focus === 'function') {
+        try { await target.focus(); } catch {}
+      }
+      return;
+    }
+    if (typeof self.clients.openWindow === 'function') {
+      const url = new URL(scope.href);
+      if (url.origin !== self.location.origin) return;
+      if (targetServer && targetServer !== mountBase) {
+        url.searchParams.set('server', targetServer);
+      }
+      if (typeof sid === 'string' && /^ses_[A-Za-z0-9_-]+$/.test(sid)) {
+        url.searchParams.set('session', sid);
+      }
+      try { await self.clients.openWindow(url.href); } catch {}
+    }
+  })());
 });
 
 self.addEventListener('activate', event => {
@@ -528,6 +606,86 @@ self.addEventListener('fetch', event => {
 
   const cachePromise = openServingCache();
   let writePromise = Promise.resolve();
+  // Network-first for top-level index navigations (with cached fallback on offline/timeout/5xx/
+  // build-mismatch) so an expired same-origin reverse-proxy session cookie surfaces its redirect
+  // (`opaqueredirect` / 3xx), `401`/`403`, or HTML login wall instead of serving stale cached HTML.
+  // Versioned JS/Wasm/lazy assets stay strictly cache-first below.
+  if (isIndex && request.mode === 'navigate') {
+    const bypass = bypassNextNavUntil > Date.now();
+    if (bypass) bypassNextNavUntil = 0;
+    // Start the navigation fetch before awaiting CacheStorage; pass `request` with no `init` so
+    // Fetch preserves `mode: 'navigate'`, `Sec-Fetch-Mode: navigate`, `redirect: 'manual'`, and
+    // the exact query string (same-origin only, enforced by the `scope.origin` check above).
+    const network = fetch(request);
+    network.catch(() => {});
+    const navPromise = (async () => {
+      const cache = await cachePromise;
+      const kept = await cache.match(key);
+      let timer = null;
+      try {
+        const response = kept && !bypass
+          ? await Promise.race([
+              network,
+              new Promise(resolve => { timer = setTimeout(() => resolve(null), NAV_NETWORK_TIMEOUT_MS); }),
+            ])
+          : await network;
+        if (timer !== null) { clearTimeout(timer); timer = null; }
+        if (!response) {
+          network.then(r => { r?.body?.cancel?.().catch(() => {}); }, () => {});
+          return kept;
+        }
+        // Never cache or mask auth redirects, redirected responses, or `401`/`403` challenges:
+        // returning `opaqueredirect` on a navigation lets the browser follow the sign-in redirect.
+        if (
+          response.type === 'opaqueredirect' ||
+          response.redirected ||
+          (response.status >= 300 && response.status < 400) ||
+          response.status === 401 ||
+          response.status === 403 ||
+          response.type !== 'basic'
+        ) {
+          return response;
+        }
+        const fallback = () => {
+          if (!kept) return response;
+          response.body?.cancel?.().catch(() => {});
+          return kept;
+        };
+        if (!response.ok) return fallback();
+        const ct = (response.headers.get('content-type') ?? '').toLowerCase();
+        if (ct && !ct.includes('text/html')) return fallback();
+        const html = await response.clone().text();
+        // A 200 OK HTML page without `<script id="page"` is a proxy/captive-portal login wall
+        // rather than a newer OpenCode build: pass it through uncached.
+        if (!html.includes('<script id="page"')) return response;
+        try {
+          const verified = await verifyAndWrapIndexResponse(response);
+          writePromise = cache.put(key, verified.clone()).catch(() => {});
+          return verified;
+        } catch {
+          // Server rolled past `BUILD`: trigger SW update and keep serving the pinned cached
+          // shell when present so open tabs never mix old Wasm with new `index.html`.
+          self.registration.update().catch(() => {});
+          if (kept) return kept;
+          return new Response('Build version mismatch; updating service worker', {
+            status: 503,
+            headers: {
+              'content-type': 'text/plain; charset=utf-8',
+              'cache-control': 'no-store',
+              'x-opencode-build-mismatch': '1',
+            },
+          });
+        }
+      } catch (err) {
+        if (timer !== null) clearTimeout(timer);
+        if (kept) return kept;
+        throw err;
+      }
+    })();
+    event.respondWith(navPromise);
+    event.waitUntil(navPromise.then(() => writePromise, () => {}));
+    return;
+  }
   const responsePromise = (async () => {
     const cache = await cachePromise;
     const kept = await cache.match(key);

@@ -11,19 +11,20 @@ curl --fail-with-body "https://opencode.ai/inference/v1/models" \
   --header "Authorization: Bearer oc_sk_..."
 ```
 
-| API                                                     | Endpointy                                                                                                                      |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| [Modele](/console/api/models)                           | `https://opencode.ai/console/api/v1/models`                                                                                    |
-| [Inferencja](/console/api/inference)                    | `https://opencode.ai/inference/...`                                                                                            |
-| [Responses WebSocket](/console/api/responses-websocket) | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
-| [Obrazy](/console/api/images)                           | Natywne API dostawców                                                                                                          |
-| [Wideo](/console/api/videos)                            | Natywne API dostawców                                                                                                          |
-| [API wsadowe](/console/api/batches)                     | `https://opencode.ai/inference/v1/batches`                                                                                     |
-| [AI SDK](/console/api/ai-sdk)                           | `@opencode/ai-sdk-provider`                                                                                                    |
-| [Dostawcy](/console/api/providers)                      | `https://opencode.ai/inference/custom/...`                                                                                     |
-| [Eksport użycia](/console/api/usage-export)             | `https://opencode.ai/console/api/v2/usage/export`                                                                              |
-| [Zasady budżetu](/console/api/budget-policies) | `https://opencode.ai/console/api/v2/budget-policies` |
-| [Zarządzanie](/console/api/management)                  | `https://opencode.ai/console/api/v2/...`                                                                                       |
+| API                                                      | Endpointy                                                                                                                      |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| [Modele](/console/api/models)                            | `https://opencode.ai/console/api/v1/models`                                                                                    |
+| [Inferencja](/console/api/inference)                     | `https://opencode.ai/inference/...`                                                                                            |
+| [Responses WebSocket](/console/api/responses-websocket)  | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
+| [Obrazy](/console/api/images)                            | Natywne API dostawców                                                                                                          |
+| [Wideo](/console/api/videos)                             | Natywne API dostawców                                                                                                          |
+| [API wsadowe](/console/api/batches)                      | `https://opencode.ai/inference/v1/batches`                                                                                     |
+| [AI SDK](/console/api/ai-sdk)                            | `@opencode/ai-sdk-provider`                                                                                                    |
+| [Dostawcy](/console/api/providers)                       | `https://opencode.ai/inference/custom/...`                                                                                     |
+| [Wyszukiwanie w internecie](/console/websearch#http-api) | `https://opencode.ai/console/api/websearch`                                                                                    |
+| [Eksport użycia](/console/api/usage-export)              | `https://opencode.ai/console/api/v2/usage/export`                                                                              |
+| [Zasady budżetu](/console/api/budget-policies)           | `https://opencode.ai/console/api/v2/budget-policies`                                                                           |
+| [Zarządzanie](/console/api/management)                   | `https://opencode.ai/console/api/v2/...`                                                                                       |
 
 ## Odkrywanie
 
@@ -56,25 +57,25 @@ Authorization: Bearer oc_sk_...
 |                     | Osobisty klucz API                                  | Klucz konta usługowego                                               |
 | ------------------- | --------------------------------------------------- | -------------------------------------------------------------------- |
 | Tworzony przez      | Dowolnego członka, dla siebie                       | Właścicieli i administratorów                                        |
-| Tworzony w          | **Account › Personal API keys**                     | **Settings › Service accounts**                                      |
+| Tworzony w          | **API keys** w menu konta                           | **API › Service accounts**                                           |
 | Działa jako         | Członek, który go utworzył                          | Konto usługowe                                                       |
 | Użycie zaliczane do | [Budżetu](/console/budgets#member-budgets) członka  | [Budżetu](/console/budgets#service-account-budgets) konta usługowego |
 | Najlepszy do        | Własnych skryptów i [harnessów](/console/harnesses) | CI, współdzielonych maszyn i integracji                              |
 
 - Każdy klucz działa w jednym obszarze roboczym, wybranym przy tworzeniu. Nagłówek obszaru roboczego nie jest potrzebny.
 - Pełny klucz jest pokazywany tylko raz, zaraz po utworzeniu. Później Console pokazuje tylko jego prefiks.
-- **Expiration** jest opcjonalne: **Never**, **1 day**, **7 days**, **30 days** lub **Custom** (od 1 do 365 dni).
-  Wygasłego klucza nie można odnowić, więc utwórz nowy.
+- W **Expiration** wybierz **Never**, 1, 7, 30 lub 90 dni albo **Custom** (od 1 do 365 dni). Właściciele
+  i administratorzy mogą ograniczyć te opcje dla nowych kluczy w **Settings › Security › Maximum key lifetime**.
 
 ## Osobiste klucze API
 
 Osobisty klucz działa w Twoim imieniu. Obowiązują go Twoja rola, [budżety](/console/budgets#member-budgets) i zasady
 dotyczące modeli.
 
-1. Otwórz **Account** z menu konta i znajdź **Personal API keys**.
-2. Kliknij **Add API key**.
-3. Wybierz **Workspace**, **Key name** i opcjonalne **Expiration**. Właściciele i administratorzy wybierają też
-   **Permissions**.
+1. Wybierz swój obszar roboczy w [Console](https://opencode.ai/console) i wybierz **API keys** z menu konta.
+   Właściciele i administratorzy mogą też otworzyć **API › API keys** na pasku bocznym.
+2. Kliknij **Create API key** i wpisz nazwę. Jeśli widzisz **For**, pozostaw zaznaczone **Me**.
+3. W razie potrzeby kliknij **Change**, aby dostosować czas wygaśnięcia lub uprawnienia.
 4. Kliknij **Create** i skopiuj klucz.
 
 ```text
@@ -91,18 +92,17 @@ Konto usługowe to członek obszaru roboczego niebędący osobą, z własnymi kl
 i [budżetem](/console/budgets#service-account-budgets). Używaj go do automatyzacji, aby użycie nie było przypisane do
 konkretnej osoby. Zarządzają nim właściciele i administratorzy.
 
-1. Otwórz **Settings › Service accounts** i kliknij **Add Service Account**, a następnie nadaj mu nazwę, np.
-   `CI Pipeline`.
-2. Otwórz konto usługowe i kliknij **Add API Key**.
-3. Wybierz **Key name**, opcjonalne **Expiration** i **Permissions**, a następnie kliknij **Create**.
+1. Otwórz **API › Service accounts** i kliknij **New service account**.
+2. Nadaj mu nazwę, np. `CI Pipeline`, i wybierz **API key** jako metodę logowania.
+3. Sprawdź czas wygaśnięcia i [uprawnienia](#permissions), a następnie kliknij **Create**.
 4. Skopiuj klucz.
 
 ```bash
 export SERVICE_API_KEY="oc_sk_..."
 ```
 
-Właściciele i administratorzy mogą później zmienić nazwę klucza konta usługowego lub jego uprawnienia przez **Edit…**
-w menu akcji klucza.
+Aby dodać kolejny klucz, otwórz konto usługowe i kliknij **Add key** w sekcji **Sign-in**. Aby zmienić nazwę klucza
+lub jego uprawnienia, otwórz menu akcji klucza i wybierz **Edit…**.
 
 ## Uprawnienia
 
@@ -137,10 +137,10 @@ Wybierz poziom dla każdego zasobu: **None**, **Read** lub **Write**; **Models**
 | Zasób                       | Poziomy             |
 | --------------------------- | ------------------- |
 | **Usage**                   | **Read**            |
-| **Budgets**                 | **Read**, **Write** |
+| **Spend limits**            | **Read**, **Write** |
 | **Email threads**           | **Write**           |
 | **Members and invitations** | **Read**, **Write** |
-| **Member tags**             | **Write**           |
+| **Member groups**           | **Write**           |
 | **Member roles**            | **Write**           |
 | **Providers**               | **Read**, **Write** |
 | **Billing**                 | **Read**, **Write** |
@@ -152,15 +152,15 @@ Wybierz poziom dla każdego zasobu: **None**, **Read** lub **Write**; **Models**
 Wiersze środowiska uruchomieniowego (**MCP servers**, **Skills and Instructions**, **Artifacts** i **Agents**) oraz
 **Email threads** (tylko klucze kont usługowych) pojawiają się tylko wtedy, gdy obszar roboczy włączy te funkcje.
 
-**Members and invitations**, **Member tags** i **Member roles** to zapisy zarządzania. Tylko klucz **Custom** może mieć
-ich poziom zapisu: **Full access** go pomija, a żaden inny zakres go nie obejmuje. **Member tags** i **Member roles** są
+**Members and invitations**, **Member groups** i **Member roles** to zapisy zarządzania. Tylko klucz **Custom** może mieć
+ich poziom zapisu: **Full access** go pomija, a żaden inny zakres go nie obejmuje. **Member groups** i **Member roles** są
 oddzielone od **Members and invitations**, więc klucz, który może oznaczać osoby tagami, nie może ich zapraszać ani
-usuwać bez tego wiersza. **Member roles** mogą nadawać **Member** lub **Admin**, nigdy **Owner**. W interfejsie People
-tagi członków są widoczne jako **groups**.
+usuwać bez tego wiersza. **Member roles** mogą nadawać **Member** lub **Admin**, nigdy **Owner**. W Console tagi
+członków są widoczne w **Team › Groups**.
 
 **Models › Read** wyświetla modele, a **Models › Request** dodatkowo je wywołuje przez API
-[inferencji](/console/api/inference) i [dostawców](/console/api/providers). Na przykład klucz, który tylko wywołuje
-modele, potrzebuje:
+[inferencji](/console/api/inference) i [dostawców](/console/api/providers) oraz wykonuje
+[wyszukiwania w internecie](/console/websearch#http-api). Na przykład klucz, który tylko wywołuje modele, potrzebuje:
 
 ```text
 Permissions: Models only
@@ -196,11 +196,11 @@ Niektóre działania zawsze wymagają osoby zalogowanej do Console, a wrażliwe 
 
 ## Unieważnianie
 
-| Klucz                  | Kto może go unieważnić        | Gdzie                                                                            |
-| ---------------------- | ----------------------------- | -------------------------------------------------------------------------------- |
-| Osobisty klucz API     | Członek, do którego należy    | **Account › Personal API keys**, następnie **Revoke**                            |
-| Osobisty klucz API     | Właściciele i administratorzy | Strona członka w **Settings › Members**, w sekcji **API Keys**                   |
-| Klucz konta usługowego | Właściciele i administratorzy | Strona konta usługowego w **Settings › Service accounts**, w sekcji **API Keys** |
+| Klucz                  | Kto może go unieważnić        | Gdzie                                                          |
+| ---------------------- | ----------------------------- | -------------------------------------------------------------- |
+| Osobisty klucz API     | Członek, do którego należy    | **Account › Personal API keys**, następnie **Revoke**          |
+| Osobisty klucz API     | Właściciele i administratorzy | **API › API keys** lub strona członka w **Team › Members**     |
+| Klucz konta usługowego | Właściciele i administratorzy | **API › API keys** lub **Sign-in** na stronie konta usługowego |
 
 Klucze są też unieważniane automatycznie:
 

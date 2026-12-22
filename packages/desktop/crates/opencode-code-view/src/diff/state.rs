@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 use rune::{KeyEvent, Tx};
 pub use rune_kit::diff::SharedFileDiffs;
+#[cfg(target_arch = "wasm32")]
+use rune_kit::diff::DiffRowMeta;
 use rune_kit::diff::{
     DiffHighlightProvider, DiffMode, DiffRowKind, DiffState, FileDiff, LineRef, PreparedDiff, Side,
 };
@@ -74,8 +76,12 @@ impl DiffDocState {
         let only = active_path.and_then(|p| files.iter().position(|f| f.path() == p || f.old_path.as_deref() == Some(p)));
         let mut syntax = DiffSyntaxData::empty();
         syntax.extract_sources(&files, only, deferred_cap);
+        #[cfg(not(target_arch = "wasm32"))]
         let mut prepared = PreparedDiff::with_options(files, mode, true, only)
             .with_attached_texts(syntax.attached.iter().map(|(f, s)| (*f, Arc::clone(&s.text))));
+        #[cfg(target_arch = "wasm32")]
+        let mut prepared = PreparedDiff::with_options(files, mode, true, only)
+            .with_attached_texts(super::split_bridge::data_attached_texts(&syntax));
         prepared.strip_sources();
         syntax.prewarm(prepared.files(), only);
         PreparedDiffDoc { prepared, expand_mode, hide_file_headers, syntax, find_query }
@@ -94,6 +100,18 @@ impl DiffDocState {
     pub fn has_pending_highlights(&self) -> bool { self.syntax.has_pending() }
     pub fn side_line(&self, f: usize, side: Side, n: u32) -> Option<&str> { self.state.line_text(f, LineRef::new(side, n)) }
 
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub fn row_meta(&self, index: usize) -> Option<DiffRowMeta> { crate::core_ops::diff::row_meta(&self.state, index) }
+
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub fn row_of_line(&self, file: usize, side: Side, line: u32) -> Option<usize> { crate::core_ops::diff::row_of_line(&self.state, file, side, line) }
+
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub fn visible_rows(&self) -> std::ops::Range<usize> { crate::core_ops::diff::visible_rows(&self.state) }
+
     pub fn can_reload_working_tree(&self) -> bool { self.can_reload_working_tree }
 
     /// Enables or disables stripping inactive full-file source texts on single-file preview
@@ -104,12 +122,17 @@ impl DiffDocState {
         self.can_reload_working_tree = reloadable;
     }
 
-    fn active_full_text_budget(&self) -> usize {
-        if self.can_reload_working_tree && self.state.only().is_some() {
+    fn full_text_budget(reloadable: bool, single_file: bool) -> usize {
+        if reloadable && single_file {
             ACTIVE_FULL_TEXT_BYTES
         } else {
             MAX_FULL_TEXT_BYTES
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn active_full_text_budget(&self) -> usize {
+        Self::full_text_budget(self.can_reload_working_tree, self.state.only().is_some())
     }
 
     /// Trims inactive caches while viewing a single file (`only() == Some(active)`):
@@ -120,7 +143,16 @@ impl DiffDocState {
     ///   source text: demotes non-active attached texts back to raw deferred `Arc<str>`s to free
     ///   derived line-start tables, highlight chunks, and syntax sessions.
     pub fn trim_inactive_full_texts(&mut self, max_bytes: usize) -> bool {
-        let Some(active) = self.state.only() else {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::trim_inactive_full_texts(self, max_bytes);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.trim_inactive_full_texts_impl(max_bytes)
+    }
+
+    pub(super) fn trim_inactive_full_texts_impl(&mut self, max_bytes: usize) -> bool {
+        let Some(active) = state_ops::only(&self.state) else {
             return false;
         };
         let (detached, evicted_def, evicted_chunks) =
@@ -129,7 +161,7 @@ impl DiffDocState {
             .iter()
             .map(|(ev, _)| *ev)
             .filter(|&ev| ev != active)
-            .filter_map(|ev| self.state.detach_file_text(ev))
+            .filter_map(|ev| state_ops::detach_file_text(&mut self.state, ev))
             .collect();
         let trimmed = !detached.is_empty()
             || !evicted_def.is_empty()
@@ -142,47 +174,57 @@ impl DiffDocState {
     }
 
     pub fn show_only(&mut self, file: Option<usize>) {
-        let prev = self.state.only();
-        self.state.show_only(file);
+        #[cfg(target_arch = "wasm32")]
+        {
+            super::split_bridge::show_only(self, file);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.show_only_impl(file);
+    }
+
+    pub(super) fn show_only_impl(&mut self, file: Option<usize>) {
+        let prev = state_ops::only(&self.state);
+        state_ops::show_only(&mut self.state, file);
         let mut attached = false;
-        match self.state.only() {
+        match state_ops::only(&self.state) {
             Some(f) => {
                 if !self.can_reload_working_tree {
                     // Demote non-active line tables before indexing `f` so historical/offline
                     // switches never evict unrecoverable `deferred` texts under `MAX_FULL_TEXT_BYTES`.
-                    self.trim_inactive_full_texts(MAX_FULL_TEXT_BYTES);
+                    self.trim_inactive_full_texts_impl(MAX_FULL_TEXT_BYTES);
                 }
                 if !self.syntax.touch_attached(f) {
                     let lazy_text = self
                         .syntax
                         .take_deferred(f)
-                        .or_else(|| self.state.files().get(f).and_then(|fd| fd.text(Side::New)).map(Arc::<str>::from));
+                        .or_else(|| state_ops::files(&self.state).get(f).and_then(|fd| fd.text(Side::New)).map(Arc::<str>::from));
                     if let Some(shared) = lazy_text {
-                        attached = self.attach_shared_text(f, shared, Some(f));
+                        attached = self.attach_shared_text_impl(f, shared, Some(f));
                     }
                 }
                 if self.can_reload_working_tree {
-                    self.trim_inactive_full_texts(ACTIVE_FULL_TEXT_BYTES);
+                    self.trim_inactive_full_texts_impl(ACTIVE_FULL_TEXT_BYTES);
                 }
             }
             None => {
                 for (f, shared) in self.syntax.take_all_deferred() {
                     if !self.syntax.touch_attached(f) {
-                        attached |= self.attach_shared_text(f, shared, None);
+                        attached |= self.attach_shared_text_impl(f, shared, None);
                     }
                 }
-                let file_count = self.state.files().len();
+                let file_count = state_ops::files(&self.state).len();
                 for f in 0..file_count {
                     if !self.syntax.touch_attached(f) {
-                        let lazy_text = self.state.files().get(f).and_then(|fd| fd.text(Side::New)).map(Arc::<str>::from);
+                        let lazy_text = state_ops::files(&self.state).get(f).and_then(|fd| fd.text(Side::New)).map(Arc::<str>::from);
                         if let Some(shared) = lazy_text {
-                            attached |= self.attach_shared_text(f, shared, None);
+                            attached |= self.attach_shared_text_impl(f, shared, None);
                         }
                     }
                 }
             }
         }
-        if !self.find_open() { self.find.clear_slab(); } else if self.state.only() != prev || attached { self.refind(); }
+        if !self.find_open() { self.find.clear_slab(); } else if state_ops::only(&self.state) != prev || attached { self.refind_impl(); }
     }
 
     pub fn set_wrap(&mut self, wrap: bool) { if self.state.wrap() != wrap { self.heights.clear(); self.state.set_wrap(wrap); } }
@@ -207,10 +249,22 @@ impl DiffDocState {
         self.state.clear_highlight_provider();
         self.syntax.clear_files();
         self.heights.clear();
+        #[cfg(not(target_arch = "wasm32"))]
         self.overview.clear();
+        #[cfg(target_arch = "wasm32")]
+        super::split_bridge::overview_clear(&mut self.overview);
         if !self.find_open() { self.find.clear_slab(); }
-        let (s, (src, def)) = (self.state.clear_attached_texts(), self.syntax.clear_attached());
-        if !s.is_empty() || !src.is_empty() || !def.is_empty() { drop_off_ui((s, src, def)); }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (s, (src, def)) = (self.state.clear_attached_texts(), self.syntax.clear_attached());
+            if !s.is_empty() || !src.is_empty() || !def.is_empty() { drop_off_ui((s, src, def)); }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let s = self.state.clear_attached_texts();
+            if !s.is_empty() { drop_off_ui(s); }
+            super::split_bridge::syntax_clear_attached(&self.syntax);
+        }
         self.syntax.reset(16);
     }
 
@@ -227,12 +281,23 @@ impl DiffDocState {
         extracted.extract_sources(&files, None, MAX_FULL_TEXT_BYTES);
         files.iter_mut().for_each(FileDiff::strip_sources);
         self.set_shared_files(if files.is_empty() { empty_shared_files() } else { Rc::new(files) });
+        #[cfg(not(target_arch = "wasm32"))]
         if !extracted.attached.is_empty() {
             self.state.attach_file_texts(extracted.attached.iter().map(|(f, s)| (*f, Arc::clone(&s.text))));
             let old = self.syntax.set_attached(extracted.attached);
             if !old.is_empty() { drop_off_ui(old); }
             if self.expand_mode == ExpandMode::Expand { self.state.set_gaps_expanded(true); }
             if self.find_open() { self.refind(); }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let texts = super::split_bridge::data_attached_texts(&extracted);
+            if !texts.is_empty() {
+                self.state.attach_file_texts(texts);
+                super::split_bridge::syntax_adopt_attached(&self.syntax, extracted);
+                if self.expand_mode == ExpandMode::Expand { self.state.set_gaps_expanded(true); }
+                if self.find_open() { self.refind(); }
+            }
         }
     }
 
@@ -246,18 +311,27 @@ impl DiffDocState {
     }
 
     fn attach_shared_text(&mut self, f: usize, shared: Arc<str>, active: Option<usize>) -> bool {
-        let budget = self.active_full_text_budget();
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::attach_shared_text(self, f, shared, active);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.attach_shared_text_impl(f, shared, active)
+    }
+
+    pub(super) fn attach_shared_text_impl(&mut self, f: usize, shared: Arc<str>, active: Option<usize>) -> bool {
+        let budget = Self::full_text_budget(self.can_reload_working_tree, state_ops::only(&self.state).is_some());
         let Some((evicted, evicted_def)) = self.syntax.attach(f, Arc::clone(&shared), active, budget) else {
             return false;
         };
         let evicted_ids: Vec<usize> = evicted.iter().map(|(ev, _)| *ev).collect();
-        let dropped_arcs: Vec<_> = evicted_ids.iter().filter(|&&ev| ev != f).filter_map(|&ev| self.state.detach_file_text(ev)).collect();
-        self.state.attach_file_text(f, shared);
+        let dropped_arcs: Vec<_> = evicted_ids.iter().filter(|&&ev| ev != f).filter_map(|&ev| state_ops::detach_file_text(&mut self.state, ev)).collect();
+        state_ops::attach_file_text(&mut self.state, f, shared);
         if !evicted.is_empty() || !evicted_def.is_empty() || !dropped_arcs.is_empty() {
             drop_off_ui((evicted, evicted_def, dropped_arcs));
         }
         self.syntax.invalidate_for_files(f, &evicted_ids);
-        if self.expand_mode == ExpandMode::Expand { self.state.set_gaps_expanded(true); }
+        if self.expand_mode == ExpandMode::Expand { state_ops::set_gaps_expanded(&mut self.state, true); }
         true
     }
 
@@ -279,8 +353,17 @@ impl DiffDocState {
 
     pub fn clear_full_texts(&mut self) -> bool {
         if self.syntax.attached_bytes() == 0 { return false; }
-        let (s, (src, def)) = (self.state.clear_attached_texts(), self.syntax.clear_attached());
-        if !s.is_empty() || !src.is_empty() || !def.is_empty() { drop_off_ui((s, src, def)); }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (s, (src, def)) = (self.state.clear_attached_texts(), self.syntax.clear_attached());
+            if !s.is_empty() || !src.is_empty() || !def.is_empty() { drop_off_ui((s, src, def)); }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let s = self.state.clear_attached_texts();
+            if !s.is_empty() { drop_off_ui(s); }
+            super::split_bridge::syntax_clear_attached(&self.syntax);
+        }
         self.heights.clear();
         self.syntax.reset(16);
         if self.find_open() { self.refind(); } else { self.find.clear_slab(); }
@@ -288,10 +371,19 @@ impl DiffDocState {
     }
 
     pub fn poll_highlights(&mut self) -> bool {
-        if !self.syntax.has_pending() {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::poll_highlights(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_highlights_impl()
+    }
+
+    pub(super) fn poll_highlights_impl(&mut self) -> bool {
+        if !self.syntax.has_pending_impl() {
             return false;
         }
-        let (vis, only, total) = (self.state.visible_rows(), self.state.only(), self.state.row_count());
+        let (vis, only, total) = (state_ops::visible_rows(&self.state), state_ops::only(&self.state), state_ops::row_count(&self.state));
         let vis_empty = vis.is_empty();
         let range = if vis_empty { 0..total.min(96) } else { vis.start.min(total)..vis.end.min(total) };
         let mut visible: Option<VisibleChunks> = None;
@@ -303,7 +395,7 @@ impl DiffDocState {
                 .get_or_insert_with(|| VisibleChunks::collect(&self.state, range.clone()))
                 .contains_near(f, c)
         });
-        if changed { self.state.invalidate_highlights(); }
+        if changed { state_ops::invalidate_highlights(&mut self.state); }
         changed
     }
 
@@ -334,7 +426,12 @@ impl DiffDocState {
             .saturating_add(self.state.row_count() * 48)
             .saturating_add(self.heights.estimated_bytes())
             .saturating_add(self.find.estimated_bytes())
-            .saturating_add(self.overview.estimated_bytes())
+            .saturating_add({
+                #[cfg(not(target_arch = "wasm32"))]
+                { self.overview.estimated_bytes() }
+                #[cfg(target_arch = "wasm32")]
+                { super::split_bridge::overview_estimated_bytes(&self.overview) }
+            })
     }
 }
 
@@ -347,7 +444,7 @@ impl VisibleChunks {
     fn collect(state: &DiffState, range: std::ops::Range<usize>) -> Self {
         let mut chunks = Vec::new();
         for r in range {
-            let Some(m) = state.row_meta(r) else { continue };
+            let Some(m) = state_ops::row_meta(state, r) else { continue };
             let file = m.file as u32;
             for ln in [m.old_line, m.new_line].into_iter().flatten() {
                 let entry = (file, ln.saturating_sub(1) / crate::CHUNK_LINES);
@@ -380,4 +477,59 @@ pub fn files_bytes(files: &[FileDiff]) -> usize {
         });
         acc.saturating_add(h).saturating_add(f.old_path.as_ref().map_or(0, String::capacity)).saturating_add(f.new_path.as_ref().map_or(0, String::capacity)).saturating_add(f.source_bytes())
     })
+}
+
+/// `DiffState` queries and mutations invoked from `workspace_diff`-resident code paths: direct
+/// calls on native builds, routed through [`crate::core_ops::diff`] on `wasm32` so `DiffState`
+/// stays owned by `workspace_code`.
+#[cfg(target_arch = "wasm32")]
+pub(super) mod state_ops {
+    pub(in super::super) use crate::core_ops::diff::{
+        attach_file_text, can_expand, collapsed, detach_file_text, files, hidden,
+        invalidate_highlights, is_file_monotonic, keys_rev, line_highlights, line_text, mode, only,
+        request_expand, request_expand_around, rev, row_count, row_meta, row_of_line,
+        scroll_to_file, scroll_to_line, selection, set_collapsed, set_gaps_expanded,
+        set_selection, show_only, single_column, sticky_file, visible_rows, wrap,
+    };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) mod state_ops {
+    use std::ops::Range;
+    use std::sync::Arc;
+    use rune::Tx;
+    use rune_kit::diff::{
+        DiffMode, DiffRowMeta, DiffState, Expand, FileDiff, LineRange, LineRef, ProvidedHighlights, Side,
+    };
+
+    #[inline] pub(in super::super) fn files(s: &DiffState) -> &[FileDiff] { s.files() }
+    #[inline] pub(in super::super) fn rev(s: &DiffState) -> u64 { s.rev() }
+    #[inline] pub(in super::super) fn keys_rev(s: &DiffState) -> u64 { s.keys_rev() }
+    #[inline] pub(in super::super) fn row_count(s: &DiffState) -> usize { s.row_count() }
+    #[inline] pub(in super::super) fn visible_rows(s: &DiffState) -> Range<usize> { s.visible_rows() }
+    #[inline] pub(in super::super) fn sticky_file(s: &DiffState) -> Option<usize> { s.sticky_file() }
+    #[inline] pub(in super::super) fn only(s: &DiffState) -> Option<usize> { s.only() }
+    #[inline] pub(in super::super) fn mode(s: &DiffState) -> DiffMode { s.mode() }
+    #[inline] pub(in super::super) fn wrap(s: &DiffState) -> bool { s.wrap() }
+    #[inline] pub(in super::super) fn collapsed(s: &DiffState, f: usize) -> bool { s.collapsed(f) }
+    #[inline] pub(in super::super) fn can_expand(s: &DiffState, f: usize) -> bool { s.can_expand(f) }
+    #[inline] pub(in super::super) fn hidden(s: &DiffState, f: usize, g: usize) -> Option<u32> { s.hidden(f, g) }
+    #[inline] pub(in super::super) fn single_column(s: &DiffState, f: usize) -> Option<Side> { s.single_column(f) }
+    #[inline] pub(in super::super) fn row_meta(s: &DiffState, i: usize) -> Option<DiffRowMeta> { s.row_meta(i) }
+    #[inline] pub(in super::super) fn row_of_line(s: &DiffState, f: usize, side: Side, line: u32) -> Option<usize> { s.row_of_line(f, side, line) }
+    #[inline] pub(in super::super) fn is_file_monotonic(s: &DiffState, f: usize) -> bool { s.is_file_monotonic(f) }
+    #[inline] pub(in super::super) fn line_text(s: &DiffState, f: usize, at: LineRef) -> Option<&str> { s.line_text(f, at) }
+    #[inline] pub(in super::super) fn line_highlights(s: &DiffState, f: usize, at: LineRef, text: &str) -> ProvidedHighlights { s.line_highlights(f, at, text) }
+    #[inline] pub(in super::super) fn selection(s: &DiffState) -> Option<LineRange> { s.selection() }
+    #[inline] pub(in super::super) fn show_only(s: &mut DiffState, f: Option<usize>) { s.show_only(f); }
+    #[inline] pub(in super::super) fn set_collapsed(s: &mut DiffState, f: usize, c: bool) { s.set_collapsed(f, c); }
+    #[inline] pub(in super::super) fn set_gaps_expanded(s: &mut DiffState, e: bool) { s.set_gaps_expanded(e); }
+    #[inline] pub(in super::super) fn set_selection(s: &mut DiffState, sel: Option<LineRange>) { s.set_selection(sel); }
+    #[inline] pub(in super::super) fn invalidate_highlights(s: &mut DiffState) { s.invalidate_highlights(); }
+    #[inline] pub(in super::super) fn scroll_to_file(s: &mut DiffState, f: usize, tx: &mut Tx) { s.scroll_to_file(f, tx); }
+    #[inline] pub(in super::super) fn scroll_to_line(s: &mut DiffState, f: usize, at: LineRef, tx: &mut Tx) { s.scroll_to_line(f, at, tx); }
+    #[inline] pub(in super::super) fn request_expand(s: &mut DiffState, f: usize, g: usize, how: Expand) -> bool { s.request_expand(f, g, how) }
+    #[inline] pub(in super::super) fn request_expand_around(s: &mut DiffState, f: usize, g: usize) -> bool { s.request_expand_around(f, g) }
+    #[inline] pub(in super::super) fn attach_file_text(s: &mut DiffState, f: usize, text: Arc<str>) -> bool { s.attach_file_text(f, text) }
+    #[inline] pub(in super::super) fn detach_file_text(s: &mut DiffState, f: usize) -> Option<Arc<str>> { s.detach_file_text(f) }
 }

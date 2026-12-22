@@ -1,32 +1,34 @@
 //! HTML character reference decoder (numeric + common Latin-1, HTML4, punctuation, math,
 //! symbol, and Greek named entities) for `dom_lite`.
 
+const NAMED_COUNT: usize = 240;
+
 pub(super) fn decode_entities(raw: &str) -> String {
-    if !raw.contains('&') {
+    let Some(first) = raw.find('&') else {
         return raw.to_owned();
-    }
+    };
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let Some(off) = bytes[i..].iter().position(|&b| b == b'&') else {
-            out.push_str(&raw[i..]);
-            break;
-        };
-        let amp = i + off;
-        out.push_str(&raw[i..amp]);
+    out.push_str(&raw[..first]);
+    let mut amp = first;
+    loop {
+        let mut next = amp + 1;
         let search_end = (amp + 16).min(bytes.len());
-        if let Some(semi_off) = bytes[amp + 1..search_end].iter().position(|&b| b == b';')
-            && let Some(ch) = decode_entity(&raw[amp + 1..amp + 1 + semi_off])
+        if let Some(semi_off) = bytes[next..search_end].iter().position(|&b| b == b';')
+            && let Some(ch) = decode_entity(&raw[next..next + semi_off])
         {
             out.push(ch);
-            i = amp + 1 + semi_off + 1;
-            continue;
+            next += semi_off + 1;
+        } else {
+            out.push('&');
         }
-        out.push('&');
-        i = amp + 1;
+        let Some(off) = raw[next..].find('&') else {
+            out.push_str(&raw[next..]);
+            return out;
+        };
+        out.push_str(&raw[next..next + off]);
+        amp = next + off;
     }
-    out
 }
 
 fn decode_entity(entity: &str) -> Option<char> {
@@ -38,286 +40,160 @@ fn decode_entity(entity: &str) -> Option<char> {
         };
         return match code {
             0 => Some('\u{FFFD}'),
-            0x80 => Some('\u{20AC}'),
-            0x82 => Some('\u{201A}'),
-            0x83 => Some('\u{0192}'),
-            0x84 => Some('\u{201E}'),
-            0x85 => Some('\u{2026}'),
-            0x86 => Some('\u{2020}'),
-            0x87 => Some('\u{2021}'),
-            0x88 => Some('\u{02C6}'),
-            0x89 => Some('\u{2030}'),
-            0x8A => Some('\u{0160}'),
-            0x8B => Some('\u{2039}'),
-            0x8C => Some('\u{0152}'),
-            0x8E => Some('\u{017D}'),
-            0x91 => Some('\u{2018}'),
-            0x92 => Some('\u{2019}'),
-            0x93 => Some('\u{201C}'),
-            0x94 => Some('\u{201D}'),
-            0x95 => Some('\u{2022}'),
-            0x96 => Some('\u{2013}'),
-            0x97 => Some('\u{2014}'),
-            0x98 => Some('\u{02DC}'),
-            0x99 => Some('\u{2122}'),
-            0x9A => Some('\u{0161}'),
-            0x9B => Some('\u{203A}'),
-            0x9C => Some('\u{0153}'),
-            0x9E => Some('\u{017E}'),
-            0x9F => Some('\u{0178}'),
+            0x80..=0x9F => match C1_WIN1252[(code - 0x80) as usize] {
+                0 => char::from_u32(code),
+                mapped => char::from_u32(u32::from(mapped)),
+            },
             _ => char::from_u32(code),
         };
     }
-    match entity {
-        // Core XML/HTML escapes
-        "amp" => Some('&'),
-        "lt" => Some('<'),
-        "gt" => Some('>'),
-        "quot" => Some('"'),
-        "apos" => Some('\''),
-        // Whitespace and invisible formatting
-        "nbsp" => Some('\u{00A0}'),
-        "shy" => Some('\u{00AD}'),
-        "ensp" => Some('\u{2002}'),
-        "emsp" => Some('\u{2003}'),
-        "thinsp" => Some('\u{2009}'),
-        "zwnj" => Some('\u{200C}'),
-        "zwj" => Some('\u{200D}'),
-        "lrm" => Some('\u{200E}'),
-        "rlm" => Some('\u{200F}'),
-        // Dashes, quotes, punctuation, typography
-        "iexcl" => Some('\u{00A1}'),
-        "brvbar" => Some('\u{00A6}'),
-        "sect" => Some('\u{00A7}'),
-        "uml" => Some('\u{00A8}'),
-        "copy" => Some('\u{00A9}'),
-        "ordf" => Some('\u{00AA}'),
-        "laquo" => Some('\u{00AB}'),
-        "not" => Some('\u{00AC}'),
-        "reg" => Some('\u{00AE}'),
-        "macr" => Some('\u{00AF}'),
-        "deg" => Some('\u{00B0}'),
-        "plusmn" => Some('\u{00B1}'),
-        "sup2" => Some('\u{00B2}'),
-        "sup3" => Some('\u{00B3}'),
-        "acute" => Some('\u{00B4}'),
-        "micro" => Some('\u{00B5}'),
-        "para" => Some('\u{00B6}'),
-        "middot" => Some('\u{00B7}'),
-        "cedil" => Some('\u{00B8}'),
-        "sup1" => Some('\u{00B9}'),
-        "ordm" => Some('\u{00BA}'),
-        "raquo" => Some('\u{00BB}'),
-        "frac14" => Some('\u{00BC}'),
-        "frac12" => Some('\u{00BD}'),
-        "frac34" => Some('\u{00BE}'),
-        "iquest" => Some('\u{00BF}'),
-        "times" => Some('\u{00D7}'),
-        "divide" => Some('\u{00F7}'),
-        "circ" => Some('\u{02C6}'),
-        "tilde" => Some('\u{02DC}'),
-        "ndash" => Some('\u{2013}'),
-        "mdash" => Some('\u{2014}'),
-        "lsquo" => Some('\u{2018}'),
-        "rsquo" => Some('\u{2019}'),
-        "sbquo" => Some('\u{201A}'),
-        "ldquo" => Some('\u{201C}'),
-        "rdquo" => Some('\u{201D}'),
-        "bdquo" => Some('\u{201E}'),
-        "dagger" => Some('\u{2020}'),
-        "Dagger" => Some('\u{2021}'),
-        "bull" => Some('\u{2022}'),
-        "hellip" => Some('\u{2026}'),
-        "permil" => Some('\u{2030}'),
-        "prime" => Some('\u{2032}'),
-        "Prime" => Some('\u{2033}'),
-        "lsaquo" => Some('\u{2039}'),
-        "rsaquo" => Some('\u{203A}'),
-        "oline" => Some('\u{203E}'),
-        "frasl" => Some('\u{2044}'),
-        "trade" => Some('\u{2122}'),
-        // Currency
-        "cent" => Some('\u{00A2}'),
-        "pound" => Some('\u{00A3}'),
-        "curren" => Some('\u{00A4}'),
-        "yen" => Some('\u{00A5}'),
-        "euro" => Some('\u{20AC}'),
-        // Latin-1 & HTML4 accented letters (uppercase)
-        "Agrave" => Some('\u{00C0}'),
-        "Aacute" => Some('\u{00C1}'),
-        "Acirc" => Some('\u{00C2}'),
-        "Atilde" => Some('\u{00C3}'),
-        "Auml" => Some('\u{00C4}'),
-        "Aring" => Some('\u{00C5}'),
-        "AElig" => Some('\u{00C6}'),
-        "Ccedil" => Some('\u{00C7}'),
-        "Egrave" => Some('\u{00C8}'),
-        "Eacute" => Some('\u{00C9}'),
-        "Ecirc" => Some('\u{00CA}'),
-        "Euml" => Some('\u{00CB}'),
-        "Igrave" => Some('\u{00CC}'),
-        "Iacute" => Some('\u{00CD}'),
-        "Icirc" => Some('\u{00CE}'),
-        "Iuml" => Some('\u{00CF}'),
-        "ETH" => Some('\u{00D0}'),
-        "Ntilde" => Some('\u{00D1}'),
-        "Ograve" => Some('\u{00D2}'),
-        "Oacute" => Some('\u{00D3}'),
-        "Ocirc" => Some('\u{00D4}'),
-        "Otilde" => Some('\u{00D5}'),
-        "Ouml" => Some('\u{00D6}'),
-        "Oslash" => Some('\u{00D8}'),
-        "Ugrave" => Some('\u{00D9}'),
-        "Uacute" => Some('\u{00DA}'),
-        "Ucirc" => Some('\u{00DB}'),
-        "Uuml" => Some('\u{00DC}'),
-        "Yacute" => Some('\u{00DD}'),
-        "THORN" => Some('\u{00DE}'),
-        "OElig" => Some('\u{0152}'),
-        "Scaron" => Some('\u{0160}'),
-        "Yuml" => Some('\u{0178}'),
-        // Latin-1 & HTML4 accented letters (lowercase)
-        "szlig" => Some('\u{00DF}'),
-        "agrave" => Some('\u{00E0}'),
-        "aacute" => Some('\u{00E1}'),
-        "acirc" => Some('\u{00E2}'),
-        "atilde" => Some('\u{00E3}'),
-        "auml" => Some('\u{00E4}'),
-        "aring" => Some('\u{00E5}'),
-        "aelig" => Some('\u{00E6}'),
-        "ccedil" => Some('\u{00E7}'),
-        "egrave" => Some('\u{00E8}'),
-        "eacute" => Some('\u{00E9}'),
-        "ecirc" => Some('\u{00EA}'),
-        "euml" => Some('\u{00EB}'),
-        "igrave" => Some('\u{00EC}'),
-        "iacute" => Some('\u{00ED}'),
-        "icirc" => Some('\u{00EE}'),
-        "iuml" => Some('\u{00EF}'),
-        "eth" => Some('\u{00F0}'),
-        "ntilde" => Some('\u{00F1}'),
-        "ograve" => Some('\u{00F2}'),
-        "oacute" => Some('\u{00F3}'),
-        "ocirc" => Some('\u{00F4}'),
-        "otilde" => Some('\u{00F5}'),
-        "ouml" => Some('\u{00F6}'),
-        "oslash" => Some('\u{00F8}'),
-        "ugrave" => Some('\u{00F9}'),
-        "uacute" => Some('\u{00FA}'),
-        "ucirc" => Some('\u{00FB}'),
-        "uuml" => Some('\u{00FC}'),
-        "yacute" => Some('\u{00FD}'),
-        "thorn" => Some('\u{00FE}'),
-        "yuml" => Some('\u{00FF}'),
-        "oelig" => Some('\u{0153}'),
-        "scaron" => Some('\u{0161}'),
-        "fnof" => Some('\u{0192}'),
-        // Arrows
-        "larr" => Some('\u{2190}'),
-        "uarr" => Some('\u{2191}'),
-        "rarr" => Some('\u{2192}'),
-        "darr" => Some('\u{2193}'),
-        "harr" => Some('\u{2194}'),
-        "crarr" => Some('\u{21B5}'),
-        "lArr" => Some('\u{21D0}'),
-        "uArr" => Some('\u{21D1}'),
-        "rArr" => Some('\u{21D2}'),
-        "dArr" => Some('\u{21D3}'),
-        "hArr" => Some('\u{21D4}'),
-        // Math & common symbols
-        "forall" => Some('\u{2200}'),
-        "part" => Some('\u{2202}'),
-        "exist" => Some('\u{2203}'),
-        "empty" => Some('\u{2205}'),
-        "nabla" => Some('\u{2207}'),
-        "isin" => Some('\u{2208}'),
-        "notin" => Some('\u{2209}'),
-        "ni" => Some('\u{220B}'),
-        "prod" => Some('\u{220F}'),
-        "sum" => Some('\u{2211}'),
-        "minus" => Some('\u{2212}'),
-        "radic" => Some('\u{221A}'),
-        "prop" => Some('\u{221D}'),
-        "infin" => Some('\u{221E}'),
-        "and" => Some('\u{2227}'),
-        "or" => Some('\u{2228}'),
-        "cap" => Some('\u{2229}'),
-        "cup" => Some('\u{222A}'),
-        "int" => Some('\u{222B}'),
-        "there4" => Some('\u{2234}'),
-        "sim" => Some('\u{223C}'),
-        "cong" => Some('\u{2245}'),
-        "asymp" => Some('\u{2248}'),
-        "ne" => Some('\u{2260}'),
-        "equiv" => Some('\u{2261}'),
-        "le" => Some('\u{2264}'),
-        "ge" => Some('\u{2265}'),
-        "sub" => Some('\u{2282}'),
-        "sup" => Some('\u{2283}'),
-        "sube" => Some('\u{2286}'),
-        "supe" => Some('\u{2287}'),
-        "oplus" => Some('\u{2295}'),
-        "otimes" => Some('\u{2297}'),
-        "perp" => Some('\u{22A5}'),
-        "sdot" => Some('\u{22C5}'),
-        "starf" => Some('\u{2605}'),
-        "star" => Some('\u{2606}'),
-        "spades" => Some('\u{2660}'),
-        "clubs" => Some('\u{2663}'),
-        "hearts" => Some('\u{2665}'),
-        "diams" => Some('\u{2666}'),
-        "check" => Some('\u{2713}'),
-        "cross" => Some('\u{2717}'),
-        // Greek letters (uppercase & lowercase)
-        "Alpha" => Some('\u{0391}'),
-        "Beta" => Some('\u{0392}'),
-        "Gamma" => Some('\u{0393}'),
-        "Delta" => Some('\u{0394}'),
-        "Epsilon" => Some('\u{0395}'),
-        "Zeta" => Some('\u{0396}'),
-        "Eta" => Some('\u{0397}'),
-        "Theta" => Some('\u{0398}'),
-        "Iota" => Some('\u{0399}'),
-        "Kappa" => Some('\u{039A}'),
-        "Lambda" => Some('\u{039B}'),
-        "Mu" => Some('\u{039C}'),
-        "Nu" => Some('\u{039D}'),
-        "Xi" => Some('\u{039E}'),
-        "Omicron" => Some('\u{039F}'),
-        "Pi" => Some('\u{03A0}'),
-        "Rho" => Some('\u{03A1}'),
-        "Sigma" => Some('\u{03A3}'),
-        "Tau" => Some('\u{03A4}'),
-        "Upsilon" => Some('\u{03A5}'),
-        "Phi" => Some('\u{03A6}'),
-        "Chi" => Some('\u{03A7}'),
-        "Psi" => Some('\u{03A8}'),
-        "Omega" => Some('\u{03A9}'),
-        "alpha" => Some('\u{03B1}'),
-        "beta" => Some('\u{03B2}'),
-        "gamma" => Some('\u{03B3}'),
-        "delta" => Some('\u{03B4}'),
-        "epsilon" => Some('\u{03B5}'),
-        "zeta" => Some('\u{03B6}'),
-        "eta" => Some('\u{03B7}'),
-        "theta" => Some('\u{03B8}'),
-        "iota" => Some('\u{03B9}'),
-        "kappa" => Some('\u{03BA}'),
-        "lambda" => Some('\u{03BB}'),
-        "mu" => Some('\u{03BC}'),
-        "nu" => Some('\u{03BD}'),
-        "xi" => Some('\u{03BE}'),
-        "omicron" => Some('\u{03BF}'),
-        "pi" => Some('\u{03C0}'),
-        "rho" => Some('\u{03C1}'),
-        "sigmaf" => Some('\u{03C2}'),
-        "sigma" => Some('\u{03C3}'),
-        "tau" => Some('\u{03C4}'),
-        "upsilon" => Some('\u{03C5}'),
-        "phi" => Some('\u{03C6}'),
-        "chi" => Some('\u{03C7}'),
-        "psi" => Some('\u{03C8}'),
-        "omega" => Some('\u{03C9}'),
-        _ => None,
-    }
+    let key = pack_entity(entity.as_bytes())?;
+    let idx = NAMED_KEYS.binary_search(&key).ok()?;
+    char::from_u32(u32::from(NAMED_CHARS[idx]))
 }
+
+/// Packs 1..=8 non-NUL ASCII bytes left-aligned into a big-endian `u64`.
+///
+/// NUL bytes are rejected so inputs such as `"lt\0"` cannot collide with trailing zero
+/// padding, and `u64` ordering matches lexicographic byte order.
+const fn pack_entity(bytes: &[u8]) -> Option<u64> {
+    if bytes.is_empty() || bytes.len() > 8 {
+        return None;
+    }
+    let mut key = 0u64;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == 0 || !b.is_ascii() {
+            return None;
+        }
+        key |= (b as u64) << (56 - 8 * i);
+        i += 1;
+    }
+    Some(key)
+}
+
+/// Windows-1252 display replacements for C1 controls `0x80..=0x9F` (`0` keeps `code`).
+const C1_WIN1252: [u16; 32] = [
+    0x20AC, 0x0000, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+    0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x0000, 0x017D, 0x0000,
+    0x0000, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x0000, 0x017E, 0x0178,
+];
+
+/// Sorted [`pack_entity`] keys for the 240 supported named HTML entities.
+///
+/// Paired element-for-element with [`NAMED_CHARS`] (2,400 B flat `.rodata`, zero pointers).
+const NAMED_KEYS: [u64; NAMED_COUNT] = [
+    0x4145_6C69_6700_0000, 0x4161_6375_7465_0000, 0x4163_6972_6300_0000, 0x4167_7261_7665_0000,
+    0x416C_7068_6100_0000, 0x4172_696E_6700_0000, 0x4174_696C_6465_0000, 0x4175_6D6C_0000_0000,
+    0x4265_7461_0000_0000, 0x4363_6564_696C_0000, 0x4368_6900_0000_0000, 0x4461_6767_6572_0000,
+    0x4465_6C74_6100_0000, 0x4554_4800_0000_0000, 0x4561_6375_7465_0000, 0x4563_6972_6300_0000,
+    0x4567_7261_7665_0000, 0x4570_7369_6C6F_6E00, 0x4574_6100_0000_0000, 0x4575_6D6C_0000_0000,
+    0x4761_6D6D_6100_0000, 0x4961_6375_7465_0000, 0x4963_6972_6300_0000, 0x4967_7261_7665_0000,
+    0x496F_7461_0000_0000, 0x4975_6D6C_0000_0000, 0x4B61_7070_6100_0000, 0x4C61_6D62_6461_0000,
+    0x4D75_0000_0000_0000, 0x4E74_696C_6465_0000, 0x4E75_0000_0000_0000, 0x4F45_6C69_6700_0000,
+    0x4F61_6375_7465_0000, 0x4F63_6972_6300_0000, 0x4F67_7261_7665_0000, 0x4F6D_6567_6100_0000,
+    0x4F6D_6963_726F_6E00, 0x4F73_6C61_7368_0000, 0x4F74_696C_6465_0000, 0x4F75_6D6C_0000_0000,
+    0x5068_6900_0000_0000, 0x5069_0000_0000_0000, 0x5072_696D_6500_0000, 0x5073_6900_0000_0000,
+    0x5268_6F00_0000_0000, 0x5363_6172_6F6E_0000, 0x5369_676D_6100_0000, 0x5448_4F52_4E00_0000,
+    0x5461_7500_0000_0000, 0x5468_6574_6100_0000, 0x5561_6375_7465_0000, 0x5563_6972_6300_0000,
+    0x5567_7261_7665_0000, 0x5570_7369_6C6F_6E00, 0x5575_6D6C_0000_0000, 0x5869_0000_0000_0000,
+    0x5961_6375_7465_0000, 0x5975_6D6C_0000_0000, 0x5A65_7461_0000_0000, 0x6161_6375_7465_0000,
+    0x6163_6972_6300_0000, 0x6163_7574_6500_0000, 0x6165_6C69_6700_0000, 0x6167_7261_7665_0000,
+    0x616C_7068_6100_0000, 0x616D_7000_0000_0000, 0x616E_6400_0000_0000, 0x6170_6F73_0000_0000,
+    0x6172_696E_6700_0000, 0x6173_796D_7000_0000, 0x6174_696C_6465_0000, 0x6175_6D6C_0000_0000,
+    0x6264_7175_6F00_0000, 0x6265_7461_0000_0000, 0x6272_7662_6172_0000, 0x6275_6C6C_0000_0000,
+    0x6361_7000_0000_0000, 0x6363_6564_696C_0000, 0x6365_6469_6C00_0000, 0x6365_6E74_0000_0000,
+    0x6368_6563_6B00_0000, 0x6368_6900_0000_0000, 0x6369_7263_0000_0000, 0x636C_7562_7300_0000,
+    0x636F_6E67_0000_0000, 0x636F_7079_0000_0000, 0x6372_6172_7200_0000, 0x6372_6F73_7300_0000,
+    0x6375_7000_0000_0000, 0x6375_7272_656E_0000, 0x6441_7272_0000_0000, 0x6461_6767_6572_0000,
+    0x6461_7272_0000_0000, 0x6465_6700_0000_0000, 0x6465_6C74_6100_0000, 0x6469_616D_7300_0000,
+    0x6469_7669_6465_0000, 0x6561_6375_7465_0000, 0x6563_6972_6300_0000, 0x6567_7261_7665_0000,
+    0x656D_7074_7900_0000, 0x656D_7370_0000_0000, 0x656E_7370_0000_0000, 0x6570_7369_6C6F_6E00,
+    0x6571_7569_7600_0000, 0x6574_6100_0000_0000, 0x6574_6800_0000_0000, 0x6575_6D6C_0000_0000,
+    0x6575_726F_0000_0000, 0x6578_6973_7400_0000, 0x666E_6F66_0000_0000, 0x666F_7261_6C6C_0000,
+    0x6672_6163_3132_0000, 0x6672_6163_3134_0000, 0x6672_6163_3334_0000, 0x6672_6173_6C00_0000,
+    0x6761_6D6D_6100_0000, 0x6765_0000_0000_0000, 0x6774_0000_0000_0000, 0x6841_7272_0000_0000,
+    0x6861_7272_0000_0000, 0x6865_6172_7473_0000, 0x6865_6C6C_6970_0000, 0x6961_6375_7465_0000,
+    0x6963_6972_6300_0000, 0x6965_7863_6C00_0000, 0x6967_7261_7665_0000, 0x696E_6669_6E00_0000,
+    0x696E_7400_0000_0000, 0x696F_7461_0000_0000, 0x6971_7565_7374_0000, 0x6973_696E_0000_0000,
+    0x6975_6D6C_0000_0000, 0x6B61_7070_6100_0000, 0x6C41_7272_0000_0000, 0x6C61_6D62_6461_0000,
+    0x6C61_7175_6F00_0000, 0x6C61_7272_0000_0000, 0x6C64_7175_6F00_0000, 0x6C65_0000_0000_0000,
+    0x6C72_6D00_0000_0000, 0x6C73_6171_756F_0000, 0x6C73_7175_6F00_0000, 0x6C74_0000_0000_0000,
+    0x6D61_6372_0000_0000, 0x6D64_6173_6800_0000, 0x6D69_6372_6F00_0000, 0x6D69_6464_6F74_0000,
+    0x6D69_6E75_7300_0000, 0x6D75_0000_0000_0000, 0x6E61_626C_6100_0000, 0x6E62_7370_0000_0000,
+    0x6E64_6173_6800_0000, 0x6E65_0000_0000_0000, 0x6E69_0000_0000_0000, 0x6E6F_7400_0000_0000,
+    0x6E6F_7469_6E00_0000, 0x6E74_696C_6465_0000, 0x6E75_0000_0000_0000, 0x6F61_6375_7465_0000,
+    0x6F63_6972_6300_0000, 0x6F65_6C69_6700_0000, 0x6F67_7261_7665_0000, 0x6F6C_696E_6500_0000,
+    0x6F6D_6567_6100_0000, 0x6F6D_6963_726F_6E00, 0x6F70_6C75_7300_0000, 0x6F72_0000_0000_0000,
+    0x6F72_6466_0000_0000, 0x6F72_646D_0000_0000, 0x6F73_6C61_7368_0000, 0x6F74_696C_6465_0000,
+    0x6F74_696D_6573_0000, 0x6F75_6D6C_0000_0000, 0x7061_7261_0000_0000, 0x7061_7274_0000_0000,
+    0x7065_726D_696C_0000, 0x7065_7270_0000_0000, 0x7068_6900_0000_0000, 0x7069_0000_0000_0000,
+    0x706C_7573_6D6E_0000, 0x706F_756E_6400_0000, 0x7072_696D_6500_0000, 0x7072_6F64_0000_0000,
+    0x7072_6F70_0000_0000, 0x7073_6900_0000_0000, 0x7175_6F74_0000_0000, 0x7241_7272_0000_0000,
+    0x7261_6469_6300_0000, 0x7261_7175_6F00_0000, 0x7261_7272_0000_0000, 0x7264_7175_6F00_0000,
+    0x7265_6700_0000_0000, 0x7268_6F00_0000_0000, 0x726C_6D00_0000_0000, 0x7273_6171_756F_0000,
+    0x7273_7175_6F00_0000, 0x7362_7175_6F00_0000, 0x7363_6172_6F6E_0000, 0x7364_6F74_0000_0000,
+    0x7365_6374_0000_0000, 0x7368_7900_0000_0000, 0x7369_676D_6100_0000, 0x7369_676D_6166_0000,
+    0x7369_6D00_0000_0000, 0x7370_6164_6573_0000, 0x7374_6172_0000_0000, 0x7374_6172_6600_0000,
+    0x7375_6200_0000_0000, 0x7375_6265_0000_0000, 0x7375_6D00_0000_0000, 0x7375_7000_0000_0000,
+    0x7375_7031_0000_0000, 0x7375_7032_0000_0000, 0x7375_7033_0000_0000, 0x7375_7065_0000_0000,
+    0x737A_6C69_6700_0000, 0x7461_7500_0000_0000, 0x7468_6572_6534_0000, 0x7468_6574_6100_0000,
+    0x7468_696E_7370_0000, 0x7468_6F72_6E00_0000, 0x7469_6C64_6500_0000, 0x7469_6D65_7300_0000,
+    0x7472_6164_6500_0000, 0x7541_7272_0000_0000, 0x7561_6375_7465_0000, 0x7561_7272_0000_0000,
+    0x7563_6972_6300_0000, 0x7567_7261_7665_0000, 0x756D_6C00_0000_0000, 0x7570_7369_6C6F_6E00,
+    0x7575_6D6C_0000_0000, 0x7869_0000_0000_0000, 0x7961_6375_7465_0000, 0x7965_6E00_0000_0000,
+    0x7975_6D6C_0000_0000, 0x7A65_7461_0000_0000, 0x7A77_6A00_0000_0000, 0x7A77_6E6A_0000_0000,
+];
+
+/// Unicode scalar code points (non-surrogate BMP) corresponding to [`NAMED_KEYS`].
+const NAMED_CHARS: [u16; NAMED_COUNT] = [
+    0x00C6, 0x00C1, 0x00C2, 0x00C0, 0x0391, 0x00C5, 0x00C3, 0x00C4,
+    0x0392, 0x00C7, 0x03A7, 0x2021, 0x0394, 0x00D0, 0x00C9, 0x00CA,
+    0x00C8, 0x0395, 0x0397, 0x00CB, 0x0393, 0x00CD, 0x00CE, 0x00CC,
+    0x0399, 0x00CF, 0x039A, 0x039B, 0x039C, 0x00D1, 0x039D, 0x0152,
+    0x00D3, 0x00D4, 0x00D2, 0x03A9, 0x039F, 0x00D8, 0x00D5, 0x00D6,
+    0x03A6, 0x03A0, 0x2033, 0x03A8, 0x03A1, 0x0160, 0x03A3, 0x00DE,
+    0x03A4, 0x0398, 0x00DA, 0x00DB, 0x00D9, 0x03A5, 0x00DC, 0x039E,
+    0x00DD, 0x0178, 0x0396, 0x00E1, 0x00E2, 0x00B4, 0x00E6, 0x00E0,
+    0x03B1, 0x0026, 0x2227, 0x0027, 0x00E5, 0x2248, 0x00E3, 0x00E4,
+    0x201E, 0x03B2, 0x00A6, 0x2022, 0x2229, 0x00E7, 0x00B8, 0x00A2,
+    0x2713, 0x03C7, 0x02C6, 0x2663, 0x2245, 0x00A9, 0x21B5, 0x2717,
+    0x222A, 0x00A4, 0x21D3, 0x2020, 0x2193, 0x00B0, 0x03B4, 0x2666,
+    0x00F7, 0x00E9, 0x00EA, 0x00E8, 0x2205, 0x2003, 0x2002, 0x03B5,
+    0x2261, 0x03B7, 0x00F0, 0x00EB, 0x20AC, 0x2203, 0x0192, 0x2200,
+    0x00BD, 0x00BC, 0x00BE, 0x2044, 0x03B3, 0x2265, 0x003E, 0x21D4,
+    0x2194, 0x2665, 0x2026, 0x00ED, 0x00EE, 0x00A1, 0x00EC, 0x221E,
+    0x222B, 0x03B9, 0x00BF, 0x2208, 0x00EF, 0x03BA, 0x21D0, 0x03BB,
+    0x00AB, 0x2190, 0x201C, 0x2264, 0x200E, 0x2039, 0x2018, 0x003C,
+    0x00AF, 0x2014, 0x00B5, 0x00B7, 0x2212, 0x03BC, 0x2207, 0x00A0,
+    0x2013, 0x2260, 0x220B, 0x00AC, 0x2209, 0x00F1, 0x03BD, 0x00F3,
+    0x00F4, 0x0153, 0x00F2, 0x203E, 0x03C9, 0x03BF, 0x2295, 0x2228,
+    0x00AA, 0x00BA, 0x00F8, 0x00F5, 0x2297, 0x00F6, 0x00B6, 0x2202,
+    0x2030, 0x22A5, 0x03C6, 0x03C0, 0x00B1, 0x00A3, 0x2032, 0x220F,
+    0x221D, 0x03C8, 0x0022, 0x21D2, 0x221A, 0x00BB, 0x2192, 0x201D,
+    0x00AE, 0x03C1, 0x200F, 0x203A, 0x2019, 0x201A, 0x0161, 0x22C5,
+    0x00A7, 0x00AD, 0x03C3, 0x03C2, 0x223C, 0x2660, 0x2606, 0x2605,
+    0x2282, 0x2286, 0x2211, 0x2283, 0x00B9, 0x00B2, 0x00B3, 0x2287,
+    0x00DF, 0x03C4, 0x2234, 0x03B8, 0x2009, 0x00FE, 0x02DC, 0x00D7,
+    0x2122, 0x21D1, 0x00FA, 0x2191, 0x00FB, 0x00F9, 0x00A8, 0x03C5,
+    0x00FC, 0x03BE, 0x00FD, 0x00A5, 0x00FF, 0x03B6, 0x200D, 0x200C,
+];
+
+const _: () = {
+    let mut i = 0usize;
+    while i < NAMED_KEYS.len() {
+        assert!(NAMED_KEYS[i] != 0);
+        if i > 0 {
+            assert!(NAMED_KEYS[i - 1] < NAMED_KEYS[i]);
+        }
+        assert!(char::from_u32(NAMED_CHARS[i] as u32).is_some());
+        i += 1;
+    }
+    let mut j = 0usize;
+    while j < C1_WIN1252.len() {
+        assert!(char::from_u32(C1_WIN1252[j] as u32).is_some());
+        j += 1;
+    }
+};

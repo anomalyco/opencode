@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { FileSystem } from "@opencode/core/filesystem"
-import { Clock, DateTime, Deferred, Effect, Fiber, Latch, Layer, Queue, Schedule, Schema, Stream } from "effect"
+import { Clock, DateTime, Deferred, Effect, Fiber, Latch, Layer, Option, Queue, Schedule, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { eq, sql } from "drizzle-orm"
 import { Agent } from "@opencode/core/agent"
@@ -17,6 +17,8 @@ import { Instance } from "@opencode/core/instance/service"
 import { KVTable } from "@opencode/core/kv/sql"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { filesystem } from "@opencode/util/effect/app-node-platform"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Bus } from "@opencode/core/bus"
 import { Location } from "@opencode/core/location"
 import { Machines } from "@opencode/core/machine/machines"
@@ -61,6 +63,8 @@ const toggleDirectory = "/toggle"
 const missingDirectory = "/missing"
 
 const wakes: Session.ID[] = []
+/** Sessions whose doorbell was rung, rather than only poked. */
+const rings: Session.ID[] = []
 /** Runs inside the next wake, which happens while an automation is running. */
 let duringWake: Effect.Effect<void> = Effect.void
 const execution = Layer.succeed(
@@ -71,6 +75,14 @@ const execution = Layer.succeed(
     resume: () => Effect.void,
     interrupt: () => Effect.succeed(false),
     wake: (sessionID) =>
+      Effect.suspend(() => {
+        rings.push(sessionID)
+        wakes.push(sessionID)
+        const effect = duringWake
+        duringWake = Effect.void
+        return effect
+      }),
+    poke: (sessionID) =>
       Effect.suspend(() => {
         wakes.push(sessionID)
         const effect = duringWake
@@ -111,7 +123,9 @@ const toggled = Layer.succeed(
     changes: () => Stream.empty,
   }),
 )
-const folders = { missingNow: false }
+const virtualDirectories = new Set([enabledDirectory, disabledDirectory, toggleDirectory, missingDirectory])
+const remoteDisabledWorkspace = Workspace.ID.make("wrk_remote_disabled")
+const folders = { missingNow: false, missingLookups: 0, privateOnlyMissing: false, remoteLookups: 0 }
 const slack = { replies: 0, reads: 0, posts: [] as string[], failing: false, messageIDs: [] as SessionMessage.ID[] }
 let agentRules: Permission.Ruleset = [{ action: "*", resource: "*", effect: "allow" }]
 let availableModels: Model.Info[] = []
@@ -225,11 +239,13 @@ const locations = makeGlobalNode({
             .pipe(Effect.map((project) => [dir, project] as const)),
         ),
       )
-      return yield* makeLocationServiceMap(
+      const map = yield* makeLocationServiceMap(
         (ref: Location.Ref): Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError> => {
           const project = places.get(ref.directory)
           if (!project) throw new Error(`Unknown test location: ${ref.directory}`)
-          if (ref.directory === missingDirectory && folders.missingNow) {
+          if (ref.workspaceID === remoteDisabledWorkspace) folders.remoteLookups++
+          if (ref.directory === missingDirectory && ref.workspaceID === undefined && folders.missingNow) {
+            folders.missingLookups++
             return Layer.effectDiscard(
               Effect.fail(
                 new FileSystem.DirectoryNotFoundError({ directory: ref.directory, cause: new Error("missing") }),
@@ -257,11 +273,13 @@ const locations = makeGlobalNode({
                       App.node.replace(Layer.succeed(App.Service, app)),
                       Bus.node.replace(Layer.succeed(Bus.Service, bus)),
                       Config.node.replace(
-                        ref.directory === enabledDirectory || ref.directory === missingDirectory
-                          ? enabled
-                          : ref.directory === toggleDirectory
-                            ? toggled
-                            : disabled,
+                        ref.workspaceID === remoteDisabledWorkspace
+                          ? disabled
+                          : ref.directory === enabledDirectory || ref.directory === missingDirectory
+                            ? enabled
+                            : ref.directory === toggleDirectory
+                              ? toggled
+                              : disabled,
                       ),
                       Environment.node.replace(
                         ref.workspaceID
@@ -301,6 +319,13 @@ const locations = makeGlobalNode({
           ).pipe(Layer.fresh) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>
         },
       )
+      return {
+        ...map,
+        has: (ref) =>
+          folders.privateOnlyMissing && ref.directory === missingDirectory && ref.workspaceID === undefined
+            ? Effect.succeed(true)
+            : map.has(ref),
+      }
     }),
   ),
   deps: [App.node, Bus.node, SessionStore.node, PermissionSaved.node, Project.node],
@@ -322,6 +347,24 @@ const automationLayer = AppNodeBuilder.build(
     SessionExecution.node.replace(execution),
     LocationServiceMap.node.replace(locations),
     // Virtual directories have nothing to check on disk.
+    FSUtil.node.replace(
+      makeGlobalNode({
+        service: FSUtil.Service,
+        layer: Layer.effect(
+          FSUtil.Service,
+          Effect.map(FSUtil.Service, (real) =>
+            FSUtil.Service.of({
+              ...real,
+              isDir: (target) =>
+                virtualDirectories.has(target)
+                  ? Effect.sync(() => target !== missingDirectory || !folders.missingNow)
+                  : real.isDir(target),
+            }),
+          ),
+        ).pipe(Layer.provide(FSUtil.layer)),
+        deps: [filesystem],
+      }),
+    ),
     Environments.node.replace(
       Layer.mock(Environments.Service, { availability: () => Effect.succeed({ _tag: "Cold" }) }),
     ),
@@ -348,10 +391,14 @@ const setup = (directory = enabledDirectory) =>
   Effect.gen(function* () {
     yield* insertSession(sessionID, directory)
     wakes.length = 0
+    rings.length = 0
     duringWake = Effect.void
     toggle.on = false
     toggle.reads = 0
     folders.missingNow = false
+    folders.missingLookups = 0
+    folders.privateOnlyMissing = false
+    folders.remoteLookups = 0
     slack.replies = 0
     slack.reads = 0
     slack.messageIDs = []
@@ -1865,6 +1912,69 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("lists and inspects automations for a missing directory without booting its location", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup(missingDirectory)
+      const automation = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("1 minute"),
+        action: prompt("poll"),
+      })
+      folders.missingNow = true
+      const map = yield* LocationServiceMap.Service
+      yield* map.invalidate(Location.Ref.make({ directory: AbsolutePath.make(missingDirectory) }))
+      folders.missingLookups = 0
+
+      expect((yield* automations.list()).map((item) => item.id)).toEqual([automation.id])
+      expect((yield* automations.get(automation.id)).id).toBe(automation.id)
+      expect(folders.missingLookups).toBe(0)
+    }),
+  )
+
+  it.effect("does not boot the missing default location when only a private instance is cached", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup(missingDirectory)
+      const automation = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("1 minute"),
+        action: prompt("poll"),
+      })
+      const ref = Location.Ref.make({ directory: AbsolutePath.make(missingDirectory) })
+      const map = yield* LocationServiceMap.Service
+      folders.missingNow = true
+      yield* map.invalidate(ref)
+      folders.privateOnlyMissing = true
+      folders.missingLookups = 0
+
+      expect(yield* map.has(ref)).toBe(true)
+      expect(Option.isNone(yield* Effect.scoped(map.contextEffectOption(ref)))).toBe(true)
+      expect((yield* automations.list()).map((item) => item.id)).toEqual([automation.id])
+      expect((yield* automations.get(automation.id)).id).toBe(automation.id)
+      expect(folders.missingLookups).toBe(0)
+    }),
+  )
+
+  it.effect("does not skip visibility lookup for a remote workspace session whose path is absent on the host", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      folders.missingNow = true
+      const remote = yield* sessions.create({
+        location: {
+          directory: AbsolutePath.make(missingDirectory),
+          workspaceID: remoteDisabledWorkspace,
+        },
+      })
+      expect(yield* Effect.flip(automations.list({ sessionID: remote.id }))).toMatchObject({
+        _tag: "Automation.DisabledError",
+      })
+      expect(folders.remoteLookups).toBeGreaterThan(0)
+      expect(folders.missingLookups).toBe(0)
+    }),
+  )
+
   it.effect("run sleeps until the next automation is due", () =>
     Effect.gen(function* () {
       const automations = yield* setup()
@@ -2733,6 +2843,30 @@ describe("Automation", () => {
         yield* Effect.yieldNow
         expect(wakes).toContain(children[1])
         expect(yield* pendingIDs).toEqual([1, 2].map((run) => messageID(automation, run)))
+        yield* Fiber.interrupt(fiber)
+      }),
+    )
+
+    it.effect("rewakes a recorded child on restart without ringing over a user stop", () =>
+      Effect.gen(function* () {
+        const automations = yield* setup()
+        const automation = yield* automations.create({
+          sessionID,
+          name: "checks",
+          trigger: every("1 minute"),
+          action: code(`return { done: true, send: { prompt: "Check", to: { subagent: "helper" } } }`),
+        })
+        yield* tick(automations)
+        const child = Session.ID.make(`ses_${automation.id}_1`)
+        expect(wakes).toEqual([child])
+        wakes.length = 0
+        rings.length = 0
+        // Admission already rang the durable doorbell; a user stop since silenced it. The restart only pokes, so
+        // the silenced doorbell keeps the child stopped.
+        const fiber = yield* Effect.forkChild(automations.run)
+        yield* Effect.yieldNow
+        expect(wakes).toContain(child)
+        expect(rings).toEqual([])
         yield* Fiber.interrupt(fiber)
       }),
     )

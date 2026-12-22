@@ -17,33 +17,32 @@ use crate::palette::{Pal, kit, pal};
 use crate::plugin_host::{FlyoutEvent, cx, flyout, native, requests, services};
 
 pub fn all() -> Vec<HostNode> {
-    let mut all = ui_nodes::base_nodes::<App>(
-        |id| cx::with_app(|app| crate::keymap::command_chord(app, id)).flatten(),
-        |command| cx::with_app(|app| app.catalog().into_iter().find(|c| c.id == command).and_then(|c| c.chord)).flatten(),
-    );
+    let mut all = ui_nodes::base_nodes::<App>(|id| {
+        cx::with_app(|app| crate::keymap::active_command_strokes(app, id)).unwrap_or_default()
+    });
     all.extend([
-        ui_nodes::node("image", services::images::node),
-        ui_nodes::node("video", services::video::video_node),
-        ui_nodes::node("surface", super::surface::node),
-        ui_nodes::node("canvas", super::canvas::node),
-        ui_nodes::node("shader", super::shader::node),
-        ui_nodes::node("chart", super::widgets::chart),
-        ui_nodes::node("shimmer", shimmer),
-        ui_nodes::node("switch", switch),
-        ui_nodes::node("select", select),
-        ui_nodes::node("field", field::field),
-        ui_nodes::node("pill", pill),
-        ui_nodes::node("settingsRow", settings_row),
-        ui_nodes::node("settingsList", settings_list),
-        ui_nodes::node("flyoutRow", flyout_row),
-        ui_nodes::node("dialogHeader", dialog_header),
-        ui_nodes::node("tooltip", super::tooltip::node),
-        ui_nodes::node("dragItem", super::dnd::drag_item),
-        ui_nodes::node("dropZone", super::dnd::drop_zone),
-        ui_nodes::node("splitPane", super::split_pane::node),
-        ui_nodes::node("code", super::code_node::node),
-        ui_nodes::node("markdown", markdown::markdown),
-        ui_nodes::node("genUi", gen_ui),
+        ui_nodes::node_fn("image", services::images::node),
+        ui_nodes::node_fn("video", services::video::video_node),
+        ui_nodes::node_fn("surface", super::surface::node),
+        ui_nodes::node_fn("canvas", super::canvas::node),
+        ui_nodes::node_fn("shader", super::shader::node),
+        ui_nodes::node_fn("chart", super::widgets::chart),
+        ui_nodes::node_fn("shimmer", shimmer),
+        ui_nodes::node_fn("switch", switch),
+        ui_nodes::node_fn("select", select),
+        ui_nodes::node_fn("field", field::field),
+        ui_nodes::node_fn("pill", pill),
+        ui_nodes::node_fn("settingsRow", settings_row),
+        ui_nodes::node_fn("settingsList", settings_list),
+        ui_nodes::node_fn("flyoutRow", flyout_row),
+        ui_nodes::node_fn("dialogHeader", dialog_header),
+        ui_nodes::node_fn("tooltip", super::tooltip::node),
+        ui_nodes::node_fn("dragItem", super::dnd::drag_item),
+        ui_nodes::node_fn("dropZone", super::dnd::drop_zone),
+        ui_nodes::node_fn("splitPane", super::split_pane::node),
+        ui_nodes::node_fn("code", super::code_node::node),
+        ui_nodes::node_fn("markdown", markdown::markdown),
+        ui_nodes::node_fn("genUi", gen_ui),
     ]);
     all.extend(native::nodes());
     #[cfg(feature = "office")]
@@ -215,9 +214,11 @@ fn flyout_row(a: &mut NodeArgs) -> Result<El, String> {
     let pl = a.number("pl").map_or(12.0, |n| n as f32);
     let pr = a.number("pr").map_or(if menu_style { 6.0 } else { 8.0 }, |n| n as f32);
     let radius = a.number("radius").map_or(4.0, |n| n as f32);
+    let detail = a.string("detail").filter(|d| !d.is_empty()).map(str::to_owned);
+    let spoken = match detail.as_deref() { Some(d) => format!("{words}, {d}"), None => words.clone() };
     let mut r = row()
         .role("button")
-        .label(words.clone())
+        .label(spoken)
         .w_full()
         .h(height)
         .pl(pl)
@@ -236,8 +237,8 @@ fn flyout_row(a: &mut NodeArgs) -> Result<El, String> {
     if a.flag("alert") {
         r = r.child(el().w(6.0).h(16.0).center().child(el().size(6.0, 6.0).radius(3.0).fill(crate::widgets::status_ink(&pal, "failed"))));
     }
-    if let Some(detail) = a.string("detail").filter(|d| !d.is_empty()) {
-        r = r.child(text(detail.to_owned()).font(TextStyle::new(12.0, 440.0).lh(16.0).features("\"tnum\"")).color(pal.faint).single_line());
+    if let Some(detail) = detail {
+        r = r.child(text(detail).font(TextStyle::new(12.0, 440.0).lh(16.0).features("\"tnum\"")).color(pal.faint).single_line());
     }
     r = if menu_style {
         r.child(rune::icon(&MENU_SUB_TRIANGLE, 16.0).color(pal.faint))
@@ -261,6 +262,7 @@ fn flyout_row(a: &mut NodeArgs) -> Result<El, String> {
     let (hover, moved, press) = (ask.clone(), ask.clone(), ask);
     let (row_key, laid) = (key.clone(), key.clone());
     Ok(r.key(key)
+        .expanded(expanded)
         .on_layout_tx(move |app: &mut App, rect, tx: &mut Tx| {
             app.plugins.aim.rows.borrow_mut().insert(laid.clone(), rect);
             tx.live_only();

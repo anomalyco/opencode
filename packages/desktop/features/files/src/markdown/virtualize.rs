@@ -7,9 +7,11 @@
 //! reading-anchor restoration.
 
 mod copy;
+mod row;
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
@@ -17,15 +19,14 @@ use std::rc::Rc;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::markdown_mark;
 use rune::{El, GrowthSpec, Tx, col, el, memo};
-use rustc_hash::FxHashSet;
 
 pub(super) use self::copy::format_plain_range;
 use self::copy::truncated_copy_fallback;
-use super::cache::{self, HeightTable, PreparedDoc, VirtualSlot};
+use super::cache::{self, DocRecall, HeightTable, MountGuard, PreparedDoc, VirtualSlot};
 use super::index::fences::FenceSyntaxCache;
 use super::index::{RowEntry, VirtualDoc};
 use super::tables::TablePlanCache;
-use super::{MdSliceOpts, MdView, PropertiesShown, build_markdown_slice, heading_key, scroll_key};
+use super::{MarkdownHost, MdView, PropertiesShown, ReadFrame, ReadWidth, build_markdown_slice, heading_key, scroll_key};
 use crate::FilesHost;
 
 /// Default uniform fallback row height before per-row lower-bound estimates are queried.
@@ -39,9 +40,10 @@ struct SharedRowCtx {
     sid: String,
     path: String,
     base: Rc<str>,
-    found: Rc<FxHashSet<String>>,
+    found: Rc<HashSet<String>>,
     pal: Pal,
     read_w: f32,
+    width: ReadWidth,
     env_stamp: u64,
     style_stamp: u64,
     table_layout_stamp: u64,
@@ -62,7 +64,7 @@ fn compute_env_stamp(p: &Pal) -> u64 {
     h.finish()
 }
 
-fn compute_style_stamp(p: &Pal, env_stamp: u64) -> u64 {
+fn compute_style_stamp(p: &Pal, env_stamp: u64, width: ReadWidth) -> u64 {
     let mut h = DefaultHasher::new();
     (
         p.theme,
@@ -70,8 +72,9 @@ fn compute_style_stamp(p: &Pal, env_stamp: u64) -> u64 {
         p.dark,
         p.forced,
         env_stamp,
+        width,
         opencode_i18n::locale().id(),
-        crate::link_tip::version(),
+        super::link_tip_version(),
         (
             rune_kit::syntax::web_ready_generation(),
             rune_kit::mermaid::web_ready_generation(),
@@ -88,11 +91,11 @@ fn prepare_body_ctx(
     path: &str,
     paths: Option<&crate::code_paths::CodePaths>,
     slot: &VirtualSlot,
-    page: bool,
+    frame: ReadFrame,
 ) -> Rc<SharedRowCtx> {
-    let read_w = cache::effective_read_width(sid, path, slot, page);
+    let read_w = cache::effective_read_width(sid, path, slot, frame);
     let env_stamp = compute_env_stamp(p);
-    let style_stamp = compute_style_stamp(p, env_stamp);
+    let style_stamp = compute_style_stamp(p, env_stamp, frame.width);
     let paths_rev = paths.map(|c| c.rev);
     let table_layout_stamp = super::tables::table_layout_stamp(
         slot.doc.keys_rev,
@@ -111,6 +114,7 @@ fn prepare_body_ctx(
         found,
         pal: *p,
         read_w,
+        width: frame.width,
         env_stamp,
         style_stamp,
         table_layout_stamp,
@@ -145,13 +149,16 @@ fn estimate_virtual_row(
 }
 
 #[inline(never)]
-fn stack_base(vdoc: &VirtualDoc) -> El {
-    col()
+fn stack_base(vdoc: &VirtualDoc, path: &str) -> El {
+    let base = col()
         .key(vdoc.list_key())
+        .role("document")
+        .label(path.to_owned())
         .w_full()
         .selection_group(true)
         .virtual_selection_skip_eager(true)
-        .growth(GrowthSpec::default())
+        .growth(GrowthSpec::default());
+    if opencode_ui::style::a11y_active() { base.caret_browsing(true).tab_index(-1).no_focus_ring() } else { base }
 }
 
 #[inline(never)]
@@ -198,90 +205,176 @@ fn finish_stack_body(
     }
 }
 
+struct BodyArgs<'a> {
+    p: &'a Pal,
+    sid: &'a str,
+    path: &'a str,
+    shown: PropertiesShown,
+    paths: Option<&'a crate::code_paths::CodePaths>,
+    slot: &'a VirtualSlot,
+    frame: ReadFrame,
+}
+
+struct VirtualAttach {
+    vdoc: Rc<VirtualDoc>,
+    heights: Rc<RefCell<HeightTable>>,
+    recall: Rc<DocRecall>,
+    tables: Rc<RefCell<TablePlanCache>>,
+    fences: Rc<RefCell<FenceSyntaxCache>>,
+    ctx: Rc<SharedRowCtx>,
+    mount_guard: Rc<MountGuard>,
+}
+
+mod body_ops {
+    use std::marker::PhantomData;
+    use std::rc::Rc;
+
+    use opencode_ui::palette::Pal;
+    use rune::El;
+
+    use super::{
+        DEFAULT_BLOCK_ESTIMATE, MarkdownHost, PropertiesShown, VirtualAttach, estimate_virtual_row,
+        render_virtual_row,
+    };
+    use crate::frontmatter::Property;
+
+    pub(super) struct Wire<H>(PhantomData<fn(&mut H)>);
+
+    pub(super) const fn wire<H: MarkdownHost>() -> Wire<H> {
+        Wire(PhantomData)
+    }
+
+    pub(super) trait BodyOps: 'static {
+        fn attach_virtual(&self, stack: El, a: VirtualAttach) -> El;
+        fn frontmatter(&self, p: &Pal, sid: &str, path: &str, list: &[Property], shown: PropertiesShown) -> El;
+    }
+
+    const _: Option<&dyn BodyOps> = None;
+
+    impl<H: MarkdownHost> BodyOps for Wire<H> {
+        fn attach_virtual(&self, stack: El, a: VirtualAttach) -> El {
+            let count = a.vdoc.rows.len();
+            let (key_vdoc, est_vdoc) = (Rc::clone(&a.vdoc), Rc::clone(&a.vdoc));
+            let (est_heights, est_tables, vis_recall) =
+                (Rc::clone(&a.heights), Rc::clone(&a.tables), Rc::clone(&a.recall));
+            let (env_stamp, table_layout_stamp, read_w) =
+                (a.ctx.env_stamp, a.ctx.table_layout_stamp, a.ctx.read_w);
+            stack
+                .on_visible_rows(move |_: &mut H, range| {
+                    vis_recall.note_visible(range);
+                    false
+                })
+                .virtual_rows_key_with(
+                    count,
+                    DEFAULT_BLOCK_ESTIMATE,
+                    move |_: &H, row_idx, emit| key_vdoc.emit_row_key(row_idx, emit),
+                    move |s: &H, row_idx: usize| -> El {
+                        let _keep_mounted = &a.mount_guard;
+                        render_virtual_row::<H>(
+                            s, &a.ctx, &a.vdoc, &a.heights, &a.recall, &a.tables, &a.fences, row_idx,
+                        )
+                    },
+                )
+                .virtual_row_estimates(move |_: &H, row_idx: usize| -> Option<f32> {
+                    estimate_virtual_row(
+                        &est_vdoc, &est_heights, &est_tables, env_stamp, table_layout_stamp, read_w, row_idx,
+                    )
+                })
+        }
+
+        fn frontmatter(&self, p: &Pal, sid: &str, path: &str, list: &[Property], shown: PropertiesShown) -> El {
+            super::super::frontmatter_view::<H>(p, sid, path, list, shown)
+        }
+    }
+}
+
+#[inline(never)]
+fn build_body_inner(ops: &dyn body_ops::BodyOps, a: BodyArgs<'_>) -> El {
+    let vdoc = Rc::clone(&a.slot.doc);
+    let mount_guard = a.slot.recall.acquire_mount();
+    let ctx = prepare_body_ctx(a.p, a.sid, a.path, a.paths, a.slot, a.frame);
+    let stack = ops.attach_virtual(
+        stack_base(&vdoc, a.path),
+        VirtualAttach {
+            vdoc: Rc::clone(&vdoc),
+            heights: Rc::clone(&a.slot.heights),
+            recall: Rc::clone(&a.slot.recall),
+            tables: Rc::clone(&a.slot.tables),
+            fences: Rc::clone(&a.slot.fences),
+            ctx: Rc::clone(&ctx),
+            mount_guard,
+        },
+    );
+    let frontmatter = a.slot
+        .properties
+        .as_deref()
+        .map(|list| ops.frontmatter(a.p, a.sid, a.path, list, a.shown));
+    finish_stack_body(stack, vdoc, &ctx, frontmatter)
+}
+
 /// Builds the virtualized Markdown body (with optional leading frontmatter properties) inside the
 /// outer reading column.
-pub(super) fn build_body<H: FilesHost + 'static>(
+#[inline]
+pub(super) fn build_body<H: MarkdownHost>(
     p: &Pal,
     sid: &str,
     path: &str,
     shown: PropertiesShown,
     paths: Option<&crate::code_paths::CodePaths>,
     slot: &VirtualSlot,
-    page: bool,
+    frame: ReadFrame,
 ) -> El {
-    let vdoc = Rc::clone(&slot.doc);
-    let heights = Rc::clone(&slot.heights);
-    let recall = Rc::clone(&slot.recall);
-    let tables = Rc::clone(&slot.tables);
-    let fences = Rc::clone(&slot.fences);
-    let mount_guard = recall.acquire_mount();
-    let ctx = prepare_body_ctx(p, sid, path, paths, slot, page);
-    let count = vdoc.rows.len();
+    build_body_inner(&body_ops::wire::<H>(), BodyArgs { p, sid, path, shown, paths, slot, frame })
+}
 
-    let key_vdoc = Rc::clone(&vdoc);
-    let (est_vdoc, est_heights, est_tables) =
-        (Rc::clone(&vdoc), Rc::clone(&heights), Rc::clone(&tables));
-    let (env_stamp, table_layout_stamp, read_w) =
-        (ctx.env_stamp, ctx.table_layout_stamp, ctx.read_w);
-    let estimate_fn = move |_: &H, row_idx: usize| -> Option<f32> {
-        estimate_virtual_row(
-            &est_vdoc,
-            &est_heights,
-            &est_tables,
-            env_stamp,
-            table_layout_stamp,
-            read_w,
-            row_idx,
-        )
-    };
+/// Stack buffer holding `"mdr-{pane_tag:016x}-{row_idx}-inner"` (`<= 47` bytes on 64-bit) so
+/// both the row key (`as_str`) and memo key (`inner`) reuse [`VirtualDoc::emit_row_key`] with zero
+/// heap allocations.
+struct RowKeyBuf {
+    bytes: [u8; 64],
+    key_len: usize,
+}
 
-    let (build_vdoc, build_heights, build_recall, build_tables, build_fences, build_ctx) = (
-        Rc::clone(&vdoc),
-        Rc::clone(&heights),
-        Rc::clone(&recall),
-        Rc::clone(&tables),
-        Rc::clone(&fences),
-        Rc::clone(&ctx),
-    );
-    let build_fn = move |s: &H, row_idx: usize| -> El {
-        let _keep_mounted = &mount_guard;
-        render_virtual_row::<H>(
-            s,
-            &build_ctx,
-            &build_vdoc,
-            &build_heights,
-            &build_recall,
-            &build_tables,
-            &build_fences,
-            row_idx,
-        )
-    };
+impl RowKeyBuf {
+    const INNER_SUFFIX: &[u8] = b"-inner";
 
-    let vis_recall = Rc::clone(&recall);
-    let stack = stack_base(&vdoc)
-        .on_visible_rows(move |_: &mut H, range| {
-            vis_recall.note_visible(range);
-            false
-        })
-        .virtual_rows_key_with(
-            count,
-            DEFAULT_BLOCK_ESTIMATE,
-            move |_: &H, row_idx, emit| key_vdoc.emit_row_key(row_idx, emit),
-            build_fn,
-        )
-        .virtual_row_estimates(estimate_fn);
-    let frontmatter = slot
-        .properties
-        .as_deref()
-        .map(|list| crate::frontmatter::view::<H>(p, sid, path, list, shown));
-    finish_stack_body(stack, vdoc, &ctx, frontmatter)
+    #[inline]
+    fn new(vdoc: &VirtualDoc, row_idx: usize) -> Self {
+        let mut bytes = [0u8; 64];
+        let mut key_len = 0usize;
+        vdoc.emit_row_key(row_idx, &mut |key| {
+            let kb = key.as_bytes();
+            if let Some(end) = kb.len().checked_add(Self::INNER_SUFFIX.len())
+                && end <= bytes.len()
+            {
+                bytes[..kb.len()].copy_from_slice(kb);
+                bytes[kb.len()..end].copy_from_slice(Self::INNER_SUFFIX);
+                key_len = kb.len();
+            }
+        });
+        Self { bytes, key_len }
+    }
+
+    #[inline]
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.key_len]).unwrap_or("")
+    }
+
+    #[inline]
+    fn inner(&self) -> &str {
+        let end = if self.key_len > 0 {
+            self.key_len + Self::INNER_SUFFIX.len()
+        } else {
+            0
+        };
+        std::str::from_utf8(&self.bytes[..end]).unwrap_or("")
+    }
 }
 
 struct PreparedRow {
     row_meta: RowEntry,
     match_range: Range<usize>,
     active_in_row: Option<usize>,
-    row_memo_key: String,
     memo_stamp: u64,
     row_pictures: Option<super::FilePictures>,
     diagram_shown: Option<u64>,
@@ -331,10 +424,9 @@ fn prepare_virtual_row(
         .then(|| body_str.and_then(|body| body.get(row_meta.src_range())))
         .flatten();
     let row_pictures = (vdoc.images && row_slice.is_some_and(super::index::writes_image))
-        .then(|| super::FilePictures::new(host, &ctx.sid))
+        .then(|| super::file_pictures(host, &ctx.sid))
         .flatten();
     let diagram_shown = row_slice.and_then(|slice| super::shown_diagram(host, slice));
-    let row_memo_key = vdoc.row_key(row_idx);
     let (collect_math, math_stamp) = if !vdoc.math {
         (false, 0u64)
     } else if let Some((table_idx, _)) = row_meta.table_piece() {
@@ -344,7 +436,11 @@ fn prepare_virtual_row(
             .is_some_and(super::tables::SplitTableMeta::has_math);
         (false, if has_math { super::math_gen_tracked() } else { 0 })
     } else if row_slice.is_some_and(rune_kit::math::may_have_math) {
-        (true, super::math_key_version_tracked(&row_memo_key))
+        let mut stamp = 0u64;
+        vdoc.emit_row_key(row_idx, &mut |key| {
+            stamp = super::math_key_version_tracked(key);
+        });
+        (true, stamp)
     } else {
         (false, 0u64)
     };
@@ -374,7 +470,6 @@ fn prepare_virtual_row(
         row_meta,
         match_range,
         active_in_row,
-        row_memo_key,
         memo_stamp: h.finish(),
         row_pictures,
         diagram_shown,
@@ -464,7 +559,7 @@ fn wrap_virtual_row_shell(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_virtual_row<H: FilesHost + 'static>(
+fn render_virtual_row<H: MarkdownHost>(
     host: &H,
     ctx: &SharedRowCtx,
     vdoc: &Rc<VirtualDoc>,
@@ -474,109 +569,32 @@ fn render_virtual_row<H: FilesHost + 'static>(
     fences: &Rc<RefCell<FenceSyntaxCache>>,
     row_idx: usize,
 ) -> El {
-    let Some(prep) = prepare_virtual_row(host, ctx, vdoc, fences, row_idx) else {
-        return el();
-    };
-    let row_yh = recall.row_yh(row_idx as u32);
-    let inner = memo(
-        format!("{}-inner", prep.row_memo_key),
-        prep.memo_stamp,
-        || {
-            let Some(ws) = host.files().sessions.get(&ctx.sid) else {
-                return el();
-            };
-            let Some(doc) = ws.docs.get(&ctx.path) else {
-                return el();
-            };
-            let Some(body) = vdoc.body_str(doc.text()) else {
-                return el();
-            };
-            let find_view = ws.md.get(&ctx.path).filter(|_| doc.find_open());
-            if let Some((table_idx, ordinal)) = prep.row_meta.table_piece() {
-                return super::tables::render_piece::<H>(
-                    &ctx.pal,
-                    ctx.read_w,
-                    &ctx.sid,
-                    &ctx.path,
-                    &ctx.base,
-                    &ctx.found,
-                    ctx.table_layout_stamp,
-                    vdoc,
-                    body,
-                    find_view,
-                    tables,
-                    table_idx,
-                    ordinal,
-                );
-            }
-            if let Some((fence_idx, ordinal)) = prep.row_meta.fence_piece() {
-                return super::index::fences::render_piece::<H>(
-                    &ctx.pal,
-                    &ctx.sid,
-                    &ctx.path,
-                    vdoc,
-                    body,
-                    prep.row_meta,
-                    find_view,
-                    prep.match_range,
-                    prep.active_in_row,
-                    fences,
-                    host.files().waker.as_ref(),
-                    fence_idx,
-                    ordinal,
-                );
-            }
-            let Some(slice) = prepare_slice_inputs(
-                ctx,
-                vdoc,
-                body,
-                row_idx,
-                prep.row_meta,
-                find_view,
-                &prep.match_range,
-                prep.active_in_row,
-            ) else {
-                return el();
-            };
-            let build = || {
-                build_markdown_slice::<H>(
-                    &ctx.pal,
-                    ctx.read_w,
-                    &ctx.sid,
-                    &ctx.path,
-                    &ctx.base,
-                    &ctx.found,
-                    slice.render_src.as_ref(),
-                    MdSliceOpts {
-                        highlights: slice.highlights,
-                        block_keys: slice.block_keys,
-                        inherited_dir: prep.row_meta.inherited_dir(),
-                        join_outer_selection: true,
-                        pictures: prep.row_pictures,
-                        row: row_idx,
-                        diagram_shown: prep.diagram_shown,
-                    },
+    let Some(host) = super::as_host(host) else { return el() };
+    row::render_virtual_row_inner(
+        host,
+        row::RowArgs { ctx, vdoc, heights, recall, fences, row_idx },
+        &row::RowHooks {
+            table_piece: &|body, find_view, table_idx, ordinal| {
+                super::tables::render_piece::<H>(
+                    &ctx.pal, ctx.read_w, &ctx.sid, &ctx.path, &ctx.base, &ctx.found,
+                    ctx.table_layout_stamp, vdoc, body, find_view, tables, table_idx, ordinal,
                 )
-            };
-            if prep.collect_math {
-                rune_kit::math::collect(&prep.row_memo_key, build)
-            } else {
-                build()
-            }
+            },
+            fence_piece: &|c| {
+                super::index::fences::render_piece::<H>(
+                    &ctx.pal, &ctx.sid, &ctx.path, vdoc, c.body, c.row_meta, c.find_view,
+                    c.match_range, c.active_in_row, fences, c.waker, c.fence_idx, c.ordinal,
+                )
+            },
+            slice: &|src, opts| {
+                build_markdown_slice::<H>(&ctx.pal, ctx.read_w, &ctx.sid, &ctx.path, &ctx.base, &ctx.found, src, opts)
+            },
         },
-    );
-    wrap_virtual_row_shell(
-        inner,
-        prep.row_meta.top_margin,
-        row_yh,
-        Rc::clone(heights),
-        ctx.env_stamp,
-        row_idx,
     )
 }
 
 #[inline(never)]
-fn prepare_page_scroller(sid: &str, path: &str, body: El) -> (String, String, f32, El, El) {
+fn prepare_page_scroller(sid: &str, path: &str, body: El, width: ReadWidth) -> (String, String, f32, El, El) {
     let key = scroll_key(sid, path);
     let pane = format!("{key}-pane");
     let narrow = memo::layout_with(&pane, |r| r[2] <= 600.0).unwrap_or(false);
@@ -589,9 +607,9 @@ fn prepare_page_scroller(sid: &str, path: &str, body: El) -> (String, String, f3
         .scroll_fade(top_fade());
     // packages/gui-plugins/src/file/artifact-view.css: 12.5% padding on each side
     // of the sheet. The scroller already removed GUTTER from its width S, so inset
-    // 75% of (S - GUTTER) by GUTTER/8 per side to get 0.75*S - GUTTER. The 768 pt
-    // cap binds before the CSS padding reaches its 134 pt maximum.
-    let column = if narrow {
+    // 75% of (S - GUTTER) by GUTTER/8 per side to get 0.75*S - GUTTER. The `READ_W`
+    // cap binds before the CSS padding reaches its 134 pt maximum. Full width drops both.
+    let column = if narrow || width == ReadWidth::Full {
         col().w_full().px(24.0)
     } else {
         col().w_frac(0.75).px(opencode_ui::scroller::GUTTER * 0.125)
@@ -600,7 +618,7 @@ fn prepare_page_scroller(sid: &str, path: &str, body: El) -> (String, String, f3
         .w_full()
         .items_center()
         .py(pad_y)
-        .child(column.items_center().child(body.w_full().max_w(768.0)));
+        .child(column.items_center().child(width.cap(body.w_full())));
     (key, pane, gutter, viewport, content)
 }
 
@@ -639,7 +657,7 @@ fn finish_page_scroller(p: &Pal, pane: String, gutter: f32, scroll: El) -> El {
 }
 
 #[inline(never)]
-fn prepare_panel_scroller(p: &Pal, sid: &str, path: &str, body: El) -> (String, El, El) {
+fn prepare_panel_scroller(p: &Pal, sid: &str, path: &str, body: El, width: ReadWidth) -> (String, El, El) {
     let key = scroll_key(sid, path);
     let viewport = col()
         .w_full()
@@ -654,25 +672,25 @@ fn prepare_panel_scroller(p: &Pal, sid: &str, path: &str, body: El) -> (String, 
         .px(28.0)
         .pt(20.0)
         .pb(48.0)
-        .child(body.w_full().max_w(super::READ_W));
+        .child(width.cap(body.w_full()));
     (key, viewport, content)
 }
 
 /// Wraps `body` inside the single `scroller(scroll_key)` owner (either the raised `page` sheet
 /// with `stable_gutter` or the standard panel scroller), attaching reading-anchor restoration when
 /// `virtual_slot` is active.
-pub(super) fn wrap_scroller<H: FilesHost + 'static>(
+pub(super) fn wrap_scroller<H: MarkdownHost>(
     p: &Pal,
     sid: &str,
     path: &str,
     body: El,
     virtual_slot: Option<&VirtualSlot>,
-    page: bool,
+    frame: ReadFrame,
 ) -> El {
     let scope_key = virtual_slot.map_or_else(|| super::flat_scope_key(sid, path), |slot| slot.doc.list_key());
     let vdoc = virtual_slot.map(|slot| Rc::clone(&slot.doc));
-    if page {
-        let (key, pane, gutter, viewport, content) = prepare_page_scroller(sid, path, body);
+    if frame.page {
+        let (key, pane, gutter, viewport, content) = prepare_page_scroller(sid, path, body, frame.width);
         let scroll_key = key.clone();
         // `scrollbar-gutter: stable` (`document-surface.css:23-26`): the bar's 8 pt gutter is there
         // whether or not the document overflows, inside the sheet's right edge.
@@ -683,19 +701,19 @@ pub(super) fn wrap_scroller<H: FilesHost + 'static>(
         };
         let scroll = match virtual_slot {
             Some(slot) => {
-                cache::attach_scroll_recall::<H>(sid, path, slot, page, viewport, content, build)
+                cache::attach_scroll_recall::<H>(sid, path, slot, frame, viewport, content, build)
             }
             None => build(viewport, content),
         };
         let scroll = super::quote::attach::<H>(scroll, sid, path, &scroll_key, scope_key, vdoc);
         return finish_page_scroller(p, pane, gutter, scroll);
     }
-    let (key, viewport, content) = prepare_panel_scroller(p, sid, path, body);
+    let (key, viewport, content) = prepare_panel_scroller(p, sid, path, body, frame.width);
     let scroll_key = key.clone();
     let build = |vp, ct| opencode_ui::scroller::scroller(key).build::<H>(p, vp, ct);
     let scroll = match virtual_slot {
         Some(slot) => {
-            cache::attach_scroll_recall::<H>(sid, path, slot, page, viewport, content, build)
+            cache::attach_scroll_recall::<H>(sid, path, slot, frame, viewport, content, build)
         }
         None => build(viewport, content),
     };

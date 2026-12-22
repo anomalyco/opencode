@@ -99,11 +99,19 @@ impl super::Log {
         use std::sync::Arc;
         let mut total = self.sent.capacity().saturating_mul(size_of::<super::Sent>())
             .saturating_add(
+                self.index
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<usize>() + 1),
+            )
+            .saturating_add(
                 self.checks
                     .capacity()
                     .saturating_mul(size_of::<String>() + size_of::<super::ReceiptCheck>() + 1),
             )
             .saturating_add(self.restores.capacity().saturating_mul(size_of::<Arc<crate::queue::restore::RestoreFence>>()));
+        for k in self.index.keys() {
+            total = total.saturating_add(k.capacity());
+        }
         for k in self.checks.keys() {
             total = total.saturating_add(k.capacity());
         }
@@ -144,8 +152,7 @@ impl super::Log {
                     .saturating_add(p.agents.capacity().saturating_mul(size_of::<opencode_kit::prompt::AgentInput>()))
                     .saturating_add(p.skills.capacity().saturating_mul(size_of::<opencode_kit::prompt::SkillInput>()))
                     .saturating_add(p.attachments.capacity().saturating_mul(size_of::<opencode_kit::client::PathAttachment>()))
-                    .saturating_add(p.comments.capacity().saturating_mul(size_of::<opencode_kit::model::PromptComment>()))
-                    .saturating_add(p.secrets.capacity().saturating_mul(size_of::<opencode_kit::model::AttachedSecret>()));
+                    .saturating_add(p.comments.capacity().saturating_mul(size_of::<opencode_kit::model::PromptComment>()));
                 for f in &p.files {
                     total = total
                         .saturating_add(f.uri.capacity())
@@ -183,11 +190,6 @@ impl super::Log {
                         .saturating_add(m.id.capacity())
                         .saturating_add(m.provider.capacity())
                         .saturating_add(m.variant.capacity());
-                }
-                for sec in &p.secrets {
-                    total = total
-                        .saturating_add(sec.name.capacity())
-                        .saturating_add(sec.project_id.as_ref().map_or(0, String::capacity));
                 }
             }
         }

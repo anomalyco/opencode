@@ -133,6 +133,7 @@ pub fn start(server: Option<String>, password: Option<String>) {
     rune::spell::set_web_dictionaries(&["en-US"]);
     CACHED_DPR.set(device_scale());
     // The page's arguments first: the storage and the app's spec read them.
+    #[cfg_attr(feature = "playground", allow(unused_mut))]
     let (mut args, open_settings) = page_args();
     #[cfg(not(feature = "playground"))]
     let resolved_server = server.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);

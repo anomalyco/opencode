@@ -5,7 +5,7 @@
 //! ordinals `1..=N` = body rows) while caching one compiled [`TablePlan`] per visible table on
 //! [`super::cache::VirtualSlot`].
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::size_of;
 use std::ops::Range;
@@ -16,11 +16,10 @@ use opencode_ui::style::{markdown_mark, markdown_style};
 use rune::{Direction, El, el};
 use rune_kit::Markdown;
 use rune_kit::markdown::TablePlan;
-use rustc_hash::FxHashSet;
+use rustc_hash::FxHashMap;
 
 use super::index::{FLAG_HAS_MATH, RowEntry, VirtualDoc, decode_dir_flag, uses_ref_defs_flag};
-use super::configure_markdown_slice;
-use crate::FilesHost;
+use super::{MarkdownHost, configure_markdown_slice};
 
 /// Minimum body-row count for splitting a top-level GFM table across virtual rows.
 pub(super) const MIN_SPLIT_TABLE_BODY_ROWS: usize = 16;
@@ -174,7 +173,7 @@ struct CachedTablePlan {
 /// `tls_estimated_bytes()`.
 #[derive(Default)]
 pub(super) struct TablePlanCache {
-    entries: HashMap<u16, CachedTablePlan>,
+    entries: FxHashMap<u16, CachedTablePlan>,
     tick: u64,
 }
 
@@ -328,13 +327,13 @@ pub(super) fn table_layout_stamp(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_table_plan<H: FilesHost + 'static>(
+fn build_table_plan<H: MarkdownHost>(
     p: &Pal,
     read_w: f32,
     sid: &str,
     path: &str,
     base: &Rc<str>,
-    found: &Rc<FxHashSet<String>>,
+    found: &Rc<HashSet<String>>,
     render_src: String,
     highlights: Vec<(Vec<Range<usize>>, rune_kit::Highlight)>,
     inherited_dir: Option<Direction>,
@@ -351,35 +350,34 @@ fn build_table_plan<H: FilesHost + 'static>(
         highlights,
         Vec::new(),
         inherited_dir,
+        false,
     )
     .table_plan(0, &style)
 }
 
-/// Renders piece `ordinal` (`0` = header, `1..=N` = body row `ordinal - 1`) of split table
-/// `table_idx`, lazily compiling and caching its [`TablePlan`] in `cache`.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn render_piece<H: FilesHost + 'static>(
-    p: &Pal,
-    read_w: f32,
-    sid: &str,
-    path: &str,
-    base: &Rc<str>,
-    found: &Rc<FxHashSet<String>>,
+type TableHighlight = (Vec<Range<usize>>, rune_kit::Highlight);
+type BuildTablePlan<'a> = &'a dyn Fn(String, Vec<TableHighlight>, Option<Direction>) -> Option<TablePlan>;
+
+struct RenderPieceArgs<'a> {
+    p: &'a Pal,
     layout_stamp: u64,
-    vdoc: &VirtualDoc,
-    body: &str,
-    find_view: Option<&super::MdView>,
-    cache: &std::cell::RefCell<TablePlanCache>,
+    vdoc: &'a VirtualDoc,
+    body: &'a str,
+    find_view: Option<&'a super::MdView>,
+    cache: &'a std::cell::RefCell<TablePlanCache>,
     table_idx: u16,
     ordinal: u32,
-) -> El {
-    let Some(&table) = vdoc.split_tables.get(table_idx as usize) else {
+}
+
+#[inline(never)]
+fn render_piece_inner(args: RenderPieceArgs<'_>, build: BuildTablePlan<'_>) -> El {
+    let Some(&table) = args.vdoc.split_tables.get(args.table_idx as usize) else {
         return el();
     };
-    let Some(raw_slice) = body.get(table.src_range()) else {
+    let Some(raw_slice) = args.body.get(table.src_range()) else {
         return el();
     };
-    let (mr, f_stamp) = match find_view {
+    let (mr, f_stamp) = match args.find_view {
         Some(v) if !v.matches.is_empty() => {
             let mr = matches_in_range(&v.matches, table.src_range());
             let st = table_find_stamp(&v.matches, &v.applied, v.active, &mr);
@@ -391,16 +389,16 @@ pub(super) fn render_piece<H: FilesHost + 'static>(
     // `render_header` / `render_body_row`), so key math-bearing tables directly on `MATH_GEN`.
     let table_math_ver = if table.has_math() { super::math_gen_tracked() } else { 0 };
     let mut sh = DefaultHasher::new();
-    (layout_stamp, f_stamp, table_math_ver).hash(&mut sh);
+    (args.layout_stamp, f_stamp, table_math_ver).hash(&mut sh);
     let plan_stamp = sh.finish();
 
-    let cached = cache.borrow_mut().get_with_stamp(table_idx, plan_stamp);
+    let cached = args.cache.borrow_mut().get_with_stamp(args.table_idx, plan_stamp);
     let plan = match cached {
         Some(plan) => plan,
         None => {
             let base_off = table.src_start as usize;
-            let active_in_table = find_view.filter(|v| mr.contains(&v.active)).map(|v| v.active);
-            let shifted_matches: Vec<(Vec<Range<usize>>, rune_kit::Highlight)> = match find_view {
+            let active_in_table = args.find_view.filter(|v| mr.contains(&v.active)).map(|v| v.active);
+            let shifted_matches: Vec<TableHighlight> = match args.find_view {
                 Some(v) if !mr.is_empty() => (mr.start..mr.end)
                     .filter_map(|mi| {
                         let ranges = v.matches.get(mi)?;
@@ -413,14 +411,14 @@ pub(super) fn render_piece<H: FilesHost + 'static>(
                             })
                             .collect();
                         (!local.is_empty()).then(|| {
-                            (local, markdown_mark(p, mi, Some(mi) == active_in_table))
+                            (local, markdown_mark(args.p, mi, Some(mi) == active_in_table))
                         })
                     })
                     .collect(),
                 _ => Vec::new(),
             };
-            let render_src = if table.uses_ref_defs() && !vdoc.ref_defs.is_empty() {
-                format!("{raw_slice}\n\n{}", vdoc.ref_defs)
+            let render_src = if table.uses_ref_defs() && !args.vdoc.ref_defs.is_empty() {
+                format!("{raw_slice}\n\n{}", args.vdoc.ref_defs)
             } else {
                 raw_slice.to_owned()
             };
@@ -428,36 +426,55 @@ pub(super) fn render_piece<H: FilesHost + 'static>(
                 .len()
                 .saturating_mul(4)
                 .saturating_add((table.body_rows as usize).saturating_mul(64));
-            let Some(built) = build_table_plan::<H>(
-                p,
-                read_w,
-                sid,
-                path,
-                base,
-                found,
-                render_src,
-                shifted_matches,
-                table.inherited_dir(),
-            ) else {
+            let Some(built) = build(render_src, shifted_matches, table.inherited_dir()) else {
                 return el();
             };
-            if cache
-                .borrow_mut()
-                .insert(table_idx, layout_stamp, plan_stamp, built.clone(), approx_bytes)
-            {
+            if args.cache.borrow_mut().insert(
+                args.table_idx,
+                args.layout_stamp,
+                plan_stamp,
+                built.clone(),
+                approx_bytes,
+            ) {
                 super::cache::enforce_budget_after_growth();
             }
             built
         }
     };
-    if ordinal == 0 {
+    if args.ordinal == 0 {
         plan.render_header()
     } else {
-        let body_idx = (ordinal - 1) as usize;
+        let body_idx = (args.ordinal - 1) as usize;
         if body_idx < plan.body_row_count() {
             plan.render_body_row(body_idx)
         } else {
             el()
         }
     }
+}
+
+/// Renders piece `ordinal` (`0` = header, `1..=N` = body row `ordinal - 1`) of split table
+/// `table_idx`, lazily compiling and caching its [`TablePlan`] in `cache`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_piece<H: MarkdownHost>(
+    p: &Pal,
+    read_w: f32,
+    sid: &str,
+    path: &str,
+    base: &Rc<str>,
+    found: &Rc<HashSet<String>>,
+    layout_stamp: u64,
+    vdoc: &VirtualDoc,
+    body: &str,
+    find_view: Option<&super::MdView>,
+    cache: &std::cell::RefCell<TablePlanCache>,
+    table_idx: u16,
+    ordinal: u32,
+) -> El {
+    render_piece_inner(
+        RenderPieceArgs { p, layout_stamp, vdoc, body, find_view, cache, table_idx, ordinal },
+        &|render_src, shifted_matches, inherited_dir| {
+            build_table_plan::<H>(p, read_w, sid, path, base, found, render_src, shifted_matches, inherited_dir)
+        },
+    )
 }
