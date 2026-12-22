@@ -321,9 +321,7 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
         };
         let _ok = with_app("FileTreeModel.SetFilter", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                if !is_owner_vm_live(s, &owner, half_instance, vm) {
-                    return;
-                }
+                if !is_owner_vm_live(s, &owner, half_instance, vm) { return; }
                 let no_op = s.kernel.slots.try_untracked(&PLUGIN_TREE_HANDLES).is_none_or(|slot| {
                     if slot.is_closed(handle_id) {
                         return true;
@@ -344,9 +342,7 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
                 let map = slot.handles.get_mut();
                 if query.is_empty() {
                     map.remove(&handle_id);
-                    if map.is_empty() {
-                        map.shrink_to_fit();
-                    }
+                    if map.is_empty() { map.shrink_to_fit(); }
                 } else if let Some(entry) = map.get_mut(&handle_id) {
                     entry.filter = query;
                 } else {
@@ -365,9 +361,7 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
         };
         let _ok = with_app("FileTreeModel.Close", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                if !is_owner_vm_live(s, &owner, half_instance, vm) {
-                    return;
-                }
+                if !is_owner_vm_live(s, &owner, half_instance, vm) { return; }
                 let already_closed = s
                     .kernel
                     .slots
@@ -379,9 +373,7 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
                 let Some(slot) = s.kernel.slots.try_get_mut(&PLUGIN_TREE_HANDLES) else { return };
                 let handles = slot.handles.get_mut();
                 handles.remove(&handle_id);
-                if handles.is_empty() {
-                    handles.shrink_to_fit();
-                }
+                if handles.is_empty() { handles.shrink_to_fit(); }
                 slot.closed.entry((owner, vm)).or_default().insert(handle_id);
                 tx.instant();
                 crate::plugin_host::bump();
@@ -414,9 +406,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         let handle_filter = if let Some(id) = handle_id
             && let Some(slot) = app.kernel.slots.try_get(&PLUGIN_TREE_HANDLES)
         {
-            if slot.is_closed(id) {
-                return Ok(el());
-            }
+            if slot.is_closed(id) { return Ok(el()); }
             slot.handles.borrow().get(&id).map(|st| st.filter.clone())
         } else {
             None
