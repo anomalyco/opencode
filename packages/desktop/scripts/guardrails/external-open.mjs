@@ -6,12 +6,12 @@
 // (`Tx::open_url(tx, …)`, `rune::Tx::open_url` passed as a value) other than `harness_log::open_url`;
 // and any use of `reveal_in_file_manager`. String literals and comments are not code and are skipped.
 // Runs on Bun or Node >= 18. Usage: node scripts/guardrails/external-open.mjs
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gitLsFiles } from "./rust-scan.mjs";
+import { gitLsFiles, isMain } from "./rust-scan.mjs";
 
-const root = join(fileURLToPath(new URL("../..", import.meta.url)));
+const defaultRoot = join(fileURLToPath(new URL("../..", import.meta.url)));
 
 // The wrappers themselves, and the definition of `reveal_in_file_manager`.
 const ALLOWED = ["crates/harness-log/", "crates/browser-policy/"];
@@ -30,40 +30,56 @@ function code(line) {
     .replace(/\/\/.*$/, "");
 }
 
-const files = gitLsFiles(root, "apps/*.rs", "crates/*.rs", "features/*.rs");
-let found = 0;
-
-for (const f of files) {
-  if (ALLOWED.some((p) => f.startsWith(p))) continue;
-  const full = join(root, f);
-  if (!existsSync(full)) continue;
-  const text = readFileSync(full, "utf8");
-  // Sound pre-filter: all RULES are case-sensitive and require one of these literals; keep
-  // files with `/*` because inline block-comment removal below can splice adjacent text.
-  if (!text.includes("open_url") && !text.includes("reveal_in_file_manager") && !text.includes("/*")) continue;
-  const lines = text.split(/\r?\n/);
-  let block = false;
-  for (let i = 0; i < lines.length; i++) {
-    let line = lines[i];
-    if (block) {
-      const end = line.indexOf("*/");
-      if (end < 0) continue;
-      line = line.slice(end + 2);
-      block = false;
-    }
-    let c = code(line);
-    const open = c.indexOf("/*");
-    if (open >= 0) {
-      const close = c.indexOf("*/", open + 2);
-      if (close < 0) block = true;
-      c = c.slice(0, open) + (close < 0 ? "" : c.slice(close + 2));
-    }
-    const rule = RULES.find((r) => r.re.test(c));
-    if (!rule) continue;
-    console.error(`  ERROR  ${f}:${i + 1}  call ${rule.use} instead, so a proof run records it: ${line.trim().replace(/\s+/g, " ")}`);
-    found++;
-  }
+export function createExternalOpenCheck({ log = console.log, error = console.error } = {}) {
+  let found = 0;
+  return {
+    visit(f, text, shared) {
+      if (ALLOWED.some((p) => f.startsWith(p))) return;
+      // Sound pre-filter: all RULES are case-sensitive and require one of these literals, and
+      // inline `/*...*/` comments are replaced with `" "` (preserving Rust token boundaries).
+      if (!text.includes("open_url") && !text.includes("reveal_in_file_manager")) return;
+      const lines = shared ? shared.getLines() : text.split(/\r?\n/);
+      let block = false;
+      for (let i = 0; i < lines.length; i++) {
+        let line = lines[i];
+        if (block) {
+          const end = line.indexOf("*/");
+          if (end < 0) continue;
+          line = line.slice(end + 2);
+          block = false;
+        }
+        let c = code(line);
+        const open = c.indexOf("/*");
+        if (open >= 0) {
+          const close = c.indexOf("*/", open + 2);
+          if (close < 0) block = true;
+          c = c.slice(0, open) + (close < 0 ? "" : ` ${c.slice(close + 2)}`);
+        }
+        const rule = RULES.find((r) => r.re.test(c));
+        if (!rule) continue;
+        error(`  ERROR  ${f}:${i + 1}  call ${rule.use} instead, so a proof run records it: ${line.trim().replace(/\s+/g, " ")}`);
+        found++;
+      }
+    },
+    finish() {
+      log(`external open: errors: ${found}`);
+      return found > 0 ? 1 : 0;
+    },
+  };
 }
 
-console.log(`external open: errors: ${found}`);
-if (found > 0) process.exit(1);
+export function runExternalOpen(options = {}) {
+  const root = options.root ?? defaultRoot;
+  const check = createExternalOpenCheck(options);
+  for (const f of gitLsFiles(root, "apps/*.rs", "crates/*.rs", "features/*.rs")) {
+    let text;
+    try { text = readFileSync(join(root, f), "utf8"); } catch (err) { if (err?.code === "ENOENT") continue; throw err; }
+    check.visit(f, text);
+  }
+  return check.finish();
+}
+
+if (isMain(import.meta.url)) {
+  const status = runExternalOpen();
+  if (status) process.exit(status);
+}

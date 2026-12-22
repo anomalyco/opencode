@@ -9,11 +9,10 @@
 //     `C:\Users\runneradmin` (fixture data, CI runners, OS shared/default dirs)
 //
 // Runs on Bun or Node >= 18. Usage: node scripts/guardrails/private-strings.mjs
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gitPrefix } from "./rust-scan.mjs";
+import { gitLsFiles, gitPrefix } from "./rust-scan.mjs";
 
 const root = join(fileURLToPath(new URL("../..", import.meta.url)));
 const SELF = "scripts/guardrails/private-strings.mjs";
@@ -55,6 +54,37 @@ const HOSTNAME_PS1_RE =
 // Sound file-level pre-filters: every rule above requires at least one matching token,
 // and `stripLineComment` only returns a prefix of a line (never splicing characters).
 const DATA_PREFILTER_RE = /\.ts\.net|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|users[/\\]/i;
+const SERS_SLASH = Buffer.from("sers/");
+const SERS_BACK = Buffer.from("sers\\");
+const CGNAT_PFX = Buffer.from("100.");
+const TS_LL = Buffer.from(".ts.");
+const TS_UU = Buffer.from(".TS.");
+const TS_UL = Buffer.from(".Ts.");
+const TS_LU = Buffer.from(".tS.");
+
+// Sound ASCII pre-check on raw UTF-8 `.json`/`.jsonl` bytes: every data rule is a non-Unicode JS
+// RegExp (no `/u`, so Unicode characters like `İ`/`ſ` never fold to ASCII) requiring `sers/`,
+// `sers\`, `100.`, or an ASCII case variant of `.ts.`, and UTF-8 multibyte bytes are all >= 0x80.
+function mayMatchDataBuf(buf) {
+  return (
+    buf.includes(SERS_SLASH) ||
+    buf.includes(SERS_BACK) ||
+    buf.includes(CGNAT_PFX) ||
+    buf.includes(TS_LL) ||
+    buf.includes(TS_UU) ||
+    buf.includes(TS_UL) ||
+    buf.includes(TS_LU)
+  );
+}
+
+function readOptional(full, encoding) {
+  try {
+    return encoding ? readFileSync(full, encoding) : readFileSync(full);
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw err;
+  }
+}
 const PS1_PREFILTER_RE = /computername|hostname|machinename/i;
 
 function mayMatchScript(text, isShell, isJsTs, isPy, isPs1) {
@@ -123,14 +153,7 @@ function stripLineComment(line, mode) {
   return line;
 }
 
-const allFiles = execFileSync(
-  "git",
-  ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-  { cwd: root, maxBuffer: 32 * 1024 * 1024 },
-)
-  .toString("utf8")
-  .split("\0")
-  .filter(Boolean);
+const allFiles = gitLsFiles(root, "--cached", "--others", "--exclude-standard");
 
 const targetFiles = allFiles
   .filter(
@@ -166,12 +189,20 @@ function emitOnce(seen, file, lineNo, kind, matched, detail, rawLine) {
 
 for (const file of targetFiles) {
   const full = join(root, file);
-  if (!existsSync(full)) continue;
-  const text = readFileSync(full, "utf8");
-  scanned++;
-
   const isData = DATA_FILE_RE.test(file);
-  if (isData && !DATA_PREFILTER_RE.test(text)) continue;
+  let text;
+  if (isData) {
+    const buf = readOptional(full);
+    if (buf === null) continue;
+    scanned++;
+    if (!mayMatchDataBuf(buf)) continue;
+    text = buf.toString("utf8");
+    if (!DATA_PREFILTER_RE.test(text)) continue;
+  } else {
+    text = readOptional(full, "utf8");
+    if (text === null) continue;
+    scanned++;
+  }
   const isShell = !isData && (file.endsWith(".sh") || /^#!.*\b(?:sh|bash|zsh)\b/.test(text));
   const isJsTs = !isData && (/\.(?:ts|tsx|mjs|cjs|js)$/.test(file) || /^#!.*\b(?:node|bun|deno|tsx)\b/.test(text));
   const isPy = !isData && (file.endsWith(".py") || /^#!.*\bpython[0-9.]*\b/.test(text));

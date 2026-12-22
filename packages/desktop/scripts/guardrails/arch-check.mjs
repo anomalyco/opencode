@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  countLines,
   extractBraceStructs,
   gitLsFiles,
   isSafeLocalPatch,
@@ -497,12 +498,6 @@ const CRATE_WILDCARD_PRE_RE = /\buse(?:\s|\/\/[^\n]*\n)+crate(?:\s|\/\/[^\n]*\n)
 const FEATURE_LIB_RE = /^features\/[^/]+\/src\/lib\.rs$/;
 const RAW_HEX_COLOR_RE = /format!\(\s*"#\{:02[xX]\}\{:02[xX]\}\{:02[xX]\}(?:\{:02[xX]\})?"[^;\n]*\.[rgb]\b/g;
 
-function countLinesFast(text) {
-  let lines = 1, pos = -1;
-  while ((pos = text.indexOf("\n", pos + 1)) !== -1) lines++;
-  return text.charCodeAt(text.length - 1) === 10 ? lines - 1 : lines;
-}
-
 const scanErrors = [], featureResults = [], hexErrors = [];
 for (const f of trackedRs) {
   const isApp = f === appRs && appRaw !== null;
@@ -530,7 +525,7 @@ for (const f of trackedRs) {
     f.startsWith("features/") ||
     (f.startsWith("crates/") && !f.startsWith("crates/opencode-plugin-spec/src/generated/") && !f.startsWith("crates/browser-pane/"));
   if (inHardCapScope && raw.length > HARD_LINE_CAP) {
-    const lines = countLinesFast(raw);
+    const lines = countLines(raw);
     if (lines > HARD_LINE_CAP) scanErrors.push(`${f}: ${lines} lines exceeds hard ceiling of ${HARD_LINE_CAP}`);
   }
   if (FEATURE_LIB_RE.test(f)) {

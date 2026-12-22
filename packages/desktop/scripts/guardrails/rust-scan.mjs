@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const PLAIN_SEG = /^(?!\.\.?$)[A-Za-z0-9._-]+$/;
 const STAR_EXT_RE = /^\*\.([A-Za-z0-9_]+)$/;
@@ -124,10 +125,12 @@ function compilePatterns(patterns) {
 export function gitLsFiles(root, ...patterns) {
   const slice = readCachedSlice(root, sliceNameFor(patterns));
   if (slice !== null) return slice.slice();
-  const cached = readCachedFiles(root);
+  const worktree = patterns[0] === "--cached" && patterns[1] === "--others" && patterns[2] === "--exclude-standard";
+  const cached = worktree ? readCachedSlice(root, "worktree.nul") : readCachedFiles(root);
   if (cached !== null) {
-    if (patterns.length === 0) return cached.slice();
-    const matchers = compilePatterns(patterns);
+    const rest = worktree ? patterns.slice(3) : patterns;
+    if (rest.length === 0) return cached.slice();
+    const matchers = compilePatterns(rest);
     if (matchers !== null) {
       if (matchers.length === 0) return cached.slice();
       return cached.filter((file) => matchers.some((match) => match(file)));
@@ -433,10 +436,14 @@ export function hashPluginSpecDigest(root, crateName, relPaths) {
   return hashPathsSha256(root, relPaths, [["cargo-lock-closure", lockLines.join("\n")], ["workspace-package", ws.wsPackage.join("\n")], ["workspace-dependencies", deps.join("\n")]]);
 }
 
+export function isMain(url) {
+  try { return Boolean(process.argv[1]) && normalizeRoot(realpathSync(fileURLToPath(url))) === normalizeRoot(realpathSync(process.argv[1])); } catch { return false; }
+}
 export function countLines(text) {
   if (text.length === 0) return 0;
-  const parts = text.split(/\r?\n/);
-  return parts[parts.length - 1] === "" ? parts.length - 1 : parts.length;
+  let lines = 1, pos = -1;
+  while ((pos = text.indexOf("\n", pos + 1)) !== -1) lines++;
+  return text.charCodeAt(text.length - 1) === 10 ? lines - 1 : lines;
 }
 
 const CH_LF = 10;
