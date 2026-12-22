@@ -307,14 +307,13 @@ pub(crate) mod lazy {
     use std::sync::{Arc, Mutex};
 
     use opencode_feature_annotations::line_comments::{Discarded, Spot, machine, selection};
-    use opencode_feature_annotations::quote::comment::Anchor;
     use opencode_kit::servers::ServerKey;
     use rune::{Tracked, Tx, Waker};
     use rune_kit::diff::Side;
 
     use super::pending::{PendingLcHandoff, PendingLcOps, PendingLcSelection, ServerLcOps, WakeGate, arm_wake_timer, replay_lc_ops, replay_open};
     use super::vtable::{AnnotationsModule, Notes};
-    use super::{ANNOTATIONS_SPLIT, AnnotationsSplit, LINE_COMMENTS, ready_module};
+    use super::{ANNOTATIONS_SPLIT, AnnotationsSplit, LINE_COMMENTS};
     use crate::jobs::Apply;
     use crate::surfaces::split::{ActionOrigin, LoadPhase, slot_failed_stale, toast_load_failure, wake_app};
     use crate::{App, Route, Source};
@@ -322,9 +321,6 @@ pub(crate) mod lazy {
     pub(super) const SURFACE_NAME: &str = "Comments";
 
     pub(super) enum OpenKind {
-        /// Retained for untouched `pending::replay_open`; quote editors load via `composer_quote`.
-        #[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), allow(dead_code))]
-        QuoteEditor { key: u64, anchor: Option<Anchor> },
         LineCommentCard { key: u64 },
         LineCommentPlus { spot: Box<Spot>, side: Option<Side>, line: u32 },
         LineCommentEvent { spot: Box<Spot>, event: machine::Event },
@@ -332,10 +328,9 @@ pub(crate) mod lazy {
     }
 
     impl OpenKind {
-        fn required_quote_key(&self) -> Option<(u64, bool)> {
+        fn required_quote_key(&self) -> Option<u64> {
             match self {
-                Self::QuoteEditor { key, .. } => Some((*key, true)),
-                Self::LineCommentCard { key } => Some((*key, false)),
+                Self::LineCommentCard { key } => Some(*key),
                 Self::LineCommentPlus { .. } | Self::LineCommentEvent { .. } | Self::RestoreDiscarded { .. } => None,
             }
         }
@@ -380,7 +375,7 @@ pub(crate) mod lazy {
     }
 
     struct PendingOpen { ctx: Box<ModalOrigin>, kind: OpenKind }
-    struct StaleModal { ctx: Box<ModalOrigin>, required_quote_key: Option<(u64, bool)> }
+    struct StaleModal { ctx: Box<ModalOrigin>, required_quote_key: Option<u64> }
 
     #[derive(Default)]
     pub(crate) struct State {
@@ -396,17 +391,17 @@ pub(crate) mod lazy {
         pub(super) fn active_modal(&self) -> Option<&ModalOrigin> {
             self.pending_open.as_deref().map(|p| &*p.ctx).or_else(|| self.stale_modal.as_ref().map(|m| &*m.ctx))
         }
-        fn required_quote_key(&self) -> Option<(u64, bool)> {
+        fn required_quote_key(&self) -> Option<u64> {
             self.pending_open.as_deref().and_then(|p| p.kind.required_quote_key())
                 .or_else(|| self.stale_modal.as_ref().and_then(|m| m.required_quote_key))
         }
         pub(super) fn active_modal_item_exists(&self, s: &App, tracked: bool) -> bool {
-            let Some((key, must_be_quote)) = self.required_quote_key() else { return true };
+            let Some(key) = self.required_quote_key() else { return true };
             let q = if tracked { Some(s.kernel.slots.get(&crate::quote::QUOTE)) } else { s.kernel.slots.try_untracked(&crate::quote::QUOTE) };
-            q.is_some_and(|q| q.items.iter().any(|it| it.key == key && (!must_be_quote || it.comment.quote().is_some())))
+            q.is_some_and(|q| q.items.iter().any(|it| it.key == key))
         }
         pub(super) fn active_anchor(&self) -> String {
-            self.required_quote_key().map_or_else(|| "composer-dock".to_owned(), |(k, _)| crate::quote::cards::chip_key(k))
+            self.required_quote_key().map_or_else(|| "composer-dock".to_owned(), crate::quote::cards::chip_key)
         }
         fn take_modal(&mut self) -> Option<Box<ModalOrigin>> {
             self.pending_open.take().map(|p| p.ctx).or_else(|| self.stale_modal.take().map(|m| m.ctx))
@@ -465,12 +460,13 @@ pub(crate) mod lazy {
                 .is_some_and(|h| h.origin.matches_foreground(s) && s.is_active_comment_server(&h.spot.server))
     }
     pub(crate) fn pending_card_key(s: &App, want_quote: bool) -> Option<u64> {
+        if want_quote { return None; }
         let st = s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT)?;
-        let (key, is_quote) = st.lazy.required_quote_key()?;
-        (is_quote == want_quote && st.lazy.active_modal().is_some_and(|c| c.origin_valid(s, false))).then_some(key)
+        let key = st.lazy.required_quote_key()?;
+        st.lazy.active_modal().is_some_and(|c| c.origin_valid(s, false)).then_some(key)
     }
-    pub(super) fn cancel_card_if(s: &mut App, key: u64, want_quote: bool) {
-        if s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).and_then(|st| st.lazy.required_quote_key()) == Some((key, want_quote)) {
+    pub(super) fn cancel_card_if(s: &mut App, key: u64) {
+        if s.kernel.slots.try_untracked(&ANNOTATIONS_SPLIT).and_then(|st| st.lazy.required_quote_key()) == Some(key) {
             let _cancelled = cancel_pending(s, false, None);
         }
     }
