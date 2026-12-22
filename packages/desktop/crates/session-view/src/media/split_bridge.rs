@@ -1,6 +1,7 @@
 //! Lazy WebAssembly code-splitting hook table and readiness bridge routing experimental
-//! `transcript_media` and tool media bento/audio galleries (`gallery`, `bento`, `audio`, `turn`,
-//! `tools`, and [`UiState`] byte accounting) into the existing `#[rune::split("media_lightbox")]`
+//! `transcript_media`, tool media bento/audio galleries (`gallery`, `bento`, `audio`, `turn`,
+//! `tools`, and [`UiState`] byte accounting), and [`crate::tools::media`] tool rows and wire
+//! metadata decoding into the existing `#[rune::split("media_lightbox")]`
 //! chunk.
 //!
 //! Compiled strictly under `all(target_arch = "wasm32", rune_wasm_split)`. Inherits
@@ -12,7 +13,7 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use opencode_kit::model::{Attachment, Message, Transcript};
+use opencode_kit::model::{Attachment, Message, ToolPayload, Transcript};
 use rune::{El, Tracked, Tx};
 
 use super::audio::AudioClips;
@@ -21,6 +22,7 @@ use super::gallery::{
 };
 use super::index::ReplyIndex;
 use super::knobs::Config;
+use super::parse::MediaTag;
 use super::tools::gallery_for_tool_impl;
 use super::turn::{
     TurnMediaFiles, gallery_for_turn_impl, text_media_stamp_impl, tool_media_stamp_impl,
@@ -32,6 +34,10 @@ use crate::detail::Detail;
 use crate::diagram::{DetailsSplitBridge, LightboxLoadState, lightbox_state, request_lightbox_load};
 use crate::images::{MediaStore, shows};
 use crate::palette::Pal;
+use crate::tools::media::{
+    cache_bytes_impl, job_stamp_impl, own_media_impl, rest_trim_impl, shows_body_impl, tool_impl,
+};
+use crate::tools::{Call, Ctx};
 
 type FinishLoadingFn = fn(&AudioClips, &ClipKey, u64, String, Option<String>) -> bool;
 type GalleryFn = fn(&dyn Any, &Pal, GalleryArgs<'_>) -> Option<El>;
@@ -44,6 +50,8 @@ type TurnIdFn = for<'a> fn(&'a Transcript, usize) -> &'a str;
 type GalleryForTurnFn =
     fn(&str, &[Message], &str, &Config, Detail, Option<&ReplyIndex>) -> Option<TurnMediaFiles>;
 type HostStampFn = fn(&dyn Any, &Transcript, usize, u64, Detail) -> u64;
+type MediaToolShowsBodyFn = fn(&dyn Any, Ctx<'_>, &Call<'_>, MediaTag) -> bool;
+type MediaToolViewFn = fn(&dyn Any, &Pal, Ctx<'_>, &Call<'_>, MediaTag) -> Option<El>;
 
 pub(super) enum ToolGallery {
     Rendered(Option<El>),
@@ -70,6 +78,12 @@ struct MediaHooks {
     text_media_stamp: HostStampFn,
     turn_media_stamp: HostStampFn,
     tool_media_stamp: fn(&Transcript, usize, u64) -> u64,
+    media_tool_cache_bytes: fn() -> usize,
+    media_tool_rest_trim: fn(bool),
+    media_tool_own_media: fn(MediaTag, &ToolPayload) -> bool,
+    media_tool_job_stamp: fn(&dyn Any, MediaTag, &ToolPayload) -> Option<u64>,
+    media_tool_shows_body: MediaToolShowsBodyFn,
+    media_tool_view: MediaToolViewFn,
 }
 
 thread_local! {
@@ -138,6 +152,33 @@ fn turn_media_stamp_hook<S: TimelineHost>(
     host.downcast_ref::<S>().map_or(0, |s| turn_media_stamp_impl(s, t, idx, media_cfg, detail))
 }
 
+fn media_tool_job_stamp_hook<S: TimelineHost>(
+    host: &dyn Any,
+    kind: MediaTag,
+    payload: &ToolPayload,
+) -> Option<u64> {
+    host.downcast_ref::<S>().and_then(|s| job_stamp_impl(s, kind, payload))
+}
+
+fn media_tool_shows_body_hook<S: TimelineHost>(
+    host: &dyn Any,
+    cx: Ctx<'_>,
+    c: &Call<'_>,
+    kind: MediaTag,
+) -> bool {
+    host.downcast_ref::<S>().is_some_and(|s| shows_body_impl(s, cx, c, kind))
+}
+
+fn media_tool_view_hook<S: TimelineHost>(
+    host: &dyn Any,
+    p: &Pal,
+    cx: Ctx<'_>,
+    c: &Call<'_>,
+    kind: MediaTag,
+) -> Option<El> {
+    host.downcast_ref::<S>().map(|s| tool_impl(s, p, cx, c, kind))
+}
+
 impl DetailsSplitBridge {
     #[doc(hidden)]
     pub fn install_media_for<S: TimelineHost>() {
@@ -160,6 +201,12 @@ impl DetailsSplitBridge {
             text_media_stamp: text_media_stamp_hook::<S>,
             turn_media_stamp: turn_media_stamp_hook::<S>,
             tool_media_stamp: tool_media_stamp_impl,
+            media_tool_cache_bytes: cache_bytes_impl,
+            media_tool_rest_trim: rest_trim_impl,
+            media_tool_own_media: own_media_impl,
+            media_tool_job_stamp: media_tool_job_stamp_hook::<S>,
+            media_tool_shows_body: media_tool_shows_body_hook::<S>,
+            media_tool_view: media_tool_view_hook::<S>,
         }));
     }
 
@@ -180,6 +227,65 @@ impl DetailsSplitBridge {
         READY_GEN.with(Tracked::touch);
         store.media_ui.invalidate();
         true
+    }
+
+    #[inline]
+    pub(crate) fn media_tool_cache_bytes() -> usize {
+        HOOKS.get().map_or(0, |h| (h.media_tool_cache_bytes)())
+    }
+
+    #[inline]
+    pub(crate) fn media_tool_rest_trim(full_rest: bool) {
+        if let Some(h) = HOOKS.get() {
+            (h.media_tool_rest_trim)(full_rest);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn media_tool_own_media(kind: MediaTag, payload: &ToolPayload) -> bool {
+        if let Some(h) = HOOKS.get() {
+            return (h.media_tool_own_media)(kind, payload);
+        }
+        defer_and_request();
+        false
+    }
+
+    #[inline]
+    pub(crate) fn media_tool_job_stamp<S: TimelineHost>(
+        s: &S,
+        kind: MediaTag,
+        payload: &ToolPayload,
+    ) -> Option<u64> {
+        host_hooks::<S>().and_then(|h| (h.media_tool_job_stamp)(s, kind, payload))
+    }
+
+    #[inline]
+    pub(crate) fn media_tool_shows_body<S: TimelineHost>(
+        s: &S,
+        cx: Ctx<'_>,
+        c: &Call<'_>,
+        kind: MediaTag,
+    ) -> bool {
+        if let Some(h) = host_hooks::<S>() {
+            return (h.media_tool_shows_body)(s, cx, c, kind);
+        }
+        defer_and_request();
+        false
+    }
+
+    #[inline]
+    pub(crate) fn media_tool_view<S: TimelineHost>(
+        s: &S,
+        p: &Pal,
+        cx: Ctx<'_>,
+        c: &Call<'_>,
+        kind: MediaTag,
+    ) -> Option<El> {
+        if let Some(h) = host_hooks::<S>() {
+            return (h.media_tool_view)(s, p, cx, c, kind);
+        }
+        defer_and_request();
+        None
     }
 }
 
