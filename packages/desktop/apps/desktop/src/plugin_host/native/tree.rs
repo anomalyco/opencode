@@ -757,6 +757,8 @@ fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<Strin
                 .hover(pal.hover)
                 .role("option")
                 .checked(is_highlighted)
+                .focus_selected(is_highlighted)
+                .position_in_set(i + 1, found.len())
                 .child(icon(t.icon(), 16.0).color(if on { t.color(pal.dark) } else { pal.icon_muted }))
                 .child(text(opencode_ui::one_line::one_line(name).into_owned()).font(UI_SMALL).color(pal.text).shrink().min_w(0.0).truncate_fade());
             r = match dir {
