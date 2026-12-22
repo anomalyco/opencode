@@ -24,6 +24,8 @@ export interface Options {
 export class Service extends Context.Service<Service, Interface>()("@opencode/FileSystem/Search") {}
 
 const REFRESH_INTERVAL = Duration.toMillis("10 seconds")
+const MAX_REFRESH_INTERVAL = Duration.toMillis("5 minutes")
+const SCAN_TIMEOUT = Duration.toMillis("30 seconds")
 type Prepared = ReturnType<typeof fuzzysort.prepare>
 
 function emptyIndex() {
@@ -64,12 +66,12 @@ const ripgrepLayer = Layer.effect(
     const home = environment.local && Protected.isHome(location.directory)
     let index = emptyIndex()
     let initialized = false
-    let settledAt = Number.NEGATIVE_INFINITY
-    let refreshing: Deferred.Deferred<void> | undefined
-    const scan = Effect.gen(function* () {
+    let nextRefreshAt = Number.NEGATIVE_INFINITY
+    let lastError: UnavailableError | undefined
+    let refreshing: Deferred.Deferred<void, UnavailableError> | undefined
+    const scan: Effect.Effect<void, UnavailableError> = Effect.gen(function* () {
       const next = emptyIndex()
       const previous = index
-      if (!initialized) index = next
       yield* ripgrep.find({
         environment,
         cwd: location.directory,
@@ -87,24 +89,44 @@ const ripgrepLayer = Layer.effect(
                 next.directories.set(directory, previous.directories.get(directory) ?? fuzzysort.prepare(directory))
             })
           }),
-      })
+      }).pipe(
+        Effect.mapError((error) => new UnavailableError({ message: error.message })),
+        Effect.timeoutOrElse({
+          duration: SCAN_TIMEOUT,
+          orElse: () => Effect.fail(new UnavailableError({ message: "Filesystem search timed out" })),
+        }),
+      )
       index = next
       initialized = true
-    }).pipe(Effect.orDie)
-    const refresh = Effect.suspend(() => {
+      lastError = undefined
+    })
+    const refresh: Effect.Effect<void, UnavailableError> = Effect.suspend(() => {
       if (refreshing) return initialized ? Effect.void : Deferred.await(refreshing)
-      if (initialized && clock.currentTimeMillisUnsafe() < settledAt + REFRESH_INTERVAL) return Effect.void
+      if (clock.currentTimeMillisUnsafe() < nextRefreshAt)
+        return initialized
+          ? Effect.void
+          : Effect.fail(lastError ?? new UnavailableError({ message: "Filesystem search unavailable" }))
 
-      const attempt = Deferred.makeUnsafe<void>()
+      const startedAt = clock.currentTimeMillisUnsafe()
+      const attempt = Deferred.makeUnsafe<void, UnavailableError>()
       refreshing = attempt
       return scan.pipe(
+        Effect.tapError((error) =>
+          Effect.sync(() => {
+            if (!initialized) lastError = error
+          }),
+        ),
         Effect.onExit((exit) =>
           Effect.sync(() => {
-            settledAt = clock.currentTimeMillisUnsafe()
+            const now = clock.currentTimeMillisUnsafe()
+            const duration = Math.max(0, now - startedAt)
+            nextRefreshAt = now + Math.min(MAX_REFRESH_INTERVAL, Math.max(REFRESH_INTERVAL, duration * 10))
             if (refreshing === attempt) refreshing = undefined
             Deferred.doneUnsafe(attempt, exit)
           }),
         ),
+        Effect.exit,
+        Effect.asVoid,
         Effect.forkIn(scope),
         Effect.flatMap(() => (initialized ? Effect.void : Deferred.await(attempt))),
       )
