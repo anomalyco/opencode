@@ -488,7 +488,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             if empty && !matches!(item.heading, Some(SectionHeading::Project { shelf: Some(_), .. })) {
                 return None;
             }
-            let mut sec = finish(item, input, &requests, &status_of, &make_session_row);
+            let mut sec = finish(item, input, settings.project_session_limit.rows(), &requests, &status_of, &make_session_row);
             // An ordinary, even collapsed, section wins over the shortcut.
             if !empty && let Some(SectionHeading::Project { shelf, .. }) = &mut sec.heading {
                 *shelf = None;
@@ -565,6 +565,9 @@ fn build_lines(sections: &[Rc<Section>], skip_working: bool) -> (Rc<[NavLine]>, 
         if sec.heading.is_some() { lines.push(NavLine::Header { sec: sec_idx as u32 }); }
         let size = sec.rows.len() as u32;
         lines.extend((0..size).map(|row| NavLine::Row { sec: sec_idx as u32, row, pos: row + 1, size }));
+        if sec.more.is_some() {
+            lines.push(NavLine::More { sec: sec_idx as u32 });
+        }
     }
     let version = compute_lines_version(sections, &lines);
     (Rc::from(lines), version)
@@ -579,6 +582,12 @@ fn compute_lines_version(sections: &[Rc<Section>], lines: &[NavLine]) -> u64 {
             NavLine::Header { sec } => {
                 0u8.hash(&mut h);
                 sections[sec as usize].collapsed.hash(&mut h);
+            }
+            NavLine::More { sec } => {
+                2u8.hash(&mut h);
+                if let Some(more) = &sections[sec as usize].more {
+                    (more.hidden, more.all).hash(&mut h);
+                }
             }
             NavLine::Row { sec, row, .. } => {
                 1u8.hash(&mut h);
@@ -614,7 +623,9 @@ pub(super) fn try_patch_selection(
                     match r {
                         Row::Draft(d) if &*d.draft.key == key => return !sec.collapsed,
                         Row::Session(sr) if &*sr.session.key == key => {
-                            return !(sec.collapsed
+                            let previewed = sec.more.as_ref().is_some_and(|m| m.hidden > 0);
+                            return !(previewed
+                                || sec.collapsed
                                 || sr.archived
                                 || sr.session.archived
                                 || sr.session.hidden
@@ -671,7 +682,7 @@ pub(super) fn try_patch_drafts(prev_list: &ListView, next_drafts: &[NavDraft]) -
         || prev_sec.heading.is_some()
         || prev_sec.collapsed
         || prev_sec.rows.is_empty()
-        || !prev_sec.hidden_sessions.is_empty()
+        || prev_sec.hidden_count != 0
         || !prev_sec.unread.is_empty()
         || !prev_sec.read.is_empty()
     {
@@ -694,8 +705,9 @@ pub(super) fn try_patch_drafts(prev_list: &ListView, next_drafts: &[NavDraft]) -
         collapsible: false,
         collapsed: false,
         rows: next_rows.into_iter().map(Row::Draft).collect(),
+        more: None,
         hidden_mark: None,
-        hidden_sessions: Rc::clone(&prev_sec.hidden_sessions),
+        hidden_count: 0,
         unread: Rc::clone(&prev_sec.unread),
         read: Rc::clone(&prev_sec.read),
         running: 0,

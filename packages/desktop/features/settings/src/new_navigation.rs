@@ -56,6 +56,58 @@ named_enum! {
     } default None
 }
 
+/// How many root sessions an expanded project group previews in the Sidebar list. `All`
+/// preserves the existing full expansion. Labels reuse the official localized `Sessions to show`
+/// labels (`All`, plus the digits), so no new rune-locale strings need translation sync.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProjectSessionLimit {
+    All,
+    Five,
+    Ten,
+    Fifteen,
+}
+
+impl ProjectSessionLimit {
+    pub const ALL: [Self; 4] = [Self::All, Self::Five, Self::Ten, Self::Fifteen];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Five => "5",
+            Self::Ten => "10",
+            Self::Fifteen => "15",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => opencode_i18n::t!("navigation.setting.show.all"),
+            Self::Five => "5",
+            Self::Ten => "10",
+            Self::Fifteen => "15",
+        }
+    }
+
+    pub fn parse(v: Option<&str>) -> Self {
+        Self::ALL.into_iter().find(|option| Some(option.name()) == v).unwrap_or_default()
+    }
+
+    pub fn rows(self) -> Option<usize> {
+        match self {
+            Self::All => None,
+            Self::Five => Some(5),
+            Self::Ten => Some(10),
+            Self::Fifteen => Some(15),
+        }
+    }
+}
+
+impl Default for ProjectSessionLimit {
+    fn default() -> Self {
+        Self::All
+    }
+}
+
 named_enum! {
     RowDetails {
         Compact => "compact", "navigation.setting.rowDetails.compact",
@@ -124,6 +176,8 @@ pub struct NavigationSettings {
     pub show_time: bool,
     /// A folded section's or group's header counts the sessions in it.
     pub show_count: bool,
+    /// Root sessions an expanded Group by Project group previews before Show more.
+    pub project_session_limit: ProjectSessionLimit,
     pub row_actions: Vec<RowAction>,
     pub hide_action: HideAction,
     /// Always off: the menu doesn't offer subagents, so a saved value is ignored.
@@ -147,6 +201,7 @@ impl Default for NavigationSettings {
             show_server: false,
             show_time: false,
             show_count: true,
+            project_session_limit: ProjectSessionLimit::All,
             row_actions: Vec::new(),
             hide_action: HideAction::Ask,
             subagents: false,
@@ -217,6 +272,7 @@ impl NavigationSettings {
             "showServer": self.show_server,
             "showTime": self.show_time,
             "showCount": self.show_count,
+            "projectSessionLimit": self.project_session_limit.name(),
             "rowActions": actions,
             "hideAction": self.hide_action.name(),
             "subagents": self.subagents,
@@ -250,6 +306,7 @@ impl NavigationSettings {
             show_server: v["showServer"].as_bool().unwrap_or(d.show_server),
             show_time: v["showTime"].as_bool().unwrap_or(d.show_time),
             show_count: v["showCount"].as_bool().unwrap_or(d.show_count),
+            project_session_limit: ProjectSessionLimit::parse(v["projectSessionLimit"].as_str()),
             row_layout: RowLayout::from_json(&v["rowLayout"]),
             row_actions: actions,
             hide_action: HideAction::parse(v["hideAction"].as_str()),

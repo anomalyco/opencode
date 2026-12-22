@@ -96,6 +96,14 @@ pub(crate) fn motion(head: El) -> El {
         .transition(rune::Transition::opacity().springs(rune::SpringPair::new(super::row_motion::GLIDE, Spring::new(0.16, 0.0))))
 }
 
+/// The muted server name beside a project group's heading when Show › Server is on and more
+/// than one server is listed. The server belongs to the project header, not each session row.
+pub(crate) fn project_server(name: &str, p: &Pal) -> El {
+    let font = crate::view::UI_SMALL;
+    let label = text(format!("· {name}")).key("server").font(font).color(heading_ink(p)).shrink().min_w(0.0);
+    fade(label, font).dir(rune::Direction::Auto)
+}
+
 /// A header's end cluster: the end slot (`sections::head_end_slot`).
 pub(crate) fn tail(slot: El) -> El {
     row().key("tail").gap(3.0).center_y().child(slot)

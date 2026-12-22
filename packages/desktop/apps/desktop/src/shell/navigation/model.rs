@@ -220,6 +220,8 @@ pub struct ViewInput {
     pub servers: SharedSlice<NavServer>,
     pub projects: Rc<[NavProject]>,
     pub collapsed: Rc<HashSet<String>>,
+    /// Project groups explicitly expanded to all root sessions despite the preview limit.
+    pub project_show_all: Rc<HashSet<String>>,
     pub subagents: Rc<HashMap<String, SubagentView>>,
     pub user_sections: Rc<[UserSection]>,
     /// Group by Project's groups in the order they were dragged to (`tabs::sections`
@@ -244,6 +246,7 @@ impl ViewInput {
             && (self.drafts.ptr_eq(&other.drafts) || self.drafts == other.drafts)
             && (self.servers.ptr_eq(&other.servers) || self.servers == other.servers)
             && rc_eq(&self.collapsed, &other.collapsed)
+            && rc_eq(&self.project_show_all, &other.project_show_all)
             && rc_eq(&self.subagents, &other.subagents)
             && (Rc::ptr_eq(&self.user_sections, &other.user_sections) || self.user_sections == other.user_sections)
             && (Rc::ptr_eq(&self.group_order, &other.group_order) || self.group_order == other.group_order)
@@ -309,6 +312,21 @@ pub enum SectionHeading {
     User { id: String, name: String },
     Running,
     Hidden,
+}
+
+impl SectionHeading {
+    /// The project group's server when the heading can name it beside the project title.
+    pub(crate) fn project_server(&self) -> Option<&ServerKey> {
+        match self {
+            Self::Project { server: Some(server), project_id: Some(_), .. } => Some(server),
+            _ => None,
+        }
+    }
+
+    /// Whether the grouped heading itself accounts for one server, so its rows omit server names.
+    pub(crate) fn names_server(&self) -> bool {
+        matches!(self, Self::Server { .. }) || self.project_server().is_some()
+    }
 }
 
 /// When all of a project's rows moved to Running, its heading links there instead of folding.
@@ -485,18 +503,31 @@ impl Row {
     }
 }
 
-/// One virtualized line inside `nav-sessions-scroll` (header or row).
+/// Height of a project group's Show more / Show less footer line.
+pub const MORE_H: f32 = 28.0;
+
+/// A project group's preview footer: `hidden` root sessions remain behind Show more, or `all`
+/// marks the fully expanded state whose footer offers Show less.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SectionMore {
+    pub key: Box<str>,
+    pub hidden: usize,
+    pub all: bool,
+}
+
+/// One virtualized line inside `nav-sessions-scroll` (header, row, or project preview footer).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavLine {
     Header { sec: u32 },
     Row { sec: u32, row: u32, pos: u32, size: u32 },
+    More { sec: u32 },
 }
 
 impl NavLine {
     #[inline]
     pub fn sec(self) -> u32 {
         match self {
-            Self::Header { sec } | Self::Row { sec, .. } => sec,
+            Self::Header { sec } | Self::Row { sec, .. } | Self::More { sec } => sec,
         }
     }
 }
@@ -511,9 +542,12 @@ pub struct Section {
     pub collapsible: bool,
     pub collapsed: bool,
     pub rows: Vec<Row>,
+    /// Frame for a limited project group's preview footer; none when every session shows.
+    pub more: Option<Box<SectionMore>>,
     pub hidden_mark: Option<HiddenMark>,
-    /// All sessions hidden while this section is collapsed (any status: Idle/Unread/Failed/Working/Approval/Question).
-    pub hidden_sessions: Rc<[(ServerKey, SharedStr)]>,
+    /// Sessions this section holds but does not show (collapsed or beyond a project preview), for
+    /// header counts. Derived from the entry count minus `rows.len()`, with no per-session IDs.
+    pub hidden_count: usize,
     /// Every session the section holds, shown or not, by read state (`opencode#69404`).
     pub unread: Rc<[(ServerKey, SharedStr)]>,
     pub read: Rc<[(ServerKey, SharedStr)]>,
@@ -546,6 +580,11 @@ impl ListView {
 pub(super) fn emit_section_line_vkey(sections: &[Rc<Section>], line: NavLine, emit: &mut dyn FnMut(&str)) {
     match line {
         NavLine::Header { sec } => emit(&sections[sec as usize].vhdr_key),
+        NavLine::More { sec } => {
+            if let Some(more) = &sections[sec as usize].more {
+                emit(&more.key);
+            }
+        }
         NavLine::Row { sec, row, .. } => {
             let section = &sections[sec as usize];
             section.rows[row as usize].emit_vkey(&section.id, emit);

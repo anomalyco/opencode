@@ -251,6 +251,7 @@ fn tab_meta<'a>(
     now_minute_ms: Option<i64>,
     actions: &'a [RowAction],
     grouped: bool,
+    under_server: bool,
 ) -> TabMeta<'a> {
     let st = sec::state(s);
     let uid = t.uid_str();
@@ -264,7 +265,7 @@ fn tab_meta<'a>(
     let has_draft = !draft && super::super::pins::session_has_draft(s, &t.server, &t.id, active);
     let heard = if draft { None } else { s.session_browser_heard(&t.server, &t.id) };
     let shortcut = nav_order.iter().take(9).position(|u| u == uid).map(|i| i + 1);
-    let design = if draft { Design::Plain } else { Design::of(shown, grouped, false) };
+    let design = if draft { Design::Plain } else { Design::of(shown, grouped, under_server) };
     let wants_act = !draft && look != Look::Still && !actions.is_empty();
     let activity = if design.shows_time() || wants_act {
         session_facts(s, &t.server, &t.id).map_or(0, |(activity, _)| activity)
@@ -622,10 +623,11 @@ pub(super) fn preview_tab(
     look: Look,
     lifted: bool,
     drag_count: Option<usize>,
-    bare: bool,
+    group: super::look::Group,
 ) -> El {
     let ctx = RowCtx::new(s, p, show_hints, false);
-    let meta = tab_meta(s, t, nav_order, ctx.current_tab == Some(t.uid_str()), None, look, ctx.shown, ctx.now_minute_ms, ctx.actions, bare);
+    let bare = group.bare();
+    let meta = tab_meta(s, t, nav_order, ctx.current_tab == Some(t.uid_str()), None, look, ctx.shown, ctx.now_minute_ms, ctx.actions, bare, group.under_server());
     let touch_cap = ctx.touch_caps.map(|(with_av, no_av)| if meta.draft || (!bare && meta.line2.design.tile()) { with_av } else { no_av });
     let built = build_pill(s, p, &meta, None, ctx.sidebar_w, touch_cap, show_hints, ctx.hover_none, None, lifted, drag_count, look, bare);
     let row_h = built.row_h;
@@ -750,7 +752,7 @@ pub(super) fn tab_row(
     place: super::look::Place,
 ) -> El {
     let uid = t.uid_str();
-    let meta = tab_meta(s, t, nav_order, ctx.current_tab == Some(uid), ctx.menu_on, Look::Live, ctx.shown, ctx.now_minute_ms, ctx.actions, place.bare);
+    let meta = tab_meta(s, t, nav_order, ctx.current_tab == Some(uid), ctx.menu_on, Look::Live, ctx.shown, ctx.now_minute_ms, ctx.actions, place.bare, place.under_server);
     let editing = crate::session_menu_view::field(s, p, &meta.target, UI_MED);
     let shift = if place.hidden { 0.0 } else { sec::state(s).drag.tab_shift(uid) };
     if editing.is_some() || place.hidden || place.over || shift != 0.0 {
