@@ -13,7 +13,6 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
@@ -145,7 +144,7 @@ enum RevealScope { Projects, Roles, TitleModel }
 enum DeferredReveal { #[default] None, Pending { page: Page, target: String, stamp: u64, saw_fading: bool }, Cancelled { target: String, saw_fading: bool } }
 
 enum StashedConfig { Bytes { bytes: Vec<u8>, start_gen: u64 }, Overflow }
-type ServerEditGens = HashMap<ServerKey, (u64, HashMap<String, u64>)>;
+type ServerEditGens = Vec<(ServerKey, u64, Vec<(String, u64)>)>;
 
 thread_local! {
     static CORE_OPS: Cell<Option<ProjectsCoreOps>> = const { Cell::new(None) };
@@ -162,7 +161,7 @@ thread_local! {
     static HAS_STASHED_AGENT_MODELS: Cell<bool> = const { Cell::new(false) };
     static STASHED_AGENT_MODELS: RefCell<Vec<(ServerKey, StashedConfig)>> = const { RefCell::new(Vec::new()) };
     static ROLE_EDIT_SEQ: Cell<u64> = const { Cell::new(0) };
-    static ROLE_EDIT_GENS: RefCell<ServerEditGens> = RefCell::new(HashMap::new());
+    static ROLE_EDIT_GENS: RefCell<ServerEditGens> = const { RefCell::new(Vec::new()) };
     static IN_FLIGHT_AGENT_MODEL_LOADS: Cell<usize> = const { Cell::new(0) };
     static CLEAR_EDIT_GENS_WHEN_IDLE: Cell<bool> = const { Cell::new(false) };
     static TRACK_ROLE_EDITS: Cell<bool> = const { Cell::new(false) };
@@ -286,26 +285,26 @@ fn record_role_edit(server: &ServerKey, agent_id: String) {
     let seq = ROLE_EDIT_SEQ.get().wrapping_add(1);
     ROLE_EDIT_SEQ.set(seq);
     ROLE_EDIT_GENS.with(|c| {
-        let mut map = c.borrow_mut();
-        if !map.contains_key(server) && map.len() >= MAX_EDIT_GEN_SERVERS && let Some(oldest) = map.iter().min_by_key(|(_, (g, _))| *g).map(|(k, _)| k.clone()) {
-            let _evicted = map.remove(&oldest);
+        let mut entries = c.borrow_mut();
+        let idx = if let Some(i) = entries.iter().position(|e| e.0 == *server) {
+            entries[i].1 = seq; i
+        } else if entries.len() >= MAX_EDIT_GEN_SERVERS && let Some(i) = entries.iter().enumerate().min_by_key(|(_, e)| e.1).map(|(i, _)| i) {
+            entries[i] = (server.clone(), seq, Vec::new()); i
+        } else { entries.push((server.clone(), seq, Vec::new())); entries.len() - 1 };
+        let roles = &mut entries[idx].2;
+        if let Some(entry) = roles.iter_mut().find(|e| e.0 == agent_id) { entry.1 = seq; return; }
+        if roles.len() >= MAX_EDIT_GEN_ROLES && let Some(i) = roles.iter().enumerate().min_by_key(|(_, e)| e.1).map(|(i, _)| i) {
+            roles[i] = (agent_id, seq); return;
         }
-        let (last_gen, roles_map) = map.entry(server.clone()).or_insert_with(|| (seq, HashMap::new()));
-        *last_gen = seq;
-        if !roles_map.contains_key(&agent_id) && roles_map.len() >= MAX_EDIT_GEN_ROLES && let Some(oldest) = roles_map.iter().min_by_key(|(_, g)| **g).map(|(k, _)| k.clone()) {
-            let _evicted = roles_map.remove(&oldest);
-        }
-        let _prev = roles_map.insert(agent_id, seq);
+        roles.push((agent_id, seq));
     });
 }
 
 fn apply_or_merge_agent_models(s: &mut dyn SettingsHost, key: ServerKey, start_gen: u64, mut snapshot: AgentModelsSnapshot) {
     let newer: Vec<String> = ROLE_EDIT_GENS.with(|c| {
-        let map = c.borrow();
-        match map.get(&key) {
-            Some((last_gen, roles_map)) if *last_gen > start_gen => {
-                roles_map.iter().filter(|(_, g)| **g > start_gen).map(|(id, _)| id.clone()).collect()
-            }
+        let entries = c.borrow();
+        match entries.iter().find(|e| e.0 == key) {
+            Some((_, last_gen, roles)) if *last_gen > start_gen => roles.iter().filter(|e| e.1 > start_gen).map(|e| e.0.clone()).collect(),
             _ => Vec::new(),
         }
     });

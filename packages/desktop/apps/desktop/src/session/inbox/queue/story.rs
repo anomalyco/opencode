@@ -24,6 +24,7 @@ const ROWS: [(&str, usize); 3] = [
 
 const KEYS: &[Trigger] = &[replay(open)];
 const SENDING_KEYS: &[Trigger] = &[replay(open_sending)];
+const QUOTE_KEYS: &[Trigger] = &[replay(open_quotes), Trigger::key('m', "More rows", more_quotes)];
 
 fn open(s: &mut App, _: &mut Play<App>) {
     s.finish_stream();
@@ -46,6 +47,23 @@ fn open_sending(s: &mut App, tx: &mut Play<App>) {
     hold_undo(s, &id, "msg_zzwidth0", ROWS[0].0);
 }
 
+/// Composer › Queue quotes: four queued prompts carrying quote, browser note and file-comment
+/// previews with their remaining counts and a path attachment; `m` adds three more rows so the
+/// queue scrolls, with a one-word comment, a quote alone and a long quote with a long comment.
+fn open_quotes(s: &mut App, _: &mut Play<App>) {
+    s.finish_stream();
+    let id = sid(s);
+    s.running.insert(id.clone());
+    s.queue_ops_mut().remove(&id);
+    s.queue_reveals().forget_session(&id);
+    s.inboxes.remove(&id);
+    super::scenes::seed_quotes(s, &id);
+}
+
+fn more_quotes(s: &mut App, _: &mut Play<App>) {
+    super::scenes::seed_more_quotes(s, &sid(s));
+}
+
 /// Asks for the Undo of `session`'s queued prompt `id` and drops the write the machine hands back.
 fn hold_undo(s: &mut App, session: &str, id: &str, text: &str) {
     let (current, base, now) = (rows(&*s, session), base_rows(&*s, session), *s.clock);
@@ -56,6 +74,7 @@ fn hold_undo(s: &mut App, session: &str, id: &str, text: &str) {
 rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
     crate::stories::Story::session("Composer/Queue row width", KEYS),
     crate::stories::Story::session("Composer/Queue row sending", SENDING_KEYS),
+    crate::stories::Story::session("Composer/Queue quotes", QUOTE_KEYS),
 ]);
 
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [

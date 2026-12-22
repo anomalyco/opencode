@@ -4,6 +4,7 @@
 //! Generic `H: QueueHost + 'static` bounds appear strictly on `rune::El` view wrappers and delegate
 //! 1-line to non-generic functions.
 
+mod label;
 mod reveal;
 #[cfg(not(target_arch = "wasm32"))]
 mod row;
@@ -13,7 +14,7 @@ use std::cell::{Cell, OnceCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use opencode_kit::model::{self, Delivery, Inbox, InboxItem, PromptComment};
+use opencode_kit::model::{self, Delivery, Inbox, InboxItem};
 use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 use opencode_ui::keymap::Bind;
 use opencode_ui::odometer::odometer_reduced;
@@ -25,6 +26,9 @@ use rune::{El, Key, KeyEvent, Tx, col, el, row as hrow, text};
 use super::QueueHost;
 use super::drag;
 use super::machine::Queue;
+pub(crate) use label::{row_label, row_label_from_parts};
+use label::{QueueRow, format_counts};
+pub use label::{Preview, Row, RowLabel, pending_label};
 pub use reveal::RowReveals;
 #[cfg(not(target_arch = "wasm32"))]
 use row::{queue_row, row_state};
@@ -40,129 +44,6 @@ pub(super) fn fits(n: usize) -> bool { n as f32 * ROW_H <= MAX_LIST_H }
 const TUCK: f32 = 12.0;
 const PANEL_KEY: &str = "queue";
 
-/// Preview shown in place of missing prompt text for a queued prompt carrying quotes or plugin
-/// notes (`QueuePreview`, `packages/app/src/session/composer/queue-machine.ts:39-41`, `opencode#67544`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Preview {
-    Quote { text: String, comment: Option<String> },
-    Note { label: String, icon: Option<String>, comment: Option<String> },
-}
-
-/// A row of the strip (`QueueRow`, `queue-machine.ts:29-37`, `opencode#67544`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Row {
-    pub id: String, pub text: String, pub preview: Option<Preview>,
-    pub quotes: usize, pub files: usize, pub comments: usize, pub pending: bool,
-}
-
-impl Row {
-    pub(super) fn card_target(&self, ops: Option<&Queue>) -> bool {
-        self.files > 0 && self.text.is_empty() && self.preview.is_none() && !self.pending
-            && !ops.is_some_and(|q| q.editing() == Some(self.id.as_str()) || q.edit_gen(&self.id) != 0)
-    }
-
-    /// Timeline destination key when this queued row promotes to a pending/delivered steer:
-    /// attachment-only rows (with zero comments of any kind, including `PromptComment::File`)
-    /// mount `ui-{id}/attachments` without a `u-{id}/bubble` text bubble (`span.rs`,
-    /// `delivery.rs`).
-    pub fn steer_target_key(&self) -> String {
-        self.timeline_ends().map_or_else(|| format!("u-{}/bubble", self.id), |ends| ends.face)
-    }
-}
-
-pub(super) type QueueRow = Row;
-
-/// Extracted display fields for one queued prompt row (`queuedPromptRows`, `opencode#67544`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RowLabel {
-    pub text: String, pub preview: Option<Preview>, pub quotes: usize, pub files: usize, pub comments: usize,
-}
-
-impl RowLabel {
-    pub fn into_row(self, id: String, pending: bool) -> Row {
-        Row { id, text: self.text, preview: self.preview, quotes: self.quotes, files: self.files, comments: self.comments, pending }
-    }
-}
-
-fn collapse_ws(s: &str) -> String {
-    let mut words = s.split_whitespace();
-    let Some(first) = words.next() else {
-        return String::new();
-    };
-    let mut out = String::with_capacity(s.len());
-    out.push_str(first);
-    for word in words {
-        out.push(' ');
-        out.push_str(word);
-    }
-    out
-}
-
-/// What a pending steer's bubble says: its words, or its quote/attachment count when it has none.
-pub fn pending_label(item: &InboxItem) -> String {
-    if !item.text.trim().is_empty() {
-        return item.text.clone();
-    }
-    let files = item.files.len() + opencode_kit::mention::user_path_attachments(&item.id).len();
-    let quotes = model::user_comments(&item.id)
-        .iter()
-        .filter(|c| matches!(c, PromptComment::Quote(_) | PromptComment::Note(_)))
-        .count();
-    format_counts(false, quotes, files)
-}
-
-/// Extracts text, optional quote/note preview, remaining quote count, and file attachment count
-/// for a queued prompt (`queuedPromptRows`, `packages/app/src/session/composer/queue-machine.ts:855-898`).
-pub(crate) fn row_label(item: &InboxItem) -> RowLabel {
-    let files = item.files.len() + opencode_kit::mention::user_path_attachments(&item.id).len();
-    row_label_from_parts(&item.text, &model::user_comments(&item.id), files)
-}
-
-pub(crate) fn row_label_from_parts(text: &str, comments: &[PromptComment], files: usize) -> RowLabel {
-    let text = collapse_ws(text);
-    let quotes: Vec<&PromptComment> = comments.iter().filter(|c| matches!(c, PromptComment::Quote(_) | PromptComment::Note(_))).collect();
-    let preview = if text.is_empty() { queue_preview(&quotes) } else { None };
-    let extra_quotes = quotes.len().saturating_sub(usize::from(preview.is_some()));
-    RowLabel { text, preview, quotes: extra_quotes, files, comments: comments.len() }
-}
-
-fn queue_preview(comments: &[&PromptComment]) -> Option<Preview> {
-    for c in comments {
-        if let PromptComment::Quote(q) = c {
-            let quoted = collapse_ws(&q.text);
-            if !quoted.is_empty() {
-                let comment = q.comment().map(collapse_ws).filter(|s| !s.is_empty());
-                return Some(Preview::Quote { text: quoted, comment });
-            }
-        }
-    }
-    for c in comments {
-        if let PromptComment::Note(n) = c {
-            let label = n.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(&n.label);
-            let comment = Some(collapse_ws(&n.comment)).filter(|s| !s.is_empty());
-            return Some(Preview::Note { label: collapse_ws(label), icon: n.icon.clone(), comment });
-        }
-    }
-    None
-}
-
-pub(super) fn format_counts(has_preview: bool, quotes: usize, files: usize) -> String {
-    let quote_label = (quotes > 0).then(|| {
-        if has_preview {
-            opencode_i18n::plural!("session.queue.moreQuotes", quotes)
-        } else {
-            opencode_i18n::plural!("session.queue.quotes", quotes)
-        }
-    });
-    let file_label = (files > 0).then(|| opencode_i18n::plural!("session.queue.attachments", files));
-    match (quote_label, file_label) {
-        (Some(q), Some(f)) => format!("{q}, {f}"),
-        (Some(q), None) => q,
-        (None, Some(f)) => f,
-        (None, None) => String::new(),
-    }
-}
-
 fn row_slot() -> El {
     el().w_full().transition(rune::Transition::none())
 }
@@ -171,6 +52,7 @@ struct VirtualQueueList {
     pal: Pal,
     session: Rc<str>,
     busy: bool,
+    panel_w: f32,
     keys_version: u64,
     rows: VirtualQueueRows,
 }
@@ -236,20 +118,21 @@ fn row_label_resolved(item: &InboxItem) -> RowLabel {
 // match autoref on `&mut H` and trigger E0521; callers use explicit UFCS.
 trait QueuePanelHost: 'static + Sized {
     fn as_host(host: &Self) -> Option<&dyn QueueHost>;
-    fn render_row(host: &Self, p: &Pal, session: &str, r: &QueueRow, ids: &[String], k: usize, busy: bool) -> El;
+    #[allow(clippy::too_many_arguments)]
+    fn render_row(host: &Self, p: &Pal, session: &str, r: &QueueRow, ids: &[String], k: usize, busy: bool, panel_w: f32) -> El;
 }
 #[cfg(not(target_arch = "wasm32"))]
 impl<H: QueueHost + 'static> QueuePanelHost for H {
     #[inline] fn as_host(host: &Self) -> Option<&dyn QueueHost> { Some(host) }
-    #[inline] fn render_row(host: &Self, p: &Pal, session: &str, r: &QueueRow, ids: &[String], k: usize, busy: bool) -> El {
-        queue_row::<H>(p, session, r, ids, row_state(host, session, r, k, busy))
+    #[inline] fn render_row(host: &Self, p: &Pal, session: &str, r: &QueueRow, ids: &[String], k: usize, busy: bool, panel_w: f32) -> El {
+        queue_row::<H>(p, session, r, ids, row_state(host, session, r, k, busy), panel_w)
     }
 }
 #[cfg(target_arch = "wasm32")]
 impl<H: 'static> QueuePanelHost for H {
     #[inline] fn as_host(host: &Self) -> Option<&dyn QueueHost> { crate::ui_split_bridge::as_queue_host(host) }
-    #[inline] fn render_row(host: &Self, p: &Pal, session: &str, r: &QueueRow, ids: &[String], k: usize, busy: bool) -> El {
-        row_env::render_row::<H>(host, p, session, r, ids, k, busy)
+    #[inline] fn render_row(host: &Self, p: &Pal, session: &str, r: &QueueRow, ids: &[String], k: usize, busy: bool, panel_w: f32) -> El {
+        row_env::render_row::<H>(host, p, session, r, ids, k, busy, panel_w)
     }
 }
 
@@ -257,14 +140,15 @@ struct PanelOps<'a, H>(&'a H);
 trait QueuePanelOps {
     fn host_type(&self) -> TypeId;
     fn virtual_list(&self, list: El, spec: VirtualQueueList) -> El;
-    fn row(&self, p: &Pal, session: &str, r: &QueueRow, ids: &[String], k: usize, busy: bool) -> El;
+    #[allow(clippy::too_many_arguments)]
+    fn row(&self, p: &Pal, session: &str, r: &QueueRow, ids: &[String], k: usize, busy: bool, panel_w: f32) -> El;
 }
 const _: Option<&dyn QueuePanelOps> = None;
 
 impl<H: QueuePanelHost> QueuePanelOps for PanelOps<'_, H> {
     fn host_type(&self) -> TypeId { TypeId::of::<H>() }
     fn virtual_list(&self, list: El, spec: VirtualQueueList) -> El {
-        let VirtualQueueList { pal, session, busy, keys_version, rows } = spec;
+        let VirtualQueueList { pal, session, busy, panel_w, keys_version, rows } = spec;
         let list = match rows {
             VirtualQueueRows::Lazy(indices) => {
                 let (key_session, key_indices, ids) = (Rc::clone(&session), Rc::clone(&indices), OnceCell::new());
@@ -275,7 +159,7 @@ impl<H: QueuePanelHost> QueuePanelOps for PanelOps<'_, H> {
                         None => emit(""),
                     },
                     move |s: &H, k| match <H as QueuePanelHost>::as_host(s).and_then(|h| resolve_plain_row(h, &session, &indices, &ids, k)) {
-                        Some((row, ids)) => row_slot().child(<H as QueuePanelHost>::render_row(s, &pal, &session, &row, ids, k, busy)),
+                        Some((row, ids)) => row_slot().child(<H as QueuePanelHost>::render_row(s, &pal, &session, &row, ids, k, busy, panel_w)),
                         None => row_slot(),
                     },
                 )
@@ -283,13 +167,13 @@ impl<H: QueuePanelHost> QueuePanelOps for PanelOps<'_, H> {
             VirtualQueueRows::Eager { keys, rows, ids } => list.virtual_rows_key_with(
                 rows.len(), ROW_H,
                 move |_: &H, k, emit| emit(&keys[k]),
-                move |s: &H, k| row_slot().child(<H as QueuePanelHost>::render_row(s, &pal, &session, &rows[k], &ids, k, busy)),
+                move |s: &H, k| row_slot().child(<H as QueuePanelHost>::render_row(s, &pal, &session, &rows[k], &ids, k, busy, panel_w)),
             ),
         };
         list.virtual_rows_version(keys_version)
     }
-    fn row(&self, p: &Pal, session: &str, r: &QueueRow, ids: &[String], k: usize, busy: bool) -> El {
-        <H as QueuePanelHost>::render_row(self.0, p, session, r, ids, k, busy)
+    fn row(&self, p: &Pal, session: &str, r: &QueueRow, ids: &[String], k: usize, busy: bool, panel_w: f32) -> El {
+        <H as QueuePanelHost>::render_row(self.0, p, session, r, ids, k, busy, panel_w)
     }
 }
 
@@ -308,7 +192,7 @@ pub(crate) fn panel_any<H: 'static>(host: &dyn std::any::Any, p: &Pal, session: 
 
 struct PanelInputs<'a> {
     host_type: TypeId, session: &'a str, busy: bool, dock_shown: bool, reduced_motion: bool,
-    dismissed: bool, reveals_empty: bool, metrics: (u64, u64), bypass_epoch: u64,
+    dismissed: bool, reveals_empty: bool, metrics: (u64, u64), bypass_epoch: u64, panel_w: f32,
 }
 
 #[inline]
@@ -349,12 +233,21 @@ fn panel_version(inputs: &PanelInputs<'_>, p: &Pal, inbox: Option<&Inbox>) -> u6
     (inputs.host_type, inputs.session, inputs.busy, inputs.dock_shown, inputs.reduced_motion, inputs.dismissed, inputs.reveals_empty, inputs.bypass_epoch, model::prompt_extras_generation()).hash(&mut h);
     (p.generation, p.theme, p.dark, p.forced, p.readable).hash(&mut h);
     (opencode_ui::style::settled_software(), opencode_ui::themes::raised_contrast(), opencode_ui::readability::stamp(), rune::theme::blends_srgb(), opencode_ui::style::hover_none(), opencode_ui::keymap::overrides::version()).hash(&mut h);
-    (inputs.metrics, rune::text::font_epoch(), rune::text::system_fonts_enabled(), f32_bits(opencode_ui::scroller::device_scale()), f32_bits(opencode_ui::style::dock_w())).hash(&mut h);
+    (inputs.metrics, rune::text::font_epoch(), rune::text::system_fonts_enabled(), f32_bits(opencode_ui::scroller::device_scale()), f32_bits(opencode_ui::style::dock_w()), f32_bits(inputs.panel_w)).hash(&mut h);
     // `locale()` records the reactive i18n read outside `rune::memo` (which pauses tracking).
     (opencode_i18n::locale().id(), opencode_i18n::I18N.locale_revision(), opencode_i18n::direction() as u8)
         .hash(&mut h);
     hash_inbox(inbox, inputs.dock_shown, &mut h);
     h.finish()
+}
+
+fn panel_width_for_rows(has_rows: bool) -> f32 {
+    if !has_rows {
+        return opencode_ui::style::dock_w();
+    }
+    rune::memo::layout_with(PANEL_KEY, |r| r[2].floor())
+        .filter(|&w| w > 0.0)
+        .unwrap_or_else(opencode_ui::style::dock_w)
 }
 
 #[inline(never)]
@@ -374,12 +267,15 @@ fn panel_inner(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &d
     if ops_active || drag_active || card_flying {
         bump_panel_bypass_epoch();
         let rows = shown_rows(host, session);
+        let panel_w = panel_width_for_rows(!rows.is_empty());
         let dismissed = reveals.closing(session, revision, &rows);
         #[cfg(target_arch = "wasm32")] crate::ui_split_bridge::retain_session_rows(&reveals, session, &rows, queue_ops);
         #[cfg(not(target_arch = "wasm32"))] reveals.retain_session_rows(session, &rows, queue_ops);
-        return build_panel(host, p, session, busy, ops, PanelRows::Eager(rows), dismissed).key(PANEL_KEY);
+        return build_panel(host, p, session, busy, ops, PanelRows::Eager(rows), dismissed, panel_w).key(PANEL_KEY);
     }
     let visible = if dock_shown { None } else { inbox };
+    let has_visible = visible.is_some_and(|i| i.items.iter().any(|it| it.delivery == Delivery::Queue));
+    let panel_w = panel_width_for_rows(has_visible);
     let (dismissed, reveals_empty) = if reveals.is_empty() {
         (false, true)
     } else {
@@ -389,17 +285,18 @@ fn panel_inner(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &d
     };
     let Some((metrics, bypass_epoch)) = rune::text::metrics_stamp().zip(panel_bypass_epoch()) else {
         bump_panel_bypass_epoch();
-        return build_panel(host, p, session, busy, ops, plain_panel_rows(visible), dismissed).key(PANEL_KEY);
+        return build_panel(host, p, session, busy, ops, plain_panel_rows(visible), dismissed, panel_w).key(PANEL_KEY);
     };
-    let ver = panel_version(&PanelInputs { host_type: ops.host_type(), session, busy, dock_shown, reduced_motion, dismissed, reveals_empty, metrics, bypass_epoch }, p, inbox);
+    let ver = panel_version(&PanelInputs { host_type: ops.host_type(), session, busy, dock_shown, reduced_motion, dismissed, reveals_empty, metrics, bypass_epoch, panel_w }, p, inbox);
     // Omit `.key(...)` inside `build_panel`: `rune::memo` assigns `PANEL_KEY` without debug
     // `memo_key_replaced` warnings, and Rune's virtualizer remounts scrolled rows on its own.
-    rune::memo(PANEL_KEY, ver, || build_panel(host, p, session, busy, ops, plain_panel_rows(visible), dismissed))
+    rune::memo(PANEL_KEY, ver, || build_panel(host, p, session, busy, ops, plain_panel_rows(visible), dismissed, panel_w))
 }
 
 /// Builds the unkeyed queue tray root; any new input read inside must be included in `panel_version`.
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
-fn build_panel(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &dyn QueuePanelOps, rows: PanelRows, dismissed: bool) -> El {
+fn build_panel(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &dyn QueuePanelOps, rows: PanelRows, dismissed: bool, panel_w: f32) -> El {
     let n = match &rows { PanelRows::Eager(r) => r.len(), PanelRows::Lazy { indices, .. } => indices.len() };
     // Override the departing child only on the commit that removes it. The
     // shell owns the final tray; on earlier removals the list owns its slots.
@@ -425,10 +322,13 @@ fn build_panel(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &d
     if n == 0 {
         return retire(shell).h(0.0);
     }
-    let make_virtual = |rows, keys_version| ops.virtual_list(
-        col().key("queue-list").w_full().growth(rune::GrowthSpec::default()),
-        VirtualQueueList { pal: *p, session: Rc::from(session), busy, keys_version, rows },
-    ).whole_rows();
+    let make_virtual = |rows, keys_version: u64| {
+        let keys_version = keys_version ^ (u64::from(f32_bits(panel_w)).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        ops.virtual_list(
+            col().key("queue-list").w_full().growth(rune::GrowthSpec::default()),
+            VirtualQueueList { pal: *p, session: Rc::from(session), busy, panel_w, keys_version, rows },
+        ).whole_rows()
+    };
     // Keep the same row keys when scrolling starts. Every scrollable queue
     // holds its visible row still when an earlier prompt leaves.
     let list = match rows {
@@ -444,7 +344,7 @@ fn build_panel(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &d
             } else {
                 let mut list = col().key("queue-list").w_full();
                 for (k, r) in rows.iter().enumerate() {
-                    let row = ops.row(p, session, r, &ids, k, busy);
+                    let row = ops.row(p, session, r, &ids, k, busy, panel_w);
                     list = list.child(row_slot().key(slot_key(r)).child(row));
                 }
                 list
@@ -763,8 +663,9 @@ mod row_env {
                 None => tx.instant(),
             }
         }
-        pub(in super::super) fn render_row<H: 'static>(host: &H, p: &Pal, s: &str, r: &QueueRow, ids: &[String], k: usize, busy: bool) -> El {
-            row::queue_row::<H>(p, s, r, ids, row::row_state(host, s, r, k, busy))
+        #[allow(clippy::too_many_arguments)]
+        pub(in super::super) fn render_row<H: 'static>(host: &H, p: &Pal, s: &str, r: &QueueRow, ids: &[String], k: usize, busy: bool, panel_w: f32) -> El {
+            row::queue_row::<H>(p, s, r, ids, row::row_state(host, s, r, k, busy), panel_w)
         }
     }
     pub(super) use view::render_row;

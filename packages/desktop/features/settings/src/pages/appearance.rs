@@ -2,13 +2,15 @@
 //! more), the UI, Code and Terminal fonts as 220 pt fields in their own faces, Zoom, Reduce
 //! motion, Smooth timeline, Text rendering, and Renderer.
 
+use std::rc::Rc;
+
 use opencode_i18n::{key, t};
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::PopupHost;
 use opencode_ui::terminal_font::{
     ResolveMode, TERMINAL_FALLBACK, is_live_resolvable, resolve_custom,
 };
-use rune::{El, Family, Link, LinkPaint, Span, TextEdit, TextStyle, Tx, col, el, text};
+use rune::{ColorSpan, El, Family, Link, LinkPaint, TextEdit, TextStyle, Tx, col, el, text};
 
 use super::{BODY, header, page, select, select_some, text_field, text_field_with_commit};
 use crate::host::SettingsHost;
@@ -329,14 +331,15 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
     let more = t!("common.learnMore");
     let theme_text = format!("{desc} {more}");
     let more_start = desc.len() + 1;
+    let more_end = more_start + more.len();
+    let theme_about = text(theme_text).key("settings-theme-docs").font(BODY).color(p.muted).wrap();
+    let theme_about = if let (Ok(start), Ok(end)) = (u32::try_from(more_start), u32::try_from(more_end)) {
+        theme_about.color_spans_shared(Rc::from([ColorSpan::new(start, end, p.accent)]))
+    } else {
+        theme_about
+    };
     let theme_about = ops.wire_theme_link(
-        text(theme_text)
-            .key("settings-theme-docs")
-            .font(BODY)
-            .color(p.muted)
-            .wrap()
-            .spans(vec![Span::new(more_start, more_start + more.len()).color(p.accent)])
-            .link(Link::new(more_start..more_start + more.len(), "https://opencode.ai/docs/themes").role("link").label(more).hover(LinkPaint::new().color(p.accent_hover))),
+        theme_about.link(Link::new(more_start..more_end, "https://opencode.ai/docs/themes").role("link").label(more).hover(LinkPaint::new().color(p.accent_hover))),
     );
     let current_zoom = s.zoom_level();
     let zoom_pct = st.zoom_percent(current_zoom);

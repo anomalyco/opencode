@@ -41,6 +41,7 @@ const proxy = Effect.acquireRelease(
   Effect.sync(() => {
     const state = {
       info: captured.model_info as unknown,
+      models: captured.models as unknown,
       infoStatus: 200,
       keys: ["sk-key", "corp-token"],
       refusal: undefined as string | undefined,
@@ -119,7 +120,7 @@ const proxy = Effect.acquireRelease(
         if (!authorized) return Response.json({ error: { message: "No api key passed in." } }, { status: 401 })
         if (url.pathname === "/team/info") return Response.json({ team_info: { team_alias: "Payments" } })
         if (url.pathname === "/v1/model/info") return Response.json(state.info, { status: state.infoStatus })
-        if (url.pathname === "/v1/models") return Response.json(captured.models)
+        if (url.pathname === "/v1/models") return Response.json(state.models)
         return new Response(null, { status: 404 })
       },
     })
@@ -156,6 +157,7 @@ const catalog = Effect.fn(function* () {
     editor.add({
       info: { ...Provider.Info.empty(Provider.ID.make("openai")), package: "@opencode/ai/providers/openai" },
       models: [
+        model("openai", "gpt-4o", { name: "GPT-4o", limit: { context: 128_000, output: 16_384 } }),
         model("openai", "gpt-6-astra", {
           name: "GPT-6 Astra",
           family: Model.Family.make("gpt"),
@@ -682,17 +684,54 @@ describe("LiteLLMPlugin", () => {
         })
         expect(gpt?.variants.map((variant): string => variant.id)).toEqual(["low", "high"])
         expect(yield* discoveredModel("team-sonnet")).toMatchObject({
-          name: "Claude Sonnet 4.5",
+          name: "Claude Sonnet 4.5 (team-sonnet)",
           capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
           limit: { context: 200_000, output: 64_000 },
           cost: [],
         })
         expect(yield* discoveredModel("azure-claude")).toMatchObject({
-          name: "Claude Sonnet 4.5",
+          name: "Claude Sonnet 4.5 (azure-claude)",
           limit: { context: 200_000, output: 64_000 },
         })
         expect((yield* discoveredModel("azure-claude"))?.variants).toEqual([])
         expect(yield* modelIDs).toEqual(["azure-claude", "openai/gpt-6-astra", "team-sonnet"])
+      }),
+    ),
+  )
+
+  it.effect("distinguishes aliases of the same model in the plain list and respects configured names", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        litellm.state.infoStatus = 401
+        litellm.state.models = {
+          data: [
+            { id: "team-primary", model: "openai/gpt-4o" },
+            { id: "team-fallback", base_model: "gpt-4o" },
+            { id: "team-pinned", model: "openai/gpt-4o" },
+            { id: "gpt-4o" },
+            { id: "openai/gpt-4o" },
+          ],
+        }
+        yield* configure({
+          litellm: {
+            settings: { baseURL: litellm.origin, apiKey: "sk-key" },
+            models: { "team-pinned": { name: "Pinned" } },
+          },
+        })
+        yield* catalog()
+        yield* install()
+        yield* installConfig()
+
+        const primary = yield* discoveredModel("team-primary")
+        const fallback = yield* discoveredModel("team-fallback")
+        expect([primary, fallback]).toMatchObject([
+          { modelID: "team-primary", name: "GPT-4o (team-primary)", limit: { context: 128_000 } },
+          { modelID: "team-fallback", name: "GPT-4o (team-fallback)", limit: { context: 128_000 } },
+        ])
+        expect((yield* discoveredModel("team-pinned"))?.name).toBe("Pinned")
+        expect((yield* discoveredModel("gpt-4o"))?.name).toBe("GPT-4o")
+        expect((yield* discoveredModel("openai/gpt-4o"))?.name).toBe("GPT-4o")
       }),
     ),
   )
@@ -716,7 +755,7 @@ describe("LiteLLMPlugin", () => {
         yield* install()
 
         expect(yield* discoveredModel(exposed)).toMatchObject({
-          name: "GPT-6 Astra",
+          name: `GPT-6 Astra (${exposed})`,
           family: "gpt",
           limit: { context: 1_050_000, output: 128_000 },
         })

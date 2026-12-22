@@ -13,10 +13,13 @@ use rune_kit::{
     SegmentedControl, TextInput, TimeField, TimeFieldState,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::super::format::pending_trigger_label;
 use super::super::{AutomationsHost, State};
 use super::dialog::{LABEL, group, hint, label, problem_line, when_line};
 use super::schedule::{Fields, Kind, Unit};
+#[cfg(target_arch = "wasm32")]
+use super::split_bridge::pending_trigger_label;
 use super::{Form, Schedule};
 
 /// Cron weekdays in the order the toggles show them, Monday first.

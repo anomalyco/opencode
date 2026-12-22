@@ -3,11 +3,13 @@
 //! presets with what the chosen one does, and Advanced, each activity's visibility, Group and
 //! Collapse; Timeline width; Background activity; and Changed files.
 
+use std::rc::Rc;
+
 use opencode_i18n::{key, t};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popup::PopupHost;
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{Color, Drag, El, Key, KeyEvent, Phase, Span, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, ColorSpan, Drag, El, Key, KeyEvent, Phase, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_runtime::detail::{Activity, Category, Detail, PRESETS, Placement, preset_description};
 use opencode_ui::palette::{Elevate as _, Pal};
@@ -222,10 +224,14 @@ fn detail(s: &dyn SettingsHost, ops: &dyn TimelineOps, p: &Pal) -> El {
     let summary = text(format!("{prefix} {}", preset_description(id)))
         .key("timeline-detail-summary")
         .font(BODY)
-        .color(p.muted)
-        .spans(vec![Span::new(0, prefix.len()).color(p.text)])
-        .wrap()
-        .w_full();
+        .color(p.muted);
+    let summary = if let Ok(end) = u32::try_from(prefix.len()) {
+        summary.color_spans_shared(Rc::from([ColorSpan::new(0, end, p.text)]))
+    } else {
+        summary
+    }
+    .wrap()
+    .w_full();
     col()
         .key("timeline-detail-control")
         .w_full()
