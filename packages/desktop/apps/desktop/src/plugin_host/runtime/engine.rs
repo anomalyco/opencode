@@ -218,6 +218,10 @@ pub(crate) struct PsychoscriptEngine {
     pub(crate) eval_composer_pill: fn(&dyn LiveVm, &JsFn, &str, &str, bool) -> Option<(opencode_plugin_spec::ComposerPillView, Vec<Option<JsFn>>)>,
     pub(crate) spawn_fn: fn(&dyn LiveVm, &JsFn, &[Data], Option<&mut Tx>),
     pub(crate) run_command_fn: fn(&mut App, usize, &JsFn, Option<&str>, &mut Tx) -> bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) message_menu_items: fn(&App, &str, &str, &str, &str) -> Vec<commands::menus::MessageMenuItem>,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) run_message_menu_item: fn(&mut App, &str, &str, &str, &str, &str, &mut Tx) -> bool,
     pub(crate) run_mcp_call: fn(&mut App, usize, &JsFn, McpCall, &str, &str, &mut Tx),
     pub(crate) run_server_source:
         fn(&dyn LiveVm, &JsFn, &str, Option<server_sources::Settle>, &mut Tx),
@@ -291,8 +295,6 @@ pub(crate) struct PsychoscriptEngine {
 
 #[rune::split("psychoscript")]
 pub(crate) async fn load_psychoscript_engine() -> PsychoscriptEngine {
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    commands::install_message_menu_hooks();
     PsychoscriptEngine {
         start_loaded: start::start_loaded_impl,
         start_app_half: start::start_app_half_impl,
@@ -325,6 +327,10 @@ pub(crate) async fn load_psychoscript_engine() -> PsychoscriptEngine {
             }
         },
         run_command_fn: commands::run_fn_impl,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        message_menu_items: commands::menus::message_menu_items_impl,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        run_message_menu_item: commands::menus::run_message_menu_item_impl,
         run_mcp_call: commands::run_mcp_call_impl,
         run_server_source: server_sources::run_impl,
         render_opt_lazy: ui::surfaces::render_opt_lazy_impl,
