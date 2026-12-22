@@ -2,9 +2,7 @@
 //! merged added/removed/mixed bands, comment ticks, Find ticks, 180 Hz live viewport lens,
 //! hover crosshair, and floating target preview tooltip (`0` GPU textures, `0` backdrop blur).
 
-#[cfg(target_arch = "wasm32")]
-use std::cell::Cell;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use opencode_ui::palette::{Elevate as _, Pal};
@@ -36,6 +34,19 @@ struct RailKeys {
     scroll_target: Rc<str>,
 }
 
+rune::tls::thread_local! {
+    static RAIL_KEYS: RefCell<Option<RailKeys>> = const { RefCell::new(None) };
+    static RAIL_KEYS_REST_REGISTERED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn clear_rail_keys_on_rest() {
+    let dropped = RAIL_KEYS
+        .try_with(|slot| slot.try_borrow_mut().ok().and_then(|mut s| s.take()))
+        .ok()
+        .flatten();
+    drop(dropped);
+}
+
 fn build_rail_keys(root_key: &str) -> (Rc<str>, Rc<str>, Rc<str>) {
     (
         with_prefixed_key(root_key, "-overview-track", |k| Rc::from(k)),
@@ -48,19 +59,19 @@ fn rail_keys(root_key: &str) -> (Rc<str>, Rc<str>, Rc<str>) {
     if root_key.len() > MAX_CACHED_ROOT_KEY_BYTES {
         return build_rail_keys(root_key);
     }
-    thread_local! {
-        static RAIL_KEYS: RefCell<Option<RailKeys>> = const { RefCell::new(None) };
-    }
-    RAIL_KEYS.with(|slot| {
-        let mut slot = slot.borrow_mut();
+    let cached = RAIL_KEYS.try_with(|slot| {
+        let mut slot = slot.try_borrow_mut().ok()?;
         if let Some(entry) = slot.as_ref()
             && &*entry.root == root_key
         {
-            return (
-                Rc::clone(&entry.track),
-                Rc::clone(&entry.overview),
-                Rc::clone(&entry.scroll_target),
-            );
+            return Some((
+                (
+                    Rc::clone(&entry.track),
+                    Rc::clone(&entry.overview),
+                    Rc::clone(&entry.scroll_target),
+                ),
+                false,
+            ));
         }
         let (track, overview, scroll_target) = build_rail_keys(root_key);
         *slot = Some(RailKeys {
@@ -69,8 +80,21 @@ fn rail_keys(root_key: &str) -> (Rc<str>, Rc<str>, Rc<str>) {
             overview: Rc::clone(&overview),
             scroll_target: Rc::clone(&scroll_target),
         });
-        (track, overview, scroll_target)
-    })
+        Some(((track, overview, scroll_target), true))
+    });
+    let Some((keys, stored)) = cached.ok().flatten() else {
+        return build_rail_keys(root_key);
+    };
+    if stored {
+        RAIL_KEYS_REST_REGISTERED
+            .try_with(|registered| {
+                if !registered.replace(true) {
+                    rune::register_thread_rest_hook(clear_rail_keys_on_rest);
+                }
+            })
+            .ok();
+    }
+    keys
 }
 
 const TIP_PRIMARY: TextStyle = TextStyle::new(11.0, 530.0)
@@ -446,7 +470,7 @@ fn build_tooltip(
     let file = files.get(meta.file)?;
     let multi_file = ops::only(&doc.state).is_none() && files.len() > 1;
     let (_, file_name) = ops::path_split(ops::file_path(file));
-    let line_label = meta.new_line.or(meta.old_line).map(|n| format!("L{n}"));
+    let line_no = meta.new_line.or(meta.old_line);
 
     let (adds, dels, has_comment, has_find) = doc.overview.with_cache(|idx| match idx {
         Some(c) => {
@@ -465,7 +489,7 @@ fn build_tooltip(
 
     let name_max_w = (doc.overview.view_w.get() * 0.55).clamp(110.0, 180.0);
     let file_el = || {
-        text(file_name.to_owned())
+        text(file_name)
             .font(TIP_PRIMARY)
             .color(p.text)
             .max_w(name_max_w)
@@ -473,7 +497,7 @@ fn build_tooltip(
             .min_w(0.0)
             .truncate_fade()
     };
-    let count_el = |s: String, color| text(s).dir(rune::Direction::Ltr).font(TIP_MUTED).color(color);
+    let count_el = |node: El, color| node.dir(rune::Direction::Ltr).font(TIP_MUTED).color(color);
     let mut content = row().gap(6.0).center_y().min_w(0.0);
     if let Some(dot) = has_comment.then_some(p.interactive).or_else(|| has_find.then_some(p.warning)) {
         content = content.child(el().size(5.0, 5.0).radius(2.5).fill(dot));
@@ -481,17 +505,17 @@ fn build_tooltip(
     if multi_file {
         content = content.child(file_el());
     }
-    if let Some(lbl) = line_label {
+    if let Some(n) = line_no {
         let (ty, color) = if multi_file { (TIP_MUTED, p.muted) } else { (TIP_PRIMARY, p.text) };
-        content = content.child(text(lbl).font(ty).color(color));
+        content = content.child(rune::el::text_fmt(format_args!("L{n}")).font(ty).color(color));
     } else if !multi_file {
         content = content.child(file_el());
     }
     if adds > 0 {
-        content = content.child(count_el(format!("+{adds}"), p.diff.add_text));
+        content = content.child(count_el(rune::el::text_fmt(format_args!("+{adds}")), p.diff.add_text));
     }
     if dels > 0 {
-        content = content.child(count_el(format!("-{dels}"), p.diff.del_text));
+        content = content.child(count_el(rune::el::text_fmt(format_args!("-{dels}")), p.diff.del_text));
     }
 
     let tip_y =
