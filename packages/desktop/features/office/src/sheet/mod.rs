@@ -14,7 +14,7 @@ pub mod state;
 
 use office_protocol::{LAST_CELL, Range};
 use opencode_ui::palette::Pal;
-use opencode_ui::virtual_key::with_u64_key;
+use opencode_ui::virtual_key::{format_u64, with_stack_key_parts, with_u64_key};
 use rune::{Color, Cursor, El, Family, LineCap, ScrollPos, Shape, TextStyle, Tx, canvas, col, el, memo, row, text};
 
 use super::OfficeHost;
@@ -51,20 +51,20 @@ pub fn scroll_key(id: u64) -> String {
     format!("office-sheet-{id}")
 }
 
-pub fn view<H: OfficeHost + 'static>(p: &Pal, id: u64, labels: Labels) -> El {
-    let key = scroll_key(id);
+pub fn view<H: OfficeHost + 'static>(p: &Pal, id: u64, mut labels: Labels) -> El {
     let snap = registry::snapshot(id).unwrap_or_default();
-    let active_name = if labels.name.is_empty() {
-        snap.sheets.get(snap.active_sheet).cloned().unwrap_or_default()
-    } else {
-        labels.name.clone()
-    };
-    let grid_labels = Labels { name: active_name, ..labels.clone() };
-    let grid = build_grid(id, &snap, &grid_labels, p.v2.border_focus, &key);
-    let interactive = input::keys::<H>(input::pointer::<H>(grid, id, &key), id, grid_labels);
+    let unnamed = labels.name.is_empty();
+    if unnamed && let Some(name) = snap.sheets.get(snap.active_sheet) {
+        labels.name.clone_from(name);
+    }
+    // Matches `scroll_key(id)` without allocating a temporary `String` on every build.
+    let interactive = with_u64_key("office-sheet-", id, |key| {
+        let grid = build_grid(id, &snap, &labels, p.v2.border_focus, key);
+        input::keys::<H>(input::pointer::<H>(grid, id, key), id, labels)
+    });
     // When a workbook opened during a first-time office-engine download, the plugin's document.sheets
     // was empty at OpenAsync time; render the sheet tab strip here so every sheet is reachable.
-    if labels.name.is_empty() && snap.sheets.len() > 1 {
+    if unnamed && snap.sheets.len() > 1 {
         let tabs = snap.sheets.iter().enumerate().map(|(idx, name)| {
             let selected = idx == snap.active_sheet;
             let mut tab = with_u64_key("office-fallback-tab-", idx as u64, |k| row().key(k))
@@ -79,7 +79,7 @@ pub fn view<H: OfficeHost + 'static>(p: &Pal, id: u64, labels: Labels) -> El {
                     tx.instant();
                     registry::set_sheet(id, idx);
                 })
-                .child(text(name.clone()).font(TextStyle::new(13.0, 400.0).lh(20.0)).color(if selected { p.text } else { p.muted }));
+                .child(text(name.as_str()).font(TextStyle::new(13.0, 400.0).lh(20.0)).color(if selected { p.text } else { p.muted }));
             if selected {
                 tab = tab.fill(p.layer2);
             }
@@ -129,7 +129,7 @@ fn build_grid(id: u64, snap: &Snapshot, labels: &Labels, focus: Color, key: &str
         .child(column_headers(id, frame, frame_key, header_w, content_w, range))
         .child(row_headers(id, frame, frame_key, header_w, content_h, range));
     let mut grid = col()
-        .key(key.to_owned())
+        .key(key)
         .role("grid")
         .label(labels.name.clone())
         .read_only(true)
@@ -180,17 +180,26 @@ fn track(start: u32, indices: Option<&[u32]>, position: usize) -> u32 {
     indices.and_then(|i| i.get(position).copied()).unwrap_or(start + position as u32)
 }
 
+/// Formats a column's letters (`columnName`: `A..Z`, `AA..`) into the tail of `buf` without
+/// allocating; `u32::MAX` formats to 7 ASCII bytes (`MWLQKWV`).
+fn column_name_into(mut index: u32, buf: &mut [u8; 8]) -> &str {
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'A' + (index % 26) as u8;
+        let q = index / 26;
+        if q == 0 {
+            break;
+        }
+        index = q - 1;
+    }
+    core::str::from_utf8(&buf[pos..]).unwrap_or("")
+}
+
 /// A column's letters (`columnName`): A..Z, AA...
 fn column_name(index: u32) -> String {
-    let mut n = index + 1;
-    let mut name = Vec::new();
-    while n > 0 {
-        n -= 1;
-        name.push(b'A' + (n % 26) as u8);
-        n /= 26;
-    }
-    name.reverse();
-    String::from_utf8(name).unwrap_or_default()
+    let mut buf = [0u8; 8];
+    column_name_into(index, &mut buf).to_owned()
 }
 
 /// The strip of column letters, held at the top as the sheet scrolls down; the selected columns
@@ -200,14 +209,15 @@ fn column_headers(id: u64, frame: Option<&SheetFrame>, frame_key: u64, header_w:
     let width = header_w + content_w.max(1.0);
     let tracks = with_u64_key("office-sheet-columns-", id, |k| memo(k, (frame_key, header_w.to_bits(), range[1], range[3]), || column_tracks(frame, header_w, range)));
     // Place the edge before `tracks` so header labels paint over it; keep the corner last on top.
-    let edge = canvas(Shape::new().line([0.0, HEADER_H], [width, HEADER_H], 1.0, LineCap::Butt, ink_edge())).key("office-sheet-columns-edge").absolute(0.0, 0.0).size(width, HEADER_H + 1.0).unmirrored().inert();
+    let edge = canvas(Shape::with_capacity(1).segment([0.0, HEADER_H], [width, HEADER_H], 1.0, LineCap::Butt, ink_edge())).key("office-sheet-columns-edge").absolute(0.0, 0.0).size(width, HEADER_H + 1.0).unmirrored().inert();
     el().key("office-sheet-columns").w(width).h(HEADER_H).fill(ink_header()).sticky_top(0.0).cursor(Cursor::Default).clip_x().child(edge).child(tracks).child(corner(header_w))
 }
 
 fn column_tracks(frame: Option<&SheetFrame>, header_w: f32, range: Range) -> El {
     let Some(frame) = frame else { return el().absolute(0.0, 0.0).size(0.0, 0.0).inert() };
     let x0 = header_w + frame.viewport[0] as f32;
-    let (mut paint, mut labels, mut span) = (Shape::new(), Vec::new(), header_w);
+    let count = frame.grid.col_offsets.len().saturating_sub(1);
+    let (mut paint, mut labels, mut span) = (Shape::with_capacity(count), Vec::with_capacity(count), header_w);
     for (position, pair) in frame.grid.col_offsets.windows(2).enumerate() {
         let index = track(frame.grid.start_col, frame.grid.col_indices.as_deref(), position);
         let selected = index >= range[1] && index <= range[3];
@@ -216,7 +226,12 @@ fn column_tracks(frame: Option<&SheetFrame>, header_w: f32, range: Range) -> El 
             span = span.max(x + w + 1.0);
         }
         paint = header_paint(paint, [x, 0.0, w, HEADER_H], selected, true, header_w..f32::INFINITY);
-        labels.push(with_u64_key("office-col-", u64::from(index), |k| memo(k, (x.to_bits(), w.to_bits(), selected), || header_label(x, 0.0, w, HEADER_H, column_name(index), selected, true))));
+        labels.push(with_u64_key("office-col-", u64::from(index), |k| {
+            memo(k, (x.to_bits(), w.to_bits(), selected), || {
+                let mut buf = [0u8; 8];
+                header_label(x, 0.0, w, HEADER_H, column_name_into(index, &mut buf), selected, true)
+            })
+        }));
     }
     // Pin the container to physical `x = 0` and LTR so a narrower `span` never shifts by
     // `width - span` under an RTL strip and labels stay aligned with the physical track canvas.
@@ -229,14 +244,15 @@ fn column_tracks(frame: Option<&SheetFrame>, header_w: f32, range: Range) -> El 
 fn row_headers(id: u64, frame: Option<&SheetFrame>, frame_key: u64, header_w: f32, content_h: f32, range: Range) -> El {
     let height = content_h.max(1.0);
     let tracks = with_u64_key("office-sheet-rows-", id, |k| memo(k, (frame_key, header_w.to_bits(), range[0], range[2]), || row_tracks(frame, header_w, range)));
-    let edge = canvas(Shape::new().line([header_w, 0.0], [header_w, height], 1.0, LineCap::Butt, ink_edge())).key("office-sheet-rows-edge").absolute(0.0, 0.0).size(header_w + 1.0, height).unmirrored().inert();
+    let edge = canvas(Shape::with_capacity(1).segment([header_w, 0.0], [header_w, height], 1.0, LineCap::Butt, ink_edge())).key("office-sheet-rows-edge").absolute(0.0, 0.0).size(header_w + 1.0, height).unmirrored().inert();
     el().key("office-sheet-rows").absolute(0.0, HEADER_H).w(header_w).h(height).fill(ink_header()).sticky_left(0.0).cursor(Cursor::Default).clip_y().child(edge).child(tracks)
 }
 
 fn row_tracks(frame: Option<&SheetFrame>, header_w: f32, range: Range) -> El {
     let Some(frame) = frame else { return el().absolute(0.0, 0.0).size(0.0, 0.0).inert() };
     let y0 = frame.viewport[1] as f32;
-    let (mut paint, mut labels, mut span) = (Shape::new(), Vec::new(), 1.0_f32);
+    let count = frame.grid.row_offsets.len().saturating_sub(1);
+    let (mut paint, mut labels, mut span) = (Shape::with_capacity(count), Vec::with_capacity(count), 1.0_f32);
     for (position, pair) in frame.grid.row_offsets.windows(2).enumerate() {
         let index = track(frame.grid.start_row, frame.grid.row_indices.as_deref(), position);
         let selected = index >= range[0] && index <= range[2];
@@ -245,7 +261,12 @@ fn row_tracks(frame: Option<&SheetFrame>, header_w: f32, range: Range) -> El {
             span = span.max(y + h + 1.0);
         }
         paint = header_paint(paint, [0.0, y, header_w, h], selected, false, 0.0..f32::INFINITY);
-        labels.push(with_u64_key("office-row-", u64::from(index), |k| memo(k, (y.to_bits(), h.to_bits(), header_w.to_bits(), selected), || header_label(0.0, y, header_w, h, (index + 1).to_string(), selected, false))));
+        labels.push(with_u64_key("office-row-", u64::from(index), |k| {
+            memo(k, (y.to_bits(), h.to_bits(), header_w.to_bits(), selected), || {
+                let mut buf = [0u8; 20];
+                header_label(0.0, y, header_w, h, format_u64(u64::from(index) + 1, &mut buf), selected, false)
+            })
+        }));
     }
     el().absolute(0.0, 0.0).size(header_w, span).unmirrored().dir(rune::Direction::Ltr).inert().child(canvas(paint).key("office-sheet-rows-paint").absolute(0.0, 0.0).size(header_w + 1.0, span).inert()).children(labels)
 }
@@ -253,10 +274,10 @@ fn row_tracks(frame: Option<&SheetFrame>, header_w: f32, range: Range) -> El {
 /// The select-all corner over both strips, with Excel's small triangle pointing at the cells and
 /// the two edges where they pass it.
 fn corner(header_w: f32) -> El {
-    let paint = Shape::new()
+    let paint = Shape::with_capacity(3)
         .fill(vec![[header_w - 4.0, HEADER_H - 12.0], [header_w - 4.0, HEADER_H - 4.0], [header_w - 12.0, HEADER_H - 4.0]], rune::color::hex("#c8c8c8").unwrap_or(Color::BLACK))
-        .line([0.0, HEADER_H], [header_w, HEADER_H], 1.0, LineCap::Butt, ink_edge())
-        .line([header_w, 0.0], [header_w, HEADER_H], 1.0, LineCap::Butt, ink_edge());
+        .segment([0.0, HEADER_H], [header_w, HEADER_H], 1.0, LineCap::Butt, ink_edge())
+        .segment([header_w, 0.0], [header_w, HEADER_H], 1.0, LineCap::Butt, ink_edge());
     el().key("office-sheet-corner").absolute(0.0, 0.0).size(header_w, HEADER_H).fill(ink_header()).sticky_left(0.0).child(canvas(paint).absolute(0.0, 0.0).size(header_w + 1.0, HEADER_H + 1.0))
 }
 
@@ -283,11 +304,11 @@ fn header_paint(paint: Shape, [x, y, w, h]: [f32; 4], selected: bool, columns: b
         paint = rect(paint, if columns { [x, y + h - 2.0, w, 2.0] } else { [x + w - 2.0, y, 2.0, h] }, ink_accent());
     }
     let (a, b) = if columns { ([x + w, y], [x + w, y + h]) } else { ([x, y + h], [x + w, y + h]) };
-    paint.line(a, b, 1.0, LineCap::Butt, ink_line())
+    paint.segment(a, b, 1.0, LineCap::Butt, ink_line())
 }
 
 /// One header's label, centred in it; a track too small for its label shows none.
-fn header_label(x: f32, y: f32, w: f32, h: f32, label: String, selected: bool, columns: bool) -> El {
+fn header_label(x: f32, y: f32, w: f32, h: f32, label: &str, selected: bool, columns: bool) -> El {
     let fits = if columns { label.len() as f32 * 6.2 + 2.0 <= w } else { h >= 9.0 };
     if w <= 0.0 || h <= 0.0 || !fits {
         return el();
@@ -329,14 +350,14 @@ fn selection(frame: &SheetFrame, header_w: f32, range: Range, active: Range) -> 
     let hole = range_rect(frame, active);
     if hole != Some([x, y, w, h]) {
         // The tint with the active cell cut out (`fill("evenodd")`): the bands around it.
-        let bands = match hole {
+        let (bands, n) = match hole {
             Some([hx, hy, hw, hh]) => {
                 let (hx, hy) = (hx - x, hy - y);
-                vec![[0.0, 0.0, w, hy], [0.0, hy + hh, w, h - hy - hh], [0.0, hy, hx, hh], [hx + hw, hy, w - hx - hw, hh]]
+                ([[0.0, 0.0, w, hy], [0.0, hy + hh, w, h - hy - hh], [0.0, hy, hx, hh], [hx + hw, hy, w - hx - hw, hh]], 4usize)
             }
-            None => vec![[0.0, 0.0, w, h]],
+            None => ([[0.0, 0.0, w, h], [0.0; 4], [0.0; 4], [0.0; 4]], 1usize),
         };
-        for [bx, by, bw, bh] in bands.into_iter().filter(|b| b[2] > 0.0 && b[3] > 0.0) {
+        for &[bx, by, bw, bh] in bands[..n].iter().filter(|b| b[2] > 0.0 && b[3] > 0.0) {
             layer = layer.child(el().absolute(1.0 + bx, 1.0 + by).size(bw, bh).fill(ink_selection()));
         }
     }
@@ -405,9 +426,13 @@ fn reader(id: u64, snap: &Snapshot, range: Range) -> El {
         grid = grid.child(with_u64_key("office-reader-row-", u64::from(r), |k| {
             memo(k, key, || {
                 let mut row = el().role("row").child(el().role("rowheader").label((r + 1).to_string()));
+                let mut rb = [0u8; 20];
+                let row_num = format_u64(u64::from(r), &mut rb);
+                let mut cb = [0u8; 20];
                 for &c in visible_columns(&columns, left, right, hidden_cols) {
                     let text = read.texts.get((r - top) as usize).and_then(|t| t.get((c - left) as usize)).cloned().unwrap_or_default();
-                    row = row.child(el().key(cell_key([r, c])).role("gridcell").label(text).focus_selected(contains(range, [r, c])));
+                    let cell = with_stack_key_parts(&["office-cell-", row_num, "-", format_u64(u64::from(c), &mut cb)], |k| el().key(k));
+                    row = row.child(cell.role("gridcell").label(text).focus_selected(contains(range, [r, c])));
                 }
                 row
             })
