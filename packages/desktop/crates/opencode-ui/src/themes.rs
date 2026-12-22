@@ -634,6 +634,8 @@ fn estimated_bytes_impl() -> usize {
     let mut total = BASE_THEME.get().and_then(Option::as_ref).map_or(0, opencode_kit::json::value_heap_bytes);
     #[cfg(bundle_themes)]
     { total = total.saturating_add(bundle::raw_bytes()); }
+    #[cfg(all(not(target_arch = "wasm32"), not(bundle_themes)))]
+    { total = total.saturating_add(packed::raw_bytes()); }
     #[cfg(target_arch = "wasm32")]
     { total = total.saturating_add(web::raw_bytes()); }
     if let Some(all) = DESKTOP.get() {
