@@ -6,7 +6,7 @@
 //! 404/405/501 cache `JobLoadPhase::Unsupported` until reconnect, and multi-server switches never
 //! bleed jobs or capability state across servers.
 
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use opencode_kit::model::{
@@ -175,9 +175,29 @@ struct CachedScriptCall {
     label: Option<String>,
 }
 
-thread_local! {
-    static SCRIPT_CALLS: std::cell::RefCell<crate::cache::TranscriptScanCache<CachedScriptCall>> =
-        std::cell::RefCell::new(crate::cache::TranscriptScanCache::new());
+rune::tls::thread_local! {
+    static SCRIPT_CALLS: RefCell<Option<crate::cache::TranscriptScanCache<CachedScriptCall>>> =
+        const { RefCell::new(None) };
+    static SCRIPT_CALLS_REST_REGISTERED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn clear_script_calls_on_rest() {
+    let dropped = SCRIPT_CALLS
+        .try_with(|c| c.try_borrow_mut().ok().and_then(|mut cache| cache.take()))
+        .ok()
+        .flatten();
+    drop(dropped);
+}
+
+#[inline]
+fn ensure_script_calls_rest_hook() {
+    SCRIPT_CALLS_REST_REGISTERED
+        .try_with(|registered| {
+            if !registered.replace(true) {
+                rune::register_thread_rest_hook(clear_script_calls_on_rest);
+            }
+        })
+        .ok();
 }
 
 fn scan_script_calls(messages: &[Message], from: usize, out: &mut Vec<CachedScriptCall>) {
@@ -202,7 +222,11 @@ fn scan_script_calls(messages: &[Message], from: usize, out: &mut Vec<CachedScri
 }
 
 fn script_calls_for(host: &dyn SubagentsHost, id: &str) -> Rc<[CachedScriptCall]> {
-    SCRIPT_CALLS.with_borrow_mut(|c| c.scan(host, id, |c| c.mi, scan_script_calls))
+    ensure_script_calls_rest_hook();
+    SCRIPT_CALLS.with_borrow_mut(|c| {
+        c.get_or_insert_with(crate::cache::TranscriptScanCache::new)
+            .scan(host, id, |c| c.mi, scan_script_calls)
+    })
 }
 
 /// The open session's own Code Mode scripts running in the background, oldest first
@@ -214,23 +238,21 @@ pub fn scripts(host: &dyn SubagentsHost, id: &str) -> Vec<Script> {
         return Vec::new();
     }
     let calls = script_calls_for(host, id);
-    let mut named: BTreeMap<&str, Option<&str>> = BTreeMap::new();
-    for c in calls.iter() {
-        named.insert(c.job_id.as_str(), c.label.as_deref());
-    }
     // Every script runs as a job, so one still in the foreground only counts once its `execute`
     // call has ended with the job's id (opencode#65303).
     let mut out: Vec<Script> = running
         .into_iter()
-        .filter(|j| named.contains_key(j.id.as_str()))
-        .map(|j| Script {
-            id: j.id.clone(),
-            session: id.to_owned(),
-            label: named.get(j.id.as_str()).copied().flatten().map_or_else(|| j.id.clone(), str::to_owned),
-            started: j.time.started,
+        .filter_map(|j| {
+            let call = calls.iter().rfind(|c| c.job_id == j.id)?;
+            Some(Script {
+                id: j.id.clone(),
+                session: id.to_owned(),
+                label: call.label.as_deref().map_or_else(|| j.id.clone(), str::to_owned),
+                started: j.time.started,
+            })
         })
         .collect();
-    out.sort_by(|a, b| (a.started, &a.id).cmp(&(b.started, &b.id)));
+    out.sort_unstable_by(|a, b| (a.started, &a.id).cmp(&(b.started, &b.id)));
     out
 }
 
@@ -309,7 +331,7 @@ fn format_script_preview(raw: &str) -> String {
     let trimmed = raw.trim_end();
     let prefix = &trimmed[..trimmed.floor_char_boundary(MAX_SCRIPT_PREVIEW_BYTES.saturating_mul(2))];
     let mut was_truncated = trimmed.len() > prefix.len();
-    let normalized = prefix.replace("\r\n", "\n").replace('\r', "\n").replace('\t', "  ");
+    let normalized = normalize_script_prefix(prefix);
     let lines: Vec<&str> = normalized.trim_end().lines().skip_while(|l| l.trim().is_empty()).collect();
     let indent = lines
         .iter()
@@ -339,6 +361,37 @@ fn format_script_preview(raw: &str) -> String {
             out.push('\n');
         }
         out.push('…');
+    }
+    out
+}
+
+fn normalize_script_prefix(prefix: &str) -> String {
+    let bytes = prefix.as_bytes();
+    let mut out = String::with_capacity(prefix.len());
+    let (mut run, mut i) = (0usize, 0usize);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' => {
+                if run < i {
+                    out.push_str(&prefix[run..i]);
+                }
+                out.push('\n');
+                i += if bytes.get(i + 1) == Some(&b'\n') { 2 } else { 1 };
+                run = i;
+            }
+            b'\t' => {
+                if run < i {
+                    out.push_str(&prefix[run..i]);
+                }
+                out.push_str("  ");
+                i += 1;
+                run = i;
+            }
+            _ => i += 1,
+        }
+    }
+    if run < bytes.len() {
+        out.push_str(&prefix[run..]);
     }
     out
 }
