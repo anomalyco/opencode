@@ -509,7 +509,7 @@ impl App {
                     && rune::Tracked::untracked(&self.stops).idle_send(sid).is_some_and(|pid| {
                         !matches!(
                             rune::Tracked::untracked(&self.unsent).state(pid),
-                            Some(crate::send_failed::State::Sending | crate::send_failed::State::Accepted),
+                            Some(crate::send_failed::State::Sending),
                         )
                     })
                 {

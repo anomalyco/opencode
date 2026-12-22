@@ -346,7 +346,7 @@ impl App {
             return self.cancel_start_here(sid, tx);
         }
         if matches!(&*self.route, Route::Session { server, id } if id == sid && *server != srv) {
-            return !(self.running.contains(sid) || self.inbox_busy(sid));
+            return !self.running.contains(sid);
         }
         if crate::servers::runtime::with_server(self, &srv, |s| {
             if !s.cancel_start_here(sid, tx)

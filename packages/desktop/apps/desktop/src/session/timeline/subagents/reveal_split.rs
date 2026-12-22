@@ -53,9 +53,9 @@ static SPEC: HookSplitSpec = HookSplitSpec {
 /// Intentional narrow differences from `App::session_busy` / `timeline_live`:
 /// - `stops.has(sid)` matches `watch.rs:667` (`!s.is_session_stopped(sid)`), since `StopMachine`
 ///   only stores `Asked` (`pending`) and `Confirmed` (`confirmed`).
-/// - Omits `inbox_busy` (linear scan of `Inbox::items`), `prompt_in_flight` (unbounded reverse
-///   scan of `Transcript::messages` for a `User` prompt), and pending-permission `root_of`
-///   ancestry walks: none emit streaming assistant tokens until `session.execution.started` or
+/// - Omits `prompt_in_flight` (unbounded reverse scan of `Transcript::messages` for a `User`
+///   prompt) and pending-permission `root_of` ancestry walks: neither emits streaming assistant
+///   tokens until `session.execution.started` or
 ///   `session.step.started` inserts `sid` into `s.running`.
 /// - Unifying this check directly onto `App` next to `session_busy` is deferred to a small
 ///   follow-up once open PRs `#74135` (`shell/view/session/host/state.rs`) and `#73236` (`app.rs`)

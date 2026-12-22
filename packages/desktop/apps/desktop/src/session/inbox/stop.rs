@@ -115,7 +115,7 @@ impl App {
             self.stops.clear_idle_send(sid, Some(&idle_pid));
         }
         if !running
-            && !self.inbox_busy(sid)
+            && !self.steers_waiting(sid)
             && let Some(Message::User { id, .. }) = self.last_settled_for(sid)
             && matches!(self.unsent.state(id), Some(SendState::Sending | SendState::Accepted))
         {
@@ -220,11 +220,6 @@ pub fn key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
 /// Send's arrow, Working goes, and Interrupted rises into its place ([`interrupted`]).
 pub fn press(s: &mut App, tx: &mut rune::Tx) {
     s.stop_tx(tx);
-}
-
-/// Whether steer or compaction work waits in `inbox` for the resumed run to deliver it.
-pub fn resuming(inbox: &opencode_kit::model::Inbox) -> bool {
-    inbox.steering().next().is_some() || inbox.compaction.is_some()
 }
 
 /// A late negative reply (`!interrupted`) must not confirm a newer Stop.

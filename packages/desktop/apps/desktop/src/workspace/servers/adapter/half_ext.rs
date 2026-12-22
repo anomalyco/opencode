@@ -507,17 +507,17 @@ impl Checkout {
         xor
     }
 
-    /// Whether any parked server currently has running sessions, queued steering/compaction inbox
-    /// work, or pending human permission/form prompts in `requests` (untracked, zero checkout
-    /// swaps). Browser RPC dormancy keeps counting pending prompts for safety.
+    /// Whether any parked server currently has running sessions or pending human permission/form
+    /// prompts in `requests` (untracked, zero checkout swaps). Browser RPC dormancy keeps counting
+    /// pending prompts for safety.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn has_parked_active_work(&self) -> bool {
         self.has_parked_work_where(|_, _| true, true)
     }
 
-    /// Whether any parked server matching `include` currently has unblocked running sessions or
-    /// queued steering/compaction inbox work for keep-awake (untracked, zero checkout swaps).
-    /// Excludes pending human permission/form prompts in `requests` and sessions blocked on them.
+    /// Whether any parked server matching `include` currently has unblocked running sessions for
+    /// keep-awake (untracked, zero checkout swaps). Excludes pending human permission/form prompts
+    /// in `requests` and sessions blocked on them.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn has_parked_keep_awake_work_where(
         &self,
@@ -536,17 +536,11 @@ impl Checkout {
             let data = desktop(half.data.as_ref());
             include(key, Tracked::untracked(&data.source))
                 && Tracked::untracked(&data.store)
-                    .with_browser_rpc_data(|_, running, inboxes, _, requests| {
+                    .with_browser_rpc_data(|_, running, _, _, requests| {
                         if include_requests {
-                            !running.is_empty()
-                                || !requests.is_empty()
-                                || inboxes
-                                    .values()
-                                    .any(|i| i.steering().next().is_some() || i.compaction.is_some())
+                            !running.is_empty() || !requests.is_empty()
                         } else {
-                            crate::keep_awake::has_unblocked_session_work(
-                                running, inboxes, requests,
-                            )
+                            crate::keep_awake::has_unblocked_session_work(running, requests)
                         }
                     })
                     .unwrap_or(false)
