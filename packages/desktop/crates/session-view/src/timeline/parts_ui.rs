@@ -567,11 +567,14 @@ pub(super) fn bleed_style_for(
             Some((style, false, avail_w, gutter))
         }
         TableWidth::BleedSymmetric => {
-            let style = markdown_style(p, p.text, avail_w)
+            // Cap breakout width so wide tables stay scannable on ultrawide monitors while never
+            // shrinking below the user's configured reading column.
+            let bleed_w = avail_w.min(col_w.max(1120.0));
+            let style = markdown_style(p, p.text, bleed_w)
                 .prose_width(measure)
                 .prose_center(true)
                 .diagram_max_width(col_w);
-            Some((style, false, avail_w, 0.0))
+            Some((style, false, bleed_w, 0.0))
         }
         TableWidth::Column => None,
     }
