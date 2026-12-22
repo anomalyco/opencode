@@ -405,6 +405,11 @@ const importPackage = Effect.fn("Provider.importPackage")(function* (
       if (existing) return existing
       const loaded = load()
       packages.set(entrypoint, loaded)
+      // A failed load must not poison the cache: evict the entry so the next
+      // resolve retries instead of failing for the life of the process.
+      loaded.catch(() => {
+        if (packages.get(entrypoint) === loaded) packages.delete(entrypoint)
+      })
       return loaded
     },
     catch: (cause) => new LoadError({ package: specifier, cause }),
