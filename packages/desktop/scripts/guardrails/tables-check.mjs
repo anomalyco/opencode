@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import {
   extractBalanced,
   gitLsFiles,
-  hashPathsSha256,
+  hashPluginSpecDigest,
   splitTopLevel,
   stripRust,
 } from "./rust-scan.mjs";
@@ -725,10 +725,10 @@ const desktopRs = gitLsFiles(root, "apps/desktop/src/*.rs");
 // The one step here that starts cargo, and so a compiler whenever the spec crate or its contract
 // changed since its last run. OPENCODE_GUARDRAILS_NO_CARGO=1 skips it on a machine that must not
 // compile; CI never sets it, so the check on a pull request's head always runs.
-// Canonical SHA-256 of every opencode-plugin-spec input, output, and generated-dir entry
-// (including optional build.rs). A match skips cargo; any mismatch runs `--check` and prints
-// the refreshed digest on success so plugin-spec PRs can update the constant without failing.
-const PLUGIN_SPEC_SHA256 = "23384ede584519b063aa35fb5cee03f730942cf76c9f23fc92a4d0da0bf4b368";
+// Canonical SHA-256 of opencode-plugin-spec inputs/outputs (plus optional build.rs and
+// rust-toolchain.toml), its sorted Cargo.lock closure, [workspace.package], and matched
+// [workspace.dependencies]. Any mismatch/symlink/ambiguous lockfile runs `--check`.
+const PLUGIN_SPEC_SHA256 = "b321edd786ac15aa9d2b0fc18477778bb4aaaec30a8935d3eb7f840745eafa26";
 const PLUGIN_SPEC_PATHS = [
   "crates/opencode-plugin-spec/Cargo.toml",
   "crates/opencode-plugin-spec/build.rs",
@@ -741,13 +741,14 @@ const PLUGIN_SPEC_PATHS = [
   "plugins/tsconfig.json",
   "plugins/types/plugin.d.ts",
   "plugins/types/ui.d.ts",
+  "rust-toolchain.toml",
 ];
 const skipCargo = process.env.OPENCODE_GUARDRAILS_NO_CARGO === "1";
 
 if (skipCargo) {
   console.log("  SKIP   step 4 skipped locally (plugin-spec check runs in CI)");
 } else {
-  const digest = hashPathsSha256(root, PLUGIN_SPEC_PATHS);
+  const digest = hashPluginSpecDigest(root, "opencode-plugin-spec", PLUGIN_SPEC_PATHS);
   if (digest === PLUGIN_SPEC_SHA256) {
     summaries.push(`plugin spec: ok (sha256 ${digest.slice(0, 12)} unchanged)`);
   } else {

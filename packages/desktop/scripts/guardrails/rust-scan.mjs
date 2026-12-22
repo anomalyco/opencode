@@ -1,8 +1,8 @@
 // Shared low-level helpers for guardrail scripts (plain ESM; runs on Bun or Node >= 18).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 
 const PLAIN_SEG = /^(?!\.\.?$)[A-Za-z0-9._-]+$/;
 const STAR_EXT_RE = /^\*\.([A-Za-z0-9_]+)$/;
@@ -157,48 +157,260 @@ export function gitPrefix(root) {
   }
 }
 
-function collectRegularFiles(root, rel, out) {
-  const full = join(root, rel);
+const cmpUtf8 = (a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+const ANY_DEP_SEC_RE = /^(?:target\.[^\]]+\.)?(?:build-)?dependencies(?:\.|$)/;
+const DEP_SEC_RE = /^(?:target\.[^\]]+\.)?(?:build-)?dependencies(?:\.([A-Za-z0-9_-]+))?$/;
+const BARE_KV_RE = /^([A-Za-z0-9_-]+)\s*=\s*(.+)$/;
+const UNSAFE_PATCH_DEP_KEY = /^(?:path|git|workspace|package)$/;
+const linesOf = (text) => text.replace(/^\uFEFF/, "").split(/\r?\n/);
+
+function checkCanonicalPath(root, realRoot, rel) {
+  const parts = rel.split("/");
+  for (let i = 1; i < parts.length; i++) {
+    try { if (lstatSync(join(root, ...parts.slice(0, i))).isSymbolicLink()) return null; }
+    catch (err) { return err?.code === "ENOENT" ? "missing" : null; }
+  }
+  const full = join(root, rel), expected = resolve(realRoot, rel);
   let st;
+  try { st = lstatSync(full); } catch (err) { return err?.code === "ENOENT" ? "missing" : null; }
+  const inside = expected === realRoot || expected.startsWith(realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`);
+  if (!inside || st.isSymbolicLink() || normalizeRoot(realpathSync(full)) !== normalizeRoot(expected)) return null;
+  return { full, st };
+}
+
+export function readRegularText(root, rel, realRoot) {
   try {
-    st = lstatSync(full);
-  } catch (err) {
-    return err?.code === "ENOENT";
-  }
-  if (st.isDirectory()) {
-    for (const entry of readdirSync(full, { withFileTypes: true })) {
-      if (!collectRegularFiles(root, `${rel}/${entry.name}`, out)) return false;
-    }
-    return true;
-  }
-  if (!st.isFile()) return false;
-  out.push(rel);
-  return true;
+    const res = checkCanonicalPath(root, realRoot ?? realpathSync(root), rel);
+    return res && res !== "missing" && res.st.isFile() ? readFileSync(res.full, "utf8") : null;
+  } catch { return null; }
+}
+
+function collectRegularFiles(root, realRoot, rel, out) {
+  const res = checkCanonicalPath(root, realRoot, rel);
+  if (!res) return false;
+  if (res === "missing") return true;
+  if (res.st.isDirectory()) return readdirSync(res.full, { withFileTypes: true }).every((e) => !e.isSymbolicLink() && collectRegularFiles(root, realRoot, `${rel}/${e.name}`, out));
+  return res.st.isFile() ? (out.push(rel), true) : false;
 }
 
 // Canonical SHA-256 over sorted relative paths (path + NUL + byte length + NUL + raw bytes).
-// Missing entries are omitted so creation/deletion changes the digest; non-regular files or
-// I/O errors return null so callers fall back to the authoritative check.
-export function hashPathsSha256(root, relPaths) {
+// Rejects leaf and intermediate directory symlinks; returns null on any symlink or I/O error.
+export function hashPathsSha256(root, relPaths, extra = []) {
   try {
+    const realRoot = realpathSync(root);
     const files = [];
-    for (const rel of relPaths) {
-      if (!collectRegularFiles(root, rel, files)) return null;
-    }
-    files.sort((a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8")));
+    for (const rel of relPaths) if (!collectRegularFiles(root, realRoot, rel, files)) return null;
+    files.sort(cmpUtf8);
     const hash = createHash("sha256");
-    for (const rel of files) {
-      const data = readFileSync(join(root, rel));
-      hash.update(rel, "utf8");
-      hash.update("\0");
-      hash.update(String(data.length), "utf8");
-      hash.update("\0");
-      hash.update(data);
-    }
+    for (const rel of files) { const d = readFileSync(join(root, rel)); hash.update(`${rel}\0${d.length}\0`, "utf8").update(d); }
+    for (const [label, val] of extra) { const b = Buffer.from(val, "utf8"); hash.update(`\0${label}\0${b.length}\0`, "utf8").update(b); }
     return hash.digest("hex");
-  } catch {
-    return null;
+  } catch { return null; }
+}
+
+export const lockKey = (name, version, source) => `${name}\0${version}\0${source === null ? "" : `s:${source}`}`;
+
+function unquoteToml(raw) {
+  const s = raw.trim();
+  if (s.startsWith("'") && s.endsWith("'") && s.length >= 2 && !s.slice(1, -1).includes("'")) return s.slice(1, -1);
+  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
+    try { return JSON.parse(s); } catch { return null; }
   }
+  return null;
+}
+
+function stripTomlComment(line) {
+  let quote = "";
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) { if (quote === '"' && ch === "\\") i++; else if (ch === quote) quote = ""; }
+    else if (ch === '"' || ch === "'") { if (line[i + 1] === ch && line[i + 2] === ch) return null; quote = ch; }
+    else if (ch === "#") return line.slice(0, i).trim();
+  }
+  return quote ? null : line.trim();
+}
+
+function parseInlineTable(raw) {
+  const s = raw.trim();
+  if (!s.startsWith("{") || !s.endsWith("}")) return null;
+  const inner = s.slice(1, -1).trim(), map = new Map();
+  if (!inner) return map;
+  let start = 0, dp = 0, db = 0, quote = "";
+  const push = (seg) => { const m = BARE_KV_RE.exec(seg.trim()); return m && !map.has(m[1]) ? (map.set(m[1], m[2].trim()), true) : false; };
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (quote) { if (quote === '"' && ch === "\\") i++; else if (ch === quote) quote = ""; }
+    else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === "{") dp++;
+    else if (ch === "}" && --dp < 0) return null;
+    else if (ch === "[") db++;
+    else if (ch === "]" && --db < 0) return null;
+    else if (ch === "," && dp === 0 && db === 0) { if (!push(inner.slice(start, i))) return null; start = i + 1; }
+  }
+  return quote || dp || db || !push(inner.slice(start)) ? null : map;
+}
+
+// Strict Cargo.lock parser keyed by (name, version, source); returns null on duplicates/errors.
+export function parseCargoLock(text) {
+  const byKey = new Map(), byName = new Map(), byNameVer = new Map();
+  let cur = null, inDeps = false, sawVer = false;
+  const add = (m, k, v) => { const l = m.get(k); if (l) l.push(v); else m.set(k, [v]); };
+  const commit = () => {
+    if (!cur) return true;
+    if (!cur.name || !cur.version) return false;
+    cur.key = lockKey(cur.name, cur.version, cur.source);
+    if (byKey.has(cur.key)) return false;
+    byKey.set(cur.key, cur); add(byName, cur.name, cur); add(byNameVer, `${cur.name}\0${cur.version}`, cur);
+    cur = null; return true;
+  };
+  for (const raw of linesOf(text)) {
+    const line = stripTomlComment(raw);
+    if (line === null) return null;
+    if (!line) continue;
+    if (inDeps) {
+      if (line === "]") { inDeps = false; continue; }
+      const item = unquoteToml(line.endsWith(",") ? line.slice(0, -1) : line);
+      if (!item) return null;
+      cur.dependencies.push(item); continue;
+    }
+    if (line === "[[package]]") { if (!commit()) return null; cur = { name: null, version: null, source: null, checksum: null, dependencies: [], hasDeps: false }; continue; }
+    if (line.startsWith("[")) return null;
+    if (!cur) { if (/^version\s*=\s*[1-4]$/.test(line) && !sawVer) { sawVer = true; continue; } return null; }
+    const m = /^(name|version|source|checksum|dependencies)\s*=\s*(.+)$/.exec(line);
+    if (!m) return null;
+    const [, k, v] = m;
+    if (k === "dependencies") {
+      if (cur.hasDeps || !v.startsWith("[")) return null;
+      cur.hasDeps = true;
+      if (v === "[") { inDeps = true; continue; }
+      if (!v.endsWith("]")) return null;
+      for (const part of v.slice(1, -1).split(",")) { if (!part.trim()) continue; const it = unquoteToml(part); if (!it) return null; cur.dependencies.push(it); }
+    } else { const val = cur[k] === null ? unquoteToml(v) : null; if (val === null) return null; cur[k] = val; }
+  }
+  return !inDeps && commit() && byKey.size > 0 ? { byKey, byName, byNameVer } : null;
+}
+
+// Resolves a Cargo.lock dependency string uniquely, preserving optional source qualifiers.
+export function resolveLockRef(lock, ref) {
+  const m = /^([^\s()]+)(?:\s+([^\s()]+))?(?:\s+\(([^()]+)\))?$/.exec(ref);
+  if (!m) return null;
+  const [, name, version, source] = m;
+  if (version && source) return lock.byKey.get(lockKey(name, version, source)) ?? null;
+  if (version) { const c = lock.byNameVer.get(`${name}\0${version}`); return c?.length === 1 ? c[0] : null; }
+  const c = source ? (lock.byName.get(name) ?? []).filter((p) => p.source === source) : lock.byName.get(name); return c?.length === 1 ? c[0] : null;
+}
+
+export function parseWorkspaceCargoToml(text) {
+  const wsPackage = [], wsDeps = new Map(), patches = [], patchKeys = new Set();
+  let sec = "", hasReplace = false, sawPkg = false, sawDeps = false;
+  for (const raw of linesOf(text)) {
+    const line = stripTomlComment(raw);
+    if (line === null) return null;
+    if (!line) continue;
+    if (line.startsWith("[")) {
+      const hm = /^\[\s*([^\[\]]+)\s*\]$/.exec(line);
+      if (!hm) { if (/^\[\[\s*(?:workspace\.(?:package|dependencies)|patch|replace)\b/.test(line)) return null; sec = ""; continue; }
+      sec = hm[1].trim();
+      if (sec === "workspace.package") { if (sawPkg) return null; sawPkg = true; }
+      else if (sec === "workspace.dependencies") { if (sawDeps) return null; sawDeps = true; }
+      else if (sec.startsWith("workspace.package.") || sec.startsWith("workspace.dependencies.") || sec === "patch") return null;
+      else if (sec === "replace" || sec.startsWith("replace.")) hasReplace = true;
+      else if (sec.startsWith("patch.") && !/^patch\.(?:[A-Za-z0-9_-]+|"[^"\\]+"|'[^']+')$/.test(sec)) return null;
+      continue;
+    }
+    if (!sec && /^(?:workspace|patch|replace)\b/.test(line)) return null;
+    if (sec === "workspace" && /^(?:package|dependencies)\b/.test(line)) return null;
+    if (sec === "workspace.package") { wsPackage.push(line); continue; }
+    if (sec === "workspace.dependencies" || sec.startsWith("patch.")) {
+      const kv = BARE_KV_RE.exec(line);
+      if (!kv) return null;
+      const [, key, rhs] = kv;
+      const tbl = rhs.startsWith("{") ? parseInlineTable(rhs) : null;
+      if ((rhs.startsWith("{") && !tbl) || (!tbl && unquoteToml(rhs) === null)) return null;
+      const pkgName = tbl?.has("package") ? unquoteToml(tbl.get("package")) : key;
+      if (!pkgName) return null;
+      if (sec === "workspace.dependencies") { if (wsDeps.has(key)) return null; wsDeps.set(key, { key, pkgName, raw: line }); }
+      else {
+        const pk = `${sec}\0${key}`, pVal = tbl?.has("path") ? unquoteToml(tbl.get("path")) : null;
+        if (!tbl || patchKeys.has(pk)) return null;
+        patchKeys.add(pk);
+        patches.push({ header: sec, key, pkgName, path: pVal, pathOnly: tbl.size === 1 && pVal !== null });
+      }
+    }
+  }
+  return { wsPackage, wsDeps, patches, hasReplace };
+}
+
+// Verifies a `[patch.*]` entry is a simple local path patch already locked with `source = null`.
+export function isSafeLocalPatch(root, patch, lock, wsByName, wsByDir, forbidRe) {
+  if (!patch.pathOnly || patch.key !== patch.pkgName || wsByName.has(patch.key) || forbidRe.test(patch.key)) return false;
+  const relDir = patch.path.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!relDir || relDir.startsWith("/") || relDir.split("/").includes("..")) return false;
+  let realRoot; try { realRoot = realpathSync(root); } catch { return false; }
+  const dirRes = checkCanonicalPath(root, realRoot, relDir);
+  if (!dirRes || dirRes === "missing" || !dirRes.st.isDirectory() || wsByDir.has(normalizeRoot(dirRes.full))) return false;
+  const cands = lock.byName.get(patch.pkgName);
+  if (cands?.length !== 1 || cands[0].source !== null) return false;
+  const lockEntry = cands[0], lockDeps = new Set(lockEntry.dependencies.map((d) => d.split(" ")[0]));
+  const manifest = readRegularText(root, `${relDir}/Cargo.toml`, realRoot);
+  if (manifest === null) return false;
+  let sec = "", pkgName = null, pkgVer = null, subDep = null, subOpt = false;
+  const flush = () => { const ok = !subDep || subOpt || lockDeps.has(subDep); subDep = null; subOpt = false; return ok; };
+  for (const raw of linesOf(manifest)) {
+    const line = stripTomlComment(raw);
+    if (line === null) return false;
+    if (!line) continue;
+    if (line.startsWith("[")) {
+      if (!flush()) return false;
+      sec = /^\[\s*([^\[\]]+)\s*\]$/.exec(line)?.[1].trim() ?? "";
+      const dm = DEP_SEC_RE.exec(sec);
+      if (ANY_DEP_SEC_RE.test(sec) && !dm) return false;
+      if (dm?.[1]) { if (wsByName.has(dm[1]) || forbidRe.test(dm[1])) return false; subDep = dm[1]; }
+      continue;
+    }
+    if (sec === "package") {
+      const kv = BARE_KV_RE.exec(line);
+      if (kv?.[1] === "name") pkgName = unquoteToml(kv[2]);
+      else if (kv?.[1] === "version") pkgVer = unquoteToml(kv[2]);
+    } else if (subDep) {
+      const kv = BARE_KV_RE.exec(line);
+      if (!kv || UNSAFE_PATCH_DEP_KEY.test(kv[1])) return false;
+      if (kv[1] === "optional" && kv[2].trim() === "true") subOpt = true;
+    } else if (DEP_SEC_RE.test(sec)) {
+      const kv = BARE_KV_RE.exec(line);
+      if (!kv || wsByName.has(kv[1]) || forbidRe.test(kv[1])) return false;
+      const tbl = kv[2].startsWith("{") ? parseInlineTable(kv[2]) : null;
+      if ((kv[2].startsWith("{") && !tbl) || (tbl && [...tbl.keys()].some((k) => UNSAFE_PATCH_DEP_KEY.test(k)))) return false;
+      if (tbl?.get("optional") !== "true" && !lockDeps.has(kv[1])) return false;
+    }
+  }
+  return flush() && pkgName === lockEntry.name && pkgVer === lockEntry.version;
+}
+
+// Plugin-spec SHA-256 over direct files plus its sorted Cargo.lock transitive closure,
+// [workspace.package], and matched [workspace.dependencies] (failing closed to null).
+export function hashPluginSpecDigest(root, crateName, relPaths) {
+  let realRoot; try { realRoot = realpathSync(root); } catch { return null; }
+  const lockText = readRegularText(root, "Cargo.lock", realRoot);
+  const tomlText = readRegularText(root, "Cargo.toml", realRoot);
+  const lock = lockText !== null ? parseCargoLock(lockText) : null;
+  const ws = tomlText !== null ? parseWorkspaceCargoToml(tomlText) : null;
+  if (!lock || !ws || ws.hasReplace) return null;
+  const roots = (lock.byName.get(crateName) ?? []).filter((p) => p.source === null);
+  if (roots.length !== 1) return null;
+  const seen = new Map([[roots[0].key, roots[0]]]);
+  for (let i = 0, q = [roots[0]]; i < q.length; i++) for (const ref of q[i].dependencies) {
+    const next = resolveLockRef(lock, ref);
+    if (!next || next.source === null) return null;
+    if (!seen.has(next.key)) { seen.set(next.key, next); q.push(next); }
+  }
+  const names = new Set([...seen.values()].map((p) => p.name));
+  if (ws.patches.some((p) => names.has(p.key) || names.has(p.pkgName))) return null;
+  const lockLines = [...seen.values()].sort((a, b) => cmpUtf8(a.key, b.key)).map((p) =>
+    JSON.stringify([p.name, p.version, p.source, p.checksum, [...p.dependencies].sort(cmpUtf8)]),
+  );
+  const deps = [...ws.wsDeps.values()].filter((d) => names.has(d.key) || names.has(d.pkgName)).sort((a, b) => cmpUtf8(a.key, b.key)).map((d) => d.raw);
+  return hashPathsSha256(root, relPaths, [["cargo-lock-closure", lockLines.join("\n")], ["workspace-package", ws.wsPackage.join("\n")], ["workspace-dependencies", deps.join("\n")]]);
 }
 
 export function countLines(text) {

@@ -8,7 +8,13 @@ import {
   countLines,
   extractBraceStructs,
   gitLsFiles,
+  isSafeLocalPatch,
+  lockKey,
+  parseCargoLock,
   parseStructFields,
+  parseWorkspaceCargoToml,
+  readRegularText,
+  resolveLockRef,
   stripRust,
 } from "./rust-scan.mjs";
 
@@ -200,25 +206,6 @@ function loadCargoMetadata(extraArgs) {
   }
 }
 
-function parseCargoLock(text) {
-  const byName = new Map();
-  const byNameVer = new Map();
-  for (const block of text.split(/^\[\[package\]\]\r?$/m).slice(1)) {
-    const name = block.match(/^name\s*=\s*"([^"]+)"/m)?.[1];
-    if (!name) continue;
-    const version = block.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
-    const depBlock = block.match(/^dependencies\s*=\s*\[([^\]]*)\]/m)?.[1] ?? "";
-    const deps = [...depBlock.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-    let set = byName.get(name);
-    if (!set) {
-      set = new Set();
-      byName.set(name, set);
-    }
-    for (const d of deps) set.add(d);
-    if (version) byNameVer.set(`${name} ${version}`, deps);
-  }
-  return { byName, byNameVer };
-}
 
 function buildWorkspaceIndex(meta) {
   const pkgById = new Map(meta.packages.map((p) => [p.id, p]));
@@ -230,7 +217,7 @@ function buildWorkspaceIndex(meta) {
     const manifestRel = relative(root, pkg.manifest_path).replace(/\\/g, "/");
     const relDir = dirname(manifestRel).replace(/\\/g, "/");
     const { tier, rank } = tierOf(relDir);
-    const info = { id, name: pkg.name, relDir, manifestRel, tier, rank };
+    const info = { id, name: pkg.name, version: pkg.version, relDir, manifestRel, tier, rank };
     wsMeta.set(id, info);
     wsByName.set(pkg.name, info);
     wsByDir.set(normalizePath(dirname(pkg.manifest_path)), info);
@@ -264,9 +251,10 @@ function buildEdges(meta, pkgById, wsMeta, wsByDir, wsByName) {
       const key = wsDst ? wsDst.id : `ext:${dep.name}`;
       let entry = byKey.get(key);
       if (!entry) {
-        entry = { key, name: wsDst ? wsDst.name : dep.name, wsId: wsDst ? wsDst.id : null, kinds: new Set() };
+        entry = { key, name: wsDst ? wsDst.name : dep.name, wsId: wsDst ? wsDst.id : null, isLocalPath: false, kinds: new Set() };
         byKey.set(key, entry);
       }
+      if (!wsDst && dep.source === null) entry.isLocalPath = true;
       entry.kinds.add(kind);
     }
     adj.set(id, [...byKey.values()]);
@@ -274,50 +262,76 @@ function buildEdges(meta, pkgById, wsMeta, wsByDir, wsByName) {
   return adj;
 }
 
-// `--no-deps` omits external crates' transitive deps (needed only for opencode-search's
-// `rune`/`rune-*` isolation check). Confirm them via Cargo.lock, falling back to full
-// `cargo metadata` if Cargo.lock is missing, omits a crate, or exposes a rune/workspace edge.
-function needsFullResolveForSearch(adj, wsByName) {
+// `--no-deps` omits external crates' transitive deps. Verify every workspace member's non-dev
+// external closure in Cargo.lock (plus [patch.*]/[replace] and excluded path deps), falling
+// back to `--all-features` on any missing/ambiguous entry, unsafe patch, or edge reaching a
+// workspace member (or `rune`/`rune-*` from opencode-search).
+function needsFullResolve(adj, wsMeta, wsByName, wsByDir) {
+  const lockText = readRegularText(root, "Cargo.lock");
+  const tomlText = readRegularText(root, "Cargo.toml");
+  if (lockText === null || tomlText === null) return true;
+  const lock = parseCargoLock(lockText);
+  const wsToml = parseWorkspaceCargoToml(tomlText);
+  if (!lock || !wsToml || wsToml.hasReplace) return true;
+  for (const patch of wsToml.patches) {
+    if (!isSafeLocalPatch(root, patch, lock, wsByName, wsByDir, RUNE_CRATE_RE)) return true;
+  }
+  const searchWs = new Set();
   const search = wsByName.get("opencode-search");
-  if (!search) return false;
-  const seenWs = new Set([search.id]);
-  const extSeeds = new Set();
-  for (let i = 0, q = [search.id]; i < q.length; i++) {
-    for (const dep of adj.get(q[i]) ?? []) {
-      if (dep.wsId && !seenWs.has(dep.wsId)) {
-        seenWs.add(dep.wsId);
-        q.push(dep.wsId);
-      } else if (!dep.wsId && !RUNE_CRATE_RE.test(dep.name)) {
-        extSeeds.add(dep.name);
+  if (search) {
+    searchWs.add(search.id);
+    for (let i = 0, q = [search.id]; i < q.length; i++) {
+      for (const dep of adj.get(q[i]) ?? []) {
+        if (dep.wsId && !searchWs.has(dep.wsId)) { searchWs.add(dep.wsId); q.push(dep.wsId); }
       }
     }
   }
-  if (extSeeds.size === 0) return false;
-  const lockText = readOptionalText("Cargo.lock");
-  if (lockText === null) return true;
-  const lock = parseCargoLock(lockText);
-  const visited = new Set();
-  const queue = [...extSeeds];
-  for (let i = 0; i < queue.length; i++) {
-    const key = queue[i];
-    if (visited.has(key)) continue;
-    visited.add(key);
-    const name = key.split(" ")[0];
-    if (RUNE_CRATE_RE.test(name) || wsByName.has(name)) return true;
-    const next = lock.byNameVer.get(key) ?? lock.byName.get(key);
-    if (!next) return true;
-    for (const raw of next) {
-      const parts = raw.split(" ");
-      queue.push(parts.length >= 2 && /^\d/.test(parts[1]) ? `${parts[0]} ${parts[1]}` : parts[0]);
+  const allSeeds = [], searchSeeds = [];
+  for (const info of wsMeta.values()) {
+    const extDeps = (adj.get(info.id) ?? []).filter((d) => !d.wsId);
+    if (extDeps.length === 0) continue;
+    const inSearch = searchWs.has(info.id);
+    const lockEntry = lock.byKey.get(lockKey(info.name, info.version, null));
+    if (!lockEntry) return true;
+    for (const dep of extDeps) {
+      if (dep.isLocalPath) return true;
+      const refs = lockEntry.dependencies.filter((r) => r.split(" ")[0] === dep.name);
+      if (refs.length === 0) {
+        // Direct `rune*` dep on opencode-search is already reported under `--no-deps`.
+        if (inSearch && RUNE_CRATE_RE.test(dep.name)) continue;
+        return true;
+      }
+      for (const ref of refs) {
+        const target = resolveLockRef(lock, ref);
+        if (!target) return true;
+        allSeeds.push(target);
+        if (inSearch) searchSeeds.push(target);
+      }
     }
   }
-  return false;
+  const walk = (seeds, forbidRune) => {
+    const seen = new Set();
+    const q = [...seeds];
+    for (let i = 0; i < q.length; i++) {
+      const pkg = q[i];
+      if (seen.has(pkg.key)) continue;
+      seen.add(pkg.key);
+      if (wsByName.has(pkg.name) || (forbidRune && RUNE_CRATE_RE.test(pkg.name))) return true;
+      for (const ref of pkg.dependencies) {
+        const next = resolveLockRef(lock, ref);
+        if (!next) return true;
+        q.push(next);
+      }
+    }
+    return false;
+  };
+  return walk(allSeeds, false) || walk(searchSeeds, true);
 }
 
 let meta = loadCargoMetadata(["--no-deps"]);
 let { pkgById, wsMeta, wsByName, wsByDir } = buildWorkspaceIndex(meta);
 let adj = buildEdges(meta, pkgById, wsMeta, wsByDir, wsByName);
-if (needsFullResolveForSearch(adj, wsByName)) {
+if (needsFullResolve(adj, wsMeta, wsByName, wsByDir)) {
   meta = loadCargoMetadata(["--all-features"]);
   ({ pkgById, wsMeta, wsByName, wsByDir } = buildWorkspaceIndex(meta));
   adj = buildEdges(meta, pkgById, wsMeta, wsByDir, wsByName);
