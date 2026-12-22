@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "በክፍሉ ውስጥ አዲስ ትር",
   "rune.command.file.tab.next": "በክፍሉ ውስጥ ቀጣዩ ትር",
   "rune.command.file.tab.previous": "በክፍሉ ውስጥ ቀዳሚው ትር",
+  "rune.command.permission.allowOnce": "የፈቃድ ጥያቄን አንድ ጊዜ ፍቀድ",
+  "rune.command.permission.deny": "የፈቃድ ጥያቄን ክድ",
   "rune.command.prompt.dictate": "በHex አስጽፍ",
   "rune.command.prompt.submitAlternate": "በሌላ መንገድ ላክ (አቅጣጫ ስጥ ወይም ወረፋ አስገባ)",
   "rune.command.question.submit": "ቀጣይ ጥያቄ ወይም አስገባ",

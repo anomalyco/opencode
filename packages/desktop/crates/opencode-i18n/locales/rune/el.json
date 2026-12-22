@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Νέα καρτέλα στο τμήμα",
   "rune.command.file.tab.next": "Επόμενη καρτέλα στο τμήμα",
   "rune.command.file.tab.previous": "Προηγούμενη καρτέλα στο τμήμα",
+  "rune.command.permission.allowOnce": "Να επιτρέπεται μία φορά το αίτημα άδειας",
+  "rune.command.permission.deny": "Απόρριψη αιτήματος άδειας",
   "rune.command.prompt.dictate": "Υπαγόρευση με Hex",
   "rune.command.prompt.submitAlternate": "Αποστολή με τον άλλο τρόπο (καθοδήγηση ή ουρά)",
   "rune.command.question.submit": "Επόμενη ερώτηση ή υποβολή",

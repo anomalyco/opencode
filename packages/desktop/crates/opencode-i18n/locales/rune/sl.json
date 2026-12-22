@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Nov zavihek v podoknu",
   "rune.command.file.tab.next": "Naslednji zavihek v podoknu",
   "rune.command.file.tab.previous": "Prejšnji zavihek v podoknu",
+  "rune.command.permission.allowOnce": "Dovolite prošnjo za dovoljenje enkrat",
+  "rune.command.permission.deny": "Zavrni prošnjo za dovoljenje",
   "rune.command.prompt.dictate": "Nareki s Hexom",
   "rune.command.prompt.submitAlternate": "Pošlji na drug način (usmeri ali dodaj v čakalno vrsto)",
   "rune.command.question.submit": "Naslednje vprašanje ali oddaj",

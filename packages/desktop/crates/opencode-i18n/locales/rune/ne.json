@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "प्यानमा नयाँ ट्याब",
   "rune.command.file.tab.next": "प्यानको अर्को ट्याब",
   "rune.command.file.tab.previous": "प्यानको अघिल्लो ट्याब",
+  "rune.command.permission.allowOnce": "अनुमति अनुरोधलाई एक पटक अनुमति दिनुहोस्",
+  "rune.command.permission.deny": "अनुमति अनुरोधलाई अस्वीकार गर्नुहोस्",
   "rune.command.prompt.dictate": "Hex बाट डिक्टेट गर्नुहोस्",
   "rune.command.prompt.submitAlternate": "अर्को तरिकाले पठाउनुहोस् (दिशा दिनुहोस् वा पङ्क्तिमा राख्नुहोस्)",
   "rune.command.question.submit": "अर्को प्रश्न वा पेस गर्नुहोस्",

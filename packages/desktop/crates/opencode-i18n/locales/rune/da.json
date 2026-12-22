@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Ny fane i ruden",
   "rune.command.file.tab.next": "Næste fane i ruden",
   "rune.command.file.tab.previous": "Forrige fane i ruden",
+  "rune.command.permission.allowOnce": "Tillad tilladelsesanmodningen én gang",
+  "rune.command.permission.deny": "Afvis tilladelsesanmodningen",
   "rune.command.prompt.dictate": "Dikter med Hex",
   "rune.command.prompt.submitAlternate": "Send på den anden måde (styr eller sæt i kø)",
   "rune.command.question.submit": "Næste spørgsmål eller send",

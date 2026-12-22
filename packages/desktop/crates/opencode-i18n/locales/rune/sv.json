@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Ny flik i panelen",
   "rune.command.file.tab.next": "Nästa flik i panelen",
   "rune.command.file.tab.previous": "Föregående flik i panelen",
+  "rune.command.permission.allowOnce": "Tillåt behörighetsförfrågan en gång",
+  "rune.command.permission.deny": "Neka behörighetsförfrågan",
   "rune.command.prompt.dictate": "Diktera med Hex",
   "rune.command.prompt.submitAlternate": "Skicka på det andra sättet (styr eller ställ i kö)",
   "rune.command.question.submit": "Nästa fråga eller skicka",

@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "ផ្ទាំងថ្មីក្នុងបន្ទះ",
   "rune.command.file.tab.next": "ផ្ទាំងបន្ទាប់ក្នុងបន្ទះ",
   "rune.command.file.tab.previous": "ផ្ទាំងមុនក្នុងបន្ទះ",
+  "rune.command.permission.allowOnce": "អនុញ្ញាតសំណើសុំការអនុញ្ញាតម្តង",
+  "rune.command.permission.deny": "បដិសេធសំណើសុំការអនុញ្ញាត",
   "rune.command.prompt.dictate": "សរសេរដោយសំឡេងជាមួយ Hex",
   "rune.command.prompt.submitAlternate": "ផ្ញើតាមវិធីផ្សេង (ណែនាំ ឬដាក់ក្នុងជួរ)",
   "rune.command.question.submit": "សំណួរបន្ទាប់ ឬដាក់ស្នើ",

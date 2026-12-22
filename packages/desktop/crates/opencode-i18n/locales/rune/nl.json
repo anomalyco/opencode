@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Nieuw tabblad in het paneel",
   "rune.command.file.tab.next": "Volgend tabblad in het paneel",
   "rune.command.file.tab.previous": "Vorig tabblad in het paneel",
+  "rune.command.permission.allowOnce": "Toestemmingsverzoek één keer toestaan",
+  "rune.command.permission.deny": "Toestemmingsverzoek weigeren",
   "rune.command.prompt.dictate": "Dicteren met Hex",
   "rune.command.prompt.submitAlternate": "Op de andere manier versturen (bijsturen of in de wachtrij)",
   "rune.command.question.submit": "Volgende vraag of versturen",

@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Tab baharu dalam anak tetingkap",
   "rune.command.file.tab.next": "Tab seterusnya dalam anak tetingkap",
   "rune.command.file.tab.previous": "Tab sebelumnya dalam anak tetingkap",
+  "rune.command.permission.allowOnce": "Benarkan permintaan kebenaran sekali",
+  "rune.command.permission.deny": "Tolak permintaan kebenaran",
   "rune.command.prompt.dictate": "Imlak dengan Hex",
   "rune.command.prompt.submitAlternate": "Hantar dengan cara lain (arahkan atau baris gilir)",
   "rune.command.question.submit": "Soalan seterusnya atau serah",

@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "ແຖບໃໝ່ໃນແຜງ",
   "rune.command.file.tab.next": "ແຖບຖັດໄປໃນແຜງ",
   "rune.command.file.tab.previous": "ແຖບກ່ອນໜ້າໃນແຜງ",
+  "rune.command.permission.allowOnce": "ອະນຸຍາດຄຳຂໍອະນຸຍາດຄັ້ງດຽວ",
+  "rune.command.permission.deny": "ປະຕິເສດຄຳຂໍອະນຸຍາດ",
   "rune.command.prompt.dictate": "ພິມດ້ວຍສຽງຜ່ານ Hex",
   "rune.command.prompt.submitAlternate": "ສົ່ງອີກແບບ (ຊີ້ນຳ ຫຼື ຈັດເຂົ້າຄິວ)",
   "rune.command.question.submit": "ຄຳຖາມຖັດໄປ ຫຼື ສົ່ງ",

@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Варақаи нав дар панел",
   "rune.command.file.tab.next": "Варақаи навбатӣ дар панел",
   "rune.command.file.tab.previous": "Варақаи қаблӣ дар панел",
+  "rune.command.permission.allowOnce": "Дархости иҷозатро як бор иҷозат диҳед",
+  "rune.command.permission.deny": "Дархости иҷозатро инкор кардан",
   "rune.command.prompt.dictate": "Дикта бо Hex",
   "rune.command.prompt.submitAlternate": "Бо роҳи дигар фиристодан (роҳнамоӣ ё ба навбат гузоштан)",
   "rune.command.question.submit": "Саволи навбатӣ ё фиристодан",

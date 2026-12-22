@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Nýr flipi í svæðinu",
   "rune.command.file.tab.next": "Næsti flipi í svæðinu",
   "rune.command.file.tab.previous": "Fyrri flipi í svæðinu",
+  "rune.command.permission.allowOnce": "Leyfðu leyfisbeiðni einu sinni",
+  "rune.command.permission.deny": "Neita leyfisbeiðni",
   "rune.command.prompt.dictate": "Lesa fyrir með Hex",
   "rune.command.prompt.submitAlternate": "Senda á hinn háttinn (stýra eða setja í biðröð)",
   "rune.command.question.submit": "Næsta spurning eða senda",

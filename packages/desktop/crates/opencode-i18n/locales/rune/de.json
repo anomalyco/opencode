@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Neuer Tab im Bereich",
   "rune.command.file.tab.next": "Nächster Tab im Bereich",
   "rune.command.file.tab.previous": "Vorheriger Tab im Bereich",
+  "rune.command.permission.allowOnce": "Berechtigungsanfrage einmal erlauben",
+  "rune.command.permission.deny": "Berechtigungsanfrage verweigern",
   "rune.command.prompt.dictate": "Mit Hex diktieren",
   "rune.command.prompt.submitAlternate": "Auf die andere Art senden (steuern oder einreihen)",
   "rune.command.question.submit": "Nächste Frage oder absenden",

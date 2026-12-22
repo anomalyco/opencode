@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Jauna cilne rūtī",
   "rune.command.file.tab.next": "Nākamā cilne rūtī",
   "rune.command.file.tab.previous": "Iepriekšējā cilne rūtī",
+  "rune.command.permission.allowOnce": "Atļaut atļaujas pieprasījumu vienreiz",
+  "rune.command.permission.deny": "Liegt atļaujas pieprasījumu",
   "rune.command.prompt.dictate": "Diktēt ar Hex",
   "rune.command.prompt.submitAlternate": "Sūtīt citādi (vadīt vai ievietot rindā)",
   "rune.command.question.submit": "Nākamais jautājums vai iesniegt",

@@ -206,6 +206,8 @@
   "rune.command.file.tab.new": "Iccer amaynut deg ugal",
   "rune.command.file.tab.next": "Iccer uḍfir deg ugal",
   "rune.command.file.tab.previous": "Iccer uzwir deg ugal",
+  "rune.command.permission.allowOnce": "Sireg tuttra n tsiregt yiwet n tikkelt",
+  "rune.command.permission.deny": "Gdel tuttra n tsiregt",
   "rune.command.prompt.dictate": "Aru s taɣect-inek s useqdec n Hex",
   "rune.command.prompt.submitAlternate": "Azen s tarrayt-nniḍen (welleh neɣ rnu ɣer udras n uraǧu)",
   "rune.command.prompt.submitInPlace": "Azen war adrurem ɣer taggara",

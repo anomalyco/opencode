@@ -10,6 +10,7 @@
 use opencode_i18n::t;
 use opencode_kit::model::{Pending, PermissionAutomation, PermissionInput, capitalize};
 use opencode_ui::focus::split_half;
+use opencode_ui::keymap::Bind;
 use rune::{Direction, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -693,10 +694,18 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
         let b = button(p, key, label, variant, None, live);
         if live { s.wire_answer(b, std::rc::Rc::clone(&bound), decision) } else { b }
     };
-    let deny = answer("perm-deny", t!("ui.permission.deny"), Variant::Neutral, "reject");
+    // Escape always denies; Settings can add a chord, which the tooltip then shows instead.
+    let deny_keys = Some(Bind::PermissionDeny.keycaps())
+        .filter(|keys| !keys.is_empty())
+        .unwrap_or_else(|| vec![t!("common.key.esc").to_owned()]);
+    let deny = answer("perm-deny", t!("ui.permission.deny"), Variant::Neutral, "reject")
+        .help(t!("ui.permission.deny"))
+        .help_keys(deny_keys);
     let approve = if !can_save {
         let label = if automation.is_some() { t!("rune.permission.allowAutomation") } else { t!("ui.permission.allowOnce") };
         answer("perm-once", label, Variant::Submit, "once")
+            .help(label)
+            .help_keys(Bind::PermissionAllowOnce.keycaps())
     } else {
         let main = answer("perm-always", t!("ui.permission.allowAlways"), Variant::Submit, "always");
         let mut arrow = permission_split_arrow(p, live);

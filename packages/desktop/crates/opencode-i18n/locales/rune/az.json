@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Paneldə yeni tab",
   "rune.command.file.tab.next": "Paneldəki növbəti tab",
   "rune.command.file.tab.previous": "Paneldəki əvvəlki tab",
+  "rune.command.permission.allowOnce": "İcazə sorğusuna bir dəfə icazə ver",
+  "rune.command.permission.deny": "İcazə sorğusunu rədd et",
   "rune.command.prompt.dictate": "Hex ilə diktə et",
   "rune.command.prompt.submitAlternate": "Digər üsulla göndər (istiqamət ver və ya növbəyə qoy)",
   "rune.command.question.submit": "Növbəti sual və ya göndər",

@@ -18,6 +18,8 @@
   "rune.browser.engine.verifying": "ބްރައުޒަރ ޗެކުކުރަނީ…",
   "rune.command.edit.pastePlain": "ސާދާ ލިޔުމެއްގެ ގޮތުގައި ޕޭސްޓުކުރޭ",
   "rune.command.file.browse": "ފައިލްތައް ބަލާ",
+  "rune.command.permission.allowOnce": "ހުއްދަ އެދުމަށް އެއްފަހަރު ހުއްދަ ދޭށެވެ",
+  "rune.command.permission.deny": "ހުއްދަ އެދުމަށް ދޮގުކުރުން",
   "rune.command.session.stop": "ސެޝަން ހުއްޓާލާ",
   "rune.command.tab.goTo": "ޓެބް {{number}} އަށް ދޭ",
   "rune.command.tab.next": "ދެން އޮތް ޓެބް",

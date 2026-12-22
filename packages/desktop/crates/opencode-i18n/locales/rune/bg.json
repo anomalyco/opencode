@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Нов раздел в панела",
   "rune.command.file.tab.next": "Следващ раздел в панела",
   "rune.command.file.tab.previous": "Предишен раздел в панела",
+  "rune.command.permission.allowOnce": "Разрешете заявката за разрешение веднъж",
+  "rune.command.permission.deny": "Откажи заявката за разрешение",
   "rune.command.prompt.dictate": "Диктуване с Hex",
   "rune.command.prompt.submitAlternate": "Изпращане по другия начин (насочване или на опашка)",
   "rune.command.question.submit": "Следващ въпрос или изпращане",

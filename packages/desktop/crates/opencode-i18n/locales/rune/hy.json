@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Նոր ներդիր վահանակում",
   "rune.command.file.tab.next": "Վահանակի հաջորդ ներդիրը",
   "rune.command.file.tab.previous": "Վահանակի նախորդ ներդիրը",
+  "rune.command.permission.allowOnce": "Թույլատրել մեկ անգամ թույլտվության հարցումը",
+  "rune.command.permission.deny": "Մերժել թույլտվության հարցումը",
   "rune.command.prompt.dictate": "Թելադրել Hex-ով",
   "rune.command.prompt.submitAlternate": "Ուղարկել այլ կերպ (ուղղորդել կամ հերթագրել)",
   "rune.command.question.submit": "Հաջորդ հարցը կամ ուղարկել",

@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Bölmede yeni sekme",
   "rune.command.file.tab.next": "Bölmedeki sonraki sekme",
   "rune.command.file.tab.previous": "Bölmedeki önceki sekme",
+  "rune.command.permission.allowOnce": "İzin isteğine bir kez izin ver",
+  "rune.command.permission.deny": "İzin isteğini reddet",
   "rune.command.prompt.dictate": "Hex ile dikte et",
   "rune.command.prompt.submitAlternate": "Diğer şekilde gönder (yönlendir veya sıraya ekle)",
   "rune.command.question.submit": "Sonraki soru veya gönder",

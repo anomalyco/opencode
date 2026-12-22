@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Nuova scheda nel riquadro",
   "rune.command.file.tab.next": "Scheda successiva nel riquadro",
   "rune.command.file.tab.previous": "Scheda precedente nel riquadro",
+  "rune.command.permission.allowOnce": "Consenti una volta la richiesta di autorizzazione",
+  "rune.command.permission.deny": "Nega la richiesta di autorizzazione",
   "rune.command.prompt.dictate": "Detta con Hex",
   "rune.command.prompt.submitAlternate": "Invia nell’altro modo (guida o metti in coda)",
   "rune.command.question.submit": "Domanda successiva o invia",

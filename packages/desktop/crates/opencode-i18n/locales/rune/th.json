@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "แท็บใหม่ในแผง",
   "rune.command.file.tab.next": "แท็บถัดไปในแผง",
   "rune.command.file.tab.previous": "แท็บก่อนหน้าในแผง",
+  "rune.command.permission.allowOnce": "อนุญาตคำขอสิทธิ์ครั้งเดียว",
+  "rune.command.permission.deny": "ปฏิเสธคำขอสิทธิ์",
   "rune.command.prompt.dictate": "พิมพ์ด้วยเสียงผ่าน Hex",
   "rune.command.prompt.submitAlternate": "ส่งอีกแบบ (ชี้นำหรือเข้าคิว)",
   "rune.command.question.submit": "คำถามถัดไปหรือส่ง",
