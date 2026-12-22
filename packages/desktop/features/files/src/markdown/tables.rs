@@ -19,8 +19,7 @@ use rune_kit::markdown::TablePlan;
 use rustc_hash::FxHashMap;
 
 use super::index::{FLAG_HAS_MATH, RowEntry, VirtualDoc, decode_dir_flag, uses_ref_defs_flag};
-use super::configure_markdown_slice;
-use crate::FilesHost;
+use super::{MarkdownHost, configure_markdown_slice};
 
 /// Minimum body-row count for splitting a top-level GFM table across virtual rows.
 pub(super) const MIN_SPLIT_TABLE_BODY_ROWS: usize = 16;
@@ -328,7 +327,7 @@ pub(super) fn table_layout_stamp(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_table_plan<H: FilesHost + 'static>(
+fn build_table_plan<H: MarkdownHost>(
     p: &Pal,
     read_w: f32,
     sid: &str,
@@ -457,7 +456,7 @@ fn render_piece_inner(args: RenderPieceArgs<'_>, build: BuildTablePlan<'_>) -> E
 /// Renders piece `ordinal` (`0` = header, `1..=N` = body row `ordinal - 1`) of split table
 /// `table_idx`, lazily compiling and caching its [`TablePlan`] in `cache`.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_piece<H: FilesHost + 'static>(
+pub(super) fn render_piece<H: MarkdownHost>(
     p: &Pal,
     read_w: f32,
     sid: &str,
