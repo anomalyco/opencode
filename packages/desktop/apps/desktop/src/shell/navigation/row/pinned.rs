@@ -7,7 +7,7 @@ use opencode_ui::palette::Pal;
 use rune::{Color, El, col, el, row, text};
 
 use super::super::row_actions::{
-    ACTION_BTN, ActionRow, ROW_END_PAD, STATUS_OVERHANG, action_bar, actions_clear, visible_action_count,
+    ACTION_BTN, ActionRow, ArchiveAction, ROW_END_PAD, STATUS_OVERHANG, action_bar, actions_clear, visible_action_count,
 };
 use super::{AgeBucket, Design, LINE_GAP, Shown, slot_age_el, slot_age_width};
 use crate::App;
@@ -40,7 +40,7 @@ pub(crate) struct PinActions<'a> {
 }
 
 /// One pinned row's details: its design under no project or server heading, what its second line
-/// shows, and the session facts needed by its Hide action when enabled in Recent.
+/// shows, and the session facts needed by its Hide and Archive actions when enabled in Recent.
 #[derive(Hash)]
 pub(crate) struct PinDetails<'a> {
     pub(crate) design: Design,
@@ -49,6 +49,7 @@ pub(crate) struct PinDetails<'a> {
     pub(crate) server: Option<String>,
     pub(crate) activity: i64,
     pub(crate) hideable: bool,
+    pub(crate) archivable: bool,
 }
 
 fn fade_for_actions(e: El, always_show: bool, hover_actions: bool) -> El {
@@ -69,11 +70,13 @@ impl<'a> PinDetails<'a> {
         project: Option<&'a str>,
         recent: bool,
         has_hide: bool,
+        has_archive: bool,
     ) -> Self {
         let shown = Shown::of(&s.settings.new_navigation, crate::servers::registry::visible(s).len());
         let design = Design::of(shown, false, false);
         let wants_hide = recent && has_hide;
-        let facts = if design.shows_time() || wants_hide {
+        let wants_archive = recent && has_archive;
+        let facts = if design.shows_time() || wants_hide || wants_archive {
             crate::view::sidebar::sections::session_facts(s, server, id)
         } else {
             None
@@ -86,6 +89,7 @@ impl<'a> PinDetails<'a> {
             server: design.shows_server().then(|| crate::servers::registry::label_of(s, server)),
             activity: if wants_hide { activity } else { 0 },
             hideable: wants_hide && facts.is_some_and(|(_, archived)| !archived),
+            archivable: wants_archive && facts.is_some_and(|(_, archived)| !archived),
         }
     }
 
@@ -115,6 +119,7 @@ impl<'a> PinDetails<'a> {
                 unread: a.unread,
                 hideable: self.hideable,
                 unhide: false,
+                archive: if self.archivable { ArchiveAction::Archive } else { ArchiveAction::None },
             };
             let count = visible_action_count(&target, a.actions);
             if count == 0 {
