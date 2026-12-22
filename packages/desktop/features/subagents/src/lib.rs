@@ -12,7 +12,7 @@ pub mod activity;
 mod cache;
 pub mod jobs;
 pub mod marks;
-mod panel;
+pub mod panel;
 pub mod reply;
 pub mod shells;
 
@@ -359,6 +359,12 @@ pub fn toggle_activity(host: &mut dyn SubagentsHost, tx: &mut Tx) {
     let was_open = host.shells().activity.is_open();
     shells::set_open(host, !was_open);
     let open = host.shells().activity.is_open();
+    #[cfg(target_arch = "wasm32")]
+    if !was_open && (open || shells::split_bridge::has_pending_ui()) {
+        panel::split_bridge::request_load_or_retry();
+    } else if was_open && !open {
+        panel::split_bridge::cancel_pending();
+    }
     if open != was_open {
         session_view::popover::motion::toggled(host.knobs(), tx, open);
     }
