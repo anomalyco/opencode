@@ -297,6 +297,7 @@ pub(super) fn gallery_for_tool<S: TimelineHost>(
     }
     defer_and_request();
     if FAILURE_NOTIFIED.get() || matches!(lightbox_state(), LightboxLoadState::Failed { .. }) {
+        FAILURE_NOTIFIED.set(true);
         return ToolGallery::Fallback;
     }
     ToolGallery::Rendered(None)
