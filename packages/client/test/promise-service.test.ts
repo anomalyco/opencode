@@ -104,6 +104,27 @@ test("reports a failed registered service", async () => {
   )
 })
 
+test("keeps a live registered service that answers after misses", async () => {
+  await using fixture = await serviceFixture()
+  const registration = fixture.registration
+  const existing = fixture.spawn("recovering")
+  await fixture.waitForFile()
+  const original = await Bun.file(registration).json()
+
+  const endpoint = await ensure(
+    {
+      file: registration,
+      version: "test",
+      command: fixture.command("delayed", "10"),
+    },
+    { unresponsiveAfter: 500 },
+  )
+
+  expect(endpoint.url).toBe(original.url)
+  expect(existing.exitCode).toBe(null)
+  expect(await fixture.starts()).toHaveLength(0)
+})
+
 test("retains a contender failure until the deadline while its survivor stalls", async () => {
   await using fixture = await serviceFixture()
   const deadline = 500

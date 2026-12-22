@@ -49,6 +49,17 @@ export function same(left: Info, right: Info) {
   return left.id === right.id && left.version === right.version && left.url === right.url && left.pid === right.pid
 }
 
+export type ServiceSilence = { readonly info: Info; readonly startedAt: number }
+
+export function silence(previous: ServiceSilence | undefined, info: Info, now = performance.now()) {
+  if (previous !== undefined && same(previous.info, info)) return previous
+  return { info, startedAt: now }
+}
+
+export function silenceExpired(previous: ServiceSilence | undefined, duration: number, now = performance.now()) {
+  return previous !== undefined && now - previous.startedAt >= duration
+}
+
 /** Ask a registered owner for its health and classify the answer. */
 export async function probeResult(info: Info, timeout = defaultEnsureTiming.requestTimeout) {
   const endpoint = {
@@ -56,7 +67,11 @@ export async function probeResult(info: Info, timeout = defaultEnsureTiming.requ
     auth: info.password === undefined ? undefined : { type: "basic", username: "opencode", password: info.password },
   } satisfies Endpoint
   const signal = AbortSignal.timeout(timeout)
-  const result = await fetch(new URL("/api/info", info.url), { headers: headers(endpoint), signal })
+  const result = await fetch(new URL("/api/info", info.url), {
+    headers: { ...headers(endpoint), connection: "close" },
+    keepalive: false,
+    signal,
+  })
     .then(async (response) => ({
       response,
       body: response.status === 404 ? undefined : ((await response.json()) as unknown),
