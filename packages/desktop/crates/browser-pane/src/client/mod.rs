@@ -268,7 +268,7 @@ pub struct BrowserHost {
     pub(crate) focused_tab: Option<u64>,
     pub(crate) visible_tabs: Vec<u64>,
     pub(crate) unthrottled_tabs: HashSet<u64>,
-    pub(crate) retained_hidden: VecDeque<u64>,
+    pub(crate) retained_hidden: Vec<u64>,
     pub(crate) surfaces: Arc<Mutex<HashMap<u64, TabSurface>>>,
     #[cfg(all(feature = "engine", target_os = "linux"))]
     pub(crate) dmabuf_pools: Arc<Mutex<Option<Arc<crate::dmabuf::SharedPools>>>>,
@@ -286,7 +286,7 @@ pub struct BrowserHost {
     pub(crate) inbox_tx: Sender<(u64, EngineMsg)>,
     inbox_rx: Receiver<(u64, EngineMsg)>,
     /// Messages quiet read off the inbox, which poll handles first.
-    held: std::cell::RefCell<VecDeque<(u64, EngineMsg)>>,
+    held: std::cell::RefCell<Vec<(u64, EngineMsg)>>,
     pub(crate) waker: Option<Waker>,
     /// What the engine's messages wake, when the app gave one (set_message_waker).
     pub(crate) message_waker: Option<Waker>,
@@ -309,27 +309,27 @@ pub struct BrowserHost {
     /// different isolation context does not delete its `BrowserTab` entry or `TabSurface`.
     pub(crate) reopening_tabs: HashMap<u64, u32>,
     pub(crate) cdp_responses: HashMap<u64, (u64, Result<Value, Value>)>,
-    pub(crate) cdp_response_order: VecDeque<u64>,
-    pub(crate) cancelled_cdp: VecDeque<u64>,
+    pub(crate) cdp_response_order: Vec<u64>,
+    pub(crate) cancelled_cdp: Vec<u64>,
     pub(crate) cdp_events: VecDeque<CdpEvent>,
     pub(crate) cdp_barrier: poll::CdpEventBarrier,
-    picked: VecDeque<PickedElement>,
-    pub(crate) popup_opens: VecDeque<crate::prompts::PopupRequest>,
+    picked: Vec<PickedElement>,
+    pub(crate) popup_opens: Vec<crate::prompts::PopupRequest>,
     /// The person's Copy image results (`Ok(png_b64)` or `Err(reason)`), drained by the app.
-    pub(crate) copied_images: VecDeque<Result<String, String>>,
+    pub(crate) copied_images: Vec<Result<String, String>>,
     /// Host-bridged text copy/cut results, drained by the app for its clipboard (#1308).
-    pub(crate) copied_texts: VecDeque<crate::prompts::CopiedText>,
+    pub(crate) copied_texts: Vec<crate::prompts::CopiedText>,
     /// Tabs whose first navigation became the person's download, now placed: drained by the app.
-    pub(crate) download_only_tabs: VecDeque<u64>,
-    pub(crate) app_links: VecDeque<(u64, String)>,
-    pub(crate) context_menus: VecDeque<(u64, PageContextMenu)>,
-    pub(crate) download_save_requests: VecDeque<DownloadSaveRequest>,
-    pub(crate) diagnostics: VecDeque<crate::find::PageDiagnostic>,
-    pub(crate) profile_events: VecDeque<crate::cookies::ProfileEvent>,
+    pub(crate) download_only_tabs: Vec<u64>,
+    pub(crate) app_links: Vec<(u64, String)>,
+    pub(crate) context_menus: Vec<(u64, PageContextMenu)>,
+    pub(crate) download_save_requests: Vec<DownloadSaveRequest>,
+    pub(crate) diagnostics: Vec<crate::find::PageDiagnostic>,
+    pub(crate) profile_events: Vec<crate::cookies::ProfileEvent>,
     pub(crate) share_sign_ins: bool,
     /// Tab IDs closed by the engine (`EngineMsg::TabClosed`) paired with `fatal_close` (`true` only
     /// on unrecoverable proxy/context failure, never explicit `DropContext` of a suspended tab).
-    pub(crate) closed_tabs: VecDeque<(u64, bool)>,
+    pub(crate) closed_tabs: Vec<(u64, bool)>,
     /// Live loopback tunnel proxy configs registered per remote server identity (`ServerKey::as_str()`).
     pub(crate) remote_proxies: HashMap<String, RemoteProxyConfig>,
     pub(crate) site_permissions: crate::prompts::SitePermissions,
@@ -376,7 +376,7 @@ pub struct BrowserHost {
     /// bfcache Back/Forward restores each page's icon when CEF omits `on_favicon_urlchange`.
     pub(crate) tab_favicons: HashMap<u64, (Option<String>, HashMap<String, String>)>,
     /// Extension wake requests (`EngineMsg::ExtensionWakeTab`) drained by desktop's `poll_browser`.
-    pub(crate) pending_ext_wakes: VecDeque<crate::residency::ExtensionWakeRequest>,
+    pub(crate) pending_ext_wakes: Vec<crate::residency::ExtensionWakeRequest>,
     pub(crate) suppressed_keys: HashSet<input::SuppressedKey>,
 }
 
@@ -398,7 +398,7 @@ impl BrowserHost {
             focused_tab: None,
             visible_tabs: Vec::new(),
             unthrottled_tabs: HashSet::new(),
-            retained_hidden: VecDeque::new(),
+            retained_hidden: Vec::new(),
             surfaces: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(all(feature = "engine", target_os = "linux"))]
             dmabuf_pools: Arc::new(Mutex::new(None)),
@@ -425,22 +425,22 @@ impl BrowserHost {
             unsupported_local_previews: Vec::new(),
             reopening_tabs: HashMap::new(),
             cdp_responses: HashMap::new(),
-            cdp_response_order: VecDeque::new(),
-            cancelled_cdp: VecDeque::new(),
+            cdp_response_order: Vec::new(),
+            cancelled_cdp: Vec::new(),
             cdp_events: VecDeque::new(),
             cdp_barrier: Default::default(),
-            picked: VecDeque::new(),
-            popup_opens: VecDeque::new(),
-            copied_images: VecDeque::new(),
-            copied_texts: VecDeque::new(),
-            download_only_tabs: VecDeque::new(),
-            app_links: VecDeque::new(),
-            context_menus: VecDeque::new(),
-            download_save_requests: VecDeque::new(),
-            diagnostics: VecDeque::new(),
-            profile_events: VecDeque::new(),
+            picked: Vec::new(),
+            popup_opens: Vec::new(),
+            copied_images: Vec::new(),
+            copied_texts: Vec::new(),
+            download_only_tabs: Vec::new(),
+            app_links: Vec::new(),
+            context_menus: Vec::new(),
+            download_save_requests: Vec::new(),
+            diagnostics: Vec::new(),
+            profile_events: Vec::new(),
             share_sign_ins: false,
-            closed_tabs: VecDeque::new(),
+            closed_tabs: Vec::new(),
             remote_proxies: HashMap::new(),
             site_permissions: crate::prompts::SitePermissions::default(),
             site_zoom: SiteZoom::default(),
@@ -467,7 +467,7 @@ impl BrowserHost {
             prepared: Arc::default(),
             extensions: Default::default(),
             tab_favicons: HashMap::new(),
-            pending_ext_wakes: VecDeque::new(),
+            pending_ext_wakes: Vec::new(),
             suppressed_keys: HashSet::new(),
         }
     }
