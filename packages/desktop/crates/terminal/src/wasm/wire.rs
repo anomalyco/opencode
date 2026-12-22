@@ -28,7 +28,7 @@ pub(crate) const MAX_EVENT_DRAIN_ITERS: usize = 256;
 
 fn key_from_i32(raw: i32) -> Option<GhosttyKey> {
     use GhosttyKey as K;
-    const LOW: [GhosttyKey; 79] = [
+    static LOW: [GhosttyKey; 79] = [
         K::Unidentified, K::Backquote, K::Backslash, K::BracketLeft, K::BracketRight, K::Comma,
         K::Digit0, K::Digit1, K::Digit2, K::Digit3, K::Digit4, K::Digit5, K::Digit6, K::Digit7,
         K::Digit8, K::Digit9, K::Equal, K::IntlBackslash, K::IntlRo, K::IntlYen, K::A, K::B, K::C,
@@ -40,7 +40,7 @@ fn key_from_i32(raw: i32) -> Option<GhosttyKey> {
         K::Help, K::Home, K::Insert, K::PageDown, K::PageUp, K::ArrowDown, K::ArrowLeft,
         K::ArrowRight, K::ArrowUp,
     ];
-    const HIGH: [GhosttyKey; 13] = [
+    static HIGH: [GhosttyKey; 13] = [
         K::Escape, K::F1, K::F2, K::F3, K::F4, K::F5, K::F6, K::F7, K::F8, K::F9, K::F10, K::F11,
         K::F12,
     ];
