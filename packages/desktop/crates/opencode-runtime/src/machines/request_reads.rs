@@ -7,7 +7,6 @@ use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::{Tx, WakeKey};
-use rustc_hash::FxHashMap;
 
 /// Response-gated spacing between background pending reads (`25 ms` after an answer, `500 ms`
 /// drain backoff after a transient failure).
@@ -197,7 +196,7 @@ pub struct StatusPollCache {
 
 #[derive(Default)]
 pub struct RequestReads {
-    sessions: FxHashMap<ReadKey, SessionRead>,
+    sessions: HashMap<ReadKey, SessionRead>,
     pacer: BgPacer,
     /// Strictly monotonic across reconnects: bumped on every fetch dispatch, SSE request arrival,
     /// and connection reset.
@@ -581,7 +580,7 @@ impl RequestReads {
 
 #[inline]
 fn get_mut_ref<'a>(
-    sessions: &'a mut FxHashMap<ReadKey, SessionRead>,
+    sessions: &'a mut HashMap<ReadKey, SessionRead>,
     session: &str,
     directory: Option<&str>,
 ) -> Option<&'a mut SessionRead> {

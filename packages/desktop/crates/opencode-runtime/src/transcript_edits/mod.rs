@@ -5,7 +5,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use opencode_kit::model::Transcript;
-use rustc_hash::FxHashMap;
 use rune::time::Instant;
 use serde_json::Value;
 
@@ -61,7 +60,7 @@ pub struct TranscriptEdits {
     /// Per-server assistant steps left open when the event stream dropped (`Transcript::apply_caught_from`).
     stream_gaps: HashMap<String, HashSet<String>>,
     /// Per-server pre-gap last message ID per resident transcript, scoping `is_apart` across drops.
-    gap_anchors: FxHashMap<String, String>,
+    gap_anchors: HashMap<String, String>,
     /// Sessions with a new execution, prompt, or inbox delivery awaiting their next step's reload.
     step_reloads: HashSet<String>,
 }

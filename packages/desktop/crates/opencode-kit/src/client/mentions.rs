@@ -5,7 +5,7 @@
 //! no file); the rest stay text.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
@@ -60,7 +60,7 @@ fn attach_mentions<'a>(
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn group_mentions_by_dir<'a>(directory: &str, mentions: &'a [String]) -> Vec<MentionGroup<'a>> {
     let mut seen: HashSet<&String> = HashSet::new();
-    let mut by_dir: rustc_hash::FxHashMap<String, MentionGroup<'a>> = rustc_hash::FxHashMap::default();
+    let mut by_dir: HashMap<String, MentionGroup<'a>> = HashMap::new();
     for m in mentions {
         if !seen.insert(m) {
             continue;
@@ -80,7 +80,9 @@ fn group_mentions_by_dir<'a>(directory: &str, mentions: &'a [String]) -> Vec<Men
             .items
             .push((m, filename(target)));
     }
-    by_dir.into_values().collect()
+    let mut groups: Vec<(String, MentionGroup<'a>)> = by_dir.into_iter().collect();
+    groups.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    groups.into_iter().map(|(_, group)| group).collect()
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
