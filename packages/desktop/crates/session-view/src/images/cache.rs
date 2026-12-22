@@ -109,17 +109,17 @@ pub(crate) fn display_scale() -> f32 { crate::scroller::device_scale().clamp(1.0
 
 #[cfg(not(target_arch = "wasm32"))]
 impl super::MediaStore {
-    /// Stage fixture bytes as `RefSlot::Held` so first render decodes at the real scale, tier, waker, and tile target.
-    pub(super) fn stage_fixture_media(&self, hash: &str, bytes: Option<Vec<u8>>) {
+    /// Stage pre-shared fixture bytes as `RefSlot::Held` without copying from a `Vec<u8>`.
+    pub fn stage_fixture_media_arc(&self, hash: &str, bytes: Option<Arc<[u8]>>) {
         let mut state = self.media.state.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(raw) = bytes else {
+        let Some(bytes) = bytes else {
             state.insert(hash.to_owned(), Fetched::Loading); drop(state);
             let prev = self.slot.refs.borrow_mut().remove(hash);
             self.slot.ref_sizes.borrow_mut().remove(hash); self.sync_fixtures.borrow_mut().remove(hash);
             if prev.is_some() { drop(prev); self.media.bump_version(); }
             return;
         };
-        let bytes: Arc<[u8]> = raw.into(); let size = dimensions(&bytes);
+        let size = dimensions(&bytes);
         state.insert(hash.to_owned(), Fetched::Ready(bytes.clone())); drop(state);
         let prev = self.slot.refs.borrow_mut().insert(hash.to_owned(), RefSlot::Held { bytes, size, last_used: self.slot.clock.next_tick(), last_frame: 0, live: Arc::new(()) }); drop(prev);
         let mut sizes = self.slot.ref_sizes.borrow_mut();
@@ -127,6 +127,11 @@ impl super::MediaStore {
         drop(sizes);
         self.sync_fixtures.borrow_mut().insert(hash.to_owned());
         self.media.bump_version(); self.media.landed.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Stage fixture bytes as `RefSlot::Held` so first render decodes at the real scale, tier, waker, and tile target.
+    pub(super) fn stage_fixture_media(&self, hash: &str, bytes: Option<Vec<u8>>) {
+        self.stage_fixture_media_arc(hash, bytes.map(Into::into));
     }
 }
 
