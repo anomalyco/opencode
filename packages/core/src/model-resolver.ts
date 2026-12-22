@@ -403,7 +403,7 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
     ...Struct.omit(mapped, [
       ...AISDKNative.sdkSettings,
       ...foreignConnectionKeys(resolved, specifier),
-      ...(credential ? ["accessToken", "apiKey", "authToken"] : []),
+      ...(credential ? CREDENTIAL_KEYS : []),
     ]),
     ...(resolved.canonical === undefined ? {} : { provider: resolved.canonical }),
     ...nativeCredentialSettings(resolved, specifier, credential),
@@ -626,7 +626,7 @@ export const layer = Layer.effect(
               // The identity's token replaces any configured key. AI SDK packages require a key, so they get a
               // placeholder that their transport removes before the request leaves; see AISDK.IDENTITY_KEY.
               settings: {
-                ...(settings && Struct.omit(settings, ["apiKey", "authToken", "accessToken"])),
+                ...(settings && Struct.omit(settings, CREDENTIAL_KEYS)),
                 apiKey: Provider.isAISDK(selectedVariant.package) ? AISDK.IDENTITY_KEY : false,
               },
             }
@@ -738,13 +738,13 @@ export const layer = Layer.effect(
   }),
 )
 
+const CREDENTIAL_KEYS = ["accessToken", "apiKey", "authToken", "gatewayApiKey"] as const
+
 function hasConfiguredAuth(model: RuntimeInfo) {
-  return [
-    model.settings?.apiKey,
-    model.settings?.gatewayApiKey,
-    model.settings?.authToken,
-    model.settings?.accessToken,
-  ].some((value) => typeof value === "string" && value !== "")
+  return CREDENTIAL_KEYS.some((key) => {
+    const value = model.settings?.[key]
+    return typeof value === "string" && value !== ""
+  })
 }
 
 function usesAPIKeyAuth(packageName: string | undefined) {
