@@ -27,4 +27,43 @@ describe("acp completed diffs", () => {
     )
     expect(result).toBe(update)
   })
+
+  test("emits a diff for a write's completed file", async () => {
+    await using tmp = await tmpdir()
+    await Bun.write(`${tmp.path}/new.txt`, "created\n")
+    const update = { sessionUpdate: "tool_call_update", toolCallId: "call_2", status: "completed" } as SessionUpdate
+    const result = await Effect.runPromise(
+      ACPPermission.withCompletedDiffs(
+        update,
+        {
+          toolName: "write",
+          input: { path: "new.txt", content: "created\n" },
+          metadata: {
+            files: [
+              {
+                file: "new.txt",
+                status: "added",
+                additions: 1,
+                deletions: 0,
+                patch:
+                  "Index: new.txt\n===================================================================\n--- new.txt\n+++ new.txt\n@@ -0,0 +1 @@\n+created\n",
+              },
+            ],
+          },
+        },
+        tmp.path,
+      ),
+    )
+    expect(result).not.toBe(update)
+    expect(result).toMatchObject({
+      content: [
+        {
+          type: "diff",
+          path: `${tmp.path}/new.txt`,
+          oldText: null,
+          newText: "created\n",
+        },
+      ],
+    })
+  })
 })

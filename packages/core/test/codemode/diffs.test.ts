@@ -22,22 +22,43 @@ describe("CodeModeDiffs", () => {
       })
   })
 
-  test("an edit's result gives its diff; a write's created file counts its content, an overwrite keeps no counts", () => {
+  test("an edit's and a write's results give their diffs", () => {
     const edit = fileDiff("a.ts", "a\n", "b\n")
+    const write = fileDiff("n.md", "", "# N\nx\n", "added")
     expect(CodeModeDiffs.changes("edit", {}, patchResult(edit))).toEqual([
       { file: "a.ts", status: "modified", additions: 1, deletions: 1, patch: edit.patch },
+    ])
+    expect(CodeModeDiffs.changes("write", { path: "n.md", content: "# N\nx\n" }, patchResult(write))).toEqual([
+      { file: "n.md", status: "added", additions: 2, deletions: 0, patch: write.patch },
     ])
     expect(
       CodeModeDiffs.changes(
         "write",
-        { path: "n.md", content: "# N\nx\n" },
-        { output: "Created file successfully: n.md" },
+        { path: "n.md", content: "y\n" },
+        {
+          output: "Wrote file successfully: n.md",
+        },
       ),
-    ).toMatchObject([{ file: "n.md", status: "added", additions: 2, deletions: 0 }])
-    expect(
-      CodeModeDiffs.changes("write", { path: "n.md", content: "y\n" }, { output: "Wrote file successfully: n.md" }),
-    ).toEqual([{ file: "n.md", status: "modified" }])
+    ).toEqual([])
     expect(CodeModeDiffs.changes("read", { path: "a.ts" }, patchResult(edit))).toEqual([])
+  })
+
+  test("a write's overwrite diff is recorded and an unchanged overwrite is skipped", () => {
+    const overwrite = fileDiff("a.ts", "one\n", "two\n")
+    expect(
+      CodeModeDiffs.changes(
+        "write",
+        { path: "a.ts", content: "two\n" },
+        { output: "Wrote file successfully: a.ts", metadata: { files: [overwrite] } },
+      ),
+    ).toEqual([{ file: "a.ts", status: "modified", additions: 1, deletions: 1, patch: overwrite.patch }])
+    expect(
+      CodeModeDiffs.changes(
+        "write",
+        { path: "a.ts", content: "one\n" },
+        { output: "Wrote file successfully: a.ts", metadata: { files: [fileDiff("a.ts", "one\n", "one\n")] } },
+      ),
+    ).toEqual([])
   })
 
   test("a Bun write reuses its permission diff, an append counts its lines, and a delete has no counts", async () => {

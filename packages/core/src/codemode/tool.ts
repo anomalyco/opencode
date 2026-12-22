@@ -1485,7 +1485,7 @@ function displayInput(input: unknown): Record<string, typeof Schema.Json.Type> |
   return input as Record<string, typeof Schema.Json.Type>
 }
 
-// A call's metadata as its row keeps it. Edits leave out their diffs, which the execute call lists in its own `files`.
+// A call's metadata as its row keeps it. File tools leave out their diffs, which the execute call lists in its own `files`.
 function rowMetadata(metadata: Metadata | undefined) {
   const { files: _, ...rest } = metadata ?? {}
   if (Object.keys(rest).length === 0) return
