@@ -411,7 +411,7 @@ pub(super) fn build_full_slot(p: &Pal, r: &QueueRow, st: &RowState, prep: &Queue
             }
         }
         (Some(label), Some(target)) => {
-            let label = label.key("label");
+            let label = label.key("label").transition(rune::Transition::none());
             let label = if st.editing || r.pending {
                 label.instant_changes()
             } else {
@@ -438,9 +438,13 @@ pub(super) fn build_full_slot(p: &Pal, r: &QueueRow, st: &RowState, prep: &Queue
             } else {
                 p.bg_base
             };
-            let full_inner = match (face, single_words_text(p, r, prep.dim, &prep.counts)) {
-                (None, Some(label)) => label.key("words").transition(rune::Transition::none()),
-                _ => apply_count(
+            let full_inner = match face
+                .is_none()
+                .then(|| single_words_text(p, r, prep.dim, &prep.counts))
+                .flatten()
+            {
+                Some(label) => label.key("words").transition(rune::Transition::none()),
+                None => apply_count(
                     face,
                     prep.reveal.flight,
                     FlightOwner::Full,
