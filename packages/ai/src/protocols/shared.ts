@@ -56,6 +56,18 @@ export const ReportedBilling = Schema.Struct({
 })
 
 /**
+ * OpenRouter's reply for a bring-your-own-key request: `cost` is only OpenRouter's own fee, often 0, and the provider's
+ * charge is `cost_details.upstream_inference_cost`. Anything else, such as a non-BYOK reply or a missing or malformed
+ * upstream cost, does not decode, so it keeps the plain `cost`.
+ */
+const ByokBilling = Schema.Struct({
+  is_byok: Schema.Literal(true),
+  cost: billedAmount,
+  cost_details: Schema.Struct({ upstream_inference_cost: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)) }),
+})
+const decodeByokBilling = Schema.decodeUnknownOption(ByokBilling)
+
+/**
  * GitHub Copilot reports its charge beside usage on the frame that carries it, as `copilot_usage.total_nano_aiu`:
  * billionths of an AI credit, which costs $0.01.
  */
@@ -69,6 +81,8 @@ const decodeCopilotBilling = Schema.decodeUnknownOption(CopilotBilling)
  * Copilot's billing from the frames that carry the usage.
  */
 export const reportedBilling = (usage: unknown, ...frames: ReadonlyArray<unknown>) => {
+  const byok = Option.getOrUndefined(decodeByokBilling(usage))
+  if (byok) return { cost: charged((byok.cost ?? 0) + byok.cost_details.upstream_inference_cost) }
   const reported = Option.getOrUndefined(Schema.decodeUnknownOption(ReportedBilling)(usage))?.cost
   if (reported !== undefined) return { cost: charged(reported) }
   const nanoAiu = frames
