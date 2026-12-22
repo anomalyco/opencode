@@ -202,7 +202,8 @@ function register(ctx: Context, id: string, gateway: Gateway) {
       const folded = foldProvider(entries, providerID)
       // Only the literal built-in provider ignores an explicit discovery source.
       const discovery = id === builtin ? undefined : folded.discovery
-      const tls = discovery && Provider.tls(folded.settings ?? {})
+      // The client certificate also applies to native discovery and sign-in, not only to a custom catalog.
+      const tls = Provider.tls(folded.settings ?? {})
       return {
         ...folded,
         discovery,
@@ -222,6 +223,13 @@ function register(ctx: Context, id: string, gateway: Gateway) {
       }
     })
     const configured = yield* readConfigured()
+    // Sign-in, renewal and revocation present the provider's client certificate, like its chat requests.
+    const http = () => {
+      const tls = configured.tls
+      return tls
+        ? HttpClient.transform(ai, (effect) => effect.pipe(Effect.provideService(AI.CurrentTls, tls)))
+        : client
+    }
     // Chat requests send the catalog provider's headers and fall back to its `settings.apiKey` without a connection.
     // Config's own plugin puts them there only after this one starts, so until then they come from config directly.
     const requestAuth = Effect.fnUntraced(function* () {
@@ -252,14 +260,14 @@ function register(ctx: Context, id: string, gateway: Gateway) {
         },
         authorize: (answer) =>
           signIn(
-            client,
+            http(),
             ctx.app,
             gatewayURL(configured.settings?.baseURL, versionPath) ??
               gatewayURL(answer.baseURL, versionPath) ??
               gatewayURL(fallback(), versionPath),
           ),
-        refresh: (value) => renew(client, ctx.app, value),
-        revoke: (value) => revoke(client, ctx.app, value),
+        refresh: (value) => renew(http(), ctx.app, value),
+        revoke: (value) => revoke(http(), ctx.app, value),
         // Reads like `maria@acme.dev · Platform`: who signed in and the team the consent page attributed it to.
         label: (value) => {
           const sign = Option.getOrUndefined(decodeSignIn(value.metadata))
@@ -372,6 +380,7 @@ function register(ctx: Context, id: string, gateway: Gateway) {
           secret,
           fingerprint(JSON.stringify(request.headers)),
           root,
+          ...(tls ? [fingerprint(JSON.stringify(tls))] : []),
           ...(catalogKey ? [catalogKey] : []),
         ].join(":")
         // Like a chat request: the provider's headers, then the key's Authorization over them.
@@ -434,6 +443,7 @@ function register(ctx: Context, id: string, gateway: Gateway) {
       return [
         gatewayURL(configured.settings?.baseURL, versionPath),
         configured.catalogKey,
+        configured.tls && fingerprint(JSON.stringify(configured.tls)),
         request.identity,
         IntegrationConnection.key(connection),
         fingerprint(request.apiKey),
