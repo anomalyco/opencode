@@ -1,4 +1,4 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("terminal_overlays")]`) for
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("terminal_surface", symbol = "terminal_overlays")]`) for
 //! `opencode-feature-terminal-surface`'s find bar, context menus, paste/OSC 8 confirmation
 //! modals, OSC 8 display sanitization (`browser_policy::osc8_display`), mobile narrow view and
 //! extra-key touch bar, selection quote toolbar/origin, and link follow (inline tab rename stays
@@ -8,8 +8,9 @@
 //! `split_bridge` compiles strictly under `target_arch = "wasm32"`. Unsplit `wasm32` builds
 //! install both `TerminalCoreOps` and overlay hooks synchronously via [`install_eager`] before
 //! Frame 0 (called from `split::init_eager`); split `wasm32` builds install `TerminalCoreOps`
-//! inside `terminal_surface`'s `register_global_hooks` before wiring [`setup_waker`], and drive
-//! on-demand loads through `HookSplitSpec` (`HookMode::Retryable`, `StaleToast::Once`).
+//! inside `terminal_surface`'s `register_global_hooks` before wiring [`setup_waker`], wait until
+//! `terminal_surface` is loaded, and drive the `terminal_overlays` entrypoint from
+//! `terminal_surface` on demand through `HookSplitSpec` (`HookMode::Retryable`, `StaleToast::Once`).
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -179,7 +180,7 @@ mod imp {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("terminal_overlays")]
+        #[rune::split("terminal_surface", symbol = "terminal_overlays")]
         pub(super) async fn load_terminal_overlays_module() -> HookModule {
             HookModule(install_hooks)
         }
@@ -206,6 +207,9 @@ mod imp {
             let _cleared = split_bridge::take_driver_reset();
             reset_unsettled_driver(s);
             tx.cancel_wake(TERMINAL_OVERLAYS_WAKE_KEY);
+            return synced;
+        }
+        if !rune::split::is_chunk_loaded("terminal_surface") {
             return synced;
         }
         let changed = SPEC.poll(s, tx);

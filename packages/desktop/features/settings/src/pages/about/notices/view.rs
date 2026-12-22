@@ -1,5 +1,7 @@
 //! Rendering, per-section memoization, and `wasm32` notice fetching for Third-party notices.
 
+#[cfg(target_arch = "wasm32")]
+use std::any::Any;
 use std::any::TypeId;
 use std::collections::BTreeSet;
 use std::collections::hash_map::DefaultHasher;
@@ -17,6 +19,9 @@ use super::{
     Block, COMPACT, HEADING, NoticeEntry, Section, close_tx, disclosure_summary_row,
     name_link_text, toggle_disclosure, versioned_link_text,
 };
+#[cfg(target_arch = "wasm32")]
+use super::super::split_bridge;
+use super::super::{AboutHost, wire_external_link};
 use crate::host::SettingsHost;
 
 const TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
@@ -174,14 +179,22 @@ struct HostNoticesOps<'a, H> {
     cx: &'a Cx<H>,
 }
 
-impl<H: SettingsHost + 'static> NoticesOps for HostNoticesOps<'_, H> {
+impl<H: AboutHost> NoticesOps for HostNoticesOps<'_, H> {
     fn window_size(&self, zoom: f32) -> [f32; 2] { dialog_window(self.cx, zoom) }
     fn scroll(&self, p: &Pal, viewport: El, content: El) -> El { scroller("settings-about-notices").build::<H>(p, viewport, content) }
-    fn close_button(&self, p: &Pal) -> El { crate::dialog_close_button::<H>(p, "about-notices-close", |s: &mut H, tx: &mut Tx| close_tx(s, tx)) }
-    fn wire_modal_close(&self, card: El) -> El { card.modal_tx(true, |s: &mut H, tx: &mut Tx| close_tx(s, tx)) }
-    fn wire_link(&self, el: El) -> El { el.on_link(|s: &mut H, u: &str, tx: &mut Tx| crate::open_external(s, u, tx)) }
-    fn wire_open_href(&self, el: El, href: String) -> El { el.on_press(move |s: &mut H, tx: &mut Tx| crate::open_external(s, &href, tx)) }
-    fn wire_toggle(&self, el: El, id: usize) -> El { el.on_press(move |s: &mut H, tx: &mut Tx| toggle_disclosure(s, id, tx)) }
+    fn close_button(&self, p: &Pal) -> El { <H as AboutHost>::dialog_close_button(p, "about-notices-close", close_tx) }
+    fn wire_modal_close(&self, card: El) -> El {
+        card.modal_tx(true, |s: &mut H, tx: &mut Tx| <H as AboutHost>::with_host_mut(s, |h| close_tx(h, tx)))
+    }
+    fn wire_link(&self, el: El) -> El { wire_external_link::<H>(el) }
+    fn wire_open_href(&self, el: El, href: String) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| {
+            <H as AboutHost>::with_host_mut(s, |h| <H as AboutHost>::open_external(h, &href, tx));
+        })
+    }
+    fn wire_toggle(&self, el: El, id: usize) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| <H as AboutHost>::with_host_mut(s, |h| toggle_disclosure(h, id, tx)))
+    }
 }
 
 #[derive(Hash)]
@@ -204,9 +217,17 @@ fn color_bits(c: Color) -> [u32; 4] {
     [f32_bits(c.r), f32_bits(c.g), f32_bits(c.b), f32_bits(c.a)]
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn pal_key(p: &Pal) -> (usize, u64, bool, bool, bool, u16) { crate::pages::pal_key(p) }
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+fn pal_key(p: &Pal) -> (usize, u64, bool, bool, bool, u16) { split_bridge::pal_key(p) }
+
 fn pal_stamp(p: &Pal) -> u64 {
     let mut h = DefaultHasher::new();
-    crate::pages::pal_key(p).hash(&mut h);
+    pal_key(p).hash(&mut h);
     (
         color_bits(p.text),
         color_bits(p.muted),
@@ -253,7 +274,16 @@ fn push_sections(
     list
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    dialog_inner(s, &HostNoticesOps { cx }, p, TypeId::of::<H>())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn dialog_any<H: 'static>(host: &dyn Any, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    let Some(s) = split_bridge::as_settings_host(host) else {
+        return Vec::new();
+    };
     dialog_inner(s, &HostNoticesOps { cx }, p, TypeId::of::<H>())
 }
 

@@ -439,6 +439,23 @@ pub fn mention_items(host: &dyn MentionsHost) -> Vec<Item> {
     mention_items_shared(host).to_vec()
 }
 
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static ITEMS_HOOK: std::cell::Cell<Option<fn(&dyn MentionsHost) -> Rc<[Item]>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Installs the full `mention_items_shared` implementation once `mentions_search` loads on split
+/// `wasm32` (or eagerly before Frame 0 on unsplit `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub fn install_items_hook(hook: fn(&dyn MentionsHost) -> Rc<[Item]>) { ITEMS_HOOK.set(Some(hook)); }
+
+pub(crate) fn popover_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
+    #[cfg(not(target_arch = "wasm32"))]
+    { mention_items_shared(host) }
+    #[cfg(target_arch = "wasm32")]
+    match ITEMS_HOOK.get() { Some(hook) => hook(host), None => Rc::<[Item]>::from([]) }
+}
+
 fn hash_catalog(refs: &[Reference], skills: &[crate::Skill], agents: &[(String, String)]) -> u64 {
     let mut h = DefaultHasher::new();
     (refs.len(), skills.len(), agents.len()).hash(&mut h);

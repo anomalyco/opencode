@@ -1,7 +1,6 @@
 //! Zero-DOM streaming parsers and bounded byte-LRU cache for media tool metadata and output paths.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::fmt;
 use std::rc::Rc;
 
@@ -94,8 +93,8 @@ struct MediaMetaKey {
 }
 
 thread_local! {
-    static MEDIA_META_CACHE: RefCell<VecDeque<(MediaMetaKey, usize, Rc<MediaMeta>)>> =
-        const { RefCell::new(VecDeque::new()) };
+    static MEDIA_META_CACHE: RefCell<Vec<(MediaMetaKey, usize, Rc<MediaMeta>)>> =
+        const { RefCell::new(Vec::new()) };
     static MEDIA_META_REST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -720,12 +719,11 @@ fn media_meta_inner(kind: MediaTag, payload: &ToolPayload, need_input: bool) -> 
     let mut upgrade_meta: Option<Rc<MediaMeta>> = None;
     let mut cached_input: Option<ParsedInput> = None;
     if let Some(hit) = MEDIA_META_CACHE.with_borrow_mut(|cache| {
-        if let Some(pos) = cache.iter().rposition(|(k, _, _)| *k == key)
-            && let Some(entry) = cache.remove(pos)
-        {
+        if let Some(pos) = cache.iter().rposition(|(k, _, _)| *k == key) {
+            let entry = cache.remove(pos);
             if !need_input || entry.2.input.is_some() {
                 let out = Rc::clone(&entry.2);
-                cache.push_back(entry);
+                cache.push(entry);
                 return Some(out);
             }
             upgrade_meta = Some(entry.2);

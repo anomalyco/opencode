@@ -219,6 +219,17 @@ describe("WebFetchTool helpers", () => {
     )
   })
 
+  test("leaves version numbers, addresses, flags, and hashtags in prose unescaped", () => {
+    expect(
+      WebFetchTool.convertHTMLToMarkdown(
+        `<p>Requires Python 3.12, listens on 127.0.0.1, pass -v or +x, C# #general</p><p>2.5 release</p>`,
+      ),
+    ).toBe(`Requires Python 3.12, listens on 127.0.0.1, pass -v or +x, C# #general\n\n2.5 release`)
+    expect(WebFetchTool.convertHTMLToMarkdown(`<p>- item</p><p>+ item</p><p>### title</p><p>12. item</p>`)).toBe(
+      `\\- item\n\n\\+ item\n\n\\### title\n\n12\\. item`,
+    )
+  })
+
   test("preserves code whitespace and quotes every line of multiline blocks", () => {
     const html = `<blockquote><pre>line  \n\n\nnext</pre><table><tr><td>a|b</td><td>c</td></tr></table></blockquote>`
     expect(WebFetchTool.convertHTMLToMarkdown(html)).toBe(

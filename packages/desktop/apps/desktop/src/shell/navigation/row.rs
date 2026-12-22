@@ -329,7 +329,10 @@ fn render_session_row(
             let age_label = age.map(AgeBucket::format);
             let slot_age = design.slot_age(age_label.as_deref(), mark.is_some() || has_draft);
             let slot_w = slot_age.map_or(16.0, |a| slot_age_width(a).max(16.0));
-            let trail = slot_w + if draft_beside { 22.0 } else { 0.0 };
+            // An empty status column takes no room, so an idle title fades out at the row's end
+            // instead of a blank column's width before it, as pinned rows do (`row/pinned.rs`).
+            let status_empty = slot_age.is_none() && mark.is_none() && !has_draft;
+            let trail = if status_empty { 0.0 } else { slot_w + 6.0 + if draft_beside { 22.0 } else { 0.0 } };
             let always_show_actions = act_count > 0 && (marked || hover_none);
             let hover_actions = act_count > 0 && !always_show_actions;
             // On touch (`hover_none`), inline actions stay visible; keep the status mark beside them
@@ -339,7 +342,7 @@ fn render_session_row(
             let end_clear = if keep_status {
                 0.0
             } else {
-                (actions_clear(act_count) - STATUS_OVERHANG - trail - 6.0).max(0.0)
+                (actions_clear(act_count) - STATUS_OVERHANG - trail).max(0.0)
             };
             let inline = inline_actions(p, sr, actions, always_show_actions, 16.0);
             let highlighted = selected || multi_selected;
@@ -377,14 +380,14 @@ fn render_session_row(
             };
             // Status sits in one column at the row's end, on the first line: the activity ring while
             // working, a dot when unread (blue), waiting on you (yellow) or failed (red), or the muted
-            // bell. Every row reserves it; on hover the actions replace it and the time beside it.
+            // bell. On hover the actions replace it and the time beside it.
             let line1 = row()
                 .key("line1")
                 .w_full()
                 .gap(6.0)
                 .center_y()
                 .child(space)
-                .child({
+                .children((!status_empty).then(|| {
                     // Never shrinks: a long title squeezing it moved the title's end under the actions.
                     let trail = row()
                         .key("trail")
@@ -405,7 +408,7 @@ fn render_session_row(
                         _ if hover_actions => trail.group_opacity(1.0, 0.0),
                         _ => trail,
                     }
-                })
+                }))
                 .children(inline);
             let line2 = design.second_line(p, &info.project_name, server_label.as_deref(), age_label.as_deref(), meta);
             let hidden = sr.hidden_until_reply.then(|| fade(text(t!("navigation.archived.hidden")).font(SUB_META).color(p.faint), SUB_META));

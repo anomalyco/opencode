@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::thread::LocalKey;
 
 use opencode_i18n::t;
-use opencode_kit::model::{AutomationInfo, AutomationUpdate};
+use opencode_kit::model::{AutomationInfo, AutomationTrigger, AutomationUpdate};
 use opencode_kit::servers::ServerKey;
 use opencode_ui::dialog::TITLE;
 use opencode_ui::palette::{Pal, kit};
@@ -89,6 +89,8 @@ struct CoreOps {
     at_trigger_instant: fn(&AutomationInfo) -> Option<i64>,
     parse_iso_instant: fn(&str, &str) -> Option<i64>,
     parse_cron_field: fn(&str, u32, u32, bool) -> Option<Vec<u32>>,
+    instant_input: fn(i64) -> String,
+    pending_trigger_label: fn(&AutomationTrigger) -> String,
 }
 
 #[derive(Clone, Copy)]
@@ -234,6 +236,12 @@ pub(crate) fn parse_iso_instant(s: &str, tz: &str) -> Option<i64> { CORE_OPS.get
 pub(super) fn parse_cron_field(raw: &str, min: u32, max: u32, dow: bool) -> Option<Vec<u32>> { CORE_OPS.get().and_then(|c| (c.parse_cron_field)(raw, min, max, dow)) }
 pub(super) fn relative_time(at_ms: i64, now_ms: i64) -> String {
     match CORE_OPS.get() { Some(c) => (c.relative_time)(at_ms, now_ms), None => String::new() }
+}
+pub(super) fn instant_input(at_ms: i64) -> String {
+    match CORE_OPS.get() { Some(c) => (c.instant_input)(at_ms), None => String::new() }
+}
+pub(super) fn pending_trigger_label(trigger: &AutomationTrigger) -> String {
+    match CORE_OPS.get() { Some(c) => (c.pending_trigger_label)(trigger), None => String::new() }
 }
 
 /// Registers host callbacks used to schedule chunk loads, reload after a stale build, or cancel
@@ -664,6 +672,8 @@ mod core_cold {
             at_trigger_instant: format::at_trigger_instant,
             parse_iso_instant: format::parse_iso_instant,
             parse_cron_field: format::parse_cron_field,
+            instant_input: format::instant_input,
+            pending_trigger_label: format::pending_trigger_label,
         }
     }
 }

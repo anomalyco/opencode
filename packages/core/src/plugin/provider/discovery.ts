@@ -1,5 +1,6 @@
 import { AI } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
+import type { ProviderEditor } from "@opencode/plugin/effect/provider"
 import type { ConfigProvider } from "@opencode/schema/config/provider"
 import { Money } from "@opencode/schema/money"
 import { Effect, FiberHandle, Option, Result, Schema, Stream } from "effect"
@@ -189,10 +190,13 @@ export const GatewayDiscoveryPlugin = define({
         ),
       )
       const found = yield* Effect.forEach(
-        Array.from(sources).filter(([id]) => !owned.has(id)),
+        Array.from(sources),
         Effect.fnUntraced(function* ([id, source]): Effect.fn.Return<Target | undefined> {
+          if (owned.has(id)) return undefined
           const folded = foldProvider(entries, id)
           const provider = yield* providers.get(Provider.ID.make(id))
+          // Named LiteLLM gateways discover their models in LiteLLM's plugin, like the built-in provider.
+          if ((folded.canonical ?? provider?.canonical) === "litellm") return undefined
           const configured = folded.settings?.baseURL ?? provider?.settings?.baseURL
           const baseURL = typeof configured === "string" ? URL.parse(configured.trim()) : null
           if (!baseURL || (baseURL.protocol !== "http:" && baseURL.protocol !== "https:")) return undefined
@@ -354,65 +358,66 @@ export const GatewayDiscoveryPlugin = define({
     )
 
     yield* ctx.provider.transform((editor) => {
-      for (const [providerID, state] of states.current) {
-        const record = editor.get(providerID)
-        if (!record) continue
-        const providerPackage = record.provider.package
-        for (const item of state.models) {
-          const known = catalogModel(editor, item.id, providerID)
-          if (item.chat === false || (known?.type !== undefined && known.type !== "chat")) continue
-          editor.models.update(providerID, item.id, (model) => {
-            model.modelID = Model.ID.make(item.id)
-            model.name = known?.name ?? item.id
-            const reported = item.modalities?.filter((input) => input !== "text") ?? []
-            // models.dev knows the model's inputs, but an OpenAI-compatible gateway carries text and images, and PDFs
-            // only when it says so.
-            const inputs = known
-              ? known.capabilities.input.filter(
-                  (input) =>
-                    !(model.package ?? providerPackage ?? openaiCompatible).endsWith("openai-compatible") ||
-                    input === "text" ||
-                    input === "image" ||
-                    (input === "pdf" && reported.includes("pdf")),
-                )
-              : ["text" as const]
-            // Without anyone's word on a model, tools stay on so it can run an agent, and images stay off so a text-only
-            // model never receives one. Config can say otherwise.
-            model.capabilities = {
-              tools: item.tools ?? known?.capabilities.tools ?? true,
-              input: item.modalities ? ["text", ...reported] : inputs,
-              output: ["text"],
-              ...(known?.capabilities.temperature === undefined ? {} : { temperature: known.capabilities.temperature }),
-            }
-            if (known) {
-              if (known.family) model.family = known.family
-              model.limit = { ...known.limit }
-              model.time = { ...known.time }
-              model.status = known.status
-            }
-            if (item.context) model.limit.context = item.context
-            if (item.input) model.limit.input = item.input
-            if (item.output) model.limit.output = item.output
-            // Only the gateway's own prices: it may charge more or less than the model's maker.
-            model.cost = item.cost ? [item.cost] : []
-            const spelled = { ...model, package: model.package ?? providerPackage }
-            const effort =
-              item.efforts ?? (known?.variants.length ? known.variants.map((variant) => variant.id) : undefined)
-            const reasoning = item.reasoning ?? effort !== undefined
-            model.variants = reasoning
-              ? [...Variant.resolve(spelled, effort ? Variant.supports({ supported: true, effort }) : undefined)]
-              : []
-          })
-        }
-      }
+      for (const [providerID, state] of states.current) applyDiscoveredModels(editor, providerID, state.models)
     })
   }),
 } satisfies PluginInternal.InternalPlugin)
 
+export function applyDiscoveredModels(editor: ProviderEditor, providerID: string, models: readonly Listed[]) {
+  const record = editor.get(providerID)
+  if (!record) return
+  const providerPackage = record.provider.package
+  for (const item of models) {
+    const known = catalogModel(editor, item.id, providerID)
+    if (item.chat === false || (known?.type !== undefined && known.type !== "chat")) continue
+    editor.models.update(providerID, item.id, (model) => {
+      model.modelID = Model.ID.make(item.id)
+      model.name = known?.name ?? item.id
+      const reported = item.modalities?.filter((input) => input !== "text") ?? []
+      // models.dev knows the model's inputs, but an OpenAI-compatible gateway carries text and images, and PDFs
+      // only when it says so.
+      const inputs = known
+        ? known.capabilities.input.filter(
+            (input) =>
+              !(model.package ?? providerPackage ?? openaiCompatible).endsWith("openai-compatible") ||
+              input === "text" ||
+              input === "image" ||
+              (input === "pdf" && reported.includes("pdf")),
+          )
+        : ["text" as const]
+      // Without anyone's word on a model, tools stay on so it can run an agent, and images stay off so a text-only
+      // model never receives one. Config can say otherwise.
+      model.capabilities = {
+        tools: item.tools ?? known?.capabilities.tools ?? true,
+        input: item.modalities ? ["text", ...reported] : inputs,
+        output: ["text"],
+        ...(known?.capabilities.temperature === undefined ? {} : { temperature: known.capabilities.temperature }),
+      }
+      if (known) {
+        if (known.family) model.family = known.family
+        model.limit = { ...known.limit }
+        model.time = { ...known.time }
+        model.status = known.status
+      }
+      if (item.context) model.limit.context = item.context
+      if (item.input) model.limit.input = item.input
+      if (item.output) model.limit.output = item.output
+      // Only the gateway's own prices: it may charge more or less than the model's maker.
+      model.cost = item.cost ? [item.cost] : []
+      const spelled = { ...model, package: model.package ?? providerPackage }
+      const effort = item.efforts ?? (known?.variants.length ? known.variants.map((variant) => variant.id) : undefined)
+      const reasoning = item.reasoning ?? effort !== undefined
+      model.variants = reasoning
+        ? [...Variant.resolve(spelled, effort ? Variant.supports({ supported: true, effort }) : undefined)]
+        : []
+    })
+  }
+}
+
 // `path` names the list on the base URL's host; without one, the format's usual place next to the base URL.
 // A path that would leave the host, such as `/\\other.example`, which URL parsing reads as `//other.example`, names no
 // list: discovery sends the provider's credential, so it never goes anywhere chat doesn't.
-function listURL(source: ConfigProvider.Discovery, baseURL: URL) {
+export function listURL(source: ConfigProvider.Discovery, baseURL: URL) {
   const base = baseURL.pathname.replace(/\/+$/, "")
   const path =
     source.path ?? (source.format === "litellm" ? `${base.replace(/\/v1$/, "")}/v1/model/info` : `${base}/models`)

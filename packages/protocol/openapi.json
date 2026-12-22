@@ -21735,9 +21735,6 @@
               "sqlite_fts": {
                 "type": "boolean"
               },
-              "litellm_gateways": {
-                "type": "boolean"
-              },
               "portkey": {
                 "type": "boolean"
               },

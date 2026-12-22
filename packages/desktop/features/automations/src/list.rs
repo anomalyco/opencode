@@ -113,6 +113,7 @@ fn pane_inner(s: &dyn AutomationsHost, ops: &dyn ListOps, p: &Pal, viewport: El,
             section = section.child(ops.done_toggle(p, open, count));
         } else if status != AutomationStatus::Active {
             let label = t!("automations.status.paused");
+            let count_text = opencode_i18n::integer(count as i64);
             section = section.child(
                 row()
                     .w_full()
@@ -121,10 +122,10 @@ fn pane_inner(s: &dyn AutomationsHost, ops: &dyn ListOps, p: &Pal, viewport: El,
                     .center_y()
                     .role("heading")
                     .level(2)
-                    .label(label)
+                    .label([label, ", ", count_text.as_str()].concat())
                     .gap(6.0)
-                    .child(text(label).font(GROUP_LABEL).color(p.muted))
-                    .child(text(opencode_i18n::integer(count as i64)).font(ROW_SUB).color(p.faint)),
+                    .child(text(label).font(GROUP_LABEL).color(p.muted).a11y_hidden())
+                    .child(text(count_text).font(ROW_SUB).color(p.faint).a11y_hidden()),
             );
         }
         if status != AutomationStatus::Active {
@@ -152,16 +153,18 @@ fn pane_inner(s: &dyn AutomationsHost, ops: &dyn ListOps, p: &Pal, viewport: El,
 
 fn done_toggle<H: AutomationsHost + 'static>(p: &Pal, open: bool, count: usize) -> El {
     let label = t!("automations.status.done");
+    let count_text = opencode_i18n::integer(count as i64);
     let triangle = icon(&ic::FILL_TRIANGLE_DOWN, 14.0)
         .color(p.icon_muted)
         .group_color(p.icon)
         .icon_rotation(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
         .motion(Spring::NONE)
-        .mirror_in_rtl();
+        .mirror_in_rtl()
+        .a11y_hidden();
     row()
         .key("auto-group-done-toggle")
         .role("button")
-        .label(label)
+        .label([label, ", ", count_text.as_str()].concat())
         .expanded(open)
         .w_full()
         .h(32.0)
@@ -175,8 +178,8 @@ fn done_toggle<H: AutomationsHost + 'static>(p: &Pal, open: bool, count: usize) 
             let st = s.automations_mut();
             st.show_done = !st.show_done;
         })
-        .child(text(label).font(GROUP_LABEL).color(p.muted).group_color(p.text))
-        .child(text(opencode_i18n::integer(count as i64)).font(ROW_SUB).color(p.faint))
+        .child(text(label).font(GROUP_LABEL).color(p.muted).group_color(p.text).a11y_hidden())
+        .child(text(count_text).font(ROW_SUB).color(p.faint).a11y_hidden())
         .child(triangle)
 }
 
@@ -233,7 +236,7 @@ fn list_row(p: &Pal, entry: &Entry, running: bool, selected: bool, ops: &dyn Lis
     let dot = row_dot(info);
     let icon_color = if selected { p.icon } else { p.icon_muted };
     let ring = if selected { p.layer3 } else { p.bg_base };
-    let mut glyph_box = row().size(16.0, 16.0).center().child(if running {
+    let mut glyph_box = row().size(16.0, 16.0).center().a11y_hidden().child(if running {
         rune_kit::Loader::new().size(14.0).build(&opencode_ui::palette::kit(p))
     } else {
         icon(action_icon(&info.action), 16.0).color(icon_color).group_color(p.icon)
@@ -258,6 +261,7 @@ fn list_row(p: &Pal, entry: &Entry, running: bool, selected: bool, ops: &dyn Lis
         .shrink()
         .min_w(0.0)
         .gap(4.0)
+        .a11y_hidden()
         .child(text(&entry.name).font(ROW_TITLE).color(name_ink).group_color(p.text).w_full().truncate().dir(Direction::Auto))
         .child(text(&entry.trigger).font(ROW_SUB).color(sub_ink).w_full().truncate().dir(Direction::Auto));
 
@@ -271,7 +275,7 @@ fn list_row(p: &Pal, entry: &Entry, running: bool, selected: bool, ops: &dyn Lis
     };
     // Omit `.key(...)`: `rune::memo` assigns the memo id (`entry.row_key` on one server, or
     // `auto-row-{entry.key}` across multiple servers) as the root element's key.
-    let item = row()
+    let mut item = row()
         .role("button")
         .label(label)
         .focus_selected(selected)
@@ -284,5 +288,8 @@ fn list_row(p: &Pal, entry: &Entry, running: bool, selected: bool, ops: &dyn Lis
         .hover_group()
         .fill(if selected { p.layer3 } else { Color::TRANSPARENT })
         .hover(if selected { Color::TRANSPARENT } else { p.layer1 });
+    if !entry.trigger.is_empty() {
+        item = item.description(&*entry.trigger);
+    }
     ops.wire_row(item, entry.key.clone(), selected).child(glyph_box).child(lines)
 }

@@ -1,13 +1,16 @@
 //! Lazy WebAssembly code-splitting boundary (`#[rune::split("workspace_markdown")]`) for
-//! `opencode-feature-files`' rendered Markdown viewer, block virtualizer, table planner,
-//! virtual cache, heading/find actions, and YAML frontmatter.
+//! `opencode-feature-files`' rendered Markdown viewer, block virtualizer, table planner, virtual
+//! cache, heading/find actions, tall table/fence virtualization, and YAML frontmatter.
 //!
 //! `opencode-feature-files` has no `build.rs` check-cfg for `rune_wasm_split`, so its
 //! `markdown::split_bridge` compiles under `target_arch = "wasm32"`. Unsplit `wasm32` builds
-//! install `MarkdownCoreOps` and hooks synchronously via [`install_eager`] before Frame 0; split
-//! `wasm32` builds fetch `MarkdownCoreOps` from `workspace_code` before resolving
-//! `workspace_markdown` (via [`HookSplitSpec`]) so `workspace_markdown` never coerces `App` to
-//! `dyn FilesHost` or pulls `workspace_code`-owned helpers into `shared.wasm`.
+//! install `MarkdownCoreOps`, `workspace_markdown` hooks, and tall table/fence hooks synchronously
+//! via [`install_eager`] before Frame 0. Split `wasm32` builds poll `MarkdownCoreOps` from
+//! `workspace_code` and `workspace_markdown` concurrently (installing `MarkdownCoreOps` before
+//! returning `HookModule`) so `workspace_markdown` never coerces `App` to `dyn FilesHost` or pulls
+//! `workspace_code`-owned helpers into `shared.wasm`, and install tall table/fence hooks right
+//! after `install_for` (which populates `TallHostOps`) inside `install_hooks` with `0` separate
+//! chunk, slot, or wake key.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -18,6 +21,10 @@
 pub(super) fn install_eager() {
     opencode_feature_files::markdown::split_bridge::install_core_for::<crate::App>();
     opencode_feature_files::markdown::split_bridge::install_for::<crate::App>();
+    let _deferred = opencode_feature_files::markdown::split_bridge::install_tall();
+    let _waiting = opencode_feature_files::markdown::split_bridge::install_markdown_find(
+        rune_kit::markdown::find_with,
+    );
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -25,14 +32,18 @@ pub(super) use imp::{on_close, setup_waker};
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod imp {
-    use opencode_feature_files::markdown::split_bridge::{self, LoadState};
+    use std::future::poll_fn;
+    use std::pin::pin;
+    use std::task::Poll;
+
+    use opencode_feature_files::markdown::split_bridge::{self, LoadState, MarkdownCoreOps};
     use opencode_kernel::Slot;
     use rune::{Tx, WakeKey, Waker};
 
     use crate::App;
     use crate::surfaces::split::hook_driver::{
-        HookFuture, HookMode, HookSplitDriver, HookSplitLocal, HookSplitSpec, StaleToast,
-        invalidate_instant, reload_or_toast,
+        HookFuture, HookMode, HookModule, HookSplitDriver, HookSplitLocal, HookSplitSpec,
+        StaleToast, invalidate_instant, reload_or_toast,
     };
 
     /// Unique even ASCII `WakeKey` (`b"ws_md_sp"`, LSB `0`).
@@ -74,7 +85,8 @@ mod imp {
 
     fn install_hooks(s: &mut App, tx: &mut Tx) {
         split_bridge::install_for::<App>();
-        let deferred = split_bridge::take_deferred();
+        let tall_deferred = split_bridge::install_tall();
+        let deferred = split_bridge::take_deferred() || tall_deferred;
         if s.kernel.slots.try_untracked(&crate::files::FILES).is_some() {
             split_bridge::replay_pending_host(s, tx);
             if deferred {
@@ -110,10 +122,41 @@ mod imp {
 
     fn load_boxed() -> HookFuture {
         Box::pin(async {
-            if !split_bridge::has_core_ops() {
-                split_bridge::install_core_ops(loader::load_markdown_core_ops().await?);
+            if split_bridge::has_core_ops() {
+                return loader::load_workspace_markdown_module().await;
             }
-            loader::load_workspace_markdown_module().await
+            let mut core_fut = pin!(loader::load_markdown_core_ops());
+            let mut module_fut = pin!(loader::load_workspace_markdown_module());
+            let mut core_out: Option<MarkdownCoreOps> = None;
+            let mut module_out: Option<HookModule> = None;
+            let (ops, module) = poll_fn(|cx| {
+                if core_out.is_none() {
+                    match core_fut.as_mut().poll(cx) {
+                        Poll::Ready(Ok(ops)) => core_out = Some(ops),
+                        Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+                        Poll::Pending => {}
+                    }
+                }
+                if module_out.is_none() {
+                    match module_fut.as_mut().poll(cx) {
+                        Poll::Ready(Ok(module)) => module_out = Some(module),
+                        Poll::Ready(Err(err)) => {
+                            if let Some(ops) = core_out {
+                                split_bridge::install_core_ops(ops);
+                            }
+                            return Poll::Ready(Err(err));
+                        }
+                        Poll::Pending => {}
+                    }
+                }
+                match (core_out, module_out) {
+                    (Some(ops), Some(module)) => Poll::Ready(Ok((ops, module))),
+                    _ => Poll::Pending,
+                }
+            })
+            .await?;
+            split_bridge::install_core_ops(ops);
+            Ok(module)
         })
     }
 

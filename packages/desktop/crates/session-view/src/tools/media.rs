@@ -13,7 +13,30 @@
 
 mod wire;
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(super) use wire::{cache_bytes, rest_trim};
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(super) fn cache_bytes() -> usize {
+    crate::diagram::DetailsSplitBridge::media_tool_cache_bytes()
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(super) fn rest_trim(full_rest: bool) {
+    crate::diagram::DetailsSplitBridge::media_tool_rest_trim(full_rest);
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn cache_bytes_impl() -> usize {
+    wire::cache_bytes()
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn rest_trim_impl(full_rest: bool) {
+    wire::rest_trim(full_rest);
+}
 
 use std::collections::HashMap;
 
@@ -69,6 +92,7 @@ pub fn saved_tool_paths(part: &ToolPart) -> Vec<String> {
 
 /// Whether completed media call `name` hands its own saved outputs to the unified gallery under
 /// its tool row, so the sibling `ToolPart.files` strip doesn't render the same asset twice.
+#[inline]
 pub fn own_media(name: &str, status: &ToolStatus, payload: &ToolPayload) -> bool {
     let Some(kind) = media_tool(name) else {
         return false;
@@ -76,6 +100,14 @@ pub fn own_media(name: &str, status: &ToolStatus, payload: &ToolPayload) -> bool
     if *status != ToolStatus::Completed {
         return false;
     }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { !wire::media_meta(kind, payload).saved_paths.is_empty() }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::diagram::DetailsSplitBridge::media_tool_own_media(kind, payload) }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn own_media_impl(kind: MediaTag, payload: &ToolPayload) -> bool {
     !wire::media_meta(kind, payload).saved_paths.is_empty()
 }
 
@@ -94,7 +126,7 @@ mod ops {
     use rune::{El, Tx};
     use rune_knobs::Knobs;
 
-    use super::super::lists::{generic, loaded_item};
+    use super::super::lists::loaded_item;
     use super::super::{Call, Ctx, Display, Press, Trigger, still, trigger};
     use super::ToolGalleryArgs;
     use crate::TimelineHost;
@@ -105,7 +137,6 @@ mod ops {
         fn transcript_media(&self) -> bool;
         fn knobs(&self) -> &Knobs;
         fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
-        fn generic(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) -> El;
         fn display_of(&self, cx: Ctx<'_>, c: &Call<'_>, opens: bool) -> Display;
         fn trigger_still(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>, d: Display, t: Trigger) -> El;
         fn genui_width(&self) -> f32;
@@ -133,7 +164,6 @@ mod ops {
             let _ = <S as TimelineHost>::with_transcript(self, session, f);
         }
 
-        fn generic(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) -> El { generic(self, p, cx, c) }
         fn display_of(&self, cx: Ctx<'_>, c: &Call<'_>, opens: bool) -> Display { Display::of(self, cx, c, opens) }
         fn trigger_still(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>, d: Display, t: Trigger) -> El {
             still(trigger(self, p, cx, c, d, t, Press::None, None))
@@ -158,13 +188,25 @@ mod ops {
 /// progress arrives and again when the job leaves the running set.
 #[inline]
 pub fn job_stamp<S: TimelineHost>(s: &S, name: &str, payload: &ToolPayload) -> Option<u64> {
-    job_stamp_inner(s, name, payload)
+    let kind = media_tool(name)?;
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { job_stamp_inner(s, kind, payload) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::diagram::DetailsSplitBridge::media_tool_job_stamp(s, kind, payload) }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn job_stamp_impl<S: TimelineHost>(
+    s: &S,
+    kind: MediaTag,
+    payload: &ToolPayload,
+) -> Option<u64> {
+    job_stamp_inner(s, kind, payload)
 }
 
 #[inline(never)]
-fn job_stamp_inner(s: &dyn ops::MediaToolOps, name: &str, payload: &ToolPayload) -> Option<u64> {
+fn job_stamp_inner(s: &dyn ops::MediaToolOps, kind: MediaTag, payload: &ToolPayload) -> Option<u64> {
     use std::hash::{Hash, Hasher};
-    let kind = media_tool(name)?;
     let meta = wire::media_meta(kind, payload);
     let id = meta.job_id.as_deref()?;
     let mut h = std::hash::DefaultHasher::new();
@@ -194,14 +236,27 @@ fn live_job(s: &dyn ops::MediaToolOps, meta: &wire::MediaMeta) -> Option<JobInfo
 /// once completed).
 #[inline]
 pub fn shows_body<S: TimelineHost>(s: &S, cx: Ctx, c: &Call) -> bool {
-    shows_body_inner(s, cx, c)
-}
-
-#[inline(never)]
-fn shows_body_inner(s: &dyn ops::MediaToolOps, cx: Ctx, c: &Call) -> bool {
     let Some(kind) = media_tool(c.name) else {
         return false;
     };
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { shows_body_inner(s, cx, c, kind) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::diagram::DetailsSplitBridge::media_tool_shows_body(s, cx, c, kind) }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn shows_body_impl<S: TimelineHost>(
+    s: &S,
+    cx: Ctx<'_>,
+    c: &Call<'_>,
+    kind: MediaTag,
+) -> bool {
+    shows_body_inner(s, cx, c, kind)
+}
+
+#[inline(never)]
+fn shows_body_inner(s: &dyn ops::MediaToolOps, cx: Ctx, c: &Call, kind: MediaTag) -> bool {
     if busy(c.status, cx.live) {
         return true;
     }
@@ -342,10 +397,13 @@ fn filtered_paths(
 }
 
 #[inline(never)]
-fn tool_inner(s: &dyn ops::MediaToolOps, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) -> El {
-    let Some(kind) = media_tool(c.name) else {
-        return s.generic(p, cx, c);
-    };
+fn tool_inner(
+    s: &dyn ops::MediaToolOps,
+    p: &Pal,
+    cx: Ctx<'_>,
+    c: &Call<'_>,
+    kind: MediaTag,
+) -> El {
     let title = match kind {
         MediaTag::Image => opencode_i18n::t!("rune.mediaTool.image"),
         MediaTag::Video => opencode_i18n::t!("rune.mediaTool.video"),
@@ -373,7 +431,27 @@ fn tool_inner(s: &dyn ops::MediaToolOps, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) -> 
 /// running or the unified gallery handoff once completed.
 #[inline]
 pub fn tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
-    tool_inner(s, p, cx, c)
+    let Some(kind) = media_tool(c.name) else {
+        return super::lists::generic(s, p, cx, c);
+    };
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { tool_inner(s, p, cx, c, kind) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        crate::diagram::DetailsSplitBridge::media_tool_view(s, p, cx, c, kind)
+            .unwrap_or_else(|| super::lists::generic(s, p, cx, c))
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn tool_impl<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    cx: Ctx<'_>,
+    c: &Call<'_>,
+    kind: MediaTag,
+) -> El {
+    tool_inner(s, p, cx, c, kind)
 }
 
 #[inline(never)]

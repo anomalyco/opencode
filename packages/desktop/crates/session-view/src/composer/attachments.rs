@@ -60,6 +60,7 @@ pub fn name_of(path: &Path) -> String {
 }
 
 /// Reads up to 4 KB from `path` for MIME sniffing.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn head(path: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let mut buf = Vec::with_capacity(4096);
@@ -70,6 +71,7 @@ pub fn head(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// Loads a native media file small enough to travel inline.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn from_path(path: &Path) -> Result<Attachment, String> {
     let name = name_of(path);
     let mime = native_mime(path).ok_or_else(|| format!("{name} doesn't go inline"))?;

@@ -2,7 +2,7 @@
 //! per-root viewed-report retry state (`shell/notifications/machine.ts`), retry-wake deduplication,
 //! and bounded `.viewed`-only version-bump tracking.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 use opencode_kit::servers::ServerKey;
 
@@ -377,7 +377,7 @@ impl ReportStore {
 /// every other `sessions` mutation or server checkout swap.
 #[derive(Default)]
 pub struct ViewedBumps {
-    entries: VecDeque<(u64, u64, u64)>,
+    entries: Vec<(u64, u64, u64)>,
 }
 
 pub enum ViewedVersionLookup {
@@ -388,7 +388,7 @@ pub enum ViewedVersionLookup {
 
 impl ViewedBumps {
     pub const fn new() -> Self {
-        Self { entries: VecDeque::new() }
+        Self { entries: Vec::new() }
     }
 
     pub fn record(&mut self, id: u64, before: u64, after: u64) {
@@ -399,16 +399,16 @@ impl ViewedBumps {
         if let Some(pos) = self.entries.iter().position(|(cid, _, _)| *cid == id) {
             let (_, last_ver, bumps) = &mut self.entries[pos];
             if before < *last_ver {
-                self.entries.swap_remove_back(pos);
+                self.entries.swap_remove(pos);
             } else {
                 *last_ver = after;
                 *bumps = bumps.wrapping_add(delta);
             }
         } else {
             if self.entries.len() >= MAX_VIEWED_BUMP_CELLS {
-                self.entries.pop_front();
+                self.entries.remove(0);
             }
-            self.entries.push_back((id, after, delta));
+            self.entries.push((id, after, delta));
         }
     }
 
@@ -425,7 +425,9 @@ impl ViewedBumps {
     }
 
     pub fn drop_stale(&mut self, pos: usize) {
-        self.entries.swap_remove_back(pos);
+        if pos < self.entries.len() {
+            self.entries.swap_remove(pos);
+        }
     }
 
     /// Approximate heap bytes retained by the bump ring.

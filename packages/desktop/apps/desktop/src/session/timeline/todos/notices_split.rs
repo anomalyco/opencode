@@ -1,4 +1,4 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("turn_notices")]`) for
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("composer_guards", symbol = "turn_notices")]`) for
 //! `session_view::{compaction, turn_errors}` cards and dividers.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
@@ -56,7 +56,7 @@ mod loader {
     use super::install_hooks;
     use crate::surfaces::split::hook_driver::HookModule;
 
-    #[rune::split("turn_notices")]
+    #[rune::split("composer_guards", symbol = "turn_notices")]
     pub(super) async fn load_turn_notices_module() -> HookModule { HookModule(install_hooks) }
 }
 

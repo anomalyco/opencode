@@ -1,6 +1,10 @@
 //! Safe function-pointer hook table, `automations`-owned [`InspectorCoreOps`] vtable, load-state
 //! tracking, and unloaded fallbacks for the lazy `automations_inspector` WebAssembly chunk
-//! (`detail`, `delete_dialog`, and `source::mutate`).
+//! (`detail` and `delete_dialog`).
+//!
+//! `source::mutate` execution belongs to the parent `automations` chunk; [`InspectorCoreOps`]
+//! keeps `mutate` (dispatched via `run_mutate`) so `automations_inspector` can invoke it without
+//! pulling `source::mutate` into `shared.wasm`.
 //!
 //! Compiled strictly under `target_arch = "wasm32"` because `opencode-feature-automations` has no
 //! `build.rs` check-cfg for split web builds. Native builds bypass this module completely.
@@ -12,55 +16,43 @@
 #![forbid(unsafe_code)]
 
 use std::any::Any;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
 
 use opencode_i18n::t;
-use opencode_kit::async_task::BoxFuture;
-use opencode_kit::client::Server;
 use opencode_kit::model::{AutomationAction, AutomationInfo};
 use opencode_kit::servers::ServerKey;
 use opencode_ui::dialog::TITLE;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::{BODY, DialogKind, DialogSize, Fit, button, dialog_card, dialog_window, sized_modal};
-use rune::{Color, Cx, Direction, El, Icon, TextStyle, Tracked, Tx, Waker, col, row, spacer, text};
-use rune_kit::{ButtonVariant, ControlSize, Kit, Loader};
+use rune::{Color, Cx, Direction, El, Icon, TextStyle, Tracked, Tx, col, row, spacer, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Loader};
 
+use crate::detail::EntryAction;
 pub use crate::edit::split_bridge::LoadState;
 use crate::parts::Section;
-use crate::source::{BgResult, Entry, MutatePhase, Operation, ProbeToken};
+use crate::source::{Entry, Operation};
 use crate::{AutomationsHost, delete_modal_open};
-
-struct PendingMutate {
-    key: String,
-    server: ServerKey,
-    id: String,
-    op: Operation,
-    fixture_mode: bool,
-    token: Option<ProbeToken>,
-}
 
 type InspectorHook = fn(&dyn Any, &Pal, &Rc<Entry>, bool, f32) -> El;
 type DeleteDialogHook = fn(&dyn Any, &Pal, &dyn Any) -> Vec<El>;
-type MutateHook = fn(&mut dyn AutomationsHost, &Entry, Operation, &mut Tx);
 type ReloadHook = fn(&mut dyn Any);
 type CancelDeleteHook = fn(&mut dyn Any, &mut Tx);
-type CaptureOriginHook = fn(&dyn Any);
+type MutateFn = fn(&mut dyn AutomationsHost, &Entry, Operation, &mut Tx);
 type FindEntryFn = fn(&dyn AutomationsHost, &str, &ServerKey, &str) -> Option<Rc<Entry>>;
-type SpawnBgFn = fn(&str, Arc<Mutex<Vec<BgResult>>>, Arc<AtomicBool>, Option<Waker>, BoxFuture<'static, BgResult>) -> bool;
-type WithServerRowsMutFn = fn(&mut dyn AutomationsHost, &ServerKey, &mut dyn FnMut(&mut Vec<AutomationInfo>)) -> bool;
+type EntryActionFn = fn(&mut dyn AutomationsHost, &Entry, EntryAction, &mut Tx);
+type WireEntryButtonFn = fn(Button, &Rc<Entry>, EntryAction, EntryActionFn) -> Button;
+type AskDeleteFn = fn(&mut dyn AutomationsHost, String, ServerKey, String, String);
+type ConfirmDeleteFn = fn(&mut dyn AutomationsHost, &str, &ServerKey, &str, &mut Tx);
 
 /// `Copy` table of `automations`-owned helpers and host coercions installed once `automations`
 /// loads, so `automations_inspector` keeps zero direct edges to shared `parts`, `format`, `list`,
-/// `source::entries`, `source::spawn_bg`, `BTreeMap<ServerKey, ServerState>`, `edit`, or
-/// `<H as AutomationsHost>` vtables.
+/// `source::entries`, `source::mutate`, `BTreeMap<ServerKey, ServerState>`, `edit`, `DeleteModal`
+/// or `Rc<Entry>` drop glue, or `<H as AutomationsHost>` vtables.
 #[derive(Clone, Copy)]
 pub struct InspectorCoreOps {
     as_host: fn(&dyn Any) -> Option<&dyn AutomationsHost>,
     as_host_mut: fn(&mut dyn Any) -> Option<&mut dyn AutomationsHost>,
-    replay_pending: fn(&mut dyn Any, &mut Tx) -> bool,
     find_entry: FindEntryFn,
     is_running: fn(&dyn AutomationsHost, &Entry) -> bool,
     action_icon: fn(&AutomationAction) -> &'static Icon,
@@ -76,16 +68,16 @@ pub struct InspectorCoreOps {
     relative_time: fn(i64, i64) -> String,
     edit_open: fn(&mut dyn AutomationsHost, &Entry),
     cancel_delete: fn(&mut dyn AutomationsHost, &mut Tx) -> bool,
-    server_endpoint: fn(&dyn AutomationsHost, &ServerKey) -> Option<(Server, ProbeToken)>,
-    spawn_bg: SpawnBgFn,
-    with_server_rows_mut: WithServerRowsMutFn,
+    wire_entry_button: WireEntryButtonFn,
+    ask_delete: AskDeleteFn,
+    confirm_delete: ConfirmDeleteFn,
+    mutate: MutateFn,
 }
 
 #[derive(Clone, Copy)]
 struct InspectorHooks {
     inspector: InspectorHook,
     delete_dialog: DeleteDialogHook,
-    mutate: MutateHook,
 }
 
 thread_local! {
@@ -96,19 +88,16 @@ thread_local! {
     static HOST_WAKE: Cell<Option<fn()>> = const { Cell::new(None) };
     static HOST_RELOAD: Cell<Option<ReloadHook>> = const { Cell::new(None) };
     static HOST_CANCEL_DELETE: Cell<Option<CancelDeleteHook>> = const { Cell::new(None) };
-    static HOST_CAPTURE_ORIGIN: Cell<Option<CaptureOriginHook>> = const { Cell::new(None) };
     static LOAD_REQ: Cell<bool> = const { Cell::new(false) };
     static RETRY_REQ: Cell<bool> = const { Cell::new(false) };
     static NEEDS_RESET: Cell<bool> = const { Cell::new(false) };
     static INSPECTOR_DEMAND: Cell<bool> = const { Cell::new(false) };
     static DELETE_DEMAND: Cell<bool> = const { Cell::new(false) };
-    static PENDING_MUTATE: RefCell<Option<PendingMutate>> = const { RefCell::new(None) };
 }
 
 fn touch_ready() { READY.with(|r| Tracked::touch(r)); }
 fn subscribe_ready() { READY.with(|r| Tracked::token(r).record()); }
 fn wake_host() { if let Some(wake) = HOST_WAKE.get() { wake(); } }
-fn capture_origin(host: &dyn Any) { if let Some(capture) = HOST_CAPTURE_ORIGIN.get() { capture(host); } }
 
 fn arm_retry() -> bool {
     if !matches!(STATE.get(), LoadState::Failed { stale: false }) { return false; }
@@ -119,15 +108,6 @@ fn arm_retry() -> bool {
 
 fn request_load_idle() {
     if STATE.get() == LoadState::Idle && !LOAD_REQ.replace(true) { wake_host(); }
-}
-
-fn request_load_or_retry() {
-    let should_wake = match STATE.get() {
-        LoadState::Idle => !LOAD_REQ.replace(true),
-        LoadState::Failed { stale: false } => arm_retry(),
-        LoadState::Loading | LoadState::Failed { stale: true } | LoadState::Ready => false,
-    };
-    if should_wake { wake_host(); }
 }
 
 fn clear_and_maybe_reset(notify: bool) {
@@ -172,21 +152,25 @@ pub(crate) fn instant_zone_tooltip(at_ms: i64, tz: &str) -> (String, Option<Stri
 pub(crate) fn relative_time(at_ms: i64, now_ms: i64) -> String { match CORE_OPS.get() { Some(c) => (c.relative_time)(at_ms, now_ms), None => String::new() } }
 pub(crate) fn edit_open(s: &mut dyn AutomationsHost, entry: &Entry) { if let Some(c) = CORE_OPS.get() { (c.edit_open)(s, entry); } }
 pub(crate) fn cancel_delete(s: &mut dyn AutomationsHost, tx: &mut Tx) -> bool { match CORE_OPS.get() { Some(c) => (c.cancel_delete)(s, tx), None => false } }
-pub(crate) fn server_endpoint(s: &dyn AutomationsHost, server: &ServerKey) -> Option<(Server, ProbeToken)> { match CORE_OPS.get() { Some(c) => (c.server_endpoint)(s, server), None => None } }
-pub(crate) fn spawn_bg(name: &str, results: Arc<Mutex<Vec<BgResult>>>, has_results: Arc<AtomicBool>, waker: Option<Waker>, run: BoxFuture<'static, BgResult>) -> bool {
-    match CORE_OPS.get() { Some(c) => (c.spawn_bg)(name, results, has_results, waker, run), None => false }
+pub(crate) fn wire_entry_button(btn: Button, target: &Rc<Entry>, action: EntryAction, run: EntryActionFn) -> Button {
+    match CORE_OPS.get() { Some(c) => (c.wire_entry_button)(btn, target, action, run), None => btn }
 }
-pub(crate) fn with_server_rows_mut(s: &mut dyn AutomationsHost, server: &ServerKey, mut f: impl FnMut(&mut Vec<AutomationInfo>)) -> bool {
-    match CORE_OPS.get() { Some(c) => (c.with_server_rows_mut)(s, server, &mut f), None => false }
+pub(crate) fn ask_delete(s: &mut dyn AutomationsHost, key: String, server: ServerKey, id: String, name: String) {
+    if let Some(c) = CORE_OPS.get() { (c.ask_delete)(s, key, server, id, name); }
+}
+pub(crate) fn confirm_delete(s: &mut dyn AutomationsHost, key: &str, server: &ServerKey, id: &str, tx: &mut Tx) {
+    if let Some(c) = CORE_OPS.get() { (c.confirm_delete)(s, key, server, id, tx); }
+}
+pub(crate) fn run_mutate(s: &mut dyn AutomationsHost, entry: &Entry, op: Operation, tx: &mut Tx) {
+    if let Some(c) = CORE_OPS.get() { (c.mutate)(s, entry, op, tx); }
 }
 
-/// Registers host callbacks used to schedule chunk loads, reload after a stale build, reset after
-/// dismissing a pending delete modal, and capture `ActionOrigin` before queuing a load.
-pub fn register_host(wake: fn(), reload: ReloadHook, cancel_delete: CancelDeleteHook, capture_origin: CaptureOriginHook) {
+/// Registers host callbacks used to schedule chunk loads, reload after a stale build, and reset
+/// after dismissing a pending delete modal.
+pub fn register_host(wake: fn(), reload: ReloadHook, cancel_delete: CancelDeleteHook) {
     HOST_WAKE.set(Some(wake));
     HOST_RELOAD.set(Some(reload));
     HOST_CANCEL_DELETE.set(Some(cancel_delete));
-    HOST_CAPTURE_ORIGIN.set(Some(capture_origin));
 }
 
 /// Updates the mirrored loader phase and invalidates subscribed views on change.
@@ -199,33 +183,21 @@ pub fn set_state(next: LoadState) {
 
 pub fn load_state() -> LoadState { STATE.get() }
 pub fn is_ready() -> bool { HOOKS.get().is_some() }
-pub fn has_pending_mutate() -> bool { PENDING_MUTATE.with(|cell| cell.borrow().is_some()) }
-pub fn has_demand() -> bool { INSPECTOR_DEMAND.get() || DELETE_DEMAND.get() || has_pending_mutate() }
+pub fn has_demand() -> bool { INSPECTOR_DEMAND.get() || DELETE_DEMAND.get() }
 pub fn has_request() -> bool { LOAD_REQ.get() || RETRY_REQ.get() }
 pub fn needs_reset() -> bool { NEEDS_RESET.get() }
 pub fn take_requests() -> (bool, bool) { (LOAD_REQ.replace(false), RETRY_REQ.replace(false)) }
 pub fn take_driver_reset() -> bool { NEEDS_RESET.replace(false) }
 pub fn needs_poll() -> bool { !is_ready() && (has_demand() || has_request() || needs_reset() || STATE.get() == LoadState::Loading) }
-pub fn clear_pending_mutate() -> bool { PENDING_MUTATE.with(|cell| cell.borrow_mut().take().is_some()) }
 pub fn reset_on_close() { cancel_pending(); }
 
-/// Cancels all pending inspector/delete/mutation demand and resets non-terminal loader state
+/// Cancels all pending inspector/delete demand and resets non-terminal loader state
 /// (preserving `Ready` and stale-build state). Returns `true` when active demand was cleared.
 pub fn cancel_pending() -> bool {
     let had_inspector = INSPECTOR_DEMAND.replace(false);
     let had_delete = DELETE_DEMAND.replace(false);
-    let had_mutate = clear_pending_mutate();
     clear_and_maybe_reset(true);
-    had_inspector || had_delete || had_mutate
-}
-
-/// Cancels a buffered mutation whose target server satisfies `matches_server`.
-pub fn cancel_mutate_for_server(matches_server: impl FnOnce(&ServerKey) -> bool) -> bool {
-    let matched = PENDING_MUTATE.with(|cell| cell.borrow().as_ref().is_some_and(|pending| matches_server(&pending.server)));
-    if !matched { return false; }
-    PENDING_MUTATE.with(|cell| *cell.borrow_mut() = None);
-    if !has_demand() { clear_and_maybe_reset(true); }
-    true
+    had_inspector || had_delete
 }
 
 /// Installs the live `InspectorHooks` table (idempotent) for host `H` without binding `AutomationsHost`.
@@ -238,38 +210,6 @@ pub fn install_for<H: 'static>() {
     RETRY_REQ.set(false);
     NEEDS_RESET.set(false);
     set_state(LoadState::Ready);
-}
-
-fn replay_pending_with(s: &mut dyn AutomationsHost, find_entry: FindEntryFn, tx: &mut Tx) -> bool {
-    let Some(pending) = PENDING_MUTATE.with(|cell| cell.borrow_mut().take()) else { return false; };
-    let Some(hooks) = HOOKS.get() else { return false; };
-    let valid_endpoint = {
-        let st = s.automations_untracked();
-        if st.fixture_mode != pending.fixture_mode || !matches!(st.mutate, MutatePhase::Idle) {
-            false
-        } else if pending.fixture_mode {
-            true
-        } else {
-            match &pending.token {
-                Some(tok) => server_endpoint(s, &pending.server).is_some_and(|(_, cur)| cur == *tok),
-                None => false,
-            }
-        }
-    };
-    if !valid_endpoint { return false; }
-    let Some(entry) = find_entry(s, &pending.key, &pending.server, &pending.id) else { return false; };
-    (hooks.mutate)(s, &entry, pending.op, tx);
-    true
-}
-
-/// Type-erased replay of any buffered mutation so `automations_inspector` never unsizes `App` to
-/// `&mut dyn AutomationsHost` or references `source::entries` directly.
-pub fn replay_pending_host(host: &mut dyn Any, tx: &mut Tx) -> bool {
-    let Some(core) = CORE_OPS.get() else {
-        clear_pending_mutate();
-        return false;
-    };
-    (core.replay_pending)(host, tx)
 }
 
 #[inline]
@@ -298,7 +238,7 @@ pub(crate) fn inspector<H: AutomationsHost + 'static>(s: &H, p: &Pal, entry: &Rc
         note_inspector_hidden();
         return fallback_inspector::<H>(p, STATE.get());
     }
-    if !INSPECTOR_DEMAND.replace(true) && STATE.get() == LoadState::Idle { capture_origin(s); }
+    INSPECTOR_DEMAND.set(true);
     request_load_idle();
     fallback_inspector::<H>(p, STATE.get())
 }
@@ -310,39 +250,9 @@ pub(crate) fn delete_dialog_view<H: AutomationsHost + 'static>(s: &H, p: &Pal, c
         clear_delete_demand(false);
         return Vec::new();
     }
-    if !DELETE_DEMAND.replace(true) && STATE.get() == LoadState::Idle { capture_origin(s); }
+    DELETE_DEMAND.set(true);
     request_load_idle();
     fallback_delete_modal(s, p, cx, STATE.get())
-}
-
-pub(crate) fn mutate(s: &mut dyn AutomationsHost, entry: &Entry, op: Operation, tx: &mut Tx) {
-    if let Some(hooks) = HOOKS.get() { (hooks.mutate)(s, entry, op, tx); return; }
-    if matches!(STATE.get(), LoadState::Failed { stale: true }) { return; }
-    let (idle, fixture_mode) = {
-        let st = s.automations_untracked();
-        (matches!(st.mutate, MutatePhase::Idle), st.fixture_mode)
-    };
-    if !idle || has_pending_mutate() { return; }
-    let token = if fixture_mode {
-        None
-    } else {
-        let Some((_, tok)) = server_endpoint(s, &entry.server) else { return; };
-        Some(tok)
-    };
-    PENDING_MUTATE.with(|cell| {
-        *cell.borrow_mut() = Some(PendingMutate {
-            key: entry.key.clone(),
-            server: entry.server.clone(),
-            id: entry.row.id.clone(),
-            op,
-            fixture_mode,
-            token,
-        });
-    });
-    request_load_or_retry();
-    touch_ready();
-    s.touch_automations();
-    tx.instant();
 }
 
 fn dismiss_delete_from_view<H: AutomationsHost + 'static>(s: &mut H, tx: &mut Tx) {
@@ -356,7 +266,6 @@ fn retry_or_reload(stale: bool, host: &mut dyn Any) {
         if let Some(reload) = HOST_RELOAD.get() { reload(host); }
         return;
     }
-    capture_origin(host);
     if arm_retry() { wake_host(); }
 }
 
@@ -439,15 +348,15 @@ mod core_cold {
     use std::any::Any;
     use std::rc::Rc;
 
-    use opencode_kit::client::Server;
-    use opencode_kit::model::AutomationInfo;
     use opencode_kit::servers::ServerKey;
     use opencode_ui::palette::Pal;
     use rune::{El, TextStyle, Tx};
+    use rune_kit::Button;
 
-    use super::InspectorCoreOps;
+    use super::{EntryActionFn, InspectorCoreOps};
+    use crate::detail::EntryAction;
     use crate::parts::{self, Section};
-    use crate::source::{self, Entry, ProbeToken};
+    use crate::source::{self, Entry};
     use crate::{AutomationsHost, edit, format, list};
 
     fn as_host_impl<H: AutomationsHost + 'static>(host: &dyn Any) -> Option<&dyn AutomationsHost> {
@@ -459,10 +368,6 @@ mod core_cold {
     fn find_entry_impl(s: &dyn AutomationsHost, key: &str, server: &ServerKey, id: &str) -> Option<Rc<Entry>> {
         source::entries(s).iter().find(|e| e.key == key && e.server == *server && e.row.id == id).map(Rc::clone)
     }
-    fn replay_pending_any<H: AutomationsHost + 'static>(host: &mut dyn Any, tx: &mut Tx) -> bool {
-        let Some(s) = host.downcast_mut::<H>() else { super::clear_pending_mutate(); return false; };
-        super::replay_pending_with(s, find_entry_impl, tx)
-    }
     fn entry_action_body_impl(entry: &Entry) -> Rc<str> { entry.action_body() }
     fn session_link_impl<H: AutomationsHost + 'static>(p: &Pal, key: &str, server: ServerKey, id: &str, title: String, font: TextStyle) -> El {
         parts::session_link::<H>(p, key, server, id, title, font)
@@ -473,20 +378,15 @@ mod core_cold {
     fn render_section_impl<H: AutomationsHost + 'static>(section: Section, host: &dyn Any, p: &Pal, id: &str) -> El {
         match host.downcast_ref::<H>() { Some(s) => section.render(s, p, id), None => rune::el() }
     }
-    fn server_endpoint_impl(s: &dyn AutomationsHost, server: &ServerKey) -> Option<(Server, ProbeToken)> {
-        s.automations_untracked().servers.get(server).and_then(|v| v.server.clone().map(|srv| (srv, v.endpoint_token.clone())))
-    }
-    fn with_server_rows_mut_impl(s: &mut dyn AutomationsHost, server: &ServerKey, f: &mut dyn FnMut(&mut Vec<AutomationInfo>)) -> bool {
-        let Some(srv) = s.automations_mut().servers.get_mut(server) else { return false; };
-        f(&mut srv.rows);
-        true
+    fn wire_entry_button_impl<H: AutomationsHost + 'static>(btn: Button, target: &Rc<Entry>, action: EntryAction, run: EntryActionFn) -> Button {
+        let target = Rc::clone(target);
+        btn.on_press(move |s: &mut H, tx: &mut Tx| run(s, &target, action, tx))
     }
 
     pub(super) fn build<H: AutomationsHost + 'static>() -> InspectorCoreOps {
         InspectorCoreOps {
             as_host: as_host_impl::<H>,
             as_host_mut: as_host_mut_impl::<H>,
-            replay_pending: replay_pending_any::<H>,
             find_entry: find_entry_impl,
             is_running: source::is_running,
             action_icon: list::action_icon,
@@ -502,9 +402,10 @@ mod core_cold {
             relative_time: format::relative_time,
             edit_open: edit::open,
             cancel_delete: crate::cancel_delete,
-            server_endpoint: server_endpoint_impl,
-            spawn_bg: source::spawn_bg,
-            with_server_rows_mut: with_server_rows_mut_impl,
+            wire_entry_button: wire_entry_button_impl::<H>,
+            ask_delete: crate::ask_delete,
+            confirm_delete: crate::confirm_delete,
+            mutate: source::mutate,
         }
     }
 }
@@ -518,11 +419,11 @@ mod cold {
     use std::rc::Rc;
 
     use opencode_ui::palette::Pal;
-    use rune::{Cx, El, Tx};
+    use rune::{Cx, El};
 
     use super::InspectorHooks;
-    use crate::source::{self, Entry, Operation};
-    use crate::{AutomationsHost, delete_dialog, detail};
+    use crate::source::Entry;
+    use crate::{delete_dialog, detail};
 
     fn inspector_hook<H: 'static>(host: &dyn Any, p: &Pal, entry: &Rc<Entry>, multi_project: bool, width: f32) -> El {
         detail::inspector_any::<H>(host, p, entry, multi_project, width)
@@ -531,11 +432,8 @@ mod cold {
         let Some(cx) = cx.downcast_ref::<Cx<H>>() else { return Vec::new(); };
         delete_dialog::view_any::<H>(host, p, cx)
     }
-    fn mutate_hook(s: &mut dyn AutomationsHost, entry: &Entry, op: Operation, tx: &mut Tx) {
-        source::mutate_impl(s, entry, op, tx);
-    }
 
     pub(super) fn build<H: 'static>() -> InspectorHooks {
-        InspectorHooks { inspector: inspector_hook::<H>, delete_dialog: delete_dialog_hook::<H>, mutate: mutate_hook }
+        InspectorHooks { inspector: inspector_hook::<H>, delete_dialog: delete_dialog_hook::<H> }
     }
 }

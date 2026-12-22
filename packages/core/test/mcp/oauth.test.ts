@@ -309,6 +309,26 @@ const signIns: ReadonlyArray<{
       }),
   },
   {
+    // An empty error_description must not hide the error itself.
+    name: "reports the error when error_description is empty",
+    run: (server) =>
+      Effect.gen(function* () {
+        const denial = (back: URL) => {
+          back.searchParams.delete("code")
+          back.searchParams.set("error", "access_denied")
+          back.searchParams.set("error_description", "")
+          return back
+        }
+        const loopback = yield* signIn(server.url, { client_id: "client" })
+        const response = yield* Effect.promise(() => fetch(denial(loopback.redirect())))
+        expect(yield* Effect.promise(() => response.text())).toContain("Authorization cancelled")
+        expect((yield* Effect.flip(loopback.authorization.callback)).message).toBe("access_denied")
+        const pasted = yield* signIn(server.url, { client_id: "client" })
+        yield* pasted.authorization.submit(denial(pasted.redirect()).href).pipe(Effect.ignore)
+        expect((yield* Effect.flip(pasted.authorization.callback)).message).toBe("access_denied")
+      }),
+  },
+  {
     name: "shows a rejected token exchange on the callback page",
     run: (server) =>
       Effect.gen(function* () {

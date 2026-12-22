@@ -60,7 +60,7 @@ impl<H: 'static> DeleteDialogOps for HostDeleteDialog<'_, H> {
     fn wire_confirm(&self, btn: Button, key: String, server: ServerKey, id: String) -> Button {
         btn.on_press(move |s: &mut H, tx: &mut Tx| {
             super::inspector_bridge::with_host_mut(s, |h| {
-                super::confirm_delete(h, &key, &server, &id, tx);
+                super::inspector_bridge::confirm_delete(h, &key, &server, &id, tx);
             });
             tx.animated();
         })

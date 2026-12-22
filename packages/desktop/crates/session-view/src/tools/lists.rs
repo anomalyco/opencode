@@ -1,8 +1,10 @@
 //! Read, List, Glob, Grep, Webfetch, Web Search, Skill, and any other tool: their triggers and,
 //! where they have one, their results.
 
+use std::rc::Rc;
+
 use opencode_ui::virtual_key::{format_index_key, with_prefixed_key};
-use rune::{El, Span, Tx, col, el, icon, row, text};
+use rune::{ColorSpan, El, Tx, col, el, icon, row, text};
 
 use super::{Call, Ctx, Display, Press, Trigger, body, busy, directory, disclosure, file_name, output, still, sub_key, trigger, trigger_inner};
 use crate::TimelineHost;
@@ -86,7 +88,7 @@ pub fn read_group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> E
 }
 
 #[inline(never)]
-fn format_read_group_list(p: &Pal, calls: &[Call]) -> (String, Vec<Span>, f32) {
+fn format_read_group_list(p: &Pal, calls: &[Call]) -> (String, Vec<ColorSpan>, f32) {
     let (mut list, mut args) = (String::new(), Vec::new());
     for c in calls {
         let sum = c.summary();
@@ -98,7 +100,9 @@ fn format_read_group_list(p: &Pal, calls: &[Call]) -> (String, Vec<Span>, f32) {
             let at = list.len();
             list.push_str("  ");
             list.push_str(&a);
-            args.push(Span::new(at, list.len()).color(p.muted));
+            if let (Ok(start), Ok(end)) = (u32::try_from(at), u32::try_from(list.len())) {
+                args.push(ColorSpan::new(start, end, p.muted));
+            }
         }
     }
     let title_w = rune::text::measure(opencode_i18n::t!("ui.tool.read"), &[], UI, None).0;
@@ -107,13 +111,14 @@ fn format_read_group_list(p: &Pal, calls: &[Call]) -> (String, Vec<Span>, f32) {
 }
 
 #[inline(never)]
-fn read_group_row_face(p: &Pal, first_id: &str, title: El, list: String, args: Vec<Span>, flags: [bool; 2]) -> El {
+fn read_group_row_face(p: &Pal, first_id: &str, title: El, list: String, args: Vec<ColorSpan>, flags: [bool; 2]) -> El {
     let [open, long] = flags;
     let label = long.then(|| {
         let read = opencode_i18n::t!("ui.tool.read");
         if list.trim().is_empty() { read.to_owned() } else { format!("{read} {list}") }
     });
-    let words = text(list).key("subtitle").font(if open { UI.lh(20.0) } else { UI }).color(p.text).spans(args);
+    let words = text(list).key("subtitle").font(if open { UI.lh(20.0) } else { UI }).color(p.text);
+    let words = if args.is_empty() { words } else { words.color_spans_shared(Rc::from(args)) };
     let words = if open { words.wrap() } else { words.truncate_fade() };
     let r = with_prefixed_key("tool-", first_id, |k| row().key(k)).min_h(28.0).gap(8.0).hover_group_focus().hover_motion(HOVER_FADE, HOVER_FADE)
         .child(row().h(if open { 20.0 } else { 28.0 }).center_y().child(title))
@@ -211,7 +216,7 @@ pub fn webfetch<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
 fn webfetch_link_face(p: &Pal, url: &str) -> El {
     el().key("words").shrink().min_w(0.0).radius(4.0).role("link").label(url.to_owned()).help(url.to_owned())
         .focus_default(p).hover_group_focus()
-        .child(text(super::plain::one_line(url)).font(UI).color(p.text).truncate_fade())
+        .child(text(rune::text::collapse_whitespace(url)).font(UI).color(p.text).truncate_fade())
         .child(el().key("underline").pin(Some(0.0), None, Some(0.0), Some(1.0)).h(1.0).fill(p.text).group_opacity(0.4, 1.0))
 }
 

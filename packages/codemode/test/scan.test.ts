@@ -48,6 +48,25 @@ describe("CodeMode.scanTools", () => {
     }
   })
 
+  test("ignores tools shadowed inside a switch or a class static block", () => {
+    for (const code of [
+      "switch (1) { case 1: const tools = { a: { b() {} } }; tools.a.b() }\nreturn []",
+      "switch (1) { case 0: let tools = { a: { b() {} } }; break; default: tools.a.b() }\nreturn []",
+      "class C { static { const tools = { a: { b() {} } }; tools.a.b() } }\nreturn []",
+      "class C { static { if (true) { var tools = { a: { b() {} } } } tools.a.b() } }\nreturn []",
+    ]) {
+      expect(CodeMode.scanTools(code)).toEqual(Result.succeed([]))
+    }
+    expect(
+      CodeMode.scanTools(
+        "switch (1) { case 1: { const tools = 1 } await tools.slack.post({}) }\nclass C { static { var tools = 1 } }\nreturn await tools.files.read({})",
+      ),
+    ).toEqual(Result.succeed(["slack.post", "files.read"]))
+    expect(CodeMode.scanTools("switch (await tools.files.delete({})) { case 1: const tools = 1 }\nreturn 1")).toEqual(
+      Result.succeed(["files.delete"]),
+    )
+  })
+
   test("rejects empty code, syntax errors, dynamic bracket access, and aliasing tools", () => {
     expect(Result.isFailure(CodeMode.scanTools("   "))).toBe(true)
     expect(Result.isFailure(CodeMode.scanTools("const x = {"))).toBe(true)
