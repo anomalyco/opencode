@@ -520,16 +520,11 @@ pub(super) fn build_row_shell(
         .gap(8.0)
         .center_y()
         .radius(6.0);
-    // Keep `MotionIntent::CUT` for instant mount/drop transitions; elide `.clip_soft(0.0)`
-    // and `MotionIntent::COMPOSITE` on stationary rows already bounded by `queue-scroll`.
-    let shell = if active {
-        shell
-            .clip_soft(0.0)
-            .motion_intent(rune::MotionIntent::COMPOSITE | rune::MotionIntent::CUT)
-    } else {
-        shell.motion_intent(rune::MotionIntent::CUT)
-    };
+    // Keep `COMPOSITE | CUT` unconditional for stationary hover/focus word crossfades
+    // and instant mount/drop transitions; gate only `.clip_soft(0.0)` on `active`.
+    let shell = if active { shell.clip_soft(0.0) } else { shell };
     shell
+        .motion_intent(rune::MotionIntent::COMPOSITE | rune::MotionIntent::CUT)
         .fill(if editing {
             p.hover
         } else {
