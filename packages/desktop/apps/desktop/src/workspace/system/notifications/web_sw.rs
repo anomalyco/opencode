@@ -9,10 +9,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Once;
 
-use js_sys::{Array, Promise};
+use js_sys::{Array, Function, Object, Promise, Reflect};
 use opencode_kit::async_task::spawn_async;
 use wasm_bindgen::closure::Closure;
-use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
@@ -119,209 +118,70 @@ impl Drop for PendingGuard {
     }
 }
 
-// Strictly stateless JS helpers (no module state, timers, or clocks) replacing fine-grained
-// `js_sys::Reflect` / `Object` / `Function` calls across the Wasm boundary.
-#[wasm_bindgen(inline_js = r#"
-function isObj(v) {
-  return v !== null && typeof v === 'object';
-}
-function swContainer() {
-  const nav = globalThis.navigator;
-  if (!isObj(nav)) return null;
-  const sw = nav.serviceWorker;
-  return isObj(sw) ? sw : null;
-}
-function notificationCtor() {
-  if (!isObj(globalThis.window) || globalThis.isSecureContext !== true) return null;
-  const ctor = globalThis.Notification;
-  return typeof ctor === 'function' ? ctor : null;
-}
-export function swIsGranted() {
-  try {
-    const ctor = notificationCtor();
-    return ctor !== null && ctor.permission === 'granted';
-  } catch {
-    return false;
-  }
-}
-export function swGetRegistration() {
-  try {
-    const sw = swContainer();
-    if (sw === null) return null;
-    const fn = sw.getRegistration;
-    if (typeof fn !== 'function') return null;
-    const res = fn.call(sw);
-    return res instanceof Promise ? res : null;
-  } catch {
-    return null;
-  }
-}
-export function swClientUrl(maxLen) {
-  try {
-    const win = globalThis.window;
-    if (!isObj(win)) return null;
-    const loc = win.location;
-    if (!isObj(loc)) return null;
-    const origin = loc.origin;
-    const pathname = loc.pathname;
-    if (typeof origin !== 'string' || typeof pathname !== 'string') return null;
-    const url = origin + pathname;
-    return url.length <= maxLen ? url : null;
-  } catch {
-    return null;
-  }
-}
-export function swShowNotification(reg, title, id, body, dataJson) {
-  try {
-    if (!isObj(reg)) return null;
-    const fn = reg.showNotification;
-    if (typeof fn !== 'function') return null;
-    const [server, session, clientUrl, info] = JSON.parse(dataJson);
-    const data = { id };
-    if (server) data.server = server;
-    if (session) data.session = session;
-    if (clientUrl) data.clientUrl = clientUrl;
-    data.info = info;
-    const opts = {};
-    if (body) opts.body = body;
-    if (id) opts.tag = id;
-    opts.silent = true;
-    opts.data = data;
-    const res = fn.call(reg, title, opts);
-    return res instanceof Promise ? res : null;
-  } catch {
-    return null;
-  }
-}
-export function swReadClickMessage(event, maxEntries, maxFieldLen) {
-  try {
-    const data = event.data;
-    if (!isObj(data) || data.type !== 'NOTIFICATION_CLICK') return null;
-    let id = '';
-    try {
-      const rawId = data.id;
-      if (typeof rawId === 'string' && rawId.length <= maxFieldLen) id = rawId;
-    } catch {}
-    const out = [id];
-    try {
-      const arr = data.info;
-      if (Array.isArray(arr)) {
-        const count = arr.length < maxEntries ? arr.length : maxEntries;
-        for (let i = 0; i < count; i++) {
-          const pair = arr[i];
-          if (!Array.isArray(pair) || pair.length < 2) continue;
-          const k = pair[0];
-          const v = pair[1];
-          if (
-            typeof k === 'string' &&
-            k.length <= maxFieldLen &&
-            typeof v === 'string' &&
-            v.length <= maxFieldLen
-          ) {
-            out.push(k, v);
-          }
-        }
-      }
-    } catch {}
-    return out;
-  } catch {
-    return null;
-  }
-}
-export function swAddMessageListener(cb) {
-  try {
-    const sw = swContainer();
-    if (sw === null) return false;
-    const fn = sw.addEventListener;
-    if (typeof fn !== 'function') return false;
-    fn.call(sw, 'message', cb);
-    return true;
-  } catch {
-    return false;
-  }
-}
-"#)]
-extern "C" {
-    #[wasm_bindgen(js_name = swIsGranted)]
-    fn js_is_granted() -> bool;
-    #[wasm_bindgen(js_name = swGetRegistration)]
-    fn js_get_registration() -> JsValue;
-    #[wasm_bindgen(js_name = swClientUrl)]
-    fn js_client_url(max_len: u32) -> Option<String>;
-    #[wasm_bindgen(js_name = swShowNotification)]
-    fn js_show_notification(
-        reg: &JsValue,
-        title: &str,
-        id: &str,
-        body: &str,
-        data_json: &str,
-    ) -> JsValue;
-    #[wasm_bindgen(js_name = swReadClickMessage)]
-    fn js_read_click_message(event: &JsValue, max_entries: u32, max_field_len: u32) -> JsValue;
-    #[wasm_bindgen(js_name = swAddMessageListener)]
-    fn js_add_message_listener(cb: &JsValue) -> bool;
+fn is_non_null_object(value: &JsValue) -> bool {
+    !value.is_null() && !value.is_undefined() && value.is_object()
 }
 
-#[cfg(rune_wasm_split)]
-#[wasm_bindgen(inline_js = r#"
-function isObj(v) {
-  return v !== null && typeof v === 'object';
-}
-export function swRequestPermissionIfDefault() {
-  try {
-    if (!isObj(globalThis.window) || globalThis.isSecureContext !== true) return null;
-    const ctor = globalThis.Notification;
-    if (typeof ctor !== 'function' || ctor.permission !== 'default') return null;
-    const fn = ctor.requestPermission;
-    if (typeof fn !== 'function') return null;
-    const res = fn.call(ctor);
-    return res instanceof Promise ? res : null;
-  } catch {
-    return null;
-  }
-}
-export function swGetNotificationsByTag(reg, tag) {
-  try {
-    if (!isObj(reg)) return null;
-    const fn = reg.getNotifications;
-    if (typeof fn !== 'function') return null;
-    const res = fn.call(reg, { tag });
-    return res instanceof Promise ? res : null;
-  } catch {
-    return null;
-  }
-}
-export function swCloseNotificationList(list) {
-  try {
-    if (!Array.isArray(list)) return;
-    const len = list.length;
-    for (let i = 0; i < len; i++) {
-      try {
-        const note = list[i];
-        if (!isObj(note)) continue;
-        const fn = note.close;
-        if (typeof fn === 'function') fn.call(note);
-      } catch {}
+fn service_worker_container() -> Option<JsValue> {
+    let global = js_sys::global();
+    let nav = Reflect::get(&global, &JsValue::from_str("navigator")).ok()?;
+    if !is_non_null_object(&nav) {
+        return None;
     }
-  } catch {}
+    let sw = Reflect::get(&nav, &JsValue::from_str("serviceWorker")).ok()?;
+    is_non_null_object(&sw).then_some(sw)
 }
-"#)]
-extern "C" {
-    #[wasm_bindgen(js_name = swRequestPermissionIfDefault)]
-    fn js_request_permission_if_default() -> JsValue;
-    #[wasm_bindgen(js_name = swGetNotificationsByTag)]
-    fn js_get_notifications_by_tag(reg: &JsValue, tag: &str) -> JsValue;
-    #[wasm_bindgen(js_name = swCloseNotificationList)]
-    fn js_close_notification_list(list: &JsValue);
+
+fn notification_ctor() -> Option<Function> {
+    let global = js_sys::global();
+    let win = Reflect::get(&global, &JsValue::from_str("window")).ok()?;
+    if !is_non_null_object(&win) {
+        return None;
+    }
+    let secure = Reflect::get(&global, &JsValue::from_str("isSecureContext"))
+        .ok()
+        .and_then(|v| v.as_bool())
+        == Some(true);
+    if !secure {
+        return None;
+    }
+    Reflect::get(&global, &JsValue::from_str("Notification"))
+        .ok()
+        .and_then(|v| v.dyn_into::<Function>().ok())
 }
 
 pub(super) fn is_granted() -> bool {
-    js_is_granted()
+    let Some(ctor) = notification_ctor() else {
+        return false;
+    };
+    Reflect::get(ctor.as_ref(), &JsValue::from_str("permission"))
+        .ok()
+        .and_then(|v| v.as_string())
+        .as_deref()
+        == Some("granted")
 }
 
 #[cfg(rune_wasm_split)]
 pub(super) fn request_permission_if_default() {
-    if let Ok(promise) = js_request_permission_if_default().dyn_into::<Promise>() {
+    let Some(ctor) = notification_ctor() else {
+        return;
+    };
+    let is_default = Reflect::get(ctor.as_ref(), &JsValue::from_str("permission"))
+        .ok()
+        .and_then(|v| v.as_string())
+        .as_deref()
+        == Some("default");
+    if !is_default {
+        return;
+    }
+    let Ok(req_fn) = Reflect::get(ctor.as_ref(), &JsValue::from_str("requestPermission"))
+        .and_then(JsCast::dyn_into::<Function>)
+    else {
+        return;
+    };
+    if let Ok(result) = req_fn.call0(ctor.as_ref())
+        && let Ok(promise) = result.dyn_into::<Promise>()
+    {
         drop(spawn_async("web-sw-permission", async move {
             let _outcome = JsFuture::from(promise).await;
         }));
@@ -330,19 +190,46 @@ pub(super) fn request_permission_if_default() {
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn registration_promise() -> Option<Promise> {
-    js_get_registration().dyn_into::<Promise>().ok()
+    let sw = service_worker_container()?;
+    let get_reg = Reflect::get(&sw, &JsValue::from_str("getRegistration"))
+        .and_then(JsCast::dyn_into::<Function>)
+        .ok()?;
+    get_reg.call0(&sw).and_then(JsCast::dyn_into::<Promise>).ok()
 }
 
 #[cfg(rune_wasm_split)]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn notifications_by_tag_promise(reg: &JsValue, tag: &str) -> Option<Promise> {
-    js_get_notifications_by_tag(reg, tag).dyn_into::<Promise>().ok()
+    if !is_non_null_object(reg) {
+        return None;
+    }
+    let get_notes = Reflect::get(reg, &JsValue::from_str("getNotifications"))
+        .and_then(JsCast::dyn_into::<Function>)
+        .ok()?;
+    let filter = Object::new();
+    if Reflect::set(&filter, &JsValue::from_str("tag"), &JsValue::from_str(tag)).ok() != Some(true)
+    {
+        return None;
+    }
+    get_notes.call1(reg, &filter).and_then(JsCast::dyn_into::<Promise>).ok()
 }
 
 #[cfg(rune_wasm_split)]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-fn close_notification_list(list_val: &JsValue) {
-    js_close_notification_list(list_val);
+fn close_notification_list(list_val: JsValue) {
+    let Ok(list) = list_val.dyn_into::<Array>() else {
+        return;
+    };
+    let close_key = JsValue::from_str("close");
+    for i in 0..list.length() {
+        let note = list.get(i);
+        if is_non_null_object(&note)
+            && let Ok(close_fn) =
+                Reflect::get(&note, &close_key).and_then(JsCast::dyn_into::<Function>)
+        {
+            let _closed = close_fn.call0(&note);
+        }
+    }
 }
 
 /// Closes delivered Service Worker notifications matching `tag` without referencing `rune_notify`
@@ -366,7 +253,7 @@ pub(super) fn close_tag(tag: &str) {
             return;
         };
         if let Ok(list_val) = JsFuture::from(list_promise).await {
-            close_notification_list(&list_val);
+            close_notification_list(list_val);
         }
     }));
 }
@@ -412,10 +299,86 @@ fn resolve_server_url(raw: Option<&str>) -> String {
 }
 
 fn sanitized_client_url() -> String {
-    // Re-check UTF-8 byte length after JS's UTF-16 code-unit pre-filter (`utf8_len >= utf16_len`).
-    js_client_url(MAX_FIELD_LEN as u32)
-        .filter(|url| url.len() <= MAX_FIELD_LEN)
-        .unwrap_or_default()
+    let Some(win) = Reflect::get(&js_sys::global(), &JsValue::from_str("window"))
+        .ok()
+        .filter(is_non_null_object)
+    else {
+        return String::new();
+    };
+    let Some(loc) = Reflect::get(&win, &JsValue::from_str("location"))
+        .ok()
+        .filter(is_non_null_object)
+    else {
+        return String::new();
+    };
+    let (Some(origin), Some(pathname)) = (
+        Reflect::get(&loc, &JsValue::from_str("origin"))
+            .ok()
+            .and_then(|v| v.as_string()),
+        Reflect::get(&loc, &JsValue::from_str("pathname"))
+            .ok()
+            .and_then(|v| v.as_string()),
+    ) else {
+        return String::new();
+    };
+    let url = format!("{origin}{pathname}");
+    if url.len() <= MAX_FIELD_LEN {
+        url
+    } else {
+        String::new()
+    }
+}
+
+fn build_show_options(
+    id: &str,
+    body: &str,
+    server: &str,
+    session: &str,
+    client_url: &str,
+    pairs: &[(String, String)],
+) -> Object {
+    let opts = Object::new();
+    if !body.is_empty() {
+        let _ = Reflect::set(&opts, &JsValue::from_str("body"), &JsValue::from_str(body));
+    }
+    if !id.is_empty() {
+        let _ = Reflect::set(&opts, &JsValue::from_str("tag"), &JsValue::from_str(id));
+    }
+    let _ = Reflect::set(
+        &opts,
+        &JsValue::from_str("silent"),
+        &JsValue::from_bool(true),
+    );
+    let info_arr = Array::new();
+    for (k, v) in pairs {
+        info_arr.push(&Array::of2(&JsValue::from_str(k), &JsValue::from_str(v)));
+    }
+    let data = Object::new();
+    let _ = Reflect::set(&data, &JsValue::from_str("id"), &JsValue::from_str(id));
+    if !server.is_empty() {
+        let _ = Reflect::set(
+            &data,
+            &JsValue::from_str("server"),
+            &JsValue::from_str(server),
+        );
+    }
+    if !session.is_empty() {
+        let _ = Reflect::set(
+            &data,
+            &JsValue::from_str("session"),
+            &JsValue::from_str(session),
+        );
+    }
+    if !client_url.is_empty() {
+        let _ = Reflect::set(
+            &data,
+            &JsValue::from_str("clientUrl"),
+            &JsValue::from_str(client_url),
+        );
+    }
+    let _ = Reflect::set(&data, &JsValue::from_str("info"), &info_arr);
+    let _ = Reflect::set(&opts, &JsValue::from_str("data"), &data);
+    opts
 }
 
 struct ShowPayload {
@@ -459,15 +422,22 @@ fn invoke_show_notification(
     if !guard.is_active() || !is_granted() || rune_notify::app_focused() {
         return None;
     }
-    let data_json = serde_json::to_string(&(
+    if !is_non_null_object(reg) {
+        return None;
+    }
+    let show = Reflect::get(reg, &JsValue::from_str("showNotification"))
+        .and_then(JsCast::dyn_into::<Function>)
+        .ok()?;
+    let opts = build_show_options(
+        id,
+        &payload.body,
         &payload.server,
         &payload.session,
         &payload.client_url,
         &payload.pairs,
-    ))
-    .ok()?;
-    js_show_notification(reg, &payload.title, id, &payload.body, &data_json)
-        .dyn_into::<Promise>()
+    );
+    show.call2(reg, &JsValue::from_str(&payload.title), &opts)
+        .and_then(JsCast::dyn_into::<Promise>)
         .ok()
 }
 
@@ -507,30 +477,39 @@ fn remove(id: &str) {
 }
 
 fn handle_sw_message(event: &JsValue) {
-    let Ok(out) = js_read_click_message(event, MAX_INFO_ENTRIES as u32, MAX_FIELD_LEN as u32)
-        .dyn_into::<Array>()
-    else {
+    let Ok(data) = Reflect::get(event, &JsValue::from_str("data")) else {
         return;
     };
-    let len = out.length();
-    if len == 0 {
+    if !is_non_null_object(&data) {
         return;
     }
-    let id = out
-        .get(0)
-        .as_string()
+    let is_click = Reflect::get(&data, &JsValue::from_str("type"))
+        .ok()
+        .and_then(|v| v.as_string())
+        .as_deref()
+        == Some("NOTIFICATION_CLICK");
+    if !is_click {
+        return;
+    }
+    let id = Reflect::get(&data, &JsValue::from_str("id"))
+        .ok()
+        .and_then(|v| v.as_string())
         .filter(|s| s.len() <= MAX_FIELD_LEN)
         .unwrap_or_default();
-    let mut info = Vec::with_capacity((((len - 1) / 2) as usize).min(MAX_INFO_ENTRIES));
-    let last_key = len - 1;
-    let mut i = 1;
-    while i < last_key {
-        if let Some(k) = out.get(i).as_string().filter(|s| s.len() <= MAX_FIELD_LEN)
-            && let Some(v) = out.get(i + 1).as_string().filter(|s| s.len() <= MAX_FIELD_LEN)
-        {
-            info.push((k, v));
+    let mut info = Vec::new();
+    if let Ok(arr) =
+        Reflect::get(&data, &JsValue::from_str("info")).and_then(JsCast::dyn_into::<Array>)
+    {
+        let count = (arr.length() as usize).min(MAX_INFO_ENTRIES);
+        for i in 0..count {
+            if let Ok(pair) = arr.get(i as u32).dyn_into::<Array>()
+                && pair.length() >= 2
+                && let Some(k) = pair.get(0).as_string().filter(|s| s.len() <= MAX_FIELD_LEN)
+                && let Some(v) = pair.get(1).as_string().filter(|s| s.len() <= MAX_FIELD_LEN)
+            {
+                info.push((k, v));
+            }
         }
-        i += 2;
     }
     #[cfg(not(rune_wasm_split))]
     opencode_feature_notifications::clicked(&rune_notify::Click { id, info });
@@ -549,8 +528,19 @@ pub(super) fn install_fallback() {
 pub(super) fn install_listener() {
     static INSTALLED: Once = Once::new();
     INSTALLED.call_once(|| {
+        let Some(sw) = service_worker_container() else {
+            return;
+        };
+        let Ok(add) = Reflect::get(&sw, &JsValue::from_str("addEventListener"))
+            .and_then(JsCast::dyn_into::<Function>)
+        else {
+            return;
+        };
         let cb = Closure::<dyn FnMut(JsValue)>::new(|event: JsValue| handle_sw_message(&event));
-        if js_add_message_listener(cb.as_ref()) {
+        if add
+            .call2(&sw, &JsValue::from_str("message"), cb.as_ref())
+            .is_ok()
+        {
             cb.forget();
         }
     });
