@@ -238,12 +238,14 @@ const layer = Layer.effect(
                   )
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
+                  // Resolves the primary model first, so an unavailable model fails before any title request.
+                  const loaded = yield* loadContext(selected)
                   if (promoted > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session))
                     yield* FiberMap.run(titles, sessionID, title.generate(sessionID), {
                       onlyIfMissing: true,
                     })
                   if (promoted > 0) step = 1
-                  return { _tag: "Ready" as const, context: yield* loadContext(selected) }
+                  return { _tag: "Ready" as const, context: loaded }
                 }),
               )
               if (ready) return ready

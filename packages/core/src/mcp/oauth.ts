@@ -646,7 +646,7 @@ export const authorize = (input: {
               : OauthCallbackPage.error(reason, { provider: input.name }),
           )
       }
-      const error = url.searchParams.get("error_description") ?? url.searchParams.get("error")
+      const error = url.searchParams.get("error_description") || url.searchParams.get("error")
       if (error) return fail(error, "authorization_error")
       const returned = url.searchParams.get("state")
       const value = url.searchParams.get("code")

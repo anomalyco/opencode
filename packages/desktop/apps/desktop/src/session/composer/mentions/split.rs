@@ -1,4 +1,4 @@
-//! Lazy Wasm split boundary (`#[rune::split("mentions")]`) for `opencode-feature-mentions`
+//! Lazy Wasm split boundary (`#[rune::split("composer_input", symbol = "mentions")]`) for `opencode-feature-mentions`
 //! (`@` context popover, bare-`@` empty-query rows, wire/badge encoding, and session chip context
 //! menu). Live search, the session index, `fuzzysort`/`query`, `/cd` directory completion, and
 //! `search_unicode` live behind `#[rune::split("mentions_search")]` in [`search_split`].
@@ -38,7 +38,7 @@ use crate::surfaces::split::LoadPhase;
 /// Per-window split slot and deferred open state (`0` new `App` fields).
 pub(super) static MENTIONS_SPLIT: Slot<MentionsSplit> = Slot::new_untracked_mut();
 
-/// `Copy` vtable of plain function pointers returned across `#[rune::split("mentions")]`.
+/// `Copy` vtable of plain function pointers returned across `#[rune::split("composer_input", symbol = "mentions")]`.
 #[derive(Clone, Copy)]
 pub(super) struct MentionsModule {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -91,7 +91,7 @@ impl Default for MentionsSplit {
 mod loader {
     use super::{MentionsModule, build_module};
 
-    #[rune::split("mentions")]
+    #[rune::split("composer_input", symbol = "mentions")]
     pub(super) async fn load_mentions_module() -> MentionsModule {
         build_module()
     }

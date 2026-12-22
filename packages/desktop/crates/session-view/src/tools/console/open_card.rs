@@ -12,7 +12,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{Color, El, GrowthSpec, Span, Tx, col, el, row, text};
+use rune::{Color, ColorSpan, El, GrowthSpec, Span, Tx, col, el, row, text};
 
 use super::super::{details, diff, execute, plain};
 use super::{
@@ -52,14 +52,23 @@ struct HighlightKey {
     theme_key: u64,
 }
 
+#[derive(Clone)]
+enum CachedSpans {
+    Color(Rc<[ColorSpan]>),
+    Full(Rc<[Span]>),
+}
+
 struct HighlightEntry {
     key: HighlightKey,
-    spans: Rc<[Span]>,
+    spans: CachedSpans,
 }
 
 impl HighlightEntry {
     fn retained_bytes(&self) -> usize {
-        self.spans.len().saturating_mul(std::mem::size_of::<Span>())
+        match &self.spans {
+            CachedSpans::Color(spans) => spans.len().saturating_mul(std::mem::size_of::<ColorSpan>()),
+            CachedSpans::Full(spans) => spans.len().saturating_mul(std::mem::size_of::<Span>()),
+        }
     }
 }
 
@@ -127,7 +136,7 @@ fn syntax_theme_key(p: &Pal) -> u64 {
     h.finish()
 }
 
-fn cached_highlight_spans(p: &Pal, prefix: &str, lang: &'static str) -> Rc<[Span]> {
+fn cached_highlight_spans(p: &Pal, prefix: &str, lang: &'static str) -> CachedSpans {
     ensure_highlight_rest_hook();
     let key = HighlightKey {
         lang,
@@ -152,15 +161,20 @@ fn cached_highlight_spans(p: &Pal, prefix: &str, lang: &'static str) -> Rc<[Span
             let entry = cache.remove(idx);
             cache.push(entry);
         }
-        Some(Rc::clone(&cache[last].spans))
+        Some(cache[last].spans.clone())
     });
     if let Some(spans) = hit {
         return spans;
     }
     let theme = diff::syntax(p);
     let hl = rune_kit::syntax::Highlighter::builtin().highlight(Some(lang), prefix);
-    let spans: Rc<[Span]> = Rc::from(theme.spans(&hl, 0));
-    let entry = HighlightEntry { key, spans: Rc::clone(&spans) };
+    // `diff::syntax` sets `Syntax::Heading` weight 700, so `color_spans_shared` checks
+    // `has_weights_in(&hl)` against the actual emitted tokens instead of `has_weights()`.
+    let spans = match theme.color_spans_shared(&hl, 0) {
+        Some(color) => CachedSpans::Color(color),
+        None => CachedSpans::Full(Rc::from(theme.spans(&hl, 0))),
+    };
+    let entry = HighlightEntry { key, spans: spans.clone() };
     if entry.retained_bytes() <= HIGHLIGHT_CACHE_MAX_BYTES {
         HIGHLIGHT_CACHE.with(|cell| {
             let Ok(mut cache) = cell.try_borrow_mut() else { return };
@@ -220,14 +234,41 @@ fn slice_chunk_spans(spans: &[Span], chunk_start: usize, shown_end: usize) -> Ve
     out
 }
 
+fn slice_chunk_color_spans(spans: &[ColorSpan], chunk_start: usize, shown_end: usize) -> Vec<ColorSpan> {
+    if spans.is_empty() || chunk_start >= shown_end {
+        return Vec::new();
+    }
+    let first = spans.partition_point(|sp| (sp.end as usize) <= chunk_start);
+    let mut out = Vec::new();
+    for sp in &spans[first..] {
+        let s = sp.start as usize;
+        if s >= shown_end {
+            break;
+        }
+        let e = (sp.end as usize).min(shown_end);
+        let a = s.max(chunk_start);
+        if a < e {
+            out.push(ColorSpan::new((a - chunk_start) as u32, (e - chunk_start) as u32, sp.color));
+        }
+    }
+    out
+}
+
 #[inline(never)]
-fn highlighted_chunk_row(pal: &Pal, text_rc: &str, ends: &[u32], spans: &[Span], i: usize) -> El {
+fn highlighted_chunk_row(pal: &Pal, text_rc: &str, ends: &[u32], spans: &CachedSpans, i: usize) -> El {
     let begin = if i == 0 { 0 } else { ends[i - 1] as usize };
     let end = ends[i] as usize;
     let slice = &text_rc[begin..end];
     let shown = slice.strip_suffix('\n').unwrap_or(slice);
-    let chunk_spans = slice_chunk_spans(spans, begin, begin + shown.len());
-    let line = text(shown.to_owned()).font(TOOL_CODE).color(pal.text).spans(chunk_spans).wrap_anywhere();
+    let base = text(shown.to_owned()).font(TOOL_CODE).color(pal.text);
+    let line = match spans {
+        CachedSpans::Color(spans) => {
+            let chunk_spans = slice_chunk_color_spans(spans, begin, begin + shown.len());
+            if chunk_spans.is_empty() { base } else { base.color_spans_shared(Rc::from(chunk_spans)) }
+        }
+        CachedSpans::Full(spans) => base.spans(slice_chunk_spans(spans, begin, begin + shown.len())),
+    }
+    .wrap_anywhere();
     readable(pal, line).w_full().min_h(20.0)
 }
 
@@ -239,7 +280,14 @@ fn highlighted_code<S: TimelineHost>(p: &Pal, raw: &str, lang: &'static str, lim
     let prefix = &trimmed[..trimmed.floor_char_boundary(limit.min(trimmed.len()))];
     let spans = cached_highlight_spans(p, prefix, lang);
     if !exceeds_inline_console(trimmed) {
-        return text(trimmed.to_owned()).font(TOOL_CODE).color(p.text).spans_shared(spans).wrap_anywhere();
+        let base = text(trimmed.to_owned()).font(TOOL_CODE).color(p.text);
+        let line = match spans {
+            CachedSpans::Color(spans) => {
+                if spans.is_empty() { base } else { base.color_spans_shared(spans) }
+            }
+            CachedSpans::Full(spans) => base.spans_shared(spans),
+        };
+        return line.wrap_anywhere();
     }
     let ends: Rc<[u32]> = chunk_ends(trimmed).into();
     let row_count = ends.len();

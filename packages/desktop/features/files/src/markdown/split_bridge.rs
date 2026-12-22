@@ -9,6 +9,8 @@
 
 #![forbid(unsafe_code)]
 
+mod tall;
+
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::mem::replace;
@@ -28,6 +30,19 @@ use rune::{El, Tracked, Tx, col, el, row, text};
 pub use super::core_ops::{
     MarkdownCoreOps, build_core_ops, has_core_ops, install_core_for, install_core_ops,
     replay_pending_host,
+};
+pub use tall::{
+    has_tall_request, install_tall, is_tall_settled, mark_tall_failed, mark_tall_loading,
+    register_tall_wake, reset_tall_on_close, take_tall_request,
+};
+pub(in crate::markdown) use tall::{
+    ConfigureSliceCall, FencePieceRenderCall, TablePieceCall, TrySplitFenceCall,
+    TrySplitTableCall, drop_fence_cache, drop_table_cache, estimate_table_piece,
+    fence_cache_band_state, fence_cache_bytes, fence_cache_has_pending, fence_cache_is_empty,
+    fence_cache_step_pending, render_fence_piece, render_table_piece, subscribe_tall_if_pending,
+    table_cache_bytes, table_cache_is_empty, tall_configure_slice, tall_enforce_budget,
+    tall_fence_open, tall_is_fence_close, tall_math_gen_tracked, tall_wire_fence_copy,
+    try_push_split_fence, try_push_split_table,
 };
 use super::{MdView, PreviewModeEvent, ReadWidth, is_markdown, is_prose, shows_rendered};
 use crate::code_paths::CodePaths;
@@ -109,14 +124,19 @@ pub fn register_host(wake: fn(), reload: fn(&mut dyn Any)) {
     HOST_RELOAD.set(Some(reload));
 }
 
+#[inline]
+fn bump_ready_gen() {
+    MEMO_GEN.with(|cell| cell.set(cell.get().wrapping_add(1)));
+    READY_GEN.with(Tracked::touch);
+}
+
 /// Updates the mirrored loader phase and invalidates subscribed Markdown regions on transitions.
 pub fn set_state(next: LoadState) {
     let cur = LOAD_STATE.get();
     if cur == next || cur == LoadState::Ready { return; }
     if matches!(next, LoadState::Failed { .. }) { clear_pending(); }
     LOAD_STATE.set(next);
-    MEMO_GEN.with(|cell| cell.set(cell.get().wrapping_add(1)));
-    READY_GEN.with(Tracked::touch);
+    bump_ready_gen();
 }
 
 #[inline] pub fn has_request() -> bool { LOAD_REQ.get() || RETRY_REQ.get() }
@@ -140,6 +160,7 @@ pub fn reset_on_close() {
 #[inline(never)]
 pub fn install_for<H: 'static>() {
     if HOOKS.get().is_none() { HOOKS.set(Some(cold::build::<H>())); }
+    tall::install_host_ops(cold::build_tall_host_ops::<H>());
     LOAD_REQ.set(false);
     RETRY_REQ.set(false);
     set_state(LoadState::Ready);
@@ -203,11 +224,13 @@ pub(crate) fn has_pending_fence_syntax() -> bool { HOOKS.get().is_some_and(|h| (
 pub(crate) fn step_pending_fence_syntax() -> (bool, bool) { HOOKS.get().map_or((false, false), |h| (h.step_pending_fence_syntax)()) }
 
 pub fn evict_doc(sid: &str, path: &str) {
+    tall::clear_deferred_for(sid, Some(path));
     if let Some(h) = HOOKS.get() { (h.evict_doc)(sid, path); return; }
     clear_pending_heading_for(sid, Some(path));
 }
 
 pub fn evict_session(sid: &str) {
+    tall::clear_deferred_for(sid, None);
     if let Some(h) = HOOKS.get() { (h.evict_session)(sid); return; }
     clear_pending_heading_for(sid, None);
 }
@@ -467,24 +490,43 @@ fn failed_card<H: FilesHost + 'static>(p: &Pal, stale: bool) -> El {
 mod cold {
     use std::any::Any;
     use std::cell::{Cell, RefCell};
+    use std::ops::Range;
+    use std::rc::Rc;
 
     use opencode_ui::palette::Pal;
-    use rune::{El, col};
+    use rune::{El, Tx, col};
+    use rune_kit::Markdown;
 
+    use super::tall::{self, ConfigureSliceCall, TallHostOps};
     use super::{RenderedCall, WorkspaceMarkdownHooks};
-    use crate::markdown::{actions, cache, core_ops, index, render, rendered_impl, virtualize};
+    use crate::markdown::{
+        MdView, actions, blocks, cache, configure_markdown_slice, core_ops, index,
+        math_gen_tracked, render, rendered_impl, virtualize,
+    };
 
     thread_local! {
         static NEXT_PLAN_ID: Cell<u64> = const { Cell::new(0) };
-        static PENDING_PLANS: RefCell<Vec<(u64, index::PrebuiltPlan)>> = const { RefCell::new(Vec::new()) };
+        static PENDING_PLANS: RefCell<Vec<(u64, index::PrebuiltPlan, bool)>> = const { RefCell::new(Vec::new()) };
     }
 
-    fn take_prebuilt_plan(id: u64) -> Option<index::PrebuiltPlan> {
+    #[inline]
+    fn track_tall_defer<R>(sid: &str, path: &str, f: impl FnOnce() -> R) -> R {
+        if tall::is_tall_settled() { return f(); }
+        let before = tall::defer_tick();
+        let scope = tall::enter_defer_scope(before);
+        let out = f();
+        drop(scope);
+        if tall::defer_tick() != before { tall::record_deferred_doc(sid, path); }
+        out
+    }
+
+    fn take_prebuilt_plan(id: u64) -> Option<(index::PrebuiltPlan, bool)> {
         PENDING_PLANS
             .try_with(|cell| {
                 let mut list = cell.try_borrow_mut().ok()?;
-                let pos = list.iter().position(|(k, _)| *k == id)?;
-                Some(list.swap_remove(pos).1)
+                let pos = list.iter().position(|(k, _, _)| *k == id)?;
+                let (_, plan, deferred) = list.swap_remove(pos);
+                Some((plan, deferred))
             })
             .ok()
             .flatten()
@@ -492,10 +534,28 @@ mod cold {
 
     fn rendered_hook<H: 'static>(host: &dyn Any, p: &Pal, args: RenderedCall<'_>) -> El {
         let Some(s) = core_ops::as_host(host) else { return col() };
-        rendered_impl::<H>(s, p, render::RenderedArgs {
-            sid: args.sid, path: args.path, doc: args.doc,
-            view: args.view, paths: args.paths, page: args.page,
-        })
+        let (sid, path) = (args.sid, args.path);
+        track_tall_defer(sid, path, || rendered_impl::<H>(s, p, render::RenderedArgs {
+            sid, path, doc: args.doc, view: args.view, paths: args.paths, page: args.page,
+        }))
+    }
+
+    fn sync_markdown_find_hook(
+        sid: &str, path: &str, rev: (u64, u64), raw: &str, view: &mut MdView, q: String, tx: &mut Tx,
+    ) -> bool {
+        track_tall_defer(sid, path, || actions::sync_markdown_find(sid, path, rev, raw, view, q, tx))
+    }
+
+    fn reveal_rendered_match_hook(
+        sid: &str, path: &str, rev: (u64, u64), raw: &str, matches: &[Vec<Range<usize>>], active: usize, tx: &mut Tx,
+    ) {
+        track_tall_defer(sid, path, || virtualize::reveal_rendered_match(sid, path, rev, raw, matches, active, tx));
+    }
+
+    fn scroll_to_heading_rendered_hook(
+        sid: &str, path: &str, rev: (u64, u64), raw: &str, want: &str, tx: &mut Tx,
+    ) {
+        track_tall_defer(sid, path, || actions::scroll_to_heading_rendered(sid, path, rev, raw, want, tx));
     }
 
     fn doc_has_math_hook(sid: &str, path: &str, keys_rev: u64, doc_rev: u64, text: &str) -> bool {
@@ -504,33 +564,69 @@ mod cold {
     }
 
     fn precompute_plan_hook(sid: &str, path: &str, raw_text: &str) -> u64 {
+        let before = tall::defer_tick();
         let plan = index::precompute_plan(sid, path, raw_text);
+        let tall_deferred = !tall::is_ready() && tall::defer_tick() != before;
         PENDING_PLANS.with(|cell| {
             let mut list = cell.borrow_mut();
             let mut id = NEXT_PLAN_ID.get().wrapping_add(1);
-            while id == 0 || list.iter().any(|(k, _)| *k == id) {
+            while id == 0 || list.iter().any(|(k, _, _)| *k == id) {
                 id = id.wrapping_add(1);
             }
             NEXT_PLAN_ID.set(id);
-            list.push((id, plan));
+            list.push((id, plan, tall_deferred));
             id
         })
     }
 
     fn install_prebuilt_plan_hook(sid: &str, path: &str, keys_rev: u64, doc_rev: u64, id: u64) {
-        if let Some(plan) = take_prebuilt_plan(id) {
+        if let Some((plan, tall_deferred)) = take_prebuilt_plan(id) {
+            if tall_deferred {
+                if tall::is_ready() { return; }
+                tall::record_deferred_doc(sid, path);
+            }
             cache::install_prebuilt_plan(sid, path, keys_rev, doc_rev, plan);
         }
     }
 
     fn drop_prebuilt_plan_hook(id: u64) { let _dropped = take_prebuilt_plan(id); }
 
+    fn configure_slice_hook<H: 'static>(md: Markdown, a: ConfigureSliceCall<'_>) -> Markdown {
+        configure_markdown_slice::<H>(
+            md, a.p, a.read_w, a.sid, a.path, a.base, a.found,
+            a.highlights, Vec::new(), a.inherited_dir, false,
+        )
+    }
+
+    fn wire_fence_copy_hook<H: 'static>(
+        btn: El, sid: &str, path: &str, vdoc: &Rc<index::VirtualDoc>, body_range: Range<usize>,
+    ) -> El {
+        let (sid_c, path_c, vdoc_c) = (sid.to_owned(), path.to_owned(), Rc::clone(vdoc));
+        btn.on_press(move |s: &mut H, tx: &mut Tx| {
+            if let Some(h) = core_ops::as_host_mut(s) {
+                index::fences::copy_fence_code(h, &sid_c, &path_c, &vdoc_c, body_range.clone(), tx);
+            }
+        })
+    }
+
+    pub(super) fn build_tall_host_ops<H: 'static>() -> TallHostOps {
+        TallHostOps {
+            configure_slice: configure_slice_hook::<H>,
+            enforce_budget: cache::enforce_budget_after_growth,
+            evict_all: cache::evict_all,
+            math_gen_tracked,
+            fence_open: blocks::fence_open,
+            is_fence_close: blocks::is_fence_close,
+            wire_fence_copy: wire_fence_copy_hook::<H>,
+        }
+    }
+
     pub(super) fn build<H: 'static>() -> WorkspaceMarkdownHooks {
         WorkspaceMarkdownHooks {
             rendered: rendered_hook::<H>,
-            sync_markdown_find: actions::sync_markdown_find,
-            reveal_rendered_match: virtualize::reveal_rendered_match,
-            scroll_to_heading_rendered: actions::scroll_to_heading_rendered,
+            sync_markdown_find: sync_markdown_find_hook,
+            reveal_rendered_match: reveal_rendered_match_hook,
+            scroll_to_heading_rendered: scroll_to_heading_rendered_hook,
             source_heading_line: actions::source_heading_line,
             has_pending_fence_syntax: cache::has_pending_fence_syntax,
             step_pending_fence_syntax: cache::step_pending_fence_syntax,

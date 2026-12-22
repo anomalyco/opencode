@@ -22,7 +22,7 @@ use crate::palette::Pal;
 
 type MdPin<'a> = Option<(Option<&'a str>, &'a str)>;
 
-/// Load state for the lazy `markdown_images` Wasm split chunk.
+/// Load state for the lazy Markdown-image hooks in the `attachment_media` Wasm split chunk.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum MdImagesLoadState {
     #[default]
@@ -231,7 +231,7 @@ pub(in crate::images) fn markdown_pictures<S: TimelineHost>(
     }
     let store = m.store;
     // `rune_kit::Markdown` invokes `.images(...)` only when the document contains an image node,
-    // so text-only replies never trigger the `markdown_images` chunk download.
+    // so text-only replies never trigger the `attachment_media` chunk download.
     md.images(move |src| {
         if !store.is_hidden() && !src.trim().is_empty() {
             defer_load();

@@ -128,14 +128,46 @@ pub async fn execute_job(active_server: Option<&Server>, job: ProjectsJob) -> Op
     }
 }
 
+/// Applies a [`ProjectsReply::SessionImported`] result back onto `host` on the UI thread.
+///
+/// Split callers that only spawn [`ProjectsJob::ImportSession`] use this instead of
+/// [`apply_reply`] so they do not reference `remote_picker` reply handlers.
+pub fn apply_import_reply(host: &mut dyn ProjectsHost, reply: ProjectsReply, tx: &mut Tx) {
+    if let ProjectsReply::SessionImported { attempt, result, token } = reply {
+        import::apply_uploaded(host, attempt, *result, tx);
+        drop(token);
+    } else {
+        debug_assert!(
+            matches!(reply, ProjectsReply::SessionImported { .. }),
+            "unexpected ProjectsReply in apply_import_reply",
+        );
+    }
+}
+
+/// Applies a [`ProjectsReply::RemoteLocated`] or [`ProjectsReply::RemoteDirsListed`] result back
+/// onto `host` on the UI thread.
+///
+/// Split callers that only spawn [`ProjectsJob::Remote`] or [`ProjectsJob::Local`] use this instead
+/// of [`apply_reply`] so they do not reference `import` reply handlers.
+pub fn apply_remote_reply(host: &mut dyn ProjectsHost, reply: ProjectsReply, tx: &mut Tx) {
+    match reply {
+        ProjectsReply::RemoteLocated { attempt, home, location } => remote_picker::apply_located(host, attempt, home, location, tx),
+        ProjectsReply::RemoteDirsListed { dir, attempt, dirs } => remote_picker::apply_listed(host, dir, attempt, dirs, tx),
+        other => {
+            debug_assert!(
+                matches!(other, ProjectsReply::RemoteLocated { .. } | ProjectsReply::RemoteDirsListed { .. }),
+                "unexpected ProjectsReply in apply_remote_reply",
+            );
+        }
+    }
+}
+
 /// Applies a completed [`ProjectsReply`] back onto `host` on the UI thread.
 pub fn apply_reply(host: &mut dyn ProjectsHost, reply: ProjectsReply, tx: &mut Tx) {
     match reply {
-        ProjectsReply::SessionImported { attempt, result, token } => {
-            import::apply_uploaded(host, attempt, *result, tx);
-            drop(token);
+        reply @ ProjectsReply::SessionImported { .. } => apply_import_reply(host, reply, tx),
+        reply @ (ProjectsReply::RemoteLocated { .. } | ProjectsReply::RemoteDirsListed { .. }) => {
+            apply_remote_reply(host, reply, tx);
         }
-        ProjectsReply::RemoteLocated { attempt, home, location } => remote_picker::apply_located(host, attempt, home, location, tx),
-        ProjectsReply::RemoteDirsListed { dir, attempt, dirs } => remote_picker::apply_listed(host, dir, attempt, dirs, tx),
     }
 }

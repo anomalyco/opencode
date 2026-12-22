@@ -121,9 +121,6 @@ pub(crate) fn mutate_impl(s: &mut dyn AutomationsHost, entry: &Entry, op: Operat
             res,
         }
     });
-    #[cfg(target_arch = "wasm32")]
-    let spawned = super::super::inspector_bridge::spawn_bg("automation-mutate", results, has_results, s.waker(), task);
-    #[cfg(not(target_arch = "wasm32"))]
     let spawned = spawn_bg("automation-mutate", results, has_results, s.waker(), task);
     if !spawned {
         s.automations_mut().mutate = MutatePhase::Idle;
@@ -259,9 +256,6 @@ fn apply_fixture_mutation(s: &mut dyn AutomationsHost, server: &ServerKey, id: &
             r.time.updated = now_ms;
         }
     };
-    #[cfg(target_arch = "wasm32")]
-    let found = super::super::inspector_bridge::with_server_rows_mut(s, server, update);
-    #[cfg(not(target_arch = "wasm32"))]
     let found = match s.automations_mut().servers.get_mut(server) {
         Some(srv) => {
             update(&mut srv.rows);

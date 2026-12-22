@@ -252,6 +252,7 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     compaction,
     experimental: undefined as ConfigExperimental.Info | undefined,
     modelResolveHook: resolvesModel,
+    resolvedKinds: [] as string[],
     systemBaseline: "Initial context",
     systemRemoved: false,
     systemUnavailable: false,
@@ -376,8 +377,9 @@ const layer = Layer.unwrap(
             variant: session.model?.variant,
           }
         }),
-      resolve: (session) =>
-        state.modelResolveHook.pipe(
+      resolve: (session, _available, request) =>
+        Effect.sync(() => state.resolvedKinds.push(request.kind)).pipe(
+          Effect.andThen(state.modelResolveHook),
           Effect.map(() => {
             const selected = session.model?.id === "replacement" ? replacementModel : state.currentModel
             return SessionRunnerModel.resolved(selected, {
@@ -1163,6 +1165,24 @@ describe("SessionRunnerLLM", () => {
     expect(JSON.stringify(s.requests[4]?.messages)).toContain("First prompt")
     expect(JSON.stringify(s.requests[4]?.messages)).not.toContain("Third prompt")
     expect((yield* s.session.get(sessionID)).title).toBe("Generated title")
+  })
+
+  scenario("does not generate a title when the session model is unavailable", function* (s) {
+    yield* prepareTitleGeneration
+    s.modelResolveHook = Effect.fail(
+      new SessionRunnerModel.ModelUnavailableError({
+        providerID: Provider.ID.make("test"),
+        modelID: Model.ID.make("missing"),
+      }),
+    )
+
+    yield* s.admit("First prompt")
+    expect((yield* s.resume.pipe(Effect.exit))._tag).toBe("Failure")
+    // Let a title fiber forked by the drain run before checking.
+    for (let i = 0; i < 20; i++) yield* Effect.yieldNow
+
+    expect(s.resolvedKinds).not.toContain("title")
+    expect(s.requests).toHaveLength(0)
   })
 
   scenario("advertises and executes a location registered tool", function* (s) {

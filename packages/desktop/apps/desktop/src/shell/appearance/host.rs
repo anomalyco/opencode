@@ -64,10 +64,10 @@ pub(super) struct LaunchEnv {
 }
 
 /// Focused control that fades out or unmounts when blocking work moves to the background.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BackgroundFocusOrigin {
-    Hint,
-    Timeline { was_screen_reader: bool, ring: bool },
+    Hint { prior: Option<String> },
+    Timeline { prior: Option<String>, ring: bool },
 }
 
 /// Non-generic, object-safe per-window host boundary for appearance, language, text rendering,

@@ -102,10 +102,11 @@ mod imp {
             && ctx.origin.server.as_ref().is_none_or(|k| same_peer_key(k, crate::servers::runtime::active(s)))))
     }
 
-    fn dismiss_pending_inner(s: &mut App, restore: bool, tx: Option<&mut Tx>) -> bool {
+    fn dismiss_pending_inner(s: &mut App, restore: bool, mut tx: Option<&mut Tx>) -> bool {
         if !split_bridge::cancel_pending_ui() { PENDING_ORIGIN.with(|c| *c.borrow_mut() = None); return false; }
         let (was_valid, ctx) = (pending_origin_valid(s, false), PENDING_ORIGIN.with(|c| c.borrow_mut().take()));
-        SUPPRESS_NEXT_CLOSE.set(false); touch_shells(s); crate::pill_menu::close(s, PillMenu::Activity); cancel_reset(s, tx);
+        SUPPRESS_NEXT_CLOSE.set(false); touch_shells(s); crate::pill_menu::close(s, PillMenu::Activity); cancel_reset(s, tx.as_deref_mut());
+        if super::super::split::dismiss_for_shells(s, restore, tx) { return true; }
         if restore && was_valid && let Some(c) = ctx && c.restore_composer && s.has_composer() && !crate::location_missing::replaces_composer(s) && s.fixture_run.stage.is_none() { s.composer.focused = true; }
         true
     }

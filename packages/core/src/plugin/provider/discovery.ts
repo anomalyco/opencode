@@ -189,10 +189,13 @@ export const GatewayDiscoveryPlugin = define({
         ),
       )
       const found = yield* Effect.forEach(
-        Array.from(sources).filter(([id]) => !owned.has(id)),
+        Array.from(sources),
         Effect.fnUntraced(function* ([id, source]): Effect.fn.Return<Target | undefined> {
+          if (owned.has(id)) return undefined
           const folded = foldProvider(entries, id)
           const provider = yield* providers.get(Provider.ID.make(id))
+          // Named LiteLLM gateways discover their models in LiteLLM's plugin, like the built-in provider.
+          if ((folded.canonical ?? provider?.canonical) === "litellm") return undefined
           const configured = folded.settings?.baseURL ?? provider?.settings?.baseURL
           const baseURL = typeof configured === "string" ? URL.parse(configured.trim()) : null
           if (!baseURL || (baseURL.protocol !== "http:" && baseURL.protocol !== "https:")) return undefined

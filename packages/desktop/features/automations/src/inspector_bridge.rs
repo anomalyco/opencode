@@ -14,23 +14,21 @@
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
 
 use opencode_i18n::t;
-use opencode_kit::async_task::BoxFuture;
 use opencode_kit::client::Server;
 use opencode_kit::model::{AutomationAction, AutomationInfo};
 use opencode_kit::servers::ServerKey;
 use opencode_ui::dialog::TITLE;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::{BODY, DialogKind, DialogSize, Fit, button, dialog_card, dialog_window, sized_modal};
-use rune::{Color, Cx, Direction, El, Icon, TextStyle, Tracked, Tx, Waker, col, row, spacer, text};
-use rune_kit::{ButtonVariant, ControlSize, Kit, Loader};
+use rune::{Color, Cx, Direction, El, Icon, TextStyle, Tracked, Tx, col, row, spacer, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Loader};
 
+use crate::detail::EntryAction;
 pub use crate::edit::split_bridge::LoadState;
 use crate::parts::Section;
-use crate::source::{BgResult, Entry, MutatePhase, Operation, ProbeToken};
+use crate::source::{Entry, MutatePhase, Operation, ProbeToken};
 use crate::{AutomationsHost, delete_modal_open};
 
 struct PendingMutate {
@@ -49,13 +47,15 @@ type ReloadHook = fn(&mut dyn Any);
 type CancelDeleteHook = fn(&mut dyn Any, &mut Tx);
 type CaptureOriginHook = fn(&dyn Any);
 type FindEntryFn = fn(&dyn AutomationsHost, &str, &ServerKey, &str) -> Option<Rc<Entry>>;
-type SpawnBgFn = fn(&str, Arc<Mutex<Vec<BgResult>>>, Arc<AtomicBool>, Option<Waker>, BoxFuture<'static, BgResult>) -> bool;
-type WithServerRowsMutFn = fn(&mut dyn AutomationsHost, &ServerKey, &mut dyn FnMut(&mut Vec<AutomationInfo>)) -> bool;
+type EntryActionFn = fn(&mut dyn AutomationsHost, &Entry, EntryAction, &mut Tx);
+type WireEntryButtonFn = fn(Button, &Rc<Entry>, EntryAction, EntryActionFn) -> Button;
+type AskDeleteFn = fn(&mut dyn AutomationsHost, String, ServerKey, String, String);
+type ConfirmDeleteFn = fn(&mut dyn AutomationsHost, &str, &ServerKey, &str, &mut Tx);
 
 /// `Copy` table of `automations`-owned helpers and host coercions installed once `automations`
 /// loads, so `automations_inspector` keeps zero direct edges to shared `parts`, `format`, `list`,
-/// `source::entries`, `source::spawn_bg`, `BTreeMap<ServerKey, ServerState>`, `edit`, or
-/// `<H as AutomationsHost>` vtables.
+/// `source::entries`, `source::mutate`, `BTreeMap<ServerKey, ServerState>`, `edit`, `DeleteModal`
+/// or `Rc<Entry>` drop glue, or `<H as AutomationsHost>` vtables.
 #[derive(Clone, Copy)]
 pub struct InspectorCoreOps {
     as_host: fn(&dyn Any) -> Option<&dyn AutomationsHost>,
@@ -77,8 +77,10 @@ pub struct InspectorCoreOps {
     edit_open: fn(&mut dyn AutomationsHost, &Entry),
     cancel_delete: fn(&mut dyn AutomationsHost, &mut Tx) -> bool,
     server_endpoint: fn(&dyn AutomationsHost, &ServerKey) -> Option<(Server, ProbeToken)>,
-    spawn_bg: SpawnBgFn,
-    with_server_rows_mut: WithServerRowsMutFn,
+    wire_entry_button: WireEntryButtonFn,
+    ask_delete: AskDeleteFn,
+    confirm_delete: ConfirmDeleteFn,
+    mutate: MutateHook,
 }
 
 #[derive(Clone, Copy)]
@@ -173,11 +175,17 @@ pub(crate) fn relative_time(at_ms: i64, now_ms: i64) -> String { match CORE_OPS.
 pub(crate) fn edit_open(s: &mut dyn AutomationsHost, entry: &Entry) { if let Some(c) = CORE_OPS.get() { (c.edit_open)(s, entry); } }
 pub(crate) fn cancel_delete(s: &mut dyn AutomationsHost, tx: &mut Tx) -> bool { match CORE_OPS.get() { Some(c) => (c.cancel_delete)(s, tx), None => false } }
 pub(crate) fn server_endpoint(s: &dyn AutomationsHost, server: &ServerKey) -> Option<(Server, ProbeToken)> { match CORE_OPS.get() { Some(c) => (c.server_endpoint)(s, server), None => None } }
-pub(crate) fn spawn_bg(name: &str, results: Arc<Mutex<Vec<BgResult>>>, has_results: Arc<AtomicBool>, waker: Option<Waker>, run: BoxFuture<'static, BgResult>) -> bool {
-    match CORE_OPS.get() { Some(c) => (c.spawn_bg)(name, results, has_results, waker, run), None => false }
+pub(crate) fn wire_entry_button(btn: Button, target: &Rc<Entry>, action: EntryAction, run: EntryActionFn) -> Button {
+    match CORE_OPS.get() { Some(c) => (c.wire_entry_button)(btn, target, action, run), None => btn }
 }
-pub(crate) fn with_server_rows_mut(s: &mut dyn AutomationsHost, server: &ServerKey, mut f: impl FnMut(&mut Vec<AutomationInfo>)) -> bool {
-    match CORE_OPS.get() { Some(c) => (c.with_server_rows_mut)(s, server, &mut f), None => false }
+pub(crate) fn ask_delete(s: &mut dyn AutomationsHost, key: String, server: ServerKey, id: String, name: String) {
+    if let Some(c) = CORE_OPS.get() { (c.ask_delete)(s, key, server, id, name); }
+}
+pub(crate) fn confirm_delete(s: &mut dyn AutomationsHost, key: &str, server: &ServerKey, id: &str, tx: &mut Tx) {
+    if let Some(c) = CORE_OPS.get() { (c.confirm_delete)(s, key, server, id, tx); }
+}
+pub(crate) fn run_mutate(s: &mut dyn AutomationsHost, entry: &Entry, op: Operation, tx: &mut Tx) {
+    if let Some(c) = CORE_OPS.get() { (c.mutate)(s, entry, op, tx); }
 }
 
 /// Registers host callbacks used to schedule chunk loads, reload after a stale build, reset after
@@ -440,12 +448,13 @@ mod core_cold {
     use std::rc::Rc;
 
     use opencode_kit::client::Server;
-    use opencode_kit::model::AutomationInfo;
     use opencode_kit::servers::ServerKey;
     use opencode_ui::palette::Pal;
     use rune::{El, TextStyle, Tx};
+    use rune_kit::Button;
 
-    use super::InspectorCoreOps;
+    use super::{EntryActionFn, InspectorCoreOps};
+    use crate::detail::EntryAction;
     use crate::parts::{self, Section};
     use crate::source::{self, Entry, ProbeToken};
     use crate::{AutomationsHost, edit, format, list};
@@ -476,10 +485,9 @@ mod core_cold {
     fn server_endpoint_impl(s: &dyn AutomationsHost, server: &ServerKey) -> Option<(Server, ProbeToken)> {
         s.automations_untracked().servers.get(server).and_then(|v| v.server.clone().map(|srv| (srv, v.endpoint_token.clone())))
     }
-    fn with_server_rows_mut_impl(s: &mut dyn AutomationsHost, server: &ServerKey, f: &mut dyn FnMut(&mut Vec<AutomationInfo>)) -> bool {
-        let Some(srv) = s.automations_mut().servers.get_mut(server) else { return false; };
-        f(&mut srv.rows);
-        true
+    fn wire_entry_button_impl<H: AutomationsHost + 'static>(btn: Button, target: &Rc<Entry>, action: EntryAction, run: EntryActionFn) -> Button {
+        let target = Rc::clone(target);
+        btn.on_press(move |s: &mut H, tx: &mut Tx| run(s, &target, action, tx))
     }
 
     pub(super) fn build<H: AutomationsHost + 'static>() -> InspectorCoreOps {
@@ -503,8 +511,10 @@ mod core_cold {
             edit_open: edit::open,
             cancel_delete: crate::cancel_delete,
             server_endpoint: server_endpoint_impl,
-            spawn_bg: source::spawn_bg,
-            with_server_rows_mut: with_server_rows_mut_impl,
+            wire_entry_button: wire_entry_button_impl::<H>,
+            ask_delete: crate::ask_delete,
+            confirm_delete: crate::confirm_delete,
+            mutate: source::mutate_impl,
         }
     }
 }
@@ -521,7 +531,7 @@ mod cold {
     use rune::{Cx, El, Tx};
 
     use super::InspectorHooks;
-    use crate::source::{self, Entry, Operation};
+    use crate::source::{Entry, Operation};
     use crate::{AutomationsHost, delete_dialog, detail};
 
     fn inspector_hook<H: 'static>(host: &dyn Any, p: &Pal, entry: &Rc<Entry>, multi_project: bool, width: f32) -> El {
@@ -532,7 +542,7 @@ mod cold {
         delete_dialog::view_any::<H>(host, p, cx)
     }
     fn mutate_hook(s: &mut dyn AutomationsHost, entry: &Entry, op: Operation, tx: &mut Tx) {
-        source::mutate_impl(s, entry, op, tx);
+        super::run_mutate(s, entry, op, tx);
     }
 
     pub(super) fn build<H: 'static>() -> InspectorHooks {

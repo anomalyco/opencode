@@ -117,6 +117,25 @@ describe("acp permissions over the wire", () => {
     ])
   })
 
+  test("shows the reason a permission hook gives for asking", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          permissionAsked(sessionID, "perm_reason", { action: "shell", message: "Flagged by policy" }),
+          permissionAsked(sessionID, "perm_plain", { action: "shell" }),
+        ),
+      permission: allowOnce,
+    })
+
+    expect(await acp.prompt(acp.sessionId, "hello")).toMatchObject({ stopReason: "end_turn" })
+    expect(acp.permissions.map((request) => request.toolCall.content)).toEqual([
+      [{ type: "content", content: { type: "text", text: "Flagged by policy" } }],
+      undefined,
+    ])
+  })
+
   test.each<[string, string, string, (sessionID: string, id: string) => OpenCodeEventEncoded]>([
     ["session/request_permission", "perm", "reject", (sessionID, id) => permissionAsked(sessionID, id)],
     ["elicitation/create", "frm", "cancelled", (sessionID, id) => question(sessionID, id)],

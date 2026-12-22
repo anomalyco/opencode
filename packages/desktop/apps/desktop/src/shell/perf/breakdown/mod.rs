@@ -528,6 +528,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
         .saturating_add(crate::plugin_host::services::mentions::estimated_bytes(app))
         .saturating_add(crate::plugin_host::native::tree::estimated_bytes(app))
         .saturating_add(crate::plugin_host::native::sidebar::estimated_bytes(app))
+        .saturating_add(crate::plugin_host::native::terminal::estimated_bytes())
         .saturating_add(crate::plugin_host::runtime::boot::watch::estimated_bytes(app))
         .saturating_add(opencode_plugin_runtime::contracts::registries_estimated_bytes(seen_bytes, data_bytes));
     let mut plugin_images = 0usize;

@@ -1,4 +1,4 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("markdown_images")]`) for
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("attachment_media", symbol = "md_images")]`) for
 //! `session_view`'s inline Markdown image store, `markdown_pictures`, and image context-menu actions.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
@@ -59,7 +59,7 @@ mod loader {
     use super::install_hooks;
     use crate::surfaces::split::hook_driver::HookModule;
 
-    #[rune::split("markdown_images")]
+    #[rune::split("attachment_media", symbol = "md_images")]
     pub(super) async fn load_md_images_module() -> HookModule { HookModule(install_hooks) }
 }
 

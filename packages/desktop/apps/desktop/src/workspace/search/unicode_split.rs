@@ -34,7 +34,7 @@ pub(crate) fn request_unicode_ops() {
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) use imp::{
-    is_settled, on_close, request_unicode_ops, request_when_chunk_loaded, setup_waker, wait_settled,
+    on_close, request_unicode_ops, request_when_chunk_loaded, setup_waker, wait_settled,
 };
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -155,7 +155,7 @@ mod imp {
     /// Returns `true` once `search_unicode` has either installed `UnicodeOps` (`Ready`) or
     /// settled failed after `SplitSlot`'s retries (`Failed`), so gated callers never hang.
     #[inline]
-    pub(crate) fn is_settled() -> bool {
+    fn is_settled() -> bool {
         matches!(STATE.get(), LoadState::Ready | LoadState::Failed)
     }
 

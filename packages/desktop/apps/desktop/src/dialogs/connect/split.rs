@@ -1,9 +1,10 @@
 //! Lazy WebAssembly code-splitting boundary (`#[rune::split("connect")]`) for the Connect provider
-//! dialog and unpaid model picker. Auxiliary Connect overlays (`Welcome`, `UsageLimit`) and MCP
-//! dialogs (`Mcp`, `McpSignIn`, `McpSignOut`, plus their 7 action/job entrypoints) live in
-//! `#[rune::split("connect_aux")]` via `aux_loader`, server management modals (`dialog`, `remove`)
-//! and `connect_screen` live in `#[rune::split("connect_servers")]` via `servers_loader`, and the
-//! `rqrr` software QR decoder lives in `#[rune::split("connect_qr")]` via `super::qr`.
+//! dialog. Multi-account management (`steps::accounts`, `dialog::accounts`, `open_connect_accounts`,
+//! `activate_account`) and `SplitOverlay::Unpaid` live in `#[rune::split("connect_accounts")]` via
+//! `accounts_loader`, auxiliary overlays (`Welcome`, `UsageLimit`) and MCP dialogs live in
+//! `#[rune::split("connect_aux")]` via `aux_loader`, server management modals and `connect_screen`
+//! live in `#[rune::split("connect_servers")]` via `servers_loader`, and the `rqrr` software QR
+//! decoder lives in `#[rune::split("connect_qr")]` via `super::qr`.
 //!
 //! Frame-0 picker/catalog hydration (`picker_reads`, `catalog`, `SyncCatalogs`, `PickerRead`),
 //! MCP server listing (`McpRequest::ListServers`), and lightweight server-surface slots/predicates
@@ -15,9 +16,11 @@
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod accounts_loader;
 mod aux_core_ops;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-mod aux_loader;
+pub(crate) mod aux_loader;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) mod servers;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -27,15 +30,17 @@ mod views;
 
 use std::collections::VecDeque;
 use std::sync::OnceLock;
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use opencode_feature_connect::{
-    Connect, ConnectHost, ConnectReply, ConnectRequest, Modal, OVERLAY_ID,
-    activate_account as run_activate_account, apply_reply_on as connect_apply_reply_on,
-    catalogs_changed_on, close as connect_close, close_detached as connect_close_detached_impl,
-    execute_request as connect_execute_request, key as connect_key, open as connect_open,
-    open_accounts as connect_open_accounts, unpaid, usage_limit, view as connect_view,
+    activate_account as run_activate_account, open_accounts as connect_open_accounts, unpaid,
+};
+use opencode_feature_connect::{
+    Connect, ConnectHost, ConnectJob, ConnectReply, Modal, OVERLAY_ID,
+    apply_reply_on as connect_apply_reply_on, catalogs_changed_on, close as connect_close,
+    close_detached as connect_close_detached_impl, key as connect_key, open as connect_open,
+    usage_limit, view as connect_view,
 };
 use opencode_kernel::{AppEnv, AppOverlays, Slot};
-use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
 use rune::lazy::{LazyError, LazyState};
 use rune::split::{SplitError, SplitSlot, slot};
@@ -49,9 +54,11 @@ use super::fallback;
 pub(crate) use super::fallback::reload_browser_page;
 pub(crate) use super::jobs::{spawn_connect_job_on, spawn_mcp_job_on};
 pub(super) use aux_core_ops::{ConnectAuxModule, any_direct_open_untracked};
-use aux_core_ops::{clear_direct_overlay, close_mcp_unloaded, core_direct_open_untracked, has_direct_open, has_direct_open_untracked, render_overlay_fallback, replace_pending_modal};
+use aux_core_ops::{clear_direct_overlay, close_mcp_unloaded, core_direct_open_untracked, has_direct_open, has_direct_open_untracked, render_overlay_fallback};
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+use aux_core_ops::replace_pending_modal;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-use aux_core_ops::{any_aux_direct_open_untracked, any_core_direct_open_untracked};
+pub(super) use accounts_loader::replay_open_connect_accounts;
 pub(crate) use super::pending::SplitOverlay;
 use super::pending::{
     ActionContext, LoadPhase, PendingConnectAction, PendingModal,
@@ -70,13 +77,16 @@ static LOADED_MODULE: OnceLock<ConnectDialogsModule> = OnceLock::new();
 #[derive(Clone, Copy)]
 pub(crate) struct ConnectDialogsModule {
     pub(super) open_connect: fn(&mut App, Option<&str>, bool, &mut Tx),
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     pub(super) open_connect_accounts: fn(&mut App, &str, bool, &mut Tx),
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     pub(super) activate_account: fn(&mut App, &str, &str, &str),
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     pub(super) open_unpaid: fn(&mut App, &mut Tx),
     close_connect_detached: fn(&mut App, &mut Tx),
     key_connect: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
     catalogs_changed_on: fn(&mut App, &ServerKey, &mut Tx),
-    pub(super) execute_connect_request: fn(&Server, ConnectRequest) -> opencode_kit::async_task::BoxFuture<'_, ConnectReply>,
+    pub(super) spawn_connect_job_on: fn(&mut App, ServerKey, ConnectJob),
     pub(super) apply_connect_reply_on: fn(&mut App, &ServerKey, ConnectReply, &mut Tx),
     render_overlay: fn(&App, &Pal, &Cx<App>, SplitOverlay) -> Vec<El>,
     dismiss_overlay: fn(&mut App, &mut Tx, SplitOverlay),
@@ -95,6 +105,8 @@ pub(crate) struct ConnectSplit {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     aux_split: aux_loader::AuxSplit,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    accounts_split: accounts_loader::AccountsSplit,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     servers: servers::PendingServers,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     servers_split: servers_loader::ServersSplit,
@@ -112,6 +124,8 @@ impl Default for ConnectSplit {
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
             aux_split: aux_loader::AuxSplit::default(),
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            accounts_split: accounts_loader::AccountsSplit::default(),
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
             servers: servers::PendingServers::default(),
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
             servers_split: servers_loader::ServersSplit::default(),
@@ -127,6 +141,8 @@ impl ConnectSplit {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         self.aux_split.set_waker(waker.clone());
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        self.accounts_split.set_waker(waker.clone());
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         self.servers_split.set_waker(waker.clone());
         self.slot.set_waker(waker);
     }
@@ -139,6 +155,8 @@ impl ConnectSplit {
     }
 
     pub(super) fn maybe_reset_requested(&mut self, direct_open: bool) -> bool {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if self.accounts_split.needs_core() { return false; }
         if self.phase == LoadPhase::Requested
             && self.pending.is_empty()
             && self.pending_modal.is_none()
@@ -156,13 +174,21 @@ impl ConnectSplit {
 pub(crate) async fn load_connect_dialogs_module() -> ConnectDialogsModule {
     ConnectDialogsModule {
         open_connect: |s, provider, from_settings, tx| connect_open(s, provider, from_settings, tx),
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         open_connect_accounts: |s, provider, from_settings, tx| connect_open_accounts(s, provider, from_settings, tx),
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         activate_account: |s, name, id, label| run_activate_account(s, name, id, label),
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         open_unpaid: |s, tx| unpaid::open(s, tx),
         close_connect_detached: |s, tx| connect_close_detached_impl(s, tx),
-        key_connect: |s, ev, tx| connect_key(s, ev, tx),
+        key_connect: |s, ev, tx| {
+            #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+            { connect_key(s, ev, tx) || unpaid::key(s, ev, tx) }
+            #[cfg(not(all(target_arch = "wasm32", not(rune_wasm_split))))]
+            { connect_key(s, ev, tx) }
+        },
         catalogs_changed_on: |s, server, tx| catalogs_changed_on(s, server, tx),
-        execute_connect_request: |srv, req| Box::pin(connect_execute_request(srv, req)),
+        spawn_connect_job_on: super::jobs::spawn_connect_job_loaded,
         apply_connect_reply_on: |s, server, reply, tx| connect_apply_reply_on(s, server, reply, tx),
         render_overlay: render_overlay_impl,
         dismiss_overlay: dismiss_overlay_impl,
@@ -174,7 +200,10 @@ pub(crate) async fn load_connect_dialogs_module() -> ConnectDialogsModule {
 fn render_overlay_impl(s: &App, p: &Pal, cx: &Cx<App>, which: SplitOverlay) -> Vec<El> {
     match which {
         SplitOverlay::Connect => connect_view::layer(s, p, cx),
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         SplitOverlay::Unpaid => unpaid::layer(s, p, cx),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        SplitOverlay::Unpaid => Vec::new(),
         SplitOverlay::Welcome | SplitOverlay::UsageLimit | SplitOverlay::Mcp | SplitOverlay::McpSignIn | SplitOverlay::McpSignOut => Vec::new(),
     }
 }
@@ -182,7 +211,10 @@ fn render_overlay_impl(s: &App, p: &Pal, cx: &Cx<App>, which: SplitOverlay) -> V
 fn dismiss_overlay_impl(s: &mut App, tx: &mut Tx, which: SplitOverlay) {
     match which {
         SplitOverlay::Connect => connect_close(s, tx),
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         SplitOverlay::Unpaid => unpaid::close(s, tx),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        SplitOverlay::Unpaid => {}
         SplitOverlay::Welcome | SplitOverlay::UsageLimit | SplitOverlay::Mcp | SplitOverlay::McpSignIn | SplitOverlay::McpSignOut => {}
     }
 }
@@ -234,14 +266,10 @@ fn split_needs_poll(s: &App) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     let qr_pending = false;
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    let aux_pending = aux_loader::needs_poll(s);
+    let sub_pending = aux_loader::needs_poll(s) || accounts_loader::needs_poll(s) || servers_loader::needs_poll(s);
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    let aux_pending = false;
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    let servers_pending = servers_loader::needs_poll(s);
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    let servers_pending = false;
-    connect_needs_poll(s) || aux_pending || qr_pending || servers_pending
+    let sub_pending = false;
+    connect_needs_poll(s) || sub_pending || qr_pending
 }
 
 #[inline]
@@ -269,14 +297,10 @@ pub(super) fn notify_qr_decoder_failed(s: &mut App, scan_gen: u64, stale: bool, 
 pub(crate) fn has_pending_modal(s: &App) -> bool {
     s.kernel.slots.try_untracked(&CONNECT_SPLIT).is_some_and(|st| {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        let aux_modal = st.aux_split.has_pending_modal();
+        let sub = st.aux_split.has_pending_modal() || st.accounts_split.has_pending_modal() || st.servers.has_pending_modal();
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        let aux_modal = false;
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        let server_modal = st.servers.has_pending_modal();
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        let server_modal = false;
-        !st.pending_modal.is_none() || aux_modal || server_modal
+        let sub = false;
+        !st.pending_modal.is_none() || sub
     })
 }
 
@@ -284,73 +308,62 @@ pub(crate) fn has_pending_modal(s: &App) -> bool {
 pub(crate) fn is_loading_connect_modal(s: &App) -> bool {
     s.kernel.slots.try_untracked(&CONNECT_SPLIT).is_some_and(|st| {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        let aux_connect = st.aux_split.pending_modal_is_connect_family();
+        let sub = st.aux_split.pending_modal_is_connect_family() || st.accounts_split.pending_modal_is_connect_family();
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        let aux_connect = false;
-        st.pending_modal.is_connect_family() || aux_connect
+        let sub = false;
+        st.pending_modal.is_connect_family() || sub
     })
 }
 
 fn is_pending_modal_untracked(s: &App, which: SplitOverlay) -> bool {
     s.kernel.slots.try_untracked(&CONNECT_SPLIT).is_some_and(|st| {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        if which.is_aux() {
-            return st.aux_split.pending_modal_which() == Some(which);
-        }
+        if which.is_aux() { return st.aux_split.pending_modal_which() == Some(which); }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if which.is_accounts() { return st.accounts_split.pending_modal_which() == Some(which); }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if which == SplitOverlay::Connect && st.accounts_split.pending_modal_which() == Some(which) { return true; }
         st.pending_modal.which() == Some(which)
     })
 }
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn begin_pending_modal(s: &mut App, which: SplitOverlay, ctx: ActionContext, from_settings: bool, return_focus: Option<String>) {
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    let (core_open, aux_open) = (any_core_direct_open_untracked(s), any_aux_direct_open_untracked(s));
-    let (prev_core, prev_aux, wake_aux_reset) = {
+    accounts_loader::begin_pending_modal(s, which, ctx, from_settings, return_focus);
+}
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+fn begin_pending_modal(s: &mut App, which: SplitOverlay, ctx: ActionContext, from_settings: bool, return_focus: Option<String>) {
+    let prev_core = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&CONNECT_SPLIT);
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        if which.is_aux() {
-            let prev_core = std::mem::take(&mut st.pending_modal).which();
-            if let Some(ov) = prev_core {
-                st.pending.retain(|a| a.modal_overlay() != Some(ov));
-                let _reset = st.maybe_reset_requested(core_open);
-            }
-            (prev_core, st.aux_split.replace_modal(which, ctx, from_settings), false)
-        } else {
-            let prev_aux = st.aux_split.clear_any_pending_modal(aux_open);
-            let wake_aux = prev_aux.is_some() && st.aux_split.is_active();
-            (replace_pending_modal(&mut st.pending, &mut st.pending_modal, which, ctx, from_settings), prev_aux, wake_aux)
-        }
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        (replace_pending_modal(&mut st.pending, &mut st.pending_modal, which, ctx, from_settings), None, false)
+        replace_pending_modal(&mut st.pending, &mut st.pending_modal, which, ctx, from_settings)
     };
     s.kernel.slots.touch(&CONNECT_SPLIT);
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if wake_aux_reset { aux_loader::schedule_poll(s); }
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    let _ = wake_aux_reset;
-    for prev_ov in [prev_core, prev_aux].into_iter().flatten() {
-        if prev_ov != which { AppOverlays::on_overlay_closed(s, prev_ov.overlay_id()); }
-    }
+    if let Some(prev_ov) = prev_core && prev_ov != which { AppOverlays::on_overlay_closed(s, prev_ov.overlay_id()); }
     AppOverlays::on_overlay_opened(s, which.overlay_id(), return_focus);
 }
 
 fn clear_pending_modal_only(s: &mut App, which: SplitOverlay) -> bool {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if which.is_aux() {
-        return aux_loader::clear_pending_modal_only(s, which);
-    }
+    if which.is_aux() { return aux_loader::clear_pending_modal_only(s, which); }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if which.is_accounts() { return accounts_loader::clear_pending_modal_only(s, which); }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    let cleared_acc = if which == SplitOverlay::Connect { accounts_loader::clear_pending_modal_only(s, which) } else { false };
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    let cleared_acc = false;
     let direct_open = core_direct_open_untracked(s);
     let (cleared, changed) = {
-        let Some(st) = s.kernel.slots.try_get_mut_untracked(&CONNECT_SPLIT) else { return false };
+        let Some(st) = s.kernel.slots.try_get_mut_untracked(&CONNECT_SPLIT) else { return cleared_acc };
         let before = st.pending.len();
         st.pending.retain(|a| a.modal_overlay() != Some(which));
-        let removed_action = st.pending.len() != before;
         let cleared = st.pending_modal.which() == Some(which);
         if cleared { st.pending_modal = PendingModal::None; }
         let reset_phase = st.maybe_reset_requested(direct_open);
-        (cleared, cleared || removed_action || reset_phase)
+        (cleared, cleared || st.pending.len() != before || reset_phase)
     };
     if changed { s.kernel.slots.touch(&CONNECT_SPLIT); }
-    cleared
+    cleared || cleared_acc
 }
 
 pub(super) fn start_or_enqueue(s: &mut App, action: Option<PendingConnectAction>, mut tx: Option<&mut Tx>) {
@@ -386,24 +399,19 @@ enum PollOutcome {
     Failed { stale: bool, nonmodal: Vec<PendingConnectAction> },
 }
 
-/// Polls the `connect`, `connect_aux`, `connect_servers`, and `connect_qr` split slots without
-/// short-circuiting any, cancels navigated-away modals, retries fresh requests, settles terminal
-/// failures for nonmodal actions, and drains queued actions once ready.
+/// Polls the `connect`, `connect_aux`, `connect_accounts`, `connect_servers`, and `connect_qr`
+/// split slots without short-circuiting any.
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let connect_changed = poll_connect(s, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    let aux_changed = aux_loader::poll(s, tx);
+    let sub_changed = aux_loader::poll(s, tx) | accounts_loader::poll(s, tx) | servers_loader::poll(s, tx);
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    let aux_changed = false;
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    let servers_changed = servers_loader::poll(s, tx);
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    let servers_changed = false;
+    let sub_changed = false;
     #[cfg(target_arch = "wasm32")]
     let qr_changed = super::qr::poll(s, tx);
     #[cfg(not(target_arch = "wasm32"))]
     let qr_changed = false;
-    connect_changed || aux_changed || servers_changed || qr_changed
+    connect_changed || sub_changed || qr_changed
 }
 
 fn poll_connect(s: &mut App, tx: &mut Tx) -> bool {
@@ -471,27 +479,41 @@ fn poll_connect(s: &mut App, tx: &mut Tx) -> bool {
         PollOutcome::Failed { stale, nonmodal } => {
             let had_nonmodal = !nonmodal.is_empty();
             if had_nonmodal { settle_failed_nonmodal(s, nonmodal, stale, tx); }
-            touched || had_nonmodal
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            let had_acc = accounts_loader::on_core_failed(s, stale, tx);
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            let had_acc = false;
+            touched || had_nonmodal || had_acc
         }
         PollOutcome::Ready { module: m, prev_modal, actions } => {
-            let _ = LOADED_MODULE.set(m);
+            let _installed = LOADED_MODULE.set(m).is_ok();
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            let acc_ready = accounts_loader::on_core_ready(s, tx);
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            let acc_ready = false;
             let drained = !actions.is_empty();
             replay_actions(s, m, actions, tx);
             if let Some(ov) = prev_modal && !has_direct_open_untracked(s, ov) {
                 AppOverlays::on_overlay_closed(s, ov.overlay_id());
             }
-            touched || drained
+            touched || drained || acc_ready
         }
     }
 }
 
 pub(super) fn open_connect(s: &mut App, provider: Option<&str>, from_settings: bool, accounts: bool, tx: &mut Tx) {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if accounts && let Some(id) = provider {
+        accounts_loader::open_connect_accounts(s, id, from_settings, tx);
+        return;
+    }
     if let Some(m) = ready_module(s) {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         if accounts && let Some(id) = provider {
             (m.open_connect_accounts)(s, id, from_settings, tx);
-        } else {
-            (m.open_connect)(s, provider, from_settings, tx);
+            return;
         }
+        (m.open_connect)(s, provider, from_settings, tx);
         return;
     }
     tx.instant();
@@ -512,35 +534,30 @@ pub(super) fn open_connect(s: &mut App, provider: Option<&str>, from_settings: b
     );
 }
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) fn activate_account(s: &mut App, provider_name: &str, account_id: &str, account_label: &str) {
-    if let Some(m) = ready_module(s) {
-        (m.activate_account)(s, provider_name, account_id, account_label);
-        return;
-    }
-    let server = ConnectHost::server_key(s);
-    let ctx = ActionContext::capture(s, server);
-    start_or_enqueue(
-        s,
-        Some(PendingConnectAction::ActivateAccount {
-            ctx,
-            provider_name: provider_name.to_owned(),
-            account_id: account_id.to_owned(),
-            account_label: account_label.to_owned(),
-        }),
-        None,
-    );
+    accounts_loader::activate_account(s, provider_name, account_id, account_label);
 }
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+pub(super) fn activate_account(s: &mut App, provider_name: &str, account_id: &str, account_label: &str) {
+    if let Some(m) = ready_module(s) { (m.activate_account)(s, provider_name, account_id, account_label); return; }
+    let ctx = ActionContext::capture(s, ConnectHost::server_key(s));
+    start_or_enqueue(s, Some(PendingConnectAction::ActivateAccount {
+        ctx, provider_name: provider_name.to_owned(), account_id: account_id.to_owned(), account_label: account_label.to_owned(),
+    }), None);
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn open_unpaid(s: &mut App, tx: &mut Tx) { accounts_loader::open_unpaid(s, tx); }
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(crate) fn open_unpaid(s: &mut App, tx: &mut Tx) {
-    if let Some(m) = ready_module(s) {
-        (m.open_unpaid)(s, tx);
-        return;
-    }
+    if let Some(m) = ready_module(s) { (m.open_unpaid)(s, tx); return; }
     tx.instant();
     let return_focus = tx.focused().map(str::to_owned);
     ConnectHost::before_dialog_open(s);
-    let server = ConnectHost::server_key(s);
-    let ctx = ActionContext::capture(s, server);
+    let ctx = ActionContext::capture(s, ConnectHost::server_key(s));
     begin_pending_modal(s, SplitOverlay::Unpaid, ctx.clone(), false, return_focus);
     start_or_enqueue(s, Some(PendingConnectAction::OpenUnpaid { ctx }), Some(tx));
 }
@@ -658,12 +675,16 @@ pub(super) fn cancel_pending_for_server(s: &mut App, server: &ServerKey, _perman
         notify_account_switch_cancelled(s, &provider_name, &account_label);
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    aux_loader::cancel_for_server(s, server, tx);
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    servers::cancel_for_server(s, server);
+    {
+        aux_loader::cancel_for_server(s, server, tx);
+        accounts_loader::cancel_for_server(s, server, tx);
+        servers::cancel_for_server(s, server);
+    }
 }
 
 pub(crate) fn dismiss_overlay(s: &mut App, tx: &mut Tx, which: SplitOverlay) {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if accounts_loader::try_dismiss_overlay(s, tx, which) { return; }
     if which.is_aux() {
         if let Some(m) = aux_ready_module(s) { (m.dismiss_overlay)(s, tx, which); return; }
     } else if let Some(m) = ready_module(s) {
@@ -683,6 +704,8 @@ pub(crate) fn dismiss_overlay(s: &mut App, tx: &mut Tx, which: SplitOverlay) {
 }
 
 pub(super) fn key_connect(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(acc) = accounts_loader::ready_module(s) && (acc.key_unpaid)(s, ev, tx) { return true; }
     if let Some(m) = ready_module(s) && (m.key_connect)(s, ev, tx) { return true; }
     if let Some(aux) = aux_ready_module(s) && (aux.key_connect_aux)(s, ev, tx) { return true; }
     if ev.key != Key::Escape { return false; }
@@ -719,12 +742,12 @@ pub(crate) fn is_overlay_open(s: &App, which: SplitOverlay) -> bool {
     if which.is_aux() {
         return (split.aux_split.ready_module().is_none() && split.aux_split.pending_modal_which() == Some(which))
             || has_direct_open(s, which);
-    }
+    } else if let Some(open) = accounts_loader::overlay_open(s, split, which) { return open; }
     (split.slot.value().is_none() && split.pending_modal.which() == Some(which)) || has_direct_open(s, which)
 }
 
-/// Renders a Connect or MCP overlay through [`LazyView`], showing a themed `oc-2` modal skeleton
-/// while the owning `connect` or `connect_aux` chunk downloads and a reload or retry prompt on failure.
+/// Renders a Connect or MCP overlay, showing a themed `oc-2` modal skeleton while its owning
+/// `connect`, `connect_aux`, or `connect_accounts` chunk downloads and a retry/reload prompt on failure.
 pub(crate) fn render_overlay(s: &App, p: &Pal, cx: &Cx<App>, which: SplitOverlay) -> Vec<El> {
     let split = s.kernel.slots.get(&CONNECT_SPLIT);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -732,7 +755,7 @@ pub(crate) fn render_overlay(s: &App, p: &Pal, cx: &Cx<App>, which: SplitOverlay
         if let Some(m) = split.aux_split.ready_module() { return (m.render_overlay)(s, p, cx, which); }
         if split.aux_split.pending_modal_which() != Some(which) && !has_direct_open(s, which) { return Vec::new(); }
         return render_overlay_fallback(s, p, cx, split.aux_split.slot(), which);
-    }
+    } else if let Some(els) = accounts_loader::render_overlay(s, p, cx, split, which) { return els; }
     if let Some(m) = split.slot.value().copied() {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         if which.is_aux() { return (m.aux.render_overlay)(s, p, cx, which); }
@@ -744,13 +767,7 @@ pub(crate) fn render_overlay(s: &App, p: &Pal, cx: &Cx<App>, which: SplitOverlay
 
 pub(super) fn retry_load(s: &mut App, tx: &mut Tx) {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    let (retry_connect, retry_aux) = {
-        let (core_open, aux_open) = (any_core_direct_open_untracked(s), any_aux_direct_open_untracked(s));
-        s.kernel.slots.try_untracked(&CONNECT_SPLIT).map_or((false, false), |st| (
-            st.slot.is_failed() && (!st.pending_modal.is_none() || core_open),
-            st.aux_split.is_failed() && (st.aux_split.has_pending_modal() || aux_open),
-        ))
-    };
+    let (retry_connect, retry_aux, retry_accounts) = accounts_loader::retry_flags(s);
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     let retry_connect = true;
     if retry_connect {
@@ -765,4 +782,6 @@ pub(super) fn retry_load(s: &mut App, tx: &mut Tx) {
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if retry_aux { aux_loader::retry_load(s, tx); }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if retry_accounts { accounts_loader::retry_load(s, tx); }
 }

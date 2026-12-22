@@ -1,11 +1,13 @@
 //! `Copy` vtable and builder returned across `#[rune::split("subagents")]`.
 //!
 //! Kept in its own submodule so [`super`] stays compact and so `<App as SubagentsHost>` vtable
-//! construction plus `wasm32` `CoreSubagentsOps` registration stay confined to `subagents`'s own
-//! split loader (or eager `OnceLock` on native and unsplit `wasm32`).
+//! construction plus `wasm32` `CoreSubagentsOps` and `panel::split_bridge` core-ops registration
+//! stay confined to `subagents`'s own split loader (or eager `OnceLock` on native and unsplit `wasm32`).
 
 #![deny(unsafe_code)]
 
+#[cfg(target_arch = "wasm32")]
+use opencode_feature_subagents::panel;
 use opencode_feature_subagents::shells::PollChange;
 use opencode_feature_subagents::{Running, jobs, marks, reply, shells};
 use opencode_kit::model::Message;
@@ -14,6 +16,8 @@ use serde_json::Value;
 use session_view::activity::events::SubagentTarget;
 use session_view::palette::Pal;
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use super::super::SHELLS;
 use crate::App;
 
 /// `Copy` vtable of plain function pointers returned across `#[rune::split("subagents")]`.
@@ -53,7 +57,10 @@ fn resolve_target_impl<'a>(s: &'a App, parent: &str, target: SubagentTarget<'a>)
 #[inline(never)]
 pub(super) fn build_module() -> SubagentsModule {
     #[cfg(target_arch = "wasm32")]
-    shells::split_bridge::install_core_for::<App>();
+    {
+        shells::split_bridge::install_core_for::<App>();
+        panel::split_bridge::install_core_for::<App>();
+    }
     SubagentsModule {
         running_subagents: |s, id| opencode_feature_subagents::running_subagents(s, id),
         resolve_target: resolve_target_impl,
@@ -63,7 +70,19 @@ pub(super) fn build_module() -> SubagentsModule {
         counts: |s, id| opencode_feature_subagents::counts(s, id),
         capsule: opencode_feature_subagents::capsule::<App>,
         panel: opencode_feature_subagents::panel::<App>,
-        shells_set_open: |s, open| shells::set_open(s, open),
+        shells_set_open: |s, open| {
+            shells::set_open(s, open);
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            if open {
+                if s.kernel.slots.try_untracked(&SHELLS).is_some_and(|sh| sh.activity.is_open() && !sh.activity.is_detail())
+                    || shells::split_bridge::has_pending_ui()
+                {
+                    panel::split_bridge::request_load_if_idle();
+                }
+            } else if !shells::split_bridge::has_pending_ui() {
+                panel::split_bridge::cancel_pending();
+            }
+        },
         shells_list: |s, dir| shells::list(s, dir),
         shells_forget_lists: |s| shells::forget_lists(s),
         shells_event: |s, ty, data| shells::event(s, ty, data),

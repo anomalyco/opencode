@@ -14,6 +14,8 @@
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod pending;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod saved_split;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod ui_split;
 pub(crate) mod vtable;
 
@@ -42,6 +44,8 @@ pub(crate) struct AnnotationsSplit {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     pub(crate) lazy: lazy::State,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    saved: saved_split::SavedSplit,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     ui: ui_split::UiSplit,
     #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
     pub(crate) phase: LoadPhase,
@@ -53,6 +57,8 @@ impl Default for AnnotationsSplit {
             slot: slot(loader::load_annotations_module),
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
             lazy: lazy::State::default(),
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            saved: saved_split::SavedSplit::default(),
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
             ui: ui_split::UiSplit::default(),
             phase: LoadPhase::Idle,
@@ -103,6 +109,8 @@ pub(super) fn setup_waker(s: &mut App, w: Waker) {
         #[cfg(target_arch = "wasm32")]
         {
             opencode_feature_annotations::line_comments::install_default_cards_hooks();
+            opencode_feature_annotations::line_comments::saved_bridge::install_core_for::<App>();
+            opencode_feature_annotations::line_comments::saved_bridge::install();
             s.kernel.slots.get_mut(&LINE_COMMENTS).set_ui_ready();
         }
         s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT).slot.set_waker(w.clone());
@@ -309,7 +317,13 @@ pub(super) fn poll_saved(s: &mut App) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (eager_module().lc_poll_saved)(s) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { (m.lc_poll_saved)(s) } else { pending::poll_saved_unloaded(s); false }
+    if let Some(m) = ready_module(s) {
+        if saved_split::is_ready() { (m.lc_poll_saved)(s) } else { saved_split::sync_demand(s, None); false }
+    } else {
+        pending::poll_saved_unloaded(s);
+        if !saved_split::is_ready() { saved_split::sync_demand(s, None); }
+        false
+    }
 }
 pub(super) fn selection_dispatch(s: &mut App, event: selection::Event, tx: &mut Tx) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -328,7 +342,7 @@ pub(crate) mod lazy {
     use rune_kit::diff::Side;
 
     use super::pending::{PendingLcHandoff, PendingLcOps, PendingLcSelection, ServerLcOps, WakeGate, arm_wake_timer, replay_lc_ops, replay_open};
-    use super::ui_split;
+    use super::{saved_split, ui_split};
     use super::vtable::{AnnotationsModule, Notes};
     use super::{ANNOTATIONS_SPLIT, AnnotationsSplit, LINE_COMMENTS};
     pub(crate) use super::ui_split::{ModalOrigin, begin_modal_origin, composer_dock_visible, restore_modal_focus};
@@ -459,7 +473,8 @@ pub(crate) mod lazy {
         let st = s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT);
         st.lazy.schedule_poll = Some(Arc::clone(&schedule));
         st.slot.set_waker(Arc::clone(&schedule));
-        st.ui.slot.set_waker(schedule);
+        st.ui.slot.set_waker(Arc::clone(&schedule));
+        st.saved.slot.set_waker(schedule);
     }
 
     pub(super) fn setup_waker(s: &mut App, w: Waker) {
@@ -468,7 +483,8 @@ pub(crate) mod lazy {
             let st = s.kernel.slots.get_or_default_mut_untracked(&ANNOTATIONS_SPLIT);
             st.lazy.schedule_poll = Some(Arc::clone(&schedule));
             st.slot.set_waker(Arc::clone(&schedule));
-            st.ui.slot.set_waker(schedule);
+            st.ui.slot.set_waker(Arc::clone(&schedule));
+            st.saved.slot.set_waker(schedule);
             if st.phase == LoadPhase::Initialized { st.slot.value().copied() } else { st.lazy.window_waker = Some(w.clone()); None }
         };
         if let Some(m) = ready { (m.init_state)(s, Some(w)); }
@@ -716,6 +732,7 @@ pub(crate) mod lazy {
                     if s.persists() { replayed |= (module.lc_poll_saved)(s); }
                 }
                 replayed |= replay_lc_ops(s, module, step.pending_lc_ops, tx);
+                if s.persists() && !saved_split::is_ready() { saved_split::sync_demand(s, Some(tx)); }
                 replayed |= replay_ui_pending(s, tx);
                 if ui_split::ready_module(s).is_some() {
                     if became_ready { replayed |= (module.lc_poll)(s, tx); }
@@ -762,6 +779,7 @@ pub(crate) mod lazy {
     pub(super) fn poll_both(s: &mut App, tx: &mut Tx) -> bool {
         let a = poll(s, tx);
         let u = ui_split::poll(s, tx);
-        a || u
+        let sv = saved_split::poll(s, tx);
+        a || u || sv
     }
 }

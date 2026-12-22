@@ -87,7 +87,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     }
     let insets = cx.chrome_insets();
     let top = chrome.layout == TabLayout::Horizontal;
-    let mut bar = WindowTitlebar::from_insets(insets)
+    let bar = WindowTitlebar::from_insets(insets)
         .key("titlebar")
         .height(chrome.row_h)
         .top_padding(chrome.row_pad)
@@ -97,9 +97,8 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         // (`titlebar.tsx:192`), as the traffic lights stay on the left.
         .direction(ui_direction());
     // Desktop's app menu is Windows' and Linux's (`windows-menu.tsx`); a browser has none.
-    if !cfg!(any(target_os = "macos", target_arch = "wasm32")) {
-        bar = bar.leading(crate::app_menu::button(s, p).motion(GLIDE));
-    }
+    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+    let bar = bar.leading(crate::app_menu::button(s, p).motion(GLIDE));
     // A narrow window's row holds one trigger for the tabs' drawer, `px-2` (`titlebar.tsx:755`),
     // and the titlebar items' row 6 after it (`gap-1.5`).
     if chrome.narrow {

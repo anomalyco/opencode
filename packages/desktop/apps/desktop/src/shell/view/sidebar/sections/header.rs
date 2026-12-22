@@ -141,15 +141,23 @@ pub(super) fn group_place(s: &App, section: &Section, tabs: &[usize], project: O
     Some((server, Place::Project(project?.clone())))
 }
 
-/// Visual-only header for the floating section drag preview in `preview.rs`.
-pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize], lifted: bool) -> El {
+/// Visual-only header for the floating section drag preview in `preview.rs`, in the look the header
+/// had under the pointer when picked up.
+pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize]) -> El {
     let collapsed = section.collapsed;
     let group = sec::model::is_group(&section.id);
-    let label = section_head::label(section.name.clone(), if lifted { p.text } else { section_head::heading_ink(p) }, group);
+    let label = section_head::label(section.name.clone(), p.muted, group);
     let status = collapsed.then(|| mark(s, tabs)).flatten();
-    let slot = end_slot(p, status, false);
-    row().key("head").w_full().h(H).pl(section_head::PAD_START).pr(4.0).gap(section_head::GAP).center_y().radius(section_head::RADIUS).motion(super::GLIDE)
-        .children(group.then(|| group_avatar(s, p, section, group_project(s, section, tabs)))).child(label).children(section_head::folded_count(s, p, collapsed, tabs.len())).child(el().grow(1.0))
+    let project = group_project(s, section, tabs);
+    let glyph = if group { group_place(s, section, tabs, project).map(|_| &ic::PLUS) } else { Some(&ic::XMARK_SMALL) };
+    let glyph = glyph.map(|g| row().key("action").size(super::row::SLOT, super::row::SLOT).center().child(icon(g, 14.0).color(p.icon_muted)));
+    let slot = match (glyph, status) {
+        (Some(glyph), Some(m)) if session_view::style::hover_none() => super::row::side_by_side_slot("end", super::row::status_mark(p, m), glyph),
+        (Some(glyph), _) => end_slot(p, None, false).child(glyph.absolute(0.0, 0.0)),
+        (None, status) => end_slot(p, status, false),
+    };
+    row().key("head").w_full().h(H).pl(section_head::PAD_START).pr(4.0).gap(section_head::GAP).center_y().radius(section_head::RADIUS).fill(p.hover).motion(super::GLIDE)
+        .children(group.then(|| group_avatar(s, p, section, project))).child(label).children(section_head::folded_count(s, p, collapsed, tabs.len())).child(el().grow(1.0))
         .child(section_head::tail(slot))
 }
 
