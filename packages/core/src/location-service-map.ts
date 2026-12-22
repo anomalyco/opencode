@@ -53,10 +53,17 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/ex
 
 export const node = LayerNode.unbound(Service, Node.tags.values.global)
 
+/**
+ * How many cached Location graphs one settle boots at once (issue #37844). Each graph boots its own MCP
+ * servers, so booting many at once multiplies child processes and threads; a small bound keeps the fan-out
+ * proportional without serializing the whole reload.
+ */
+const SETTLE_CONCURRENCY = 4
+
 /** Boots every replacement now and fails with the first failure only after all builds settle. */
 export const settle = Effect.fnUntraced(function* <E>(builds: readonly Effect.Effect<unknown, E, Scope.Scope>[]) {
   const results = yield* Effect.forEach(builds, (build) => Effect.scoped(build).pipe(Effect.asVoid, Effect.exit), {
-    concurrency: "unbounded",
+    concurrency: SETTLE_CONCURRENCY,
   })
   const failure = results.find(Exit.isFailure)
   if (failure) return yield* Effect.failCause(failure.cause)
