@@ -9,6 +9,7 @@ import { Money } from "@opencode/schema/money"
 import { Effect } from "effect"
 import { Config } from "../../config.js"
 import { Model } from "../../model.js"
+import { aliasSettings } from "../../model/inherit.js"
 import { Provider } from "../../provider.js"
 import { Variant } from "../../variant.js"
 import { ConfigIntegration } from "../integration.js"
@@ -62,6 +63,7 @@ export const Plugin = define({
       for (const [id, item] of configuredProviders(loaded.entries)) {
         const providerID = id
         const { current, source, changed } = overlayProvider(providers, providerID, item)
+        aliasSettings(providers.get(providerID)?.provider, item.settings, changed)
         const named = item.identity
         if (named)
           providers.update(providerID, (provider) => {
@@ -170,7 +172,7 @@ function configuredProviders(entries: readonly Entry[]) {
  */
 export function integrate(providers: ProviderEditor, document: ConfigIntegration.Document) {
   for (const [providerID, item] of Object.entries(document.info.providers ?? {})) {
-    const { source } = overlayProvider(providers, providerID, item, document.integrationID)
+    const { source, changed } = overlayProvider(providers, providerID, item, document.integrationID)
     // An integration lists the models it routes: each starts again from the catalog and takes the provider's
     // package and URL. Its models are complete here, so later model transforms and config apply on top.
     for (const [id, config] of Object.entries(item.models ?? {})) {
@@ -180,12 +182,14 @@ export function integrate(providers: ProviderEditor, document: ConfigIntegration
     }
     const configured = providers.get(providerID)
     // Bound to the connection so its providers disappear as soon as the account changes or signs out.
-    if (configured)
+    if (configured) {
       providers.add({
         info: configured.provider,
         models: Array.from(configured.models.values()),
         sourceConnection: document.connection,
       })
+      aliasSettings(providers.get(providerID)?.provider, item.settings, changed)
+    }
   }
 }
 

@@ -35,6 +35,68 @@ function required<T>(value: T | undefined): T {
 const decode = Schema.decodeUnknownSync(Info)
 
 describe("ConfigProviderPlugin.Plugin", () => {
+  it.effect("keeps Cloudflare and GitLab connection settings out of OpenAI-compatible aliases", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const resolver = yield* ModelResolver.Service
+      yield* providers.transform((editor) => {
+        editor.update(Provider.ID.make("cloudflare-ai-gateway"), (provider) => {
+          provider.package = "@opencode/ai/providers/cloudflare-ai-gateway"
+          provider.settings = { accountId: "account", gatewayId: "gateway", gatewayApiKey: "fixture" }
+        })
+        editor.update(Provider.ID.gitlab, (provider) => {
+          provider.package = Provider.aisdk("gitlab-ai-provider")
+          provider.settings = { instanceUrl: "https://gitlab.example.com" }
+        })
+      })
+      const proxy = {
+        package: "@opencode/ai/providers/openai-compatible",
+        settings: { baseURL: "https://proxy.example.com/v1", custom_option: "keep" },
+        models: { chat: {}, explicit: { settings: { accountId: "model" } } },
+      }
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              gateway: { ...proxy, canonical: "cloudflare-ai-gateway" },
+              scm: { ...proxy, canonical: "gitlab" },
+              explicit: {
+                ...proxy,
+                canonical: "cloudflare-ai-gateway",
+                settings: { ...proxy.settings, accountId: "proxy" },
+              },
+              native: {
+                canonical: "cloudflare-ai-gateway",
+                settings: { accountId: "native-account" },
+                models: { chat: { package: proxy.package, settings: proxy.settings } },
+              },
+              workers: {
+                canonical: "cloudflare-ai-gateway",
+                package: "@opencode/ai/providers/cloudflare-workers-ai",
+                models: { chat: {} },
+              },
+            },
+          }),
+        }),
+      ])
+
+      const resolve = (provider: string, model = "chat") =>
+        resolver.resolve(Model.Ref.make({ providerID: Provider.ID.make(provider), id: Model.ID.make(model) }))
+      expect(required(yield* resolve("scm")).model.options?.native).toEqual({ custom_option: "keep" })
+      expect(required(yield* resolve("gateway")).model.options?.native).toEqual({ custom_option: "keep" })
+      expect(required(yield* resolve("explicit")).model.options?.native).toEqual({
+        custom_option: "keep",
+        accountId: "proxy",
+      })
+      expect(required(yield* resolve("native")).model.options?.native).toEqual({ custom_option: "keep" })
+      const workers = required(yield* resolve("workers")).model
+      expect(workers.api.baseURL).toContain("/accounts/account/ai/v1")
+      expect(workers.options?.native).toBeUndefined()
+      expect(required(yield* resolve("gateway", "explicit")).model.options?.native?.accountId).toBe("model")
+    }).pipe(Effect.provide(ModelResolver.layer)),
+  )
+
   it.effect("inherits the provider compaction setting with model overrides and rejects unsupported routes", () =>
     Effect.gen(function* () {
       const models = yield* Model.Service
