@@ -202,6 +202,9 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         } else {
             mac_titlebar(layout, zoom, chrome().bottom)
         });
+    } else if cfg!(target_os = "linux") {
+        // Keep Rune's own caption buttons hidden so OpenCode draws borderless or macOS controls.
+        cx.set_titlebar(rune::Titlebar::new(layout_titlebar_height(layout, zoom)).controls(false));
     } else {
         cx.titlebar_height(layout_titlebar_height(layout, zoom));
     }

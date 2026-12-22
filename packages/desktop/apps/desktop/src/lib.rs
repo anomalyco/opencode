@@ -487,7 +487,8 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
             // `RestEffect::TrimUnused`.
             .trim_c_heap_at_rest(true)
             .prewarm_effects(appearance::launch_prewarm_effects())
-            .titlebar(rune::Titlebar::new(view::TITLEBAR_H))
+            // Use Rune's own frame on Linux so OpenCode draws borderless controls in one bar (`RUNE_LINUX_FRAME=0` opts out).
+            .titlebar(rune::Titlebar::new(view::TITLEBAR_H).own_frame(true).controls(false))
             .chrome(rune::Chrome {
                 full_size_content: true,
                 traffic_lights: Some((20.0, 25.0)),
