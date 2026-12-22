@@ -167,7 +167,8 @@ fn titled(p: &Pal, message: &str) -> El {
 
 fn mark(p: &Pal) -> El {
     // On the first line's middle, as `items-start` puts it beside 16 pt lines.
-    icon(&rune_theme_opencode::icons::OUTLINE_HEXAGONAL_WARNING, 16.0).key("mark").color(p.danger)
+    // Decorative: the row's alert already carries the message, so screen readers skip the mark.
+    icon(&rune_theme_opencode::icons::OUTLINE_HEXAGONAL_WARNING, 16.0).key("mark").color(p.danger).a11y_hidden()
 }
 
 const SWITCH_MODEL_HREF: &str = "switch-model";
