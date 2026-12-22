@@ -28,6 +28,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - **Anthropic Messages:** `stop_reason: "schema_enforcement_failed"` now maps to `FinishReason::Error` and fails the stream with a retryable `AiErrorReason::Provider` (`IncompleteStream`, code `schema_enforcement_failed`) instead of completing with `FinishReason::Unknown`.
 - **OpenAI Chat:** models that need an assistant turn after a tool (Mistral's templates) get the `Done.` bridge before a system update sent as a user message, and consecutive user messages merge into one, as strict templates reject both. A parallel call that reuses another's stream `index` with a new `id` (Ollama) stays a separate call instead of joining the first one's arguments.
+- **OpenAI Chat stream errors:** only integer `error.code` values in `100..=599` are treated as HTTP statuses so provider error codes (such as `0` or `1261`) keep their classification.
 - **OpenRouter:** replay `reasoning` and `reasoning_details` after tool calls even when the model declares `reasoning_content`.
 - **Amazon Bedrock:** `AmazonBedrockBuilder::no_auth()` sends no credential (no bearer token, no SigV4 signature) and keeps the caller's `authorization` header.
 - Enable prompt cache breakpoints for Claude on Microsoft Foundry through Azure Messages.

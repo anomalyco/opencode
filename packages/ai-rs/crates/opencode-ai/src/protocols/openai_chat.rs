@@ -2251,7 +2251,8 @@ impl ParserState {
                 .as_object()
                 .and_then(|o| o.get("code"))
                 .and_then(Value::as_u64)
-                .and_then(|c| u16::try_from(c).ok());
+                .and_then(|c| u16::try_from(c).ok())
+                .filter(|c| (100..=599).contains(c));
             return Err(classify_provider_failure(ProviderFailureInput {
                 message: msg.to_owned(),
                 status,
@@ -3006,5 +3007,72 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!(matches!(&out[1], StreamEvent::TextDelta(d) if d.text == "hi
 there"));
+    }
+
+    #[test]
+    fn classifies_string_message_less_and_numeric_status_stream_errors() {
+        fn stream_error(frame: &str) -> AiError {
+            let mut state = test_state();
+            let mut out = VecDeque::new();
+            state.step_str_into(frame, &mut out).unwrap_err()
+        }
+
+        let string_frame = r#"{"error":"Rate limit exceeded"}"#;
+        let string_error = stream_error(string_frame);
+        assert!(matches!(
+            string_error.reason(),
+            AiErrorReason::RateLimit { .. }
+        ));
+        assert_eq!(string_error.message(), "Rate limit exceeded");
+        assert_eq!(string_error.body(), Some(string_frame));
+        assert!(string_error.is_retryable());
+
+        let message_less_frame = r#"{"error":{"code":502,"details":{"opaque":true}}}"#;
+        let message_less_error = stream_error(message_less_frame);
+        assert!(matches!(
+            message_less_error.reason(),
+            AiErrorReason::Provider {
+                problem: ProviderProblem::Internal,
+                ..
+            }
+        ));
+        assert_eq!(message_less_error.message(), "OpenAI Chat stream error");
+        assert_eq!(message_less_error.body(), Some(message_less_frame));
+        assert!(message_less_error.is_retryable());
+
+        for code in [0, 1261, 400003] {
+            let overflow_frame =
+                format!(r#"{{"error":{{"code":{code},"type":"context_length_exceeded"}}}}"#);
+            let overflow_error = stream_error(&overflow_frame);
+            assert!(overflow_error.is_context_overflow(), "code {code}");
+            assert!(!overflow_error.is_retryable(), "code {code}");
+            assert_eq!(overflow_error.body(), Some(overflow_frame.as_str()));
+        }
+
+        let normal_frame =
+            r#"{"error":{"code":429,"message":"Slow down","details":{"opaque":true}}}"#;
+        let normal_error = stream_error(normal_frame);
+        assert!(matches!(
+            normal_error.reason(),
+            AiErrorReason::RateLimit { .. }
+        ));
+        assert_eq!(normal_error.message(), "Slow down");
+        assert_eq!(normal_error.body(), Some(normal_frame));
+        assert!(normal_error.is_retryable());
+
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{"content":"Hello"},"finish_reason":"stop"}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        out.extend(state.finalize().unwrap());
+        assert!(
+            out.iter().any(
+                |event| matches!(event, StreamEvent::TextDelta(delta) if delta.text == "Hello")
+            )
+        );
     }
 }

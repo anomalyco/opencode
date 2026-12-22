@@ -101,7 +101,6 @@ const Event = Schema.StructWithRest(
     ...OpenAIChat.OpenAIChatEvent.schema.fields,
     choices: optionalNull(Schema.Array(Choice)),
     usage: optionalNull(Usage),
-    error: optionalNull(Schema.Union([Schema.String, OpenAIChat.OpenAIChatEvent.schema.fields.error.schema])),
     issues: optionalArray(
       Schema.Struct({
         message: Schema.String,
