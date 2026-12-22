@@ -170,6 +170,45 @@ describe("Claude Agent web search", () => {
     }),
   )
 
+  it.live("starts claude again after it failed to start", () =>
+    Effect.gen(function* () {
+      const search = yield* ClaudeWebSearch.Service
+      const claude = fakeServe()
+      const state = { failed: false }
+      const io: ClaudeIO.Interface = {
+        ...claude.io,
+        transport: async (server) => {
+          if (state.failed) return claude.io.transport(server)
+          state.failed = true
+          throw new Error("spawn claude ENOENT")
+        },
+      }
+      const launch = { executable: FakeIO.EXECUTABLE, io }
+      yield* search.search(launch, "first").pipe(Effect.flip)
+      yield* search.search(launch, "second")
+      expect(claude.starts).toHaveLength(1)
+    }),
+  )
+
+  it.effect("gives up on a claude that does not start within a minute", () =>
+    Effect.gen(function* () {
+      const search = yield* ClaudeWebSearch.Service
+      const claude = fakeServe()
+      const state = { stuck: true }
+      const io: ClaudeIO.Interface = {
+        ...claude.io,
+        transport: (server) => (state.stuck ? new Promise(() => {}) : claude.io.transport(server)),
+      }
+      const launch = { executable: FakeIO.EXECUTABLE, io }
+      const first = yield* search.search(launch, "first").pipe(Effect.flip, Effect.forkChild)
+      yield* TestClock.adjust("1 minute")
+      yield* Fiber.join(first)
+      state.stuck = false
+      yield* search.search(launch, "second")
+      expect(claude.starts).toHaveLength(1)
+    }),
+  )
+
   it.effect("replaces a claude that stops answering, once", () =>
     Effect.gen(function* () {
       const search = yield* ClaudeWebSearch.Service

@@ -4,7 +4,7 @@ import type { Client } from "@modelcontextprotocol/client"
 import type { WebSearch } from "@opencode/plugin/effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { type Cause, Context, Effect, Layer, RcMap, Schema } from "effect"
+import { Cause, Context, Effect, Layer, RcMap, Schema } from "effect"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
 import { WebSearchMcp } from "../../../websearch/mcp.js"
@@ -52,9 +52,16 @@ const layer = Layer.effect(
         // Runs once, because later the map may already hold the claude that replaced this one
         const drop = yield* Effect.cached(RcMap.invalidate(clients, launch))
         client.onclose = () => Effect.runFork(drop)
-        yield* Effect.addFinalizer(() => Effect.promise(() => client.close()))
+        yield* Effect.addFinalizer(() => Effect.tryPromise(() => client.close()).pipe(Effect.ignore))
         // Interruptible, so opencode can quit while claude is still starting
-        yield* Effect.tryPromise(async (signal) => client.connect(await transport(launch), { signal }))
+        yield* Effect.tryPromise(async (signal) => client.connect(await transport(launch), { signal })).pipe(
+          Effect.timeoutOrElse({
+            duration: "1 minute",
+            orElse: () => Effect.fail(new Cause.UnknownError(undefined, "Claude did not start within a minute")),
+          }),
+          // The map would otherwise keep this failure and refuse every search until the claude goes idle
+          Effect.tapError(() => drop),
+        )
         return { client, drop }
       }),
       idleTimeToLive: "5 minutes",
