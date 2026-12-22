@@ -62,6 +62,7 @@ pub(crate) struct FindModule {
     is_open: fn(&App) -> bool,
     open: fn(&mut App, &mut Tx),
     open_at: fn(&mut App, &str, &str, &mut Tx),
+    #[cfg(not(target_arch = "wasm32"))]
     open_from_menu: fn(&mut App, &mut Tx),
     close: fn(&mut App, &mut Tx),
     step: fn(&mut App, i32, &mut Tx),
@@ -126,6 +127,7 @@ fn build_module() -> FindModule {
         is_open: |s| s.kernel.slots.get(&FIND).is_open(),
         open: |s, tx| opencode_feature_find::open(s, tx),
         open_at: |s, query, message, tx| opencode_feature_find::open_at(s, query, message, tx),
+        #[cfg(not(target_arch = "wasm32"))]
         open_from_menu: |s, tx| opencode_feature_find::open_from_menu(s, tx),
         close: |s, tx| opencode_feature_find::close(s, tx),
         step: |s, delta, tx| opencode_feature_find::step(s, delta, tx),
@@ -699,17 +701,9 @@ pub(crate) fn open_at(s: &mut App, query: &str, message: &str, tx: &mut Tx) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open_from_menu(s: &mut App, tx: &mut Tx) {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     (eager_module().open_from_menu)(s, tx);
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) {
-        (m.open_from_menu)(s, tx);
-    } else if s.active_session_id().is_some() {
-        open_inner(s, None, tx);
-    } else if matches!(*s.route, Route::Home) {
-        App::focus_home_search(s, tx);
-    }
 }
 
 pub(crate) fn close(s: &mut App, tx: &mut Tx) {
