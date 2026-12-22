@@ -60,9 +60,14 @@ fn err_data(msg: impl Into<String>) -> Data {
 /// Maximum time explicit synchronous ops (`Clear`, `Forget`, `Import`) wait on an in-flight
 /// background history open before reporting failure honestly.
 const WAIT_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
-/// Short wait budget for interactive reads when a small off-UI `Write` job is already in flight,
-/// keeping read-your-writes consistency without blocking on slow `Open` / `Prepare` loads.
-const WAIT_WRITE_TIMEOUT: Duration = Duration::from_millis(50);
+/// Wait budget for interactive reads and normal quit flushes when an off-UI `Write` job is in
+/// flight — above SQLite's 250 ms `busy_timeout` plus small write headroom so contention with a
+/// `TRUNCATE` WAL checkpoint keeps read-your-writes consistency, without blocking on slow `Open` /
+/// `Prepare` loads.
+const WAIT_WRITE_TIMEOUT: Duration = Duration::from_millis(350);
+/// Tighter wait budget for flushing an in-flight off-UI `Write` during an updater handoff quit so
+/// update restarts stay fast.
+const WAIT_HANDOFF_QUIT_TIMEOUT: Duration = Duration::from_millis(100);
 
 type OpenTask = (u64, Arc<HistoryOpenWaiter>, OpenJob);
 
@@ -380,13 +385,13 @@ fn ensure_prepared(app: &App, sync_sweep: bool) -> bool {
     launch_or_fallback(app, launch) && slot_is_ready(app)
 }
 
-fn reclaim_write_or_done(app: &App) {
+fn reclaim_write_or_done(app: &App, timeout: Duration) {
     let waiting = {
         let Ok(cell) = Tracked::untracked(&app.workspace_panes.browser).history.try_borrow() else { return };
         let Some(HistorySlot::Loading(pending)) = cell.as_ref() else { return };
         (pending.id, Arc::clone(&pending.waiter))
     };
-    let result = if is_active_write(waiting.0) { wait_for_open(&waiting.1, WAIT_WRITE_TIMEOUT) } else { take_waiter(&waiting.1) };
+    let result = if is_active_write(waiting.0) { wait_for_open(&waiting.1, timeout) } else { take_waiter(&waiting.1) };
     let Some(result) = result else { return };
     let Ok(mut cell) = Tracked::untracked(&app.workspace_panes.browser).history.try_borrow_mut() else { return };
     let slot: &mut Option<HistorySlot> = &mut cell;
@@ -398,8 +403,19 @@ fn reclaim_write_or_done(app: &App) {
     });
 }
 
+/// Reclaims an in-flight off-UI `Write` (or already-finished load) within a bounded timeout —
+/// never blocking on a slow `Open` / `Prepare` — applies queued [`PendingHistory`] ops via
+/// `apply_pending_ops`, and clears the slot before quit or close.
+pub(crate) fn flush_on_quit(app: &App) {
+    let timeout = if crate::updater::handoff_quit() { WAIT_HANDOFF_QUIT_TIMEOUT } else { WAIT_WRITE_TIMEOUT };
+    reclaim_write_or_done(app, timeout);
+    if let Ok(mut cell) = Tracked::untracked(&app.workspace_panes.browser).history.try_borrow_mut() {
+        *cell = None;
+    }
+}
+
 fn search_history(app: &App, query: &str, cap: usize) -> Vec<FoundPage> {
-    reclaim_write_or_done(app);
+    reclaim_write_or_done(app, WAIT_WRITE_TIMEOUT);
     if !ensure_prepared(app, false) { return Vec::new(); }
     let Ok(mut cell) = Tracked::untracked(&app.workspace_panes.browser).history.try_borrow_mut() else { return Vec::new() };
     match cell.as_mut() {
@@ -485,7 +501,7 @@ fn run_sync_op(app: &App, op: SyncOp) -> SyncResult {
 fn run_sync_bool(app: &App, op: SyncOp) -> bool { matches!(run_sync_op(app, op), SyncResult::Bool(true)) }
 
 fn count_history(app: &App) -> i64 {
-    reclaim_write_or_done(app);
+    reclaim_write_or_done(app, WAIT_WRITE_TIMEOUT);
     let launch = {
         let Ok(mut cell) = Tracked::untracked(&app.workspace_panes.browser).history.try_borrow_mut() else { return 0 };
         let slot: &mut Option<HistorySlot> = &mut cell;
