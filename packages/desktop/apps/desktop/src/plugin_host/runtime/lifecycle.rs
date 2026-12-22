@@ -15,6 +15,7 @@ pub(super) mod start;
 #[path = "sync.rs"]
 pub(super) mod sync;
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
@@ -51,11 +52,26 @@ use crate::App;
 use crate::plugin_host::HotEffect;
 use crate::plugin_host::{LifeEffect, console};
 
+thread_local! {
+    /// Last start-failure message surfaced as a toast per plugin id; cleared on start, disable, or trust prompt.
+    static NOTIFIED_START_FAILURES: RefCell<BTreeMap<String, String>> = const { RefCell::new(BTreeMap::new()) };
+}
+
 /// Steps plugin `i`'s life with `event` and carries out what the step asks for.
 pub(super) fn drive_host(host: &mut dyn PluginLifecycleHost, i: usize, event: LifeEvent) {
+    drive_host_inner(host, i, event, true);
+}
+
+pub(super) fn drive_host_inner(host: &mut dyn PluginLifecycleHost, i: usize, event: LifeEvent, notify_failure: bool) {
     let sleeping = matches!(event, LifeEvent::Sleep);
     let start_failed = matches!(event, LifeEvent::StartFailed(_, _));
+    let clear_notified = matches!(event, LifeEvent::Started(_) | LifeEvent::Disable | LifeEvent::NeedTrust);
     let stepped = host.step_life(i, event);
+    if clear_notified {
+        NOTIFIED_START_FAILURES.with_borrow_mut(|m| {
+            m.remove(host.plugin_id(i));
+        });
+    }
     if start_failed {
         host.run(A::ClearModelBadgesAt(i));
     }
@@ -67,7 +83,19 @@ pub(super) fn drive_host(host: &mut dyn PluginLifecycleHost, i: usize, event: Li
         match effect {
             LifeEffect::Start => start(host, i),
             LifeEffect::Stop(script) => host.stop_vm_engine(i, script, sleeping),
-            LifeEffect::Report(e) => console::push(host.plugin_id(i), LogLevel::Error, &e),
+            LifeEffect::Report(e) => {
+                console::push(host.plugin_id(i), LogLevel::Error, &e);
+                if start_failed && notify_failure {
+                    let id = host.plugin_id(i).to_owned();
+                    let already = NOTIFIED_START_FAILURES
+                        .with_borrow(|m| m.get(&id).is_some_and(|prev| prev == &e));
+                    if !already && host.run_bool(B::NotifyStartFailed(i)) {
+                        NOTIFIED_START_FAILURES.with_borrow_mut(|m| {
+                            m.insert(id, e);
+                        });
+                    }
+                }
+            }
         }
     }
     host.run(A::MarkLifecycleDirty);
@@ -90,9 +118,14 @@ pub struct Restarts {
     count: BTreeMap<String, u32>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Restarts {
+    /// Whether plugin `id` still has an automatic restart left after a start timeout.
+    pub(super) fn can_restart(&self, id: &str) -> bool {
+        self.count.get(id).copied().unwrap_or(0) < RESTARTS
+    }
+
     /// The window is closing or the app is quitting: no plugin starts again on the way out.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn cancel_all(&mut self) { self.due.clear(); }
 }
 
@@ -692,6 +725,9 @@ fn toggle_host(host: &mut dyn PluginLifecycleHost, id: &str, tx: &mut Tx) {
 
 /// Steps plugin `i`'s life with `event` and carries out what the step asks for.
 pub fn drive(app: &mut App, i: usize, event: LifeEvent) { drive_host(app, i, event); }
+/// Steps plugin `i`'s life without raising a start-failure toast (covered by a bulk runtime notice).
+#[cfg(target_arch = "wasm32")]
+pub(super) fn drive_quiet(app: &mut App, i: usize, event: LifeEvent) { drive_host_inner(app, i, event, false); }
 /// Fires plugin `i`'s host signal `name` with `payload`, if its running VM made it.
 pub fn fire_named(app: &App, i: usize, name: &str, payload: Data) -> bool { signals::fire_named(app, i, name, payload) }
 pub(super) fn fire_named_impl(app: &App, i: usize, name: &str, payload: Data) -> bool { signals::fire_named_impl(app, i, name, payload) }

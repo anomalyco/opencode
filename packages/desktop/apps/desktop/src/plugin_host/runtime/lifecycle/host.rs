@@ -286,6 +286,7 @@ pub(in crate::plugin_host::runtime) enum HostBoolAction<'a> {
     #[cfg(not(target_arch = "wasm32"))] AuxSyncRenders(&'a mut Tx),
     PollActiveSleep(&'a mut Tx),
     StartAppHalfEngine(&'a str),
+    NotifyStartFailed(usize),
 }
 
 /// Shared-borrow (`&self`) host side effects dispatched by [`PluginLifecycleHost::run_ro`].
