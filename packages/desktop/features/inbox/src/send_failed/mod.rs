@@ -19,6 +19,7 @@ pub mod outbox;
 pub mod reason;
 pub mod receipt;
 pub mod row;
+#[cfg(target_arch = "wasm32")] pub mod split_bridge;
 pub mod store;
 pub mod view;
 
@@ -618,7 +619,8 @@ fn start_checks(host: &mut dyn SendFailedHost, again: bool) {
 /// Drains storage mail and completed delivery receipt checks. A slow session's read never
 /// holds another session's receipts (or new prompts) behind it.
 pub fn poll_sends(host: &mut dyn SendFailedHost) -> bool {
-    let mut changed = crate::queue::restore::retire_restores(host);
+    #[cfg(target_arch = "wasm32")] let mut changed = split_bridge::retire_restores(host);
+    #[cfg(not(target_arch = "wasm32"))] let mut changed = crate::queue::restore::retire_restores(host);
     changed |= outbox::take_mail(host);
     if host.unsent_untracked().checks.is_empty() {
         return changed;

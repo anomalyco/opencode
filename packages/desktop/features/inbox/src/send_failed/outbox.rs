@@ -612,7 +612,8 @@ pub fn pump_outbox(host: &mut dyn SendFailedHost) -> bool {
 }
 
 fn pump_outbox_inner(host: &mut dyn SendFailedHost) -> PumpOutcome {
-    crate::queue::restore::retire_restores(host);
+    #[cfg(target_arch = "wasm32")] super::split_bridge::retire_restores(host);
+    #[cfg(not(target_arch = "wasm32"))] crate::queue::restore::retire_restores(host);
     let writer = if host.is_reconnect_down() || !host.live_allow_send() { None } else { host.live_writer() };
     let reading = writer.is_some() && matches!(host.unsent().store, Store::Reading { .. });
     let writer = match writer {

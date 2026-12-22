@@ -55,7 +55,8 @@ pub(crate) fn retire_restores(host: &mut dyn SendFailedHost) -> bool {
         let fence = Arc::clone(&host.unsent_untracked().restores[index]);
         let Some(hidden) = fence.finished.get() else { break };
         for id in hidden {
-            send_failed::drop_cancelled(host, &fence.session, id);
+            #[cfg(target_arch = "wasm32")] send_failed::split_bridge::drop_cancelled(host, &fence.session, id);
+            #[cfg(not(target_arch = "wasm32"))] send_failed::drop_cancelled(host, &fence.session, id);
         }
         host.unsent_mut().restores.swap_remove(index);
         changed = true;
