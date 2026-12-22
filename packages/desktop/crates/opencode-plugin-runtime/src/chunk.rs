@@ -27,6 +27,15 @@ fn chunk_key(name: &'static str, source: &'static str) -> ChunkKey {
     (name, source.as_ptr().addr(), source.len())
 }
 
+/// Sentinel `(name, 0, 0)` key for native `.psbc` chunks pre-decoded before a caller's `&'static`
+/// source pointer/length is seen (valid `&str` pointers are always non-null). Promoted to the
+/// caller's [`chunk_key`] on first [`compile`] hit.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn prewarmed_key(name: &'static str) -> ChunkKey {
+    (name, 0, 0)
+}
+
 /// Cached compiled PsychoScript modules keyed by static chunk identity so host snippets are
 /// parsed and compiled (or decoded from build-time `.psbc`) once while active (cleared at rest and
 /// rebuilt on demand) with zero string allocations on lookup.
@@ -109,13 +118,16 @@ pub fn register_precompiled(chunks: &'static [PrecompiledChunk]) {
     if chunks.is_empty() {
         return;
     }
-    let mut list = REGISTERED.lock().unwrap_or_else(PoisonError::into_inner);
-    if !list
-        .iter()
-        .any(|existing| std::ptr::eq(existing.as_ptr(), chunks.as_ptr()) && existing.len() == chunks.len())
     {
-        list.push(chunks);
+        let mut list = REGISTERED.lock().unwrap_or_else(PoisonError::into_inner);
+        if !list
+            .iter()
+            .any(|existing| std::ptr::eq(existing.as_ptr(), chunks.as_ptr()) && existing.len() == chunks.len())
+        {
+            list.push(chunks);
+        }
     }
+    ensure_rest_hook();
 }
 
 fn find_precompiled(name: &str) -> Option<&'static [u8]> {
@@ -212,15 +224,50 @@ pub fn eval_call_precompiled(
     crate::js::call_fn_val(ctx, factory, Val::UNDEFINED, args)
 }
 
+/// Pre-decodes a registered build-time `.psbc` host JS chunk into `COMPILED` without knowing the
+/// caller's `&'static str` source slice, so a later [`compile`], [`eval`], or [`eval_call`] call on
+/// the UI thread promotes and reuses the cached module. No-op when `name` is already cached, absent
+/// from `REGISTERED`, or fails to decode (leaving the caller's path to surface any error).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn prewarm_precompiled(name: &'static str) {
+    {
+        let cache = COMPILED.lock().unwrap_or_else(PoisonError::into_inner);
+        if cache.keys().any(|&(n, _, _)| n == name) {
+            return;
+        }
+    }
+    let Some(bytes) = find_precompiled(name) else {
+        return;
+    };
+    let Ok(compiled) = decode_precompiled(name, bytes) else {
+        return;
+    };
+    let mut cache = COMPILED.lock().unwrap_or_else(PoisonError::into_inner);
+    if !cache.keys().any(|&(n, _, _)| n == name) {
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(prewarmed_key(name), compiled);
+    }
+    drop(cache);
+    ensure_rest_hook();
+}
+
 /// Compiles static JS `source` (or decodes its build-time `.psbc` bytecode) once per process into a
 /// [`CompiledModule`] for `eval_compiled`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn compile(name: &'static str, source: &'static str) -> JsResult<Arc<CompiledModule>> {
     let key = chunk_key(name, source);
     {
-        let cache = COMPILED.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cache = COMPILED.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(hit) = cache.get(&key) {
             return Ok(hit.clone());
+        }
+        if let Some(warmed) = cache.remove(&prewarmed_key(name)) {
+            cache.insert(key, warmed.clone());
+            drop(cache);
+            ensure_rest_hook();
+            return Ok(warmed);
         }
     }
     let compiled = if let Some(bytes) = find_precompiled(name) {
@@ -232,8 +279,10 @@ pub fn compile(name: &'static str, source: &'static str) -> JsResult<Arc<Compile
     if cache.len() >= 256 {
         cache.clear();
     }
+    let stale = cache.remove(&prewarmed_key(name));
     cache.insert(key, compiled.clone());
     drop(cache);
+    drop(stale);
     ensure_rest_hook();
     Ok(compiled)
 }

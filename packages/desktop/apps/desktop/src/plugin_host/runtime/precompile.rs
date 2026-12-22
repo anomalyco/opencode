@@ -49,9 +49,18 @@ mod imp {
     /// Maximum wait for a `Wait::Next` precompile before falling back to lazy sync start, so 30 s
     /// network/health jobs sharing `tasks::run` cannot starve hover/surface wakes.
     const NEXT_WAIT_TIMEOUT: Duration = Duration::from_millis(100);
-    /// Sibling modules `plugins/browser` requires synchronously on its first visible panel render;
-    /// warmed only when `"browser"` is deferred for a visible tab (`.psbc` slots release on eval).
-    const BROWSER_MOUNT_MODULES: &[&str] = &["tabs.js", "panel.js", "address.js", "history.js", "host_display.js"];
+    /// Sibling modules `plugins/browser` requires synchronously on its first visible panel render
+    /// (including `dialogs_import.js` for the unwelcomed sign-in offer); warmed only when
+    /// `"browser"` is deferred for a visible tab (`.psbc` slots release on eval).
+    const BROWSER_MOUNT_MODULES: &[&str] = &[
+        "tabs.js",
+        "panel.js",
+        "address.js",
+        "history.js",
+        "host_display.js",
+        "address_bar.js",
+        "dialogs_import.js",
+    ];
 
     #[cfg(feature = "perf-monitor")]
     type CompiledReady = (Prepared, usize);
@@ -458,7 +467,7 @@ mod imp {
         let mut guard = FinishOnDrop(Some(finish));
         let embedded = matches!(origin, Origin::Embedded { .. });
         let extra: &'static [&'static str] = if embedded && mode == StartMode::DeferredBrowser { BROWSER_MOUNT_MODULES } else { &[] };
-        #[cfg(all(bundle_assets, not(disk_builtins)))]
+        let foreground = matches!(mode, StartMode::Loading | StartMode::DeferredBrowser);
         let id_work = id.to_owned();
         let work = move || {
             #[cfg(all(bundle_assets, not(disk_builtins)))]
@@ -490,11 +499,25 @@ mod imp {
                 #[cfg(not(feature = "perf-monitor"))]
                 { Prepared { bundle, sources, catalogs } }
             });
+            if compiled.is_some() && foreground {
+                super::super::sources::prewarm_boot_host_chunks();
+                if embedded {
+                    // Intern without calling `console::push` (thread-local `LINES`) off-thread;
+                    // the UI-thread `set_half_catalogs_and_intern_icons` call logs any rejections
+                    // once on mount and reuses the already-interned `OwnedIcon` entries.
+                    drop(script_origin.intern_icons(&id_work));
+                }
+            }
             if let Some(f) = guard.0.take() {
                 f(compiled);
             }
         };
-        if matches!(mode, StartMode::Loading | StartMode::DeferredBrowser) { tasks::run_foreground(work); } else { tasks::run(work); }
+        if foreground {
+            super::super::sources::register_host_chunks();
+            tasks::run_foreground(work);
+        } else {
+            tasks::run(work);
+        }
     }
 }
 
