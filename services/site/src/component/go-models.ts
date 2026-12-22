@@ -63,6 +63,15 @@ export const goModels: GoModel[] = [
   },
   { id: "longcat-2.5", name: "LongCat 2.5", requests: 11400, allowance: 60, fresh: true },
   {
+    id: "subq-savant-1.5",
+    name: "SubQ Savant 1.5",
+    requests: 14000,
+    allowance: 60,
+    featured: true,
+    fresh: true,
+  },
+  { id: "subq-savant-1.4", name: "SubQ Savant 1.4", requests: 14000, allowance: 60, fresh: true },
+  {
     id: "mimo-v2.6-flash",
     name: "MiMo-V2.6-Flash",
     requests: 30100,
@@ -90,15 +99,6 @@ export const goModels: GoModel[] = [
     name: "Iceman Contributor Free",
     requests: Infinity,
     allowance: Infinity,
-    limitedTime: true,
-  },
-  {
-    id: "subq-savant-1.4-free",
-    name: "SubQ Savant 1.4 Free",
-    requests: Infinity,
-    allowance: Infinity,
-    featured: true,
-    fresh: true,
     limitedTime: true,
   },
 ].sort((a, b) => a.requests - b.requests)
@@ -131,11 +131,12 @@ const plusLimits: Record<string, [number, number]> = {
   "glm-5.3-flash": [18960, 180],
   "deepseek-v4.1-flash": [86670, 200],
   "longcat-2.5": [45600, 240],
+  "subq-savant-1.5": [56000, 240],
+  "subq-savant-1.4": [56000, 240],
   "mimo-v2.6-flash": [60200, 120],
   "muse-ember-1.1": [164800, 240],
   "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
-  "subq-savant-1.4-free": [Infinity, Infinity],
 }
 
 const teamsLimits: Record<string, [number, number]> = {
@@ -165,11 +166,12 @@ const teamsLimits: Record<string, [number, number]> = {
   "glm-5.3-flash": [6847, 65],
   "deepseek-v4.1-flash": [45500, 105],
   "longcat-2.5": [12350, 65],
+  "subq-savant-1.5": [15167, 65],
+  "subq-savant-1.4": [15167, 65],
   "mimo-v2.6-flash": [32608, 65],
   "muse-ember-1.1": [44633, 65],
   "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
-  "subq-savant-1.4-free": [Infinity, Infinity],
 }
 
 // A bonus multiplies a model's usual allowance, which is shown crossed out beside the current limits.
