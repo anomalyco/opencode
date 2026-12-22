@@ -5,15 +5,19 @@
 //! On native desktop and unsplit web builds, `rune_mcp.rs` calls [`init_impl`] and its own
 //! `*_impl` functions directly with zero vtable, slot allocation, or deferral. On split `wasm32`
 //! (`all(target_arch = "wasm32", rune_wasm_split)`), `RuneMcpHost`, the host tool catalog
-//! (`app_control`), `WindowMcp`, `RuneMcpHub`, and `ClientMcp` sit behind
+//! (`app_control::tools`), `WindowMcp`, `RuneMcpHub`, and `ClientMcp` sit behind
 //! `#[rune::split("rune_mcp")]` in [`lazy`] and load only once a live, writable (or `--client-mcp`
 //! non-default headless) server is active and at least one folder requires a `name=rune`
-//! client-MCP WebSocket.
+//! client-MCP WebSocket. The host-control handlers (`app_control::call`) sit behind a separate
+//! `#[rune::split("rune_mcp_control")]` chunk in [`control`], fetched only when a host-control
+//! tool call passes `host_control_mcp_refusal`.
 
-// `deny` instead of `forbid`: `lazy` expands `#[rune::split]` with `#[allow(unsafe_code)]` under
-// `all(target_arch = "wasm32", rune_wasm_split)`.
+// `deny` instead of `forbid`: `lazy` and `control` expand `#[rune::split]` with
+// `#[allow(unsafe_code)]` under `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod control;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod lazy;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -232,19 +236,57 @@ impl RuneMcpHost for App {
     }
 
     fn dispatch_mcp_call(&mut self, session_id: &str, call: McpCall, tx: &mut Tx) -> Option<McpCall> {
-        if is_host_control_tool(&call.name)
-            && let Some(reason) = self.host_control_mcp_refusal()
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         {
-            call.respond(McpResult::error(reason));
-            return None;
+            if is_host_control_tool(&call.name)
+                && let Some(reason) = self.host_control_mcp_refusal()
+            {
+                call.respond(McpResult::error(reason));
+                return None;
+            }
+            // The host's own tools answer before any plugin's, woken or not.
+            let call = crate::plugin_host::native::app_control::call(self, call, tx)?;
+            crate::plugin_host::mcp_call(self, session_id, call, tx)
         }
-        // The host's own tools answer before any plugin's, woken or not.
-        let call = crate::plugin_host::native::app_control::call(self, call, tx)?;
-        crate::plugin_host::mcp_call(self, session_id, call, tx)
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            if !is_host_control_tool(&call.name) {
+                return crate::plugin_host::mcp_call(self, session_id, call, tx);
+            }
+            if let Some(reason) = self.host_control_mcp_refusal() {
+                call.respond(McpResult::error(reason));
+                return None;
+            }
+            // Keep `app_control::call` behind `#[rune::split("rune_mcp_control")]` so `rune_mcp`
+            // does not retain host-control handlers on sessions where they are refused.
+            let call = control::dispatch(
+                self,
+                session_id,
+                call,
+                tx,
+                host_control_refusal,
+                dispatch_unhandled_control,
+            )?;
+            crate::plugin_host::mcp_call(self, session_id, call, tx)
+        }
     }
 
     fn expire_plugin_calls(&mut self, tx: &mut Tx) -> bool {
         crate::plugin_host::commands::expire_calls(self, tx)
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn host_control_refusal(s: &App) -> Option<&'static str> {
+    (!is_same_machine(s, crate::servers::runtime::active(s)))
+        .then_some(REMOTE_HOST_CONTROL_MCP_ERROR)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn dispatch_unhandled_control(s: &mut App, session_id: &str, call: McpCall, tx: &mut Tx) {
+    if let Some(call) = crate::plugin_host::mcp_call(s, session_id, call, tx) {
+        let name = call.name.clone();
+        call.respond(McpResult::error(format!("Unknown tool: {name}")));
     }
 }
 
