@@ -408,7 +408,8 @@ impl Half {
                 if defaults.is_empty() {
                     defaults.shrink_to_fit();
                 } else if defaults.capacity() > defaults.len().saturating_mul(2).max(4) {
-                    defaults.shrink_to(defaults.len());
+                    let len = defaults.len();
+                    defaults.shrink_to(len);
                 }
             }
             None => {
