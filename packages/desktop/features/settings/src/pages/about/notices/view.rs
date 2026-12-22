@@ -3,7 +3,6 @@
 #[cfg(target_arch = "wasm32")]
 use std::any::Any;
 use std::any::TypeId;
-use std::collections::BTreeSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -239,17 +238,21 @@ fn pal_stamp(p: &Pal) -> u64 {
     h.finish()
 }
 
-fn section_expanded_hash(range: &Range<usize>, expanded: &BTreeSet<usize>) -> (u64, u64) {
+fn section_expanded_hash(range: &Range<usize>, expanded: &[usize]) -> (u64, u64) {
     if expanded.is_empty() || range.is_empty() {
         return (0, 0);
     }
-    let mut h = DefaultHasher::new();
-    let mut count = 0u64;
-    for &id in expanded.range(range.clone()) {
-        id.hash(&mut h);
-        count += 1;
+    let start = expanded.partition_point(|&id| id < range.start);
+    let slice = &expanded[start..];
+    let end = slice.partition_point(|&id| id < range.end);
+    if end == 0 {
+        return (0, 0);
     }
-    if count == 0 { (0, 0) } else { (count, h.finish()) }
+    let mut h = DefaultHasher::new();
+    for &id in &slice[..end] {
+        id.hash(&mut h);
+    }
+    (end as u64, h.finish())
 }
 
 fn push_sections(
@@ -257,7 +260,7 @@ fn push_sections(
     ops: &dyn NoticesOps,
     p: &Pal,
     secs: &[Section],
-    expanded: &BTreeSet<usize>,
+    expanded: &[usize],
     env: &SectionEnv,
     content_rev: u64,
 ) -> El {
@@ -367,16 +370,16 @@ fn dialog_inner(s: &dyn SettingsHost, ops: &dyn NoticesOps, p: &Pal, host_type: 
 }
 
 #[inline(never)]
-fn render_section(ops: &dyn NoticesOps, p: &Pal, idx: usize, sec: &Section, expanded: &BTreeSet<usize>) -> El {
+fn render_section(ops: &dyn NoticesOps, p: &Pal, idx: usize, sec: &Section, expanded: &[usize]) -> El {
     let mut out = with_u64_key("notice-sec-", idx as u64, |k| col().key(k)).w_full().gap(8.0);
-    out = out.child(text(sec.title.clone()).font(HEADING).color(p.text).wrap().w_full());
+    out = out.child(text(sec.title.as_str()).font(HEADING).color(p.text).wrap().w_full());
     for (bi, block) in sec.blocks.iter().enumerate() {
         let el_block = match block {
-            Block::Subheading(h) => text(h.clone()).font(HEADING).color(p.text).wrap().w_full().mt(6.0),
-            Block::Paragraph(body) => text(body.clone()).font(BODY).color(p.muted).wrap().w_full(),
+            Block::Subheading(h) => text(h.as_str()).font(HEADING).color(p.text).wrap().w_full().mt(6.0),
+            Block::Paragraph(body) => text(body.as_str()).font(BODY).color(p.muted).wrap().w_full(),
             Block::Entry(e) => render_entry(ops, p, idx, bi, e),
-            Block::Pre(body) => text(body.clone()).font(PRE).color(p.muted).wrap_anywhere().w_full(),
-            Block::Disclosure(d) => render_disclosure(ops, p, d.id, &d.title, &d.text, expanded.contains(&d.id)),
+            Block::Pre(body) => text(body.as_str()).font(PRE).color(p.muted).wrap_anywhere().w_full(),
+            Block::Disclosure(d) => render_disclosure(ops, p, d.id, &d.title, &d.text, expanded.binary_search(&d.id).is_ok()),
         };
         out = out.child(el_block);
     }
@@ -399,14 +402,14 @@ fn render_entry(ops: &dyn NoticesOps, p: &Pal, sec_idx: usize, bi: usize, item: 
             )
             .wrap(),
         (None, Some(ver)) => text(format!("{name} {ver}")).font(COMPACT).color(p.text).wrap(),
-        (None, None) => text(name.to_owned()).font(HEADING).color(p.text).wrap(),
+        (None, None) => text(name).font(HEADING).color(p.text).wrap(),
     };
     let heading = row()
         .w_full()
         .gap(12.0)
         .items_start()
         .child(col().grow(1.0).shrink().min_w(0.0).child(lead))
-        .children(license.map(|lic| text(lic.to_owned()).font(COMPACT).color(p.faint)));
+        .children(license.map(|lic| text(lic).font(COMPACT).color(p.faint)));
     let mut entry = with_stack_key_parts(&["notice-entry-", sec_s, "-", bi_s], |k| col().key(k))
         .w_full()
         .gap(2.0)
@@ -435,7 +438,7 @@ fn render_disclosure(ops: &dyn NoticesOps, p: &Pal, id: usize, title: &str, body
                 .padding(12.0)
                 .radius(8.0)
                 .fill(p.layer2)
-                .child(text(body.to_owned()).font(PRE).color(p.muted).wrap_anywhere().w_full()),
+                .child(text(body).font(PRE).color(p.muted).wrap_anywhere().w_full()),
         );
     }
     out
