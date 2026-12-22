@@ -12,6 +12,8 @@
 
 use opencode_feature_projects::remote_picker::{OnCancel, OnPick};
 use opencode_feature_projects::{FileDialogDone, FolderDialogDone, ProjectsJob};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use opencode_feature_switcher::SwitcherPhase;
 use opencode_kit::servers::ServerKey;
 use rune::{FileDialogOptions, Tx};
 
@@ -45,6 +47,38 @@ pub(super) struct ProjectsVtable {
     pub(super) before_open_project_dialog: fn(&mut App) -> bool,
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     pub(super) open_settings_project: fn(&mut App, &str, &mut Tx),
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn begin_replace_switcher(s: &mut App, seed_switcher: bool, tx: &mut Tx) -> bool {
+    let had = s.kernel.slots.try_untracked(&super::SWITCHER_SPLIT).is_some_and(|st| st.lazy.pending_target().is_some());
+    if !had {
+        return false;
+    }
+    let restore = lazy::cancel_pending_for_sibling(s);
+    if tx.focused().is_some_and(|k| matches!(k, "switcher-split-retry" | "switcher-split-reload" | "switcher-split-close")) {
+        tx.blur();
+    }
+    if !seed_switcher || !matches!(s.kernel.slots.untracked(&super::SWITCHER).phase, SwitcherPhase::Closed) {
+        return false;
+    }
+    match restore {
+        Some((restore_composer, restore_focus)) => {
+            s.kernel.slots.get_mut(&super::SWITCHER).phase = SwitcherPhase::Dispatching {
+                restore_composer,
+                restore_focus,
+            };
+            true
+        }
+        None => false,
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn end_replace_switcher(s: &mut App, seeded: bool) {
+    if seeded && matches!(s.kernel.slots.untracked(&super::SWITCHER).phase, SwitcherPhase::Dispatching { .. }) {
+        s.kernel.slots.get_mut(&super::SWITCHER).phase = SwitcherPhase::Closed;
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -104,7 +138,9 @@ pub(crate) fn pick_remote_dir(
     (eager_module().projects.pick_remote)(s, server, title, tx, on_pick, on_cancel);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = remote_split::ready_module(s) {
+        let seeded = begin_replace_switcher(s, false, tx);
         (m.pick_remote)(s, server, title, tx, on_pick, on_cancel);
+        end_replace_switcher(s, seeded);
     } else {
         pending::enqueue_pick_remote(s, server, title, on_pick, on_cancel, tx);
     }
@@ -115,7 +151,9 @@ pub(crate) fn open_project_dialog(s: &mut App, stay_in_settings: bool, tx: &mut 
     (eager_module().projects.open_project_dialog)(s, stay_in_settings, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = remote_split::ready_module(s) {
+        let seeded = begin_replace_switcher(s, !stay_in_settings, tx);
         (m.open_project_dialog)(s, stay_in_settings, tx);
+        end_replace_switcher(s, seeded);
     } else {
         let server = crate::servers::runtime::active(s).clone();
         pending::enqueue_open_dialog(s, server, stay_in_settings, tx);

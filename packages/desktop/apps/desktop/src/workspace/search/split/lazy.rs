@@ -284,7 +284,10 @@ pub(super) fn request_open(s: &mut App, kind: PendingKind, mut tx: Option<&mut T
         AppOverlays::on_overlay_opened(s, overlay_id(target), overlay_focus);
         if stale { toast_load_failure(s, meta(target).4, true); }
     }
-    if let Some(sib) = sibling { remote_split::finish_sibling_cancel(s, sib, tx.as_deref_mut()); }
+    if let Some(sib) = sibling {
+        remote_split::finish_sibling_cancel(s, sib, tx.as_deref_mut());
+        if Tracked::untracked(&s.composer).focused { s.composer.focused = false; }
+    }
     if !stale { request_load(s, true, true, tx); }
 }
 

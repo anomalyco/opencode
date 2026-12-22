@@ -223,6 +223,11 @@ pub(super) fn ready_module(s: &App) -> Option<RemotePickerModule> {
     s.kernel.slots.try_untracked(&SWITCHER_SPLIT)?.remote.ready_module()
 }
 
+#[inline]
+pub(super) fn has_pending(s: &App) -> bool {
+    s.kernel.slots.try_untracked(&SWITCHER_SPLIT).is_some_and(|st| st.remote.has_active_modal())
+}
+
 pub(super) fn setup_waker(s: &mut App, w: Waker) {
     let rm = &mut s.kernel.slots.get_or_default_mut_untracked(&SWITCHER_SPLIT).remote;
     if rm.schedule_poll.is_none() && !rm.is_settled_terminal() { rm.slot.set_waker(w); }
@@ -362,8 +367,7 @@ fn request_load(s: &mut App, tx: &mut Tx) {
 }
 
 fn retry_load(s: &mut App, tx: &mut Tx) {
-    let has_modal = s.kernel.slots.try_untracked(&SWITCHER_SPLIT).is_some_and(|st| st.remote.has_active_modal());
-    if !has_modal || active_modal_invalid(s) {
+    if !has_pending(s) || active_modal_invalid(s) {
         cancel_pending(s, false, Some(tx));
         return;
     }
@@ -488,7 +492,7 @@ fn consumes_pending_key(ev: &KeyEvent, tx: &Tx) -> bool {
 
 pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(m) = ready_module(s) { return (m.key)(s, ev, tx); }
-    if !s.kernel.slots.try_untracked(&SWITCHER_SPLIT).is_some_and(|st| st.remote.has_active_modal()) { return false; }
+    if !has_pending(s) { return false; }
     if ev.key == Key::Escape { dismiss(s, tx); return true; }
     consumes_pending_key(ev, tx)
 }

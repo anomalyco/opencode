@@ -32,10 +32,14 @@ mod remote_split;
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use std::sync::OnceLock;
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use opencode_feature_switcher::SwitcherPhase;
 use opencode_feature_switcher::{Scope, SwitcherMode, project};
 use opencode_kernel::Slot;
 use opencode_kit::servers::ServerKey;
 use rune::split::{SplitSlot, slot};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use rune::Tracked;
 use rune::{Cx, El, KeyEvent, Tx, Waker};
 use session_view::palette::Pal;
 
@@ -47,6 +51,8 @@ pub(crate) use projects::{
 
 use super::project_switcher::PROJECT_SWITCHER;
 use super::switcher::SWITCHER;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use crate::keymap::Bind;
 use crate::App;
 use crate::surfaces::split::LoadPhase;
 
@@ -301,19 +307,98 @@ pub(crate) fn dismiss(s: &mut App, tx: &mut Tx, target: Target) {
     if let Some(m) = ready_module(s) { (m.close_with_tx)(s, true, tx, target); } else { lazy::cancel_pending(s, target, true, Some(tx)); }
 }
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+fn switcher_open_untracked(s: &App) -> bool {
+    s.kernel.slots.try_untracked(&SWITCHER).is_some_and(|sw| sw.is_open())
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn key_opens_closed_switcher(s: &App, ev: &KeyEvent, tx: &Tx) -> bool {
+    Bind::CommandSearch.matches_tx(ev, tx)
+        || (Bind::FileOpen.matches_tx(ev, tx) && s.active_session_id().is_some() && !s.settings_open())
+        || Bind::Palette.matches_tx(ev, tx)
+        || Bind::SessionSearch.matches_tx(ev, tx)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn project_action_opens(s: &App, action: &ProjectAction<'_>) -> bool {
+    match action {
+        ProjectAction::Toggle => !s.kernel.slots.try_untracked(&PROJECT_SWITCHER).is_some_and(|ps| ps.is_open()),
+        ProjectAction::Worktrees(_) | ProjectAction::WorktreeDialog { .. } => true,
+        ProjectAction::DrillWorktrees(_) => false,
+        ProjectAction::GitLocation(true) if s.draft_creates() => false,
+        ProjectAction::GitLocation(_) => s.draft_project().is_some_and(|p| opencode_kit::project::project_git(&p.id)),
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn begin_replace_remote(s: &mut App, mut tx: Option<&mut Tx>) -> Option<bool> {
+    let mut sib = remote_split::take_pending_for_sibling(s)?;
+    let composer_focused = Tracked::untracked(&s.composer).focused;
+    let restore = sib.restore.take();
+    remote_split::finish_sibling_cancel(s, sib, tx.as_deref_mut());
+    if let Some(t) = tx
+        && t.focused().is_some_and(|k| matches!(k, "remote-picker-split-retry" | "remote-picker-split-reload" | "remote-picker-split-close"))
+    {
+        t.blur();
+    }
+    let seeded = if matches!(s.kernel.slots.untracked(&SWITCHER).phase, SwitcherPhase::Closed) {
+        match restore {
+            Some((rc, restore_focus)) => {
+                s.kernel.slots.get_mut(&SWITCHER).phase = SwitcherPhase::Dispatching {
+                    restore_composer: rc || composer_focused,
+                    restore_focus,
+                };
+                true
+            }
+            None => false,
+        }
+    } else {
+        false
+    };
+    Some(seeded)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn end_replace_remote(s: &mut App, seeded: Option<bool>) {
+    let Some(seeded) = seeded else { return };
+    if seeded && matches!(s.kernel.slots.untracked(&SWITCHER).phase, SwitcherPhase::Dispatching { .. }) {
+        s.kernel.slots.get_mut(&SWITCHER).phase = SwitcherPhase::Closed;
+    }
+    if Tracked::untracked(&s.composer).focused
+        && (switcher_open_untracked(s) || s.kernel.slots.try_untracked(&PROJECT_SWITCHER).is_some_and(|ps| ps.is_open()))
+    {
+        s.composer.focused = false;
+    }
+}
+
 pub(crate) fn open_now(s: &mut App, target: Target) {
     if target == Target::RemotePicker { return; }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     (eager_module().open_now)(s, target);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { (m.open_now)(s, target); } else { lazy::request_open(s, lazy::PendingKind::OpenNow(target), None); }
+    if let Some(m) = ready_module(s) {
+        let seeded = begin_replace_remote(s, None);
+        (m.open_now)(s, target);
+        end_replace_remote(s, seeded);
+    } else {
+        lazy::request_open(s, lazy::PendingKind::OpenNow(target), None);
+    }
 }
 
 pub(crate) fn open_mode(s: &mut App, mode: SwitcherMode, tx: &mut Tx) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     (eager_module().open_mode)(s, mode, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { (m.open_mode)(s, mode, tx); } else { tx.instant(); lazy::request_open(s, lazy::PendingKind::Switcher(mode), Some(tx)); }
+    if let Some(m) = ready_module(s) {
+        let seeded = begin_replace_remote(s, Some(tx));
+        (m.open_mode)(s, mode, tx);
+        end_replace_remote(s, seeded);
+    } else {
+        tx.instant();
+        lazy::request_open(s, lazy::PendingKind::Switcher(mode), Some(tx));
+    }
 }
 
 pub(crate) fn close(s: &mut App, restore: bool, target: Target) {
@@ -340,14 +425,39 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx, target: Target) -> bo
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (eager_module().key)(s, ev, tx, target) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { (m.key)(s, ev, tx, target) } else { lazy::key(s, ev, tx, target) }
+    if let Some(m) = ready_module(s) {
+        let check = target == Target::Switcher && remote_split::has_pending(s);
+        let was_open = check && switcher_open_untracked(s);
+        let opens_closed = check && !was_open && key_opens_closed_switcher(s, ev, tx);
+        let mode_chord = was_open && (key_opens_closed_switcher(s, ev, tx) || Bind::QuickOpen.matches_tx(ev, tx));
+        let seeded = if opens_closed { begin_replace_remote(s, Some(tx)) } else { None };
+        let handled = (m.key)(s, ev, tx, target);
+        end_replace_remote(s, seeded);
+        if mode_chord && handled && switcher_open_untracked(s) {
+            let after = begin_replace_remote(s, Some(tx));
+            end_replace_remote(s, after);
+        }
+        handled
+    } else {
+        lazy::key(s, ev, tx, target)
+    }
 }
 
 pub(crate) fn project_action(s: &mut App, action: ProjectAction<'_>, tx: &mut Tx) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     (eager_module().project_action)(s, action, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { (m.project_action)(s, action, tx); } else { lazy::project_action(s, action, tx); }
+    if let Some(m) = ready_module(s) {
+        let seeded = if remote_split::has_pending(s) && project_action_opens(s, &action) {
+            begin_replace_remote(s, Some(tx))
+        } else {
+            None
+        };
+        (m.project_action)(s, action, tx);
+        end_replace_remote(s, seeded);
+    } else {
+        lazy::project_action(s, action, tx);
+    }
 }
 
 pub(crate) fn switcher_restore_replied(s: &mut App, id: String, ok: bool, why: &str, tx: &mut Tx) { if let Some(m) = ready_module(s) { (m.restore_replied)(s, id, ok, why, tx); } }
