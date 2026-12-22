@@ -2,9 +2,14 @@ import { config } from "~/config"
 import { deviceOrder, productPages } from "./product-data"
 import { docsUrl } from "~/lib/docs"
 import type { Translate } from "~/i18n"
+import type { Locale } from "~/lib/language"
 
 /** The sidebar and footer links, shared by the layout and the Markdown versions of the pages. */
-export function siteLinks(t: Translate, route: (path: string) => string, consoleHref = route) {
+export function siteLinks(t: Translate, route: (path: string) => string, consoleHref = route, locale: Locale = "en") {
+  const community =
+    locale === "zh" || locale === "zht"
+      ? { label: t("footer.feishu"), href: "/feishu", community: t("site.footer.community") }
+      : { label: t("footer.discord"), href: config.social.discord, community: t("site.footer.community") }
   return {
     // Every item the primary nav can show, in the default order (settings.ts navDefaults says which
     // show by default). Design mode reorders, hides and renames them (settings navConfig); the links
@@ -51,7 +56,7 @@ export function siteLinks(t: Translate, route: (path: string) => string, console
     secondary: [
       // Settings › Footer links: "community" (default) drops X and names Discord "Community".
       { label: t("footer.x"), href: config.social.twitter, external: true, social: true },
-      { label: t("footer.discord"), href: config.social.discord, community: t("site.footer.community") },
+      community,
       { label: t("footer.changelog"), href: route("/changelog") },
       { label: t("site.footer.press"), href: route("/press") },
       { label: t("legal.brand"), href: route("/brand") },
@@ -87,7 +92,7 @@ export function siteLinks(t: Translate, route: (path: string) => string, console
           },
           { label: t("site.footer.security"), href: `${config.github.repoUrl}/blob/dev/SECURITY.md`, external: true },
           // Settings › Footer links applies here too, as in the list footer.
-          { label: t("footer.discord"), href: config.social.discord, community: t("site.footer.community") },
+          community,
           { label: t("footer.x"), href: config.social.twitter, external: true, social: true },
         ],
       },
