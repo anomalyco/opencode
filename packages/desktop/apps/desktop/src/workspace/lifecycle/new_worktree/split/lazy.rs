@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use opencode_kernel::AppOverlays;
 use opencode_kit::servers::ServerKey;
-use rune::{Tracked, Tx, Waker};
+use rune::{Tracked, Tx, WakeKey, Waker};
 
 use super::actions::sync_overlay_escape;
 use super::pending::{
@@ -32,6 +32,8 @@ use crate::view::home::browse;
 use crate::{App, Route};
 
 const SURFACE_NAME: &str = "workspace tools";
+/// Unique even ASCII `WakeKey` (`b"wkt_lzy0"`, LSB `0`) for project-scope retry cooldown wakes.
+const WORKTREE_LAZY_WAKE_KEY: WakeKey = WakeKey::new(0x776b_745f_6c7a_7930);
 
 #[derive(Default)]
 pub(super) struct State {
@@ -50,6 +52,7 @@ pub(super) struct State {
     pub(super) queued_home_hash: Cell<Option<u64>>,
     pub(super) pending_project_scope_hash: Option<u64>,
     pub(super) failed_project_scope: Option<(u64, f64)>,
+    retry_wake_armed: Cell<bool>,
     pub(super) explicit_request: bool,
     failure_toast_shown: bool,
 }
@@ -316,6 +319,15 @@ pub(super) fn schedule_if_eligible(s: &App) {
     }
 }
 
+fn cancel_retry_wake_if_idle(s: &App, tx: &mut Tx) {
+    if let Some(st) = s.kernel.slots.try_untracked(&WORKSPACE_TOOLS_SPLIT)
+        && st.lazy.failed_project_scope.is_none()
+        && st.lazy.retry_wake_armed.replace(false)
+    {
+        tx.cancel_wake(WORKTREE_LAZY_WAKE_KEY);
+    }
+}
+
 fn sync_wake_timer(s: &App, now: f64) {
     let Some(st) = s.kernel.slots.try_untracked(&WORKSPACE_TOOLS_SPLIT) else { return };
     let Some(schedule) = st.lazy.schedule_poll.as_ref() else {
@@ -327,6 +339,9 @@ fn sync_wake_timer(s: &App, now: f64) {
 
 pub(super) fn request_load_inner(s: &mut App, explicit: bool, allow_retry: bool, mut tx: Option<&mut Tx>) {
     if ready_module(s).is_some() {
+        if let Some(tx_ref) = tx {
+            cancel_retry_wake_if_idle(s, tx_ref);
+        }
         return;
     }
     let needs_waker = s
@@ -381,6 +396,9 @@ pub(super) fn request_load_inner(s: &mut App, explicit: bool, allow_retry: bool,
         s.kernel.slots.touch(&WORKSPACE_TOOLS_SPLIT);
     }
     if became_stale {
+        if let Some(tx_ref) = tx {
+            cancel_retry_wake_if_idle(s, tx_ref);
+        }
         toast_load_failure(s, SURFACE_NAME, true);
         return;
     }
@@ -393,6 +411,7 @@ pub(super) fn request_load_inner(s: &mut App, explicit: bool, allow_retry: bool,
         if settled && !stay_idle {
             let _polled = poll(s, tx_ref);
         } else {
+            cancel_retry_wake_if_idle(s, tx_ref);
             sync_wake_timer(s, tx_ref.clock());
             if changed {
                 wake_app(s);
@@ -536,6 +555,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     };
     if !needs_step {
         if !drops.any() {
+            cancel_retry_wake_if_idle(s, tx);
             return false;
         }
         let (changed, closed) = s
@@ -547,6 +567,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         if changed {
             s.kernel.slots.touch(&WORKSPACE_TOOLS_SPLIT);
         }
+        cancel_retry_wake_if_idle(s, tx);
         schedule_if_eligible(s);
         return changed;
     }
@@ -557,14 +578,20 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     match step.outcome {
         Outcome::Pending { loading } => {
+            cancel_retry_wake_if_idle(s, tx);
             if loading {
                 sync_wake_timer(s, tx.clock());
             }
             step.changed
         }
         Outcome::Failed { stale, show_toast, retry_wake } => {
-            if let Some(due) = retry_wake {
-                tx.wake_at(due);
+            if let Some(due) = retry_wake.filter(|d| d.is_finite()) {
+                if let Some(st) = s.kernel.slots.try_untracked(&WORKSPACE_TOOLS_SPLIT) {
+                    st.lazy.retry_wake_armed.set(true);
+                }
+                tx.wake_at_key(WORKTREE_LAZY_WAKE_KEY, due);
+            } else {
+                cancel_retry_wake_if_idle(s, tx);
             }
             if show_toast {
                 toast_load_failure(s, SURFACE_NAME, stale);
@@ -572,6 +599,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             step.changed
         }
         Outcome::Ready { became_ready } => {
+            cancel_retry_wake_if_idle(s, tx);
             let Some(module) = step.module else { return step.changed };
             let mut replayed = false;
             if became_ready

@@ -37,7 +37,11 @@ for (const f of files) {
   if (ALLOWED.some((p) => f.startsWith(p))) continue;
   const full = join(root, f);
   if (!existsSync(full)) continue;
-  const lines = readFileSync(full, "utf8").split(/\r?\n/);
+  const text = readFileSync(full, "utf8");
+  // Sound pre-filter: all RULES are case-sensitive and require one of these literals; keep
+  // files with `/*` because inline block-comment removal below can splice adjacent text.
+  if (!text.includes("open_url") && !text.includes("reveal_in_file_manager") && !text.includes("/*")) continue;
+  const lines = text.split(/\r?\n/);
   let block = false;
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i];

@@ -14,6 +14,8 @@ use rune::Tx;
 #[cfg(not(target_arch = "wasm32"))]
 use std::cell::Cell;
 #[cfg(not(target_arch = "wasm32"))]
+use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::hash::{Hash, Hasher};
 #[cfg(not(target_arch = "wasm32"))]
 use browser_pane::{ContextKind, EngineStatus};
@@ -116,7 +118,7 @@ impl PdfPreviewEntry {
 pub struct PdfPreviews {
     /// Indexed as `sid -> path -> entry` so lookups borrow `(&str, &str)` without allocating;
     /// empty inner maps are removed on deletion so `entries.is_empty()` stays exact.
-    pub(super) entries: FxHashMap<String, FxHashMap<String, PdfPreviewEntry>>,
+    pub(super) entries: FxHashMap<String, HashMap<String, PdfPreviewEntry>>,
     pub(super) tab_to_file: FxHashMap<u64, (String, String)>,
     pub(super) focused_tab: Option<u64>,
     pub(super) rev: u64,
@@ -139,7 +141,7 @@ impl PdfPreviews {
         if let Some(by_path) = self.entries.get_mut(sid) {
             by_path.insert(path.to_owned(), entry);
         } else {
-            let mut by_path = FxHashMap::with_capacity_and_hasher(1, Default::default());
+            let mut by_path = HashMap::with_capacity(1);
             by_path.insert(path.to_owned(), entry);
             self.entries.insert(sid.to_owned(), by_path);
         }
@@ -174,7 +176,7 @@ impl PdfPreviews {
             let mut total = self
                 .entries
                 .capacity()
-                .saturating_mul(size_of::<(String, FxHashMap<String, PdfPreviewEntry>)>() + 1)
+                .saturating_mul(size_of::<(String, HashMap<String, PdfPreviewEntry>)>() + 1)
                 .saturating_add(
                     self.tab_to_file
                         .capacity()
@@ -293,6 +295,7 @@ pub fn active_visible_tab_ids(app: &App) -> Vec<u64> {
             out.push(tid);
         }
     }
+    out.sort_unstable();
     let parent_visible = !app.window.hidden
         && !rune::Tracked::untracked(&app.workspace_panes.browser).visibility.window.is_hidden()
         && !app.settings_open();
@@ -545,12 +548,13 @@ pub fn forget_session(app: &mut App, sid: &str) {
         if app.kernel.slots.try_untracked(&PDF_PREVIEWS).is_none_or(|p| !p.entries.contains_key(sid)) {
             return;
         }
-        let closed_tids: Vec<u64> = {
+        let mut closed_tids: Vec<u64> = {
             let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
             let Some(by_path) = pdfs.entries.remove(sid) else { return };
             pdfs.rev = pdfs.rev.wrapping_add(1);
             by_path.into_values().filter_map(|e| detach_removed_entry(pdfs, &e)).collect()
         };
+        closed_tids.sort_unstable();
         for tid in closed_tids {
             close_detached_tab(app, tid);
         }
@@ -626,6 +630,8 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 }));
                 return false;
             }
+            need_open.sort_unstable();
+            drifted.sort_unstable();
             (status_seq, need_open, drifted)
         };
         for (sid, path, url) in need_open {

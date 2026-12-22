@@ -15,8 +15,6 @@ use opencode_code_view::notes::{Handoff, LineNotes};
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use opencode_feature_annotations::line_comments::Surface;
 use opencode_feature_annotations::line_comments::{self, Discarded, Range, Spot, machine, selection};
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-use opencode_feature_annotations::quote::comment::Anchor;
 use opencode_feature_annotations::quote::comment::{Config, FieldEvent};
 use opencode_kit::model::CommentOrigin;
 use opencode_kit::servers::ServerKey;
@@ -85,9 +83,6 @@ pub(crate) struct AnnotationsModule {
     pub(super) lc_selection_toolbar: fn(&App, &Pal, &mut Cx<App>) -> Option<El>,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     pub(super) notes: NotesVtable,
-    /// No-op placeholder kept for untouched `pending::replay_open`; `composer_quote` owns quote editors.
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    pub(super) quote_editor_open: fn(&mut App, u64, Option<Anchor>),
 }
 
 fn init_state_impl(s: &mut App, waker: Option<Waker>) {
@@ -145,8 +140,6 @@ pub(super) fn build_module() -> AnnotationsModule {
         lc_selection_toolbar: selection::toolbar::<App>,
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         notes: build_notes_vtable(),
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        quote_editor_open: |_, _, _| {},
     }
 }
 

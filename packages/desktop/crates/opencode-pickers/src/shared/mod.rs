@@ -74,11 +74,11 @@ pub(super) struct ParsedModels {
     /// `content_id` of `Providers` whose names are currently baked into `models[*].group`.
     pub(super) providers_cid: u64,
     /// Speed metadata (`experimental.speed`) by `provider:id`.
-    speeds: FxHashMap<Box<str>, ModelSpeed>,
+    speeds: HashMap<Box<str>, ModelSpeed>,
     /// Indices into `models` of speed-variant models grouped by their base `provider:base_id`.
-    speeds_by_base: FxHashMap<Box<str>, Box<[u32]>>,
+    speeds_by_base: HashMap<Box<str>, Box<[u32]>>,
     /// Promotion metadata (`experimental.promotion`) by `provider:id`.
-    promotions: FxHashMap<Box<str>, ModelPromotion>,
+    promotions: HashMap<Box<str>, ModelPromotion>,
     /// Model family strings (`family`) by `provider:id`, used for maker icons.
     families: FxHashMap<Box<str>, Arc<str>>,
 }
@@ -114,9 +114,9 @@ impl ParsedModels {
             input_costs_len: 0,
             paid_len: 0,
             providers_cid,
-            speeds: FxHashMap::default(),
-            speeds_by_base: FxHashMap::default(),
-            promotions: FxHashMap::default(),
+            speeds: HashMap::new(),
+            speeds_by_base: HashMap::new(),
+            promotions: HashMap::new(),
             families: FxHashMap::default(),
         };
         out.rebuild_index(None);
@@ -126,13 +126,15 @@ impl ParsedModels {
     pub(super) fn from_streamed(
         models: Vec<Model>,
         meta_updates: Vec<StreamedModelMeta>,
-        mut speeds: FxHashMap<Box<str>, ModelSpeed>,
-        mut promotions: FxHashMap<Box<str>, ModelPromotion>,
+        speeds: FxHashMap<Box<str>, ModelSpeed>,
+        promotions: FxHashMap<Box<str>, ModelPromotion>,
         mut families: FxHashMap<Box<str>, Arc<str>>,
         providers_cid: u64,
     ) -> Self {
         let mut out = Self::from_models(models, providers_cid);
         out.apply_streamed_meta(meta_updates);
+        let mut speeds: HashMap<Box<str>, ModelSpeed> = speeds.into_iter().collect();
+        let mut promotions: HashMap<Box<str>, ModelPromotion> = promotions.into_iter().collect();
         speeds.shrink_to_fit();
         promotions.shrink_to_fit();
         families.shrink_to_fit();

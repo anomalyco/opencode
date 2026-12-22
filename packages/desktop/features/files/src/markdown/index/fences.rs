@@ -430,7 +430,7 @@ fn render_piece_inner(
 /// Renders one `48`-line virtual band piece of split fence `fence_idx`, preserving language tag,
 /// whole-fence copy-code button on band `0`, and incremental multiline syntax highlighting.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::markdown) fn render_piece<H: FilesHost + 'static>(
+pub(in crate::markdown) fn render_piece<H: super::super::MarkdownHost>(
     p: &Pal,
     sid: &str,
     path: &str,
@@ -448,7 +448,9 @@ pub(in crate::markdown) fn render_piece<H: FilesHost + 'static>(
     let wire_copy = |btn: El, body_range: Range<usize>| {
         let (sid_c, path_c, vdoc_c) = (sid.to_owned(), path.to_owned(), Rc::clone(vdoc));
         btn.on_press(move |s: &mut H, tx: &mut Tx| {
-            copy_fence_code(s, &sid_c, &path_c, &vdoc_c, body_range.clone(), tx);
+            if let Some(h) = super::super::as_host_mut(s) {
+                copy_fence_code(h, &sid_c, &path_c, &vdoc_c, body_range.clone(), tx);
+            }
         })
     };
     render_piece_inner(

@@ -7,21 +7,22 @@
 //! - Past the first or last drop slot (or viewport edge while auto-scrolling), the preview follows
 //!   the pointer with iOS-style rubber-band resistance (`0.55` damping, `24 pt` cap; clamped with
 //!   zero overshoot under Reduce Motion) and springs back on release into the nearest valid slot.
+//! - Under Group by Project a tab stays with its project (`reach`): the preview stops at its group's
+//!   first and last row, and letting go past them lands there.
 //! - Vertical press + 4 pt travel on a Whisper header lifts and carries the entire section
 //!   (header + member rows together) in the same overlay layer with the same rubber-band bounds.
 //! - Hysteresis stabilizes every boundary against pointer tremor; `Escape`, window blur or pointer
 //!   cancel springs everything back cleanly; trailing clicks are swallowed only when released over
 //!   the pressed element itself.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 
 use super::model::{
-    self, BlockPos, Drop, HEAD_H, INDEX_THRESHOLD, Item, Layout, REACH, RowPos, SECTION_GAP,
-    SectionStyle,
+    self, BlockPos, Drop, HEAD_H, Item, Layout, REACH, RowPos, SECTION_GAP, SectionStyle,
 };
+use super::reach::{EVERYWHERE, Reach, fits_group, section_reach, section_slots, tab_reach};
 
 const MOUSE_SLOP: f32 = 4.0;
 const TOUCH_SLOP: f32 = 8.0;
@@ -326,8 +327,10 @@ fn clamp_drag_dy(
     let (lo_top, hi_top, hit_dy) = match viewport {
         Some([vis_top, vis_bot]) => {
             let h = fit_h(vis_top, vis_bot);
-            let lo = first_top.max(vis_top).min(last_top);
-            let hi = last_top.min(vis_bot - h).max(lo);
+            // A stretch scrolled out of view leaves the preview at the viewport's edge.
+            let vis_last = (vis_bot - h).max(vis_top);
+            let lo = first_top.clamp(vis_top, vis_last);
+            let hi = last_top.clamp(vis_top, vis_last).max(lo);
             let hit_lo = vis_top - 16.0;
             let hit_hi = (vis_bot - h + 24.0).max(hit_lo);
             (lo, hi, (own_top + raw_dy).clamp(hit_lo, hit_hi) - own_top)
@@ -340,21 +343,23 @@ fn clamp_drag_dy(
 fn update_tab_drag(spec: TabDragSpec, raw_dy: f32, viewport: Option<[f32; 2]>, reduced_motion: bool, prev_raw: Option<Drop>) -> DragState {
     let TabDragSpec { lead, uids, items, end, grab_y, start_scroll, grouping } = spec;
     let before = model::measure(&items, end);
+    let reach = tab_reach(&before, &lead);
     let (dy, hit_dy, base_y) = match before.tab(&lead) {
         Some(r) => {
             let mut end_items = items.clone();
             model::land(&mut end_items, &uids, &Drop::End);
             let row_h = r.pill[1] - r.pill[0];
             let end_pill_top = model::measure(&end_items, end).tab(&lead).map_or(before.total_h - REACH - row_h, |er| er.pill[0]);
-            let last_top = end_pill_top.max(before.total_h - REACH - row_h).max(REACH);
-            let (dy, hit_dy) = clamp_drag_dy(r.pill[0], raw_dy, REACH, last_top, viewport, |_, _| row_h, reduced_motion);
+            let first_top = reach[0].max(REACH);
+            let last_top = end_pill_top.max(before.total_h - REACH - row_h).min(reach[1] - row_h).max(first_top);
+            let (dy, hit_dy) = clamp_drag_dy(r.pill[0], raw_dy, first_top, last_top, viewport, |_, _| row_h, reduced_motion);
             (dy, hit_dy, (r.pill[0] + r.pill[1]) * 0.5)
         }
         None => (raw_dy, raw_dy, grab_y),
     };
     // Measure from the carried pill's vertical centre with a gentle leading-edge advance so a
     // 1-slot drag (`±31 pt`) swaps cleanly regardless of where inside the 28 pt row the press landed.
-    let pointer_y = base_y + hit_dy + hit_dy.clamp(-8.0, 8.0);
+    let pointer_y = (base_y + hit_dy + hit_dy.clamp(-8.0, 8.0)).clamp(reach[0], reach[1]);
     let next_raw = zone_at(&before, end, &uids, pointer_y);
     let raw_zone = match prev_raw {
         p if p != next_raw && (zone_at(&before, end, &uids, pointer_y - HYST) == p || zone_at(&before, end, &uids, pointer_y + HYST) == p) => p,
@@ -370,43 +375,6 @@ fn update_tab_drag(spec: TabDragSpec, raw_dy: f32, viewport: Option<[f32; 2]>, r
     DragState::Dragging { lead, uids, items, end, grab_y, start_scroll, grouping, dy, raw_zone, drop, shifts }
 }
 
-/// Under Group by Project a tab's group comes from its project: it lands in a section, in its own
-/// project's group, or out of a section among the groups (which puts it in its own); never in
-/// another project's group, nor out of its group into none.
-fn fits_group(items: &[Item], uids: &[String], drop: &Drop, g: &model::Grouping) -> bool {
-    if g.groups.is_empty() {
-        return true;
-    }
-    let holder = |u: &str| items.iter().find_map(|it| match it {
-        Item::Section(s) if s.members.iter().any(|m| m == u) => Some(s.id.as_str()),
-        _ => None,
-    });
-    let target = match drop {
-        Drop::Into { id, .. } => Some(id.as_str()),
-        Drop::Before(u) | Drop::After(u) => holder(u),
-        Drop::BeforeSection(_) | Drop::End => None,
-    };
-    match target {
-        Some(id) if model::is_group(id) => uids.iter().all(|u| g.group_of(u) == id),
-        Some(_) => true,
-        None => {
-            let members = model::section_members(items);
-            if uids.len() > INDEX_THRESHOLD && members > INDEX_THRESHOLD {
-                let mut in_group: HashMap<&str, bool> = HashMap::with_capacity(members);
-                for it in items {
-                    if let Item::Section(s) = it {
-                        let grouped = model::is_group(&s.id);
-                        for m in &s.members { in_group.entry(m.as_str()).or_insert(grouped); }
-                    }
-                }
-                uids.iter().all(|u| !in_group.get(u.as_str()).copied().unwrap_or(false))
-            } else {
-                uids.iter().all(|u| !holder(u).is_some_and(model::is_group))
-            }
-        }
-    }
-}
-
 fn update_section_drag(spec: SectionDragSpec, raw_dy: f32, viewport: Option<[f32; 2]>, reduced_motion: bool, prev_raw: usize) -> DragState {
     let SectionDragSpec { id, items, end, start_scroll } = spec;
     let before = model::measure(&items, end);
@@ -415,18 +383,15 @@ fn update_section_drag(spec: SectionDragSpec, raw_dy: f32, viewport: Option<[f32
     };
     let own = before.blocks[from].visual_span(end);
     let sec_h = (own[1] - own[0]).max(1.0);
-    let mut end_items = items.clone();
-    model::place_section(&mut end_items, &id, items.len() - 1);
-    let last_top = model::measure(&end_items, end).visual_block_span(&id, end).map_or(before.total_h - sec_h, |s| s[0]).max(REACH);
-    let (dy, hit_dy) = clamp_drag_dy(own[0], raw_dy, REACH, last_top, viewport, |vt, vb| sec_h.min((vb - vt - HEAD_H).max(HEAD_H)), reduced_motion);
-    // Project groups stay below a person's sections: a section moves among the sections, a
-    // group among the groups.
-    let grouped = |it: &Item| matches!(it, Item::Section(s) if model::is_group(&s.id));
-    let (lo, hi) = if model::is_group(&id) {
-        (items.iter().position(grouped).unwrap_or(from), items.len() - 1)
-    } else {
-        (0, items.iter().rposition(|it| !grouped(it)).unwrap_or(0))
+    let [lo, hi] = section_slots(&items, &id, from);
+    let top_at = |slot: usize| {
+        let mut moved = items.clone();
+        model::place_section(&mut moved, &id, slot);
+        model::measure(&moved, end).visual_block_span(&id, end).map(|s| s[0])
     };
+    let first_top = top_at(lo).unwrap_or(REACH);
+    let last_top = top_at(hi).unwrap_or(before.total_h - sec_h).max(first_top);
+    let (dy, hit_dy) = clamp_drag_dy(own[0], raw_dy, first_top, last_top, viewport, |vt, vb| sec_h.min((vb - vt - HEAD_H).max(HEAD_H)), reduced_motion);
     let slot = |dy: f32| section_slot(&before, end, from, own, dy).clamp(lo, hi.max(lo));
     let next_raw = slot(hit_dy);
     let raw_to = if next_raw != prev_raw
@@ -720,6 +685,17 @@ impl DragState {
     /// Content-local Y of the active incoming drop indicator, if any.
     pub fn incoming_y(&self) -> Option<f32> {
         match self { DragState::Incoming { indicator_y, .. } => *indicator_y, _ => None }
+    }
+
+    /// The stretch of the list the drag travels, in content points.
+    pub fn reach(&self) -> Reach {
+        match self {
+            DragState::Dragging { lead, items, end, .. } => tab_reach(&model::measure(items, *end), lead),
+            DragState::DraggingSection { id, items, end, .. } => items.iter().position(|it| it.is_section(id)).map_or(EVERYWHERE, |from| {
+                section_reach(&model::measure(items, *end), section_slots(items, id, from), *end)
+            }),
+            _ => EVERYWHERE,
+        }
     }
 
     /// Takes the active cross-window incoming drop target, returning the state to `Idle`.

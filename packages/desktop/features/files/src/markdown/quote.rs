@@ -17,23 +17,28 @@ const QUOTE_MENU_ID: &str = "md-quote";
 const MAX_VIRTUAL_SOURCE_BYTES: usize = 200_000;
 
 /// Attaches selection observation and scoped context-menu quoting to a rendered Markdown scroller.
-pub(super) fn attach<H: FilesHost + 'static>(scroll: El, sid: &str, path: &str, scroll_key: &str, scope_key: String, vdoc: Option<Rc<VirtualDoc>>) -> El {
+pub(super) fn attach<H: super::MarkdownHost>(scroll: El, sid: &str, path: &str, scroll_key: &str, scope_key: String, vdoc: Option<Rc<VirtualDoc>>) -> El {
     let (sid_s, path_s, skey_s) = (sid.to_owned(), path.to_owned(), scroll_key.to_owned());
     let (sid_b, path_b, scope_b) = (sid.to_owned(), path.to_owned(), scope_key.clone());
     let (sid_p, path_p, scope_p) = (sid.to_owned(), path.to_owned(), scope_key);
     scroll
         .on_selection_change(move |s: &mut H, change: &SelectionChange, tx: &mut Tx| {
-            handle_selection_change(s, &sid_s, &path_s, &skey_s, vdoc.as_deref(), change, tx);
+            if let Some(h) = super::as_host_mut(s) {
+                handle_selection_change(h, &sid_s, &path_s, &skey_s, vdoc.as_deref(), change, tx);
+            }
         })
         .selection_menu(
             move |s: &H, ctx: &SelectionMenuContext, menu: PopupMenu| {
                 if ctx.text().trim().is_empty() || !selection_in_scope(ctx, &scope_b) { return menu; }
-                let enabled = s.can_quote_markdown_selection(&sid_b, &path_b, ctx.text());
+                let Some(h) = super::as_host(s) else { return menu };
+                let enabled = h.can_quote_markdown_selection(&sid_b, &path_b, ctx.text());
                 menu.item(PopupItem::new(QUOTE_MENU_ID, opencode_i18n::t!("rune.message.quote")).enabled(enabled))
             },
             move |s: &mut H, id: &str, ctx: &SelectionMenuContext, tx: &mut Tx| {
-                if id == QUOTE_MENU_ID && !ctx.text().trim().is_empty() && selection_in_scope(ctx, &scope_p) {
-                    s.quote_markdown_selection(&sid_p, &path_p, ctx.text(), tx);
+                if id == QUOTE_MENU_ID && !ctx.text().trim().is_empty() && selection_in_scope(ctx, &scope_p)
+                    && let Some(h) = super::as_host_mut(s)
+                {
+                    h.quote_markdown_selection(&sid_p, &path_p, ctx.text(), tx);
                 }
             },
         )

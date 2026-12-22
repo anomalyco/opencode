@@ -335,7 +335,7 @@ fn remove_quote_card(s: &mut App, server: &ServerKey, sid: &str, id: &str) {
             s.kernel.slots.get_mut(&LINE_COMMENTS).active_card = None;
         }
         s.kernel.slots.get_mut(&crate::quote::QUOTE).items.retain(|q| q.comment.file().is_none_or(|f| f.id.as_deref() != Some(id)));
-        cancel_card_if(s, key, false);
+        cancel_card_if(s, key);
     }
 }
 
@@ -509,7 +509,7 @@ pub(super) fn remove_card_unloaded(s: &mut App, key: u64) {
     if s.kernel.slots.untracked(&LINE_COMMENTS).active_card_for(&server, crate::servers::runtime::same_peer_key) == Some(key) {
         s.kernel.slots.get_mut(&LINE_COMMENTS).active_card = None;
     }
-    cancel_card_if(s, key, false);
+    cancel_card_if(s, key);
 }
 
 pub(super) fn replay_lc_ops(s: &mut App, module: AnnotationsModule, entries: Vec<ServerLcOps>, tx: &mut Tx) -> bool {
@@ -613,12 +613,6 @@ pub(super) fn selection_dispatch_unloaded(s: &mut App, event: selection::Event, 
 
 pub(super) fn replay_open(s: &mut App, m: AnnotationsModule, kind: OpenKind, tx: &mut Tx) -> bool {
     match kind {
-        OpenKind::QuoteEditor { key, anchor } => {
-            let ok = s.kernel.slots.try_untracked(&crate::quote::QUOTE)
-                .is_some_and(|q| q.items.iter().any(|it| it.key == key && it.comment.quote().is_some()));
-            if ok { (m.quote_editor_open)(s, key, anchor); }
-            ok
-        }
         OpenKind::LineCommentCard { key } => {
             let ok = s.kernel.slots.try_untracked(&crate::quote::QUOTE).is_some_and(|q| q.items.iter().any(|it| it.key == key));
             if ok { (m.lc_open_card)(s, key, tx); }

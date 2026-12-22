@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 ба лавҳаи навбатӣ мегузарад. Ctrl+F6 F6-ро ба терминал мефиристад.",
   "rune.a11y.terminal.output": "{{count}} сатр. Охирин: {{last}}",
   "rune.a11y.turn": "Дархост {{turn}} аз {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Дархости {{back}} аз охир: {{text}}",
+  "rune.a11y.turnFromEnd": "Дархост {{turn}} аз {{turns}} боршуда: {{text}}",
   "rune.a11y.working": "Кор карда истодааст",
   "rune.attach.failed": "Файлро замима кардан нашуд",
   "rune.attach.folder": "{{name}} ҷузвдон аст. Танҳо файлҳоро замима кардан мумкин аст.",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Намоиш",
   "rune.rename.auto": "Худкор",
   "rune.sections.addTo": "Илова кардан ба бахш",
-  "rune.sidebar.unsentDraft": "Сиёҳнависи нафиристода"
+  "rune.sidebar.unsentDraft": "Сиёҳнависи нафиристода",
+  "rune.settings.appearance.row.screenReader.title": "Хонандаи экран",
+  "rune.settings.appearance.row.screenReader.description": "Эълон кардани ҳолати чат ва фаъолсозии дастгирии хонандаи экран, ё муайянкунии худкор"
 }

@@ -157,13 +157,16 @@ pub(crate) fn connection_required(s: &App) -> bool {
 }
 
 fn home_heading() -> El {
+    let label = t!("home.title");
     el().key("home-heading")
         .absolute(0.0, 0.0)
-        .w_full()
+        .w(1.0)
         .h(1.0)
+        .clip_soft(0.0)
         .role("heading")
         .level(1)
-        .label_static(t!("home.title"))
+        .label_static(label)
+        .child(text(label).color(rune::Color::TRANSPARENT).nowrap())
 }
 
 pub(super) fn connection(s: &App, p: &Pal) -> El {

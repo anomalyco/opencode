@@ -45,6 +45,7 @@ pub(super) fn timeline_stack_base(
     p: &Pal,
     fade_floor: f32,
     assistive: bool,
+    inside_root_document: bool,
     title: Option<&str>,
     busy: bool,
 ) -> El {
@@ -72,8 +73,10 @@ pub(super) fn timeline_stack_base(
         .selection_group(true);
     if assistive {
         // `caret_browsing(true)` marks this `selection_group` focusable during commit flatten;
-        // `role("document")` enables UIA `TextPattern` / `TextPattern2` over descendant text runs,
-        // and `landmark_entry()` lets F6 / Shift+F6 land here from the enclosing `main` landmark
+        // expose `role("feed")` when enclosed in a root `root_web_area` document so off-screen
+        // mounted rows stay exposed without nesting a second document (otherwise `role("document")`
+        // enables UIA `TextPattern` / `TextPattern2` over descendant text runs).
+        // `landmark_entry()` lets F6 / Shift+F6 land here from the enclosing `main` landmark
         // when `scope_memory` has no prior remembered focus in the region.
         // On `wasm32` keep `tab_index(-1)` so Tab skips it for pointer users while F6 and browse
         // mode still reach it; `focus_inset` paints only under keyboard focus modality.
@@ -84,7 +87,7 @@ pub(super) fn timeline_stack_base(
             None => base.label_static(fallback),
         };
         base.caret_browsing(true)
-            .role("document")
+            .role(if inside_root_document { "feed" } else { "document" })
             .busy(busy)
             .landmark_entry()
             .focus_inset(p)
@@ -208,6 +211,7 @@ pub(super) fn timeline_viewport_shell(
     top: f32,
     header: Option<El>,
     more_above: bool,
+    assistive: bool,
     stack: El,
 ) -> El {
     let top_slot = header.or_else(|| {
@@ -236,8 +240,11 @@ pub(super) fn timeline_viewport_shell(
         })
         // It scrolls with the keys once a click focuses it but is no Tab stop, as Desktop's
         // `ScrollView` (`tabIndex={-1}` and its own `onKeyDown`, `scroll-view.tsx`,
-        // opencode#65758), with no ring: the rows inside show focus (opencode#65690).
-        .focusable(true)
+        // opencode#65758), with no ring: the rows inside show focus (opencode#65690). Under
+        // assistive tech, keep the viewport out of keyboard focus so UIA does not expose a
+        // focusable pane directly above the focusable `Document:timeline` child (rune#11121);
+        // wheel, programmatic scrolling, and bubbled `on_key` stay active.
+        .focusable(!assistive)
         .tab_index(-1)
         .no_focus_ring()
         .label_static(opencode_i18n::t!("settings.timeline.title"))
@@ -249,7 +256,7 @@ pub(super) fn timeline_viewport_shell(
         // newest page of short messages): where they stay once the rest is above them. Without
         // this they started at the top and moved down by what the viewport had left (70 pt in a
         // 1200 px window) when the server's page landed. A whole short session starts at the top.
-        .children(more_above.then(|| el().key("above").grow(1.0)))
+        .children(more_above.then(|| el().key("above").grow(1.0).inert().a11y_hidden()))
         .child(stack)
 }
 
@@ -533,6 +540,7 @@ pub(super) struct TimelinePrepHooks<'a> {
     pub(super) software_decorative_reduced: &'a dyn Fn() -> bool,
     pub(super) build_specs: &'a dyn Fn() -> std::rc::Rc<Projection>,
     pub(super) assistive: &'a dyn Fn() -> bool,
+    pub(super) inside_root_document: &'a dyn Fn() -> bool,
     pub(super) ends: &'a dyn Fn() -> &'a crate::jump::Ends,
     pub(super) more_above: &'a dyn Fn() -> bool,
     pub(super) has_partial_output: &'a dyn Fn() -> bool,
@@ -547,6 +555,7 @@ pub(super) struct TimelinePrep {
     pub(super) growth_spec: rune::GrowthSpec,
     pub(super) specs: std::rc::Rc<Projection>,
     pub(super) eager: bool,
+    pub(super) assistive: bool,
     pub(super) native_assistive: bool,
     pub(super) marks: std::rc::Rc<crate::recall::Marks>,
     pub(super) more_above: bool,
@@ -581,8 +590,9 @@ pub(super) fn prepare_timeline(
     let (session_id, scroll_key) = marks.session_and_scroll_keys(id);
     let session_title = assistive.then(h.session_title).flatten();
     let busy = assistive && (h.is_running)();
-    let stack_base = timeline_stack_base(p, fade_floor, assistive, session_title.as_deref(), busy);
-    (TimelinePrep { sticky, word_fade, growth_spec, specs, eager, native_assistive, marks, more_above, session_id, scroll_key }, stack_base)
+    let inside_root_document = assistive && (h.inside_root_document)();
+    let stack_base = timeline_stack_base(p, fade_floor, assistive, inside_root_document, session_title.as_deref(), busy);
+    (TimelinePrep { sticky, word_fade, growth_spec, specs, eager, assistive, native_assistive, marks, more_above, session_id, scroll_key }, stack_base)
 }
 
 #[inline(never)]
@@ -636,7 +646,11 @@ pub(super) fn prepare_virtual_env(p: &Pal, prep: &TimelinePrep, h: &VirtualEnvHo
     let estimates_ver = (has_version && has_est).then(|| (h.estimates_version)(&prep.specs, layout, settling_est));
     let env = std::rc::Rc::new(super::TimelineVirtualEnv {
         id: std::rc::Rc::clone(&prep.session_id),
-        focus_key: std::rc::Rc::clone(&prep.scroll_key),
+        focus_key: if prep.assistive {
+            std::rc::Rc::from("timeline")
+        } else {
+            std::rc::Rc::clone(&prep.scroll_key)
+        },
         specs: std::rc::Rc::clone(&prep.specs),
         marks: std::rc::Rc::clone(&prep.marks),
         row_ctx,

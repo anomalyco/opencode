@@ -225,7 +225,7 @@ impl ProjectsHost for App {
     }
 
     fn lists_saved_sessions(&self, key: &ServerKey) -> bool {
-        key.is_sidecar() && self.launch.saved_list.is_some()
+        self.launch.lists_saved(key.as_str())
     }
 
     fn server_sources_hydrated(&self) -> bool {

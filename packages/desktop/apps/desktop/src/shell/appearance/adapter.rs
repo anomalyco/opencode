@@ -419,7 +419,7 @@ impl AppearanceHost for App {
         let (was_screen_reader, ring) = match origin {
             BackgroundFocusOrigin::Hint => (false, tx.by_keys() || tx.focus_visible()),
             BackgroundFocusOrigin::Timeline { was_screen_reader, ring } => {
-                (was_screen_reader || tx.system_screen_reader(), ring)
+                (was_screen_reader || crate::speech::system_screen_reader_active(self, tx), ring)
             }
         };
         let assistive = <App as session_view::TimelineHost>::assistive(self);

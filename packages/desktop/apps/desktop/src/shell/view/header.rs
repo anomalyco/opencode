@@ -375,7 +375,17 @@ fn header_in_with_toggle(
             // 16 px session progress indicator in a 16 px box, 4 after the crumbs and 2 before the
             // title on top of the gap (`ms-1 me-0.5 h-4 w-4`).
             if info.parent.is_some() && s.subtree_running(&info.id) {
-                title_box = title_box.child(row().key("working").size(16.0, 16.0).ml(4.0).mr(2.0).center().child(activity_ring_sized(p, 16.0)));
+                title_box = title_box.child(
+                    row()
+                        .key("working")
+                        .role("status")
+                        .label_static(t!("rune.a11y.working"))
+                        .size(16.0, 16.0)
+                        .ml(4.0)
+                        .mr(2.0)
+                        .center()
+                        .child(activity_ring_sized(p, 16.0).a11y_hidden()),
+                );
             }
             title_box = title_box.children(header_title(s, p, info, launch, slash_beat + 1));
         }
@@ -730,7 +740,8 @@ fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize)
             // Keep the level-1 heading as a sibling of `title-button` inside an unlabelled `title`
             // wrapper so screen readers do not announce the session title twice (ancestor heading +
             // focused button) while keeping the `h1` landmark/heading in both native and Web trees.
-            let heading = el().key("title-heading").absolute(0.0, 0.0).w_full().h(1.0).role("heading").level(1).label(title_of(info));
+            let heading_title = title_of(info);
+            let heading = el().key("title-heading").absolute(0.0, 0.0).w(1.0).h(1.0).clip_soft(0.0).role("heading").level(1).label(heading_title.clone()).child(text(heading_title).color(rune::Color::TRANSPARENT).nowrap());
             let t = row().key("title").dir(rune::Direction::Auto).min_w(0.0).shrink().child(heading).child(b);
             crate::session_menu::on(t, target)
         }

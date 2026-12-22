@@ -206,6 +206,9 @@ describe("ReadTool", () => {
       const direct = yield* toolDefinitions(registry)
       expect(direct.map((tool) => tool.name)).toEqual(["read", "execute"])
       expect(direct[0]?.description).toContain("Each text line is prefixed by its 1-based line number")
+      expect(direct[0]?.inputSchema.properties).toMatchObject({
+        limit: { type: "integer", exclusiveMinimum: 0 },
+      })
       expect(
         (yield* toolDefinitions(registry, [{ action: "read", resource: "*", effect: "deny" }])).map(
           (tool) => tool.name,
@@ -232,12 +235,11 @@ describe("ReadTool", () => {
       const registry = yield* Tool.Service
       const inCodeMode = yield* registry.snapshot()
       expect(inCodeMode.definitions.map((tool) => tool.name)).toEqual(["execute"])
-      expect(inCodeMode.codeModeCatalog?.tools[0]).toMatchObject({
-        type: "tool",
-        name: "read",
-        pinned: true,
-        signature: expect.not.stringContaining("lineCount"),
-      })
+      const readCatalog = inCodeMode.codeModeCatalog?.tools[0]
+      expect(readCatalog).toMatchObject({ type: "tool", name: "read", pinned: true })
+      if (readCatalog?.type !== "tool") return
+      expect(readCatalog.signature).not.toContain("lineCount")
+      expect(readCatalog.signature).toContain("@integer @exclusiveMinimum 0")
       expect(inCodeMode.codeModeCatalog?.tools[0]?.description).toBe(
         "Read a file or directory: text, images, and PDFs. An image or PDF is attached to the execute result even if the program doesn't return it. A call returns one page, at most 2000 lines or 50 KB, and `next` is where the following page starts. Use `Bun.file` to read files without these limits.",
       )
@@ -257,7 +259,10 @@ describe("ReadTool", () => {
       })
       expect(result).toMatchObject({
         status: "error",
-        error: { message: "Limit must be a positive integer" },
+        error: {
+          message:
+            'Invalid arguments for tool "read":\n- limit: Expected a value greater than 0\n\nArguments provided:\n{\n  "path": "README.md",\n  "limit": 0\n}\n\nUpdate the arguments and call the tool again.',
+        },
       })
       expect(assertions).toEqual([])
       expect(readPaths()).toEqual([])

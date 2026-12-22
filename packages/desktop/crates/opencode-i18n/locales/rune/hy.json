@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6-ը անցնում է հաջորդ վահանակին։ Ctrl+F6-ը F6 է ուղարկում տերմինալին։",
   "rune.a11y.terminal.output": "{{count}} տող։ Վերջինը՝ {{last}}",
   "rune.a11y.turn": "Հարցում {{turn}} / {{turns}}՝ {{text}}",
-  "rune.a11y.turnFromEnd": "Հարցում վերջից {{back}}՝ {{text}}",
+  "rune.a11y.turnFromEnd": "Հարցում {{turn}} / {{turns}} բեռնված՝ {{text}}",
   "rune.a11y.working": "Աշխատում է",
   "rune.attach.failed": "Չհաջողվեց կցել ֆայլը",
   "rune.attach.folder": "{{name}}-ը թղթապանակ է։ Կարելի է կցել միայն ֆայլեր։",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Ցուցադրել",
   "rune.rename.auto": "Ավտոմատ",
   "rune.sections.addTo": "Ավելացնել բաժին",
-  "rune.sidebar.unsentDraft": "Չուղարկված սևագիր"
+  "rune.sidebar.unsentDraft": "Չուղարկված սևագիր",
+  "rune.settings.appearance.row.screenReader.title": "Էկրան ընթերցող",
+  "rune.settings.appearance.row.screenReader.description": "Հայտնել զրույցի կարգավիճակը և միացնել էկրան ընթերցողի աջակցությունը, կամ հայտնաբերել ավտոմատ"
 }

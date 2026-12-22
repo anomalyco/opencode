@@ -93,13 +93,16 @@ pub(crate) fn draft_handoff(s: &App, panel: El) -> El {
 }
 
 fn draft_heading() -> El {
+    let label = opencode_i18n::t!("command.session.new");
     el().key("draft-heading")
         .absolute(0.0, 0.0)
-        .w_full()
+        .w(1.0)
         .h(1.0)
+        .clip_soft(0.0)
         .role("heading")
         .level(1)
-        .label_static(opencode_i18n::t!("command.session.new"))
+        .label_static(label)
+        .child(rune::text(label).color(rune::Color::TRANSPARENT).nowrap())
 }
 
 /// The new-session page, as Desktop's `new-session/view.tsx`: the wordmark about a quarter of
