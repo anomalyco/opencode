@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 siirtyy seuraavaan ruutuun. Ctrl+F6 lähettää F6:n terminaaliin.",
   "rune.a11y.terminal.output": "{{count}} riviä. Viimeinen: {{last}}",
   "rune.a11y.turn": "Kehote {{turn}} / {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Kehote {{back}} lopusta: {{text}}",
+  "rune.a11y.turnFromEnd": "Kehote {{turn}} / {{turns}} ladattu: {{text}}",
   "rune.a11y.working": "Työskennellään",
   "rune.attach.failed": "Tiedostoa ei voitu liittää",
   "rune.attach.folder": "{{name}} on kansio. Vain tiedostoja voi liittää.",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Näytä",
   "rune.rename.auto": "Automaattinen",
   "rune.sections.addTo": "Lisää osioon",
-  "rune.sidebar.unsentDraft": "Lähettämätön luonnos"
+  "rune.sidebar.unsentDraft": "Lähettämätön luonnos",
+  "rune.settings.appearance.row.screenReader.title": "Näytönlukija",
+  "rune.settings.appearance.row.screenReader.description": "Ilmoita chatin tila ja ota näytönlukijan tuki käyttöön tai tunnista automaattisesti"
 }

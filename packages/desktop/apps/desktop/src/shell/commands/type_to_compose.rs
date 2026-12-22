@@ -45,6 +45,7 @@ pub(crate) fn restore_focus_on_window_return(s: &mut App, tx: &mut Tx) {
         || s.window.is_settings()
         || s.fixture_run.stage.is_some()
         || !crate::auto_focus_composer(tx)
+        || crate::speech::system_screen_reader_active(s, tx)
         || !s.takes_stray_keys()
         || !s.composer_mounted()
         || s.kernel.slots.get(&crate::add_menu::ADD_MENU).open()
@@ -64,15 +65,6 @@ pub(crate) fn restore_focus_on_window_return(s: &mut App, tx: &mut Tx) {
     tx.instant();
     s.composer.focused = true;
     tx.focus("prompt", false);
-}
-
-fn is_document_reading_key(key: &str) -> bool {
-    key == "timeline" || key == "html-document" || key.starts_with("mdf-") || key.starts_with("mdv-")
-}
-
-fn reading_surface_focused(tx: &Tx) -> bool {
-    tx.focused().is_some_and(|k| is_document_reading_key(k) || k == "rows" || k.starts_with("scroll-"))
-        || tx.focused_path().is_some_and(|p| p.split('/').any(is_document_reading_key))
 }
 
 /// Runs last in `keys::on_key`; true when the key went to the composer.
@@ -99,8 +91,8 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // `system_screen_reader()` instead of `assistive_technology()` so non-screen-reader
     // accessibility utilities (such as Raycast, Rectangle, or PowerToys) do not block typing;
     // it also returns `false` on `wasm32`, where browser screen readers intercept browse-mode
-    // quick-nav keys before they reach the page.
-    if text != "/" && tx.system_screen_reader() && reading_surface_focused(tx) {
+    // quick-nav keys before they reach the page. Explicit `ScreenReaderMode` overrides it.
+    if text != "/" && crate::speech::system_screen_reader_active(s, tx) {
         return false;
     }
     s.focus_for_stray_key(tx);

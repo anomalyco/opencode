@@ -176,6 +176,10 @@ impl<'a> Drum<'a> {
             };
             let lead = if self.text.is_empty() { 0.0 } else { self.lead };
             let a11y_label = self.label.unwrap_or(self.text);
+            // On native, `slot` exposes the single `Role::Label` name/value; hide the inner face
+            // so screen readers do not double-read it. On `wasm32`, the DOM mirror skips unbacked
+            // `role("text")` wrappers and reads the inner text leaf directly.
+            let face_el = if cfg!(not(target_arch = "wasm32")) { face_el.a11y_hidden() } else { face_el };
             let mut slot = apply_a11y(row().key(self.key), a11y_label)
                 .h(line)
                 .pl(lead)
@@ -236,7 +240,7 @@ impl<'a> Drum<'a> {
                 // the trailing `clip_fade_linear` mask, so an outgoing wider face wipes smoothly as
                 // `slot` glides narrower instead of snapping to the new target width on frame 0.
                 let fw = measure_words(words);
-                let face_box = face_row
+                let mut face_box = face_row
                     .absolute(self.lead, face_y)
                     .w(fw)
                     .h(line)
@@ -245,6 +249,9 @@ impl<'a> Drum<'a> {
                     // Faces stay pinned to their reel slot while the reel rolls them and the slot glides width.
                     .instant_changes()
                     .child(face_el);
+                if !is_live {
+                    face_box = face_box.a11y_hidden();
+                }
                 strip = strip.child(face_box);
             }
             strip
@@ -306,6 +313,7 @@ impl<'a> Drum<'a> {
             Some((faces, target, base)) => append_faces(strip, &faces, target, base),
             None => strip,
         };
+        let strip = if cfg!(not(target_arch = "wasm32")) { strip.a11y_hidden() } else { strip };
 
         let a11y_label = self.label.unwrap_or(self.text);
         let mut slot = apply_a11y(row().key(self.key), a11y_label)
@@ -335,10 +343,13 @@ impl<'a> Drum<'a> {
     }
 }
 
-fn apply_a11y(slot: El, label: String) -> El {
+pub(crate) fn apply_a11y(slot: El, label: String) -> El {
     if label.trim().is_empty() {
         slot.a11y_hidden()
     } else {
-        slot.role("text").label(label)
+        // `"text"` maps to AccessKit `Role::Label`, whose `label_comes_from_value()` makes
+        // Windows UIA read `value` rather than `label`; set both so UIA exposes the text cleanly
+        // while macOS/iOS/dump/web still receive `label` (iOS and dump deduplicate matching values).
+        slot.role("text").label(label.clone()).a11y_value(label)
     }
 }

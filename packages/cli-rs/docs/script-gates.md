@@ -43,6 +43,8 @@ What changed with 0.6.0, and why:
   regular expression's matches, not inside one, so a pattern of an exponential shape is refused as the plugin loads,
   naming its file, line and column ([`plugins.md`](plugins.md#what-stops-a-script-plugin)). A pattern built at runtime,
   or a polynomial one with something between its repeats (`.*x.*y`), is not bounded.
+- **A `.ts` file goes the way a `.js` one does** (G4, G6): the gates were measured on `.js` plugins, and a `.ts` file is
+  parsed as TypeScript by the same passes, screened and guarded the same way, and compiled with its types erased.
 - **One O(N) built-in call is charged a fixed cost** (G6): psychoscript reads the clock after a count of steps, and a
   native call is a step, so a loop of large `repeat`s held the thread 6.22 s on a 100 ms slice. The carrier charged
   such calls by their work.

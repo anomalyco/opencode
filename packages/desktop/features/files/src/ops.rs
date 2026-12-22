@@ -508,13 +508,13 @@ pub fn start_read(host: &mut dyn FilesHost, sid: &str, path: &str, attempt: u64)
 }
 
 /// Opens workspace-relative `path` (local or remote) as an isolated `oc-preview://` tab.
+/// Only an explicit action (the viewer's Open in browser button/menu or a browser tool) should
+/// call this; opening a file from the tree, launcher, switcher, or a document link previews local
+/// HTML inline in the Files viewer instead of replacing the panel with the browser pane.
 pub fn open_html_in_browser(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) {
     host.open_workspace_preview(sid, path, tx);
 }
 
-/// Opens `path` from the Files sidebar tree/filter: routes workspace HTML files to the browser
-/// pane when [`FilesHost::opens_as_page`] is true (`packages/gui-plugins/src/file/renderer.tsx`),
-/// otherwise opens the file in the Files viewer.
 /// Where a file was opened from, which decides whether the tree beside it stays shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenOrigin {
@@ -529,13 +529,9 @@ pub fn open_workspace_file_or_page(host: &mut dyn FilesHost, path: &str, preview
     if let Some(sid) = host.active_session_id().map(str::to_owned) { open_workspace_file_or_page_in(host, &sid, path, preview, tx); }
 }
 
-/// Opens `path` picked in `sid`'s workspace tree without querying `opens_as_page` for another session.
+/// Opens `path` picked in `sid`'s workspace tree inline in the Files viewer.
 pub fn open_workspace_file_or_page_in(host: &mut dyn FilesHost, sid: &str, path: &str, preview: bool, tx: &mut Tx) {
-    if host.active_session_id() == Some(sid) && host.opens_as_page(path) {
-        open_html_in_browser(host, sid, path, tx);
-    } else {
-        open_workspace_file_in_viewer(host, sid, path, preview, None, true, false, OpenOrigin::Sidebar, tx);
-    }
+    open_workspace_file_from(host, sid, path, preview, None, true, OpenOrigin::Sidebar, tx);
 }
 
 pub fn open_workspace_file(host: &mut dyn FilesHost, path: &str, preview: bool, line: Option<u32>, tx: &mut Tx) {
@@ -558,17 +554,13 @@ pub fn open_workspace_file_for_session(
 fn open_workspace_file_from(
     host: &mut dyn FilesHost, sid: &str, path: &str, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool, origin: OpenOrigin, tx: &mut Tx,
 ) {
-    // A skill's or a machine's file is no file of the folder the browser pane can show.
-    if lines.is_none() && !crate::data::is_virtual(path) && host.opens_as_page(path) {
-        host.open_workspace_preview(sid, path, tx);
-        return;
-    }
+    // Local HTML opens the Files viewer's inert inline preview, not a browser pane tab. The
+    // viewer keeps an explicit Open in browser action for a live page.
     open_workspace_file_in_viewer(host, sid, path, preview, lines, steal_focus, false, origin, tx);
 }
 
-/// Opens `path` directly in the Files viewer (preserving Markdown/image/SVG/video/CSV/Office
-/// previews, while never bouncing to an isolated browser `oc-preview://` tab). Used for agent
-/// non-HTML `preview` requests so a normalized path can never mint a user-driven HTML preview.
+/// Opens `path` directly in the Files viewer (preserving Markdown/image/SVG/HTML/video/CSV/Office
+/// previews, without bouncing to an isolated browser `oc-preview://` tab).
 pub fn open_workspace_file_viewer(
     host: &mut dyn FilesHost, sid: &str, path: &str, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool, tx: &mut Tx,
 ) {

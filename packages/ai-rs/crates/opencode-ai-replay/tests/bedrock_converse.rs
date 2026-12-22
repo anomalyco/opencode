@@ -1063,6 +1063,8 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
         "us.anthropic.claude-fable-5-1-v1:0",
         "anthropic.claude-fable-5.1",
         "us.anthropic.claude-opus-5-5",
+        "global.anthropic.claude-opus-5-6",
+        "global.anthropic.claude-sonnet-5-6",
         "anthropic.claude-opus-6",
     ] {
         let req = Request::prompt(test_model(id), "Hi").cache(CachePolicy::None);
@@ -1151,6 +1153,44 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
             .body
             .get("additionalModelRequestFields")
             .is_none()
+    );
+
+    // thinking-display-titles-2026-12-01 is emitted only when display is "titles"
+    let titles_56 = client
+        .compile_request(
+            &Request::prompt(test_model("global.anthropic.claude-opus-5-6"), "Hi")
+                .provider_options(
+                    BedrockConverseOptions::new()
+                        .thinking(BedrockThinking::adaptive_display("titles")),
+                )
+                .cache(CachePolicy::None),
+        )
+        .unwrap()
+        .body;
+    assert_eq!(
+        titles_56["additionalModelRequestFields"],
+        json!({
+            "thinking": { "type": "adaptive", "display": "titles", "block_binding": binding },
+            "anthropic_beta": [THINKING_BINDING_BETA, "thinking-display-titles-2026-12-01"]
+        })
+    );
+    let titles_48 = client
+        .compile_request(
+            &Request::prompt(test_model("global.anthropic.claude-opus-4-8"), "Hi")
+                .provider_options(
+                    BedrockConverseOptions::new()
+                        .thinking(BedrockThinking::adaptive_display("titles")),
+                )
+                .cache(CachePolicy::None),
+        )
+        .unwrap()
+        .body;
+    assert_eq!(
+        titles_48["additionalModelRequestFields"],
+        json!({
+            "thinking": { "type": "adaptive", "display": "titles" },
+            "anthropic_beta": ["thinking-display-titles-2026-12-01"]
+        })
     );
 }
 

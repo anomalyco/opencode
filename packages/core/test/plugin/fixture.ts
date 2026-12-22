@@ -34,6 +34,7 @@ import { ModelsDev } from "@opencode/core/models-dev"
 import { Npm } from "@opencode/util/npm"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
+import { ClaudeWebSearch } from "@opencode/core/plugin/provider/claude-agent/claude/websearch"
 import { ProviderRefresh } from "@opencode/core/plugin/provider/refresh"
 import { Provider } from "@opencode/core/provider"
 import { PushList } from "@opencode/core/push/list"
@@ -143,6 +144,7 @@ export const makePluginTestLayer = (
       AISDK.node,
       Automation.node,
       BlobStore.node,
+      ClaudeWebSearch.node,
       Provider.node,
       Model.node,
       ModelsDev.node,

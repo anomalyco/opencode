@@ -647,7 +647,11 @@ impl PluginDormancyHost for App {
         *p.half.contribs.borrow_mut() = contribs;
         p.half.epoch.set(p.half.epoch.get() + 1);
         contrib::bump();
-        precompile::clear(self, &id);
+        if matches!(p.life, Life::Discovered) {
+            precompile::retain_origin(self, &id, &p.origin);
+        } else {
+            precompile::clear(self, &id);
+        }
         id
     }
 

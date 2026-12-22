@@ -38,6 +38,14 @@ export interface Interface extends State.Transformable<Editor> {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/ToolOutput") {}
 
+export const textOf = (content: ReadonlyArray<Tool.Content>) =>
+  content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+
+export const truncateText = Effect.fnUntraced(function* (output: Interface, text: string) {
+  const bounded = yield* output.truncate({ content: [{ type: "text", text }] })
+  return textOf(bounded.content)
+})
+
 class Cleanup extends Context.Service<Cleanup, { readonly wake: () => void }>()("@opencode/ToolOutputCleanup") {}
 
 const listToolOutputs = (fs: FSUtil.Interface, directory: string) =>
@@ -223,7 +231,7 @@ export function formatSize(bytes: number) {
 
 /**
  * The start and end of an output too long for the limits, each up to half of both. `head` holds its first bytes and
- * `tail` its last ones from `tailFrom`.
+ * `tail` its last ones from `tailFrom`. When `maxLines` is omitted, only `maxBytes` bounds each side.
  */
 export function keepEnds(
   head: Buffer,
@@ -231,12 +239,21 @@ export function keepEnds(
   tailFrom: number,
   size: number,
   maxBytes: number,
-  maxLines: number,
+  maxLines?: number,
 ) {
   const headSize = Math.min(size, Math.ceil(maxBytes / 2))
   const tailStart = Math.max(0, size - Math.floor(maxBytes / 2))
-  const start = head.subarray(0, startEnd(head, headSize, Math.ceil(maxLines / 2), headSize === size, tailStart))
-  const from = endStart(tail, tailStart - tailFrom, Math.floor(maxLines / 2))
+  const start = head.subarray(
+    0,
+    startEnd(
+      head,
+      headSize,
+      maxLines === undefined ? undefined : Math.ceil(maxLines / 2),
+      headSize === size,
+      tailStart,
+    ),
+  )
+  const from = endStart(tail, tailStart - tailFrom, maxLines === undefined ? undefined : Math.floor(maxLines / 2))
   const end = tail.subarray(from)
   // Whether the end starts inside a line, part of which was cut.
   const endCutsLine = end.length > 0 && tailFrom + from > 0 && tail[from - 1] !== 10
@@ -264,44 +281,54 @@ export function newlinesIn(bytes: Buffer) {
   return count
 }
 
-// Where the kept start of an output ends: after its first `count` lines, within `limit` bytes of `bytes`. A longer start
-// ends after a line break, or a whole character when that would drop more than half of it. `tailStart` is where the
-// kept end can start, so a line break just past the limit can join the start without overlapping it.
-function startEnd(bytes: Buffer, limit: number, count: number, whole: boolean, tailStart: number) {
+// Where the kept start of an output ends: after its first `count` lines (when bounded), within `limit` bytes of `bytes`.
+// A longer start ends after a line break, or a whole character when that would drop more than half of it. `tailStart`
+// is where the kept end can start, so a line break just past the limit can join the start without overlapping it.
+function startEnd(bytes: Buffer, limit: number, count: number | undefined, whole: boolean, tailStart: number) {
   const bound = Math.min(limit, bytes.length)
   if (bound <= 0) return 0
-  let end = 0
-  for (let line = 0; line < count; line++) {
-    const next = bytes.indexOf(10, end)
-    if (next === -1 || next >= bound) {
-      if (whole) return bound
-      if (bytes[bound] === 10 && bound + 1 < tailStart) return bound + 1
-      const lineEnd = bytes.lastIndexOf(10, bound - 1) + 1
-      if (lineEnd > bound / 2) return lineEnd
-      if (bytes[bound - 1] === 13 && bytes[bound] === 10) return bound - 1
-      return splitCharacter(bytes, bound, false)?.start ?? bound
+  if (count !== undefined) {
+    let end = 0
+    for (let line = 0; line < count; line++) {
+      const next = bytes.indexOf(10, end)
+      if (next === -1 || next >= bound) return snapStart(bytes, bound, whole, tailStart)
+      end = next + 1
     }
-    end = next + 1
+    return end
   }
-  return end
+  return snapStart(bytes, bound, whole, tailStart)
 }
 
-// Where the kept end of an output starts, at `from` or later in `bytes`: before its last `count` lines. A longer end
-// starts after a line break, or a whole character when that would drop more than half of it.
-function endStart(bytes: Buffer, from: number, count: number) {
+function snapStart(bytes: Buffer, bound: number, whole: boolean, tailStart: number) {
+  if (whole) return bound
+  if (bytes[bound] === 10 && bound + 1 < tailStart) return bound + 1
+  const lineEnd = bytes.lastIndexOf(10, bound - 1) + 1
+  if (lineEnd > bound / 2) return lineEnd
+  if (bytes[bound - 1] === 13 && bytes[bound] === 10) return bound - 1
+  return splitCharacter(bytes, bound, false)?.start ?? bound
+}
+
+// Where the kept end of an output starts, at `from` or later in `bytes`: before its last `count` lines (when bounded).
+// A longer end starts after a line break, or a whole character when that would drop more than half of it.
+function endStart(bytes: Buffer, from: number, count: number | undefined) {
   const minFrom = Math.min(Math.max(0, from), bytes.length)
   if (count === 0 || minFrom >= bytes.length) return bytes.length
-  let start = bytes.length - (bytes.at(-1) === 10 ? 1 : 0)
-  for (let line = 0; line < count; line++) {
-    const previous = start > 0 ? bytes.lastIndexOf(10, start - 1) : -1
-    if (previous < minFrom - 1) {
-      if (minFrom === 0 || bytes[minFrom - 1] === 10) return minFrom
-      const lineStart = bytes.indexOf(10, minFrom) + 1
-      if (lineStart > 0 && lineStart < bytes.length && lineStart - minFrom < (bytes.length - minFrom) / 2)
-        return lineStart
-      return splitCharacter(bytes, minFrom, false)?.end ?? minFrom
+  if (count !== undefined) {
+    let start = bytes.length - (bytes.at(-1) === 10 ? 1 : 0)
+    for (let line = 0; line < count; line++) {
+      const previous = start > 0 ? bytes.lastIndexOf(10, start - 1) : -1
+      if (previous < minFrom - 1) return snapEnd(bytes, minFrom)
+      start = previous
     }
-    start = previous
+    return start + 1
   }
-  return start + 1
+  return snapEnd(bytes, minFrom)
+}
+
+function snapEnd(bytes: Buffer, minFrom: number) {
+  if (minFrom === 0 || bytes[minFrom - 1] === 10) return minFrom
+  const lineStart = bytes.indexOf(10, minFrom) + 1
+  if (lineStart > 0 && lineStart < bytes.length && lineStart - minFrom < (bytes.length - minFrom) / 2)
+    return lineStart
+  return splitCharacter(bytes, minFrom, false)?.end ?? minFrom
 }

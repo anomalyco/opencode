@@ -1323,6 +1323,39 @@ async fn maps_finish_reasons_refusal_details_nullable_usage_and_streamed_tools()
         assert_eq!(r.finish.detail.as_deref(), expected_detail);
     }
 
+    // schema_enforcement_failed fails with retryable Provider(IncompleteStream) and never emits unclosed tool calls
+    let schema_fail_body = sse_events(&[
+        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
+        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "call_open", "name": "lookup", "input": {} } }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "schema_enforcement_failed" }, "usage": { "output_tokens": 2 } }),
+        json!({ "type": "message_stop" }),
+    ]);
+    let (client, _) = client_with_sse(schema_fail_body);
+    let mut stream = client.stream(base_request()).await.unwrap();
+    let mut saw_tool_call = false;
+    let mut err = None;
+    while let Some(item) = futures_util::StreamExt::next(&mut stream).await {
+        match item {
+            Ok(StreamEvent::ToolCall(_) | StreamEvent::ToolInputError(_)) => saw_tool_call = true,
+            Ok(_) => {}
+            Err(e) => {
+                err = Some(e);
+                break;
+            }
+        }
+    }
+    let err = err.expect("expected schema_enforcement_failed error");
+    assert!(err.is_retryable());
+    assert!(matches!(
+        err.reason(),
+        AiErrorReason::Provider {
+            problem: ProviderProblem::IncompleteStream,
+            ..
+        }
+    ));
+    assert_eq!(err.code(), Some("schema_enforcement_failed"));
+    assert!(!saw_tool_call);
+
     // model_context_window_exceeded -> Length, pause_turn -> Stop
     for (raw, expected) in [
         ("model_context_window_exceeded", FinishReason::Length),
@@ -1728,6 +1761,10 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
         ("anthropic/claude-fable-5.1", true),
         ("claude-fable-5-1@default", true),
         ("claude-fable-5-1@20260901", true),
+        ("claude-opus-5-6", true),
+        ("claude-sonnet-5-6", true),
+        ("claude-opus-5-6@default", true),
+        ("anthropic/claude-opus-5.6", true),
         ("claude-sonnet-6", true),
         ("claude-opus-5-20260901", false),
         ("claude-opus-4-8", false),
@@ -1802,6 +1839,35 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
             compiled.http_request.headers["anthropic-beta"],
             expected_beta
         );
+    }
+
+    // thinking-display-titles-2026-12-01 is emitted only when display is "titles"
+    for (id, display, expected) in [
+        (
+            "claude-opus-5-6",
+            "titles",
+            "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01,thinking-display-titles-2026-12-01",
+        ),
+        (
+            "claude-opus-5-6",
+            "summarized",
+            "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01",
+        ),
+        (
+            "claude-opus-4-8",
+            "titles",
+            "interleaved-thinking-2025-05-14,thinking-display-titles-2026-12-01",
+        ),
+    ] {
+        let compiled = client
+            .compile_request(
+                &Request::prompt(anthropic_model(id), "Hello").provider_options(
+                    AnthropicOptions::new()
+                        .thinking(AnthropicThinking::adaptive().display(display)),
+                ),
+            )
+            .unwrap();
+        assert_eq!(compiled.http_request.headers["anthropic-beta"], expected);
     }
 }
 

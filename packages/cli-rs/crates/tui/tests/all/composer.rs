@@ -177,13 +177,17 @@ fn mount_routes(endpoint: Option<Endpoint>, routes: Vec<MemoryRoute>) -> Harness
     let home = opencode_util::temp::tempdir().unwrap();
     let paths = support::home_paths(home.path());
     let state = paths.state.clone();
+    let config = r#"{"animations":false,"session":{"verbosity":"medium"}}"#;
+    // On disk as well as in `Deps.config`, so a settings write or reload keeps both fields.
+    std::fs::create_dir_all(&paths.config).unwrap();
+    std::fs::write(paths.config.join("cli.json"), config).unwrap();
     let memory = Memory::new(routes);
     let transport: Arc<dyn Transport> = match endpoint {
         Some(endpoint) => Arc::new(Moving { memory: memory.clone(), endpoint }),
         None => Arc::new(memory.clone()),
     };
     let deps = Deps {
-        config: support::config(support::decode(r#"{"animations":false,"session":{"verbosity":"medium"}}"#)),
+        config: support::config(support::decode(config)),
         roots: support::roots(paths, CHANNEL),
         events: true,
         ..support::deps(transport)

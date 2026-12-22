@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 က နောက်အကန့်သို့ ရွှေ့သည်။ Ctrl+F6 က F6 ကို terminal သို့ ပို့သည်။",
   "rune.a11y.terminal.output": "လိုင်း {{count}} လိုင်း။ နောက်ဆုံး- {{last}}",
   "rune.a11y.turn": "အချက်ပေးချက် {{turns}} ခုအနက် {{turn}}- {{text}}",
-  "rune.a11y.turnFromEnd": "အဆုံးမှ {{back}} ခုမြောက် အချက်ပေးချက်- {{text}}",
+  "rune.a11y.turnFromEnd": "တင်ပြီး အချက်ပေးချက် {{turns}} ခုအနက် {{turn}}- {{text}}",
   "rune.a11y.working": "အလုပ်လုပ်တယ်။",
   "rune.attach.failed": "ဖိုင်ကို ပူးတွဲ၍ မရပါ",
   "rune.attach.folder": "{{name}} သည် ဖိုင်တွဲဖြစ်သည်။ ဖိုင်များကိုသာ ပူးတွဲနိုင်သည်။",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "ပြရန်",
   "rune.rename.auto": "အလိုအလျောက်",
   "rune.sections.addTo": "ကဏ္ဍသို့ ထည့်ရန်",
-  "rune.sidebar.unsentDraft": "မပို့ရသေးသော မူကြမ်း"
+  "rune.sidebar.unsentDraft": "မပို့ရသေးသော မူကြမ်း",
+  "rune.settings.appearance.row.screenReader.title": "မျက်နှာပြင်ဖတ်စက်",
+  "rune.settings.appearance.row.screenReader.description": "ချတ်အခြေအနေကို ကြေညာပြီး မျက်နှာပြင်ဖတ်စက် ပံ့ပိုးမှုကို ဖွင့်ပါ သို့မဟုတ် အလိုအလျောက် ရှာဖွေပါ"
 }

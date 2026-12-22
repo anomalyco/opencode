@@ -7,7 +7,7 @@ use opencode_plugin_spec as spec;
 use rune_psychoscript::JsFn;
 use serde::{Deserialize, Serialize};
 
-use crate::contribs::{Contrib, Contribs};
+use crate::contribs::{Contrib, Contribs, decode_spec};
 use crate::icons;
 
 /// One recorded contribution: its key (`<plugin>.<id>`), its spec and the names of the functions it
@@ -391,7 +391,7 @@ fn intern_key(key: &str) -> &'static str {
 
 /// `contribs`' kinds as record entries (`only`: just those kinds; empty: all).
 pub fn record_kinds(contribs: &Contribs, only: &[&str]) -> BTreeMap<String, Vec<Entry>> {
-    #[inline]
+    #[inline(never)]
     fn entries<S: Serialize>(
         out: &mut BTreeMap<String, Vec<Entry>>,
         only: &[&str],
@@ -415,11 +415,11 @@ pub fn record_kinds(contribs: &Contribs, only: &[&str]) -> BTreeMap<String, Vec<
 
 /// Contributions as a record lists them: their specs and keys, no functions.
 pub fn contribs_of(kinds: &BTreeMap<String, Vec<Entry>>) -> Contribs {
-    #[inline]
+    #[inline(never)]
     fn list<S: serde::de::DeserializeOwned>(kinds: &BTreeMap<String, Vec<Entry>>, kind: &str) -> Vec<Contrib<S>> {
         let mut out = Vec::new();
         for_each_entry(kinds, kind, &mut |e| {
-            if let Ok(spec) = S::deserialize(&e.spec) {
+            if let Ok(spec) = decode_spec::<S>(&e.spec) {
                 out.push(Contrib { spec, fns: Default::default(), key: intern_key(&e.key) });
             }
         });

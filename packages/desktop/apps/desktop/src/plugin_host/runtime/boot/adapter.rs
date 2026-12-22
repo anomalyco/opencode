@@ -557,7 +557,7 @@ impl PluginBootHost for App {
         let first_screen::Plan { full, app_only } = first_screen::plan(self, builtins);
         let plan = FirstScreenPlan { full, app_only };
         #[cfg(not(target_arch = "wasm32"))]
-        if crate::headless() { return headless::extend_loaded_code_blocks(self, builtins, plan); }
+        let plan = headless::finalize_plan(self, builtins, plan);
         plan
     }
 
@@ -594,7 +594,7 @@ impl PluginBootHost for App {
             BootAction::EnsureDormantRead => self.plugins.dormant.ensure_read(),
             BootAction::BootAppHalves(app_only) => first_screen::boot_app_halves(self, app_only),
             BootAction::StartDormantAppHalves => first_screen::start_dormant_app_halves(self),
-            #[cfg(not(target_arch = "wasm32"))] BootAction::PrecompileDormant(id) => super::super::precompile::start(self, id, rune::time::now()),
+            #[cfg(not(target_arch = "wasm32"))] BootAction::PrecompileDormant(id) => headless::precompile_boot_target(self, id),
             BootAction::WakeSettings => {
                 let _ = dormant::wake_settings(self);
             }

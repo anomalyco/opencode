@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 移到下一個窗格。Ctrl+F6 將 F6 傳送到終端機。",
   "rune.a11y.terminal.output": "共 {{count}} 行。最後一行：{{last}}",
   "rune.a11y.turn": "提示 {{turn}} / {{turns}}：{{text}}",
-  "rune.a11y.turnFromEnd": "倒數第 {{back}} 則提示：{{text}}",
+  "rune.a11y.turnFromEnd": "提示 {{turn}} / {{turns}}（已載入）：{{text}}",
   "rune.a11y.working": "工作中",
   "rune.attach.failed": "無法附加檔案",
   "rune.attach.folder": "{{name}} 是資料夾。只能附加檔案。",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "顯示",
   "rune.rename.auto": "自動",
   "rune.sections.addTo": "新增至區段",
-  "rune.sidebar.unsentDraft": "未傳送的草稿"
+  "rune.sidebar.unsentDraft": "未傳送的草稿",
+  "rune.settings.appearance.row.screenReader.title": "螢幕閱讀器",
+  "rune.settings.appearance.row.screenReader.description": "播報聊天狀態並啟用螢幕閱讀器支援，或自動偵測"
 }

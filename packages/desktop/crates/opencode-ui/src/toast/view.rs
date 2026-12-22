@@ -605,7 +605,7 @@ fn frame_base(p: &Pal, title: &str, body: El, progress: Option<f32>) -> El {
 
 /// The card's surface around `body`; each layout sets its own padding.
 fn frame<S: ToastHost>(p: &Pal, entry: &Entry<S::CustomAction>, body: El) -> El {
-    frame_base(p, &entry.title, body, entry.progress).on_press(|_: &mut S| {})
+    frame_base(p, &entry.title, body, entry.progress).on_background_press(|_: &mut S| {})
 }
 
 /// `rune_kit::Toast::progress`'s bar: 3 pt along the card's bottom edge, inside its rounded

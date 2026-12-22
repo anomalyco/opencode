@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 pāriet uz nākamo rūti. Ctrl+F6 nosūta F6 uz termināli.",
   "rune.a11y.terminal.output": "{{count}} rindas. Pēdējā: {{last}}",
   "rune.a11y.turn": "Uzvedne {{turn}} no {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "{{back}}. uzvedne no beigām: {{text}}",
+  "rune.a11y.turnFromEnd": "Uzvedne {{turn}} no {{turns}} ielādētajām: {{text}}",
   "rune.a11y.working": "Darbojas",
   "rune.attach.failed": "Neizdevās pievienot failu",
   "rune.attach.folder": "{{name}} ir mape. Pievienot var tikai failus.",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Rādīt",
   "rune.rename.auto": "Automātiski",
   "rune.sections.addTo": "Pievienot sadaļai",
-  "rune.sidebar.unsentDraft": "Nenosūtīts melnraksts"
+  "rune.sidebar.unsentDraft": "Nenosūtīts melnraksts",
+  "rune.settings.appearance.row.screenReader.title": "Ekrāna lasītājs",
+  "rune.settings.appearance.row.screenReader.description": "Paziņot tērzēšanas statusu un iespējot ekrāna lasītāja atbalstu vai noteikt automātiski"
 }

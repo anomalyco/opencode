@@ -119,7 +119,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
                 .window_drag_thresholded();
             return Some(col().key("titlebar").w_full().h(chrome.row_h).child(row));
         }
-        return Some(built.build(&crate::palette::kit(p)).window_drag_thresholded());
+        return Some(built.build(&crate::palette::kit(p)).role("group").window_drag_thresholded());
     }
     if !top {
         // Stationary titlebar toggle swaps immediately (`packages/app/src/shell/titlebar/titlebar.tsx:810`).
@@ -145,7 +145,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
             };
             built = built.trailing(items);
         }
-        return Some(built.build(&crate::palette::kit(p)).window_drag_thresholded());
+        return Some(built.build(&crate::palette::kit(p)).role("group").window_drag_thresholded());
     }
     // `-me-0.5`: the first tab's avatar 10 from Search, past the row's gap and the tab's own inset (#63108).
     let settings_open = s.settings_open();
@@ -194,7 +194,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         };
         bar = bar.trailing(items);
     }
-    Some(bar.tabs(strip).build(&crate::palette::kit(p)).window_drag_thresholded())
+    Some(bar.tabs(strip).build(&crate::palette::kit(p)).role("group").window_drag_thresholded())
 }
 
 /// Points before the row's first control: `ps-3.5` on Windows, `ps-[sidebar-inset - 2]` beside

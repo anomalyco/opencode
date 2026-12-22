@@ -22,8 +22,8 @@ pub use height::{visual_height, visual_height_capped};
 use protected::protected_spans;
 pub(in crate::timeline) use scan::{cache_bytes, rest_trim};
 pub(crate) use scan::{
-    UserMarkdownScan, content_hash, register_rest_hook, scan_prose, scan_prose_cached, scan_str,
-    scan_str_with_hash,
+    MAX_USER_MARKDOWN_BYTES, UserMarkdownScan, content_hash, register_rest_hook, scan_prose,
+    scan_prose_cached, scan_str, scan_str_with_hash,
 };
 
 use crate::TimelineHost;
@@ -57,6 +57,15 @@ pub fn enabled() -> bool {
 #[inline]
 pub fn active_on(src: &str) -> bool {
     enabled() && has_markdown(src)
+}
+
+/// Whether a user prompt of `len` bytes (`has_markdown`: whether Markdown rendering is active on
+/// this frame) renders raw text without `bubble_badges` mention/session rewriting, regardless of
+/// whether the prompt is folded or expanded.
+#[inline]
+pub fn skips_bubble_badges(len: usize, has_markdown: bool) -> bool {
+    len > MAX_USER_MARKDOWN_BYTES
+        || (!has_markdown && len > super::user_large::LARGE_EXPANDED_PLAIN_BYTES)
 }
 
 /// Like [`active_on`], avoiding `ColdStr` decompression on cached settled [`opencode_kit::model::ProseText`].
@@ -295,7 +304,7 @@ pub fn view<S: TimelineHost>(
     ink: Color,
     width: f32,
 ) -> El {
-    view_scanned(s, p, session, id, body, pending, ink, width, scan_str(body))
+    view_scanned(s, p, session, id, body, pending, ink, width, scan_str(body), None)
 }
 
 type CodeLinks = Rc<std::collections::HashMap<String, Option<String>>>;
@@ -309,6 +318,7 @@ struct ViewScannedArgs<'a> {
     ink: Color,
     width: f32,
     scan: UserMarkdownScan,
+    find_limit: Option<usize>,
 }
 
 mod ops {
@@ -376,17 +386,27 @@ pub(crate) fn view_scanned<S: TimelineHost>(
     ink: Color,
     width: f32,
     scan: UserMarkdownScan,
+    find_limit: Option<usize>,
 ) -> El {
-    view_scanned_inner(s, p, ViewScannedArgs { session, id, body, pending, ink, width, scan })
+    view_scanned_inner(s, p, ViewScannedArgs { session, id, body, pending, ink, width, scan, find_limit })
 }
 
 #[inline(never)]
 fn view_scanned_inner(s: &dyn ops::UserMdOps, p: &Pal, a: ViewScannedArgs<'_>) -> El {
-    let ViewScannedArgs { session, id, body, pending, ink, width, scan } = a;
+    let ViewScannedArgs { session, id, body, pending, ink, width, scan, find_limit } = a;
     let mut row_key = String::with_capacity(2 + id.len());
     row_key.push_str("u-");
     row_key.push_str(id);
-    let has_find_hits = !pending && s.has_find_row_hits(&row_key);
+    let find_highlights = if !pending && s.has_find_row_hits(&row_key) {
+        let mut hits = s.find_markdown_highlights(p, &row_key);
+        if let Some(limit) = find_limit {
+            hits.retain(|(ranges, _)| !ranges.is_empty() && ranges.iter().all(|r| r.end <= limit));
+        }
+        hits
+    } else {
+        Vec::new()
+    };
+    let has_find_hits = !find_highlights.is_empty();
     let PreparedMentions { ranges: mut mention_ranges, rewritten: session_src, mut tips } =
         prepare_mentions(id, body, !has_find_hits, &|sid| s.session_ref(sid), &|sid| s.session_title(sid));
     let after_sessions = session_src.as_deref().unwrap_or(body);
@@ -416,8 +436,8 @@ fn view_scanned_inner(s: &dyn ops::UserMdOps, p: &Pal, a: ViewScannedArgs<'_>) -
         }
         highlights.extend(mention_ranges.iter().map(|r| (std::slice::from_ref(r), chip.clone())));
     }
-    if has_find_hits {
-        highlights.extend(s.find_markdown_highlights(p, &row_key));
+    if !find_highlights.is_empty() {
+        highlights.extend(find_highlights);
     }
 
     let style = user_markdown_style(p, ink, width.max(1.0));

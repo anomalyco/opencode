@@ -1,19 +1,21 @@
 //! Inline syntax-highlighted code snippet host node (`ui.code`, contract 1.15).
 //!
 //! Highlights an inline string using `opencode_code_view` without requiring a workspace file or
-//! `CodeDocument`, backed by an entry- and byte-bounded thread-local highlight cache.
+//! `CodeDocument`, backed by an entry- and byte-bounded SipHash highlight cache and memoized row
+//! subtrees.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasher, DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use opencode_code_view::{CodeLook, HighlightChunk, LINE_H, SourceLines, lang_for_path};
+use rune::memo::PairHasher;
 use rune::{El, col, el, row, text};
 use rune_psychoscript::NodeArgs;
-use rustc_hash::FxHashMap;
 
 use crate::App;
+use crate::files::split::CodeNodeArgs;
 use crate::palette::{Pal, pal};
 use crate::plugin_host::cx;
 
@@ -23,18 +25,22 @@ const TRIM_CACHE_BYTES: usize = 512 * 1024;
 const MAX_CACHE_ITEM_BYTES: usize = 256 * 1024;
 const MAX_SNIPPET_LINES: u32 = 2_000;
 const MAX_SNIPPET_BYTES: usize = 512 * 1024;
+/// Domain tag (`b"plg_code"`) isolating `ui.code` row subtrees from sibling `rune::memo::cached` callers.
+const ROWS_DIGEST_TAG: u64 = 0x706c_675f_636f_6465;
 
 struct CachedSnippet {
     lang: Option<String>,
     source: SourceLines,
     chunk: Arc<HighlightChunk>,
     approx_bytes: usize,
+    web_gen: u64,
 }
 
 #[derive(Default)]
 struct SnippetCache {
-    /// Keyed by an already-mixed `DefaultHasher` digest of `(content, lang)` (`cache_key`).
-    map: FxHashMap<u64, CachedSnippet>,
+    /// Keyed by a `RandomState`-seeded SipHash digest of `(content, lang)` inside a SipHash
+    /// `HashMap`, verified against `lang`, `source.text()`, and browser fallback `web_gen` on hit.
+    map: HashMap<u64, CachedSnippet>,
     order: VecDeque<u64>,
     total_bytes: usize,
 }
@@ -96,10 +102,12 @@ impl SnippetCache {
         })
     }
 
-    fn get_or_build(&mut self, key: u64, content: &str, lang: Option<&str>) -> (SourceLines, Arc<HighlightChunk>) {
+    fn get_or_build(&mut self, content: &str, lang: Option<&str>, web_gen: u64) -> (SourceLines, Arc<HighlightChunk>) {
+        let key = self.map.hasher().hash_one((content, lang));
         if let Some(hit) = self.map.get(&key)
             && hit.lang.as_deref() == lang
             && hit.source.text() == content
+            && (!hit.chunk.is_fallback_auto() || hit.web_gen == web_gen)
         {
             return (hit.source.clone(), Arc::clone(&hit.chunk));
         }
@@ -124,6 +132,7 @@ impl SnippetCache {
                     source: source.clone(),
                     chunk: Arc::clone(&chunk),
                     approx_bytes,
+                    web_gen,
                 },
             );
         }
@@ -269,25 +278,59 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
     Ok(match key { Some(k) => card.key(k), None => card })
 }
 
-pub(crate) fn render_impl(pal: &Pal, args: crate::files::split::CodeNodeArgs<'_>) -> El {
+/// Whether `SourceLines::new(content).len().clamp(1, MAX_SNIPPET_LINES) > limit`, short-circuiting
+/// at `limit` newlines without allocating.
+fn exceeds_lines(content: &str, limit: u32) -> bool {
+    if limit >= MAX_SNIPPET_LINES {
+        return false;
+    }
+    let Some(idx) = limit.checked_sub(1) else { return true };
+    let trimmed = content.strip_suffix('\n').unwrap_or(content);
+    trimmed.bytes().filter(|&b| b == b'\n').nth(idx as usize).is_some()
+}
+
+/// 128-bit `RandomState`-seeded SipHash digest of every input read by [`build_rows`].
+///
+/// Window environment inputs (`dark`, scale, reduced motion, contrast, sRGB blend) and active
+/// `Provided` values are mixed separately by `rune::memo::cached`.
+fn rows_digest(pal: &Pal, args: &CodeNodeArgs<'_>, syntax_gen: u64) -> (u64, u64) {
+    let mut h = PairHasher::new();
+    ROWS_DIGEST_TAG.hash(&mut h);
+    (pal.theme, pal.generation, pal.dark, pal.forced, pal.readable).hash(&mut h);
+    let s = &pal.syntax;
+    for c in [
+        pal.faint, pal.diff_add, pal.diff_del, s.comment, s.string, s.keyword, s.primitive,
+        s.property, s.ty, s.constant, s.punctuation, s.variable, s.parameter, s.info, s.operator,
+        s.regexp,
+    ] {
+        [c.r, c.g, c.b, c.a].map(f32::to_bits).hash(&mut h);
+    }
+    (args.content, args.language, args.wrap, args.line_numbers, syntax_gen).hash(&mut h);
+    h.finish128()
+}
+
+fn build_rows(pal: &Pal, args: &CodeNodeArgs<'_>, syntax_gen: u64) -> El {
     let lang = resolve_lang(args.language);
     let look = CodeLook::new(pal);
-    let ckey = cache_key(args.content, lang.as_deref());
-    let (source, chunk) = CACHE.with(|c| c.borrow_mut().get_or_build(ckey, args.content, lang.as_deref()));
+    let (source, chunk) = CACHE.with(|c| c.borrow_mut().get_or_build(args.content, lang.as_deref(), syntax_gen));
     let display_lines = source.len().clamp(1, MAX_SNIPPET_LINES);
     let digits = display_lines.ilog10() + 1;
     let gutter_w = if args.line_numbers { look.number_w(digits) } else { 0.0 };
     let mut rows = col().w_full().py(6.0);
     for line_no in 1..=display_lines {
         let raw_line = source.line(line_no).unwrap_or("");
-        let hl = chunk.line_highlights((line_no - 1) as usize);
-        let spans = look.spans(raw_line.len(), &hl, &[], None);
         let code_text = if raw_line.is_empty() {
             text(" ").font(look.mono).color(look.plain)
         } else {
-            let mut t = text(raw_line.to_owned()).font(look.mono).color(look.plain);
-            if !spans.is_empty() { t = t.spans(spans); }
-            t
+            let offset = (line_no - 1) as usize;
+            let base = text(raw_line.to_owned()).font(look.mono).color(look.plain);
+            if let Some(cspans) = look.chunk_color_spans(Some(chunk.as_ref()), offset, raw_line.len()) {
+                if cspans.is_empty() { base } else { base.color_spans_shared(cspans) }
+            } else {
+                let hl = chunk.line_highlights(offset);
+                let spans = look.spans(raw_line.len(), &hl, &[], None);
+                if spans.is_empty() { base } else { base.spans(spans) }
+            }
         };
         let code_text = if args.wrap { code_text.wrap_anywhere().grow(1.0).shrink().min_w(0.0) } else { code_text.single_line() };
         let mut line_row = row().w_full().min_h(LINE_H).pr(12.0).items_start();
@@ -298,22 +341,36 @@ pub(crate) fn render_impl(pal: &Pal, args: crate::files::split::CodeNodeArgs<'_>
         }
         rows = rows.child(line_row.child(code_text));
     }
-    let scroll_id = args.key.as_deref().map_or_else(|| format!("plugin-code-{}-{ckey:x}", args.plugin), |k| format!("plugin-code-{}-{k}", args.plugin));
-    let body = if let Some(limit) = args.max_lines {
-        if display_lines > limit || args.wrap {
+    rows
+}
+
+pub(crate) fn render_impl(pal: &Pal, args: CodeNodeArgs<'_>) -> El {
+    let syntax_gen = if args.language.is_some_and(|l| !l.trim().is_empty()) {
+        rune_kit::syntax::web_ready_generation()
+    } else {
+        0
+    };
+    // Memoize only the pure `rows` subtree so the outer `scroller` (which tracks native overflow
+    // gutter state) and `card` (which carries `args.key` and host-node props) stay outside the
+    // memo placeholder.
+    let rows = rune::memo::cached(rows_digest(pal, &args, syntax_gen), || build_rows(pal, &args, syntax_gen));
+    let make_scroll_id = || match args.key.as_deref() {
+        Some(k) => format!("plugin-code-{}-{k}", args.plugin),
+        None => {
+            let lang = resolve_lang(args.language);
+            let ckey = cache_key(args.content, lang.as_deref());
+            format!("plugin-code-{}-{ckey:x}", args.plugin)
+        }
+    };
+    let body = match args.max_lines {
+        Some(limit) if args.wrap || exceeds_lines(args.content, limit) => {
             let max_h = limit as f32 * LINE_H + 12.0;
             let vp = if args.wrap { col().w_full().max_h(max_h) } else { col().w_full().max_h(max_h).scroll_xy() };
-            session_view::scroller::scroller(scroll_id).build::<App>(pal, vp, rows)
-        } else if !args.wrap {
-            el().key(scroll_id).w_full().scroll_x().child(rows)
-        } else {
-            rows
+            session_view::scroller::scroller(make_scroll_id()).build::<App>(pal, vp, rows)
         }
-    } else if !args.wrap {
-        el().key(scroll_id).w_full().scroll_x().child(rows)
-    } else {
-        rows
+        _ if !args.wrap => el().key(make_scroll_id()).w_full().scroll_x().child(rows),
+        _ => rows,
     };
-    let card = col().w_full().radius(6.0).fill(look.bg).border(0.5, look.border_muted).border_layout().clip_rounded(6.0).child(body);
+    let card = col().w_full().radius(6.0).fill(pal.code_bg).border(0.5, pal.border_muted).border_layout().clip_rounded(6.0).child(body);
     match args.key { Some(k) => card.key(k), None => card }
 }

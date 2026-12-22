@@ -4,7 +4,7 @@
 use opencode_kit::client::Server;
 use opencode_kit::model::ModelRef;
 use opencode_plugin_runtime::bindings::EncodeData as _;
-use opencode_plugin_runtime::js::{Completer, Data, JsError, JsResult, encode_uri, json_to_data, map};
+use opencode_plugin_runtime::js::{Completer, Data, JsError, JsResult, encode_uri, json_into_data, map};
 use opencode_plugin_spec as spec;
 
 use super::ServerReqParams;
@@ -24,6 +24,17 @@ enum DispatchPlan {
     ProceedNoSwitch,
     SwitchAndProceed(GoalResumeChoice),
     Abort(&'static str),
+}
+
+struct PendingServerRequest {
+    srv: Server,
+    method: String,
+    path: String,
+    body: Option<serde_json::Value>,
+    params: ServerReqParams,
+    done: Completer,
+    goal_probe: Option<GoalProbe>,
+    resume_choice: Option<GoalResumeChoice>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -58,12 +69,12 @@ pub(super) fn dispatch_server_response(
             let clean = stripped.unwrap_or(path);
             match host.live_server_for_target(&target) {
                 Some(srv) => {
-                    opencode_plugin_runtime::tasks::run_async(async move {
-                        finish_server_request(
-                            &srv, &method, &clean, body, &params, done, None, None,
-                        )
-                        .await;
-                    });
+                    opencode_plugin_runtime::tasks::run_async(finish_server_request(
+                        PendingServerRequest {
+                            srv, method, path: clean, body, params, done,
+                            goal_probe: None, resume_choice: None,
+                        },
+                    ));
                 }
                 None => done.complete(server_err(format!("Server {target:?} is not connected"))),
             }
@@ -80,12 +91,12 @@ pub(super) fn dispatch_server_response(
         let stripped = path.strip_prefix("local:").map(str::to_owned);
         match (stripped, own) {
             (Some(local), Some(own)) => {
-                opencode_plugin_runtime::tasks::run_async(async move {
-                    finish_server_request(
-                        &own, &method, &local, body, &params, done, None, None,
-                    )
-                    .await;
-                });
+                opencode_plugin_runtime::tasks::run_async(finish_server_request(
+                    PendingServerRequest {
+                        srv: own, method, path: local, body, params, done,
+                        goal_probe: None, resume_choice: None,
+                    },
+                ));
             }
             (local, _) => {
                 let is_local = local.is_some();
@@ -120,12 +131,12 @@ pub(super) fn dispatch_server_response(
                                 return;
                             }
                         };
-                        opencode_plugin_runtime::tasks::run_async(async move {
-                            finish_server_request(
-                                &srv, &method, &path, body, &params, done, None, choice,
-                            )
-                            .await;
-                        });
+                        opencode_plugin_runtime::tasks::run_async(finish_server_request(
+                            PendingServerRequest {
+                                srv, method, path, body, params, done,
+                                goal_probe: None, resume_choice: choice,
+                            },
+                        ));
                     }));
                     return;
                 }
@@ -147,12 +158,12 @@ pub(super) fn dispatch_server_response(
                     Some((srv_id, sid, epoch, queue))
                 })
                 .flatten();
-                opencode_plugin_runtime::tasks::run_async(async move {
-                    finish_server_request(
-                        &srv, &method, &path, body, &params, done, goal_probe, None,
-                    )
-                    .await;
-                });
+                opencode_plugin_runtime::tasks::run_async(finish_server_request(
+                    PendingServerRequest {
+                        srv, method, path, body, params, done,
+                        goal_probe, resume_choice: None,
+                    },
+                ));
             }
         }
     })
@@ -285,7 +296,7 @@ fn complete_get_response(
             map([
                 ("ok", Data::Bool(true)),
                 ("status", Data::Integer(200)),
-                ("json", json.as_ref().map_or(Data::Nil, json_to_data)),
+                ("json", json.map_or(Data::Nil, json_into_data)),
                 ("text", Data::String(text)),
             ])
         }
@@ -316,7 +327,7 @@ fn complete_plugin_response(
             done.complete(map([
                 ("ok", Data::Bool(ok)),
                 ("status", Data::Integer(i64::from(status))),
-                ("json", json.as_ref().map_or(Data::Nil, json_to_data)),
+                ("json", json.map_or(Data::Nil, json_into_data)),
                 ("text", Data::String(text)),
                 ("error", err.map_or(Data::Nil, Data::String)),
             ]));
@@ -325,27 +336,20 @@ fn complete_plugin_response(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn finish_server_request(
-    srv: &Server,
-    method: &str,
-    path: &str,
-    body: Option<serde_json::Value>,
-    params: &ServerReqParams,
-    done: Completer,
-    goal_probe: Option<GoalProbe>,
-    resume_choice: Option<GoalResumeChoice>,
-) {
-    let m = normalize_method(method);
+async fn finish_server_request(req: PendingServerRequest) {
+    let PendingServerRequest {
+        srv, method, path, body, params, done, goal_probe, resume_choice,
+    } = req;
+    let m = normalize_method(&method);
     let custom =
         params.directory.is_some() || !params.headers.is_empty() || params.timeout.is_some();
     if m == "GET" && !custom {
-        complete_get_response(srv.get_text_ready(path).await, done);
+        complete_get_response(srv.get_text_ready(&path).await, done);
         return;
     }
     if let Some(choice) = resume_choice
         && let Err(e) = apply_goal_resume_choice(
-            srv,
+            &srv,
             &choice.session,
             choice.agent.as_deref(),
             choice.model.as_ref(),
@@ -358,7 +362,7 @@ async fn finish_server_request(
     let result = srv
         .plugin_request(
             m,
-            path,
+            &path,
             body,
             params.directory.as_deref(),
             &params.headers,

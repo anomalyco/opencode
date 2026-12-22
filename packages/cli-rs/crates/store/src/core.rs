@@ -392,6 +392,12 @@ impl State {
             return self.apply_delta(delta);
         }
         self.event_seq = event.durable_seq();
+        if let Some((session, seq)) = compaction_settlement(event)
+            && self.seen_compaction(session, seq)
+        {
+            return;
+        }
+        self.check_missed_assistant(event);
         self.record_edit(event);
         match event {
             V2Event::ServerConnected(_) => {
@@ -531,5 +537,13 @@ impl State {
             V2Event::ExperimentalJobUpdated(event) => self.on_job_updated(&event.data.info),
             _ => self.on_catalog_event(event, effects),
         }
+    }
+}
+
+fn compaction_settlement(event: &V2Event) -> Option<(&SessionID, i64)> {
+    match event {
+        V2Event::SessionCompactionEnded(event) => Some((&event.data.session_id, event.durable.seq)),
+        V2Event::SessionCompactionFailed(event) => Some((&event.data.session_id, event.durable.seq)),
+        _ => None,
     }
 }

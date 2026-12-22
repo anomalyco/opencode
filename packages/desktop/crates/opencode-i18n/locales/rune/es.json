@@ -16,7 +16,7 @@
   "rune.a11y.terminal.leave": "F6 pasa al siguiente panel. Ctrl+F6 envía F6 al terminal.",
   "rune.a11y.terminal.output": "{{count}} líneas. Última: {{last}}",
   "rune.a11y.turn": "Mensaje {{turn}} de {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Mensaje {{back}} desde el final: {{text}}",
+  "rune.a11y.turnFromEnd": "Mensaje {{turn}} de {{turns}} cargados: {{text}}",
   "rune.a11y.working": "Trabajando",
   "rune.attach.failed": "No se pudo adjuntar un archivo",
   "rune.attach.folder": "{{name}} es una carpeta. Solo se pueden adjuntar archivos.",
@@ -342,8 +342,6 @@
   "rune.session.offlineCopy": "No se puede conectar con este servidor · se muestra lo que se cargó",
   "rune.session.reconnecting": "Reconectando…",
   "rune.session.slowCopy": "Este servidor tarda en responder · se muestra lo que se guardó",
-  "rune.session.jobResult": "Resultado en segundo plano",
-  "rune.session.status.waitingBackground": "Esperando a que termine el trabajo en segundo plano",
   "rune.session.status.waitingSubagent": "Esperando al subagente",
   "rune.session.status.waitingSubagents": "Esperando a los subagentes",
   "rune.session.untitled": "Sesión sin título",
@@ -561,5 +559,7 @@
   "rune.navigation.view.row": "Mostrar",
   "rune.rename.auto": "Automático",
   "rune.sections.addTo": "Añadir a sección",
-  "rune.sidebar.unsentDraft": "Borrador sin enviar"
+  "rune.sidebar.unsentDraft": "Borrador sin enviar",
+  "rune.settings.appearance.row.screenReader.title": "Lector de pantalla",
+  "rune.settings.appearance.row.screenReader.description": "Anuncia el estado del chat y activa la compatibilidad con lectores de pantalla, o detéctalo automáticamente"
 }

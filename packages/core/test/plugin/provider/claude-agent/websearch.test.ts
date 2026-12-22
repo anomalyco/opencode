@@ -1,3 +1,6 @@
+import { InMemoryTransport } from "@modelcontextprotocol/client"
+import type { StdioServerParameters } from "@modelcontextprotocol/client/stdio"
+import { type CallToolResult, McpServer } from "@modelcontextprotocol/server"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { KV } from "@opencode/core/kv"
@@ -5,18 +8,24 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { ClaudeAccounts } from "@opencode/core/plugin/provider/claude-agent/claude/accounts"
 import type { ClaudeIO } from "@opencode/core/plugin/provider/claude-agent/claude/io"
+import { ClaudeProbe } from "@opencode/core/plugin/provider/claude-agent/claude/probe"
 import { ClaudeSessions } from "@opencode/core/plugin/provider/claude-agent/claude/sessions"
+import { ClaudeWebSearch } from "@opencode/core/plugin/provider/claude-agent/claude/websearch"
 import { ID, make } from "@opencode/core/plugin/provider/claude-agent/index"
 import { ClaudeIntegration } from "@opencode/core/plugin/provider/claude-agent/integration"
 import { ClaudeProvider } from "@opencode/core/plugin/provider/claude-agent/provider"
+import { WebSearchMcp } from "@opencode/core/plugin/websearch/mcp"
 import { Provider } from "@opencode/core/provider"
 import { WebSearch } from "@opencode/core/websearch"
+import { Global } from "@opencode/util/global"
 import { describe, expect } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Fiber } from "effect"
+import { TestClock } from "effect/testing"
+import { existsSync } from "node:fs"
 import path from "node:path"
 import { FakeClaude } from "./lib/fake-claude"
 import { FakeIO } from "./lib/fake-io"
-import { eventually } from "../../../lib/eventually"
+import { eventually, waitUntil } from "../../../lib/eventually"
 import { testEffect } from "../../../lib/effect"
 import { PluginTestLayer } from "../../fixture"
 
@@ -61,29 +70,76 @@ const query = Effect.gen(function* () {
   return yield* websearch.query({ query: "Node.js release schedule", providerID })
 })
 
+// Stands in for `claude mcp serve`. Records every start and answers searches with `reply`.
+// The first `stuck` claudes never answer.
+const fakeServe = (reply: CallToolResult = found, stuck = 0) => {
+  const starts: { readonly server: StdioServerParameters; readonly exit: () => Promise<void>; closed: boolean }[] = []
+  const calls: unknown[] = []
+  const transport = async (server: StdioServerParameters) => {
+    const [client, transport] = InMemoryTransport.createLinkedPair()
+    const claude = new McpServer({ name: "claude", version: "1" }, { capabilities: { tools: {} } })
+    claude.server.setRequestHandler("tools/call", (request) => {
+      calls.push(request.params)
+      return starts.indexOf(start) < stuck ? new Promise<CallToolResult>(() => {}) : reply
+    })
+    const start = { server, exit: () => claude.close(), closed: false }
+    claude.server.onclose = () => (start.closed = true)
+    await claude.connect(transport)
+    starts.push(start)
+    return client
+  }
+  return { starts, calls, io: FakeIO.make({ claude: FakeClaude.make([], { probes: true }), transport }) }
+}
+
+const found: CallToolResult = {
+  content: [
+    {
+      type: "text",
+      text: JSON.stringify({
+        results: [
+          { content: [{ title: "Releases", url: "https://nodejs.org/releases" }] },
+          "Node.js 24 is the current LTS.",
+        ],
+      }),
+    },
+  ],
+}
+
 describe("Claude Agent web search", () => {
-  it.live("is offered only while connected, and searches in a claude with only WebSearch", () =>
+  it.live("is offered only while connected, and runs every search in one claude", () =>
     Effect.gen(function* () {
-      const claude = FakeClaude.make([FakeClaude.expectTurn({ recording: "websearch" })], { probes: true })
-      yield* addPlugin(FakeIO.make({ claude }))
+      const claude = fakeServe()
+      yield* addPlugin(claude.io)
       yield* settings({ baseURL: "https://gateway.example" })
       expect(yield* offered).toBe(false)
 
       const credential = yield* connect
       yield* eventually(offered, (offered) => offered)
-      const found = yield* query
-      expect(found.results[0]?.title).toStartWith("Summary of all results below, written by Claude")
-      expect(found.results[0]?.content).toContain("Node.js")
-      expect(found.results.length).toBeGreaterThan(1)
-      const search = claude.runs.find((run) => run.args.includes("--tools=WebSearch"))
-      expect(search?.args).toContain("--no-session-persistence")
-      // Searches go through the same connection as chats
-      expect(search?.env.ANTHROPIC_BASE_URL).toBe("https://gateway.example")
+      const [first] = yield* Effect.all([query, query], { concurrency: "unbounded" })
+      expect(first.results).toEqual([
+        {
+          url: "https://nodejs.org/releases",
+          title: "Summary of all results below, written by Claude (top source: Releases)",
+          content: "Node.js 24 is the current LTS.",
+          time: {},
+        },
+      ])
+      expect(claude.starts).toHaveLength(1)
+      // Older Claude Code versions reject any other argument
+      expect(claude.calls[0]).toEqual({ name: "WebSearch", arguments: { query: "Node.js release schedule" } })
+      // Claude Code lists every file in its folder on startup, so a shared one like the temp folder makes searches slow
+      const folder = path.join(Global.Path.cache, "claude-websearch")
+      expect(existsSync(folder)).toBe(true)
+      expect(claude.starts[0]?.server).toMatchObject({
+        args: ["--setting-sources=", "mcp", "serve"],
+        cwd: folder,
+        // Searches go through the same connection as chats
+        env: { ANTHROPIC_BASE_URL: "https://gateway.example", ANTHROPIC_MODEL: "haiku" },
+      })
 
       const credentials = yield* Credential.Service
       yield* credentials.remove(credential.id)
       yield* eventually(offered, (offered) => !offered)
-      claude.check()
     }),
   )
 
@@ -92,15 +148,75 @@ describe("Claude Agent web search", () => {
       const a = path.resolve("/accounts/a")
       const b = path.resolve("/accounts/b")
       yield* PluginHost.storage(yield* KV.Service, ID).set(ClaudeAccounts.LAST, b)
-      const claude = FakeClaude.make([FakeClaude.expectTurn({ recording: "websearch" })], { probes: true })
-      yield* addPlugin(FakeIO.make({ claude }))
+      const claude = fakeServe()
+      yield* addPlugin(claude.io)
       yield* settings({ configDir: [a, b] })
       yield* connect
       yield* eventually(offered, (offered) => offered)
       yield* query
-      const search = claude.runs.find((run) => run.args.includes("--tools=WebSearch"))
-      expect(search?.env.CLAUDE_CONFIG_DIR).toBe(b)
-      claude.check()
+      expect(claude.starts[0]?.server.env?.CLAUDE_CONFIG_DIR).toBe(b)
+    }),
+  )
+
+  it.live("starts another claude after one exits", () =>
+    Effect.gen(function* () {
+      const search = yield* ClaudeWebSearch.Service
+      const claude = fakeServe()
+      const launch = { executable: FakeIO.EXECUTABLE, io: claude.io }
+      yield* search.search(launch, "first")
+      yield* Effect.promise(() => claude.starts[0]!.exit())
+      yield* search.search(launch, "second")
+      expect(claude.starts).toHaveLength(2)
+    }),
+  )
+
+  it.effect("replaces a claude that stops answering, once", () =>
+    Effect.gen(function* () {
+      const search = yield* ClaudeWebSearch.Service
+      const claude = fakeServe(found, 1)
+      const launch = { executable: FakeIO.EXECUTABLE, io: claude.io }
+      const first = yield* search.search(launch, "first").pipe(Effect.flip, Effect.forkChild)
+      yield* waitUntil(Effect.sync(() => claude.calls.length === 1))
+      yield* TestClock.adjust("30 seconds")
+      const second = yield* search.search(launch, "second").pipe(Effect.flip, Effect.forkChild)
+      yield* waitUntil(Effect.sync(() => claude.calls.length === 2))
+      yield* TestClock.adjust("30 seconds")
+      yield* Fiber.join(first)
+      yield* search.search(launch, "third")
+      // Times out on the old claude, which must not drop the new one
+      yield* TestClock.adjust("30 seconds")
+      yield* Fiber.join(second)
+      yield* search.search(launch, "fourth")
+      expect(claude.starts).toHaveLength(2)
+    }),
+  )
+
+  it.effect("closes claude after 5 minutes without a search", () =>
+    Effect.gen(function* () {
+      const search = yield* ClaudeWebSearch.Service
+      const claude = fakeServe()
+      yield* search.search({ executable: FakeIO.EXECUTABLE, io: claude.io }, "first")
+      yield* TestClock.adjust("4 minutes")
+      expect(claude.starts[0]?.closed).toBe(false)
+      yield* TestClock.adjust("1 minute")
+      expect(claude.starts[0]?.closed).toBe(true)
+    }),
+  )
+
+  it.live("says how to log in", () =>
+    Effect.gen(function* () {
+      const search = yield* ClaudeWebSearch.Service
+      const claude = fakeServe({
+        isError: true,
+        content: [{ type: "text", text: "Not logged in · Please run /login" }],
+      })
+      const launch = {
+        executable: FakeIO.EXECUTABLE,
+        io: claude.io,
+        connection: { CLAUDE_CONFIG_DIR: "/accounts/b" },
+      }
+      const error = yield* search.search(launch, "first").pipe(Effect.flip)
+      expect(error).toEqual(new WebSearchMcp.ToolError({ message: ClaudeProbe.loginMessage("/accounts/b") }))
     }),
   )
 })

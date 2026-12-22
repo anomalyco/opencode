@@ -48,7 +48,7 @@ machine.step = function (state, event) {
         return [
             { type: "persist-question", id: event.id, info },
             { type: "open-tab", id: event.id },
-            { type: "generate", id: event.id, attempt, question },
+            { type: "generate", id: event.id, attempt, question, target: info.target || null },
         ];
     } else if (event.type === "retried") {
         // A stored chat this window never asked (one restored after a reload) is retryable too.
@@ -61,7 +61,7 @@ machine.step = function (state, event) {
             info = { ...c.info };
         } else if (event.saved && trim(event.saved.answer || "") === "") {
             const s = event.saved;
-            info = { question: s.question, created: s.created, agent: s.agent, model: s.model };
+            info = { question: s.question, created: s.created, agent: s.agent, model: s.model, target: s.target || null };
         } else {
             return [];
         }
@@ -75,7 +75,7 @@ machine.step = function (state, event) {
             info,
             status: { kind: "running", attempt, started: event.now },
         });
-        return [{ type: "generate", id: event.id, attempt, question: info.question }];
+        return [{ type: "generate", id: event.id, attempt, question: info.question, target: info.target || null }];
     } else if (event.type === "succeeded") {
         const [info, started] = running(state, event.session, event.id, event.attempt);
         if (info == null) {
@@ -163,7 +163,7 @@ machine.view = function (state, saved, session, id) {
     if (s == null) {
         return [{ kind: "missing" }, null];
     }
-    const info = { question: s.question, created: s.created, agent: s.agent, model: s.model };
+    const info = { question: s.question, created: s.created, agent: s.agent, model: s.model, target: s.target || null };
     if (s.answer == null) {
         return [{ kind: "failed", failure: { reason: "interrupted" } }, info];
     }

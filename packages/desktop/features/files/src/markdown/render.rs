@@ -1,6 +1,7 @@
 //! Non-generic slice preparation and rendered-document orchestration outlined from [`super`].
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -10,7 +11,6 @@ use opencode_ui::style::{markdown_mark, markdown_style};
 use opencode_ui::widgets::diagram_frame;
 use rune::{El, Image, col, el, memo};
 use rune_kit::{Markdown, MarkdownStyle};
-use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::cache::{self, PreparedDoc, VirtualSlot};
 use super::{
@@ -23,7 +23,7 @@ use crate::{FilesHost, mermaid};
 
 pub(super) type MdHighlight = (Vec<Range<usize>>, rune_kit::Highlight);
 type BuildSlice<'a> =
-    &'a dyn Fn(f32, &Rc<str>, &Rc<FxHashSet<String>>, &str, MdSliceOpts<MdHighlight>) -> El;
+    &'a dyn Fn(f32, &Rc<str>, &Rc<HashSet<String>>, &str, MdSliceOpts<MdHighlight>) -> El;
 
 pub(super) struct ImageFrameState {
     pictures: FilePictures,
@@ -31,7 +31,7 @@ pub(super) struct ImageFrameState {
     sid: String,
     path: String,
     scope: usize,
-    seen: RefCell<FxHashMap<(String, String), usize>>,
+    seen: RefCell<HashMap<(String, String), usize>>,
 }
 
 pub(super) enum ImageFrameOut {
@@ -69,7 +69,7 @@ pub(super) fn prepare_image_binding(
         sid: sid.to_owned(),
         path: path.to_owned(),
         scope,
-        seen: RefCell::new(FxHashMap::default()),
+        seen: RefCell::new(HashMap::new()),
     };
     (md, state)
 }
@@ -214,7 +214,7 @@ pub(super) fn rendered_inner(
             let active = find.map(|v| v.active);
             let find_ver = find.map(|v| (v.applied.clone(), v.matches.len(), v.active));
             let pal_ver = (p.theme, p.generation, p.dark, p.forced, p.readable);
-            let pictures = if eager.images { FilePictures::new(s, sid) } else { None };
+            let pictures = if eager.images { super::file_pictures(s, sid) } else { None };
             let pictures_ver = pictures
                 .as_ref()
                 .map(|p| (p.version(), p.viewing_for(sid, path).map(str::to_owned)));
@@ -237,7 +237,7 @@ pub(super) fn rendered_inner(
                     pal_ver,
                     opencode_ui::readability::stamp(),
                     opencode_i18n::locale().id(),
-                    crate::link_tip::version(),
+                    super::link_tip_version(),
                     (rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()),
                     find_ver,
                     paths.map(|c| c.rev),
@@ -248,7 +248,7 @@ pub(super) fn rendered_inner(
                 || {
                     let split = crate::frontmatter::split(doc.text());
                     let base: Rc<str> = Rc::from(opencode_kit::path::parent(path));
-                    let found: Rc<FxHashSet<String>> = Rc::new(
+                    let found: Rc<HashSet<String>> = Rc::new(
                         paths
                             .map(|c| c.found().map(str::to_owned).collect())
                             .unwrap_or_default(),

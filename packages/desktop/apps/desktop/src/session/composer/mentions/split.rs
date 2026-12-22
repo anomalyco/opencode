@@ -81,7 +81,11 @@ mod loader {
     use super::{MentionsModule, build_module};
 
     #[rune::split("mentions")]
-    pub(super) async fn load_mentions_module() -> MentionsModule { build_module() }
+    pub(super) async fn load_mentions_module() -> MentionsModule {
+        #[cfg(target_arch = "wasm32")]
+        crate::workspace::search::unicode_split::request_unicode_ops();
+        build_module()
+    }
 }
 
 fn resolve_skill_id_for_impl<'a>(s: &'a App, server: &ServerKey, dir: &str, name_or_id: &str) -> Option<&'a str> {

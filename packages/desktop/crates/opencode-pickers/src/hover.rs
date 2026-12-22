@@ -31,7 +31,9 @@ use machine::{Effect, Event, Onto, Point, Rect, State, Timer};
 
 /// Settle delay after the last scroll tick before committing hover-driven row/flyout updates.
 const SCROLL_HOVER_SETTLE_SECS: f64 = 0.14;
-const SCROLL_HOVER_WAKE_KEY: WakeKey = WakeKey::new(0x7069_636b_6572_7363);
+const SCROLL_HOVER_WAKE_KEY: WakeKey = WakeKey::new(0x7069_636b_6572_7330);
+/// Unique even ASCII `WakeKey` (`b"pkr_hov0"`, LSB `0`) for flyout open/aim/warm hover timers.
+const HOVER_WAIT_WAKE_KEY: WakeKey = WakeKey::new(0x706b_725f_686f_7630);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum PendingScrollRow {
@@ -179,10 +181,13 @@ impl Hover {
     fn timer_due(&mut self, now: f64, tx: &mut Tx) -> Option<(Timer, Attempt)> {
         let Wait::Due { kind, attempt, at } = self.wait else { return None };
         if now + 1e-6 < at {
-            tx.wake_at(at);
+            tx.wake_at_key(HOVER_WAIT_WAKE_KEY, at);
             return None;
         }
         self.wait = Wait::Idle;
+        if now < at {
+            tx.cancel_wake(HOVER_WAIT_WAKE_KEY);
+        }
         Some((kind, attempt))
     }
 
@@ -305,9 +310,14 @@ fn flyout_event_ops(s: &mut dyn ops::HoverOps, event: Event<'_>, tx: &mut Tx) {
             Effect::Schedule { kind, attempt, delay } => {
                 let at = tx.clock() + delay;
                 s.pickers_mut().hover.wait = Wait::Due { kind, attempt, at };
-                tx.wake_at(at);
+                tx.wake_at_key(HOVER_WAIT_WAKE_KEY, at);
             }
-            Effect::Cancel => s.pickers_mut().hover.wait = Wait::Idle,
+            Effect::Cancel => {
+                if !matches!(s.pickers().hover.wait, Wait::Idle) {
+                    tx.cancel_wake(HOVER_WAIT_WAKE_KEY);
+                    s.pickers_mut().hover.wait = Wait::Idle;
+                }
+            }
         }
     }
     let after_option = s.pickers().hover.option();

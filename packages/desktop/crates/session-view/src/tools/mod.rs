@@ -311,7 +311,6 @@ fn render_route<S: TimelineHost>(
 ) -> El {
     match route {
         ops::ToolRoute::ErrorCard => error::card_in(s, p, cx.session, c, default_open(s, c), 28.0, inset),
-        ops::ToolRoute::Wait => console::job_result(s, p, cx, c),
         ops::ToolRoute::ShellMessage => shell_message(s, p, cx, c),
         ops::ToolRoute::Shell => console::shell(s, p, cx, c),
         ops::ToolRoute::FlatExecute => execute::execute(s, p, cx, &as_flat_execute(c), after_changes),

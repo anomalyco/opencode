@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 přejde na další podokno. Ctrl+F6 pošle F6 do terminálu.",
   "rune.a11y.terminal.output": "{{count}} řádků. Poslední: {{last}}",
   "rune.a11y.turn": "Výzva {{turn}} z {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Výzva {{back}} od konce: {{text}}",
+  "rune.a11y.turnFromEnd": "Výzva {{turn}} z {{turns}} načtených: {{text}}",
   "rune.a11y.working": "Pracuje",
   "rune.attach.failed": "Soubor se nepodařilo připojit",
   "rune.attach.folder": "{{name}} je složka. Připojit lze jen soubory.",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Zobrazit",
   "rune.rename.auto": "Automaticky",
   "rune.sections.addTo": "Přidat do sekce",
-  "rune.sidebar.unsentDraft": "Neodeslaný koncept"
+  "rune.sidebar.unsentDraft": "Neodeslaný koncept",
+  "rune.settings.appearance.row.screenReader.title": "Čtečka obrazovky",
+  "rune.settings.appearance.row.screenReader.description": "Oznamovat stav chatu a zapnout podporu čtečky obrazovky, nebo rozpoznávat automaticky"
 }

@@ -41,7 +41,7 @@ mod extensions;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod github_pr;
 #[cfg(not(target_arch = "wasm32"))]
-mod history;
+pub(crate) mod history;
 #[cfg(not(target_arch = "wasm32"))]
 mod scope;
 #[cfg(not(target_arch = "wasm32"))]
@@ -682,12 +682,8 @@ fn browser_cursor_tab_visible(
     tid: u64,
 ) -> bool {
     browser.host.visible_tabs().contains(&tid)
-        || (app.kernel.slots.try_untracked(&super::embeds::EMBEDS).is_some_and(|e| e.is_embed_tab(tid))
+        || (super::embeds::is_embed_tab(app, tid)
             && super::embeds::active_mounted_tab_ids(app).contains(&tid))
-        || (crate::surfaces::files::pdf::is_pdf_tab(app, tid)
-            && crate::surfaces::files::pdf::active_visible_tab_ids(app).contains(&tid))
-        || (crate::surfaces::mcp_apps::is_mcp_app_tab(app, tid)
-            && crate::surfaces::mcp_apps::active_visible_tab_ids(app).contains(&tid))
 }
 
 /// Untracked check for whether the hovered browser, embed, or PDF cursor override must be updated
@@ -714,13 +710,14 @@ fn sync_browser_hovered_cursor(app: &App, tx: &mut Tx) {
 /// The engine's messages, DevTools answers and picks.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
+    use crate::surfaces::browser::poll::BrowserPollWakeEffect as Wake;
     let now = Instant::now();
     let now_clock = tx.clock();
     if crate::surfaces::browser::poll_fast::is_browser_poll_quiet(app, now, now_clock) {
         sync_browser_hovered_cursor(app, tx);
         return false;
     }
-    let (mut changed, connected, ready) = app.poll_browser_at(now);
+    let (mut changed, connected, ready) = app.poll_browser_at(now, now_clock);
     changed |= devtools::poll_pending(app, now, connected);
     let (prompts_changed, prompts_wake) = crate::surfaces::browser::prompts::poll(app, tx, now, ready);
     changed |= prompts_changed
@@ -730,25 +727,16 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     sync_browser_hovered_cursor(app, tx);
     let browser = rune::Tracked::untracked(&app.workspace_panes.browser);
     let earliest = [
-        prompts_wake,
-        browser.host.filter_gate_deadline(),
+        prompts_wake, browser.host.filter_gate_deadline(),
         browser.devtools.values().map(|p| p.deadline).min(),
-        app.cookie_jobs_deadline(),
-        app.browser_visibility_wake_at(now, connected),
-    ]
-    .into_iter()
-    .flatten()
-    .min();
+        app.cookie_jobs_deadline(), app.browser_visibility_wake_at(now, connected),
+    ].into_iter().flatten().min();
     let wake_cell = &browser.visibility.poll_wake;
     let mut wake = wake_cell.get();
     match wake.step(now, now_clock, earliest) {
-        crate::surfaces::browser::poll::BrowserPollWakeEffect::None => {}
-        crate::surfaces::browser::poll::BrowserPollWakeEffect::Arm(due) => {
-            tx.wake_at_key(BROWSER_POLL_WAKE_KEY, due);
-        }
-        crate::surfaces::browser::poll::BrowserPollWakeEffect::Cancel => {
-            tx.cancel_wake(BROWSER_POLL_WAKE_KEY);
-        }
+        Wake::None => {}
+        Wake::Arm(due) => tx.wake_at_key(BROWSER_POLL_WAKE_KEY, due),
+        Wake::Cancel => tx.cancel_wake(BROWSER_POLL_WAKE_KEY),
     }
     wake_cell.set(wake);
     if app.workspace_panes.browser.host.has_picked() {

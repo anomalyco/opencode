@@ -520,6 +520,10 @@ impl ServerRuntimeHost for App {
         App::forget_server_caches(self, key, old_base);
     }
 
+    fn restore_saved_list(&mut self, key: &ServerKey) {
+        let _ = with_server(self, key, crate::launch::saved_list::restore);
+    }
+
     fn launch_is_probing(&self, key: &str) -> bool {
         matches!(
             self.launch.phase(key),
@@ -714,6 +718,9 @@ pub fn runtime_leave(s: &mut App) {
 }
 pub fn runtime_leave_all(s: &mut App) {
     runtime::leave_all_host(s);
+}
+pub fn runtime_list_saved(s: &mut App) {
+    runtime::list_saved_host(s);
 }
 pub fn runtime_moved(s: &mut App, server: &ClientServer) {
     runtime::moved_host(s, server);

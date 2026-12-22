@@ -18,7 +18,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_search::{SlabFind, SlabMatch};
 use opencode_ui::palette::Pal;
-use rune::present::{PopulatedRange, RetainedLayerId, RetainedLayerSpec, ScrollConfig};
 use rune::{Color, El, GrowthSpec, ScrollSpec, Span, TextHighlight, TextStyle, Tx, col, el, row, text};
 use rune_kit::ScrollBar;
 
@@ -138,6 +137,19 @@ enum Item {
         col_weights: Box<[f32]>,
         rows: Box<[TableRow]>,
     },
+}
+
+impl super::SessionFiles {
+    /// Whether `path` has a parsed HTML preview waiting in this session (even while source mode
+    /// is showing), for host-provided inline browser previews.
+    pub fn has_html_document(&self, path: &str) -> bool {
+        self.html.contains_key(path)
+    }
+
+    /// Whether any HTML preview is parsed in this session.
+    pub fn has_any_html_document(&self) -> bool {
+        !self.html.is_empty()
+    }
 }
 
 impl Page {
@@ -452,39 +464,6 @@ fn paint_item(
     }
 }
 
-/// Computes a non-zero `RetainedLayerId` (`(owner32 << 32) | gen32`) scoped to `(window_id, owner_slot)`
-/// (`owner_slot` in `4..=7`, disjoint from `features/panels`'s launcher slots `1..=3`) and rotating
-/// across session, path, document/page revision, palette, locale/direction, and DPI scale changes.
-#[allow(clippy::too_many_arguments)]
-pub fn pose_layer_id(
-    window_id: u32,
-    owner_slot: u8,
-    sid: &str,
-    path: &str,
-    doc_rev: u64,
-    page: &Arc<Page>,
-    p: &Pal,
-    scale: f32,
-) -> RetainedLayerId {
-    let mut h = DefaultHasher::new();
-    (
-        sid,
-        path,
-        doc_rev,
-        page.id,
-        (p.theme, p.generation, p.dark),
-        opencode_i18n::locale().id(),
-        opencode_i18n::direction() == opencode_i18n::Direction::Rtl,
-        scale.to_bits(),
-    )
-        .hash(&mut h);
-    let raw = h.finish();
-    let gen32 = ((raw as u32) ^ ((raw >> 32) as u32)).max(1);
-    let slot32 = u32::from(owner_slot.clamp(4, 7)) & 0x7;
-    let owner32 = ((window_id.max(1) & 0x1FFF_FFFF) << 3) | slot32;
-    RetainedLayerId((u64::from(owner32) << 32) | u64::from(gen32))
-}
-
 #[inline]
 fn color_bits(c: Color) -> [u32; 4] {
     [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]
@@ -638,7 +617,7 @@ fn wrap_html_view(
     p: &Pal,
     body: El,
     certified: bool,
-    pose_layer: Option<RetainedLayerId>,
+    has_pose: bool,
 ) -> El {
     let content = col()
         .w_full()
@@ -666,28 +645,16 @@ fn wrap_html_view(
     //   `ScrollState`, matching `CodeViewer`'s `PoseRoute::Pilot`.
     // - Keep the stationary `bg_base` background on the fixed outer container so scrolling never
     //   translates the viewport background; apply the 10 pt bottom paint corners (matching
-    //   `side-panel` / `bottom-panel`) and hard rectangular clip while `pose_layer` is active so
-    //   `trim_round_mask` clears inherited top rounded clipping on `{scroll_key}-stage` ahead of
-    //   `El::retained_layer`.
-    // - Attach `El::retained_layer` with `PopulatedRange::default()` (resolved by Rune's
-    //   `effective_retained_scroll_spec` from live `ScrollState`) strictly before
-    //   `scroll_bar_styled(native_bar(p))` registers declarative `PathBind::native_scroll_chrome`.
-    let has_pose = pose_layer.is_some();
+    //   `side-panel` / `bottom-panel`) and hard rectangular clip while `has_pose` is active so
+    //   `trim_round_mask` clears inherited top rounded clipping on `{scroll_key}-stage`.
     let scroller = col()
         .key(scroll_key.clone())
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
-        .child(content);
-    let scroller = match pose_layer.filter(|_| opencode_ui::scroller::use_legacy_retained_layer()) {
-        Some(layer_id) => scroller.retained_layer(
-            RetainedLayerSpec::new(layer_id)
-                .with_scroll(ScrollConfig::vertical(PopulatedRange::default(), 0.0)),
-        ),
-        None => scroller,
-    }
-    .scroll_bar_styled(opencode_ui::scroller::native_bar(p));
+        .child(content)
+        .scroll_bar_styled(opencode_ui::scroller::native_bar(p));
     let view = col()
         .key(format!("{scroll_key}-view"))
         .w_full()
@@ -715,13 +682,13 @@ pub(crate) fn view<H: 'static>(
     p: &Pal,
     doc: &Arc<Page>,
     width: ReadWidth,
-    pose_layer: Option<RetainedLayerId>,
+    has_pose: bool,
     marks: impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight> + 'static,
 ) -> El {
     let certified = doc.is_pose_scroll_certified();
-    let pose_layer = pose_layer.filter(|_| certified);
+    let has_pose = has_pose && certified;
     let doc_el = prepare_html_doc(path, width);
-    let body = if pose_layer.is_none() && doc.items.len() >= MIN_VIRTUAL_ITEMS {
+    let body = if !has_pose && doc.items.len() >= MIN_VIRTUAL_ITEMS {
         let (doc_v, doc_id, pal) = (Arc::clone(doc), doc.id, *p);
         let (memo_scope, pal_stamp) = html_virtual_stamps(sid, path, p);
         doc_el
@@ -738,5 +705,5 @@ pub(crate) fn view<H: 'static>(
     } else {
         render_eager_html_body(doc_el, p, doc, &marks)
     };
-    wrap_html_view(sid, path, p, body, certified, pose_layer)
+    wrap_html_view(sid, path, p, body, certified, has_pose)
 }

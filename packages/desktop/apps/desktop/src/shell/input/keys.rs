@@ -70,7 +70,7 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// focus does not escape to an unrelated control and the caret does not reset to the top.
 fn handoff_turn_heading_caret_key(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if cfg!(target_arch = "wasm32")
-        || !tx.assistive_technology()
+        || !crate::speech::assistive_active(s, tx)
         || tx.key_modifier_state().hyper()
         || tx.key_modifier_state().xkb_meta()
         || tx.focused() != Some("turn-heading")
@@ -278,7 +278,7 @@ fn assistive_arrow_key(_s: &App, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn assistive_arrow_key(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let settings_open = s.settings_open();
-    if !tx.assistive_technology()
+    if !crate::speech::assistive_active(s, tx)
         || ev.mods != rune::Mods::default()
         || tx.key_modifier_state().hyper()
         || tx.key_modifier_state().xkb_meta()

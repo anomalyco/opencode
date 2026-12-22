@@ -4,7 +4,7 @@
 //! never count: each is a row of its own (anomalyco/opencode#64017). Every count comes from the
 //! steps' parts, never from the rows drawn (`timeline/facts.ts`' `summarize`, #65012).
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::{HashMap, HashSet};
 
 use super::events::{self, Event, Kind, Verb};
 use super::rules::{self, Layout, Mode};
@@ -107,18 +107,17 @@ pub fn step_event(st: &Step) -> Option<Event> {
 /// that started it counts once, as how it ended.
 ///
 /// Each step's event is built once, and the launch and report indexes borrow their ids from
-/// those events, so no lookup allocates a key. Shell and session ids come from the app's own
-/// server, so `FxHash` is safe here.
+/// those events, so no lookup allocates a key.
 pub fn work_events(steps: &[Step]) -> Vec<Event> {
     /// What becomes of a step's event once launches and reports are matched.
     enum Fate { Drop, Keep, Ended { verb: Verb, failed: bool, shell_result: Option<std::sync::Arc<opencode_kit::model::ShellFinished>> } }
     let evs: Vec<Option<Event>> = steps.iter().map(step_event).collect();
     let fates: Vec<Fate> = {
-        let launched: FxHashSet<(Kind, &str)> =
+        let launched: HashSet<(Kind, &str)> =
             steps.iter().zip(&evs).filter(|(st, _)| st.tool_ref().is_some()).filter_map(|(_, e)| events::work_key(e.as_ref()?)).collect();
         // Like the `collect` into a map it replaces: a later report of the same work wins.
         let notices = steps.iter().zip(&evs).filter(|(st, _)| matches!(st, Step::Notice(_))).filter_map(|(_, e)| e.as_ref());
-        let reports: FxHashMap<(Kind, &str), &Event> = notices.filter_map(|e| events::work_key(e).map(|key| (key, e))).collect();
+        let reports: HashMap<(Kind, &str), &Event> = notices.filter_map(|e| events::work_key(e).map(|key| (key, e))).collect();
         steps
             .iter()
             .zip(&evs)
@@ -154,12 +153,12 @@ const PRIORITY: [Mode; 4] = [Mode::Edit, Mode::Run, Mode::Tool, Mode::Explore];
 #[derive(Default)]
 struct Counts<'s> {
     files: Vec<&'s str>,
-    seen_files: FxHashSet<&'s str>,
-    reads: FxHashSet<&'s str>,
+    seen_files: HashSet<&'s str>,
+    reads: HashSet<&'s str>,
     direct_namespaces: Vec<&'s str>,
-    seen_namespaces: FxHashSet<&'s str>,
+    seen_namespaces: HashSet<&'s str>,
     used: Vec<&'s str>,
-    seen_used: FxHashSet<&'s str>,
+    seen_used: HashSet<&'s str>,
     searches: u32,
     web_searches: u32,
     pages: u32,

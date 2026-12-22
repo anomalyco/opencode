@@ -1,6 +1,7 @@
 import type { LLMRequest } from "../../schema/index.js"
 
 export const THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
+export const THINKING_TITLES_BETA = "thinking-display-titles-2026-12-01"
 
 // Accept gateway namespaces and Vertex suffixes without treating a snapshot date as a minor version.
 export const claudeVersion = (id: string) => {

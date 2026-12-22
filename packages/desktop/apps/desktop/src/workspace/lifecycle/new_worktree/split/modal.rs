@@ -243,7 +243,7 @@ pub(super) fn render_branch_picker(s: &App, p: &Pal) -> Option<[El; 2]> {
         .motion(Spring::NONE)
         .on_escape(|s: &mut App, tx: &mut Tx| dismiss_branch_picker(s, true, tx))
         .modal_tx(true, |s: &mut App, tx: &mut Tx| dismiss_branch_picker(s, false, tx))
-        .on_press(|_: &mut App| {})
+        .on_background_press(|_: &mut App| {})
         .child(body);
     let scrim = el()
         .key("branch-picker-scrim")

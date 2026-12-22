@@ -24,11 +24,9 @@
 mod codec;
 mod unpack;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-
-use rustc_hash::{FxHashMap, FxHashSet};
 
 pub(super) use self::codec::{
     read_assistant_core, read_compaction, read_notice_core, write_assistant_core, write_compaction,
@@ -230,7 +228,7 @@ pub enum Packing {
     Tiered {
         cold: Vec<ColdChunk>,
         /// `O(1)` `message_id -> chunk_idx` directory (highest chunk index wins, matching `rposition`).
-        id_index: FxHashMap<Box<str>, usize>,
+        id_index: HashMap<Box<str>, usize>,
         /// True if any ID appeared in more than one cold chunk so removals rebuild safely instead
         /// of dropping an earlier chunk's surviving duplicate.
         has_duplicates: bool,
@@ -243,7 +241,7 @@ pub enum PackEvent { PushChunk(ColdChunk), PrependChunks(Vec<ColdChunk>), PopLat
 /// Effects returned by [`Packing::step`].
 pub enum PackEffect { None, Released(Vec<ColdChunk>) }
 
-fn index_cold_chunk(id_index: &mut FxHashMap<Box<str>, usize>, chunk: &ColdChunk, idx: usize) -> bool {
+fn index_cold_chunk(id_index: &mut HashMap<Box<str>, usize>, chunk: &ColdChunk, idx: usize) -> bool {
     let mut dup = false;
     chunk.for_each_id(|id| {
         if let Some(slot) = id_index.get_mut(id) { *slot = idx; dup = true; }
@@ -252,12 +250,12 @@ fn index_cold_chunk(id_index: &mut FxHashMap<Box<str>, usize>, chunk: &ColdChunk
     dup
 }
 
-fn rebuild_cold_index(cold: &[ColdChunk], id_index: &mut FxHashMap<Box<str>, usize>) -> bool {
+fn rebuild_cold_index(cold: &[ColdChunk], id_index: &mut HashMap<Box<str>, usize>) -> bool {
     id_index.clear();
     cold.iter().enumerate().fold(false, |dup, (ci, c)| dup | index_cold_chunk(id_index, c, ci))
 }
 
-fn shrink_cold_index(id_index: &mut FxHashMap<Box<str>, usize>) {
+fn shrink_cold_index(id_index: &mut HashMap<Box<str>, usize>) {
     if id_index.capacity() > id_index.len().saturating_mul(2).saturating_add(64) { id_index.shrink_to_fit(); }
 }
 
@@ -269,7 +267,7 @@ impl Packing {
             PackEvent::PushChunk(chunk) => {
                 match self {
                     Self::Hot => {
-                        let mut id_index = FxHashMap::with_capacity_and_hasher(chunk.msg_count(), Default::default());
+                        let mut id_index = HashMap::with_capacity(chunk.msg_count());
                         let has_duplicates = index_cold_chunk(&mut id_index, &chunk, 0);
                         *self = Self::Tiered { cold: vec![chunk], id_index, has_duplicates };
                     }
@@ -286,7 +284,7 @@ impl Packing {
                 match self {
                     Self::Hot => {
                         let cap: usize = prefix.iter().map(ColdChunk::msg_count).sum();
-                        let mut id_index = FxHashMap::with_capacity_and_hasher(cap, Default::default());
+                        let mut id_index = HashMap::with_capacity(cap);
                         let has_duplicates = rebuild_cold_index(&prefix, &mut id_index);
                         *self = Self::Tiered { cold: prefix, id_index, has_duplicates };
                     }
@@ -548,7 +546,7 @@ impl Transcript {
             earliest_ts = earliest_ts.min(ts);
         }
         if earliest_ts == i64::MAX || earliest_ts <= 0 { return false; }
-        let mut seen = FxHashSet::with_capacity_and_hasher(messages.len(), Default::default());
+        let mut seen = HashSet::with_capacity(messages.len());
         for m in messages {
             let id = m.id();
             let Some(ts) = super::transcript::order::own_created(m) else { return false };

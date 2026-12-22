@@ -6,11 +6,10 @@
 //! currently holds.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use opencode_kit::model::{SessionInfo, SharedStr};
 use rune::Tracked;
-use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::catalog::{Catalog, CatalogEpochs, CostDelta, RowPush, THRESHOLD};
 use crate::recent_page::{Page, reserve_sessions_for_push, shrink_sessions_vec};
@@ -158,7 +157,7 @@ pub fn family_cost_linear(sessions: &[SessionInfo], id: &str) -> f64 {
     // family walk allocates each buffer once instead of once per level.
     let mut level: Vec<&str> = vec![id];
     let mut next: Vec<&SessionInfo> = Vec::new();
-    let mut wide: FxHashSet<&str> = FxHashSet::default();
+    let mut wide: HashSet<&str> = HashSet::new();
     // A parent cycle can't reach a root, which has no parent; the bound is for depth alone.
     for _ in 0..32 {
         wide.clear();
@@ -232,7 +231,7 @@ pub fn apply_children_listed(
     let mut lineage_changed = first_idx.is_none();
     let mut parent_changed = false;
     let mut cost_changed = first_idx.is_none();
-    let mut pushed: FxHashMap<SharedStr, usize> = FxHashMap::default();
+    let mut pushed: HashMap<SharedStr, usize> = HashMap::new();
     let track_pushed = !rest.is_empty();
     let rows = &mut **sessions;
     reserve_sessions_for_push(rows, missing);

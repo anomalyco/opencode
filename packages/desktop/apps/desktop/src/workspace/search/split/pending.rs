@@ -1,6 +1,6 @@
 //! Deferred project actions, remote-picker request payloads, and single-category `ReplayBatch`
-//! draining for the split `wasm32` `switcher` chunk (`all(target_arch = "wasm32",
-//! rune_wasm_split)`).
+//! draining for the split `wasm32` `switcher` and `remote_picker` chunks (`all(target_arch =
+//! "wasm32", rune_wasm_split)`).
 
 #![deny(unsafe_code)]
 
@@ -11,9 +11,10 @@ use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
 use super::SWITCHER_SPLIT;
-use super::lazy::{is_stale, request_load, request_remote_picker, schedule_poll_now};
+use super::lazy::{is_stale, request_load, schedule_poll_now};
 use super::origin::{ServerOrigin, UiOrigin, capture_picker_origin, surface_is_clear};
 use super::projects::ProjectsVtable;
+use super::remote_split::{RemotePickerModule, request_remote_picker};
 use crate::App;
 use crate::servers::runtime;
 use crate::surfaces::split::{LoadPhase, push_bounded, toast_load_failure};
@@ -48,7 +49,7 @@ impl PendingRemotePicker {
         }
     }
 
-    pub(super) fn replay(self, s: &mut App, m: ProjectsVtable, tx: &mut Tx) {
+    pub(super) fn replay(self, s: &mut App, m: RemotePickerModule, tx: &mut Tx) {
         match self {
             Self::OpenDialog { stay_in_settings } => (m.open_project_dialog)(s, stay_in_settings, tx),
             Self::Pick { server, title, on_pick, on_cancel } => {
