@@ -2,10 +2,9 @@
 //! per-root viewed-report retry state (`shell/notifications/machine.ts`), retry-wake deduplication,
 //! and bounded `.viewed`-only version-bump tracking.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use opencode_kit::servers::ServerKey;
-use rustc_hash::FxHashMap;
 
 /// `VIEW_RETRY_DELAY`, `VIEW_RETRY_MAX_DELAY` and `VIEW_RETRY_LIMIT` (`shell/notifications/machine.ts`).
 const RETRY_DELAY_MS: i64 = 250;
@@ -223,7 +222,7 @@ pub enum RetryReadiness {
 /// backoff (`due().is_some()`).
 #[derive(Default)]
 pub struct ReportStore {
-    entries: FxHashMap<(ServerKey, String), Report>,
+    entries: HashMap<(ServerKey, String), Report>,
     pending_retries: usize,
 }
 
@@ -264,7 +263,7 @@ impl ReportStore {
         let mut key = (server, root.to_owned());
         if cfg!(target_arch = "wasm32")
             && !self.entries.contains_key(&key)
-            && let Some((found, _)) = self.entries.keys().find(|(srv, r)| r == root && same_peer(srv, &key.0))
+            && let Some(found) = self.entries.keys().filter_map(|(srv, r)| (r == root && same_peer(srv, &key.0)).then_some(srv)).min()
         {
             key.0 = found.clone();
         }
@@ -315,7 +314,9 @@ impl ReportStore {
     }
 
     pub fn roots_for(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> Vec<String> {
-        self.entries.keys().filter(|(k, _)| same_peer(k, server)).map(|(_, r)| r.clone()).collect()
+        let mut roots: Vec<String> = self.entries.keys().filter(|(k, _)| same_peer(k, server)).map(|(_, r)| r.clone()).collect();
+        roots.sort_unstable();
+        roots
     }
 
     pub fn readiness(
@@ -353,6 +354,7 @@ impl ReportStore {
                 }
             }
         }
+        due_now.sort_unstable();
         (due_now, earliest)
     }
 

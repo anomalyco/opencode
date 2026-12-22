@@ -5,6 +5,8 @@
 mod actions;
 mod blocks;
 mod cache;
+#[cfg(target_arch = "wasm32")]
+mod core_ops;
 mod index;
 mod pictures;
 mod quote;
@@ -27,7 +29,7 @@ use opencode_ui::palette::Pal;
 use opencode_ui::style::markdown_style;
 use opencode_ui::widgets::zoomable;
 use rune::{Direction, El, Icon, Tx, el};
-use rune_kit::Markdown;
+use rune_kit::{Markdown, MarkdownStyle};
 use serde_json::Value;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -54,7 +56,99 @@ pub(crate) use index::{PrebuiltPlan, precompute_plan};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use split_bridge::{PrebuiltPlan, precompute_plan};
 
-use crate::{FilesHost, FilesPane, SessionFiles, mermaid};
+use crate::frontmatter::Property;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::mermaid;
+use crate::{FilesHost, FilesPane, SessionFiles};
+
+/// Internal host bound for rendered-Markdown builders: full [`FilesHost`] on native targets,
+/// erased to `'static` on `wasm32` so `workspace_markdown` never emits a `FilesHost` vtable.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) trait MarkdownHost: FilesHost + 'static {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: FilesHost + 'static> MarkdownHost for T {}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) trait MarkdownHost: 'static {}
+#[cfg(target_arch = "wasm32")]
+impl<T: 'static> MarkdownHost for T {}
+
+#[inline]
+pub(in crate::markdown) fn as_host<H: MarkdownHost>(host: &H) -> Option<&dyn FilesHost> {
+    #[cfg(not(target_arch = "wasm32"))]
+    { Some(host) }
+    #[cfg(target_arch = "wasm32")]
+    { core_ops::as_host(host) }
+}
+
+#[inline]
+pub(in crate::markdown) fn as_host_mut<H: MarkdownHost>(host: &mut H) -> Option<&mut dyn FilesHost> {
+    #[cfg(not(target_arch = "wasm32"))]
+    { Some(host) }
+    #[cfg(target_arch = "wasm32")]
+    { core_ops::as_host_mut(host) }
+}
+
+#[inline]
+fn open_link<H: MarkdownHost>(host: &mut H, sid: &str, path: &str, url: &str, tx: &mut Tx) {
+    #[cfg(not(target_arch = "wasm32"))]
+    { crate::links::open_link(host, sid, Some(path), url, tx); }
+    #[cfg(target_arch = "wasm32")]
+    { core_ops::open_link(host, sid, path, url, tx); }
+}
+
+#[inline]
+pub(in crate::markdown) fn link_tip_version() -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    { crate::link_tip::version() }
+    #[cfg(target_arch = "wasm32")]
+    { core_ops::link_tip_version() }
+}
+
+#[inline]
+fn link_tip(url: &str, base: &str) -> Option<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    { crate::link_tip::tip(url, base) }
+    #[cfg(target_arch = "wasm32")]
+    { core_ops::link_tip(url, base) }
+}
+
+#[inline]
+pub(in crate::markdown) fn frontmatter_view<H: MarkdownHost>(
+    p: &Pal,
+    sid: &str,
+    path: &str,
+    list: &[Property],
+    shown: PropertiesShown,
+) -> El {
+    #[cfg(not(target_arch = "wasm32"))]
+    { crate::frontmatter::view::<H>(p, sid, path, list, shown) }
+    #[cfg(target_arch = "wasm32")]
+    { core_ops::frontmatter_view(p, sid, path, list, shown) }
+}
+
+#[inline]
+fn mermaid_preview<H: MarkdownHost>(
+    p: &Pal,
+    card: El,
+    id: u64,
+    shown: Option<u64>,
+    source: Rc<str>,
+    style: Rc<MarkdownStyle>,
+) -> El {
+    #[cfg(not(target_arch = "wasm32"))]
+    { mermaid::preview::<H>(p, card, id, shown, source, style) }
+    #[cfg(target_arch = "wasm32")]
+    { core_ops::mermaid_preview(p, card, id, shown, source, style) }
+}
+
+#[inline]
+pub(in crate::markdown) fn file_pictures(host: &dyn FilesHost, sid: &str) -> Option<FilePictures> {
+    #[cfg(not(target_arch = "wasm32"))]
+    { FilePictures::new(host, sid) }
+    #[cfg(target_arch = "wasm32")]
+    { core_ops::file_pictures(host, sid) }
+}
 
 /// Parse dialect for rendered Markdown files: enables clickable HTTP(S) URLs inside inline code
 /// spans while keeping parse caches unified across rendering, block indexing, and ⌘F search.
@@ -493,7 +587,7 @@ fn shown_diagram(host: &dyn FilesHost, src: &str) -> Option<u64> {
 /// [`tables::build_table_plan`] so selection, links, tooltips, and wrapping stay identical with a
 /// single `.selectable(true)` site.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn configure_markdown_slice<H: FilesHost + 'static>(
+pub(super) fn configure_markdown_slice<H: MarkdownHost>(
     md: Markdown,
     p: &Pal,
     read_w: f32,
@@ -524,19 +618,21 @@ pub(super) fn configure_markdown_slice<H: FilesHost + 'static>(
         .wrap_anywhere(true)
         .on_link_key((sid, path))
         .on_link_tx(move |s: &mut H, url: &str, tx: &mut Tx| {
-            crate::links::open_link(s, &sid_link, Some(&path_link), url, tx);
+            open_link(s, &sid_link, &path_link, url, tx);
         })
         .on_link_secondary(|s: &mut H, url: &str, press, tx: &mut Tx| {
-            let _ = s.web_link_menu(url, press, tx);
+            if let Some(h) = as_host_mut(s) {
+                let _ = h.web_link_menu(url, press, tx);
+            }
         })
         .link_help_key((
             &**base,
-            crate::link_tip::version(),
+            link_tip_version(),
             opencode_i18n::locale().id(),
         ))
         .link_help({
             let base = Rc::clone(base);
-            move |url| crate::link_tip::tip(url, &base)
+            move |url| link_tip(url, &base)
         })
         .code_link(p.v2.text_code_path, {
             let found = Rc::clone(found);
@@ -550,7 +646,7 @@ pub(super) fn configure_markdown_slice<H: FilesHost + 'static>(
 
 /// Both eager documents and virtual rows use the same links, tooltips, selection and wrapping.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
+pub(super) fn build_markdown_slice<H: MarkdownHost>(
     p: &Pal,
     read_w: f32,
     sid: &str,
@@ -572,7 +668,9 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
                 render::ImageFrameOut::Done(out) => out,
                 render::ImageFrameOut::Zoom { card, id, name, dir, resolved_src, fallback } => {
                     el().w_full().child(zoomable(&pal, card, move |s: &mut H, tx| {
-                        s.open_markdown_image(&id, &name, dir.as_deref(), &resolved_src, fallback.clone(), tx);
+                        if let Some(h) = as_host_mut(s) {
+                            h.open_markdown_image(&id, &name, dir.as_deref(), &resolved_src, fallback.clone(), tx);
+                        }
                     }))
                 }
             })
@@ -583,7 +681,7 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
     let md = md.diagram_frame(move |card, d| match render::prepare_diagram_frame(card, d.open, pane, row, d.index, d.source) {
         render::DiagramFrameOut::Done(out) => out,
         render::DiagramFrameOut::Preview { card, id } => {
-            mermaid::preview::<H>(&pal, card, id, diagram_shown, Rc::from(d.source), Rc::clone(&diagram_style))
+            mermaid_preview::<H>(&pal, card, id, diagram_shown, Rc::from(d.source), Rc::clone(&diagram_style))
         }
     });
     render::finish_markdown_slice(md, p, pane, row, diagram_shown, src, opts.join_outer_selection)
@@ -610,7 +708,7 @@ pub fn rendered<H: FilesHost + 'static>(
 ) -> El {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        rendered_impl(s, p, render::RenderedArgs { sid, path, doc, view, paths, page })
+        rendered_impl::<H>(s, p, render::RenderedArgs { sid, path, doc, view, paths, page })
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -623,8 +721,8 @@ pub fn rendered<H: FilesHost + 'static>(
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-fn rendered_impl<H: FilesHost + 'static>(
-    s: &H,
+fn rendered_impl<H: MarkdownHost>(
+    s: &dyn FilesHost,
     p: &Pal,
     args: render::RenderedArgs<'_>,
 ) -> El {
@@ -638,7 +736,7 @@ fn rendered_impl<H: FilesHost + 'static>(
             build_slice: &|read_w, base, found, src, opts| {
                 build_markdown_slice::<H>(p, read_w, sid, path, base, found, src, opts)
             },
-            frontmatter: &|list, shown| crate::frontmatter::view::<H>(p, sid, path, list, shown),
+            frontmatter: &|list, shown| frontmatter_view::<H>(p, sid, path, list, shown),
             wrap_scroller: &|body, slot, frame| virtualize::wrap_scroller::<H>(p, sid, path, body, slot, frame),
         },
     )

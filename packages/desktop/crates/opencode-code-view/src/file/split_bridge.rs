@@ -336,7 +336,7 @@ pub(super) fn refresh(doc: &mut CodeDocState, prepared: Prepared) {
     }
     doc.restart_find();
     find_recompute(doc);
-    doc.bump_keys();
+    doc.bump_keys_impl();
 }
 
 pub(super) fn find_recompute(doc: &mut CodeDocState) {

@@ -165,6 +165,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     };
     let narrow = measured && s.fixture_run.stage.is_none();
     if was_narrow != narrow {
+        composer::note_editor_scroll_narrow_flip(s);
         let reading = narrow.then(|| s.active_session_id()).flatten()
             .filter(|id| !s.timeline_fx.ends.due(id) && s.displayed_session(id) == Some(*id) && !s.settings_open())
             .and_then(|id| s.timeline_fx.ends.recall.place(id).map(|(key, y)| (id.to_owned(), key, y)));
@@ -358,23 +359,19 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         });
     // Only attach root magnify when pinch-to-zoom is enabled so Ctrl + scroll (e.g. a Ctrl+Opt
     // push-to-talk hotkey) is not routed into pinch_wheel and swallowed before scrolling.
-    let root = if s.settings.pinch_zoom {
-        root.on_magnify(|s: &mut App, ev, tx| s.pinch(ev, tx))
-    } else {
-        root
-    };
+    let root = if s.settings.pinch_zoom { root.on_magnify(|s: &mut App, ev, tx| s.pinch(ev, tx)) } else { root };
+    let zoomed = if root_document_active(s) {
+        let doc = if crate::servers::connect_screen::should_show(s) { el().key("app-document").w_full().h_full().child(inner) } else { inner }.role("root_web_area").label_static(opencode_i18n::t!("desktop.menu.app"));
+        el().key("zoomed").role("pane").w_full().h_full().child(doc)
+    } else { el().key("zoomed").w_full().h_full().child(inner) };
     root
-        // A text field's menu shows and flips Settings › General › Spellcheck, as Desktop's
-        // context menu does (`spellcheck.ts`).
+        // A text field's menu shows and flips Settings › General › Spellcheck (`spellcheck.ts`), and picks dictionaries off macOS.
         .on_spellcheck(s.settings.spellcheck, |s: &mut App, on, _| s.change_settings(|x| x.spellcheck = on))
-        // Off macOS it also picks the dictionaries (Spellcheck Languages).
         .on_spellcheck_languages(|s: &mut App, tags, _| s.change_settings(|x| x.spellcheck_languages = tags))
-        .w_full()
-        .h_full()
-        .center()
+        .w_full().h_full().center()
         // Hovers land and leave at once, like Desktop.
         .hover_motion_within(INSTANT, INSTANT)
-        .child(crate::glitch::wrap(s, el().key("zoomed").w_full().h_full().child(inner)))
+        .child(crate::glitch::wrap(s, zoomed))
         // Stays outside `OverlayDispatcher` and `glitch::wrap(zoomed(inner))`: the developer knobs
         // panel must draw above the paused glitch scrubber and outside the zoomed shell subtree.
         .child(crate::knobs::layer(s, p.dark))
@@ -388,6 +385,11 @@ fn observe_browser_window_size(s: &mut App, w: f32, h: f32) -> bool {
         return false;
     }
     s.workspace_panes.browser.host.observe_window_size(w, h)
+}
+
+/// Whether this native window wraps app content in `pane` -> `root_web_area` for assistive tech.
+pub(crate) fn root_document_active(s: &App) -> bool {
+    cfg!(not(target_arch = "wasm32")) && rune::Tracked::untracked(&s.fixture_run.stage).is_none() && crate::speech::listening(s)
 }
 
 /// Whether the routed session's conversation timeline is currently drawn in [`shell`] (not
@@ -407,6 +409,7 @@ pub(crate) fn session_timeline_visible(s: &App) -> bool {
 }
 
 fn clear_rendered_dock(s: &App) {
+    composer::note_editor_scroll_commit(s);
     if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.clear_rendered(); }
 }
 
@@ -588,7 +591,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     // full-width `titlebar-band` and `drag-inset` pinned on `window-body` stay visible above both
     // `window-main` and `plugin-window-right` (keeping native caption buttons on the true top-right
     // edge without reserving dead space mid-window).
-    let root = row().key("window").role("window").w_full().h_full();
+    let root = if root_document_active(s) { row().key("window") } else { row().key("window").role("window") }.w_full().h_full();
     let mut root = root
         // The hover peek's zones only listen for the pointer, which reaches them under anything:
         // under the sidebar and the page, a right-click lands on the row under the pointer

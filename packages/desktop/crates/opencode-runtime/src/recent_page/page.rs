@@ -6,7 +6,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hash};
 
 use opencode_kit::model::{SessionInfo, SharedStr};
-use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::SHRINK_HEADROOM;
 
@@ -57,11 +56,11 @@ pub struct CleanReclaimStamp {
 pub struct Page {
     /// Indexed `(active_ms, idle_ms)` per session from the latest listed page, keyed by
     /// inline-SSO [`SharedStr`] (`0 B` heap for `<= 30 B` session IDs).
-    pub(super) entries: FxHashMap<SharedStr, (i64, i64)>,
+    pub(super) entries: HashMap<SharedStr, (i64, i64)>,
     /// Range of the server page's sort key (`time.updated`, else `time.created`) among entries.
     /// Kept separate from `active_ms` because the server pages by `time.updated`.
     pub(super) range: Option<(i64, i64)>,
-    pub(super) sends: FxHashMap<String, SendTime>,
+    pub(super) sends: HashMap<String, SendTime>,
     pub(super) receipts: VecDeque<(SharedStr, SharedStr)>,
     receipt_index: Option<Box<ReceiptIndex>>,
     pub(super) clean_reclaim: Cell<Option<CleanReclaimStamp>>,
@@ -329,11 +328,11 @@ impl Page {
     }
 
     #[inline]
-    fn can_prune_evicted_send(&self, sid: &str, evicted: &FxHashSet<SharedStr>) -> bool {
+    fn can_prune_evicted_send(&self, sid: &str, evicted: &HashSet<SharedStr>) -> bool {
         evicted.contains(sid) && !matches!(self.sends.get(sid), Some(SendTime::Accepted { .. }))
     }
 
-    pub(super) fn has_evicted_sends(&self, evicted: &FxHashSet<SharedStr>) -> (bool, bool) {
+    pub(super) fn has_evicted_sends(&self, evicted: &HashSet<SharedStr>) -> (bool, bool) {
         if evicted.is_empty() || !self.has_sends_or_receipts() {
             return (false, false);
         }
@@ -361,7 +360,7 @@ impl Page {
         (prune_sends, prune_receipts)
     }
 
-    pub(super) fn prune_dead_entries(&mut self, live: &FxHashSet<SharedStr>) {
+    pub(super) fn prune_dead_entries(&mut self, live: &HashSet<SharedStr>) {
         self.entries.retain(|id, _| live.contains(id));
         shrink_map(&mut self.entries);
     }
@@ -371,7 +370,7 @@ impl Page {
     /// entries).
     pub(super) fn prune_evicted_sends(
         &mut self,
-        evicted: &FxHashSet<SharedStr>,
+        evicted: &HashSet<SharedStr>,
         prune_sends: bool,
         prune_receipts: bool,
     ) {

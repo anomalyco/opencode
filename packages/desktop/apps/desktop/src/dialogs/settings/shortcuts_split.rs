@@ -4,8 +4,10 @@
 //!
 //! `opencode-feature-settings` has no `build.rs` check-cfg for `rune_wasm_split`, so its
 //! `pages::shortcuts::split_bridge` compiles under `target_arch = "wasm32"`. Unsplit `wasm32`
-//! builds install hooks synchronously via [`install_eager`] before Frame 0; split `wasm32` builds
-//! wire [`setup_waker`] and [`on_close`] through `HookSplitSpec` (`HookMode::Retryable`,
+//! builds install both `ShortcutsCoreOps` and hooks synchronously via [`install_eager`] before
+//! Frame 0; split `wasm32` builds install `ShortcutsCoreOps` synchronously from the
+//! already-loaded `settings` chunk (`settings_shortcuts_core_ops`), wire [`setup_waker`] and
+//! [`on_close`] through `HookSplitSpec` (`HookMode::Retryable`,
 //! `StaleToast::Once`) with `0` new `App` fields and only fetch the chunk when the user visits
 //! Settings › Shortcuts. `cache::cached_entries` and `run_bound` stay eager.
 
@@ -13,10 +15,18 @@
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
+#[cfg(target_arch = "wasm32")]
+#[path = "extensions_split.rs"]
+mod extensions_split;
+
 #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
 #[inline]
 pub(super) fn install_eager() {
-    opencode_feature_settings::pages::shortcuts::split_bridge::install_for::<crate::App>();
+    use opencode_feature_settings::pages::shortcuts::split_bridge;
+
+    split_bridge::install_core_ops(split_bridge::build_core_ops::<crate::App>());
+    split_bridge::install_for::<crate::App>();
+    extensions_split::install_eager();
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -44,6 +54,36 @@ mod imp {
 
     static DRIVER: Slot<HookSplitDriver> = Slot::new_untracked_mut();
     thread_local! { static LOCAL: HookSplitLocal = const { HookSplitLocal::new() }; }
+
+    mod core_ops_split {
+        use super::split_bridge;
+
+        #[allow(unused_braces)]
+        mod loader {
+            use opencode_feature_settings::pages::shortcuts::split_bridge::{
+                ShortcutsCoreOps, build_core_ops,
+            };
+
+            use crate::App;
+
+            #[rune::split("settings", symbol = "settings_shortcuts_core_ops")]
+            pub(super) async fn load_settings_shortcuts_core_ops() -> ShortcutsCoreOps {
+                build_core_ops::<App>()
+            }
+        }
+
+        /// Installs `settings`-resident shortcut helpers synchronously once `settings` is loaded.
+        pub(super) fn install_when_loaded() {
+            if !split_bridge::has_core_ops()
+                && rune::split::is_chunk_loaded("settings")
+                && let Some(Ok(ops)) = opencode_kit::async_task::try_block_on_ready(
+                    loader::load_settings_shortcuts_core_ops(),
+                )
+            {
+                split_bridge::install_core_ops(ops);
+            }
+        }
+    }
 
     static SPEC: HookSplitSpec = HookSplitSpec {
         slot: &DRIVER,
@@ -165,16 +205,20 @@ mod imp {
             cancel_if_unsettled(s, Some(tx));
             return false;
         }
+        core_ops_split::install_when_loaded();
+        if !split_bridge::has_core_ops() {
+            return false;
+        }
         SPEC.poll(s, tx)
     }
 
-    /// Wires the `jobs.poll`-backed `App::deliverer()` waker before Frame 0 with no chunk fetch.
+    /// Wires the `jobs.poll`-backed `App::deliverer()` wakers before Frame 0 with no chunk fetch.
     pub(in super::super) fn setup_waker(s: &mut App, waker: Waker) {
-        SPEC.setup_waker(s, waker);
+        SPEC.setup_waker(s, waker.clone());
+        super::extensions_split::setup_waker(s, waker);
     }
 
-    /// Cancels any unsettled load once the user leaves Shortcuts and drives queued requests while visible.
-    pub(in super::super) fn poll_if_pending(s: &mut App, tx: &mut Tx) -> bool {
+    fn poll_self_if_pending(s: &mut App, tx: &mut Tx) -> bool {
         if split_bridge::is_ready() || !split_bridge::has_pending_view() {
             return false;
         }
@@ -188,12 +232,18 @@ mod imp {
         false
     }
 
+    /// Cancels any unsettled load once the user leaves Shortcuts or Extensions and drives queued
+    /// requests while visible.
+    pub(in super::super) fn poll_if_pending(s: &mut App, tx: &mut Tx) -> bool {
+        poll_self_if_pending(s, tx) | super::extensions_split::poll_if_pending(s, tx)
+    }
+
     /// Cancels any unsettled load when Settings closes so the next visit starts with a fresh deadline.
     pub(in super::super) fn on_settings_closed(s: &mut App) {
-        if split_bridge::is_ready() || !split_bridge::has_pending_view() {
-            return;
+        if !split_bridge::is_ready() && split_bridge::has_pending_view() {
+            cancel_if_unsettled(s, None);
         }
-        cancel_if_unsettled(s, None);
+        super::extensions_split::on_settings_closed(s);
     }
 
     /// Discards pending requests and resets unsettled driver state on window close.
@@ -205,5 +255,6 @@ mod imp {
         if split_bridge::take_driver_reset() {
             reset_unsettled_driver(s);
         }
+        super::extensions_split::on_close(s);
     }
 }

@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 sonraki bölmeye geçer. Ctrl+F6, F6 tuşunu terminale gönderir.",
   "rune.a11y.terminal.output": "{{count}} satır. Son: {{last}}",
   "rune.a11y.turn": "İstem {{turn}} / {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Sondan {{back}}. istem: {{text}}",
+  "rune.a11y.turnFromEnd": "Yüklü istem {{turn}} / {{turns}}: {{text}}",
   "rune.a11y.working": "Çalışma",
   "rune.attach.failed": "Dosya eklenemedi",
   "rune.attach.folder": "{{name}} bir klasör. Yalnızca dosyalar eklenebilir.",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Göster",
   "rune.rename.auto": "Otomatik",
   "rune.sections.addTo": "Bölüme ekle",
-  "rune.sidebar.unsentDraft": "Gönderilmemiş taslak"
+  "rune.sidebar.unsentDraft": "Gönderilmemiş taslak",
+  "rune.settings.appearance.row.screenReader.title": "Ekran okuyucu",
+  "rune.settings.appearance.row.screenReader.description": "Sohbet durumunu duyurun ve ekran okuyucu desteğini etkinleştirin veya otomatik algılayın"
 }

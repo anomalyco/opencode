@@ -2,12 +2,11 @@
 //! this connection has read, the response-gated background pacer, and retry backoff.
 
 use std::borrow::Borrow;
-use std::collections::hash_map::Entry;
-use std::hash::{Hash, Hasher};
+use std::collections::{HashMap, hash_map::Entry};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::{Tx, WakeKey};
-use rustc_hash::FxHashMap;
 
 /// Response-gated spacing between background pending reads (`25 ms` after an answer, `500 ms`
 /// drain backoff after a transient failure).
@@ -197,7 +196,7 @@ pub struct StatusPollCache {
 
 #[derive(Default)]
 pub struct RequestReads {
-    sessions: FxHashMap<ReadKey, SessionRead>,
+    sessions: HashMap<ReadKey, SessionRead>,
     pacer: BgPacer,
     /// Strictly monotonic across reconnects: bumped on every fetch dispatch, SSE request arrival,
     /// and connection reset.
@@ -206,7 +205,7 @@ pub struct RequestReads {
     /// predates the reconnect and is ignored.
     reset_epoch: u64,
     /// `request_id -> epoch` when `permission.asked` / `form.created` arrived over SSE.
-    sse_seen: FxHashMap<String, u64>,
+    sse_seen: HashMap<String, u64>,
     /// Per-window short-circuit stamp for the host's status poll so multi-window instances never alias.
     pub poll_stamp: std::cell::Cell<Option<StatusPollCache>>,
     /// Per-instance keyed wake state so server `Half`s and Storybook instances never collide.
@@ -388,8 +387,8 @@ impl RequestReads {
         if self.sessions.len() != sess_before {
             self.poll_stamp.set(None);
         }
-        shrink_fx_map(&mut self.sse_seen);
-        shrink_fx_map(&mut self.sessions);
+        shrink_map(&mut self.sse_seen);
+        shrink_map(&mut self.sessions);
         self.sse_seen.len() != sse_before || self.sessions.len() != sess_before
     }
 
@@ -498,7 +497,7 @@ impl RequestReads {
                     let before = self.sessions.len();
                     self.sessions.retain(|_, state| !matches!(state, SessionRead::Queued { rank: STALE_RANK }));
                     if self.sessions.len() < before {
-                        shrink_fx_map(&mut self.sessions);
+                        shrink_map(&mut self.sessions);
                     }
                 }
                 let pacer_open = self.pacer_open(now);
@@ -567,9 +566,9 @@ impl RequestReads {
             }
             ReadEvent::Reset => {
                 self.sessions.clear();
-                shrink_fx_map(&mut self.sessions);
+                shrink_map(&mut self.sessions);
                 self.sse_seen.clear();
-                shrink_fx_map(&mut self.sse_seen);
+                shrink_map(&mut self.sse_seen);
                 self.pacer = BgPacer::Idle;
                 self.poll_stamp.set(None);
                 self.reset_epoch = self.next_epoch();
@@ -581,7 +580,7 @@ impl RequestReads {
 
 #[inline]
 fn get_mut_ref<'a>(
-    sessions: &'a mut FxHashMap<ReadKey, SessionRead>,
+    sessions: &'a mut HashMap<ReadKey, SessionRead>,
     session: &str,
     directory: Option<&str>,
 ) -> Option<&'a mut SessionRead> {
@@ -602,7 +601,7 @@ fn settled_state(failed: bool, attempts: u32, now: f64) -> SessionRead {
     SessionRead::Retry { at: now + delay, attempts: next_attempts }
 }
 
-fn shrink_fx_map<K: Eq + std::hash::Hash, V>(map: &mut FxHashMap<K, V>) {
+fn shrink_map<K: Eq + Hash, V, S: BuildHasher>(map: &mut HashMap<K, V, S>) {
     if map.is_empty() {
         if map.capacity() > 0 {
             map.shrink_to_fit();

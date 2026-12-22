@@ -6,7 +6,7 @@
 //! rows disjoint from off-allocator rows (`native.storage.sqlite`, `app.office.shared_surfaces`)
 //! and `memory.residency`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 
@@ -54,6 +54,13 @@ pub(super) fn collect(app: &App, (custom_diff_bytes, tree_tls_bytes): (usize, us
         "app.files.pdf_previews",
         slots
             .try_untracked(&crate::files::pdf::PDF_PREVIEWS)
+            .map_or(0, |p| p.estimated_bytes()),
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    push(
+        "app.files.html_previews",
+        slots
+            .try_untracked(&crate::surfaces::files::html_preview::HTML_PREVIEWS)
             .map_or(0, |p| p.estimated_bytes()),
     );
     #[cfg(not(target_arch = "wasm32"))]
@@ -197,6 +204,22 @@ pub(super) fn half_tables_bytes(
             ));
             for name in vm_signals.keys() {
                 tables = tables.saturating_add(name.capacity());
+            }
+        }
+    }
+    if let Ok(defaults) = half.store_defaults.try_borrow() {
+        tables = tables.saturating_add(table_bytes::<
+            u64,
+            HashMap<String, rune_psychoscript::Data>,
+        >(defaults.capacity()));
+        for vm_defaults in defaults.values() {
+            tables = tables.saturating_add(table_bytes::<String, rune_psychoscript::Data>(
+                vm_defaults.capacity(),
+            ));
+            for (name, val) in vm_defaults {
+                tables = tables
+                    .saturating_add(name.capacity())
+                    .saturating_add(data_bytes(val));
             }
         }
     }

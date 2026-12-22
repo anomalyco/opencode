@@ -214,9 +214,11 @@ fn flyout_row(a: &mut NodeArgs) -> Result<El, String> {
     let pl = a.number("pl").map_or(12.0, |n| n as f32);
     let pr = a.number("pr").map_or(if menu_style { 6.0 } else { 8.0 }, |n| n as f32);
     let radius = a.number("radius").map_or(4.0, |n| n as f32);
+    let detail = a.string("detail").filter(|d| !d.is_empty()).map(str::to_owned);
+    let spoken = match detail.as_deref() { Some(d) => format!("{words}, {d}"), None => words.clone() };
     let mut r = row()
         .role("button")
-        .label(words.clone())
+        .label(spoken)
         .w_full()
         .h(height)
         .pl(pl)
@@ -235,8 +237,8 @@ fn flyout_row(a: &mut NodeArgs) -> Result<El, String> {
     if a.flag("alert") {
         r = r.child(el().w(6.0).h(16.0).center().child(el().size(6.0, 6.0).radius(3.0).fill(crate::widgets::status_ink(&pal, "failed"))));
     }
-    if let Some(detail) = a.string("detail").filter(|d| !d.is_empty()) {
-        r = r.child(text(detail.to_owned()).font(TextStyle::new(12.0, 440.0).lh(16.0).features("\"tnum\"")).color(pal.faint).single_line());
+    if let Some(detail) = detail {
+        r = r.child(text(detail).font(TextStyle::new(12.0, 440.0).lh(16.0).features("\"tnum\"")).color(pal.faint).single_line());
     }
     r = if menu_style {
         r.child(rune::icon(&MENU_SUB_TRIANGLE, 16.0).color(pal.faint))

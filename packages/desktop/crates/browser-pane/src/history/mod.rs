@@ -18,6 +18,8 @@ pub mod page;
 #[cfg_attr(not(feature = "engine"), allow(dead_code))]
 pub mod search;
 #[cfg(feature = "engine")]
+mod sql;
+#[cfg(feature = "engine")]
 pub mod store;
 #[cfg(feature = "engine")]
 mod wal;

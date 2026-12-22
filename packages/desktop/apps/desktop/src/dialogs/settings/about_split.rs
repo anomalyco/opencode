@@ -14,10 +14,15 @@
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
+#[cfg(target_arch = "wasm32")]
+#[path = "providers_split.rs"]
+mod providers_split;
+
 #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
 #[inline]
 pub(super) fn install_eager() {
     opencode_feature_settings::pages::about::split_bridge::install_for::<crate::App>();
+    providers_split::install_eager();
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -165,13 +170,13 @@ mod imp {
         SPEC.poll(s, tx)
     }
 
-    /// Wires the `jobs.poll`-backed `App::deliverer()` waker before Frame 0 with no chunk fetch.
+    /// Wires the `jobs.poll`-backed `App::deliverer()` wakers before Frame 0 with no chunk fetch.
     pub(in super::super) fn setup_waker(s: &mut App, waker: Waker) {
-        SPEC.setup_waker(s, waker);
+        SPEC.setup_waker(s, waker.clone());
+        super::providers_split::setup_waker(s, waker);
     }
 
-    /// Cancels any unsettled load once the user leaves About and drives queued requests while visible.
-    pub(in super::super) fn poll_if_pending(s: &mut App, tx: &mut Tx) -> bool {
+    fn poll_self_if_pending(s: &mut App, tx: &mut Tx) -> bool {
         if split_bridge::is_ready() || !split_bridge::has_pending_view() {
             return false;
         }
@@ -185,12 +190,18 @@ mod imp {
         false
     }
 
+    /// Cancels any unsettled load once the user leaves About or Providers and drives queued
+    /// requests while visible.
+    pub(in super::super) fn poll_if_pending(s: &mut App, tx: &mut Tx) -> bool {
+        poll_self_if_pending(s, tx) | super::providers_split::poll_if_pending(s, tx)
+    }
+
     /// Cancels any unsettled load when Settings closes so the next visit starts with a fresh deadline.
     pub(in super::super) fn on_settings_closed(s: &mut App) {
-        if split_bridge::is_ready() || !split_bridge::has_pending_view() {
-            return;
+        if !split_bridge::is_ready() && split_bridge::has_pending_view() {
+            cancel_if_unsettled(s, None);
         }
-        cancel_if_unsettled(s, None);
+        super::providers_split::on_settings_closed(s);
     }
 
     /// Discards pending requests and resets unsettled driver state on window close.
@@ -199,5 +210,6 @@ mod imp {
         if split_bridge::take_driver_reset() {
             reset_unsettled_driver(s);
         }
+        super::providers_split::on_close(s);
     }
 }

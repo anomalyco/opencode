@@ -62,6 +62,10 @@ pub(super) fn launch_env() -> LaunchEnv {
         storage_flush_close_confirmed: || {
             crate::storage::flush_confirmed(opencode_storage::FlushReason::Close)
         },
+        #[cfg(not(target_arch = "wasm32"))]
+        eager_fonts: crate::fonts,
+        #[cfg(not(target_arch = "wasm32"))]
+        lazy_pua_fonts: crate::lazy_pua_fonts,
         #[cfg(target_os = "linux")]
         saved_appearance_dark: || crate::windows::store::load_appearance().and_then(|a| a.dark),
     }
@@ -419,7 +423,7 @@ impl AppearanceHost for App {
         let (was_screen_reader, ring) = match origin {
             BackgroundFocusOrigin::Hint => (false, tx.by_keys() || tx.focus_visible()),
             BackgroundFocusOrigin::Timeline { was_screen_reader, ring } => {
-                (was_screen_reader || tx.system_screen_reader(), ring)
+                (was_screen_reader || crate::speech::system_screen_reader_active(self, tx), ring)
             }
         };
         let assistive = <App as session_view::TimelineHost>::assistive(self);

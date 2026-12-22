@@ -18,7 +18,7 @@ use crate::presets::details;
 use crate::presets::reorder::{self, Placement, ROW_H};
 use crate::presets::state::{Row, RowKind};
 use crate::presets::{
-    Offer, STAR, STAR_FILLED, Speed, bolts_of, dated_offer_label, short_offer_label,
+    Offer, STAR, STAR_FILLED, Speed, bolts_of, dated_offer_label, short_offer_label, speed_name,
 };
 use crate::{PickerHost, Pickers};
 
@@ -34,6 +34,8 @@ pub(super) struct PresetRowData<'a> {
     pub(super) drag: Option<(usize, Placement)>,
     pub(super) offered: &'a [Speed],
     pub(super) offer: Option<&'a Offer>,
+    pub(super) pos: usize,
+    pub(super) total: usize,
 }
 
 #[inline(never)]
@@ -70,6 +72,8 @@ fn preset_row_hash(
         opencode_ui::style::hover_none(),
         d.is_active,
         d.is_cur,
+        d.pos,
+        d.total,
     )
         .hash(&mut h);
     d.drag
@@ -249,8 +253,25 @@ fn preset_row_inner(
             )
             .children(d.number.is_none().then_some(handle));
     }
+    let mut row_label = offer_name(&d.r.model.name, d.offer).to_owned();
+    if let Some(variant) = d.r.preset.variant.as_deref() {
+        crate::view::push_label_part(&mut row_label, &effort_label(variant));
+    }
+    if let Some(sp) = d.r.preset.speed.as_deref() {
+        crate::view::push_label_part(&mut row_label, &speed_name(Some(sp)));
+    }
+    if let Some(provider) = d.provider {
+        row_label.push_str(", ");
+        row_label.push_str(provider);
+    }
+    if let Some(offer) = d.offer {
+        row_label.push_str(", ");
+        row_label.push_str(&short_offer_label(offer));
+    }
     (hooks.wire_row)(
         line.role("option")
+            .label(row_label)
+            .position_in_set(d.pos, d.total)
             .description(format!("{fav_label} ({})", keys_label(&[mod_label(), "F"])))
             .hover_group()
             .checked(d.is_cur)

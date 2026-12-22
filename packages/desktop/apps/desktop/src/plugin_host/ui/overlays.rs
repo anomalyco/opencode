@@ -222,7 +222,7 @@ pub(in crate::plugin_host) fn popover_view_impl(app: &App, p: &Pal) -> Vec<El> {
         data.clone()
     };
     let content = render(app, p, i, &["popover:", id.as_str()].concat(), &f, map([("data", data)]));
-    let mut content = col().key(["plugin-popover-", key].concat()).on_press(|_: &mut App| {}).child(content);
+    let mut content = col().key(["plugin-popover-", key].concat()).on_background_press(|_: &mut App| {}).child(content);
     if key == "browser.site" {
         content = content.motion(rune::Spring::NONE).instant_changes();
     }
@@ -287,7 +287,7 @@ fn flyout_view(app: &App, p: &Pal, i: usize, flyout: &Flyout) -> Option<El> {
             requests::step_flyout(s, None, FlyoutEvent::Settled, tx);
         })
         .child(content);
-    Some(col().key(["plugin-flyout-", key].concat()).anchored(list.row.clone(), list.side, rune::Align::Start, 6.0).on_press(|_: &mut App| {}).child(body))
+    Some(col().key(["plugin-flyout-", key].concat()).anchored(list.row.clone(), list.side, rune::Align::Start, 6.0).on_background_press(|_: &mut App| {}).child(body))
 }
 
 /// The open plugin dialog's card sized for `win`, without its modal scrim or focus trap (for

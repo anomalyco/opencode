@@ -443,7 +443,7 @@ pub fn server_cover(app: &App, p: &Pal, key: &str, rec: &crate::plugin_host::Ser
             crate::plugin_host::dormant::want_now(app, plugin);
             // Keep the tab covered with the same base fill while the dormant window VM wakes on
             // the next available host turn, preventing a flash of the disconnected tab underneath.
-            return Some(with_prefixed_key("plugin-server-cover-", key, |k| col().key(k)).fill(p.bg_base).on_press(|_: &mut App| {}));
+            return Some(with_prefixed_key("plugin-server-cover-", key, |k| col().key(k)).fill(p.bg_base).on_background_press(|_: &mut App| {}));
         }
         return None;
     };
@@ -463,7 +463,7 @@ pub fn server_cover(app: &App, p: &Pal, key: &str, rec: &crate::plugin_host::Ser
         })
     });
     // Sized by the edges `view` pins it to (the main area under the titlebar), not the window's.
-    Some(with_prefixed_key("plugin-server-cover-", key, |k| col().key(k)).fill(p.bg_base).on_press(|_: &mut App| {}).child(body))
+    Some(with_prefixed_key("plugin-server-cover-", key, |k| col().key(k)).fill(p.bg_base).on_background_press(|_: &mut App| {}).child(body))
 }
 
 // ---- Settings ----------------------------------------------------------------------------------

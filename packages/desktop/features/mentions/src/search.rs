@@ -171,6 +171,47 @@ pub fn step(seq: &mut Seq, state: &mut Search, event: Event<'_>) -> Effects<Effe
     }
 }
 
+/// Like [`step`], also returning whether `state` changed without cloning `Search` (and its
+/// potentially large `Found::paths` vector) for an equality comparison.
+pub(crate) fn step_changed(seq: &mut Seq, state: &mut Search, event: Event<'_>) -> (bool, Effects<Effect>) {
+    let changed = will_change(state, &event);
+    (changed, step(seq, state, event))
+}
+
+fn will_change(state: &Search, event: &Event<'_>) -> bool {
+    match event {
+        Event::Changed { query, root, sessions: sessions_live, .. } => !matches!(
+            state,
+            Search::Active { query: was, root: was_root, sessions, .. }
+                if was.as_str() == *query
+                    && was_root == root
+                    && !matches!(sessions, Sessions::Disabled) == *sessions_live
+        ),
+        Event::Closed => !matches!(state, Search::Closed),
+        Event::Due { now } => match state {
+            Search::Closed => false,
+            Search::Active { files, sessions, .. } => {
+                let late = |due: f64| *now + 1e-9 >= due;
+                matches!(sessions, Sessions::Loading { due, .. } if late(*due))
+                    || matches!(files, Files::Debouncing { due, .. } | Files::Loading { due, .. } if late(*due))
+            }
+        },
+        Event::Files { attempt, .. } => {
+            matches!(state, Search::Active { files: Files::Loading { attempt: a, .. }, .. } if a == attempt)
+        }
+        Event::Sessions { attempt } => {
+            matches!(state, Search::Active { sessions: Sessions::Loading { attempt: a, .. }, .. } if a == attempt)
+        }
+        Event::Cancelled { files: drop_files, sessions: drop_sessions } => match state {
+            Search::Closed => false,
+            Search::Active { files, sessions, .. } => {
+                (*drop_files && !matches!(files, Files::Idle))
+                    || (*drop_sessions && !matches!(sessions, Sessions::Disabled))
+            }
+        },
+    }
+}
+
 fn changed(seq: &mut Seq, state: &mut Search, input: Changed<'_>) -> Effects<Effect> {
     let Changed { query, root, files: files_live, sessions: sessions_live, literal, now } = input;
     let (files, sessions) = match std::mem::take(state) {
@@ -379,4 +420,26 @@ pub fn step_catalog(seq: &mut Seq, state: &mut Catalog, event: CatalogEvent<'_>)
             None
         }
     }
+}
+
+/// Returns `true` on `wasm32` when a live bare-`@` open lacks a cached (`Read`/`Reading`) catalog
+/// for `(server, directory)` or lacks an active/settled empty-word session search for that scope,
+/// so `mentions_search` loads to discover uncached agents, skills, references, and root sessions.
+#[cfg(target_arch = "wasm32")]
+pub fn needs_empty_discovery(
+    mentions: &crate::Mentions,
+    server: &opencode_kit::servers::ServerKey,
+    directory: &str,
+    same_peer: impl Fn(&opencode_kit::servers::ServerKey, &opencode_kit::servers::ServerKey) -> bool,
+) -> bool {
+    let catalog_cached = mentions.by_server.iter().any(|(k, entry)| {
+        same_peer(k, server)
+            && matches!(&entry.catalog, Catalog::Reading { directory: d, .. } | Catalog::Read { directory: d } if d == directory)
+    });
+    if !catalog_cached {
+        return true;
+    }
+    let scope_ok = mentions.search_server.as_ref().is_some_and(|k| same_peer(k, server))
+        && mentions.search_directory.as_deref() == Some(directory);
+    !(scope_ok && matches!(&mentions.search, Search::Active { sessions: Sessions::Loading { word, .. } | Sessions::Settled { word }, .. } if word.is_empty()))
 }

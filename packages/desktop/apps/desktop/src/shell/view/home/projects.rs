@@ -31,7 +31,7 @@ pub(super) fn column(s: &App, p: &Pal, selected: Option<&model::Project>, wide: 
     let failed = s.kernel.slots.get(&crate::projects::HOME_STATE).servers.iter().any(|v| v.key == *server && v.failed());
     // `h-7 pl-1.5 pr-3`: Projects in muted 530, and, with one server, the large ghost-muted
     // folder-add button (disabled while it's down).
-    let mut header = row().key("home-projects-header").w_full().h(28.0).pl(6.0).pr(12.0).center_y().child(text(t!("home.projects")).font(HOME_MED).color(p.muted)).child(spacer());
+    let mut header = row().key("home-projects-header").w_full().h(28.0).pl(6.0).pr(12.0).center_y().child(text(t!("home.projects")).role("heading").level(2).font(HOME_MED).color(p.muted)).child(spacer());
     if s.kernel.slots.get(&crate::projects::HOME_STATE).servers.len() <= 1 {
         let add = el().key("home-add-project").role("button").label_static(t!("home.project.add")).help(t!("home.project.add")).size(28.0, 28.0).radius(6.0).focus_inset(p).center();
         let add = if failed { add.opacity(0.5).disabled(true).hit().cursor(rune::Cursor::NotAllowed) } else { add.hover(p.hover).press(p.pressed).on_press(|s: &mut App, tx: &mut Tx| add_project(s, tx)) };
@@ -185,10 +185,10 @@ fn project_row_inner(s: &App, p: &Pal, server: &ServerKey, proj: &model::Project
                 .center_y()
                 .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, surface.alpha(0.0)), (8.0 / actions_w, surface), (1.0, surface)])
                 .child(
-                    icon_button(p, &menu, t!("common.moreOptions"), &ic::OUTLINE_DOTS, menu_open)
+                    icon_button(p, &menu, &format!("{}: {}", t!("common.moreOptions"), proj.name), &ic::OUTLINE_DOTS, Some(menu_open))
                         .menu_button(menu, move |s: &mut App, tx: &mut Tx| open_menu(s, &menu_server, &menu_id, &menu_dir, tx)),
                 )
-                .child(icon_button(p, &format!("hp-new-{new_server}-{}-{}", proj.id, proj.directory), t!("command.session.new"), &ic::EDIT, false).on_press(move |s: &mut App, tx: &mut Tx| {
+                .child(icon_button(p, &format!("hp-new-{new_server}-{}-{}", proj.id, proj.directory), &format!("{}: {}", t!("command.session.new"), proj.name), &ic::EDIT, None).on_press(move |s: &mut App, tx: &mut Tx| {
                     crate::servers::runtime::switch(s, &new_server);
                     s.new_session_in(&new_dir, tx);
                 }));
@@ -242,17 +242,18 @@ fn project_row_inner(s: &App, p: &Pal, server: &ServerKey, proj: &model::Project
 
 /// A small ghost-muted IconButton: 20 pt, `rounded-[4px]`, the 16 pt icon in icon-muted, the
 /// overlay hovered and the pressed overlay (with icon-base) pressed or while its menu is open.
-pub(crate) fn icon_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon, expanded: bool) -> El {
-    let b = el()
+pub(crate) fn icon_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon, expanded: Option<bool>) -> El {
+    let open = expanded == Some(true);
+    let mut b = el()
         .key(key.to_owned())
         .role("button")
         .label(label)
-        .expanded(expanded)
         .size(20.0, 20.0)
         .radius(4.0)
         .center()
-        .child(icon(glyph, 16.0).color(if expanded { p.icon } else { p.icon_muted }));
-    if expanded { b.fill(p.pressed) } else { b.hover(p.hover).press(p.pressed) }
+        .child(icon(glyph, 16.0).color(if open { p.icon } else { p.icon_muted }));
+    if let Some(exp) = expanded { b = b.expanded(exp); }
+    if open { b.fill(p.pressed) } else { b.hover(p.hover).press(p.pressed) }
 }
 
 /// `ProjectMenuItems`: New session, Import session, Edit project, Reveal in File Explorer (a
@@ -262,15 +263,16 @@ fn open_menu(s: &mut App, server: &ServerKey, id: &str, dir: &str, tx: &mut Tx) 
     crate::servers::runtime::with_server(s, server, |s| open_project_menu_in(s, id, Some(dir), menu_key(server, id, dir), tx));
 }
 
+fn find_project<'a>(s: &'a App, id: &str, dir: Option<&str>) -> Option<&'a model::Project> {
+    dir.and_then(|d| {
+        let key = opencode_servers::home::same_directory_key(d);
+        s.projects.iter().find(|p| p.id == id && opencode_servers::home::same_directory_key(&p.directory) == key)
+    })
+    .or_else(|| s.project(id))
+}
+
 fn open_project_menu_in(s: &mut App, id: &str, dir: Option<&str>, anchor: String, tx: &mut Tx) {
-    let proj = dir
-        .and_then(|d| {
-            let key = opencode_servers::home::same_directory_key(d);
-            s.projects.iter().find(|p| p.id == id && opencode_servers::home::same_directory_key(&p.directory) == key)
-        })
-        .or_else(|| s.project(id))
-        .cloned();
-    let Some(proj) = proj else { return };
+    let Some(proj) = find_project(s, id, dir).cloned() else { return };
     let server = crate::servers::runtime::active(s).clone();
     let unread = project_unread(s, &proj).next().is_some();
     let local = matches!(&*s.source, crate::Source::Live { server, .. } if server.is_local());
@@ -290,14 +292,33 @@ fn open_project_menu_in(s: &mut App, id: &str, dir: Option<&str>, anchor: String
     }
     menu = menu.item(Item::new("clear", t!("sidebar.project.clearNotifications")).enabled(unread)).separator().item(Item::new("close", t!("common.close")));
     popup::open_drawn(s, menu, anchor, tx, move |s: &mut App, picked, tx| {
-        // A New session leaves Home for the project's server; the rest act on it from here.
+        // New session and Edit project target the project's server directly; the rest act on it
+        // from here.
+        if picked == Some("edit") {
+            let Some(dir) = crate::servers::runtime::with_server_no_snap(s, &server, |s| {
+                find_project(s, &proj.id, Some(&proj.directory)).map(|p| p.directory.clone())
+            })
+            .flatten() else {
+                return;
+            };
+            if server != *crate::servers::runtime::active(s) {
+                crate::servers::runtime::switch(s, &server);
+            }
+            tx.instant();
+            crate::settings::open_settings_on_server(
+                s,
+                server,
+                crate::settings::pages::Page::Project(dir, crate::settings::pages::project::Tab::General),
+                tx,
+            );
+            return;
+        }
         if picked == Some("new-session") {
             crate::servers::runtime::switch(s, &server);
         }
         crate::servers::runtime::with_server(s, &server, |s| match picked {
             Some("new-session") => s.new_session_in(&proj.directory, tx),
             Some("import") => s.import_session(&proj.directory, tx),
-            Some("edit") => s.edit_project(&proj.directory, tx),
             Some("history") => super::browse::history(s, &server, &proj, tx),
             Some("reveal") => super::super::location_card::reveal_project(s, &proj),
             Some("clear") => s.clear_project_notifications(&proj, tx),

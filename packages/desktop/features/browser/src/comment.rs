@@ -463,7 +463,7 @@ fn overlay_card<H: 'static>(
     col()
         .key(key).paint_contained_self().w(width).radius(radius).fill(p.layer1)
         .elevate(elevation).clip_soft(0.0).transition(Transition::none()).motion(Spring::NONE)
-        .preserve_focus_on_press(true).on_press(|_: &mut H| {}).child(body)
+        .preserve_focus_on_press(true).on_background_press(|_: &mut H| {}).child(body)
 }
 
 fn overlay_backdrop<H: BrowserSurfaceHost + 'static>(key: &'static str, spotlight: Option<El>, card: El) -> El {

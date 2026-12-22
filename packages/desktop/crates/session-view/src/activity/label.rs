@@ -4,7 +4,7 @@
 //! never count: each is a row of its own (anomalyco/opencode#64017). Every count comes from the
 //! steps' parts, never from the rows drawn (`timeline/facts.ts`' `summarize`, #65012).
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::{HashMap, HashSet};
 
 use super::events::{self, Event, Kind, Verb};
 use super::rules::{self, Layout, Mode};
@@ -107,42 +107,91 @@ pub fn step_event(st: &Step) -> Option<Event> {
 /// that started it counts once, as how it ended.
 ///
 /// Each step's event is built once, and the launch and report indexes borrow their ids from
-/// those events, so no lookup allocates a key. Shell and session ids come from the app's own
-/// server, so `FxHash` is safe here.
+/// those events, so no lookup allocates a key. Groups with no events return `Vec::new()` with zero
+/// heap allocations, and single-source groups (only tool events or only notices) return directly
+/// without allocating match indexes.
 pub fn work_events(steps: &[Step]) -> Vec<Event> {
     /// What becomes of a step's event once launches and reports are matched.
     enum Fate { Drop, Keep, Ended { verb: Verb, failed: bool, shell_result: Option<std::sync::Arc<opencode_kit::model::ShellFinished>> } }
-    let evs: Vec<Option<Event>> = steps.iter().map(step_event).collect();
-    let fates: Vec<Fate> = {
-        let launched: FxHashSet<(Kind, &str)> =
-            steps.iter().zip(&evs).filter(|(st, _)| st.tool_ref().is_some()).filter_map(|(_, e)| events::work_key(e.as_ref()?)).collect();
-        // Like the `collect` into a map it replaces: a later report of the same work wins.
-        let notices = steps.iter().zip(&evs).filter(|(st, _)| matches!(st, Step::Notice(_))).filter_map(|(_, e)| e.as_ref());
-        let reports: FxHashMap<(Kind, &str), &Event> = notices.filter_map(|e| events::work_key(e).map(|key| (key, e))).collect();
-        steps
+    /// Which event sources have been pushed into `out`; tracks per-item origin only once both appear.
+    enum Seen { None, Tools, Notices, Mixed(Vec<bool>) }
+    let mut out = Vec::new();
+    let mut seen = Seen::None;
+    for st in steps {
+        let Some(ev) = step_event(st) else { continue };
+        let notice = matches!(st, Step::Notice(_));
+        if !notice && st.tool_ref().is_none() {
+            continue;
+        }
+        seen = match (seen, notice) {
+            (Seen::None | Seen::Tools, false) => Seen::Tools,
+            (Seen::None | Seen::Notices, true) => Seen::Notices,
+            (Seen::Tools, true) | (Seen::Notices, false) => {
+                let mut flags = Vec::with_capacity(out.len() + 1);
+                flags.resize(out.len(), !notice);
+                flags.push(notice);
+                Seen::Mixed(flags)
+            }
+            (Seen::Mixed(mut flags), n) => {
+                flags.push(n);
+                Seen::Mixed(flags)
+            }
+        };
+        out.push(ev);
+    }
+    let Seen::Mixed(is_notice) = seen else { return out };
+    let fates: Option<Vec<Fate>> = 'match_events: {
+        let launched: HashSet<(Kind, &str)> = out
             .iter()
-            .zip(&evs)
-            .map(|(st, e)| match (st, e) {
-                (_, None) => Fate::Drop,
-                (Step::Notice(_), Some(e)) => {
-                    if events::work_key(e).is_none_or(|key| !launched.contains(&key)) { Fate::Keep } else { Fate::Drop }
-                }
-                (st, Some(e)) if st.tool_ref().is_some() => match events::work_key(e).and_then(|key| reports.get(&key)) {
-                    Some(o) if e.verb == Verb::Started => Fate::Ended { verb: o.verb, failed: o.failed, shell_result: o.shell_result.clone() },
-                    _ => Fate::Keep,
-                },
-                _ => Fate::Drop,
-            })
-            .collect()
+            .zip(&is_notice)
+            .filter(|&(_, &notice)| !notice)
+            .filter_map(|(e, _)| events::work_key(e))
+            .collect();
+        if launched.is_empty() {
+            break 'match_events None;
+        }
+        // Like the `collect` into a map it replaces: a later report of the same work wins.
+        let reports: HashMap<(Kind, &str), &Event> = out
+            .iter()
+            .zip(&is_notice)
+            .filter(|&(_, &notice)| notice)
+            .filter_map(|(e, _)| events::work_key(e).map(|key| (key, e)))
+            .collect();
+        if reports.is_empty() {
+            break 'match_events None;
+        }
+        Some(
+            out.iter()
+                .zip(&is_notice)
+                .map(|(e, &notice)| {
+                    if notice {
+                        if events::work_key(e).is_none_or(|key| !launched.contains(&key)) { Fate::Keep } else { Fate::Drop }
+                    } else {
+                        match events::work_key(e).and_then(|key| reports.get(&key)) {
+                            Some(o) if e.verb == Verb::Started => Fate::Ended { verb: o.verb, failed: o.failed, shell_result: o.shell_result.clone() },
+                            _ => Fate::Keep,
+                        }
+                    }
+                })
+                .collect(),
+        )
     };
-    evs.into_iter()
-        .zip(fates)
-        .filter_map(|(e, fate)| match fate {
-            Fate::Drop => None,
-            Fate::Keep => e,
-            Fate::Ended { verb, failed, shell_result } => e.map(|e| Event { verb, failed, running: false, shell_result: shell_result.or(e.shell_result), ..e }),
-        })
-        .collect()
+    let Some(fates) = fates else { return out };
+    let mut fates = fates.into_iter();
+    out.retain_mut(|e| match fates.next() {
+        Some(Fate::Keep) => true,
+        Some(Fate::Ended { verb, failed, shell_result }) => {
+            e.verb = verb;
+            e.failed = failed;
+            e.running = false;
+            if let Some(sr) = shell_result {
+                e.shell_result = Some(sr);
+            }
+            true
+        }
+        Some(Fate::Drop) | None => false,
+    });
+    out
 }
 
 /// The most consequential work names a group: changing files over running commands, and both
@@ -154,12 +203,12 @@ const PRIORITY: [Mode; 4] = [Mode::Edit, Mode::Run, Mode::Tool, Mode::Explore];
 #[derive(Default)]
 struct Counts<'s> {
     files: Vec<&'s str>,
-    seen_files: FxHashSet<&'s str>,
-    reads: FxHashSet<&'s str>,
+    seen_files: HashSet<&'s str>,
+    reads: HashSet<&'s str>,
     direct_namespaces: Vec<&'s str>,
-    seen_namespaces: FxHashSet<&'s str>,
+    seen_namespaces: HashSet<&'s str>,
     used: Vec<&'s str>,
-    seen_used: FxHashSet<&'s str>,
+    seen_used: HashSet<&'s str>,
     searches: u32,
     web_searches: u32,
     pages: u32,

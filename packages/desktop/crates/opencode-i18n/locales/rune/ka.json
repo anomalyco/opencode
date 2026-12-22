@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 გადადის შემდეგ პანელზე. Ctrl+F6 ტერმინალს F6-ს უგზავნის.",
   "rune.a11y.terminal.output": "{{count}} ხაზი. ბოლო: {{last}}",
   "rune.a11y.turn": "მოთხოვნა {{turn}} / {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "მოთხოვნა ბოლოდან {{back}}: {{text}}",
+  "rune.a11y.turnFromEnd": "მოთხოვნა {{turn}} / {{turns}} ჩატვირთული: {{text}}",
   "rune.a11y.working": "მუშაობს",
   "rune.attach.failed": "ფაილის მიმაგრება ვერ მოხერხდა",
   "rune.attach.folder": "{{name}} საქაღალდეა. მიმაგრება მხოლოდ ფაილების შეიძლება.",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "ჩვენება",
   "rune.rename.auto": "ავტომატური",
   "rune.sections.addTo": "სექციაში დამატება",
-  "rune.sidebar.unsentDraft": "გაუგზავნელი მონახაზი"
+  "rune.sidebar.unsentDraft": "გაუგზავნელი მონახაზი",
+  "rune.settings.appearance.row.screenReader.title": "ეკრანის წამკითხველი",
+  "rune.settings.appearance.row.screenReader.description": "ჩატის სტატუსის გამოცხადება და ეკრანის წამკითხველის მხარდაჭერის ჩართვა, ან ავტომატური ამოცნობა"
 }

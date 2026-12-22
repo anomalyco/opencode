@@ -1,5 +1,5 @@
 import { gzipSync } from "node:zlib"
-import { describe, expect, setSystemTime, test } from "bun:test"
+import { describe, expect, setSystemTime, spyOn, test } from "bun:test"
 import { gen, property } from "@anomaly/tear/pbt"
 import { propTest } from "@anomaly/tear/pbt/bun"
 import { Money } from "@opencode/schema/money"
@@ -17,6 +17,7 @@ import { Model } from "@opencode/core/model"
 import { bodyDigest, ModelsDev } from "@opencode/core/models-dev"
 import { compileModelsSnapshot } from "../script/models-snapshot"
 import { Provider } from "@opencode/core/provider"
+import { Variant } from "@opencode/core/variant"
 import { AbsolutePath } from "@opencode/core/schema"
 import { SessionUsage } from "@opencode/core/session/usage"
 import { location } from "./fixture/location"
@@ -585,6 +586,16 @@ describe("ModelsDev Service", () => {
         package: "@opencode/ai/providers/openai-compatible/images",
         settings: { baseURL: "https://api.acme.test/v1" },
       })
+    }),
+  )
+
+  it.effect("builds variants once for providers without speeds", () =>
+    Effect.gen(function* () {
+      using resolve = spyOn(Variant, "resolve")
+      const { snapshots } = yield* ModelsDev.decodeSnapshotForCompile(JSON.stringify(fixture))
+      expect(resolve).toHaveBeenCalledTimes(1)
+      expect(snapshots).toEqual(fixtureSnapshot)
+      expect(ModelsDev.view(snapshots, true)).toEqual(fixtureSnapshot)
     }),
   )
 
@@ -2019,6 +2030,12 @@ describe("ModelsDev Service", () => {
         expect((yield* Ref.get(state)).calls).toHaveLength(1)
         expect(yield* svc.get()).toEqual(fixtureSnapshot)
 
+        const previous = new Map(cache.values)
+        yield* Ref.update(state, (s) => ({ ...s, body: JSON.stringify({ error: "unavailable" }) }))
+        yield* svc.refresh(false)
+        expect(yield* svc.get()).toEqual(fixtureSnapshot)
+        expect(cache.values).toEqual(previous)
+
         cache.values.set(metaKey, { updatedAt: 0, version: "unknown", etag: 'W/"orphan"' })
         yield* Ref.update(state, (s) => ({ ...s, calls: [], body: JSON.stringify(fixture2) }))
         yield* svc.refresh(false)
@@ -2027,6 +2044,36 @@ describe("ModelsDev Service", () => {
       }).pipe(Effect.provide(buildLayer(state, cache)))
     }),
   )
+
+  it.effect("discards empty cached snapshots and does not cache an unusable response", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      writeCache(cache, { error: "unavailable" }, 0)
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify({ error: "unavailable" }) })
+      const models = yield* ModelsDev.Service.use((svc) => svc.get()).pipe(
+        Effect.provide(buildLayer(state, cache, { fetch: true, snapshot: false })),
+      )
+      expect(models).toEqual([])
+      expect((yield* Ref.get(state)).calls.length).toBeGreaterThan(0)
+      expect(cache.values.size).toBe(0)
+    }),
+  )
+
+  it.effect("refresh accepts a provider whose only model is deprecated", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      const body = JSON.stringify({
+        acme: { ...fixture.acme, models: { old: sourceModel("old", { status: "deprecated" }) } },
+      })
+      const state = yield* Ref.make<MockState>({ ...initialState, body })
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        yield* svc.refresh(true)
+        expect((yield* svc.get()).map((provider) => provider.info.id)).toEqual([Provider.ID.make("acme")])
+      }).pipe(Effect.provide(buildLayer(state, cache)))
+    }),
+  )
+
   it.live("caches gzipped compiled snapshot under v8 and evicts ID-only subscription catalogs", () =>
     Effect.gen(function* () {
       const repeated = {

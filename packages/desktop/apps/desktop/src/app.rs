@@ -511,6 +511,10 @@ impl App {
             launch::saved_catalog::restore(self);
             launch::saved_gutters::restore(self);
         }
+        // And what its other servers last listed.
+        if deferred {
+            servers::runtime::list_saved(self);
+        }
         model_prefs::hydrate_or_defer_launch(self, deferred, is_settings, boot_previews_deferred);
         if let Route::Session { server: ref srv, ref id } = *self.route
             && !srv.is_sidecar()
@@ -647,7 +651,7 @@ impl App {
 
     fn active_unsynced(&self) -> bool { !self.live() || !self.stops.active_sync.synced() }
 
-    fn last_settled_for(&self, id: &str) -> Option<&Message> {
+    pub(crate) fn last_settled_for(&self, id: &str) -> Option<&Message> {
         Tracked::untracked(&self.transcripts).get(id).and_then(|t| self.last_settled_message(t))
     }
 

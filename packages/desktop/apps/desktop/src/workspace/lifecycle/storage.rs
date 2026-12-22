@@ -691,9 +691,14 @@ fn prepare_flush(reason: FlushReason, wait: bool) -> Option<Storage> {
 }
 
 /// Lands every queued write. `wait`: block until it's durable (close, quit, session end), else
-/// ask the writer and go on (a window hidden).
+/// ask the writer and go on (a window hidden, or an update restart whose `<db>-handoff` write
+/// waits for `close_with`).
 pub fn flush(reason: FlushReason, wait: bool) {
     let Some(storage) = prepare_flush(reason, wait) else { return };
+    if !wait && reason == FlushReason::UpdateRestart {
+        storage.flush_deferred_async(reason);
+        return;
+    }
     storage.flush(reason, if wait { Duration::from_secs(2) } else { Duration::ZERO });
 }
 

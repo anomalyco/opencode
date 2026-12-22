@@ -109,7 +109,7 @@ impl<H: FindHost + 'static> PreviewOps for H {
     }
 
     fn swallow_press(&self, el: El) -> El {
-        el.on_press(|_: &mut H| {})
+        el.on_background_press(|_: &mut H| {})
     }
 
     fn wire_wrap(&self, el: El) -> El {

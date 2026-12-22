@@ -59,7 +59,7 @@ impl crate::TerminalTab {
 }
 
 /// The selection's place in `snap`.
-fn place(snap: &TerminalSnapshot, cell_w: f32, cell_h: f32) -> Option<(QuoteSource, QuotePlace)> {
+pub(crate) fn place(snap: &TerminalSnapshot, cell_w: f32, cell_h: f32) -> Option<(QuoteSource, QuotePlace)> {
     let rows: Vec<(usize, u16, u16)> = snap.screen_rows.iter().enumerate()
         .filter_map(|(r, row)| {
             let mut selected = row.bg_spans.iter().filter(|s| s.selected);
@@ -102,19 +102,55 @@ pub(crate) fn origin_impl(snap: &TerminalSnapshot, source: QuoteSource, cell_h: 
     Some(el().key(ORIGIN_KEY).absolute(0.0, row as f32 * cell_h).size(1.0, 1.0).inert())
 }
 
+/// How [`take_selection`] updates `TerminalTab::quote_source` when consuming a selection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum QuoteSourceMode {
+    /// Context-menu quote: leave `quote_source` untouched.
+    Preserve,
+    /// Alt-click toolbar quote: clear `quote_source` without capturing an anchor.
+    Clear,
+    /// Toolbar quote: capture an anchor at `(cell_w, cell_h)` and store it in `quote_source`.
+    Capture(f32, f32),
+}
+
+pub(crate) fn take_selection(
+    host: &mut dyn TerminalSurfaceHost,
+    wk: &str,
+    tid: &str,
+    mode: QuoteSourceMode,
+) -> Option<(String, Option<QuotePlace>)> {
+    let t = ops::terminal_tab_mut(host, wk, tid)?;
+    let text = t.session.selected_text()?;
+    let placed = match mode {
+        QuoteSourceMode::Preserve => None,
+        QuoteSourceMode::Clear => {
+            t.quote_source.set(None);
+            None
+        }
+        QuoteSourceMode::Capture(cw, ch) => {
+            // The editor opens beside the rows the quote came from (`quote.tsx`'s anchor): read
+            // where they are before the selection goes.
+            let found = place(&t.session.snapshot(), cw, ch);
+            t.quote_source.set(found.as_ref().map(|(source, _)| *source));
+            found.map(|(_, place)| place)
+        }
+    };
+    t.session.select(SelectionOp::Clear);
+    Some((text, placed))
+}
+
 fn handle_quote_press(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str, cell: (f32, f32), tx: &mut Tx) {
     // The button's click opens the quote's comment editor; with Alt held it skips the comment,
     // as its tooltip says (`quote.tsx`: `skipComment: event.altKey`).
     let comment = !tx.mods().alt;
-    let (text, place) = {
-        let Some(t) = ops::terminal_tab_mut(host, ws_key, tab_id) else { return };
-        let Some(text) = t.session.selected_text() else { return };
-        // The editor opens beside the rows the quote came from (`quote.tsx`'s anchor): read
-        // where they are before the selection goes.
-        let place = comment.then(|| place(&t.session.snapshot(), cell.0, cell.1)).flatten();
-        t.quote_source.set(place.as_ref().map(|(source, _)| *source));
-        t.session.select(SelectionOp::Clear);
-        (text, place.map(|(_, place)| place))
+    let mode = if comment { QuoteSourceMode::Capture(cell.0, cell.1) } else { QuoteSourceMode::Clear };
+    #[cfg(target_arch = "wasm32")]
+    let Some((text, place)) = crate::split_bridge::core_ops::take_selection_quote(host, ws_key, tab_id, mode) else {
+        return;
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let Some((text, place)) = take_selection(host, ws_key, tab_id, mode) else {
+        return;
     };
     // A selection whose rows can't be read still opens its editor, at the composer.
     let place = comment.then(|| place.unwrap_or_else(|| QuotePlace { bounds: super::VIEWPORT_KEY, origin: ORIGIN_KEY, boxes: Vec::new(), single: true }));
@@ -122,6 +158,17 @@ fn handle_quote_press(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: 
 }
 
 /// Floating Quote button matching Desktop's `TerminalQuote` toolbar.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn render_bar_impl<H: 'static>(p: &Pal, ws_key: &str, tab_id: &str, cell: (f32, f32)) -> El {
+    let (wk, tid) = (ws_key.to_owned(), tab_id.to_owned());
+    let button = quote_button_shell(p).on_press(move |app: &mut H, tx: &mut Tx| {
+        crate::split_bridge::core_ops::with_host_mut(app, |h| handle_quote_press(h, &wk, &tid, cell, tx));
+    });
+    quote_toolbar_shell(p, button)
+}
+
+/// Floating Quote button matching Desktop's `TerminalQuote` toolbar.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn render_bar_impl<H: TerminalSurfaceHost + 'static>(p: &Pal, ws_key: &str, tab_id: &str, cell: (f32, f32)) -> El {
     let (wk, tid) = (ws_key.to_owned(), tab_id.to_owned());
     let button = quote_button_shell(p)

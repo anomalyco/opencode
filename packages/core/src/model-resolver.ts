@@ -24,6 +24,7 @@ import { Npm } from "@opencode/util/npm"
 import { isRecord } from "@opencode/util/record"
 import { Provider } from "./provider.js"
 import { acceptsLiteLLMToken, isLiteLLMProvider } from "./oauth/litellm.js"
+import { inheritedSettings, transcriptionEntrypoints } from "./model/inherit.js"
 import { ProviderPackages } from "./provider-packages.js"
 
 export class VariantUnavailableError extends Schema.TaggedError<VariantUnavailableError>()(
@@ -418,12 +419,6 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
 
 type MediaModel = ImageModel | VideoModel | DecisionModel | TranscriptionModel | SpeechModel
 
-// models.dev and Console name a transcription model's wire protocol instead of a provider package. The generic entrypoint
-// serves that protocol on any host at the model's base URL.
-const transcriptionEntrypoints: ReadonlyMap<string, string> = new Map([
-  ["@opencode/ai/protocols/openai-transcription", "@opencode/ai/providers/openai-compatible/transcriptions"],
-])
-
 /**
  * Builds an image, video, decision, transcription or speech model from its catalog package. The entrypoint
  * (`providers/<P>/images`) exports the same `model(modelID, settings)` as chat; a package that returns another kind of
@@ -608,7 +603,15 @@ export const layer = Layer.effect(
       const credential = connection ? yield* integrations.connection.resolve(connection) : undefined
       const selectedVariant = yield* withVariant(selected, variant)
       const headers = yield* authorized(identities.headers(selectedVariant.headers))
-      const settings = Provider.mergeOverlay(provider?.settings, Provider.modelSettings(selectedVariant.settings))
+      const defaults = inheritedSettings(provider, selectedVariant.package)
+      const settings = Provider.mergeOverlay(defaults, Provider.modelSettings(selectedVariant.settings))
+      // A foreign endpoint can still use the provider's AWS region in its URL.
+      if (
+        typeof provider?.settings?.region === "string" &&
+        typeof settings?.baseURL === "string" &&
+        settings.region === undefined
+      )
+        settings.baseURL = yield* prepareProviderURL(selectedVariant, settings.baseURL, provider.settings)
       const runtimeInfo: RuntimeInfo =
         named === undefined || token === undefined
           ? { ...selectedVariant, headers, settings }

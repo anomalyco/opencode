@@ -1,6 +1,7 @@
 //! Plain-function-pointer vtable and `#[rune::split("annotations")]` boundary payload for
-//! `opencode-feature-annotations`, plus the split-`wasm32` shadowing `Notes` wrapper that keeps
-//! `impl LineNotes<App>` for upstream `host::Notes` out of `workspace_code` and `main.wasm`.
+//! `opencode-feature-annotations::line_comments`, plus the split-`wasm32` shadowing `Notes`
+//! wrapper that keeps `impl LineNotes<App>` for upstream `host::Notes` out of `workspace_code`
+//! and `main.wasm`. Text-selection quote adapters live in `#[rune::split("composer_quote")]`.
 
 #![deny(unsafe_code)]
 
@@ -12,20 +13,18 @@ use std::rc::Rc;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use opencode_code_view::notes::{Handoff, LineNotes};
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-use opencode_feature_annotations::line_comments::Surface;
+use opencode_feature_annotations::line_comments::{HostCast, LineCommentsHost, Surface};
 use opencode_feature_annotations::line_comments::{self, Discarded, Range, Spot, machine, selection};
-use opencode_feature_annotations::quote::comment::{Anchor, Config, FieldEvent};
-use opencode_feature_annotations::quote::{self, SelectionUpdate, SendResult};
+use opencode_feature_annotations::quote::comment::{Config, FieldEvent};
 use opencode_kit::model::CommentOrigin;
 use opencode_kit::servers::ServerKey;
-use rune::{Cx, El, Mods, SelectionChange, TextMark, Tx, Waker};
+use rune::{Cx, El, Mods, Tx, Waker};
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use rune_kit::diff::Side;
-use serde_json::Value;
 use session_view::palette::Pal;
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-use super::{ANNOTATIONS_SPLIT, lazy, pending, ready_module};
+use super::{ANNOTATIONS_SPLIT, lazy, pending, ready_module, ui_split};
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use super::super::LINE_COMMENTS;
 use crate::App;
@@ -41,7 +40,6 @@ pub(crate) struct AddCommentArgs {
     pub(crate) origin: Option<CommentOrigin>,
 }
 
-type MarkdownSelectionFn = for<'a> fn(&mut App, &str, &str, &str, SelectionUpdate<'a>, &mut Tx);
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 type NotesTextSelectionFn = fn(&Notes, &mut App, &str, bool, Option<(&str, Range, bool)>, &mut Tx);
 
@@ -85,49 +83,51 @@ pub(crate) struct AnnotationsModule {
     pub(super) lc_selection_toolbar: fn(&App, &Pal, &mut Cx<App>) -> Option<El>,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     pub(super) notes: NotesVtable,
-    pub(crate) quote_chips: fn(&App, &Pal) -> Vec<El>,
-    pub(crate) quote_editor_modifiers: fn(&mut App, Mods, &mut Tx) -> bool,
-    pub(crate) quote_editor_view: fn(&App, &Pal, &mut Cx<App>) -> Option<El>,
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    pub(crate) quote_editor_open: fn(&mut App, u64, Option<Anchor>),
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    pub(crate) quote_editor_close: fn(&mut App, bool),
-    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-    pub(crate) quote_add: fn(&mut App, bool, &mut Tx),
-    pub(crate) quote_can_quote: fn(&App, &str) -> bool,
-    pub(crate) quote_can_quote_active_markdown: fn(&App) -> bool,
-    pub(crate) quote_dismiss: fn(&mut App, &mut Tx) -> bool,
-    pub(crate) quote_markdown_selection_changed: MarkdownSelectionFn,
-    pub(crate) quote_marks: fn(&App) -> Vec<TextMark>,
-    pub(crate) quote_poll: fn(&mut App, f64, &mut Tx) -> bool,
-    pub(crate) quote_active_markdown: fn(&mut App, &mut Tx) -> bool,
-    pub(crate) quote_selected: fn(&mut App, &str, &mut Tx),
-    pub(crate) quote_selected_from: fn(&mut App, &str, Value, bool, Option<Anchor>, &mut Tx),
-    pub(crate) quote_selected_in: fn(&App, &str) -> Option<String>,
-    pub(crate) quote_selection_changed: fn(&mut App, &SelectionChange, &mut Tx),
-    pub(crate) quote_send_result: fn(&mut App, &str, SendResult),
-    pub(crate) quote_toolbar: fn(&App, &Pal, &mut Cx<App>) -> Option<El>,
-    pub(crate) quote_typed: fn(&mut App, &mut Tx),
 }
 
 fn init_state_impl(s: &mut App, waker: Option<Waker>) {
+    #[cfg(target_arch = "wasm32")]
+    line_comments::install_default_cards_hooks();
     if let Some(w) = waker {
-        quote::setup(s, w.clone());
         line_comments::setup(s, w);
     }
 }
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 fn add_comment_impl(s: &mut App, a: AddCommentArgs, tx: &mut Tx) {
     line_comments::add_comment_with_id(s, &a.server, &a.sid, a.id, a.file, a.selection, a.comment, a.origin, tx);
 }
 
-fn markdown_selection_impl(s: &mut App, sid: &str, path: &str, scroll_key: &str, up: SelectionUpdate<'_>, tx: &mut Tx) {
-    quote::markdown_selection_changed(s, sid, path, scroll_key, up, tx);
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn add_comment_split_impl(s: &mut App, a: AddCommentArgs, tx: &mut Tx) {
+    let visible = ui_split::ready_module(s).is_none()
+        && <App as LineCommentsHost>::showing_surface(s, &a.server, &a.sid, &a.file).is_some();
+    line_comments::add_comment_with_id(s, &a.server, &a.sid, a.id, a.file, a.selection, a.comment, a.origin, tx);
+    if visible {
+        ui_split::request_load(s, false, false, Some(tx));
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn set_focused_split_impl(s: &mut App, srv: &ServerKey, sid: &str, id: Option<&str>, tx: &mut Tx) {
+    line_comments::set_focused_comment(s, srv, sid, id, tx);
+    if id.is_some() && ui_split::ready_module(s).is_none() {
+        let has_pending = s.kernel.slots.try_untracked(&LINE_COMMENTS).is_some_and(|lc| {
+            lc.session_matching(srv, sid, crate::servers::runtime::same_peer_key)
+                .is_some_and(|c| c.focus.target().is_some())
+        });
+        if has_pending {
+            ui_split::request_load(s, false, false, Some(tx));
+        }
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn notes_text_selection_impl(n: &Notes, s: &mut App, v: &str, drag: bool, sel: Option<(&str, Range, bool)>, tx: &mut Tx) {
-    LineNotes::text_selection(&n.inner, s, v, drag, sel, tx);
+    match ui_split::ready_module(s) {
+        Some(um) => (um.text_selection)(&n.inner, s, v, drag, sel, tx),
+        None => n.text_selection_unloaded(s, v, drag, sel, tx),
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -138,10 +138,35 @@ fn build_notes_vtable() -> NotesVtable {
         commented: |n, s, path, side, line| LineNotes::commented(&n.inner, s, path, side, line),
         commented_lines: |n, s, path| LineNotes::commented_lines(&n.inner, s, path),
         saved_version: |n, s, path| LineNotes::saved_comments_version(&n.inner, s, path),
-        annotations: |n, s, p, path, side, line| LineNotes::annotations(&n.inner, s, p, path, side, line),
-        has_annotations: |n, s, p, path, side, line| LineNotes::has_annotations(&n.inner, s, p, path, side, line),
-        handoff: |n, s, path, h, tx| LineNotes::handoff(&n.inner, s, path, h, tx),
-        plus: |n, s, path, side, line, tx| LineNotes::plus(&n.inner, s, path, side, line, tx),
+        annotations: |n, s, p, path, side, line| match ui_split::ready_module(s) {
+            Some(um) => (um.annotations)(s, p, &n.inner.spot_for(s, path), side, line, HostCast::<App>::of()),
+            None => {
+                if LineNotes::has_annotations(&n.inner, s, p, path, side, line) {
+                    let _slot = s.kernel.slots.get(&ANNOTATIONS_SPLIT);
+                    ui_split::maybe_schedule_background_load(s);
+                }
+                Vec::new()
+            }
+        },
+        has_annotations: |n, s, p, path, side, line| {
+            if !LineNotes::has_annotations(&n.inner, s, p, path, side, line) {
+                return false;
+            }
+            if ui_split::ready_module(s).is_some() {
+                return true;
+            }
+            let _slot = s.kernel.slots.get(&ANNOTATIONS_SPLIT);
+            ui_split::maybe_schedule_background_load(s);
+            false
+        },
+        handoff: |n, s, path, h, tx| match ui_split::ready_module(s) {
+            Some(um) => (um.handoff)(&n.inner, s, path, h, tx),
+            None => n.handoff_unloaded(s, path, h, tx),
+        },
+        plus: |n, s, path, side, line, tx| match ui_split::ready_module(s) {
+            Some(um) => (um.plus)(&n.inner, s, path, side, line, tx),
+            None => n.plus_unloaded(s, path, side, line, tx),
+        },
         plus_quiet: |n, s| LineNotes::plus_quiet(&n.inner, s),
         plus_quiet_on: |n, s, path| LineNotes::plus_quiet_on(&n.inner, s, path),
         pointer_moved: |n, s, tx| LineNotes::pointer_moved(&n.inner, s, tx),
@@ -149,6 +174,7 @@ fn build_notes_vtable() -> NotesVtable {
     }
 }
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(super) fn build_module() -> AnnotationsModule {
     AnnotationsModule {
         init_state: init_state_impl,
@@ -168,31 +194,75 @@ pub(super) fn build_module() -> AnnotationsModule {
         lc_poll_saved: |s| line_comments::poll_saved(s),
         lc_selection_dispatch: |s, ev, tx| selection::dispatch(s, ev, tx),
         lc_selection_toolbar: selection::toolbar::<App>,
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn build_module() -> AnnotationsModule {
+    AnnotationsModule {
+        init_state: init_state_impl,
+        lc_add_with_id: add_comment_split_impl,
+        lc_update_by_id: |s, srv, sid, id, c| line_comments::update_comment_by_id(s, srv, sid, id, c),
+        lc_set_focused: set_focused_split_impl,
+        lc_remove: |s, srv, sid, id| line_comments::remove_line_comment(s, srv, sid, id),
+        lc_clear: |s, srv, sid| line_comments::clear_line_comments(s, srv, sid),
+        lc_open_card: |s, key, tx| {
+            if ui_split::ready_module(s).is_some() {
+                line_comments::open_line_comment_card(s, key, tx);
+            } else {
+                tx.instant();
+                lazy::request_open(s, lazy::OpenKind::LineCommentCard { key }, Some(tx));
+            }
+        },
+        lc_remove_card: |s, key| {
+            line_comments::remove_line_comment_card(s, key);
+            lazy::cancel_card_if(s, key);
+        },
+        lc_restore_discarded: |s, d, tx| match ui_split::ready_module(s) {
+            Some(um) => (um.restore_discarded)(s, d, tx),
+            None if s.is_active_comment_server(d.server()) => {
+                lazy::request_open(s, lazy::OpenKind::RestoreDiscarded { discarded: Box::new(d) }, Some(tx));
+            }
+            None => {}
+        },
+        lc_event: |s, spot, ev, tx| match ui_split::ready_module(s) {
+            Some(um) => (um.line_comment)(s, spot, ev, tx),
+            None => {
+                if let machine::Event::CommentDeleted { id } = ev {
+                    if s.is_active_comment_server(&spot.server) {
+                        tx.instant();
+                        line_comments::remove_line_comment(s, &spot.server, &spot.session, &id);
+                    }
+                } else {
+                    pending::line_comment_unloaded(s, spot, ev, tx);
+                }
+            }
+        },
+        lc_field: |s, spot, ev, tx| ui_split::ready_module(s).is_some_and(|um| (um.line_comment_field)(s, spot, ev, tx)),
+        lc_config: |s, spot| match ui_split::ready_module(s) {
+            Some(um) => (um.line_comment_config)(s, spot),
+            None => Config {
+                alternate: Some(!opencode_feature_annotations::quote::QuoteHost::can_send_comment(s)),
+                submitting: false,
+                allow_empty: false,
+                blank: true,
+            },
+        },
+        lc_modifiers: |s, mods, tx| ui_split::ready_module(s).is_some_and(|um| (um.modifiers)(s, mods, tx)),
+        lc_poll: |s, tx| match ui_split::ready_module(s) {
+            Some(um) => (um.poll)(s, tx),
+            None => line_comments::expire_pending_focus(s, tx),
+        },
+        lc_poll_saved: |s| line_comments::poll_saved(s),
+        lc_selection_dispatch: |s, ev, tx| match ui_split::ready_module(s) {
+            Some(um) => (um.selection_dispatch)(s, ev, tx),
+            None => pending::selection_dispatch_unloaded(s, ev, tx),
+        },
+        lc_selection_toolbar: |s, p, cx| match ui_split::ready_module(s) {
+            Some(um) => (um.selection_toolbar)(s, p, cx, HostCast::<App>::of()),
+            None => { let _slot = s.kernel.slots.get(&ANNOTATIONS_SPLIT); None }
+        },
         notes: build_notes_vtable(),
-        quote_chips: quote::cards::chips::<App>,
-        quote_editor_modifiers: |s, mods, tx| quote::editor::modifiers(s, mods, tx),
-        quote_editor_view: quote::editor::view::<App>,
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        quote_editor_open: |s, key, anchor| quote::editor::open(s, key, anchor),
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        quote_editor_close: |s, focus| quote::editor::close(s, focus),
-        #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-        quote_add: |s, comment, tx| quote::add(s, comment, tx),
-        quote_can_quote: |s, selected| quote::can_quote(s, selected),
-        quote_can_quote_active_markdown: |s| quote::can_quote_active_markdown(s),
-        quote_dismiss: |s, tx| quote::dismiss(s, tx),
-        quote_markdown_selection_changed: markdown_selection_impl,
-        quote_marks: |s| quote::marks(s),
-        quote_poll: |s, now, tx| quote::poll(s, now, tx),
-        quote_active_markdown: |s, tx| quote::quote_active_markdown(s, tx),
-        quote_selected: |s, selected, tx| quote::quote_selected(s, selected, tx),
-        quote_selected_from: |s, selected, src, c, a, tx| quote::quote_selected_from(s, selected, src, c, a, tx),
-        quote_selected_in: |s, msg| quote::selected_in(s, msg),
-        quote_selection_changed: |s, change, tx| quote::selection_changed(s, change, tx),
-        quote_send_result: |s, id, res| quote::send_result(s, id, res),
-        quote_toolbar: quote::toolbar::<App>,
-        quote_typed: |s, tx| quote::typed(s, tx),
     }
 }
 
@@ -227,17 +297,37 @@ impl Notes {
             path: path.to_owned(),
         }
     }
-}
 
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-impl LineNotes<App> for Notes {
-    fn text_selection(&self, s: &mut App, viewer: &str, dragging: bool, selected: Option<(&str, Range, bool)>, tx: &mut Tx) {
-        if let Some(m) = ready_module(s) { (m.notes.text_selection)(self, s, viewer, dragging, selected, tx); return; }
+    fn text_selection_unloaded(&self, s: &mut App, viewer: &str, dragging: bool, selected: Option<(&str, Range, bool)>, tx: &mut Tx) {
         if !s.is_active_comment_server(&self.inner.server) { return; }
         let Some((path, range, backward)) = (!dragging).then_some(selected).flatten() else {
             pending::clear_pending_lc_selection(s); tx.live_only(); return;
         };
         pending::record_lc_selection(s, selection::Offer { viewer: viewer.to_owned(), spot: self.spot(path), range, backward }, tx);
+    }
+
+    fn handoff_unloaded(&self, s: &mut App, path: &str, h: Handoff, tx: &mut Tx) {
+        if !s.is_active_comment_server(&self.inner.server) { return; }
+        match h {
+            Handoff::Selected(None) | Handoff::Ended(None) => pending::clear_pending_lc_handoff(s),
+            Handoff::Selected(Some(_)) | Handoff::Ended(Some(_)) | Handoff::Unselected(_) => {
+                pending::record_lc_handoff(s, self.spot(path), h, tx);
+            }
+        }
+    }
+
+    fn plus_unloaded(&self, s: &mut App, path: &str, side: Option<Side>, line: u32, tx: &mut Tx) {
+        if !s.is_active_comment_server(&self.inner.server) { return; }
+        tx.instant();
+        lazy::request_open(s, lazy::OpenKind::LineCommentPlus { spot: Box::new(self.spot(path)), side, line }, Some(tx));
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+impl LineNotes<App> for Notes {
+    fn text_selection(&self, s: &mut App, viewer: &str, dragging: bool, selected: Option<(&str, Range, bool)>, tx: &mut Tx) {
+        if let Some(m) = ready_module(s) { (m.notes.text_selection)(self, s, viewer, dragging, selected, tx); }
+        else { self.text_selection_unloaded(s, viewer, dragging, selected, tx); }
     }
 
     fn version(&self, s: &App, path: &str) -> u64 {
@@ -287,21 +377,13 @@ impl LineNotes<App> for Notes {
     }
 
     fn handoff(&self, s: &mut App, path: &str, h: Handoff, tx: &mut Tx) {
-        if let Some(m) = ready_module(s) { (m.notes.handoff)(self, s, path, h, tx); return; }
-        if !s.is_active_comment_server(&self.inner.server) { return; }
-        match h {
-            Handoff::Selected(None) | Handoff::Ended(None) => pending::clear_pending_lc_handoff(s),
-            Handoff::Selected(Some(_)) | Handoff::Ended(Some(_)) | Handoff::Unselected(_) => {
-                pending::record_lc_handoff(s, self.spot(path), h, tx);
-            }
-        }
+        if let Some(m) = ready_module(s) { (m.notes.handoff)(self, s, path, h, tx); }
+        else { self.handoff_unloaded(s, path, h, tx); }
     }
 
     fn plus(&self, s: &mut App, path: &str, side: Option<Side>, line: u32, tx: &mut Tx) {
-        if let Some(m) = ready_module(s) { (m.notes.plus)(self, s, path, side, line, tx); return; }
-        if !s.is_active_comment_server(&self.inner.server) { return; }
-        tx.instant();
-        lazy::request_open(s, lazy::OpenKind::LineCommentPlus { spot: Box::new(self.spot(path)), side, line }, Some(tx));
+        if let Some(m) = ready_module(s) { (m.notes.plus)(self, s, path, side, line, tx); }
+        else { self.plus_unloaded(s, path, side, line, tx); }
     }
 
     fn plus_quiet(&self, s: &App) -> bool { ready_module(s).is_some_and(|m| (m.notes.plus_quiet)(self, s)) }

@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 flytir til næsta rútin. Ctrl+F6 sendir F6 til farstøðina.",
   "rune.a11y.terminal.output": "{{count}} reglur. Seinasta: {{last}}",
   "rune.a11y.turn": "Boð {{turn}} av {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Boð {{back}} frá endanum: {{text}}",
+  "rune.a11y.turnFromEnd": "Boð {{turn}} av {{turns}} innlisnum: {{text}}",
   "rune.a11y.working": "Arbeiða",
   "rune.attach.failed": "Ikki møguligt at viðfesta fílu",
   "rune.attach.folder": "{{name}} er ein mappa. Bert fílur kunnu viðfestast.",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Vís",
   "rune.rename.auto": "Sjálvvirkandi",
   "rune.sections.addTo": "Legg í part",
-  "rune.sidebar.unsentDraft": "Ósent uppskot"
+  "rune.sidebar.unsentDraft": "Ósent uppskot",
+  "rune.settings.appearance.row.screenReader.title": "Skíggjalesari",
+  "rune.settings.appearance.row.screenReader.description": "Boða frá kjattstøðu og virkja stuðul til skíggjalesara, ella finn sjálvvirkandi"
 }

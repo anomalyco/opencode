@@ -3,6 +3,8 @@
 //! `packages/desktop/src/renderer/onboarding/index.tsx`).
 
 #[cfg(not(target_arch = "wasm32"))]
+use std::cell::Cell;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -11,7 +13,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_kernel::Slot;
 use rune::Tx;
+#[cfg(not(target_arch = "wasm32"))]
+use rune::WakeKey;
 #[cfg(not(target_arch = "wasm32"))]
 use rune::machine::Effects;
 #[cfg(not(target_arch = "wasm32"))]
@@ -51,6 +57,42 @@ const COMPLETE_KEY: &str = "firstLaunchOnboardingComplete";
 /// Bounded cap for waiting on deferred/pending plugin server discovery so onboarding never stalls.
 #[cfg(not(target_arch = "wasm32"))]
 const PLUGIN_SOURCES_WAIT_CAP: Duration = Duration::from_millis(1_500);
+/// Unique even ASCII `WakeKey` (`b"onb_src0"`, LSB `0`) for the plugin-server discovery wait cap.
+#[cfg(not(target_arch = "wasm32"))]
+const ONBOARD_SOURCES_WAKE_KEY: WakeKey = WakeKey::new(0x6f6e_625f_7372_6330);
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SourcesWake {
+    #[default]
+    Unarmed,
+    /// Requested in `first_launch` (whose `launch::setup` caller may discard `Tx::default()`);
+    /// the next real `poll` confirms by arming the remaining cap or cancelling if settled.
+    MaybeArmed,
+    Armed,
+}
+
+/// Per-window armed state for [`ONBOARD_SOURCES_WAKE_KEY`] (lazy, untracked).
+#[cfg(not(target_arch = "wasm32"))]
+static SOURCES_WAKE_ARMED: Slot<Cell<SourcesWake>> = Slot::new_untracked_mut();
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cancel_sources_wake(s: &App, tx: &mut Tx) {
+    if let Some(slot) = s.kernel.slots.try_untracked(&SOURCES_WAKE_ARMED)
+        && slot.replace(SourcesWake::Unarmed) != SourcesWake::Unarmed
+    {
+        tx.cancel_wake(ONBOARD_SOURCES_WAKE_KEY);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn arm_sources_wake(s: &mut App, delay: Duration, tx: &mut Tx) {
+    if s.kernel.slots.try_untracked(&SOURCES_WAKE_ARMED).is_some_and(|slot| slot.get() == SourcesWake::Armed) {
+        return;
+    }
+    s.kernel.slots.get_or_default_untracked(&SOURCES_WAKE_ARMED).set(SourcesWake::Armed);
+    tx.wake_after_key(ONBOARD_SOURCES_WAKE_KEY, delay);
+}
 
 /// Whether a pending onboarding run is waiting for deferred/active plugin server discovery.
 #[cfg(not(target_arch = "wasm32"))]
@@ -260,12 +302,29 @@ fn drive_requested() -> bool {
 /// Shared launch eligibility for first-launch onboarding: persisting main window attached to the
 /// local sidecar, outside stories, Drive runs, disabled local server, and non-local `--server`.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn eligible_for_onboarding(s: &App) -> bool {
+fn window_eligible(s: &App) -> bool {
     s.persists()
         && !s.window.is_settings()
         && rune::Tracked::untracked(&s.fixture_run.stage).is_none()
         && !drive_requested()
         && !crate::servers::local_server_disabled()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cancel_if_ineligible(s: &App, tx: &mut Tx) {
+    let on_empty_home = *rune::Tracked::untracked(&s.route) == Route::Home
+        && rune::Tracked::untracked(&s.tabs).is_empty();
+    if !on_empty_home
+        || !window_eligible(s)
+        || !s.checkout.keys_untracked_ref().any(crate::servers::runtime::is_local_sidecar)
+    {
+        cancel_sources_wake(s, tx);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn eligible_for_onboarding(s: &App) -> bool {
+    window_eligible(s)
         && crate::servers::runtime::is_local_sidecar(crate::servers::runtime::active(s))
 }
 
@@ -320,17 +379,23 @@ fn plugin_server_discovery_pending(s: &App) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let State::Pending { wait: PendingWait::PluginSources { since }, .. } = current_state() else {
+        cancel_sources_wake(s, tx);
         return false;
     };
     if !eligible_for_onboarding(s) {
+        cancel_if_ineligible(s, tx);
         return false;
     }
-    let timed_out = Instant::now().saturating_duration_since(since) >= PLUGIN_SOURCES_WAIT_CAP;
-    if !plugin_server_discovery_pending(s) || timed_out {
+    let on_empty_home = *rune::Tracked::untracked(&s.route) == Route::Home
+        && rune::Tracked::untracked(&s.tabs).is_empty();
+    let elapsed = Instant::now().saturating_duration_since(since);
+    if !on_empty_home || !plugin_server_discovery_pending(s) || elapsed >= PLUGIN_SOURCES_WAIT_CAP {
+        cancel_sources_wake(s, tx);
         for _ in dispatch(Event::PluginSourcesReady) {}
         first_launch(s, tx);
         return true;
     }
+    arm_sources_wake(s, PLUGIN_SOURCES_WAIT_CAP.saturating_sub(elapsed), tx);
     false
 }
 
@@ -340,6 +405,7 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn first_launch(s: &mut App, tx: &mut Tx) {
     if !eligible_for_onboarding(s) {
+        cancel_if_ineligible(s, tx);
         crate::view::splash::reveal_now(s, tx);
         return;
     }
@@ -352,16 +418,19 @@ pub(crate) fn first_launch(s: &mut App, tx: &mut Tx) {
     }
     super::flush_pending_beta_tabs(s, tx);
     if crate::storage::seed_deferred() {
+        cancel_sources_wake(s, tx);
         crate::view::splash::reveal_now(s, tx);
         return;
     }
     if stored_complete() == Some(true) {
+        cancel_sources_wake(s, tx);
         for _ in dispatch(Event::SyncedComplete) {}
         crate::view::splash::reveal_now(s, tx);
         return;
     }
     ensure_initialized(!s.window.fresh);
     let State::Pending { wait, .. } = current_state() else {
+        cancel_sources_wake(s, tx);
         crate::view::splash::reveal_now(s, tx);
         return;
     };
@@ -372,13 +441,18 @@ pub(crate) fn first_launch(s: &mut App, tx: &mut Tx) {
         match wait {
             PendingWait::Idle => {
                 for _ in dispatch(Event::AwaitPluginSources { now: Instant::now() }) {}
-                tx.wake_after(PLUGIN_SOURCES_WAIT_CAP);
+                let slot = s.kernel.slots.get_or_default_untracked(&SOURCES_WAKE_ARMED);
+                if slot.get() == SourcesWake::Unarmed {
+                    slot.set(SourcesWake::MaybeArmed);
+                }
+                tx.wake_after_key(ONBOARD_SOURCES_WAKE_KEY, PLUGIN_SOURCES_WAIT_CAP);
                 return;
             }
             PendingWait::PluginSources { .. } => return,
             PendingWait::Settled => {}
         }
     }
+    cancel_sources_wake(s, tx);
     let should_trigger = on_empty_home && only_sidecar;
     let directory = if should_trigger {
         let Some(dir) = documents_dir().map(|d| d.join(opencode_i18n::t!("desktop.onboarding.defaultProject"))) else {

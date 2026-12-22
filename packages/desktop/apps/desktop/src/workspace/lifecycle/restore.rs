@@ -676,7 +676,7 @@ impl App {
 
     pub(super) fn flush_launch_saved(&mut self) {
         crate::tabs::strip_motion::flush_pending_closes(self);
-        crate::launch::save_first_screen(self);
+        crate::launch::saved::save(self);
         let (had_side, had_rest) = self.kernel.slots.untracked(&SIDE_PERSIST).cancel_async_writes();
         if had_side { persist::clear_written_window_key(self, "side"); }
         if had_rest { persist::clear_written_window_key(self, "side.rest"); }
@@ -746,14 +746,18 @@ impl Feature<App> for RestoreFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         use crate::tick::stage;
         split::register(builder);
-        builder.register_slot(&RESTORE).register_slot(&crate::view::COMPOSER_EDITOR_REGION).register_slot(&KEPT_PLACES).register_slot(&SIDE_PERSIST);
+        builder.register_slot(&RESTORE).register_slot(&crate::view::COMPOSER_EDITOR_REGION).register_slot(&crate::view::EDITOR_SCROLL).register_slot(&KEPT_PLACES).register_slot(&SIDE_PERSIST);
         builder.schedule(stage::INGEST_HYDRATE, "restore.places", |s, now, tx| s.poll_places(now, tx));
         // Precaution: both `restore.places` and `restore.undo` write to restore state and storage.
         builder.schedule(stage::INGEST_HYDRATE, "restore.undo", |s, now, tx| { s.poll_undo(now, tx); false }).after("restore.places");
         // Each draft keeps its own composer in any window, saved or not (`restore::show_draft`).
         // Known: runs after `status_toast.poll` (`REACT_STATUS`) and `narrow.poll` settle `route`,
         // and after `composer_input.attach` (`REACT_PANELS`).
-        builder.schedule(stage::REACT_SHELL, "restore.show_draft", |s, _, _| s.show_draft()).after("narrow.poll");
+        builder.schedule(stage::REACT_SHELL, "restore.show_draft", |s, _, tx| {
+            let changed = s.show_draft();
+            crate::view::sync_editor_scroll(s, tx);
+            changed
+        }).after("narrow.poll");
         builder.schedule(stage::PERSIST_FLUSH, "restore.persist", split::poll_persist);
     }
 }

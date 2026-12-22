@@ -15,13 +15,95 @@
 //! (U+FFFD, same 6-byte length so byte offsets and line/column numbers stay intact).
 
 pub mod lenient;
+pub mod packed;
 
+pub use rune_deflate::decompress_raw_limit;
 #[doc(hidden)]
 pub use serde as __serde;
 
 use std::borrow::Cow;
 
 use serde::de::DeserializeOwned;
+
+/// Inflates an RFC 1951 raw DEFLATE stream of exact expected length `raw_len` into a UTF-8
+/// `String`, returning `None` on decode error, length mismatch, or invalid UTF-8.
+#[cold]
+#[inline(never)]
+pub fn decompress_raw_utf8_exact(data: &[u8], raw_len: usize) -> Option<String> {
+    let bytes = decompress_raw_limit(data, raw_len).ok()?;
+    if bytes.len() != raw_len {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// Defines a module holding a compile-time RFC 1951 raw DEFLATE stream (`DATA`) and uncompressed
+/// length (`RAW_LEN`) for a byte slice up to `512 KiB` (`8` `64 KiB` sync-flushed blocks).
+///
+/// Pass `include_str!(...).as_bytes()` or `include_bytes!(...)` directly as `$raw` so paths
+/// resolve relative to the caller file.
+#[macro_export]
+macro_rules! pack_raw_deflate {
+    ($vis:vis $mod_name:ident, $raw:expr $(,)?) => {
+        $vis mod $mod_name {
+            const RAW: &[u8] = $raw;
+            pub(super) const RAW_LEN: usize = RAW.len();
+            const MAX_BLOCKS: usize = 8;
+
+            const _: () = ::core::assert!(
+                RAW_LEN <= MAX_BLOCKS * $crate::json::packed::BLOCK_LEN,
+                "payload exceeds 512 KiB (MAX_BLOCKS * BLOCK_LEN); extend BLOCK_SLOTS",
+            );
+
+            struct Block<const I: usize>;
+
+            impl<const I: usize> Block<I> {
+                const DATA: $crate::json::packed::BlockBuf =
+                    $crate::json::packed::pack_slice_block(RAW, I);
+            }
+
+            const BLOCK_SLOTS: [&$crate::json::packed::BlockBuf; MAX_BLOCKS] = [
+                &Block::<0>::DATA,
+                &Block::<1>::DATA,
+                &Block::<2>::DATA,
+                &Block::<3>::DATA,
+                &Block::<4>::DATA,
+                &Block::<5>::DATA,
+                &Block::<6>::DATA,
+                &Block::<7>::DATA,
+            ];
+
+            const PACKED_LEN: usize = {
+                let mut total = 0;
+                let mut i = 0;
+                while i < MAX_BLOCKS {
+                    total += BLOCK_SLOTS[i].len;
+                    i += 1;
+                }
+                total
+            };
+
+            pub(super) static DATA: [u8; PACKED_LEN] = {
+                let mut out = [0u8; PACKED_LEN];
+                let mut off = 0;
+                let mut i = 0;
+                while i < MAX_BLOCKS {
+                    let block = BLOCK_SLOTS[i];
+                    if block.len > 0 {
+                        let (src, _) = block.bytes.split_at(block.len);
+                        let (_, tail) = out.split_at_mut(off);
+                        let (dst, _) = tail.split_at_mut(block.len);
+                        dst.copy_from_slice(src);
+                        off += block.len;
+                    }
+                    i += 1;
+                }
+                ::core::assert!(off == PACKED_LEN);
+                out
+            };
+        }
+    };
+}
 
 const REPLACEMENT_ESCAPE: &[u8; 6] = b"\\ufffd";
 
@@ -38,7 +120,8 @@ enum ScanState {
 /// the single `StrRead` deserializer family instead of instantiating `SliceRead` for every `T`.
 /// Because UTF-8 is checked eagerly, malformed UTF-8 bytes are rejected even inside skipped fields
 /// (unlike `serde_json::from_slice` with `serde::de::IgnoredAny`), while preserving positioned
-/// JSON syntax diagnostics via [`lenient::StrictIgnored`].
+/// JSON syntax diagnostics for errors preceding the invalid UTF-8 byte via
+/// [`lenient::StrictIgnored`].
 pub fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
     match std::str::from_utf8(bytes) {
         Ok(text) => from_str(text),
@@ -49,31 +132,38 @@ pub fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Er
 #[cold]
 #[inline(never)]
 fn invalid_utf8_slice_err(bytes: &[u8], utf8_err: std::str::Utf8Error) -> serde_json::Error {
-    // Instantiate `SliceRead` once via `StrictIgnored` (unlike `serde::de::IgnoredAny`, which
-    // skips UTF-8 checks in `SliceRead::ignore_str`) to preserve positioned syntax diagnostics.
-    serde_json::from_slice::<lenient::StrictIgnored>(bytes)
-        .err()
-        .unwrap_or_else(|| serde::de::Error::custom(utf8_err))
+    // Parse only the leading valid UTF-8 prefix via `StrRead` (so `SliceRead` is never
+    // instantiated), preserving positioned `(line, column)` errors before the bad byte.
+    if let Some(prefix) = bytes
+        .get(..utf8_err.valid_up_to())
+        .and_then(|slice| std::str::from_utf8(slice).ok())
+        && let Err(err) = serde_json::from_str::<lenient::StrictIgnored>(prefix)
+        && !err.is_eof()
+    {
+        return err;
+    }
+    serde::de::Error::custom(utf8_err)
 }
 
 /// Decodes a JSON string, replacing unpaired UTF-16 surrogate escapes (`\uD800`–`\uDFFF`) inside
 /// JSON strings with `\ufffd` only if the initial `serde_json::from_str` fails.
-pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
-    match serde_json::from_str(text) {
-        Ok(value) => Ok(value),
-        Err(err) => retry_from_str_sanitized(text, err),
-    }
-}
-
-#[cold]
+///
+/// Outlined with a single `serde_json::from_str` call site so each `T` emits one `StrRead`
+/// deserializer and no generic retry wrapper.
 #[inline(never)]
-fn retry_from_str_sanitized<T: DeserializeOwned>(
-    text: &str,
-    err: serde_json::Error,
-) -> Result<T, serde_json::Error> {
-    match sanitize_for_retry(text) {
-        Some(clean) => serde_json::from_str(&clean),
-        None => Err(err),
+pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
+    let mut sanitized: Option<String> = None;
+    loop {
+        let input = sanitized.as_deref().unwrap_or(text);
+        let result = serde_json::from_str::<T>(input);
+        match result {
+            Ok(value) => return Ok(value),
+            Err(err) if sanitized.is_none() => match sanitize_for_retry(text) {
+                Some(clean) => sanitized = Some(clean),
+                None => return Err(err),
+            },
+            Err(err) => return Err(err),
+        }
     }
 }
 

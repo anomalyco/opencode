@@ -10,16 +10,16 @@
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use std::sync::OnceLock;
 
-use opencode_feature_inbox::queue::{ConfirmedEdit, Removed, machine};
-use opencode_feature_inbox::send_failed::Sent;
+use opencode_feature_inbox::{queue::{ConfirmedEdit, Removed, machine}, send_failed::Sent};
 use opencode_kernel::Slot;
-use opencode_kit::client::{Prompt, Write};
-use opencode_kit::model::{Delivery, InboxItem, Message};
-use opencode_kit::servers::ServerKey;
-use opencode_kit::wire_error::WireError;
+use opencode_kit::{client::{Prompt, Write}, model::{Delivery, InboxItem, Message}, servers::ServerKey, wire_error::WireError};
 use opencode_ui::palette::Pal;
 use rune::split::{SplitSlot, slot};
 use rune::{El, KeyEvent, Live, Tx, Waker};
+
+#[cfg(target_arch = "wasm32")]
+#[path = "ui_split.rs"]
+mod ui_split;
 
 use crate::App;
 use crate::surfaces::split::LoadPhase;
@@ -27,11 +27,9 @@ use crate::surfaces::split::LoadPhase;
 /// Per-window split slot and load state for the `inbox` Wasm chunk (`0` new `App` fields).
 pub(crate) static INBOX_SPLIT: Slot<InboxSplit> = Slot::new_untracked_mut();
 
-type CardCaption = Box<dyn Fn(&Pal) -> El>;
 type SettleResult = Result<(), Option<WireError>>;
 type QueueSettledFn = fn(&mut App, &str, u32, SettleResult, Option<&mut Tx>);
 type EnqueueTarget = Option<(String, Live<f32>)>;
-type EnqueueTargetFn = fn(&mut App, &str, &str, &mut Tx) -> EnqueueTarget;
 
 /// `Copy` vtable of plain function pointers returned across `#[rune::split("inbox")]`.
 #[derive(Clone, Copy)]
@@ -56,12 +54,6 @@ pub(crate) struct InboxModule {
     poll_timers: fn(&mut App, &mut Tx) -> bool,
     poll_timers_parked: fn(&mut App, &mut Tx) -> bool,
     rows: fn(&App, &str) -> Vec<machine::Row>,
-    panel: fn(&App, &Pal, &str, bool) -> El,
-    dismiss_row: fn(&App, &str, Option<&mut Tx>),
-    flush_descents: fn(&mut App, &mut Tx) -> bool,
-    launch_row_steer: fn(&App, &str, &str, &str, &str, &mut Tx),
-    enqueue_target: EnqueueTargetFn,
-    enqueue_card: fn(&mut App, &str, &str, &str, CardCaption, &mut Tx),
     edit_queued: fn(&mut App, &str, &str) -> bool,
     confirm_edit: fn(&mut App, bool) -> ConfirmedEdit,
     key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
@@ -96,7 +88,6 @@ pub(crate) struct InboxModule {
     retry_restored: fn(&mut App) -> bool,
     outbox_action: fn(&mut App, &str, &str),
     newest_send: fn(&App, Option<&str>) -> Option<String>,
-    footer: fn(&App, &Pal, &str) -> Option<El>,
     footer_version: fn(&App, &str) -> u64,
 }
 
@@ -130,6 +121,10 @@ mod loader {
 }
 
 fn build_module() -> InboxModule {
+    #[cfg(target_arch = "wasm32")]
+    opencode_feature_inbox::queue::rewrite_bridge::install_core_hooks::<App>();
+    #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+    ui_split::install_eager();
     InboxModule {
         apply_inbox: |s, ty, data, sid| opencode_feature_inbox::queue::apply_inbox(s, ty, data, sid),
         inbox_landed: |s, ty, data, sid| opencode_feature_inbox::queue::inbox_landed(s, ty, data, sid),
@@ -151,14 +146,6 @@ fn build_module() -> InboxModule {
         poll_timers: |s, tx| opencode_feature_inbox::queue::poll_timers(s, tx),
         poll_timers_parked: |s, tx| opencode_feature_inbox::queue::poll_timers_parked(s, tx),
         rows: |s, sid| opencode_feature_inbox::queue::rows(s, sid),
-        panel: opencode_feature_inbox::queue::panel::<App>,
-        dismiss_row: |s, sid, tx| opencode_feature_inbox::queue::dismiss_row(s, sid, tx),
-        flush_descents: |s, tx| opencode_feature_inbox::queue::flush_descents(s, tx),
-        launch_row_steer: |s, sid, from, id, target, tx| opencode_feature_inbox::queue::launch_row_steer(s, sid, from, id, target, tx),
-        enqueue_target: |s, sid, id, tx| opencode_feature_inbox::queue::view::enqueue_target(s, sid, id, tx),
-        enqueue_card: |s, sid, prompt, file, caption, tx| {
-            opencode_feature_inbox::queue::transfer::enqueue_card(s, sid, prompt, file, caption, tx);
-        },
         edit_queued: |s, sid, id| opencode_feature_inbox::queue::edit_queued(s, sid, id),
         confirm_edit: |s, alt| opencode_feature_inbox::queue::confirm_edit(s, alt),
         key: |s, ev, tx| opencode_feature_inbox::queue::key(s, ev, tx),
@@ -193,7 +180,6 @@ fn build_module() -> InboxModule {
         retry_restored: |s| opencode_feature_inbox::send_failed::retry_restored(s),
         outbox_action: |s, id, action| opencode_feature_inbox::send_failed::outbox_action(s, id, action),
         newest_send: |s, before| opencode_feature_inbox::send_failed::newest_send(s, before),
-        footer: opencode_feature_inbox::send_failed::footer::<App>,
         footer_version: |s, id| opencode_feature_inbox::send_failed::footer_version(s, id),
     }
 }
@@ -222,28 +208,31 @@ pub(super) fn set_waker(s: &mut App, waker: Waker) {
         st.phase = LoadPhase::Initialized;
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    lazy::setup_waker(s, waker);
+    { lazy::setup_waker(s, waker.clone()); ui_split::setup_waker(s, waker); }
 }
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn on_close(s: &mut App) { ui_split::on_close(s); }
 
 pub(super) fn poll_sends_tick(s: &mut App, tx: &mut Tx) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { let _ = tx; s.poll_sends() }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    { let loaded = lazy::poll_load(s, tx); let polled = s.poll_sends(); loaded || polled }
+    { let loaded = lazy::poll_load(s, tx); let ui = ui_split::poll_if_pending(s, tx); let polled = s.poll_sends(); loaded || ui || polled }
 }
 
 pub(super) fn cancel_for_server(s: &mut App, server: &ServerKey) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     let _ = (s, server);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    crate::send_failed::ledger::cancel_for_server(s, server);
+    { crate::send_failed::ledger::cancel_for_server(s, server); ui_split::cancel_for_server(s, server); }
 }
 
 pub(super) fn cancel_for_sessions(s: &mut App, server: &ServerKey, ids: &[String]) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     let _ = (s, server, ids);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    crate::send_failed::ledger::cancel_for_sessions(s, server, ids);
+    { crate::send_failed::ledger::cancel_for_sessions(s, server, ids); ui_split::cancel_for_sessions(s, server, ids); }
 }
 
 /// Captures the post-restore composer fingerprint for a deferred `Draft` start once `send.rs` has
@@ -270,18 +259,24 @@ macro_rules! dispatch {
 }
 
 pub(super) fn rows(s: &App, sid: &str) -> Vec<machine::Row> { dispatch!(s, rows(s, sid), crate::send_failed::split::rows(s, sid)) }
-pub(super) fn panel(s: &App, p: &Pal, sid: &str, busy: bool) -> El { dispatch!(s, panel(s, p, sid, busy), crate::send_failed::split::panel(s, p, sid)) }
-pub(super) fn dismiss_row(s: &App, sid: &str, tx: Option<&mut Tx>) { dispatch!(s, dismiss_row(s, sid, tx)) }
-pub(super) fn flush_descents(s: &mut App, tx: &mut Tx) -> bool { dispatch!(s, flush_descents(s, tx), false) }
-pub(super) fn first_steerable(s: &App, sid: &str) -> Option<machine::Row> { dispatch!(s, first_steerable(s, sid), None) }
-pub(super) fn launch_row_steer(s: &App, sid: &str, from: &str, id: &str, target: &str, tx: &mut Tx) { dispatch!(s, launch_row_steer(s, sid, from, id, target, tx), tx.instant()) }
-pub(super) fn enqueue_target(s: &mut App, sid: &str, id: &str, tx: &mut Tx) -> EnqueueTarget { dispatch!(s, enqueue_target(s, sid, id, tx), None) }
-pub(super) fn enqueue_card(s: &mut App, sid: &str, prompt: &str, file: &str, caption: impl Fn(&Pal) -> El + 'static, tx: &mut Tx) {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    (eager_module().enqueue_card)(s, sid, prompt, file, Box::new(caption), tx);
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { (m.enqueue_card)(s, sid, prompt, file, Box::new(caption), tx); }
+macro_rules! dispatch_ui {
+    ($s:expr, $direct:expr, $ui:expr) => {{
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { #[cfg(target_arch = "wasm32")] let _ = eager_module(); $direct; }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))] if ready_module($s).is_some() { $ui; }
+    }};
+    ($s:expr, $direct:expr, $ui:expr, $fallback:expr) => {{
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { #[cfg(target_arch = "wasm32")] let _ = eager_module(); $direct }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))] if ready_module($s).is_some() { $ui } else { $fallback }
+    }};
 }
+
+pub(super) fn panel(s: &App, p: &Pal, sid: &str, busy: bool) -> El { dispatch_ui!(s, opencode_feature_inbox::queue::panel(s, p, sid, busy), ui_split::panel(s, p, sid, busy), crate::send_failed::split::panel(s, p, sid)) }
+pub(super) fn dismiss_row(s: &App, sid: &str, tx: Option<&mut Tx>) { dispatch_ui!(s, opencode_feature_inbox::queue::dismiss_row(s, sid, tx), ui_split::dismiss_row(s, sid, tx)) }
+pub(super) fn flush_descents(s: &mut App, tx: &mut Tx) -> bool { dispatch_ui!(s, opencode_feature_inbox::queue::flush_descents(s, tx), ui_split::flush_descents(s, tx), false) }
+pub(super) fn first_steerable(s: &App, sid: &str) -> Option<machine::Row> { dispatch!(s, first_steerable(s, sid), None) }
+pub(super) fn launch_row_steer(s: &App, sid: &str, from: &str, id: &str, target: &str, tx: &mut Tx) { dispatch_ui!(s, opencode_feature_inbox::queue::launch_row_steer(s, sid, from, id, target, tx), ui_split::launch_row_steer(s, sid, from, id, target, tx), tx.instant()) }
+pub(super) fn enqueue_target(s: &mut App, sid: &str, id: &str, tx: &mut Tx) -> EnqueueTarget { dispatch_ui!(s, opencode_feature_inbox::queue::view::enqueue_target(s, sid, id, tx), ui_split::enqueue_target(s, sid, id, tx), None) }
+pub(super) fn enqueue_card(s: &mut App, sid: &str, prompt: &str, file: &str, caption: impl Fn(&Pal) -> El + 'static, tx: &mut Tx) { dispatch_ui!(s, opencode_feature_inbox::queue::transfer::enqueue_card(s, sid, prompt, file, caption, tx), ui_split::enqueue_card(s, sid, prompt, file, caption, tx)) }
 pub(super) fn prompt_delivered(s: &mut App, sid: &str, id: &str) -> Option<InboxItem> { dispatch!(s, prompt_delivered(s, sid, id), crate::send_failed::split::prompt_delivered(s, sid, id)) }
 pub(super) fn prompt_delivered_landed(s: &mut App, sid: &str, id: &str, had: bool) { dispatch!(s, prompt_delivered_landed(s, sid, id, had), crate::send_failed::split::prompt_delivered_landed(s, sid, id, had)) }
 pub(super) fn apply_inbox(s: &mut App, ty: &str, data: &serde_json::Value, sid: &str) -> bool { dispatch!(s, apply_inbox(s, ty, data, sid), crate::send_failed::split::apply_inbox(s, ty, data, sid)) }
@@ -326,15 +321,12 @@ pub(crate) fn restore_draft(s: &mut App, sent: Sent) { dispatch!(s, restore_draf
 pub(crate) fn retry_restored(s: &mut App) -> bool { dispatch!(s, retry_restored(s), false) }
 pub(crate) fn outbox_action(s: &mut App, id: &str, action: &str) { dispatch!(s, outbox_action(s, id, action), crate::send_failed::split::outbox_action(s, id, action)) }
 pub(crate) fn newest_send(s: &App, before: Option<&str>) -> Option<String> { dispatch!(s, newest_send(s, before), crate::send_failed::split::newest_send(s, before)) }
-pub(crate) fn footer(s: &App, p: &Pal, id: &str) -> Option<El> { dispatch!(s, footer(s, p, id), crate::send_failed::split::footer(s, p, id)) }
+pub(crate) fn footer(s: &App, p: &Pal, id: &str) -> Option<El> { dispatch_ui!(s, opencode_feature_inbox::send_failed::footer(s, p, id), ui_split::footer(s, p, id), crate::send_failed::split::footer(s, p, id)) }
 pub(crate) fn footer_version(s: &App, id: &str) -> u64 { dispatch!(s, footer_version(s, id), crate::send_failed::split::footer_version(s, id)) }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) mod lazy {
-    use std::cell::Cell;
-    use std::collections::VecDeque;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::{cell::Cell, collections::VecDeque, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}};
 
     use opencode_feature_inbox::queue::Removed;
     use opencode_feature_inbox::send_failed::{self, Sent};
@@ -355,10 +347,7 @@ pub(crate) mod lazy {
     };
     use crate::send_failed::split::{fail_pending_stale, on_persist_failed, with_server_or_active};
     use crate::servers::runtime::same_peer_key;
-    use crate::surfaces::split::{
-        ActionOrigin, LoadPhase, MAX_PENDING_ACTIONS, reload_browser_page, slot_failed_stale,
-        toast_load_failure, wake_app,
-    };
+    use crate::surfaces::split::{ActionOrigin, LoadPhase, MAX_PENDING_ACTIONS, reload_browser_page, slot_failed_stale, toast_load_failure, wake_app};
     use crate::{App, Route};
 
     #[derive(Clone, Copy)]

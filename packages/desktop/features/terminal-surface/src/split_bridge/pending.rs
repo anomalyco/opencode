@@ -5,7 +5,7 @@
 
 use rune::PointerPress;
 
-use crate::{TerminalSurfaceHost, TerminalWorkspace, ops, panel_key, rename};
+use crate::{TerminalSurfaceHost, TerminalWorkspace, ops, panel_key};
 
 /// Snapshot identity captured when a link-follow click is deferred while `terminal_overlays`
 /// downloads, ensuring replay never opens a different link after output, scroll, or resize.
@@ -23,8 +23,6 @@ pub(super) struct LinkSnapToken {
 pub(super) enum PendingAction {
     Find { wk: String, tid: String },
     Menu { wk: String, tid: String, origin_active: Option<String>, press: PointerPress },
-    TabMenu { wk: String, id: String, origin_active: Option<String>, press: PointerPress },
-    RenameStart { wk: String, id: String, origin_active: Option<String>, source: rename::Source },
     FollowLink {
         wk: String,
         tid: String,
@@ -42,11 +40,9 @@ impl PendingAction {
 
     pub(super) fn matches_workspace(&self, ws_key: &str) -> bool {
         match self {
-            Self::Find { wk, .. }
-            | Self::Menu { wk, .. }
-            | Self::TabMenu { wk, .. }
-            | Self::RenameStart { wk, .. }
-            | Self::FollowLink { wk, .. } => wk == ws_key,
+            Self::Find { wk, .. } | Self::Menu { wk, .. } | Self::FollowLink { wk, .. } => {
+                wk == ws_key
+            }
         }
     }
 
@@ -55,19 +51,12 @@ impl PendingAction {
             Self::Find { wk, tid }
             | Self::Menu { wk, tid, .. }
             | Self::FollowLink { wk, tid, .. } => wk == ws_key && tid == tab_id,
-            Self::TabMenu { wk, id, .. } | Self::RenameStart { wk, id, .. } => {
-                wk == ws_key && id == tab_id
-            }
         }
     }
 
     pub(super) fn matches_server(&self, server_base: &str) -> bool {
         let wk = match self {
-            Self::Find { wk, .. }
-            | Self::Menu { wk, .. }
-            | Self::TabMenu { wk, .. }
-            | Self::RenameStart { wk, .. }
-            | Self::FollowLink { wk, .. } => wk,
+            Self::Find { wk, .. } | Self::Menu { wk, .. } | Self::FollowLink { wk, .. } => wk,
         };
         wk.split_once('\0').is_some_and(|(srv, _)| srv == server_base)
     }
@@ -82,12 +71,6 @@ pub(super) fn capture_workspace_active(host: &dyn TerminalSurfaceHost, wk: &str)
         .workspaces
         .get(wk)
         .and_then(|ws| effective_active_tab(ws).map(str::to_owned))
-}
-
-pub(super) fn capture_active_origin(host: &dyn TerminalSurfaceHost) -> Option<(String, Option<String>)> {
-    let wk = ops::active_terminal_workspace_key(host)?;
-    let active = capture_workspace_active(host, &wk);
-    Some((wk, active))
 }
 
 pub(super) fn capture_link_token(
@@ -161,22 +144,4 @@ pub(super) fn tab_is_visible_routed(
         return host.narrow_terminal_active() && active == Some(tid);
     }
     host.side_tab_visible(&panel_key(tid))
-}
-
-/// Validates a deferred wide tab-strip action (`TabMenu` or `RenameStart`); rejected in narrow
-/// layout because `narrow::view` renders its own strip without `side_ops::tab_label`.
-pub(super) fn tab_label_matches_origin(
-    host: &dyn TerminalSurfaceHost,
-    wk: &str,
-    id: &str,
-    origin_active: Option<&str>,
-    narrow_layout: bool,
-) -> bool {
-    if narrow_layout {
-        return false;
-    }
-    let Some(ws) = routed_workspace(host, wk) else {
-        return false;
-    };
-    effective_active_tab(ws) == origin_active && ws.tabs.iter().any(|t| t.id == id)
 }

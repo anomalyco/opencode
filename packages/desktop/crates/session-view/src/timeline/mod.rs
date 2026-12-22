@@ -40,7 +40,7 @@ mod wrap;
 pub use dividers::divider_runs;
 pub use fork_origin::ForkSource;
 pub use parts::*;
-pub use pose::{NEAR_TOP_PT, pose_layer_id};
+pub use pose::NEAR_TOP_PT;
 pub use projection::{
     Projection, ProjectionIter, TurnMeta, is_climbing as projection_climbing,
     poll as projection_poll, rows, wanted_for as projection_wanted_for,
@@ -243,8 +243,8 @@ const TURN_WORDS: usize = 80;
 
 /// What a reader hears of a turn: "Prompt 3 of 12: " and the prompt's first line, cut to
 /// [`TURN_WORDS`] characters. Its heading's name, and what Previous and Next message say. While
-/// older messages aren't loaded (`more`), the count from the start isn't known, so the place is
-/// counted from the latest prompt instead ("Prompt 3 from the end: "), which stays true.
+/// older messages aren't loaded (`more`), the total from the start isn't known, so the place is
+/// counted forward across the currently loaded prompts ("Prompt 3 of 12 loaded: ").
 pub fn turn_words((turn, turns): (usize, usize), more: bool, text: &str) -> String {
     let first: String = text
         .lines()
@@ -257,7 +257,8 @@ pub fn turn_words((turn, turns): (usize, usize), more: bool, text: &str) -> Stri
     if more {
         return opencode_i18n::t!(
             "rune.a11y.turnFromEnd",
-            back = turns + 1 - turn,
+            turn = turn,
+            turns = turns,
             text = first
         );
     }
@@ -318,6 +319,7 @@ mod timeline_ops {
         fn software_decorative_reduced(&self) -> bool;
         fn rows(&self, t: &Transcript) -> Rc<Projection>;
         fn assistive(&self) -> bool;
+        fn inside_root_document(&self) -> bool;
         fn ends(&self) -> &Ends;
         fn more_above(&self, id: &str) -> bool;
         fn partial_output(&self, id: &str) -> Option<&str>;
@@ -364,6 +366,7 @@ mod timeline_ops {
         fn software_decorative_reduced(&self) -> bool { <S as TimelineHost>::software_decorative_reduced(self) }
         fn rows(&self, t: &Transcript) -> Rc<Projection> { rows(self, t) }
         fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
+        fn inside_root_document(&self) -> bool { <S as TimelineHost>::inside_root_document(self) }
         fn ends(&self) -> &Ends { <S as TimelineHost>::ends(self) }
         fn more_above(&self, id: &str) -> bool { <S as TimelineHost>::more_above(self, id) }
         fn partial_output(&self, id: &str) -> Option<&str> { <S as TimelineHost>::partial_output(self, id) }
@@ -524,6 +527,7 @@ fn timeline_inner_ops(
             software_decorative_reduced: &|| s.software_decorative_reduced(),
             build_specs: &|| t.map(|t| s.rows(t)).unwrap_or_default(),
             assistive: &|| s.assistive(),
+            inside_root_document: &|| s.inside_root_document(),
             ends: &|| s.ends(),
             more_above: &|| s.more_above(id),
             has_partial_output: &|| s.partial_output(id).is_some(),
@@ -580,7 +584,7 @@ fn timeline_inner_ops(
         });
     }
     s.attach_viewport_events(
-        chrome::timeline_viewport_shell(&prep.marks, prep.scroll_key, top, header, prep.more_above, stack),
+        chrome::timeline_viewport_shell(&prep.marks, prep.scroll_key, top, header, prep.more_above, prep.assistive, stack),
         prep.session_id,
     )
 }

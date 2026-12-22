@@ -1,6 +1,6 @@
 //! Safe function-pointer hook table, load-state tracking, and unloaded placeholders for the lazy
 //! `workspace_markdown` WebAssembly chunk (`actions`, `blocks`, `cache`, `index`, `quote`,
-//! `render`, `tables`, `virtualize`, and `crate::frontmatter`).
+//! `render`, `tables`, `virtualize`, and `crate::frontmatter::split`).
 //!
 //! Compiled strictly under `target_arch = "wasm32"` because `opencode-feature-files` has no
 //! `build.rs` check-cfg for split web builds. Native builds bypass this module completely.
@@ -13,6 +13,7 @@ use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::mem::replace;
 use std::num::NonZeroU64;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -24,6 +25,10 @@ use opencode_ui::style::{UI, UI_MED};
 use opencode_ui::virtual_key::with_stack_key_parts;
 use rune::{El, Tracked, Tx, col, el, row, text};
 
+pub use super::core_ops::{
+    MarkdownCoreOps, build_core_ops, has_core_ops, install_core_for, install_core_ops,
+    replay_pending_host,
+};
 use super::{MdView, PreviewModeEvent, ReadWidth, is_markdown, is_prose, shows_rendered};
 use crate::code_paths::CodePaths;
 use crate::{FilesHost, SessionFiles, image};
@@ -59,15 +64,18 @@ impl Drop for PrebuiltPlan {
     }
 }
 
+type SyncMarkdownFindFn = fn(&str, &str, (u64, u64), &str, &mut MdView, String, &mut Tx) -> bool;
+type RevealMatchFn = fn(&str, &str, (u64, u64), &str, &[Vec<Range<usize>>], usize, &mut Tx);
+type ScrollHeadingRenderedFn = fn(&str, &str, (u64, u64), &str, &str, &mut Tx);
+type SourceHeadingLineFn = fn(&str, &str) -> Option<u32>;
+
 #[derive(Clone, Copy)]
 struct WorkspaceMarkdownHooks {
     rendered: fn(&dyn Any, &Pal, RenderedCall<'_>) -> El,
-    toggle_rendered: fn(&mut dyn FilesHost, &str, &str, &mut Tx),
-    set_file_wrap: fn(&mut dyn FilesHost, &str, &str, bool),
-    toggle_read_width: fn(&mut dyn FilesHost, &mut Tx),
-    sync_rendered_find: fn(&mut dyn FilesHost, &str, &str, &mut Tx) -> bool,
-    file_find_step: fn(&mut dyn FilesHost, &str, &str, bool, &mut Tx),
-    scroll_to_heading: fn(&mut dyn FilesHost, &str, &str, &str, &mut Tx),
+    sync_markdown_find: SyncMarkdownFindFn,
+    reveal_rendered_match: RevealMatchFn,
+    scroll_to_heading_rendered: ScrollHeadingRenderedFn,
+    source_heading_line: SourceHeadingLineFn,
     has_pending_fence_syntax: fn() -> bool,
     step_pending_fence_syntax: fn() -> (bool, bool),
     evict_doc: fn(&str, &str),
@@ -130,7 +138,7 @@ pub fn reset_on_close() {
 
 /// Installs the live `WorkspaceMarkdownHooks` table (idempotent) for host `H`.
 #[inline(never)]
-pub fn install_for<H: FilesHost + 'static>() {
+pub fn install_for<H: 'static>() {
     if HOOKS.get().is_none() { HOOKS.set(Some(cold::build::<H>())); }
     LOAD_REQ.set(false);
     RETRY_REQ.set(false);
@@ -144,7 +152,7 @@ pub fn replay_pending(host: &mut dyn FilesHost, tx: &mut Tx) {
     if host.checked_out_active_session_id() != Some(sid.as_str()) { return; }
     if !host.visible_file_tabs().iter().any(|(s, p)| s == &sid && p == &path) { return; }
     let has_doc = host.files_untracked().sessions.get(&sid).is_some_and(|ws| ws.docs.contains_key(&path));
-    if has_doc && let Some(h) = HOOKS.get() { (h.scroll_to_heading)(host, &sid, &path, &anchor, tx); }
+    if has_doc && HOOKS.get().is_some() { scroll_to_heading(host, &sid, &path, &anchor, tx); }
 }
 
 #[inline]
@@ -220,7 +228,6 @@ pub(super) fn doc_has_math(sid: &str, path: &str, keys_rev: u64, doc_rev: u64, t
 /// Switches `path` between rendered and source (runs eagerly while unloaded so SVG, HTML,
 /// table, diagram, and Markdown "View source" toggles never stall on the split chunk).
 pub fn toggle_rendered(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) {
-    if let Some(h) = HOOKS.get() { (h.toggle_rendered)(host, sid, path, tx); return; }
     tx.instant();
     let Some(ws) = host.files_mut().sessions.get_mut(sid) else { return };
     let currently_preview = shows_rendered(ws, path);
@@ -233,7 +240,7 @@ pub fn toggle_rendered(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut
         ws.restore_evicted_preview(path);
         if let Some(d) = ws.docs.get_mut(path) { d.set_selection(None); }
     } else {
-        clear_pending_heading_for(sid, Some(path));
+        evict_doc(sid, path);
     }
     if image::is_svg(path) { toggle_svg_image(host, sid, path, next); }
 }
@@ -261,7 +268,6 @@ fn toggle_svg_image(host: &mut dyn FilesHost, sid: &str, path: &str, next: bool)
 
 /// Turns wrap on or off for `path` and every file of its kind (runs eagerly for code/text files).
 pub fn set_file_wrap(host: &mut dyn FilesHost, sid: &str, path: &str, wrap: bool) {
-    if let Some(h) = HOOKS.get() { (h.set_file_wrap)(host, sid, path, wrap); return; }
     let prose = is_prose(path);
     let prefs = {
         let pane = host.files_mut();
@@ -279,7 +285,6 @@ pub fn set_file_wrap(host: &mut dyn FilesHost, sid: &str, path: &str, wrap: bool
 
 /// Switches rendered Markdown and HTML files between the reading column and full width.
 pub fn toggle_read_width(host: &mut dyn FilesHost, tx: &mut Tx) {
-    if let Some(h) = HOOKS.get() { (h.toggle_read_width)(host, tx); return; }
     tx.instant();
     let pane = host.files_mut();
     pane.read_width = pane.read_width.toggled();
@@ -309,7 +314,6 @@ fn sync_non_md_find(ws: &mut SessionFiles, sid: &str, path: &str, query: &str, t
 /// Finds the find bar's query in the rendered text of `path` (HTML, diagram, and table previews
 /// sync eagerly; rendered Markdown defers until the split chunk loads).
 pub fn sync_rendered_find(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) -> bool {
-    if let Some(h) = HOOKS.get() { return (h.sync_rendered_find)(host, sid, path, tx); }
     let eligible = host.files().sessions.get(sid).is_some_and(|ws| {
         shows_rendered(ws, path) && ws.docs.get(path).is_some_and(|d| d.find_open())
     });
@@ -319,6 +323,11 @@ pub fn sync_rendered_find(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &
         return false;
     };
     if let Some(changed) = sync_non_md_find(ws, sid, path, &query, tx) { return changed; }
+    if let Some(h) = HOOKS.get() {
+        let Some(doc) = ws.docs.get(path) else { return false };
+        let view = ws.md.entry(path.to_owned()).or_default();
+        return (h.sync_markdown_find)(sid, path, (doc.keys_rev, doc.rev), doc.text(), view, query, tx);
+    }
     if is_markdown(path) {
         DEFERRED_RENDERED.set(true);
         request_load();
@@ -328,7 +337,6 @@ pub fn sync_rendered_find(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &
 
 /// Steps to the next or previous find match (source, HTML, diagram, and table views step eagerly).
 pub fn file_find_step(host: &mut dyn FilesHost, sid: &str, path: &str, forward: bool, tx: &mut Tx) {
-    if let Some(h) = HOOKS.get() { (h.file_find_step)(host, sid, path, forward, tx); return; }
     let Some(ws) = host.files_mut().sessions.get_mut(sid) else { return };
     if !shows_rendered(ws, path) {
         if let Some(d) = ws.docs.get_mut(path) {
@@ -342,6 +350,14 @@ pub fn file_find_step(host: &mut dyn FilesHost, sid: &str, path: &str, forward: 
     if ws.shown_html(path).is_some() { ws.html_find.step(forward); ws.html_find.reveal(sid, path, tx); return; }
     if ws.shown_diagram(path).is_some() { ws.diagram_find.step(forward); ws.diagram_find.reveal(sid, path, tx); return; }
     if ws.shown_table(path).is_some() { ws.table_find.step(forward); ws.table_find.reveal(sid, path, tx); return; }
+    if let Some(h) = HOOKS.get() {
+        let (Some(doc), Some(v)) = (ws.docs.get(path), ws.md.get_mut(path)) else { return };
+        let n = v.matches.len();
+        if n == 0 { return; }
+        v.active = if forward { (v.active + 1) % n } else { (v.active + n - 1) % n };
+        (h.reveal_rendered_match)(sid, path, (doc.keys_rev, doc.rev), doc.text(), &v.matches, v.active, tx);
+        return;
+    }
     if is_markdown(path) {
         DEFERRED_RENDERED.set(true);
         request_load();
@@ -350,7 +366,25 @@ pub fn file_find_step(host: &mut dyn FilesHost, sid: &str, path: &str, forward: 
 
 /// Scrolls `path` to heading `anchor`, buffering at most one target while unloaded.
 pub fn scroll_to_heading(host: &mut dyn FilesHost, sid: &str, path: &str, anchor: &str, tx: &mut Tx) {
-    if let Some(h) = HOOKS.get() { (h.scroll_to_heading)(host, sid, path, anchor, tx); return; }
+    if let Some(h) = HOOKS.get() {
+        let want = crate::links::slug(anchor);
+        let is_rendered = host.files().sessions.get(sid).is_some_and(|ws| shows_rendered(ws, path));
+        if is_rendered {
+            if let Some(doc) = host.files().sessions.get(sid).and_then(|ws| ws.docs.get(path)) {
+                (h.scroll_to_heading_rendered)(sid, path, (doc.keys_rev, doc.rev), doc.text(), &want, tx);
+            }
+            return;
+        }
+        let line = host.files().sessions.get(sid)
+            .and_then(|ws| ws.docs.get(path))
+            .and_then(|d| (h.source_heading_line)(d.text(), &want));
+        if let Some(line) = line
+            && let Some(d) = host.files_mut().sessions.get_mut(sid).and_then(|ws| ws.docs.get_mut(path))
+        {
+            d.scroll_to_line(&format!("file-code-{sid}-{path}-scroll"), line, false, tx);
+        }
+        return;
+    }
     let state = LOAD_STATE.get();
     if !matches!(state, LoadState::Failed { stale: true })
         && sid.len().saturating_add(path.len()).saturating_add(anchor.len()) <= MAX_PENDING_HEADING_BYTES
@@ -438,8 +472,7 @@ mod cold {
     use rune::{El, col};
 
     use super::{RenderedCall, WorkspaceMarkdownHooks};
-    use crate::FilesHost;
-    use crate::markdown::{actions, cache, index, render, rendered_impl};
+    use crate::markdown::{actions, cache, core_ops, index, render, rendered_impl, virtualize};
 
     thread_local! {
         static NEXT_PLAN_ID: Cell<u64> = const { Cell::new(0) };
@@ -457,9 +490,9 @@ mod cold {
             .flatten()
     }
 
-    fn rendered_hook<H: FilesHost + 'static>(host: &dyn Any, p: &Pal, args: RenderedCall<'_>) -> El {
-        let Some(s) = host.downcast_ref::<H>() else { return col() };
-        rendered_impl(s, p, render::RenderedArgs {
+    fn rendered_hook<H: 'static>(host: &dyn Any, p: &Pal, args: RenderedCall<'_>) -> El {
+        let Some(s) = core_ops::as_host(host) else { return col() };
+        rendered_impl::<H>(s, p, render::RenderedArgs {
             sid: args.sid, path: args.path, doc: args.doc,
             view: args.view, paths: args.paths, page: args.page,
         })
@@ -492,15 +525,13 @@ mod cold {
 
     fn drop_prebuilt_plan_hook(id: u64) { let _dropped = take_prebuilt_plan(id); }
 
-    pub(super) fn build<H: FilesHost + 'static>() -> WorkspaceMarkdownHooks {
+    pub(super) fn build<H: 'static>() -> WorkspaceMarkdownHooks {
         WorkspaceMarkdownHooks {
             rendered: rendered_hook::<H>,
-            toggle_rendered: actions::toggle_rendered,
-            set_file_wrap: actions::set_file_wrap,
-            toggle_read_width: actions::toggle_read_width,
-            sync_rendered_find: actions::sync_rendered_find,
-            file_find_step: actions::file_find_step,
-            scroll_to_heading: actions::scroll_to_heading,
+            sync_markdown_find: actions::sync_markdown_find,
+            reveal_rendered_match: virtualize::reveal_rendered_match,
+            scroll_to_heading_rendered: actions::scroll_to_heading_rendered,
+            source_heading_line: actions::source_heading_line,
             has_pending_fence_syntax: cache::has_pending_fence_syntax,
             step_pending_fence_syntax: cache::step_pending_fence_syntax,
             evict_doc: cache::evict_doc,
