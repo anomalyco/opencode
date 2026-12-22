@@ -504,6 +504,28 @@ test("replaces an incompatible owner that appears during startup", async () => {
   await old.exited
 })
 
+test("starts a service without waiting when the registered process no longer exists", async () => {
+  await using fixture = await serviceFixture()
+  const registration = fixture.registration
+  const exited = Bun.spawn(["true"])
+  await exited.exited
+  await writeFile(
+    registration,
+    JSON.stringify({ id: "stale", version: "test", url: "http://127.0.0.1:1", pid: exited.pid, password: "stale" }),
+  )
+  const endpoint = await run(
+    ensure(
+      { file: registration, version: "test", command: fixture.command("environment") },
+      { spawnDelay: 60_000, promiseTimeout: 10_000 },
+    ),
+  )
+  const info = await Bun.file(registration).json()
+  fixture.track(info.pid)
+
+  expect(endpoint.url).toBe(info.url)
+  expect(info.pid).not.toBe(exited.pid)
+})
+
 function run<A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) {
   return Effect.runPromise(effect.pipe(Effect.provide(NodeFileSystem.layer)))
 }

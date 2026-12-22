@@ -180,7 +180,19 @@ impl Run<'_> {
         if let Some(failure) = self.pool.reap() {
             return Err(Error(failure));
         }
-        if self.pool.should_recruit(info.is_some(), Instant::now()) {
+        // A crash or reboot left a registration whose process is gone: remove it and start a service
+        // without waiting the spawn delay for it (parity/deviations/S03-stale-registration.md).
+        let registered = match &info {
+            Some(info) if !stop::running(info.pid) => {
+                stop::terminate(info, file, self.options.timing.stop)
+                    .await
+                    .map_err(|error| Error(error.to_string()))?;
+                false
+            }
+            Some(_) => true,
+            None => false,
+        };
+        if self.pool.should_recruit(registered, Instant::now()) {
             self.announce();
             let contender = Contender::spawn(&self.options.command, &self.environment())
                 .map_err(|error| Error(spawn_error(&self.options.command, &error)))?;
