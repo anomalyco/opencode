@@ -1761,6 +1761,10 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
         ("anthropic/claude-fable-5.1", true),
         ("claude-fable-5-1@default", true),
         ("claude-fable-5-1@20260901", true),
+        ("claude-opus-5-6", true),
+        ("claude-sonnet-5-6", true),
+        ("claude-opus-5-6@default", true),
+        ("anthropic/claude-opus-5.6", true),
         ("claude-sonnet-6", true),
         ("claude-opus-5-20260901", false),
         ("claude-opus-4-8", false),
@@ -1835,6 +1839,35 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
             compiled.http_request.headers["anthropic-beta"],
             expected_beta
         );
+    }
+
+    // thinking-display-titles-2026-12-01 is emitted only when display is "titles"
+    for (id, display, expected) in [
+        (
+            "claude-opus-5-6",
+            "titles",
+            "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01,thinking-display-titles-2026-12-01",
+        ),
+        (
+            "claude-opus-5-6",
+            "summarized",
+            "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01",
+        ),
+        (
+            "claude-opus-4-8",
+            "titles",
+            "interleaved-thinking-2025-05-14,thinking-display-titles-2026-12-01",
+        ),
+    ] {
+        let compiled = client
+            .compile_request(
+                &Request::prompt(anthropic_model(id), "Hello").provider_options(
+                    AnthropicOptions::new()
+                        .thinking(AnthropicThinking::adaptive().display(display)),
+                ),
+            )
+            .unwrap();
+        assert_eq!(compiled.http_request.headers["anthropic-beta"], expected);
     }
 }
 
