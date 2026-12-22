@@ -2216,7 +2216,7 @@ it.effect("chunked folding pins the running seed during overflow retry on a late
       chunkCalls++
       if (chunkCalls === 1) return `## Objective\n- ${seedMarker}`
       const kept = JSON.stringify(request.messages).includes(seedMarker)
-      return `## Objective\n- RELAYED_${chunkCalls} ${kept ? "KEPT_SEED" : "LOST_SEED"}`
+      return `## Objective\n- RELAYED_${chunkCalls} ${kept ? `${seedMarker} KEPT_SEED` : "LOST_SEED"}`
     }
 
     expect(yield* fixture.run()).toEqual({ status: "completed" })
@@ -2230,7 +2230,7 @@ it.effect("chunked folding pins the running seed during overflow retry on a late
     expect(JSON.stringify(retried.messages)).toContain(seedMarker)
     expect(JSON.stringify(retried.messages)).not.toContain("older exchange omitted")
     const stored = yield* (yield* SessionStore.Service).context(fixture.session.id)
-    const summary = stored.find((message) => message.type === "compaction")?.summary
+    const summary = stored.find((message) => message.type === "compaction" && message.status === "completed")?.summary
     expect(summary).toContain("KEPT_SEED")
     expect(summary).not.toContain("LOST_SEED")
   }),
@@ -2301,7 +2301,7 @@ it.effect("first-request overflow still triggers chunked folding when retry shri
       true,
     )
     const stored = yield* (yield* SessionStore.Service).context(fixture.session.id)
-    const summary = stored.find((message) => message.type === "compaction")?.summary
+    const summary = stored.find((message) => message.type === "compaction" && message.status === "completed")?.summary
     expect(summary).toContain("FIRST_CHUNK_MARKER")
     expect(summary).not.toContain("LOST")
   }),
