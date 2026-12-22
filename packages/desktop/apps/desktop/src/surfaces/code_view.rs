@@ -174,6 +174,11 @@ mod imp {
         #[rune::split("workspace_diff")]
         pub(super) async fn load_workspace_diff_module() -> HookModule {
             crate::workspace::search::unicode_split::request_unicode_ops();
+            if !opencode_code_view::diff::overview::split_bridge::has_core_ops() {
+                opencode_code_view::diff::overview::split_bridge::install_core_ops(
+                    opencode_code_view::diff::overview::split_bridge::build_core_ops(),
+                );
+            }
             HookModule(install_hooks)
         }
     }
@@ -408,32 +413,10 @@ mod overview_imp {
         },
     };
 
-    #[allow(unused_braces)]
-    mod core_ops_loader {
-        use opencode_code_view::diff::overview::split_bridge::{self, DiffOverviewCoreOps};
-
-        #[rune::split("workspace_diff", symbol = "diff_overview_core_ops")]
-        pub(super) async fn load_diff_overview_core_ops() -> DiffOverviewCoreOps {
-            split_bridge::build_core_ops()
-        }
-    }
-
-    fn install_core_ops_when_loaded() -> bool {
-        if split_bridge::has_core_ops() {
-            return true;
-        }
-        if rune::split::is_chunk_loaded("workspace_diff")
-            && let Some(Ok(ops)) = opencode_kit::async_task::try_block_on_ready(
-                core_ops_loader::load_diff_overview_core_ops(),
-            )
-        {
-            split_bridge::install_core_ops(ops);
-            return true;
-        }
-        false
-    }
-
     fn install_hooks(s: &mut App, tx: &mut Tx) {
+        if !split_bridge::has_core_ops() {
+            split_bridge::install_core_ops(split_bridge::build_core_ops());
+        }
         let deferred = split_bridge::install_hooks::<App>();
         split_bridge::set_load_state(DiffOverviewLoadState::Ready);
         if deferred {
@@ -452,14 +435,7 @@ mod overview_imp {
     }
 
     fn load_boxed() -> HookFuture {
-        Box::pin(async {
-            if !split_bridge::has_core_ops() {
-                split_bridge::install_core_ops(
-                    core_ops_loader::load_diff_overview_core_ops().await?,
-                );
-            }
-            loader::load_diff_overview_module().await
-        })
+        Box::pin(loader::load_diff_overview_module())
     }
 
     fn poll(s: &mut App, tx: &mut Tx) -> bool {
@@ -468,7 +444,7 @@ mod overview_imp {
                 crate::files::split::ensure_loaded(s, tx);
                 return false;
             }
-            if !install_core_ops_when_loaded() && !rune::split::is_chunk_loaded("workspace_diff") {
+            if !rune::split::is_chunk_loaded("workspace_diff") {
                 super::imp::wake_if_requested();
                 return false;
             }

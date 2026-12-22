@@ -18,8 +18,6 @@ mod diff_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod file_tools_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-mod md_images_split;
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod notices_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod prompt_folds_split;
@@ -239,8 +237,6 @@ impl Feature<App> for TimelineExtrasFeature {
             builder.add_close("file_tools.close", file_tools_split::on_close);
             builder.add_setup("activity_rows.waker", activity_split::setup_waker);
             builder.add_close("activity_rows.close", activity_split::on_close);
-            builder.add_setup("markdown_images.waker", md_images_split::setup_waker);
-            builder.add_close("markdown_images.close", md_images_split::on_close);
             builder.add_setup("prompt_folds.waker", prompt_folds_split::setup_waker);
             builder.add_close("prompt_folds.close", prompt_folds_split::on_close);
             builder.add_setup("approval_dock.waker", approval_dock_split::setup_waker);

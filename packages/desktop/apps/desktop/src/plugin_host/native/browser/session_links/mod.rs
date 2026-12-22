@@ -5,7 +5,7 @@
 
 mod classify;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use opencode_kit::model::Message;
@@ -39,7 +39,7 @@ struct CachedSession {
 
 #[derive(Default)]
 struct SessionLinksCache {
-    order: VecDeque<String>,
+    order: Vec<String>,
     entries: HashMap<String, CachedSession>,
 }
 
@@ -170,10 +170,12 @@ fn sync_cached_links(session_key: &str, messages: &[Message], opts: &Options<'_>
         CachedSession { last_message_id: last_id, last_tail_len: tail_len, links: next_links.clone() },
     );
     guard.order.retain(|k| k != session_key);
-    guard.order.push_front(session_key.to_owned());
-    while guard.order.len() > MAX_CACHED_SESSIONS {
-        if let Some(evicted) = guard.order.pop_back() {
-            guard.entries.remove(&evicted);
+    guard.order.push(session_key.to_owned());
+    let overflow = guard.order.len().saturating_sub(MAX_CACHED_SESSIONS);
+    if overflow > 0 {
+        let state = &mut *guard;
+        for evicted in state.order.drain(..overflow) {
+            state.entries.remove(&evicted);
         }
     }
     next_links

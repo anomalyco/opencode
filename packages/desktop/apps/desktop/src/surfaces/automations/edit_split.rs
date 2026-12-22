@@ -11,18 +11,25 @@
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
+impl opencode_feature_automations::edit::split_bridge::AutomationsStateMut for crate::App {
+    #[inline]
+    fn automations_state_mut(&mut self) -> &mut opencode_feature_automations::State {
+        self.kernel
+            .slots
+            .get_mut(&crate::surfaces::automations::adapter::AUTOMATIONS)
+    }
+}
+
 #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
 #[inline]
 pub(super) fn install_eager() {
     opencode_feature_automations::edit::split_bridge::install_core_for::<crate::App>();
     opencode_feature_automations::edit::split_bridge::install_for::<crate::App>();
+    opencode_feature_automations::edit::split_bridge::install_picker_for::<crate::App>();
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-pub(super) use imp::{
-    automations_visible, cancel_for_server, finish_cancel_wake, on_close, poll_if_requested,
-    reset_unsettled_driver, setup_waker, touch_automations,
-};
+pub(super) use imp::{cancel_for_server, on_close, poll_if_requested, setup_waker};
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod imp {
@@ -81,14 +88,14 @@ mod imp {
         },
     };
 
-    pub(in super::super) fn touch_automations(s: &App, tx: &mut Tx) {
+    fn touch_automations(s: &App, tx: &mut Tx) {
         if s.kernel.slots.try_untracked(&AUTOMATIONS).is_some() {
             s.kernel.slots.touch(&AUTOMATIONS);
         }
         tx.instant();
     }
 
-    pub(in super::super) fn reset_unsettled_driver(
+    fn reset_unsettled_driver(
         s: &mut App,
         slot: &'static Slot<HookSplitDriver>,
         state: LoadState,
@@ -102,7 +109,7 @@ mod imp {
         }
     }
 
-    pub(in super::super) fn finish_cancel_wake(
+    fn finish_cancel_wake(
         s: &mut App,
         tx: Option<&mut Tx>,
         wake_key: WakeKey,
@@ -136,13 +143,14 @@ mod imp {
         }
     }
 
-    pub(in super::super) fn automations_visible(s: &App) -> bool {
+    fn automations_visible(s: &App) -> bool {
         *Tracked::untracked(&s.route) == Route::Automations && !s.settings_open()
     }
 
     #[inline(never)]
     fn install_hooks(s: &mut App, tx: &mut Tx) {
         split_bridge::install_for::<App>();
+        split_bridge::install_picker_for::<App>();
         if automations_visible(s) && s.kernel.slots.try_untracked(&AUTOMATIONS).is_some() {
             split_bridge::replay_pending_host(s);
         } else {

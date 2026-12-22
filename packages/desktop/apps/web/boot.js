@@ -349,6 +349,21 @@ function applyInitialAppearance() {
   root.dataset.sidebar = sidebarOpen ? 'open' : 'closed';
   if (sidebarOpen && sidebarWidth !== null) root.style.setProperty('--sk-side-w', `${sidebarWidth}px`);
   root.dataset.mobileTitlebar = mobileTitlebar;
+  // Use `resizes-content` on Android to avoid Chromium/Brave's `visualViewport.height`
+  // bottom-toolbar gap while keeping iOS Safari 27.3+ and desktop on `resizes-visual`.
+  if (typeof document !== 'undefined' && typeof navigator !== 'undefined'
+    && (navigator.userAgentData?.platform === 'Android' || /\bAndroid\b/i.test(navigator.userAgent ?? ''))) {
+    const viewport = document.querySelector('meta[name="viewport"]');
+    if (viewport) {
+      const raw = viewport.getAttribute('content');
+      const content = raw ?? '';
+      const trimmed = content.trim().replace(/[,\s]+$/, '');
+      const next = /\binteractive-widget\s*=/i.test(content)
+        ? content.replace(/\binteractive-widget\s*=\s*resizes-visual\b/i, 'interactive-widget=resizes-content')
+        : (trimmed ? `${trimmed},interactive-widget=resizes-content` : 'interactive-widget=resizes-content');
+      if (next !== raw) viewport.setAttribute('content', next);
+    }
+  }
 }
 if (!needsSlash) applyInitialAppearance();
 
