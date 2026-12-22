@@ -1,6 +1,7 @@
 //! Single queue row rendering and drag handle (`queue-panel.tsx:194-300`).
 
 mod parts;
+mod preview;
 
 use std::cell::RefCell;
 use std::marker::PhantomData;
@@ -12,8 +13,8 @@ use rune::{El, Icon, KeyEvent, Tx, row};
 use self::parts::{
     build_actions_row, build_full_slot, build_left_column, build_pending_actions, build_row_shell,
     finish_row_offset, handle_face, icon_button_face, marker, prepare_queue_row, steer_button_face,
-    words_ink,
 };
+use self::preview::words_ink;
 use super::super::QueueHost;
 use super::super::machine::Queue;
 use super::super::transfer::{CardFace, Descent};
@@ -93,9 +94,10 @@ fn edit_button_face(
     label: String,
     index: usize,
     editing: bool,
+    panel_w: f32,
     words_opacity: rune::live::Binding<f32>,
 ) -> El {
-    let edit_ink = words_ink(p, r, dim, counts, words_opacity);
+    let edit_ink = words_ink(p, r, dim, counts, words_opacity, panel_w, editing);
     let edit_btn = row()
         .key("edit")
         .transition(rune::Transition::none())
@@ -190,8 +192,9 @@ pub(super) fn queue_row<H: QueueHost + 'static>(
     r: &QueueRow,
     ids: &[String],
     st: RowState,
+    panel_w: f32,
 ) -> El {
-    queue_row_inner(p, session, r, ids, st, &PhantomData::<H>)
+    queue_row_inner(p, session, r, ids, st, panel_w, &PhantomData::<H>)
 }
 
 #[inline(never)]
@@ -201,6 +204,7 @@ fn queue_row_inner(
     r: &QueueRow,
     ids: &[String],
     st: RowState,
+    panel_w: f32,
     ops: &dyn QueueRowOps,
 ) -> El {
     let prep = prepare_queue_row(session, r, ids.len(), &st);
@@ -213,13 +217,14 @@ fn queue_row_inner(
             prep.label.clone(),
             st.index,
             st.editing,
+            panel_w,
             prep.reveal.words(),
         ),
         session.to_owned(),
         r.id.clone(),
     );
 
-    let full_slot = build_full_slot(p, r, &st, &prep);
+    let full_slot = build_full_slot(p, r, &st, &prep, panel_w);
     let handle_el = ops.handle(
         p,
         HandleSpec {
@@ -230,7 +235,7 @@ fn queue_row_inner(
             disabled: st.changing || r.pending || prep.flying,
         },
     );
-    let left = build_left_column(p, r, &st, &prep, handle_el, edit_btn);
+    let left = build_left_column(p, r, &st, &prep, handle_el, edit_btn, panel_w);
 
     let actions = if r.pending {
         build_pending_actions(p)
