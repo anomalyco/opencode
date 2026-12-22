@@ -383,7 +383,7 @@ pub(crate) fn open_now(s: &mut App, target: Target) {
         (m.open_now)(s, target);
         end_replace_remote(s, seeded);
     } else {
-        lazy::request_open(s, lazy::PendingKind::OpenNow(target), None);
+        super::unicode_split::request_unicode_ops(); lazy::request_open(s, lazy::PendingKind::OpenNow(target), None);
     }
 }
 
@@ -397,7 +397,7 @@ pub(crate) fn open_mode(s: &mut App, mode: SwitcherMode, tx: &mut Tx) {
         end_replace_remote(s, seeded);
     } else {
         tx.instant();
-        lazy::request_open(s, lazy::PendingKind::Switcher(mode), Some(tx));
+        super::unicode_split::request_unicode_ops(); lazy::request_open(s, lazy::PendingKind::Switcher(mode), Some(tx));
     }
 }
 
@@ -489,7 +489,7 @@ pub(crate) fn poll_session_search(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     {
         let mut changed = lazy::poll(s, tx);
         if let Some(m) = ready_module(s) { changed |= (m.poll_session_search)(s, now, tx); }
-        else if super::switcher::is_search_open(s) || s.session_search.has_pending_work() { lazy::ensure_loaded(s, tx); }
+        else if super::switcher::is_search_open(s) || s.session_search.has_pending_work() { super::unicode_split::request_unicode_ops(); lazy::ensure_loaded(s, tx); }
         changed
     }
 }

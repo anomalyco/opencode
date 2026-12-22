@@ -33,11 +33,13 @@ pub(crate) fn request_unicode_ops() {
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-pub(crate) use imp::{on_close, request_unicode_ops, request_when_chunk_loaded, setup_waker};
+pub(crate) use imp::{
+    is_settled, on_close, request_unicode_ops, request_when_chunk_loaded, setup_waker, wait_settled,
+};
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod imp {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     use opencode_kernel::Slot;
     use rune::{Tx, WakeKey, Waker};
@@ -57,6 +59,7 @@ mod imp {
         static LOCAL: HookSplitLocal = const { HookSplitLocal::new() };
         static STATE: Cell<LoadState> = const { Cell::new(LoadState::Idle) };
         static LOAD_REQ: Cell<bool> = const { Cell::new(false) };
+        static WAITERS: RefCell<Vec<fn(&App)>> = const { RefCell::new(Vec::new()) };
     }
 
     #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -88,8 +91,10 @@ mod imp {
         opencode_search::install_unicode_ops(opencode_search::default_unicode_ops());
         LOAD_REQ.set(false);
         STATE.set(LoadState::Ready);
+        // Bump `SessionSearch` generation so any `Built` arena or cached answer built before
+        // `search_unicode` landed rebuilds with full Unicode folding on the next poll or query.
+        s.session_search.invalidate();
         invalidate_instant(tx);
-        wake_app(s);
     }
 
     mod loader {
@@ -106,8 +111,24 @@ mod imp {
         Box::pin(loader::load_search_unicode_module())
     }
 
+    fn drain_waiters(s: &App) {
+        let waiters = WAITERS.with_borrow_mut(std::mem::take);
+        for wake in waiters {
+            wake(s);
+        }
+    }
+
     fn poll(s: &mut App, tx: &mut Tx) -> bool {
-        SPEC.poll(s, tx)
+        let was_settled = is_settled();
+        let changed = SPEC.poll(s, tx);
+        // `HookMode::SilentSettle` does not wake the app on `Ready` or `Failed`; notify any
+        // gated split loaders and wake the window on both transitions so none wait forever.
+        if !was_settled && is_settled() {
+            drain_waiters(s);
+            wake_app(s);
+            return true;
+        }
+        changed
     }
 
     fn has_request() -> bool {
@@ -131,12 +152,36 @@ mod imp {
         }
     }
 
-    fn is_settled() -> bool {
+    /// Returns `true` once `search_unicode` has either installed `UnicodeOps` (`Ready`) or
+    /// settled failed after `SplitSlot`'s retries (`Failed`), so gated callers never hang.
+    #[inline]
+    pub(crate) fn is_settled() -> bool {
         matches!(STATE.get(), LoadState::Ready | LoadState::Failed)
+    }
+
+    /// Returns `true` once `search_unicode` has settled (`Ready` or `Failed`). Otherwise ensures
+    /// a fetch is requested and registers `wake` (deduplicated) to run once on settlement.
+    pub(crate) fn wait_settled(wake: fn(&App)) -> bool {
+        if is_settled() {
+            return true;
+        }
+        if opencode_search::has_unicode_ops() {
+            STATE.set(LoadState::Ready);
+            LOAD_REQ.set(false);
+            return true;
+        }
+        WAITERS.with_borrow_mut(|list| {
+            if !list.iter().any(|&f| std::ptr::fn_addr_eq(f, wake)) {
+                list.push(wake);
+            }
+        });
+        request_unicode_ops();
+        false
     }
 
     fn reset_on_close() {
         LOAD_REQ.set(false);
+        WAITERS.with_borrow_mut(Vec::clear);
         if !is_settled() {
             STATE.set(LoadState::Idle);
         }
@@ -168,9 +213,12 @@ mod imp {
 
     /// Wires the `jobs.poll`-backed `App::deliverer()` waker before Frame 0 with no poll system.
     pub(crate) fn setup_waker(s: &mut App, waker: Waker) {
-        if STATE.get() == LoadState::Ready || opencode_search::has_unicode_ops() {
+        if opencode_search::has_unicode_ops() {
             STATE.set(LoadState::Ready);
             LOAD_REQ.set(false);
+        }
+        if is_settled() {
+            drain_waiters(s);
             return;
         }
         SPEC.setup_waker(s, waker);

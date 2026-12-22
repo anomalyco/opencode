@@ -179,9 +179,17 @@ mod imp {
         Box::pin(loader::load_workspace_diff_module())
     }
 
+    fn wake_on_unicode(_: &App) {
+        wake_if_requested();
+    }
+
     fn poll(s: &mut App, tx: &mut Tx) -> bool {
         if !super::install_workspace_code_core_ops_when_loaded() && split_bridge::has_request() {
+            crate::workspace::search::unicode_split::request_unicode_ops();
             crate::files::split::ensure_loaded(s, tx);
+            return false;
+        }
+        if split_bridge::has_request() && !crate::workspace::search::unicode_split::wait_settled(wake_on_unicode) {
             return false;
         }
         SPEC.poll(s, tx)
@@ -301,9 +309,17 @@ mod file_imp {
         Box::pin(loader::load_workspace_file_module())
     }
 
+    fn wake_on_unicode(_: &App) {
+        wake_if_requested();
+    }
+
     fn poll(s: &mut App, tx: &mut Tx) -> bool {
         if !super::install_workspace_code_core_ops_when_loaded() && split_bridge::has_request() {
+            crate::workspace::search::unicode_split::request_unicode_ops();
             crate::files::split::ensure_loaded(s, tx);
+            return false;
+        }
+        if split_bridge::has_request() && !crate::workspace::search::unicode_split::wait_settled(wake_on_unicode) {
             return false;
         }
         SPEC.poll(s, tx)

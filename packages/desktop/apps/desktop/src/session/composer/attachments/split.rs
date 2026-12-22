@@ -264,6 +264,7 @@ pub(crate) mod lazy {
     fn drive_requested(st: &mut ComposerInputSplit, tx: &mut Tx) -> bool {
         let LoadPhase::Requested { retry } = st.phase else { return false };
         if st.slot.is_idle() {
+            crate::workspace::search::unicode_split::request_unicode_ops();
             st.phase = LoadPhase::Requested { retry: false };
             return st.slot.load(tx);
         }
@@ -602,7 +603,7 @@ pub(crate) mod lazy {
             schedule_poll_now(s);
             return Vec::new();
         }
-        if split.slot.value().is_some() { schedule_poll_now(s); }
+        if split.slot.value().is_some() && crate::workspace::search::unicode_split::is_settled() { schedule_poll_now(s); }
         render_popover(split, p, cx, slot)
     }
 
@@ -620,7 +621,7 @@ pub(crate) mod lazy {
         let mut changed = drop_flags(st, drops);
         changed |= drive_requested(st, tx);
         changed |= st.slot.poll(tx);
-        if let Some(module) = st.slot.value().copied() {
+        if let Some(module) = st.slot.value().copied() && crate::workspace::search::unicode_split::wait_settled(schedule_poll_now) {
             let became_ready = st.phase != LoadPhase::Initialized;
             if became_ready {
                 st.phase = LoadPhase::Initialized;
