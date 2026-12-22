@@ -148,9 +148,9 @@ fn removal_copy(target: &Removal) -> (String, String, &'static str) {
 #[inline(never)]
 fn confirmation_card(p: &Pal, title: String, description: String, cancel_btn: El, confirm_btn: El) -> El {
     let inner = col().w_full().clip_rounded(12.0)
-        .child(col().padding(16.0).gap(4.0).child(text(title.clone()).font(DIALOG_TITLE).color(p.text).wrap()).child(text(description).font(BODY).color(p.muted).wrap()))
+        .child(col().padding(16.0).gap(4.0).child(text(title.clone()).font(DIALOG_TITLE).color(p.text).wrap()).child(text(description).key("provider-removal-desc").font(BODY).color(p.muted).wrap()))
         .child(row().padding(16.0).gap(8.0).child(spacer()).child(cancel_btn).child(confirm_btn));
-    widgets::overlay(p, col()).key("provider-removal").role("alertdialog").label(title).radius(12.0).fill(p.layer1).child(inner)
+    widgets::overlay(p, col()).key("provider-removal").role("alertdialog").label(title).described_by("provider-removal-desc").radius(12.0).fill(p.layer1).child(inner)
 }
 
 #[inline(never)]

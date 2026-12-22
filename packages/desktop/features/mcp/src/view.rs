@@ -276,13 +276,14 @@ fn sign_out_detail<H: McpHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir
         .key("mcp-sign-out-confirm")
         .role("alertdialog")
         .label(title.clone())
+        .described_by("mcp-sign-out-desc")
         .child(
             col()
                 .w_full()
                 .padding(16.0)
                 .gap(4.0)
                 .child(text(title).font(TITLE).color(p.text).wrap().w_full())
-                .child(text(opencode_i18n::t!("dialog.mcp.signOut.description", name = name)).font(BODY).color(p.muted).wrap().w_full()),
+                .child(text(opencode_i18n::t!("dialog.mcp.signOut.description", name = name)).key("mcp-sign-out-desc").font(BODY).color(p.muted).wrap().w_full()),
         )
         .child(row().w_full().padding(16.0).gap(8.0).child(spacer()).child(cancel).child(confirm))
 }
