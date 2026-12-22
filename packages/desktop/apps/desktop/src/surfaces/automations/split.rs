@@ -672,7 +672,6 @@ pub(crate) fn forget_server(s: &mut App, server: &ServerKey, permanent: bool) {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = ready_module(s) {
         edit_split::cancel_for_server(s, server);
-        inspector_split::cancel_for_server(s, server);
         (m.forget_server)(s, server, permanent);
         inspector_split::reset_if_needed(s, None);
         if !(m.edit_modal_open)(s) {
