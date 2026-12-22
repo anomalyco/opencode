@@ -86,8 +86,8 @@ litellm --config config.yaml --port 4000
 ```
 
 Send a conversation's stable ID in `x-litellm-session-id`, or pass `litellm_session_id` with the SDK. LiteLLM forwards
-it as `x-opencode-session` for `opencode_go/` and for `openai/` or `anthropic/` entries pointed at Console. An explicit
-`x-opencode-session` header takes precedence, and LiteLLM does not invent a session ID when none is supplied.
+it as `x-opencode-session` for `opencode_go/` and for `openai/` or `anthropic/` entries pointed at Console. LiteLLM
+does not invent a session ID when none is supplied.
 
 ## Bifrost
 
