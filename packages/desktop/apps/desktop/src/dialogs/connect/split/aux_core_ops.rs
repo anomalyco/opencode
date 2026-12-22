@@ -8,18 +8,12 @@
 //! `SplitSlot::load`), while split `wasm32` builds omit it from `connect` and call
 //! [`build_module`] exclusively from `super::aux_loader` (`#[rune::split("connect_aux")]`).
 //!
-//! `SplitOverlay::Unpaid` (and `open_unpaid`) intentionally remain in `connect` without emitting a
-//! `connect_aux_core_ops` split symbol:
-//! - `opencode_feature_connect::unpaid::dialog` calls `opencode_feature_connect::open` directly
-//!   (not through a host-trait hook), transitively reaching `open_with`, `connect_event`,
-//!   `dialog::transition`, `machine`, `form`, `run::run_effect`, `view::enter_group`, and
-//!   `steps::{field_default, inputs_id, connection_groups}` (`~150–159 KiB` raw Wasm). Calling
-//!   `unpaid::layer` from `connect_aux` without editing `features/connect/src/unpaid.rs` would
-//!   hoist that shared core dialog state machine into `shared.wasm`.
-//! - `<App as ConnectHost>` is already in `main` (via `integrations`, `provider_infos`,
-//!   `sync_catalogs`, and `run::apply_catalog_reply_on`), and `<App as McpHost>` is already in
-//!   `shared.wasm` (via `dialogs/settings/split.rs`'s `mcp::view::trailing`). Keeping `Unpaid` in
-//!   `connect` lets `connect_aux` load and run independently without fetching `connect.wasm`.
+//! `SplitOverlay::Unpaid` (and `open_unpaid`) live in `connect_accounts` via `accounts_loader`
+//! using `unpaid::{key_with, layer_with}` so provider-card presses route through `main`'s
+//! `split::open_connect` without retaining a static edge into `opencode_feature_connect::open`.
+//! `<App as ConnectHost>` is already in `main` (via `integrations`, `provider_infos`,
+//! `sync_catalogs`, and `run::apply_catalog_reply_on`), and `<App as McpHost>` is already in
+//! `shared.wasm` (via `dialogs/settings/split.rs`'s `mcp::view::trailing`).
 
 #![deny(unsafe_code)]
 
@@ -131,7 +125,11 @@ pub(super) fn has_direct_open_untracked(s: &App, which: SplitOverlay) -> bool {
 }
 
 pub(super) fn any_core_direct_open_untracked(s: &App) -> bool {
-    s.kernel.slots.try_untracked(&CONNECT).is_some_and(|c| c.is_open() || c.is_unpaid_open())
+    s.kernel.slots.try_untracked(&CONNECT).is_some_and(Connect::is_open)
+}
+
+pub(super) fn any_accounts_direct_open_untracked(s: &App) -> bool {
+    s.kernel.slots.try_untracked(&CONNECT).is_some_and(Connect::is_unpaid_open)
 }
 
 pub(super) fn any_aux_direct_open_untracked(s: &App) -> bool {
@@ -147,7 +145,7 @@ pub(super) fn core_direct_open_untracked(s: &App) -> bool {
 }
 
 pub(in super::super) fn any_direct_open_untracked(s: &App) -> bool {
-    any_core_direct_open_untracked(s) || any_aux_direct_open_untracked(s)
+    any_core_direct_open_untracked(s) || any_accounts_direct_open_untracked(s) || any_aux_direct_open_untracked(s)
 }
 
 pub(super) fn replace_pending_modal(

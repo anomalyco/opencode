@@ -468,11 +468,14 @@ mod imp {
         let embedded = matches!(origin, Origin::Embedded { .. });
         let extra: &'static [&'static str] = if embedded && mode == StartMode::DeferredBrowser { BROWSER_MOUNT_MODULES } else { &[] };
         let foreground = matches!(mode, StartMode::Loading | StartMode::DeferredBrowser);
-        let rest_gen = if foreground {
+        let (rest_gen, icon_rest_gen) = if foreground {
             super::super::sources::register_host_chunks();
-            opencode_plugin_runtime::chunk::rest_generation()
+            (
+                opencode_plugin_runtime::chunk::rest_generation(),
+                opencode_plugin_runtime::icons::rest_generation(),
+            )
         } else {
-            0
+            (0, 0)
         };
         #[cfg(all(bundle_assets, not(disk_builtins)))]
         let id_work = id.to_owned();
@@ -508,6 +511,7 @@ mod imp {
             });
             if compiled.is_some() && foreground {
                 super::super::sources::prewarm_boot_host_chunks(rest_gen);
+                script_origin.prewarm_icons(icon_rest_gen);
             }
             if let Some(f) = guard.0.take() {
                 f(compiled);
