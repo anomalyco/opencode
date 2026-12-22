@@ -222,9 +222,29 @@ pub fn readiness(app: &App, input_waiting: bool) -> DormantReadiness { core::rea
 pub(crate) fn sync_idle_wake(app: &App, readiness: DormantReadiness, tx: &mut Tx) -> Option<f64> { core::sync_idle_wake(app, readiness, tx) }
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool { core::poll(app, tx) }
 pub fn locale_changed(app: &mut App) { core::locale_changed(app); }
+/// Advances the active-sleep cadence state machine while `psychoscript` is still unloaded so
+/// subsequently started plugins observe the same 20-second sweep timer phase.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn advance_idle_sweep_phase(app: &App, tx: &Tx) {
+    if tx.input_waiting() || crate::launch::trace::held().is_some() {
+        return;
+    }
+    let sweep = &rune::Tracked::untracked(&app.plugins).dormant.active.sweep;
+    let mut phase = sweep.get();
+    plugin_warmth::step_sweep(&mut phase, plugin_warmth::SweepEvent::Poll(*app.clock));
+    sweep.set(phase);
+}
+
 pub(crate) fn poll_active_sleep(app: &mut App, tx: &Tx) -> bool {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    { super::engine::ready(app).is_some_and(|eng| (eng.dormant_poll_active_sleep)(app, tx)) }
+    {
+        if let Some(eng) = super::engine::ready(app) {
+            (eng.dormant_poll_active_sleep)(app, tx)
+        } else {
+            advance_idle_sweep_phase(app, tx);
+            false
+        }
+    }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { dormant_sweep::poll_active_sleep(app, tx) }
 }
@@ -233,6 +253,11 @@ pub fn sleep_unused(app: &mut App) {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(eng) = super::engine::ready(app) {
         (eng.dormant_sleep_unused)(app);
+    } else {
+        let plugins = rune::Tracked::untracked(&app.plugins);
+        if plugins.events.borrow().is_empty() {
+            plugins.dormant.active.reset_sweep();
+        }
     }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     dormant_sweep::sleep_unused(app);
