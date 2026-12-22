@@ -29,8 +29,10 @@ pub(super) struct Prepared {
 mod imp {
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex, PoisonError};
     use std::time::Duration;
 
+    use opencode_plugin_runtime::sources::Tier;
     use rune::Tx;
     use rune::time::Instant;
     #[cfg(feature = "perf-monitor")]
@@ -40,13 +42,16 @@ mod imp {
     use super::super::app_half::{self, OriginKey};
     use super::super::lifecycle;
     use crate::App;
-    use crate::plugin_host::{Life, Origin, tasks};
+    use crate::plugin_host::{Life, Origin, services, tasks};
 
     /// Cap concurrent off-thread dormant precompiles so the 4-worker `tasks` pool stays free for I/O.
     const MAX_IN_FLIGHT: usize = 2;
     /// Maximum wait for a `Wait::Next` precompile before falling back to lazy sync start, so 30 s
     /// network/health jobs sharing `tasks::run` cannot starve hover/surface wakes.
     const NEXT_WAIT_TIMEOUT: Duration = Duration::from_millis(100);
+    /// Sibling modules `plugins/browser` requires synchronously on its first visible panel render;
+    /// warmed only when `"browser"` is deferred for a visible tab (`.psbc` slots release on eval).
+    const BROWSER_MOUNT_MODULES: &[&str] = &["tabs.js", "panel.js", "address.js", "history.js", "host_display.js"];
 
     #[cfg(feature = "perf-monitor")]
     type CompiledReady = (Prepared, usize);
@@ -77,8 +82,17 @@ mod imp {
         ArmTimer { token: u64, remaining: Duration },
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum StartMode { Dormant, Loading, DeferredBrowser }
+
+    /// Single-write handoff shared with `State::InFlight` so `take` harvests finished bundles
+    /// even when `deliver` sits behind an earlier `app.later` in `window_tx`.
+    enum Completion { Pending, Done(Option<CompiledReady>) }
+
+    enum DeliveryTarget { Listed { loading: bool }, Deferred }
+
     enum State {
-        InFlight { token: u64, started: Instant, key: OriginKey, wait: LoadingWait },
+        InFlight { token: u64, started: Instant, key: OriginKey, wait: LoadingWait, slot: Arc<Mutex<Completion>> },
         Ready {
             key: OriginKey,
             prepared: Prepared,
@@ -88,18 +102,30 @@ mod imp {
         Failed,
     }
 
+    fn take_completion(slot: &Mutex<Completion>) -> Completion {
+        let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut *guard, Completion::Pending)
+    }
+
+    fn into_prepared(ready: CompiledReady) -> Prepared {
+        #[cfg(feature = "perf-monitor")]
+        { ready.0 }
+        #[cfg(not(feature = "perf-monitor"))]
+        { ready }
+    }
+
     /// Estimates retained heap bytes for a precompiled `Prepared` bundle (decoded bytecode,
     /// retained disk source/JSON strings, warmed locale catalog maps, and module slot metadata).
     /// Uses `compiled.entry()` so `DEFAULT_ENTRIES` fallback resolution matches the actually
     /// decoded module, and omits `&'static` embedded JSON/catalog assets that do not live on heap.
     #[cfg(feature = "perf-monitor")]
-    fn estimate_compiled_bytes(origin: &Origin, compiled: &Compiled, locale: &str) -> usize {
+    fn estimate_compiled_bytes(origin: &Origin, compiled: &Compiled, locale: &str, extra: &'static [&'static str]) -> usize {
         let resolved_entry = compiled.entry();
         match origin {
             Origin::Embedded { psbc, .. } => {
                 let psbc_bytes: usize = psbc
                     .iter()
-                    .filter(|(p, _)| *p == resolved_entry)
+                    .filter(|(p, _)| *p == resolved_entry || extra.contains(p))
                     .map(|(_, b)| b.len().saturating_mul(2))
                     .sum();
                 let slots = psbc.len().max(compiled.compiled_module_count()).saturating_mul(128);
@@ -188,6 +214,10 @@ mod imp {
             let removed = self.states.borrow_mut().remove(id);
             match removed {
                 Some(State::Ready { key, prepared, .. }) if key.matches(origin) => Some(prepared),
+                Some(State::InFlight { key, slot, .. }) if key.matches(origin) => match take_completion(&slot) {
+                    Completion::Done(Some(ready)) => Some(into_prepared(ready)),
+                    Completion::Pending | Completion::Done(None) => None,
+                },
                 _ => None,
             }
         }
@@ -217,12 +247,12 @@ mod imp {
         }
     }
 
-    fn needs_entry(states: &BTreeMap<String, State>, id: &str, p: &crate::plugin_host::Plugin) -> bool {
-        if p.precompiled.is_some() || app_half::compiled_for(id, &p.origin).is_some() {
+    fn needs_entry_origin(states: &BTreeMap<String, State>, id: &str, origin: &Origin) -> bool {
+        if app_half::compiled_for(id, origin).is_some() {
             return false;
         }
         states.get(id).is_none_or(|s| match s {
-            State::Ready { key, .. } | State::InFlight { key, .. } => !key.matches(&p.origin),
+            State::Ready { key, .. } | State::InFlight { key, .. } => !key.matches(origin),
             State::Failed => false,
         })
     }
@@ -233,15 +263,23 @@ mod imp {
         }
         let plugins = rune::Tracked::untracked(&app.plugins);
         let Some(p) = plugins.find(id).map(|i| &plugins.list[i]) else { return false };
-        matches!(p.life, Life::Dormant) && needs_entry(&plugins.dormant.precompile.states.borrow(), id, p)
+        matches!(p.life, Life::Dormant)
+            && p.precompiled.is_none()
+            && needs_entry_origin(&plugins.dormant.precompile.states.borrow(), id, &p.origin)
     }
 
-    pub(super) fn start(app: &App, id: &str, now: Instant) {
-        start_inner(app, id, now, false);
-    }
+    pub(super) fn start(app: &App, id: &str, now: Instant) { start_inner(app, id, now, StartMode::Dormant); }
+    pub(super) fn start_for_loading(app: &App, id: &str, now: Instant) { start_inner(app, id, now, StartMode::Loading); }
+    pub(super) fn start_deferred_browser(app: &App, now: Instant) { start_inner(app, crate::surfaces::browser::PLUGIN, now, StartMode::DeferredBrowser); }
 
-    pub(super) fn start_for_loading(app: &App, id: &str, now: Instant) {
-        start_inner(app, id, now, true);
+    pub(super) fn retain_origin(app: &App, id: &str, origin: &Origin) {
+        let removed = {
+            let plugins = rune::Tracked::untracked(&app.plugins);
+            let mut states = plugins.dormant.precompile.states.borrow_mut();
+            let keep = matches!(states.get(id), Some(State::InFlight { key, .. } | State::Ready { key, .. }) if key.matches(origin));
+            (!keep).then(|| states.remove(id))
+        };
+        drop(removed);
     }
 
     pub(super) fn arm_loading_wait(
@@ -300,35 +338,46 @@ mod imp {
         should_remove
     }
 
-    fn start_inner(app: &App, id: &str, now: Instant, priority: bool) {
-        if crate::headless() {
+    fn is_eligible_deferred(plugins: &crate::plugin_host::PluginHost, id: &str, f: &opencode_plugin_runtime::sources::Found) -> bool {
+        f.manifest.id == id
+            && f.tier == Tier::Bundled
+            && f.error.is_none()
+            && plugins.records_known()
+            && !plugins.is_disabled(id)
+            && opencode_plugin_runtime::boot::runs_here(&f.manifest, services::app::channel())
+    }
+
+    fn start_inner(app: &App, id: &str, now: Instant, mode: StartMode) {
+        if crate::headless() && mode != StartMode::DeferredBrowser {
             return;
         }
         let plugins = rune::Tracked::untracked(&app.plugins);
         let pre = &plugins.dormant.precompile;
-        if !priority && pre.available_slots() == 0 {
+        if mode == StartMode::Dormant && pre.available_slots() == 0 {
             return;
         }
-        let Some(p) = plugins.find(id).map(|i| &plugins.list[i]) else { return };
-        let expected_life = if priority {
-            matches!(p.life, Life::Loading)
-        } else {
-            matches!(p.life, Life::Dormant)
+        let (origin, entry, has_precompiled) = match plugins.find(id).map(|i| &plugins.list[i]) {
+            Some(p) => {
+                let expected = if mode == StartMode::Loading { matches!(p.life, Life::Loading) } else { matches!(p.life, Life::Dormant) };
+                if !expected { return; }
+                (p.origin.clone(), p.manifest.entry.clone(), p.precompiled.is_some())
+            }
+            None if mode == StartMode::DeferredBrowser => {
+                let Some(f) = plugins.boot.later().iter().find(|f| is_eligible_deferred(plugins, id, f)) else { return };
+                (f.origin.clone(), f.manifest.entry.clone(), false)
+            }
+            None => return,
         };
-        if !expected_life {
-            return;
-        }
-        let origin = p.origin.clone();
         let origin_key = OriginKey::from_origin(&origin);
-        let token = {
+        let (token, slot) = {
             let mut states = pre.states.borrow_mut();
-            if !needs_entry(&states, id, p) {
+            if has_precompiled || !needs_entry_origin(&states, id, &origin) {
                 // Re-entering `Life::Loading` (e.g. disable then re-enable mid-precompile) must
                 // clear any prior cycle's `Armed` marker so its completion or timeout timer cannot
                 // resume startup before the new `stores::load` callback arrives.
-                if priority
+                if mode == StartMode::Loading
                     && let Some(State::InFlight { key, wait, .. }) = states.get_mut(id)
-                    && key.matches(&p.origin)
+                    && key.matches(&origin)
                 {
                     *wait = LoadingWait::Idle;
                 }
@@ -336,41 +385,42 @@ mod imp {
             }
             let token = pre.next_gen.get().wrapping_add(1).max(1);
             pre.next_gen.set(token);
-            states.insert(
-                id.to_owned(),
-                State::InFlight { token, started: now, key: origin_key.clone(), wait: LoadingWait::Idle },
-            );
-            token
+            let slot = Arc::new(Mutex::new(Completion::Pending));
+            states.insert(id.to_owned(), State::InFlight { token, started: now, key: origin_key.clone(), wait: LoadingWait::Idle, slot: Arc::clone(&slot) });
+            (token, slot)
         };
 
-        let entry = p.manifest.entry.clone();
         let folder = lifecycle::plugin_folder(&origin, id);
         let locale = opencode_i18n::locale().id().to_owned();
         let id_owned = id.to_owned();
         let deliver = app.deliverer();
+        let write_slot = Arc::clone(&slot);
         let finish = move |compiled: Option<CompiledReady>| {
+            {
+                let mut guard = write_slot.lock().unwrap_or_else(PoisonError::into_inner);
+                *guard = Completion::Done(compiled);
+            }
             deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
-                let notify_loading = {
+                let Completion::Done(compiled) = take_completion(&slot) else { return };
+                let (notify_loading, dropped_state) = {
                     let plugins = rune::Tracked::untracked(&app.plugins);
                     let mut map = plugins.dormant.precompile.states.borrow_mut();
-                    let Some(State::InFlight { token: t, wait, .. }) = map.get(&id_owned) else {
-                        return;
-                    };
-                    if *t != token {
-                        return;
-                    }
+                    let Some(State::InFlight { token: t, wait, .. }) = map.get(&id_owned) else { drop(map); drop(compiled); return; };
+                    if *t != token { drop(map); drop(compiled); return; }
                     let was_armed = *wait == LoadingWait::Armed;
-                    let Some(is_loading) = plugins
-                        .find(&id_owned)
-                        .map(|i| &plugins.list[i])
-                        .filter(|p| {
-                            matches!(p.life, Life::Dormant | Life::Loading)
-                                && origin_key.matches(&p.origin)
-                        })
-                        .map(|p| matches!(p.life, Life::Loading))
-                    else {
-                        map.remove(&id_owned);
-                        return;
+                    let target = match plugins.find(&id_owned).map(|i| &plugins.list[i]) {
+                        Some(p) if matches!(p.life, Life::Dormant | Life::Loading) && origin_key.matches(&p.origin) => {
+                            Some(DeliveryTarget::Listed { loading: matches!(p.life, Life::Loading) })
+                        }
+                        Some(_) => None,
+                        None => plugins.boot.later().iter()
+                            .find(|f| is_eligible_deferred(plugins, &id_owned, f) && origin_key.matches(&f.origin))
+                            .map(|_| DeliveryTarget::Deferred),
+                    };
+                    let Some(target) = target else { let removed = map.remove(&id_owned); drop(map); drop(removed); drop(compiled); return; };
+                    let (is_loading, wake) = match target {
+                        DeliveryTarget::Listed { loading } => (loading, true),
+                        DeliveryTarget::Deferred => (false, false),
                     };
                     let notify = (was_armed && is_loading)
                         .then(|| (id_owned.clone(), origin_key.clone()));
@@ -381,10 +431,13 @@ mod imp {
                         Some(prepared) => State::Ready { key: origin_key, prepared },
                         None => State::Failed,
                     };
-                    map.insert(id_owned, next);
-                    tx.wake_after(Duration::ZERO);
-                    notify
+                    let prev = map.insert(id_owned, next);
+                    if wake {
+                        tx.wake_after(Duration::ZERO);
+                    }
+                    (notify, prev)
                 };
+                drop(dropped_state);
                 if let Some((id, key)) = notify_loading {
                     lifecycle::adapter::on_native_loading_ready(app, &id, &key, tx);
                 }
@@ -392,6 +445,7 @@ mod imp {
         };
         let mut guard = FinishOnDrop(Some(finish));
         let embedded = matches!(origin, Origin::Embedded { .. });
+        let extra: &'static [&'static str] = if embedded && mode == StartMode::DeferredBrowser { BROWSER_MOUNT_MODULES } else { &[] };
         #[cfg(all(bundle_assets, not(disk_builtins)))]
         let id_work = id.to_owned();
         let work = move || {
@@ -413,28 +467,22 @@ mod imp {
             if locale != "en" {
                 let _ = catalogs.get("en", "");
             }
-            let compiled = if embedded { sources.compile_lazy() } else { sources.compile() }
-                .ok()
-                .map(|bundle| {
-                    #[cfg(feature = "perf-monitor")]
-                    {
-                        let bytes = estimate_compiled_bytes(script_origin, &bundle, &locale);
-                        (Prepared { bundle, sources, catalogs }, bytes)
-                    }
-                    #[cfg(not(feature = "perf-monitor"))]
-                    {
-                        Prepared { bundle, sources, catalogs }
-                    }
-                });
+            let compiled = if embedded {
+                sources.compile_lazy().ok().map(|b| { for &rel in extra { let _ = b.with_entry(rel); } b })
+            } else {
+                sources.compile().ok()
+            }
+            .map(|bundle| {
+                #[cfg(feature = "perf-monitor")]
+                { (Prepared { bundle, sources, catalogs }, estimate_compiled_bytes(script_origin, &bundle, &locale, extra)) }
+                #[cfg(not(feature = "perf-monitor"))]
+                { Prepared { bundle, sources, catalogs } }
+            });
             if let Some(f) = guard.0.take() {
                 f(compiled);
             }
         };
-        if priority {
-            tasks::run_foreground(work);
-        } else {
-            tasks::run(work);
-        }
+        if matches!(mode, StartMode::Loading | StartMode::DeferredBrowser) { tasks::run_foreground(work); } else { tasks::run(work); }
     }
 }
 
@@ -492,6 +540,8 @@ mod imp {
         let waker = rune::Tracked::untracked(&app.plugins).waker.clone();
         psbc_web::prefetch(id, waker);
     }
+
+    pub(super) fn retain_origin(_app: &App, _id: &str, _origin: &Origin) {}
 }
 
 pub(super) use imp::Precompiler;
@@ -602,6 +652,11 @@ pub(super) fn start(app: &App, id: &str, now: rune::time::Instant) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(super) fn start_deferred_browser(app: &App, now: rune::time::Instant) { imp::start_deferred_browser(app, now); }
+
+pub(super) fn retain_origin(app: &App, id: &str, origin: &Origin) { imp::retain_origin(app, id, origin); }
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) use imp::LoadingWaitAction;
 
 /// Starts a priority off-thread precompile for a `Life::Loading` plugin (bypassing `MAX_IN_FLIGHT`
@@ -632,14 +687,12 @@ pub(super) fn take_armed_in_flight(
 }
 
 /// Drops `State::Ready` compiled bundles whose plugin has already loaded/booted (no longer
-/// `Life::Dormant` or `Life::Loading`).
+/// `Life::Dormant`, `Life::Loading`, or deferred in `boot.later()`).
 pub(super) fn evict_loaded(app: &App) -> usize {
     let plugins = rune::Tracked::untracked(&app.plugins);
-    plugins.dormant.precompile.evict_ready(|id| {
-        plugins
-            .find(id)
-            .map(|i| &plugins.list[i])
-            .is_some_and(|p| matches!(p.life, crate::plugin_host::Life::Dormant | crate::plugin_host::Life::Loading))
+    plugins.dormant.precompile.evict_ready(|id| match plugins.find(id).map(|i| &plugins.list[i]) {
+        Some(p) => matches!(p.life, crate::plugin_host::Life::Dormant | crate::plugin_host::Life::Loading),
+        None => plugins.is_deferred(id),
     })
 }
 

@@ -19,7 +19,7 @@ use rune::Tracked;
 use serde_json::Value;
 
 use crate::App;
-use crate::plugin_host::runtime::{dormant, first_screen, sources};
+use crate::plugin_host::runtime::{dormant, first_screen, precompile, sources};
 
 /// Whether a non-realtime native headless launch may use `first_screen::plan` instead of booting
 /// every built-in synchronously before frame 0.
@@ -77,6 +77,27 @@ pub(super) fn finalize_plan(
         plan.full.retain(|&id| id != crate::surfaces::browser::PLUGIN);
     }
     plan
+}
+
+/// Dispatches native `BootAction::PrecompileDormant(id)`, using the priority deferred-browser path
+/// (covering `boot.later()`, multi-frame headless deferral, and the five first-render browser
+/// modules) when `"browser"` is deferred behind a visible tab.
+pub(super) fn precompile_boot_target(app: &App, id: &str) {
+    let now = rune::time::now();
+    let browser = crate::surfaces::browser::PLUGIN;
+    if id == browser
+        && !app.settings_open()
+        && should_defer_browser()
+        && app.active_session_id().is_some_and(|sid| {
+            super::visible_session_tab_plugins(app, sid)
+                .iter()
+                .any(|owner| owner == browser)
+        })
+    {
+        precompile::start_deferred_browser(app, now);
+        return;
+    }
+    precompile::start(app, id, now);
 }
 
 fn should_defer_browser() -> bool {
