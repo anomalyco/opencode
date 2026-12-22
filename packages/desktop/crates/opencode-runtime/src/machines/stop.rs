@@ -15,6 +15,8 @@ use rune::time::Instant;
 
 /// How long the server has to confirm a stop before the run shows again.
 pub const CONFIRM_SECS: f64 = 5.0;
+/// How long a stop waits for an in-flight prompt to settle and be promoted before expiring.
+pub const HOLD_SECS: f64 = 15.0;
 
 /// Non-swapping tri-state readiness for parked-server stop deadlines and confirmations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +40,9 @@ enum Stop {
     /// Asked at `at` (wall milliseconds, `App::now_ms`, the same in every window), until the
     /// server confirms within `CONFIRM_SECS`; `attempt` is its interrupt's.
     Asked { at: i64, attempt: Attempt, prompt: Option<String>, started: Option<i64> },
+    /// Held at `at` (wall milliseconds) while `prompt` is still being accepted and promoted,
+    /// until it settles or expires after `HOLD_SECS`.
+    Holding { at: i64, prompt: Option<String>, started: Option<i64> },
     /// Retire on the next poll, even if no final step event ever arrives.
     Confirmed { prompt: Option<String> },
 }
@@ -46,11 +51,17 @@ enum Stop {
 pub enum Event {
     /// Stop pressed, at `now` (wall milliseconds).
     Pressed { now: i64, prompt: Option<String> },
+    /// Stop pressed while `prompt` is still in flight; hold until settled or `HOLD_SECS` elapses.
+    Hold { now: i64, prompt: Option<String> },
+    /// The held prompt settled and was promoted at `now`; send the interrupt and start `CONFIRM_SECS`.
+    SendSettled { now: i64 },
+    /// The held prompt was definitely rejected or never sent; drop the hold silently.
+    SendFailed,
     /// The run ended, or the server said it was already idle.
     Confirmed,
     /// Its interrupt failed (`attempt`'s answer).
     Failed { attempt: Attempt },
-    /// `now` is past its confirmation window.
+    /// `now` is past its confirmation or hold window.
     Due { now: i64 },
     /// A start raced the interrupt; keep its timestamp until a delivery proves ownership.
     Started(i64),
@@ -69,10 +80,22 @@ pub enum Effect {
     /// The stop is undone: the run shows again; `failed` says the interrupt failed rather than
     /// went unconfirmed.
     Resume { failed: bool },
+    /// The held prompt never settled within `HOLD_SECS`: clear the hold without inserting into
+    /// `running`, since the server may never have received the prompt.
+    HoldExpired,
 }
 
-fn is_due(at: i64, now: i64) -> bool {
-    (now - at) as f64 / 1000.0 >= CONFIRM_SECS
+fn is_due(at: i64, now: i64, limit: f64) -> bool {
+    now.saturating_sub(at) as f64 / 1000.0 >= limit
+}
+
+fn remaining_secs(stop: &Stop, now_ms: i64) -> Option<f64> {
+    let (at, limit) = match *stop {
+        Stop::Asked { at, .. } => (at, CONFIRM_SECS),
+        Stop::Holding { at, .. } => (at, HOLD_SECS),
+        Stop::Confirmed { .. } => return None,
+    };
+    Some((at.saturating_sub(now_ms) as f64 / 1000.0 + limit).max(0.0))
 }
 
 /// One session's stop machine: `None` is not stopping.
@@ -83,8 +106,22 @@ fn step(stop: &mut Option<Stop>, seq: &mut Seq, event: Event) -> Effects<Effect>
             *stop = Some(Stop::Asked { at: now, attempt, prompt, started: None });
             Effects::one(Effect::Interrupt(attempt))
         }
+        (None | Some(Stop::Confirmed { .. }), Event::Hold { now, prompt }) => {
+            *stop = Some(Stop::Holding { at: now, prompt, started: None });
+            Effects::none()
+        }
+        (Some(Stop::Holding { prompt, started, .. }), Event::SendSettled { now }) => {
+            let attempt = seq.next();
+            *stop = Some(Stop::Asked { at: now, attempt, prompt, started });
+            Effects::one(Effect::Interrupt(attempt))
+        }
+        (Some(Stop::Holding { .. }), Event::SendFailed) => Effects::none(),
         (Some(Stop::Asked { at, attempt, prompt, .. }), Event::Started(started)) => {
             *stop = Some(Stop::Asked { at, attempt, prompt, started: Some(started) });
+            Effects::none()
+        }
+        (Some(Stop::Holding { at, prompt, .. }), Event::Started(started)) => {
+            *stop = Some(Stop::Holding { at, prompt, started: Some(started) });
             Effects::none()
         }
         (Some(Stop::Asked { prompt, .. }), Event::Confirmed) => {
@@ -95,9 +132,13 @@ fn step(stop: &mut Option<Stop>, seq: &mut Seq, event: Event) -> Effects<Effect>
             *stop = None;
             Effects::one(Effect::Resume { failed: true })
         }
-        (Some(Stop::Asked { at, .. }), Event::Due { now }) if is_due(at, now) => {
+        (Some(Stop::Asked { at, .. }), Event::Due { now }) if is_due(at, now, CONFIRM_SECS) => {
             *stop = None;
             Effects::one(Effect::Resume { failed: false })
+        }
+        (Some(Stop::Holding { at, .. }), Event::Due { now }) if is_due(at, now, HOLD_SECS) => {
+            *stop = None;
+            Effects::one(Effect::HoldExpired)
         }
         (Some(_), Event::Forgotten | Event::Resumed)
         | (Some(Stop::Confirmed { .. }), Event::Closed) => Effects::none(),
@@ -115,7 +156,7 @@ impl StopMachine {
         for (sid, stop) in &self.by {
             total = total.saturating_add(sid.capacity());
             let prompt = match stop {
-                Stop::Asked { prompt, .. } | Stop::Confirmed { prompt } => prompt.as_ref(),
+                Stop::Asked { prompt, .. } | Stop::Holding { prompt, .. } | Stop::Confirmed { prompt } => prompt.as_ref(),
             };
             if let Some(p) = prompt {
                 total = total.saturating_add(p.capacity());
@@ -136,7 +177,15 @@ impl StopMachine {
 
     /// Stopped and not confirmed yet: a resync mustn't bring it back.
     pub fn pending(&self, sid: &str) -> bool {
-        matches!(self.by.get(sid), Some(Stop::Asked { .. }))
+        matches!(self.by.get(sid), Some(Stop::Asked { .. } | Stop::Holding { .. }))
+    }
+
+    /// Whether `sid` is holding a stop for an in-flight prompt (matching `prompt` when given).
+    pub fn holding(&self, sid: &str, prompt: Option<&str>) -> bool {
+        match self.by.get(sid) {
+            Some(Stop::Holding { prompt: held, .. }) => prompt.is_none() || prompt == held.as_deref(),
+            _ => false,
+        }
     }
 
     /// Confirmed this frame; a new execution may start immediately.
@@ -163,11 +212,12 @@ impl StopMachine {
     /// Neither the original echo nor its delivery proves a successor. If the
     /// start preceded delivery, use the server's start time for Working's age.
     pub fn resumed(&mut self, sid: &str, message: Option<&str>, now: i64) -> Option<i64> {
-        let (prompt, started) = match self.by.get(sid)? {
-            Stop::Asked { prompt, started, .. } => (prompt, *started),
-            Stop::Confirmed { prompt } => (prompt, None),
+        let (prompt, started, holding) = match self.by.get(sid)? {
+            Stop::Asked { prompt, started, .. } => (prompt, *started, false),
+            Stop::Holding { prompt, started, .. } => (prompt, *started, true),
+            Stop::Confirmed { prompt } => (prompt, None, false),
         };
-        if message.is_some() && message == prompt.as_deref() {
+        if (message.is_some() && message == prompt.as_deref()) || (holding && message.is_none()) {
             return None;
         }
         self.step(sid, Event::Resumed);
@@ -186,12 +236,9 @@ impl StopMachine {
         self.step(sid, Event::Forgotten);
     }
 
-    /// Seconds left until this server's earliest unconfirmed Stop.
+    /// Seconds left until this server's earliest unconfirmed or held Stop.
     pub fn next_timeout(&self, now_ms: i64) -> Option<f64> {
-        self.by.values().filter_map(|stop| match *stop {
-            Stop::Asked { at, .. } => Some(at),
-            Stop::Confirmed { .. } => None,
-        }).min().map(|at| ((at - now_ms) as f64 / 1000.0 + CONFIRM_SECS).max(0.0))
+        self.by.values().filter_map(|stop| remaining_secs(stop, now_ms)).reduce(f64::min)
     }
 
     /// Parked servers retire confirmations and honor the same deadlines as poll.
@@ -199,38 +246,47 @@ impl StopMachine {
         if self.by.is_empty() {
             return Readiness::Idle;
         }
-        let mut earliest: Option<i64> = None;
+        let mut earliest: Option<f64> = None;
         for stop in self.by.values() {
             match *stop {
-                Stop::Asked { at, .. } if is_due(at, now_ms) => return Readiness::ReadyNow,
-                Stop::Asked { at, .. } => earliest = Some(earliest.map_or(at, |e| e.min(at))),
+                Stop::Asked { at, .. } if is_due(at, now_ms, CONFIRM_SECS) => return Readiness::ReadyNow,
+                Stop::Holding { at, .. } if is_due(at, now_ms, HOLD_SECS) => return Readiness::ReadyNow,
                 Stop::Confirmed { .. } => return Readiness::ReadyNow,
+                Stop::Asked { .. } | Stop::Holding { .. } => {
+                    if let Some(left) = remaining_secs(stop, now_ms) {
+                        earliest = Some(earliest.map_or(left, f64::min));
+                    }
+                }
             }
         }
-        earliest.map_or(Readiness::Idle, |at| {
-            let left = ((at - now_ms) as f64 / 1000.0 + CONFIRM_SECS).max(0.0);
-            Readiness::DueAt(now_inst + Duration::from_secs_f64(left))
-        })
+        earliest.map_or(Readiness::Idle, |left| Readiness::DueAt(now_inst + Duration::from_secs_f64(left)))
     }
 
-    /// Splits tracked stops into sessions whose confirmation window expired at `now_ms` and
-    /// sessions already confirmed and ready to retire.
+    /// Splits tracked stops into sessions whose confirmation or hold window expired at `now_ms`
+    /// and sessions already confirmed and ready to retire.
     pub fn due_and_closing(&self, now_ms: i64) -> (Vec<String>, Vec<String>) {
         let mut due = Vec::new();
         let mut closing = Vec::new();
         for (sid, stop) in &self.by {
             match *stop {
-                Stop::Asked { at, .. } if is_due(at, now_ms) => due.push(sid.clone()),
+                Stop::Asked { at, .. } if is_due(at, now_ms, CONFIRM_SECS) => due.push(sid.clone()),
+                Stop::Holding { at, .. } if is_due(at, now_ms, HOLD_SECS) => due.push(sid.clone()),
                 Stop::Confirmed { .. } => closing.push(sid.clone()),
-                Stop::Asked { .. } => {}
+                Stop::Asked { .. } | Stop::Holding { .. } => {}
             }
         }
         (due, closing)
     }
 
     /// A fresh active list also confirms sessions that ended while the event stream was away.
+    /// Held stops stay intact because their in-flight prompt has not landed in `active` yet.
     pub fn reconcile(&mut self, active: &[String]) {
-        let ended: Vec<String> = self.by.keys().filter(|id| !active.contains(id)).cloned().collect();
+        let ended: Vec<String> = self
+            .by
+            .iter()
+            .filter(|&(id, stop)| !matches!(stop, Stop::Holding { .. }) && !active.contains(id))
+            .map(|(id, _)| id.clone())
+            .collect();
         for id in ended {
             self.step(&id, Event::Confirmed);
         }

@@ -9,11 +9,12 @@
 //! touches a later one.
 
 use opencode_kit::client::{Ticket, TicketKind, Write};
-use opencode_kit::model::Message;
+use opencode_kit::model::{Message, NoticeKind};
 use opencode_runtime::machines::stop::{Effect, Event, Readiness, StopMachine};
 use rune::machine::Attempt;
 use serde_json::json;
 
+use crate::send_failed::State as SendState;
 use crate::{App, Route, Source};
 
 /// How long the fixture's server takes to confirm one.
@@ -71,30 +72,67 @@ impl App {
         // The fixture and the storybook answer as a server would, a little later.
         let fixture = self.fixture_run.stage.is_some() || matches!(*self.source, Source::Fixture);
         let now = *self.now_ms;
+        if let Some(prompt) = self.in_flight_prompt_to_hold(&sid, fixture) {
+            self.stops.step(&sid, Event::Hold { now, prompt: Some(prompt) });
+            self.tail_moves(&sid);
+            crate::speech::note_stopping(self, &sid);
+            crate::windows::peer::touch(self);
+            return;
+        }
         let prompt = self.transcripts.get(&sid).and_then(|t| t.messages.iter().rev().find_map(|m| match m {
             Message::User { id, .. } => Some(id.clone()),
             _ => None,
         }));
         for effect in self.stops.step(&sid, Event::Pressed { now, prompt }) {
             let Effect::Interrupt(attempt) = effect else { continue };
-            let asked = if fixture {
-                self.fixture_interrupt(&sid);
-                true
-            } else {
-                let ticket = Ticket { kind: TicketKind::Stop, session: sid.clone(), attempt: attempt.0 };
-                self.write(Write::Tracked { ticket, write: Box::new(Write::Interrupt(sid.clone())) })
-            };
-            if asked {
-                self.running.remove(&sid);
-                // Working goes and the turn's actions turn back to Send: glide them.
-                self.tail_moves(&sid);
-                crate::speech::note_stopping(self, &sid);
-            } else {
-                self.stops.step(&sid, Event::Forgotten);
-            }
+            self.send_interrupt(&sid, attempt, fixture);
         }
         if fixture {
             self.wake_at_playback();
+        }
+    }
+
+    /// Returns the last settled user prompt's ID when it is still `Sending` or `Accepted`
+    /// while `sid` is neither running nor waiting on an active inbox, so Esc holds the
+    /// interrupt until the prompt lands and is promoted instead of overtaking it.
+    fn in_flight_prompt_to_hold(&self, sid: &str, fixture: bool) -> Option<String> {
+        if fixture || self.running.contains(sid) || self.inbox_busy(sid) {
+            return None;
+        }
+        let last = self.transcripts.get(sid)?.messages.iter().rev().find(|m| {
+            !matches!(m, Message::Notice(n) if !matches!(n.kind, NoticeKind::Idle(_)))
+                && !matches!(
+                    self.unsent.state(m.id()),
+                    Some(SendState::Waiting | SendState::Unconfirmed | SendState::Failed),
+                )
+        })?;
+        match last {
+            Message::User { id, .. }
+                if matches!(self.unsent.state(id), Some(SendState::Sending | SendState::Accepted)) =>
+            {
+                Some(id.clone())
+            }
+            _ => None,
+        }
+    }
+
+    fn send_interrupt(&mut self, sid: &str, attempt: Attempt, fixture: bool) {
+        let asked = if fixture {
+            self.fixture_interrupt(sid);
+            true
+        } else {
+            let ticket = Ticket { kind: TicketKind::Stop, session: sid.to_owned(), attempt: attempt.0 };
+            self.write(Write::Tracked { ticket, write: Box::new(Write::Interrupt(sid.to_owned())) })
+        };
+        if asked {
+            if rune::Tracked::untracked(&self.running).contains(sid) {
+                self.running.remove(sid);
+            }
+            // Working goes and the turn's actions turn back to Send: glide them.
+            self.tail_moves(sid);
+            crate::speech::note_stopping(self, sid);
+        } else {
+            self.stops.step(sid, Event::Forgotten);
         }
     }
 
@@ -193,6 +231,28 @@ pub fn confirmed(s: &mut App, sid: &str) {
     s.stops.step(sid, Event::Confirmed);
 }
 
+/// Sends a held stop's interrupt once its in-flight prompt is promoted (or a step starts).
+pub(crate) fn send_settled(s: &mut App, sid: &str, prompt_id: Option<&str>) {
+    if !rune::Tracked::untracked(&s.stops).holding(sid, prompt_id) {
+        return;
+    }
+    let now = *s.now_ms;
+    for effect in s.stops.step(sid, Event::SendSettled { now }) {
+        let Effect::Interrupt(attempt) = effect else { continue };
+        s.send_interrupt(sid, attempt, false);
+    }
+}
+
+/// Drops a held stop silently when its in-flight prompt is definitely rejected or never sent.
+pub(crate) fn send_failed(s: &mut App, sid: &str, prompt_id: &str) {
+    if !rune::Tracked::untracked(&s.stops).holding(sid, Some(prompt_id)) {
+        return;
+    }
+    s.stops.step(sid, Event::SendFailed);
+    s.tail_moves(sid);
+    crate::windows::peer::touch(s);
+}
+
 /// Stop `attempt`'s interrupt failed (`Incoming::Settled`): when it's still the session's stop,
 /// the run shows again and the toast says why.
 pub fn failed(s: &mut App, sid: &str, attempt: u32, e: &opencode_kit::wire_error::WireError) {
@@ -219,9 +279,11 @@ pub fn poll(s: &mut App) -> bool {
     let mut late = false;
     for sid in due {
         for effect in s.stops.step(&sid, Event::Due { now }) {
-            if effect == (Effect::Resume { failed: false }) {
+            if matches!(effect, Effect::Resume { failed: false } | Effect::HoldExpired) {
                 late = true;
-                s.running.insert(sid.clone());
+                if effect == (Effect::Resume { failed: false }) {
+                    s.running.insert(sid.clone());
+                }
                 s.tail_moves(&sid);
                 let why = if crate::reconnect::down(s) { opencode_i18n::t!("rune.stop.unreachable") } else { opencode_i18n::t!("rune.stop.unconfirmed") };
                 crate::status_toast::fail(s, why, "");

@@ -579,6 +579,9 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             let promoted = Tracked::untracked(&s.queue.starts).has(&session) && s.promote_start(&session, None, tx);
             if Tracked::untracked(&s.queue.starts).has_promoted_rollback(&session) { s.confirm_start_turn(&session); }
             let admitted = promoted | s.prompt_accepted(&session, &id) | s.admitted_send(&id);
+            if Tracked::untracked(&s.running).contains(&session) {
+                stop::send_settled(s, &session, Some(&id));
+            }
             s.pump_outbox();
             return admitted;
         }
@@ -614,11 +617,20 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             if s.handle_cancelled_failed(&session) { return false; }
             if s.unsent.journaled(&id) {
                 s.send_failed(&id, &error);
-                if Tracked::untracked(&s.queue.starts).has_rollback(&session) && s.unsent.state(&id) == Some(crate::send_failed::State::Failed) {
-                    s.start_failed(&session, &id, &error, tx);
+                if s.unsent.state(&id) == Some(crate::send_failed::State::Failed) {
+                    stop::send_failed(s, &session, &id);
+                    if Tracked::untracked(&s.queue.starts).has_rollback(&session) {
+                        s.start_failed(&session, &id, &error, tx);
+                    }
                 }
-            } else if !s.start_failed(&session, &id, &error, tx) && !s.send_failed_in(&session, &id, &error) {
-                status_toast::from_wire(s, error);
+            } else {
+                let handled = s.start_failed(&session, &id, &error, tx) || s.send_failed_in(&session, &id, &error);
+                if s.unsent.state(&id) == Some(crate::send_failed::State::Failed) {
+                    stop::send_failed(s, &session, &id);
+                }
+                if !handled {
+                    status_toast::from_wire(s, error);
+                }
             }
         }
         Incoming::Pending { session, directory, epoch, permissions, forms } => {

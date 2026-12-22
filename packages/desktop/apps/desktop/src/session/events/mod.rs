@@ -335,6 +335,9 @@ impl App {
             if done.steer_delivery || done.queued_delivery || compaction_delivery {
                 done.status |= self.resume_delivery(sid, data["inboxID"].as_str(), now);
             }
+            if ty == "session.inbox.delivered" && let Some(id) = data["inboxID"].as_str() {
+                crate::stop::send_settled(self, sid, Some(id));
+            }
         }
         if ty.starts_with("session.revert.") && !sid.is_empty() { (done.revert, done.reread_inbox) = self.apply_revert(ty, data, sid); }
         done.selected = self.apply_selected(ty, data, sid);
@@ -371,6 +374,12 @@ impl App {
             && matches!(ty, "session.user.message" | "session.prompted" | "session.compaction.started" | "session.shell.started")
         {
             done.status |= self.resume_delivery(sid, data["messageID"].as_str(), now);
+        }
+        if !sid.is_empty()
+            && matches!(ty, "session.user.message" | "session.prompted")
+            && let Some(id) = data["messageID"].as_str()
+        {
+            crate::stop::send_settled(self, sid, Some(id));
         }
         if ty == "session.renamed" && let Some(title) = data["title"].as_str() && let Some(idx) = self.session_index(sid)
             && rune::Tracked::untracked(&self.sessions)[idx].title.as_ref() != title
@@ -480,10 +489,14 @@ impl App {
                 if self.stops.has(sid) { return self.resume_delivery(sid, None, event_ms(data, *self.now_ms)); }
                 false
             }
-            "session.step.started" if !sid.is_empty() && !self.stops.pending(sid)
-                && !rune::Tracked::untracked(&self.running).contains(sid) => {
-                if self.stops.confirmed(sid) { self.stops.forget(sid); }
-                self.start_execution(sid, event_ms(data, *self.now_ms))
+            "session.step.started" if !sid.is_empty() => {
+                crate::stop::send_settled(self, sid, None);
+                if !self.stops.pending(sid) && !rune::Tracked::untracked(&self.running).contains(sid) {
+                    if self.stops.confirmed(sid) { self.stops.forget(sid); }
+                    self.start_execution(sid, event_ms(data, *self.now_ms))
+                } else {
+                    false
+                }
             }
             t if is_execution_ended(t) || t == "session.idle" => {
                 self.stops.active_sync.note_execution(sid, false);
