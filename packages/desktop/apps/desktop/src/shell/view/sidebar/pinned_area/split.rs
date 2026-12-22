@@ -317,7 +317,15 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
     let (drag_offset, drag_lifted) = if editing_field.is_none() { ctx.drag.state_for(&r.server, &r.session_id) } else { (0.0, false) };
     let panel_controls =
         d.active && !s.narrow() && s.nav_surface() == crate::tabs::actions::NavSurface::Tabs;
-    let details = PinDetails::of(s, &r.server, &r.session_id, d.project.map(|pr| pr.name.as_str()), ctx.recent, ctx.actions.contains(&RowAction::HideUntilReply));
+    let details = PinDetails::of(
+        s,
+        &r.server,
+        &r.session_id,
+        d.project.map(|pr| pr.name.as_str()),
+        ctx.recent,
+        ctx.actions.contains(&RowAction::HideUntilReply),
+        ctx.actions.contains(&RowAction::Archive),
+    );
     // The project's tile leads the row unless its name is shown, as on every other row; a
     // shortcut hint still takes the tile's place.
     let leads = details.design.tile() || (ctx.show_hints && d.shortcut.is_some());
