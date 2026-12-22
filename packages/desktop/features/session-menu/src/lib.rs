@@ -5,9 +5,9 @@
 //!
 //! | Where | Items |
 //! | --- | --- |
-//! | Sidebar tab | Rename, Close tab, Close other tabs, Close tabs to the right, —, Delete session… |
-//! | Home row | Open, Open in background, —, Rename, Export…, Mark as read or unread, —, Delete… |
-//! | Session header | Rename, Export…, —, Delete… |
+//! | Sidebar tab | Rename, Close tab, Close other tabs, Close tabs to the right, —, Archive, Delete session… |
+//! | Home row | Open, Open in background, —, Rename, Export…, Mark as read or unread, —, Archive, Delete… |
+//! | Session header | Rename, Export…, —, Archive, —, Delete… |
 //! | Recent row | Pin (or Unpin, Move up, Move down), Mute or Unmute, Hide, —, Rename, Archive, —, Delete… |
 //! | Inbox card, project sidebar row | Rename (a dialog: `rename_dialog`), Export…, Mark as read or unread, Archive (the inbox), —, Delete… |
 //!
@@ -340,6 +340,8 @@ fn lines_inner(host: &dyn SessionMenuHost, t: &Target, plugins: Option<Vec<Line>
     let known = here.then(|| host.session(&t.id)).flatten();
     let known_elsewhere = !here && host.checkout_known(&t.server, &t.id);
     let draft = tab.is_some_and(|x| x.is_draft);
+    // Root sessions archive on their own; a subagent follows its root (`inbox/archive.rs`).
+    let archivable = known.is_some_and(|i| i.parent.is_none() && !i.is_archived());
     match t.spot {
         Spot::Tab => {
             let uid = tab.map(|x| x.uid.as_str()).unwrap_or_default();
@@ -385,7 +387,11 @@ fn lines_inner(host: &dyn SessionMenuHost, t: &Target, plugins: Option<Vec<Line>
             .chain(plugins.unwrap_or_else(|| plugin_lines(host, &t.id)))
             .chain([Line::Sep])
             .chain(close)
-            .chain([Line::Sep, item("delete", asks(opencode_i18n::t!("common.delete")), known)])
+            .chain([
+                Line::Sep,
+                item("archive", opencode_i18n::t!("common.archive"), archivable),
+                item("delete", asks(opencode_i18n::t!("common.delete")), known),
+            ])
             .collect()
         }
         Spot::Row | Spot::Header if known.is_none_or(|i| i.parent.is_some() && t.spot == Spot::Header) => vec![],
@@ -398,6 +404,7 @@ fn lines_inner(host: &dyn SessionMenuHost, t: &Target, plugins: Option<Vec<Line>
             .chain(host.pin_menu_extra(&t.server, &t.id))
             .chain([export::submenu(!exporting(host, &t.server, &t.id))])
             .chain(plugins.unwrap_or_else(|| plugin_lines(host, &t.id)))
+            .chain([Line::Sep, item("archive", opencode_i18n::t!("common.archive"), archivable)])
             .chain([Line::Sep, item("delete", asks(opencode_i18n::t!("common.delete")), true)])
             .collect()
         }
@@ -417,6 +424,7 @@ fn lines_inner(host: &dyn SessionMenuHost, t: &Target, plugins: Option<Vec<Line>
             .chain(copy_sub)
             .chain([export::submenu(!exporting(host, &t.server, &t.id))])
             .chain(plugins.unwrap_or_else(|| plugin_lines(host, &t.id)))
+            .chain([Line::Sep, item("archive", opencode_i18n::t!("common.archive"), archivable)])
             .chain([Line::Sep, item("delete", asks(opencode_i18n::t!("common.delete")), true)])
             .collect()
         }
@@ -584,6 +592,7 @@ pub fn run(host: &mut dyn SessionMenuHost, t: &Target, id: &str, tx: &mut Tx) {
                 host.close_tab(&g, tx);
             }
         }
+        "archive" => host.archive_session(&t.server, &t.id, tx),
         "unarchive" => host.unarchive_session(&t.server, &t.id),
         "duplicate" => host.duplicate_session(&t.server, &t.id, tx),
         "read" | "unread" => {
