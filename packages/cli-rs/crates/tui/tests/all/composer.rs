@@ -10,9 +10,11 @@ use std::time::Duration;
 use base64::Engine;
 use opencode_api::client::Auth;
 use opencode_api::client_mcp;
+use opencode_api::generated::SessionID;
 use opencode_api::memory::{Logged, Memory, Route as MemoryRoute};
 use opencode_api::pty::{self, Incoming};
 use opencode_api::transport::{BoxFuture, Request, Response, Transport};
+use opencode_store::SessionStatus;
 use opencode_tui::{Deps, Tui};
 use opentui::prelude::MousePointer;
 use opentui::testing::TestApp;
@@ -680,13 +682,13 @@ fn a_finished_subagent_leaves_the_selection_on_its_row_index() {
     assert!(harness.wait(|harness| !harness.app.text().contains("Subagents")));
 }
 
-/// A subagent leaves the footer's pill and the Subagents tab each time it goes idle, also after a resume, against a
-/// server that lists running jobs but sends no job events (before `experimental.job.updated`).
+/// A subagent stays in the footer's pill and the Subagents tab after its child execution ends (e.g. held by
+/// `subagent_join`) until `experimental.job.updated` settles its job, also after a resume.
 #[test]
-fn a_finished_subagent_leaves_the_active_count_each_time_it_goes_idle() {
-    let job = |child: &str| {
+fn a_subagent_stays_active_across_execution_end_until_its_job_settles() {
+    let job = |child: &str, status: &str| {
         json!({ "kind": "subagent", "id": child, "sessionID": "ses_a", "childSessionID": child, "agent": "explore",
-                "description": child, "status": "running", "time": { "started": 1 } })
+                "description": child, "status": status, "time": { "started": 1 } })
     };
     let sessions = [
         session("ses_a", None, "Fix the parser", 3),
@@ -697,7 +699,12 @@ fn a_finished_subagent_leaves_the_active_count_each_time_it_goes_idle() {
     let mut routes = vec![
         MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": sessions, "cursor": {} })),
         MemoryRoute::json("GET", "/api/session/active", 200, &json!({ "data": running })),
-        MemoryRoute::json("GET", "/api/experimental/job", 200, &json!({ "data": [job("ses_c"), job("ses_d")] })),
+        MemoryRoute::json(
+            "GET",
+            "/api/experimental/job",
+            200,
+            &json!({ "data": [job("ses_c", "running"), job("ses_d", "running")] }),
+        ),
     ];
     routes.extend(self::routes());
     let harness = mount_routes(None, routes);
@@ -711,9 +718,17 @@ fn a_finished_subagent_leaves_the_active_count_each_time_it_goes_idle() {
     let count = |expected: &str| {
         assert!(harness.wait(|harness| harness.app.text().contains(expected)), "{}", harness.app.text());
     };
+    let idle = |session: &str| {
+        let id = SessionID(session.into());
+        assert!(harness.wait(|harness| harness.tui.data.read(|state| state.status(&id) == SessionStatus::Idle)));
+    };
     let reads = listed(0);
     count("2 agents");
     harness.emit("session.execution.succeeded", "ses_c");
+    idle("ses_c");
+    harness.settle();
+    assert!(harness.app.text().contains("2 agents"), "{}", harness.app.text());
+    emit_job(&harness, "evt_job_done_1", job("ses_c", "completed"));
     count("1 agent");
     // Resumed, the child runs a new job under the same ID, which the reconnect lists.
     harness.emit("session.execution.started", "ses_c");
@@ -721,6 +736,10 @@ fn a_finished_subagent_leaves_the_active_count_each_time_it_goes_idle() {
     listed(reads);
     count("2 agents");
     harness.emit("session.execution.succeeded", "ses_c");
+    idle("ses_c");
+    harness.settle();
+    assert!(harness.app.text().contains("2 agents"), "{}", harness.app.text());
+    emit_job(&harness, "evt_job_done_2", job("ses_c", "completed"));
     count("1 agent");
     harness.app.press("down");
     assert!(harness.wait(|harness| harness.rows() == ["Lint"]), "{}", harness.app.text());
