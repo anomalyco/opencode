@@ -264,7 +264,7 @@ fn spawn_status_service(sandbox: &Sandbox, initial: &str, pid: &str) -> std::pro
     let _ = std::fs::remove_file(mode_file(sandbox));
     let script = sandbox.path("status-service.ts");
     std::fs::write(&script, STATUS_SERVICE).unwrap();
-    let child = Command::new("bun")
+    let mut child = Command::new("bun")
         .arg(&script)
         .arg(&registration)
         .arg(initial)
@@ -279,6 +279,8 @@ fn spawn_status_service(sandbox: &Sandbox, initial: &str, pid: &str) -> std::pro
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    let _ = child.kill();
+    let _ = child.wait();
     panic!("status service did not register");
 }
 
