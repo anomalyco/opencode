@@ -193,7 +193,8 @@ fn capture_quiet_stamp(s: &App, tx: &Tx) -> QuietStamp {
     let side = crate::panels::structural_version(s);
     let flags = u8::from(s.settings_open())
         | (u8::from(s.plugins.window_blurred.get()) << 1)
-        | (u8::from(s.narrow()) << 2);
+        | (u8::from(s.narrow()) << 2)
+        | (u8::from(tx.window_visible()) << 3);
     QuietStamp {
         cells: [
             Tracked::version(&s.route),

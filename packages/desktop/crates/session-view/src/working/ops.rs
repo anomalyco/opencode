@@ -712,7 +712,8 @@ fn relabeled(
 
 /// Immediately cancels any armed `Working` wake (including a pending speculative `fade_check`
 /// deadline) without touching `TxCold` when already disarmed.
-fn disarm_wake(w: &Working, tx: &mut Tx) {
+#[inline]
+pub(super) fn disarm_wake(w: &Working, tx: &mut Tx) {
     if let fade::WakeState::Armed { key, .. } = w.wake.get() {
         w.wake.set(fade::WakeState::Disarmed);
         tx.cancel_wake(key);
