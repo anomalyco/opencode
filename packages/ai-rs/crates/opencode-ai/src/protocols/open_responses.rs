@@ -17,8 +17,8 @@ use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
 use crate::protocols::responses_reasoning::{Channel, ReasoningText};
 use crate::protocols::shared::{
-    flatten_tools, join_text, json_number_f64, prompt_cache_key, reported_billing, subtract_tokens,
-    sum_tokens, tool_call_from_json_text, tool_result_text,
+    can_finalize_tools, flatten_tools, join_text, json_number_f64, prompt_cache_key,
+    reported_billing, subtract_tokens, sum_tokens, tool_call_from_json_text, tool_result_text,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -2185,7 +2185,13 @@ impl ParserState {
         events: &mut Vec<StreamEvent>,
     ) -> Result<()> {
         let resp_obj = obj.get("response").and_then(Value::as_object);
-        if ev_type == "response.completed" {
+        let is_completed = ev_type == "response.completed";
+        let incomplete_reason = resp_obj
+            .and_then(|r| r.get("incomplete_details"))
+            .and_then(Value::as_object)
+            .and_then(|d| d.get("reason"))
+            .and_then(Value::as_str);
+        if is_completed && can_finalize_tools(map_finish_reason(true, incomplete_reason, false)) {
             if let Some(outputs) = resp_obj
                 .and_then(|r| r.get("output"))
                 .and_then(Value::as_array)
@@ -2233,29 +2239,10 @@ impl ParserState {
             }));
         }
 
-        let incomplete_reason = resp_obj
-            .and_then(|r| r.get("incomplete_details"))
-            .and_then(Value::as_object)
-            .and_then(|d| d.get("reason"))
-            .and_then(Value::as_str);
-
         let reason = if self.refused {
             FinishReason::ContentFilter
-        } else if let Some(r) = incomplete_reason {
-            match r {
-                "max_output_tokens" => FinishReason::Length,
-                "content_filter" => FinishReason::ContentFilter,
-                "reasoning_deadline_exceeded" if self.has_function_call => FinishReason::ToolCalls,
-                "reasoning_deadline_exceeded" => FinishReason::Stop,
-                _ if self.has_function_call => FinishReason::ToolCalls,
-                _ => FinishReason::Unknown,
-            }
-        } else if self.has_function_call {
-            FinishReason::ToolCalls
-        } else if ev_type == "response.incomplete" {
-            FinishReason::Unknown
         } else {
-            FinishReason::Stop
+            map_finish_reason(is_completed, incomplete_reason, self.has_function_call)
         };
 
         let mut finish = FinishDetails::new(reason);
@@ -2649,6 +2636,40 @@ fn decode_stream_inner(
     EventStream::new(stream)
 }
 
+fn map_finish_reason(
+    is_completed: bool,
+    incomplete_reason: Option<&str>,
+    has_function_call: bool,
+) -> FinishReason {
+    match incomplete_reason {
+        None => {
+            if has_function_call {
+                FinishReason::ToolCalls
+            } else if !is_completed {
+                FinishReason::Unknown
+            } else {
+                FinishReason::Stop
+            }
+        }
+        Some("max_output_tokens") => FinishReason::Length,
+        Some("content_filter") => FinishReason::ContentFilter,
+        Some("reasoning_deadline_exceeded") => {
+            if has_function_call {
+                FinishReason::ToolCalls
+            } else {
+                FinishReason::Stop
+            }
+        }
+        Some(_) => {
+            if has_function_call {
+                FinishReason::ToolCalls
+            } else {
+                FinishReason::Unknown
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2806,5 +2827,75 @@ mod tests {
         let body_allowed =
             encode_request_inner(&req_allowed, &BaseAdapter, &|_| None).expect("body");
         assert!(body_allowed.get("tool_choice").is_none());
+    }
+
+    #[test]
+    fn completed_incomplete_details_gates_tool_finalization_in_lockstep() {
+        let run = |completed_frame: Value| -> Vec<StreamEvent> {
+            let provider = Provider::builder("fixture").api(api()).build().unwrap();
+            let request = Request::prompt(provider.try_model("model").unwrap(), "Hi");
+            let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
+            #[cfg(feature = "openai-responses")]
+            let mut native =
+                crate::protocols::openai_responses::ResponsesParser::new(&request, true);
+            let frames = [
+                json!({
+                    "type": "response.output_item.added",
+                    "output_index": 0,
+                    "item": { "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "" }
+                }),
+                json!({
+                    "type": "response.function_call_arguments.delta",
+                    "item_id": "fc_1",
+                    "delta": r#"{"q":"a"}"#
+                }),
+                completed_frame,
+            ];
+            let mut out = Vec::new();
+            for frame in &frames {
+                let raw = frame.to_string();
+                let emitted = parser.step(frame, &raw).unwrap();
+                #[cfg(feature = "openai-responses")]
+                assert_eq!(native.step_frame(&raw, false).unwrap(), emitted);
+                out.extend(emitted);
+            }
+            out
+        };
+
+        let truncated = run(json!({
+            "type": "response.completed",
+            "response": {
+                "id": "resp_1",
+                "incomplete_details": { "reason": "max_output_tokens" },
+                "output": [{ "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": r#"{"q":"a"}"# }]
+            }
+        }));
+        assert!(
+            !truncated
+                .iter()
+                .any(|e| matches!(e, StreamEvent::ToolCall(_)))
+        );
+        assert!(matches!(
+            truncated.last(),
+            Some(StreamEvent::Finish(f))
+                if f.finish.reason == FinishReason::Length
+                    && f.finish.raw.as_deref() == Some("max_output_tokens")
+        ));
+
+        let null_reason = run(json!({
+            "type": "response.completed",
+            "response": {
+                "id": "resp_1",
+                "incomplete_details": { "reason": null }
+            }
+        }));
+        assert!(null_reason.iter().any(|e| matches!(
+            e,
+            StreamEvent::ToolCall(tc) if tc.id == "call_1" && tc.name == "lookup" && tc.input == json!({"q": "a"})
+        )));
+        assert!(matches!(
+            null_reason.last(),
+            Some(StreamEvent::Finish(f)) if f.finish.reason == FinishReason::ToolCalls
+        ));
     }
 }
