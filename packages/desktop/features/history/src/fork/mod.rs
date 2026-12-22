@@ -6,7 +6,10 @@
 //! the settled history strictly before `messageID`. Once created, it opens as a tab with that
 //! prompt back in its composer ready to edit and send. One fork runs at a time (`machine.rs`).
 
+mod clone;
 pub mod machine;
+
+pub use clone::clone_session;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -611,10 +614,11 @@ pub fn settled(host: &mut dyn ForkHost, attempt: u32, result: Result<Option<Sess
 }
 
 /// Each frame: a fork past its 30 s bound fails, and one whose session isn't open any more is
-/// dropped. True when either happened.
+/// dropped, unless it was started from a session menu (`Surface::Clone`). True when either
+/// happened.
 pub fn poll(host: &mut dyn ForkHost, tx: &mut Tx) -> bool {
-    let (session, due) = match &host.fork().machine.state {
-        machine::State::Forking { session, due, .. } => (session.clone(), *due),
+    let (surface, session, due) = match &host.fork().machine.state {
+        machine::State::Forking { surface, session, due, .. } => (*surface, session.clone(), *due),
         machine::State::Idle => {
             cancel_wake(host, tx);
             return match host.fork().modal {
@@ -629,7 +633,7 @@ pub fn poll(host: &mut dyn ForkHost, tx: &mut Tx) -> bool {
             };
         }
     };
-    if !host.is_session_open(&session) {
+    if surface != Surface::Clone && !host.is_session_open(&session) {
         return step_fork(host, Event::Left, tx);
     }
     let now = host.clock();

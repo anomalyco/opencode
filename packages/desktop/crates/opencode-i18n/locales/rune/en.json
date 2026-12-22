@@ -707,6 +707,7 @@
   "session.activity.jobs.other": "{{count}} jobs",
   "session.activity.videos.one": "{{count}} video",
   "session.activity.videos.other": "{{count}} videos",
+  "session.duplicate": "Duplicate session",
   "session.markRead": "Mark as read",
   "session.markUnread": "Mark as unread",
   "session.running.stop.image": "Cancel image generation",
