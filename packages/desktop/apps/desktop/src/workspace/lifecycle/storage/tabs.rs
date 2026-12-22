@@ -52,7 +52,7 @@ pub fn update(name: &str, key: &str, f: impl FnOnce(&mut serde_json::Map<String,
 /// A document's JSON text (drafts, prompt history); `None` when absent, `Pending` while it waits
 /// on disk ([`load_docs`]).
 pub fn doc(key: &str) -> Lookup {
-    with(
+    with_phase!(
         |s| s.documents().get(key),
         |boot, queued| match queued.doc(key) {
             Some(v) => Lookup::Ready(v.map(Arc::from)),
@@ -79,7 +79,7 @@ pub fn hand_off_doc(key: &str) -> u64 {
 }
 
 fn put_doc(key: &str, value: Option<String>, rev: u64, commit: bool) {
-    with(
+    with_phase!(
         |s| { if s.documents().set_rev(key, value.clone(), rev) && commit { s.commit_soon(); } },
         |boot, queued| {
             let current = queued.doc(key).unwrap_or_else(|| boot.document(key).map(str::to_owned));
@@ -89,11 +89,11 @@ fn put_doc(key: &str, value: Option<String>, rev: u64, commit: bool) {
 }
 
 /// The documents stored under `prefix`; empty until the storage is ready.
-pub fn doc_keys(prefix: &str) -> Vec<String> { with(|s| s.documents().keys(prefix), |_, _| Vec::new()) }
+pub fn doc_keys(prefix: &str) -> Vec<String> { with_phase!(|s| s.documents().keys(prefix), |_, _| Vec::new()) }
 
 /// Reads documents into memory on the storage thread; `done` runs there once they're in (at
 /// once when they are, or when nothing is stored).
-pub fn load_docs(keys: &[&str], done: Box<dyn FnOnce() + Send>) { with(|s| s.documents().load(keys, Some(done)), |_, _| {}); }
+pub fn load_docs(keys: &[&str], done: Box<dyn FnOnce() + Send>) { with_phase!(|s| s.documents().load(keys, Some(done)), |_, _| {}); }
 
 /// The window ids saved at the last quit, in order; none when no list was ever saved.
 pub fn window_ids() -> Option<Vec<String>> {
@@ -133,16 +133,13 @@ pub fn forget_window(id: &str) {
 pub fn forget_web_window(id: &str) {
     let name = opencode_storage::window_namespace(id);
     let prefix = format!("{name}:");
-    with(
-        |s| {
-            let drafts = s.documents().keys(&prefix);
-            s.state().clear(&name);
-            for key in drafts {
-                s.documents().set(&key, None);
-            }
-        },
-        |_, _| {},
-    );
+    with(|s| {
+        let drafts = s.documents().keys(&prefix);
+        s.state().clear(&name);
+        for key in drafts {
+            s.documents().set(&key, None);
+        }
+    });
 }
 
 /// Records the most recently written browser tab window ID (both primary `browser.<hash>` and
@@ -166,14 +163,11 @@ pub(super) fn note_web_window_write(namespace: &str) {
     if encoded.is_empty() {
         return;
     }
-    with(
-        |s| {
-            if s.state().text_fresh("opencode.settings", &last_key).as_deref() != Some(encoded.as_str()) {
-                s.state().set("opencode.settings", &last_key, encoded);
-            }
-        },
-        |_, _| {},
-    );
+    with(|s| {
+        if s.state().text_fresh("opencode.settings", &last_key).as_deref() != Some(encoded.as_str()) {
+            s.state().set("opencode.settings", &last_key, encoded);
+        }
+    });
 }
 
 /// Window `id`'s own namespace (`opencode.window.<id>.dat`), every row of it: what the packet
@@ -182,7 +176,7 @@ pub fn window_rows(id: &str) -> BTreeMap<String, Arc<str>> {
     #[cfg(not(target_arch = "wasm32"))]
     let _ = json_writer::drain();
     let name = opencode_storage::window_namespace(id);
-    with(
+    with_phase!(
         |s| s.state().items(&name).unwrap_or_default().into_iter().collect(),
         |boot, queued| {
             let mut rows: BTreeMap<String, Arc<str>> = boot.namespace(&name).map(|(k, v)| (k.to_owned(), Arc::from(v))).collect();
