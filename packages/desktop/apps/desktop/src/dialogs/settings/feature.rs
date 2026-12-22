@@ -29,6 +29,9 @@ mod shortcuts_split;
 #[cfg(target_arch = "wasm32")]
 #[path = "worktrees_split.rs"]
 mod worktrees_split;
+#[cfg(target_arch = "wasm32")]
+#[path = "projects_split.rs"]
+mod projects_split;
 
 impl App {
     pub fn settings_open(&self) -> bool {
@@ -55,6 +58,7 @@ impl App {
                 shortcuts_split::on_settings_closed(self);
                 about_split::on_settings_closed(self);
                 models_split::on_settings_closed(self);
+                projects_split::on_settings_closed(self);
             }
         }
     }
@@ -378,7 +382,10 @@ impl Feature<App> for SettingsFeature {
             changed
         });
         builder.schedule(stage::REACT_STATUS, "settings.project", |s, _, tx| {
-            split::poll_with(s, |m, s| (m.poll_project)(s, tx))
+            let changed = split::poll_with(s, |m, s| (m.poll_project)(s, tx));
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            let changed = changed | projects_split::poll_if_pending(s, tx);
+            changed
         });
         builder.schedule(stage::REACT_STATUS, "settings.about", |s, now, tx| {
             let changed = split::poll_with(s, |m, s| (m.poll_about)(s, now, tx));
@@ -401,6 +408,7 @@ impl Feature<App> for SettingsFeature {
                 builder.add_setup("settings_worktrees.eager", |_, _| worktrees_split::install_eager());
                 builder.add_setup("settings_shortcuts.eager", |_, _| shortcuts_split::install_eager());
                 builder.add_setup("settings_models.eager", |_, _| models_split::install_eager());
+                builder.add_setup("settings_projects.eager", |_, _| projects_split::install_eager());
                 builder.add_setup("search_unicode.eager", |_, _| {
                     crate::workspace::search::unicode_split::install_eager();
                 });
@@ -416,6 +424,8 @@ impl Feature<App> for SettingsFeature {
                 builder.add_close("settings_shortcuts.close", shortcuts_split::on_close);
                 builder.add_setup("settings_models.waker", models_split::setup_waker);
                 builder.add_close("settings_models.close", models_split::on_close);
+                builder.add_setup("settings_projects.waker", projects_split::setup_waker);
+                builder.add_close("settings_projects.close", projects_split::on_close);
                 builder.add_setup("search_unicode.waker", crate::workspace::search::unicode_split::setup_waker);
                 builder.add_close("search_unicode.close", crate::workspace::search::unicode_split::on_close);
             }
