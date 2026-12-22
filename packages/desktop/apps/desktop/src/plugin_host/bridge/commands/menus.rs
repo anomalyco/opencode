@@ -1,6 +1,9 @@
 //! Host-menu plugin item query and execution helpers (`session.panel`, `server.add`, `server.row`,
 //! `session.message`), split out of `bridge/commands.rs` to stay below the 800-line file cap.
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use std::cell::Cell;
+
 use opencode_plugin_runtime::js::{Data, JsFn, map};
 use rune::Tx;
 
@@ -98,6 +101,28 @@ pub struct MessageMenuItem {
     pub enabled: bool,
 }
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[derive(Clone, Copy)]
+struct MessageMenuHooks {
+    items: fn(&App, &str, &str, &str, &str) -> Vec<MessageMenuItem>,
+    run: fn(&mut App, &str, &str, &str, &str, &str, &mut Tx) -> bool,
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+thread_local! {
+    static HOOKS: Cell<Option<MessageMenuHooks>> = const { Cell::new(None) };
+}
+
+/// Installs the live `session.message` menu evaluation and dispatch hooks from `psychoscript`.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline(never)]
+pub(in crate::plugin_host) fn install_message_menu_hooks() {
+    HOOKS.set(Some(MessageMenuHooks {
+        items: message_menu_items_impl,
+        run: run_message_menu_item_impl,
+    }));
+}
+
 fn message_ctx_data(session: &str, message_id: &str, role: &str, text: &str) -> Data {
     map([
         ("sessionId", Data::String(session.to_owned())),
@@ -109,6 +134,39 @@ fn message_ctx_data(session: &str, message_id: &str, role: &str, text: &str) -> 
 
 /// Plugin `session.message` menu items offered for `(session, message_id, role, text)`.
 pub fn message_menu_items(app: &App, session: &str, message_id: &str, role: &str, text: &str) -> Vec<MessageMenuItem> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        message_menu_items_impl(app, session, message_id, role, text)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if let Some(hooks) = HOOKS.get() {
+            return (hooks.items)(app, session, message_id, role, text);
+        }
+        // `adopted_script()` can only be `Some` after `load_psychoscript_engine` installs `HOOKS`;
+        // while unloaded, still request wake for any dormant plugin declaring `session.message`.
+        for (_, p) in app.plugins.listed() {
+            let running = p.running();
+            debug_assert!(!running, "message_menu_items called before psychoscript hooks installed");
+            if running {
+                continue;
+            }
+            let has_item = p
+                .half
+                .contribs
+                .borrow()
+                .menu_items
+                .iter()
+                .any(|c| c.spec.menu == opencode_plugin_spec::MenuName::SessionMessage);
+            if has_item {
+                dormant::want_now(app, &p.manifest.id);
+            }
+        }
+        Vec::new()
+    }
+}
+
+fn message_menu_items_impl(app: &App, session: &str, message_id: &str, role: &str, text: &str) -> Vec<MessageMenuItem> {
     let args = [Data::String(message_id.to_owned()), message_ctx_data(session, message_id, role, text)];
     let mut out = Vec::new();
     for (i, p) in app.plugins.listed() {
@@ -192,6 +250,26 @@ fn find_menu_fn(app: &mut App, key: &str, name: &str) -> Option<(usize, JsFn)> {
 
 /// Runs plugin `session.message` menu item `key` for `(session, message_id, role, text)`.
 pub fn run_message_menu_item(
+    app: &mut App,
+    key: &str,
+    session: &str,
+    message_id: &str,
+    role: &str,
+    text: &str,
+    tx: &mut Tx,
+) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        run_message_menu_item_impl(app, key, session, message_id, role, text, tx)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        // `plugin-msg:*` entries are only emitted once `message_menu_items` runs with `HOOKS` installed.
+        HOOKS.get().is_some_and(|hooks| (hooks.run)(app, key, session, message_id, role, text, tx))
+    }
+}
+
+fn run_message_menu_item_impl(
     app: &mut App,
     key: &str,
     session: &str,
