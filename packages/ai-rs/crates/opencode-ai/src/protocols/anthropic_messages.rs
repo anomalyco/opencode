@@ -527,6 +527,28 @@ pub fn supports_thinking_block_binding(request: &Request) -> bool {
         .is_some_and(|v| v.major > 5 || (v.major == 5 && v.minor >= 1))
 }
 
+fn default_claude_effort(request: &Request) -> &str {
+    if let Some(configured) = request
+        .model
+        .capabilities()
+        .reasoning
+        .as_ref()
+        .and_then(|r| r.default.as_ref())
+        && configured.kind.as_deref() == Some("effort")
+        && let Some(value) = configured.value.as_ref().and_then(Value::as_str)
+    {
+        return value;
+    }
+    let Some(v) = claude_version(request.model.id()) else {
+        return DEFAULT_EFFORT;
+    };
+    match v.family.as_str() {
+        "opus" | "haiku" if v.major > 5 || (v.major == 5 && v.minor >= 5) => "medium",
+        "sonnet" if v.major > 5 || (v.major == 5 && v.minor >= 6) => "medium",
+        _ => DEFAULT_EFFORT,
+    }
+}
+
 fn supports_native_system_updates(request: &Request) -> bool {
     if let Some(override_val) = request.model.capabilities().system_updates {
         return override_val;
@@ -2001,8 +2023,8 @@ fn lower_messages(
                     let effort = update
                         .effort
                         .as_ref()
-                        .map(|e| e.as_str())
-                        .unwrap_or(DEFAULT_EFFORT);
+                        .map(crate::schema::options::ReasoningEffort::as_str)
+                        .unwrap_or_else(|| default_claude_effort(request));
                     messages.push(json!({
                         "role": "system",
                         "content": [],

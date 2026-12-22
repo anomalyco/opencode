@@ -146,6 +146,45 @@ describe("Anthropic Messages effort updates", () => {
     }),
   )
 
+  it.effect("uses each Claude model's default effort when switching back to default", () =>
+    Effect.gen(function* () {
+      for (const [model, expected] of [
+        [anthropic("claude-opus-5"), "high"],
+        [anthropic("claude-sonnet-5-5"), "high"],
+        [anthropic("claude-fable-5-2"), "high"],
+        [anthropic("claude-opus-5-5"), "medium"],
+        [anthropic("claude-opus-5-6"), "medium"],
+        [anthropic("claude-sonnet-5-6"), "medium"],
+        [anthropic("claude-haiku-5-5"), "medium"],
+        [
+          languageModel({
+            ...anthropic("claude-opus-5-6"),
+            capabilities: { reasoning: { default: { type: "effort", value: "xhigh" } } },
+          }),
+          "xhigh",
+        ],
+      ] as const) {
+        const prepared = yield* compileRequest(
+          ai.request({
+            model,
+            messages: [
+              Message.user("One."),
+              Message.effort({ effort: "low" }),
+              Message.user("Two."),
+              Message.effort({ previous: "low" }),
+              Message.user("Three."),
+            ],
+            cache: "none",
+          }),
+        )
+        expect(systemMessages(prepared.body)).toEqual([
+          { role: "system", content: [], output_config: { effort: "low" } },
+          { role: "system", content: [], output_config: { effort: expected } },
+        ])
+      }
+    }),
+  )
+
   it.effect("requests the mid-conversation output config beta only when markers are sent", () =>
     Effect.gen(function* () {
       for (const [model, expected] of [

@@ -58,6 +58,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 ### Fixed
 
 - **Anthropic Messages:** `stop_reason: "schema_enforcement_failed"` now maps to `"error"` and fails the stream with a retryable `AIError.Provider` (`incomplete-stream`, code `schema_enforcement_failed`) instead of completing with `"unknown"`.
+- **Anthropic Messages:** mid-conversation effort resets now use the model's declared default effort (defaulting to `medium` for Claude Opus/Haiku 5.5+ and Sonnet 5.6+) instead of hardcoding `high`.
 - **OpenAI Chat:** models that need an assistant turn after a tool (Mistral's templates) get the `Done.` bridge before a system update sent as a user message, and consecutive user messages merge into one, as strict templates reject both. A parallel call that reuses another's stream `index` with a new `id` (Ollama) stays a separate call instead of joining the first one's arguments.
 - **OpenRouter:** replay `reasoning` and `reasoning_details` after tool calls even when the model declares `reasoning_content`.
 - **Amazon Bedrock:** `apiKey: false` sends no credential (no bearer token, no SigV4 signature) and keeps the caller's `authorization` header, instead of failing with `bearer is not a function`.

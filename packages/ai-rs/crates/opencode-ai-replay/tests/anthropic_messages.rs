@@ -23,10 +23,11 @@ use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, AuthSource, CacheHint,
     CacheMessagesPolicy, CachePolicy, CachePolicyObject, Capabilities, Client, CompactionPart,
     Compatibility, FinishReason, HttpOptions, HttpRequest, HttpResponse, MediaAsset, MediaPart,
-    Message, Model, ModelDefinition, NativeMetadata, Provider, ProviderProblem, ReasoningEffort,
-    ReasoningPart, Request, StreamEvent, SystemPart, TextPart, Timeout, TimeoutConfig,
-    TimeoutScope, ToolCallPart, ToolChanges, ToolChoice, ToolDefinition, ToolResultContentPart,
-    ToolResultPart, ToolResultValue, ToolUpdateKind, Transport, TransportError, UsageCostSource,
+    Message, Model, ModelDefinition, NativeMetadata, Provider, ProviderProblem,
+    ReasoningCapabilities, ReasoningDefault, ReasoningEffort, ReasoningPart, Request, StreamEvent,
+    SystemPart, TextPart, Timeout, TimeoutConfig, TimeoutScope, ToolCallPart, ToolChanges,
+    ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue,
+    ToolUpdateKind, Transport, TransportError, UsageCostSource,
 };
 use serde_json::{Value, json};
 
@@ -2049,6 +2050,65 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
         .unwrap();
     assert_eq!(bt.body["messages"].as_array().unwrap().len(), 2);
     assert_eq!(bt.body["output_config"], json!({ "effort": "low" }));
+
+    // Switching back to default effort uses each model's default (medium on Opus/Haiku 5.5+ and Sonnet 5.6+)
+    for (model, expected) in [
+        (anthropic_model("claude-opus-5"), "high"),
+        (anthropic_model("claude-sonnet-5-5"), "high"),
+        (anthropic_model("claude-fable-5-2"), "high"),
+        (anthropic_model("claude-opus-5-5"), "medium"),
+        (anthropic_model("claude-opus-5-6"), "medium"),
+        (anthropic_model("claude-sonnet-5-6"), "medium"),
+        (anthropic_model("claude-haiku-5-5"), "medium"),
+        (
+            anthropic::Anthropic::from_env()
+                .api_key("test")
+                .model_with(
+                    "claude-opus-5-6",
+                    ModelDefinition::default().capabilities(Capabilities {
+                        reasoning: Some(ReasoningCapabilities {
+                            default: Some(ReasoningDefault {
+                                kind: Some("effort".into()),
+                                value: Some(json!("xhigh")),
+                            }),
+                            ..ReasoningCapabilities::default()
+                        }),
+                        ..Capabilities::default()
+                    }),
+                )
+                .unwrap(),
+            "xhigh",
+        ),
+    ] {
+        let reset = client
+            .compile_request(
+                &Request::messages(
+                    model,
+                    [
+                        Message::user("One."),
+                        Message::effort(Some(ReasoningEffort::Low), None),
+                        Message::user("Two."),
+                        Message::effort(None, Some(ReasoningEffort::Low)),
+                        Message::user("Three."),
+                    ],
+                )
+                .cache(CachePolicy::None),
+            )
+            .unwrap();
+        let system_msgs: Vec<&Value> = reset.body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "system")
+            .collect();
+        assert_eq!(
+            system_msgs,
+            vec![
+                &json!({ "role": "system", "content": [], "output_config": { "effort": "low" } }),
+                &json!({ "role": "system", "content": [], "output_config": { "effort": expected } }),
+            ]
+        );
+    }
 
     // Model ID support matrix + capability override
     for (id, supported) in [
