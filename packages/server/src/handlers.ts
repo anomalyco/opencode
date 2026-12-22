@@ -24,6 +24,7 @@ import { LocationHandler } from "./handlers/location"
 import { IntegrationHandler } from "./handlers/integration"
 import { WebSearchHandler } from "./handlers/websearch"
 import { UsageHandler } from "./handlers/usage"
+import { LocalModelHandler } from "./handlers/local-model"
 import { FlagHandler } from "./handlers/flag"
 import { McpHandler } from "./handlers/mcp"
 import { CredentialHandler } from "./handlers/credential"
@@ -51,6 +52,7 @@ export const handlers = Layer.mergeAll(
   IntegrationHandler,
   WebSearchHandler,
   UsageHandler,
+  LocalModelHandler,
   FlagHandler,
   McpHandler,
   CredentialHandler,

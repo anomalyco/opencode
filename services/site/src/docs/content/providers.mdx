@@ -783,6 +783,51 @@ model requests.
 Discovery refreshes periodically and keeps the last successful inventory during a temporary outage. Embedding-only
 models do not appear because OpenCode only adds models whose Ollama metadata includes the `completion` capability.
 
+## llmman
+
+Start [llmman](https://github.com/llmmanorg/llmman) and pull a model. OpenCode probes `http://127.0.0.1:17434`,
+discovers completion models, and adds them to `/models` without an account connection.
+
+```bash
+llmman serve
+llmman pull docker.io/ai/smollm2
+```
+
+llmman serves the same `/api/tags` and `/api/show` paths as Ollama, so discovery works the same way. Point OpenCode at a
+remote or proxied llmman server with `settings.baseURL`. Include `/v1`. `apiKey` is optional and is sent as a bearer
+token to discovery and model requests.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "llmman": {
+      "settings": {
+        "baseURL": "https://llmman.example.com/v1",
+        "apiKey": "{env:LLMMAN_API_KEY}",
+      },
+    },
+  },
+}
+```
+
+### Search and pull models
+
+<Callout type="warning">
+  Pulling local models is experimental and may change in any release. It's on in development builds; in releases, turn it
+  on with `"experimental": { "local_models": true }` or `OPENCODE_FLAGS=local_models`.
+</Callout>
+
+Run `/pull-model`, or press `ctrl+l` in `/models`, to search Docker Hub and Hugging Face through llmman. Each result
+shows its download size and the percentage of the llmman machine's model memory it takes, and marks downloads that will
+not fit. Choose a result, then a variant such as a quantization, to pull it. You can also type a full model name and pull
+it directly. The model is selected when the pull finishes.
+
+Closing the progress view only stops watching: llmman keeps downloading. Ollama can pull by name the same way, without
+search, and closing its progress view cancels the download.
+
+In the desktop app, open **Settings > Models > Get local models**. The button appears once a runtime has answered.
+
 ## Runtimes
 
 LM Studio and vLLM also have built-in local discovery. Their default endpoints are
@@ -1122,7 +1167,7 @@ ID before changing packages.
 | `Azure resource name is missing` | Set `providers.azure.settings.resourceName`, `AZURE_RESOURCE_NAME`, or a complete `settings.baseURL`. |
 | Vertex does not appear | Set a resolvable project in provider settings or a supported project variable. ADC alone does not activate the provider. |
 | Bedrock does not appear | Provide a profile or another supported AWS credential-chain input. `AWS_REGION` by itself only selects a region. |
-| Ollama has no models | Confirm the server exposes `/api/tags` and `/api/show` at the path derived from `baseURL`, and that `/api/show` reports the `completion` capability. |
+| Ollama or llmman has no models | Confirm the server exposes `/api/tags` and `/api/show` at the path derived from `baseURL`, and that `/api/show` reports the `completion` capability. |
 | `Your Google account doesn't have an eligible Google AI Ultra plan` | Sign in with the Google Account that has the plan, or check it at [ai.dev/ultra](https://ai.dev/ultra). |
 | Copilot has no models | Confirm the active OAuth account has Copilot Chat access. A failed model sync is logged as `failed to sync GitHub Copilot models`. |
 | `Claude Code is not installed` | Install Claude Code, or set `OPENCODE_CLAUDE_PATH` to its path. |

@@ -2,6 +2,7 @@
 
 /// Every feature flag, in registry order.
 pub const FLAGS: &[&str] = &[
+    "local_models",
     "todo",
     "media_blob",
     "session_asset",

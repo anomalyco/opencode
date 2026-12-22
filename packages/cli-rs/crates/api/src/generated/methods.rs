@@ -285,6 +285,10 @@ impl Client {
     endpoint!(" `GET /api/websearch/provider` (`providers`)", websearch_providers, websearch_providers_call, json, WebsearchProvidersOutput, input: WebsearchProvidersInput);
     endpoint!(" `POST /api/websearch` (`query`)", websearch_query, websearch_query_call, json, WebsearchQueryOutput, input: WebsearchQueryInput);
     endpoint!(" `GET /api/experimental/usage/limits` (`limits`)", experimental_usage_limits, experimental_usage_limits_call, json, ExperimentalUsageLimitsOutput, input: ExperimentalUsageLimitsInput);
+    endpoint!(" `GET /api/experimental/local-model/runtime` (`runtimes`)", experimental_local_model_runtimes, experimental_local_model_runtimes_call, json, ExperimentalLocalModelRuntimesOutput, input: ExperimentalLocalModelRuntimesInput);
+    endpoint!(" `GET /api/experimental/local-model/search` (`search`)", experimental_local_model_search, experimental_local_model_search_call, json, ExperimentalLocalModelSearchOutput, input: ExperimentalLocalModelSearchInput);
+    endpoint!(" `GET /api/experimental/local-model/variant` (`variants`)", experimental_local_model_variants, experimental_local_model_variants_call, json, ExperimentalLocalModelVariantsOutput, input: ExperimentalLocalModelVariantsInput);
+    endpoint!(" `POST /api/experimental/local-model/pull` (`pull`)", experimental_local_model_pull, experimental_local_model_pull_call, sse, SseResponse<ExperimentalLocalModelPullOutput>, input: ExperimentalLocalModelPullInput);
     endpoint!(" `GET /api/experimental/flag` (`get`)", experimental_flag_get, experimental_flag_get_call, json, ExperimentalFlagGetOutput, input: ExperimentalFlagGetInput);
     endpoint!(" `GET /api/config` (`get`)", config_get, config_get_call, json, ConfigGetOutput, input: ConfigGetInput);
     endpoint!(" `GET /api/config/shell` (`shells`)", config_shells, config_shells_call, json, ConfigShellsOutput);

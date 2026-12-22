@@ -19,7 +19,7 @@ use opencode_ui::popup::{self, PopupHost};
 use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets::{self, badge};
 use rune::{Align, Color, Drag, DragHandler, El, Phase, PointerButton, TextEdit, Tx, col, el, icon, row, rule, text};
-use rune_kit::Switch;
+use rune_kit::{ButtonVariant, Switch};
 use rune_theme_opencode::icons as ic;
 
 #[cfg(target_arch = "wasm32")]
@@ -370,7 +370,15 @@ fn view_inner<H: ModelsHost>(s: &H, p: &Pal) -> El {
         }
     }
     let filter = <H as ModelsHost>::search_filter(p, &host.settings_pages().search);
-    models_page_frame(p, <H as ModelsHost>::switcher(s, p), filter, sections)
+    let get = host.has_local_runtime().then(|| {
+        widgets::button(t!("rune.localModels.get").to_string(), ButtonVariant::Neutral)
+            .build(&kit(p))
+            .key("settings-models-local")
+            .on_press(|s: &mut H, tx: &mut Tx| <H as ModelsHost>::with_host_mut(s, |host| host.show_local_models(tx)))
+    });
+    let switcher = <H as ModelsHost>::switcher(s, p);
+    let actions = (get.is_some() || switcher.is_some()).then(|| row().gap(8.0).center_y().children(get).children(switcher));
+    models_page_frame(p, actions, filter, sections)
 }
 
 #[inline(never)]

@@ -11,6 +11,7 @@ import { FavoriteMarker, ModelDetail, isFreeModel, prioritizeFavorites } from ".
 export function DialogFreeModels(props: {
   onSelect: (providerID: string, modelID: string) => void
   onConnect: () => void
+  onLocal?: () => void
 }) {
   const local = useLocal()
   const data = useData()
@@ -61,6 +62,13 @@ export function DialogFreeModels(props: {
           title: "connect provider",
           selection: "none",
           onTrigger: props.onConnect,
+        },
+        {
+          command: "model.dialog.local",
+          title: "get local models",
+          selection: "none",
+          hidden: !props.onLocal,
+          onTrigger: () => props.onLocal?.(),
         },
         {
           command: "model.dialog.favorite",

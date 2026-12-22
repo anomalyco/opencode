@@ -390,6 +390,14 @@ import type {
   WebsearchQueryOutput,
   ExperimentalUsageLimitsInput,
   ExperimentalUsageLimitsOutput,
+  ExperimentalLocalModelRuntimesInput,
+  ExperimentalLocalModelRuntimesOutput,
+  ExperimentalLocalModelSearchInput,
+  ExperimentalLocalModelSearchOutput,
+  ExperimentalLocalModelVariantsInput,
+  ExperimentalLocalModelVariantsOutput,
+  ExperimentalLocalModelPullInput,
+  ExperimentalLocalModelPullOutput,
   ExperimentalFlagGetInput,
   ExperimentalFlagGetOutput,
   ConfigGetInput,
@@ -2482,6 +2490,49 @@ const adaptGroupExperimentalUsage = (raw: RawClient["server.usage"]) => ({
   limits: EndpointExperimentalUsageLimits(raw),
 })
 
+const EndpointExperimentalLocalModelRuntimes =
+  (raw: RawClient["server.localModel"]) => (input?: ExperimentalLocalModelRuntimesInput) =>
+    preserveEffect<ExperimentalLocalModelRuntimesOutput>()(
+      raw["localModel.runtimes"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalLocalModelSearch =
+  (raw: RawClient["server.localModel"]) => (input: ExperimentalLocalModelSearchInput) =>
+    preserveEffect<ExperimentalLocalModelSearchOutput>()(
+      raw["localModel.search"]({
+        query: { location: input["location"], providerID: input["providerID"], query: input["query"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalLocalModelVariants =
+  (raw: RawClient["server.localModel"]) => (input: ExperimentalLocalModelVariantsInput) =>
+    preserveEffect<ExperimentalLocalModelVariantsOutput>()(
+      raw["localModel.variants"]({
+        query: { location: input["location"], providerID: input["providerID"], name: input["name"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalLocalModelPull =
+  (raw: RawClient["server.localModel"]) => (input: ExperimentalLocalModelPullInput) =>
+    preserveStream<ExperimentalLocalModelPullOutput>()(
+      Stream.unwrap(
+        raw["localModel.pull"]({
+          query: { location: input["location"] },
+          payload: { providerID: input["providerID"], model: input["model"] },
+        }).pipe(
+          Effect.mapError(mapClientError),
+          Effect.map((stream) => stream.pipe(Stream.mapError(mapClientError))),
+        ),
+      ),
+    )
+
+const adaptGroupExperimentalLocalModel = (raw: RawClient["server.localModel"]) => ({
+  runtimes: EndpointExperimentalLocalModelRuntimes(raw),
+  search: EndpointExperimentalLocalModelSearch(raw),
+  variants: EndpointExperimentalLocalModelVariants(raw),
+  pull: EndpointExperimentalLocalModelPull(raw),
+})
+
 const EndpointExperimentalFlagGet = (raw: RawClient["server.flag"]) => (input?: ExperimentalFlagGetInput) =>
   preserveEffect<ExperimentalFlagGetOutput>()(
     raw["experimental.flag.get"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
@@ -2530,6 +2581,7 @@ const adaptClient = (raw: RawClient) => {
       file: adaptGroupExperimentalFile(raw["server.fs"]),
       migration: adaptGroupExperimentalMigration(raw["server.migration"]),
       usage: adaptGroupExperimentalUsage(raw["server.usage"]),
+      localModel: adaptGroupExperimentalLocalModel(raw["server.localModel"]),
       flag: adaptGroupExperimentalFlag(raw["server.flag"]),
       config: adaptGroupExperimentalConfig(raw["server.config"]),
     },

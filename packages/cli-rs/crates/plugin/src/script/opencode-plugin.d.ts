@@ -1476,6 +1476,7 @@ declare module "opencode:plugin" {
       codemode_vm?: boolean
       session_tools?: boolean
       all_flags?: boolean
+      local_models?: boolean
       todo?: boolean
       media_blob?: boolean
       session_asset?: boolean
@@ -2452,6 +2453,30 @@ declare module "opencode:plugin" {
     time: JobTime
     progress?: JobProgress
     path: string
+  }
+
+  export type LocalModelResult = {
+    name: string
+    size?: number
+    fit?: number
+    pulls?: number
+  }
+
+  export type LocalModelRuntime = {
+    providerID: ProviderID
+    name: string
+    available: boolean
+    search: boolean
+    cancel: "stops" | "continues"
+  }
+
+  export type LocalModelVariant = {
+    name: string
+    tag: string
+    size?: number
+    fit?: number
+    default: boolean
+    unsupported: boolean
   }
 
   export type LocationPublicInfo = {
@@ -5212,6 +5237,35 @@ declare module "opencode:plugin" {
           status?: "running" | "completed" | "error" | "cancelled"
           descendants?: boolean
         }) => Promise<JobInfo[]>
+      }
+      localModel: {
+        pull: (input: {
+          location?: { directory?: string }
+          providerID: ProviderID
+          model: string
+        }) => Promise<void>
+        runtimes: (input?: {
+          location?: { directory?: string }
+        }) => Promise<{
+          location: LocationPublicRef
+          data: LocalModelRuntime[]
+        }>
+        search: (input: {
+          location?: { directory?: string }
+          providerID: string
+          query?: string
+        }) => Promise<{
+          location: LocationPublicRef
+          data: LocalModelResult[]
+        }>
+        variants: (input: {
+          location?: { directory?: string }
+          providerID: string
+          name: string
+        }) => Promise<{
+          location: LocationPublicRef
+          data: LocalModelVariant[]
+        }>
       }
       location: {
         scratch: (input?: {}) => Promise<LocationPublicRef>

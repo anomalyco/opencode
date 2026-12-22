@@ -137,6 +137,7 @@ import { VcsGitPlugin } from "./vcs/git.js"
 import { VerbosityPlugin } from "./verbosity.js"
 import { WarmingPlugin } from "./warming.js"
 import { WellKnownPlugin } from "../wellknown/plugin.js"
+import { LocalModel } from "../local-model.js"
 
 const nodes = [
   Agent.node,
@@ -175,6 +176,7 @@ const nodes = [
   Integration.node,
   Job.node,
   KV.node,
+  LocalModel.node,
   aiClient,
   aiHttpClient,
   Location.node,

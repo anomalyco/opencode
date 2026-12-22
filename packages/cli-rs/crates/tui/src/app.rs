@@ -1264,6 +1264,7 @@ mod tests {
                 None => names.push(name.trim_matches('"').to_owned()),
             }
         }
+        names.retain(|name| name != "model.local"); // X07-local-models
         assert_eq!(app_commands(), names);
     }
 

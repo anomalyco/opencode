@@ -118,6 +118,8 @@ pub const KEYBIND_NAMES: &[&str] = &[
     "stash.delete",
     "model.dialog.provider",
     "model.dialog.favorite",
+    "model.dialog.local",
+    "model.local",
     "model.dialog.usage",
     "model.list",
     "model.cycle_recent",

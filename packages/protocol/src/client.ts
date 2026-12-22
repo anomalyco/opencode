@@ -49,6 +49,7 @@ export const groupNames = {
   "server.integration": "integration",
   "server.websearch": "websearch",
   "server.usage": "usage",
+  "server.localModel": "localModel",
   "server.flag": "flag",
   "server.credential": "credential",
   "server.form": "form",

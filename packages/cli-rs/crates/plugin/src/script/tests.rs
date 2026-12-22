@@ -1859,7 +1859,7 @@ fn every_operation_is_one_request_in_script_rust_and_the_generated_client() {
             (sdk, script) => panic!("{name}: Rust {sdk:?}, Script {script:?}"),
         }
     }
-    assert_eq!(refused.len(), 7, "refused: {refused:?}");
+    assert_eq!(refused.len(), 8, "refused: {refused:?}");
 
     let expected_ns: std::collections::BTreeSet<String> =
         client::names().filter_map(|n| n.split('.').next().map(str::to_owned)).collect();

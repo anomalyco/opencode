@@ -5,6 +5,7 @@ import { useLocal } from "../context/local"
 import { DialogSelect } from "../ui/dialog-select"
 import { DIALOG_LIST_INSET, useDialog } from "../ui/dialog"
 import { DialogIntegration } from "./dialog-integration"
+import { DialogLocalModel, useLocalRuntimes } from "./dialog-local-model"
 import { DialogVariant } from "./dialog-variant"
 import * as fuzzysort from "fuzzysort"
 import { useConnected } from "./use-connected"
@@ -40,6 +41,8 @@ export function DialogModel(props: { integrationID?: string }) {
   const dialog = useDialog()
   const newDesigns = useNewDesigns()
   const connected = useConnected()
+  const runtimes = useLocalRuntimes()
+  const hasRuntime = () => runtimes()?.some((runtime) => runtime.available) ?? false
 
   function select(providerID: string, modelID: string) {
     local.model.set({ providerID, modelID }, { recent: true })
@@ -62,12 +65,23 @@ export function DialogModel(props: { integrationID?: string }) {
     ))
   }
 
+  function getLocal() {
+    dialog.replace(() => <DialogLocalModel />)
+  }
+
   return (
     <Show
       when={newDesigns() && !connected() && !props.integrationID}
-      fallback={<DialogConnectedModels integrationID={props.integrationID} onSelect={select} onConnect={connect} />}
+      fallback={
+        <DialogConnectedModels
+          integrationID={props.integrationID}
+          onSelect={select}
+          onConnect={connect}
+          onLocal={hasRuntime() ? getLocal : undefined}
+        />
+      }
     >
-      <DialogFreeModels onSelect={select} onConnect={connect} />
+      <DialogFreeModels onSelect={select} onConnect={connect} onLocal={hasRuntime() ? getLocal : undefined} />
     </Show>
   )
 }
@@ -77,6 +91,8 @@ function DialogConnectedModels(props: {
   integrationID?: string
   onSelect: (providerID: string, modelID: string) => void
   onConnect: () => void
+  // Absent when no local runtime can pull models.
+  onLocal?: () => void
 }) {
   const local = useLocal()
   const newDesigns = useNewDesigns()
@@ -253,6 +269,13 @@ function DialogConnectedModels(props: {
               : "View all integrations",
           selection: "none",
           onTrigger: props.onConnect,
+        },
+        {
+          command: "model.dialog.local",
+          title: newDesigns() ? "get local models" : "Get local models",
+          selection: "none",
+          hidden: !props.onLocal,
+          onTrigger: () => props.onLocal?.(),
         },
         {
           command: "model.dialog.favorite",

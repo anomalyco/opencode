@@ -21,6 +21,7 @@ import { GoogleAIPlanPlugin } from "./provider/google-ai-plan.js"
 import { GoogleVertexPlugin } from "./provider/google-vertex.js"
 import { KongPlugin } from "./provider/kong.js"
 import { LiteLLMPlugin } from "./provider/litellm.js"
+import { LlmmanPlugin } from "./provider/llmman.js"
 import { LMStudioPlugin } from "./provider/lmstudio.js"
 import { ModalPlugin } from "./provider/modal.js"
 import { NeonPlugin } from "./provider/neon.js"
@@ -56,6 +57,7 @@ export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   KongPlugin,
   LiteLLMPlugin,
   LLMGatewayPlugin,
+  LlmmanPlugin,
   LMStudioPlugin,
   ModalPlugin,
   NeonPlugin,

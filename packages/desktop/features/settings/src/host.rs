@@ -245,6 +245,11 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         !model.hidden()
     }
     fn set_model_visibility(&mut self, _key: &str, _visible: bool) {}
+    /// Whether the shown server has a local runtime that can pull models.
+    fn has_local_runtime(&self) -> bool {
+        false
+    }
+    fn show_local_models(&mut self, _tx: &mut Tx) {}
 
     // ── MCP & Extensions ──────────────────────────────────────────────────────────────────────
 
