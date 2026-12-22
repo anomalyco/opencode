@@ -10,13 +10,9 @@
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use std::sync::OnceLock;
 
-use opencode_feature_inbox::queue::{ConfirmedEdit, Removed, machine};
-use opencode_feature_inbox::send_failed::Sent;
+use opencode_feature_inbox::{queue::{ConfirmedEdit, Removed, machine}, send_failed::Sent};
 use opencode_kernel::Slot;
-use opencode_kit::client::{Prompt, Write};
-use opencode_kit::model::{Delivery, InboxItem, Message};
-use opencode_kit::servers::ServerKey;
-use opencode_kit::wire_error::WireError;
+use opencode_kit::{client::{Prompt, Write}, model::{Delivery, InboxItem, Message}, servers::ServerKey, wire_error::WireError};
 use opencode_ui::palette::Pal;
 use rune::split::{SplitSlot, slot};
 use rune::{El, KeyEvent, Live, Tx, Waker};
@@ -130,6 +126,8 @@ mod loader {
 }
 
 fn build_module() -> InboxModule {
+    #[cfg(target_arch = "wasm32")]
+    opencode_feature_inbox::queue::rewrite_bridge::install_core_hooks::<App>();
     InboxModule {
         apply_inbox: |s, ty, data, sid| opencode_feature_inbox::queue::apply_inbox(s, ty, data, sid),
         inbox_landed: |s, ty, data, sid| opencode_feature_inbox::queue::inbox_landed(s, ty, data, sid),
@@ -156,9 +154,7 @@ fn build_module() -> InboxModule {
         flush_descents: |s, tx| opencode_feature_inbox::queue::flush_descents(s, tx),
         launch_row_steer: |s, sid, from, id, target, tx| opencode_feature_inbox::queue::launch_row_steer(s, sid, from, id, target, tx),
         enqueue_target: |s, sid, id, tx| opencode_feature_inbox::queue::view::enqueue_target(s, sid, id, tx),
-        enqueue_card: |s, sid, prompt, file, caption, tx| {
-            opencode_feature_inbox::queue::transfer::enqueue_card(s, sid, prompt, file, caption, tx);
-        },
+        enqueue_card: |s, sid, prompt, file, caption, tx| opencode_feature_inbox::queue::transfer::enqueue_card(s, sid, prompt, file, caption, tx),
         edit_queued: |s, sid, id| opencode_feature_inbox::queue::edit_queued(s, sid, id),
         confirm_edit: |s, alt| opencode_feature_inbox::queue::confirm_edit(s, alt),
         key: |s, ev, tx| opencode_feature_inbox::queue::key(s, ev, tx),
@@ -331,10 +327,7 @@ pub(crate) fn footer_version(s: &App, id: &str) -> u64 { dispatch!(s, footer_ver
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) mod lazy {
-    use std::cell::Cell;
-    use std::collections::VecDeque;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::{cell::Cell, collections::VecDeque, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}};
 
     use opencode_feature_inbox::queue::Removed;
     use opencode_feature_inbox::send_failed::{self, Sent};
@@ -355,10 +348,7 @@ pub(crate) mod lazy {
     };
     use crate::send_failed::split::{fail_pending_stale, on_persist_failed, with_server_or_active};
     use crate::servers::runtime::same_peer_key;
-    use crate::surfaces::split::{
-        ActionOrigin, LoadPhase, MAX_PENDING_ACTIONS, reload_browser_page, slot_failed_stale,
-        toast_load_failure, wake_app,
-    };
+    use crate::surfaces::split::{ActionOrigin, LoadPhase, MAX_PENDING_ACTIONS, reload_browser_page, slot_failed_stale, toast_load_failure, wake_app};
     use crate::{App, Route};
 
     #[derive(Clone, Copy)]
