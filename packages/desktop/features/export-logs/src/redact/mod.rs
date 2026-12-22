@@ -90,8 +90,10 @@ impl Redactor {
         self.redact_str(&path.to_string_lossy())
     }
 
-    /// Runs the full ordered scrubbing pipeline over arbitrary UTF-8 text without allocating when
-    /// no pass modifies `input`.
+    /// Runs the full ordered scrubbing pipeline over arbitrary UTF-8 text, returning
+    /// `Cow::Borrowed` when unchanged and eliminating the 9 redundant per-pass output `String`
+    /// buffers. Pre-existing internal helper allocations (such as loopback-URL formatting in
+    /// `paths::scrub_urls_and_git` and key splitting via `split_key_words`) are unchanged.
     pub(super) fn redact_cow<'a>(&self, input: &'a str) -> Cow<'a, str> {
         if input.is_empty() {
             return Cow::Borrowed(input);
