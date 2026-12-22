@@ -220,7 +220,6 @@ function definition(input: Parameters<Editor["add"]>[0]) {
   const models = input.models
   const id = provider.id
   if (!catalogModels.has(models)) return { provider, models: index(id, models), sourceConnection }
-  freeze(models, true)
   return {
     provider,
     get models() {
