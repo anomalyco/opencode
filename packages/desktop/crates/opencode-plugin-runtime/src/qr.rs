@@ -6,20 +6,26 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::rc::Rc;
 
 use opencode_plugin_spec as spec;
+#[cfg(not(target_arch = "wasm32"))]
 use qrcode::bits::Bits;
+#[cfg(not(target_arch = "wasm32"))]
 use qrcode::{EcLevel, QrCode, Version};
 use rune_psychoscript::bridge::{HostCtx, Val};
 use rune_psychoscript::{JsError, JsResult};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::bindings::{Encoded as EncodedReturn, services::qr as binding};
 
 /// The quiet zone, in modules.
+#[cfg(not(target_arch = "wasm32"))]
 pub const BORDER: usize = 4;
 
 /// A pure encoded QR matrix (`size × size` row-major dark modules) and its interned host icon name.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Encoded {
     pub size: usize,
@@ -27,8 +33,10 @@ pub struct Encoded {
     pub icon: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct QrHost;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl binding::Service for QrHost {
     fn encode(&self, _ctx: &mut HostCtx<'_>, text: String) -> JsResult<EncodedReturn<spec::QrCode>> {
         let encoded = encode(&text).ok_or_else(|| {
@@ -47,12 +55,21 @@ impl binding::Service for QrHost {
 }
 
 /// Populates the JS `Qr` service object (`Qr.Encode(text)`) for the given plugin `half`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn build(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half) -> JsResult<()> {
     binding::register(ctx, obj, half, Rc::new(QrHost))
 }
 
+/// Rejects `Qr` service registration on `wasm32`, where `qrcode` encoding is gated out.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn build(_ctx: &mut HostCtx<'_>, _obj: Val, _half: spec::Half) -> JsResult<()> {
+    Err(JsError::runtime("there is no service \"Qr\""))
+}
+
 /// Encodes `text`'s UTF-8 bytes in byte mode at error correction level L, returning its `size × size`
 /// module matrix and interning its crisp SVG icon under the host icon pool.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn encode(text: &str) -> Option<Encoded> {
     let (size, modules) = encode_matrix(text)?;
     let icon = intern_icon(text, size, &modules);
@@ -60,6 +77,7 @@ pub fn encode(text: &str) -> Option<Encoded> {
 }
 
 /// Byte mode only, as Desktop's encoder writes it (the crate's own would mix in shorter modes).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn encode_matrix(text: &str) -> Option<(usize, Vec<bool>)> {
     let code = (1..=40).find_map(|v| {
         let mut bits = Bits::new(Version::Normal(v));
@@ -76,6 +94,7 @@ pub fn encode_matrix(text: &str) -> Option<(usize, Vec<bool>)> {
     Some((width, modules))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 fn push_dec_usize(out: &mut String, mut n: usize) {
     let mut buf = [0u8; 20];
@@ -94,6 +113,7 @@ fn push_dec_usize(out: &mut String, mut n: usize) {
 }
 
 /// The code's icon name: one path of its dark modules, interned under a name its text decides.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn intern_icon(text: &str, width: usize, modules: &[bool]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let hash = fnv(text);
@@ -117,6 +137,7 @@ pub fn intern_icon(text: &str, width: usize, modules: &[bool]) -> String {
     name
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fnv(s: &str) -> u64 {
     s.bytes().fold(0xCBF2_9CE4_8422_2325u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3)
