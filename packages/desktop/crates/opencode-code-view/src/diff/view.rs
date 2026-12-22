@@ -319,7 +319,13 @@ fn wrap_notes_row(pal: &Pal, doc: &DiffDocState, file: usize, gutters: &NoteGutt
 fn decorate_notes_row<S: 'static>(s: &S, pal: &Pal, doc: &DiffDocState, notes: &dyn LineNotes<S>, meta: DiffRowMeta, gutters: &NoteGutters, row_el: El) -> El {
     if meta.kind != DiffRowKind::Line { return row_el; }
     let Some(file) = state_ops::files(&doc.state).get(meta.file) else { return row_el };
-    let (old, new) = (meta.old_line.map_or_else(Vec::new, |n| notes.annotations(s, pal, file.path(), Side::Old, n)), meta.new_line.map_or_else(Vec::new, |n| notes.annotations(s, pal, file.path(), Side::New, n)));
+    let path = file.path();
+    if notes.pose_quiet(s, path) { return row_el; }
+    let old_line = meta.old_line.filter(|&n| notes.has_annotations(s, pal, path, Side::Old, n));
+    let new_line = meta.new_line.filter(|&n| notes.has_annotations(s, pal, path, Side::New, n));
+    if old_line.is_none() && new_line.is_none() { return row_el; }
+    let old = old_line.map_or_else(Vec::new, |n| notes.annotations(s, pal, path, Side::Old, n));
+    let new = new_line.map_or_else(Vec::new, |n| notes.annotations(s, pal, path, Side::New, n));
     if old.is_empty() && new.is_empty() { return row_el; }
     wrap_notes_row(pal, doc, meta.file, gutters, (old, new), row_el)
 }
