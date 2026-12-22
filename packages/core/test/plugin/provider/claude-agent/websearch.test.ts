@@ -311,12 +311,11 @@ describe("Claude Agent web search", () => {
     Effect.gen(function* () {
       const search = yield* ClaudeWebSearch.Service
       const claude = fakeServe()
-      const state: { attempts: number; fail?: (error: Error) => void; closed: boolean } = {
+      const state: { attempts: number; fail?: (error: Error) => void; closeFiber?: Fiber.Fiber<unknown, unknown> } = {
         attempts: 0,
-        closed: false,
       }
       const closeSpy = spyOn(Client.prototype, "close").mockImplementation(async function (this: Client) {
-        state.closed = true
+        state.closeFiber = Fiber.getCurrent()
       })
       yield* Effect.addFinalizer(() => Effect.sync(() => closeSpy.mockRestore()))
       const io = FakeIO.make({
@@ -336,7 +335,7 @@ describe("Claude Agent web search", () => {
       yield* waitUntil(Effect.sync(() => state.fail !== undefined))
       yield* Fiber.interrupt(waiter)
       state.fail!(new Error("spawn ENOENT"))
-      yield* waitUntil(Effect.sync(() => state.closed))
+      yield* waitUntil(Effect.sync(() => state.closeFiber?.pollUnsafe() !== undefined))
       closeSpy.mockRestore()
       yield* search.search(launch, "second")
       expect(state.attempts).toBe(2)
