@@ -730,7 +730,8 @@ fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize)
             // Keep the level-1 heading as a sibling of `title-button` inside an unlabelled `title`
             // wrapper so screen readers do not announce the session title twice (ancestor heading +
             // focused button) while keeping the `h1` landmark/heading in both native and Web trees.
-            let heading = el().key("title-heading").absolute(0.0, 0.0).w_full().h(1.0).role("heading").level(1).label(title_of(info));
+            let heading_title = title_of(info);
+            let heading = el().key("title-heading").absolute(0.0, 0.0).w(1.0).h(1.0).clip_soft(0.0).role("heading").level(1).label(heading_title.clone()).child(text(heading_title).color(rune::Color::TRANSPARENT).nowrap());
             let t = row().key("title").dir(rune::Direction::Auto).min_w(0.0).shrink().child(heading).child(b);
             crate::session_menu::on(t, target)
         }

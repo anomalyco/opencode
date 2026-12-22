@@ -663,6 +663,9 @@ pub(super) fn restore_focus_after_settings_close_app(s: &mut App, tx: &mut Tx) {
     }
 }
 
-pub(super) fn on_toggle_settings_opened_app(_s: &mut App, tx: &mut Tx) {
-    tx.focus_when_shown("settings", tx.focus_visible());
+pub(super) fn on_toggle_settings_opened_app(s: &mut App, tx: &mut Tx) {
+    // Under assistive tech, focusing the full `settings` scroller triggers NVDA to read the entire
+    // Preferences page in one blocking utterance; land on `settings-back` instead.
+    let target = if !s.window.is_settings() && tx.assistive_technology() { "settings-back" } else { "settings" };
+    tx.focus_when_shown(target, tx.focus_visible());
 }
