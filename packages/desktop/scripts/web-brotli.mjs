@@ -54,29 +54,45 @@ function runPool(files, workerCount) {
     const scriptUrl = new URL(import.meta.url);
     const results = new Array(files.length);
     const workers = [];
+    const exitPromises = [];
     let nextIndex = 0;
     let completed = 0;
-    let settled = false;
+    let failed = false;
+    let finishing = false;
 
-    const stopAll = () => {
-      for (const entry of workers) {
-        entry.stopping = true;
-        entry.worker.terminate().catch(() => {});
-      }
+    const stopWorker = (entry) => {
+      if (entry.stopping || entry.exited) return;
+      entry.stopping = true;
+      entry.worker.postMessage(null);
     };
 
     const fail = (error) => {
-      if (settled) return;
-      settled = true;
-      stopAll();
-      reject(error);
+      if (failed) return;
+      failed = true;
+      const terminations = workers
+        .filter((entry) => !entry.exited)
+        .map((entry) => {
+          entry.stopping = true;
+          return Promise.resolve(entry.worker.terminate()).catch(() => {});
+        });
+      Promise.allSettled(terminations).then(() => reject(error));
+    };
+
+    const finish = () => {
+      if (finishing || failed) return;
+      finishing = true;
+      for (const entry of workers) {
+        stopWorker(entry);
+      }
+      Promise.all(exitPromises).then(() => {
+        if (!failed) resolve(results);
+      }, fail);
     };
 
     const dispatch = (entry) => {
-      if (settled || entry.stopping) return;
+      if (failed || entry.stopping || entry.exited) return;
       if (nextIndex >= files.length) {
-        entry.stopping = true;
-        entry.worker.postMessage(null);
+        stopWorker(entry);
         return;
       }
       const index = nextIndex;
@@ -85,30 +101,49 @@ function runPool(files, workerCount) {
     };
 
     for (let i = 0; i < workerCount; i += 1) {
-      const entry = { worker: new Worker(scriptUrl), stopping: false };
+      const entry = { worker: new Worker(scriptUrl), stopping: false, exited: false };
+      let resolveExit;
+      let rejectExit;
+      const exitPromise = new Promise((res, rej) => {
+        resolveExit = res;
+        rejectExit = rej;
+      });
+      // Prevent unhandled rejection if a worker fails before `finish()` awaits `exitPromises`.
+      exitPromise.catch(() => {});
       workers.push(entry);
+      exitPromises.push(exitPromise);
+
+      const failWorker = (error) => {
+        rejectExit(error);
+        fail(error);
+      };
+
       entry.worker.on("message", (msg) => {
-        if (settled) return;
+        if (failed) return;
         if (msg.error !== undefined) {
-          fail(new Error(msg.error));
+          failWorker(new Error(msg.error));
           return;
         }
         results[msg.index] = msg;
         completed += 1;
         if (completed === files.length) {
-          settled = true;
-          stopAll();
-          resolve(results);
+          finish();
           return;
         }
         dispatch(entry);
       });
-      entry.worker.on("error", fail);
-      entry.worker.on("messageerror", fail);
+      entry.worker.on("error", failWorker);
+      entry.worker.on("messageerror", failWorker);
       entry.worker.on("exit", (code) => {
-        if (!settled && (code !== 0 || !entry.stopping)) {
-          fail(new Error(`web-brotli worker exited with code ${code}`));
+        entry.exited = true;
+        if (code === 0 && (entry.stopping || failed)) {
+          resolveExit();
+          return;
         }
+        const message = code === 0
+          ? "web-brotli worker exited before shutdown"
+          : `web-brotli worker exited with code ${code}`;
+        failWorker(new Error(message));
       });
       dispatch(entry);
     }

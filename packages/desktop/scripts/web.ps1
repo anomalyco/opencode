@@ -180,8 +180,12 @@ if (-not $NoBuild) {
   }
 
   if ($Check) {
+    $origCargoBuildJobs = $env:CARGO_BUILD_JOBS
     Push-Location $root
     try {
+      if ($null -ne $env:CARGO_BUILD_JOBS -and [string]::IsNullOrWhiteSpace($env:CARGO_BUILD_JOBS)) {
+        Remove-Item Env:CARGO_BUILD_JOBS -ErrorAction SilentlyContinue
+      }
       $checkArgs = @('check', '-p', 'opencode-web', '--lib', '--target', 'wasm32-unknown-unknown')
       if ($Playground) { $checkArgs += @('--features', 'playground') }
       Invoke-WebCargo -CargoArgs $checkArgs -SplitWasm
@@ -189,7 +193,14 @@ if (-not $NoBuild) {
       # std::time::Instant panics in a browser; clippy can't ban it natively, where rune's is std's.
       & bun (Join-Path $PSScriptRoot 'web-clock.ts')
       exit $LASTEXITCODE
-    } finally { Pop-Location }
+    } finally {
+      if ($null -ne $origCargoBuildJobs) {
+        $env:CARGO_BUILD_JOBS = $origCargoBuildJobs
+      } else {
+        Remove-Item Env:CARGO_BUILD_JOBS -ErrorAction SilentlyContinue
+      }
+      Pop-Location
+    }
   }
   # The build's own steps (warming table, catalogs, Brotli, page) are plain JavaScript that Bun and
   # Node both run: a CI runner has Node and no Bun. With neither, stop here, before the long build,
@@ -350,112 +361,116 @@ if (-not $NoBuild) {
     }
   }
 
-  # Populate the pinned Rune git checkout once up front so independent companion builds
-  # (rune-cli, mermaid-wasm, spell-wasm, terminal-wasm) know their manifests and disjoint
-  # --target-dir paths before opencode-web starts.
-  $callerCwd = (Get-Location).ProviderPath
-  Push-Location $root
-  try {
-    $meta = & $runCargo @wrap metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown --manifest-path (Join-Path $root 'Cargo.toml') | ConvertFrom-Json
-    if ($LASTEXITCODE) { throw "cargo metadata failed ($LASTEXITCODE)" }
-  } finally { Pop-Location }
-  $runeKitPkg = $meta.packages | Where-Object { $_.name -eq 'rune-kit-core' } | Select-Object -First 1
-  if (-not $runeKitPkg) { throw 'cargo metadata did not resolve rune-kit-core for asset staging.' }
-  $runeKitDir = Split-Path $runeKitPkg.manifest_path -Parent
-  $runeMermaidPkg = $meta.packages | Where-Object { $_.name -eq 'rune-mermaid' } | Select-Object -First 1
-  if (-not $runeMermaidPkg) { throw 'cargo metadata did not resolve rune-mermaid for mermaid.wasm staging.' }
-  $runeMermaidDir = Split-Path $runeMermaidPkg.manifest_path -Parent
-  $runeSpellPkg = $meta.packages | Where-Object { $_.name -eq 'rune-spell' } | Select-Object -First 1
-  if (-not $runeSpellPkg) { throw 'cargo metadata did not resolve rune-spell for spell.wasm staging.' }
-  $runeSpellDir = Split-Path $runeSpellPkg.manifest_path -Parent
-
-  $companionSpecs = [ordered]@{}
-  if (-not $SkipCargo) {
-    $flagSep = [char]0x1f
-    $companionFastArgs = @()
-    if ($fastRelease) {
-      # Mirror `opencode-web`'s fast-release LTO/CGU overrides on Wasm companions while leaving
-      # their `opt-level`, full-release (`$fastRelease -eq $false`) defaults, and caller
-      # `CARGO_PROFILE_RELEASE_*` env overrides untouched.
-      if (-not $env:CARGO_PROFILE_RELEASE_LTO) { $companionFastArgs += @('--config', 'profile.release.lto="thin"') }
-      if (-not $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS) { $companionFastArgs += @('--config', 'profile.release.codegen-units=16') }
-    }
-    if ($splitEnabled -and [string]::IsNullOrWhiteSpace($env:RUNE_CLI)) {
-      $cliRuneRoot = Split-Path (Split-Path $runeKitDir -Parent) -Parent
-      $cliRevShort = Get-RuneRevShort $runeKitPkg $cliRuneRoot
-      $cliTarget = Join-Path $meta.target_directory "rune-cli/$cliRevShort"
-      # `rune-cli` is a host-only build tool (never shipped; emitted `.wasm` outputs are unchanged).
-      # Always disable LTO, widen CGUs, and keep `opt-level=2` (never `opt-level=1` due to a
-      # rustc 1.99.1 AArch64 miscompile) without appending `$companionFastArgs` to avoid duplicate
-      # `--config` flags.
-      $cliProfileArgs = @()
-      if (-not $env:CARGO_PROFILE_RELEASE_OPT_LEVEL) { $cliProfileArgs += @('--config', 'profile.release.opt-level=2') }
-      if (-not $env:CARGO_PROFILE_RELEASE_LTO) { $cliProfileArgs += @('--config', 'profile.release.lto=false') }
-      if (-not $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS) { $cliProfileArgs += @('--config', 'profile.release.codegen-units=16') }
-      $companionSpecs['rune-cli'] = @{
-        Name             = 'rune-cli'
-        Arguments        = @('build', '--locked', '--release', '-p', 'rune-cli', '--target-dir', $cliTarget) + $cliProfileArgs
-        WorkingDirectory = $cliRuneRoot
-        EncodedRustflags = $null
-      }
-    }
-    if ([string]::IsNullOrWhiteSpace($env:MERMAID_WASM) -and -not (Test-Path -LiteralPath (Join-Path $runeMermaidDir 'assets/mermaid.wasm') -PathType Leaf)) {
-      $mermaidRuneRoot = Split-Path (Split-Path $runeMermaidDir -Parent) -Parent
-      $mermaidManifest = Join-Path $mermaidRuneRoot 'tools/mermaid-wasm/Cargo.toml'
-      if (-not (Test-Path -LiteralPath $mermaidManifest -PathType Leaf)) { throw "Missing rune-mermaid guest crate: $mermaidManifest (or set MERMAID_WASM)" }
-      $mermaidRevShort = Get-RuneRevShort $runeMermaidPkg $mermaidRuneRoot
-      $mermaidTarget = Join-Path $meta.target_directory "mermaid-wasm/$mermaidRevShort"
-      $companionSpecs['mermaid-wasm'] = @{
-        Name             = 'mermaid-wasm'
-        Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $mermaidManifest, '--target-dir', $mermaidTarget) + $companionFastArgs
-        WorkingDirectory = $callerCwd
-        EncodedRustflags = @('-C', 'target-feature=+simd128', "--remap-path-prefix=$mermaidRuneRoot=/rune", '-C', 'link-arg=--max-memory=67108864') -join $flagSep
-      }
-    }
-    if ([string]::IsNullOrWhiteSpace($env:SPELL_WASM) -and -not (Test-Path -LiteralPath (Join-Path $runeSpellDir 'assets/spell.wasm') -PathType Leaf)) {
-      $spellRuneRoot = Split-Path (Split-Path $runeSpellDir -Parent) -Parent
-      $spellManifest = Join-Path $spellRuneRoot 'tools/spell-wasm/Cargo.toml'
-      if (-not (Test-Path -LiteralPath $spellManifest -PathType Leaf)) { throw "Missing rune-spell guest crate: $spellManifest (or set SPELL_WASM)" }
-      $spellRevShort = Get-RuneRevShort $runeSpellPkg $spellRuneRoot
-      $spellTarget = Join-Path $meta.target_directory "spell-wasm/$spellRevShort"
-      $companionSpecs['spell-wasm'] = @{
-        Name             = 'spell-wasm'
-        Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $spellManifest, '--target-dir', $spellTarget) + $companionFastArgs
-        WorkingDirectory = $callerCwd
-        EncodedRustflags = @('-C', 'target-feature=+simd128', "--remap-path-prefix=$spellRuneRoot=/rune", '-C', 'link-arg=--max-memory=268435456') -join $flagSep
-      }
-    }
-    if ([string]::IsNullOrWhiteSpace($env:TERMINAL_WASM)) {
-      $terminalManifest = Join-Path $root 'tools/terminal-wasm/Cargo.toml'
-      if (-not (Test-Path -LiteralPath $terminalManifest -PathType Leaf)) { throw "Missing terminal-wasm guest crate: $terminalManifest (or set TERMINAL_WASM)" }
-      $terminalTarget = Join-Path $meta.target_directory 'terminal-wasm'
-      $rootNorm = $root.TrimEnd('\', '/')
-      $companionSpecs['terminal-wasm'] = @{
-        Name             = 'terminal-wasm'
-        Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $terminalManifest, '--target-dir', $terminalTarget) + $companionFastArgs
-        WorkingDirectory = $callerCwd
-        EncodedRustflags = @('-C', 'target-feature=+simd128', "--remap-path-prefix=$rootNorm=/app", '-C', 'link-arg=--max-memory=268435456') -join $flagSep
-      }
-    }
-  }
-
-  $parallelCompanions = (-not $SkipCargo) -and ($env:OPENCODE_WEB_SERIAL_COMPANIONS -ne '1') -and ([Environment]::ProcessorCount -ge 8)
+  $origCargoBuildJobs = $env:CARGO_BUILD_JOBS
   $companionJobs = @{}
   $startedCompanions = [System.Collections.Generic.List[object]]::new()
-  function Complete-CompanionBuild {
-    param([Parameter(Mandatory)][string]$Name)
-    if ($companionJobs.ContainsKey($Name)) {
-      Wait-CompanionBuild $companionJobs[$Name]
-      return
-    }
-    $spec = $companionSpecs[$Name]
-    if ($null -eq $spec) { throw "Missing companion build spec for '$Name'." }
-    $job = Start-CompanionBuild @spec -FileName $runCargo -PrefixArgs $wrap
-    [void]$startedCompanions.Add($job)
-    Wait-CompanionBuild $job
-  }
-
   try {
+    if ($null -ne $env:CARGO_BUILD_JOBS -and [string]::IsNullOrWhiteSpace($env:CARGO_BUILD_JOBS)) {
+      Remove-Item Env:CARGO_BUILD_JOBS -ErrorAction SilentlyContinue
+    }
+    # Populate the pinned Rune git checkout once up front so independent companion builds
+    # (rune-cli, mermaid-wasm, spell-wasm, terminal-wasm) know their manifests and disjoint
+    # --target-dir paths before opencode-web starts.
+    $callerCwd = (Get-Location).ProviderPath
+    Push-Location $root
+    try {
+      $meta = & $runCargo @wrap metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown --manifest-path (Join-Path $root 'Cargo.toml') | ConvertFrom-Json
+      if ($LASTEXITCODE) { throw "cargo metadata failed ($LASTEXITCODE)" }
+    } finally { Pop-Location }
+    $runeKitPkg = $meta.packages | Where-Object { $_.name -eq 'rune-kit-core' } | Select-Object -First 1
+    if (-not $runeKitPkg) { throw 'cargo metadata did not resolve rune-kit-core for asset staging.' }
+    $runeKitDir = Split-Path $runeKitPkg.manifest_path -Parent
+    $runeMermaidPkg = $meta.packages | Where-Object { $_.name -eq 'rune-mermaid' } | Select-Object -First 1
+    if (-not $runeMermaidPkg) { throw 'cargo metadata did not resolve rune-mermaid for mermaid.wasm staging.' }
+    $runeMermaidDir = Split-Path $runeMermaidPkg.manifest_path -Parent
+    $runeSpellPkg = $meta.packages | Where-Object { $_.name -eq 'rune-spell' } | Select-Object -First 1
+    if (-not $runeSpellPkg) { throw 'cargo metadata did not resolve rune-spell for spell.wasm staging.' }
+    $runeSpellDir = Split-Path $runeSpellPkg.manifest_path -Parent
+
+    $companionSpecs = [ordered]@{}
+    if (-not $SkipCargo) {
+      $flagSep = [char]0x1f
+      $companionFastArgs = @()
+      if ($fastRelease) {
+        # Mirror `opencode-web`'s fast-release LTO/CGU overrides on Wasm companions while leaving
+        # their `opt-level`, full-release (`$fastRelease -eq $false`) defaults, and caller
+        # `CARGO_PROFILE_RELEASE_*` env overrides untouched.
+        if (-not $env:CARGO_PROFILE_RELEASE_LTO) { $companionFastArgs += @('--config', 'profile.release.lto="thin"') }
+        if (-not $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS) { $companionFastArgs += @('--config', 'profile.release.codegen-units=16') }
+      }
+      if ($splitEnabled -and [string]::IsNullOrWhiteSpace($env:RUNE_CLI)) {
+        $cliRuneRoot = Split-Path (Split-Path $runeKitDir -Parent) -Parent
+        $cliRevShort = Get-RuneRevShort $runeKitPkg $cliRuneRoot
+        $cliTarget = Join-Path $meta.target_directory "rune-cli/$cliRevShort"
+        # `rune-cli` is a host-only build tool (never shipped; emitted `.wasm` outputs are unchanged).
+        # Always disable LTO, widen CGUs, and keep `opt-level=2` (never `opt-level=1` due to a
+        # rustc 1.99.1 AArch64 miscompile) without appending `$companionFastArgs` to avoid duplicate
+        # `--config` flags.
+        $cliProfileArgs = @()
+        if (-not $env:CARGO_PROFILE_RELEASE_OPT_LEVEL) { $cliProfileArgs += @('--config', 'profile.release.opt-level=2') }
+        if (-not $env:CARGO_PROFILE_RELEASE_LTO) { $cliProfileArgs += @('--config', 'profile.release.lto=false') }
+        if (-not $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS) { $cliProfileArgs += @('--config', 'profile.release.codegen-units=16') }
+        $companionSpecs['rune-cli'] = @{
+          Name             = 'rune-cli'
+          Arguments        = @('build', '--locked', '--release', '-p', 'rune-cli', '--target-dir', $cliTarget) + $cliProfileArgs
+          WorkingDirectory = $cliRuneRoot
+          EncodedRustflags = $null
+        }
+      }
+      if ([string]::IsNullOrWhiteSpace($env:MERMAID_WASM) -and -not (Test-Path -LiteralPath (Join-Path $runeMermaidDir 'assets/mermaid.wasm') -PathType Leaf)) {
+        $mermaidRuneRoot = Split-Path (Split-Path $runeMermaidDir -Parent) -Parent
+        $mermaidManifest = Join-Path $mermaidRuneRoot 'tools/mermaid-wasm/Cargo.toml'
+        if (-not (Test-Path -LiteralPath $mermaidManifest -PathType Leaf)) { throw "Missing rune-mermaid guest crate: $mermaidManifest (or set MERMAID_WASM)" }
+        $mermaidRevShort = Get-RuneRevShort $runeMermaidPkg $mermaidRuneRoot
+        $mermaidTarget = Join-Path $meta.target_directory "mermaid-wasm/$mermaidRevShort"
+        $companionSpecs['mermaid-wasm'] = @{
+          Name             = 'mermaid-wasm'
+          Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $mermaidManifest, '--target-dir', $mermaidTarget) + $companionFastArgs
+          WorkingDirectory = $callerCwd
+          EncodedRustflags = @('-C', 'target-feature=+simd128', "--remap-path-prefix=$mermaidRuneRoot=/rune", '-C', 'link-arg=--max-memory=67108864') -join $flagSep
+        }
+      }
+      if ([string]::IsNullOrWhiteSpace($env:SPELL_WASM) -and -not (Test-Path -LiteralPath (Join-Path $runeSpellDir 'assets/spell.wasm') -PathType Leaf)) {
+        $spellRuneRoot = Split-Path (Split-Path $runeSpellDir -Parent) -Parent
+        $spellManifest = Join-Path $spellRuneRoot 'tools/spell-wasm/Cargo.toml'
+        if (-not (Test-Path -LiteralPath $spellManifest -PathType Leaf)) { throw "Missing rune-spell guest crate: $spellManifest (or set SPELL_WASM)" }
+        $spellRevShort = Get-RuneRevShort $runeSpellPkg $spellRuneRoot
+        $spellTarget = Join-Path $meta.target_directory "spell-wasm/$spellRevShort"
+        $companionSpecs['spell-wasm'] = @{
+          Name             = 'spell-wasm'
+          Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $spellManifest, '--target-dir', $spellTarget) + $companionFastArgs
+          WorkingDirectory = $callerCwd
+          EncodedRustflags = @('-C', 'target-feature=+simd128', "--remap-path-prefix=$spellRuneRoot=/rune", '-C', 'link-arg=--max-memory=268435456') -join $flagSep
+        }
+      }
+      if ([string]::IsNullOrWhiteSpace($env:TERMINAL_WASM)) {
+        $terminalManifest = Join-Path $root 'tools/terminal-wasm/Cargo.toml'
+        if (-not (Test-Path -LiteralPath $terminalManifest -PathType Leaf)) { throw "Missing terminal-wasm guest crate: $terminalManifest (or set TERMINAL_WASM)" }
+        $terminalTarget = Join-Path $meta.target_directory 'terminal-wasm'
+        $rootNorm = $root.TrimEnd('\', '/')
+        $companionSpecs['terminal-wasm'] = @{
+          Name             = 'terminal-wasm'
+          Arguments        = @('build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '--manifest-path', $terminalManifest, '--target-dir', $terminalTarget) + $companionFastArgs
+          WorkingDirectory = $callerCwd
+          EncodedRustflags = @('-C', 'target-feature=+simd128', "--remap-path-prefix=$rootNorm=/app", '-C', 'link-arg=--max-memory=268435456') -join $flagSep
+        }
+      }
+    }
+
+    $parallelCompanions = (-not $SkipCargo) -and ($env:OPENCODE_WEB_SERIAL_COMPANIONS -ne '1') -and ([Environment]::ProcessorCount -ge 8)
+    function Complete-CompanionBuild {
+      param([Parameter(Mandatory)][string]$Name)
+      if ($companionJobs.ContainsKey($Name)) {
+        Wait-CompanionBuild $companionJobs[$Name]
+        return
+      }
+      $spec = $companionSpecs[$Name]
+      if ($null -eq $spec) { throw "Missing companion build spec for '$Name'." }
+      $job = Start-CompanionBuild @spec -FileName $runCargo -PrefixArgs $wrap
+      [void]$startedCompanions.Add($job)
+      Wait-CompanionBuild $job
+    }
+
     $hasCallerCargoJobs = -not [string]::IsNullOrWhiteSpace($env:CARGO_BUILD_JOBS)
     $webJobsLimit = 0
     if ($parallelCompanions -and $companionSpecs.Count -gt 0) {
@@ -479,20 +494,12 @@ if (-not $NoBuild) {
     }
     if (-not $SkipCargo) {
       Push-Location $root
-      $hadCargoJobs = Test-Path Env:CARGO_BUILD_JOBS
-      $prevCargoJobs = $env:CARGO_BUILD_JOBS
       try {
         if ($webJobsLimit -gt 0) { $env:CARGO_BUILD_JOBS = "$webJobsLimit" }
         Invoke-WebCargo -CargoArgs $cargoArgs -CaptureDesktopOutDir -SplitWasm:$splitEnabled
         if ($script:webCargoExit) { throw "cargo build failed ($script:webCargoExit)" }
       } finally {
-        if ($webJobsLimit -gt 0) {
-          if ($hadCargoJobs -and $null -ne $prevCargoJobs) {
-            $env:CARGO_BUILD_JOBS = $prevCargoJobs
-          } else {
-            Remove-Item Env:CARGO_BUILD_JOBS -ErrorAction SilentlyContinue
-          }
-        }
+        if ($webJobsLimit -gt 0) { Remove-Item Env:CARGO_BUILD_JOBS -ErrorAction SilentlyContinue }
         Pop-Location
       }
     }
@@ -981,6 +988,7 @@ fs.writeFileSync(path.join(nextDir, 'split-manifest.json'), JSON.stringify(manif
         $inPath = [string]$item.Input
         $outPath = [string]$item.Output
         $optTmp = "$outPath.opt"
+        $stdoutPath = "$outPath.stdout"
         $stderrPath = "$outPath.stderr"
         $optExe = $using:wasmOpt
         $baseArgs = $using:companionOptBaseArgs
@@ -988,11 +996,14 @@ fs.writeFileSync(path.join(nextDir, 'split-manifest.json'), JSON.stringify(manif
         try {
           $beforeBytes = (Get-Item -LiteralPath $inPath).Length
           $optArgs = @($baseArgs) + @('-o', $optTmp, $inPath)
-          & $optExe @optArgs 2>$stderrPath
-          if ($LASTEXITCODE) {
-            $errText = Get-Content -Raw -LiteralPath $stderrPath -ErrorAction SilentlyContinue
-            $detail = if ([string]::IsNullOrWhiteSpace($errText)) { '' } else { ": $($errText.Trim())" }
-            throw "wasm-opt ($name) failed ($LASTEXITCODE)$detail"
+          & $optExe @optArgs >$stdoutPath 2>$stderrPath
+          $exitCode = $LASTEXITCODE
+          $outText = Get-Content -Raw -LiteralPath $stdoutPath -ErrorAction SilentlyContinue
+          $errText = Get-Content -Raw -LiteralPath $stderrPath -ErrorAction SilentlyContinue
+          if ($exitCode) {
+            $parts = @(@($outText, $errText) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
+            $detail = if ($parts.Count -eq 0) { '' } else { ": $($parts -join "`n")" }
+            throw "wasm-opt ($name) failed ($exitCode)$detail"
           }
           $afterBytes = (Get-Item -LiteralPath $optTmp).Length
           Move-Item -Force -LiteralPath $optTmp -Destination $outPath
@@ -1000,6 +1011,8 @@ fs.writeFileSync(path.join(nextDir, 'split-manifest.json'), JSON.stringify(manif
             Name   = $name
             Before = $beforeBytes
             After  = $afterBytes
+            Stdout = $outText
+            Stderr = $errText
             Error  = $null
           })
         } catch {
@@ -1009,9 +1022,12 @@ fs.writeFileSync(path.join(nextDir, 'split-manifest.json'), JSON.stringify(manif
             Name   = $name
             Before = 0L
             After  = 0L
+            Stdout = $null
+            Stderr = $null
             Error  = $msg
           })
         } finally {
+          Remove-Item -Force -LiteralPath $stdoutPath -ErrorAction SilentlyContinue
           Remove-Item -Force -LiteralPath $stderrPath -ErrorAction SilentlyContinue
         }
       } -ThrottleLimit ([Math]::Min(3, [Math]::Max(1, [Environment]::ProcessorCount)))
@@ -1024,11 +1040,18 @@ fs.writeFileSync(path.join(nextDir, 'split-manifest.json'), JSON.stringify(manif
         throw ("wasm-opt optimized {0} of {1} companion modules" -f $orderedCompanionOpt.Count, $companionOptJobs.Count)
       }
       foreach ($res in $orderedCompanionOpt) {
+        if (-not [string]::IsNullOrWhiteSpace($res.Stdout)) { [Console]::Out.Write($res.Stdout); if (-not $res.Stdout.EndsWith("`n")) { [Console]::Out.WriteLine() } }
+        if (-not [string]::IsNullOrWhiteSpace($res.Stderr)) { [Console]::Error.Write($res.Stderr); if (-not $res.Stderr.EndsWith("`n")) { [Console]::Error.WriteLine() } }
         Write-Host ("wasm-opt -Oz --converge ({0}): {1:N0} -> {2:N0} bytes" -f $res.Name, $res.Before, $res.After)
       }
     }
   } finally {
     foreach ($job in $startedCompanions) { Stop-CompanionBuild $job }
+    if ($null -ne $origCargoBuildJobs) {
+      $env:CARGO_BUILD_JOBS = $origCargoBuildJobs
+    } else {
+      Remove-Item Env:CARGO_BUILD_JOBS -ErrorAction SilentlyContinue
+    }
   }
   # The sound effects the page plays when they're asked for (apps/desktop/src/workspace/system/sounds.rs).
   Copy-Item -Recurse (Join-Path $root 'apps/desktop/assets/sounds') (Join-Path $next 'sounds')
