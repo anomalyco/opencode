@@ -1011,6 +1011,7 @@ const mapFinishReason = (reason: string | null | undefined): FinishReason => {
   if (reason === "max_tokens" || reason === "model_context_window_exceeded") return "length"
   if (reason === "tool_use") return "tool-calls"
   if (reason === "refusal") return "content-filter"
+  if (reason === "schema_enforcement_failed") return "error"
   return "unknown"
 }
 
@@ -1472,6 +1473,18 @@ const step = (state: ParserState, event: AnthropicEvent) => {
   if (event.type === "message_delta") {
     const decoded = decodeAnthropicStreamDelta(event.delta)
     if (Option.isNone(decoded)) return invalidStreamEvent(event)
+    if (decoded.value.stop_reason === "schema_enforcement_failed") {
+      return Effect.fail(
+        new AIError({
+          reason: new AIError.Provider({
+            message: "Anthropic Messages stopped with schema_enforcement_failed",
+            body: ProviderShared.encodeJson(event),
+            code: "schema_enforcement_failed",
+            problem: "incomplete-stream",
+          }),
+        }),
+      )
+    }
     return Effect.succeed(onMessageDelta(state, { ...event, delta: decoded.value }))
   }
   if (event.type === "message_stop") return onMessageStop(state)

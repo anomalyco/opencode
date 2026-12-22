@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use crate::api::{Api, CompiledRequest, LanguageProtocol};
 use crate::classify::{ProviderFailureInput, classify_provider_failure};
 use crate::client::RunOptions;
-use crate::error::{AiError, AiErrorReason, HttpContext, Result};
+use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
 use crate::protocols::anthropic_threads::{self, ThreadObserver};
 use crate::protocols::prepare::{
     adds_tools, effort_update, fit_thinking_budget, parse_partial_json, reported_billing,
@@ -2618,7 +2618,8 @@ impl ParserState {
                             d.explanation.as_deref().filter(|s| !s.is_empty()),
                         )
                     }),
-                );
+                    raw_str,
+                )?;
                 Ok(Vec::new())
             }
             "message_stop" => {
@@ -3072,7 +3073,7 @@ impl ParserState {
                 let Some(delta) = obj.get("delta").and_then(Value::as_object) else {
                     return Err(self.invalid_event_raw(raw_str));
                 };
-                self.on_message_delta(obj, delta, raw);
+                self.on_message_delta(obj, delta, raw, raw_str)?;
                 Ok(Vec::new())
             }
             "message_stop" => {
@@ -3158,10 +3159,23 @@ impl ParserState {
         stop_reason: Option<&str>,
         stop_sequence: Option<&str>,
         stop_details: Option<(Option<&str>, Option<&str>)>,
-    ) {
+        raw_str: &str,
+    ) -> Result<()> {
         let Some(stop_reason) = stop_reason else {
-            return;
+            return Ok(());
         };
+        if stop_reason == "schema_enforcement_failed" {
+            return Err(AiError::new(
+                AiErrorReason::Provider {
+                    problem: ProviderProblem::IncompleteStream,
+                    retry_after: None,
+                },
+                "Anthropic Messages stopped with schema_enforcement_failed",
+            )
+            .with_body(Some(raw_str.to_owned()))
+            .with_http(Some(self.http_ctx.clone()))
+            .with_code(Some("schema_enforcement_failed".to_owned())));
+        }
         let native = match stop_sequence {
             Some(seq) => {
                 let mut m = Map::new();
@@ -3184,6 +3198,7 @@ impl ParserState {
             finish = finish.with_detail(d);
         }
         self.pending_finish = Some(PendingFinish { finish, native });
+        Ok(())
     }
 
     fn on_message_delta(
@@ -3191,7 +3206,8 @@ impl ParserState {
         obj: &Map<String, Value>,
         delta: &Map<String, Value>,
         raw: &Value,
-    ) {
+        raw_str: &str,
+    ) -> Result<()> {
         if let Some(usage_val) = obj.get("usage")
             && let Some(mapped) = map_usage(usage_val, &self.metadata_key, Some(raw))
         {
@@ -3214,7 +3230,8 @@ impl ParserState {
             delta.get("stop_reason").and_then(Value::as_str),
             delta.get("stop_sequence").and_then(Value::as_str),
             stop_details,
-        );
+            raw_str,
+        )
     }
 
     fn on_message_stop(&mut self) -> Result<Vec<StreamEvent>> {
@@ -3383,6 +3400,7 @@ fn map_finish_reason(reason: &str) -> FinishReason {
         "max_tokens" | "model_context_window_exceeded" => FinishReason::Length,
         "tool_use" => FinishReason::ToolCalls,
         "refusal" => FinishReason::ContentFilter,
+        "schema_enforcement_failed" => FinishReason::Error,
         _ => FinishReason::Unknown,
     }
 }
