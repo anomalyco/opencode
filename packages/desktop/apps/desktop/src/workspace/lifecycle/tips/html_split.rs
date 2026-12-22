@@ -1,13 +1,14 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("workspace_html")]`) for
-//! `opencode-feature-files`' static inert HTML preview (`html::dom_lite`, `entities`, `parse`,
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("workspace_code", symbol = "workspace_html")]`)
+//! for `opencode-feature-files`' static inert HTML preview (`html::dom_lite`, `entities`, `parse`,
 //! `style`, rendering, Find slab scanning/reveal, and `estimated_bytes`).
 //!
 //! `opencode-feature-files` has no `build.rs` check-cfg for `rune_wasm_split`, so its
 //! `html::split_bridge` compiles under `target_arch = "wasm32"`. Unsplit `wasm32` builds install
 //! `HtmlCoreOps` and hooks synchronously via [`install_eager`] before Frame 0. Split `wasm32`
-//! builds poll `HtmlCoreOps` from `workspace_code` and `workspace_html` concurrently (installing
-//! `HtmlCoreOps` before returning `HookModule`) so `workspace_html` never coerces `App` to
-//! `dyn FilesHost` or pulls `FilesPane` re-parse logic into `shared.wasm`.
+//! builds load the `workspace_html` entrypoint from `workspace_code` on demand through
+//! `HookSplitSpec` (`HookMode::Retryable`, `StaleToast::Once`) and install `HtmlCoreOps` (when
+//! absent) right before `WorkspaceHtmlHooks` inside `install_hooks`, keeping HTML preview code and
+//! `FilesHost` / `FilesPane` re-parse helpers out of `app_bg.wasm` and `shared.wasm`.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -25,18 +26,14 @@ pub(super) use imp::{on_close, setup_waker};
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod imp {
-    use std::future::poll_fn;
-    use std::pin::pin;
-    use std::task::Poll;
-
     use opencode_feature_files::html::split_bridge::{self, LoadState};
     use opencode_kernel::Slot;
     use rune::{Tx, WakeKey, Waker};
 
     use crate::App;
     use crate::surfaces::split::hook_driver::{
-        HookFuture, HookMode, HookModule, HookSplitDriver, HookSplitLocal, HookSplitSpec,
-        StaleToast, invalidate_instant,
+        HookFuture, HookMode, HookSplitDriver, HookSplitLocal, HookSplitSpec, StaleToast,
+        invalidate_instant,
     };
 
     /// Unique even ASCII `WakeKey` (`b"ws_ht_sp"`, LSB `0`, disjoint from all other split keys).
@@ -75,6 +72,9 @@ mod imp {
     };
 
     fn install_hooks(s: &mut App, tx: &mut Tx) {
+        if !split_bridge::has_core_ops() {
+            split_bridge::install_core_ops(split_bridge::build_core_ops::<App>());
+        }
         split_bridge::install_for::<App>();
         let deferred = split_bridge::take_deferred();
         let has_files = s.kernel.slots.try_untracked(&crate::files::FILES).is_some();
@@ -91,57 +91,17 @@ mod imp {
 
     #[allow(unused_braces)]
     mod loader {
-        use opencode_feature_files::html::split_bridge::{self, HtmlCoreOps};
-
         use super::install_hooks;
-        use crate::App;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("workspace_html")]
+        #[rune::split("workspace_code", symbol = "workspace_html")]
         pub(super) async fn load_workspace_html_module() -> HookModule {
             HookModule(install_hooks)
-        }
-
-        #[rune::split("workspace_code", symbol = "html_core_ops")]
-        pub(super) async fn load_html_core_ops() -> HtmlCoreOps {
-            split_bridge::build_core_ops::<App>()
         }
     }
 
     fn load_boxed() -> HookFuture {
-        Box::pin(async {
-            if split_bridge::has_core_ops() {
-                return loader::load_workspace_html_module().await;
-            }
-            let mut core_fut = pin!(loader::load_html_core_ops());
-            let mut module_fut = pin!(loader::load_workspace_html_module());
-            let mut core_done = false;
-            let mut module_out: Option<HookModule> = None;
-            poll_fn(|cx| {
-                if !core_done {
-                    match core_fut.as_mut().poll(cx) {
-                        Poll::Ready(Ok(ops)) => {
-                            split_bridge::install_core_ops(ops);
-                            core_done = true;
-                        }
-                        Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                        Poll::Pending => {}
-                    }
-                }
-                if module_out.is_none() {
-                    match module_fut.as_mut().poll(cx) {
-                        Poll::Ready(Ok(module)) => module_out = Some(module),
-                        Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                        Poll::Pending => {}
-                    }
-                }
-                match (core_done, module_out) {
-                    (true, Some(module)) => Poll::Ready(Ok(module)),
-                    _ => Poll::Pending,
-                }
-            })
-            .await
-        })
+        Box::pin(loader::load_workspace_html_module())
     }
 
     fn poll(s: &mut App, tx: &mut Tx) -> bool {
