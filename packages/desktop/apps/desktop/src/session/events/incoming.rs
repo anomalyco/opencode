@@ -671,6 +671,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             // Overlay execution SSE events received while `Request::Active` was in flight so live
             // transitions supersede the snapshot (`packages/client/src/solid/data.ts:783-807`).
             let deltas = s.stops.active_sync.landed();
+            s.stops.note_active_snapshot(epoch);
             reconnect::sync_current_retry_wakes(s, tx);
             let mut merged: std::collections::HashSet<String> = ids.into_iter().collect();
             for (sid, started) in deltas {

@@ -34,6 +34,7 @@ pub enum Readiness {
 pub enum HeldReconcile {
     Settle { sid: String, prompt: String, running: bool },
     SetServerRunning { sid: String, running: bool },
+    RefreshActive,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +57,8 @@ pub struct StopMachine {
     /// so Esc in the `execution.started` → promotion window still holds without treating
     /// mid-run steers as unpromoted.
     unpromoted_idle: HashMap<String, IdleSend>,
+    /// Latest completed `Incoming::Active` snapshot epoch (wrap-safe max) for this server.
+    last_active_epoch: Option<u64>,
     seq: Seq,
 }
 
@@ -336,6 +339,23 @@ impl StopMachine {
         }
     }
 
+    /// Records the latest completed `Incoming::Active` snapshot epoch (wrap-safe max).
+    pub fn note_active_snapshot(&mut self, epoch: u64) {
+        self.last_active_epoch = Some(match self.last_active_epoch {
+            Some(prev) => epoch_max(prev, epoch),
+            None => epoch,
+        });
+    }
+
+    /// Whether the latest completed `Incoming::Active` snapshot reached `sid`'s held stop's
+    /// `min_active_epoch`.
+    pub fn held_epoch_reached(&self, sid: &str) -> bool {
+        let Some(Stop::Holding { min_active_epoch, .. }) = self.by.get(sid) else {
+            return false;
+        };
+        self.last_active_epoch.is_some_and(|synced| epoch_reaches(synced, *min_active_epoch))
+    }
+
     /// Computes reconciliation actions for held stops given `snapshot_epoch` and an authoritative
     /// (pre-filter) active predicate. Idle snapshots predating a hold's `min_active_epoch` are skipped.
     pub fn held_reconcile_plan(
@@ -344,10 +364,12 @@ impl StopMachine {
         mut is_active: impl FnMut(&str) -> bool,
     ) -> Vec<HeldReconcile> {
         let mut out = Vec::new();
+        let mut need_refresh = false;
         for (sid, stop) in &self.by {
             let Stop::Holding { prompt, server_running, page_promoted, min_active_epoch, .. } = stop else { continue };
             let running = is_active(sid.as_str());
             if !running && !epoch_reaches(snapshot_epoch, *min_active_epoch) {
+                need_refresh |= *page_promoted;
                 continue;
             }
             if *page_promoted && let Some(pid) = prompt.as_ref() {
@@ -355,6 +377,9 @@ impl StopMachine {
             } else if running != *server_running {
                 out.push(HeldReconcile::SetServerRunning { sid: sid.clone(), running });
             }
+        }
+        if need_refresh {
+            out.push(HeldReconcile::RefreshActive);
         }
         out
     }

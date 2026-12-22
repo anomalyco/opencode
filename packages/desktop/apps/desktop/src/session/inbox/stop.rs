@@ -330,6 +330,7 @@ pub(crate) fn reconcile_held_stops(
             HeldReconcile::SetServerRunning { sid, running } => {
                 s.stops.set_held_server_running(&sid, running);
             }
+            HeldReconcile::RefreshActive => crate::reconnect::request_active(s, false),
         }
     }
 }
@@ -337,12 +338,14 @@ pub(crate) fn reconcile_held_stops(
 /// Clears an unpromoted idle send and settles (or defers) any matching held stop once a server
 /// page proves it already landed in the transcript.
 pub(crate) fn reconcile_page(s: &mut App, sid: &str, messages: &[Message]) -> bool {
-    let (idle_hit, held_hit, server_running, synced) = {
+    let (idle_hit, held_hit, server_running, synced, fresh) = {
         let stops = rune::Tracked::untracked(&s.stops);
         let has_msg = |pid: &str| messages.iter().any(|m| m.id() == pid);
         let idle = stops.idle_send(sid).filter(|pid| has_msg(pid)).map(str::to_owned);
         let held = stops.held_prompt(sid).filter(|pid| has_msg(pid)).map(str::to_owned);
-        (idle, held, stops.held_server_running(sid), stops.active_sync.synced())
+        let synced = stops.active_sync.synced();
+        let fresh = synced && stops.held_epoch_reached(sid);
+        (idle, held, stops.held_server_running(sid), synced, fresh)
     };
     if idle_hit.is_none() && held_hit.is_none() {
         return false;
@@ -358,9 +361,12 @@ pub(crate) fn reconcile_page(s: &mut App, sid: &str, messages: &[Message]) -> bo
         } else if rune::Tracked::untracked(&s.running).contains(sid) || server_running {
             send_settled(s, sid, pid);
             changed = true;
-        } else {
+        } else if fresh {
             send_failed(s, sid, pid);
             changed = true;
+        } else {
+            changed |= s.stops.mark_held_page_promoted(sid, pid);
+            crate::reconnect::request_active(s, false);
         }
     }
     changed
