@@ -654,9 +654,6 @@ impl session_view::TimelineHost for App {
     fn on_timeline_near_top(&mut self, session: &str, near_top: bool) -> bool {
         super::pose::on_near_top(self, session, near_top)
     }
-    fn timeline_pose_layer_id(&self, p: &palette::Pal, session: &str) -> Option<rune::present::RetainedLayerId> {
-        super::pose::layer_id(self, p, session)
-    }
     fn on_timeline_selection_change(s: &mut Self, change: &rune::SelectionChange, tx: &mut Tx) {
         quote::selection_changed(s, change, tx);
     }

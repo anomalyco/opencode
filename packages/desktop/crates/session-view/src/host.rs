@@ -8,7 +8,7 @@ use rune::{El, SelectionChange, TextHighlight, Tx};
 use rune_knobs::Knobs;
 
 use crate::{
-    ChangedFile, ScriptFileFallback, activity, copied, detail, diagram, disclosure, images, jump, line_reveal, media, palette, run_state, scroller, session_chips, style, subagent_card, timeline, tools, turn_diff, working,
+    ChangedFile, ScriptFileFallback, activity, copied, detail, diagram, disclosure, images, jump, line_reveal, media, palette, run_state, session_chips, style, subagent_card, timeline, tools, turn_diff, working,
 };
 
 /// Host state and callbacks required by interactive timeline parts and overlays.
@@ -476,9 +476,6 @@ pub trait TimelineHost: Sized + 'static {
         false
     }
     fn on_timeline_near_top(&mut self, _session: &str, _near_top: bool) -> bool { false }
-    fn timeline_pose_layer_id(&self, p: &palette::Pal, session: &str) -> Option<rune::present::RetainedLayerId> {
-        (!self.assistive()).then(|| timeline::pose_layer_id(1, session, p, scroller::device_scale()))
-    }
     fn on_timeline_selection_change(_s: &mut Self, _change: &SelectionChange, _tx: &mut Tx) {}
     /// Key handler checked on the timeline viewport ahead of Rune's `caret_browsing` keys when
     /// the chat timeline holds focus (`tx.focused() == Some("timeline")`).
