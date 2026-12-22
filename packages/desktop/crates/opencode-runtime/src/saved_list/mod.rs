@@ -10,7 +10,7 @@ use std::collections::{HashSet, hash_map::Entry};
 use std::hash::Hasher;
 
 use opencode_kit::model::{BrowserGrant, Project, ProjectIcon, SessionInfo};
-use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use rustc_hash::{FxHashMap, FxHasher};
 use serde_json::{Map, Value, json};
 
 const VERSION: u64 = 1;
@@ -206,7 +206,7 @@ pub fn encode_sessions<'a>(
     session_limit: usize,
     mut session_time: impl FnMut(&SessionInfo) -> i64,
 ) -> Vec<Value> {
-    let tabs: FxHashSet<&str> = open_tabs.into_iter().collect();
+    let tabs: HashSet<&str> = open_tabs.into_iter().collect();
     let mut roots: Vec<&SessionInfo> =
         sessions.iter().filter(|x| x.parent.is_none() && !x.is_archived()).collect();
     // Only which roots are the newest `session_limit` matters (the list keeps the server's order),
@@ -218,7 +218,7 @@ pub fn encode_sessions<'a>(
         });
         roots.truncate(session_limit);
     }
-    let newest: FxHashSet<&str> = roots.iter().map(|x| x.id.as_str()).collect();
+    let newest: HashSet<&str> = roots.iter().map(|x| x.id.as_str()).collect();
     // In the list's own order, so a launch sorts what the server sorted.
     sessions
         .iter()

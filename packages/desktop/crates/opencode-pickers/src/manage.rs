@@ -16,7 +16,6 @@ use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Cursor, DragHandler, El, EscapeBand, TextEdit, Tx, col, row, text};
 use rune_knobs::Knobs;
 use rune_theme_opencode::icons as ic;
-use rustc_hash::FxHashSet;
 
 #[cfg(target_arch = "wasm32")]
 pub mod split_bridge;
@@ -251,10 +250,11 @@ impl<S: PickerHost> ManageHost for S {
 }
 
 mod layer_ops {
+    use std::collections::HashSet;
+
     use opencode_ui::palette::Pal;
     use opencode_ui::popover::ViewportWindow;
     use rune::{El, Key, Tx};
-    use rustc_hash::FxHashSet;
 
     use super::super::{ModelAction, Pickers};
     use super::{ManageHost, ManageSection, ui};
@@ -281,7 +281,7 @@ mod layer_ops {
             p: &Pal,
             sec: &ManageSection<'a>,
             view: RowsWindow<'_>,
-            mounted_keys: &mut FxHashSet<&'a str>,
+            mounted_keys: &mut HashSet<&'a str>,
         ) -> El;
         fn model_actions(&self) -> Vec<ModelAction>;
         fn connect(&self, p: &Pal) -> El;
@@ -336,7 +336,7 @@ mod layer_ops {
             p: &Pal,
             sec: &ManageSection<'a>,
             view: RowsWindow<'_>,
-            mounted_keys: &mut FxHashSet<&'a str>,
+            mounted_keys: &mut HashSet<&'a str>,
         ) -> El {
             super::rows(
                 self,
@@ -382,7 +382,7 @@ fn layer_inner(s: &dyn layer_ops::LayerOps, p: &Pal) -> Vec<El> {
         body = body.child(ui::empty_state(p, searching, &m.search.text));
     }
     let active_drag_key = m.paint.active_key();
-    let mut mounted_keys: FxHashSet<&str> = FxHashSet::default();
+    let mut mounted_keys: HashSet<&str> = HashSet::new();
     let mut y = 0.0_f32;
     for (idx, sec) in sections.iter().enumerate() {
         if idx > 0 {
@@ -578,7 +578,7 @@ fn rows<'a, S: ManageHost>(
     rows_top: f32,
     window: pop::ViewportWindow,
     active_drag_key: Option<&str>,
-    mounted_keys: &mut FxHashSet<&'a str>,
+    mounted_keys: &mut HashSet<&'a str>,
 ) -> El {
     let mut list = col().key("rows").w_full().pt(4.0);
     let Some(pk) = <S as ManageHost>::pickers_ref(s) else {

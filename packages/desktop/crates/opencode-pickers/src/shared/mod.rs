@@ -147,7 +147,7 @@ impl ParsedModels {
     }
 
     fn apply_streamed_meta(&mut self, updates: Vec<StreamedModelMeta>) {
-        let mut extra_updates: FxHashMap<Box<str>, ModelMeta> = FxHashMap::default();
+        let mut extra_updates: HashMap<Box<str>, ModelMeta> = HashMap::new();
         for StreamedModelMeta { target, limit, input_cost, is_paid } in updates {
             let apply = |entry: &mut ModelMeta| {
                 if let Some(n) = limit {
@@ -213,7 +213,7 @@ impl ParsedModels {
     }
 
     pub(super) fn mutate_models(&mut self, f: impl FnOnce(&mut Vec<Model>)) {
-        let mut prev_meta: FxHashMap<Box<str>, ModelMeta> = FxHashMap::default();
+        let mut prev_meta: HashMap<Box<str>, ModelMeta> = HashMap::new();
         for (m, &meta) in self.models.iter().zip(self.meta.iter()) {
             if meta.flags != 0 {
                 prev_meta.entry(m.key.clone()).or_insert(meta);
@@ -226,7 +226,7 @@ impl ParsedModels {
         self.rebuild_index(Some(&prev_meta));
     }
 
-    pub(super) fn rebuild_index(&mut self, prev_meta: Option<&FxHashMap<Box<str>, ModelMeta>>) {
+    pub(super) fn rebuild_index(&mut self, prev_meta: Option<&HashMap<Box<str>, ModelMeta>>) {
         let mut by_key: Vec<u32> = (0..self.models.len()).filter_map(|i| u32::try_from(i).ok()).collect();
         by_key.sort_unstable_by(|&a, &b| {
             self.models[a as usize]
