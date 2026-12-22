@@ -4,12 +4,35 @@
 
 use opencode_i18n::t;
 use rune::{PointerPress, Tx};
+#[cfg(not(target_arch = "wasm32"))]
 use terminal::SelectionOp;
 
-use crate::{ContextMenuEntry, ContextMenuSpec, TerminalSurfaceHost, find, input, ops};
+#[cfg(target_arch = "wasm32")]
+use crate::split_bridge::core_ops::{self, MenuCoreAction, QuoteSourceMode};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{input, ops};
+use crate::{ContextMenuEntry, ContextMenuSpec, TerminalSurfaceHost, find};
 
 pub fn open(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, press: PointerPress, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::split_bridge::menu_open(host, wk, tid, press, tx);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        open_impl(host, wk, tid, press, tx);
+    }
+}
+
+pub(crate) fn open_impl(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, press: PointerPress, tx: &mut Tx) {
     tx.instant();
+    #[cfg(target_arch = "wasm32")]
+    let Some(state) = core_ops::menu_selection(host, wk, tid) else {
+        return;
+    };
+    #[cfg(target_arch = "wasm32")]
+    let (selected, alt_screen) = (state.selected, state.alt_screen);
+    #[cfg(not(target_arch = "wasm32"))]
     let Some((selected, alt_screen)) = ops::terminal_tab_mut(host, wk, tid)
         .map(|t| (t.session.selected_text(), t.session.peek().alt_screen))
     else {
@@ -39,18 +62,28 @@ pub fn open(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, press: Poin
         tx,
         Box::new(move |host, pick, tx| match pick {
             Some("copy") => {
+                #[cfg(target_arch = "wasm32")]
+                core_ops::menu_action(host, &wk, &tid, MenuCoreAction::Copy, tx);
+                #[cfg(not(target_arch = "wasm32"))]
                 if let Some(t) = ops::terminal_tab_mut(host, &wk, &tid) {
                     input::copy_selection(&t.session, tx);
                 }
             }
             Some("paste") => host.read_clipboard_for_paste(wk, tid, tx),
             Some("select-all") => {
+                #[cfg(target_arch = "wasm32")]
+                core_ops::menu_action(host, &wk, &tid, MenuCoreAction::SelectAll, tx);
+                #[cfg(not(target_arch = "wasm32"))]
                 if let Some(t) = ops::terminal_tab_mut(host, &wk, &tid) {
                     t.session.select(SelectionOp::All);
                 }
             }
-            Some("find") => find::open(host, &wk, &tid),
+            Some("find") => find::open_impl(host, &wk, &tid),
             Some("quote") => {
+                #[cfg(target_arch = "wasm32")]
+                let text = core_ops::take_selection_quote(host, &wk, &tid, QuoteSourceMode::Preserve)
+                    .map(|(text, _)| text);
+                #[cfg(not(target_arch = "wasm32"))]
                 let text = ops::terminal_tab_mut(host, &wk, &tid).and_then(|t| {
                     let text = t.session.selected_text()?;
                     t.session.select(SelectionOp::Clear);
@@ -63,6 +96,9 @@ pub fn open(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, press: Poin
             // Clear the visible primary screen (keeping the active prompt row) and scrollback;
             // disabled and ignored on the alternate screen so full-screen programs stay intact.
             Some("clear") => {
+                #[cfg(target_arch = "wasm32")]
+                core_ops::menu_action(host, &wk, &tid, MenuCoreAction::ClearScreen, tx);
+                #[cfg(not(target_arch = "wasm32"))]
                 if let Some(t) = ops::terminal_tab_mut(host, &wk, &tid) {
                     t.session.clear_screen();
                 }

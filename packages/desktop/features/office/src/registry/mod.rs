@@ -149,7 +149,7 @@ pub(super) enum State {
 }
 
 pub(super) struct Open {
-    pub(super) pages: Vec<PageInfo>,
+    pub(super) pages: Arc<[PageInfo]>,
     pub(super) bitmaps: FxHashMap<usize, PageSlot>,
     pub(super) page_ticket: u64,
     /// Active page anchored strictly by the latest compositor paint frame; exempt from host-RAM eviction.
@@ -165,13 +165,13 @@ pub(super) struct Open {
     /// Last device-pixel-per-CSS-px ratio observed by the compositor for page pre-rasterization.
     page_ratio: f64,
     pub(super) sheet: Sheet,
-    pub(super) sheets: Vec<String>,
+    pub(super) sheets: Arc<[String]>,
 }
 
 impl Open {
     fn new(pages: Vec<PageInfo>, sheets: Vec<String>) -> Self {
         Self {
-            pages,
+            pages: Arc::from(pages),
             bitmaps: FxHashMap::default(),
             page_ticket: 0,
             anchor_page: None,
@@ -181,7 +181,7 @@ impl Open {
             page_scroll: None,
             page_ratio: 1.0,
             sheet: Sheet::default(),
-            sheets,
+            sheets: Arc::from(sheets),
         }
     }
 
@@ -217,9 +217,10 @@ pub(super) struct Sheet {
 /// What a view of a file draws.
 #[derive(Clone, Default)]
 pub struct Snapshot {
-    pub pages: Vec<PageInfo>,
-    pub sheets: Vec<String>,
+    pub pages: Arc<[PageInfo]>,
+    pub sheets: Arc<[String]>,
     pub active_sheet: usize,
+    /// Zero-based indices of pages that failed to rasterize, sorted ascending without duplicates.
     pub failed_pages: Vec<usize>,
     pub render_error: Option<String>,
     /// Present while this document is waiting on the lazy office-engine download/start/retry.
@@ -319,24 +320,36 @@ pub fn close(id: u64) {
 pub fn snapshot(id: u64) -> Option<Snapshot> {
     REGISTRY.with_borrow(|r| {
         let doc = r.docs.get(&id)?;
-        let mut snap = Snapshot { zoom: doc.zoom, width: doc.width, ..Snapshot::default() };
-        match &doc.state {
+        let (zoom, width) = (doc.zoom, doc.width);
+        let snap = match &doc.state {
             State::Open(open) => {
-                snap.pages.clone_from(&open.pages);
-                snap.sheets.clone_from(&open.sheets);
-                snap.active_sheet = open.sheet.index;
-                snap.failed_pages = open.bitmaps.iter().filter(|(_, s)| s.failed).map(|(i, _)| *i).collect();
-                snap.layout.clone_from(&open.sheet.layout);
-                snap.frame.clone_from(&open.sheet.frame);
-                snap.selection = open.sheet.grid.selection;
-                snap.read = open.sheet.grid.read().cloned();
-                snap.view = open.sheet.grid.view;
-                snap.reach = open.sheet.grid.reach;
+                let mut failed_pages: Vec<usize> = open.bitmaps.iter().filter(|(_, s)| s.failed).map(|(i, _)| *i).collect();
+                failed_pages.sort_unstable();
+                Snapshot {
+                    pages: Arc::clone(&open.pages),
+                    sheets: Arc::clone(&open.sheets),
+                    active_sheet: open.sheet.index,
+                    failed_pages,
+                    render_error: None,
+                    engine_status: None,
+                    zoom,
+                    width,
+                    layout: open.sheet.layout.clone(),
+                    frame: open.sheet.frame.clone(),
+                    selection: open.sheet.grid.selection,
+                    read: open.sheet.grid.read().cloned(),
+                    view: open.sheet.grid.view,
+                    reach: open.sheet.grid.reach,
+                }
             }
-            State::WaitingForEngine { .. } | State::Opening { .. } => snap.engine_status = Some(engine::status()),
-            State::RenderFailed(reason) => snap.render_error = Some(reason.clone()),
-            State::Failed => {}
-        }
+            State::WaitingForEngine { .. } | State::Opening { .. } => {
+                Snapshot { zoom, width, engine_status: Some(engine::status()), ..Snapshot::default() }
+            }
+            State::RenderFailed(reason) => {
+                Snapshot { zoom, width, render_error: Some(reason.clone()), ..Snapshot::default() }
+            }
+            State::Failed => Snapshot { zoom, width, ..Snapshot::default() },
+        };
         Some(snap)
     })
 }
@@ -415,6 +428,20 @@ pub fn set_page_scroll(id: u64, offset_y: f32, viewport_h: f32) {
             open.page_scroll = Some((offset_y, viewport_h));
         }
     });
+}
+
+/// Records the last vertical scroll position `(offset_y, viewport_h)` of a paginated document and
+/// refreshes its near-viewport page window without cloning a `Snapshot`.
+pub(crate) fn scroll_pages(id: u64, offset_y: f32, viewport_h: f32) {
+    let range = REGISTRY.with_borrow_mut(|r| {
+        let doc = r.docs.get_mut(&id)?;
+        let State::Open(open) = &mut doc.state else { return None };
+        open.page_scroll = Some((offset_y, viewport_h));
+        super::pages::visible_window(&open.pages, doc.width, doc.zoom, offset_y, viewport_h)
+    });
+    if let Some((from, to)) = range {
+        bitmaps::show_pages(id, from, to);
+    }
 }
 
 /// Returns the last recorded vertical scroll position `(offset_y, viewport_h)`, if any.

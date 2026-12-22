@@ -3,11 +3,15 @@
 //! Recent holds the last five picks; `user` holds each model Manage models showed or hid. The
 //! host keeps them (Desktop's `model` key); fixtures and tests keep them in memory.
 
-use std::collections::BTreeMap;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 
-use serde_json::{Value, json};
+use serde::ser::{SerializeMap, SerializeSeq, SerializeStruct};
+use serde::{Serialize, Serializer};
+use serde_json::Value;
 
 const RECENT_LIMIT: usize = 5;
+const INDEX_THRESHOLD: usize = 8;
 
 /// How a host keeps the prefs: their JSON body, after each change.
 pub type Write = fn(String);
@@ -32,10 +36,6 @@ fn keys(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten()
         .filter_map(|m| Some([m["providerID"].as_str()?, ":", m["modelID"].as_str()?].concat()))
         .collect()
-}
-
-fn refs(keys: &[String]) -> Vec<Value> {
-    keys.iter().filter_map(|k| k.split_once(':')).map(|(p, m)| json!({ "providerID": p, "modelID": m })).collect()
 }
 
 impl ModelPrefs {
@@ -66,20 +66,68 @@ impl ModelPrefs {
 
     /// Shows or hides models in the list, as Manage models' switches do.
     pub fn set_visibility<'a>(&mut self, keys: impl IntoIterator<Item = &'a str>, shown: bool) {
-        for key in keys {
-            match self.user.iter_mut().find(|(k, _)| k == key) {
-                Some(entry) => entry.1 = shown,
-                None => self.user.push((key.to_owned(), shown)),
-            }
+        let mut iter = keys.into_iter();
+        for _ in 0..INDEX_THRESHOLD {
+            let Some(key) = iter.next() else {
+                self.save();
+                return;
+            };
+            self.set_visibility_one(key, shown);
+        }
+        if let Some(next) = iter.next() {
+            self.set_visibility_indexed(next, &mut iter, shown);
         }
         self.save();
     }
 
+    fn set_visibility_one(&mut self, key: &str, shown: bool) {
+        match self.user.iter_mut().find(|(k, _)| k == key) {
+            Some(entry) => entry.1 = shown,
+            None => self.user.push((key.to_owned(), shown)),
+        }
+    }
+
+    #[inline(never)]
+    fn set_visibility_indexed<'a>(
+        &mut self,
+        first: &'a str,
+        rest: &mut dyn Iterator<Item = &'a str>,
+        shown: bool,
+    ) {
+        let (to_update, to_add) = {
+            let cap = self.user.len().max(rest.size_hint().0.saturating_add(1).min(4096));
+            let mut index: HashMap<&str, Option<usize>> = HashMap::with_capacity(cap);
+            for (idx, (k, cur)) in self.user.iter().enumerate() {
+                index.entry(k.as_str()).or_insert(if *cur == shown { None } else { Some(idx) });
+            }
+            let mut to_update = Vec::new();
+            let mut to_add: Vec<&'a str> = Vec::new();
+            for key in std::iter::once(first).chain(rest) {
+                match index.entry(key) {
+                    Entry::Occupied(mut e) => {
+                        if let Some(idx) = e.get_mut().take() {
+                            to_update.push(idx);
+                        }
+                    }
+                    Entry::Vacant(e) => {
+                        e.insert(None);
+                        to_add.push(key);
+                    }
+                }
+            }
+            (to_update, to_add)
+        };
+        for idx in to_update {
+            self.user[idx].1 = shown;
+        }
+        self.user.extend(to_add.into_iter().map(|key| (key.to_owned(), shown)));
+    }
+
     /// Stars or unstars a model; a new favourite goes first.
     pub fn toggle_favorite(&mut self, key: &str) {
-        if self.is_favorite(key) {
-            self.favorites.retain(|k| k != key);
-        } else {
+        let before = self.favorites.len();
+        self.favorites.retain(|k| k != key);
+        if self.favorites.len() == before {
             self.favorites.insert(0, key.to_owned());
         }
         self.save();
@@ -170,21 +218,12 @@ impl ModelPrefs {
 
     fn save(&self) {
         let Some(write) = self.write else { return };
-        let user: Vec<Value> = self.user.iter().filter_map(|(k, shown)| {
-            let (p, m) = k.split_once(':')?;
-            Some(json!({ "providerID": p, "modelID": m, "visibility": if *shown { "show" } else { "hide" } }))
-        }).collect();
-        let variant: serde_json::Map<String, Value> = self.variants.iter()
-            .filter_map(|(k, variant)| Some((k.split_once(':').map(|(p, m)| format!("{p}/{m}"))?, json!(variant))))
-            .collect();
-        let speed: serde_json::Map<String, Value> = self.speeds.iter()
-            .filter_map(|(k, sp)| Some((k.split_once(':').map(|(p, m)| format!("{p}/{m}"))?, json!(sp))))
-            .collect();
-        let mut obj = json!({ "favorite": refs(&self.favorites), "recent": refs(&self.recent), "user": user, "variant": variant });
-        if !speed.is_empty() {
-            obj["speed"] = Value::Object(speed);
+        let mut buf = Vec::with_capacity(estimated_json_bytes(self));
+        if serde_json::to_writer(&mut buf, &PrefsWire(self)).is_err() {
+            return;
         }
-        write(obj.to_string());
+        let Ok(body) = String::from_utf8(buf) else { return };
+        write(body);
     }
 
     pub(crate) fn estimated_bytes(&self) -> usize {
@@ -220,5 +259,142 @@ impl ModelPrefs {
             total = total.saturating_add(k.capacity()).saturating_add(v.capacity());
         }
         total
+    }
+}
+
+fn estimated_json_bytes(prefs: &ModelPrefs) -> usize {
+    let mut total = 64usize;
+    for k in &prefs.favorites {
+        total = total.saturating_add(k.len()).saturating_add(30);
+    }
+    for k in &prefs.recent {
+        total = total.saturating_add(k.len()).saturating_add(30);
+    }
+    for (k, _) in &prefs.user {
+        total = total.saturating_add(k.len()).saturating_add(50);
+    }
+    for (k, v) in &prefs.variants {
+        total = total.saturating_add(k.len()).saturating_add(v.len()).saturating_add(6);
+    }
+    for (k, v) in &prefs.speeds {
+        total = total.saturating_add(k.len()).saturating_add(v.len()).saturating_add(6);
+    }
+    total
+}
+
+struct ModelWire<'a> {
+    provider: &'a str,
+    model: &'a str,
+}
+
+impl Serialize for ModelWire<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut s = serializer.serialize_struct("ModelWire", 2)?;
+        s.serialize_field("providerID", self.provider)?;
+        s.serialize_field("modelID", self.model)?;
+        s.end()
+    }
+}
+
+struct RefListWire<'a>(&'a [String]);
+
+impl Serialize for RefListWire<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(None)?;
+        for key in self.0 {
+            let Some((provider, model)) = key.split_once(':') else { continue };
+            seq.serialize_element(&ModelWire { provider, model })?;
+        }
+        seq.end()
+    }
+}
+
+struct UserWire<'a> {
+    provider: &'a str,
+    model: &'a str,
+    visibility: &'static str,
+}
+
+impl Serialize for UserWire<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut s = serializer.serialize_struct("UserWire", 3)?;
+        s.serialize_field("providerID", self.provider)?;
+        s.serialize_field("modelID", self.model)?;
+        s.serialize_field("visibility", self.visibility)?;
+        s.end()
+    }
+}
+
+struct UserListWire<'a>(&'a [(String, bool)]);
+
+impl Serialize for UserListWire<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(None)?;
+        for (key, shown) in self.0 {
+            let Some((provider, model)) = key.split_once(':') else { continue };
+            let visibility = if *shown { "show" } else { "hide" };
+            seq.serialize_element(&UserWire { provider, model, visibility })?;
+        }
+        seq.end()
+    }
+}
+
+fn has_slash_provider(entries: &BTreeMap<String, String>) -> bool {
+    entries.keys().any(|k| k.split_once(':').is_some_and(|(p, _)| p.contains('/')))
+}
+
+#[cold]
+#[inline(never)]
+fn build_slash_map_dedup(entries: &BTreeMap<String, String>) -> serde_json::Map<String, Value> {
+    entries
+        .iter()
+        .filter_map(|(k, v)| {
+            let (p, m) = k.split_once(':')?;
+            Some(([p, "/", m].concat(), Value::String(v.clone())))
+        })
+        .collect()
+}
+
+struct SlashMapWire<'a>(&'a BTreeMap<String, String>);
+
+impl Serialize for SlashMapWire<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if has_slash_provider(self.0) {
+            // A provider id containing `/` can collide with another `provider:model` key after
+            // replacing the first `:` with `/` (e.g. `a/b:c` vs `a:b/c`); fall back to
+            // `serde_json::Map` to preserve insertion order and last-write-wins semantics.
+            return build_slash_map_dedup(self.0).serialize(serializer);
+        }
+        let mut map = serializer.serialize_map(None)?;
+        let mut key = String::new();
+        for (k, v) in self.0 {
+            let Some((p, m)) = k.split_once(':') else { continue };
+            key.clear();
+            key.reserve(k.len());
+            key.push_str(p);
+            key.push('/');
+            key.push_str(m);
+            map.serialize_entry(key.as_str(), v.as_str())?;
+        }
+        map.end()
+    }
+}
+
+struct PrefsWire<'a>(&'a ModelPrefs);
+
+impl Serialize for PrefsWire<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Destructure exhaustively so adding a field to `ModelPrefs` updates this serializer.
+        let ModelPrefs { favorites, recent, user, variants, speeds, write: _ } = self.0;
+        let has_speed = speeds.keys().any(|k| k.contains(':'));
+        let mut s = serializer.serialize_struct("ModelPrefs", if has_speed { 5 } else { 4 })?;
+        s.serialize_field("favorite", &RefListWire(favorites))?;
+        s.serialize_field("recent", &RefListWire(recent))?;
+        s.serialize_field("user", &UserListWire(user))?;
+        s.serialize_field("variant", &SlashMapWire(variants))?;
+        if has_speed {
+            s.serialize_field("speed", &SlashMapWire(speeds))?;
+        }
+        s.end()
     }
 }

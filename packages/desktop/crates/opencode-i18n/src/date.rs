@@ -323,18 +323,47 @@ pub fn week_start() -> u32 {
     })
 }
 
+const RAW_SUNDAY: &[&str] = &[
+    "AG", "AS", "BD", "BR", "BS", "BT", "BW", "BZ", "CA", "CN", "CO", "DM", "DO", "ET", "GT", "GU", "HK", "HN", "ID",
+    "IL", "IN", "JM", "JP", "KE", "KH", "KR", "LA", "MH", "MM", "MO", "MT", "MX", "MZ", "NI", "NP", "PA", "PE", "PH",
+    "PK", "PR", "PT", "PY", "SA", "SG", "SV", "TH", "TT", "TW", "UM", "US", "VE", "VI", "WS", "YE", "ZA", "ZW",
+];
+const RAW_SATURDAY: &[&str] = &["AE", "AF", "BH", "DJ", "DZ", "EG", "IQ", "IR", "JO", "KW", "LY", "OM", "QA", "SD", "SY"];
+
+const fn pack_regions<const N: usize>(raw: &[&str]) -> [[u8; 2]; N] {
+    assert!(raw.len() == N, "region table length mismatch");
+    let mut out = [[0u8; 2]; N];
+    let mut i = 0usize;
+    while i < N {
+        let b = raw[i].as_bytes();
+        assert!(b.len() == 2, "region code must be 2 ASCII bytes");
+        assert!(b[0].is_ascii_uppercase() && b[1].is_ascii_uppercase(), "region code must be uppercase ASCII");
+        if i > 0 {
+            assert!(
+                out[i - 1][0] < b[0] || (out[i - 1][0] == b[0] && out[i - 1][1] < b[1]),
+                "region codes must be strictly ascending",
+            );
+        }
+        out[i] = [b[0], b[1]];
+        i += 1;
+    }
+    out
+}
+
+/// Relocation-free two-letter region tables packed at compile time from [`RAW_SUNDAY`] and [`RAW_SATURDAY`].
+static SUNDAY: [[u8; 2]; RAW_SUNDAY.len()] = pack_regions(RAW_SUNDAY);
+static SATURDAY: [[u8; 2]; RAW_SATURDAY.len()] = pack_regions(RAW_SATURDAY);
+
 fn first_day(region: &str) -> u32 {
-    const SUNDAY: &[&str] = &[
-        "AG", "AS", "BD", "BR", "BS", "BT", "BW", "BZ", "CA", "CN", "CO", "DM", "DO", "ET", "GT", "GU", "HK", "HN", "ID",
-        "IL", "IN", "JM", "JP", "KE", "KH", "KR", "LA", "MH", "MM", "MO", "MT", "MX", "MZ", "NI", "NP", "PA", "PE", "PH",
-        "PK", "PR", "PT", "PY", "SA", "SG", "SV", "TH", "TT", "TW", "UM", "US", "VE", "VI", "WS", "YE", "ZA", "ZW",
-    ];
-    const SATURDAY: &[&str] = &["AE", "AF", "BH", "DJ", "DZ", "EG", "IQ", "IR", "JO", "KW", "LY", "OM", "QA", "SD", "SY"];
-    if SUNDAY.contains(&region) {
+    let &[a, b] = region.as_bytes() else {
+        return 1;
+    };
+    let code = [a, b];
+    if SUNDAY.binary_search(&code).is_ok() {
         0
-    } else if SATURDAY.contains(&region) {
+    } else if SATURDAY.binary_search(&code).is_ok() {
         6
-    } else if region == "MV" {
+    } else if code == *b"MV" {
         5
     } else {
         1

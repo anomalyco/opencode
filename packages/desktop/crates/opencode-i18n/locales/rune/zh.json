@@ -397,8 +397,6 @@
   "rune.session.offlineCopy": "无法连接到此服务器 · 正在显示已加载的内容",
   "rune.session.reconnecting": "正在重新连接…",
   "rune.session.slowCopy": "此服务器响应缓慢 · 正在显示已保存的内容",
-  "rune.session.jobResult": "后台任务结果",
-  "rune.session.status.waitingBackground": "正在等待后台任务完成",
   "rune.session.status.waitingSubagent": "正在等待子智能体",
   "rune.session.status.waitingSubagents": "正在等待子智能体",
   "rune.session.untitled": "未命名会话",

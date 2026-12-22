@@ -10,6 +10,8 @@ mod filter;
 mod inspect;
 mod list;
 mod runtime;
+#[cfg(target_arch = "wasm32")]
+pub mod split_bridge;
 
 use opencode_i18n::t;
 use opencode_kit::model::SessionInfo;
@@ -22,10 +24,50 @@ use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 
 pub use self::delete::{Effect, Event, Inspection, Machine, Phase, Preflight, Run, Scope, Skip, Target};
+#[cfg(not(target_arch = "wasm32"))]
 pub use self::dialog::dialog;
+#[cfg(not(target_arch = "wasm32"))]
 pub use self::inspect::relative_time;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::inspect::inspect_on_server;
+#[cfg(not(target_arch = "wasm32"))]
 pub use self::runtime::{dispatch, poll};
+
+/// The confirmation open now, if any (delegates through `split_bridge` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &rune::Cx<H>) -> Vec<El> {
+    split_bridge::dialog(s, p, cx)
+}
+
+/// `getRelativeTime` (delegates through `split_bridge` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub fn relative_time(now: i64, then: i64) -> String {
+    split_bridge::relative_time(now, then)
+}
+
+/// Server-side worktree inspection (delegates through `split_bridge` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn inspect_on_server(
+    srv: &opencode_kit::client::Server,
+    directory: &str,
+    project_worktree: &str,
+    active: Option<&str>,
+    linked: bool,
+) -> Option<Inspection> {
+    split_bridge::inspect_on_server(srv, directory, project_worktree, active, linked).await
+}
+
+/// Tells the deletes' machine `event` and runs what it asks for (delegates through `split_bridge` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub fn dispatch(s: &mut dyn SettingsHost, event: Event) {
+    split_bridge::dispatch(s, event);
+}
+
+/// Fires the machine's due timers; true when one fired (delegates through `split_bridge` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
+    split_bridge::poll(s, tx)
+}
 
 use self::filter::project_menu;
 use self::inspect::messages;
@@ -48,6 +90,8 @@ pub struct State {
     pub delete: Machine,
     /// Its timers on the app clock (ms).
     timers: Vec<(i64, Due)>,
+    /// Currently armed keyed wake `(target_ms, due_clock)` (`Cell` avoids dirtying the slot).
+    armed_wake: std::cell::Cell<Option<(i64, f64)>>,
     /// The toolbar's project menu (`projectFilter`), back to All projects each time the page opens.
     pub filter: Filter,
 }
@@ -119,6 +163,18 @@ impl<H: SettingsHost + PopupHost + 'static> WorktreesOps for H {
 /// Worktrees, of project `only` alone on its own pages (`SettingsWorkspaces projectID`).
 #[inline]
 pub fn view_for<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, only: Option<&str>) -> El {
+    #[cfg(target_arch = "wasm32")]
+    {
+        split_bridge::view_for(s, p, only)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        view_for_impl(s, p, only)
+    }
+}
+
+#[inline]
+fn view_for_impl<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, only: Option<&str>) -> El {
     view_for_inner(s, s, p, only)
 }
 
@@ -196,20 +252,11 @@ fn toolbar(s: &dyn SettingsHost, ops: &dyn WorktreesOps, p: &Pal, list: &[Worktr
     let all: Vec<Target> = list.iter().map(|w| w.target(s)).collect();
     let unused: Vec<Target> = list.iter().filter(|w| sessions_in(s, &w.dir).is_empty()).map(|w| w.target(s)).collect();
     let open = ops.menu_open("settings-workspaces-more");
-    let dots = row()
-        .key("settings-workspaces-more")
-        .role("button")
-        .label_static(t!("common.moreOptions"))
-        .size(20.0, 20.0)
-        .center()
-        .radius(4.0)
-        .focus_default(p)
-        .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted));
+    let dots = popup::dots_menu_button_face(p, "settings-workspaces-more", t!("common.moreOptions"), 20.0, !busy && open);
     let dots = if busy {
         dots.disabled(true).opacity(0.5).hit().cursor(rune::Cursor::NotAllowed)
     } else {
-        let dots = if open { dots.fill(p.pressed) } else { dots.hover(p.hover) };
-        ops.wire_bulk_menu(dots.press(p.pressed), unused, all, active)
+        ops.wire_bulk_menu(dots, unused, all, active)
     };
     let count = text(opencode_i18n::plural!("settings.workspaces.count", list.len())).font(NAME).color(p.text);
     let filter_el = filter.and_then(|f| ops.project_menu(p, f));

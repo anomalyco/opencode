@@ -59,6 +59,7 @@ pub fn submenu(host: &dyn SessionMenuHost, server: &ServerKey, id: &str) -> Opti
     Some(Line::Sub {
         id: "copy-menu".into(),
         title: opencode_i18n::t!("session.copy").into(),
+        enabled: true,
         menu: sub,
     })
 }

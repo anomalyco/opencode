@@ -283,7 +283,8 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         .on_any_press(|s: &mut App, _, at, tx| {
             crate::tabs::navigation::cancel(s);
             let changed = crate::panels::on_window_press(s, [at.window_x, at.window_y])
-                | crate::key_sequence::disarm_leader(s, tx);
+                | crate::key_sequence::disarm_leader(s, tx)
+                | crate::background::cancel_row_handoff(s, tx);
             *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
             s.preview_pointer_pressed(tx);
             if !changed { tx.live_only(); }
@@ -301,6 +302,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
                 crate::dictation::window_left(s, false, tx);
                 changed |= crate::key_sequence::disarm_on_blur(s, tx) | crate::panels::disarm_close_guard(s);
                 crate::tabs::navigation::cancel(s);
+                crate::terminal::split::clear_held_keys(s);
                 *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
                 #[cfg(not(target_arch = "wasm32"))]
                 if {
@@ -783,6 +785,6 @@ fn active_main_tab_key(s: &App) -> Option<String> {
     if side {
         crate::tabs::sections::is_tab_visible(s, uid).then(|| format!("sec-tab-{uid}"))
     } else {
-        Some(format!("t-{uid}"))
+        Some(format!("t-{uid}/pill"))
     }
 }

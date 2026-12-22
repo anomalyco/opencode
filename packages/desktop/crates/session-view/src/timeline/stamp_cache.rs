@@ -228,8 +228,15 @@ impl TimelineRowCtx {
         session: &'a str,
         find_ver: u64,
         streaming: bool,
+        reply_head: bool,
     ) -> BaseStamp<'a> {
-        (session, self.look, find_ver, self.geom, streaming)
+        (
+            session,
+            self.look,
+            find_ver,
+            self.geom,
+            [streaming, self.assistive && reply_head],
+        )
     }
 
     #[inline]

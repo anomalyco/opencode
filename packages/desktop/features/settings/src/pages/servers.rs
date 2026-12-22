@@ -598,7 +598,7 @@ fn server_dots<H: SettingsHost + PopupHost + 'static>(
     open: bool,
 ) -> El {
     let anchor_open = anchor.clone();
-    crate::dots_menu_button::<H>(p, anchor, 20.0, open, move |s: &mut H, tx: &mut Tx| {
+    popup::dots_menu_button::<H>(p, anchor, t!("common.moreOptions"), 20.0, open, move |s: &mut H, tx: &mut Tx| {
         if let Some(key) = &prefs_key
             && !s.settings_pages().servers.shells.contains_key(key)
         {

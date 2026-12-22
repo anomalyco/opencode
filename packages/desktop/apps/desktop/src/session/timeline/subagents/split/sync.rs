@@ -12,25 +12,126 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Weak;
 
 use opencode_feature_subagents::marks::{messages_failed, transcript_failed};
+use opencode_kit::client::is_job_endpoint_unsupported;
 use opencode_kit::model::{JobKind, Message, SessionInfo, is_job_event, parse_job_updated};
 use opencode_kit::servers::ServerKey;
-use rune::Tracked;
+use opencode_kit::wire_error::WireError;
+use opencode_search::query::percent_encode;
+use rune::{Tracked, Tx};
 use serde_json::Value;
 
 use super::SubagentsModule;
-use super::lazy::SyncOp;
+use super::lazy::{SyncOp, finish_probe};
+use crate::jobs::Apply;
 use crate::surfaces::split::{MAX_PENDING_ACTIONS, push_bounded};
 use crate::{App, Source};
 
 const MAX_PENDING_SERVERS: usize = 16;
 const MAX_FAILED_MARKS: usize = 256;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(super) struct SyncOutcome {
     pub(super) wants_load: bool,
     pub(super) distinct_activity: bool,
     pub(super) pill_changed: bool,
+    pub(super) probe: Option<ProbeRequest>,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShellProbe { InFlight { epoch: u64 }, Done }
+
+/// Deferred job-list sync state while `subagents.wasm` is unloaded; `Synced` and `Unsupported`
+/// mirror `JobTracker::can_list` until replay hands ownership to it.
+#[derive(Default)]
+enum JobSync {
+    #[default] Idle,
+    LoadingAll { epoch: u64 },
+    LoadingTree { epoch: u64, session: String, synced: bool },
+    Synced, Seeded(Box<Value>), ListAll, Unsupported,
+}
+
+enum JobSyncEvent<'a> {
+    Reset, Evicted, LiveEvent,
+    ListAll { defer: bool, epoch: u64 },
+    ListTree { session: &'a str, defer: bool, epoch: u64 },
+    AllReply { epoch: u64, reply: ProbeReply },
+    TreeReply { epoch: u64, session: String, reply: ProbeReply },
+}
+
+#[derive(Default)]
+struct JobSyncStep {
+    clear_sessions: bool, queue_session: Option<String>, probe: Option<(u64, ProbeTarget)>,
+    distinct_activity: bool, wants_load: bool,
+}
+
+impl JobSync {
+    fn settled(synced: bool) -> Self { if synced { Self::Synced } else { Self::Idle } }
+    fn has_replayable(&self) -> bool { matches!(self, Self::Seeded(_) | Self::ListAll) }
+    fn is_probing(&self) -> bool { matches!(self, Self::LoadingAll { .. } | Self::LoadingTree { .. }) }
+
+    fn step(&mut self, event: JobSyncEvent<'_>) -> JobSyncStep {
+        let mut step = JobSyncStep::default();
+        match event {
+            JobSyncEvent::Reset => { *self = Self::Idle; step.clear_sessions = true; }
+            JobSyncEvent::Evicted => { *self = Self::ListAll; step.clear_sessions = true; }
+            JobSyncEvent::LiveEvent => { if matches!(self, Self::Unsupported) { *self = Self::Idle; } }
+            JobSyncEvent::ListAll { defer, epoch } => {
+                if matches!(self, Self::Idle | Self::LoadingTree { synced: false, .. }) {
+                    if defer { *self = Self::LoadingAll { epoch }; step.probe = Some((epoch, ProbeTarget::AllJobs)); }
+                    else { *self = Self::ListAll; step.clear_sessions = true; step.distinct_activity = true; }
+                }
+                step.wants_load = !defer;
+            }
+            JobSyncEvent::ListTree { session, defer, epoch } => {
+                match self {
+                    Self::ListAll | Self::LoadingAll { .. } | Self::Unsupported => {}
+                    Self::Idle | Self::Synced | Self::LoadingTree { .. } => {
+                        let synced = matches!(self, Self::Synced | Self::LoadingTree { synced: true, .. });
+                        if defer {
+                            if !matches!(self, Self::LoadingTree { session: cur, .. } if cur.as_str() == session) {
+                                *self = Self::LoadingTree { epoch, session: session.to_owned(), synced };
+                                step.probe = Some((epoch, ProbeTarget::JobTree(session.to_owned())));
+                            }
+                        } else { *self = Self::settled(synced); step.queue_session = Some(session.to_owned()); }
+                    }
+                    Self::Seeded(_) => { step.queue_session = Some(session.to_owned()); step.wants_load = true; }
+                }
+                step.wants_load |= !defer;
+            }
+            JobSyncEvent::AllReply { epoch, reply } => {
+                if !matches!(self, Self::LoadingAll { epoch: cur } if *cur == epoch) { return step; }
+                match reply {
+                    ProbeReply::Empty => *self = Self::Synced,
+                    ProbeReply::Jobs(v) => { *self = Self::Seeded(Box::new(v)); step.clear_sessions = true; step.distinct_activity = true; step.wants_load = true; }
+                    ProbeReply::Unsupported => *self = Self::Unsupported,
+                    ProbeReply::Failed | ProbeReply::Found => *self = Self::Idle,
+                }
+            }
+            JobSyncEvent::TreeReply { epoch, session, reply } => {
+                let (cur, synced) = match self { Self::LoadingTree { epoch: cur, synced, .. } => (*cur, *synced), _ => return step };
+                if cur != epoch { return step; }
+                match reply {
+                    ProbeReply::Empty | ProbeReply::Failed => *self = Self::settled(synced),
+                    ProbeReply::Found | ProbeReply::Jobs(_) => { *self = Self::settled(synced); step.queue_session = Some(session); step.wants_load = true; }
+                    ProbeReply::Unsupported => *self = Self::Unsupported,
+                }
+            }
+        }
+        step
+    }
+}
+
+enum ProbeTarget { AllJobs, JobTree(String), ShellDir(String) }
+
+pub(super) struct ProbeRequest {
+    server: ServerKey,
+    token: Weak<()>,
+    base: Option<String>,
+    epoch: u64,
+    target: ProbeTarget,
+}
+
+pub(super) enum ProbeReply { Empty, Found, Jobs(Value), Unsupported, Failed }
 
 pub(super) struct SyncInput {
     server: ServerKey,
@@ -60,7 +161,7 @@ pub(super) struct ServerSync {
     server: ServerKey,
     token: Weak<()>,
     base: Option<String>,
-    list_all_jobs: bool,
+    jobs: JobSync,
     list_job_sessions: Vec<String>,
     list_shell_dirs: Vec<String>,
     events: VecDeque<BufferedEvent>,
@@ -68,15 +169,21 @@ pub(super) struct ServerSync {
     active_jobs: Vec<(String, String)>,
     active_subagents: Vec<(String, String, String)>,
     marks: BTreeMap<String, bool>,
+    shell_probes: Vec<(String, ShellProbe)>,
 }
 
 impl ServerSync {
     fn new(server: ServerKey, token: Weak<()>, base: Option<String>) -> Self {
         Self {
-            server, token, base, list_all_jobs: false, list_job_sessions: Vec::new(),
+            server, token, base, jobs: JobSync::Idle, list_job_sessions: Vec::new(),
             list_shell_dirs: Vec::new(), events: VecDeque::new(), active_shells: Vec::new(),
             active_jobs: Vec::new(), active_subagents: Vec::new(), marks: BTreeMap::new(),
+            shell_probes: Vec::new(),
         }
+    }
+
+    fn make_probe(&self, epoch: u64, target: ProbeTarget) -> ProbeRequest {
+        ProbeRequest { server: self.server.clone(), token: self.token.clone(), base: self.base.clone(), epoch, target }
     }
 
     fn matches_identity(&self, token: &Weak<()>, base: Option<&str>) -> bool {
@@ -84,25 +191,45 @@ impl ServerSync {
     }
 
     fn has_replayable(&self) -> bool {
-        self.list_all_jobs || !self.list_job_sessions.is_empty() || !self.list_shell_dirs.is_empty()
-            || !self.events.is_empty() || !self.marks.is_empty()
+        self.jobs.has_replayable() || !self.list_job_sessions.is_empty()
+            || !self.list_shell_dirs.is_empty() || !self.events.is_empty() || !self.marks.is_empty()
+    }
+
+    fn has_on_load_work(&self) -> bool {
+        self.has_replayable() || self.jobs.is_probing()
+            || self.shell_probes.iter().any(|(_, st)| matches!(*st, ShellProbe::InFlight { .. }))
     }
 
     fn has_active(&self) -> bool { !self.active_shells.is_empty() || !self.active_jobs.is_empty() || !self.active_subagents.is_empty() }
-    fn is_empty(&self) -> bool { !self.has_replayable() && !self.has_active() }
+    fn is_empty(&self) -> bool { !self.has_replayable() && !self.has_active() && matches!(self.jobs, JobSync::Idle) && self.shell_probes.is_empty() }
+
+    fn step_jobs(&mut self, event: JobSyncEvent<'_>, out: &mut SyncOutcome) {
+        let step = self.jobs.step(event);
+        if step.clear_sessions { self.list_job_sessions.clear(); }
+        out.distinct_activity |= step.distinct_activity;
+        out.wants_load |= step.wants_load;
+        if let Some((epoch, target)) = step.probe { out.probe = Some(self.make_probe(epoch, target)); }
+        if let Some(id) = step.queue_session && !self.list_job_sessions.contains(&id) {
+            if self.list_job_sessions.len() >= MAX_PENDING_ACTIONS { self.list_job_sessions.clear(); self.jobs = JobSync::ListAll; }
+            else { self.list_job_sessions.push(id); }
+            out.distinct_activity = true;
+        }
+    }
 
     fn clear_replayable(&mut self) {
-        self.list_all_jobs = false;
+        self.jobs = JobSync::Idle;
         self.list_job_sessions.clear();
         self.list_shell_dirs.clear();
         self.events.clear();
         self.marks.clear();
+        self.shell_probes.clear();
     }
 }
 
 #[derive(Default)]
 pub(super) struct PendingSync {
     pub(super) servers: Vec<ServerSync>,
+    next_probe_epoch: u64,
 }
 
 impl PendingSync {
@@ -387,15 +514,69 @@ fn note_job_active(e: &mut ServerSync, data: &Value, out: &mut SyncOutcome) {
     }
 }
 
-fn note_evicted(e: &mut ServerSync, evicted: Option<BufferedEvent>) {
+fn has_running_jobs(v: &Value) -> bool {
+    v["data"].as_array().or_else(|| v.as_array()).is_some_and(|arr| {
+        arr.iter().any(|item| item["id"].as_str().is_some_and(|id| !id.is_empty()) && item["status"].as_str() == Some("running"))
+    })
+}
+
+fn has_running_shells(v: &Value) -> bool {
+    v["data"].as_array().is_some_and(|arr| arr.iter().any(|item| item["status"] == "running" && item["id"].is_string()))
+}
+
+fn probe_path(target: &ProbeTarget) -> String {
+    match target {
+        ProbeTarget::AllJobs => "/api/experimental/job?status=running".to_owned(),
+        ProbeTarget::JobTree(id) => format!("/api/experimental/job?sessionID={}&status=running&descendants=true", percent_encode(id)),
+        ProbeTarget::ShellDir(dir) => format!("/api/shell?location%5Bdirectory%5D={}", percent_encode(dir)),
+    }
+}
+
+fn classify_probe(target: &ProbeTarget, res: Result<Value, WireError>) -> ProbeReply {
+    match (target, res) {
+        (ProbeTarget::AllJobs, Ok(v)) => if has_running_jobs(&v) { ProbeReply::Jobs(v) } else { ProbeReply::Empty },
+        (ProbeTarget::JobTree(_), Ok(v)) => if has_running_jobs(&v) { ProbeReply::Found } else { ProbeReply::Empty },
+        (ProbeTarget::ShellDir(_), Ok(v)) => if has_running_shells(&v) { ProbeReply::Found } else { ProbeReply::Empty },
+        (ProbeTarget::AllJobs | ProbeTarget::JobTree(_), Err(e)) if is_job_endpoint_unsupported(&e) => ProbeReply::Unsupported,
+        (_, Err(_)) => ProbeReply::Failed,
+    }
+}
+
+#[inline(never)]
+pub(super) fn spawn_probe(s: &App, req: ProbeRequest) {
+    let path = probe_path(&req.target);
+    s.job_async(move |srv| async move {
+        let reply = classify_probe(&req.target, srv.get(&path).await);
+        Box::new(move |app: &mut App, _tx: &mut Tx| finish_probe(app, req, reply)) as Apply
+    });
+}
+
+pub(super) fn matches_probe(s: &App, req: &ProbeRequest) -> bool {
+    *s.checkout.active_untracked() == req.server
+        && req.token.strong_count() > 0
+        && Weak::ptr_eq(&s.server_jobs_token(), &req.token)
+        && current_base(s) == req.base.as_deref()
+}
+
+fn start_shell_probe(e: &mut ServerSync, dir: &str, epoch: u64) -> Option<ProbeRequest> {
+    if e.list_shell_dirs.iter().any(|d| d == dir) || e.shell_probes.iter().any(|(d, _)| d == dir) { return None; }
+    if e.shell_probes.len() >= MAX_PENDING_ACTIONS {
+        let victim = e.shell_probes.iter().position(|(_, st)| *st == ShellProbe::Done).unwrap_or(0);
+        e.shell_probes.remove(victim);
+    }
+    e.shell_probes.push((dir.to_owned(), ShellProbe::InFlight { epoch }));
+    Some(e.make_probe(epoch, ProbeTarget::ShellDir(dir.to_owned())))
+}
+
+fn note_evicted(e: &mut ServerSync, evicted: Option<BufferedEvent>, out: &mut SyncOutcome) {
     match evicted {
-        Some(BufferedEvent::Job { .. }) => { e.list_all_jobs = true; e.list_job_sessions.clear(); }
+        Some(BufferedEvent::Job { .. }) => e.step_jobs(JobSyncEvent::Evicted, out),
         Some(BufferedEvent::Shell { dir: Some(dir), .. }) => { let _added = push_unique_capped(&mut e.list_shell_dirs, &dir); }
         Some(BufferedEvent::Shell { dir: None, .. }) | None => {}
     }
 }
 
-pub(super) fn apply_sync(pending: &mut PendingSync, stale: bool, input: SyncInput, op: SyncOp<'_>) -> SyncOutcome {
+pub(super) fn apply_sync(pending: &mut PendingSync, stale: bool, defer_lists: bool, input: SyncInput, op: SyncOp<'_>) -> SyncOutcome {
     let mut out = SyncOutcome::default();
     match op {
         SyncOp::ForgetShells => {
@@ -403,9 +584,10 @@ pub(super) fn apply_sync(pending: &mut PendingSync, stale: bool, input: SyncInpu
                 out.pill_changed = !e.active_shells.is_empty();
                 e.active_shells.clear();
                 e.list_shell_dirs.clear();
+                e.shell_probes.clear();
                 e.events.retain(|ev| !matches!(ev, BufferedEvent::Shell { .. }));
             }
-            let _dropped = pending.prune_dead();
+            out.pill_changed |= pending.prune_dead();
             return out;
         }
         SyncOp::ResetJobs => {
@@ -413,11 +595,10 @@ pub(super) fn apply_sync(pending: &mut PendingSync, stale: bool, input: SyncInpu
                 out.pill_changed = !e.active_jobs.is_empty() || !e.active_subagents.is_empty();
                 e.active_jobs.clear();
                 e.active_subagents.clear();
-                e.list_all_jobs = false;
-                e.list_job_sessions.clear();
+                e.step_jobs(JobSyncEvent::Reset, &mut out);
                 e.events.retain(|ev| !matches!(ev, BufferedEvent::Job { .. }));
             }
-            let _dropped = pending.prune_dead();
+            out.pill_changed |= pending.prune_dead();
             return out;
         }
         _ => {}
@@ -443,38 +624,59 @@ pub(super) fn apply_sync(pending: &mut PendingSync, stale: bool, input: SyncInpu
         out.distinct_activity = false;
         return out;
     }
+    let probe_epoch = pending.next_probe_epoch.wrapping_add(1);
     let (e, dropped) = pending.entry_mut(input.server, input.token, input.base);
     out.pill_changed |= dropped;
     match op {
-        SyncOp::ListAllJobs if input.is_live => {
-            if !e.list_all_jobs { e.list_all_jobs = true; e.list_job_sessions.clear(); out.distinct_activity = true; }
-            out.wants_load = true;
-        }
-        SyncOp::ListJob(id) if input.is_live && !e.list_all_jobs && !e.list_job_sessions.iter().any(|x| x == id) => {
-            if e.list_job_sessions.len() >= MAX_PENDING_ACTIONS { e.list_job_sessions.clear(); e.list_all_jobs = true; }
-            else { e.list_job_sessions.push(id.to_owned()); }
-            out.distinct_activity = true;
-            out.wants_load = true;
-        }
-        SyncOp::ListJob(_) => { out.wants_load = input.is_live; }
+        SyncOp::ListAllJobs if input.is_live => e.step_jobs(JobSyncEvent::ListAll { defer: defer_lists, epoch: probe_epoch }, &mut out),
+        SyncOp::ListJob(session) if input.is_live => e.step_jobs(JobSyncEvent::ListTree { session, defer: defer_lists, epoch: probe_epoch }, &mut out),
         SyncOp::ListShell(dir) if input.is_live => {
-            out.distinct_activity = push_unique_capped(&mut e.list_shell_dirs, dir);
-            out.wants_load = true;
+            if defer_lists { out.probe = start_shell_probe(e, dir, probe_epoch); }
+            else if !e.shell_probes.iter().any(|(d, _)| d == dir) { out.distinct_activity = push_unique_capped(&mut e.list_shell_dirs, dir); }
+            out.wants_load = !defer_lists;
         }
         SyncOp::ShellEvent(ty, data) => {
             note_shell_active(e, ty, data, &mut out);
             let evicted = push_bounded(&mut e.events, BufferedEvent::Shell { ty: ty.to_owned(), data: data.clone(), dir: input.fallback_dir });
-            note_evicted(e, evicted);
+            note_evicted(e, evicted, &mut out);
             out.wants_load = true;
         }
         SyncOp::JobEvent(ty, data) => {
+            e.step_jobs(JobSyncEvent::LiveEvent, &mut out);
             note_job_active(e, data, &mut out);
             let evicted = push_bounded(&mut e.events, BufferedEvent::Job { ty: ty.to_owned(), data: data.clone() });
-            note_evicted(e, evicted);
+            note_evicted(e, evicted, &mut out);
             out.wants_load = true;
         }
-        SyncOp::ListAllJobs | SyncOp::ListShell(_) | SyncOp::ForgetShells | SyncOp::ResetJobs => {}
+        SyncOp::ListAllJobs | SyncOp::ListJob(_) | SyncOp::ListShell(_) | SyncOp::ForgetShells | SyncOp::ResetJobs => {}
     }
+    if out.probe.is_some() { pending.next_probe_epoch = probe_epoch; }
+    out.pill_changed |= pending.prune_dead();
+    out
+}
+
+pub(super) fn apply_probe(pending: &mut PendingSync, stale: bool, req: ProbeRequest, reply: ProbeReply) -> SyncOutcome {
+    let mut out = SyncOutcome::default();
+    if stale || req.token.strong_count() == 0 { out.pill_changed = pending.prune_dead(); return out; }
+    let Some(e) = pending.find_mut(&req.server, &req.token, req.base.as_deref()) else { return out };
+    match req.target {
+        ProbeTarget::AllJobs => e.step_jobs(JobSyncEvent::AllReply { epoch: req.epoch, reply }, &mut out),
+        ProbeTarget::JobTree(session) => e.step_jobs(JobSyncEvent::TreeReply { epoch: req.epoch, session, reply }, &mut out),
+        ProbeTarget::ShellDir(dir) => {
+            let Some(pos) = e.shell_probes.iter().position(|(d, st)| d == &dir && *st == ShellProbe::InFlight { epoch: req.epoch }) else {
+                return out;
+            };
+            match reply {
+                ProbeReply::Empty | ProbeReply::Failed | ProbeReply::Unsupported => { e.shell_probes[pos].1 = ShellProbe::Done; }
+                ProbeReply::Found | ProbeReply::Jobs(_) => {
+                    e.shell_probes.swap_remove(pos);
+                    out.distinct_activity = push_unique_capped(&mut e.list_shell_dirs, &dir);
+                    out.wants_load = true;
+                }
+            }
+        }
+    }
+    out.pill_changed |= pending.prune_dead();
     out
 }
 
@@ -512,9 +714,23 @@ fn scan_resident_child_marks(s: &mut App, m: SubagentsModule) -> bool {
 
 fn replay_entry(s: &mut App, m: SubagentsModule, entry: ServerSync) -> bool {
     let mut replayed = false;
-    if entry.list_all_jobs { (m.jobs_list_all)(s); replayed = true; }
+    match &entry.jobs {
+        JobSync::ListAll | JobSync::LoadingAll { .. } => { (m.jobs_list_all)(s); replayed = true; }
+        JobSync::Seeded(jobs) => { (m.jobs_seed_all)(s, jobs); replayed = true; }
+        JobSync::Idle | JobSync::LoadingTree { .. } | JobSync::Synced | JobSync::Unsupported => {}
+    }
     for sid in &entry.list_job_sessions { (m.jobs_list)(s, sid); replayed = true; }
+    if let JobSync::LoadingTree { session, .. } = &entry.jobs && !entry.list_job_sessions.contains(session) {
+        (m.jobs_list)(s, session);
+        replayed = true;
+    }
     for dir in &entry.list_shell_dirs { (m.shells_list)(s, dir); replayed = true; }
+    for (dir, st) in &entry.shell_probes {
+        if matches!(*st, ShellProbe::InFlight { .. }) && !entry.list_shell_dirs.contains(dir) {
+            (m.shells_list)(s, dir);
+            replayed = true;
+        }
+    }
     for ev in entry.events {
         match ev {
             BufferedEvent::Shell { ty, data, .. } => replayed |= (m.shells_event)(s, &ty, &data),
@@ -537,7 +753,7 @@ pub(super) fn replay_all(s: &mut App, m: SubagentsModule, became_ready: bool, mu
     let mut replayed = false;
     for key in keys {
         let entry = entries.iter().position(|e| e.server == key).map(|i| entries.swap_remove(i));
-        let has_live = entry.as_ref().is_some_and(|e| e.token.strong_count() > 0 && e.has_replayable());
+        let has_live = entry.as_ref().is_some_and(|e| e.token.strong_count() > 0 && e.has_on_load_work());
         if has_live {
             let Some(entry) = entry else { continue };
             let did = crate::servers::runtime::with_server(s, &key, |s| {

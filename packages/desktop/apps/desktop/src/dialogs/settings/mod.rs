@@ -145,6 +145,7 @@ impl SettingsHost for App {
         fn set_settings_open(&mut self, open: bool);
         fn set_zoom_level(&mut self, level: f32);
         fn sync_tab_layout(&mut self, tx: &mut Tx);
+        fn sync_draft_worktree(&mut self);
         fn set_auto_accept(&mut self, on: bool);
         fn set_project_auto_accept(&mut self, project_id: &str, value: Option<bool>);
         fn set_pinch_zoom(&mut self, on: bool, tx: &mut Tx);
@@ -392,6 +393,7 @@ impl SettingsHost for App {
                 keybind: c.keybind,
                 has_keys: c.keys.is_some(),
                 follows: c.follows,
+                slash_only: c.slash_only,
             })
             .collect()
     }

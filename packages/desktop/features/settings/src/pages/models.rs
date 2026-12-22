@@ -16,7 +16,7 @@ use opencode_ui::popup::{self, Item, Menu, PopupHost};
 use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets::{self, badge};
 use opencode_ui::model_paint::Event as PaintEvent;
-use rune::{Align, Color, Cursor, Drag, DragHandler, El, Phase, PointerButton, Tx, col, el, icon, row, rule, text};
+use rune::{Align, Color, Cursor, Drag, DragHandler, El, Phase, PointerButton, Tx, WakeKey, col, el, icon, row, rule, text};
 use rune_kit::Switch;
 use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
@@ -30,14 +30,17 @@ use crate::stored;
 const CONSOLE_GROUP_KEY: &str = "console:opencode";
 /// How long a Providers -> Models reveal waits for its provider to appear (`MODELS_REVEAL_TIMEOUT_MS`).
 const REVEAL_TIMEOUT_MS: i64 = 5_000;
+/// Keyed wake for Providers -> Models reveal timeouts (`0x0700_0E00_...`, even, disjoint).
+const MODELS_REVEAL_WAKE_KEY: WakeKey = WakeKey::new(0x0700_0E00_0000_0000);
 
 /// Pending provider reveal started from Settings › Providers (`settings/models/machine.ts`).
 #[derive(Default)]
 pub enum Reveal {
     #[default]
     Idle,
-    Waiting { provider: String, server: Option<String>, deadline_ms: i64, expanded: bool },
+    Waiting { provider: String, server: Option<String>, deadline_ms: i64, expanded: bool, armed_clock: Cell<Option<f64>> },
     Scroll { provider: String, server: Option<String> },
+    Cancelling, // Deferred `cancel_wake` after `cancel_reveal` ran without a `Tx`.
 }
 
 /// A signed-in OpenCode connection's providers, found by integration id. Provider names are
@@ -89,50 +92,70 @@ pub(super) fn console_group(s: &dyn SettingsHost) -> Option<ConsoleGroup> {
     Some(ConsoleGroup { workspace, root_id: "opencode".to_owned(), ids, providers: grouped })
 }
 
+fn is_reveal_armed(reveal: &Reveal) -> bool {
+    matches!(reveal, Reveal::Cancelling) || matches!(reveal, Reveal::Waiting { armed_clock, .. } if armed_clock.get().is_some())
+}
+fn arm_reveal_wake(armed: &Cell<Option<f64>>, now_ms: i64, deadline_ms: i64, tx: &mut Tx) {
+    let clock = tx.clock();
+    if clock.is_finite() {
+        if armed.get().is_some_and(|due| due > clock) { return; }
+        let due = clock + (deadline_ms.saturating_sub(now_ms).max(1) as f64 / 1000.0);
+        if due.is_finite() { armed.set(Some(due)); tx.wake_at_key(MODELS_REVEAL_WAKE_KEY, due); return; }
+    }
+    if armed.take().is_some() { tx.cancel_wake(MODELS_REVEAL_WAKE_KEY); }
+}
+fn cancel_reveal_wake(reveal: &Reveal, tx: &mut Tx) {
+    if is_reveal_armed(reveal) { tx.cancel_wake(MODELS_REVEAL_WAKE_KEY); }
+}
+
 /// Switches to Settings › Models, clears its filter, expands the path to `provider`, and scrolls
 /// and focuses its section header (`models.tsx:124-198, 269-285`).
 pub(super) fn open_for_provider(s: &mut dyn SettingsHost, provider: &str, tx: &mut Tx) {
     s.settings_pages_mut().search = rune::TextEdit::new("");
     super::open_page(s, super::Page::Models, tx);
-    let deadline_ms = s.now_ms() + REVEAL_TIMEOUT_MS;
-    let origin = server(s);
-    s.settings_pages_mut().models_reveal = Reveal::Waiting { provider: provider.to_owned(), server: origin, deadline_ms, expanded: false };
+    let (was_armed, deadline_ms, origin) = (is_reveal_armed(&s.settings_pages().models_reveal), s.now_ms() + REVEAL_TIMEOUT_MS, server(s));
+    s.settings_pages_mut().models_reveal = Reveal::Waiting { provider: provider.to_owned(), server: origin, deadline_ms, expanded: false, armed_clock: Cell::new(None) };
     poll(s, tx);
-    if !matches!(s.settings_pages().models_reveal, Reveal::Idle) {
-        tx.wake_after(Duration::ZERO);
-    }
+    if was_armed && !is_reveal_armed(&s.settings_pages().models_reveal) { tx.cancel_wake(MODELS_REVEAL_WAKE_KEY); }
+    if !matches!(s.settings_pages().models_reveal, Reveal::Idle) { tx.wake_after(Duration::ZERO); }
 }
 
 pub(crate) fn cancel_reveal(s: &mut dyn SettingsHost) {
-    s.settings_pages_mut().models_reveal = Reveal::Idle;
+    let cur = &s.settings_pages().models_reveal;
+    if matches!(cur, Reveal::Idle | Reveal::Cancelling) { return; }
+    let next = if is_reveal_armed(cur) { Reveal::Cancelling } else { Reveal::Idle };
+    s.settings_pages_mut().models_reveal = next;
 }
 
 pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
     let pages = s.settings_pages();
     let reveal_server = match &pages.models_reveal {
         Reveal::Idle => return false,
+        Reveal::Cancelling => { s.settings_pages_mut().models_reveal = Reveal::Idle; tx.cancel_wake(MODELS_REVEAL_WAKE_KEY); return false; }
         Reveal::Waiting { server: reveal_server, .. } | Reveal::Scroll { server: reveal_server, .. } => reveal_server,
     };
     if !s.settings_open() || pages.page != super::Page::Models || server(s) != *reveal_server {
+        cancel_reveal_wake(&pages.models_reveal, tx);
         s.settings_pages_mut().models_reveal = Reveal::Idle;
         return false;
     }
-    if let Reveal::Waiting { provider, deadline_ms, .. } = &pages.models_reveal {
-        let deadline_ms = *deadline_ms;
-        let now_ms = s.now_ms();
+    if let Reveal::Waiting { provider, deadline_ms, armed_clock, .. } = &pages.models_reveal {
+        let (deadline_ms, now_ms) = (*deadline_ms, s.now_ms());
         // Typing a search filter cancels the reveal so it never fights the user (`machine.ts:98`).
         if !pages.search.text.trim().is_empty() || now_ms >= deadline_ms {
+            cancel_reveal_wake(&pages.models_reveal, tx);
             s.settings_pages_mut().models_reveal = Reveal::Idle;
             return false;
         }
         if !s.models().iter().any(|m| m.provider() == provider.as_str()) {
-            tx.wake_after(Duration::from_millis(deadline_ms.saturating_sub(now_ms).max(1) as u64));
+            arm_reveal_wake(armed_clock, now_ms, deadline_ms, tx);
             return false;
         }
     }
     let state = std::mem::take(&mut s.settings_pages_mut().models_reveal);
+    cancel_reveal_wake(&state, tx);
     match state {
-        Reveal::Idle => false,
+        Reveal::Idle | Reveal::Cancelling => false,
         Reveal::Waiting { provider, server: reveal_server, expanded, .. } => {
             if !expanded {
                 let has_paid = s.models().iter().any(|m| m.provider() == provider && !m.free());
@@ -660,7 +683,7 @@ fn build_console_provider_card<H: SettingsHost + PopupHost + 'static>(
 #[inline(never)]
 fn provider_visibility_menu<H: SettingsHost + PopupHost + 'static>(p: &Pal, anchor: String, provider: &str, free: bool, menu_open: bool) -> El {
     let (provider_for_menu, anchor_click) = (provider.to_owned(), anchor.clone());
-    crate::dots_menu_button::<H>(p, anchor, 24.0, menu_open, move |s: &mut H, tx: &mut Tx| {
+    popup::dots_menu_button::<H>(p, anchor, t!("common.moreOptions"), 24.0, menu_open, move |s: &mut H, tx: &mut Tx| {
         let pid = provider_for_menu.clone();
         popup::open(s, build_provider_visibility_menu(), anchor_click.clone(), tx, move |s: &mut H, picked, tx| {
             apply_provider_visibility_pick(s, &pid, free, picked, tx);

@@ -4,6 +4,8 @@
 include!("../desktop/delay_loaded.rs");
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../desktop/delay_loaded.rs");
     if std::env::var_os("CARGO_CFG_TARGET_OS").is_none_or(|os| os != "windows") {
         return;
     }
@@ -15,6 +17,11 @@ fn main() {
     // version information is the same in every build (apps/desktop-thin/build.rs).
     for name in ["OPENCODE_RUNE_BUILD_CHANNEL", "OPENCODE_RUNE_WINDOW_TITLE", "OPENCODE_RUNE_VERSION"] {
         println!("cargo:rerun-if-env-changed={name}");
+    }
+    // `win_install::resources::embed_library` reads these on `gnu` targets.
+    if std::env::var_os("CARGO_CFG_TARGET_ENV").is_some_and(|v| v == "gnu") {
+        println!("cargo:rerun-if-env-changed=WINDRES");
+        println!("cargo:rerun-if-env-changed=CROSS_COMPILE");
     }
     #[allow(clippy::disallowed_methods)]
     let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());

@@ -100,7 +100,7 @@ impl SyncInputs {
     }
 }
 
-const SYNC_DEFER_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7275_6e65_6d63_7031);
+const SYNC_DEFER_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7275_6e65_6d63_7030);
 const SYNC_DEFER_DELAY_SECS: f64 = 0.016;
 const SYNC_DEFER_MAX_WAIT_SECS: f64 = 0.064;
 const SYNC_SESSIONS_DELAY_SECS: f64 = 0.500;

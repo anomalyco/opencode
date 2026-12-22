@@ -703,6 +703,8 @@ impl App {
         draft_document_of(self, k)
     }
     pub fn poll_restore(&mut self, now: bool) {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if now && !self.window.is_settings() { crate::queue::flush_pending_rewrite_undo(self); }
         let c = self.kernel.slots.untracked(&SIDE_PERSIST);
         c.clean_tick.set(None);
         let _ = c.step_scroll_defer(ScrollDeferEvent::Flush { has_tx: false }, None);

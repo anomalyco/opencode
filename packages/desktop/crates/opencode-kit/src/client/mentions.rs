@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::Server;
+use crate::async_task::BoxFuture;
 use crate::json::lenient::{
     KeyStr, StrictIgnored, StrictLenientString, lenient_arms, strict_drain_seq,
 };
@@ -104,18 +105,30 @@ impl Server {
     /// under the session's folder: `directory`, else the one `session` is in. Each goes once,
     /// and not when the prompt already attaches it.
     pub(crate) async fn with_mentions<'a>(&self, directory: Option<&str>, session: &str, prompt: &'a Prompt) -> Cow<'a, Prompt> {
-        let mentions = collect_mentions(prompt);
-        if mentions.is_empty() {
-            return Cow::Borrowed(prompt);
-        }
-        let Some(directory) = (match directory {
-            Some(d) => Some(d.to_owned()),
-            None => self.session_directory(session).await,
-        }) else {
-            return Cow::Borrowed(prompt);
-        };
-        let existing = self.existing(&directory, &mentions).await;
-        attach_mentions(prompt, &directory, &mentions, &existing)
+        self.with_mentions_boxed(directory, session, prompt).await
+    }
+
+    #[inline(never)]
+    fn with_mentions_boxed<'a, 'p: 'a>(
+        &'a self,
+        directory: Option<&'a str>,
+        session: &'a str,
+        prompt: &'p Prompt,
+    ) -> BoxFuture<'a, Cow<'p, Prompt>> {
+        Box::pin(async move {
+            let mentions = collect_mentions(prompt);
+            if mentions.is_empty() {
+                return Cow::Borrowed(prompt);
+            }
+            let Some(directory) = (match directory {
+                Some(d) => Some(d.to_owned()),
+                None => self.session_directory(session).await,
+            }) else {
+                return Cow::Borrowed(prompt);
+            };
+            let existing = self.existing(&directory, &mentions).await;
+            attach_mentions(prompt, &directory, &mentions, &existing)
+        })
     }
 
     /// The mentions found in their folder's listing, grouped by normalized `rel_dir` so N mentions
@@ -154,9 +167,17 @@ impl Server {
         found
     }
 
-    async fn matching_in_dir(&self, directory: &str, rel_dir: &str, items: &[(&String, &str)]) -> Vec<String> {
-        let res = crate::servers::fs::list_entries(self, directory, rel_dir).await;
-        filter_matching_mentions(res, items)
+    #[inline(never)]
+    fn matching_in_dir<'a>(
+        &'a self,
+        directory: &'a str,
+        rel_dir: &'a str,
+        items: &'a [(&'a String, &'a str)],
+    ) -> BoxFuture<'a, Vec<String>> {
+        Box::pin(async move {
+            let res = crate::servers::fs::list_entries(self, directory, rel_dir).await;
+            filter_matching_mentions(res, items)
+        })
     }
 
     /// The folder `session` runs in (`GET /api/session/:id`).

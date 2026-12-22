@@ -15,7 +15,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use opencode_ui::keymap::{Bind, Section, all, overrides, sequence};
 use rune::{Chord, KeyBindings, KeyPlatform, KeySequence, Keybind};
 
-use super::conflicts::bindings_equal;
 use crate::host::{CommandItem, SettingsHost};
 
 /// Monotonic per-`State` identifier so dropped-and-reallocated hosts at the same address (ABA)
@@ -135,6 +134,13 @@ pub(super) fn keybind_bindings(kb: &Keybind) -> KeyBindings {
     )
 }
 
+fn has_default_binding(c: &CommandItem) -> bool {
+    match c.keybind.as_ref() {
+        Some(kb) => !kb.chords().is_empty(),
+        None => c.chord.is_some(),
+    }
+}
+
 fn catalog_default_bindings(c: &CommandItem) -> KeyBindings {
     c.keybind
         .as_ref()
@@ -184,10 +190,17 @@ fn hash_catalog(catalog: &[CommandItem]) -> u64 {
             c.keybind.as_ref().map(Keybind::chords),
             c.has_keys,
             c.follows,
+            c.slash_only,
         )
             .hash(&mut h);
     }
     h.finish()
+}
+
+/// Whether two alternative binding lists have identical ordered key sequences on `platform`.
+pub(super) fn bindings_equal(a: &KeyBindings, b: &KeyBindings, platform: KeyPlatform) -> bool {
+    let (sa, sb) = (a.sequences(), b.sequences());
+    sa.len() == sb.len() && sa.iter().zip(sb).all(|(x, y)| x.same_keys(y, platform))
 }
 
 fn make_entry(
@@ -261,6 +274,9 @@ pub(crate) fn cached_entries(s: &dyn SettingsHost) -> CachedEntries {
         .collect();
     for c in catalog {
         if c.has_keys || seen.contains(c.id) {
+            continue;
+        }
+        if c.slash_only && !has_default_binding(&c) {
             continue;
         }
         let stored = overrides::bindings(c.id);

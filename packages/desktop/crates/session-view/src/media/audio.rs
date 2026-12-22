@@ -7,7 +7,7 @@
 use std::cell::Cell;
 
 use opencode_kit::path::basename;
-use rune::{El, Player, TextStyle, Tx, el, icon, row, text};
+use rune::{El, Player, TextStyle, Tx, WakeKey, el, icon, row, text};
 
 use super::{
     ClipFace, ClipKey, ClipSlots, PAUSE_ICON, PLAY_ICON, ReplyMediaLoad, format_clock,
@@ -21,6 +21,9 @@ use crate::style::UI_SMALL;
 const MAX_BAR_W: f32 = 576.0;
 const BAR_H: f32 = 36.0;
 const TIME_FONT: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0);
+/// Replaceable, cancellable per-window wake key (`b"aud_pll0"`, LSB `0`) for 4 Hz active
+/// audio-clip playback polls.
+const AUDIO_POLL_WAKE_KEY: WakeKey = WakeKey::new(0x6175_645f_706c_6c30);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Presentation {
@@ -52,6 +55,7 @@ impl AudioClip {
 #[derive(Default)]
 pub(crate) struct AudioClips {
     slots: ClipSlots<AudioClip>,
+    poll_wake_armed: Cell<bool>,
 }
 
 impl AudioClips {
@@ -73,16 +77,32 @@ impl AudioClips {
     }
 
     pub(crate) fn has_active_work(&self) -> bool {
-        self.slots.any_active(|c| c.player.is_playing())
+        self.poll_wake_armed.get() || self.slots.any_active(|c| c.player.is_playing())
     }
 
     pub(crate) fn poll(&self, active: Option<&str>, tx: &mut Tx) -> bool {
-        self.slots.poll_slots(active, |c| &c.player, |is_active, c| {
+        let mut any_playing = false;
+        let changed = self.slots.poll_slots(active, |c| &c.player, |is_active, c| {
             if is_active && c.player.is_playing() {
-                tx.wake_at(tx.clock() + 0.25);
+                any_playing = true;
             }
             c.presentation_changed()
-        })
+        });
+        match any_playing.then(|| tx.clock() + 0.25).filter(|d| d.is_finite()) {
+            Some(due) => {
+                self.poll_wake_armed.set(true);
+                tx.wake_at_key(AUDIO_POLL_WAKE_KEY, due);
+            }
+            None if self.poll_wake_armed.replace(false) => tx.cancel_wake(AUDIO_POLL_WAKE_KEY),
+            None => {}
+        }
+        changed
+    }
+
+    fn cancel_wake_if_idle(&self, tx: &mut Tx) {
+        if !self.slots.any_active(|c| c.player.is_playing()) && self.poll_wake_armed.replace(false) {
+            tx.cancel_wake(AUDIO_POLL_WAKE_KEY);
+        }
     }
 
     #[inline(never)]
@@ -144,6 +164,7 @@ mod ops {
         fn wire_toggle(&self, btn: El, clip: Rc<AudioClip>) -> El;
         fn wire_load(&self, btn: El, key: ClipKey, path: String, folder: Option<String>, lookup: bool) -> El;
         fn invalidate_audio(&mut self);
+        fn cancel_idle_audio_wake(&self, tx: &mut Tx);
         fn begin_loading(&mut self, key: ClipKey, path: String) -> Option<u64>;
         fn load_reply_media(&mut self, key: &ClipKey, token: u64, path: &str, folder: Option<&str>, lookup: bool, tx: &mut Tx) -> ReplyMediaLoad;
         fn finish_loading(&mut self, key: &ClipKey, token: u64, path: String, source: Option<String>);
@@ -168,6 +189,9 @@ mod ops {
             btn.on_press(move |s: &mut S, tx: &mut Tx| on_load(s, &key, &path, folder.as_deref(), lookup, tx))
         }
         fn invalidate_audio(&mut self) { <S as TimelineHost>::media_store_mut(self).audio.slots.invalidate(); }
+        fn cancel_idle_audio_wake(&self, tx: &mut Tx) {
+            <S as TimelineHost>::media_store(self).audio.cancel_wake_if_idle(tx);
+        }
         fn begin_loading(&mut self, key: ClipKey, path: String) -> Option<u64> {
             <S as TimelineHost>::media_store_mut(self).audio.slots.begin_loading(key, path)
         }
@@ -185,6 +209,9 @@ fn on_toggle(s: &mut dyn ops::AudioOps, clip: &AudioClip, tx: &mut Tx) {
     toggle_player(&clip.player);
     if clip.presentation_changed() {
         s.invalidate_audio();
+    }
+    if !clip.player.is_playing() {
+        s.cancel_idle_audio_wake(tx);
     }
     tx.instant();
 }

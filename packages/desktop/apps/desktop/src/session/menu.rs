@@ -35,7 +35,7 @@ use session_view::palette::Pal;
 use crate::App;
 use crate::keymap::Bind;
 
-pub use split::facades::{copy, generate_title, preferences, rename_dialog, unread, view};
+pub use split::facades::{copy, export, generate_title, preferences, rename_dialog, unread, view};
 
 /// Ensures manual unread marks and per-session preferences are hydrated from the boot packet or
 /// full storage without constructing `<App as SessionMenuHost>`.
@@ -525,6 +525,26 @@ impl Feature<App> for SessionMenuFeature {
             .section("session")
             .when(|s| s.open_root_session().is_some_and(|id| !s.exporting(crate::servers::runtime::active(s), &id))),
         );
+        builder.add_command(
+            CommandEntry::<App>::from_key(
+                "session.exportMarkdown",
+                opencode_i18n::key!("rune.command.session.exportMarkdown"),
+                crate::commands::order::EXPORT_MARKDOWN,
+                |s, tx| {
+                    let Some(id) = s.open_root_session() else { return };
+                    split::export_session_as(
+                        s,
+                        &crate::servers::runtime::current(),
+                        &id,
+                        split::ExportFormat::Markdown,
+                        Some(tx),
+                    );
+                },
+            )
+            .describe(opencode_i18n::key!("rune.command.session.exportMarkdown.description"))
+            .section("session")
+            .when(|s| s.open_root_session().is_some_and(|id| !s.exporting(crate::servers::runtime::active(s), &id))),
+        );
         // `/cd <path>` mirrors the TUI's: the server resolves `~` and relative paths against the
         // session's directory, moving it to any folder, another project's too
         // (`use-session-commands.tsx:337-353`). Hidden from the palette, which can't supply its
@@ -534,7 +554,7 @@ impl Feature<App> for SessionMenuFeature {
                 "session.cd",
                 opencode_i18n::key!("command.session.cd"),
                 crate::commands::order::SESSION_CD,
-                |_, _| {},
+                |s, tx| change_directory(s, "", tx),
             )
             .describe(opencode_i18n::key!("command.session.cd.description"))
             .slash("cd")

@@ -255,6 +255,22 @@ pub mod copy {
     }
 }
 
+/// Split-safe facade for `opencode_feature_session_menu::export`: the two-item submenu is built
+/// locally so the export implementation (Markdown rendering and export I/O) stays behind the
+/// `session_menu` split chunk on split `wasm32`.
+pub mod export {
+    use opencode_feature_session_menu::Line;
+    use opencode_ui::popup::{self, Menu};
+
+    pub fn submenu(enabled: bool) -> Line {
+        let sub = Menu::new(opencode_i18n::t!("common.export"))
+            .min_width(164.0)
+            .item(popup::Item::new("export:json", opencode_i18n::t!("rune.session.exportJson")).enabled(enabled))
+            .item(popup::Item::new("export:markdown", opencode_i18n::t!("rune.session.exportMarkdown")).enabled(enabled));
+        Line::Sub { id: "export-menu".into(), title: opencode_i18n::t!("common.export").into(), enabled, menu: sub }
+    }
+}
+
 /// Split-safe facade for `opencode_feature_session_menu::generate_title`.
 pub mod generate_title {
     use opencode_kit::servers::ServerKey;

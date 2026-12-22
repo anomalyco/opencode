@@ -53,6 +53,8 @@ pub(super) struct SubagentsModule {
     pub(super) shells_poll: fn(&mut App, &mut Tx) -> PollChange,
     pub(super) shells_sync_capsule: fn(&App, Option<&str>) -> bool,
     pub(super) jobs_list_all: fn(&mut App),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(super) jobs_seed_all: fn(&mut App, &Value),
     pub(super) jobs_list: fn(&mut App, &str),
     pub(super) jobs_reset: fn(&mut App),
     pub(super) jobs_event: fn(&mut App, &str, &Value) -> bool,
@@ -115,6 +117,8 @@ fn build_module() -> SubagentsModule {
         shells_poll: |s, tx| shells::poll(s, tx),
         shells_sync_capsule: |s, active| shells::sync_capsule(s, active),
         jobs_list_all: |s| jobs::list_all(s),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        jobs_seed_all: |s, value| jobs::seed_all(s, opencode_kit::model::parse_jobs(value)),
         jobs_list: |s, sid| jobs::list(s, sid),
         jobs_reset: |s| jobs::reset(s),
         jobs_event: |s, ty, data| jobs::event(s, ty, data),
@@ -217,8 +221,9 @@ pub(super) mod lazy {
     use session_view::style::{UI, activity_ring_sized, activity_ring_static};
 
     use super::sync::{
-        self, PendingSync, ServerSync, apply_mark, apply_sync, prepare_mark_event,
-        prepare_note_messages, prepare_note_transcript, prepare_reset_marks, prepare_sync,
+        self, PendingSync, ProbeReply, ProbeRequest, ServerSync, SyncOutcome, apply_mark,
+        apply_probe, apply_sync, matches_probe, prepare_mark_event, prepare_note_messages,
+        prepare_note_transcript, prepare_reset_marks, prepare_sync, spawn_probe,
     };
     use super::{SUBAGENTS_SPLIT, SubagentsModule, SubagentsSplit, dismiss, dismiss_scrim, ready_module};
     use crate::palette::kit;
@@ -414,16 +419,37 @@ pub(super) mod lazy {
         }
     }
 
+    fn sync_action(st: &mut SubagentsSplit, out: &SyncOutcome, now: f64) -> Option<bool> {
+        if out.distinct_activity { st.lazy.activity_seq = st.lazy.activity_seq.wrapping_add(1); }
+        if out.wants_load && st.phase == LoadPhase::Idle && st.slot.is_idle() { Some(false) }
+        else if out.distinct_activity && consume_background_retry(st, now) { Some(true) }
+        else { None }
+    }
+
     pub(in super::super) fn sync(s: &mut App, op: SyncOp<'_>) {
         let Some(input) = prepare_sync(s, &op) else { return };
         let now = *s.clock;
-        let (pill_changed, action) = {
+        let (pill_changed, action, probe) = {
             let st = s.kernel.slots.get_or_default_mut_untracked(&SUBAGENTS_SPLIT);
             let stale = is_slot_stale(st);
-            let out = apply_sync(&mut st.lazy.pending_sync, stale, input, op);
-            if out.distinct_activity { st.lazy.activity_seq = st.lazy.activity_seq.wrapping_add(1); }
-            let action = if out.wants_load && st.phase == LoadPhase::Idle && st.slot.is_idle() { Some(false) }
-                else if out.distinct_activity && consume_background_retry(st, now) { Some(true) } else { None };
+            let defer_lists = !stale && st.phase == LoadPhase::Idle && st.slot.is_idle() && st.slot.value().is_none();
+            let out = apply_sync(&mut st.lazy.pending_sync, stale, defer_lists, input, op);
+            let action = sync_action(st, &out, now);
+            (out.pill_changed, action, out.probe)
+        };
+        if pill_changed { touch_shells(s); }
+        if let Some(req) = probe { spawn_probe(s, req); }
+        if let Some(allow_retry) = action { request_load(s, allow_retry, false, None); }
+    }
+
+    pub(super) fn finish_probe(s: &mut App, req: ProbeRequest, reply: ProbeReply) {
+        if ready_module(s).is_some() || !matches_probe(s, &req) { return; }
+        let now = *s.clock;
+        let (pill_changed, action) = {
+            let Some(st) = s.kernel.slots.try_get_mut_untracked(&SUBAGENTS_SPLIT) else { return };
+            let stale = is_slot_stale(st);
+            let out = apply_probe(&mut st.lazy.pending_sync, stale, req, reply);
+            let action = sync_action(st, &out, now);
             (out.pill_changed, action)
         };
         if pill_changed { touch_shells(s); }

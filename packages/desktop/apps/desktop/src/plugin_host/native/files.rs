@@ -644,6 +644,7 @@ pub fn version(app: &App, session: &str) -> u64 {
 pub(crate) fn version_impl(app: &App, session: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     let files = app.kernel.slots.get(&crate::files::FILES);
+    files.filter.hash(&mut h);
     if let Some(w) = files.sessions.get(session) {
         hash_tree_header(w, &mut h);
         hash_path_map(&w.docs, |path, d, eh| {

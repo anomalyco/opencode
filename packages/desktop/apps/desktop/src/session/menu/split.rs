@@ -49,6 +49,14 @@ use crate::tabs::Tab;
 /// Per-window split slot and deferred open state (`0` new `App` fields).
 pub(super) static SESSION_MENU_SPLIT: Slot<SessionMenuSplit> = Slot::new_untracked_mut();
 
+/// Export format carried across deferred split dispatch without pulling the export module into
+/// the unloaded main chunk.
+#[derive(Clone, Copy)]
+pub(super) enum ExportFormat {
+    Json,
+    Markdown,
+}
+
 /// `Copy` vtable of plain function pointers returned across `#[rune::split("session_menu")]`.
 #[derive(Clone, Copy)]
 pub(super) struct SessionMenuModule {
@@ -71,7 +79,7 @@ pub(super) struct SessionMenuModule {
     close_rename_dialog: fn(&mut App, &mut Tx),
     ask_delete_on: fn(&mut App, &ServerKey, &str),
     cancel_delete: fn(&mut App, &mut Tx),
-    export_session_on: fn(&mut App, &ServerKey, &str),
+    export_session: fn(&mut App, &ServerKey, &str, ExportFormat),
     regenerate_title: fn(&mut App, &ServerKey, &str),
     set_title: fn(&mut App, &str, &str),
     poll_rename: fn(&mut App, f64, &mut Tx) -> bool,
@@ -144,7 +152,17 @@ fn build_module() -> SessionMenuModule {
         close_rename_dialog: |s, tx| opencode_feature_session_menu::close_rename_dialog(s, tx),
         ask_delete_on: |s, server, id| opencode_feature_session_menu::ask_delete_on(s, server, id),
         cancel_delete: |s, tx| opencode_feature_session_menu::cancel_delete(s, tx),
-        export_session_on: |s, server, id| opencode_feature_session_menu::export_session_on(s, server, id),
+        export_session: |s, server, id, format| {
+            opencode_feature_session_menu::export::export_session_as(
+                s,
+                server,
+                id,
+                match format {
+                    ExportFormat::Json => opencode_feature_session_menu::export::ExportFormat::Json,
+                    ExportFormat::Markdown => opencode_feature_session_menu::export::ExportFormat::Markdown,
+                },
+            )
+        },
         regenerate_title: |s, server, id| generate_title::regenerate(s, server, id),
         set_title: |s, id, words| generate_title::set_title(s, id, words),
         poll_rename: |s, now, tx| opencode_feature_session_menu::poll_rename(s, now, tx),
@@ -276,7 +294,8 @@ pub(super) fn run(s: &mut App, t: &Target, id: &str, tx: &mut Tx) {
             "delete" => lazy::request_delete_modal(s, &t.server, &t.id, Some(tx)),
             "rename" => lazy::request_begin_rename(s, t.clone(), Some(tx)),
             "regenerate-title" => lazy::request_regenerate_title(s, &t.server, &t.id, Some(tx)),
-            "export" => lazy::request_export(s, &t.server, &t.id, Some(tx)),
+            "export:json" => lazy::request_export(s, &t.server, &t.id, ExportFormat::Json, Some(tx)),
+            "export:markdown" => lazy::request_export(s, &t.server, &t.id, ExportFormat::Markdown, Some(tx)),
             _ => lazy::request_run(s, t.clone(), id, tx),
         }
     }
@@ -356,11 +375,21 @@ pub(super) fn cancel_delete(s: &mut App, tx: &mut Tx) {
 }
 
 pub(super) fn export_session_on(s: &mut App, server: &ServerKey, id: &str, tx: Option<&mut Tx>) {
+    export_session_as(s, server, id, ExportFormat::Json, tx);
+}
+
+pub(super) fn export_session_as(
+    s: &mut App,
+    server: &ServerKey,
+    id: &str,
+    format: ExportFormat,
+    tx: Option<&mut Tx>,
+) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    { let _unused = tx; (eager_module().export_session_on)(s, server, id); }
+    { let _unused = tx; (eager_module().export_session)(s, server, id, format); }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { (m.export_session_on)(s, server, id); }
-    else { lazy::request_export(s, server, id, tx); }
+    if let Some(m) = ready_module(s) { (m.export_session)(s, server, id, format); }
+    else { lazy::request_export(s, server, id, format, tx); }
 }
 
 pub(super) fn regenerate_title(s: &mut App, server: &ServerKey, id: &str) {

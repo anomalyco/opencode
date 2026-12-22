@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.22: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.23: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -9364,6 +9364,11 @@ interface VideoState {
     loop: boolean;
     /** Current audio gain in `[0, 1]`. */
     volume: number;
+    /**
+     * Playback speed multiplier, including while paused.
+     * @since 1.23
+     */
+    rate: number;
     /** Current playback position in seconds. */
     time: number;
     /** Total duration in seconds, or 0 until known. */
@@ -9374,6 +9379,16 @@ interface VideoState {
     height: number;
     /** Failure message when `status` is `failed`. */
     error?: string;
+}
+
+/** A snapshot of the current clip from `Audio.Position`. */
+interface AudioPosition {
+    /** Playback position in seconds. */
+    time: number;
+    /** Clip length in seconds, or 0 until known. */
+    duration: number;
+    /** Playback speed multiplier, including while paused. */
+    rate: number;
 }
 
 /** Options for `Audio.SpeakAsync`. */
@@ -13343,6 +13358,11 @@ interface VideoService {
      */
     Seek(video: VideoId, seconds: number): void;
     /**
+     * Sets playback speed for this video (1 is normal), including while loading.
+     * @since 1.23
+     */
+    SetRate(video: VideoId, rate: number): void;
+    /**
      * Mutes or unmutes audio.
      * @since 1.14
      */
@@ -13421,6 +13441,21 @@ interface AudioService {
      * @since 1.22
      */
     SetVolume(volume: number): void;
+    /**
+     * Reads this plugin's active or paused clip on macOS and Windows. Returns nothing while preparing the player or when unavailable. Does not subscribe to updates.
+     * @since 1.23
+     */
+    Position(): AudioPosition | null;
+    /**
+     * Moves to a position in seconds without changing play or pause. No effect when `Audio.Position` is unavailable.
+     * @since 1.23
+     */
+    Seek(seconds: number): void;
+    /**
+     * Sets playback speed for the current clip (1 is normal). No effect when `Audio.Position` is unavailable.
+     * @since 1.23
+     */
+    SetRate(rate: number): void;
     /**
      * Lists available microphone input devices (empty on web builds). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
      * @since 1.15

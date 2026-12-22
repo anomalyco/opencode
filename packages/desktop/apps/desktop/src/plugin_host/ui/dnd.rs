@@ -2,7 +2,11 @@
 //! explicit `DragState` state machine in a registered `opencode_kernel::Slot` and a `PLUGIN_TOP`
 //! drop-indicator / live-offset ghost overlay.
 
+// `deny` instead of `forbid`: `split` uses `#[rune::split]` which expands `#[allow(unsafe_code)]`.
+#![deny(unsafe_code)]
+
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
@@ -15,8 +19,11 @@ use crate::plugin_host::cx;
 
 mod ghost;
 mod machine;
+mod split;
 
-pub(in crate::plugin_host) use ghost::overlay as overlay_impl;
+pub(in crate::plugin_host) fn overlay_impl(app: &App, p: &crate::palette::Pal) -> Vec<rune::El> {
+    split::overlay(app, p)
+}
 
 pub(crate) fn overlay(app: &App, p: &crate::palette::Pal) -> Vec<rune::El> {
     crate::plugin_host::runtime::engine::ready(app).map_or_else(Vec::new, |e| (e.dnd_overlay)(app, p))
@@ -25,6 +32,13 @@ use machine::{DragDropEffect, DragEffect, DragEvent, DragOverEffect, DragState, 
 
 const GHOST_OFFSET_X: f32 = 12.0;
 const GHOST_OFFSET_Y: f32 = 10.0;
+const PRUNE_SET_THRESHOLD: usize = 8;
+
+#[derive(Clone)]
+struct DragItem { plugin: Rc<str>, group: String, data: String, label: Option<String>, on_start: Option<Press>, on_end: Option<Press> }
+
+#[derive(Clone, Copy)]
+struct DragInput { phase: Phase, pointer: [f32; 2], cancelled: bool }
 
 /// Marker attached via `El::data` to enabled `ui.dropZone` nodes so native Rune picking resolves
 /// only live, ancestor-clipped, non-inert, modal-allowed drop zones in paint order.
@@ -79,9 +93,18 @@ impl DndSurfaceGuard {
             return;
         }
         let kept = seen.map(|(_, _, keys)| keys).unwrap_or_default();
-        app.kernel.slots.untracked(&DRAG).zones.borrow_mut().retain(|k, z| {
-            !(z.plugin == *plugin && z.surface == surface && !kept.iter().any(|x| x == k))
-        });
+        let rt = app.kernel.slots.untracked(&DRAG);
+        if rt.zones.borrow().is_empty() {
+            return;
+        }
+        let mut zones = rt.zones.borrow_mut();
+        if kept.len() > PRUNE_SET_THRESHOLD && zones.len() > PRUNE_SET_THRESHOLD {
+            // Drop-zone keys include plugin-supplied strings; keep default SipHash `HashSet`.
+            let kept_set: HashSet<&str> = kept.iter().map(String::as_str).collect();
+            zones.retain(|k, z| !(z.plugin == *plugin && z.surface == surface && !kept_set.contains(k.as_str())));
+        } else {
+            zones.retain(|k, z| !(z.plugin == *plugin && z.surface == surface && !kept.iter().any(|x| x == k)));
+        }
     }
 }
 
@@ -296,6 +319,51 @@ fn pick_drop_zone(
     );
 }
 
+fn handle_drag_impl(app: &mut App, item: &DragItem, input: DragInput, tx: &mut Tx) {
+    let pointer = input.pointer;
+    match input.phase {
+        Phase::Down => {
+            let effects = {
+                let rt = app.kernel.slots.untracked(&DRAG);
+                *rt.active_end.borrow_mut() = item.on_end.clone();
+                let (plugin, group, data, label) = (item.plugin.clone(), item.group.clone(), item.data.clone(), item.label.clone());
+                step(&mut rt.state.borrow_mut(), DragEvent::Press { plugin, group, data, label, pointer })
+            };
+            finish_step(app, effects, false, item.on_start.as_ref(), item.on_end.as_ref(), tx);
+        }
+        Phase::Move => {
+            let (wants_hit, has_zones) = {
+                let rt = app.kernel.slots.untracked(&DRAG);
+                (rt.state.borrow().wants_hit_test(pointer), !rt.zones.borrow().is_empty())
+            };
+            if !wants_hit {
+                tx.live_only();
+            } else if !has_zones {
+                apply_move(app, pointer, None, item.on_start.as_ref(), item.on_end.as_ref(), tx);
+            } else {
+                let (on_start, on_end) = (item.on_start.clone(), item.on_end.clone());
+                pick_drop_zone(tx, pointer, item.plugin.clone(), item.group.clone(), move |app, hit, tx| {
+                    apply_move(app, pointer, hit, on_start.as_ref(), on_end.as_ref(), tx);
+                });
+            }
+        }
+        Phase::Up => {
+            let revalidate = !input.cancelled && {
+                let rt = app.kernel.slots.untracked(&DRAG);
+                rt.state.borrow().is_dragging() && !rt.zones.borrow().is_empty()
+            };
+            if !revalidate {
+                apply_release(app, input.cancelled, None, item.on_end.as_ref(), tx);
+            } else {
+                let on_end = item.on_end.clone();
+                pick_drop_zone(tx, pointer, item.plugin.clone(), item.group.clone(), move |app, hit, tx| {
+                    apply_release(app, false, hit, on_end.as_ref(), tx);
+                });
+            }
+        }
+    }
+}
+
 /// `ui.dragItem({ key, group, data, label?, disabled?, onDragStart?, onDragEnd? }, children)`.
 pub(crate) fn drag_item(a: &mut NodeArgs) -> Result<El, String> {
     let group = a.string("group").unwrap_or_default().to_owned();
@@ -314,50 +382,10 @@ pub(crate) fn drag_item(a: &mut NodeArgs) -> Result<El, String> {
     if disabled || group.is_empty() {
         return Ok(out);
     }
+    let item = DragItem { plugin, group, data, label, on_start, on_end };
     out = out.on_drag(move |app: &mut App, d: &mut Drag, tx: &mut Tx| {
-        let pointer = d.window_point();
-        match d.phase {
-            Phase::Down => {
-                let effects = {
-                    let rt = app.kernel.slots.untracked(&DRAG);
-                    *rt.active_end.borrow_mut() = on_end.clone();
-                    let (plugin, group, data, label) = (plugin.clone(), group.clone(), data.clone(), label.clone());
-                    step(&mut rt.state.borrow_mut(), DragEvent::Press { plugin, group, data, label, pointer })
-                };
-                finish_step(app, effects, false, on_start.as_ref(), on_end.as_ref(), tx);
-            }
-            Phase::Move => {
-                let (wants_hit, has_zones) = {
-                    let rt = app.kernel.slots.untracked(&DRAG);
-                    (rt.state.borrow().wants_hit_test(pointer), !rt.zones.borrow().is_empty())
-                };
-                if !wants_hit {
-                    tx.live_only();
-                } else if !has_zones {
-                    apply_move(app, pointer, None, on_start.as_ref(), on_end.as_ref(), tx);
-                } else {
-                    let (on_start, on_end) = (on_start.clone(), on_end.clone());
-                    pick_drop_zone(tx, pointer, plugin.clone(), group.clone(), move |app, hit, tx| {
-                        apply_move(app, pointer, hit, on_start.as_ref(), on_end.as_ref(), tx);
-                    });
-                }
-            }
-            Phase::Up => {
-                let cancelled = d.cancelled();
-                let revalidate = !cancelled && {
-                    let rt = app.kernel.slots.untracked(&DRAG);
-                    rt.state.borrow().is_dragging() && !rt.zones.borrow().is_empty()
-                };
-                if !revalidate {
-                    apply_release(app, cancelled, None, on_end.as_ref(), tx);
-                } else {
-                    let on_end = on_end.clone();
-                    pick_drop_zone(tx, pointer, plugin.clone(), group.clone(), move |app, hit, tx| {
-                        apply_release(app, false, hit, on_end.as_ref(), tx);
-                    });
-                }
-            }
-        }
+        let cancelled = matches!(d.phase, Phase::Up) && d.cancelled();
+        split::on_drag(app, &item, DragInput { phase: d.phase, pointer: d.window_point(), cancelled }, tx);
     });
     Ok(out)
 }
@@ -423,9 +451,10 @@ pub(crate) fn on_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub(in crate::plugin_host) fn on_key_impl(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.key != Key::Escape {
-        return false;
-    }
+    ev.key == Key::Escape && split::on_key(app, tx)
+}
+
+fn on_key_drag_impl(app: &mut App, tx: &mut Tx) -> bool {
     let (was_dragging, effects) = {
         let rt = app.kernel.slots.untracked(&DRAG);
         let mut state = rt.state.borrow_mut();
@@ -452,9 +481,17 @@ pub(in crate::plugin_host) fn on_key_impl(app: &mut App, ev: &KeyEvent, tx: &mut
 
 /// Cleans up drag state and drop zones owned by `plugin` on stop or hot-reload.
 pub(crate) fn clear_plugin(app: &mut App, plugin: &str) {
+    let rt = app.kernel.slots.untracked(&DRAG);
+    let has_zones = !rt.zones.borrow().is_empty();
+    if has_zones {
+        rt.zones.borrow_mut().retain(|_, z| z.plugin.as_ref() != plugin);
+    }
+    split::clear_plugin(app, plugin);
+}
+
+fn clear_plugin_drag_impl(app: &mut App, plugin: &str) {
     let was_dragging = {
         let rt = app.kernel.slots.untracked(&DRAG);
-        rt.zones.borrow_mut().retain(|_, z| z.plugin.as_ref() != plugin);
         let mut state = rt.state.borrow_mut();
         if state.plugin() == Some(plugin) {
             let dragging = state.is_dragging();

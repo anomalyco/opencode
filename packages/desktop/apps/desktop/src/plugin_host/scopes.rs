@@ -701,13 +701,8 @@ pub(in crate::plugin_host) fn session_composer_pills_semantic_hash(
                 any_shown = true;
                 let open = matches!(
                     &plugins.overlay,
-                    Overlay::PillMenu { plugin: pl_id, id: pill_id, anchor: a, .. }
-                        if *pl_id == pl.half.id
-                            && *pill_id == cp_id
-                            && a.strip_prefix("plugin-pill-")
-                                .and_then(|rest| rest.strip_prefix(session))
-                                .and_then(|rest| rest.strip_prefix('-'))
-                                == Some(key)
+                    Overlay::PillMenu { plugin: pl_id, id: pill_id, scope, .. }
+                        if *pl_id == pl.half.id && *pill_id == cp_id && scope.as_str() == session
                 );
                 (
                     (i, pl.half.id.as_ref(), key, cp_id.as_str(), vm, has_menu, has_run, open),
