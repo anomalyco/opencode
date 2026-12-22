@@ -421,7 +421,12 @@ impl AppearanceHost for App {
             return;
         }
         let (was_screen_reader, ring) = match origin {
-            BackgroundFocusOrigin::Hint => (false, tx.by_keys() || tx.focus_visible()),
+            // A screen reader on the hint keeps its place in the timeline, not the session-entry
+            // heading (anomalyco/opencode#75148).
+            BackgroundFocusOrigin::Hint => (
+                crate::speech::system_screen_reader_active(self, tx),
+                tx.by_keys() || tx.focus_visible(),
+            ),
             BackgroundFocusOrigin::Timeline { was_screen_reader, ring } => {
                 (was_screen_reader || crate::speech::system_screen_reader_active(self, tx), ring)
             }
