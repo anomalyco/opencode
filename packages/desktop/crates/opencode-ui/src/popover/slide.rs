@@ -28,6 +28,9 @@ fn clear_shown_on_rest() {
     let dropped = SHOWN
         .try_with(|cell| {
             let mut slot = cell.try_borrow_mut().ok()?;
+            if !slot.0.is_empty() {
+                slot.1 = slot.1.wrapping_add(1);
+            }
             (slot.0.capacity() > 0).then(|| std::mem::take(&mut slot.0))
         })
         .ok()
