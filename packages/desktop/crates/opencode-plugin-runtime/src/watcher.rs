@@ -680,7 +680,15 @@ mod native {
                 }
                 if let Some(rel) = relative_slash(&root_cb, &resolved) { accepted.push(rel); }
             }
-            if accepted.is_empty() || !phase_cb.lock().is_ok_and(|p| *p == WatchPhase::Watching) { return; }
+            if accepted.is_empty() { return; }
+            {
+                let Ok(mut ph) = phase_cb.lock() else { return };
+                accepted.retain_mut(|rel| match step(&mut ph, WatchEvent::FsChanged(std::mem::take(rel))) {
+                    Some(WatchEffect::EmitChanged(out)) => { *rel = out; true }
+                    Some(WatchEffect::StopWatcher) | None => false,
+                });
+            }
+            if accepted.is_empty() { return; }
             let mut pushed = false;
             if let Ok(mut q) = inbox.lock() {
                 for rel in accepted { pushed |= q.push_dedup(id, rel); }
