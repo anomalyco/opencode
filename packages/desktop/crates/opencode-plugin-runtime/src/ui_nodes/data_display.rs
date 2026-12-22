@@ -52,14 +52,14 @@ pub(super) fn badge_widget(k: &rune_kit::Kit, label: &str) -> El {
 pub(super) fn badge(a: &mut NodeArgs) -> Result<El, String> {
     let pal = p(a);
     let k = kit(&pal);
-    let label = a.string("text").unwrap_or_default().to_owned();
+    let label = a.string("text").unwrap_or_default();
     let variant_raw = a.string("variant");
     let icon_name = a.string("icon").filter(|s| !s.is_empty());
     let mono = a.flag("mono");
     let standard = a.flag("standard");
     let high_contrast = a.flag("highContrast");
     if variant_raw.is_none() && icon_name.is_none() && !mono && !standard && !high_contrast {
-        return Ok(badge_widget(&k, &label));
+        return Ok(badge_widget(&k, label));
     }
     let variant = match variant_raw {
         Some("accent") => BadgeVariant::Accent,
@@ -69,7 +69,7 @@ pub(super) fn badge(a: &mut NodeArgs) -> Result<El, String> {
         Some("success") => BadgeVariant::Success,
         _ => BadgeVariant::Neutral,
     };
-    let mut b = Badge::new(label).variant(variant).truncate();
+    let mut b = Badge::new(label.to_owned()).variant(variant).truncate();
     if mono {
         b = b.mono();
     }

@@ -21,11 +21,12 @@ fn control_size(raw: Option<&str>) -> ControlSize {
 
 pub(super) fn segmented(a: &mut NodeArgs) -> Result<El, String> {
     let pal = p(a);
-    let value = a.string("value").unwrap_or_default().to_owned();
+    let value = a.string("value").unwrap_or_default();
     let show_labels = a.flag("showLabels");
     let Some(Data::List(items)) = a.data("items") else {
         return Err("ui.segmented needs items".into());
     };
+    let on_change = a.press_later("onChange");
     let mut track = row()
         .h(28.0)
         .center_y()
@@ -33,10 +34,10 @@ pub(super) fn segmented(a: &mut NodeArgs) -> Result<El, String> {
         .fill(pal.layer1)
         .box_shadow(Pal::ring_out(pal.border));
     for item in items.into_iter().take(MAX_TAB_ITEMS) {
-        let id = item.get("id").as_str().unwrap_or_default().to_owned();
-        let help = item.get("label").as_str().unwrap_or_default().to_owned();
+        let id = item.get("id").as_str().unwrap_or_default();
+        let help = item.get("label").as_str().unwrap_or_default();
         let icon_name = item.get("icon").as_str().filter(|s| !s.is_empty());
-        let key = item.get("key").as_str().map_or_else(|| id.clone(), str::to_owned);
+        let key = item.get("key").as_str().unwrap_or(id);
         let on = id == value;
         let show_text = show_labels || icon_name.is_none();
         let mut b = if show_text {
@@ -51,8 +52,8 @@ pub(super) fn segmented(a: &mut NodeArgs) -> Result<El, String> {
             .box_shadow(Pal::ring_out(if on { pal.q.border_strong } else { Color::TRANSPARENT }))
             .role("button")
             .checked(on)
-            .label(help.clone())
-            .help(help.clone())
+            .label(help)
+            .help(help)
             .hover_group();
         if let Some(name) = icon_name {
             b = b.child(
@@ -68,10 +69,10 @@ pub(super) fn segmented(a: &mut NodeArgs) -> Result<El, String> {
                     .color(if on { pal.text } else { pal.muted }),
             );
         }
-        track = track.child(if on {
-            b
+        track = track.child(if !on && let Some(cb) = &on_change {
+            cb.attach(b, vec![("value", Data::String(id.to_owned()))])
         } else {
-            a.on_press_with(b, "onChange", vec![("value", Data::String(id))])
+            b
         });
     }
     Ok(track)
@@ -80,7 +81,7 @@ pub(super) fn segmented(a: &mut NodeArgs) -> Result<El, String> {
 pub(super) fn tabs(a: &mut NodeArgs) -> Result<El, String> {
     let pal = p(a);
     let k = kit(&pal);
-    let value = a.string("value").unwrap_or_default().to_owned();
+    let value = a.string("value").unwrap_or_default();
     let underline = a.string("variant") == Some("underline");
     let small = a.string("size") == Some("small");
     let h = if small { 26.0 } else { 32.0 };
@@ -89,6 +90,7 @@ pub(super) fn tabs(a: &mut NodeArgs) -> Result<El, String> {
     let Some(Data::List(items)) = a.data("items") else {
         return Err("ui.tabs needs items".into());
     };
+    let on_change = a.press_later("onChange");
     let mut bar = row().role("tablist").center_y().gap(if underline { 4.0 } else { 2.0 });
     if underline {
         bar = bar.border_sides([0.0, 0.0, 1.0, 0.0], pal.border_muted).border_layout();
@@ -96,15 +98,15 @@ pub(super) fn tabs(a: &mut NodeArgs) -> Result<El, String> {
         bar = bar.p_all_or_pad(2.0, pal.layer1, pal.border);
     }
     for item in items.into_iter().take(MAX_TAB_ITEMS) {
-        let id = item.get("id").as_str().unwrap_or_default().to_owned();
-        let label = item.get("label").as_str().unwrap_or_default().to_owned();
+        let id = item.get("id").as_str().unwrap_or_default();
+        let label = item.get("label").as_str().unwrap_or_default();
         let icon_name = item.get("icon").as_str().filter(|s| !s.is_empty());
         let badge = item.get("badge").as_str().filter(|s| !s.is_empty());
         let disabled = item.get("disabled").as_bool() == Some(true);
         let active = id == value;
-        let mut tab = with_prefixed_key("tab-", &id, |key| row().key(key))
+        let mut tab = with_prefixed_key("tab-", id, |key| row().key(key))
             .role("tab")
-            .label(label.clone())
+            .label(label)
             .focus_selected(active)
             .h(h)
             .px(px)
@@ -150,8 +152,8 @@ pub(super) fn tabs(a: &mut NodeArgs) -> Result<El, String> {
         }
         if disabled {
             tab = tab.layer_opacity(0.5);
-        } else if !active {
-            tab = a.on_press_with(tab, "onChange", vec![("value", Data::String(id))]);
+        } else if !active && let Some(cb) = &on_change {
+            tab = cb.attach(tab, vec![("value", Data::String(id.to_owned()))]);
         }
         bar = bar.child(tab);
     }
@@ -317,7 +319,7 @@ fn slider_inner(wire: &dyn wire_ops::NodeWireOps, a: &mut NodeArgs) -> Result<El
     let step = a.number("step").and_then(finite_f32).filter(|s| *s > 0.0);
     let disabled = a.flag("disabled");
     let key = a.string("key").unwrap_or("slider").to_owned();
-    let label = a.string("label").map(str::to_owned);
+    let label = a.string("label");
     let show_value = a.flag("showValue");
     let mut s = Slider::new(key, value)
         .range(min..=max)
@@ -327,10 +329,9 @@ fn slider_inner(wire: &dyn wire_ops::NodeWireOps, a: &mut NodeArgs) -> Result<El
     if let Some(st) = step {
         s = s.step(st);
     }
-    if let Some(ref l) = label {
-        s = s.label(l.clone());
-    }
-    if !show_value && label.is_none() {
+    if let Some(l) = label {
+        s = s.label(l);
+    } else if !show_value {
         s = s.hide_label();
     }
     if let Some(cb) = a.press_later("onChange") {
