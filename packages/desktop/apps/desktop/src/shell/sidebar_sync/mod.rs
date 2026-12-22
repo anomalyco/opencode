@@ -1,6 +1,7 @@
 //! Experimental › Sync sidebar: every app connected to a server shows the same sidebar. The server
 //! keeps it in one space (`opencode_sidebar` has the format and the rules), and this follows that
-//! space on every listed server. Pinned sessions (`pins`) and sections (`sections`) sync so far.
+//! space on every listed server. Pinned sessions (`pins`), sections (`sections`) and the List
+//! options (`layout`) sync so far.
 //!
 //! The first time a server is followed, what this app has and the shared sidebar lacks is added to
 //! it. From then on the shared one decides. Edits show at once, wait here until the server has
@@ -8,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+mod layout;
 mod pins;
 mod sections;
 
@@ -15,10 +17,12 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
 
+use opencode_feature_settings::new_navigation::NavigationSettings;
 use opencode_kernel::{Feature, KernelBuilder, Slot};
 use opencode_kit::client::{Space, SpaceCopy, SpaceWritten};
 use opencode_kit::servers::ServerKey;
 use opencode_sidebar::{Change, Copies, Entries, SPACE};
+use rune::Tx;
 use serde_json::{Value, json};
 
 use crate::App;
@@ -34,6 +38,8 @@ const ROW: &str = "sidebar.shared";
 
 /// The version of the shared sidebar the window shows.
 static SHOWN: Slot<u64> = Slot::new();
+/// The version whose settings it shows.
+static SHOWN_LAYOUT: Slot<u64> = Slot::new();
 
 /// A server's shared sidebar, kept across restarts.
 #[derive(Default)]
@@ -119,12 +125,13 @@ impl Feature<App> for SidebarSyncFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&SHOWN);
-        builder.schedule(crate::tick::stage::REACT_SHELL, "sidebar-sync.poll", |s, _, _| poll(s));
+        builder.register_slot(&SHOWN_LAYOUT);
+        builder.schedule(crate::tick::stage::REACT_SHELL, "sidebar-sync.poll", |s, _, tx| poll(s, tx));
     }
 }
 
 /// Follows the listed servers while the switch is on. True when the window's sidebar changed.
-fn poll(s: &mut App) -> bool {
+fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if !s.live() || !crate::storage::is_ready() {
         return false;
     }
@@ -141,12 +148,31 @@ fn poll(s: &mut App) -> bool {
         with_shared(|shared| shared.add(&server));
         pins::join(s, &server, now);
         sections::join(s, &server, now);
+        layout::join(s);
     }
     with_shared(|shared| {
         shared.pass_on();
         shared.send();
     });
-    follow(s)
+    let lists = follow(s);
+    follow_layout(s, tx) || lists
+}
+
+/// Shows the shared settings' newest version in the window. Whether anything changed.
+fn follow_layout(s: &mut App, tx: &mut Tx) -> bool {
+    let Some(version) = with_shared(|shared| shared.version) else { return false };
+    if *s.kernel.slots.untracked(&SHOWN_LAYOUT) == version {
+        return false;
+    }
+    *s.kernel.slots.get_mut(&SHOWN_LAYOUT) = version;
+    layout::follow(s, tx)
+}
+
+/// The window changed its settings, which were `before` (`Settings::to_json`).
+pub fn settings_changed(s: &App, before: &Value) {
+    if on() {
+        layout::changed(s, &NavigationSettings::from_json(&before["newNavigation"]));
+    }
 }
 
 /// Turns syncing on or off with the setting.
@@ -293,7 +319,7 @@ impl Shared {
         self.servers.iter().map(|(server, joined)| (server.as_str().to_owned(), joined.shown())).collect()
     }
 
-    /// Brings servers with an older copy of a section up to date.
+    /// Brings servers with an older copy of a section or a setting up to date.
     fn pass_on(&mut self) {
         if self.passed == self.version || self.servers.len() < 2 {
             return;

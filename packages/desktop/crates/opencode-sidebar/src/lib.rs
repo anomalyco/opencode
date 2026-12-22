@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+mod layout;
 mod order;
 mod sections;
 
@@ -16,6 +17,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
+pub use layout::{set_setting, settings};
 pub use order::arrange;
 pub use sections::{Copies, Section, ServerChange, Wanted, arrange_sections, delete, is_deleted, pass_on, sections};
 

@@ -677,7 +677,7 @@ pub fn change_settings(host: &mut dyn SettingsHost, f: impl FnOnce(&mut Settings
     let before = host.settings().to_json();
     f(host.settings_mut());
     persist_settings_diff(host.persists(), &before, host.settings());
-    host.on_settings_changed();
+    host.on_settings_changed(&before);
 }
 
 pub(crate) fn persist_settings_diff(persists: bool, before: &Value, settings: &Settings) {
