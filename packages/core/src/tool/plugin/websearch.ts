@@ -78,7 +78,7 @@ export const Plugin = {
                     .withPermit(
                       Effect.gen(function* () {
                         if (yield* websearch.default()) return
-                        const providers = (yield* ctx.websearch.providers()).data
+                        const providers = yield* websearch.providers()
                         const defaultProvider = providers[0]
                         if (!defaultProvider) return yield* new WebSearch.ProviderRequiredError()
                         const response = yield* forms.ask({
@@ -95,7 +95,10 @@ export const Plugin = {
                               options: [
                                 {
                                   value: "allow",
-                                  label: `Allow search via ${providers.map((provider) => provider.name).join(", ")}`,
+                                  label: `Allow search via ${providers
+                                    .filter((provider) => !provider.manual)
+                                    .map((provider) => provider.name)
+                                    .join(", ")}`,
                                 },
                                 {
                                   value: "choose",
@@ -177,7 +180,8 @@ export const Plugin = {
               Effect.mapError((error) => {
                 if (Schema.is(WebSearch.ProviderRequiredError)(error))
                   return new ToolFailure({
-                    message: "No web search provider is configured. Connect a provider or set a search API key (https://opencode.ai/docs/websearch).",
+                    message:
+                      "No web search provider is configured. Connect a provider or set a search API key (https://opencode.ai/docs/websearch).",
                     error,
                   })
                 if (Schema.is(WebSearch.DisabledError)(error))

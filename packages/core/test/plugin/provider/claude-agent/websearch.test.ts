@@ -44,9 +44,10 @@ const connect = Effect.gen(function* () {
   })
 })
 
+// Always manual, so random selection never spends the user's Claude plan
 const offered = Effect.gen(function* () {
   const websearch = yield* WebSearch.Service
-  return (yield* websearch.providers()).some((provider) => provider.id === providerID)
+  return (yield* websearch.providers()).some((provider) => provider.id === providerID && provider.manual)
 })
 
 const settings = Effect.fn(function* (value: Record<string, unknown>) {

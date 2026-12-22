@@ -34,6 +34,8 @@ export const Selection = Schema.Union([ID, Schema.Literal("random"), Schema.Lite
 export type Selection = typeof Selection.Type
 
 export interface ProviderImplementation extends Provider {
+  /** Used only when chosen by ID, never by random selection */
+  readonly manual?: boolean
   readonly execute: (input: ProviderInput) => Effect.Effect<readonly Result[], unknown>
 }
 
@@ -57,7 +59,7 @@ export type Error = ProviderRequiredError | ProviderNotFoundError | DisabledErro
 
 export interface Interface extends State.Transformable<Editor> {
   readonly available: () => Effect.Effect<boolean>
-  readonly providers: () => Effect.Effect<readonly Provider[]>
+  readonly providers: () => Effect.Effect<readonly Omit<ProviderImplementation, "execute">[]>
   readonly default: () => Effect.Effect<Provider | undefined, DisabledError>
   readonly select: (selection: Selection) => Effect.Effect<void>
   readonly query: (
@@ -107,6 +109,7 @@ const layer = Layer.effect(
       Array.from(data.providers.values(), (provider) => ({
         id: provider.id,
         name: provider.name,
+        manual: provider.manual,
       })).toSorted((a, b) => a.name.localeCompare(b.name))
 
     const state = State.create<Data, Editor>({
@@ -142,6 +145,8 @@ const layer = Layer.effect(
       return Option.getOrUndefined(decoded)
     })
 
+    const automatic = () => Array.from(state.get().providers.values()).filter((provider) => !provider.manual)
+
     const randomProvider = (now: number, affinity: { provider?: ID }, attempted?: Set<ID>) => {
       const providers = state.get().providers
       cooldowns.forEach((cooldown, id) => {
@@ -149,9 +154,7 @@ const layer = Layer.effect(
       })
       const current = affinity.provider === undefined ? undefined : providers.get(affinity.provider)
       if (current && !cooldowns.has(current.id) && !attempted?.has(current.id)) return current
-      const available = Array.from(providers.values()).filter(
-        (provider) => !cooldowns.has(provider.id) && !attempted?.has(provider.id),
-      )
+      const available = automatic().filter((provider) => !cooldowns.has(provider.id) && !attempted?.has(provider.id))
       const provider = available[Math.floor(Math.random() * available.length)]
       if (provider) affinity.provider = provider.id
       return provider
@@ -162,10 +165,7 @@ const layer = Layer.effect(
       if (choice === "random") {
         // Inspection must not select a provider or reopen consent when every provider is cooling down.
         const active = preferred.get(undefined)?.provider
-        return (
-          (active === undefined ? undefined : state.get().providers.get(active)) ??
-          state.get().providers.values().next().value
-        )
+        return (active === undefined ? undefined : state.get().providers.get(active)) ?? automatic()[0]
       }
       return choice ? state.get().providers.get(choice) : undefined
     })

@@ -18,19 +18,11 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolNodeReplacements } from "./lib/tool"
-import { webSearchHost } from "./plugin/host"
 import { TestWebSearch } from "./lib/websearch"
 
 const webSearchToolNode = makeLocationNode({
   name: "test/websearch-tool-plugin",
-  layer: Layer.effectDiscard(
-    Effect.gen(function* () {
-      const websearch = yield* WebSearch.Service
-      yield* registerToolPlugin(WebSearchTool.Plugin, {
-        websearch: webSearchHost(websearch),
-      })
-    }),
-  ),
+  layer: Layer.effectDiscard(registerToolPlugin(WebSearchTool.Plugin)),
   deps: [Tool.node, Permission.node, WebSearch.node, Form.node, Config.node, Flag.node],
 })
 
@@ -217,6 +209,14 @@ describe("WebSearchTool registration", () => {
   it.effect("asks once and uses the default provider when web search is first enabled", () =>
     Effect.gen(function* () {
       const fixture = yield* setup
+      yield* fixture.websearch.transform((editor) =>
+        editor.add({
+          id: WebSearch.ID.make("claude"),
+          name: "Claude",
+          manual: true,
+          execute: () => Effect.succeed([]),
+        }),
+      )
       fixture.formResponse = { status: "answered", answer: { choice: "allow" } }
       const registry = fixture.registry
 
@@ -474,7 +474,8 @@ describe("WebSearchTool registration", () => {
         .pipe(Effect.flip)
       expect(toSessionError(error)).toEqual({
         type: "tool.execution",
-        message: "No web search provider is configured. Connect a provider or set a search API key (https://opencode.ai/docs/websearch).",
+        message:
+          "No web search provider is configured. Connect a provider or set a search API key (https://opencode.ai/docs/websearch).",
       })
     }),
   )

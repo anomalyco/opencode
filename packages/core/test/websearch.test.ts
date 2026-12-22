@@ -560,6 +560,25 @@ describe("WebSearch", () => {
     )
   })
 
+  it.effect("never picks a manual provider at random, even to fail over", () =>
+    Effect.gen(function* () {
+      const websearch = yield* WebSearch.Service
+      const claude = WebSearch.ID.make("claude")
+      yield* websearch.transform((editor) =>
+        editor.add({ id: claude, name: "Claude", manual: true, execute: () => Effect.succeed([]) }),
+      )
+      const exa = yield* register("exa")
+      yield* websearch.select("random")
+      expect((yield* websearch.default())?.id).toBe(exa.providerID)
+      exa.failure.cause = TestWebSearch.httpError()
+      expect(yield* websearch.query({ query: "limited" }).pipe(Effect.flip)).toMatchObject({
+        providerID: exa.providerID,
+      })
+      yield* websearch.select(claude)
+      expect((yield* websearch.query({ query: "chosen" })).providerID).toBe(claude)
+    }),
+  )
+
   it.effect("fails when web search is explicitly disabled", () =>
     Effect.gen(function* () {
       yield* register("exa")

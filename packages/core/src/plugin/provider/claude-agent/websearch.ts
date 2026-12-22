@@ -2,19 +2,26 @@ export * as ClaudeWebSearchProvider from "./websearch.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Option, Stream } from "effect"
+import { WebSearch } from "../../../websearch.js"
 import { ClaudeAccounts } from "./claude/accounts.js"
 import type { ClaudeIO } from "./claude/io.js"
 import { ClaudeQueryOptions } from "./claude/query-options.js"
 import { ClaudeWebSearch } from "./claude/websearch.js"
 import { ClaudeProvider } from "./provider.js"
 
-// Never made the default: users pick it in their config
 export const register = Effect.fn("ClaudeWebSearchProvider.register")(function* (ctx: Context, io: ClaudeIO.Interface) {
   const state = { connected: (yield* ctx.integration.connection.active(ClaudeProvider.ID)) !== undefined }
 
-  yield* ctx.websearch.transform((editor) => {
+  const websearch = yield* WebSearch.Service
+  yield* websearch.transform((editor) => {
     if (!state.connected) return
-    editor.add({ id: ClaudeProvider.ID, name: "Claude Agent", execute: (input) => search(ctx, io, input.query) })
+    editor.add({
+      id: WebSearch.ID.make(ClaudeProvider.ID),
+      name: "Claude Agent",
+      // Searches count toward the user's Claude plan, so they pick it in their config
+      manual: true,
+      execute: (input) => search(ctx, io, input.query),
+    })
   })
 
   yield* ctx.event.subscribe({ types: ["credential.switched"] }).pipe(
