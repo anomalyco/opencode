@@ -93,6 +93,7 @@ pub(super) fn draft_region(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     let inputs = (
         draft::composer_stamp(s, p),
         [panel_sz.0.to_bits(), panel_sz.1.to_bits()],
+        crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::ComposerBefore),
         crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::NewSessionComposerAfter),
     );
     let page = rune::region_with("draft", inputs, || draft_page(s, p, panel_sz));
