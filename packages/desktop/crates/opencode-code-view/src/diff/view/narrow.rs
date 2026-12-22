@@ -238,6 +238,18 @@ fn build_narrow_line_inner(cfg: &NarrowRowCfg<'_>, doc: &DiffDocState, path: &st
         }
     };
     let mut ct = style_narrow_code_text(raw_ct, l);
+    if kind != LineKind::Context
+        && let Some(ln) = line_no
+        && let Some(ch) = line_text.chars().next()
+    {
+        let mut prefix = match kind {
+            LineKind::Added => opencode_i18n::t!("rune.a11y.diff.added", line = ln, code = ""),
+            LineKind::Removed => opencode_i18n::t!("rune.a11y.diff.removed", line = ln, code = ""),
+            LineKind::Context => unreachable!(),
+        };
+        prefix.push(if ch == '\t' { ' ' } else { ch });
+        ct = ct.a11y_replace(0..if ch == '\t' { 1 } else { ch.len_utf8() }, prefix);
+    }
     let wrap = doc.wrap();
     ct = if wrap { ct.w_full().wrap_anywhere() } else { ct.single_line() };
     if let Some(n) = line_no { ct = ct.key(crate::notes::text_key(meta.file, Some(side), n)); }

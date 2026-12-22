@@ -345,6 +345,11 @@ fn diff_look(p: &Pal, k: &rune_kit::Kit) -> DiffLook {
 fn diff_label(label: DiffLabel<'_>) -> Option<String> {
     Some(match label {
         DiffLabel::List => opencode_i18n::t!("rune.diff.label").to_owned(),
+        DiffLabel::Line { kind, number, text } => match kind {
+            rune_kit::diff::LineKind::Added => opencode_i18n::t!("rune.a11y.diff.added", line = number, code = text),
+            rune_kit::diff::LineKind::Removed => opencode_i18n::t!("rune.a11y.diff.removed", line = number, code = text),
+            rune_kit::diff::LineKind::Context => opencode_i18n::t!("rune.a11y.diff.line", line = number, code = text),
+        },
         // `DiffLabel::CommentLine` is a unit variant in `rune-kit-core` (no file/line payload).
         DiffLabel::CommentLine => opencode_i18n::t!("ui.lineComment.add").to_owned(),
         DiffLabel::NoNewlineAtEndOfFile => opencode_i18n::t!("rune.diff.noNewline").to_owned(),

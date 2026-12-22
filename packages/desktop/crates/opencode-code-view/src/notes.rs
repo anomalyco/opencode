@@ -227,6 +227,7 @@ fn plus_button_shell(p: &Pal, cell_w: f32, label: &str) -> El {
         .role("button")
         .label(label.to_owned())
         .tab_index(-1)
+        .a11y_hidden()
         .absolute(cell_w + 10.0, 2.0)
         .size(20.0, 20.0)
         .radius(6.0)

@@ -533,8 +533,8 @@ fn counts(p: &Pal, adds: u32, dels: u32) -> El {
         .gap(8.0)
         .center_y()
         // `--text-diff-add-base` and `-delete-base`, which Desktop's theme points at `state-fg-*`.
-        .child(rune::el::text_fmt(format_args!("+{adds}")).dir(Direction::Ltr).font(COUNT).color(p.success))
-        .child(rune::el::text_fmt(format_args!("-{dels}")).dir(Direction::Ltr).font(COUNT).color(p.danger))
+        .child({ let s = format!("+{adds}"); let n = s.len(); text(s).dir(Direction::Ltr).font(COUNT).color(p.success).a11y_replace(0..n, format!("{adds} {}", t!("ui.sessionReview.change.added"))) })
+        .child({ let s = format!("-{dels}"); let n = s.len(); text(s).dir(Direction::Ltr).font(COUNT).color(p.danger).a11y_replace(0..n, format!("{dels} {}", t!("ui.sessionReview.change.removed"))) })
 }
 
 fn empty_state(p: &Pal, sr: &SessionReview) -> El {

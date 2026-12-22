@@ -362,7 +362,11 @@ mod lazy {
             st.provider_filter = None;
             st.collapsed_providers.clear();
             st.collapsed_providers.shrink_to(0);
-            let eff = menu::step(&mut st.menu, menu::Event::Close(reason));
+            let was_model = matches!(st.menu, menu::State::Model);
+            let mut eff = menu::step(&mut st.menu, menu::Event::Close(reason));
+            if was_model && matches!(eff, menu::Effect::FocusComposer) && matches!(reason, menu::CloseReason::Escape | menu::CloseReason::Picked) && tx.system_screen_reader() {
+                eff = menu::Effect::ReturnTrigger { key: opencode_pickers::Kind::Model.key(), ring: tx.focus_visible() };
+            }
             st.hover = hover::Hover::fresh();
             st.header_menu.close();
             eff
