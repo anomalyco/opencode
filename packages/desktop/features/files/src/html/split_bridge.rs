@@ -115,12 +115,6 @@ pub fn register_host(wake: fn()) {
     HOST_WAKE.set(Some(wake));
 }
 
-/// Returns the current mirrored loader state.
-#[inline]
-pub fn load_state() -> LoadState {
-    LOAD_STATE.get()
-}
-
 /// Updates the mirrored loader phase (ignoring redundant transitions or transitions out of `Ready`).
 pub fn set_state(next: LoadState) {
     let cur = LOAD_STATE.get();
@@ -169,7 +163,7 @@ pub fn install_for<H: 'static>() {
 }
 
 #[inline]
-pub(super) fn is_loaded() -> bool {
+pub(crate) fn is_loaded() -> bool {
     HOOKS.get().is_some()
 }
 
@@ -227,7 +221,7 @@ pub(crate) fn retry_if_failed(path: &str) {
 }
 
 pub(crate) fn on_open_preview(ws: &mut SessionFiles, path: &str) {
-    if !super::is_html_path(path) {
+    if !super::is_html_path(path) || ws.is_forced_source(path) {
         return;
     }
     if ws.evicted_previews.get(path) == Some(&EvictedPreview::Html) {

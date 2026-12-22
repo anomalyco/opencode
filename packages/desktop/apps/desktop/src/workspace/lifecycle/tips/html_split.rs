@@ -148,26 +148,15 @@ mod imp {
         SPEC.poll(s, tx)
     }
 
-    fn reset_unsettled_driver(s: &mut App) {
-        if matches!(split_bridge::load_state(), LoadState::Ready | LoadState::Failed { stale: true })
-        {
-            return;
-        }
-        if let Some(driver) = s.kernel.slots.try_get_mut_untracked(&WORKSPACE_HTML_SPLIT) {
-            driver.disarm();
-            *driver = HookSplitDriver::default();
-        }
-    }
-
     /// Wires the `jobs.poll`-backed `App::deliverer()` waker before Frame 0 with no poll system.
     pub(in super::super) fn setup_waker(s: &mut App, waker: Waker) {
         SPEC.setup_waker(s, waker);
     }
 
-    /// Clears deferred HTML load requests and resets an unsettled driver waiter on window close
-    /// (dropping the waiter without aborting any already-started browser fetch).
+    /// Disarms the driver, clears its waker, discards deferred HTML requests, and schedules
+    /// wake-key cancellation on window close (matching `prose_split`'s `SPEC.on_close`; any
+    /// already-started browser fetch is not aborted when the waiter is dropped with `App`).
     pub(in super::super) fn on_close(s: &mut App) {
         SPEC.on_close(s);
-        reset_unsettled_driver(s);
     }
 }

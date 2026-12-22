@@ -181,9 +181,10 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
         } else {
             let cleared = ws.pdfs.remove(&path).is_some().then_some(None);
             match body {
-                content::Body::Text(text) | content::Body::Svg { text, .. } => {
+                content::Body::Text(text) | content::Body::Svg { text, .. } => doc.refresh(text),
+                #[cfg(target_arch = "wasm32")]
+                content::Body::DeferredHtml(text) => {
                     doc.refresh(text);
-                    #[cfg(target_arch = "wasm32")]
                     if doc.content().is_text()
                         && let Some(page) = crate::html::parse_if_loaded(&path, doc.text())
                     {

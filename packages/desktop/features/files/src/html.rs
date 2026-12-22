@@ -164,15 +164,15 @@ impl super::SessionFiles {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use split_bridge::{on_open_preview, parse_if_loaded, retry_if_failed};
+pub(crate) use split_bridge::{is_loaded, on_open_preview, parse_if_loaded, retry_if_failed};
 
-pub(super) fn is_html_path(path: &str) -> bool {
+pub(crate) fn is_html_path(path: &str) -> bool {
     std::path::Path::new(path).extension().and_then(std::ffi::OsStr::to_str)
         .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
 }
 
 #[inline]
-pub(super) fn is_deferrable(path: &str, source: &str) -> bool {
+pub(crate) fn is_deferrable(path: &str, source: &str) -> bool {
     is_html_path(path) && source.len() <= super::markdown::RENDER_LIMIT
 }
 
@@ -721,6 +721,7 @@ fn wrap_html_view(
     )
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(clippy::extra_unused_type_parameters))]
 pub(crate) fn view<H: 'static>(
     sid: &str, path: &str, p: &Pal, doc: &Arc<Page>, width: ReadWidth, has_pose: bool,
     marks: impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight> + 'static,
