@@ -8,7 +8,10 @@
 
 #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
 #[inline]
-pub(super) fn install_eager() { opencode_feature_subagents::shells::split_bridge::install_for::<crate::App>(); }
+pub(super) fn install_eager() {
+    opencode_feature_subagents::shells::split_bridge::install_core_for::<crate::App>();
+    opencode_feature_subagents::shells::split_bridge::install_for::<crate::App>();
+}
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) use imp::{ANCHOR_SENTINEL, anchor_capsule, cancel_for_server, dismiss_pending, drain_list_probes, forget_lists, has_pending_for, is_pending_open, on_activity_open_changed, on_close, poll_if_pending, render_pending_overlay, setup_waker, spawn_request, suppress_synthetic_close, visual_tag};
@@ -135,7 +138,7 @@ mod imp {
     }
 
     fn spawn_request_impl(s: &App, request: SubagentRequest) {
-        s.job_async(move |srv| async move { let reply = execute_request(&srv, request).await; Box::new(move |app: &mut App, _tx: &mut Tx| split_bridge::apply_shell_reply(app, reply)) as Apply });
+        s.job_async(move |srv| async move { let reply = execute_request(&srv, request).await; Box::new(move |app: &mut App, _tx: &mut Tx| split_bridge::apply_shell_reply_host(app, reply)) as Apply });
     }
 
     fn replay_pending_ui(s: &mut App, tx: &mut Tx, ui: PendingUi) -> (bool, bool) {
@@ -144,7 +147,7 @@ mod imp {
             crate::pill_menu::close(s, PillMenu::Activity); return (false, false);
         }
         let animate = matches!(ui, PendingUi::OpenList { .. });
-        split_bridge::replay_ui(s, tx, ui);
+        split_bridge::replay_ui_host(s, tx, ui);
         let opened = activity_open_untracked(s);
         if opened { crate::pill_menu::set(s, PillMenu::Activity, true); } else { crate::pill_menu::close(s, PillMenu::Activity); }
         (opened, animate)
@@ -157,11 +160,11 @@ mod imp {
         if let Some(cell) = s.kernel.slots.try_untracked(&POLL_STAMP) { cell.0.set(None); }
         for probe in IN_FLIGHT_PROBES.with(|c| std::mem::take(&mut *c.borrow_mut())) {
             if probe.origin.token_alive() && split_bridge::list_epoch(&probe.scope) == probe.epoch {
-                let _listed = with_server(s, &probe.key, |s| if probe.origin.matches_checkout(s) { split_bridge::list_if_ready(s, &probe.dir); });
+                let _listed = with_server(s, &probe.key, |s| if probe.origin.matches_checkout(s) { split_bridge::list_if_ready_host(s, &probe.dir); });
             }
         }
         for (scope, dir) in split_bridge::take_pending_list_probes() {
-            if let Some(key) = server_key_for_scope(s, &scope) { let _listed = with_server(s, &key, |s| split_bridge::list_if_ready(s, &dir)); }
+            if let Some(key) = server_key_for_scope(s, &scope) { let _listed = with_server(s, &key, |s| split_bridge::list_if_ready_host(s, &dir)); }
         }
         split_bridge::clear_list_epochs();
         let pending_ui = split_bridge::take_pending_ui();
@@ -183,7 +186,7 @@ mod imp {
         pub(super) async fn load_subagent_shells_module() -> HookModule { HookModule(install_hooks) }
     }
     fn load_boxed() -> HookFuture { Box::pin(loader::load_subagent_shells_module()) }
-    fn drive_poll(s: &mut App, tx: &mut Tx) -> bool { if split_bridge::is_ready() { return false; } drain_list_probes(s); sync_pending(s, tx) && SPEC.poll(s, tx) }
+    fn drive_poll(s: &mut App, tx: &mut Tx) -> bool { if split_bridge::is_ready() || !split_bridge::is_core_installed() { return false; } drain_list_probes(s); sync_pending(s, tx) && SPEC.poll(s, tx) }
 
     fn sync_pending(s: &mut App, tx: &mut Tx) -> bool {
         SUBAGENTS_SEEN_READY.set(true); SUPPRESS_NEXT_CLOSE.set(false); cancel_reset(s, Some(tx));
@@ -233,7 +236,7 @@ mod imp {
     }
 
     pub(in super::super) fn setup_waker(s: &mut App, waker: Waker) { CLOSED.set(false); SPEC.setup_waker(s, waker); }
-    pub(in super::super) fn poll_if_pending(s: &mut App, tx: &mut Tx) -> bool { !split_bridge::is_ready() && { SUBAGENTS_SEEN_READY.set(true); SUPPRESS_NEXT_CLOSE.set(false); split_bridge::needs_poll() } && drive_poll(s, tx) }
+    pub(in super::super) fn poll_if_pending(s: &mut App, tx: &mut Tx) -> bool { !split_bridge::is_ready() && split_bridge::is_core_installed() && { SUBAGENTS_SEEN_READY.set(true); SUPPRESS_NEXT_CLOSE.set(false); split_bridge::needs_poll() } && drive_poll(s, tx) }
     pub(in super::super) fn is_pending_open(s: &App) -> bool { !split_bridge::is_ready() && split_bridge::has_pending_ui() && pending_origin_valid(s, true) }
     pub(in super::super) fn dismiss_pending(s: &mut App, restore: bool, tx: &mut Tx) -> bool { !split_bridge::is_ready() && dismiss_pending_inner(s, restore, Some(tx)) }
     pub(in super::super) fn spawn_request(s: &App, request: SubagentRequest) { if let Some(exec) = EXEC_HOOK.get() { exec(s, request); } }
