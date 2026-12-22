@@ -454,25 +454,27 @@ fn push_with_budget(q: &mut VecDeque<PendingCopiesWork>, item: PendingCopiesWork
     }
 }
 
-fn upsert_undo(q: &mut VecDeque<PendingCopiesWork>, window: String, tab_encoded: String, key: String, settle: Option<(u64, f64)>, is_poll: bool, trigger: bool, touch_seq: u64) {
-    let start = q.iter().rposition(|e| matches!(e, PendingCopiesWork::ForgetUndo { window: w, tab_encoded: t, .. } if *w == window && *t == tab_encoded)).map_or(0, |i| i + 1);
+struct UndoEntry { window: String, tab_encoded: String, key: String, settle: Option<(u64, f64)>, trigger: bool, touch_seq: u64 }
+
+fn upsert_undo(q: &mut VecDeque<PendingCopiesWork>, entry: UndoEntry, is_poll: bool) {
+    let start = q.iter().rposition(|e| matches!(e, PendingCopiesWork::ForgetUndo { window: w, tab_encoded: t, .. } if *w == entry.window && *t == entry.tab_encoded)).map_or(0, |i| i + 1);
     let existing = q.iter().enumerate().skip(start).find_map(|(i, e)| match e {
-        PendingCopiesWork::PollUndo { window: w, tab_encoded: t, .. } | PendingCopiesWork::ArmUndoSettle { window: w, tab_encoded: t, .. } if *w == window && *t == tab_encoded => Some(i),
+        PendingCopiesWork::PollUndo { window: w, tab_encoded: t, .. } | PendingCopiesWork::ArmUndoSettle { window: w, tab_encoded: t, .. } if *w == entry.window && *t == entry.tab_encoded => Some(i),
         _ => None,
     });
     if let Some(pos) = existing {
         let upgrade = match &mut q[pos] {
-            PendingCopiesWork::PollUndo { settle: old, trigger: ot, touch_seq: os, .. } => { *old = merge_settle(*old, settle); *ot |= trigger; *os = (*os).max(touch_seq); false }
-            PendingCopiesWork::ArmUndoSettle { settle: old, trigger: ot, touch_seq: os, .. } if !is_poll => { *old = merge_settle(*old, settle); *ot |= trigger; *os = (*os).max(touch_seq); false }
+            PendingCopiesWork::PollUndo { settle: old, trigger: ot, touch_seq: os, .. } => { *old = merge_settle(*old, entry.settle); *ot |= entry.trigger; *os = (*os).max(entry.touch_seq); false }
+            PendingCopiesWork::ArmUndoSettle { settle: old, trigger: ot, touch_seq: os, .. } if !is_poll => { *old = merge_settle(*old, entry.settle); *ot |= entry.trigger; *os = (*os).max(entry.touch_seq); false }
             PendingCopiesWork::ArmUndoSettle { .. } => true,
             _ => false,
         };
         if upgrade && let Some(PendingCopiesWork::ArmUndoSettle { window, tab_encoded, key, settle: old, trigger: ot, touch_seq: os }) = q.remove(pos) {
-            q.insert(pos, PendingCopiesWork::PollUndo { window, tab_encoded, key, settle: merge_settle(old, settle), trigger: ot || trigger, touch_seq: os.max(touch_seq) });
+            q.insert(pos, PendingCopiesWork::PollUndo { window, tab_encoded, key, settle: merge_settle(old, entry.settle), trigger: ot || entry.trigger, touch_seq: os.max(entry.touch_seq) });
         }
         return;
     }
-    push_with_budget(q, make_undo_item(window, tab_encoded, key, settle, is_poll, trigger, touch_seq), false);
+    push_with_budget(q, make_undo_item(entry.window, entry.tab_encoded, entry.key, entry.settle, is_poll, entry.trigger, entry.touch_seq), false);
 }
 
 fn insert_or_coalesce(q: &mut VecDeque<PendingCopiesWork>, item: PendingCopiesWork, is_loading: bool) -> bool {
@@ -487,8 +489,8 @@ fn insert_or_coalesce(q: &mut VecDeque<PendingCopiesWork>, item: PendingCopiesWo
                 push_with_budget(q, PendingCopiesWork::CopyDue { window, server, id }, false);
             }
         }
-        PendingCopiesWork::ArmUndoSettle { window, tab_encoded, key, settle, trigger, touch_seq } => upsert_undo(q, window, tab_encoded, key, settle, false, trigger, touch_seq),
-        PendingCopiesWork::PollUndo { window, tab_encoded, key, settle, trigger, touch_seq } => upsert_undo(q, window, tab_encoded, key, settle, true, trigger, touch_seq),
+        PendingCopiesWork::ArmUndoSettle { window, tab_encoded, key, settle, trigger, touch_seq } => upsert_undo(q, UndoEntry { window, tab_encoded, key, settle, trigger, touch_seq }, false),
+        PendingCopiesWork::PollUndo { window, tab_encoded, key, settle, trigger, touch_seq } => upsert_undo(q, UndoEntry { window, tab_encoded, key, settle, trigger, touch_seq }, true),
         PendingCopiesWork::ForgetUndo { window, tab, tab_encoded } => {
             let mut removed = 0usize;
             q.retain(|e| {
