@@ -119,7 +119,7 @@ impl Default for SwitcherSplit {
 #[rune::split("switcher")]
 pub(crate) async fn load_switcher_module() -> SwitcherModule {
     #[cfg(target_arch = "wasm32")]
-    opencode_search::install_unicode_ops(opencode_search::default_unicode_ops());
+    crate::workspace::search::unicode_split::request_unicode_ops();
     build_module()
 }
 
