@@ -375,7 +375,17 @@ fn header_in_with_toggle(
             // 16 px session progress indicator in a 16 px box, 4 after the crumbs and 2 before the
             // title on top of the gap (`ms-1 me-0.5 h-4 w-4`).
             if info.parent.is_some() && s.subtree_running(&info.id) {
-                title_box = title_box.child(row().key("working").size(16.0, 16.0).ml(4.0).mr(2.0).center().child(activity_ring_sized(p, 16.0)));
+                title_box = title_box.child(
+                    row()
+                        .key("working")
+                        .role("status")
+                        .label_static(t!("rune.a11y.working"))
+                        .size(16.0, 16.0)
+                        .ml(4.0)
+                        .mr(2.0)
+                        .center()
+                        .child(activity_ring_sized(p, 16.0).a11y_hidden()),
+                );
             }
             title_box = title_box.children(header_title(s, p, info, launch, slash_beat + 1));
         }

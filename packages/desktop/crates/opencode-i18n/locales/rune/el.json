@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "Το F6 μεταβαίνει στο επόμενο τμήμα. Το Ctrl+F6 στέλνει F6 στο τερματικό.",
   "rune.a11y.terminal.output": "{{count}} γραμμές. Τελευταία: {{last}}",
   "rune.a11y.turn": "Προτροπή {{turn}} από {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Προτροπή {{back}} από το τέλος: {{text}}",
+  "rune.a11y.turnFromEnd": "Προτροπή {{turn}} από {{turns}} φορτωμένες: {{text}}",
   "rune.a11y.working": "Εργασία",
   "rune.attach.failed": "Δεν ήταν δυνατή η επισύναψη αρχείου",
   "rune.attach.folder": "Το {{name}} είναι φάκελος. Μπορούν να επισυναφθούν μόνο αρχεία.",

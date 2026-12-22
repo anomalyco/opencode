@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 اگلے پین پر لے جاتا ہے۔ Ctrl+F6 ٹرمینل کو F6 بھیجتا ہے۔",
   "rune.a11y.terminal.output": "⁨{{count}}⁩ سطریں۔ آخری: ⁨{{last}}⁩",
   "rune.a11y.turn": "پرامپٹ ⁨{{turn}}⁩ از ⁨{{turns}}⁩: ⁨{{text}}⁩",
-  "rune.a11y.turnFromEnd": "آخر سے پرامپٹ ⁨{{back}}⁩: ⁨{{text}}⁩",
+  "rune.a11y.turnFromEnd": "پرامپٹ ⁨{{turn}}⁩ از ⁨{{turns}}⁩ لوڈ شدہ: ⁨{{text}}⁩",
   "rune.a11y.working": "کام جاری ہے",
   "rune.attach.failed": "فائل منسلک نہیں ہو سکی",
   "rune.attach.folder": "{{name}} ایک فولڈر ہے۔ صرف فائلیں منسلک کی جا سکتی ہیں۔",

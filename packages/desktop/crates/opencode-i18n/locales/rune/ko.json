@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6을 누르면 다음 창으로 이동합니다. Ctrl+F6을 누르면 터미널에 F6을 보냅니다.",
   "rune.a11y.terminal.output": "{{count}}줄. 마지막: {{last}}",
   "rune.a11y.turn": "프롬프트 {{turn}} / {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "끝에서 {{back}}번째 프롬프트: {{text}}",
+  "rune.a11y.turnFromEnd": "프롬프트 {{turn}} / {{turns}}(불러옴): {{text}}",
   "rune.a11y.working": "일하고 있는",
   "rune.attach.failed": "파일을 첨부할 수 없습니다",
   "rune.attach.folder": "{{name}}은(는) 폴더입니다. 파일만 첨부할 수 있습니다.",

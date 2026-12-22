@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 przechodzi do następnego panelu. Ctrl+F6 wysyła F6 do terminala.",
   "rune.a11y.terminal.output": "{{count}} wierszy. Ostatni: {{last}}",
   "rune.a11y.turn": "Polecenie {{turn}} z {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Polecenie {{back}} od końca: {{text}}",
+  "rune.a11y.turnFromEnd": "Polecenie {{turn}} z {{turns}} wczytanych: {{text}}",
   "rune.a11y.working": "Pracuje",
   "rune.attach.failed": "Nie udało się dołączyć pliku",
   "rune.attach.folder": "{{name}} to folder. Można dołączać tylko pliki.",

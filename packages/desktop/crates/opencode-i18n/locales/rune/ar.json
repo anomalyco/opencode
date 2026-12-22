@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "ينتقل F6 إلى الجزء التالي. يرسل Ctrl+F6 المفتاح F6 إلى المحطة الطرفية.",
   "rune.a11y.terminal.output": "⁨{{count}}⁩ أسطر. الأخير: ⁨{{last}}⁩",
   "rune.a11y.turn": "المطالبة ⁨{{turn}}⁩ من ⁨{{turns}}⁩: ⁨{{text}}⁩",
-  "rune.a11y.turnFromEnd": "المطالبة ⁨{{back}}⁩ من النهاية: ⁨{{text}}⁩",
+  "rune.a11y.turnFromEnd": "المطالبة ⁨{{turn}}⁩ من ⁨{{turns}}⁩ محمّلة: ⁨{{text}}⁩",
   "rune.a11y.working": "جارٍ العمل",
   "rune.attach.failed": "تعذّر إرفاق ملف",
   "rune.attach.folder": "{{name}} مجلد. يمكن إرفاق الملفات فقط.",

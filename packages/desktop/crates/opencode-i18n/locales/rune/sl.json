@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 preide na naslednje podokno. Ctrl+F6 pošlje F6 terminalu.",
   "rune.a11y.terminal.output": "{{count}} vrstic. Zadnja: {{last}}",
   "rune.a11y.turn": "Poziv {{turn}} od {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Poziv {{back}} od konca: {{text}}",
+  "rune.a11y.turnFromEnd": "Poziv {{turn}} od {{turns}} naloženih: {{text}}",
   "rune.a11y.working": "Deluje",
   "rune.attach.failed": "Datoteke ni bilo mogoče pripeti",
   "rune.attach.folder": "{{name}} je mapa. Pripeti je mogoče le datoteke.",

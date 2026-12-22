@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 ወደ ቀጣዩ ክፍል ይወስዳል። Ctrl+F6 F6ን ወደ ተርሚናሉ ይልካል።",
   "rune.a11y.terminal.output": "{{count}} መስመሮች። የመጨረሻው፦ {{last}}",
   "rune.a11y.turn": "መጠየቂያ {{turn}} ከ {{turns}}፦ {{text}}",
-  "rune.a11y.turnFromEnd": "ከመጨረሻው {{back}}ኛ መጠየቂያ፦ {{text}}",
+  "rune.a11y.turnFromEnd": "መጠየቂያ {{turn}} ከ {{turns}} የተጫኑ፦ {{text}}",
   "rune.a11y.working": "በመስራት ላይ",
   "rune.attach.failed": "ፋይል ማያያዝ አልተቻለም",
   "rune.attach.folder": "{{name}} አቃፊ ነው። ማያያዝ የሚቻለው ፋይሎችን ብቻ ነው።",

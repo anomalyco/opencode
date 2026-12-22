@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 gaat naar het volgende paneel. Ctrl+F6 stuurt F6 naar de terminal.",
   "rune.a11y.terminal.output": "{{count}} regels. Laatste: {{last}}",
   "rune.a11y.turn": "Prompt {{turn}} van {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Prompt {{back}} vanaf het einde: {{text}}",
+  "rune.a11y.turnFromEnd": "Prompt {{turn}} van {{turns}} geladen: {{text}}",
   "rune.a11y.working": "Bezig",
   "rune.attach.failed": "Kan geen bestand bijvoegen",
   "rune.attach.folder": "{{name}} is een map. Alleen bestanden kunnen worden bijgevoegd.",

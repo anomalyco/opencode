@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 passe au volet suivant. Ctrl+F6 envoie F6 au terminal.",
   "rune.a11y.terminal.output": "{{count}} lignes. Dernière : {{last}}",
   "rune.a11y.turn": "Invite {{turn}} sur {{turns}} : {{text}}",
-  "rune.a11y.turnFromEnd": "Invite {{back}} depuis la fin : {{text}}",
+  "rune.a11y.turnFromEnd": "Invite {{turn}} sur {{turns}} chargées : {{text}}",
   "rune.a11y.working": "En cours",
   "rune.attach.failed": "Impossible de joindre un fichier",
   "rune.attach.folder": "{{name}} est un dossier. Seuls les fichiers peuvent être joints.",

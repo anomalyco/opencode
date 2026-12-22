@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 liigub järgmisele paanile. Ctrl+F6 saadab F6 terminali.",
   "rune.a11y.terminal.output": "{{count}} rida. Viimane: {{last}}",
   "rune.a11y.turn": "Viip {{turn}} / {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Lõpust {{back}}. viip: {{text}}",
+  "rune.a11y.turnFromEnd": "Viip {{turn}} / {{turns}} laaditud: {{text}}",
   "rune.a11y.working": "Töötab",
   "rune.attach.failed": "Faili ei saanud manustada",
   "rune.attach.folder": "{{name}} on kaust. Manustada saab ainult faile.",

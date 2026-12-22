@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 passa al riquadro successivo. Ctrl+F6 invia F6 al terminale.",
   "rune.a11y.terminal.output": "{{count}} righe. Ultima: {{last}}",
   "rune.a11y.turn": "Prompt {{turn}} di {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Prompt {{back}} dalla fine: {{text}}",
+  "rune.a11y.turnFromEnd": "Prompt {{turn}} di {{turns}} caricati: {{text}}",
   "rune.a11y.working": "In elaborazione",
   "rune.attach.failed": "Impossibile allegare un file",
   "rune.attach.folder": "{{name}} è una cartella. Si possono allegare solo file.",
