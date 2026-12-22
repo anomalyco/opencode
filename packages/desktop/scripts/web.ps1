@@ -472,19 +472,18 @@ if (-not $NoBuild) {
     }
 
     $hasCallerCargoJobs = -not [string]::IsNullOrWhiteSpace($env:CARGO_BUILD_JOBS)
-    $webJobsLimit = 0
     if ($parallelCompanions -and $companionSpecs.Count -gt 0) {
       $companionJobsLimit = 0
       if ($hasCallerCargoJobs) {
         Write-Host ("Starting parallel companion builds (CARGO_BUILD_JOBS={0}): {1}" -f $env:CARGO_BUILD_JOBS, (@($companionSpecs.Keys) -join ', '))
       } else {
-        # Cap total concurrent `CARGO_BUILD_JOBS` across `opencode-web` and active companions to
-        # `ProcessorCount`, reserving at least half of cores for `opencode-web` on the critical path.
+        # Cap total concurrent companion `CARGO_BUILD_JOBS` to half of `ProcessorCount` while
+        # leaving `opencode-web` uncapped so all cores stay available for its critical-path tail
+        # once companions finish (Cargo cannot raise `-j` mid-build).
         $totalCores = [Math]::Max(1, [Environment]::ProcessorCount)
         $activeCompanions = $companionSpecs.Count
         $companionJobsLimit = [Math]::Max(1, [int][Math]::Floor([Math]::Floor($totalCores / 2) / $activeCompanions))
-        $webJobsLimit = [Math]::Max(1, $totalCores - ($companionJobsLimit * $activeCompanions))
-        Write-Host ("Starting parallel companion builds ({0} jobs each; opencode-web {1} jobs; {2} cores): {3}" -f $companionJobsLimit, $webJobsLimit, $totalCores, (@($companionSpecs.Keys) -join ', '))
+        Write-Host ("Starting parallel companion builds ({0} jobs each; opencode-web uncapped; {1} cores): {2}" -f $companionJobsLimit, $totalCores, (@($companionSpecs.Keys) -join ', '))
       }
       foreach ($spec in $companionSpecs.Values) {
         $job = Start-CompanionBuild @spec -FileName $runCargo -PrefixArgs $wrap -Jobs $companionJobsLimit -CaptureOutput
@@ -495,13 +494,9 @@ if (-not $NoBuild) {
     if (-not $SkipCargo) {
       Push-Location $root
       try {
-        if ($webJobsLimit -gt 0) { $env:CARGO_BUILD_JOBS = "$webJobsLimit" }
         Invoke-WebCargo -CargoArgs $cargoArgs -CaptureDesktopOutDir -SplitWasm:$splitEnabled
         if ($script:webCargoExit) { throw "cargo build failed ($script:webCargoExit)" }
-      } finally {
-        if ($webJobsLimit -gt 0) { Remove-Item Env:CARGO_BUILD_JOBS -ErrorAction SilentlyContinue }
-        Pop-Location
-      }
+      } finally { Pop-Location }
     }
 
     $wasm = Join-Path $meta.target_directory "wasm32-unknown-unknown/$buildProfile/opencode_web.wasm"
