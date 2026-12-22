@@ -92,7 +92,7 @@ mod imp {
     enum DeliveryTarget { Listed { loading: bool }, Deferred }
 
     enum State {
-        InFlight { token: u64, started: Instant, key: OriginKey, wait: LoadingWait, slot: Arc<Mutex<Completion>> },
+        InFlight { token: u64, started: Instant, key: OriginKey, wait: LoadingWait, mode: StartMode, slot: Arc<Mutex<Completion>> },
         Ready {
             key: OriginKey,
             prepared: Prepared,
@@ -168,6 +168,18 @@ mod imp {
 
         pub(in crate::plugin_host::runtime) fn clear(&self, id: &str) {
             self.states.borrow_mut().remove(id);
+        }
+
+        pub(in crate::plugin_host::runtime) fn clear_deferred_in_flight(&self) {
+            let removed = {
+                let mut states = self.states.borrow_mut();
+                let drop_browser = matches!(
+                    states.get(crate::surfaces::browser::PLUGIN),
+                    Some(State::InFlight { mode: StartMode::DeferredBrowser, wait: LoadingWait::Idle, .. })
+                );
+                drop_browser.then(|| states.remove(crate::surfaces::browser::PLUGIN))
+            };
+            drop(removed);
         }
 
         pub(in crate::plugin_host::runtime) fn is_in_flight(&self, id: &str) -> bool {
@@ -296,7 +308,7 @@ mod imp {
             return LoadingWaitAction::StartNow;
         }
         let mut map = plugins.dormant.precompile.states.borrow_mut();
-        let Some(State::InFlight { token, started, key, wait }) = map.get_mut(id) else {
+        let Some(State::InFlight { token, started, key, wait, .. }) = map.get_mut(id) else {
             return LoadingWaitAction::StartNow;
         };
         if !key.matches(&p.origin) {
@@ -386,7 +398,7 @@ mod imp {
             let token = pre.next_gen.get().wrapping_add(1).max(1);
             pre.next_gen.set(token);
             let slot = Arc::new(Mutex::new(Completion::Pending));
-            states.insert(id.to_owned(), State::InFlight { token, started: now, key: origin_key.clone(), wait: LoadingWait::Idle, slot: Arc::clone(&slot) });
+            states.insert(id.to_owned(), State::InFlight { token, started: now, key: origin_key.clone(), wait: LoadingWait::Idle, mode, slot: Arc::clone(&slot) });
             (token, slot)
         };
 
@@ -474,7 +486,7 @@ mod imp {
             }
             .map(|bundle| {
                 #[cfg(feature = "perf-monitor")]
-                { (Prepared { bundle, sources, catalogs }, estimate_compiled_bytes(script_origin, &bundle, &locale, extra)) }
+                { let bytes = estimate_compiled_bytes(script_origin, &bundle, &locale, extra); (Prepared { bundle, sources, catalogs }, bytes) }
                 #[cfg(not(feature = "perf-monitor"))]
                 { Prepared { bundle, sources, catalogs } }
             });
@@ -506,6 +518,7 @@ mod imp {
     impl Precompiler {
         pub(in crate::plugin_host::runtime) fn clear_all(&self) {}
         pub(in crate::plugin_host::runtime) fn clear(&self, _id: &str) {}
+        pub(in crate::plugin_host::runtime) fn clear_deferred_in_flight(&self) {}
         pub(in crate::plugin_host::runtime) fn is_in_flight(&self, id: &str) -> bool {
             psbc_web::is_loading(id)
         }
@@ -698,11 +711,14 @@ pub(super) fn evict_loaded(app: &App) -> usize {
 
 /// Drops unused `State::Ready` compiled bundles during `SweepMode::Maintenance` (retaining only
 /// loading plugins or dormant plugins actively queued as `Wait::Next` in `asleep` or `asked`) or
-/// `SweepMode::FullRest` (evicting all ready bytecode so resting windows retain zero speculative
-/// precompile buffers).
+/// `SweepMode::FullRest` (evicting all ready bytecode and cancelling any idle in-flight
+/// deferred-browser token so resting windows retain zero speculative precompile buffers).
 pub(crate) fn evict_unused_ready(app: &App, full_rest: bool) -> usize {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let asked = (!full_rest).then(|| plugins.dormant.asked.try_borrow().ok()).flatten();
+    if full_rest {
+        plugins.dormant.precompile.clear_deferred_in_flight();
+    }
     plugins.dormant.precompile.evict_ready(|id| {
         if full_rest {
             return false;
