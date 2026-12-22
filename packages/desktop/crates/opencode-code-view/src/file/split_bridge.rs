@@ -334,6 +334,7 @@ pub(super) fn refresh(doc: &mut CodeDocState, prepared: Prepared) {
     if doc.hovered_line.is_some_and(|n| n as usize > doc.line_count()) {
         doc.hovered_line = None;
     }
+    doc.scroll.clear_deferred_hover();
     doc.restart_find();
     find_recompute(doc);
     doc.bump_keys_impl();

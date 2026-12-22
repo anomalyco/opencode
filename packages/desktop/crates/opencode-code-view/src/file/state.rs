@@ -182,6 +182,7 @@ impl CodeDocState {
         self.replaced_bands = 0..0;
         self.digits = digits_for(count);
         self.hovered_line = None;
+        self.scroll.reset_hover_gate();
         self.reset_syntax_state(16);
         self.heights.clear();
         self.slab = Slab::Absent;
@@ -261,6 +262,7 @@ impl CodeDocState {
         if self.hovered_line.is_some_and(|n| n as usize > self.line_count()) {
             self.hovered_line = None;
         }
+        self.scroll.clear_deferred_hover();
         self.find.restart();
         match prepared.find {
             Some(find) if self.find_open() => {
@@ -284,6 +286,20 @@ impl CodeDocState {
     #[inline]
     pub(crate) fn hovered_line(&self) -> Option<u32> {
         self.hovered_line
+    }
+
+    #[inline]
+    pub(crate) fn would_change_hovered_line(&self, n: u32, inside: bool) -> bool {
+        if inside {
+            self.hovered_line != Some(n)
+        } else {
+            self.hovered_line == Some(n)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn clear_hovered_line(&mut self) -> bool {
+        self.hovered_line.take().is_some()
     }
 
     pub(crate) fn set_hovered_line(&mut self, n: u32, inside: bool) -> bool {
@@ -407,6 +423,7 @@ impl CodeDocState {
             self.visible_bands.set(None);
             self.cursor_in_view.set(true);
             self.hovered_line = None;
+            self.scroll.reset_hover_gate();
             self.matches = Vec::new();
             #[cfg(target_arch = "wasm32")]
             {
@@ -519,6 +536,7 @@ impl CodeDocState {
         if self.wrap != wrap {
             self.wrap = wrap;
             self.heights.clear();
+            self.scroll.clear_deferred_hover();
             self.rev += 1;
         }
     }

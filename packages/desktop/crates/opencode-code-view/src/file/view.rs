@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use rune::{Color, Drag, El, KeyEvent, Tx, col, rich, text};
+use rune::{Color, Drag, El, KeyEvent, PointerEvent, Tx, col, rich, text};
 use rune_kit::diff::Side;
 use opencode_ui::palette::Pal;
 
@@ -182,10 +182,26 @@ impl<S: 'static> CodeBuildOps for CodeBuildHooks<'_, S> {
     }
 
     fn wire_pointer_move(&self, root: El) -> El {
-        match self.notes.clone() {
-            Some(notes) => root.on_pointer_move_local(move |s: &mut S, _, tx: &mut Tx| notes.pointer_moved(s, tx)),
-            None => root,
-        }
+        let Some(notes) = self.notes.clone() else {
+            return root;
+        };
+        let (move_get, move_mut) = (self.get.clone(), self.get_mut.clone());
+        let (leave_get, leave_mut) = (self.get.clone(), self.get_mut.clone());
+        root.on_pointer_move_local(move |s: &mut S, ev: PointerEvent, tx: &mut Tx| {
+            if let Some(next) = build::pending_pointer_hover(move_get(s), [ev.x, ev.y]) {
+                build::apply_hovered_line(move_mut(s), next, tx);
+            } else {
+                tx.live_only();
+            }
+            tx.chain_step(|tx| notes.pointer_moved(s, tx));
+        })
+        .on_hover_change(move |s: &mut S, inside: bool, tx: &mut Tx| {
+            if inside || !build::on_root_hover_leave(leave_get(s)) {
+                tx.live_only();
+                return;
+            }
+            build::apply_hovered_line(leave_mut(s), None, tx);
+        })
     }
 }
 
@@ -533,8 +549,12 @@ impl<S: 'static> CodeRowOps for CodeRowHooks<'_, S> {
     }
 
     fn wire_row_hover(&self, line_el: El, n: u32) -> El {
-        let hover_mut = self.inner.get_mut.clone();
+        let (hover_get, hover_mut) = (self.inner.get.clone(), self.inner.get_mut.clone());
         line_el.on_hover_change(move |s: &mut S, inside: bool, tx: &mut Tx| {
+            if !build::should_update_row_hover(hover_get(s), n, inside) {
+                tx.live_only();
+                return;
+            }
             build::on_row_hover(hover_mut(s), n, inside, tx);
         })
     }

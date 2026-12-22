@@ -11,6 +11,7 @@ use super::gutter::{StackKey, band_gutter_overlay, gutter_base, gutter_hitbox, l
 use super::super::pose::{PoseRoute, pilot_root};
 use super::super::state::{CodeDocState, FileLineSelection};
 use crate::notes::{Handoff, LineRange};
+use crate::scroll::DeferredHover;
 use crate::{CodeLook, EDGE_FADE, LINE_H, TraceHooks};
 
 pub(super) struct CodeViewMeta {
@@ -156,6 +157,41 @@ pub(super) fn on_code_tap(st: &mut CodeDocState, n: u32) -> [Option<Handoff>; 2]
     st.click_code(n);
     let after = st.selection().map(file_range);
     [(before != after).then_some(Handoff::Selected(after)), Some(Handoff::Ended(after))]
+}
+
+#[inline(never)]
+pub(super) fn should_update_row_hover(st: &CodeDocState, n: u32, inside: bool) -> bool {
+    !st.scroll.suppress_still_hover(n, inside, st.hovered_line())
+        && st.would_change_hovered_line(n, inside)
+}
+
+#[inline(never)]
+pub(super) fn pending_pointer_hover(st: &CodeDocState, at: [f32; 2]) -> Option<Option<u32>> {
+    let target = match st.scroll.on_pointer_move(at) {
+        DeferredHover::Unchanged => return None,
+        DeferredHover::Clear => None,
+        DeferredHover::Line(line) => (line > 0 && line as usize <= st.line_count()).then_some(line),
+    };
+    (st.hovered_line() != target).then_some(target)
+}
+
+#[inline(never)]
+pub(super) fn on_root_hover_leave(st: &CodeDocState) -> bool {
+    st.scroll.reset_hover_gate();
+    st.hovered_line().is_some()
+}
+
+#[inline(never)]
+pub(super) fn apply_hovered_line(st: &mut CodeDocState, next: Option<u32>, tx: &mut Tx) {
+    let changed = match next {
+        Some(line) => st.set_hovered_line(line, true),
+        None => st.clear_hovered_line(),
+    };
+    if changed {
+        tx.instant();
+    } else {
+        tx.live_only();
+    }
 }
 
 #[inline(never)]
