@@ -194,9 +194,15 @@ fn open<S: TimelineHost>(s: &mut S, f: &Attachment, tx: &mut Tx) {
     if path.is_absolute() && s.reveal_file(path) {
         return;
     }
+    #[cfg(not(target_arch = "wasm32"))]
     let Some(bytes) = s.media_store().bytes(f) else { return };
+    #[cfg(target_arch = "wasm32")]
+    if s.media_store().bytes(f).is_none() {
+        return;
+    }
     let name = opencode_kit::path::basename(&f.name);
     let options = FileDialogOptions { file_name: Some(if name.is_empty() { "attachment".into() } else { name.to_owned() }), ..Default::default() };
+    #[cfg(not(target_arch = "wasm32"))]
     tx.save_file(options, move |_: &mut S, answer, _| {
         if let Ok(Some(path)) = answer
             && let Err(e) = std::fs::write(&path, &bytes)
@@ -204,6 +210,8 @@ fn open<S: TimelineHost>(s: &mut S, f: &Attachment, tx: &mut Tx) {
             std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("save attachment: {e}\n")).ok();
         }
     });
+    #[cfg(target_arch = "wasm32")]
+    tx.save_file(options, |_: &mut S, _, _| {});
 }
 
 const DEDUP_HASH_THRESHOLD: usize = 16;
