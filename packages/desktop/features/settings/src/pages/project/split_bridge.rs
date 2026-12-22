@@ -29,7 +29,7 @@ use rune_kit::{ButtonVariant, Loader};
 use serde_json::Value;
 
 use crate::host::SettingsHost;
-use crate::pages::roles::Snapshot as AgentModelsSnapshot;
+use crate::pages::roles::{Snapshot as AgentModelsSnapshot, SubagentEntry};
 use crate::pages::{self, Page, header_with, models, page_with, projects, resolved_page, roles, servers};
 use crate::search;
 
@@ -74,7 +74,7 @@ type ReloadHook = fn(&mut dyn Any);
 
 /// `Copy` vtable of `settings`-resident helpers and host coercions installed once `settings`
 /// loads, so `settings_projects` keeps no direct call edges into shared chrome helpers,
-/// `models::group_models`, `roles::select`, `search::*`, `projects::{name, folder_name}`, or
+/// `models::group_models`, `roles::{current, select, subagents}`, `search::*`, `projects::{name, folder_name}`, or
 /// `<H as SettingsHost>` / `<H as PopupHost>` vtables.
 #[derive(Clone, Copy)]
 pub struct ProjectsCoreOps {
@@ -107,6 +107,8 @@ pub struct ProjectsCoreOps {
     project_name: fn(&Project) -> String,
     folder_name: fn(&str) -> String,
     group_models: GroupModelsFn,
+    roles_current: fn(&dyn SettingsHost, &str) -> String,
+    roles_subagents: fn(&dyn SettingsHost) -> Vec<SubagentEntry>,
     roles_select: fn(&mut dyn SettingsHost, String, String),
     finish_install: fn(&mut dyn Any, &mut Tx, bool) -> bool,
 }
@@ -368,6 +370,8 @@ fn apply_or_merge_agent_models(s: &mut dyn SettingsHost, key: ServerKey, start_g
 #[inline] pub(crate) fn project_name(x: &Project) -> String { match CORE_OPS.get() { Some(c) => (c.project_name)(x), None => String::new() } }
 #[inline] pub(super) fn folder_name(dir: &str) -> String { match CORE_OPS.get() { Some(c) => (c.folder_name)(dir), None => String::new() } }
 #[inline] pub(crate) fn group_models<'a>(models_list: &'a [Model], query: &str) -> Vec<(String, Vec<&'a Model>)> { match CORE_OPS.get() { Some(c) => (c.group_models)(models_list, query), None => Vec::new() } }
+#[inline] pub(crate) fn roles_current(s: &dyn SettingsHost, agent_id: &str) -> String { match CORE_OPS.get() { Some(c) => (c.roles_current)(s, agent_id), None => String::new() } }
+#[inline] pub(crate) fn roles_subagents(s: &dyn SettingsHost) -> Vec<SubagentEntry> { match CORE_OPS.get() { Some(c) => (c.roles_subagents)(s), None => Vec::new() } }
 #[inline] pub(crate) fn roles_select(s: &mut dyn SettingsHost, agent_id: String, value: String) { if let Some(c) = CORE_OPS.get() { (c.roles_select)(s, agent_id, value); } }
 
 /// Installs the live `ProjectsHooks` table (idempotent) for host `H`.
@@ -657,7 +661,7 @@ mod core_ops {
 
     use super::{
         GhostPressFn, MenuOpenCb, MenuPickCb, PENDING_REVEAL, ProjectsCoreOps, SelectPickFn,
-        TRACK_ROLE_EDITS, apply_stashed_agent_models, clear_stashed_agent_models, record_role_edit, replay_pending_reveal,
+        SubagentEntry, TRACK_ROLE_EDITS, apply_stashed_agent_models, clear_stashed_agent_models, record_role_edit, replay_pending_reveal,
     };
     use crate::host::SettingsHost;
     use crate::pages::{self, models, project, projects, roles, servers};
@@ -680,6 +684,8 @@ mod core_ops {
     fn ghost_button<H: SettingsHost + 'static>(p: &Pal, key: &str, label: &str, glyph: Option<&'static Icon>, muted: bool, enabled: bool, press: GhostPressFn) -> El {
         pages::ghost_button::<H>(p, key, label, glyph, muted, enabled, press)
     }
+    fn roles_current(s: &dyn SettingsHost, agent_id: &str) -> String { let p = s.settings_pages(); p.roles.current(&p.server.key, agent_id).to_owned() }
+    fn roles_subagents(s: &dyn SettingsHost) -> Vec<SubagentEntry> { let p = s.settings_pages(); p.roles.subagents(&p.server.key) }
     fn roles_select(s: &mut dyn SettingsHost, agent_id: String, value: String) {
         if !TRACK_ROLE_EDITS.get() { roles::select(s, agent_id, value); return; }
         let key = s.settings_pages().server.key.clone();
@@ -728,6 +734,8 @@ mod core_ops {
             project_name: projects::name,
             folder_name: projects::folder_name,
             group_models: models::group_models,
+            roles_current,
+            roles_subagents,
             roles_select,
             finish_install: finish_install::<H>,
         }
