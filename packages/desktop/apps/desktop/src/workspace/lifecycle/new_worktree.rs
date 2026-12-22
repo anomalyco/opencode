@@ -116,10 +116,6 @@ impl NewWorktreeHost for App {
         App::draft_project(self)
     }
 
-    fn projects(&self) -> &[Project] {
-        &self.projects
-    }
-
     fn project(&self, id: &str) -> Option<&Project> {
         App::project(self, id)
     }

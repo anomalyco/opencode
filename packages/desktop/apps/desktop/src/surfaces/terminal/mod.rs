@@ -90,7 +90,7 @@ impl TerminalSurfaceHost for App {
     crate::kernel::impl_app_slot_methods!(TERMINAL => get: terminal, untracked: terminal_untracked, mut: terminal_mut -> TerminalPane);
     crate::kernel::delegate_app_host_methods!(
         session_directory, draft_directory, is_story_stage, live_server_ref,
-        is_composer_focused, narrow_width, knobs, read_write_json,
+        is_composer_focused, narrow_width, knobs,
         is_side_focused, close_side_tab,
     );
     crate::kernel::forward_app_methods! {
@@ -237,6 +237,10 @@ impl TerminalSurfaceHost for App {
         for url in crate::TERMINAL_FONTS {
             rune::web::font_url_now(url);
         }
+    }
+
+    fn read_json(&self, ns: &str, key: &str) -> Option<Value> {
+        crate::storage::json(ns, key)
     }
 
     fn load_storage_namespace(&self, ns: &str) {
