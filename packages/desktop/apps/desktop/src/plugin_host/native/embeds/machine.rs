@@ -5,7 +5,7 @@ mod transition;
 mod validation;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -532,9 +532,13 @@ pub struct PluginEmbeds {
     pub inbound_messages: Vec<InboundEmbedMessage>,
     /// Active `Embeds.Message` listener counts per `(plugin_id, vm_id)` (zero when disconnected).
     pub message_listeners: RefCell<FxHashMap<(Rc<str>, u64), usize>>,
-    /// Embed `tab_id`s rendered by each plugin surface (`"{plugin}:{surface}" -> tab_ids`),
-    /// updated only when the render script executes (not on memo hits).
+    /// Embed `tab_id`s rendered by each plugin surface (`"{plugin}:{surface}" -> tab_ids`).
+    /// Updated by `EmbedSurfaceGuard` for `window:` auxiliary windows and on `0 <-> 1`
+    /// `mounted_counts` transitions for main-window surfaces.
     pub surface_embeds: RefCell<FxHashMap<(Rc<str>, String), Vec<u64>>>,
+    /// Active main-window mount refcounts per `(plugin_id, surface, tab_id)` (SipHash `HashMap`
+    /// because `surface` is plugin-controlled).
+    pub mounted_counts: RefCell<HashMap<(Rc<str>, String, u64), u32>>,
     /// Embed tab that most recently received a click in this window (for IME without clobbering
     /// `BrowserHost::focused_tab`).
     pub focused_embed_tab: Option<u64>,
@@ -571,6 +575,75 @@ impl PluginEmbeds {
             .values()
             .filter(|e| &*e.plugin_id == plugin_id && !matches!(e.phase, EmbedPhase::Closed))
             .count()
+    }
+
+    /// Records a mounted main-window `ui.embed` instance, syncing `surface_embeds` on `0 -> 1`
+    /// and returning `true` when `surface_embeds` changed.
+    pub fn note_mounted(&self, plugin: Rc<str>, surface: String, tab_id: u64) -> bool {
+        let mut counts = self.mounted_counts.borrow_mut();
+        let count = counts.entry((Rc::clone(&plugin), surface.clone(), tab_id)).or_insert(0);
+        let was_zero = *count == 0;
+        *count = count.saturating_add(1);
+        drop(counts);
+        if !was_zero {
+            return false;
+        }
+        let mut surfaces = self.surface_embeds.borrow_mut();
+        let tabs = surfaces.entry((plugin, surface)).or_default();
+        if tabs.contains(&tab_id) {
+            return false;
+        }
+        tabs.push(tab_id);
+        true
+    }
+
+    /// Releases a mounted main-window `ui.embed` instance, syncing `surface_embeds` on `1 -> 0`
+    /// and returning `true` when `surface_embeds` changed.
+    pub fn note_unmounted(&self, plugin: &Rc<str>, surface: &str, tab_id: u64) -> bool {
+        let count_key = (Rc::clone(plugin), surface.to_owned(), tab_id);
+        let removed_last = {
+            let mut counts = self.mounted_counts.borrow_mut();
+            let Some(count) = counts.get_mut(&count_key) else {
+                return false;
+            };
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                counts.remove(&count_key);
+                true
+            } else {
+                false
+            }
+        };
+        if !removed_last {
+            return false;
+        }
+        let surface_key = (count_key.0, count_key.1);
+        let mut surfaces = self.surface_embeds.borrow_mut();
+        let Some(tabs) = surfaces.get_mut(&surface_key) else {
+            return false;
+        };
+        let before = tabs.len();
+        tabs.retain(|&id| id != tab_id);
+        let changed = tabs.len() != before;
+        if tabs.is_empty() {
+            surfaces.remove(&surface_key);
+        }
+        changed
+    }
+
+    /// Drops all mount refcounts referencing `tab_id`.
+    pub fn remove_mounted_tab(&self, tab_id: u64) {
+        self.mounted_counts.borrow_mut().retain(|k, _| k.2 != tab_id);
+    }
+
+    /// Drops all mount refcounts owned by `plugin`.
+    pub fn remove_mounted_plugin(&self, plugin: &str) {
+        self.mounted_counts.borrow_mut().retain(|k, _| &*k.0 != plugin);
+    }
+
+    /// Drops all mount refcounts for this window.
+    pub fn clear_mounted(&self) {
+        self.mounted_counts.borrow_mut().clear();
     }
 }
 
