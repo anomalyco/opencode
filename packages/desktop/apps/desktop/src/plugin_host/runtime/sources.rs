@@ -40,10 +40,11 @@ mod embedded {
 }
 
 /// Registers desktop's and `opencode-plugin-runtime`'s build-time precompiled host JS chunks with
-/// `opencode_plugin_runtime::chunk` once per process so `wasm32` builds decode every host JS
-/// helper via `CompiledModule::from_bytes` without compiling JavaScript at runtime.
+/// `opencode_plugin_runtime::chunk` once per process so embedded builds (packaged/release native
+/// and `wasm32`) decode every host JS helper via `CompiledModule::from_bytes` without compiling
+/// JavaScript at runtime.
 pub(crate) fn register_host_chunks() {
-    #[cfg(all(target_arch = "wasm32", not(disk_builtins)))]
+    #[cfg(not(disk_builtins))]
     {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
