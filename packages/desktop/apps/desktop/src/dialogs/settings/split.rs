@@ -135,6 +135,8 @@ impl SettingsSplit {
 
 #[rune::split("settings")]
 pub(crate) async fn load_settings_module() -> SettingsModule {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if !pages::models::split_bridge::has_core_ops() { pages::models::split_bridge::install_core_ops(pages::models::split_bridge::build_core_ops::<App>()); }
     SettingsModule {
         render_page: |s, p, sz| page(s, p, sz),
         poll_search_and_models: |s, tx| search::poll(s, tx) | pages::models::poll(s, tx),
