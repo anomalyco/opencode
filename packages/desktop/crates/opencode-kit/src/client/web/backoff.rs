@@ -364,11 +364,17 @@ fn arm_and_record(id: u32, arm_id: u32, delay_ms: u64, wake_on_fail: bool) -> Ar
         }
         return ArmResult::Armed;
     }
-    let failed = apply_event_or(id, WatchdogEvent::TimerArmFailed { arm_id }, WatchdogEffect::None);
-    if wake_on_fail && let WatchdogEffect::Wake(waker) = failed {
-        waker.wake();
+    // `ActiveRead::waker` is unconditional, so a matched `Arming -> Expired` transition always
+    // yields `Wake`; any other result means the entry was missing, aborted, or re-armed.
+    if let WatchdogEffect::Wake(waker) =
+        apply_event_or(id, WatchdogEvent::TimerArmFailed { arm_id }, WatchdogEffect::None)
+    {
+        if wake_on_fail {
+            waker.wake();
+        }
+        return ArmResult::Failed;
     }
-    ArmResult::Failed
+    ArmResult::Discarded
 }
 
 fn run_effect(id: u32, effect: WatchdogEffect) {
