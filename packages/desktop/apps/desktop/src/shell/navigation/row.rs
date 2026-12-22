@@ -266,14 +266,22 @@ fn render_session_row(
         .as_deref()
         .map(|pr| (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str()));
     let server_label = design.shows_server().then(|| items::server_name(s, servers, &info.server));
-    // Read `PIN_DRAG` outside the row's `rune::memo` so the sidebar region subscribes to it; the
-    // row's drag offset and lifted flag join `row_ver` so only rows whose place changes rebuild.
-    let draggable = sr.pinned && sr.depth == 0 && !sr.archived;
-    let (drag_offset, drag_lifted) = if draggable {
+    // Read `PIN_DRAG` and `SESSION_DRAG` outside the row's `rune::memo` so the sidebar region
+    // subscribes to them; each drag's offset and lifted flag join `row_ver` so only rows whose
+    // place changes rebuild.
+    let pin_draggable = sr.pinned && sr.depth == 0 && !sr.archived;
+    let folder_draggable = !sr.pinned && sr.depth == 0 && !sr.archived && !info.id.as_str().is_empty();
+    let (drag_offset, drag_lifted) = if pin_draggable {
         let drag = s.kernel.slots.get(&super::pin_drag::PIN_DRAG);
         (drag.offset(sr.uid()), drag.lifted(sr.uid()))
     } else {
         (0.0, false)
+    };
+    let (folder_dx, folder_dy, folder_lifted) = if folder_draggable {
+        let drag = s.kernel.slots.get(&super::list::session_drag::SESSION_DRAG);
+        drag.offset(sr.uid()).map_or((0.0, 0.0, false), |(dx, dy)| (dx, dy, true))
+    } else {
+        (0.0, 0.0, false)
     };
     let heard = s.session_browser_heard(&info.server, &info.id);
     let row_ver = {
@@ -289,7 +297,7 @@ fn render_session_row(
             (&*info.directory, info.project_id.as_deref(), &*info.project_name, project_key),
             (info.running_children, info.status, info.activity, info.archived, info.hidden),
             (sr.status, sr.depth, sr.subagents, sr.pinned, selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
-            (drag_offset.to_bits(), drag_lifted),
+            (drag_offset.to_bits(), drag_lifted, folder_dx.to_bits(), folder_dy.to_bits(), folder_lifted),
             (pos, size, under_project, under_server, marked, muted, has_draft, multi_selected, heard),
             (design, actions, server_label.as_deref(), age),
         )
@@ -439,11 +447,13 @@ fn render_session_row(
                 .radius(6.0)
                 .focus_inset(p)
                 .hover_group_focus()
-                .fill(if highlighted || marked { p.pressed } else { Color::TRANSPARENT })
-                .hover(if highlighted { p.pressed } else { p.hover })
-                .press(p.pressed)
+                .fill(if folder_lifted { p.bg_deep } else if highlighted || marked { p.pressed } else { Color::TRANSPARENT })
+                .hover(if folder_lifted { Color::TRANSPARENT } else if highlighted { p.pressed } else { p.hover })
+                .press(if folder_lifted { Color::TRANSPARENT } else { p.pressed })
                 .on_press(move |s: &mut App, tx: &mut Tx| {
-                    if draggable && super::pin_drag::take_press(s, &uid_press) {
+                    if (pin_draggable && super::pin_drag::take_press(s, &uid_press))
+                        || (folder_draggable && super::list::session_drag::take_press(s, &uid_press))
+                    {
                         return;
                     }
                     if crate::view::sidebar::selection::handle_press(s, &sel_press, tx) {
@@ -472,7 +482,13 @@ fn render_session_row(
                 .child(stack)
                 .children(heard.map(|tab| crate::view::sidebar::pins::speaker_mark(p, tab)))
                 .children(sr.subagents.map(|view| subagent_toggle(p, sr, view)));
-            let row_el = if draggable { pinned_drag(row_el, sr.uid(), drag_offset, drag_lifted) } else { row_el };
+            let row_el = if pin_draggable {
+                pinned_drag(row_el, sr.uid(), drag_offset, drag_lifted)
+            } else if folder_draggable {
+                super::list::session_drag::attach(row_el, sr.uid(), folder_dx, folder_dy, folder_lifted)
+            } else {
+                row_el
+            };
             if muted || has_draft {
                 let tab_status = match sr.status {
                     Status::Working => Some(rune_kit::shell::TabItemStatus::Busy),

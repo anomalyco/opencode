@@ -4,6 +4,7 @@
 
 pub(crate) mod group_drag;
 mod section;
+pub(crate) mod session_drag;
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -22,6 +23,11 @@ use crate::view::{UI, UI_MED, UI_SMALL};
 use crate::view::sidebar::{GAP_ROOM, INSET_END, INSET_START, section_head};
 use crate::{App, Route};
 use section::render_section_header;
+
+pub(crate) fn register_drags(builder: &mut opencode_kernel::KernelBuilder<App>) {
+    group_drag::register(builder);
+    session_drag::register(builder);
+}
 
 pub const SCROLL_KEY: &str = "nav-sessions-scroll";
 const SHELF_SCROLL_KEY: &str = "nav-running-shelf-scroll";
@@ -358,6 +364,8 @@ pub fn view(s: &App, p: &Pal) -> El {
         };
         let mut first_block = true;
         let groups_drag = s.kernel.slots.get(&group_drag::GROUP_DRAG);
+        let folder_drag = s.kernel.slots.get(&session_drag::SESSION_DRAG);
+        let folder_drag_target = folder_drag.target().map(str::to_owned);
         let selected_key = input.selected.as_deref();
         let editing_section = band.and_then(|_| crate::tabs::sections::state(s).naming.editing().map(|(id, _)| id));
         let menu_on = band.and_then(|_| s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref());
@@ -470,6 +478,9 @@ pub fn view(s: &App, p: &Pal) -> El {
                 && !editing_section.is_some_and(|eid| matches!(&section.heading, Some(SectionHeading::User { id, .. }) if id.as_str() == eid))
                 && !deferred_focus.as_deref().is_some_and(|k| k.strip_prefix("nav-sec-hdr-") == Some(section.id.as_str()))
                 && !section_dragged(groups_drag, &section.id)
+                // A person's sections stay mounted even when banded so a dragged session always has
+                // a current drop rect for every folder.
+                && !matches!(section.heading, Some(SectionHeading::User { .. }))
             {
                 let sec_top = y + above;
                 let mut sec_h = 0.0_f32;
@@ -517,7 +528,9 @@ pub fn view(s: &App, p: &Pal) -> El {
                     NavLine::Header { .. } => {
                         let options = !projects_hdr_options && options_hdr == Some(i);
                         let el = match &section.heading {
-                            Some(SectionHeading::User { id, name }) => user_header(s, p, section, id, name),
+                            Some(SectionHeading::User { id, name }) => {
+                                user_header(s, p, section, id, name, folder_drag_target.as_deref() == Some(id.as_str()))
+                            }
                             _ => render_section_header(s, p, section, options),
                         };
                         header = Some(el.focus_return("nav-sessions-panes"));
@@ -559,8 +572,9 @@ pub fn view(s: &App, p: &Pal) -> El {
             let rail = matches!(section.heading, Some(SectionHeading::Project { .. } | SectionHeading::Server { .. }))
                 .then_some(p.border_muted);
             let block = crate::view::sidebar::sections::section_block(s, &section.id, above, header, rows, false, 0.0, rail, virtual_band);
-            blocks = blocks.child(match section.heading {
+            blocks = blocks.child(match &section.heading {
                 Some(SectionHeading::Project { .. }) => group_drag::block(block, &section.id, groups_drag),
+                Some(SectionHeading::User { id, .. }) => session_drag::block(block, id),
                 _ => block,
             });
         }
@@ -736,7 +750,7 @@ fn row_matches_deferred(r: &Row, key: &str) -> bool {
 }
 
 /// A person's own section's header: side tabs' header, folded by this list.
-fn user_header(s: &App, p: &Pal, sec: &Section, id: &str, name: &str) -> El {
+fn user_header(s: &App, p: &Pal, sec: &Section, id: &str, name: &str, targeted: bool) -> El {
     use rune_kit::shell::TabItemStatus;
     let status = sec.hidden_mark.map(|m| match m {
         HiddenMark::Attention => TabItemStatus::Attention,
@@ -745,7 +759,7 @@ fn user_header(s: &App, p: &Pal, sec: &Section, id: &str, name: &str) -> El {
     });
     let count = sec.hidden_sessions.len() + sec.rows.len();
     opencode_ui::virtual_key::with_prefixed_key("nav-sec-hdr-", &sec.id, |key| {
-        crate::view::sidebar::sections::recent_header(s, p, key, id, name, sec.collapsed, count, status)
+        crate::view::sidebar::sections::recent_header(s, p, key, id, name, sec.collapsed, count, status, targeted)
     })
 }
 
