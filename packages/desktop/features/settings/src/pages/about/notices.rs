@@ -5,6 +5,8 @@
 
 mod view;
 
+#[cfg(target_arch = "wasm32")]
+use std::any::Any;
 use std::collections::BTreeSet;
 use std::ops::Range;
 #[cfg(not(target_arch = "wasm32"))]
@@ -187,8 +189,20 @@ fn sections() -> &'static [Section] {
 }
 
 /// The Third-party notices modal dialog, while open.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     view::dialog(s, p, cx)
+}
+
+/// The Third-party notices modal dialog, while open (delegates through `split_bridge` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    super::split_bridge::notices_dialog(s, p, cx)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn dialog_any<H: 'static>(host: &dyn Any, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    view::dialog_any(host, p, cx)
 }
 
 // Keep link and cursor styling builders in this file so `scripts/cursor-allow.txt` stays unchanged.
