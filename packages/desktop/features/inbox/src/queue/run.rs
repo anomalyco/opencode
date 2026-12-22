@@ -104,7 +104,7 @@ impl Listing {
         Self { read, since, items }
     }
 
-    fn apply(self, host: &mut dyn QueueHost, session: &str) -> bool {
+    pub(super) fn apply(self, host: &mut dyn QueueHost, session: &str) -> bool {
         let Some(inbox) = host.inboxes().get(session) else { return false };
         if !inbox.owns_background_read(&self.read) { return false; }
         let accepted = inbox.accepts_listing(self.since) && self.items.is_some();
@@ -219,33 +219,33 @@ pub(super) fn apply_rewrite_reply_impl(host: &mut dyn QueueHost, reply: QueueRep
     match reply {
         QueueReply::Progress { session, attempt, progress } => queue_progress(host, &session, attempt, progress),
         QueueReply::Finished { session, attempt, ok, hidden, why, listed } => {
-            retire_cancelled(host, &session, &hidden);
+            super::core_ops::retire_cancelled(host, &session, &hidden);
             host.queue_runs_mut().remove(&session, attempt);
-            let had_listed = listed.apply(host, &session);
+            let had_listed = super::core_ops::apply_listing(listed, host, &session);
             let now = host.clock();
             let event = if ok { Event::Succeeded { attempt, now } } else { Event::Failed { attempt, hidden, why, now } };
-            super::step_queue(host, &session, event);
+            super::core_ops::step_queue(host, &session, event);
             if !ok && !had_listed {
-                super::sync_queue(host, &session, None);
+                super::core_ops::sync_queue(host, &session, None);
             }
-            super::transfer::reconcile(host, &session);
+            super::core_ops::reconcile(host, &session);
         }
         QueueReply::DeferredFailed { .. } => {}
         QueueReply::Restored { session, id, result, guard, listed, removed } => {
             drop(guard);
             if let Some(sf) = host.send_failed_mut() {
-                super::restore::retire_restores(sf);
+                super::core_ops::retire_restores(sf);
             }
-            listed.apply(host, &session);
+            super::core_ops::apply_listing(listed, host, &session);
             super::restore::apply_restored(host, &session, &id, result, removed);
             if let Some(sf) = host.send_failed_mut() {
-                super::send_failed::pump_outbox(sf);
+                super::core_ops::pump_outbox(sf);
             }
         }
     }
 }
 
-fn item_role(host: &dyn QueueHost, session: &str, id: &str) -> Option<Delivery> {
+pub(super) fn item_role(host: &dyn QueueHost, session: &str, id: &str) -> Option<Delivery> {
     if host.transcripts().get(session).is_some_and(|t| t.contains_id(id)) {
         return None;
     }
@@ -346,21 +346,21 @@ pub(super) fn run_queue_op(host: &mut dyn QueueHost, session: &str, attempt: Att
 /// An edit or reorder: its chain runs off the app's thread and reports back here.
 #[inline(never)]
 pub(super) fn run_rewrite_impl(host: &mut dyn QueueHost, session: &str, attempt: Attempt, operation: Operation) {
-    let operation = super::machine::activate(operation, &super::edit::base_rows(host, session));
+    let operation = super::core_ops::activate_operation(host, session, operation);
     match &operation {
-        Operation::Edit(e) if item_role(host, session, &e.original) != Some(Delivery::Queue) => {
+        Operation::Edit(e) if super::core_ops::item_role(host, session, &e.original) != Some(Delivery::Queue) => {
             let now = host.clock();
             if host.is_fixture() {
-                super::step_queue(host, session, Event::Failed { attempt, hidden: Vec::new(), why: None, now });
-                super::sync_queue(host, session, None);
+                super::core_ops::step_queue(host, session, Event::Failed { attempt, hidden: Vec::new(), why: None, now });
+                super::core_ops::sync_queue(host, session, None);
             } else {
                 host.spawn_queue_job(QueueJob::DeferFailed { session: session.to_owned(), attempt, now });
             }
             return;
         }
-        Operation::Reorder { kind: ReorderKind::First { id, .. }, .. } if item_role(host, session, id) != Some(Delivery::Queue) => {
+        Operation::Reorder { kind: ReorderKind::First { id, .. }, .. } if super::core_ops::item_role(host, session, id) != Some(Delivery::Queue) => {
             let now = host.clock();
-            super::step_queue(host, session, Event::NoOp { attempt, now });
+            super::core_ops::step_queue(host, session, Event::NoOp { attempt, now });
             return;
         }
         _ => {}
@@ -369,12 +369,12 @@ pub(super) fn run_rewrite_impl(host: &mut dyn QueueHost, session: &str, attempt:
         if let Operation::Edit(e) = &operation
             && !e.moved.is_empty()
         {
-            super::step_queue(host, session, Event::Moved { attempt, moved: e.moved.clone() });
+            super::core_ops::step_queue(host, session, Event::Moved { attempt, moved: e.moved.clone() });
         }
         fixture_rewrite(host, session, &operation);
         let now = host.clock();
-        super::step_queue(host, session, Event::Succeeded { attempt, now });
-        super::sync_queue(host, session, None);
+        super::core_ops::step_queue(host, session, Event::Succeeded { attempt, now });
+        super::core_ops::sync_queue(host, session, None);
         return;
     }
     if !host.can_write() {
@@ -382,18 +382,22 @@ pub(super) fn run_rewrite_impl(host: &mut dyn QueueHost, session: &str, attempt:
         host.spawn_queue_job(QueueJob::DeferFailed { session: session.to_owned(), attempt, now });
         return;
     }
+    let Some(read) = super::core_ops::begin_background_read(host, session) else {
+        let now = host.clock();
+        host.spawn_queue_job(QueueJob::DeferFailed { session: session.to_owned(), attempt, now });
+        return;
+    };
     if let Operation::Edit(e) = &operation
         && e.delivery == Delivery::Steer
+        && let Some(rev) = optimistic_steer_edit(host, session, e, false)
     {
-        let rev = optimistic_steer_edit(host, session, e, false);
-        if let (Some(rev), Some(q)) = (rev, host.queue_ops_mut().get_mut(session)) {
-            q.note_admitted_pose(
-                attempt,
-                AdmittedPose::InsertedSteerEdit { moved_id: e.moved_id.clone(), mutation_rev: rev },
-            );
-        }
+        super::core_ops::note_admitted_pose(
+            host,
+            session,
+            attempt,
+            AdmittedPose::InsertedSteerEdit { moved_id: e.moved_id.clone(), mutation_rev: rev },
+        );
     }
-    let read = host.inboxes_mut().entry(session.to_owned()).or_default().begin_background_read();
     let run = Arc::new(Mutex::new(Run::default()));
     let abort = run.lock().unwrap_or_else(std::sync::PoisonError::into_inner).abort.clone();
     host.queue_runs_mut().insert(session.to_owned(), attempt, run.clone());
@@ -454,20 +458,12 @@ pub(super) fn apply_rollback(host: &mut dyn QueueHost, session: &str, pose: Admi
 /// A chain's progress: the ids it re-admits under, or the edit's admission.
 fn queue_progress(host: &mut dyn QueueHost, session: &str, attempt: Attempt, progress: Progress) {
     match progress {
-        Progress::Moved(moved) => super::step_queue(host, session, Event::Moved { attempt, moved }),
+        Progress::Moved(moved) => super::core_ops::step_queue(host, session, Event::Moved { attempt, moved }),
         Progress::Admitted => {
-            let steered_id = host
-                .queue_ops()
-                .get(session)
-                .and_then(|q| q.running())
-                .and_then(|(a, o)| match o {
-                    Operation::Edit(e) if a == attempt && e.delivery == Delivery::Steer => Some(e.moved_id.clone()),
-                    _ => None,
-                });
-            if let Some(id) = steered_id {
+            if let Some(id) = super::core_ops::running_steered_edit_id(host, session, attempt) {
                 host.on_steered(session, &id);
             }
-            super::step_queue(host, session, Event::Admitted { attempt });
+            super::core_ops::step_queue(host, session, Event::Admitted { attempt });
         }
         Progress::Committed | Progress::Hidden(_) => {}
     }

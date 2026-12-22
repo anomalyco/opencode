@@ -486,22 +486,8 @@ impl FilesHost for App {
         });
     }
 
-    fn html_pose_layer_id(
-        &self,
-        p: &Pal,
-        sid: &str,
-        path: &str,
-    ) -> Option<rune::present::RetainedLayerId> {
-        pose::html_pose_layer_id(self, p, sid, path)
-    }
-
-    fn code_pose_layer_id(
-        &self,
-        p: &Pal,
-        sid: &str,
-        path: &str,
-    ) -> Option<rune::present::RetainedLayerId> {
-        pose::code_pose_layer_id(self, p, sid, path)
+    fn html_owns_pose(&self, sid: &str, path: &str) -> bool {
+        pose::html_owns_pose(self, sid, path)
     }
 
     fn pdf_file_viewer(

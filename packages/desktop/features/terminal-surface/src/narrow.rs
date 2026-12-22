@@ -17,8 +17,8 @@ use opencode_ui::tab::TabExt;
 use opencode_ui::virtual_key::with_prefixed_key;
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::{grid, side_ops};
-use crate::{TerminalSurfaceHost, ops, touch_keys};
+use crate::side_ops;
+use crate::{TerminalSurfaceHost, grid, ops, touch_keys};
 
 /// Plain owned snapshot of the narrow terminal header and workspace state, captured inside
 /// `terminal_surface` so `terminal_overlays` never touches `TerminalTab` or workspace maps.
@@ -51,18 +51,45 @@ pub(crate) fn capture_state(s: &dyn TerminalSurfaceHost, sid: &str, dark: bool) 
     NarrowState { wk, tabs, active, failure, active_unmounted, narrow_width: s.narrow_width() }
 }
 
+pub(crate) fn pick_tab_core(host: &mut dyn TerminalSurfaceHost, wk: &str, id: &str) {
+    if let Some(tab) = ops::terminal_tab_mut(host, wk, id) {
+        tab.session.request_reattach();
+    }
+    ops::select_terminal_tab(host, wk, id);
+    ops::focus_terminal_surface(host);
+}
+
+pub(crate) fn render_pane_core<H: TerminalSurfaceHost + 'static>(
+    s: &H,
+    p: &Pal,
+    wk: &str,
+    id: &str,
+    size: (f32, f32),
+    wake: bool,
+) -> El {
+    let pane = grid::render_narrow_terminal_pane(
+        s,
+        p,
+        wk,
+        Some(id),
+        size,
+        opencode_ui::scroller::device_scale(),
+        !s.is_composer_focused(),
+        true,
+    );
+    grid::mark_tab_narrow_shown(id);
+    if wake {
+        ops::terminal_waker(s)();
+    }
+    pane
+}
+
 fn pick_tab(host: &mut dyn TerminalSurfaceHost, wk: &str, id: &str, tx: &mut Tx) {
     tx.instant();
     #[cfg(target_arch = "wasm32")]
     crate::split_bridge::core_ops::narrow_pick_tab(host, wk, id);
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        if let Some(tab) = ops::terminal_tab_mut(host, wk, id) {
-            tab.session.request_reattach();
-        }
-        ops::select_terminal_tab(host, wk, id);
-        ops::focus_terminal_surface(host);
-    }
+    pick_tab_core(host, wk, id);
 }
 
 fn close_tab(host: &mut dyn TerminalSurfaceHost, wk: &str, id: &str, tx: &mut Tx) {
@@ -142,21 +169,7 @@ impl<H: TerminalSurfaceHost + 'static> NarrowTerminalOps for H {
     }
 
     fn render_pane(&self, p: &Pal, wk: &str, id: &str, size: (f32, f32), wake: bool) -> El {
-        let pane = grid::render_narrow_terminal_pane(
-            self,
-            p,
-            wk,
-            Some(id),
-            size,
-            opencode_ui::scroller::device_scale(),
-            !self.is_composer_focused(),
-            true,
-        );
-        grid::mark_tab_narrow_shown(id);
-        if wake {
-            ops::terminal_waker(self)();
-        }
-        pane
+        render_pane_core(self, p, wk, id, size, wake)
     }
 
     fn touch_bar(&self, p: &Pal, wk: &str, id: &str) -> El {

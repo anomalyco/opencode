@@ -10,6 +10,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Added
 
+- **Anthropic Messages and Bedrock Converse:** added `"titles"` and `"updates"` to the `thinking.display` type and attached the `thinking-display-titles-2026-12-01` beta only when `thinking.display` is `"titles"`.
 - **Decisions:** Azure OpenAI and Google Vertex AI now expose `decision()` and dedicated `/decisions` package entrypoints.
 - **Meta video:** Muse Video 2 (`muse-video-2.0`) generates video through `{ api: "meta-video" }` on `meta()` or `@opencode/ai/providers/meta/videos`. `start` and image references go to `reference_images`, video and audio references to `reference_videos` and `reference_audios`, `aspect` to `ratio`, and other `native` keys such as `previous_video` pass through. The result's `/videos/{id}/content` URL downloads with the API key, and a host's reported `usage.cost`, such as OpenCode's inference, becomes the cost.
 - **OpenAI Transcription:** OpenCode's `jeff-asr` accepts `timestamps: "segment"` or `"word"`, requesting `verbose_json` and returning timed segments and words.
@@ -57,6 +58,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **Anthropic Messages:** `stop_reason: "schema_enforcement_failed"` now maps to `"error"` and fails the stream with a retryable `AIError.Provider` (`incomplete-stream`, code `schema_enforcement_failed`) instead of completing with `"unknown"`.
 - **OpenAI Chat:** models that need an assistant turn after a tool (Mistral's templates) get the `Done.` bridge before a system update sent as a user message, and consecutive user messages merge into one, as strict templates reject both. A parallel call that reuses another's stream `index` with a new `id` (Ollama) stays a separate call instead of joining the first one's arguments.
 - **OpenRouter:** replay `reasoning` and `reasoning_details` after tool calls even when the model declares `reasoning_content`.
 - **Amazon Bedrock:** `apiKey: false` sends no credential (no bearer token, no SigV4 signature) and keeps the caller's `authorization` header, instead of failing with `bearer is not a function`.

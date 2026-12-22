@@ -4,11 +4,15 @@
 //! the tagline, the MIT and globe marks and the copyright over Anomaly's brush mark, centred in
 //! a 560 pt column.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod brush_native;
 pub mod notices;
 #[cfg(target_arch = "wasm32")]
 pub mod split_bridge;
 
 use std::cell::Cell;
+#[cfg(not(debug_assertions))]
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_i18n::t;
@@ -48,9 +52,33 @@ const WRITERS: [&str; 16] = [
 ];
 const ILLUSTRATORS: [&str; 4] = ["usrnk1", "ludvigrask_", "arvsrn", "iamdavidhill"];
 
-static LEGAL: Icon = Icon { name: "about-legal", view: 91.0, body: include_str!("../../assets/legal.svg.body") };
-#[cfg(not(target_arch = "wasm32"))]
-static BRUSH: Icon = Icon { name: "about-anomaly-brush", view: 110.0, body: include_str!("../../assets/anomaly-brush.svg.body") };
+const LEGAL_NAME: &str = "about-legal";
+const LEGAL_VIEW: f32 = 91.0;
+
+#[cfg(debug_assertions)]
+static LEGAL: Icon = Icon { name: LEGAL_NAME, view: LEGAL_VIEW, body: include_str!("../../assets/legal.svg.body") };
+
+#[cfg(debug_assertions)]
+fn legal_icon() -> Option<&'static Icon> {
+    Some(&LEGAL)
+}
+
+#[cfg(not(debug_assertions))]
+opencode_kit::pack_raw_deflate!(packed_legal, include_str!("../../assets/legal.svg.body").as_bytes());
+
+#[cfg(not(debug_assertions))]
+#[cold]
+#[inline(never)]
+fn decode_legal() -> Option<Icon> {
+    let text = opencode_kit::json::decompress_raw_utf8_exact(&packed_legal::DATA, packed_legal::RAW_LEN)?;
+    Some(Icon { name: LEGAL_NAME, view: LEGAL_VIEW, body: Box::leak(text.into_boxed_str()) })
+}
+
+#[cfg(not(debug_assertions))]
+fn legal_icon() -> Option<&'static Icon> {
+    static ICON: OnceLock<Option<Icon>> = OnceLock::new();
+    ICON.get_or_init(decode_legal).as_ref()
+}
 
 fn copy_version(host: &mut dyn SettingsHost, value: &str, tx: &mut Tx) {
     tx.copy(value.to_owned());
@@ -108,7 +136,7 @@ fn view_impl<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
     let version_button = row()
         .key("settings-about-version")
         .role("button")
-        .label(if copied { t!("common.copied") } else { t!("ui.message.copy") })
+        .label(if copied { t!("common.copied").to_owned() } else { format!("{label}, {}", t!("ui.message.copy")) })
         .help(if copied { t!("common.copied") } else { t!("ui.message.copy") })
         .help_above()
         .help_open(copied)
@@ -180,11 +208,17 @@ fn build_about_page(s: &dyn SettingsHost, p: &Pal, others: u32, parts: [El; 3], 
     let wordmark = wordmark(&s.settings_pages().wordmark.letters, 178.0 / 234.0, stem, weak).key("settings-about-wordmark");
     let clipped = |key: &str, glyph: rune::IconSource, w: f32, h: f32| el().key(key.to_owned()).size(w, h).clip_soft(0.0).child(icon(glyph, w));
     #[cfg(not(target_arch = "wasm32"))]
-    let brush = Some(clipped("settings-about-anomaly-brush", (&BRUSH).into(), 126.72, 48.384));
+    let brush = brush_native::icon().map(|ic| clipped("settings-about-anomaly-brush", ic.into(), 126.72, 48.384));
     #[cfg(target_arch = "wasm32")]
     let brush = brush_web::icon_for(s.waker()).map(|ic| clipped("settings-about-anomaly-brush", ic.into(), 126.72, 48.384));
+    let heading = el()
+        .key("settings-about-heading")
+        .absolute(0.0, 0.0).w(1.0).h(1.0).clip_soft(0.0)
+        .role("heading").level(1).label_static(t!("settings.tab.about"))
+        .child(text(t!("settings.tab.about")).color(rune::Color::TRANSPARENT).nowrap());
     let content = col()
         .key("settings-about-content")
+        .child(heading)
         .w_full()
         .max_w(560.0)
         .min_h(462.0)
@@ -224,7 +258,7 @@ fn build_about_page(s: &dyn SettingsHost, p: &Pal, others: u32, parts: [El; 3], 
                 .child(notices),
         )
         .child(line("tagline", t!("settings.about.tagline"), false))
-        .child(clipped("settings-about-legal", (&LEGAL).into(), 109.2, 19.2))
+        .children(legal_icon().map(|ic| clipped("settings-about-legal", ic.into(), 109.2, 19.2)))
         .child(
             col()
                 .key("settings-about-copyright")

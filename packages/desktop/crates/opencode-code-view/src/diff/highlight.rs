@@ -23,7 +23,11 @@ use crate::highlight::{
     remove_if_content, remove_session, request_recovery, request_settle, settled_epoch,
     try_refresh_chunk, ui_chunk, worker_available,
 };
-use crate::{CHUNK_LINES, ChunkMap, HighlightChunk, lang_for_path};
+#[cfg(target_arch = "wasm32")]
+use crate::core_ops::lang_for_path;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::lang_for_path;
+use crate::{CHUNK_LINES, ChunkMap, HighlightChunk};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub const MAX_FULL_TEXT_BYTES: usize = 8 * 1024 * 1024;

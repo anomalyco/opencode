@@ -8,6 +8,7 @@
 mod bytes;
 mod capsule;
 pub use capsule::PollChange;
+mod core_ops;
 mod ownership;
 pub use ownership::job_running;
 pub(crate) use ownership::retire;
@@ -27,7 +28,7 @@ pub use split_bridge::tail;
 #[path = "view.rs"]
 mod view_impl;
 #[cfg(target_arch = "wasm32")]
-pub use split_bridge::{apply_reply, dispatch, event, list, poll, set_open, sync_capsule, view, work};
+pub use split_bridge::{apply_reply, dispatch, list, poll, set_open, sync_capsule, view, work};
 mod wake;
 mod wire;
 pub use wire::{JobListReply, StopTarget, SubagentJob, SubagentReply, SubagentRequest, execute_request};
@@ -115,28 +116,55 @@ impl Shells {
         self.running_scoped().filter_map(move |(s, sh)| same(s, scope).then_some(sh))
     }
     /// Iterates over `(scope, shell)` pairs for all tracked running shells.
-    pub(super) fn running_scoped(&self) -> impl Iterator<Item = (&str, &Shell)> { self.running_scopes.iter().map(String::as_str).zip(self.running.iter()) }
-    fn push_running_scoped(&mut self, scope: String, shell: Shell) { debug_assert_eq!(self.running.len(), self.running_scopes.len()); self.running.push(shell); self.running_scopes.push(scope); }
+    pub(super) fn running_scoped(&self) -> impl Iterator<Item = (&str, &Shell)> {
+        self.running_scopes.iter().map(String::as_str).zip(self.running.iter())
+    }
+    fn push_running_scoped(&mut self, scope: String, shell: Shell) {
+        debug_assert_eq!(self.running.len(), self.running_scopes.len());
+        self.running.push(shell);
+        self.running_scopes.push(scope);
+    }
     /// Replaces the tracked running shells (useful for fixture or story setup).
-    pub fn set_running(&mut self, shells: Vec<Shell>) { self.running_scopes = vec![String::new(); shells.len()]; self.running = shells; }
+    pub fn set_running(&mut self, shells: Vec<Shell>) {
+        self.running_scopes = vec![String::new(); shells.len()];
+        self.running = shells;
+    }
     /// Appends one running shell (useful for fixture or story setup).
-    pub fn push_running(&mut self, shell: Shell) { retain_scoped_vecs(&mut self.running, &mut self.running_scopes, |s, r| !(s.is_empty() && r.id == shell.id)); self.push_running_scoped(String::new(), shell); }
+    pub fn push_running(&mut self, shell: Shell) {
+        retain_scoped_vecs(&mut self.running, &mut self.running_scopes, |s, r| !(s.is_empty() && r.id == shell.id));
+        self.push_running_scoped(String::new(), shell);
+    }
     /// Whether the capsule was already visible for `session` prior to the current commit.
     pub fn capsule_seen(&self, session: &str) -> bool {
-        #[cfg(target_arch = "wasm32")] { split_bridge::capsule_seen(self, session) }
-        #[cfg(not(target_arch = "wasm32"))] { self.capsule_seen_impl(session) }
+        #[cfg(target_arch = "wasm32")]
+        {
+            split_bridge::capsule_seen(self, session)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.capsule_seen_impl(session)
+        }
     }
-    fn capsule_seen_impl(&self, session: &str) -> bool { self.capsule_track.borrow().seen(session) }
+    fn capsule_seen_impl(&self, session: &str) -> bool {
+        self.capsule_track.borrow().seen(session)
+    }
     /// Whether the activity list or a shell's panel is currently open.
     pub fn is_open(&self) -> bool { self.activity.is_open() }
     /// True when no shell, activity-clock, or capsule-hold timer is due and every wake is synced.
     pub fn timers_quiet(&self, now_ms: i64, now_clock: f64) -> bool {
-        #[cfg(target_arch = "wasm32")] { split_bridge::timers_quiet(self, now_ms, now_clock) }
-        #[cfg(not(target_arch = "wasm32"))] { self.timers_quiet_impl(now_ms, now_clock) }
+        #[cfg(target_arch = "wasm32")]
+        {
+            split_bridge::timers_quiet(self, now_ms, now_clock)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.timers_quiet_impl(now_ms, now_clock)
+        }
     }
     fn timers_quiet_impl(&self, now_ms: i64, now_clock: f64) -> bool {
         let next = self.timers.iter().map(|(at, _)| *at).min();
-        self.capsule_track.borrow().is_quiet(now_clock) && wake::is_quiet(self.timer_wake.get(), self.clock_wake.get(), next, self.is_open() && self.has_running_work(), now_ms, now_clock)
+        self.capsule_track.borrow().is_quiet(now_clock)
+            && wake::is_quiet(self.timer_wake.get(), self.clock_wake.get(), next, self.is_open() && self.has_running_work(), now_ms, now_clock)
     }
     /// True when the active session's cached `Work` lists any running subagent, script, or shell.
     pub fn has_running_work(&self) -> bool {
@@ -162,19 +190,43 @@ fn retain_scoped_vecs(running: &mut Vec<Shell>, scopes: &mut Vec<String>, mut ke
     write != before
 }
 
-pub(super) fn retain_running_with(
+fn replace_scoped_vecs(
+    running: &mut Vec<Shell>,
+    scopes: &mut Vec<String>,
+    scope: &str,
+    directory: &str,
+    list: Vec<Shell>,
+    same_scope: impl Fn(&str, &str) -> bool,
+) {
+    retain_scoped_vecs(running, scopes, |s, r| !(same_scope(s, scope) && r.directory == directory));
+    for sh in list {
+        running.push(sh);
+        scopes.push(scope.to_owned());
+    }
+}
+
+fn with_running_vecs<R>(
     host: &mut dyn SubagentsHost,
-    mut keep: impl FnMut(&dyn SubagentsHost, &str, &Shell) -> bool,
-) -> bool {
+    f: impl FnOnce(&dyn SubagentsHost, &mut Vec<Shell>, &mut Vec<String>) -> R,
+) -> R {
     let (mut running, mut scopes) = {
         let shells = host.shells_mut();
         (std::mem::take(&mut shells.running), std::mem::take(&mut shells.running_scopes))
     };
-    let removed = retain_scoped_vecs(&mut running, &mut scopes, |s, sh| keep(host, s, sh));
+    let out = f(host, &mut running, &mut scopes);
     let shells = host.shells_mut();
     shells.running = running;
     shells.running_scopes = scopes;
-    removed
+    out
+}
+
+pub(super) fn retain_running_with(
+    host: &mut dyn SubagentsHost,
+    mut keep: impl FnMut(&dyn SubagentsHost, &str, &Shell) -> bool,
+) -> bool {
+    with_running_vecs(host, |h, running, scopes| {
+        retain_scoped_vecs(running, scopes, |s, sh| keep(h, s, sh))
+    })
 }
 
 /// The running shells of session `id` in the capsule, oldest first: those no running call of its
@@ -215,8 +267,10 @@ pub fn running_for<'a>(host: &'a dyn SubagentsHost, id: &str) -> Vec<&'a Shell> 
 
 /// What runs in the open session's background now, as the machine sees it.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn work(host: &dyn SubagentsHost) -> Work { work_impl(host) }
-fn work_impl(host: &dyn SubagentsHost) -> Work {
+pub fn work(host: &dyn SubagentsHost) -> Work {
+    work_core(host)
+}
+fn work_core(host: &dyn SubagentsHost) -> Work {
     if !host.active_route_matches_server() { return Work::default(); }
     let Some(id) = host.active_session_id() else { return Work::default() };
     Work {
@@ -229,8 +283,13 @@ fn work_impl(host: &dyn SubagentsHost) -> Work {
 
 /// Tells the list's machine `event` and runs what it asks for.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn dispatch(host: &mut dyn SubagentsHost, event: Event) { dispatch_impl(host, event); }
-fn dispatch_impl(host: &mut dyn SubagentsHost, event: Event) { let work = work_impl(host); dispatch_with_work(host, event, work); }
+pub fn dispatch(host: &mut dyn SubagentsHost, event: Event) {
+    dispatch_impl(host, event);
+}
+fn dispatch_impl(host: &mut dyn SubagentsHost, event: Event) {
+    let work = core_ops::work(host);
+    dispatch_with_work(host, event, work);
+}
 
 fn dispatch_with_work(host: &mut dyn SubagentsHost, event: Event, work: Work) {
     let was_open = host.shells().activity.is_open();
@@ -248,12 +307,21 @@ fn dispatch_with_work(host: &mut dyn SubagentsHost, event: Event, work: Work) {
 /// Opens or shuts the list. When the list ends closed (whether explicitly shut or refused because
 /// live work already finished), drops any held count at once so no dead ghost capsule remains.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn set_open(host: &mut dyn SubagentsHost, open: bool) { set_open_impl(host, open); }
-fn set_open_impl(host: &mut dyn SubagentsHost, open: bool) { dispatch_impl(host, Event::Toggled(open)); if !host.shells().activity.is_open() { capsule::release(host); } }
+pub fn set_open(host: &mut dyn SubagentsHost, open: bool) {
+    set_open_impl(host, open);
+}
+fn set_open_impl(host: &mut dyn SubagentsHost, open: bool) {
+    dispatch_impl(host, Event::Toggled(open));
+    if !host.shells().activity.is_open() {
+        capsule::release(host);
+    }
+}
 
 /// Reads the running shells of `directory`, once per location until the stream reconnects.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn list(host: &mut dyn SubagentsHost, directory: &str) { list_impl(host, directory); }
+pub fn list(host: &mut dyn SubagentsHost, directory: &str) {
+    list_impl(host, directory);
+}
 fn list_impl(host: &mut dyn SubagentsHost, directory: &str) {
     if directory.is_empty() || !host.is_live() { return; }
     let scope = host.server_scope().to_owned();
@@ -278,17 +346,24 @@ pub fn forget_lists(host: &mut dyn SubagentsHost) {
 }
 
 /// `shell.created`, `shell.exited` and `shell.deleted`.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn event(host: &mut dyn SubagentsHost, ty: &str, data: &Value) -> bool { event_impl(host, ty, data) }
-fn event_impl(host: &mut dyn SubagentsHost, ty: &str, data: &Value) -> bool {
+pub fn event(host: &mut dyn SubagentsHost, ty: &str, data: &Value) -> bool {
     match ty {
         "shell.created" => {
             let info = &data["info"];
+            if info["status"] != "running" {
+                return false;
+            }
             let session = info["metadata"]["sessionID"].as_str().unwrap_or("");
             // `event_line()` copies top-level `location` into `data["eventLocation"]`
             // (`crates/opencode-kit/src/client.rs`); fixtures may provide `data["location"]`.
-            let directory = data["eventLocation"]["directory"].as_str().filter(|d| !d.is_empty()).or_else(|| data["location"]["directory"].as_str().filter(|d| !d.is_empty())).map(str::to_owned).or_else(|| host.session_info(session).map(|i| i.directory.clone())).unwrap_or_default();
-            let Some(sh) = wire::parse(info, &directory).filter(|_| info["status"] == "running") else { return false };
+            let directory = data["eventLocation"]["directory"]
+                .as_str()
+                .filter(|d| !d.is_empty())
+                .or_else(|| data["location"]["directory"].as_str().filter(|d| !d.is_empty()))
+                .map(str::to_owned)
+                .or_else(|| host.session_info(session).map(|i| i.directory.clone()))
+                .unwrap_or_default();
+            let Some(sh) = wire::parse(info, &directory) else { return false };
             let scope = host.server_scope().to_owned();
             retain_running_with(host, |h, s, r| !(r.id == sh.id && h.same_server_scope(s, &scope)));
             host.shells_mut().push_running_scoped(scope, sh);
@@ -305,12 +380,16 @@ fn event_impl(host: &mut dyn SubagentsHost, ty: &str, data: &Value) -> bool {
 /// Applies a completed [`SubagentReply`] back onto `host` on the UI thread.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn apply_reply(host: &mut dyn SubagentsHost, reply: SubagentReply) {
-    match reply { SubagentReply::Jobs { attempt, result } => jobs::listed(host, attempt, result), SubagentReply::None => {}, other => apply_reply_non_jobs(host, other) }
+    match reply {
+        SubagentReply::Jobs { attempt, result } => jobs::listed(host, attempt, result),
+        SubagentReply::None => {}
+        other => apply_reply_non_jobs(host, other),
+    }
 }
 fn apply_reply_non_jobs(host: &mut dyn SubagentsHost, reply: SubagentReply) {
     let now = host.now_ms();
     match reply {
-        SubagentReply::Listed { scope, directory, shells } => replace(host, &scope, &directory, shells),
+        SubagentReply::Listed { scope, directory, shells } => core_ops::replace(host, &scope, &directory, shells),
         SubagentReply::PanelOutput { scope, panel_attempt, id, attempt, page } => {
             let matches = host.same_server_scope(&scope, host.server_scope())
                 && host.shells().activity.panel_attempt == panel_attempt
@@ -357,9 +436,11 @@ fn apply_reply_non_jobs(host: &mut dyn SubagentsHost, reply: SubagentReply) {
 /// the last report, letting the host opt live count changes into `tx.animated()` without ever
 /// overriding `Commit::Settle` on session switches.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn sync_capsule(host: &dyn SubagentsHost, active_session: Option<&str>) -> bool { sync_capsule_impl(host, active_session) }
+pub fn sync_capsule(host: &dyn SubagentsHost, active_session: Option<&str>) -> bool {
+    sync_capsule_impl(host, active_session)
+}
 fn sync_capsule_impl(host: &dyn SubagentsHost, active_session: Option<&str>) -> bool {
-    let active = active_session.map(|id| (id, crate::counts(host, id)));
+    let active = active_session.map(|id| (id, core_ops::counts(host, id)));
     host.shells().capsule_track.borrow_mut().sync(host.server_scope(), active)
 }
 
@@ -379,7 +460,7 @@ fn work_stamp_parts(host: &dyn SubagentsHost) -> Option<WorkStampVersions> {
             let has_bg = cached.unwrap_or_else(|| {
                 sh.has_running_work()
                     || sh.running_scoped().any(|(s, r)| r.session == id && host.same_server_scope(s, scope))
-                    || jobs::owned_by(host, id).next().is_some()
+                    || core_ops::has_owned_job(host, id)
             });
             if has_bg { Some(host.transcript_tools_version(id)?) } else { None }
         }
@@ -419,7 +500,9 @@ fn store_stamp<V>(host: &dyn SubagentsHost, slot: fn(&Shells) -> &RefCell<Option
 /// Fires due timers, tells the machine when the work changed, syncs timeline console followers,
 /// and ticks the run times each second while the list shows them.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> PollChange { poll_impl(host, tx) }
+pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> PollChange {
+    poll_impl(host, tx)
+}
 fn poll_impl(host: &mut dyn SubagentsHost, tx: &mut Tx) -> PollChange {
     let (shells_ver_before, was_open, mut activity_changed) = (host.shells_version(), host.shells().activity.is_open(), false);
     let mut now = None;
@@ -453,7 +536,7 @@ fn poll_impl(host: &mut dyn SubagentsHost, tx: &mut Tx) -> PollChange {
     }
     let mut work_v = work_stamp_parts(host);
     if !stamp_matches(host, |s| &s.work_stamp, work_v) {
-        let current_work = work_impl(host);
+        let current_work = core_ops::work(host);
         let scope = host.server_scope().to_owned();
         let scope_changed = host.shells().activity.is_open()
             && !host.same_server_scope(&host.shells().activity.panel_scope, &scope);
@@ -466,7 +549,7 @@ fn poll_impl(host: &mut dyn SubagentsHost, tx: &mut Tx) -> PollChange {
         }
         store_stamp(host, |s| &s.work_stamp, work_v);
     }
-    let follow_v = follow_stamp_parts(host);
+    let follow_v = core_ops::follow_stamp_parts(host);
     if !stamp_matches(host, |s| &s.follow_stamp, follow_v) {
         let shown = followed(host);
         let scope = host.server_scope().to_owned();
@@ -486,7 +569,7 @@ fn poll_impl(host: &mut dyn SubagentsHost, tx: &mut Tx) -> PollChange {
             let mut synced = host.shells().follow_synced.borrow_mut();
             if synced.is_some() { *synced = None; }
         }
-        let follow_v = follow_stamp_parts(host);
+        let follow_v = core_ops::follow_stamp_parts(host);
         store_stamp(host, |s| &s.follow_stamp, follow_v);
     }
     // Settle the capsule's counts after the work and the panel moved: treat a list that
@@ -533,7 +616,7 @@ fn followed(host: &dyn SubagentsHost) -> Vec<(String, String, bool)> {
             Part::Tool(tool) => {
                 let call = session_view::tools::Call::from_payload(&tool.id, &tool.name, &tool.status, &tool.payload);
                 let note = matches!(t.messages[mi], Message::Note { .. });
-                let (shell, live) = session_view::tools::shell_follow(&call, |sh| ownership::activity(host, id, &call, sh, note).live())?;
+                let (shell, live) = session_view::tools::shell_follow(&call, |sh| core_ops::shell_activity_live(host, id, &call, sh, note))?;
                 host.is_shell_console_open(&call).then(|| (shell.to_owned(), directory.to_owned(), live))
             }
             _ => None,
@@ -640,7 +723,10 @@ fn run(host: &mut dyn SubagentsHost, effect: Effect) {
                     directory: host.shells().running_scoped().find(|&(s, r)| r.id == key && host.same_server_scope(s, &scope)).map(|(_, r)| r.directory.clone()).unwrap_or_default(),
                     id: key,
                 },
-                Kind::Subagent => subagent_stop_target(host, key),
+                Kind::Subagent => {
+                    let Some(target) = core_ops::subagent_stop_target(host, key) else { return };
+                    target
+                }
                 Kind::Script | Kind::Image | Kind::Video => StopTarget::Job { job: key },
             };
             send_request(host, SubagentRequest::Stop { scope, attempt, target });
@@ -668,11 +754,13 @@ fn subagent_stop_target(host: &dyn SubagentsHost, key: String) -> StopTarget {
 }
 
 fn send_request(host: &mut dyn SubagentsHost, request: SubagentRequest) {
-    if host.is_live() { host.spawn_shell_request(SubagentJob::Server { request, sync_if_headless: false }); }
+    if host.is_live() {
+        host.spawn_shell_request(SubagentJob::Server { request, sync_if_headless: false });
+    }
 }
 
 fn replace(host: &mut dyn SubagentsHost, scope: &str, directory: &str, list: Vec<Shell>) {
-    retain_running_with(host, |h, s, r| !(h.same_server_scope(s, scope) && r.directory == directory));
-    let shells = host.shells_mut();
-    for sh in list { shells.push_running_scoped(scope.to_owned(), sh); }
+    with_running_vecs(host, |h, running, scopes| {
+        replace_scoped_vecs(running, scopes, scope, directory, list, |s, sc| h.same_server_scope(s, sc));
+    });
 }

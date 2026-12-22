@@ -14,9 +14,7 @@ pub mod split_bridge;
 
 use opencode_i18n::t;
 use opencode_ui::keymap::{Bind, overrides, types_plain_text_in_field, valid_prompt_first_stroke};
-#[cfg(target_arch = "wasm32")]
 use opencode_ui::palette::Pal;
-#[cfg(target_arch = "wasm32")]
 use rune::El;
 use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, KeyPlatform, KeySequence, TextEdit, Tx};
 
@@ -32,9 +30,19 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
     split_bridge::view(s, p)
 }
 
+use std::borrow::Cow;
+use std::rc::Rc;
+
+use rune::KeyBindings;
+
+use self::cache::Entry;
+#[cfg(not(target_arch = "wasm32"))]
 use self::cache::{default_bindings_for, entries};
 use self::conflicts::is_default_spec;
+#[cfg(not(target_arch = "wasm32"))]
 use self::machine::{capture_button_key, has_leader_modifier};
+use crate::Settings;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::change_settings;
 use crate::host::SettingsHost;
 
@@ -44,8 +52,81 @@ pub const LEADER_KEY_ID: &str = "terminal.leaderKey";
 /// Element key for the shortcuts search bar's Record-keys toggle button (`opencode#63521`).
 const RECORD_KEYS_BUTTON_KEY: &str = "settings-shortcuts-record-keys";
 
+// Associated functions only (no `self` receiver): the `wasm32` blanket impl covers every
+// `H: 'static`, so call sites use explicit UFCS `<H as ShortcutsHost>::...` to avoid E0521.
+pub(super) trait ShortcutsHost: 'static + Sized {
+    fn with_host_mut(host: &mut Self, f: impl FnOnce(&mut dyn SettingsHost));
+    fn filter_field_with(
+        p: &Pal,
+        key: &str,
+        placeholder: &str,
+        edit: &TextEdit,
+        field: fn(&mut super::State) -> &mut TextEdit,
+        trailing: Option<El>,
+    ) -> El;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<H: SettingsHost + 'static> ShortcutsHost for H {
+    #[inline]
+    fn with_host_mut(host: &mut Self, f: impl FnOnce(&mut dyn SettingsHost)) { f(host); }
+    #[inline]
+    fn filter_field_with(
+        p: &Pal, key: &str, placeholder: &str, edit: &TextEdit, field: fn(&mut super::State) -> &mut TextEdit, trailing: Option<El>,
+    ) -> El {
+        super::filter_field_with::<H>(p, key, placeholder, edit, field, trailing)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<H: 'static> ShortcutsHost for H {
+    #[inline]
+    fn with_host_mut(host: &mut Self, f: impl FnOnce(&mut dyn SettingsHost)) { split_bridge::with_settings_host_mut(host, f); }
+    #[inline]
+    fn filter_field_with(
+        p: &Pal, key: &str, placeholder: &str, edit: &TextEdit, field: fn(&mut super::State) -> &mut TextEdit, trailing: Option<El>,
+    ) -> El {
+        split_bridge::filter_field_with(p, key, placeholder, edit, field, trailing)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn apply_change_settings(s: &mut dyn SettingsHost, f: impl FnOnce(&mut Settings)) { change_settings(s, f); }
+#[cfg(target_arch = "wasm32")]
+fn apply_change_settings(s: &mut dyn SettingsHost, f: impl FnOnce(&mut Settings)) { split_bridge::change_settings(s, f); }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn step_capture(capture: &mut Capture, event: Event) -> Vec<Effect> { capture.step(event) }
+#[cfg(target_arch = "wasm32")]
+fn step_capture(capture: &mut Capture, event: Event) -> Vec<Effect> { split_bridge::capture_step(capture, event) }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn capture_key(id: &str) -> Cow<'static, str> { capture_button_key(id) }
+#[cfg(target_arch = "wasm32")]
+fn capture_key(id: &str) -> Cow<'static, str> { split_bridge::capture_button_key(id) }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn leader_has_modifier(chord: Chord) -> bool { has_leader_modifier(chord) }
+#[cfg(target_arch = "wasm32")]
+fn leader_has_modifier(chord: Chord) -> bool { split_bridge::has_leader_modifier(chord) }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn default_bindings(s: &dyn SettingsHost, id: &str) -> Option<KeyBindings> { default_bindings_for(s, id) }
+#[cfg(target_arch = "wasm32")]
+fn default_bindings(s: &dyn SettingsHost, id: &str) -> Option<KeyBindings> { split_bridge::default_bindings_for(s, id) }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn shortcut_entries(s: &dyn SettingsHost) -> Option<Rc<[Entry]>> { Some(entries(s)) }
+#[cfg(target_arch = "wasm32")]
+fn shortcut_entries(s: &dyn SettingsHost) -> Option<Rc<[Entry]>> { split_bridge::cached_entries(s).map(|c| c.entries) }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cancel_focus(s: &mut dyn SettingsHost, tx: &mut Tx) { cancel_on_input_focus(s, tx); }
+#[cfg(target_arch = "wasm32")]
+fn cancel_focus(s: &mut dyn SettingsHost, tx: &mut Tx) { split_bridge::cancel_on_input_focus(s, tx); }
+
 fn dispatch(s: &mut dyn SettingsHost, event: Event, tx: &mut Tx) {
-    let effects = s.settings_pages_mut().shortcuts.capture.step(event);
+    let effects = step_capture(&mut s.settings_pages_mut().shortcuts.capture, event);
     for effect in effects {
         match effect {
             Effect::Bind { id, spec } => bind_impl(s, &id, &spec),
@@ -88,7 +169,7 @@ fn start_capture(s: &mut dyn SettingsHost, event: Event, tx: &mut Tx) {
     pages.shortcuts.filter.focused = false;
     pages.find.query.focused = false;
     if let Some(id) = pages.shortcuts.capture.recording().map(str::to_owned) {
-        let key = capture_button_key(&id);
+        let key = capture_key(&id);
         if tx.focused() != Some(key.as_ref()) {
             tx.focus(key.into_owned(), false);
         }
@@ -147,11 +228,11 @@ fn apply_keybind_updates(s: &mut dyn SettingsHost, updates: &[(&str, &str)]) {
         .map(|(id, spec)| {
             let trimmed = spec.trim();
             let is_default =
-                default_bindings_for(s, id).is_some_and(|def| is_default_spec(trimmed, &def));
+                default_bindings(s, id).is_some_and(|def| is_default_spec(trimmed, &def));
             ((*id).to_owned(), overrides::legacy_id_for(id), (!is_default).then(|| trimmed.to_owned()))
         })
         .collect();
-    change_settings(s, |x| {
+    apply_change_settings(s, |x| {
         for (id, legacy, value) in resolved {
             if let Some(old) = legacy {
                 x.keybinds.remove(old);
@@ -188,7 +269,7 @@ pub fn bind(s: &mut dyn SettingsHost, id: &str, spec: &str) {
 fn bind_impl(s: &mut dyn SettingsHost, id: &str, spec: &str) {
     if id == LEADER_KEY_ID {
         let next = (!spec.is_empty() && !spec.eq_ignore_ascii_case("none")).then(|| spec.to_owned());
-        change_settings(s, |x| x.terminal_leader_key = next);
+        apply_change_settings(s, |x| x.terminal_leader_key = next);
         return;
     }
     apply_keybind_updates(s, &[(id, spec)]);
@@ -211,12 +292,12 @@ pub fn reset_one(s: &mut dyn SettingsHost, id: &str) {
 
 fn reset_one_impl(s: &mut dyn SettingsHost, id: &str) {
     if id == LEADER_KEY_ID {
-        change_settings(s, |x| x.terminal_leader_key = None);
+        apply_change_settings(s, |x| x.terminal_leader_key = None);
         return;
     }
     let id = id.to_owned();
     let legacy = overrides::legacy_id_for(&id);
-    change_settings(s, |x| {
+    apply_change_settings(s, |x| {
         x.keybinds.remove(&id);
         if let Some(old) = legacy {
             x.keybinds.remove(old);
@@ -242,7 +323,7 @@ pub fn reset(s: &mut dyn SettingsHost) {
 
 fn reset_impl(s: &mut dyn SettingsHost) {
     s.settings_pages_mut().shortcuts.capture = Capture::Idle;
-    change_settings(s, |x| {
+    apply_change_settings(s, |x| {
         x.keybinds.clear();
         x.terminal_leader_key = None;
     });
@@ -360,7 +441,7 @@ fn key_impl(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         || tx.text_focused();
     if editing {
         let was_capturing = s.settings_pages().shortcuts.capture.is_capturing();
-        cancel_on_input_focus(s, tx);
+        cancel_focus(s, tx);
         return was_capturing;
     }
     if s.settings_pages().shortcuts.capture.is_conflicting() {
@@ -397,7 +478,7 @@ fn key_impl(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 return true;
             };
             if id == LEADER_KEY_ID {
-                if !has_leader_modifier(chord) {
+                if !leader_has_modifier(chord) {
                     return true;
                 }
                 dispatch(s, Event::Stroke { chord, conflicts: ConflictCheck::None }, tx);
@@ -414,7 +495,7 @@ fn key_impl(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             let mut strokes = prefix.to_vec();
             strokes.push(chord);
             let Ok(candidate) = KeySequence::from_chords(strokes) else { return true };
-            let list = entries(s);
+            let Some(list) = shortcut_entries(s) else { return true };
             let result = conflicts::check(&list, &id, &candidate);
             Event::Stroke { chord, conflicts: result }
         }

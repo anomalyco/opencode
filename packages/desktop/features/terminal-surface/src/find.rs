@@ -7,14 +7,10 @@
 use opencode_ui::find_bar::{chrome, close_button_shell, input_base, step_button_shell};
 use opencode_ui::keymap::{Bind, is_bare_escape};
 use opencode_ui::palette::Pal;
-#[cfg(not(target_arch = "wasm32"))]
-use rune::TextEdit;
-use rune::{El, Key, KeyEvent, Tx};
+use rune::{El, Key, KeyEvent, TextEdit, Tx};
 use terminal::TerminalSnapshot;
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::ops;
-use crate::{TerminalSurfaceHost, TerminalTab};
+use crate::{TerminalSurfaceHost, TerminalTab, ops};
 
 /// Opens terminal `tid`'s find bar with the keyboard in it, holding the selection as its query
 /// when there's a short one.
@@ -29,20 +25,55 @@ pub fn open(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str) {
     }
 }
 
+pub(crate) fn open_core(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str) {
+    let Some(t) = ops::terminal_tab_mut(host, wk, tid) else { return };
+    let mut field = t.find.take().unwrap_or_default();
+    if let Some(sel) = t.session.selected_text().filter(|s| !s.contains('\n') && s.len() <= 200) {
+        field = TextEdit::new(sel);
+        t.session.find(Some(field.text.clone()));
+    }
+    field.focused = true;
+    t.find = Some(field);
+}
+
+pub(crate) fn close_core(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str) {
+    if let Some(t) = ops::terminal_tab_mut(host, wk, tid) {
+        t.find = None;
+        t.session.find(None);
+    }
+    ops::focus_terminal_surface(host);
+}
+
+pub(crate) fn step_core(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, focus_field: bool, older: bool) {
+    if let Some(t) = ops::terminal_tab_mut(host, wk, tid) {
+        if focus_field && let Some(field) = t.find.as_mut() {
+            field.focused = true;
+        }
+        t.session.find_step(older);
+    }
+}
+
+pub(crate) fn sync_query_core(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str) {
+    if let Some(t) = ops::terminal_tab_mut(host, wk, tid) {
+        let needle = t.find.as_ref().map(|f| f.text.clone());
+        t.session.find(needle);
+    }
+}
+
+pub(crate) fn is_composing_core(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str) -> Option<bool> {
+    let t = ops::terminal_tab_mut(host, wk, tid)?;
+    Some(t.find.as_ref().is_some_and(TextEdit::is_composing))
+}
+
+pub(crate) fn wire_edit_core<H: TerminalSurfaceHost + 'static>(input: El, wk: String, tid: String) -> El {
+    input.on_edit(move |s: &mut H| s.terminal_mut().find_field_mut(&wk, &tid))
+}
+
 pub(crate) fn open_impl(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str) {
     #[cfg(target_arch = "wasm32")]
     crate::split_bridge::core_ops::find_open(host, wk, tid);
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let Some(t) = ops::terminal_tab_mut(host, wk, tid) else { return };
-        let mut field = t.find.take().unwrap_or_default();
-        if let Some(sel) = t.session.selected_text().filter(|s| !s.contains('\n') && s.len() <= 200) {
-            field = TextEdit::new(sel);
-            t.session.find(Some(field.text.clone()));
-        }
-        field.focused = true;
-        t.find = Some(field);
-    }
+    open_core(host, wk, tid);
 }
 
 fn close(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, tx: &mut Tx) {
@@ -50,25 +81,14 @@ fn close(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, tx: &mut Tx) {
     #[cfg(target_arch = "wasm32")]
     crate::split_bridge::core_ops::find_close(host, wk, tid);
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        if let Some(t) = ops::terminal_tab_mut(host, wk, tid) {
-            t.find = None;
-            t.session.find(None);
-        }
-        ops::focus_terminal_surface(host);
-    }
+    close_core(host, wk, tid);
 }
 
 fn step_only(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, focus_field: bool, older: bool) {
     #[cfg(target_arch = "wasm32")]
     crate::split_bridge::core_ops::find_step(host, wk, tid, focus_field, older);
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(t) = ops::terminal_tab_mut(host, wk, tid) {
-        if focus_field && let Some(field) = t.find.as_mut() {
-            field.focused = true;
-        }
-        t.session.find_step(older);
-    }
+    step_core(host, wk, tid, focus_field, older);
 }
 
 fn step(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, older: bool, tx: &mut Tx) {
@@ -82,10 +102,7 @@ fn on_change(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, tx: &mut T
     #[cfg(target_arch = "wasm32")]
     crate::split_bridge::core_ops::find_sync_query(host, wk, tid);
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(t) = ops::terminal_tab_mut(host, wk, tid) {
-        let needle = t.find.as_ref().map(|f| f.text.clone());
-        t.session.find(needle);
-    }
+    sync_query_core(host, wk, tid);
 }
 
 fn is_composing(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str) -> Option<bool> {
@@ -95,8 +112,7 @@ fn is_composing(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str) -> Opti
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let t = ops::terminal_tab_mut(host, wk, tid)?;
-        Some(t.find.as_ref().is_some_and(TextEdit::is_composing))
+        is_composing_core(host, wk, tid)
     }
 }
 
@@ -176,7 +192,7 @@ impl<H: 'static> FindHost for H {
 #[cfg(not(target_arch = "wasm32"))]
 impl<H: TerminalSurfaceHost + 'static> FindHost for H {
     fn wire_edit(input: El, wk: String, tid: String) -> El {
-        input.on_edit(move |s: &mut H| s.terminal_mut().find_field_mut(&wk, &tid))
+        wire_edit_core::<H>(input, wk, tid)
     }
 
     fn run(&mut self, f: impl FnOnce(&mut dyn TerminalSurfaceHost)) {

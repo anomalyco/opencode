@@ -166,6 +166,7 @@ fn build_system_json(
             "dark": plugins.dark,
             "scheme": settings.scheme,
             "reduceMotion": settings.reduce_motion,
+            "screenReader": settings.screen_reader,
             "theme": theme,
         },
         "runtimeFlags": allowlisted_env(),
@@ -181,6 +182,7 @@ fn allowlisted_env() -> Value {
         ("WGPU_BACKEND", "wgpuBackend", &["vulkan", "vk", "metal", "dx12", "gl", "gles", "opengl", "browser-webgpu", "primary", "all"]),
         ("WGPU_POWER_PREF", "wgpuPowerPref", &["low", "low_power", "low-power", "high", "high_performance", "high-performance", "none"]),
         ("OPENCODE_CLIENT", "opencodeClient", &["desktop", "web", "cli", "tui", "app"]),
+        ("OPENCODE_ACCESSIBILITY", "opencodeAccessibility", &["0", "1", "true", "false", "on", "off", "auto", "reader", "visual"]),
         ("OPENCODE_BROWSER_TUNNEL_TRANSPORT", "tunnelTransport", &["ws", "legacy", "auto", "tunnel.ws.v1"]),
         ("XDG_SESSION_TYPE", "displayServer", &["wayland", "x11", "tty", "mir", "unspecified"]),
     ];

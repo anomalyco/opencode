@@ -5,11 +5,16 @@ use rune::Tx;
 use rune_kit::markdown::Case;
 
 use super::cache::{self, PreparedDoc};
-use super::{PreviewModeEvent, flat_scope_key, heading_key, index, is_prose, shows_rendered, virtualize};
+use super::{MdView, flat_scope_key, heading_key, index, virtualize};
+#[cfg(not(target_arch = "wasm32"))]
+use super::{PreviewModeEvent, is_prose, shows_rendered};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::FilesHost;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::links::slug;
 
 /// Switches `path` between rendered and source.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn toggle_rendered(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) {
     tx.instant();
     let Some(ws) = host.files_mut().sessions.get_mut(sid) else {
@@ -69,6 +74,7 @@ pub fn toggle_rendered(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut
 }
 
 /// Turns wrap on or off for `path`, and for every file of its kind from now on.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn set_file_wrap(host: &mut dyn FilesHost, sid: &str, path: &str, wrap: bool) {
     let prose = is_prose(path);
     let prefs = {
@@ -101,6 +107,7 @@ pub fn set_file_wrap(host: &mut dyn FilesHost, sid: &str, path: &str, wrap: bool
 
 /// Switches every rendered Markdown and HTML file between the reading column and the whole view,
 /// remembered for next time.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn toggle_read_width(host: &mut dyn FilesHost, tx: &mut Tx) {
     tx.instant();
     let pane = host.files_mut();
@@ -111,7 +118,38 @@ pub fn toggle_read_width(host: &mut dyn FilesHost, tx: &mut Tx) {
     }
 }
 
+/// Updates rendered-Markdown find matches for `(sid, path)` when `q` (or Mermaid readiness) changed.
+pub(super) fn sync_markdown_find(
+    sid: &str,
+    path: &str,
+    rev: (u64, u64),
+    raw_text: &str,
+    v: &mut MdView,
+    q: String,
+    tx: &mut Tx,
+) -> bool {
+    let mermaid_gen = rune_kit::mermaid::web_ready_generation();
+    if v.applied == q && (q.is_empty() || v.applied_mermaid_gen == mermaid_gen) {
+        v.applied_mermaid_gen = mermaid_gen;
+        return false;
+    }
+    let fold = rune_kit::search::Fold::for_language(opencode_i18n::locale().tag());
+    let split = crate::frontmatter::split(raw_text);
+    // The rendered body's offsets, which the highlights in [`rendered`] are given in.
+    v.matches = rune_kit::markdown::find_with(&split.body, &q, Case::Folded(fold), super::DIALECT);
+    v.applied = q;
+    v.applied_mermaid_gen = mermaid_gen;
+    v.active = 0;
+    // A new query lands its first match at once, however far down it is
+    // (`gui-plugins/src/file/find.tsx`: `search(query, 0)`, `scrollIntoView({ block: "center" })`).
+    if !v.matches.is_empty() {
+        virtualize::reveal_rendered_match(sid, path, rev, raw_text, &v.matches, 0, tx);
+    }
+    true
+}
+
 /// Finds the find bar's query in the rendered text of `path` when it changed; whether it did.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn sync_rendered_find(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) -> bool {
     let eligible = host.files().sessions.get(sid).is_some_and(|ws| {
         shows_rendered(ws, path) && ws.docs.get(path).is_some_and(|d| d.find_open())
@@ -150,36 +188,12 @@ pub fn sync_rendered_find(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &
         return false;
     }
     let q = doc.find_input.text.clone();
-    let mermaid_gen = rune_kit::mermaid::web_ready_generation();
     let v = ws.md.entry(path.to_owned()).or_default();
-    if v.applied == q && (q.is_empty() || v.applied_mermaid_gen == mermaid_gen) {
-        v.applied_mermaid_gen = mermaid_gen;
-        return false;
-    }
-    let fold = rune_kit::search::Fold::for_language(opencode_i18n::locale().tag());
-    let split = crate::frontmatter::split(doc.text());
-    // The rendered body's offsets, which the highlights in [`rendered`] are given in.
-    v.matches = rune_kit::markdown::find_with(&split.body, &q, Case::Folded(fold), super::DIALECT);
-    v.applied = q;
-    v.applied_mermaid_gen = mermaid_gen;
-    v.active = 0;
-    // A new query lands its first match at once, however far down it is
-    // (`gui-plugins/src/file/find.tsx`: `search(query, 0)`, `scrollIntoView({ block: "center" })`).
-    if !v.matches.is_empty() {
-        virtualize::reveal_rendered_match(
-            sid,
-            path,
-            (doc.keys_rev, doc.rev),
-            doc.text(),
-            &v.matches,
-            0,
-            tx,
-        );
-    }
-    true
+    sync_markdown_find(sid, path, (doc.keys_rev, doc.rev), doc.text(), v, q, tx)
 }
 
 /// The find bar's next (or previous) match in `path`, in whichever view shows.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn file_find_step(host: &mut dyn FilesHost, sid: &str, path: &str, forward: bool, tx: &mut Tx) {
     let Some(ws) = host.files_mut().sessions.get_mut(sid) else {
         return;
@@ -234,7 +248,46 @@ pub fn file_find_step(host: &mut dyn FilesHost, sid: &str, path: &str, forward: 
     );
 }
 
+/// Scrolls the rendered Markdown view of `(sid, path)` to heading slug `want`.
+pub(super) fn scroll_to_heading_rendered(
+    sid: &str,
+    path: &str,
+    (keys_rev, doc_rev): (u64, u64),
+    raw_text: &str,
+    want: &str,
+    tx: &mut Tx,
+) {
+    let (recall, key) = match cache::resolve_plan_for_nav(sid, path, keys_rev, doc_rev, raw_text) {
+        PreparedDoc::Virtual(slot) => {
+            let Some(h) = slot.doc.headings.iter().find(|h| h.slug.as_ref() == want) else { return };
+            let row_key = slot.doc.row_key(h.row_idx as usize);
+            (Some(slot.recall), format!("{row_key}/{}", heading_key(&h.slug)))
+        }
+        PreparedDoc::Eager(eager) => {
+            let Some(h) = eager.headings.iter().find(|h| h.slug.as_ref() == want) else { return };
+            let scoped = [flat_scope_key(sid, path).as_str(), "/", heading_key(&h.slug).as_str()].concat();
+            (None, scoped)
+        }
+    };
+    if let Some(r) = recall {
+        r.note_explicit_seek();
+    }
+    // Below the 20 pt top fade, so the heading lands fully drawn.
+    tx.scroll_key_to(key, 24.0);
+}
+
+/// Returns the 1-based source line of heading slug `want` in `raw` (skipping leading frontmatter).
+pub(super) fn source_heading_line(raw: &str, want: &str) -> Option<u32> {
+    // Past the frontmatter, whose `#` comments aren't headings; resolved directly against
+    // `&raw[rest..]` so synthesized YAML fences in `frontmatter::split` never shift byte offsets.
+    let rest = raw.floor_char_boundary(crate::frontmatter::split(raw).rest.min(raw.len()));
+    let rel = index::source_heading_offset(&raw[rest..], want)?;
+    let at = raw.floor_char_boundary(rest.saturating_add(rel).min(raw.len()));
+    Some(raw[..at].matches('\n').count() as u32 + 1)
+}
+
 /// Scrolls `path` to its heading `anchor`: in the rendered view, or to its line in the source.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn scroll_to_heading(
     host: &mut dyn FilesHost,
     sid: &str,
@@ -249,42 +302,18 @@ pub fn scroll_to_heading(
         .get(sid)
         .is_some_and(|ws| shows_rendered(ws, path));
     if is_rendered {
-        let target = host.files().sessions.get(sid).and_then(|ws| {
-            let doc = ws.docs.get(path)?;
-            match cache::resolve_plan_for_nav(sid, path, doc.keys_rev, doc.rev, doc.text()) {
-                PreparedDoc::Virtual(slot) => {
-                    let h = slot.doc.headings.iter().find(|h| h.slug.as_ref() == want)?;
-                    let row_key = slot.doc.row_key(h.row_idx as usize);
-                    let h_key = heading_key(&h.slug);
-                    Some((Some(slot.recall), format!("{row_key}/{h_key}")))
-                }
-                PreparedDoc::Eager(eager) => {
-                    let h = eager.headings.iter().find(|h| h.slug.as_ref() == want)?;
-                    let scoped = [flat_scope_key(sid, path).as_str(), "/", heading_key(&h.slug).as_str()].concat();
-                    Some((None, scoped))
-                }
-            }
-        });
-        if let Some((recall, key)) = target {
-            if let Some(r) = recall {
-                r.note_explicit_seek();
-            }
-            // Below the 20 pt top fade, so the heading lands fully drawn.
-            tx.scroll_key_to(key, 24.0);
+        if let Some(doc) = host.files().sessions.get(sid).and_then(|ws| ws.docs.get(path)) {
+            scroll_to_heading_rendered(sid, path, (doc.keys_rev, doc.rev), doc.text(), &want, tx);
         }
         return;
     }
 
-    let source_line = host.files().sessions.get(sid).and_then(|ws| {
-        let doc = ws.docs.get(path)?;
-        let raw = doc.text();
-        // Past the frontmatter, whose `#` comments aren't headings; resolved directly against
-        // `&raw[rest..]` so synthesized YAML fences in `frontmatter::split` never shift byte offsets.
-        let rest = raw.floor_char_boundary(crate::frontmatter::split(raw).rest.min(raw.len()));
-        let rel = index::source_heading_offset(&raw[rest..], &want)?;
-        let at = raw.floor_char_boundary(rest.saturating_add(rel).min(raw.len()));
-        Some(raw[..at].matches('\n').count() as u32 + 1)
-    });
+    let source_line = host
+        .files()
+        .sessions
+        .get(sid)
+        .and_then(|ws| ws.docs.get(path))
+        .and_then(|doc| source_heading_line(doc.text(), &want));
     if let Some(line) = source_line
         && let Some(d) = host
             .files_mut()

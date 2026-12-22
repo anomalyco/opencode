@@ -58,7 +58,8 @@ fn card_in_ops(s: &dyn ops::ErrorOps, p: &Pal, session: &str, c: &Call<'_>, defa
         let sub_el = readable(p, text(first).key("subtitle").font(sub_font).color(p.text).truncate_fade()).shrink().min_w(0.0);
         words = words.child(if shell { crate::style::align_baseline(sub_el, UI, sub_font) } else { sub_el });
     }
-    if let Some(badge) = super::codemode::repeat_badge(p, c.summary().repeat_count()) {
+    let repeat = c.summary().repeat_count();
+    if let Some(badge) = super::codemode::repeat_badge(p, repeat) {
         words = words.child(badge);
     }
     let inner = c.summary().from_execute() && !c.is_script_error();
@@ -68,6 +69,15 @@ fn card_in_ops(s: &dyn ops::ErrorOps, p: &Pal, session: &str, c: &Call<'_>, defa
         crate::activity::tag(p, opencode_i18n::t!("ui.toolErrorCard.failed"), true)
     };
     words = words.child(mark.key("failed"));
+    let mut a11y_label = opencode_i18n::t!("rune.tool.failed", tool = title);
+    if let Some(first) = sub.as_deref().and_then(|t| t.lines().next()).map(str::trim).filter(|s| !s.is_empty()) {
+        a11y_label.push(' ');
+        a11y_label.push_str(first);
+    }
+    if let Some(rep) = super::codemode::repeat_label(repeat) {
+        a11y_label.push(' ');
+        a11y_label.push_str(&rep);
+    }
     let button = row()
         .key(id.clone())
         .h(24.0)
@@ -75,7 +85,7 @@ fn card_in_ops(s: &dyn ops::ErrorOps, p: &Pal, session: &str, c: &Call<'_>, defa
         .shrink()
         .min_w(0.0)
         .role("button")
-        .label(opencode_i18n::t!("rune.tool.failed", tool = title))
+        .label(a11y_label)
         .expanded(open)
         .radius(4.0)
         .focus_default(p);
@@ -102,7 +112,15 @@ fn card_in_ops(s: &dyn ops::ErrorOps, p: &Pal, session: &str, c: &Call<'_>, defa
     let picked = rune::SelectionStyle::new(p.danger_bg).ink(p.text).inactive(p.danger_bg, Some(p.text));
     // `error-details-text` (`packages/ui/src/components/error-details.tsx:7`, `error-details.css:26`,
     // `opencode#65785`): click-focusable for keyboard scrolling (`tab_index(-1)`), no focus ring.
-    let mut content = col().key("error").w_full().pr(40.0).focusable(true).tab_index(-1).no_focus_ring();
+    let mut content = col()
+        .key("error")
+        .w_full()
+        .pr(40.0)
+        .focusable(true)
+        .tab_index(-1)
+        .no_focus_ring()
+        .role("group")
+        .label_static(opencode_i18n::t!("ui.tool.execute.error"));
     if let Some(t) = sub.filter(|_| clipped) {
         // `tool-error-card-subtitle`: a plain `overflow-y: auto` box's bar (`tool-error-card.css:117-122`).
         let full = col().w_full().max_h(super::console::MAX_H).mb(4.0);

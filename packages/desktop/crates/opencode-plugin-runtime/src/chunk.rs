@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -27,12 +28,39 @@ fn chunk_key(name: &'static str, source: &'static str) -> ChunkKey {
 }
 
 /// Cached compiled PsychoScript modules keyed by static chunk identity so host snippets are
-/// parsed and compiled (or decoded from build-time `.psbc`) once per process with zero string
-/// allocations on lookup.
+/// parsed and compiled (or decoded from build-time `.psbc`) once while active (cleared at rest and
+/// rebuilt on demand) with zero string allocations on lookup.
 static COMPILED: Mutex<BTreeMap<ChunkKey, Arc<CompiledModule>>> = Mutex::new(BTreeMap::new());
 
 /// Build-time precompiled host JS chunk tables registered at startup via [`register_precompiled`].
 static REGISTERED: Mutex<Vec<&'static [PrecompiledChunk]>> = Mutex::new(Vec::new());
+
+/// Lazily initialized compiler [`Runtime`] shared across static host JS chunks compiled from
+/// source and dropped at rest alongside [`COMPILED`].
+#[cfg(not(target_arch = "wasm32"))]
+static COMPILER: Mutex<Option<Runtime>> = Mutex::new(None);
+
+thread_local! {
+    /// Whether this thread has registered [`clear_on_rest`] with Rune.
+    static REST_HOOK: Cell<bool> = const { Cell::new(false) };
+}
+
+fn clear_on_rest() {
+    if let Ok(mut cache) = COMPILED.try_lock() {
+        cache.clear();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(mut compiler) = COMPILER.try_lock() {
+        *compiler = None;
+    }
+    rune_psychoscript::psychoscript::trim_thread_caches();
+}
+
+fn ensure_rest_hook() {
+    if REST_HOOK.try_with(|registered| !registered.replace(true)).unwrap_or(false) {
+        rune::register_thread_rest_hook(clear_on_rest);
+    }
+}
 
 /// Per-VM cache of evaluated static snippet exports so repeated `eval` / `eval_call` calls (e.g.
 /// per-event `Askpass.Listen`) reuse the pinned factory instead of appending duplicate bytecode.
@@ -102,10 +130,15 @@ fn find_precompiled(name: &str) -> Option<&'static [u8]> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn compile_from_source(name: &'static str, source: &'static str) -> JsResult<Arc<CompiledModule>> {
-    Runtime::make()
-        .compile_module(source, name)
-        .map(Arc::new)
-        .map_err(JsError::from)
+    let rt = COMPILER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(Runtime::make)
+        .clone();
+    ensure_rest_hook();
+    let compiled = rt.compile_module(source, name).map(Arc::new).map_err(JsError::from);
+    rune_psychoscript::psychoscript::trim_thread_caches();
+    compiled
 }
 
 fn decode_precompiled(name: &'static str, bytes: &'static [u8]) -> JsResult<Arc<CompiledModule>> {
@@ -150,6 +183,8 @@ pub fn compile_precompiled(name: &'static str) -> JsResult<Arc<CompiledModule>> 
         cache.clear();
     }
     cache.insert(name, compiled.clone());
+    drop(cache);
+    ensure_rest_hook();
     Ok(compiled)
 }
 
@@ -198,6 +233,8 @@ pub fn compile(name: &'static str, source: &'static str) -> JsResult<Arc<Compile
         cache.clear();
     }
     cache.insert(key, compiled.clone());
+    drop(cache);
+    ensure_rest_hook();
     Ok(compiled)
 }
 

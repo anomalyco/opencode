@@ -452,7 +452,14 @@ fn row_with_face(p: &Pal, live: bool, quiet: bool, words: &'static str, drum_key
     let font = if live && quiet { UI_MED } else { UI };
     let Some(key) = drum_key else {
         let w = rune::text::measure(words, &[], font, None).0;
-        return rune::row().w(w).h(LINE).center_y().child(face(words, true));
+        let child = face(words, true);
+        let child = if cfg!(not(target_arch = "wasm32")) { child.a11y_hidden() } else { child };
+        let slot = rune::row().w(w).h(LINE).center_y().child(child);
+        return if words.trim().is_empty() {
+            slot.a11y_hidden()
+        } else {
+            slot.role("text").label_static(words).a11y_value(words)
+        };
     };
     // Each face keeps a stable key (`{key}.f{p}`): outgoing faces retain their synchronized
     // shimmer as they roll through the top mask instead of flashing dark on frame 0.

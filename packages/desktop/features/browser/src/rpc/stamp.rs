@@ -6,7 +6,7 @@ mod poll;
 
 use rune::time::Instant;
 
-use super::session::MAX_GLOBAL_IDLE_CAPTURE_BYTES;
+use super::session::{MAX_ACTIVE_DIAGNOSTICS_BYTES, MAX_GLOBAL_IDLE_CAPTURE_BYTES};
 use super::super::host::BrowserRpcHost;
 use super::workers::connected_bases_version;
 use super::BrowserRpcState;
@@ -52,6 +52,7 @@ const SUMMARY_ANY_ATTACHED: u8 = 1 << 1;
 const SUMMARY_ANY_AGENT_TAB: u8 = 1 << 2;
 const SUMMARY_ANY_REMOTE: u8 = 1 << 3;
 const SUMMARY_CAPTURES_OVER_CAP: u8 = 1 << 4;
+const SUMMARY_DIAGNOSTICS_OVER_CAP: u8 = 1 << 5;
 
 /// Cached O(1) summary of `BrowserRpcState::sessions` keyed by `BROWSER_RPC` slot version,
 /// eliminating per-frame `O(sessions)` scans in `reconcile_stamp`, `step4_quiet`, and
@@ -74,6 +75,16 @@ impl SessionSummary {
     const fn any_remote(self) -> bool { self.flags & SUMMARY_ANY_REMOTE != 0 }
     #[inline]
     const fn captures_over_cap(self) -> bool { self.flags & SUMMARY_CAPTURES_OVER_CAP != 0 }
+    #[inline]
+    const fn diagnostics_over_cap(self) -> bool { self.flags & SUMMARY_DIAGNOSTICS_OVER_CAP != 0 }
+    #[inline]
+    fn set_diagnostics_over_cap(&mut self, over: bool) {
+        if over {
+            self.flags |= SUMMARY_DIAGNOSTICS_OVER_CAP;
+        } else {
+            self.flags &= !SUMMARY_DIAGNOSTICS_OVER_CAP;
+        }
+    }
 }
 
 pub(super) fn session_summary(st: &BrowserRpcState, rpc_ver: u64) -> SessionSummary {
@@ -85,6 +96,7 @@ pub(super) fn session_summary(st: &BrowserRpcState, rpc_ver: u64) -> SessionSumm
     let mut flags = 0u8;
     let mut any_wire_tabs = false;
     let mut capture_bytes: usize = 0;
+    let mut diag_bytes: usize = 0;
     let mut earliest_deadline: Option<Instant> = None;
     for ((k, _), att) in &st.sessions {
         if !(k.is_sidecar() && att.server.is_local()) {
@@ -114,12 +126,18 @@ pub(super) fn session_summary(st: &BrowserRpcState, rpc_ver: u64) -> SessionSumm
             earliest_deadline = Some(earliest_deadline.map_or(deadline, |cur| cur.min(deadline)));
         }
         capture_bytes = capture_bytes.saturating_add(super::session::payload_bytes(&att.captures));
+        for diag in att.diagnostics.values() {
+            diag_bytes = diag_bytes.saturating_add(diag.estimated_bytes());
+        }
     }
     for preserved in st.preserved_captures.values() {
         capture_bytes = capture_bytes.saturating_add(super::session::payload_bytes(&preserved.captures));
     }
     if capture_bytes > MAX_GLOBAL_IDLE_CAPTURE_BYTES {
         flags |= SUMMARY_CAPTURES_OVER_CAP;
+    }
+    if diag_bytes > MAX_ACTIVE_DIAGNOSTICS_BYTES {
+        flags |= SUMMARY_DIAGNOSTICS_OVER_CAP;
     }
     let summary = SessionSummary { earliest_deadline, any_wire_tabs, flags };
     st.session_summary.set(Some((rpc_ver, summary)));

@@ -11,7 +11,8 @@ use opencode_kit::model::Part;
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
 use session_view::palette::Pal;
-use super::{FollowStampVersions, PollChange, Shell, Shells, SubagentReply, assistant_step, follow_stamp_parts, replace, retain_running_with, retain_scoped_vecs, retire, tail_impl};
+pub use super::core_ops::wasm::{CoreSubagentsOps, install_core_for, is_core_installed};
+use super::{FollowStampVersions, PollChange, Shell, Shells, SubagentReply, assistant_step, core_ops, follow_stamp_parts, replace, replace_scoped_vecs, tail_impl, wire};
 use crate::{SubagentsHost, activity::{Event, Kind, Work}, jobs::{Media, Script}};
 
 const MAX_PENDING_LISTS: usize = 32;
@@ -42,7 +43,7 @@ type TailOut = (tail_impl::Tail, Vec<tail_impl::TailEffect>);
 struct ShellsHooks {
     capsule_seen: fn(&Shells, &str) -> bool, timers_quiet: fn(&Shells, i64, f64) -> bool, work: fn(&dyn SubagentsHost) -> Work,
     dispatch: fn(&mut dyn SubagentsHost, Event), set_open: fn(&mut dyn SubagentsHost, bool), list: fn(&mut dyn SubagentsHost, &str),
-    event: fn(&mut dyn SubagentsHost, &str, &Value) -> bool, apply_reply: fn(&mut dyn SubagentsHost, SubagentReply),
+    apply_reply: fn(&mut dyn SubagentsHost, SubagentReply),
     sync_capsule: fn(&dyn SubagentsHost, Option<&str>) -> bool, poll: fn(&mut dyn SubagentsHost, &mut Tx) -> PollChange,
     tail_start: fn(bool) -> TailOut, tail_resume: fn(tail_impl::Text, bool, bool) -> TailOut, tail_step: fn(tail_impl::Tail, tail_impl::TailEvent) -> TailOut,
     view_row_of: fn(&dyn Any, &Pal, &Shell, f32) -> El, view_script_row: fn(&dyn Any, &Pal, &Script, f32) -> El,
@@ -135,10 +136,7 @@ pub fn forget_server(scope: &str, same_scope: impl Fn(&str, &str) -> bool) { cle
 
 /// Applies a lightweight `/api/shell` probe response without forming a `dyn SubagentsHost` vtable.
 pub fn apply_listed_probe(shells: &mut Shells, scope: &str, directory: &str, value: &Value, same_scope: impl Fn(&str, &str) -> bool) {
-    let dir = value["location"]["directory"].as_str().unwrap_or(directory);
-    let list: Vec<Shell> = value["data"].as_array().into_iter().flatten().filter(|i| i["status"] == "running").filter_map(|i| parse_shell(i, dir)).collect();
-    let _removed = retain_scoped_vecs(&mut shells.running, &mut shells.running_scopes, |s, r| !(same_scope(s, scope) && r.directory == directory));
-    for sh in list { shells.push_running_scoped(scope.to_owned(), sh); }
+    replace_scoped_vecs(&mut shells.running, &mut shells.running_scopes, scope, directory, wire::parse_list(value, directory), &same_scope);
     if !shells.listed.iter().any(|(s, d)| d == directory && same_scope(s, scope)) { shells.listed.insert((scope.to_owned(), directory.to_owned())); }
 }
 
@@ -148,18 +146,21 @@ pub fn replay_ui(h: &mut dyn SubagentsHost, tx: &mut Tx, ui: PendingUi) {
     let Some(k) = HOOKS.get() else { return };
     match ui { PendingUi::OpenList { .. } => (k.set_open)(h, true), PendingUi::OpenScript { script, .. } => (k.view_open_script)(h, script, tx), PendingUi::SelectShell { shell, .. } => (k.dispatch)(h, Event::Selected(shell)), PendingUi::ScriptSelected { script, code, now, .. } => (k.dispatch)(h, Event::ScriptSelected { script, code, now }) }
 }
-/// Installs the live `ShellsHooks` table (idempotent) for host `H`.
+/// Type-erased [`list_if_ready`] routing through [`CoreSubagentsOps`] without unsizing `SubagentsHost`.
+pub fn list_if_ready_host(h: &mut dyn Any, dir: &str) { if let Some(host) = core_ops::as_host_mut(h) { list_if_ready(host, dir); } }
+/// Type-erased [`apply_shell_reply`] routing through [`CoreSubagentsOps`] without unsizing `SubagentsHost`.
+pub fn apply_shell_reply_host(h: &mut dyn Any, reply: SubagentReply) { core_ops::apply_reply(h, reply); }
+/// Type-erased [`replay_ui`] routing through [`CoreSubagentsOps`] without unsizing `SubagentsHost`.
+pub fn replay_ui_host(h: &mut dyn Any, tx: &mut Tx, ui: PendingUi) { if let Some(host) = core_ops::as_host_mut(h) { replay_ui(host, tx, ui); } }
+/// Installs the live `ShellsHooks` table (idempotent) for host `H` (call [`install_core_for`] first).
 #[inline(never)]
-pub fn install_for<H: SubagentsHost + 'static>() {
+pub fn install_for<H: 'static>() {
     if HOOKS.get().is_none() { HOOKS.set(Some(cold::build::<H>())); }
     LOAD_REQ.set(false); RETRY_REQ.set(false); NEEDS_DRIVER_RESET.set(false); FRESH_PENDING_UI.set(false);
     PENDING.with(|c| c.borrow_mut().follow_check = None);
     set_state(LoadState::Ready);
 }
 
-fn parse_shell(info: &Value, dir: &str) -> Option<Shell> {
-    Some(Shell { id: info["id"].as_str()?.to_owned(), session: info["metadata"]["sessionID"].as_str().unwrap_or("").to_owned(), call: info["metadata"]["callID"].as_str().unwrap_or("").to_owned(), command: info["command"].as_str().unwrap_or("").to_owned(), started: info["time"]["started"].as_i64().unwrap_or(0), directory: dir.to_owned() })
-}
 fn active_scope_session(h: &dyn SubagentsHost) -> Option<(String, String)> { (h.background_activity_enabled() && h.active_route_matches_server()).then(|| h.active_session_id().map(|s| (h.server_scope().to_owned(), s.to_owned()))).flatten() }
 fn set_pending_ui(h: &mut dyn SubagentsHost, next: PendingUi) { FRESH_PENDING_UI.set(PENDING.with(|c| c.borrow_mut().ui.replace(next).is_none())); h.on_activity_open_changed(true); FRESH_PENDING_UI.set(false); request_load_or_retry(); }
 fn has_open_followable_shell(host: &dyn SubagentsHost, session: &str) -> bool {
@@ -205,22 +206,7 @@ pub fn list(host: &mut dyn SubagentsHost, directory: &str) {
         p.list_probes.push((scope, directory.to_owned())); true
     }) { wake_host(); }
 }
-pub fn event(host: &mut dyn SubagentsHost, ty: &str, data: &Value) -> bool {
-    if let Some(h) = HOOKS.get() { return (h.event)(host, ty, data); }
-    match ty {
-        "shell.created" if data["info"]["status"] == "running" => {
-            let (info, session) = (&data["info"], data["info"]["metadata"]["sessionID"].as_str().unwrap_or(""));
-            let dir = data["eventLocation"]["directory"].as_str().filter(|d| !d.is_empty()).or_else(|| data["location"]["directory"].as_str().filter(|d| !d.is_empty()))
-                .map(str::to_owned).or_else(|| host.session_info(session).map(|i| i.directory.clone())).unwrap_or_default();
-            let Some(sh) = parse_shell(info, &dir) else { return false };
-            let scope = host.server_scope().to_owned();
-            let _rm = retain_running_with(host, |h, s, r| !(r.id == sh.id && h.same_server_scope(s, &scope)));
-            host.shells_mut().push_running_scoped(scope, sh); true
-        }
-        "shell.exited" | "shell.deleted" => data["id"].as_str().is_some_and(|id| retire(host, id)),
-        _ => false,
-    }
-}
+pub fn event(host: &mut dyn SubagentsHost, ty: &str, data: &Value) -> bool { super::event(host, ty, data) }
 pub fn apply_reply(host: &mut dyn SubagentsHost, reply: SubagentReply) {
     let reply = match reply { SubagentReply::Jobs { attempt, result } => { crate::jobs::listed(host, attempt, result); return; } SubagentReply::None => return, other => other };
     if let Some(h) = HOOKS.get() { (h.apply_reply)(host, reply); return; }
@@ -277,24 +263,16 @@ pub mod view {
 }
 
 mod cold {
-    use std::any::Any;
-    use rune::El;
-    use session_view::palette::Pal;
-    use super::super::{Shell, Shells, apply_reply_non_jobs, dispatch_impl, event_impl, list_impl, poll_impl, set_open_impl, sync_capsule_impl, tail_impl, view_impl, work_impl};
-    use super::{Kind, Media, Script, ShellsHooks, SubagentsHost};
-    fn row_of<H: SubagentsHost + 'static>(h: &dyn Any, p: &Pal, sh: &Shell, w: f32) -> El { h.downcast_ref::<H>().map_or_else(rune::el, |s| view_impl::row_of(s, p, sh, w)) }
-    fn script_row<H: SubagentsHost + 'static>(h: &dyn Any, p: &Pal, sc: &Script, w: f32) -> El { h.downcast_ref::<H>().map_or_else(rune::el, |s| view_impl::script_row(s, p, sc, w)) }
-    fn media_row<H: SubagentsHost + 'static>(h: &dyn Any, p: &Pal, m: &Media, w: f32) -> El { h.downcast_ref::<H>().map_or_else(rune::el, |s| view_impl::media_row(s, p, m, w)) }
-    fn end<H: SubagentsHost + 'static>(h: &dyn Any, p: &Pal, k: &str, kind: Kind, ms: Option<i64>, w: f32) -> El { h.downcast_ref::<H>().map_or_else(rune::el, |s| view_impl::end(s, p, k, kind, ms, w)) }
-    fn panel<H: SubagentsHost + 'static>(h: &dyn Any, p: &Pal, id: &str) -> Option<El> { h.downcast_ref::<H>().and_then(|s| view_impl::panel(s, p, id)) }
-    pub(super) fn build<H: SubagentsHost + 'static>() -> ShellsHooks {
+    use super::super::{Shells, apply_reply_non_jobs, core_ops, dispatch_impl, list_impl, poll_impl, set_open_impl, sync_capsule_impl, tail_impl, view_impl};
+    use super::ShellsHooks;
+    pub(super) fn build<H: 'static>() -> ShellsHooks {
         ShellsHooks {
-            capsule_seen: Shells::capsule_seen_impl, timers_quiet: Shells::timers_quiet_impl, work: work_impl, dispatch: dispatch_impl,
-            set_open: set_open_impl, list: list_impl, event: event_impl, apply_reply: apply_reply_non_jobs, sync_capsule: sync_capsule_impl,
+            capsule_seen: Shells::capsule_seen_impl, timers_quiet: Shells::timers_quiet_impl, work: core_ops::work, dispatch: dispatch_impl,
+            set_open: set_open_impl, list: list_impl, apply_reply: apply_reply_non_jobs, sync_capsule: sync_capsule_impl,
             poll: poll_impl, tail_start: tail_impl::start, tail_resume: tail_impl::resume, tail_step: tail_impl::step,
-            view_row_of: row_of::<H>, view_script_row: script_row::<H>, view_media_row: media_row::<H>, view_media_detail: view_impl::media_detail,
+            view_row_of: view_impl::row_of_any::<H>, view_script_row: view_impl::script_row_any::<H>, view_media_row: view_impl::media_row_any::<H>, view_media_detail: view_impl::media_detail,
             view_stop_on_delete: view_impl::stop_on_delete, view_badge_w: view_impl::badge_w, view_panel_end_w: view_impl::panel_end_w,
-            view_max_time_w: |clock, starts| view_impl::max_time_w(clock, starts), view_end: end::<H>, view_panel: panel::<H>,
+            view_max_time_w: |clock, starts| view_impl::max_time_w(clock, starts), view_end: view_impl::end_any::<H>, view_panel: view_impl::panel_any::<H>,
             view_open_script: view_impl::open_script, view_one_line: view_impl::one_line,
         }
     }

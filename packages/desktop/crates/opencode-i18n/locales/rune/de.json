@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 wechselt zum nächsten Bereich. Strg+F6 sendet F6 an das Terminal.",
   "rune.a11y.terminal.output": "{{count}} Zeilen. Letzte: {{last}}",
   "rune.a11y.turn": "Eingabe {{turn}} von {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Eingabe {{back}} vom Ende: {{text}}",
+  "rune.a11y.turnFromEnd": "Eingabe {{turn}} von {{turns}} geladen: {{text}}",
   "rune.a11y.working": "In Arbeit",
   "rune.attach.failed": "Datei konnte nicht angehängt werden",
   "rune.attach.folder": "{{name}} ist ein Ordner. Nur Dateien können angehängt werden.",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Anzeigen",
   "rune.rename.auto": "Automatisch",
   "rune.sections.addTo": "Zu Abschnitt hinzufügen",
-  "rune.sidebar.unsentDraft": "Nicht gesendeter Entwurf"
+  "rune.sidebar.unsentDraft": "Nicht gesendeter Entwurf",
+  "rune.settings.appearance.row.screenReader.title": "Screenreader",
+  "rune.settings.appearance.row.screenReader.description": "Chat-Status ansagen und Screenreader-Unterstützung aktivieren oder automatisch erkennen"
 }

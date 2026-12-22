@@ -339,7 +339,8 @@ fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle:
         if on_toggle {
             tx.focus_when_shown("side-toggle", tx.focus_visible());
         } else if returning {
-            tx.return_focus("prompt", tx.focus_visible());
+            let target = if tx.system_screen_reader() { "side-toggle" } else { "prompt" };
+            tx.return_focus(target, tx.focus_visible());
         }
         {
             let side = host.side_mut();

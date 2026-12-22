@@ -2,6 +2,7 @@
 //! revision, source, Code Mode flags and dirty-boundary invalidation. A fold changes
 //! the visible slice, never the plan. No transcript references survive the build.
 
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroU64;
 use std::rc::Rc;
@@ -15,6 +16,7 @@ use crate::timeline::{GroupLocs, stamp_cache};
 use crate::turns::{Loc, Step, plan::GroupPlan};
 
 const MCP_THRESHOLD_CAP: usize = 16;
+const DEDUP_HASH_THRESHOLD: usize = 16;
 
 mod host {
     use std::collections::HashSet;
@@ -242,18 +244,53 @@ fn stack_boxed_args(args: std::fmt::Arguments<'_>) -> Box<str> {
     std::fmt::format(args).into_boxed_str()
 }
 
-fn push_unique(list: &mut Vec<Box<str>>, id: &str) {
-    if !list.iter().any(|x| &**x == id) {
-        list.push(Box::from(id));
+fn push_unique(list: &mut Vec<Box<str>>, seen: &mut Option<HashSet<Box<str>>>, id: &str) {
+    if seen.is_none() && list.len() < DEDUP_HASH_THRESHOLD {
+        if !list.iter().any(|x| &**x == id) {
+            list.push(Box::from(id));
+        }
+        return;
+    }
+    let set = seen.get_or_insert_with(|| {
+        let mut set = HashSet::with_capacity(list.len() + 1);
+        set.extend(list.iter().cloned());
+        set
+    });
+    if !set.contains(id) {
+        let owned = Box::<str>::from(id);
+        set.insert(owned.clone());
+        list.push(owned);
     }
 }
 
-fn push_view_code(list: &mut Vec<(Box<str>, bool)>, id: &str, script_error: bool) {
-    if let Some(entry) = list.iter_mut().find(|(x, _)| &**x == id) {
-        entry.1 |= script_error;
-    } else {
-        list.push((Box::from(id), script_error));
+fn push_view_code(
+    list: &mut Vec<(Box<str>, bool)>,
+    seen: &mut Option<HashMap<Box<str>, usize>>,
+    id: &str,
+    script_error: bool,
+) {
+    if seen.is_none() && list.len() < DEDUP_HASH_THRESHOLD {
+        if let Some(entry) = list.iter_mut().find(|(x, _)| &**x == id) {
+            entry.1 |= script_error;
+        } else {
+            list.push((Box::from(id), script_error));
+        }
+        return;
     }
+    let map = seen.get_or_insert_with(|| {
+        let mut map = HashMap::with_capacity(list.len() + 1);
+        map.extend(list.iter().enumerate().map(|(i, (k, _))| (k.clone(), i)));
+        map
+    });
+    if let Some(&idx) = map.get(id) {
+        if let Some(entry) = list.get_mut(idx) {
+            entry.1 |= script_error;
+        }
+        return;
+    }
+    let owned = Box::<str>::from(id);
+    map.insert(owned.clone(), list.len());
+    list.push((owned, script_error));
 }
 
 enum McpWidths {
@@ -306,10 +343,10 @@ impl Dependencies {
             ..Self::default()
         };
         let mut exact = Vec::new();
-        let mut shells = Vec::new();
-        let mut executes = Vec::new();
-        let mut view_code = Vec::new();
-        let mut sessions: Vec<Box<str>> = Vec::new();
+        let (mut shells, mut shells_seen) = (Vec::new(), None);
+        let (mut executes, mut executes_seen) = (Vec::new(), None);
+        let (mut view_code, mut view_code_seen) = (Vec::new(), None);
+        let (mut sessions, mut sessions_seen) = (Vec::new(), None);
         let (mut mcp, mut mcp_overflow) = (Vec::new(), false);
         for st in steps {
             match st {
@@ -355,9 +392,7 @@ impl Dependencies {
                             }
                             if ses {
                                 for (_, id) in crate::session_chips::find(b) {
-                                    if !sessions.iter().any(|x| &**x == id) {
-                                        sessions.push(Box::from(id));
-                                    }
+                                    push_unique(&mut sessions, &mut sessions_seen, id);
                                 }
                             }
                         });
@@ -366,7 +401,7 @@ impl Dependencies {
                 Step::Change { script, payload, .. } => {
                     let sum = payload.summary();
                     if let Some(sid) = sum.source_call_id() {
-                        push_view_code(&mut view_code, sid, false);
+                        push_view_code(&mut view_code, &mut view_code_seen, sid, false);
                     }
                     if sum.shell_id().is_some()
                         && let Some((id, _)) = crate::tools::shell_follow(
@@ -374,7 +409,7 @@ impl Dependencies {
                             |_| false,
                         )
                     {
-                        push_unique(&mut shells, id);
+                        push_unique(&mut shells, &mut shells_seen, id);
                     }
                 }
                 _ => {
@@ -384,10 +419,10 @@ impl Dependencies {
                     deps.images |= !t.files.is_empty();
                     let is_execute = t.name == "execute";
                     if is_execute {
-                        push_unique(&mut executes, t.id);
+                        push_unique(&mut executes, &mut executes_seen, t.id);
                     }
                     if let Some(sid) = sum.source_call_id() {
-                        push_view_code(&mut view_code, sid, is_execute && sum.script_error());
+                        push_view_code(&mut view_code, &mut view_code_seen, sid, is_execute && sum.script_error());
                     }
                     if !mcp_overflow && crate::turns::codemode::split_tool_namespace(t.name).is_some()
                         && let Some(need) = crate::tools::codemode::mcp_min_width(sum, t.name, sum.repeat_count())
@@ -401,7 +436,7 @@ impl Dependencies {
                             |_| false,
                         )
                     {
-                        push_unique(&mut shells, id);
+                        push_unique(&mut shells, &mut shells_seen, id);
                     }
                 }
             }

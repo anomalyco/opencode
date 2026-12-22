@@ -1,6 +1,8 @@
 //! The root sessions read off the host: the newest few for an empty query, and the whole list as
 //! the worker needs it.
 
+use std::collections::HashMap;
+
 use rustc_hash::FxHashMap;
 
 use super::built::{Row, Snapshot};
@@ -41,8 +43,10 @@ pub(super) fn recent_sessions(host: &dyn SwitcherHost, archived: bool, limit: us
 
 /// The roots as the worker needs them. About 2-3 ms at 100,000 roots, once per build.
 pub(super) fn session_snapshot(host: &dyn SwitcherHost) -> Snapshot {
+    const PROJECT_INDEX_THRESHOLD: usize = 8;
     let mut labels: FxHashMap<(&str, &str), (String, u32)> = FxHashMap::default();
     let mut projects: Vec<Box<str>> = Vec::new();
+    let mut project_idx: Option<HashMap<Box<str>, u32>> = None;
     let root_count = host.sessions().iter().filter(|s| s.parent.is_none()).count();
     let mut text = String::with_capacity(root_count.saturating_mul(64));
     let mut id_data = String::with_capacity(root_count.saturating_mul(32));
@@ -51,11 +55,28 @@ pub(super) fn session_snapshot(host: &dyn SwitcherHost) -> Snapshot {
     let mut rows = Vec::with_capacity(root_count);
     for s in host.sessions().iter().filter(|s| s.parent.is_none()) {
         let (label, project) = labels.entry((s.project.as_str(), s.directory.as_str())).or_insert_with(|| {
-            let project = host.project_for_session(s).map_or(u32::MAX, |p| match projects.iter().position(|x| x.as_ref() == p.id) {
-                Some(i) => i as u32,
-                None => {
+            let project = host.project_for_session(s).map_or(u32::MAX, |p| {
+                if let Some(idx) = &mut project_idx {
+                    if let Some(&i) = idx.get(p.id.as_str()) {
+                        return i;
+                    }
+                    let i = projects.len() as u32;
+                    let id: Box<str> = p.id.as_str().into();
+                    projects.push(id.clone());
+                    *idx.entry(id).or_insert(i)
+                } else if let Some(i) = projects.iter().position(|x| x.as_ref() == p.id) {
+                    i as u32
+                } else {
+                    let i = projects.len() as u32;
                     projects.push(p.id.as_str().into());
-                    projects.len() as u32 - 1
+                    if projects.len() > PROJECT_INDEX_THRESHOLD {
+                        let mut idx = HashMap::with_capacity(projects.len());
+                        for (pos, id) in projects.iter().enumerate() {
+                            idx.entry(id.clone()).or_insert(pos as u32);
+                        }
+                        project_idx = Some(idx);
+                    }
+                    i
                 }
             });
             (crate::project_label(host, s), project)

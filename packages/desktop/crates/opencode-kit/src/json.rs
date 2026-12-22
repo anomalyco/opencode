@@ -15,13 +15,95 @@
 //! (U+FFFD, same 6-byte length so byte offsets and line/column numbers stay intact).
 
 pub mod lenient;
+pub mod packed;
 
+pub use rune_deflate::decompress_raw_limit;
 #[doc(hidden)]
 pub use serde as __serde;
 
 use std::borrow::Cow;
 
 use serde::de::DeserializeOwned;
+
+/// Inflates an RFC 1951 raw DEFLATE stream of exact expected length `raw_len` into a UTF-8
+/// `String`, returning `None` on decode error, length mismatch, or invalid UTF-8.
+#[cold]
+#[inline(never)]
+pub fn decompress_raw_utf8_exact(data: &[u8], raw_len: usize) -> Option<String> {
+    let bytes = decompress_raw_limit(data, raw_len).ok()?;
+    if bytes.len() != raw_len {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// Defines a module holding a compile-time RFC 1951 raw DEFLATE stream (`DATA`) and uncompressed
+/// length (`RAW_LEN`) for a byte slice up to `512 KiB` (`8` `64 KiB` sync-flushed blocks).
+///
+/// Pass `include_str!(...).as_bytes()` or `include_bytes!(...)` directly as `$raw` so paths
+/// resolve relative to the caller file.
+#[macro_export]
+macro_rules! pack_raw_deflate {
+    ($vis:vis $mod_name:ident, $raw:expr $(,)?) => {
+        $vis mod $mod_name {
+            const RAW: &[u8] = $raw;
+            pub(super) const RAW_LEN: usize = RAW.len();
+            const MAX_BLOCKS: usize = 8;
+
+            const _: () = ::core::assert!(
+                RAW_LEN <= MAX_BLOCKS * $crate::json::packed::BLOCK_LEN,
+                "payload exceeds 512 KiB (MAX_BLOCKS * BLOCK_LEN); extend BLOCK_SLOTS",
+            );
+
+            struct Block<const I: usize>;
+
+            impl<const I: usize> Block<I> {
+                const DATA: $crate::json::packed::BlockBuf =
+                    $crate::json::packed::pack_slice_block(RAW, I);
+            }
+
+            const BLOCK_SLOTS: [&$crate::json::packed::BlockBuf; MAX_BLOCKS] = [
+                &Block::<0>::DATA,
+                &Block::<1>::DATA,
+                &Block::<2>::DATA,
+                &Block::<3>::DATA,
+                &Block::<4>::DATA,
+                &Block::<5>::DATA,
+                &Block::<6>::DATA,
+                &Block::<7>::DATA,
+            ];
+
+            const PACKED_LEN: usize = {
+                let mut total = 0;
+                let mut i = 0;
+                while i < MAX_BLOCKS {
+                    total += BLOCK_SLOTS[i].len;
+                    i += 1;
+                }
+                total
+            };
+
+            pub(super) static DATA: [u8; PACKED_LEN] = {
+                let mut out = [0u8; PACKED_LEN];
+                let mut off = 0;
+                let mut i = 0;
+                while i < MAX_BLOCKS {
+                    let block = BLOCK_SLOTS[i];
+                    if block.len > 0 {
+                        let (src, _) = block.bytes.split_at(block.len);
+                        let (_, tail) = out.split_at_mut(off);
+                        let (dst, _) = tail.split_at_mut(block.len);
+                        dst.copy_from_slice(src);
+                        off += block.len;
+                    }
+                    i += 1;
+                }
+                ::core::assert!(off == PACKED_LEN);
+                out
+            };
+        }
+    };
+}
 
 const REPLACEMENT_ESCAPE: &[u8; 6] = b"\\ufffd";
 

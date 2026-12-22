@@ -121,7 +121,7 @@ pub fn paste_into_terminal(host: &mut dyn TerminalSurfaceHost, ws: &str, tab: &s
     }
 }
 
-fn matches_routed_server(host: &dyn TerminalSurfaceHost, ws: &str) -> bool {
+pub(crate) fn matches_routed_server(host: &dyn TerminalSurfaceHost, ws: &str) -> bool {
     host.is_story_stage()
         || (host.is_checked_out_server_routed()
             && ws.split_once('\0').is_some_and(|(srv, _)| srv == ops::server_id_str(host)))
@@ -165,6 +165,18 @@ pub fn answer_paste(host: &mut dyn TerminalSurfaceHost, send: bool, tx: &mut Tx)
     }
 }
 
+pub(crate) fn send_paste_core(host: &mut dyn TerminalSurfaceHost, ws: &str, tab: &str, text: &str) {
+    if let Some(t) = ops::terminal_tab_mut(host, ws, tab) {
+        let body = without_last_break(text);
+        t.session.paste(body.to_owned());
+        if let Some(st) = t.backend.fixture_stream() {
+            st.feed(body.as_bytes());
+        }
+        let now = host.clock();
+        host.terminal_mut().reset_blink(now);
+    }
+}
+
 pub(crate) fn answer_paste_impl(host: &mut dyn TerminalSurfaceHost, send: bool, tx: &mut Tx) {
     let Some(p) = host.terminal_mut().pending_paste.take() else { return };
     tx.animated();
@@ -176,19 +188,11 @@ pub(crate) fn answer_paste_impl(host: &mut dyn TerminalSurfaceHost, send: bool, 
     if !routed {
         return;
     }
-    #[cfg(target_arch = "wasm32")]
     if send {
+        #[cfg(target_arch = "wasm32")]
         crate::split_bridge::core_ops::send_paste(host, &p.ws, &p.tab, &p.text);
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    if send && let Some(t) = ops::terminal_tab_mut(host, &p.ws, &p.tab) {
-        let body = without_last_break(&p.text);
-        t.session.paste(body.to_owned());
-        if let Some(st) = t.backend.fixture_stream() {
-            st.feed(body.as_bytes());
-        }
-        let now = host.clock();
-        host.terminal_mut().reset_blink(now);
+        #[cfg(not(target_arch = "wasm32"))]
+        send_paste_core(host, &p.ws, &p.tab, &p.text);
     }
     drop(host.terminal_mut().focus_claim.step(FocusClaimEvent::Request));
 }
@@ -303,12 +307,13 @@ fn build_card_shell(pending: &Pending, p: &Pal, cancel: El, paste: El) -> El {
         .key("terminal-paste-card")
         .role("alertdialog")
         .label(title.clone())
+        .described_by("terminal-paste-desc")
         .w_full()
         .padding(20.0)
         .gap(12.0)
         .clip_soft(0.0)
         .child(text(title).font(TITLE).color(p.text))
-        .child(text(t!("rune.terminal.paste.description")).font(BODY).color(p.muted).wrap().w_full())
+        .child(text(t!("rune.terminal.paste.description")).key("terminal-paste-desc").font(BODY).color(p.muted).wrap().w_full())
         .child(preview)
         .child(row().key("terminal-paste-footer").w_full().gap(8.0).pt(4.0).child(spacer()).child(cancel).child(paste))
 }

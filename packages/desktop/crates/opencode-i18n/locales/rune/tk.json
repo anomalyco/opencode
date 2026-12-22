@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 indiki panele geçýär. Ctrl+F6 F6-ny terminala iberýär.",
   "rune.a11y.terminal.output": "{{count}} setir. Soňky: {{last}}",
   "rune.a11y.turn": "Talap {{turn}} / {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Soňundan {{back}}-nji talap: {{text}}",
+  "rune.a11y.turnFromEnd": "Talap {{turn}} / {{turns}} ýüklenen: {{text}}",
   "rune.a11y.working": "Işleýär",
   "rune.attach.failed": "Faýly goşup bolmady",
   "rune.attach.folder": "{{name}} bukja. Diňe faýllary goşup bolýar.",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Görkez",
   "rune.rename.auto": "Awtomatik",
   "rune.sections.addTo": "Bölüme goş",
-  "rune.sidebar.unsentDraft": "Iberilmedik garalama"
+  "rune.sidebar.unsentDraft": "Iberilmedik garalama",
+  "rune.settings.appearance.row.screenReader.title": "Ekran okyjysy",
+  "rune.settings.appearance.row.screenReader.description": "Söhbet ýagdaýyny habar beriň we ekran okyjysynyň goldawyny işjeňleşdiriň ýa-da awtomatiki anyklaň"
 }

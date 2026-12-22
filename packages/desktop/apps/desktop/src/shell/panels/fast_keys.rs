@@ -267,6 +267,7 @@ fn watch_signal_bit(name: &str) -> u32 {
             WATCH_EDITORS
         }
         n if (n.starts_with("Store.")
+            || n.starts_with("SessionStore.")
             || n.starts_with("MemoryStore.")
             || n.starts_with("Contracts."))
             && n.ends_with(".Changed") =>

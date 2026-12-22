@@ -297,7 +297,7 @@ fn page_of(v: &Value) -> Page {
     Page { output: d["output"].as_str().unwrap_or("").to_owned(), cursor: d["cursor"].as_u64().unwrap_or(0), size: d["size"].as_u64().unwrap_or(0) }
 }
 
-fn parse_list(v: &Value, directory: &str) -> Vec<Shell> {
+pub(super) fn parse_list(v: &Value, directory: &str) -> Vec<Shell> {
     let dir = v["location"]["directory"].as_str().unwrap_or(directory);
     v["data"].as_array().into_iter().flatten().filter(|i| i["status"] == "running").filter_map(|i| parse(i, dir)).collect()
 }

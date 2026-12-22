@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 преминува на следниот панел. Ctrl+F6 испраќа F6 до терминалот.",
   "rune.a11y.terminal.output": "{{count}} редови. Последен: {{last}}",
   "rune.a11y.turn": "Барање {{turn}} од {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Барање {{back}} од крајот: {{text}}",
+  "rune.a11y.turnFromEnd": "Барање {{turn}} од {{turns}} вчитани: {{text}}",
   "rune.a11y.working": "Работи",
   "rune.attach.failed": "Не може да се прикачи датотека",
   "rune.attach.folder": "{{name}} е папка. Може да се прикачуваат само датотеки.",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Прикажи",
   "rune.rename.auto": "Авто",
   "rune.sections.addTo": "Додај во секција",
-  "rune.sidebar.unsentDraft": "Неиспратен нацрт"
+  "rune.sidebar.unsentDraft": "Неиспратен нацрт",
+  "rune.settings.appearance.row.screenReader.title": "Читач на екран",
+  "rune.settings.appearance.row.screenReader.description": "Објавувај го статусот на разговорот и вклучи поддршка за читач на екран или откривај автоматски"
 }

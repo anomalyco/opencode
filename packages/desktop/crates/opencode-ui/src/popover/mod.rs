@@ -251,6 +251,7 @@ pub fn search_field(p: &Pal, key: &str, edit: &TextEdit, placeholder: &str) -> E
         .min_w(0.0)
         .animate_edit_layout()
         .color(p.text)
+        .label(placeholder.to_owned())
         .placeholder(placeholder.to_owned(), p.faint)
         .caret(p.text, p.selection).selection_style(p.field_selection)
 }

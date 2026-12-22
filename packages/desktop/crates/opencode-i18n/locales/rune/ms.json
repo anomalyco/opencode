@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 beralih ke anak tetingkap seterusnya. Ctrl+F6 menghantar F6 ke terminal.",
   "rune.a11y.terminal.output": "{{count}} baris. Terakhir: {{last}}",
   "rune.a11y.turn": "Gesaan {{turn}} daripada {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Gesaan {{back}} dari hujung: {{text}}",
+  "rune.a11y.turnFromEnd": "Gesaan {{turn}} daripada {{turns}} dimuatkan: {{text}}",
   "rune.a11y.working": "sedang bekerja",
   "rune.attach.failed": "Tidak dapat melampirkan fail",
   "rune.attach.folder": "{{name}} ialah folder. Hanya fail boleh dilampirkan.",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Tunjukkan",
   "rune.rename.auto": "Auto",
   "rune.sections.addTo": "Tambah ke bahagian",
-  "rune.sidebar.unsentDraft": "Draf belum dihantar"
+  "rune.sidebar.unsentDraft": "Draf belum dihantar",
+  "rune.settings.appearance.row.screenReader.title": "Pembaca skrin",
+  "rune.settings.appearance.row.screenReader.description": "Umumkan status sembang dan dayakan sokongan pembaca skrin, atau kesan secara automatik"
 }

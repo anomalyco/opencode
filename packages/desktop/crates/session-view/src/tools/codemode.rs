@@ -494,12 +494,12 @@ fn mcp_params_card(p: &Pal, inp: &Value, copy_btn: El, large_body: &dyn Fn(&str)
         .fill(p.layer1)
         .border(crate::scroller::border_width(0.5), p.border)
         .border_layout()
-        .hover_group()
+        .hover_group_focus()
         .child(grid)
         .child(
             el().key("copy")
                 .pin(None, Some(4.0), Some(4.0), None)
-                .child(copy_btn.group_opacity(0.0, 1.0)),
+                .child(crate::style::hover_reveal(copy_btn)),
         );
     // Open nested content starts the small gap below the trigger's 16 pt line (16 - 6 = 10 pt,
     // `timeline-next.css:479-484`, matching `tools/console.rs:62`).

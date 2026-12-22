@@ -16,7 +16,7 @@
   "rune.a11y.terminal.leave": "F6 vai para o próximo painel. Ctrl+F6 envia F6 ao terminal.",
   "rune.a11y.terminal.output": "{{count}} linhas. Última: {{last}}",
   "rune.a11y.turn": "Prompt {{turn}} de {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Prompt {{back}} a partir do fim: {{text}}",
+  "rune.a11y.turnFromEnd": "Prompt {{turn}} de {{turns}} carregados: {{text}}",
   "rune.a11y.working": "Trabalhando",
   "rune.activity.read": "Leu",
   "rune.attach.failed": "Não foi possível anexar um arquivo",
@@ -795,5 +795,7 @@
   "rune.navigation.view.row": "Exibir",
   "rune.rename.auto": "Automático",
   "rune.sections.addTo": "Adicionar à seção",
-  "rune.sidebar.unsentDraft": "Rascunho não enviado"
+  "rune.sidebar.unsentDraft": "Rascunho não enviado",
+  "rune.settings.appearance.row.screenReader.title": "Leitor de tela",
+  "rune.settings.appearance.row.screenReader.description": "Anunciar o status do chat e ativar o suporte a leitor de tela, ou detectar automaticamente"
 }

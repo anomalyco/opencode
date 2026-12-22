@@ -4,8 +4,10 @@
 //!
 //! `opencode-feature-files` has no `build.rs` check-cfg for `rune_wasm_split`, so its
 //! `markdown::split_bridge` compiles under `target_arch = "wasm32"`. Unsplit `wasm32` builds
-//! install hooks synchronously via [`install_eager`] before Frame 0; split `wasm32` builds wire
-//! [`setup_waker`] and [`on_close`] through `HookSplitSpec`.
+//! install `MarkdownCoreOps` and hooks synchronously via [`install_eager`] before Frame 0; split
+//! `wasm32` builds fetch `MarkdownCoreOps` from `workspace_code` before resolving
+//! `workspace_markdown` (via [`HookSplitSpec`]) so `workspace_markdown` never coerces `App` to
+//! `dyn FilesHost` or pulls `workspace_code`-owned helpers into `shared.wasm`.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -14,6 +16,7 @@
 #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
 #[inline]
 pub(super) fn install_eager() {
+    opencode_feature_files::markdown::split_bridge::install_core_for::<crate::App>();
     opencode_feature_files::markdown::split_bridge::install_for::<crate::App>();
 }
 
@@ -73,7 +76,7 @@ mod imp {
         split_bridge::install_for::<App>();
         let deferred = split_bridge::take_deferred();
         if s.kernel.slots.try_untracked(&crate::files::FILES).is_some() {
-            split_bridge::replay_pending(s, tx);
+            split_bridge::replay_pending_host(s, tx);
             if deferred {
                 s.kernel.slots.touch(&crate::files::FILES);
             }
@@ -86,18 +89,32 @@ mod imp {
         tx.instant();
     }
 
+    #[allow(unused_braces)]
     mod loader {
+        use opencode_feature_files::markdown::split_bridge::{self, MarkdownCoreOps};
+
         use super::install_hooks;
+        use crate::App;
         use crate::surfaces::split::hook_driver::HookModule;
 
         #[rune::split("workspace_markdown")]
         pub(super) async fn load_workspace_markdown_module() -> HookModule {
             HookModule(install_hooks)
         }
+
+        #[rune::split("workspace_code", symbol = "markdown_core_ops")]
+        pub(super) async fn load_markdown_core_ops() -> MarkdownCoreOps {
+            split_bridge::build_core_ops::<App>()
+        }
     }
 
     fn load_boxed() -> HookFuture {
-        Box::pin(loader::load_workspace_markdown_module())
+        Box::pin(async {
+            if !split_bridge::has_core_ops() {
+                split_bridge::install_core_ops(loader::load_markdown_core_ops().await?);
+            }
+            loader::load_workspace_markdown_module().await
+        })
     }
 
     fn poll(s: &mut App, tx: &mut Tx) -> bool {

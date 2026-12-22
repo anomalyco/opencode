@@ -16,7 +16,7 @@
   "rune.a11y.terminal.leave": "F6 移到下一个窗格。Ctrl+F6 将 F6 发送到终端。",
   "rune.a11y.terminal.output": "共 {{count}} 行。最后一行：{{last}}",
   "rune.a11y.turn": "提示 {{turn}} / {{turns}}：{{text}}",
-  "rune.a11y.turnFromEnd": "倒数第 {{back}} 条提示：{{text}}",
+  "rune.a11y.turnFromEnd": "提示 {{turn}} / {{turns}}（已加载）：{{text}}",
   "rune.a11y.working": "工作中",
   "rune.attach.failed": "无法附加文件",
   "rune.attach.folder": "{{name}} 是文件夹。只能附加文件。",
@@ -613,5 +613,7 @@
   "rune.navigation.view.row": "显示",
   "rune.rename.auto": "自动",
   "rune.sections.addTo": "添加到分组",
-  "rune.sidebar.unsentDraft": "未发送的草稿"
+  "rune.sidebar.unsentDraft": "未发送的草稿",
+  "rune.settings.appearance.row.screenReader.title": "屏幕阅读器",
+  "rune.settings.appearance.row.screenReader.description": "播报聊天状态并启用屏幕阅读器支持，或自动检测"
 }

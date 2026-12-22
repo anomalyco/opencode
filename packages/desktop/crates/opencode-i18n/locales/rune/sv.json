@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 flyttar till nästa ruta. Ctrl+F6 skickar F6 till terminalen.",
   "rune.a11y.terminal.output": "{{count}} rader. Sista: {{last}}",
   "rune.a11y.turn": "Prompt {{turn}} av {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Prompt {{back}} från slutet: {{text}}",
+  "rune.a11y.turnFromEnd": "Prompt {{turn}} av {{turns}} inlästa: {{text}}",
   "rune.a11y.working": "Arbetar",
   "rune.attach.failed": "Det gick inte att bifoga en fil",
   "rune.attach.folder": "{{name}} är en mapp. Bara filer kan bifogas.",
@@ -398,5 +398,7 @@
   "rune.navigation.view.row": "Visa",
   "rune.rename.auto": "Automatisk",
   "rune.sections.addTo": "Lägg till i sektion",
-  "rune.sidebar.unsentDraft": "Ej skickat utkast"
+  "rune.sidebar.unsentDraft": "Ej skickat utkast",
+  "rune.settings.appearance.row.screenReader.title": "Skärmläsare",
+  "rune.settings.appearance.row.screenReader.description": "Läs upp chattstatus och aktivera stöd för skärmläsare, eller identifiera automatiskt"
 }

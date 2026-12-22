@@ -429,7 +429,11 @@ fn observe_version(app: &App, plugin: &str, name: &str) -> Option<u64> {
                 Some(u64::from(super::super::editors::focused_in(app, plugin, index)))
             } else if let Some(index) = editor_index(n, ".Changed") {
                 Some(super::super::editors::text_hash_in(app, plugin, index))
-            } else if let Some(store) = n.strip_prefix("Store.").and_then(|s| s.strip_suffix(".Changed")) {
+            } else if let Some(store) = n
+                .strip_prefix("Store.")
+                .or_else(|| n.strip_prefix("SessionStore."))
+                .and_then(|s| s.strip_suffix(".Changed"))
+            {
                 Some(with_record_key(app, plugin, |k| store_version(k, store)))
             } else if let Some(store) = n.strip_prefix("MemoryStore.").and_then(|s| s.strip_suffix(".Changed")) {
                 Some(with_record_key(app, plugin, |k| super::store::memory_version(k, store)))
@@ -446,13 +450,15 @@ fn observe_version(app: &App, plugin: &str, name: &str) -> Option<u64> {
     }
 }
 
-/// Payload fired when [`observe_version`] moved for signal `name` of plugin `plugin`.
+/// Payload fired when [`observe_version`] moved for signal `name` of `half` (`vm`).
 fn observe_payload(
     app: &App,
-    plugin: &str,
+    half: &crate::plugin_host::Half,
+    vm: u64,
     name: &str,
     cached_inputs: &mut Option<SessionInputs>,
 ) -> Data {
+    let plugin: &str = &half.id;
     match name {
         "Sessions.RoutedChanged" => routed_changed_payload(app, cached_inputs),
         "Composer.PickerChanged" => app
@@ -494,6 +500,8 @@ fn observe_payload(
                 Data::Bool(super::super::editors::focused_in(app, plugin, index))
             } else if let Some(index) = editor_index(n, ".Changed") {
                 Data::String(super::super::editors::text_in(app, plugin, index))
+            } else if let Some(store) = n.strip_prefix("Store.").and_then(|s| s.strip_suffix(".Changed")) {
+                Data::List(vec![with_record_key(app, plugin, |k| super::store::store_value(half, vm, k, store))])
             } else if let Some(store) = n.strip_prefix("MemoryStore.").and_then(|s| s.strip_suffix(".Changed")) {
                 let payload = with_record_key(app, plugin, |k| super::store::memory_value(k, store)).unwrap_or(Data::Nil);
                 Data::List(vec![payload])

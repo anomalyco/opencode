@@ -313,7 +313,6 @@ mod code_area_ops {
     use opencode_ui::palette::Pal;
     use opencode_ui::popup::PopupHost;
     use rune::El;
-    use rune::present::RetainedLayerId;
 
     use super::toolbar::artifact_toolbar;
     use super::{
@@ -337,7 +336,7 @@ mod code_area_ops {
         fn html(
             &self,
             page: &Arc<html::Page>,
-            pose_layer: Option<RetainedLayerId>,
+            has_pose: bool,
             find: &label_find::LabelFind<Arc<html::Page>>,
             read_width: markdown::ReadWidth,
         ) -> El;
@@ -347,7 +346,7 @@ mod code_area_ops {
         fn video_stage(&self, v: &video::FileVideo) -> El;
         fn pdf_fallback(&self, size: usize) -> El;
         fn markdown(&self, a: MarkdownCall<'_>) -> El;
-        fn code_viewer(&self, code_pal: &Pal, key: String, pose_layer: Option<Option<RetainedLayerId>>) -> El;
+        fn code_viewer(&self, code_pal: &Pal, key: String, pose_pilot: bool) -> El;
     }
 
     const _: Option<&dyn CodeAreaOps> = None;
@@ -380,11 +379,11 @@ mod code_area_ops {
         fn html(
             &self,
             page: &Arc<html::Page>,
-            pose_layer: Option<RetainedLayerId>,
+            has_pose: bool,
             find: &label_find::LabelFind<Arc<html::Page>>,
             read_width: markdown::ReadWidth,
         ) -> El {
-            html::view::<H>(self.session_id, self.path, self.p, page, read_width, pose_layer, find.painter(self.p))
+            html::view::<H>(self.session_id, self.path, self.p, page, read_width, has_pose, find.painter(self.p))
         }
 
         fn table(&self, a: TableCall<'_>) -> El {
@@ -417,7 +416,7 @@ mod code_area_ops {
             )
         }
 
-        fn code_viewer(&self, code_pal: &Pal, key: String, pose_layer: Option<Option<RetainedLayerId>>) -> El {
+        fn code_viewer(&self, code_pal: &Pal, key: String, pose_pilot: bool) -> El {
             let (sid_get, path_get) = (self.session_id.to_owned(), self.path.to_owned());
             let (sid_mut, path_mut) = (self.session_id.to_owned(), self.path.to_owned());
             let mut viewer = CodeViewer::new(
@@ -429,8 +428,8 @@ mod code_area_ops {
             if let Some(notes) = self.notes.clone() {
                 viewer = viewer.notes(notes);
             }
-            if let Some(layer) = pose_layer {
-                viewer = viewer.pose_scroll(layer);
+            if pose_pilot {
+                viewer = viewer.pose_scroll();
             }
             viewer.build(self.s, code_pal)
         }
@@ -471,7 +470,7 @@ fn code_area_dispatch(
                     edit, total, active, spellcheck, target: format!("{session_id}\n{path}"),
                 })
             },
-            html: &|page, pose_layer, find| ops.html(page, pose_layer, find, s.files().read_width),
+            html: &|page, has_pose, find| ops.html(page, has_pose, find, s.files().read_width),
             table: &|table, doc_rev, find_stamp, painter| {
                 ops.table(TableCall { table, doc_rev, find_stamp, painter })
             },
@@ -484,8 +483,8 @@ fn code_area_dispatch(
                     doc, view: ws.md.get(path), paths: ws.code_paths.get(path), artifact,
                 })
             },
-            code_viewer: &|code_pal, pose_layer| {
-                ops.code_viewer(code_pal, format!("file-code-{session_id}-{path}"), pose_layer)
+            code_viewer: &|code_pal, pose_pilot| {
+                ops.code_viewer(code_pal, format!("file-code-{session_id}-{path}"), pose_pilot)
             },
         },
     )

@@ -214,7 +214,7 @@ pub(super) fn rendered_inner(
             let active = find.map(|v| v.active);
             let find_ver = find.map(|v| (v.applied.clone(), v.matches.len(), v.active));
             let pal_ver = (p.theme, p.generation, p.dark, p.forced, p.readable);
-            let pictures = if eager.images { FilePictures::new(s, sid) } else { None };
+            let pictures = if eager.images { super::file_pictures(s, sid) } else { None };
             let pictures_ver = pictures
                 .as_ref()
                 .map(|p| (p.version(), p.viewing_for(sid, path).map(str::to_owned)));
@@ -237,7 +237,7 @@ pub(super) fn rendered_inner(
                     pal_ver,
                     opencode_ui::readability::stamp(),
                     opencode_i18n::locale().id(),
-                    crate::link_tip::version(),
+                    super::link_tip_version(),
                     (rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()),
                     find_ver,
                     paths.map(|c| c.rev),

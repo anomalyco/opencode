@@ -89,26 +89,26 @@ pub(crate) fn section_block(
     }
     .children(header);
     let Some(rows) = rows else { return block };
-    let mut group = col()
-        .key(format!("sec-rows-{id}"))
-        .w_full()
-        .pt(rows_top);
-    if let Some(color) = rail {
-        group = group
-            .pl(super::section_head::GROUP_INDENT)
-            .child(
-                el().key("group-rail")
-                    .pin(Some(super::section_head::PAD_START + 7.5), Some(4.0), None, Some(5.0 + rows_top))
-                    .w(1.0)
-                    .fill(color)
-                    .a11y_hidden(),
-            );
-    }
     block.child(
-        group
+        rows_column(rows_top, rail)
+            .key(format!("sec-rows-{id}"))
             .children(rows)
             .motion(GLIDE)
             .transition(if created { rune::Transition::none() } else { fold(reduced_motion) }),
+    )
+}
+
+/// The column a section's rows stand in, `rows_top` under its header; with a `rail`, indented
+/// beside it.
+fn rows_column(rows_top: f32, rail: Option<Color>) -> El {
+    let rows = col().w_full().pt(rows_top);
+    let Some(color) = rail else { return rows };
+    rows.pl(super::section_head::GROUP_INDENT).child(
+        el().key("group-rail")
+            .pin(Some(super::section_head::PAD_START + 7.5), Some(4.0), None, Some(5.0 + rows_top))
+            .w(1.0)
+            .fill(color)
+            .a11y_hidden(),
     )
 }
 
@@ -338,9 +338,12 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
     if let Some(shifts) = st.drag.shifts()
         && let Some(ey) = shifts.end_line
     {
+        // Grouped by project, a tab at the end lands in a group, among its indented rows.
+        let grouped = laid.entries.iter().any(|e| matches!(e, Entry::Section(sec, _) if sec::model::is_group(&sec.id)));
+        let start = if grouped { 8.0 + super::section_head::GROUP_INDENT } else { 8.0 };
         items = items.child(
             el().key("sections-end-drop")
-                .pin(Some(8.0), Some(ey - 1.0), Some(8.0), None)
+                .pin(Some(start), Some(ey - 1.0), Some(8.0), None)
                 .h(2.0)
                 .radius(1.0)
                 .fill(p.accent.alpha(0.8))
