@@ -5,6 +5,8 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rune_psychoscript::bridge::{HostCtx, Val};
@@ -27,10 +29,25 @@ fn chunk_key(name: &'static str, source: &'static str) -> ChunkKey {
     (name, source.as_ptr().addr(), source.len())
 }
 
+/// Sentinel `(name, 0, 0)` key for native `.psbc` chunks pre-decoded before a caller's `&'static`
+/// source pointer/length is seen (valid `&str` pointers are always non-null). Promoted to the
+/// caller's [`chunk_key`] on first [`compile`] hit.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn prewarmed_key(name: &'static str) -> ChunkKey {
+    (name, 0, 0)
+}
+
 /// Cached compiled PsychoScript modules keyed by static chunk identity so host snippets are
 /// parsed and compiled (or decoded from build-time `.psbc`) once while active (cleared at rest and
 /// rebuilt on demand) with zero string allocations on lookup.
 static COMPILED: Mutex<BTreeMap<ChunkKey, Arc<CompiledModule>>> = Mutex::new(BTreeMap::new());
+
+/// Monotonic rest counter incremented while holding [`COMPILED`] inside [`clear_on_rest`].
+/// Native off-thread prewarming snapshots this value before spawning and skips decoding or
+/// inserting if a rest cycle began in the meantime.
+#[cfg(not(target_arch = "wasm32"))]
+static REST_GEN: AtomicU64 = AtomicU64::new(0);
 
 /// Build-time precompiled host JS chunk tables registered at startup via [`register_precompiled`].
 static REGISTERED: Mutex<Vec<&'static [PrecompiledChunk]>> = Mutex::new(Vec::new());
@@ -46,9 +63,13 @@ thread_local! {
 }
 
 fn clear_on_rest() {
-    if let Ok(mut cache) = COMPILED.try_lock() {
-        cache.clear();
-    }
+    let drained = {
+        let mut cache = COMPILED.lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg(not(target_arch = "wasm32"))]
+        REST_GEN.fetch_add(1, Ordering::AcqRel);
+        std::mem::take(&mut *cache)
+    };
+    drop(drained);
     #[cfg(not(target_arch = "wasm32"))]
     if let Ok(mut compiler) = COMPILER.try_lock() {
         *compiler = None;
@@ -109,13 +130,16 @@ pub fn register_precompiled(chunks: &'static [PrecompiledChunk]) {
     if chunks.is_empty() {
         return;
     }
-    let mut list = REGISTERED.lock().unwrap_or_else(PoisonError::into_inner);
-    if !list
-        .iter()
-        .any(|existing| std::ptr::eq(existing.as_ptr(), chunks.as_ptr()) && existing.len() == chunks.len())
     {
-        list.push(chunks);
+        let mut list = REGISTERED.lock().unwrap_or_else(PoisonError::into_inner);
+        if !list
+            .iter()
+            .any(|existing| std::ptr::eq(existing.as_ptr(), chunks.as_ptr()) && existing.len() == chunks.len())
+        {
+            list.push(chunks);
+        }
     }
+    ensure_rest_hook();
 }
 
 fn find_precompiled(name: &str) -> Option<&'static [u8]> {
@@ -212,15 +236,84 @@ pub fn eval_call_precompiled(
     crate::js::call_fn_val(ctx, factory, Val::UNDEFINED, args)
 }
 
+/// Returns the current [`clear_on_rest`] generation for fencing off-thread [`prewarm_precompiled`]
+/// batches so chunks decoded before a rest cycle are discarded instead of inserted afterward.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+pub fn rest_generation() -> u64 {
+    REST_GEN.load(Ordering::Acquire)
+}
+
+/// Pre-decodes a registered build-time `.psbc` host JS chunk into `COMPILED` without knowing the
+/// caller's `&'static str` source slice, so a later [`compile`], [`eval`], or [`eval_call`] call on
+/// the UI thread promotes and reuses the cached module.
+///
+/// Returns `false` (dropping any decoded module outside `COMPILED` without inserting) when
+/// [`clear_on_rest`] has advanced past `rest_gen`, signaling callers to abort the remaining batch.
+/// Returns `true` otherwise (including when `name` is already cached, absent from `REGISTERED`, or
+/// fails to decode, leaving the caller's path to surface any error).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn prewarm_precompiled(name: &'static str, rest_gen: u64) -> bool {
+    if REST_GEN.load(Ordering::Acquire) != rest_gen {
+        return false;
+    }
+    {
+        let cache = COMPILED.lock().unwrap_or_else(PoisonError::into_inner);
+        if REST_GEN.load(Ordering::Acquire) != rest_gen {
+            return false;
+        }
+        if cache.keys().any(|&(n, _, _)| n == name) {
+            return true;
+        }
+    }
+    let Some(bytes) = find_precompiled(name) else {
+        return true;
+    };
+    let Ok(compiled) = decode_precompiled(name, bytes) else {
+        return true;
+    };
+    if REST_GEN.load(Ordering::Acquire) != rest_gen {
+        return false;
+    }
+    let mut cache = COMPILED.lock().unwrap_or_else(PoisonError::into_inner);
+    if REST_GEN.load(Ordering::Acquire) != rest_gen {
+        drop(cache);
+        drop(compiled);
+        return false;
+    }
+    let unused = if cache.keys().any(|&(n, _, _)| n == name) {
+        Some(compiled)
+    } else {
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(prewarmed_key(name), compiled);
+        None
+    };
+    let inserted = unused.is_none();
+    drop(cache);
+    drop(unused);
+    if inserted {
+        ensure_rest_hook();
+    }
+    true
+}
+
 /// Compiles static JS `source` (or decodes its build-time `.psbc` bytecode) once per process into a
 /// [`CompiledModule`] for `eval_compiled`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn compile(name: &'static str, source: &'static str) -> JsResult<Arc<CompiledModule>> {
     let key = chunk_key(name, source);
     {
-        let cache = COMPILED.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cache = COMPILED.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(hit) = cache.get(&key) {
             return Ok(hit.clone());
+        }
+        if let Some(warmed) = cache.remove(&prewarmed_key(name)) {
+            cache.insert(key, warmed.clone());
+            drop(cache);
+            ensure_rest_hook();
+            return Ok(warmed);
         }
     }
     let compiled = if let Some(bytes) = find_precompiled(name) {
@@ -232,8 +325,10 @@ pub fn compile(name: &'static str, source: &'static str) -> JsResult<Arc<Compile
     if cache.len() >= 256 {
         cache.clear();
     }
+    let stale = cache.remove(&prewarmed_key(name));
     cache.insert(key, compiled.clone());
     drop(cache);
+    drop(stale);
     ensure_rest_hook();
     Ok(compiled)
 }
