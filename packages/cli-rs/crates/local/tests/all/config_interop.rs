@@ -269,6 +269,8 @@ fn decode_and_resolve_match_typescript() {
             ),
             ("leader", json!({"timeout": r.leader_timeout.as_millis() as u64})),
             ("mouse", json!(r.mouse)),
+            // Rust resolves this in `motion::enabled`; no reduced-motion preference is given here.
+            ("motion", json!(r.info.animations.unwrap_or(true))),
             ("cursor", json!({"style": r.cursor_style.as_str(), "blinking": r.cursor_blinking})),
             ("session", serde_json::to_value(&session).unwrap()),
             ("tabs", tabs_value),
