@@ -586,8 +586,21 @@ impl App {
             }
         };
         crate::plugin_host::composer_submitted(self, sub_sid.or_else(|| Some(id.clone())), sub_dir, sub_mode);
-        // A prompt sent while a stop settles runs next, so its Working shows.
-        self.stops.forget(&id);
+        // A prompt sent while a stop settles runs next, so its Working shows; keep a held stop
+        // intact so cancelling an earlier in-flight prompt is not discarded before it lands.
+        let holding = rune::Tracked::untracked(&self.stops).is_holding(&id);
+        if matches!(*self.source, Source::Live { .. })
+            && self.fixture_run.stage.is_none()
+            && !local.is_empty()
+            && !holding
+            && !rune::Tracked::untracked(&self.running).contains(&id)
+            && !self.inbox_busy(&id)
+        {
+            self.stops.record_idle_send(&id, &local);
+        }
+        if !holding {
+            self.stops.forget(&id);
+        }
         opencode_kit::model::set_user_files(&local, std::mem::take(&mut self.composer_ext.attach.files));
         opencode_kit::mention::set_user_path_attachments(&local, refs);
         self.echo_wire_mentions(&local, wire.marks);

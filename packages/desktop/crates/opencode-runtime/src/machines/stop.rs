@@ -31,6 +31,10 @@ pub enum Readiness {
 pub struct StopMachine {
     /// Sessions stopped, through the frame in which the server confirms.
     by: HashMap<String, Stop>,
+    /// Latest live prompt dispatched while a session was idle, cleared once promoted or ended,
+    /// so Esc in the `execution.started` → promotion window still holds without treating
+    /// mid-run steers as unpromoted.
+    unpromoted_idle: HashMap<String, String>,
     seq: Seq,
 }
 
@@ -52,7 +56,8 @@ pub enum Event {
     /// Stop pressed, at `now` (wall milliseconds).
     Pressed { now: i64, prompt: Option<String> },
     /// Stop pressed while `prompt` is still in flight; hold until settled or `HOLD_SECS` elapses.
-    Hold { now: i64, prompt: Option<String> },
+    /// `started` is `Some` when `session.execution.started` already arrived before promotion.
+    Hold { now: i64, prompt: Option<String>, started: Option<i64> },
     /// The held prompt settled and was promoted at `now`; send the interrupt and start `CONFIRM_SECS`.
     SendSettled { now: i64 },
     /// The held prompt was definitely rejected or never sent; drop the hold silently.
@@ -106,8 +111,8 @@ fn step(stop: &mut Option<Stop>, seq: &mut Seq, event: Event) -> Effects<Effect>
             *stop = Some(Stop::Asked { at: now, attempt, prompt, started: None });
             Effects::one(Effect::Interrupt(attempt))
         }
-        (None | Some(Stop::Confirmed { .. }), Event::Hold { now, prompt }) => {
-            *stop = Some(Stop::Holding { at: now, prompt, started: None });
+        (None | Some(Stop::Confirmed { .. }), Event::Hold { now, prompt, started }) => {
+            *stop = Some(Stop::Holding { at: now, prompt, started });
             Effects::none()
         }
         (Some(Stop::Holding { prompt, started, .. }), Event::SendSettled { now }) => {
@@ -128,6 +133,7 @@ fn step(stop: &mut Option<Stop>, seq: &mut Seq, event: Event) -> Effects<Effect>
             *stop = Some(Stop::Confirmed { prompt });
             Effects::none()
         }
+        (Some(Stop::Holding { started: Some(_), .. }), Event::Confirmed) => Effects::none(),
         (Some(Stop::Asked { attempt, .. }), Event::Failed { attempt: a }) if attempt == a => {
             *stop = None;
             Effects::one(Effect::Resume { failed: true })
@@ -162,6 +168,12 @@ impl StopMachine {
                 total = total.saturating_add(p.capacity());
             }
         }
+        total = total.saturating_add(
+            self.unpromoted_idle.capacity().saturating_mul(size_of::<String>() * 2 + 1),
+        );
+        for (sid, pid) in &self.unpromoted_idle {
+            total = total.saturating_add(sid.capacity()).saturating_add(pid.capacity());
+        }
         total
     }
 
@@ -180,11 +192,54 @@ impl StopMachine {
         matches!(self.by.get(sid), Some(Stop::Asked { .. } | Stop::Holding { .. }))
     }
 
-    /// Whether `sid` is holding a stop for an in-flight prompt (matching `prompt` when given).
+    /// Whether `sid` currently holds a stop waiting on an in-flight prompt.
+    pub fn is_holding(&self, sid: &str) -> bool {
+        matches!(self.by.get(sid), Some(Stop::Holding { .. }))
+    }
+
+    /// Returns the prompt ID of `sid`'s held stop, if any.
+    pub fn held_prompt(&self, sid: &str) -> Option<&str> {
+        match self.by.get(sid) {
+            Some(Stop::Holding { prompt, .. }) => prompt.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Whether `sid` is holding a stop that `prompt` may settle: an explicit prompt ID matches
+    /// only that held prompt, while `None` (step-start fallback) matches only after `started`
+    /// has been observed for the execution.
     pub fn holding(&self, sid: &str, prompt: Option<&str>) -> bool {
         match self.by.get(sid) {
-            Some(Stop::Holding { prompt: held, .. }) => prompt.is_none() || prompt == held.as_deref(),
+            Some(Stop::Holding { prompt: held, started, .. }) => match prompt {
+                Some(id) => Some(id) == held.as_deref(),
+                None => started.is_some(),
+            },
             _ => false,
+        }
+    }
+
+    /// Records the latest live prompt dispatched while `sid` was idle, until it is promoted.
+    pub fn record_idle_send(&mut self, sid: &str, prompt_id: &str) {
+        self.unpromoted_idle.insert(sid.to_owned(), prompt_id.to_owned());
+    }
+
+    /// Returns the unpromoted idle prompt ID tracked for `sid`, if any.
+    pub fn idle_send(&self, sid: &str) -> Option<&str> {
+        self.unpromoted_idle.get(sid).map(String::as_str)
+    }
+
+    /// Whether `sid` tracks an unpromoted idle prompt matching `prompt_id` (or any when `None`).
+    pub fn has_idle_send(&self, sid: &str, prompt_id: Option<&str>) -> bool {
+        self.unpromoted_idle
+            .get(sid)
+            .is_some_and(|held| prompt_id.is_none_or(|id| held.as_str() == id))
+    }
+
+    /// Clears the unpromoted idle prompt tracked for `sid` when it matches `prompt_id`
+    /// (or unconditionally when `None`).
+    pub fn clear_idle_send(&mut self, sid: &str, prompt_id: Option<&str>) {
+        if self.has_idle_send(sid, prompt_id) {
+            self.unpromoted_idle.remove(sid);
         }
     }
 
@@ -199,9 +254,17 @@ impl StopMachine {
     }
 
     pub fn step(&mut self, sid: &str, event: Event) -> Effects<Effect> {
+        let drop_idle = match (&event, self.by.get(sid)) {
+            (Event::Confirmed, Some(Stop::Holding { started: Some(_), .. })) => true,
+            (Event::Due { now }, Some(Stop::Holding { at, started: Some(_), .. })) => is_due(*at, *now, HOLD_SECS),
+            _ => false,
+        };
         let mut stop = self.by.remove(sid);
         let effects = step(&mut stop, &mut self.seq, event);
         if let Some(stop) = stop { self.by.insert(sid.to_owned(), stop); }
+        if drop_idle {
+            self.unpromoted_idle.remove(sid);
+        }
         effects
     }
 
@@ -211,13 +274,14 @@ impl StopMachine {
 
     /// Neither the original echo nor its delivery proves a successor. If the
     /// start preceded delivery, use the server's start time for Working's age.
+    /// While holding for an in-flight prompt, no delivery cancels the hold.
     pub fn resumed(&mut self, sid: &str, message: Option<&str>, now: i64) -> Option<i64> {
-        let (prompt, started, holding) = match self.by.get(sid)? {
-            Stop::Asked { prompt, started, .. } => (prompt, *started, false),
-            Stop::Holding { prompt, started, .. } => (prompt, *started, true),
-            Stop::Confirmed { prompt } => (prompt, None, false),
+        let (prompt, started) = match self.by.get(sid)? {
+            Stop::Asked { prompt, started, .. } => (prompt, *started),
+            Stop::Holding { .. } => return None,
+            Stop::Confirmed { prompt } => (prompt, None),
         };
-        if (message.is_some() && message == prompt.as_deref()) || (holding && message.is_none()) {
+        if message.is_some() && message == prompt.as_deref() {
             return None;
         }
         self.step(sid, Event::Resumed);
@@ -254,7 +318,7 @@ impl StopMachine {
                 Stop::Confirmed { .. } => return Readiness::ReadyNow,
                 Stop::Asked { .. } | Stop::Holding { .. } => {
                     if let Some(left) = remaining_secs(stop, now_ms) {
-                        earliest = Some(earliest.map_or(left, f64::min));
+                        earliest = Some(earliest.map_or(left, |e| e.min(left)));
                     }
                 }
             }

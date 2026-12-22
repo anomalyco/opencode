@@ -579,9 +579,6 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             let promoted = Tracked::untracked(&s.queue.starts).has(&session) && s.promote_start(&session, None, tx);
             if Tracked::untracked(&s.queue.starts).has_promoted_rollback(&session) { s.confirm_start_turn(&session); }
             let admitted = promoted | s.prompt_accepted(&session, &id) | s.admitted_send(&id);
-            if Tracked::untracked(&s.running).contains(&session) {
-                stop::send_settled(s, &session, Some(&id));
-            }
             s.pump_outbox();
             return admitted;
         }

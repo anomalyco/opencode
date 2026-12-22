@@ -337,12 +337,17 @@ impl App {
             }
             if ty == "session.inbox.delivered" && let Some(id) = data["inboxID"].as_str() {
                 crate::stop::send_settled(self, sid, Some(id));
+            } else if ty == "session.inbox.cancelled" && let Some(id) = data["inboxID"].as_str() {
+                crate::stop::send_failed(self, sid, id);
             }
         }
         if ty.starts_with("session.revert.") && !sid.is_empty() { (done.revert, done.reread_inbox) = self.apply_revert(ty, data, sid); }
         done.selected = self.apply_selected(ty, data, sid);
         done.info = done.selected.as_ref().is_some_and(|s| s.has_durable) | self.apply_created(ty, data, sid, now) | self.apply_archive(ty, data, sid);
         if ty == "session.deleted" && !sid.is_empty() {
+            if rune::Tracked::untracked(&self.stops).has_idle_send(sid, None) {
+                self.stops.clear_idle_send(sid, None);
+            }
             let (removed, deleted, deleted_parent) = self.apply_deleted(sid);
             (done.info, done.deleted, done.deleted_parent) = (done.info | removed, deleted, deleted_parent);
         }
@@ -501,6 +506,9 @@ impl App {
             t if is_execution_ended(t) || t == "session.idle" => {
                 self.stops.active_sync.note_execution(sid, false);
                 let was = rune::Tracked::untracked(&self.running).contains(sid) && self.running.remove(sid);
+                if was && rune::Tracked::untracked(&self.stops).has_idle_send(sid, None) {
+                    self.stops.clear_idle_send(sid, None);
+                }
                 crate::stop::confirmed(self, sid);
                 if is_shutdown_interrupt(ty, data) { return was; }
                 if let Some(idx) = self.session_index(sid) {
