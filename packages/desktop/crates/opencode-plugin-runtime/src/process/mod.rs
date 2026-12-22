@@ -22,7 +22,7 @@ mod worker;
 
 use std::ops::ControlFlow;
 use std::process::Child;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -200,6 +200,11 @@ struct Job {
     ctl: Arc<Ctl>,
     sink: Sink,
     detached_guard: DetachedSpawnGuard,
+    /// The ordered stdin queue (initial `stdin`, then `Control::write`s), opened at launch so
+    /// writes made while the job is still queued are kept rather than refused, and a `close`
+    /// made before the process starts still reaches it as EOF.
+    /// Behind a `Mutex` only so `Job` stays `Sync` for the threads that share it.
+    stdin: Mutex<Option<Receiver<Vec<u8>>>>,
 }
 
 impl Job {
@@ -302,20 +307,36 @@ pub fn flush_detached(timeout: Duration) {
 
 /// Starts `spec` on the supervisor, as a plugin's process (window hidden, in the app's job unless
 /// `spec.detached`); `sink` hears its output and exit on the supervisor's threads.
-pub fn launch(spec: Spec, sink: impl Fn(Event) + Send + Sync + 'static) -> Control {
+pub fn launch(mut spec: Spec, sink: impl Fn(Event) + Send + Sync + 'static) -> Control {
     let ctl = Arc::new(Ctl::default());
     let sink: Sink = Arc::new(sink);
+    // `Spawn` returns before the supervisor starts the process, so a plugin's first `Write` can
+    // arrive while it is queued: open the stdin queue now, initial stdin first, and publish its
+    // sender only for `keep_stdin` (otherwise stdin closes after the initial bytes).
+    let stdin = (spec.keep_stdin || !spec.stdin.is_empty()).then(|| {
+        let (tx, rx) = channel::<Vec<u8>>();
+        let initial = std::mem::take(&mut spec.stdin);
+        if !initial.is_empty() {
+            let _sent = tx.send(initial);
+        }
+        if spec.keep_stdin && let Ok(mut slot) = ctl.stdin.lock() {
+            *slot = Some(tx);
+        }
+        rx
+    });
     let detached_guard = DetachedSpawnGuard::arm(spec.detached);
     if spec.detached && let Ok(mut n) = pending_detached().0.lock() {
         *n += 1;
     }
-    let job = Job { spec, ctl: ctl.clone(), sink: sink.clone(), detached_guard };
+    let job = Job { spec, ctl: ctl.clone(), sink: sink.clone(), detached_guard, stdin: Mutex::new(stdin) };
     #[cfg(not(target_arch = "wasm32"))]
     let sent = supervisor().send(job).is_ok();
     #[cfg(target_arch = "wasm32")]
     let sent = supervisor().lock().ok().is_some_and(|tx| tx.send(job).is_ok());
     if !sent {
         ctl.step(LifeEvent::Exited);
+        let closed_stdin = ctl.stdin.lock().ok().and_then(|mut stdin| stdin.take());
+        drop(closed_stdin);
         sink(Event::Exit { code: None, error: "the process supervisor isn't running".into() });
     }
     Control(ctl)

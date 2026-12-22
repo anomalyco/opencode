@@ -30,7 +30,7 @@ pub(super) fn start(mut job: Job) {
         None => (spec.program.clone(), Vec::new(), None),
     };
     let mut cmd = Command::new(&program);
-    let need_stdin = spec.keep_stdin || !spec.stdin.is_empty();
+    let need_stdin = job.stdin.lock().is_ok_and(|rx| rx.is_some());
     let stdio_out = if spec.capture_output { Stdio::piped } else { Stdio::null };
     cmd.args(&prefix_args)
         .args(&spec.args)
@@ -67,68 +67,41 @@ pub(super) fn start(mut job: Job) {
     }
     let keep_stdin = job.spec.keep_stdin;
     let stdin = child.stdin.take();
-    let initial_stdin = std::mem::take(&mut job.spec.stdin);
+    let queue = job.stdin.get_mut().ok().and_then(Option::take);
     detached_guard.finish();
     job.ctl.step(LifeEvent::Started(Killer::of(&child)));
     let job = Arc::new(job);
-    // Serialize initial and subsequent stdin writes through one ordered queue off the serial
-    // supervisor queue so payloads larger than the OS pipe buffer (4 KiB on Windows) cannot stall
-    // later spawns or block `Kill()`, and publish `ctl.stdin` before spawning output readers so
-    // `Control::write` responses never race or reorder ahead of initial stdin.
-    if let Some(mut pipe) = stdin
-        && (keep_stdin || !initial_stdin.is_empty())
+    // Drain the ordered stdin queue `launch` opened (initial stdin, then `Control::write`s, including
+    // any made while the job was queued) off the serial supervisor queue so payloads larger than the
+    // OS pipe buffer (4 KiB on Windows) cannot stall later spawns or block `Kill()`. The pipe closes
+    // once every sender is gone: after the initial bytes, or when a write asks to close.
+    if let (Some(mut pipe), Some(rx)) = (stdin, queue)
         && job.ctl.is_active()
     {
-        let (tx, rx) = channel::<Vec<u8>>();
-        if !initial_stdin.is_empty() {
-            let _sent = tx.send(initial_stdin);
-        }
-        let published = if keep_stdin {
-            let (ok, prev) = job
-                .ctl
-                .stdin
-                .lock()
-                .ok()
-                .map(|mut slot| {
-                    if job.ctl.is_active() {
-                        (true, (*slot).replace(tx))
-                    } else {
-                        (false, None)
+        let ctl = keep_stdin.then(|| Arc::downgrade(&job.ctl));
+        let prog = job.spec.program.clone();
+        if let Err(err) = std::thread::Builder::new()
+            .name("plugin-process-stdin".into())
+            .spawn(move || {
+                for chunk in rx {
+                    if !chunk.is_empty()
+                        && let Err(e) = pipe.write_all(&chunk).and_then(|()| pipe.flush())
+                    {
+                        crate::tasks::log(format!("plugin process stdin ({prog}): {e}"));
+                        break;
                     }
-                })
-                .unwrap_or((false, None));
-            drop(prev);
-            ok
-        } else {
-            drop(tx);
-            true
-        };
-        if published {
-            let ctl = keep_stdin.then(|| Arc::downgrade(&job.ctl));
-            let prog = job.spec.program.clone();
-            if let Err(err) = std::thread::Builder::new()
-                .name("plugin-process-stdin".into())
-                .spawn(move || {
-                    for chunk in rx {
-                        if !chunk.is_empty()
-                            && let Err(e) = pipe.write_all(&chunk).and_then(|()| pipe.flush())
-                        {
-                            crate::tasks::log(format!("plugin process stdin ({prog}): {e}"));
-                            break;
-                        }
-                    }
-                    if let Some(ctl) = ctl.and_then(|w| w.upgrade()) {
-                        let prev = ctl.stdin.lock().ok().and_then(|mut slot| slot.take());
-                        drop(prev);
-                    }
-                })
-            {
-                if keep_stdin {
-                    let prev = job.ctl.stdin.lock().ok().and_then(|mut slot| slot.take());
+                }
+                if let Some(ctl) = ctl.and_then(|w| w.upgrade()) {
+                    let prev = ctl.stdin.lock().ok().and_then(|mut slot| slot.take());
                     drop(prev);
                 }
-                crate::tasks::log(format!("plugin process stdin spawn ({}): {err}", job.spec.program));
+            })
+        {
+            if keep_stdin {
+                let prev = job.ctl.stdin.lock().ok().and_then(|mut slot| slot.take());
+                drop(prev);
             }
+            crate::tasks::log(format!("plugin process stdin spawn ({}): {err}", job.spec.program));
         }
     }
     let (read_done, readers_done) = channel::<()>();
