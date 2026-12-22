@@ -296,6 +296,21 @@ impl App {
         &mut self,
         text: &str,
     ) -> session_view::composer::attachments::PasteOutcome {
+        use session_view::composer::attachments::{HARD_TEXT_PASTE_BYTES, PasteOutcome};
+        // When staging is unavailable (attachments blocked or no live server), fall back to inline
+        // paste below the hard freeze cap so text is never silently dropped; above the cap, surface
+        // a failure toast and reject rather than freezing editor shaping.
+        if !crate::dropzone::accepts_attachments(self) || !self.live() {
+            if text.len() <= HARD_TEXT_PASTE_BYTES {
+                return PasteOutcome::Unhandled;
+            }
+            crate::status_toast::fail(
+                self,
+                opencode_i18n::t!("rune.attach.failed"),
+                opencode_i18n::t!("common.requestFailed"),
+            );
+            return PasteOutcome::Rejected;
+        }
         self.stage_pasted_bytes("text", "text/plain", "txt", text.as_bytes())
     }
 }

@@ -166,6 +166,9 @@ impl FallbackText {
 pub const LARGE_TEXT_PASTE_BYTES: usize = 16 * 1024;
 /// Line threshold above which pasted text attaches as `pasted-text-N.txt` instead of inserting inline.
 pub const LARGE_TEXT_PASTE_LINES: usize = 200;
+/// Hard byte cap above which even explicit Paste Plain or offline/blocked pastes will not insert
+/// inline into `TextEdit`, preventing megabyte-scale editor freezes.
+pub const HARD_TEXT_PASTE_BYTES: usize = 512 * 1024;
 
 /// Whether pasted clipboard text should be staged as a file attachment instead of inserted into
 /// the composer's `TextEdit`, preventing editor shaping freezes on massive pastes.
