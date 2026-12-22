@@ -2,7 +2,7 @@
 
 use opencode_api::generated::{SessionMessageAssistantContentItem, SessionMessageAssistantToolState};
 use opencode_plugin::abi::v2::{Node, Place, Surface};
-use opencode_plugin::abi::{self, Changed, Command, Layout, Placement, Span};
+use opencode_plugin::abi::{self, Changed, Command, Layout, Placement, Span, Width};
 use opencode_plugin::slot;
 use opencode_tui_ui::tool_info::{Todo, TodoStatus, parse_todos, todo_marker};
 
@@ -16,6 +16,7 @@ pub fn plugin() -> abi::Plugin {
 
 const FOLD: &str = "sidebar.todo.fold";
 const ROOT: &str = "todo";
+const ROWS: &str = "todo.rows";
 
 fn setup(setup: &mut abi::Setup) -> Result<(), String> {
     setup.storage_key("view");
@@ -102,6 +103,10 @@ fn writes_todos(message: &SessionMessageInfo) -> bool {
         .any(|item| matches!(item, SessionMessageAssistantContentItem::Tool(tool) if tool.name == "todowrite"))
 }
 
+/// Most rows the open list takes; a longer list scrolls inside that height, so it cannot push the other sidebar sections
+/// below the screen.
+const MAX_ROWS: u16 = 10;
+
 fn view(list: &[Todo], open: bool) -> Node {
     let foldable = list.len() > 2;
     let mut title = vec![Span::new("Todo").fg("text.base").bold()];
@@ -110,7 +115,9 @@ fn view(list: &[Todo], open: bool) -> Node {
             list.iter().filter(|item| matches!(item.status, TodoStatus::Pending | TodoStatus::InProgress)).count();
         title.push(Span::new(format!(" ({remaining} remaining)")).fg("text.muted"));
     }
-    section(FOLD, foldable, open, title, list.iter().map(item))
+    let layout = Layout { max_height: Some(Width::Cells(MAX_ROWS)), ..Layout::default() };
+    let rows = Node::scroll(list.iter().map(item).collect()).layout(layout).with_id(ROWS);
+    section(FOLD, foldable, open, title, std::iter::once(rows))
 }
 
 fn item(todo: &Todo) -> Node {
