@@ -1,6 +1,5 @@
 //! Non-generic tool trigger layout, memo-hash assembly, and display-state helpers outlined from [`super`].
 
-use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash};
 
 use opencode_kit::model::{ToolPayload, ToolStatus};
@@ -385,7 +384,7 @@ pub(super) fn disclosure_wrap(
 
 /// Bounded thread-local FIFO lookup helper shared across small on-demand diff and `toolCalls` caches.
 pub(crate) fn fifo_cache<K, V: Clone>(
-    slot: &'static std::thread::LocalKey<std::cell::RefCell<VecDeque<(K, V)>>>,
+    slot: &'static std::thread::LocalKey<std::cell::RefCell<Vec<(K, V)>>>,
     cap: usize,
     matches: impl Fn(&K) -> bool,
     make: impl FnOnce() -> (K, V),
@@ -395,16 +394,16 @@ pub(crate) fn fifo_cache<K, V: Clone>(
             return v.clone();
         }
         let (k, v) = make();
-        if cache.len() >= cap {
-            cache.pop_front();
+        if cache.len() >= cap && !cache.is_empty() {
+            cache.remove(0);
         }
-        cache.push_back((k, v.clone()));
+        cache.push((k, v.clone()));
         v
     })
 }
 
 pub(crate) type ByteLruSlot<K, V> =
-    std::thread::LocalKey<std::cell::RefCell<VecDeque<(K, usize, V)>>>;
+    std::thread::LocalKey<std::cell::RefCell<Vec<(K, usize, V)>>>;
 
 #[derive(Clone, Copy)]
 struct ByteLruLimit {
@@ -442,7 +441,7 @@ fn byte_lru_evict_front(
 }
 
 #[inline(never)]
-fn desired_deque_shrink_cap(len: usize, cap: usize) -> Option<usize> {
+fn desired_shrink_cap(len: usize, cap: usize) -> Option<usize> {
     if len == 0 {
         return Some(0);
     }
@@ -454,26 +453,26 @@ fn desired_deque_shrink_cap(len: usize, cap: usize) -> Option<usize> {
 
 #[inline(never)]
 fn byte_lru_get<K, V: Clone>(
-    cache: &mut VecDeque<(K, usize, V)>,
+    cache: &mut Vec<(K, usize, V)>,
     matches: &dyn Fn(&K) -> bool,
 ) -> Option<V> {
     let pos = cache.iter().position(|(k, _, _)| matches(k))?;
-    let entry = cache.remove(pos)?;
+    let entry = cache.remove(pos);
     let out = entry.2.clone();
-    cache.push_back(entry);
+    cache.push(entry);
     Some(out)
 }
 
 #[inline(never)]
-fn byte_lru_evict<K, V>(cache: &mut VecDeque<(K, usize, V)>, limit: ByteLruLimit) {
+fn byte_lru_evict<K, V>(cache: &mut Vec<(K, usize, V)>, limit: ByteLruLimit) {
     let total = cache.iter().fold(0usize, |acc, (_, b, _)| acc.saturating_add(*b));
     let len = cache.len();
-    byte_lru_evict_front(len, total, limit, &mut || cache.pop_front().map(|(_, b, _)| b));
+    byte_lru_evict_front(len, total, limit, &mut || (!cache.is_empty()).then(|| cache.remove(0).1));
 }
 
 #[inline(never)]
 fn byte_lru_insert<K, V: Clone>(
-    cache: &mut VecDeque<(K, usize, V)>,
+    cache: &mut Vec<(K, usize, V)>,
     cap: usize,
     max_bytes: usize,
     (key, bytes, value): (K, usize, V),
@@ -482,7 +481,7 @@ fn byte_lru_insert<K, V: Clone>(
         return value;
     }
     byte_lru_evict(cache, ByteLruLimit { max_len: cap - 1, max_bytes, incoming_bytes: bytes });
-    cache.push_back((key, bytes, value.clone()));
+    cache.push((key, bytes, value.clone()));
     value
 }
 
@@ -526,7 +525,7 @@ pub(crate) fn byte_lru_rest_trim<K, V>(
         }
         cache.retain(|(_, b, _)| *b <= maint_bytes);
         byte_lru_evict(&mut cache, ByteLruLimit { max_len: maint_cap, max_bytes: maint_bytes, incoming_bytes: 0 });
-        match desired_deque_shrink_cap(cache.len(), cache.capacity()) {
+        match desired_shrink_cap(cache.len(), cache.capacity()) {
             Some(0) => cache.shrink_to_fit(),
             Some(target) => cache.shrink_to(target),
             None => {}
