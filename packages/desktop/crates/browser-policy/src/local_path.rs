@@ -91,7 +91,10 @@ fn is_raw_unc_href_inner(href: &str) -> bool {
     let decoded = percent_decode_ascii(trimmed);
     if decoded != trimmed {
         if has_control_or_bidi(&decoded) {
-            return true;
+            // Web form data stays encoded when handed to the browser. Keep checking
+            // the decoded text for bidi marks and all other controls.
+            return !crate::app_links::is_safe_web_url(trimmed)
+                || decoded.split(['\r', '\n']).any(has_control_or_bidi);
         }
         let dec_trim = decoded.trim();
         if has_unc_or_device_prefix(dec_trim) || is_unc_file_uri(dec_trim) {
