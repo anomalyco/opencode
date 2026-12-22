@@ -36,8 +36,9 @@ pub struct Contrib<S> {
     pub fns: BTreeMap<&'static str, JsFn>,
     /// `<plugin>.<id>`, interned: how the app's lists name it.
     pub key: &'static str,
-    /// Precomputed SipHash-1-3 fingerprint of `spec`'s JSON encoding, populated once on decode so
-    /// change detection hashes it in O(1) without re-serializing.
+    /// Precomputed SipHash fingerprint of `spec`'s JSON encoding for the three synced kinds
+    /// (`CodeBlockActionSpec`, `ThemeSpec`, `McpToolSpec`), or `0` for all other kinds so
+    /// change detection hashes them in O(1) without pulling `Serialize` for unused specs.
     pub fp: u64,
 }
 
@@ -157,8 +158,8 @@ fn str_ne(a: &str, b: &str) -> bool {
     a != b
 }
 
-/// Decodes a recorded contribution spec via `&serde_json::Value` (used by `dormant::contribs_of`)
-/// with one non-inlined `Deserialize` monomorphization per spec type.
+/// Decodes a contribution spec via `&serde_json::Value` so `contribs::push` and
+/// `dormant::contribs_of` share one non-inlined `Deserialize` monomorphization per spec type.
 #[inline(never)]
 pub(crate) fn decode_spec<S: DeserializeOwned>(
     value: &serde_json::Value,
@@ -184,17 +185,67 @@ impl Write for HashWriter<'_> {
     }
 }
 
-/// Computes a deterministic SipHash-1-3 fingerprint of `spec`'s JSON encoding so
+/// Computes a deterministic SipHash fingerprint of `spec`'s JSON encoding so
 /// `contribs::push` and `dormant::contribs_of` share one non-inlined `Serialize` monomorphization
-/// per spec type and produce identical fingerprints for equal decoded specs.
+/// per synced spec type and produce identical fingerprints for equal decoded specs.
 #[inline(never)]
-pub(crate) fn spec_fp<S: Serialize>(spec: &S) -> u64 {
+fn spec_fp<S: Serialize>(spec: &S) -> u64 {
     let mut h = DefaultHasher::new();
     let ok = serde_json::to_writer(HashWriter(&mut h), spec).is_ok();
     ok.hash(&mut h);
     0xffu8.hash(&mut h);
     h.finish()
 }
+
+/// Compile-time fingerprint hook for contribution specs.
+///
+/// Only the three kinds inspected by `contrib::sync` (`CodeBlockActionSpec`, `ThemeSpec`,
+/// `McpToolSpec`) serialize and hash their decoded spec; the remaining 17 return `0` without a
+/// `Serialize` bound so `app_bg.wasm` does not pull unused serializers.
+pub(crate) trait ContribSpecFp {
+    fn fingerprint(&self) -> u64 {
+        0
+    }
+}
+
+macro_rules! impl_fp {
+    ($($t:ty),* $(,)?) => {
+        $(
+            impl ContribSpecFp for $t {
+                fn fingerprint(&self) -> u64 {
+                    spec_fp(self)
+                }
+            }
+        )*
+    };
+}
+
+macro_rules! no_fp {
+    ($($t:ty),* $(,)?) => {
+        $(impl ContribSpecFp for $t {})*
+    };
+}
+
+impl_fp!(spec::CodeBlockActionSpec, spec::ThemeSpec, spec::McpToolSpec);
+no_fp!(
+    spec::CommandSpec,
+    spec::PanelSpec,
+    spec::SettingSpec,
+    spec::SettingsPageSpec,
+    spec::MenuItemSpec,
+    spec::MenubarItemSpec,
+    spec::LinkHandlerSpec,
+    spec::TitlebarItemSpec,
+    spec::ComposerPillSpec,
+    spec::CodeBlockSpec,
+    spec::SlotSpec,
+    spec::FileViewerSpec,
+    spec::ServerSourceSpec,
+    spec::DialogSpec,
+    spec::PopoverSpec,
+    spec::WindowSpec,
+    spec::MentionProviderSpec,
+);
 
 #[cold]
 #[inline(never)]
@@ -203,20 +254,20 @@ fn warn_unknown_key(type_name: &str, name: &str, warn: &dyn Fn(&str)) {
 }
 
 #[inline(never)]
-fn prepare_spec_data(
+fn prepare_spec_json(
     ctx: &HostCtx<'_>,
     obj: Val,
     type_name: &'static str,
     knows: fn(&str) -> bool,
     warn: &dyn Fn(&str),
-) -> Data {
+) -> serde_json::Value {
     let data = Data::from_val(ctx, obj);
     if let Data::Map(fields) = &data {
         for name in fields.keys().filter(|k| !knows(k)) {
             warn_unknown_key(type_name, name, warn);
         }
     }
-    data
+    data.to_json()
 }
 
 #[inline(never)]
@@ -239,10 +290,10 @@ fn pin_callbacks(
     fns
 }
 
-/// Decodes `obj` as `S` (calling `warn` per unknown key), caches its spec fingerprint, keeps its
-/// functions, and replaces any earlier contribution with the same key.
+/// Decodes `obj` as `S` (calling `warn` per unknown key), caches its synced spec fingerprint,
+/// keeps its functions, and replaces any earlier contribution with the same key.
 #[inline(never)]
-fn push<S: DeserializeOwned + Serialize + Record>(
+fn push<S: DeserializeOwned + ContribSpecFp + Record>(
     ctx: &mut HostCtx<'_>,
     list: &mut Vec<Contrib<S>>,
     obj: Val,
@@ -250,11 +301,11 @@ fn push<S: DeserializeOwned + Serialize + Record>(
     warn: &dyn Fn(&str),
 ) -> JsResult<()> {
     let decoded = {
-        let data = prepare_spec_data(ctx, obj, S::NAME, S::knows, warn);
-        crate::js::decode_data::<S>(&data)
+        let json = prepare_spec_json(ctx, obj, S::NAME, S::knows, warn);
+        decode_spec::<S>(&json)
     };
     let spec = decoded.map_err(|e| crate::js::decode_err(S::NAME, e))?;
-    let fp = spec_fp(&spec);
+    let fp = spec.fingerprint();
     let fns = pin_callbacks(ctx, obj, S::CALLBACKS);
     list.retain(|c| str_ne(c.key, key));
     list.push(Contrib { spec, fns, key, fp });
