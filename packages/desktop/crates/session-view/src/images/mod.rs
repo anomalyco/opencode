@@ -17,6 +17,8 @@ pub mod viewer;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::HashSet;
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -75,6 +77,8 @@ pub struct MediaStore {
     pub waker: Option<Waker>,
     cache: RefCell<Option<cache::WindowCache>>,
     upgrades: cache::Upgrades,
+    #[cfg(not(target_arch = "wasm32"))]
+    sync_fixtures: RefCell<HashSet<String>>,
     /// `media:<hash>` refs: fetched once, decoded to thumbnail size, bounded by LRU budgets.
     pub media: Media,
     /// Pictures for markdown in replies: images and link favicons.
@@ -88,7 +92,7 @@ impl Default for MediaStore {
         let media = Media::default();
         let markdown = Rc::new(markdown::MdStore::default());
         let slot = StoreSlot::new(media.state.clone(), media.version.clone(), markdown.clone());
-        Self { videos: Default::default(), audio: Default::default(), media_ui: Default::default(), viewing: None, header_fade: Default::default(), zoom: Default::default(), waker: None, cache: RefCell::default(), upgrades: cache::Upgrades::default(), media, markdown, slot }
+        Self { videos: Default::default(), audio: Default::default(), media_ui: Default::default(), viewing: None, header_fade: Default::default(), zoom: Default::default(), waker: None, cache: RefCell::default(), upgrades: cache::Upgrades::default(), #[cfg(not(target_arch = "wasm32"))] sync_fixtures: RefCell::default(), media, markdown, slot }
     }
 }
 
@@ -216,18 +220,16 @@ impl MediaStore {
     /// A story controls byte arrival with the replay clock, then uses the real decoder.
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] #[inline] pub fn fixture_media(&self, hash: &str, bytes: Option<Vec<u8>>) { self.fixture_media_impl(hash, bytes); }
     fn fixture_media_impl(&self, hash: &str, bytes: Option<Vec<u8>>) {
-        let ready = bytes.is_some();
-        self.media.state.lock().unwrap_or_else(|e| e.into_inner()).insert(hash.into(), bytes.map_or(Fetched::Loading, |b| Fetched::Ready(b.into())));
-        if ready {
-            let f = Attachment { mime: "image/png".into(), media: Some(hash.into()), ..Default::default() };
-            // Scene callbacks run before the first `view()` sets `device_scale`, so match the
-            // primary/headless display scale to avoid Frame-0 `Resize::Replacing` re-decodes.
-            // Cap at 2× so 3 thumbnails with mips stay within `PIXEL_BUDGET` (12 MiB) before Frame 1 upload without `evict_pixels()`.
-            #[cfg(not(target_arch = "wasm32"))]
-            let max_pt = if display_scale() <= 1.0 { THUMB_MAX_PT * rune::primary_display_scale().unwrap_or(1.0).clamp(1.0, 2.0) } else { THUMB_MAX_PT };
-            #[cfg(target_arch = "wasm32")]
-            let max_pt = THUMB_MAX_PT;
-            if let Some(img) = self.image_sized_impl(&f, max_pt) { img.wait().ok(); }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.stage_fixture_media(hash, bytes);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let ready = bytes.is_some();
+            self.media.state.lock().unwrap_or_else(|e| e.into_inner()).insert(hash.into(), bytes.map_or(Fetched::Loading, |b| Fetched::Ready(b.into())));
+            if ready {
+                let f = Attachment { mime: "image/png".into(), media: Some(hash.into()), ..Default::default() };
+                if let Some(img) = self.image_sized_impl(&f, THUMB_MAX_PT) { img.wait().ok(); }
+            }
         }
     }
 
@@ -350,26 +352,34 @@ impl MediaStore {
         let cur_frame = self.slot.clock.touch_frame();
 
         if let Some(hash) = &a.media {
-            let hit = {
+            let cached = {
                 let mut refs = self.slot.refs.borrow_mut();
                 refs.get_mut(hash).map(|slot| match slot {
                     RefSlot::Decoded { image, thumb, last_used, last_frame, .. } if thumb.covers(wanted_px, display) => {
                         *last_used = now;
                         *last_frame = cur_frame;
-                        (thumb.shown(image), false)
+                        Ok(thumb.shown_settled(image))
                     }
-                    RefSlot::Decoded { bytes, size, live, .. } | RefSlot::Held { bytes, size, live, .. } => {
-                        let (bytes, size, live) = (bytes.clone(), *size, live.clone());
-                        let (mut img, mut thumb) = decode_thumb(&self.image_cache(), &bytes, &a.mime, size, max_pt, scale, display);
-                        if let RefSlot::Decoded { image, thumb: old, .. } = slot {
-                            self.upgrades.request(|| TileKey::Ref(hash.clone()), &mut img, &mut thumb, image, old);
-                        }
-                        let shown = thumb.shown(&img);
-                        *slot = RefSlot::Decoded { image: img, bytes, size, thumb, last_used: now, last_frame: cur_frame, live };
-                        self.media.state.lock().unwrap_or_else(|e| e.into_inner()).insert(hash.clone(), Fetched::Decoded);
-                        (shown, true)
-                    }
+                    RefSlot::Decoded { bytes, size, live, .. } | RefSlot::Held { bytes, size, live, .. } => Err((bytes.clone(), *size, live.clone())),
                 })
+            };
+            let hit = match cached {
+                Some(Ok(img)) => Some((img, false)),
+                Some(Err((bytes, size, live))) => {
+                    let (mut img, mut thumb) = decode_thumb(&self.image_cache(), &bytes, &a.mime, size, max_pt, scale, display);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    { let sync = self.sync_fixtures.borrow().contains(hash.as_str()); if sync { img.wait().ok(); } }
+                    let mut refs = self.slot.refs.borrow_mut();
+                    if let Some(RefSlot::Decoded { image, thumb: old, .. }) = refs.get(hash) {
+                        self.upgrades.request(|| TileKey::Ref(hash.clone()), &mut img, &mut thumb, image, old);
+                    }
+                    let shown = thumb.shown(&img);
+                    let prev = refs.insert(hash.clone(), RefSlot::Decoded { image: img, bytes, size, thumb, last_used: now, last_frame: cur_frame, live });
+                    drop(refs); drop(prev);
+                    self.media.state.lock().unwrap_or_else(|e| e.into_inner()).insert(hash.clone(), Fetched::Decoded);
+                    Some((shown, true))
+                }
+                None => None,
             };
             if let Some((img, decoded)) = hit {
                 self.upgrades.watch(|| TileKey::Ref(hash.clone()), &img);
@@ -420,7 +430,7 @@ impl MediaStore {
         {
             entry.last_used = now;
             entry.last_frame = cur_frame;
-            let shown = entry.prepared.thumb.shown(&entry.prepared.image);
+            let shown = entry.prepared.thumb.shown_settled(&mut entry.prepared.image);
             self.upgrades.watch(|| TileKey::Inline(key), &entry.prepared.image);
             return Some(shown);
         }

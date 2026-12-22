@@ -109,6 +109,26 @@ pub(crate) fn display_scale() -> f32 { crate::scroller::device_scale().clamp(1.0
 
 #[cfg(not(target_arch = "wasm32"))]
 impl super::MediaStore {
+    /// Stage fixture bytes as `RefSlot::Held` so first render decodes at the real scale, tier, waker, and tile target.
+    pub(super) fn stage_fixture_media(&self, hash: &str, bytes: Option<Vec<u8>>) {
+        let mut state = self.media.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(raw) = bytes else {
+            state.insert(hash.to_owned(), Fetched::Loading); drop(state);
+            let prev = self.slot.refs.borrow_mut().remove(hash);
+            self.slot.ref_sizes.borrow_mut().remove(hash); self.sync_fixtures.borrow_mut().remove(hash);
+            if prev.is_some() { drop(prev); self.media.bump_version(); }
+            return;
+        };
+        let bytes: Arc<[u8]> = raw.into(); let size = dimensions(&bytes);
+        state.insert(hash.to_owned(), Fetched::Ready(bytes.clone())); drop(state);
+        let prev = self.slot.refs.borrow_mut().insert(hash.to_owned(), RefSlot::Held { bytes, size, last_used: self.slot.clock.next_tick(), last_frame: 0, live: Arc::new(()) }); drop(prev);
+        let mut sizes = self.slot.ref_sizes.borrow_mut();
+        match size { Some(sz) => { cap_map(&mut sizes); sizes.insert(hash.to_owned(), sz); } None => { sizes.remove(hash); } }
+        drop(sizes);
+        self.sync_fixtures.borrow_mut().insert(hash.to_owned());
+        self.media.bump_version(); self.media.landed.store(true, std::sync::atomic::Ordering::Release);
+    }
+
     /// A newly landed ref has no slot yet. Read its header before choosing the
     /// decode bucket, so the first frame uses the real aspect rather than the placeholder.
     pub(super) fn gallery_size(&self, f: &opencode_kit::model::Attachment) -> (f32, f32) {
@@ -338,6 +358,11 @@ impl Thumb {
             Resize::Replacing(old) if !image.is_ready() || image.error().is_some() => old.0.clone(),
             _ => image.clone(),
         }
+    }
+    /// Drops a completed `Resize::Replacing` handle on cache hit instead of waiting for `Upgrades::poll`.
+    pub(super) fn shown_settled(&mut self, image: &mut Image) -> Image {
+        if matches!(self.resize, Resize::Replacing(_)) && image.is_ready() { self.step(image, ResizeEvent::Completed); }
+        self.shown(image)
     }
 
     pub(super) fn weight(&self, image: &Image, bytes: usize) -> usize {
