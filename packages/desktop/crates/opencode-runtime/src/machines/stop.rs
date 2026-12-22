@@ -17,6 +17,9 @@ use rune::time::Instant;
 pub const CONFIRM_SECS: f64 = 5.0;
 /// How long a stop waits for an in-flight prompt to settle and be promoted before expiring.
 pub const HOLD_SECS: f64 = 15.0;
+/// How long an accepted unpromoted idle send stays tracked after a predecessor execution fails
+/// without a successor starting, preserving successor stop-hold without sticking busy forever.
+pub const POST_FAIL_GRACE_SECS: f64 = 5.0;
 
 /// Non-swapping tri-state readiness for parked-server stop deadlines and confirmations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +27,24 @@ pub enum Readiness {
     Idle,
     ReadyNow,
     DueAt(Instant),
+}
+
+/// Action returned by [`StopMachine::held_reconcile_plan`] for a held stop after an authoritative
+/// (pre-filter) active-session snapshot.
+pub enum HeldReconcile {
+    Settle { sid: String, prompt: String, running: bool },
+    SetServerRunning { sid: String, running: bool },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct IdleSend {
+    prompt: String,
+    /// Earliest `Request::Active` dispatch epoch allowed to clear this entry once accepted.
+    min_active_epoch: u64,
+    /// Whether `min_active_epoch` was already refreshed on the first transition to `Accepted`.
+    accepted: bool,
+    /// Wall-ms timestamp (`App::now_ms`) when a post-failure grace window started, if armed.
+    failed_at: Option<i64>,
 }
 
 /// Per-server collection of sessions currently being stopped, shared across windows via peer state.
@@ -34,7 +55,7 @@ pub struct StopMachine {
     /// Latest live prompt dispatched while a session was idle, cleared once promoted or ended,
     /// so Esc in the `execution.started` → promotion window still holds without treating
     /// mid-run steers as unpromoted.
-    unpromoted_idle: HashMap<String, String>,
+    unpromoted_idle: HashMap<String, IdleSend>,
     seq: Seq,
 }
 
@@ -46,7 +67,15 @@ enum Stop {
     Asked { at: i64, attempt: Attempt, prompt: Option<String>, started: Option<i64> },
     /// Held at `at` (wall milliseconds) while `prompt` is still being accepted and promoted,
     /// until it settles or expires after `HOLD_SECS`.
-    Holding { at: i64, prompt: Option<String>, started: Option<i64> },
+    Holding {
+        at: i64,
+        prompt: Option<String>,
+        started: Option<i64>,
+        /// Pre-suppression server execution state (SSE + pre-filter `Incoming::Active`).
+        server_running: bool,
+        /// Set when a server transcript page proved `prompt` landed while `active_sync` was unsynced.
+        page_promoted: bool,
+    },
     /// Retire on the next poll, even if no final step event ever arrives.
     Confirmed { prompt: Option<String> },
 }
@@ -94,13 +123,17 @@ fn is_due(at: i64, now: i64, limit: f64) -> bool {
     now.saturating_sub(at) as f64 / 1000.0 >= limit
 }
 
+fn remaining_limit(at: i64, now_ms: i64, limit: f64) -> f64 {
+    (at.saturating_sub(now_ms) as f64 / 1000.0 + limit).max(0.0)
+}
+
 fn remaining_secs(stop: &Stop, now_ms: i64) -> Option<f64> {
     let (at, limit) = match *stop {
         Stop::Asked { at, .. } => (at, CONFIRM_SECS),
         Stop::Holding { at, .. } => (at, HOLD_SECS),
         Stop::Confirmed { .. } => return None,
     };
-    Some((at.saturating_sub(now_ms) as f64 / 1000.0 + limit).max(0.0))
+    Some(remaining_limit(at, now_ms, limit))
 }
 
 /// One session's stop machine: `None` is not stopping.
@@ -112,7 +145,13 @@ fn step(stop: &mut Option<Stop>, seq: &mut Seq, event: Event) -> Effects<Effect>
             Effects::one(Effect::Interrupt(attempt))
         }
         (None | Some(Stop::Confirmed { .. }), Event::Hold { now, prompt, started }) => {
-            *stop = Some(Stop::Holding { at: now, prompt, started });
+            *stop = Some(Stop::Holding {
+                at: now,
+                prompt,
+                started,
+                server_running: started.is_some(),
+                page_promoted: false,
+            });
             Effects::none()
         }
         (Some(Stop::Holding { prompt, started, .. }), Event::SendSettled { now }) => {
@@ -125,8 +164,14 @@ fn step(stop: &mut Option<Stop>, seq: &mut Seq, event: Event) -> Effects<Effect>
             *stop = Some(Stop::Asked { at, attempt, prompt, started: Some(started) });
             Effects::none()
         }
-        (Some(Stop::Holding { at, prompt, .. }), Event::Started(started)) => {
-            *stop = Some(Stop::Holding { at, prompt, started: Some(started) });
+        (Some(Stop::Holding { at, prompt, page_promoted, .. }), Event::Started(started)) => {
+            *stop = Some(Stop::Holding {
+                at,
+                prompt,
+                started: Some(started),
+                server_running: true,
+                page_promoted,
+            });
             Effects::none()
         }
         (Some(Stop::Asked { prompt, .. }), Event::Confirmed) => {
@@ -168,10 +213,10 @@ impl StopMachine {
             }
         }
         total = total.saturating_add(
-            self.unpromoted_idle.capacity().saturating_mul(size_of::<String>() * 2 + 1),
+            self.unpromoted_idle.capacity().saturating_mul(size_of::<String>() + size_of::<IdleSend>() + 1),
         );
-        for (sid, pid) in &self.unpromoted_idle {
-            total = total.saturating_add(sid.capacity()).saturating_add(pid.capacity());
+        for (sid, entry) in &self.unpromoted_idle {
+            total = total.saturating_add(sid.capacity()).saturating_add(entry.prompt.capacity());
         }
         total
     }
@@ -214,21 +259,110 @@ impl StopMachine {
         self.held_prompt(sid) == Some(prompt)
     }
 
+    /// Pre-suppression server execution state recorded on `sid`'s held stop, if any.
+    pub fn held_server_running(&self, sid: &str) -> bool {
+        matches!(self.by.get(sid), Some(Stop::Holding { server_running: true, .. }))
+    }
+
+    /// Updates the pre-suppression server execution flag on `sid`'s held stop.
+    pub fn set_held_server_running(&mut self, sid: &str, running: bool) {
+        if let Some(Stop::Holding { server_running, .. }) = self.by.get_mut(sid) {
+            *server_running = running;
+        }
+    }
+
+    /// Marks `sid`'s held stop for `prompt` as already proved promoted by a server transcript page
+    /// while `active_sync` was unsynced. Returns `true` if the flag changed.
+    pub fn mark_held_page_promoted(&mut self, sid: &str, prompt: &str) -> bool {
+        let Some(Stop::Holding { prompt: Some(held), page_promoted, .. }) = self.by.get_mut(sid) else {
+            return false;
+        };
+        if held.as_str() != prompt || *page_promoted {
+            return false;
+        }
+        *page_promoted = true;
+        true
+    }
+
+    /// Returns the held prompt ID for `sid` when it was already proved promoted by a page while unsynced.
+    pub fn promoted_held_prompt(&self, sid: &str) -> Option<&str> {
+        match self.by.get(sid) {
+            Some(Stop::Holding { prompt: Some(p), page_promoted: true, .. }) => Some(p.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Computes reconciliation actions for held stops given an authoritative (pre-filter) active predicate.
+    pub fn held_reconcile_plan(&self, mut is_active: impl FnMut(&str) -> bool) -> Vec<HeldReconcile> {
+        let mut out = Vec::new();
+        for (sid, stop) in &self.by {
+            let Stop::Holding { prompt, server_running, page_promoted, .. } = stop else { continue };
+            let running = is_active(sid.as_str());
+            if *page_promoted && let Some(pid) = prompt.as_ref() {
+                out.push(HeldReconcile::Settle { sid: sid.clone(), prompt: pid.clone(), running });
+            } else if running != *server_running {
+                out.push(HeldReconcile::SetServerRunning { sid: sid.clone(), running });
+            }
+        }
+        out
+    }
+
     /// Records the latest live prompt dispatched while `sid` was idle, until it is promoted.
-    pub fn record_idle_send(&mut self, sid: &str, prompt_id: &str) {
-        self.unpromoted_idle.insert(sid.to_owned(), prompt_id.to_owned());
+    pub fn record_idle_send(&mut self, sid: &str, prompt_id: &str, min_active_epoch: u64) {
+        self.unpromoted_idle.insert(
+            sid.to_owned(),
+            IdleSend { prompt: prompt_id.to_owned(), min_active_epoch, accepted: false, failed_at: None },
+        );
+    }
+
+    /// Whether `sid` tracks `prompt_id` and has not yet refreshed `min_active_epoch` on acceptance.
+    pub fn needs_idle_send_accepted(&self, sid: &str, prompt_id: &str) -> bool {
+        self.unpromoted_idle
+            .get(sid)
+            .is_some_and(|e| e.prompt.as_str() == prompt_id && !e.accepted)
+    }
+
+    /// Refreshes `min_active_epoch` once on the first transition of `prompt_id` to `Accepted`.
+    pub fn mark_idle_send_accepted(&mut self, sid: &str, prompt_id: &str, min_active_epoch: u64) {
+        if let Some(entry) = self.unpromoted_idle.get_mut(sid)
+            && entry.prompt.as_str() == prompt_id
+            && !entry.accepted
+        {
+            entry.accepted = true;
+            entry.min_active_epoch = entry.min_active_epoch.max(min_active_epoch);
+        }
+    }
+
+    /// Starts the bounded post-failure grace window for `sid`'s unpromoted idle send (without
+    /// extending an already-armed window on repeated failures).
+    pub fn arm_idle_send_expiry(&mut self, sid: &str, now_ms: i64) {
+        if let Some(entry) = self.unpromoted_idle.get_mut(sid) {
+            entry.failed_at.get_or_insert(now_ms);
+        }
+    }
+
+    /// Cancels any armed post-failure grace window once a successor execution starts for `sid`.
+    pub fn clear_idle_send_expiry(&mut self, sid: &str) {
+        if let Some(entry) = self.unpromoted_idle.get_mut(sid) {
+            entry.failed_at = None;
+        }
+    }
+
+    /// Whether any unpromoted idle send currently has an armed post-failure grace window.
+    pub fn has_expiring_idle_send(&self) -> bool {
+        self.unpromoted_idle.values().any(|e| e.failed_at.is_some())
     }
 
     /// Returns the unpromoted idle prompt ID tracked for `sid`, if any.
     pub fn idle_send(&self, sid: &str) -> Option<&str> {
-        self.unpromoted_idle.get(sid).map(String::as_str)
+        self.unpromoted_idle.get(sid).map(|e| e.prompt.as_str())
     }
 
     /// Whether `sid` tracks an unpromoted idle prompt matching `prompt_id` (or any when `None`).
     pub fn has_idle_send(&self, sid: &str, prompt_id: Option<&str>) -> bool {
         self.unpromoted_idle
             .get(sid)
-            .is_some_and(|held| prompt_id.is_none_or(|id| held.as_str() == id))
+            .is_some_and(|held| prompt_id.is_none_or(|id| held.prompt.as_str() == id))
     }
 
     /// Clears the unpromoted idle prompt tracked for `sid` when it matches `prompt_id`
@@ -239,14 +373,29 @@ impl StopMachine {
         }
     }
 
-    /// Whether any tracked unpromoted idle prompt satisfies `pred(session_id, prompt_id)`.
-    pub fn any_idle_send(&self, mut pred: impl FnMut(&str, &str) -> bool) -> bool {
-        self.unpromoted_idle.iter().any(|(sid, pid)| pred(sid.as_str(), pid.as_str()))
+    /// Whether any tracked unpromoted idle prompt satisfies `pred(session_id, prompt_id, min_active_epoch)`.
+    pub fn any_idle_send(&self, mut pred: impl FnMut(&str, &str, u64) -> bool) -> bool {
+        self.unpromoted_idle
+            .iter()
+            .any(|(sid, e)| pred(sid.as_str(), e.prompt.as_str(), e.min_active_epoch))
     }
 
-    /// Retains only unpromoted idle prompts matching `keep(session_id, prompt_id)`.
-    pub fn retain_idle_send(&mut self, mut keep: impl FnMut(&str, &str) -> bool) {
-        self.unpromoted_idle.retain(|sid, pid| keep(sid.as_str(), pid.as_str()));
+    /// Retains only unpromoted idle prompts matching `keep(session_id, prompt_id, min_active_epoch)`.
+    pub fn retain_idle_send(&mut self, mut keep: impl FnMut(&str, &str, u64) -> bool) {
+        self.unpromoted_idle
+            .retain(|sid, e| keep(sid.as_str(), e.prompt.as_str(), e.min_active_epoch));
+    }
+
+    /// Sessions whose unpromoted idle send post-failure grace window elapsed at `now_ms`.
+    pub fn due_idle_sends(&self, now_ms: i64) -> Vec<String> {
+        self.unpromoted_idle
+            .iter()
+            .filter_map(|(sid, e)| {
+                e.failed_at
+                    .filter(|&at| is_due(at, now_ms, POST_FAIL_GRACE_SECS))
+                    .map(|_| sid.clone())
+            })
+            .collect()
     }
 
     /// Confirmed this frame; a new execution may start immediately.
@@ -274,6 +423,7 @@ impl StopMachine {
     }
 
     pub fn defer_start(&mut self, sid: &str, at: i64) {
+        self.clear_idle_send_expiry(sid);
         self.step(sid, Event::Started(at));
     }
 
@@ -305,14 +455,23 @@ impl StopMachine {
         self.step(sid, Event::Forgotten);
     }
 
-    /// Seconds left until this server's earliest unconfirmed or held Stop.
+    /// Seconds left until this server's earliest unconfirmed stop, held stop, or post-failure idle-send expiry.
     pub fn next_timeout(&self, now_ms: i64) -> Option<f64> {
-        self.by.values().filter_map(|stop| remaining_secs(stop, now_ms)).reduce(f64::min)
+        let stop_min = self.by.values().filter_map(|stop| remaining_secs(stop, now_ms)).reduce(f64::min);
+        let idle_min = self
+            .unpromoted_idle
+            .values()
+            .filter_map(|e| e.failed_at.map(|at| remaining_limit(at, now_ms, POST_FAIL_GRACE_SECS)))
+            .reduce(f64::min);
+        match (stop_min, idle_min) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Parked servers retire confirmations and honor the same deadlines as poll.
     pub fn readiness(&self, now_ms: i64, now_inst: Instant) -> Readiness {
-        if self.by.is_empty() {
+        if self.by.is_empty() && !self.has_expiring_idle_send() {
             return Readiness::Idle;
         }
         let mut earliest: Option<f64> = None;
@@ -327,6 +486,14 @@ impl StopMachine {
                     }
                 }
             }
+        }
+        for entry in self.unpromoted_idle.values() {
+            let Some(at) = entry.failed_at else { continue };
+            if is_due(at, now_ms, POST_FAIL_GRACE_SECS) {
+                return Readiness::ReadyNow;
+            }
+            let left = remaining_limit(at, now_ms, POST_FAIL_GRACE_SECS);
+            earliest = Some(earliest.map_or(left, |e| e.min(left)));
         }
         earliest.map_or(Readiness::Idle, |left| Readiness::DueAt(now_inst + Duration::from_secs_f64(left)))
     }

@@ -10,7 +10,7 @@
 
 use opencode_kit::client::{Ticket, TicketKind, Write};
 use opencode_kit::model::Message;
-use opencode_runtime::machines::stop::{Effect, Event, Readiness, StopMachine};
+use opencode_runtime::machines::stop::{Effect, Event, HeldReconcile, Readiness, StopMachine};
 use rune::machine::Attempt;
 use serde_json::json;
 
@@ -266,65 +266,117 @@ pub(crate) fn is_pending_promotion(unsent: &SendLog, pid: &str) -> bool {
     })
 }
 
-/// Drops unpromoted idle sends for sessions absent from the authoritative active set unless their
-/// prompt is still `Sending` or `Waiting` to be transmitted. Leaves `Stop::Holding` untouched.
-pub(crate) fn reconcile_idle_sends(s: &mut App, active: &std::collections::HashSet<String>) {
-    let unsent = rune::Tracked::untracked(&s.unsent);
-    let keep = |sid: &str, pid: &str| {
-        active.contains(sid)
-            || matches!(unsent.state(pid), Some(SendState::Sending | SendState::Waiting))
+/// Refreshes `min_active_epoch` once when `prompt_id` first transitions to `Accepted`, so an
+/// `Incoming::Active` snapshot dispatched before acceptance cannot erase it.
+pub(crate) fn note_idle_send_accepted(s: &mut App, sid: &str, prompt_id: &str) {
+    let min_epoch = {
+        let stops = rune::Tracked::untracked(&s.stops);
+        if !stops.needs_idle_send_accepted(sid, prompt_id) {
+            return;
+        }
+        stops.active_sync.current_epoch().saturating_add(1)
     };
-    if rune::Tracked::untracked(&s.stops).any_idle_send(|sid, pid| !keep(sid, pid)) {
+    s.stops.mark_idle_send_accepted(sid, prompt_id, min_epoch);
+}
+
+/// Drops unpromoted idle sends for sessions absent from the authoritative (pre-filter) active set
+/// unless their prompt is still `Sending` / `Waiting`, or was `Accepted` after `snapshot_epoch`
+/// was dispatched. Leaves `Stop::Holding` untouched.
+pub(crate) fn reconcile_idle_sends(
+    s: &mut App,
+    active: &std::collections::HashSet<String>,
+    snapshot_epoch: u64,
+) {
+    let unsent = rune::Tracked::untracked(&s.unsent);
+    let keep = |sid: &str, pid: &str, min_active_epoch: u64| {
+        active.contains(sid)
+            || match unsent.state(pid) {
+                Some(SendState::Sending | SendState::Waiting) => true,
+                Some(SendState::Accepted) => snapshot_epoch < min_active_epoch,
+                Some(SendState::Unconfirmed | SendState::Failed) | None => false,
+            }
+    };
+    if rune::Tracked::untracked(&s.stops).any_idle_send(|sid, pid, min| !keep(sid, pid, min)) {
         s.stops.retain_idle_send(keep);
     }
 }
 
-/// Clears an unpromoted idle send (and resolves any matching held stop) once a server page proves
-/// it already landed in the transcript.
-pub(crate) fn reconcile_page(s: &mut App, sid: &str, messages: &[Message]) -> bool {
-    let (pid, had_idle, was_holding) = {
+/// Updates every held stop's pre-suppression `server_running` flag from the authoritative
+/// (pre-filter) `Incoming::Active` snapshot, and settles any hold already proved promoted by a
+/// transcript page while `active_sync` was unsynced.
+pub(crate) fn reconcile_held_stops(s: &mut App, active: &std::collections::HashSet<String>) {
+    let actions = {
         let stops = rune::Tracked::untracked(&s.stops);
-        let idle = stops.idle_send(sid);
-        let Some(pid) = idle.or_else(|| stops.held_prompt(sid)) else {
-            return false;
-        };
-        (pid.to_owned(), idle.is_some(), stops.holding(sid, pid))
+        if stops.is_empty() {
+            return;
+        }
+        stops.held_reconcile_plan(|sid| active.contains(sid))
     };
-    if !messages.iter().any(|m| m.id() == pid.as_str()) {
-        return false;
-    }
-    if rune::Tracked::untracked(&s.running).contains(sid) {
-        send_settled(s, sid, &pid);
-        had_idle || was_holding
-    } else if rune::Tracked::untracked(&s.stops).active_sync.synced() {
-        send_failed(s, sid, &pid);
-        had_idle || was_holding
-    } else if had_idle {
-        s.stops.clear_idle_send(sid, Some(&pid));
-        true
-    } else {
-        false
+    for action in actions {
+        match action {
+            HeldReconcile::Settle { sid, prompt, running: true } => send_settled(s, &sid, &prompt),
+            HeldReconcile::Settle { sid, prompt, running: false } => send_failed(s, &sid, &prompt),
+            HeldReconcile::SetServerRunning { sid, running } => {
+                s.stops.set_held_server_running(&sid, running);
+            }
+        }
     }
 }
 
-/// Clears an unpromoted inbox-backed idle send once an accepted inbox snapshot shows it is no
-/// longer pending while the session is not running.
-pub(crate) fn reconcile_inbox_snapshot(s: &mut App, sid: &str) {
-    if rune::Tracked::untracked(&s.running).contains(sid) {
-        return;
+/// Clears an unpromoted idle send and settles (or defers) any matching held stop once a server
+/// page proves it already landed in the transcript.
+pub(crate) fn reconcile_page(s: &mut App, sid: &str, messages: &[Message]) -> bool {
+    let (idle_hit, held_hit, server_running, synced) = {
+        let stops = rune::Tracked::untracked(&s.stops);
+        let has_msg = |pid: &str| messages.iter().any(|m| m.id() == pid);
+        let idle = stops.idle_send(sid).filter(|pid| has_msg(pid)).map(str::to_owned);
+        let held = stops.held_prompt(sid).filter(|pid| has_msg(pid)).map(str::to_owned);
+        (idle, held, stops.held_server_running(sid), stops.active_sync.synced())
+    };
+    if idle_hit.is_none() && held_hit.is_none() {
+        return false;
     }
+    let mut changed = false;
+    if let Some(pid) = idle_hit.as_deref() {
+        s.stops.clear_idle_send(sid, Some(pid));
+        changed = true;
+    }
+    if let Some(pid) = held_hit.as_deref() {
+        if !synced {
+            changed |= s.stops.mark_held_page_promoted(sid, pid);
+        } else if rune::Tracked::untracked(&s.running).contains(sid) || server_running {
+            send_settled(s, sid, pid);
+            changed = true;
+        } else {
+            send_failed(s, sid, pid);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Reconciles an unpromoted idle send against an accepted inbox snapshot: records first acceptance
+/// when still present, or clears an inbox-backed entry that disappeared while not running.
+pub(crate) fn reconcile_inbox_snapshot(s: &mut App, sid: &str) {
     let Some(pid) = rune::Tracked::untracked(&s.stops).idle_send(sid).map(str::to_owned) else {
         return;
     };
-    let unsent = rune::Tracked::untracked(&s.unsent);
-    if matches!(unsent.state(&pid), Some(SendState::Sending | SendState::Waiting))
-        || unsent.get(&pid).is_some_and(|entry| !entry.inbox)
-    {
+    let in_inbox = rune::Tracked::untracked(&s.inboxes)
+        .get(sid)
+        .is_some_and(|ib| ib.items.iter().any(|item| item.id == pid));
+    let (state, is_inbox_send) = {
+        let unsent = rune::Tracked::untracked(&s.unsent);
+        (unsent.state(&pid), unsent.get(&pid).is_none_or(|entry| entry.inbox))
+    };
+    if in_inbox {
+        if state == Some(SendState::Accepted) {
+            note_idle_send_accepted(s, sid, &pid);
+        }
         return;
     }
-    if rune::Tracked::untracked(&s.inboxes)
-        .get(sid)
-        .is_none_or(|ib| !ib.items.iter().any(|item| item.id == pid))
+    if !rune::Tracked::untracked(&s.running).contains(sid)
+        && !matches!(state, Some(SendState::Sending | SendState::Waiting))
+        && is_inbox_send
     {
         s.stops.clear_idle_send(sid, Some(&pid));
     }
@@ -376,11 +428,12 @@ pub fn failed(s: &mut App, sid: &str, attempt: u32, e: &opencode_kit::wire_error
 /// leave a user prompt or an unfinished assistant at the tail indefinitely.
 pub fn poll(s: &mut App) -> bool {
     let stops = rune::Tracked::untracked(&s.stops);
-    if stops.is_empty() {
+    if stops.is_empty() && !stops.has_expiring_idle_send() {
         return false;
     }
     let now = *s.now_ms;
     let (due, closing) = stops.due_and_closing(now);
+    let expired_idle = stops.due_idle_sends(now);
     let mut late = false;
     for sid in due {
         let held_prompt = rune::Tracked::untracked(&s.stops).held_prompt(&sid).map(str::to_owned);
@@ -417,6 +470,11 @@ pub fn poll(s: &mut App) -> bool {
             closed = true;
             s.tail_moves(&sid);
         }
+    }
+    for sid in expired_idle {
+        s.stops.clear_idle_send(&sid, None);
+        closed = true;
+        s.tail_moves(&sid);
     }
     if late {
         crate::reconnect::request_active(s, false);
