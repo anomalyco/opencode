@@ -178,7 +178,7 @@ pub(crate) async fn absolute_path_is_dir(srv: &Server, dir: &str, path: &str) ->
 /// the search finds it (or as an exact workspace entry when search skips directories or gitignored
 /// paths), else the one file ending with it, else the picker on it for several. On a broad
 /// workspace directory (a filesystem root or the home directory, see [`skips_fuzzy_find`]) the
-/// recursive search is skipped and only an explicit relative path is checked with a folder listing.
+/// recursive search is skipped; relative paths are still checked with an exact folder listing.
 pub(crate) async fn execute_resolve_code_link(srv: &Server, dir: &str, home: &str, path: &str) -> Option<ResolvedCodeLink> {
     match resolve_code_link_status(srv, dir, home, path, &mut MissingParents::default()).await {
         FsFetch::Ok(link) => link,
@@ -271,12 +271,11 @@ fn resolve_code_link_status<'a>(
         if matches.iter().any(|f| f == query) {
             return FsFetch::Ok(Some(ResolvedCodeLink::File(query.to_owned())));
         }
-        // A folder listing is exact and bounded (never recursive), so an explicit relative path
-        // containing a separator (`notes/status.md`) still resolves on a home/root workspace. A
-        // bare name there would probe the broad root for a file fuzzy search would find anywhere
-        // below it, so it is left unresolved instead.
-        let explicit = !broad || query.contains(['/', '\\']);
-        if !dir.is_empty() && !path.starts_with("../") && path != ".." && explicit {
+        // A folder listing is exact and bounded (never recursive), so even on a home/root
+        // workspace bare names directly in the folder (`notes.md`, `.zshrc`) and explicit relative
+        // paths (`notes/status.md`) still resolve through `/api/fs/list`; only the fuzzy search
+        // above is skipped.
+        if !dir.is_empty() && !path.starts_with("../") && path != ".." {
             match exact_workspace_entry(srv, dir, query, missing).await {
                 FsFetch::Ok(Some((entry, kind))) => return FsFetch::Ok(Some(kind.into_link(entry))),
                 FsFetch::Ok(None) | FsFetch::MissingPath => {}
