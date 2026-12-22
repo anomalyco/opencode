@@ -78,11 +78,13 @@ describe("ReadToolFileSystem scan ranges", () => {
         if (offset < boundary && offset + length >= boundary) bytes.write("\none\n", boundary - offset - 5)
         return bytes
       })
+      // Line 3 is too large for a page, so the page ends before it without reading the rest of it.
       expect(yield* file.read({ offset: 2, limit: 2 })).toEqual({
         type: "text",
-        content: `one\n${"x".repeat(2_000)}... (line truncated to 2000 chars)`,
+        content: "one",
         offset: 2,
-        lineCount: 2,
+        lineCount: 1,
+        next: 3,
       })
       // Once the scan reaches line 2 (after the 256 KiB + 1 MiB seek), later reads stay capped at 256 KiB.
       expect(file.calls[0]?.length).toBe(256 * 1024)
@@ -114,7 +116,7 @@ describe("ReadTool text serialization", () => {
     name: string
     content: string
     page: ReadToolFileSystem.PageInput
-    output: ReadToolFileSystem.TextContent
+    output: ReadToolFileSystem.TextPage
     model: string
   }[] = [
     {
@@ -274,13 +276,12 @@ describe("ReadToolFileSystem", () => {
       yield* files.writeFileString(file, exact)
       expect(yield* read()).toEqual({ type: "text", content: exact, offset: 1, lineCount: 32 })
 
-      // Each truncation marker takes more bytes than the one character it replaces.
-      yield* files.writeFileString(file, ("x".repeat(2_001) + "\n").repeat(25) + "é".repeat(500))
+      // Each invalid byte decodes to a three-byte replacement character.
+      yield* files.writeFile(file, Buffer.from(("\xff".repeat(1_000) + "\n").repeat(25), "latin1"))
       const page = yield* read()
       expect(page.type).toBe("text")
       if (page.type !== "text") return
-      expect(page).toMatchObject({ offset: 1, lineCount: 25, next: 26 })
-      expect(page.content.split("\n")).toHaveLength(25)
+      expect(page).toMatchObject({ offset: 1, lineCount: 17, next: 18 })
       expect(Buffer.byteLength(page.content)).toBeLessThanOrEqual(50 * 1024)
     }),
   )
@@ -462,20 +463,16 @@ describe("ReadToolFileSystem", () => {
         offset: 12,
       })
       expect(huge).toEqual([
-        "Read file huge-last.txt, lines 1-11 (offset 12 is past the end; the file has 11 lines)",
-        ...expected(1).slice(0, 10),
-        `11: ${"z".repeat(2_000)}... (line truncated to 2000 chars)`,
+        "Read file huge-last.txt, line 11 (offset 12 is past the end; the file has 11 lines)",
+        "11: [line 11 is 300 KB; only its first 2,000 characters are shown below]",
+        "z".repeat(2_000),
       ])
 
-      // Each clamped line is 2041 bytes, so 25 of them fit in the 50 KB cap.
+      // Each line is 3001 bytes with its separator, so 17 of them fit in the 50 KB cap.
       const wide = Array.from({ length: 200 }, (_, index) => `${index + 1}`.padEnd(3_000, "w"))
       const capped = yield* read("wide.txt", wide.join("\n") + "\n", { offset: 201 })
-      expect(capped[0]).toBe("Read file wide.txt, lines 176-200 (offset 201 is past the end; the file has 200 lines)")
-      expect(capped.slice(1)).toEqual(
-        wide
-          .slice(175)
-          .map((line, index) => `${176 + index}: ${line.slice(0, 2_000)}... (line truncated to 2000 chars)`),
-      )
+      expect(capped[0]).toBe("Read file wide.txt, lines 184-200 (offset 201 is past the end; the file has 200 lines)")
+      expect(capped.slice(1)).toEqual(wide.slice(183).map((line, index) => `${184 + index}: ${line}`))
 
       // Matches whole-file reads: a null byte anywhere in the file rejects a past-end read.
       const early = new TextEncoder().encode(lines.join("\n"))
@@ -560,19 +557,19 @@ describe("ReadToolFileSystem", () => {
         `506: ${lines[505]}`,
         "[Output truncated. Continue reading with offset: 507]",
       ])
-      // Each clamped line is 2041 bytes, so 25 of them fit in the 50 KB cap.
+      // Each line is 3001 bytes with its separator, so 17 of them fit in the 50 KB cap.
       const wide = Array.from({ length: 200 }, (_, index) => `${index + 1}`.padEnd(3_000, "w"))
       const clipped = yield* read("wide.txt", wide.join("\n") + "\n", { offset: -100 })
       expect([clipped[0], clipped.at(-1)]).toEqual([
-        "Read file wide.txt, lines 101-125",
-        "[Output truncated. Continue reading with offset: 126]",
+        "Read file wide.txt, lines 101-117",
+        "[Output truncated. Continue reading with offset: 118]",
       ])
       const short = lines.slice(0, 10)
       const huge = yield* read("huge.txt", `${short.join("\n")}\n${"z".repeat(300 * 1024)}`, { offset: -20 })
       expect(huge).toEqual([
-        "Read file huge.txt, lines 1-11",
+        "Read file huge.txt, lines 1-10",
         ...expected(1, 10),
-        `11: ${"z".repeat(2_000)}... (line truncated to 2000 chars)`,
+        "[Output truncated. Continue reading with offset: 11]",
       ])
     }),
   )
@@ -652,7 +649,7 @@ describe("ReadToolFileSystem", () => {
     }),
   )
 
-  it.effect("truncates long lines", () =>
+  it.effect("returns long lines whole and a line too large for a page alone", () =>
     Effect.gen(function* () {
       const { environment, files, directory } = yield* fixture
       const file = path.join(directory, "long.txt")
@@ -660,11 +657,16 @@ describe("ReadToolFileSystem", () => {
 
       const result = yield* ReadToolFileSystem.read(environment, absolute(file), "long.txt", { limit: 1 })
 
-      expect(result).toEqual({
+      expect(result).toEqual({ type: "text", content: `${"a".repeat(1_999)}😀tail`, offset: 1, lineCount: 1 })
+
+      yield* files.writeFileString(file, `one\n${"z".repeat(60 * 1024)}\nthree\n`)
+      expect(yield* ReadToolFileSystem.read(environment, absolute(file), "long.txt", { offset: 2 })).toEqual({
         type: "text",
-        content: `${"a".repeat(1_999)}... (line truncated to 2000 chars)`,
-        offset: 1,
-        lineCount: 1,
+        content: "",
+        offset: 2,
+        lineCount: 0,
+        next: 3,
+        oversized: { line: 2, bytes: 60 * 1024, excerpt: "z".repeat(2_000) },
       })
     }),
   )

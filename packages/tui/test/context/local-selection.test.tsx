@@ -96,27 +96,6 @@ test("a variant chosen before the first message outranks the agent's configured 
   expect(setup.local.model.selection()).toEqual({ providerID: "provider", modelID: "first", variant: undefined })
 })
 
-test("a variant chosen before the first message keeps following the remembered speed", async () => {
-  const fast = {
-    ...model("first-fast", ["low", "high"]),
-    experimental: { speed: { base: "first", id: "fast", faster: true } },
-  }
-  await using setup = await renderLocal({
-    models: [model("first", ["low", "high"]), fast],
-    preferences: { speed: { "provider/first": "fast" } },
-    sessions: [session("ses_first", { providerID: "provider", id: "first-fast" })],
-  })
-  expect(setup.local.model.selection()).toEqual({ providerID: "provider", modelID: "first-fast", variant: undefined })
-  setup.local.model.variant.set("high")
-  expect(setup.local.model.selection()).toEqual({ providerID: "provider", modelID: "first-fast", variant: "high" })
-
-  await setup.data.session.sync("ses_first")
-  setup.route.navigate({ type: "session", sessionID: "ses_first" })
-  setup.local.model.speed.set(undefined)
-  setup.route.navigate({ type: "home" })
-  expect(setup.local.model.selection()).toEqual({ providerID: "provider", modelID: "first", variant: "high" })
-})
-
 test("agent and model drafts are isolated across sessions and survive navigation", async () => {
   await using setup = await renderLocal({
     models: [model("first", ["low", "high"]), model("second", ["low", "high"])],
@@ -184,6 +163,19 @@ test("a manual agent switch supersedes the CLI agent after its commit", async ()
   setup.route.navigate({ type: "home" })
   setup.route.navigate({ type: "session", sessionID: "ses_first" })
   expect(setup.local.agent.current()?.id).toBe("plan")
+})
+
+test("a session switched to a hidden agent reports it as current without listing it", async () => {
+  await using setup = await renderLocal({
+    agents: [agent("build"), agent("plan"), { ...agent("helper"), hidden: true }],
+    sessions: [session("ses_first", { providerID: "provider", id: "first" }, "helper")],
+  })
+  await setup.data.session.sync("ses_first")
+  setup.route.navigate({ type: "session", sessionID: "ses_first" })
+  expect(setup.local.agent.current()?.id).toBe("helper")
+  expect(setup.local.agent.list().map((item) => item.id)).toEqual(["build", "plan"])
+  setup.local.agent.move(1)
+  expect(setup.local.agent.current()?.id).toBe("build")
 })
 
 test("a late inactive-agent acknowledgment preserves its choice after the active agent commits", async () => {

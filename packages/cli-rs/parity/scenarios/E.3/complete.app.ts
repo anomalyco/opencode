@@ -32,7 +32,7 @@ export default defineApp({
   steps: [
     { checkpoint: "open", until: "Why does the parser fail?" },
     { type: "/rev" },
-    { checkpoint: "slash", until: "Review the working tree" },
+    { checkpoint: "slash", until: "Review the working tree", deviation: [{ file: "X03-automations-dialog", cells: 142 }] },
     { keys: ["enter"] },
     { checkpoint: "command", until: "/review" },
     { keys: ["ctrl+c"] },

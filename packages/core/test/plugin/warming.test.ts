@@ -57,7 +57,7 @@ const run = Effect.fnUntraced(function* (
 ) {
   const warms: number[] = []
   const events = yield* Queue.unbounded<
-    SessionEvent.Execution.Succeeded | SessionEvent.Compaction.Failed | SessionEvent.Deleted
+    SessionEvent.Execution.Succeeded | SessionEvent.Compaction.Failed | SessionEvent.Deleted | SessionEvent.Moved
   >()
   const hooks = new Map<string, (input: SessionContext) => Effect.Effect<void>>()
   yield* WarmingPlugin.Plugin.effect(
@@ -124,22 +124,28 @@ const run = Effect.fnUntraced(function* (
   const remove = emit(
     Queue.offer(events, { id: Event.ID.create(), created: 0, durable, type: "session.deleted", data: { sessionID } }),
   )
+  /** The session moving to `to`; the plugin instance's own Location is the test host's `/workspace`. */
+  const move = (to: string) =>
+    emit(
+      Queue.offer(events, {
+        id: Event.ID.create(),
+        created: 0,
+        durable,
+        type: "session.moved",
+        data: {
+          sessionID,
+          location: Location.Ref.make({ directory: AbsolutePath.make(to) }),
+          projectID: Project.ID.global,
+        },
+      }),
+    )
   /** One whole turn whose response ends right away. */
   const turn = send.pipe(Effect.andThen(end))
   const at = (minutes: number) => TestClock.setTime(minutes * 60_000).pipe(Effect.andThen(Effect.yieldNow))
-  return { warms, send, end, compact, compactionFailed, remove, turn, at }
+  return { warms, send, end, compact, compactionFailed, remove, move, turn, at }
 })
 
 describe("WarmingPlugin interval", () => {
-  it.effect("warms every 4 minutes when the model has no cache.ttl", () =>
-    Effect.gen(function* () {
-      const warming = yield* run(true)
-      yield* warming.turn
-      for (const minutes of [4, 8]) yield* warming.at(minutes)
-      expect(warming.warms).toEqual([4, 8])
-    }),
-  )
-
   it.effect("warms at 90% of the model's cache.ttl by default", () =>
     Effect.gen(function* () {
       const warming = yield* run(true, { ttl: "5m" })
@@ -158,9 +164,20 @@ describe("WarmingPlugin interval", () => {
     }),
   )
 
-  it.effect("keeps an explicit interval", () =>
+  for (const ttl of ["20m", "21m"] as const) {
+    it.effect(`skips auto warming when a ${ttl} cache covers the 20-minute window`, () =>
+      Effect.gen(function* () {
+        const warming = yield* run({ duration: "20 minutes" }, { ttl })
+        yield* warming.turn
+        for (const minutes of [18, 18.9, 20]) yield* warming.at(minutes)
+        expect(warming.warms).toEqual([])
+      }),
+    )
+  }
+
+  it.effect("keeps an explicit interval even when the cache outlives the window", () =>
     Effect.gen(function* () {
-      const warming = yield* run({ interval: "2 minutes" }, { ttl: "5m" })
+      const warming = yield* run({ interval: "2 minutes" }, { ttl: "1h" })
       yield* warming.turn
       for (const minutes of [2, 4]) yield* warming.at(minutes)
       expect(warming.warms).toEqual([2, 4])
@@ -307,6 +324,28 @@ describe("WarmingPlugin lifecycle", () => {
       yield* warming.remove
       for (const minutes of [8, 12]) yield* warming.at(minutes)
       expect(warming.warms).toEqual([4])
+    }),
+  )
+
+  it.effect("stops warming a session that moves to another location", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true)
+      yield* warming.turn
+      yield* warming.at(4)
+      yield* warming.move("/elsewhere")
+      for (const minutes of [8, 12]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4])
+    }),
+  )
+
+  it.effect("keeps warming a session that moves to this location", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true)
+      yield* warming.turn
+      yield* warming.at(4)
+      yield* warming.move("/workspace")
+      for (const minutes of [8, 12]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4, 8, 12])
     }),
   )
 

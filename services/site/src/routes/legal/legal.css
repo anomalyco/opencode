@@ -112,7 +112,7 @@
       color: var(--text-strong);
     }
 
-    /* Section titles follow the site: OpenTUI Mono, regular weight. h2 at the title size like the Press
+    /* Section titles follow the site: OpenMono, regular weight. h2 at the title size like the Press
        and Brand section titles, h3 at the mono size like Brand's subsections, h4 the same in the
        body colour. */
     h2,
@@ -609,7 +609,7 @@
   }
 
   /* "grouped": the group names are the page's only headings, set like every section title on the
-     site (OpenTUI Mono, regular) but smaller (13px, under the 15px document names) and lighter (--text-weak) so the document names under
+     site (OpenMono, regular) but smaller (13px, under the 15px document names) and lighter (--text-weak) so the document names under
      them read darkest, and without the title's faux-medium stroke. Clicking one still copies its
      address. */
   [data-slot="group"] {
@@ -670,6 +670,12 @@
   }
 }
 
+/* Every rule in an @media print block is a flat selector, never nested: Safari 18 (WebKit 20621)
+   drops nested rules under @media print when it prints, though they match in print emulation, and
+   the page printed in the screen layout, the text a few characters wide over a thousand pages. Its
+   media queries also measure the window, not the paper, so the desktop layout's rules apply on paper.
+   test/print-css.test.ts checks this. */
+
 /* Print and Save as PDF: only the document. The site's sidebars, menus, corner controls and the
    page's own buttons go; the text prints black on white at a book size, and each link prints its
    address after it. grey-ok: print, black on white whatever the theme */
@@ -678,100 +684,116 @@
     margin: 18mm 16mm;
   }
 
+  /* No screen-tall minimum: on paper 100vh is a page, which left Firefox a blank last page. */
   :is([data-page="legal-document"], [data-page="legal-hub"]) {
     color-scheme: light;
     background: #fff;
+    min-height: 0;
+  }
 
-    [data-component="sidebar"],
-    [data-component="aside"],
-    [data-component="site-footer"],
-    [data-component="topbar"],
-    [data-component="breadcrumb"],
-    [data-component="contents-menu"],
-    [data-component="legal-history"],
-    [data-component="legal-notice"],
-    [data-slot="legal-header"] [data-slot="actions"],
-    [data-component="legal-document"] [data-slot="heading-copied"],
-    [data-component="skip-link"],
-    &[data-site] > :not([data-slot="frame"]) {
-      display: none !important;
-    }
+  :is([data-page="legal-document"], [data-page="legal-hub"])
+    :is(
+      [data-component="sidebar"],
+      [data-component="aside"],
+      [data-component="site-footer"],
+      [data-component="topbar"],
+      [data-component="breadcrumb"],
+      [data-component="contents-menu"],
+      [data-component="legal-history"],
+      [data-component="legal-notice"],
+      [data-slot="legal-header"] [data-slot="actions"],
+      [data-component="legal-document"] [data-slot="heading-copied"],
+      [data-component="skip-link"],
+      [data-component="github-link"]
+    ),
+  :is([data-page="legal-document"], [data-page="legal-hub"])[data-site] > :not([data-slot="frame"]) {
+    display: none !important;
+  }
 
-    [data-slot="frame"],
-    [data-component="content"] {
-      display: block !important;
-      margin: 0 !important;
-      padding: 0 !important;
-    }
+  :is([data-page="legal-document"], [data-page="legal-hub"]) :is([data-slot="frame"], [data-component="content"]) {
+    display: block !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
 
-    [data-slot="legal-header"],
-    [data-component="legal-body"],
-    [data-component="legal-document"] {
-      max-width: none;
-      padding-bottom: 0;
-    }
+  :is([data-page="legal-document"], [data-page="legal-hub"])
+    :is([data-slot="legal-header"], [data-component="legal-body"], [data-component="legal-document"]) {
+    max-width: none;
+    padding-bottom: 0;
+  }
 
-    [data-slot="legal-header"] {
-      margin-bottom: 8mm;
+  :is([data-page="legal-document"], [data-page="legal-hub"]) [data-slot="legal-header"] {
+    margin-bottom: 8mm;
+  }
 
-      h1 {
-        font-size: 22pt !important;
-      }
+  :is([data-page="legal-document"], [data-page="legal-hub"]) [data-slot="legal-header"] h1 {
+    font-size: 22pt !important;
+  }
 
-      p {
-        font-size: 11pt;
-      }
-    }
+  :is([data-page="legal-document"], [data-page="legal-hub"]) [data-slot="legal-header"] p {
+    font-size: 11pt;
+  }
 
-    [data-component="legal-summary"] {
-      break-inside: avoid;
-      background: none;
+  :is([data-page="legal-document"], [data-page="legal-hub"]) [data-component="legal-summary"] {
+    break-inside: avoid;
+    background: none;
+  }
 
-      /* A closed accordion summary still prints its points. */
-      &::details-content {
-        content-visibility: visible;
-        display: block;
-      }
-    }
+  /* A closed accordion summary still prints its points. On its own: browsers without
+     ::details-content drop the whole rule. */
+  :is([data-page="legal-document"], [data-page="legal-hub"]) [data-component="legal-summary"]::details-content {
+    content-visibility: visible;
+    display: block;
+  }
 
-    [data-component="legal-document"],
-    [data-component="legal-summary"],
-    [data-component="legal-list"] {
-      font-size: 10.5pt;
-      line-height: 1.45;
-      color: #000;
+  :is([data-page="legal-document"], [data-page="legal-hub"])
+    :is([data-component="legal-document"], [data-component="legal-summary"], [data-component="legal-list"]) {
+    font-size: 10.5pt;
+    line-height: 1.45;
+    color: #000;
+  }
 
-      a {
-        color: #000;
-      }
+  :is([data-page="legal-document"], [data-page="legal-hub"])
+    :is([data-component="legal-document"], [data-component="legal-summary"], [data-component="legal-list"])
+    a {
+    color: #000;
+  }
 
-      a[data-print-href]::after {
-        content: " (" attr(data-print-href) ")";
-        font-size: 0.85em;
-        color: #444;
-        overflow-wrap: anywhere;
-      }
+  :is([data-page="legal-document"], [data-page="legal-hub"])
+    :is([data-component="legal-document"], [data-component="legal-summary"], [data-component="legal-list"])
+    a[data-print-href]::after {
+    content: " (" attr(data-print-href) ")";
+    font-size: 0.85em;
+    color: #444;
+    overflow-wrap: anywhere;
+  }
 
-      :is(h2, h3, h4) {
-        break-after: avoid;
-        color: #000;
-      }
+  :is([data-page="legal-document"], [data-page="legal-hub"])
+    :is([data-component="legal-document"], [data-component="legal-summary"], [data-component="legal-list"])
+    :is(h2, h3, h4) {
+    break-after: avoid;
+    color: #000;
+  }
 
-      :is(p, li) {
-        orphans: 3;
-        widows: 3;
-      }
+  :is([data-page="legal-document"], [data-page="legal-hub"])
+    :is([data-component="legal-document"], [data-component="legal-summary"], [data-component="legal-list"])
+    :is(p, li) {
+    orphans: 3;
+    widows: 3;
+  }
 
-      tr {
-        break-inside: avoid;
-      }
+  :is([data-page="legal-document"], [data-page="legal-hub"])
+    :is([data-component="legal-document"], [data-component="legal-summary"], [data-component="legal-list"])
+    tr {
+    break-inside: avoid;
+  }
 
-      /* The dash bullets are drawn backgrounds, which browsers leave out of print by default. */
-      li::before {
-        print-color-adjust: exact;
-        -webkit-print-color-adjust: exact;
-      }
-    }
+  /* The dash bullets are drawn backgrounds, which browsers leave out of print by default. */
+  :is([data-page="legal-document"], [data-page="legal-hub"])
+    :is([data-component="legal-document"], [data-component="legal-summary"], [data-component="legal-list"])
+    li::before {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
   }
   /* grey-ok-end */
 }
@@ -1237,19 +1259,22 @@
       transition: none;
     }
   }
+}
 
-  /* Print shows the document, whichever view is on screen. */
-  @media print {
-    [data-slot="view-tabs"],
-    [data-slot="segmented"],
-    [data-slot="history-view"],
-    [data-component="legal-drawer"],
-    [data-slot="history-inline"] {
-      display: none !important;
-    }
+/* Print shows the document, whichever view is on screen. Flat, like the print rules above. */
+@media print {
+  [data-page="legal-document"]
+    :is(
+      [data-slot="view-tabs"],
+      [data-slot="segmented"],
+      [data-slot="history-view"],
+      [data-component="legal-drawer"],
+      [data-slot="history-inline"]
+    ) {
+    display: none !important;
+  }
 
-    [data-component="legal-body"][hidden] {
-      display: flex !important;
-    }
+  [data-page="legal-document"] [data-component="legal-body"][hidden] {
+    display: flex !important;
   }
 }

@@ -31,6 +31,7 @@ import { Reference } from "./reference.js"
 import { ServerEvent } from "./server-event.js"
 import { Shell } from "./shell.js"
 import { Skill } from "./skill.js"
+import { SessionAsset } from "./session-asset.js"
 import { SessionEvent } from "./session-event.js"
 import { SessionStatusEvent } from "./session-status-event.js"
 import { TuiEvent } from "./tui-event.js"
@@ -38,6 +39,7 @@ import { VcsEvent } from "./vcs-event.js"
 import { WorkspaceEvent } from "./workspace-event.js"
 import { WorktreeEvent } from "./worktree-event.js"
 import { WebSearch } from "./websearch.js"
+import { Push } from "./push.js"
 
 const coreDefinitions = Event.inventory(...SessionEvent.Definitions)
 
@@ -68,7 +70,9 @@ const featureDefinitions = Event.inventory(
   ...Job.Event.Definitions,
   ...Form.Event.Definitions,
   ...WebSearch.Event.Definitions,
+  ...Push.Event.Definitions,
   ...Artifact.Event.Definitions,
+  ...SessionAsset.Event.Definitions,
 )
 
 export const ServerDefinitions = Event.inventory(

@@ -20,8 +20,9 @@ while the question was open, nothing is saved and the new build is asked about.
 
 A TypeScript plugin waits when the JS host runs it (Bun found, P7 and P8): the loader's one decision point holds it
 back before anything of it reaches the JS host, which does not start for it. Its toast and question say "This project
-wants to run TypeScript code in opencode's JS host" and show the module directory. A Luau plugin's say "This project
-wants to run a Luau plugin inside opencode" and show the plugin directory. The artifact is the real path of the
+wants to run TypeScript code in opencode's JS host" and show the module directory. A script plugin's say "This
+project wants to run a script plugin inside opencode" and show the plugin directory. An approval is one carrier's:
+the stored hash starts `script:`, so approving a directory as a script plugin does not approve it as TypeScript. The artifact is the real path of the
 directory and a hash of what it holds: each file's path and bytes, hidden ones and those in `node_modules` included,
 links followed as Bun follows them. A save that changes nothing keeps the approval; a changed file, a moved one or a
 reinstalled dependency asks again and stops the running plugin (its cleanup runs). What runs is a copy of exactly the
@@ -37,13 +38,13 @@ artifact, and a package for one keyed by its files and its install's lockfile (`
 
 The shared fixture `parity/machines/plugins.json`, machine `project`, has this deviation's two `xfail` rows: TS shows
 the plugin at once (`A/yes/on/-`), where opencode-native lists it pending as the client starts and declined once the
-user declines it. The Rust tests check the TypeScript and Luau plugins' rows
+user declines it. The Rust tests check the TypeScript and script plugins' rows
 (`plugin_pipe::a_project_typescript_plugin_waits_for_approval`, `the_manager_asks_before_a_project_typescript_plugin_runs`,
-and the Luau loader's tests).
+and the loader's tests of script plugins).
 
 ## Reason
 
-A Luau plugin runs inside the client, on the UI thread, with the
+A script plugin runs inside the client, on the UI thread, with the
 user's permissions, and a TypeScript plugin on the JS host runs with them too, so a repository the user clones must not
 run code in it unasked. An approval by path alone would cover different code after the next `git pull`, so it names
 the files' bytes too. A project cannot write `cli.json` or the global directory, so those stay as in TS.

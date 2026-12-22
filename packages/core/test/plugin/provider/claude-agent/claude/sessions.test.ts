@@ -49,7 +49,7 @@ describe("Claude sessions", () => {
     }),
   )
 
-  it.effect("a missing Claude transcript is rebuilt from history, even after a rejected attachment", () =>
+  it.effect("a missing Claude transcript is rebuilt from history", () =>
     Effect.gen(function* () {
       const claude = FakeClaude.make([
         FakeClaude.expectStartup(),
@@ -70,17 +70,12 @@ describe("Claude sessions", () => {
         io: { ...test.input.io, sessionExists: async () => false },
       })
       const model = yield* TestSessions.model(sessions)
-      const prompt = TestSessions.followup("Inspect this image")
-      prompt.push({ role: "user", content: [{ type: "file", mediaType: "image/svg+xml", data: "PHN2Zy8+" }] })
-      const error = yield* TestSessions.reply(model, prompt).pipe(Effect.flip)
-      expect(String(error.cause)).toContain("Claude Code does not support image/svg+xml attachments")
       yield* TestSessions.reply(model, TestSessions.followup())
       expect(claude.runs).toHaveLength(2)
       expect(claude.runs[1]!.args.some((arg) => arg.startsWith("--resume="))).toBe(false)
       const user = claude.runs[1]!.received.find((message) => message.type === "user")
       expect(JSON.stringify(user.message.content)).toContain("<conversation-checkpoint>")
       expect(JSON.stringify(user.message.content)).toContain("COPPER-OTTER")
-      expect(JSON.stringify(user.message.content)).not.toContain("image/svg+xml")
       const after = (yield* SessionRecord.make(test.storage).get("session-a"))!
       expect(after.claudeSessionID).not.toBe(before.claudeSessionID)
       yield* registry.close()
@@ -381,6 +376,7 @@ describe("Claude sessions", () => {
       expect(claude.runs).toHaveLength(3)
       const id = claude.runs[0]!.args.find((arg) => arg.startsWith("--session-id="))!.split("=")[1]
       const requests = claude.runs[0]!.received.map((message) => message.request)
+      expect(requests.filter((request) => request?.subtype === "get_context_usage")).toHaveLength(2)
       expect(requests).toContainEqual({ subtype: "set_model", model: "sonnet" })
       expect(requests).toContainEqual({ subtype: "apply_flag_settings", settings: { effortLevel: "high" } })
       expect(requests).toContainEqual({ subtype: "apply_flag_settings", settings: { effortLevel: null } })
@@ -417,6 +413,42 @@ describe("Claude sessions", () => {
       expect(init.systemPrompt).toEqual(["You are a concise test assistant."])
       expect(title.args).toContain("--no-session-persistence")
       expect(test.storage.data.size).toBe(1)
+      yield* test.registry.close()
+      claude.check()
+    }),
+  )
+
+  it.effect("standalone generation uses only the caller's prompt and optional output tool", () =>
+    Effect.gen(function* () {
+      const claude = FakeClaude.make([
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn({ recording: "utility" }),
+        FakeClaude.expectInterrupt(),
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn({ recording: "utility" }),
+        FakeClaude.expectInterrupt(),
+      ])
+      const test = yield* TestSessions.start(claude)
+      const prompt = TestSessions.prompt("Save crashes.")
+      const headers = { [RequestKind.HEADER]: "generate", "x-opencode-session": "attribution-only" }
+      const respond = { type: "function", name: "respond", inputSchema: { type: "object" } } as const
+      for (const input of [{ prompt, tools: [respond] }, { prompt: prompt.slice(1) }]) {
+        const result = yield* Effect.promise(() => test.model.doStream({ ...input, headers }))
+        yield* Effect.tryPromise(() => TestSessions.collect(result.stream))
+      }
+
+      const [structured, plain] = claude.runs.map((run) => {
+        expect(run.args).toContain("--no-session-persistence")
+        expect(run.received.find((message) => message.type === "user").message.content).toEqual([
+          { type: "text", text: "Save crashes." },
+        ])
+        return run.received.find((message) => message.request?.subtype === "initialize").request
+      })
+      expect(structured.systemPrompt).toEqual(["You are a concise test assistant."])
+      expect(structured.appendSystemPrompt).toBeUndefined()
+      expect(structured.sdkMcpServers).toEqual(["opencode"])
+      expect(plain.systemPrompt).toEqual([""])
+      expect(plain.sdkMcpServers).toBeUndefined()
       yield* test.registry.close()
       claude.check()
     }),

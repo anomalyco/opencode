@@ -7,9 +7,11 @@ use opencode_api::js::number_to_string;
 use opencode_local::cli_config::{CliConfig, Info, Permissions, Resolved, merge};
 use opencode_local::serial::Serial;
 use opencode_local::watch::Watch;
-use opencode_ui::select::{Choice, Detail, select};
-use opencode_ui::theme::ModeSetting;
+use opencode_tui_ui::select::{Choice, Detail, select};
+use opencode_tui_ui::theme::ModeSetting;
 use serde_json::Map;
+
+use super::scroll_config;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Lit {
@@ -48,6 +50,8 @@ pub struct Setting {
     pub labels: &'static [&'static str],
     pub range: Option<Range>,
     pub keywords: &'static [&'static str],
+    /// The default under the `rich_media` flag, when it differs.
+    pub rich_media_default: Option<Lit>,
 }
 
 impl Setting {
@@ -74,7 +78,22 @@ const fn choice(
     labels: &'static [&'static str],
     keywords: &'static [&'static str],
 ) -> Setting {
-    Setting { title, category, path, description, default, values, labels, range: None, keywords }
+    Setting {
+        title,
+        category,
+        path,
+        description,
+        default,
+        values,
+        labels,
+        range: None,
+        keywords,
+        rich_media_default: None,
+    }
+}
+
+const fn rich_media_default(setting: Setting, default: Lit) -> Setting {
+    Setting { rich_media_default: Some(default), ..setting }
 }
 
 const fn toggle(
@@ -107,6 +126,7 @@ const fn number(
         labels: &[],
         range: Some(range),
         keywords,
+        rich_media_default: None,
     }
 }
 
@@ -212,13 +232,16 @@ pub const SETTINGS: &[Setting] = &[
         &[],
         &["detail", "activity", "summary", "transcript"],
     ),
-    toggle(
-        "Transcript images",
-        "Session",
-        &["session", "image_preview"],
-        "Whether images are shown in the chat",
-        false,
-        &["attachments", "images", "tool output"],
+    rich_media_default(
+        toggle(
+            "Transcript images",
+            "Session",
+            &["session", "image_preview"],
+            "Whether images are shown in the chat",
+            false,
+            &["attachments", "images", "tool output"],
+        ),
+        Lit::Bool(true),
     ),
     toggle(
         "TPS",
@@ -227,6 +250,14 @@ pub const SETTINGS: &[Setting] = &[
         "Whether tokens per second are shown for responses",
         true,
         &["tokens per second", "throughput"],
+    ),
+    toggle(
+        "Session cost",
+        "Session",
+        &["session", "footer_cost"],
+        "Whether the session's cost is shown in the footer",
+        false,
+        &["spend", "cost", "price", "footer", "money"],
     ),
     choice(
         "New session location",
@@ -360,13 +391,24 @@ pub const SETTINGS: &[Setting] = &[
         &[],
         &["paste summary", "clipboard", "pasted content"],
     ),
+    rich_media_default(
+        toggle(
+            "Image previews",
+            "Input",
+            &["prompt", "image_preview"],
+            "Whether attached images are previewed in the prompt",
+            false,
+            &["attachments", "clipboard", "images", "prompt"],
+        ),
+        Lit::Bool(true),
+    ),
     toggle(
-        "Image previews",
+        "Shortcut hints",
         "Input",
-        &["prompt", "image_preview"],
-        "Whether attached images are previewed in the prompt",
-        false,
-        &["attachments", "clipboard", "images", "prompt"],
+        &["prompt", "hints"],
+        "Whether agent and command shortcuts are shown under the prompt",
+        true,
+        &["footer hints", "keybind hints", "tab agents", "ctrl+p commands", "prompt"],
     ),
     number(
         "Leader timeout",
@@ -429,10 +471,26 @@ pub const SETTINGS: &[Setting] = &[
         "Terminal",
         &["terminal", "copy"],
         "Whether selecting text copies it",
-        if cfg!(windows) { S("manual") } else { S("select") },
-        &[S("manual"), S("select")],
+        if cfg!(windows) {
+            S("manual")
+        } else if cfg!(target_os = "linux") {
+            S("both")
+        } else {
+            S("select")
+        },
+        &[S("manual"), S("select"), S("primary"), S("both")],
         &[],
-        &["selection", "clipboard"],
+        &["selection", "clipboard", "primary selection", "middle click"],
+    ),
+    choice(
+        "Spinner",
+        "Terminal",
+        &["terminal", "spinner"],
+        "Spinner style: graphic 3×3 where supported, or braille",
+        S("auto"),
+        &[S("auto"), S("braille")],
+        &[],
+        &["braille", "indicator", "kitty", "graphics", "dots"],
     ),
     toggle(
         "Developer tools",
@@ -612,15 +670,17 @@ fn apply(tui: &Tui, info: Info) {
     if changed {
         tui.theme_changed();
     }
-    opencode_ui::motion::set_running(&tui.app, opencode_ui::motion::enabled(info.animations));
+    opencode_tui_ui::motion::set_running(&tui.app, opencode_tui_ui::motion::enabled(info.animations));
+    crate::frame::ring::sync_spinner(tui, &before.info);
+    tui.dialogs.set_scroll(scroll_config(&info));
     let leader = tui.settings.config().leader_timeout;
     tui.keymap.set_leader_timeout(leader);
     let keybinds = tui.settings.config().keybinds();
     if keybinds != before.keybinds() {
-        tui.keymap.set_keybinds(opencode_ui::keymap::Keybinds::resolve(&keybinds, !cfg!(windows)).unwrap_or_else(
+        tui.keymap.set_keybinds(opencode_tui_ui::keymap::Keybinds::resolve(&keybinds, !cfg!(windows)).unwrap_or_else(
             |error| {
                 log::warn!("invalid keybinds config: {error}");
-                opencode_ui::keymap::Keybinds::defaults()
+                opencode_tui_ui::keymap::Keybinds::defaults()
             },
         ));
     }
@@ -644,7 +704,7 @@ pub fn value(tui: &Tui, setting: &Setting) -> Value {
         setting.path.iter().try_fold(&config, |node, key| node.get(*key)).filter(|value| !value.is_null()).cloned();
     match current {
         Some(value) => value,
-        None => setting.default.value(),
+        None => setting.rich_media_default.filter(|_| tui.rich_media()).unwrap_or(setting.default).value(),
     }
 }
 
@@ -786,7 +846,11 @@ pub fn show(tui: &Tui, current: Option<&str>) {
 }
 
 /// Calls `refresh` after each config change while the dialog of `cx` is open.
-pub(crate) fn refresh_on_change(tui: &Tui, cx: Weak<opencode_ui::dialog::DialogCx>, refresh: impl Fn(&Tui) + 'static) {
+pub(crate) fn refresh_on_change(
+    tui: &Tui,
+    cx: Weak<opencode_tui_ui::dialog::DialogCx>,
+    refresh: impl Fn(&Tui) + 'static,
+) {
     if let Some(cx) = cx.upgrade() {
         cx.on_close(tui.settings.subscribe(refresh));
     }
@@ -837,7 +901,7 @@ fn install_reload(tui: &Rc<Tui>) {
     let watch = config.clone().watch(move || {
         let (config, proxy) = (config.clone(), proxy.clone());
         serial.run(move || {
-            if let Ok(info) = config.get() {
+            if let Ok(info) = config.reload() {
                 deliver(&proxy, Loaded::Reloaded(info));
             }
         });

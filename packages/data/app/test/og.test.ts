@@ -6,10 +6,8 @@ import { buildOgWorker } from "../script/build-og-worker"
 import { parsePath } from "../src/lib/data-path"
 import type { OgCard } from "../src/og/card"
 
-// The catalog module behind the card builders defines a router query at import time, which throws outside a Solid
-// server runtime.
-mock.module("@solidjs/router", () => ({ query: (fn: unknown) => fn }))
-const { labOgCard, modelOgCard, ogImageAlt, ogImageUrl, ogVersion } = await import("../src/og/card-data")
+const { compareOgCard, labOgCard, modelOgCard, ogImageAlt, ogImageUrl, ogVersion } = await import("../src/og/card-data")
+const { barShare } = await import("../src/og/card")
 
 // The real in-process renderer, counted, and an in-memory stand-in for the Worker's edge cache, which local runs lack.
 // `#resource` resolves to this same module, so take the real functions before replacing it.
@@ -70,9 +68,24 @@ describe("og.png paths", () => {
     })
   })
 
+  test("comparison pages have an og image path, by family or by model", () => {
+    expect(parsePath("/data/compare/claude-opus/claude-sonnet/og.png")).toEqual({
+      target: { kind: "compare", params: ["claude-opus", "claude-sonnet"] },
+      extension: "/og.png",
+      format: "og",
+    })
+    expect(parsePath("/data/compare/anthropic/claude-opus-5-5/anthropic/claude-sonnet-4-6/og.png")).toEqual({
+      target: { kind: "compare", params: ["anthropic", "claude-opus-5-5", "anthropic", "claude-sonnet-4-6"] },
+      extension: "/og.png",
+      format: "og",
+    })
+  })
+
   test("other pages and assets have none", () => {
     expect(parsePath("/data/og.png")).toBeUndefined()
-    expect(parsePath("/data/compare/a/b/og.png")).toBeUndefined()
+    expect(parsePath("/data/compare/og.png")).toBeUndefined()
+    expect(parsePath("/data/compare/a/og.png")).toBeUndefined()
+    expect(parsePath("/data/compare/a/b/c/og.png")).toBeUndefined()
     expect(parsePath("/data/banner.png/og.png")).toBeUndefined()
     expect(parsePath("/data/thinkingmachines/inkling-2-small/extra/og.png")).toBeUndefined()
   })
@@ -146,6 +159,97 @@ describe("cards", () => {
   })
 })
 
+const nemotron = {
+  entry: { name: "Nemotron 3.5 Lightning 30B A3B", lab: "nvidia", cost: { input: 0.1, output: 0.4 } },
+  stats: { ...inkling.stats, model: "nemotron-3-5-lightning", provider: "nvidia", rank: 4, totals: { tokens: 2e12 } },
+}
+const comparison = {
+  path: "/data/compare/thinkingmachines/inkling-2-small/nvidia/nemotron-3-5-lightning",
+  catalog: { labs },
+  models: [{ entry: { ...inkling.catalog.entry, cost: { input: 2, output: 8 } }, stats: inkling.stats }, nemotron],
+}
+
+describe("comparison cards", () => {
+  test("show both models in the page's order, with rank, tokens and prices", () => {
+    const card = compareOgCard(comparison)
+    expect(card).toEqual({
+      kind: "compare",
+      path: comparison.path,
+      models: [
+        {
+          name: "Inkling 2 Small",
+          rank: 20,
+          tokens: 357_956_989_789,
+          input: 2,
+          output: 8,
+        },
+        {
+          name: "Nemotron 3.5 Lightning 30B A3B",
+          rank: 4,
+          tokens: 2e12,
+          input: 0.1,
+          output: 0.4,
+        },
+      ],
+      updatedAt,
+    })
+    expect(card && ogImageAlt(card)).toBe(
+      "Inkling 2 Small (#20 last week, 358B tokens in the last 2 months, $2.00 input and $8.00 output per 1M tokens) vs " +
+        "Nemotron 3.5 Lightning 30B A3B (#4 last week, 2T tokens in the last 2 months, $0.10 input and $0.40 output per 1M tokens) on OpenCode Data.",
+    )
+    expect(card && ogImageUrl(card)).toBe(`https://opencode.ai${comparison.path}/og.png?v=${ogVersion(card!)}`)
+  })
+
+  test("a model without usage or a price keeps only its name", () => {
+    const card = compareOgCard({ ...comparison, models: [{ entry: inkling.catalog.entry, stats: null }, nemotron] })
+    expect(card?.kind === "compare" && card.models[0]).toEqual({
+      name: "Inkling 2 Small",
+      rank: null,
+      tokens: 0,
+      input: null,
+      output: null,
+    })
+    expect(card && ogImageAlt(card)).toStartWith("Inkling 2 Small vs Nemotron")
+  })
+
+  test("only the first two models of a longer comparison show", () => {
+    const card = compareOgCard({ ...comparison, models: [...comparison.models, nemotron] })
+    expect(card?.kind === "compare" && card.models.length).toBe(2)
+  })
+
+  test("a comparison with an unknown model has no card", () => {
+    expect(
+      compareOgCard({ ...comparison, models: [comparison.models[0], { entry: null, stats: null }] }),
+    ).toBeUndefined()
+    expect(compareOgCard({ ...comparison, models: [comparison.models[0]] })).toBeUndefined()
+  })
+
+  test("the version changes with any number the card shows", () => {
+    const card = compareOgCard(comparison)!
+    if (card.kind !== "compare") throw new Error("not a comparison")
+    const version = ogVersion(card)
+    const changed = (model: Partial<(typeof card.models)[0]>) =>
+      ogVersion({ ...card, models: [{ ...card.models[0], ...model }, card.models[1]] })
+    expect(changed({ rank: 19 })).not.toBe(version)
+    expect(changed({ input: 3 })).not.toBe(version)
+    expect(changed({ output: 9 })).not.toBe(version)
+    expect(changed({ tokens: 500_000_000_000 })).not.toBe(version)
+    expect(changed({ tokens: card.models[0].tokens + 1_000_000 })).toBe(version)
+    expect(ogVersion({ ...card, models: [card.models[1], card.models[0]] })).not.toBe(version)
+  })
+
+  test("a bar is its value's share of the better one, lower being better for rank and price", () => {
+    expect(barShare(4, 4, 20, "lower")).toBe(1)
+    expect(barShare(20, 4, 20, "lower")).toBe(0.2)
+    expect(barShare(2e12, 2e12, 5e11, "higher")).toBe(1)
+    expect(barShare(5e11, 2e12, 5e11, "higher")).toBe(0.25)
+    // A free model's $0 is the best price; the paid one gets the shortest bar.
+    expect(barShare(0, 0, 3, "lower")).toBe(1)
+    expect(barShare(3, 0, 3, "lower")).toBe(0)
+    expect(barShare(0, 0, 0, "higher")).toBe(0)
+  })
+})
+
 describe("image URL", () => {
   const card = modelOgCard(inkling)!
 
@@ -210,6 +314,24 @@ describe("og.png response", () => {
     expect([...cached.keys()]).toEqual([`${origin}${image}?v=${version}`])
   }, 30_000)
 
+  test("renders a comparison card", async () => {
+    const compare = compareOgCard(comparison)!
+    const response = await ogResponse({
+      origin,
+      path: `${compare.path}/og.png`,
+      version: ogVersion(compare),
+      head: false,
+      card: async () => compare,
+    })
+    expect(response.headers.get("Cache-Control")).toBe(
+      "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400",
+    )
+    const png = new Uint8Array(await response.arrayBuffer())
+    expect(new Uint8Array(png)).not.toEqual(await banner.bytes())
+    const view = new DataView(png.buffer)
+    expect([view.getUint32(16), view.getUint32(20)]).toEqual([1200, 630])
+  }, 30_000)
+
   test("when a card fails to render, the banner stands in and is cached for a minute", async () => {
     const lab = labOgCard(thinkingMachines)!
     failing.add(lab.path)
@@ -247,6 +369,22 @@ describe("og.png response", () => {
     }
     expect(cached.size).toBe(keys)
   })
+})
+
+describe("card text", () => {
+  // Satori draws a character no font file has as the same empty box. The Greek alpha and the arrow ⥈ are in the
+  // font's "rest" file, not the Latin one, so each must draw as itself: different from that box and from the other.
+  test("draws characters the Latin file lacks from the rest file", async () => {
+    const card = modelOgCard(inkling)!
+    const [alpha, arrow, missing] = await Promise.all(
+      ["\u03b1", "\u2948", "\ue000"].map(async (character) =>
+        Buffer.from(await resource.renderOgCard({ ...card, name: `Inkling ${character}` })).toString("base64"),
+      ),
+    )
+    expect(alpha).not.toBe(missing)
+    expect(arrow).not.toBe(missing)
+    expect(alpha).not.toBe(arrow)
+  }, 30_000)
 })
 
 describe("OG Worker build", () => {

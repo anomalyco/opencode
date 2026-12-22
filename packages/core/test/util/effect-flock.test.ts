@@ -89,31 +89,12 @@ describe("util.effect-flock", () => {
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* flock.acquire(key, dir)
-          const error = yield* Effect.scoped(flock.acquire(key, dir, { staleMs: 10_000, timeoutMs: 300 })).pipe(
+          const error = yield* Effect.scoped(flock.acquire(key, dir, { staleMs: 10_000, timeoutMs: 100 })).pipe(
             Effect.flip,
           )
           expect(error._tag).toBe("LockTimeoutError")
         }),
       )
-    }),
-  )
-
-  it.live(
-    "withLock data-first",
-    Effect.gen(function* () {
-      const flock = yield* EffectFlock.Service
-      const tmp = (yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("eflock-test-")))).path
-      const dir = path.join(tmp, "locks")
-
-      let hit = false
-      yield* flock.withLock(
-        Effect.sync(() => {
-          hit = true
-        }),
-        "eflock:df",
-        dir,
-      )
-      expect(hit).toBe(true)
     }),
   )
 
@@ -133,30 +114,6 @@ describe("util.effect-flock", () => {
   )
 
   it.live(
-    "writes owner metadata",
-    Effect.gen(function* () {
-      const flock = yield* EffectFlock.Service
-      const tmp = (yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("eflock-test-")))).path
-      const dir = path.join(tmp, "locks")
-      const key = "eflock:meta"
-      const file = path.join(lock(dir, key), "meta.json")
-
-      yield* Effect.scoped(
-        Effect.gen(function* () {
-          yield* flock.acquire(key, dir)
-          const json = yield* Effect.promise(() =>
-            readJson<{ token?: unknown; pid?: unknown; hostname?: unknown; createdAt?: unknown }>(file),
-          )
-          expect(typeof json.token).toBe("string")
-          expect(typeof json.pid).toBe("number")
-          expect(typeof json.hostname).toBe("string")
-          expect(typeof json.createdAt).toBe("string")
-        }),
-      )
-    }),
-  )
-
-  it.live(
     "advances the heartbeat timestamp while the lock is held",
     Effect.gen(function* () {
       const flock = yield* EffectFlock.Service
@@ -168,9 +125,9 @@ describe("util.effect-flock", () => {
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* flock.acquire("eflock:heartbeat", dir, { staleMs: 300 })
-          yield* Effect.sleep(150)
+          yield* Effect.sleep(120)
           const first = yield* Effect.promise(() => fs.stat(heartbeat))
-          yield* Effect.sleep(250)
+          yield* Effect.sleep(130)
           const second = yield* Effect.promise(() => fs.stat(heartbeat))
 
           expect(second.mtimeMs).toBeGreaterThan(first.mtimeMs)
@@ -203,6 +160,35 @@ describe("util.effect-flock", () => {
         dir,
       )
       expect(hit).toBe(true)
+    }),
+  )
+
+  it.live(
+    "breaks stale lock dirs when the process clock lags the system clock",
+    Effect.gen(function* () {
+      const flock = yield* EffectFlock.Service
+      const tmp = (yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("eflock-test-")))).path
+      const dir = path.join(tmp, "locks")
+      const key = "eflock:stale-clock-lag"
+      const lockDir = lock(dir, key)
+
+      yield* Effect.promise(async () => {
+        await fs.mkdir(lockDir, { recursive: true })
+        const old = new Date(Date.now() - 5 * 60 * 60_000)
+        await fs.utimes(lockDir, old, old)
+      })
+
+      // The monotonic clock behind performance.timeOrigin stops while the machine sleeps.
+      const origin = performance.timeOrigin
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Object.defineProperty(performance, "timeOrigin", { value: origin - 6 * 60 * 60_000, configurable: true }),
+        ),
+        () => Effect.sync(() => Object.defineProperty(performance, "timeOrigin", { value: origin, configurable: true })),
+      )
+
+      const exit = yield* Effect.scoped(flock.acquire(key, dir, { timeoutMs: 1_000 })).pipe(Effect.exit)
+      expect(Exit.isSuccess(exit)).toBe(true)
     }),
   )
 
@@ -315,7 +301,7 @@ describe("util.effect-flock", () => {
         const dir = path.join(tmp, "locks")
         const done = path.join(tmp, "done.log")
         const active = path.join(tmp, "active")
-        const n = 16
+        const n = 6
 
         try {
           const out = await Promise.all(

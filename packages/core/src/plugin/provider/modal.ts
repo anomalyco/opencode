@@ -31,7 +31,7 @@ export const ModalPlugin = define({
         const apiKey = credential?.type === "key" ? credential.key : process.env.MODAL_PROXY_TOKEN
         const provider = yield* providers.get(providerID)
         const baseURL = typeof provider?.settings?.baseURL === "string" ? provider.settings.baseURL : undefined
-        if (!apiKey || !baseURL) return { connection, value: {} }
+        if (!apiKey || !baseURL) return { connection, value: {}, poll: Boolean(apiKey) }
         const models = yield* cache
           .get({
             key: modelsKey(connection, apiKey, baseURL),
@@ -47,7 +47,7 @@ export const ModalPlugin = define({
             ),
           })
           .pipe(Effect.orElseSucceed(() => undefined))
-        return { connection, value: { baseURL, models, connection } }
+        return { connection, value: { baseURL, models, connection }, poll: true }
       }),
     })
 

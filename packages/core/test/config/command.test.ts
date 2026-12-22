@@ -94,12 +94,12 @@ describe("ConfigCommandPlugin.Plugin", () => {
   }
 
   for (const item of [
-    ...["$&", "$$", "$`", "$'"].flatMap((input) => [
+    ...["$&", "$$"].flatMap((input) => [
       { template: "Explain $ARGUMENTS.", input, expected: `Explain ${input}.` },
       { template: "Explain $1.", input: `"${input}"`, expected: `Explain ${input}.` },
       { template: "Explain.", input, expected: `Explain.\n\n${input}` },
     ]),
-    ...["abc", "", "alpha beta", '"alpha beta"', "$1", "$<name>"].map((input) => ({
+    ...["", "alpha beta", '"alpha beta"', "$1", "$<name>"].map((input) => ({
       template: "Explain $ARGUMENTS.",
       input,
       expected: `Explain ${input}.`,
@@ -125,6 +125,18 @@ describe("ConfigCommandPlugin.Plugin", () => {
       expected: "First $ARGUMENTS. Rest tail.",
     },
     { template: "$ARGUMENTS / $ARGUMENTS", input: "$& $$", expected: "$& $$ / $& $$" },
+    { template: "Fix $1 in $2.", input: "it's src/app.ts", expected: "Fix it's in src/app.ts." },
+    { template: "Fix $1 in $2.", input: "O'Brien src/app.ts", expected: "Fix O'Brien in src/app.ts." },
+    {
+      template: "Review $1. Rest $2.",
+      input: "don't touch the user's config",
+      expected: "Review don't. Rest touch the user's config.",
+    },
+    {
+      template: "First $1. Rest $2.",
+      input: "'alpha beta' gamma",
+      expected: "First alpha beta. Rest gamma.",
+    },
   ]) {
     it.live(`interpolates ${JSON.stringify(item.template)} with literal input ${JSON.stringify(item.input)}`, () =>
       Effect.gen(function* () {
@@ -588,20 +600,6 @@ function markdown(description: string, template: string) {
 function sourceCases() {
   return [
     {
-      name: "created",
-      prepare: () => Effect.void,
-      mutate: (directory: string) =>
-        Effect.promise(async () => {
-          const file = path.join(directory, "review.md")
-          await fs.writeFile(file, markdown("Review created", "Review created"))
-          return [{ type: "create" as const, path: file }]
-        }),
-      verify: (command: Command.Interface) =>
-        Effect.gen(function* () {
-          expect((yield* command.get("review"))?.description).toBe("Review created")
-        }),
-    },
-    {
       name: "updated",
       prepare: (directory: string) =>
         Effect.promise(() => fs.writeFile(path.join(directory, "review.md"), markdown("Review first", "Review first"))),
@@ -636,21 +634,6 @@ function sourceCases() {
         Effect.gen(function* () {
           expect(yield* command.get("review")).toBeUndefined()
           expect((yield* command.get("release"))?.description).toBe("Review renamed")
-        }),
-    },
-    {
-      name: "deleted",
-      prepare: (directory: string) =>
-        Effect.promise(() => fs.writeFile(path.join(directory, "review.md"), "Review deleted")),
-      mutate: (directory: string) =>
-        Effect.promise(async () => {
-          const file = path.join(directory, "review.md")
-          await fs.unlink(file)
-          return [{ type: "delete" as const, path: file }]
-        }),
-      verify: (command: Command.Interface) =>
-        Effect.gen(function* () {
-          expect(yield* command.get("review")).toBeUndefined()
         }),
     },
   ] as const

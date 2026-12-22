@@ -4071,6 +4071,16 @@
         {
           "type": "object",
           "properties": {
+            "location": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LocationRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "type": {
               "const": "providers"
             }
@@ -5612,6 +5622,9 @@
               "type": "null"
             }
           ]
+        },
+        "fit_screen": {
+          "type": "boolean"
         }
       },
       "required": ["key", "title", "body"],
@@ -6860,6 +6873,16 @@
           "maximum": 18446744073709551615
         },
         "scripts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "images": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "videos": {
           "type": "integer",
           "minimum": 0,
           "maximum": 18446744073709551615

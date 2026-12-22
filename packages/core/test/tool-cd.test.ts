@@ -5,7 +5,8 @@ import { Effect, Layer } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { Environments } from "@opencode/core/environment/environments"
+import { Environments } from "@opencode/core/environments"
+import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { Environment, makeMemoryDriver } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
 import { Flag } from "@opencode/core/flag"
@@ -35,6 +36,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { noToolCalls } from "./lib/tool"
 
 const it = testEffect(Layer.empty)
 
@@ -44,6 +46,7 @@ const makeContext = (sessionID: SessionSchema.ID) => ({
   messageID: SessionMessage.ID.make("msg_cd"),
   id: ToolSchema.CallID.make("call_cd"),
   progress: () => Effect.void,
+  tool: noToolCalls,
 })
 
 const makeSandboxDriver = (calls: string[], memory = makeMemoryDriver()) =>
@@ -86,6 +89,7 @@ const buildLayer = (options: {
       Workspace.node,
     ]),
     [
+      WorkspaceConnector.node.replace(Workspace.connectorNode),
       Location.node.replace(
         Layer.succeed(
           Location.Service,
@@ -134,17 +138,7 @@ const buildLayer = (options: {
             ),
           ]
         : []),
-      WorkspaceDriver.node.replace(
-        Layer.succeed(
-          WorkspaceDriver.RegistryService,
-          WorkspaceDriver.RegistryService.of({
-            get: (provider) =>
-              provider === "fake"
-                ? Effect.succeed(options.driver)
-                : Effect.fail(new WorkspaceDriver.ProviderNotFound({ provider })),
-          }),
-        ),
-      ),
+      WorkspaceDriver.node.replace(WorkspaceDriver.registryNode({ fake: options.driver })),
     ],
   )
 
@@ -309,6 +303,7 @@ describe("CdTool", () => {
         const cd = yield* registerCd
         if (!cd) throw new Error("expected cd tool")
         const corrected = yield* execute(cd, { path: outside.path }, makeContext(sessionID)).pipe(Effect.flip)
+        expect(corrected.message).toBe("Stay inside this repo.")
         expect(toSessionError(corrected)).toEqual({
           type: "permission.rejected",
           message: "Stay inside this repo.",
@@ -344,6 +339,7 @@ describe("CdTool", () => {
       // On a sandboxed workspace Location, a sandbox path matching a host worktree path must still prompt.
       const sandboxAssertions: Permission.AssertInput[] = []
       const memory = makeMemoryDriver()
+      // A sandboxed Location resolves plain paths with its own path rules (POSIX for the memory driver), never host node:path.
       const sandboxWorktreePath = AbsolutePath.make("/outside-wt")
       yield* memory.overrides!.mkdir!(sandboxWorktreePath)
       const wrkID = Workspace.ID.make("wrk_wt_test")

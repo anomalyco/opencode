@@ -13,10 +13,7 @@ test("standalone server exits when its owner is killed", async () => {
     stdout: "pipe",
     stderr: "pipe",
   })
-  const line = await Promise.race([
-    readLine(owner.stdout, "STANDALONE_READY "),
-    Bun.sleep(10_000).then(() => undefined),
-  ])
+  const line = await readLine(owner.stdout, "STANDALONE_READY ")
   const [, rawPID, url, status] = line?.split(" ") ?? []
   const pid = Number(rawPID)
 
@@ -56,11 +53,11 @@ async function readLine(stream: ReadableStream<Uint8Array>, prefix: string) {
   return (chunks.join("") + decoder.decode()).split("\n").find((line) => line.startsWith(prefix))
 }
 
-async function waitForExit(pid: number, attempts = 100): Promise<boolean> {
-  if (!running(pid)) return true
-  if (attempts === 0) return false
-  await Bun.sleep(50)
-  return waitForExit(pid, attempts - 1)
+// The server is the owner's child, not this process's, so there is no exit event to await: check again after each
+// event-loop turn. A server that never exits hangs until the test timeout.
+async function waitForExit(pid: number) {
+  while (running(pid)) await new Promise((resolve) => setImmediate(resolve))
+  return true
 }
 
 function running(pid: number) {

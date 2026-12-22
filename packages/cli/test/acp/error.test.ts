@@ -23,7 +23,7 @@ describe("acp error boundary over the wire", () => {
     [
       "drops its connection",
       (acp) => acp.server.dropEvents(),
-      ["ACP catalog event stream failed", "ACP selection event stream failed"],
+      ["ACP catalog event stream failed", "ACP goal event stream failed", "ACP selection event stream failed"],
     ],
   ])(
     "reports an unavailable server when the event stream %s mid-turn and once the server stops",

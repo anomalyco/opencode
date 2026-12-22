@@ -263,7 +263,7 @@ pub(super) fn definitions() -> Vec<(&'static str, Value)> {
                 Models { } { location: nullable(reference("LocationRef")) },
                 Model { } { },
                 Limits { } { },
-                Providers { } { },
+                Providers { } { location: nullable(reference("LocationRef")) },
                 Info { } { },
                 McpServers { } { location: nullable(reference("LocationRef")) },
                 Integrations { } { location: nullable(reference("LocationRef")) },
@@ -424,7 +424,7 @@ pub(super) fn definitions() -> Vec<(&'static str, Value)> {
             } {
                 size: reference("PanelSize"), subtitle: nullable(string()), actions: array(reference("PanelAction")),
                 binds: array(reference("PanelBind")), bleed: boolean(), centered: boolean(), bare: boolean(),
-                close: nullable(string()), height: nullable(uint16()),
+                close: nullable(string()), height: nullable(uint16()), fit_screen: boolean(),
             }),
         ),
         ("PanelSize", unit!(PanelSize { Medium, Large, XLarge })),
@@ -671,7 +671,7 @@ pub(super) fn definitions() -> Vec<(&'static str, Value)> {
             "Family",
             object!(Family, "A session's family: its subagent sessions.", {
                 members: array(reference("Member")), cost: number(),
-            } { shells: uint64(), scripts: uint64() }),
+            } { shells: uint64(), scripts: uint64(), images: uint64(), videos: uint64() }),
         ),
         (
             "Member",

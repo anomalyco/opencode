@@ -1,0 +1,203 @@
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("automations", symbol = "automations_inspector")]`) for
+//! `opencode-feature-automations`' selected-entry inspector (`detail`) and delete confirmation
+//! modal (`delete_dialog`). Server mutations (`source::mutate`) execute directly in the parent
+//! `automations` chunk.
+//!
+//! `opencode-feature-automations` has no `build.rs` check-cfg for `rune_wasm_split`, so its
+//! `inspector_bridge` compiles strictly under `target_arch = "wasm32"`. Unsplit `wasm32` builds
+//! install both `InspectorCoreOps` and live hooks synchronously via [`install_eager`] before
+//! Frame 0 (called from `split::init_eager`); split `wasm32` builds wire [`setup_waker`] once
+//! `automations` initializes, wait until `automations` is loaded, and drive on-demand loads
+//! through `HookSplitSpec` (`HookMode::Retryable`, `StaleToast::Once`), installing
+//! `InspectorCoreOps` and live hooks together from `automations` and requesting the
+//! `automations_inspector` entrypoint only when an entry is selected or the delete modal opens.
+
+// `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
+// `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
+#![deny(unsafe_code)]
+
+#[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+#[inline]
+pub(super) fn install_eager() {
+    use opencode_feature_automations::inspector_bridge;
+
+    inspector_bridge::install_core_ops(inspector_bridge::build_core_ops::<crate::App>());
+    inspector_bridge::install_for::<crate::App>();
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) use imp::{on_close, poll_if_requested, reset_if_needed, setup_waker};
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod imp {
+    use std::any::Any;
+
+    use opencode_feature_automations::inspector_bridge::{self, LoadState};
+    use opencode_kernel::Slot;
+    use rune::{Tx, WakeKey, Waker};
+
+    use super::super::edit_split::{
+        automations_visible, finish_cancel_wake, reset_unsettled_driver, touch_automations,
+    };
+    use crate::App;
+    use crate::surfaces::split::hook_driver::{
+        HookFuture, HookMode, HookSplitDriver, HookSplitLocal, HookSplitSpec, StaleToast,
+        reload_or_toast,
+    };
+
+    /// Unique even ASCII `WakeKey` (`b"aut_ins0"`, LSB `0`, disjoint from all other split keys).
+    const AUTOMATIONS_INSPECTOR_WAKE_KEY: WakeKey = WakeKey::new(0x6175_745f_696e_7330);
+    const SURFACE_NAME: &str = "automation details";
+
+    static DRIVER: Slot<HookSplitDriver> = Slot::new_untracked_mut();
+    thread_local! {
+        static LOCAL: HookSplitLocal = const { HookSplitLocal::new() };
+    }
+
+    static SPEC: HookSplitSpec = HookSplitSpec {
+        slot: &DRIVER,
+        local: &LOCAL,
+        wake_key: AUTOMATIONS_INSPECTOR_WAKE_KEY,
+        load: load_boxed,
+        poll_fn: drive_poll,
+        register_host: || {
+            inspector_bridge::register_host(
+                || SPEC.wake(),
+                |host| reload_or_toast(host, SURFACE_NAME),
+                cancel_delete_from_host,
+            );
+        },
+        has_request: inspector_bridge::has_request,
+        take_requests: inspector_bridge::take_requests,
+        set_loading: || inspector_bridge::set_state(LoadState::Loading),
+        set_failed: |stale| inspector_bridge::set_state(LoadState::Failed { stale }),
+        on_close_discard: Some(inspector_bridge::reset_on_close),
+        mode: HookMode::Retryable {
+            surface: SURFACE_NAME,
+            stale_toast: StaleToast::Once,
+            on_failed: Some(|s, tx, changed| {
+                if changed && inspector_bridge::has_demand() {
+                    touch_automations(s, tx);
+                }
+            }),
+            on_retry_pending: Some(|s, tx| {
+                if inspector_bridge::has_demand() {
+                    touch_automations(s, tx);
+                }
+            }),
+        },
+    };
+
+    fn cancel_delete_from_host(host: &mut dyn Any, tx: &mut Tx) {
+        if let Some(s) = host.downcast_mut::<App>() {
+            reset_if_needed(s, Some(tx));
+        }
+    }
+
+    #[inline(never)]
+    fn install_hooks(s: &mut App, tx: &mut Tx) {
+        if !inspector_bridge::has_core_ops() {
+            inspector_bridge::install_core_ops(inspector_bridge::build_core_ops::<App>());
+        }
+        inspector_bridge::install_for::<App>();
+        touch_automations(s, tx);
+    }
+
+    mod loader {
+        use super::install_hooks;
+        use crate::surfaces::split::hook_driver::HookModule;
+
+        #[rune::split("automations", symbol = "automations_inspector")]
+        pub(super) async fn load_automations_inspector_module() -> HookModule {
+            HookModule(install_hooks)
+        }
+    }
+
+    fn load_boxed() -> HookFuture {
+        Box::pin(loader::load_automations_inspector_module())
+    }
+
+    fn abort_pending(s: &mut App, tx: &mut Tx) {
+        on_close(s, Some(tx));
+        reset_unsettled_driver(s, &DRIVER, inspector_bridge::load_state());
+        tx.cancel_wake(AUTOMATIONS_INSPECTOR_WAKE_KEY);
+    }
+
+    fn drive_poll(s: &mut App, tx: &mut Tx) -> bool {
+        if inspector_bridge::is_ready() {
+            return false;
+        }
+        if inspector_bridge::take_driver_reset() {
+            reset_unsettled_driver(s, &DRIVER, inspector_bridge::load_state());
+        }
+        if !inspector_bridge::has_demand() || !automations_visible(s) {
+            let had = inspector_bridge::has_demand();
+            abort_pending(s, tx);
+            return had;
+        }
+        if !rune::split::is_chunk_loaded("automations") {
+            return false;
+        }
+        SPEC.poll(s, tx)
+    }
+
+    /// Wires the `App::deliverer()` waker once `automations` is loaded.
+    pub(in super::super) fn setup_waker(s: &mut App, waker: Waker) {
+        SPEC.setup_waker(s, waker);
+    }
+
+    /// Drives queued inspector loads and cancels unsettled loads once Automations is not visible.
+    pub(in super::super) fn poll_if_requested(s: &mut App, tx: &mut Tx) -> bool {
+        if !inspector_bridge::needs_poll() {
+            return false;
+        }
+        if !automations_visible(s) {
+            on_close(s, Some(tx));
+            return true;
+        }
+        if inspector_bridge::has_request() || inspector_bridge::needs_reset() {
+            return drive_poll(s, tx);
+        }
+        false
+    }
+
+    /// Disarms and resets an unsettled `HookSplitDriver` when demand drained (for example after
+    /// dismissing the delete dialog with no selected inspector entry).
+    pub(in super::super) fn reset_if_needed(s: &mut App, tx: Option<&mut Tx>) {
+        if inspector_bridge::is_ready() || !inspector_bridge::take_driver_reset() {
+            return;
+        }
+        reset_unsettled_driver(s, &DRIVER, inspector_bridge::load_state());
+        finish_cancel_wake(
+            s,
+            tx,
+            AUTOMATIONS_INSPECTOR_WAKE_KEY,
+            inspector_bridge::load_state,
+            false,
+            false,
+        );
+    }
+
+    /// Cancels pending inspector demand and resets an unsettled `HookSplitDriver` so the next open
+    /// starts with a fresh 15 s `SplitSlot` deadline (preserving `Ready` and stale-build state).
+    pub(in super::super) fn on_close(s: &mut App, tx: Option<&mut Tx>) {
+        if inspector_bridge::is_ready() {
+            return;
+        }
+        let had_pending = inspector_bridge::cancel_pending();
+        let needs_reset = inspector_bridge::take_driver_reset();
+        if needs_reset {
+            reset_unsettled_driver(s, &DRIVER, inspector_bridge::load_state());
+        }
+        if had_pending || needs_reset {
+            finish_cancel_wake(
+                s,
+                tx,
+                AUTOMATIONS_INSPECTOR_WAKE_KEY,
+                inspector_bridge::load_state,
+                had_pending,
+                false,
+            );
+        }
+    }
+}

@@ -501,36 +501,35 @@ $results = foreach ($source in (ConvertFrom-Json -InputObject ([Console]::In.Rea
   $tokens = $null
   $errors = $null
   $ast = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)
-  $nodes = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true))
-  $commands = @($nodes | ForEach-Object {
-    @{
-      name = $_.GetCommandName()
-      text = $_.Extent.Text
-      start = $_.Extent.StartOffset
-      end = $_.Extent.EndOffset
+  # One walk of the tree and plain loops: over 4,000 fixtures run here, and every extra scriptblock predicate or
+  # pipeline stage per fixture adds seconds on a loaded runner.
+  $commands = [System.Collections.Generic.List[object]]::new()
+  $unsafe = 0
+  $files = 0
+  $background = 0
+  foreach ($node in $ast.FindAll({ $true }, $true)) {
+    if ($node -is [System.Management.Automation.Language.CommandAst]) {
+      $name = $node.GetCommandName()
+      $commands.Add(@{ name = $name; text = $node.Extent.Text; start = $node.Extent.StartOffset; end = $node.Extent.EndOffset })
+      if ($name) {
+        if ($name -notin @('Invoke-ProbeA', 'Invoke-ProbeB', 'Invoke-ProbeC', 'Invoke-ProbeBlock', 'ForEach-Object')) { $unsafe++ }
+      } elseif ($node.CommandElements[0] -isnot [System.Management.Automation.Language.ScriptBlockExpressionAst]) { $unsafe++ }
+    } elseif ($node -is [System.Management.Automation.Language.FileRedirectionAst]) {
+      if ($node.Location.Extent.Text -ne '$null') { $files++ }
+    } elseif ($node -is [System.Management.Automation.Language.PipelineAst]) {
+      if ($node.Background) { $background++ }
     }
-  })
+  }
   $script:seen.Clear()
   $runtimeError = $null
-  $unsafe = @($nodes | Where-Object {
-    $name = $_.GetCommandName()
-    ($name -and $name -notin @('Invoke-ProbeA', 'Invoke-ProbeB', 'Invoke-ProbeC', 'Invoke-ProbeBlock', 'ForEach-Object')) -or
-    (!$name -and $_.CommandElements[0] -isnot [System.Management.Automation.Language.ScriptBlockExpressionAst])
-  })
-  $files = @($ast.FindAll({ param($node)
-    $node -is [System.Management.Automation.Language.FileRedirectionAst] -and $node.Location.Extent.Text -ne '$null'
-  }, $true))
-  $background = @($ast.FindAll({ param($node)
-    $node -is [System.Management.Automation.Language.PipelineAst] -and $node.Background
-  }, $true))
-  if ($errors.Count -eq 0 -and $unsafe.Count -eq 0 -and $files.Count -eq 0 -and $background.Count -eq 0) {
-    try { & ([scriptblock]::Create($source)) | Out-Null }
+  if ($errors.Count -eq 0 -and $unsafe -eq 0 -and $files -eq 0 -and $background -eq 0) {
+    try { $null = & ([scriptblock]::Create($source)) }
     catch { $runtimeError = $_.Exception.Message }
   }
   @{
     source = $source
-    commands = $commands
-    errors = @($errors | ForEach-Object { $_.ErrorId })
+    commands = $commands.ToArray()
+    errors = @(foreach ($parseError in $errors) { $parseError.ErrorId })
     executed = @($script:seen.ToArray())
     runtimeError = $runtimeError
   }

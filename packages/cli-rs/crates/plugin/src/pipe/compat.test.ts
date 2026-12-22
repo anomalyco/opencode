@@ -396,6 +396,19 @@ test("a layer's commands without an id keep their names when it mounts again", (
   expect(ran).toEqual(["back 2", "j 2", "j again 2"])
 })
 
+test("the client uses the server's status and body even when the message looks like a transport error", async () => {
+  const fake = host()
+  const ctx = plugin("t.errors", fake)
+  const get = () => ctx.client.session.get({ sessionID: "ses_missing" })
+  const body = { _tag: "SessionNotFoundError", sessionID: "ses_missing", message: "Transport: offline" }
+  fake.fetch = async () => ({ Err: body.message, status: 404, body })
+  await expect(get()).rejects.toMatchObject({ name: body._tag, ...body })
+  fake.fetch = async () => ({ Err: body.message })
+  await expect(get()).rejects.toMatchObject({ name: "ClientError", reason: "Transport" })
+  fake.fetch = async () => ({ Err: "UnexpectedStatus: 502: offline" })
+  await expect(get()).rejects.toMatchObject({ name: "ClientError", reason: "UnexpectedStatus", cause: { status: 502 } })
+})
+
 test("client.rpc calls a plugin's own server RPC and hears its events", async () => {
   const fake = host()
   const fetched: Json[] = []
@@ -426,6 +439,18 @@ test("client.rpc calls a plugin's own server RPC and hears its events", async ()
   ])
   expect(fetched[0].query).toEqual([["location[directory]", "/d"]])
   expect(typeof ctx.client.rpc.call).toBe("function")
+  // As fetch does: an aborted call never starts, and an abort mid-call rejects with the signal's reason.
+  const reason = new Error("stop")
+  const rejected = (call: Promise<unknown>) => call.then(() => undefined, (error: Json) => error.cause)
+  expect(await rejected(echo.say({}, { signal: AbortSignal.abort(reason) }))).toBe(reason)
+  expect(fetched.length).toBe(1)
+  let answer: (value: Json) => void = () => {}
+  fake.fetch = () => new Promise((resolve) => (answer = resolve))
+  const aborting = new AbortController()
+  const pending = rejected(echo.say({}, { signal: aborting.signal }))
+  aborting.abort(reason)
+  answer({ Ok: { output: {} } })
+  expect(await pending).toBe(reason)
   const heard: Json[] = []
   const off = echo.events.on("said", (event: Json) => heard.push(event.data))
   const events = echo.events.subscribe("said")[Symbol.asyncIterator]()

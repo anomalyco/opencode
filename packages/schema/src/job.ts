@@ -4,6 +4,7 @@ import { Schema } from "effect"
 import { ephemeral, inventory } from "./event.js"
 import { optional } from "./schema.js"
 import { SessionID } from "./session-id.js"
+import { ShellPersistent } from "./shell-persistent.js"
 
 export const Kind = Schema.Literals(["shell", "subagent", "image", "video", "codemode"]).annotate({
   identifier: "Job.Kind",
@@ -23,12 +24,35 @@ export const Time = Schema.Struct({
   }),
 }).annotate({ identifier: "Job.Time" })
 
+export interface Progress extends Schema.Schema.Type<typeof Progress> {}
+export const Progress = Schema.Struct({
+  progress: Schema.optionalKey(Schema.Finite).annotate({
+    description: "Completed units of work (0..1 fraction when total is omitted, or progress/total when total is set)",
+  }),
+  total: Schema.optionalKey(Schema.Finite).annotate({
+    description: "Total units of work, matching MCP progress notifications when known",
+  }),
+  message: Schema.optionalKey(Schema.String).annotate({
+    description: "Human-readable status label for the current step",
+  }),
+  phase: Schema.optionalKey(Schema.String).annotate({
+    description: "Coarse phase identifier such as rendering, refining, or finalizing",
+  }),
+  etaSeconds: Schema.optionalKey(Schema.Finite).annotate({
+    description: "Estimated seconds remaining until completion",
+  }),
+  previews: Schema.optionalKey(Schema.Array(Schema.String)).annotate({
+    description: "Preview URLs or URIs produced while the job is running",
+  }),
+}).annotate({ identifier: "Job.Progress" })
+
 const Base = {
   id: Schema.String,
   sessionID: SessionID,
   status: Status,
   title: optional(Schema.String),
   time: Time,
+  progress: Schema.optionalKey(Progress),
 }
 
 export interface Shell extends Schema.Schema.Type<typeof Shell> {}
@@ -37,6 +61,7 @@ export const Shell = Schema.Struct({
   ...Base,
   shellID: Schema.String,
   command: Schema.String,
+  ...ShellPersistent.fields,
 }).annotate({ identifier: "Job.Shell" })
 
 export interface Subagent extends Schema.Schema.Type<typeof Subagent> {}

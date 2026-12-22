@@ -4,6 +4,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use indexmap::IndexMap;
@@ -166,7 +167,21 @@ literals!(AttentionSoundName {
 literals!(DiffSource { Working = "working", Branch = "branch", Committed = "committed", Turn = "turn" });
 literals!(DiffWrap { Word = "word", None = "none" });
 literals!(DiffView { Auto = "auto", Split = "split", Unified = "unified" });
-literals!(TerminalCopy { Manual = "manual", Select = "select" });
+literals!(TerminalCopy { Manual = "manual", Select = "select", Primary = "primary", Both = "both" });
+
+impl TerminalCopy {
+    /// Platform default when `terminal.copy` is unset (`copyMode({})` in TypeScript).
+    pub const fn default_for_os() -> Self {
+        if cfg!(windows) {
+            Self::Manual
+        } else if cfg!(target_os = "linux") {
+            Self::Both
+        } else {
+            Self::Select
+        }
+    }
+}
+literals!(SpinnerStyle { Auto = "auto", Braille = "braille" });
 literals!(PromptPaste { Compact = "compact", Full = "full" });
 literals!(Sidebar { Auto = "auto", Hide = "hide" });
 literals!(SubmitScroll { Bottom = "bottom", Keep = "keep" });
@@ -211,8 +226,8 @@ section!(AttentionSounds {
 });
 section!(Attention { notifications: bool, sound: bool, volume: Volume, sound_pack: String, sounds: AttentionSounds });
 section!(Diffs { source: DiffSource, wrap: DiffWrap, tree: bool, single: bool, fullscreen: bool, view: DiffView });
-section!(Terminal { title: bool, copy: TerminalCopy });
-section!(Prompt { editor: bool, paste: PromptPaste, image_preview: bool });
+section!(Terminal { title: bool, copy: TerminalCopy, spinner: SpinnerStyle });
+section!(Prompt { editor: bool, paste: PromptPaste, image_preview: bool, hints: bool });
 section!(Session {
     sidebar: Sidebar,
     scrollbar: bool,
@@ -225,6 +240,7 @@ section!(Session {
     markdown: Markdown,
     new_location: NewLocation,
     permissions: Permissions,
+    footer_cost: bool,
 });
 section!(Tabs { mode: TabsMode, enabled: bool, scope: TabsScope, layout: TabsLayout, indicators: TabsIndicators });
 section!(Mini {
@@ -482,6 +498,8 @@ fn changes(before: Option<&Value>, after: Option<&Value>, path: &mut Vec<Segment
 pub enum Error {
     #[error(transparent)]
     Lock(#[from] lock::Error),
+    #[error("Failed to read CLI config: {0}")]
+    Read(io::Error),
     #[error("Failed to update CLI config: {0}")]
     Update(String),
 }
@@ -519,8 +537,20 @@ impl CliConfig {
         &self.file
     }
 
-    /// `get()`: migrates under the lock, then reads. Migration failures are logged and skipped.
+    /// `get()` at startup: a `cli.json` that cannot be read or decoded gives the overlay alone.
     pub fn get(&self) -> Result<Info, Error> {
+        match self.reload() {
+            Err(Error::Read(error)) => {
+                log::warn!("failed to read cli.json: {error}");
+                Ok(merge(std::slice::from_ref(&self.content)))
+            }
+            result => result,
+        }
+    }
+
+    /// `get()` in a running client: migrates under the lock, then reads. Migration failures are logged and skipped. A
+    /// `cli.json` that cannot be read or decoded, such as a partial save, is an error, so the caller keeps its config.
+    pub fn reload(&self) -> Result<Info, Error> {
         self.locked(|| {
             let migration = migrate::run(&self.file, &self.config, &self.state)
                 .inspect_err(|error| log::warn!("failed to migrate cli config: {error}"))
@@ -529,8 +559,8 @@ impl CliConfig {
             if let Some(cause) = migration.as_ref().and_then(|m| m.cause.as_ref()) {
                 log::warn!("failed to persist migrated cli config: {cause}");
             }
-            self.load(migration.map(|m| m.info))
-        })
+            self.load(migration.map(|m| m.info)).map_err(Error::Read)
+        })?
     }
 
     /// `update(draft => ...)` on the typed config. The file keeps its comments and formatting.
@@ -551,7 +581,8 @@ impl CliConfig {
             if let Some(cause) = migration.as_ref().and_then(|m| m.cause.as_ref()) {
                 return Err(Error::Update(cause.to_string()));
             }
-            let current = self.load(migration.map(|m| m.info)).to_value();
+            let current =
+                self.load(migration.map(|m| m.info)).map_err(|error| Error::Update(error.to_string()))?.to_value();
             let mut next = current.clone();
             change(&mut next);
             let mut edits = Vec::new();
@@ -559,8 +590,10 @@ impl CliConfig {
             if edits.is_empty() {
                 return Ok(Info::decode(&current).unwrap_or_default());
             }
-            let text = crate::read_text(&self.file)
-                .unwrap_or_else(|_| jsonc::stringify_pretty(&serde_json::json!({ "$schema": SCHEMA_URL })));
+            let text = self
+                .read()
+                .map_err(|error| Error::Update(error.to_string()))?
+                .unwrap_or_else(|| jsonc::stringify_pretty(&serde_json::json!({ "$schema": SCHEMA_URL })));
             let updated = edits.iter().try_fold(text, |text, (path, value)| {
                 jsonc::modify(&text, path, value.as_ref()).map_err(|error| Error::Update(error.to_string()))
             })?;
@@ -581,15 +614,47 @@ impl CliConfig {
         if let Err(error) = fs::create_dir_all(&self.config) {
             log::warn!("failed to create {}: {error}", self.config.display());
         }
-        crate::watch::watch(&self.config, |_| true, crate::watch::DEBOUNCE, on_change)
+        let on_change = Arc::new(Mutex::new(on_change));
+        let call = move || {
+            if let Ok(mut on_change) = on_change.lock() {
+                on_change();
+            }
+        };
+        let watch = crate::watch::watch(&self.config, |_| true, crate::watch::DEBOUNCE, call.clone())?;
+        // Editing a symlinked file's target changes nothing in the config directory, so also watch the target's.
+        let Some(target) = fs::symlink_metadata(&self.file)
+            .is_ok_and(|metadata| metadata.file_type().is_symlink())
+            .then(|| fs::canonicalize(&self.file).ok())
+            .flatten()
+            .filter(|target| target.parent() != fs::canonicalize(&self.config).ok().as_deref())
+        else {
+            return Some(watch);
+        };
+        let (Some(dir), Some(name)) = (target.parent(), target.file_name().map(|name| name.to_owned())) else {
+            return Some(watch);
+        };
+        Some(watch.with(crate::watch::watch(dir, move |file| file == name, crate::watch::DEBOUNCE, call)))
     }
 
-    fn load(&self, migration: Option<Value>) -> Info {
-        let base = migration.or_else(|| {
-            let text = crate::read_text(&self.file).ok()?;
-            decode_text(&text).map(|info| info.to_value())
-        });
-        merge(&[base, self.content.clone()])
+    fn load(&self, migration: Option<Value>) -> io::Result<Info> {
+        let base = match migration {
+            None => match self.read()? {
+                Some(text) => {
+                    Some(decode_text(&text).ok_or_else(|| io::Error::other("Invalid CLI config"))?.to_value())
+                }
+                None => None,
+            },
+            info => info,
+        };
+        Ok(merge(&[base, self.content.clone()]))
+    }
+
+    /// The file's text, or `None` without a file.
+    fn read(&self) -> io::Result<Option<String>> {
+        match crate::read_text(&self.file) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            result => result.map(Some),
+        }
     }
 
     fn locked<T>(&self, f: impl FnOnce() -> T) -> Result<T, Error> {
@@ -623,7 +688,8 @@ pub struct Resolved {
     pub permissions: Permissions,
     pub tps: bool,
     pub tabs: ResolvedTabs,
-    /// `HERDR_ENV=1` when resolved, so [`Resolved::with_info`] resolves a reload the same way.
+    /// Inside herdr (`HERDR_ENV=1`) or a Herdr.app pane (`HC_TERMINAL_ID`) when resolved, so
+    /// [`Resolved::with_info`] resolves a reload the same way.
     herdr: bool,
 }
 
@@ -658,7 +724,8 @@ impl Resolved {
             Some(true) => TabsMode::On,
             Some(false) => TabsMode::Off,
         });
-        let herdr = environment("HERDR_ENV").as_deref() == Some("1");
+        let herdr = environment("HERDR_ENV").as_deref() == Some("1")
+            || environment("HC_TERMINAL_ID").is_some_and(|id| !id.is_empty());
         Self {
             attention: ResolvedAttention {
                 notifications: attention.notifications.unwrap_or(false),
@@ -709,5 +776,29 @@ mod tests {
         // A reload keeps the environment of the first resolve.
         assert!(!herdr.with_info(Info::default()).tabs.enabled);
         assert!(resolved.with_info(Info::default()).tabs.enabled);
+    }
+
+    #[test]
+    fn automatic_tabs_are_hidden_in_herdr_app_panes() {
+        let pane = Resolved::new(Info::default(), |name| (name == "HC_TERMINAL_ID").then(|| "term-1".to_string()));
+        assert!(!pane.tabs.enabled);
+        assert!(!pane.with_info(Info::default()).tabs.enabled);
+        let empty = Resolved::new(Info::default(), |name| (name == "HC_TERMINAL_ID").then(String::new));
+        assert!(empty.tabs.enabled);
+    }
+
+    #[test]
+    fn terminal_spinner_decodes_auto_and_braille() {
+        let decode = |value| Info::decode(&value).map(|info| info.terminal.and_then(|terminal| terminal.spinner));
+        assert_eq!(decode(serde_json::json!({})), Some(None));
+        assert_eq!(decode(serde_json::json!({ "terminal": {} })), Some(None));
+        assert_eq!(decode(serde_json::json!({ "terminal": { "spinner": "auto" } })), Some(Some(SpinnerStyle::Auto)));
+        assert_eq!(
+            decode(serde_json::json!({ "terminal": { "spinner": "braille" } })),
+            Some(Some(SpinnerStyle::Braille))
+        );
+        assert_eq!(decode(serde_json::json!({ "terminal": { "spinner": "dots" } })), None);
+        let braille = Info::decode(&serde_json::json!({ "terminal": { "spinner": "braille" } })).unwrap();
+        assert_eq!(braille.to_value()["terminal"]["spinner"], "braille");
     }
 }

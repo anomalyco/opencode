@@ -33,6 +33,7 @@ type Parameter = {
 type Operation = {
   readonly summary?: string
   readonly description?: string
+  readonly deprecated?: boolean
   readonly parameters?: ReadonlyArray<Parameter>
   readonly requestBody?: { readonly content?: Readonly<Record<string, { readonly schema?: Schema }>> }
   readonly responses?: Readonly<
@@ -48,7 +49,7 @@ type Document = {
 type Endpoint = {
   readonly method: string
   readonly path: string
-  readonly group: string
+  readonly segments: ReadonlyArray<string>
   readonly experimental: boolean
   readonly operation: Operation
 }
@@ -97,7 +98,7 @@ const SHOWN = [
   "GET /api/provider*",
   // Generation, and the stored blobs it returns.
   "* /api/experimental/generate*",
-  "GET /api/experimental/blob/*",
+  "* /api/experimental/blob*",
 ]
 
 const INDEX_HEADER = [
@@ -105,15 +106,18 @@ const INDEX_HEADER = [
   "",
   'Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each group\'s file lists its parameters, bodies and responses.',
   "",
-  "- `current` in place of a session ID names the calling session, as in `opencode:///api/session/current`.",
+  "- Use the `sessionID` global for the calling session's ID in paths and request bodies.",
   "- Requests use the session's directory unless the `location[directory]` query or `x-opencode-directory` header sets one.",
   "- Failed requests return a non-2xx status with `{ _tag, message }`.",
+  "- `opencode:///` resolves to the current server and is already authenticated, so requests need no host, port, or `Authorization` header.",
   "",
 ]
 
 const METHODS = ["get", "post", "put", "patch", "delete"]
 // Types written out longer than this list only their field names.
 const COMPACT = 240
+// Groups larger than this split into a folder by their next literal path segment.
+const SPLIT_BYTES = 8192
 
 export const directory = path.join(import.meta.dir, "../src/plugin/skill/opencode")
 
@@ -126,33 +130,70 @@ export async function render(): Promise<Record<string, string>> {
       METHODS.flatMap((method) => {
         const operation = methods[method]
         const experimental = route.startsWith("/api/experimental/")
-        if (!operation || !SHOWN.some((pattern) => matches(pattern, `${method.toUpperCase()} ${route}`))) return []
+        if (
+          !operation ||
+          operation.deprecated ||
+          !SHOWN.some((pattern) => matches(pattern, `${method.toUpperCase()} ${route}`))
+        )
+          return []
         return [
           {
             method: method.toUpperCase(),
             path: route,
-            group: route.slice(experimental ? "/api/experimental/".length : "/api/".length).split("/")[0]!,
+            segments: segments(route, experimental),
             experimental,
             operation,
           },
         ]
       }),
     )
-  const groups = Map.groupBy(endpoints, (endpoint) => endpoint.group)
-  const names = Array.from(groups.keys()).toSorted()
+  const top = Map.groupBy(endpoints, (endpoint) => endpoint.segments[0]!)
+  const rendered = Array.from(top.keys())
+    .toSorted()
+    .flatMap((name) => partition(name, top.get(name)!, 1, schemas))
   const index = [
     ...INDEX_HEADER,
-    ...names.flatMap((name) => [
+    ...rendered.flatMap(([name, items]) => [
       `## api/${name}.md`,
       "",
-      ...groups.get(name)!.map((endpoint) => `- ${heading(endpoint)}: ${endpoint.operation.summary ?? ""}`.trimEnd()),
+      ...items.map((endpoint) => `- ${heading(endpoint)}: ${endpoint.operation.summary ?? ""}`.trimEnd()),
       "",
     ]),
   ]
   return {
     "api.md": `${index.join("\n").trimEnd()}\n`,
-    ...Object.fromEntries(names.map((name) => [`api/${name}.md`, renderGroup(name, groups.get(name)!, schemas)])),
+    ...Object.fromEntries(rendered.map(([name, , content]) => [`api/${name}.md`, content])),
   }
+}
+
+// Literal path segments after /api/ (or /api/experimental/), dropping {param} segments.
+function segments(route: string, experimental: boolean) {
+  return route
+    .slice(experimental ? "/api/experimental/".length : "/api/".length)
+    .split("/")
+    .filter((segment) => segment.length > 0 && !segment.startsWith("{"))
+}
+
+// Splits a group into a subfolder by its next literal path segment whenever its rendered file exceeds SPLIT_BYTES.
+function partition(
+  prefix: string,
+  endpoints: ReadonlyArray<Endpoint>,
+  depth: number,
+  schemas: Readonly<Record<string, Schema>>,
+): ReadonlyArray<readonly [string, ReadonlyArray<Endpoint>, string]> {
+  const content = renderGroup(prefix, endpoints, schemas)
+  if (Buffer.byteLength(content) <= SPLIT_BYTES) return [[prefix, endpoints, content]]
+  const buckets = Map.groupBy(endpoints, (endpoint) => endpoint.segments[depth] ?? "index")
+  if (buckets.size <= 1) return [[prefix, endpoints, content]]
+  const keys = Array.from(buckets.keys()).toSorted((a, b) =>
+    a === "index" ? -1 : b === "index" ? 1 : a.localeCompare(b),
+  )
+  return keys.flatMap((key) => {
+    const items = buckets.get(key)!
+    const child = `${prefix}/${key}`
+    if (key === "index") return [[child, items, renderGroup(child, items, schemas)] as const]
+    return partition(child, items, depth + 1, schemas)
+  })
 }
 
 function renderGroup(name: string, endpoints: ReadonlyArray<Endpoint>, schemas: Readonly<Record<string, Schema>>) {
@@ -234,6 +275,8 @@ function heading(endpoint: Endpoint) {
 function item(name: string, required: boolean, type: string, description: string | undefined) {
   return `- \`${name}${required ? "" : "?"}: ${type}\`${description ? ` ${description}` : ""}`
 }
+
+const annotationKeys = new Set(["title", "description", "default", "examples"])
 
 // Aliases of a primitive, such as Session.ID for a string, read better as the primitive.
 function alias(schema: Schema) {
@@ -319,7 +362,12 @@ function formatSchema(
           .map((branch) => formatSchema(branch, schemas, types, depth)),
       ),
     ).join(" | ")
-  if (schema.allOf) return schema.allOf.map((branch) => formatSchema(branch, schemas, types, depth)).join(" & ")
+  if (schema.allOf) {
+    // A branch with only a description (a field's description on a shared type) adds no type.
+    const typed = schema.allOf.filter((branch) => Object.keys(branch).some((key) => !annotationKeys.has(key)))
+    if (typed.length === 0) return "unknown"
+    return typed.map((branch) => formatSchema(branch, schemas, types, depth)).join(" & ")
+  }
   if (Array.isArray(schema.type)) return schema.type.filter((type) => type !== "null").join(" | ")
   if (schema.type === "array") {
     const inner = formatSchema(schema.items, schemas, types, Math.max(0, depth - 1))

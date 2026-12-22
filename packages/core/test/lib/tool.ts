@@ -15,6 +15,9 @@ import { host } from "../plugin/host"
 import { imagePassthrough } from "./image"
 import { permissionLayer } from "./permission"
 
+/** `tool.call` for a context a test builds outside the registry, where nothing should call another tool. */
+export const noToolCalls: Tool.Calls = { call: (name) => Effect.die(new Error(`unexpected tool.call("${name}")`)) }
+
 export const toolIdentity = {
   agent: Agent.ID.make("build"),
   messageID: SessionMessage.ID.make("msg_tool_test"),
@@ -34,8 +37,18 @@ export const toolDefinitions = (registry: Tool.Interface, permissions?: Permissi
     .snapshot(permissions ? PermissionPolicy.fromRules(permissions) : undefined)
     .pipe(Effect.map((toolSet) => toolSet.definitions))
 
-export const codeModeListings = (catalog: CodeModeCatalog.Inventory) =>
-  CodeModeCatalog.summarize(catalog, { budget: Infinity }).namespaces.flatMap((namespace) => namespace.entries)
+/** Every Code Mode tool's path, signature and description, listed or not. */
+export const codeModeListings = (catalog: CodeModeCatalog.Inventory) => listings(catalog.tools, [])
+
+const listings = (
+  entries: CodeModeCatalog.Inventory["tools"],
+  parent: ReadonlyArray<string>,
+): ReadonlyArray<{ readonly path: string; readonly line: string }> =>
+  entries.flatMap((entry) =>
+    entry.type === "tool"
+      ? [{ path: [...parent, entry.name].join("."), line: `${entry.signature} // ${entry.description}` }]
+      : listings(entry.tools, [...parent, entry.name]),
+  )
 
 export function waitForTool(registry: Tool.Interface, name: string, remaining = 1000): Effect.Effect<void, Error> {
   return Effect.gen(function* () {

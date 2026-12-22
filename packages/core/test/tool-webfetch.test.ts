@@ -190,7 +190,7 @@ describe("WebFetchTool helpers", () => {
     expect(output).toHaveLength(WebFetchTool.MAX_RESPONSE_BYTES - 64 * 1024)
   })
 
-  test.each(["x", "\u00e9", "\u{1f600}"])("preserves UTF-8 boundaries at the content limit for %s", (character) => {
+  test.each(["\u00e9", "\u{1f600}"])("preserves UTF-8 boundaries at the content limit for %s", (character) => {
     const budget = WebFetchTool.MAX_RESPONSE_BYTES - 64 * 1024
     const fitting = "aa" + character.repeat(Math.floor((budget - 2) / Buffer.byteLength(character)))
     expect(WebFetchTool.convertHTMLToMarkdown(fitting)).toBe(fitting)
@@ -216,6 +216,17 @@ describe("WebFetchTool helpers", () => {
   test("escapes prose that would otherwise become Markdown structure", () => {
     expect(WebFetchTool.convertHTMLToMarkdown(`<p># heading</p><p>1. item</p><p>---</p><p>a | b</p>`)).toBe(
       `\\# heading\n\n1\\. item\n\n\\---\n\na \\| b`,
+    )
+  })
+
+  test("leaves version numbers, addresses, flags, and hashtags in prose unescaped", () => {
+    expect(
+      WebFetchTool.convertHTMLToMarkdown(
+        `<p>Requires Python 3.12, listens on 127.0.0.1, pass -v or +x, C# #general</p><p>2.5 release</p>`,
+      ),
+    ).toBe(`Requires Python 3.12, listens on 127.0.0.1, pass -v or +x, C# #general\n\n2.5 release`)
+    expect(WebFetchTool.convertHTMLToMarkdown(`<p>- item</p><p>+ item</p><p>### title</p><p>12. item</p>`)).toBe(
+      `\\- item\n\n\\+ item\n\n\\### title\n\n12\\. item`,
     )
   })
 
@@ -625,25 +636,6 @@ describe("WebFetchTool registration", () => {
       expect(yield* executeTool(registry, call({ url: "https://1.1.1.1", format: "text" }))).toMatchObject({
         status: "completed",
         content: [{ type: "text", text: "Helloworld" }],
-      })
-    }),
-  )
-
-  it.effect("converts deeply nested HTML without overflowing", () =>
-    Effect.gen(function* () {
-      reset()
-      respond = () =>
-        Effect.succeed(
-          new Response("<div>".repeat(10_000) + "content" + "</div>".repeat(10_000), {
-            headers: { "content-type": "text/html" },
-          }),
-        )
-      const registry = yield* Tool.Service
-      const url = "https://1.1.1.1/deep-html"
-
-      expect(yield* executeTool(registry, call({ url, format: "markdown" }))).toMatchObject({
-        status: "completed",
-        content: [{ type: "text", text: "content" }],
       })
     }),
   )

@@ -1,8 +1,7 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import type { Entry } from "@opencode/schema/config"
-import { Duration, Effect, FiberSet, Option, Schedule, type Schema, Semaphore, Stream } from "effect"
+import { Duration, Effect, FiberHandle, FiberSet, Option, Schedule, type Schema, Semaphore, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
-import photonWasm from "#photon-wasm"
 import { Config } from "../../config.js"
 import { Environment } from "../../environment/index.js"
 import { Model } from "../../model.js"
@@ -49,8 +48,8 @@ export function createLocalProviderPlugin<Discovered>(input: {
         const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
         const config = yield* Config.Service
         const environment = yield* Effect.serviceOption(Environment.Service)
-        const remote = Option.isSome(environment) && !environment.value.hostsServer
-        const defaultOrigin = origin ?? (photonWasm === "" || remote ? undefined : input.origin)
+        const remote = Option.isSome(environment) && !environment.value.local
+        const defaultOrigin = origin ?? (remote ? undefined : input.origin)
         const source = { current: configured(yield* config.entries(), input.providerID, defaultOrigin, suffix) }
         const loaded = { models: [] as readonly Discovered[], connected: false, hash: "[]", failing: false }
 
@@ -151,7 +150,20 @@ export function createLocalProviderPlugin<Discovered>(input: {
             }),
           )
         })
-        yield* attempt.pipe(Effect.repeat(Schedule.spaced(interval)), Effect.forkScoped)
+        const polling = yield* FiberHandle.make<void, never>()
+        const syncPolling = (immediate: boolean) =>
+          Effect.suspend(() =>
+            source.current.endpoint
+              ? FiberHandle.run(
+                  polling,
+                  immediate
+                    ? attempt.pipe(Effect.repeat(Schedule.spaced(interval)))
+                    : Effect.sleep(interval).pipe(Effect.andThen(attempt), Effect.forever),
+                  { onlyIfMissing: true },
+                )
+              : FiberHandle.clear(polling),
+          )
+        yield* syncPolling(true)
         // Event handlers start discovery without waiting on it, so a slow endpoint doesn't hold up the next event.
         const background = yield* FiberSet.make()
         yield* ProviderRefresh.onSwitch(input.providerID, FiberSet.run(background, attempt))
@@ -170,7 +182,8 @@ export function createLocalProviderPlugin<Discovered>(input: {
           loaded.failing = false
           yield* ctx.integration.reload()
           yield* ctx.provider.reload()
-          yield* FiberSet.run(background, attempt)
+          if (source.current.endpoint) yield* FiberSet.run(background, attempt)
+          yield* syncPolling(false)
         })
         yield* ctx.event
           .subscribe({ types: ["config.updated"] })

@@ -3,6 +3,7 @@ import {
   getStatsLabData,
   getStatsModelData,
   getStatsModelsComparisonData,
+  RANKING_PRODUCT,
   type MarketDay,
   type NewModelCandidate,
   type TokenCostEntry,
@@ -18,12 +19,22 @@ import {
   type ModelCatalog,
 } from "../routes/model-catalog"
 import { resolveComparisonFamily } from "./comparison-pages"
+import { buildBenchmarkSeries } from "./benchmarks"
+import { estimateUsersSinceLaunch } from "./estimate-users"
 
 const DAY_MS = 86_400_000
 const NEW_MODEL_DAYS = 30
 const NEW_MODEL_LIMIT = 8
 
-export async function loadHomePage() {
+export async function loadHomePage(): Promise<HomePageData> {
+  if (import.meta.env.DEV && !process.env.DATA_DATABASE_HOST) {
+    const { loadPublicHomePage } = await import("./page-data.public")
+    return loadPublicHomePage()
+  }
+  return loadDatabaseHomePage()
+}
+
+async function loadDatabaseHomePage() {
   const [stats, catalog] = await Promise.all([runStatsEffect(getStatsHomeData()), loadModelCatalog()])
   const link = <T extends { model: string; provider: string }>(entry: T) => ({
     ...entry,
@@ -32,13 +43,31 @@ export async function loadHomePage() {
   })
   return {
     updatedAt: stats.updatedAt,
-    usage: { daily: stats.usage.Go["2M"], weekly: stats.weekly.usage },
-    users: { daily: stats.users.Go["2M"], weekly: stats.weekly.users },
-    leaderboard: { daily: stats.leaderboard.Go["1D"].map(link), weekly: stats.leaderboard.Go["1W"].map(link) },
+    usage: { daily: stats.usage[RANKING_PRODUCT]["2M"], weekly: stats.weekly.usage },
+    users: { daily: stats.users["All Users"]["2M"], weekly: stats.weekly.users },
+    leaderboard: {
+      daily: stats.leaderboard[RANKING_PRODUCT]["1D"].map(link),
+      weekly: stats.leaderboard[RANKING_PRODUCT]["1W"].map(link),
+    },
+    comparisonModels: stats.leaderboard["All Users"]["1W"].slice(0, 4).map(link),
     market: { daily: stats.market["2M"], weekly: stats.weekly.market },
-    tokenCost: priceTokenCostFromCatalog(stats.tokenCost.Go, catalog),
-    cacheRatio: stats.cacheRatio.Go,
-    sessionCost: stats.sessionCost.Go,
+    tokenCost: priceTokenCostFromCatalog(stats.tokenCost["All Users"], catalog),
+    cacheRatio: stats.cacheRatio["All Users"],
+    sessionCost: stats.sessionCost["All Users"],
+    benchmarks: buildBenchmarkSeries(catalog),
+    speed: stats.speed.flatMap((entry) => {
+      if (STEALTH_MODELS.has(entry.model)) return []
+      const catalogEntry = findModelCatalogEntry(catalog, entry.model, entry.provider)
+      if (!catalogEntry) return []
+      return [
+        {
+          ...entry,
+          path: modelPagePath(catalog, entry.provider, entry.model),
+          name: catalogEntry.name,
+          openWeights: catalogEntry.openWeights,
+        },
+      ]
+    }),
     retention: stats.retention.map(link),
     country: stats.country,
     newModels: newModelsFromCatalog(stats.newModels, catalog).map(link),
@@ -47,7 +76,7 @@ export async function loadHomePage() {
   }
 }
 
-export type HomePageData = Awaited<ReturnType<typeof loadHomePage>>
+export type HomePageData = Awaited<ReturnType<typeof loadDatabaseHomePage>>
 
 export async function loadLabPage(labParam: string) {
   const [catalog, home] = await Promise.all([loadModelCatalog(), runStatsEffect(getStatsHomeData())])
@@ -77,10 +106,15 @@ export async function loadModelPage(labParam: string, modelParam: string) {
   const lab = entry?.lab ?? labParam
   const model = entry?.slug ?? modelParam
   const stats = lab && model ? await runStatsEffect(getStatsModelData(model, lab)) : null
+  const stealthKey = statModel(stats?.model ?? modelParam, undefined)
   return {
     catalog: {
       entry,
-      stealthSpecs: entry ? null : (catalog.stealthSpecs[statModel(stats?.model ?? modelParam, undefined)] ?? null),
+      stealthSpecs: entry
+        ? null
+        : Object.hasOwn(catalog.stealthSpecs, stealthKey)
+          ? catalog.stealthSpecs[stealthKey]
+          : null,
       labs: catalog.labs.map((item) => ({ id: item.id, name: item.name })),
       labModels:
         catalog.labs
@@ -169,8 +203,15 @@ function newModelsFromCatalog(candidates: NewModelCandidate[], catalog: ModelCat
       return [
         {
           ...item,
+          free: catalog.freeModels.includes(item.model),
           releaseDate,
           daysLive: Math.round((Date.parse(latest) - Date.parse(launch)) / DAY_MS) + 1,
+          users: estimateUsersSinceLaunch({
+            daily: item.daily,
+            weekly: item.weekly,
+            firstSeen: item.firstSeen,
+            launch,
+          }),
           tokens: daily.reduce((sum, day) => sum + day.tokens, 0),
           sessions: daily.reduce((sum, day) => sum + day.sessions, 0),
           peakUsers: Math.max(0, ...daily.map((day) => day.users)),

@@ -410,7 +410,7 @@ export function defaultMetrics(size: number, row: number): RowMetrics {
 /** The dividers inside the document: summary, sections and colophon (Settings › Architect dividers). */
 export type Divider = "solid" | "squares" | "dashes" | "double" | "labelled" | "dots"
 
-/** An OpenTUI Mono character cell at the labelled divider's 8.5pt (it advances 0.6em), in mm. */
+/** An OpenMono character cell at the labelled divider's 8.5pt (it advances 0.6em), in mm. */
 const cell = 1.8
 
 /**
@@ -447,7 +447,7 @@ function dividerImage(kind: Exclude<Divider, "labelled">, width: number) {
  * The print CSS for the dividers. Summary and colophon rules are SVG images at the text column's
  * width (CSS borders print at whole pixels, heavier than the rule weight); every style but solid
  * also draws a divider above each numbered section, across the meta column and the text. The
- * labelled divider is the section heading itself: "─── § 02 Personal data ──────", in OpenTUI Mono on
+ * labelled divider is the section heading itself: "─── § 02 Personal data ──────", in OpenMono on
  * the character cell.
  */
 function dividerCss(kind: Divider, layout: ArchitectLayout) {
@@ -488,7 +488,7 @@ const sheets = {
 }
 
 /**
- * OpenTUI Mono's left side bearing on the 8pt section numbers, in mm: the "N" of "No." starts
+ * OpenMono's left side bearing on the 8pt section numbers, in mm: the "N" of "No." starts
  * 0.085em in from its box.
  */
 const labelBearing = (0.085 * 8 * 25.4) / 72
@@ -561,8 +561,9 @@ export function architectCss(layout: ArchitectLayout, footerRow: RunningFooter, 
     return `@page { margin: ${mm(m.top)} ${m.right.toFixed(3)}mm ${mm(m.bottom)} ${mm(m.left)}; ${logo} ${footer} ${grid} }
     [data-site]:has([data-legal-print="architect"]) { --edge-shift: ${shift.toFixed(3)}mm; }`
   }
-  return `@media print {
-  ${pageRule(page.height, sheets.a4)}
+  // No @media print wrapper: legal-print.tsx puts this in a <style media="print">, as Safari 18 drops
+  // nested rules under @media print when it prints.
+  return `${pageRule(page.height, sheets.a4)}
   @media (max-height: 285mm) { ${pageRule(279.4, sheets.letter)} }
   @page legal-cover { margin: 0; @top-left { content: none } @top-center { content: none } @top-right { content: none } @bottom-left { content: none } @bottom-center { content: none } @bottom-right { content: none } @left-middle { content: none } @top-left-corner { content: none } @top-right-corner { content: none } @bottom-left-corner { content: none } @bottom-right-corner { content: none } }
   ${architectCoverCss(layout)}
@@ -581,6 +582,5 @@ export function architectCss(layout: ArchitectLayout, footerRow: RunningFooter, 
         : ""
     }
     ${dividerCss(divider, layout)}
-  }
-}`
+  }`
 }

@@ -276,6 +276,11 @@ impl<'a> Changes<'a> {
         self.location_parts(location, Parts(u16::MAX))
     }
 
+    /// Any of `parts` of some location changed.
+    pub fn any_location_parts(&self, parts: Parts) -> bool {
+        self.dirty.all || self.dirty.locations.iter().any(|(_, of)| of.any(parts))
+    }
+
     /// Any of `parts` of `location` changed.
     pub fn location_parts(&self, location: &Location, parts: Parts) -> bool {
         self.dirty.all

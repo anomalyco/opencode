@@ -9,7 +9,17 @@ export type Target =
   | { kind: "model"; lab: string; model: string }
   | { kind: "compare"; params: string[] }
 
-const reservedSegments = new Set(["api", "_server", "_build", "stats", "sitemap.xml", "banner.jpg", "banner.png"])
+const reservedSegments = new Set([
+  "api",
+  "_server",
+  "_build",
+  "stats",
+  "embed",
+  "oembed",
+  "sitemap.xml",
+  "banner.jpg",
+  "banner.png",
+])
 const extensionFormats = { ".md": "markdown", ".json": "json" } as const satisfies Record<string, TextFormat>
 const ogSegment = "og.png"
 
@@ -19,7 +29,7 @@ export function parsePath(path: string) {
   const last = segments.at(-1) ?? ""
   if (last === ogSegment) {
     const target = parseTarget(segments.slice(0, -1), false)
-    if (target?.kind !== "lab" && target?.kind !== "model") return undefined
+    if (target?.kind !== "lab" && target?.kind !== "model" && target?.kind !== "compare") return undefined
     return { target, extension: `/${ogSegment}`, format: "og" as const }
   }
   const extension = (Object.keys(extensionFormats) as (keyof typeof extensionFormats)[]).find(

@@ -41,4 +41,11 @@ describe("static routes", () => {
     expect(matches("/stylesheet/:file", "/stylesheet/a.css")).toBe(true)
     expect(matches("/stylesheet/:file", "/stylesheet/a/b.css")).toBe(false)
   })
+
+  test("registers each static island selector at most once", async () => {
+    const source = await Bun.file(new URL("../src/client/islands.ts", import.meta.url)).text()
+    const selectors = [...source.matchAll(/selector:\s*(['"])(.*?)\1/g)].map((match) => match[2])
+    expect(selectors.length).toBeGreaterThan(5)
+    expect(new Set(selectors).size).toBe(selectors.length)
+  })
 })

@@ -1,8 +1,4 @@
-import type { ProviderPackage } from "../../provider-package.js"
-import { ZAICodingPlan } from "../zai-coding-plan.js"
-import { toConfig } from "../settings.js"
-
-export type Settings = ZAICodingPlan.Settings<ZAICodingPlan.ResponsesOptionsInput>
-
-export const model: ProviderPackage.Model<Settings, ZAICodingPlan.ResponsesOptionsInput> = (modelID, settings) =>
-  ZAICodingPlan.configure(toConfig(settings)).responses(modelID)
+import { Provider } from "../../provider.js"
+import { zaiCodingPlan } from "../zai-coding-plan.js"
+export type Settings = Provider.SettingsOf<typeof zaiCodingPlan, "responses">
+export const model = Provider.entrypoint(zaiCodingPlan, { api: "responses" })

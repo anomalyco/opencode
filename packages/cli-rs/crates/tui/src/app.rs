@@ -6,11 +6,11 @@ use opencode_local::cli_config::{CliConfig, Info, Resolved, ThemeMode as ConfigM
 use opencode_local::paths::Paths;
 use opencode_local::storage::Storage;
 use opencode_store::{Data, Options, Unwoken};
-use opencode_ui::dialog::{DialogKeymap, Dialogs, focus_path};
-use opencode_ui::keymap::{COMMAND_PALETTE_COMMAND, Keybinds, Slash};
-use opencode_ui::theme::{Effect, ModeSetting, TerminalColors, ThemeMode, ThemeState, ThemeStateOptions};
-use opencode_ui::toast::Toasts;
-use opencode_ui::{help, palette};
+use opencode_tui_ui::dialog::{DialogKeymap, Dialogs, focus_path};
+use opencode_tui_ui::help;
+use opencode_tui_ui::keymap::{COMMAND_PALETTE_COMMAND, Keybinds, Slash};
+use opencode_tui_ui::theme::{Effect, ModeSetting, TerminalColors, ThemeMode, ThemeState, ThemeStateOptions};
+use opencode_tui_ui::toast::Toasts;
 use opentui::app::ProxyError;
 use opentui::widget::Textarea;
 
@@ -42,6 +42,8 @@ pub struct Launch {
     /// Kept alive while the TUI runs: dropping a standalone connection stops its server.
     pub keep: Box<dyn std::any::Any>,
     pub plugins: Option<crate::plugins::host::External>,
+    /// The terminal's OSC 7577 token ([`crate::features::program_resume`]).
+    pub resume_token: Option<String>,
 }
 
 /// The shared context. Held as `Rc<Tui>`; widget callbacks keep a [`Weak`].
@@ -68,6 +70,8 @@ pub struct Tui {
     pub(crate) location: crate::features::location::LocationState,
     pub(crate) overlays: crate::features::overlays::Overlays,
     pub(crate) title: crate::features::title::Title,
+    /// The resume command the terminal has ([`crate::features::program_resume`]); empty for none.
+    pub(crate) resume: RefCell<Vec<String>>,
     /// The one pending release of the terminal to another program.
     pub(crate) foreground: crate::features::foreground::Foreground,
     /// The custom-theme scans asked for so far; only the last one's result applies ([`discover_themes`]).
@@ -82,7 +86,13 @@ pub struct Tui {
     pub panels: crate::panel::Panels,
     pub terminals: crate::terminal::Terminals,
     pub client_mcp: crate::client_mcp::ClientMcp,
-    pub composer: crate::composer::Memory,
+    /// Rich media: the viewer and the players of inline tiles.
+    pub media: crate::media::Media,
+    /// The channel feature flags resolve with: the TUI storage channel, or `test` without roots, as TypeScript's test
+    /// fixtures name it.
+    flag_channel: String,
+    /// `OPENCODE_FLAGS` when the TUI started.
+    flag_overrides: Option<String>,
     /// Inbox items with a pending action in flight ([`crate::routes::session::queued::mutate`]).
     pub(crate) pending_actions: RefCell<std::collections::HashSet<String>>,
     files: Option<Files>,
@@ -125,6 +135,26 @@ struct StoreMail;
 struct StatusChanged(events::State);
 
 impl Tui {
+    /// `useRichMedia`: the `rich_media` feature flag, resolved from this TUI's config, channel and `OPENCODE_FLAGS`.
+    pub fn rich_media(&self) -> bool {
+        crate::media::rich_media(&self.settings.config().info, self.flag_channel(), self.flag_overrides())
+    }
+
+    /// The channel feature flags resolve with (`app.channel`).
+    pub fn flag_channel(&self) -> &str {
+        &self.flag_channel
+    }
+
+    /// `OPENCODE_FLAGS`, read once at startup (`Args::flags`).
+    pub fn flag_overrides(&self) -> Option<&str> {
+        self.flag_overrides.as_deref()
+    }
+
+    /// `useTranscriptMedia`: whether the transcript shows images and the files tools return.
+    pub fn transcript_media(&self) -> bool {
+        crate::media::transcript_media(&self.settings.config().info, self.rich_media())
+    }
+
     /// The route on screen. Shared, so reading it every frame copies nothing.
     pub fn route(&self) -> Rc<Route> {
         self.route.borrow().clone()
@@ -192,6 +222,19 @@ impl Tui {
         self.navigate(route);
     }
 
+    /// Whether a route is mounted: none is while `--continue` or `--fork` resolves.
+    pub fn mounted(&self) -> bool {
+        self.view.borrow().is_some()
+    }
+
+    /// Mounts the route shown again, as a plugin change needs its claims to show. With none shown yet, `--continue`
+    /// or `--fork` mounts the one it resolves to later.
+    pub(crate) fn remount_route(&self) {
+        if self.mounted() {
+            self.navigate(Route::clone(&self.route()));
+        }
+    }
+
     pub fn navigate(&self, route: Route) {
         // Going home from home to another location is a navigation, not a remount.
         let remount =
@@ -214,6 +257,11 @@ impl Tui {
             None
         };
         let before = self.route.replace(Rc::new(route.clone()));
+        // The viewer shows the media of the route it was opened over.
+        if *before != route {
+            crate::media::viewer::close(self);
+            crate::media::scan::pause(self);
+        }
         match &route {
             Route::Plugin { .. } if *before != route => {
                 self.before_plugin.borrow_mut().push(Rc::unwrap_or_clone(before))
@@ -272,6 +320,7 @@ impl Tui {
         crate::features::title::route_changed(self);
         crate::features::devtools::route_changed(self);
         crate::features::attention::program_status::sync(self);
+        crate::features::program_resume::sync(self);
         self.app.request_redraw();
     }
 
@@ -313,7 +362,7 @@ impl Tui {
             crate::features::events::deltas(self);
             let changes = Changes::new(&dirty, &self.data);
             if !changes.is_empty() {
-                self.sync_changes(&changes);
+                opencode_plugin::ticking(true, || self.sync_changes(&changes));
             }
             self.dirty.set(dirty);
         }
@@ -321,6 +370,7 @@ impl Tui {
     }
 
     fn sync_changes(&self, changes: &Changes) {
+        let statuses = crate::tabs::sync_statuses(self, changes);
         if let Some(view) = self.view.borrow().as_ref() {
             view.sync(self, changes);
         }
@@ -339,11 +389,14 @@ impl Tui {
         crate::features::events::sync(self, changes);
         crate::plugins::host::sync(self);
         self.local.sync(changes);
-        crate::tabs::sync(self, changes);
-        crate::frame::refresh(self);
+        crate::features::quick_switch::sync(self, changes);
+        crate::tabs::sync(self, changes, statuses);
+        crate::frame::sync(self);
         crate::frame::observe_markers(self, changes);
-        // The status records read the sessions' titles and families, their status and inbox, and what waits on the user.
-        if changes.any(Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS) {
+        // Reports depend on the session family, active work, input requests and unread results.
+        if changes.any(
+            Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS | Touched::JOBS,
+        ) {
             crate::features::attention::program_status::sync(self);
         }
     }
@@ -413,6 +466,7 @@ impl Tui {
         self.app.set_theme(app_theme(&theme));
         self.dialogs.set_theme(theme.clone());
         self.toasts.set_theme(theme);
+        crate::features::startup::restyle_loading(self);
         // Remounting the diff viewer resets focus; defer it until the pending key sequence ends.
         if matches!(&*self.route(), Route::Plugin { .. }) && self.keymap.keymap().has_pending_sequence() {
             self.restyle.set(true);
@@ -437,9 +491,46 @@ impl Tui {
         let prompt = self.textarea.borrow().as_ref().is_some_and(|textarea| is_focused(&self.app, textarea));
         self.navigate(Route::clone(&self.route()));
         let textarea = self.textarea.borrow().clone();
-        if let Some(textarea) = textarea.filter(|_| prompt && !self.dialogs.is_open()) {
+        if let Some(textarea) = textarea.filter(|_| prompt && !self.dialogs.is_open() && !self.media.viewer_open()) {
             self.app.focus(&textarea);
         }
+    }
+}
+
+impl Tui {
+    /// Installs the per-`App` Kitty 3×3 spinner hook so default Braille spinners share `Frame::activity`.
+    fn install_spinner_hook(&self) {
+        crate::frame::ring::watch_placeholders(self);
+        let sprites = self.frame.activity.clone();
+        let weak = self.weak();
+        let resolve = Rc::new(move || {
+            let Some(tui) = weak.upgrade() else {
+                return (None, Color::DEFAULT_FOREGROUND, Color::rgb(0, 0, 0));
+            };
+            let Some(target) = crate::frame::ring::activity_placeholders(&tui).0 else {
+                return (None, Color::DEFAULT_FOREGROUND, Color::rgb(0, 0, 0));
+            };
+            let page = tui.page();
+            let bg = crate::routes::session::quiet::page_background(&tui, &page);
+            let (neutral, _, _) = opencode_tui_ui::motion::ActivityColors::new(&page, bg).palette();
+            (Some(target), neutral, bg)
+        });
+        let release_tui = self.weak();
+        let release_sprites = Rc::downgrade(&sprites);
+        let on_release = Some(Rc::new(move |flushed| {
+            let Some(tui) = release_tui.upgrade() else { return };
+            if flushed {
+                crate::frame::ring::forget_placeholders(&tui);
+            } else if let Some(sprites) = release_sprites.upgrade()
+                && sprites.has_pending_deletes()
+            {
+                crate::routes::session::quiet::retry_flush(tui.app.clone(), sprites, release_tui.clone(), 40);
+            }
+        }) as Rc<dyn Fn(bool)>);
+        opencode_tui_ui::motion::set_spinner_hook(
+            &self.app,
+            Some(opencode_tui_ui::motion::SpinnerHook { sprites, resolve, on_release }),
+        );
     }
 }
 
@@ -447,11 +538,14 @@ impl Drop for Tui {
     /// An open dialog holds the dialog stack, which holds the keymap and with it every plugin's commands, so the TUI
     /// frees them as it ends.
     fn drop(&mut self) {
+        opencode_tui_ui::motion::set_spinner_hook(&self.app, None);
+        crate::features::startup::end_loading(self);
+        let _ = self.frame.activity.clear();
         self.dialogs.release();
     }
 }
 
-impl opencode_ui::bind::WeakRef for Tui {
+impl opencode_tui_ui::bind::WeakRef for Tui {
     type Target = Tui;
     fn weak_ref(&self) -> Weak<Tui> {
         self.weak()
@@ -467,11 +561,14 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     let runtime = app.runtime();
     let _guard = runtime.enter();
     let proxy = app.proxy();
+    let flag_channel = deps.roots.as_ref().map_or_else(|| "test".to_owned(), |roots| roots.storage_channel.clone());
+    let flag_overrides = args.flags.clone();
+    let rich_media = crate::media::rich_media(&deps.config.info, &flag_channel, flag_overrides.as_deref());
     let data = Data::new(
         deps.client.clone(),
         Options {
             directory: deps.directory.clone(),
-            omit_tool_file_data: !crate::features::system_commands::image_preview(&deps.config.info),
+            omit_tool_file_data: !crate::media::transcript_media(&deps.config.info, rich_media),
             ..Options::default()
         },
         runtime.clone(),
@@ -485,11 +582,17 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         config: CliConfig::new(&roots.paths),
         storage: Storage::new(&roots.paths.state, &roots.storage_channel)
             .inspect_err(|error| log::warn!("TUI storage is unavailable: {error}"))
-            .ok(),
+            .ok()
+            .map(|storage| storage.with_server(args.storage_key.clone())),
         state: roots.paths.state.clone(),
         cache: roots.paths.cache.clone(),
     });
     let theme = ThemeState::new(theme_options(app, &deps.config.info, files.as_ref()));
+    // Video files copied out of refs and data URIs for playback; without roots, as in tests, a private directory.
+    let media_directory = files.as_ref().map_or_else(
+        || std::env::temp_dir().join(format!("opencode-media-{}", std::process::id())),
+        |files| files.cache.join("media"),
+    );
 
     let textarea: Rc<RefCell<Option<Textarea>>> = Rc::default();
     let keybinds = Keybinds::resolve(&deps.config.keybinds(), !cfg!(windows)).unwrap_or_else(|error| {
@@ -498,7 +601,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     });
     let keymap = Rc::new(DialogKeymap::new(
         keybinds,
-        opencode_ui::keymap::Options {
+        opencode_tui_ui::keymap::Options {
             leader_timeout: deps.config.leader_timeout,
             textarea_enabled: textarea_focused(app, &textarea),
             textarea_run: {
@@ -514,13 +617,14 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         },
     ));
 
-    opencode_ui::motion::set_running(app, opencode_ui::motion::enabled(deps.config.info.animations));
+    opencode_tui_ui::motion::set_running(app, opencode_tui_ui::motion::enabled(deps.config.info.animations));
     let page = theme.theme().page();
     app.set_theme(app_theme(&page));
     let shell = View::new(app).column().grow(1.0).basis(Length::Auto);
     app.root().add(&shell);
     let toasts = Toasts::new(app, page.clone(), &shell);
     let dialogs = Dialogs::new(app, keymap.clone(), page.clone());
+    dialogs.set_scroll(crate::dialogs::scroll_config(&deps.config.info));
     let plugin_overlays = View::new(app)
         .absolute()
         .z_index(2500)
@@ -528,7 +632,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         .height(Length::percent(100.0))
         .visible(false);
     // Before the plugin behaviors' hook, which stays the root's last child.
-    opencode_ui::root::add(app, &plugin_overlays);
+    opencode_tui_ui::root::add(app, &plugin_overlays);
     let local_files = deps.roots.as_ref().map(|roots| crate::local::Files {
         state: roots.paths.state.clone(),
         storage: files.as_ref().and_then(|files| files.storage.clone()),
@@ -559,6 +663,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         location: Default::default(),
         overlays: Default::default(),
         title: Default::default(),
+        resume: Default::default(),
         foreground: Default::default(),
         theme_scans: Cell::new(0),
         theme_selected: RefCell::default(),
@@ -570,7 +675,9 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         panels: Default::default(),
         terminals: Default::default(),
         client_mcp: Default::default(),
-        composer: Default::default(),
+        media: crate::media::Media::new(media_directory),
+        flag_channel,
+        flag_overrides,
         pending_actions: RefCell::default(),
         files,
         route: RefCell::new(Rc::new(Route::Home)),
@@ -588,6 +695,8 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         this: this.clone(),
     });
 
+    // First, so that it sees every key: a key handler that stops a key stops the capture handlers after it.
+    crate::features::release::install(&tui.app);
     install_keys(&tui);
     install_theme(&tui);
     crate::plugins::host::count_local(&tui);
@@ -616,8 +725,15 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     crate::dialogs::integration::install(&tui);
     // Mount the route before registering built-ins to preserve palette order.
     let held = tui.keymap.hold(|| crate::plugins::host::install(&tui));
-    tui.startup.aim(&deps.route, deps.continue_);
-    tui.navigate(deps.route);
+    // An explicit `--session`, known or new, wins over `--continue`.
+    let continue_ = deps.continue_ && tui.startup.args.session.is_none() && tui.startup.args.new_session_id.is_none();
+    tui.startup.aim(&deps.route, continue_);
+    // `--continue`, and `--fork` of a `--session`, mount nothing until the session they open is known, and the tabs
+    // stay hidden meanwhile.
+    match tui.startup.resolve(continue_) {
+        true => crate::frame::refresh(&tui),
+        false => tui.navigate(deps.route),
+    }
     drop(held);
     // Start route reads before the event stream to avoid reading active sessions twice.
     let status = deps.events.then(|| connect(&tui));
@@ -626,7 +742,9 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     }
     crate::features::highlights::install(&tui, deps.continue_);
     crate::features::devtools::mount(&tui, &shell);
-    crate::features::startup::run(&tui, deps.continue_);
+    crate::media::install(&tui);
+    tui.install_spinner_hook();
+    crate::features::startup::run(&tui, continue_);
     tui
 }
 
@@ -649,13 +767,17 @@ pub fn options() -> AppOptions {
 }
 
 /// Runs the TUI on the terminal until it quits.
-pub fn run(launch: Launch) -> opentui::Result<()> {
+pub fn run(mut launch: Launch) -> opentui::Result<()> {
     let mut options = options();
     options.host.terminal.mouse = crate::features::system_commands::mouse_tracking(&launch.deps.config);
     if let Some(manifest) = crate::features::drive::manifest() {
         return crate::features::drive::run(manifest?, options, launch);
     }
     let app = App::new(options)?;
+    // Before the first route mounts: OpenTUI drops a report made without the token.
+    if let Some(token) = launch.resume_token.take() {
+        app.set_program_resume_token(token);
+    }
     // Around the hook `App::new` installed, which restores the terminal: a plugin's panic its catch stops is not the
     // end of the app.
     opencode_plugin::contain::filter_panics();
@@ -675,6 +797,11 @@ pub fn run_on(app: App, launch: Launch, started: impl FnOnce(&Rc<Tui>) -> opentu
     started(&tui)?;
     crate::prompt::editor_context::start(&tui, crate::prompt::editor_context::Source::from_env());
     let result = app.run();
+    // Delete any Living 3×3 Kitty images still tracked; after host termination the session is closed, so flush
+    // remaining `d=I` commands straight to stdout once the local terminal returns.
+    if !tui.frame.activity.clear() && !tui.app.is_headless() {
+        crate::features::epilogue::write_raw(&tui.frame.activity.take_deletions());
+    }
     // Print as soon as the terminal returns: a second Ctrl+C can interrupt teardown.
     if let Some(text) = crate::features::epilogue::text(&tui).filter(|_| result.is_ok()) {
         crate::features::epilogue::print(&text);
@@ -761,7 +888,7 @@ fn install_keys(tui: &Rc<Tui>) {
     crate::features::selection::install(tui);
     crate::terminal::install_keys(tui);
     route_keys(tui);
-    tui.layers.borrow_mut().push(opencode_ui::dialog::expire_leader(&tui.app, &tui.keymap));
+    tui.layers.borrow_mut().push(opencode_tui_ui::dialog::expire_leader(&tui.app, &tui.keymap));
 
     tui.keymap.set_first_layer(app_commands());
     // Keep commands globally available to the palette over dialogs; bind their keys in separate layers.
@@ -771,6 +898,7 @@ fn install_keys(tui: &Rc<Tui>) {
         command("app.exit", |tui| {
             crate::features::title::clear(tui);
             crate::features::attention::program_status::clear(tui);
+            crate::features::program_resume::clear(tui);
             tui.app.quit();
         })
         .title("Exit the app")
@@ -799,22 +927,12 @@ fn install_keys(tui: &Rc<Tui>) {
             .group("Session")
             .palette()
             .slash(slash("open", &["projects", "project"])),
-        command(COMMAND_PALETTE_COMMAND, |tui| {
-            // A slash command waits for the session's pending interrupts, as a typed one does.
-            let run: palette::Run = Rc::new(bind!(tui, |tui, id: &str| {
-                let slash =
-                    tui.keymap.commands().into_iter().any(|command| command.id == id && command.slash.is_some());
-                let session = match &*tui.route() {
-                    Route::Session { id } if slash => Some(id.clone()),
-                    _ => None,
-                };
-                let id = id.to_owned();
-                tui.prompt.after_interrupts(&tui, session.as_ref(), move |tui| {
-                    tui.keymap.dispatch(&id, None);
-                });
-            }));
-            palette::show(&tui.dialogs, crate::dialogs::settings::palette_options(tui), Some(run))
-        }),
+        command("automations.list", crate::dialogs::automations::show)
+            .title("Automations")
+            .group("System")
+            .palette()
+            .slash(slash("automations", &[])),
+        command(COMMAND_PALETTE_COMMAND, crate::dialogs::palette::show),
     ]);
     let exit = KeymapLayer::default()
         .enabled({
@@ -831,7 +949,10 @@ fn install_keys(tui: &Rc<Tui>) {
     let layers = [
         commands,
         KeymapLayer::default().bindings([COMMAND_PALETTE_COMMAND, "help.show", "opencode.settings"]),
-        KeymapLayer::global(Vec::new()).bindings(["session.list", "session.new", "open.menu"]),
+        // Not while the media viewer is open: it shows one session's media, over that session.
+        KeymapLayer::global(Vec::new())
+            .enabled(Condition::when(bind!(tui, |tui| !tui.media.viewer_open())))
+            .bindings(["session.list", "session.new", "open.menu"]),
         exit,
     ];
     for layer in layers {
@@ -870,8 +991,6 @@ fn app_commands() -> Vec<String> {
             "agent.cycle",
             "variant.cycle",
             "variant.list",
-            "speed.cycle",
-            "speed.list",
             "agent.cycle.reverse",
             "provider.connect",
             "opencode.highlights",
@@ -915,8 +1034,15 @@ fn install_theme(tui: &Rc<Tui>) {
         tui.theme_changed();
     }));
     tui.app.on_palette(bind!(tui, |tui, _, palette| {
+        let before = tui.painted.get();
         tui.theme.borrow_mut().palette(TerminalColors::from_palette(palette));
         tui.theme_changed();
+        // A custom transparent theme resolves to the same Theme struct even when OSC 11 changed; refresh contrast.
+        if before.background.base.a < u8::MAX && tui.painted.get() == before {
+            crate::features::startup::restyle_loading(&tui);
+            tui.restyle_route();
+            tui.app.request_redraw();
+        }
     }));
     let pending = tui.keymap.keymap().on_pending_sequence(bind!(tui, |tui, sequence| {
         if sequence.is_empty() && tui.restyle.take() {
@@ -938,13 +1064,13 @@ pub(crate) fn discover_themes(tui: &Tui, prepare: impl FnOnce(&std::path::Path) 
         return;
     };
     let config = files.config.path().parent().unwrap_or(files.config.path()).to_path_buf();
-    let directories = opencode_ui::theme::config_directories(&config, std::path::Path::new(&tui.directory));
+    let directories = opencode_tui_ui::theme::config_directories(&config, std::path::Path::new(&tui.directory));
     let scan = tui.theme_scans.get() + 1;
     tui.theme_scans.set(scan);
     let (send, scanned) = tokio::sync::oneshot::channel();
     WORKER.get_or_init(|| opencode_local::serial::Serial::new("themes")).run(move || {
         prepare(&config);
-        let _ = send.send(opencode_ui::theme::discover(&directories).ok());
+        let _ = send.send(opencode_tui_ui::theme::discover(&directories).ok());
     });
     tui.app.spawn(
         async move { scanned.await.ok().flatten() },
@@ -1031,6 +1157,8 @@ fn app_theme(theme: &Theme) -> opentui::theme::Theme {
         background: theme.background.base,
         foreground: theme.text.base,
         muted: theme.text.muted,
+        selection_bg: theme.background.selection,
+        selection_fg: theme.text.selection,
         ..opentui::theme::Theme::default()
     }
 }

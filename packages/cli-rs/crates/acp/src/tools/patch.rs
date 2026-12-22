@@ -49,13 +49,15 @@ pub fn parse(patch_text: &str) -> Option<Vec<Hunk>> {
         }
         if let Some(path) = header.strip_prefix("*** Add File: ") {
             let path = js_trim(path).to_owned();
-            let mut content = Vec::new();
+            let mut content = String::new();
             index += 1;
             while index < end && !is_boundary(js_trim(lines[index])) {
-                content.push(lines[index].strip_prefix('+')?);
+                // Every + line is a whole line of the file, as in Codex, so a final empty + line is a blank last line.
+                content.push_str(lines[index].strip_prefix('+')?);
+                content.push('\n');
                 index += 1;
             }
-            hunks.push(Hunk::Add { path, contents: content.join("\n") });
+            hunks.push(Hunk::Add { path, contents: content });
             continue;
         }
         if let Some(path) = header.strip_prefix("*** Delete File: ") {
@@ -103,9 +105,7 @@ pub fn derive(path: &str, chunks: &[Chunk], original: &str) -> Result<String, St
     for (start, remove, insert) in replacements {
         lines.splice(start..start + remove, insert);
     }
-    if lines.last().is_none_or(|line| !line.is_empty()) {
-        lines.push(String::new());
-    }
+    lines.push(String::new());
     Ok(lines.join("\n").trim_start_matches('\u{feff}').to_owned())
 }
 
@@ -317,7 +317,7 @@ mod tests {
         assert_eq!(
             parse(text),
             Some(vec![
-                Hunk::Add { path: "a.txt".into(), contents: "one\ntwo".into() },
+                Hunk::Add { path: "a.txt".into(), contents: "one\ntwo\n".into() },
                 Hunk::Delete { path: "b.txt".into() },
                 Hunk::Update {
                     path: "c.txt".into(),
@@ -337,6 +337,14 @@ mod tests {
     }
 
     #[test]
+    fn keeps_a_final_empty_plus_line_of_an_added_file() {
+        let add = |lines: &str| parse(&format!("*** Begin Patch\n*** Add File: a.md\n{lines}*** End Patch"));
+        assert_eq!(add("+# Title\n+\n"), Some(vec![Hunk::Add { path: "a.md".into(), contents: "# Title\n\n".into() }]));
+        assert_eq!(add("+\n"), Some(vec![Hunk::Add { path: "a.md".into(), contents: "\n".into() }]));
+        assert_eq!(add(""), Some(vec![Hunk::Add { path: "a.md".into(), contents: String::new() }]));
+    }
+
+    #[test]
     fn strips_a_heredoc() {
         let text = "cat <<'EOF'\n*** Begin Patch\n*** Delete File: x\n*** End Patch\nEOF";
         assert_eq!(parse(text), Some(vec![Hunk::Delete { path: "x".into() }]));
@@ -350,6 +358,7 @@ mod tests {
     fn derives_with_fuzzy_matching_and_a_trailing_newline() {
         let chunks = vec![Chunk { old_lines: vec!["  b".into()], new_lines: vec!["  B".into()], ..Chunk::default() }];
         assert_eq!(derive("f", &chunks, "a\nb\nc"), Ok("a\n  B\nc\n".into()));
+        assert_eq!(derive("f", &chunks, "a\nb\n\n"), Ok("a\n  B\n\n".into()));
         let append = vec![Chunk { new_lines: vec!["z".into()], ..Chunk::default() }];
         assert_eq!(derive("f", &append, "a\n"), Ok("a\nz\n".into()));
         assert!(derive("f", &chunks, "x\n").is_err());

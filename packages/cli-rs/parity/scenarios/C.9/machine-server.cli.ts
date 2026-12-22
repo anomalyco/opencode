@@ -31,7 +31,7 @@ export default defineCli({
           data: { name: (entry.body as { name: string }).name, join: "ocjoin_example", expires: 1767268800000 },
         }),
       },
-      { path: "/api/experimental/machine", json: { data: [{ id: "gpu", paired: true, online: false }] } },
+      { path: "/api/experimental/machine", json: { data: [{ id: "gpu", status: { type: "offline" } }] } },
       { method: "DELETE", path: "/api/experimental/machine/:name", status: 204 },
     ],
   },

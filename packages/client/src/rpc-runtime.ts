@@ -33,7 +33,7 @@ export function readError(method: Rpc.Method, error: unknown): Effect.Effect<nev
   )
 }
 
-export const event = Effect.fn("Client.Rpc.event")(function* <
+export const event = Effect.fnUntraced(function* <
   D extends Rpc.Definition,
   Name extends keyof D["events"] & string,
 >(
