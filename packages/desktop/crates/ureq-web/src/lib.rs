@@ -25,7 +25,7 @@ use std::time::Duration;
 
 pub use abort::{abort_tag, abort_tag_prefix, with_abort_tag_async};
 pub use http;
-use limits::{RawAnswer, effective_limit, field, is_immutable_media_get, js_limit_arg, parse_answer};
+use limits::{CacheMode, RawAnswer, cache_mode, effective_limit, js_limit_arg, parse_answer};
 pub use started::{drop_started, forget_started, start_get, started_in};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
@@ -434,39 +434,96 @@ impl BodyConfig<'_> {
 
 const CONN_FAILED: &str = "connection failed: the browser couldn't reach the server";
 
+const FLAG_MANUAL_REDIRECT: u8 = 1 << 0;
+const FLAG_OMIT_CREDENTIALS: u8 = 1 << 1;
+const FLAG_CACHE_NO_STORE: u8 = 1 << 2;
+const FLAG_CACHE_NO_CACHE: u8 = 2 << 2;
+
 #[wasm_bindgen::prelude::wasm_bindgen(module = "/src/body.js")]
 extern "C" {
-    /// `{ promise, done }` for a `fetch`'s promise (see [`started::Started`]).
-    #[wasm_bindgen(js_name = readAhead)]
-    fn read_ahead(promise: &js_sys::Promise, url: &str, max_bytes: Option<f64>) -> JsValue;
+    /// Builds `Request`, invokes `fetch`, and resolves to `boundedBody(...)` in one bridge call.
+    #[wasm_bindgen(js_name = fetchBounded, catch)]
+    fn fetch_bounded_js(
+        method: &str,
+        url: &str,
+        headers: Option<&str>,
+        body: Option<&[u8]>,
+        signal: Option<&web_sys::AbortSignal>,
+        flags: u8,
+        max_bytes: Option<f64>,
+    ) -> Result<js_sys::Promise, JsValue>;
+
+    /// Builds a GET `Request`, invokes `fetch`, and returns a `{ promise, done }` prefetch entry.
+    #[wasm_bindgen(js_name = startFetch, catch)]
+    fn start_fetch_js(
+        url: &str,
+        headers: Option<&str>,
+        signal: Option<&web_sys::AbortSignal>,
+        flags: u8,
+        max_bytes: Option<f64>,
+    ) -> Result<started::StartedEntry, JsValue>;
 }
 
-fn build(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, signal: Option<&web_sys::AbortSignal>, manual_redirect: bool, omit_credentials: bool) -> Result<web_sys::Request, JsValue> {
-    let init = web_sys::RequestInit::new();
-    init.set_method(method);
-    init.set_credentials(if omit_credentials {
-        web_sys::RequestCredentials::Omit
-    } else {
-        web_sys::RequestCredentials::SameOrigin
-    });
+fn request_flags(method: &str, url: &str, manual_redirect: bool, omit_credentials: bool) -> u8 {
+    let mut flags = 0u8;
     if manual_redirect {
-        init.set_redirect(web_sys::RequestRedirect::Manual);
+        flags |= FLAG_MANUAL_REDIRECT;
     }
-    if !is_immutable_media_get(method, url) {
-        init.set_cache(web_sys::RequestCache::NoStore);
+    if omit_credentials {
+        flags |= FLAG_OMIT_CREDENTIALS;
     }
-    if let Some(signal) = signal {
-        init.set_signal(Some(signal));
+    flags |= match cache_mode(method, url) {
+        CacheMode::Default => 0,
+        CacheMode::NoStore => FLAG_CACHE_NO_STORE,
+        CacheMode::NoCache => FLAG_CACHE_NO_CACHE,
+    };
+    flags
+}
+
+/// Encodes `(name, value)` pairs as UTF-16 code-unit length-prefixed `<len>:<text>` records so
+/// `body.js` rebuilds `Headers` via `append` (preserving duplicates and invalid-header errors)
+/// without per-header Wasm-to-JS calls.
+fn encode_headers(headers: &[(&str, &str)]) -> Option<String> {
+    if headers.is_empty() {
+        return None;
     }
-    let h = web_sys::Headers::new()?;
+    let cap = headers.iter().map(|(k, v)| k.len() + v.len() + 10).sum();
+    let mut out = String::with_capacity(cap);
     for (name, value) in headers {
-        h.append(name, value)?;
+        push_js_len_prefixed(&mut out, name);
+        push_js_len_prefixed(&mut out, value);
     }
-    init.set_headers(&h);
-    if let Some(bytes) = body {
-        init.set_body(&js_sys::Uint8Array::from(bytes));
+    Some(out)
+}
+
+fn push_js_len_prefixed(out: &mut String, s: &str) {
+    let mut n = if s.is_ascii() { s.len() } else { s.encode_utf16().count() };
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
     }
-    web_sys::Request::new_with_str_and_init(url, &init)
+    for &b in &buf[i..] {
+        out.push(b as char);
+    }
+    out.push(':');
+    out.push_str(s);
+}
+
+pub(crate) fn start_fetch_entry(
+    url: &str,
+    headers: &[(&str, &str)],
+    signal: Option<&web_sys::AbortSignal>,
+    max_bytes: Option<f64>,
+) -> Result<started::StartedEntry, JsValue> {
+    let encoded = encode_headers(headers);
+    let flags = request_flags("GET", url, true, false);
+    start_fetch_js(url, encoded.as_deref(), signal, flags, max_bytes)
 }
 
 /// Clears a timeout timer on settlement or drop, before freeing any JS callback closure it holds.
@@ -538,9 +595,9 @@ async fn fetch_async(method: &str, url: &str, headers: &[(&str, &str)], body: Op
     let requested_limit = effective_limit(url, opts.max_body_bytes);
     if let Some(started) = (method == "GET" && body.is_none() && !opts.omit_credentials).then(|| started::take_started(url, headers, requested_limit)).flatten() {
         // In already: return before any `.await` so `try_block_on_ready` resolves on poll #1.
-        let done = field(&started.entry, "done");
+        let done = started.entry.done();
         if done.is_object() { return Ok(parse_answer(&done, opts.manual_redirect, method, requested_limit)); }
-        let promise: js_sys::Promise = field(&started.entry, "promise").unchecked_into();
+        let promise = started.entry.promise();
         let (mut in_flight, aborted_flag) = abort::register_in_flight_abort(started.abort.as_ref());
         let waited = match web_sys::window() {
             Some(window) => wait_started_async(&promise, started.abort.as_ref(), &window, opts.timeout, aborted_flag.as_deref()).await,
@@ -554,14 +611,16 @@ async fn fetch_async(method: &str, url: &str, headers: &[(&str, &str)], body: Op
     if opts.timeout.is_some_and(|d| d.is_zero()) { return Err(Error::Timeout(Timeout)); }
     let Some(window) = web_sys::window() else { return Err(Error::Io(CONN_FAILED.to_owned())); };
     let Ok(abort) = web_sys::AbortController::new() else { return Err(Error::Io(CONN_FAILED.to_owned())); };
-    let Ok(request) = build(method, url, headers, body, Some(&abort.signal()), opts.manual_redirect, opts.omit_credentials) else {
+    let result = {
+        let encoded = encode_headers(headers);
+        let flags = request_flags(method, url, opts.manual_redirect, opts.omit_credentials);
+        fetch_bounded_js(method, url, encoded.as_deref(), body, Some(&abort.signal()), flags, js_limit_arg(requested_limit))
+    };
+    let Ok(result) = result else {
         return Err(Error::Io(CONN_FAILED.to_owned()));
     };
     let (mut in_flight, aborted_flag) = abort::register_in_flight_abort(Some(&abort));
-    let promise = window.fetch_with_request(&request);
     let guard = opts.timeout.and_then(|limit| arm_timeout(&window, &abort, limit));
-    let entry = read_ahead(&promise, url, js_limit_arg(requested_limit));
-    let result: js_sys::Promise = field(&entry, "promise").unchecked_into();
     let waited = wasm_bindgen_futures::JsFuture::from(result).await;
     let was_aborted = aborted_flag.as_deref().is_some_and(Cell::get);
     in_flight.finish();
