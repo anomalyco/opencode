@@ -9,7 +9,7 @@
 //! touches a later one.
 
 use opencode_kit::client::{Ticket, TicketKind, Write};
-use opencode_kit::model::{Message, NoticeKind};
+use opencode_kit::model::Message;
 use opencode_runtime::machines::stop::{Effect, Event, Readiness, StopMachine};
 use rune::machine::Attempt;
 use serde_json::json;
@@ -99,45 +99,29 @@ impl App {
         }
     }
 
-    /// Returns `(prompt_id, already_started)` when the last settled user prompt is still
-    /// `Sending` or `Accepted` and `sid` has no active inbox: either `sid` is not running yet,
-    /// or `sid` just started running for an unpromoted idle send recorded on dispatch.
+    /// Returns `(prompt_id, already_started)` when an unpromoted idle send (checked first so a
+    /// pending follow-up steer or `execution.started` cannot bypass the hold) is still `Sending`
+    /// or `Accepted`, or — when none is tracked — when `sid` is idle and its last settled user
+    /// prompt is still `Sending` or `Accepted`.
     fn in_flight_prompt_to_hold(&mut self, sid: &str, fixture: bool) -> Option<(String, bool)> {
-        if fixture || self.inbox_busy(sid) {
+        if fixture {
             return None;
         }
-        let stale_idle = rune::Tracked::untracked(&self.stops)
-            .idle_send(sid)
-            .is_some_and(|pid| !matches!(self.unsent.state(pid), Some(SendState::Sending | SendState::Accepted)));
-        if stale_idle {
-            self.stops.clear_idle_send(sid, None);
+        let running = self.running.contains(sid);
+        if let Some(idle_pid) = rune::Tracked::untracked(&self.stops).idle_send(sid).map(str::to_owned) {
+            if matches!(self.unsent.state(&idle_pid), Some(SendState::Sending | SendState::Accepted)) {
+                return Some((idle_pid, running));
+            }
+            self.stops.clear_idle_send(sid, Some(&idle_pid));
         }
-        let last_id = self
-            .transcripts
-            .get(sid)?
-            .messages
-            .iter()
-            .rev()
-            .find(|m| {
-                !matches!(m, Message::Notice(n) if !matches!(n.kind, NoticeKind::Idle(_)))
-                    && !matches!(
-                        self.unsent.state(m.id()),
-                        Some(SendState::Waiting | SendState::Unconfirmed | SendState::Failed),
-                    )
-            })
-            .and_then(|m| match m {
-                Message::User { id, .. }
-                    if matches!(self.unsent.state(id), Some(SendState::Sending | SendState::Accepted)) =>
-                {
-                    Some(id.clone())
-                }
-                _ => None,
-            })?;
-        let already_started = self.running.contains(sid);
-        if already_started && rune::Tracked::untracked(&self.stops).idle_send(sid) != Some(last_id.as_str()) {
-            return None;
+        if !running
+            && !self.inbox_busy(sid)
+            && let Some(Message::User { id, .. }) = self.last_settled_for(sid)
+            && matches!(self.unsent.state(id), Some(SendState::Sending | SendState::Accepted))
+        {
+            return Some((id.clone(), false));
         }
-        Some((last_id, already_started))
+        None
     }
 
     fn send_interrupt(&mut self, sid: &str, attempt: Attempt, fixture: bool) {
@@ -250,27 +234,40 @@ pub fn acknowledged(s: &mut App, sid: &str, attempt: u32, interrupted: bool) {
     }
 }
 
-/// The server ended `sid`'s run.
+/// The server ended `sid`'s run. Drops a started hold only when its prompt is no longer
+/// `Sending` or `Accepted`, so an unrelated subagent execution ending cannot discard the hold.
 pub fn confirmed(s: &mut App, sid: &str) {
-    let dropped_hold = rune::Tracked::untracked(&s.stops).holding(sid, None);
-    s.stops.step(sid, Event::Confirmed);
-    if dropped_hold {
+    let drop_pid = {
+        let stops = rune::Tracked::untracked(&s.stops);
+        if stops.has_started_hold(sid)
+            && stops.held_prompt(sid).is_none_or(|pid| {
+                !matches!(
+                    rune::Tracked::untracked(&s.unsent).state(pid),
+                    Some(SendState::Sending | SendState::Accepted),
+                )
+            })
+        {
+            Some(stops.held_prompt(sid).map(str::to_owned))
+        } else {
+            None
+        }
+    };
+    if let Some(pid) = drop_pid {
+        s.stops.step(sid, Event::SendFailed);
+        if let Some(pid) = pid.as_deref() {
+            s.stops.clear_idle_send(sid, Some(pid));
+        }
         s.tail_moves(sid);
         crate::windows::peer::touch(s);
+        return;
     }
+    s.stops.step(sid, Event::Confirmed);
 }
 
-/// Sends a held stop's interrupt once its in-flight prompt is promoted (or a step starts).
-pub(crate) fn send_settled(s: &mut App, sid: &str, prompt_id: Option<&str>) {
-    let clear_idle = {
-        let stops = rune::Tracked::untracked(&s.stops);
-        stops.has_idle_send(sid, prompt_id)
-            && (prompt_id.is_some()
-                || rune::Tracked::untracked(&s.running).contains(sid)
-                || stops.holding(sid, None))
-    };
-    if clear_idle {
-        s.stops.clear_idle_send(sid, prompt_id);
+/// Sends a held stop's interrupt once its matching in-flight prompt is promoted.
+pub(crate) fn send_settled(s: &mut App, sid: &str, prompt_id: &str) {
+    if rune::Tracked::untracked(&s.stops).has_idle_send(sid, Some(prompt_id)) {
+        s.stops.clear_idle_send(sid, Some(prompt_id));
     }
     if !rune::Tracked::untracked(&s.stops).holding(sid, prompt_id) {
         return;
@@ -287,7 +284,7 @@ pub(crate) fn send_failed(s: &mut App, sid: &str, prompt_id: &str) {
     if rune::Tracked::untracked(&s.stops).has_idle_send(sid, Some(prompt_id)) {
         s.stops.clear_idle_send(sid, Some(prompt_id));
     }
-    if !rune::Tracked::untracked(&s.stops).holding(sid, Some(prompt_id)) {
+    if !rune::Tracked::untracked(&s.stops).holding(sid, prompt_id) {
         return;
     }
     s.stops.step(sid, Event::SendFailed);

@@ -133,7 +133,6 @@ fn step(stop: &mut Option<Stop>, seq: &mut Seq, event: Event) -> Effects<Effect>
             *stop = Some(Stop::Confirmed { prompt });
             Effects::none()
         }
-        (Some(Stop::Holding { started: Some(_), .. }), Event::Confirmed) => Effects::none(),
         (Some(Stop::Asked { attempt, .. }), Event::Failed { attempt: a }) if attempt == a => {
             *stop = None;
             Effects::one(Effect::Resume { failed: true })
@@ -197,6 +196,11 @@ impl StopMachine {
         matches!(self.by.get(sid), Some(Stop::Holding { .. }))
     }
 
+    /// Whether `sid` holds a stop whose execution start has already been observed.
+    pub fn has_started_hold(&self, sid: &str) -> bool {
+        matches!(self.by.get(sid), Some(Stop::Holding { started: Some(_), .. }))
+    }
+
     /// Returns the prompt ID of `sid`'s held stop, if any.
     pub fn held_prompt(&self, sid: &str) -> Option<&str> {
         match self.by.get(sid) {
@@ -205,17 +209,9 @@ impl StopMachine {
         }
     }
 
-    /// Whether `sid` is holding a stop that `prompt` may settle: an explicit prompt ID matches
-    /// only that held prompt, while `None` (step-start fallback) matches only after `started`
-    /// has been observed for the execution.
-    pub fn holding(&self, sid: &str, prompt: Option<&str>) -> bool {
-        match self.by.get(sid) {
-            Some(Stop::Holding { prompt: held, started, .. }) => match prompt {
-                Some(id) => Some(id) == held.as_deref(),
-                None => started.is_some(),
-            },
-            _ => false,
-        }
+    /// Whether `sid` is holding a stop for the exact `prompt` ID.
+    pub fn holding(&self, sid: &str, prompt: &str) -> bool {
+        self.held_prompt(sid) == Some(prompt)
     }
 
     /// Records the latest live prompt dispatched while `sid` was idle, until it is promoted.
@@ -254,11 +250,10 @@ impl StopMachine {
     }
 
     pub fn step(&mut self, sid: &str, event: Event) -> Effects<Effect> {
-        let drop_idle = match (&event, self.by.get(sid)) {
-            (Event::Confirmed, Some(Stop::Holding { started: Some(_), .. })) => true,
-            (Event::Due { now }, Some(Stop::Holding { at, started: Some(_), .. })) => is_due(*at, *now, HOLD_SECS),
-            _ => false,
-        };
+        let drop_idle = matches!(
+            (&event, self.by.get(sid)),
+            (Event::Due { now }, Some(Stop::Holding { at, started: Some(_), .. })) if is_due(*at, *now, HOLD_SECS)
+        );
         let mut stop = self.by.remove(sid);
         let effects = step(&mut stop, &mut self.seq, event);
         if let Some(stop) = stop { self.by.insert(sid.to_owned(), stop); }

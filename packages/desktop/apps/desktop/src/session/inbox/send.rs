@@ -591,8 +591,10 @@ impl App {
         let holding = rune::Tracked::untracked(&self.stops).is_holding(&id);
         if matches!(*self.source, Source::Live { .. })
             && self.fixture_run.stage.is_none()
+            && !starting
             && !local.is_empty()
             && !holding
+            && !rune::Tracked::untracked(&self.queue.starts).has(&id)
             && !rune::Tracked::untracked(&self.running).contains(&id)
             && !self.inbox_busy(&id)
         {

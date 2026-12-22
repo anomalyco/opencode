@@ -335,9 +335,9 @@ impl App {
             if done.steer_delivery || done.queued_delivery || compaction_delivery {
                 done.status |= self.resume_delivery(sid, data["inboxID"].as_str(), now);
             }
-            if ty == "session.inbox.delivered" && let Some(id) = data["inboxID"].as_str() {
-                crate::stop::send_settled(self, sid, Some(id));
-            } else if ty == "session.inbox.cancelled" && let Some(id) = data["inboxID"].as_str() {
+            if ty == "session.inbox.delivered" && let Some(id) = data["inboxID"].as_str().filter(|id| !id.is_empty()) {
+                crate::stop::send_settled(self, sid, id);
+            } else if ty == "session.inbox.cancelled" && let Some(id) = data["inboxID"].as_str().filter(|id| !id.is_empty()) {
                 crate::stop::send_failed(self, sid, id);
             }
         }
@@ -345,8 +345,11 @@ impl App {
         done.selected = self.apply_selected(ty, data, sid);
         done.info = done.selected.as_ref().is_some_and(|s| s.has_durable) | self.apply_created(ty, data, sid, now) | self.apply_archive(ty, data, sid);
         if ty == "session.deleted" && !sid.is_empty() {
-            if rune::Tracked::untracked(&self.stops).has_idle_send(sid, None) {
+            if rune::Tracked::untracked(&self.stops).has(sid)
+                || rune::Tracked::untracked(&self.stops).has_idle_send(sid, None)
+            {
                 self.stops.clear_idle_send(sid, None);
+                self.stops.forget(sid);
             }
             let (removed, deleted, deleted_parent) = self.apply_deleted(sid);
             (done.info, done.deleted, done.deleted_parent) = (done.info | removed, deleted, deleted_parent);
@@ -382,9 +385,9 @@ impl App {
         }
         if !sid.is_empty()
             && matches!(ty, "session.user.message" | "session.prompted")
-            && let Some(id) = data["messageID"].as_str()
+            && let Some(id) = data["messageID"].as_str().filter(|id| !id.is_empty())
         {
-            crate::stop::send_settled(self, sid, Some(id));
+            crate::stop::send_settled(self, sid, id);
         }
         if ty == "session.renamed" && let Some(title) = data["title"].as_str() && let Some(idx) = self.session_index(sid)
             && rune::Tracked::untracked(&self.sessions)[idx].title.as_ref() != title
@@ -494,19 +497,22 @@ impl App {
                 if self.stops.has(sid) { return self.resume_delivery(sid, None, event_ms(data, *self.now_ms)); }
                 false
             }
-            "session.step.started" if !sid.is_empty() => {
-                crate::stop::send_settled(self, sid, None);
-                if !self.stops.pending(sid) && !rune::Tracked::untracked(&self.running).contains(sid) {
-                    if self.stops.confirmed(sid) { self.stops.forget(sid); }
-                    self.start_execution(sid, event_ms(data, *self.now_ms))
-                } else {
-                    false
-                }
+            "session.step.started" if !sid.is_empty() && !self.stops.pending(sid)
+                && !rune::Tracked::untracked(&self.running).contains(sid) => {
+                if self.stops.confirmed(sid) { self.stops.forget(sid); }
+                self.start_execution(sid, event_ms(data, *self.now_ms))
             }
             t if is_execution_ended(t) || t == "session.idle" => {
                 self.stops.active_sync.note_execution(sid, false);
                 let was = rune::Tracked::untracked(&self.running).contains(sid) && self.running.remove(sid);
-                if was && rune::Tracked::untracked(&self.stops).has_idle_send(sid, None) {
+                if was
+                    && rune::Tracked::untracked(&self.stops).idle_send(sid).is_some_and(|pid| {
+                        !matches!(
+                            rune::Tracked::untracked(&self.unsent).state(pid),
+                            Some(crate::send_failed::State::Sending | crate::send_failed::State::Accepted),
+                        )
+                    })
+                {
                     self.stops.clear_idle_send(sid, None);
                 }
                 crate::stop::confirmed(self, sid);
