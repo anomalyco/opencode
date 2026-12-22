@@ -146,35 +146,239 @@ fn spawn_fetch() {
     }
 }
 
-fn skip_ws(s: &str, pos: usize) -> Option<usize> {
-    let tail = s.get(pos..)?;
-    Some(pos + (tail.len() - tail.trim_start().len()))
+const MAX_JSON_DEPTH: usize = 128;
+
+#[derive(Clone, Copy)]
+enum JsonContainer { Array, Object }
+
+#[derive(Clone, Copy)]
+enum SkipExpect { Value, AfterValue }
+
+#[derive(Clone, Copy)]
+enum ThemeField { Id, Name, Other }
+
+fn skip_ws(bytes: &[u8], mut pos: usize) -> usize {
+    while bytes.get(pos).is_some_and(|&b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')) {
+        pos += 1;
+    }
+    pos
+}
+
+/// Scans a double-quoted RFC 8259 string starting at `start`, returning
+/// `(offset_after_closing_quote, contains_backslash_escape)`.
+fn scan_string(bytes: &[u8], start: usize) -> Option<(usize, bool)> {
+    if bytes.get(start) != Some(&b'"') { return None; }
+    let mut i = start + 1;
+    let mut escaped = false;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'"' { return Some((i + 1, escaped)); }
+        if b == b'\\' {
+            escaped = true;
+            let esc = *bytes.get(i + 1)?;
+            if matches!(esc, b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') {
+                i += 2;
+                continue;
+            }
+            if esc != b'u' || !bytes.get(i + 2..i + 6)?.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            i += 6;
+            continue;
+        }
+        if b < 0x20 { return None; }
+        i += 1;
+    }
+    None
+}
+
+fn decode_string(s: &str, start: usize, end: usize, escaped: bool) -> Option<String> {
+    if escaped {
+        serde_json::from_str(s.get(start..end)?).ok()
+    } else {
+        s.get(start + 1..end - 1).map(str::to_owned)
+    }
+}
+
+fn skip_digits(bytes: &[u8], mut pos: usize) -> Option<usize> {
+    if !bytes.get(pos).is_some_and(u8::is_ascii_digit) { return None; }
+    while bytes.get(pos).is_some_and(u8::is_ascii_digit) { pos += 1; }
+    Some(pos)
+}
+
+fn skip_number(bytes: &[u8], mut pos: usize) -> Option<usize> {
+    if bytes.get(pos) == Some(&b'-') { pos += 1; }
+    match bytes.get(pos).copied() {
+        Some(b'0') => pos += 1,
+        Some(b'1'..=b'9') => pos = skip_digits(bytes, pos)?,
+        _ => return None,
+    }
+    if bytes.get(pos) == Some(&b'.') { pos = skip_digits(bytes, pos + 1)?; }
+    if matches!(bytes.get(pos), Some(b'e' | b'E')) {
+        pos += 1;
+        if matches!(bytes.get(pos), Some(b'+' | b'-')) { pos += 1; }
+        pos = skip_digits(bytes, pos)?;
+    }
+    Some(pos)
+}
+
+fn skip_object_key(bytes: &[u8], pos: usize) -> Option<usize> {
+    let (after_key, _) = scan_string(bytes, pos)?;
+    let colon = skip_ws(bytes, after_key);
+    if bytes.get(colon) != Some(&b':') { return None; }
+    Some(colon + 1)
+}
+
+/// Iteratively skips one RFC 8259 value inside a top-level theme object (depth starts at `1`),
+/// enforcing `serde_json`'s 128-level container limit without recursion or heap allocation.
+fn skip_value(bytes: &[u8], mut pos: usize) -> Option<usize> {
+    const BASE_DEPTH: usize = 1;
+    let mut stack = [JsonContainer::Array; MAX_JSON_DEPTH];
+    let mut depth = BASE_DEPTH;
+    let mut expect = SkipExpect::Value;
+    loop {
+        match expect {
+            SkipExpect::Value => {
+                pos = skip_ws(bytes, pos);
+                match bytes.get(pos).copied()? {
+                    b'"' => {
+                        let (next, _) = scan_string(bytes, pos)?;
+                        pos = next;
+                        expect = SkipExpect::AfterValue;
+                    }
+                    b'{' => {
+                        if depth >= MAX_JSON_DEPTH { return None; }
+                        pos = skip_ws(bytes, pos + 1);
+                        if bytes.get(pos) == Some(&b'}') {
+                            pos += 1;
+                            expect = SkipExpect::AfterValue;
+                        } else {
+                            stack[depth] = JsonContainer::Object;
+                            depth += 1;
+                            pos = skip_object_key(bytes, pos)?;
+                        }
+                    }
+                    b'[' => {
+                        if depth >= MAX_JSON_DEPTH { return None; }
+                        pos = skip_ws(bytes, pos + 1);
+                        if bytes.get(pos) == Some(&b']') {
+                            pos += 1;
+                            expect = SkipExpect::AfterValue;
+                        } else {
+                            stack[depth] = JsonContainer::Array;
+                            depth += 1;
+                        }
+                    }
+                    b't' => {
+                        if bytes.get(pos..pos + 4) != Some(b"true".as_slice()) { return None; }
+                        pos += 4;
+                        expect = SkipExpect::AfterValue;
+                    }
+                    b'f' => {
+                        if bytes.get(pos..pos + 5) != Some(b"false".as_slice()) { return None; }
+                        pos += 5;
+                        expect = SkipExpect::AfterValue;
+                    }
+                    b'n' => {
+                        if bytes.get(pos..pos + 4) != Some(b"null".as_slice()) { return None; }
+                        pos += 4;
+                        expect = SkipExpect::AfterValue;
+                    }
+                    b'-' | b'0'..=b'9' => {
+                        pos = skip_number(bytes, pos)?;
+                        expect = SkipExpect::AfterValue;
+                    }
+                    _ => return None,
+                }
+            }
+            SkipExpect::AfterValue => {
+                if depth == BASE_DEPTH { return Some(pos); }
+                pos = skip_ws(bytes, pos);
+                match (stack[depth - 1], bytes.get(pos).copied()?) {
+                    (JsonContainer::Array, b',') => { pos += 1; expect = SkipExpect::Value; }
+                    (JsonContainer::Array, b']') | (JsonContainer::Object, b'}') => { depth -= 1; pos += 1; }
+                    (JsonContainer::Object, b',') => {
+                        pos = skip_object_key(bytes, skip_ws(bytes, pos + 1))?;
+                        expect = SkipExpect::Value;
+                    }
+                    _ => return None,
+                }
+            }
+        }
+    }
+}
+
+/// Scans one theme object in `themes.json`, extracting `Head` (`id`, `name`) and rejecting missing
+/// or duplicate `id`/`name` fields while skipping `light`/`dark` and other values in the same pass.
+fn scan_theme_object(s: &str, bytes: &[u8], start: usize) -> Option<(Head, usize)> {
+    if bytes.get(start) != Some(&b'{') { return None; }
+    let mut pos = skip_ws(bytes, start + 1);
+    if bytes.get(pos) == Some(&b'}') { return None; }
+    let mut id: Option<String> = None;
+    let mut name: Option<String> = None;
+    loop {
+        let (key_end, key_escaped) = scan_string(bytes, pos)?;
+        let field = if key_escaped {
+            match serde_json::from_str::<String>(s.get(pos..key_end)?).ok()?.as_str() {
+                "id" => ThemeField::Id,
+                "name" => ThemeField::Name,
+                _ => ThemeField::Other,
+            }
+        } else {
+            match bytes.get(pos + 1..key_end - 1)? {
+                b"id" => ThemeField::Id,
+                b"name" => ThemeField::Name,
+                _ => ThemeField::Other,
+            }
+        };
+        let colon = skip_ws(bytes, key_end);
+        if bytes.get(colon) != Some(&b':') { return None; }
+        pos = skip_ws(bytes, colon + 1);
+        match field {
+            ThemeField::Id => {
+                if id.is_some() { return None; }
+                let (val_end, val_escaped) = scan_string(bytes, pos)?;
+                id = Some(decode_string(s, pos, val_end, val_escaped)?);
+                pos = val_end;
+            }
+            ThemeField::Name => {
+                if name.is_some() { return None; }
+                let (val_end, val_escaped) = scan_string(bytes, pos)?;
+                name = Some(decode_string(s, pos, val_end, val_escaped)?);
+                pos = val_end;
+            }
+            ThemeField::Other => pos = skip_value(bytes, pos)?,
+        }
+        pos = skip_ws(bytes, pos);
+        match bytes.get(pos).copied()? {
+            b',' => pos = skip_ws(bytes, pos + 1),
+            b'}' => return Some((Head { id: id?, name: name? }, pos + 1)),
+            _ => return None,
+        }
+    }
 }
 
 fn parse_fetched(raw: Arc<str>) -> Option<Vec<Arc<Info>>> {
     let s: &str = raw.as_ref();
-    let mut pos = s.len() - s.trim_start().strip_prefix('[')?.len();
-    let mut list: Vec<(Head, Range<usize>)> = Vec::new();
+    let bytes = s.as_bytes();
+    let mut pos = skip_ws(bytes, 0);
+    if bytes.get(pos) != Some(&b'[') { return None; }
+    pos = skip_ws(bytes, pos + 1);
+    if bytes.get(pos) == Some(&b']') { return None; }
+    let mut list: Vec<(Head, Range<usize>)> = Vec::with_capacity(BUNDLED_HEADERS.len() + 1);
     loop {
-        pos = skip_ws(s, pos)?;
-        let rest = s.get(pos..)?;
-        if let Some(after_close) = rest.strip_prefix(']') {
-            if !after_close.trim().is_empty() { return None; }
-            break;
+        let start = pos;
+        let (head, end) = scan_theme_object(s, bytes, start)?;
+        list.push((head, start..end));
+        pos = skip_ws(bytes, end);
+        match bytes.get(pos).copied()? {
+            b',' => pos = skip_ws(bytes, pos + 1),
+            b']' => {
+                if skip_ws(bytes, pos + 1) != bytes.len() { return None; }
+                break;
+            }
+            _ => return None,
         }
-        if rest.is_empty() { return None; }
-        if !list.is_empty() {
-            pos = skip_ws(s, s.len() - rest.strip_prefix(',')?.len())?;
-        }
-        let mut one = serde_json::Deserializer::from_str(s.get(pos..)?).into_iter::<Head>();
-        let Some(Ok(head)) = one.next() else { return None };
-        let len = one.byte_offset();
-        let end = pos.checked_add(len)?;
-        if len == 0 || s.get(pos..end).is_none() { return None; }
-        list.push((head, pos..end));
-        pos = end;
     }
-    if list.is_empty() { return None; }
     let asset = |range| Tokens::Asset { json: AssetJson::Fetched { raw: Arc::clone(&raw), range }, read: RwLock::new(None) };
     let default = list.iter().find(|(h, _)| h.id == DEFAULT).map_or_else(default_oc2_tokens, |(_, range)| asset(range.clone()));
     Some(
