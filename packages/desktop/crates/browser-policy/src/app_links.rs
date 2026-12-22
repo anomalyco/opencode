@@ -172,15 +172,18 @@ pub fn is_page_only_app_scheme(value: &str) -> bool {
     PAGE_ONLY.contains(&scheme.as_str())
 }
 
-/// Rune accepts up to 8192 bytes. Only the literal query delimiters in the original URL
+const MAX_WEB_URL_BYTES: usize = 8192; // Rune open_url::MAX_LEN
+
+/// Only the literal query delimiters in the original URL
 /// bound multiline form data; encoded delimiters must not change how we interpret the path.
-pub(crate) fn is_safe_web_url(value: &str) -> bool {
-    if value.len() > 8192 || crate::destination_origin(value).is_none() {
+pub(crate) fn is_safe_web_url(value: &str, decoded: &str) -> bool {
+    if value.len() > MAX_WEB_URL_BYTES || crate::destination_origin(value).is_none() {
         return false;
     }
     let before_fragment = value.split_once('#').map_or(value, |(head, _)| head);
     let start = before_fragment.find('?').map_or(before_fragment.len(), |i| i + 1);
     valid_uri_chars(value, start..before_fragment.len())
+        && !decoded.split(['\r', '\n']).any(crate::local_path::has_control_or_bidi)
 }
 
 /// Explicit allow-list of URLs permitted to reach the OS shell automatically or without the
@@ -189,7 +192,8 @@ pub(crate) fn is_safe_web_url(value: &str) -> bool {
 /// allow-listed `mailto:`. Nothing outside this allow-list may reach the OS unconfirmed.
 pub fn is_safe_os_external_url(value: &str) -> bool {
     if crate::split_http_scheme(value).is_some() {
-        return is_safe_web_url(value);
+        return value.len() <= MAX_WEB_URL_BYTES
+            && is_safe_web_url(value, &crate::local_path::percent_decode_ascii(value));
     }
     if value.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("mailto:")) {
         return classify_app_link(value, AppSchemeSource::Conversation) == Some(AppSchemeAction::Mail);
