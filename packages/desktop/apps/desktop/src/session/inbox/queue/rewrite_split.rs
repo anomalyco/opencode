@@ -229,11 +229,14 @@ mod imp {
             });
         }
         for PendingUnwithdraw { origin_id, session, removed } in pending.unwithdraw {
-            replayed |= run_on_server(s, origin_id, &session, |s| {
-                let rest = if split::ready_module(s).is_some() { rewrite_bridge::replay_unwithdraw(s, &session, removed).err() } else { Some(removed) };
-                if let Some(removed) = rest { crate::send_failed::split::unwithdraw(s, &session, removed); }
-                true
-            });
+            if let Some(CapturedOrigin::Server { origin, session_known, session_dir }) = take_origin(origin_id) && origin.token_alive() {
+                let mut rest = None;
+                with_server_or_active(s, &origin.server, |s| if origin.matches_checkout_session(s, &session, session_known, session_dir.as_deref()) {
+                    replayed = true;
+                    rest = if split::ready_module(s).is_some() { rewrite_bridge::replay_unwithdraw(s, &session, removed).err() } else { Some(removed) };
+                });
+                if let Some(removed) = rest { restore_removed_for_server(s, &origin.server, &session, removed); }
+            }
         }
         if let Some(action) = pending.action && let Some(CapturedOrigin::Foreground { origin, draft_fp }) = take_origin(action.origin_id()) && foreground_action_valid(s, &action, &origin, draft_fp) {
             replayed |= match action {
