@@ -1,26 +1,12 @@
 //! How inline code reads as a path: its shape, its line suffix, and the path it names with `.` and
 //! `..` collapsed.
 
-/// Bare dotted tokens beginning with a common code namespace (`console.log`, `process.env`,
-/// `Math.max`, `tools.search`) are accessors, not files. Only bare tokens without a folder
-/// separator are checked, so arbitrary bare file names (`go.mod`, `next.config.mjs`, `notes.md`,
-/// `foo.log`) still read as paths in normal project sessions.
-const CODE_NAMESPACES: &[&str] = &[
-    "Array", "Atomics", "Boolean", "Date", "Error", "Intl", "JSON", "Map", "Math", "Number", "Object",
-    "Promise", "Reflect", "RegExp", "Set", "String", "Symbol", "WeakMap", "WeakSet", "WebAssembly",
-    "console", "crypto", "document", "globalThis", "import", "localStorage", "navigator", "new",
-    "performance", "process", "queueMicrotask", "self", "sessionStorage", "setInterval", "setTimeout",
-    "structuredClone", "this", "window", "crate", "core", "std", "super", "tools",
-];
-
 /// Inline code that reads as a path (`inlineCodeKind` `path`): no non-space whitespace or outer
 /// spaces, URL scheme, code or glob characters, nor a network share; a folder separator or a dot
 /// beside a letter, a filesystem root (`/` or `<Drive>:/`), or a common file name that has none
 /// (`Makefile`). Spans with spaces must keep an explicit path separator and avoid prose/CLI
-/// patterns. Bare dotted identifiers beginning with a code namespace (`console.log`, `tools.search`)
-/// are rejected, while other bare `name.ext` tokens stay paths; parentheses/brackets are accepted
-/// only as route path segments (`app/[id]/page.tsx`, `(group)/layout.tsx`), never as a bare call
-/// or index expression (`tools.search(...)`, `foo.bar()`, `items[0]`).
+/// patterns. Code expressions are rejected (`::`, bare calls and indexes) while parentheses and
+/// brackets remain accepted as route path segments (`app/[id]/page.tsx`, `(group)/layout.tsx`).
 pub fn reads_as_path(text: &str) -> bool {
     const NAMES: &[&str] = &[
         "CHANGELOG",
@@ -68,9 +54,8 @@ pub fn reads_as_path(text: &str) -> bool {
     }
     is_root_path(text)
         || NAMES.contains(&path)
-        || (path.contains(['.', '/', '\\'])
-            && path.chars().any(|c| c.is_ascii_alphabetic())
-            && !obvious_code_accessor(path))
+        || (path.chars().any(|c| c.is_ascii_alphabetic())
+            && (path.contains(['/', '\\']) || bare_file_name(path)))
 }
 
 /// Whether parentheses/brackets in `path` are route path segments rather than a code expression.
@@ -132,14 +117,14 @@ fn route_segment(segment: &str) -> bool {
     rest.is_empty() || (rest.starts_with('.') && rest.len() > 1 && !rest.contains(['(', ')', '[', ']']))
 }
 
-/// Whether a bare dotted token without a folder separator is a code namespace accessor
-/// (`console.log`, `process.env`, `tools.search`) rather than a file name.
-fn obvious_code_accessor(path: &str) -> bool {
-    if path.contains(['/', '\\']) {
-        return false;
+/// Whether a bare token (no folder separator) names a file: a dotfile (`.gitignore`), or any
+/// `name.ext` (`go.mod`, `next.config.mjs`, `codemode.ts`, `Cargo.toml`).
+fn bare_file_name(path: &str) -> bool {
+    if path.starts_with('.') {
+        return path.len() > 1 && path[1..].chars().any(|c| c.is_ascii_alphabetic());
     }
-    let Some((head, _)) = path.split_once('.') else { return false };
-    !head.is_empty() && CODE_NAMESPACES.contains(&head)
+    let Some((stem, ext)) = path.rsplit_once('.') else { return false };
+    !stem.is_empty() && ext.chars().any(|c| c.is_ascii_alphabetic())
 }
 
 /// `/` or a Windows drive root (`C:/`, `C:\`).
