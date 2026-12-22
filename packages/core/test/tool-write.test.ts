@@ -421,8 +421,10 @@ describe("WriteTool", () => {
           const target = path.join(yield* Effect.promise(() => fs.realpath(tmp.path)), "src", "fresh.txt")
           const settled = yield* executeTool(registry, call({ path: "src/fresh.txt", content: "hello" }))
           expect(settled.status).toBe("completed")
-          // Only the pre-write diff probe and the 3-byte BOM header check run; the written file is not re-read.
+          // Only the pre-write diff probe, the post-approval change check and the 3-byte BOM header check run; the
+          // written file is not re-read.
           expect(fixture.reads).toEqual([
+            { target, length: undefined },
             { target, length: undefined },
             { target, length: 3 },
           ])

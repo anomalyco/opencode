@@ -59,7 +59,13 @@ export const Plugin = {
               Effect.map((written) => ({
                 output: `${written.existed ? "Wrote" : "Created"} file successfully: ${written.resource}`,
               })),
-              Effect.mapError((error) => new ToolFailure({ message: `Unable to write ${input.path}`, error })),
+              Effect.mapError((error) =>
+                error._tag === "FileWrite.ChangedError"
+                  ? new ToolFailure({
+                      message: `${input.path} changed on disk while waiting for approval, so it was not written. Read it again before writing.`,
+                    })
+                  : new ToolFailure({ message: `Unable to write ${input.path}`, error }),
+              ),
             ),
         }),
       )

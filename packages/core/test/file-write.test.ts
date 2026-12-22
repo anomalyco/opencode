@@ -115,4 +115,50 @@ describe("FileWrite", () => {
       ),
     ),
   )
+
+  it.live("does not overwrite a file changed on disk while approval is pending", () =>
+    withTempDir((tmp) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const target = path.join(tmp.path, "notes.txt")
+          yield* Effect.promise(() => fs.writeFile(target, "line 1\n"))
+          const approval = yield* Deferred.make<void>()
+          const proceed = yield* Deferred.make<void>()
+          const fileWrite = yield* Layer.build(
+            LayerNode.compile(FileWrite.node, {
+              shared: Node.tags.values.global,
+              replacements: [
+                Environment.node.replace(transformEnvironmentFiles()),
+                Environments.node.mock({}),
+                Flag.node.replace(Flag.testLayer()),
+                Location.node.replace(
+                  Layer.succeed(
+                    Location.Service,
+                    Location.Service.of(location({ directory: AbsolutePath.make(tmp.path) })),
+                  ),
+                ),
+                Permission.node.replace(
+                  permissionLayer({
+                    assert: () => Deferred.succeed(approval, undefined).pipe(Effect.andThen(Deferred.await(proceed))),
+                  }),
+                ),
+                Formatter.node.mock({ file: () => Effect.succeed(false) }),
+              ],
+            }),
+          ).pipe(Effect.map((context) => Context.get(context, FileWrite.Service)))
+
+          const pending = yield* fileWrite
+            .write({ path: "notes.txt", content: "line 1\nline A\n" }, invocation)
+            .pipe(Effect.forkScoped)
+          yield* Deferred.await(approval)
+          yield* Effect.promise(() => fs.writeFile(target, "line 1\nline 2 from editor\n"))
+          yield* Deferred.succeed(proceed, undefined)
+
+          const error = yield* Fiber.join(pending).pipe(Effect.flip)
+          expect(error._tag).toBe("FileWrite.ChangedError")
+          expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("line 1\nline 2 from editor\n")
+        }),
+      ),
+    ),
+  )
 })
