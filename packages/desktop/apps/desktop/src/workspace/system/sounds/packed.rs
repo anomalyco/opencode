@@ -1,4 +1,4 @@
-//! On-demand, lossless decoder for embedded WAV sound clips packed by `opencode-platform/build.rs`.
+//! On-demand, lossless decoder for WAV sound clips packed by `opencode-platform/build.rs`.
 //!
 //! Callers own the returned `Box<[u8]>` so this module retains zero persistent heap. Each clip
 //! begins with a 1-byte mode tag (outputs capped at `MAX_WAV_BYTES = 16 MiB`):
@@ -34,13 +34,32 @@ const MAX_WAV_BYTES: usize = 16 * 1024 * 1024;
 /// Decodes clip `idx` into a freshly allocated `Box<[u8]>`, retaining zero persistent heap.
 /// Returns `None` for out-of-range, empty, over-cap (`> MAX_WAV_BYTES`), or malformed entries.
 pub(super) fn decode(idx: usize) -> Option<Box<[u8]>> {
-    decode_blob(slot_blob(idx)?)
+    #[cfg(bundle_assets)]
+    {
+        decode_blob(&read_slot_blob(idx)?)
+    }
+    #[cfg(not(bundle_assets))]
+    {
+        decode_blob(slot_blob(idx)?)
+    }
 }
 
-/// Returns the validated decoded byte length of clip `idx` without allocating or decoding samples.
+/// Returns the validated decoded byte length of clip `idx` without decoding audio samples.
 #[cfg(not(target_os = "windows"))]
 pub(super) fn decoded_len(idx: usize) -> Option<usize> {
-    let (&mode, rest) = slot_blob(idx)?.split_first()?;
+    #[cfg(bundle_assets)]
+    {
+        decoded_len_blob(&read_slot_blob(idx)?)
+    }
+    #[cfg(not(bundle_assets))]
+    {
+        decoded_len_blob(slot_blob(idx)?)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn decoded_len_blob(blob: &[u8]) -> Option<usize> {
+    let (&mode, rest) = blob.split_first()?;
     match mode {
         MODE_RAW => (!rest.is_empty() && rest.len() <= MAX_WAV_BYTES).then_some(rest.len()),
         MODE_PCM16 => parse_pcm16(rest).map(|frame| frame.total_len),
@@ -49,10 +68,42 @@ pub(super) fn decoded_len(idx: usize) -> Option<usize> {
     }
 }
 
+#[cfg(not(bundle_assets))]
 fn slot_blob(idx: usize) -> Option<&'static [u8]> {
     let start = usize::try_from(*packed_sounds::OFFS.get(idx)?).ok()?;
     let end = usize::try_from(*packed_sounds::OFFS.get(idx.checked_add(1)?)?).ok()?;
     packed_sounds::DATA.get(start..end)
+}
+
+/// Reads only clip `idx`'s packed byte range from `Contents/Resources/sounds.pack`.
+#[cfg(bundle_assets)]
+fn read_slot_blob(idx: usize) -> Option<Vec<u8>> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let start = u64::from(*packed_sounds::OFFS.get(idx)?);
+    let end = u64::from(*packed_sounds::OFFS.get(idx.checked_add(1)?)?);
+    let total = u64::from(*packed_sounds::OFFS.last()?);
+    let len = usize::try_from(end.checked_sub(start)?).ok()?;
+    if end > total || len == 0 || len > 1 + MAX_WAV_BYTES {
+        return None;
+    }
+    let mut file = std::fs::File::open(crate::bundle::path("sounds.pack")?).ok()?;
+    if file.metadata().ok()?.len() != total {
+        return None;
+    }
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = vec![0u8; len];
+    file.read_exact(&mut buf).ok()?;
+    Some(buf)
+}
+
+/// Fallback for unbundled dev trees where `sounds.pack` is absent and raw WAVs remain in `sounds/`.
+#[cfg(all(bundle_assets, not(target_os = "windows")))]
+pub(super) fn raw_bundle_path(idx: usize) -> Option<std::path::PathBuf> {
+    if crate::bundle::path("sounds.pack").is_some_and(|p| p.is_file()) {
+        return None;
+    }
+    let id = packed_sounds::NAMES.split('\0').nth(idx)?;
+    crate::bundle::path(&format!("sounds/{id}.wav")).filter(|p| p.is_file())
 }
 
 fn decode_blob(blob: &[u8]) -> Option<Box<[u8]>> {

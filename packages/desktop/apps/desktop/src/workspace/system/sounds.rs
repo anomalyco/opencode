@@ -5,15 +5,15 @@
 //! a preview when picked. The clips ship as 44.1 kHz mono WAV (`assets/sounds`, converted from
 //! Desktop's MP3s). Only a window with a person at it plays (`App::persists`). In a browser the
 //! clips aren't in the module: the page plays them from `sounds/` beside it (`scripts/web.ps1`).
-//! A packaged macOS app plays them from its bundle (`bundle`). Other native builds embed
-//! losslessly compressed clips from `opencode-platform` and decode on demand (at most one
-//! active buffer on Windows, evicted on sweeps/rest; transient disk-cache write elsewhere).
+//! Native builds decode losslessly compressed clips on demand from `opencode-platform`
+//! (embedded on Windows/Linux/unbundled macOS, or from `sounds.pack` in `bundle` on packaged
+//! macOS): at most one buffer on Windows, evicted on sweeps/rest; transient disk cache elsewhere.
 
 use std::collections::HashSet;
 
 use crate::App;
 
-#[cfg(all(not(target_arch = "wasm32"), any(target_os = "windows", not(bundle_assets))))]
+#[cfg(not(target_arch = "wasm32"))]
 mod packed;
 
 /// Plays sound `id` now, stopping any sound still playing. Unknown ids play nothing.
@@ -423,21 +423,14 @@ mod platform {
     use std::io;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, ExitStatus, Stdio};
-    #[cfg(not(bundle_assets))]
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
 
-    #[cfg(not(bundle_assets))]
     struct Request {
         dir: PathBuf,
         path: PathBuf,
         idx: usize,
-    }
-
-    #[cfg(bundle_assets)]
-    struct Request {
-        path: PathBuf,
     }
 
     /// Explicit lifecycle for the single on-demand playback worker (zero threads at rest).
@@ -478,7 +471,6 @@ mod platform {
     }
 
     static STATE: Mutex<State> = Mutex::new(State::Idle);
-    #[cfg(not(bundle_assets))]
     static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
     fn step(state: &mut State, event: Event) -> Effect {
@@ -582,24 +574,16 @@ mod platform {
     }
 
     /// The clip through the system's player: `afplay` on macOS, PipeWire's `pw-play`,
-    /// PulseAudio's `paplay`, or ALSA's `aplay` elsewhere. It plays from the app's cache folder,
-    /// written there atomically on first use; a packaged macOS app plays the file in its bundle.
-    #[cfg(not(bundle_assets))]
+    /// PulseAudio's `paplay`, or ALSA's `aplay` elsewhere, decoded into the cache folder on first
+    /// use (falling back to raw `sounds/<id>.wav` in unbundled dev macOS bundles).
     pub fn play(id: &str, idx: usize) {
         let Some(dir) = crate::dirs::data().map(|d| d.join("sounds")) else { return };
         let path = dir.join(format!("{id}.wav"));
         enqueue(Request { dir, path, idx });
     }
 
-    #[cfg(bundle_assets)]
-    pub fn play(id: &str, _: usize) {
-        let Some(path) = crate::bundle::path(&format!("sounds/{id}.wav")) else { return };
-        enqueue(Request { path });
-    }
-
     /// Decodes clip `idx` transiently and writes it to `path` atomically via a sibling temp file
     /// and `rename`, retaining zero persistent heap bytes once written (or when already cached).
-    #[cfg(not(bundle_assets))]
     fn ensure_cached(dir: &Path, path: &Path, idx: usize) -> bool {
         let Some(expected_len) = super::packed::decoded_len(idx) else { return false };
         if std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == expected_len as u64) {
@@ -728,8 +712,11 @@ mod platform {
                 std::mem::forget(guard);
                 return;
             };
-            #[cfg(not(bundle_assets))]
             if !ensure_cached(&req.dir, &req.path, req.idx) {
+                #[cfg(bundle_assets)]
+                if let Some(raw) = super::packed::raw_bundle_path(req.idx) {
+                    run(&raw);
+                }
                 continue;
             }
             run(&req.path);
