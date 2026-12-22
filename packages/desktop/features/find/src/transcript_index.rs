@@ -630,7 +630,10 @@ impl Index {
             (Kind::Reply, None) => {
                 rune_kit::markdown::find_with(body, query, Case::Folded(fold), session_view::style::REPLY_DIALECT)
             }
+            #[cfg(not(target_arch = "wasm32"))]
             (Kind::Outline, _) => session_view::genui::find(body, query),
+            #[cfg(target_arch = "wasm32")]
+            (Kind::Outline, _) => session_view::genui::find_with(body, query, rune_kit::markdown::find_with),
         }
     }
 

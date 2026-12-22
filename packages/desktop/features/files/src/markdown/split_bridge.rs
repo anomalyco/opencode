@@ -46,9 +46,18 @@ pub(in crate::markdown) use tall::{
 };
 use super::{MdView, PreviewModeEvent, ReadWidth, is_markdown, is_prose, shows_rendered};
 use crate::code_paths::CodePaths;
-use crate::{FilesHost, SessionFiles, image};
+use crate::{FilesHost, FilesPane, SessionFiles, image};
 
 const MAX_PENDING_HEADING_BYTES: usize = 8192;
+
+/// Function pointer matching `rune_kit::markdown::find_with`, injected on `wasm32` from the `find`
+/// split chunk (or eagerly before Frame 0 on unsplit web) so `workspace_markdown` keeps no static
+/// reference to `rune_kit::markdown::find_with`.
+pub type MarkdownFindFn =
+    fn(&str, &str, rune_kit::markdown::Case, rune_kit::markdown::Dialect) -> Vec<Vec<Range<usize>>>;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum FindState { #[default] Idle, Requested, Ready, Failed }
 
 /// Load lifecycle mirrored from `opencode-desktop`'s `workspace_markdown` split driver.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -116,6 +125,61 @@ thread_local! {
     static RETRY_REQ: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_RENDERED: Cell<bool> = const { Cell::new(false) };
     static PENDING_HEADING: RefCell<Option<(String, String, String)>> = const { RefCell::new(None) };
+    static MARKDOWN_FIND: Cell<Option<MarkdownFindFn>> = const { Cell::new(None) };
+    static FIND_STATE: Cell<FindState> = const { Cell::new(FindState::Idle) };
+    static FIND_WAITING: Cell<bool> = const { Cell::new(false) };
+    static FIND_WAKE: Cell<Option<fn()>> = const { Cell::new(None) };
+}
+
+/// Returns `true` once `rune_kit::markdown::find_with` has been installed on this thread.
+#[inline]
+pub fn has_markdown_find() -> bool { MARKDOWN_FIND.get().is_some() }
+
+/// Returns `true` while rendered-Markdown find is awaiting a pending `find` chunk preload.
+#[inline]
+pub fn has_find_request() -> bool {
+    FIND_STATE.get() == FindState::Requested && MARKDOWN_FIND.get().is_none()
+}
+
+/// Registers the host wake callback used to preload `find` for rendered-Markdown find.
+pub fn register_find_wake(wake: fn()) {
+    if MARKDOWN_FIND.get().is_none() { FIND_WAKE.set(Some(wake)); }
+}
+
+/// Installs `rune_kit::markdown::find_with` (idempotent) and returns whether a rendered-Markdown
+/// find query was waiting for it.
+pub fn install_markdown_find(find_md: MarkdownFindFn) -> bool {
+    MARKDOWN_FIND.set(Some(find_md));
+    FIND_STATE.set(FindState::Ready);
+    FIND_WAKE.set(None);
+    FIND_WAITING.replace(false)
+}
+
+/// Marks the `find` preload failed so repeated polls do not re-trigger requests; a later
+/// successful [`install_markdown_find`] still promotes state to `Ready`.
+pub fn mark_find_failed() {
+    if MARKDOWN_FIND.get().is_none() { FIND_STATE.set(FindState::Failed); }
+}
+
+/// Clears deferred rendered-Markdown find wake state when the window closes.
+pub fn reset_find_on_close() {
+    FIND_WAKE.set(None);
+    FIND_WAITING.set(false);
+    if MARKDOWN_FIND.get().is_none() { FIND_STATE.set(FindState::Idle); }
+}
+
+/// Returns the currently shown `(session_id, path)` file tab from `pane`, if any.
+#[inline]
+pub fn shown_file(pane: &FilesPane) -> Option<(String, String)> { pane.shown.clone() }
+
+pub(super) fn markdown_find_or_request() -> Option<MarkdownFindFn> {
+    if let Some(find_md) = MARKDOWN_FIND.get() { return Some(find_md); }
+    FIND_WAITING.set(true);
+    if FIND_STATE.get() == FindState::Idle {
+        FIND_STATE.set(FindState::Requested);
+        if let Some(wake) = FIND_WAKE.get() { wake(); }
+    }
+    None
 }
 
 /// Registers host callbacks used to schedule chunk loads or reload after a stale-build failure.

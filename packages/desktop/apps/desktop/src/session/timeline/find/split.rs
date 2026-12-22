@@ -71,6 +71,8 @@ pub(crate) struct FindModule {
     dismiss_key: fn(&mut App, &KeyEvent, &mut Tx),
     bar: fn(&App, &Pal) -> Option<El>,
     preview_overlay: fn(&App, &Pal) -> Option<El>,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(super) markdown_find: opencode_feature_files::markdown::split_bridge::MarkdownFindFn,
 }
 
 /// Per-window loader slot and pending Find open stored in [`FIND_SPLIT`].
@@ -86,7 +88,7 @@ pub(crate) struct FindSplit {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     failure_toast_shown: bool,
     #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
-    phase: LoadPhase,
+    pub(super) phase: LoadPhase,
 }
 
 impl Default for FindSplit {
@@ -138,6 +140,8 @@ fn build_module() -> FindModule {
         },
         bar: opencode_feature_find::bar::<App>,
         preview_overlay: opencode_feature_find::preview_overlay::<App>,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        markdown_find: rune_kit::markdown::find_with,
     }
 }
 
@@ -190,7 +194,7 @@ pub(crate) fn set_waker(s: &mut App, waker: Waker) {
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 #[inline]
-fn ready_module(s: &App) -> Option<FindModule> {
+pub(super) fn ready_module(s: &App) -> Option<FindModule> {
     let st = s.kernel.slots.try_untracked(&FIND_SPLIT)?;
     (st.phase == LoadPhase::Initialized)
         .then(|| st.slot.value().copied())
@@ -283,6 +287,9 @@ fn park_pending_focus(s: &App, tx: &mut Tx) {
         tx.focus(key, false);
     }
 }
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn preload(s: &mut App, tx: &mut Tx) { request_load_inner(s, None, tx); }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn request_load_inner(s: &mut App, pending: Option<PendingOpen>, tx: &mut Tx) {
@@ -515,6 +522,7 @@ pub(crate) fn poll_load(s: &mut App, tx: &mut Tx) -> bool {
             }
         }
         Outcome::Failed { stale, show_toast } => {
+            super::markdown_find_bridge::on_failed();
             if has_active_banner_in(s) {
                 blur_composer(s, tx);
                 park_pending_focus(s, tx);
@@ -527,6 +535,7 @@ pub(crate) fn poll_load(s: &mut App, tx: &mut Tx) -> bool {
         Outcome::Ready { became_ready, module, waker, pending } => {
             if became_ready {
                 (module.init_state)(s, waker);
+                super::markdown_find_bridge::on_ready(s, module.markdown_find, tx);
             }
             let opened = if let Some(req) = pending && origin_active(&req.origin, s) {
                 match req.target {
