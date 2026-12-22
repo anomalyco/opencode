@@ -651,16 +651,9 @@ export const layer = Layer.effect(
     })
     const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID) {
       const { provider, credential, credentialID, runtimeInfo } = yield* prepare(selected, variant)
-      // An enabled provider without a key is a keyless host: the package gets `apiKey: false` and builds no auth. AI SDK
-      // packages read their own environment, so they keep their settings.
-      const keyless =
-        provider?.activation === "enabled" &&
-        credential === undefined &&
-        !hasConfiguredAuth(runtimeInfo) &&
-        usesAPIKeyAuth(runtimeInfo.package) &&
-        !Provider.isAISDK(runtimeInfo.package)
+      // AI SDK packages read their own environment, so they keep their settings.
       const model = yield* fromCatalogModel(
-        keyless ? { ...runtimeInfo, settings: { ...runtimeInfo.settings, apiKey: false } } : runtimeInfo,
+        Provider.isAISDK(runtimeInfo.package) ? runtimeInfo : withKeylessAuth(provider, credential, runtimeInfo),
         credential,
         dependencies,
       )
@@ -693,14 +686,8 @@ export const layer = Layer.effect(
       // `@opencode/ai` exports no protocol modules, so a protocol without an entrypoint can't be loaded.
       if (info.package?.startsWith("@opencode/ai/protocols/")) return yield* unsupported(info)
       const { provider, credential, runtimeInfo } = yield* prepare(info, ref.variant)
-      // Same no-key rule as chat in `load`.
-      const keyless =
-        provider?.activation === "enabled" &&
-        credential === undefined &&
-        !hasConfiguredAuth(runtimeInfo) &&
-        usesAPIKeyAuth(runtimeInfo.package)
       return yield* fromCatalogMedia(
-        keyless ? { ...runtimeInfo, settings: { ...runtimeInfo.settings, apiKey: false } } : runtimeInfo,
+        withKeylessAuth(provider, credential, runtimeInfo),
         byKind(kind),
         credential,
         dependencies,
@@ -747,8 +734,18 @@ function hasConfiguredAuth(model: RuntimeInfo) {
   })
 }
 
-function usesAPIKeyAuth(packageName: string | undefined) {
-  return ProviderPackages.usesAPIKeyAuth(packageName)
+// An enabled provider without a key is a keyless host: the package gets `apiKey: false` and builds no auth.
+function withKeylessAuth(
+  provider: Provider.Info | undefined,
+  credential: Credential.Value | undefined,
+  model: RuntimeInfo,
+) {
+  const keyless =
+    provider?.activation === "enabled" &&
+    credential === undefined &&
+    !hasConfiguredAuth(model) &&
+    ProviderPackages.usesAPIKeyAuth(model.package)
+  return keyless ? { ...model, settings: { ...model.settings, apiKey: false } } : model
 }
 
 export const node = makeLocationNode({
