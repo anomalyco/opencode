@@ -174,7 +174,7 @@ pub fn apply_app_icon() {
 /// `WM_CLASS`), matched to `<id>.desktop`, as Desktop's `StartupWMClass: appId` does.
 ///
 /// Headless runs skip icon and app-id registration: `rune::set_app_icon` eagerly decodes the
-/// embedded `.icns` via `NSImage::with_data` on macOS even when no window will open.
+/// embedded 512×512 `ic09` PNG via `NSImage::with_data` on macOS even when no window will open.
 #[cfg(all(not(target_os = "windows"), not(target_arch = "wasm32")))]
 pub fn apply_app_icon() {
     #[cfg(target_os = "linux")]
@@ -185,15 +185,38 @@ pub fn apply_app_icon() {
     if !crate::headless() {
         let bundled = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/icon.icns"))).is_some_and(|icon| icon.is_file());
         if !bundled {
-            let icon: &[u8] = if matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable")) {
-                include_bytes!("../../../../assets/icon-prod/icon.icns")
-            } else {
-                include_bytes!("../../../../assets/icon-dev/icon.icns")
+            // Keep `.icns` as `const` so only the 512×512 `ic09` PNG (with Dock inset/shadow) ships.
+            const ICNS: &[u8] = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
+                Some(ch) if matches!(ch.as_bytes(), b"stable") => include_bytes!("../../../../assets/icon-prod/icon.icns"),
+                _ => include_bytes!("../../../../assets/icon-dev/icon.icns"),
             };
-            rune::set_app_icon(icon).ok();
+            const SPAN: (usize, usize) = ic09_span(ICNS);
+            static ICON_PNG: [u8; SPAN.1] = slice_ic09(ICNS, SPAN.0);
+            rune::set_app_icon(ICON_PNG.as_slice()).ok();
         }
     }
 }
+
+#[cfg(all(target_os = "macos", not(bundle_assets)))]
+const fn ic09_span(icns: &[u8]) -> (usize, usize) {
+    assert!(icns.len() >= 8 && matches!(icns.split_at(4).0, b"icns"), "embedded .icns header is invalid");
+    let mut pos = 8;
+    while pos < icns.len() {
+        assert!(icns.len() - pos >= 8, "embedded .icns chunk header is truncated");
+        let (hdr, body) = icns.split_at(pos).1.split_at(8);
+        let size = u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
+        assert!(size >= 8 && size <= icns.len() - pos, "embedded .icns chunk is truncated");
+        if matches!(hdr.split_at(4).0, b"ic09") {
+            assert!(size >= 16 && matches!(body.split_at(8).0, b"\x89PNG\r\n\x1a\n"), "embedded .icns ic09 chunk is not PNG");
+            return (pos + 8, size - 8);
+        }
+        pos += size;
+    }
+    panic!("embedded .icns is missing ic09 512x512 PNG chunk");
+}
+
+#[cfg(all(target_os = "macos", not(bundle_assets)))]
+const fn slice_ic09<const N: usize>(icns: &[u8], start: usize) -> [u8; N] { let mut out = [0u8; N]; out.copy_from_slice(icns.split_at(start).1.split_at(N).0); out }
 
 /// Initial server target: `--server` if passed, otherwise `:4096` (plus `service.json` discovery
 /// immediately when `on_ready` won't run, such as `--live --snap`).
