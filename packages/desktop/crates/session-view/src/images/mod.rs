@@ -6,6 +6,7 @@ mod budget;
 mod budgets;
 mod cache;
 pub mod drag;
+mod gallery;
 pub mod markdown;
 pub mod menu;
 mod sniff;
@@ -24,10 +25,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use rune::{Color, El, Image, ImageCache, SurfaceFit, TextStyle, Waker, col, el, row, text};
+use rune::{Color, El, Image, ImageCache, TextStyle, Waker, el, row, text};
 
 use opencode_kit::model::{Attachment, Transcript};
-use opencode_ui::virtual_key::with_prefixed_key;
 
 use crate::TimelineHost;
 use crate::focus::FocusExt;
@@ -39,10 +39,11 @@ pub use budgets::{inline_images, prepare_images};
 use budgets::each_attachment_slice_rev;
 pub use cache::Media;
 use cache::{
-    PIXEL_BUDGET, REF_BYTES_BUDGET, RefSlot, Retention, SINGLE_THUMB_MAX_PT, THUMB_MAX_PT, Thumb,
+    PIXEL_BUDGET, REF_BYTES_BUDGET, RefSlot, Retention, THUMB_MAX_PT, Thumb,
     TileKey, cap_map, decode_thumb, dimensions, display_scale, load_full, scaled_weight, target_px,
 };
 pub use drag::{Dragged, draggable};
+use gallery::gallery_inner;
 pub use viewer::{Strip, Viewing, opens, poll, shown, view_image, viewer};
 
 /// Newest message window checked by `transcript_ready` (matches `session_pages::LATEST`).
@@ -52,6 +53,13 @@ enum WaitFor {
     Pixels,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Layout,
+}
+
+enum RefHit {
+    Ready(Image),
+    #[cfg(not(target_arch = "wasm32"))]
+    Pending(Image),
+    Decode(Arc<[u8]>, Option<[u32; 2]>, Arc<()>),
 }
 
 const SMALL: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
@@ -358,14 +366,27 @@ impl MediaStore {
                     RefSlot::Decoded { image, thumb, last_used, last_frame, .. } if thumb.covers(wanted_px, display) => {
                         *last_used = now;
                         *last_frame = cur_frame;
-                        Ok(thumb.shown_settled(image))
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if !image.is_ready() { return RefHit::Pending(image.clone()); }
+                        RefHit::Ready(thumb.shown_settled(image))
                     }
-                    RefSlot::Decoded { bytes, size, live, .. } | RefSlot::Held { bytes, size, live, .. } => Err((bytes.clone(), *size, live.clone())),
+                    RefSlot::Decoded { bytes, size, live, .. } | RefSlot::Held { bytes, size, live, .. } => {
+                        RefHit::Decode(bytes.clone(), *size, live.clone())
+                    }
                 })
             };
             let hit = match cached {
-                Some(Ok(img)) => Some((img, false)),
-                Some(Err((bytes, size, live))) => {
+                Some(RefHit::Ready(img)) => Some((img, false)),
+                #[cfg(not(target_arch = "wasm32"))]
+                Some(RefHit::Pending(img)) => {
+                    if self.sync_fixtures.borrow().contains(hash.as_str()) { img.wait().ok(); }
+                    let shown = match self.slot.refs.borrow_mut().get_mut(hash) {
+                        Some(RefSlot::Decoded { image, thumb, .. }) => thumb.shown_settled(image),
+                        _ => img,
+                    };
+                    Some((shown, false))
+                }
+                Some(RefHit::Decode(bytes, size, live)) => {
                     let (mut img, mut thumb) = decode_thumb(&self.image_cache(), &bytes, &a.mime, size, max_pt, scale, display);
                     #[cfg(not(target_arch = "wasm32"))]
                     { let sync = self.sync_fixtures.borrow().contains(hash.as_str()); if sync { img.wait().ok(); } }
@@ -382,6 +403,10 @@ impl MediaStore {
                 None => None,
             };
             if let Some((img, decoded)) = hit {
+                #[cfg(not(target_arch = "wasm32"))]
+                if img.is_ready() && self.sync_fixtures.borrow().contains(hash.as_str()) {
+                    self.upgrades.forget_ref(hash);
+                }
                 self.upgrades.watch(|| TileKey::Ref(hash.clone()), &img);
                 if decoded { self.evict_pixels(PIXEL_BUDGET, Pin::Ref(hash)); }
                 return Some(img);
@@ -664,119 +689,10 @@ pub fn gallery<S: TimelineHost>(s: &S, p: &Pal, key: &str, files: &[Attachment],
     }
 }
 
-mod gallery_ops {
-    use opencode_kit::model::Attachment;
-    use rune::{El, Image};
-
-    use super::{MediaStore, Strip, opens};
-    use crate::TimelineHost;
-
-    pub(super) trait GalleryOps: 'static {
-        fn media_store(&self) -> &MediaStore;
-        fn width(&self) -> f32;
-        fn open(&self, thumb: El, held: El, strip: Strip, img: Image, message: Option<&str>) -> El;
-        fn retry(&self, tile: El, retry: Attachment) -> El;
-    }
-
-    const _: Option<&dyn GalleryOps> = None;
-
-    impl<S: TimelineHost> GalleryOps for S {
-        fn media_store(&self) -> &MediaStore { <S as TimelineHost>::media_store(self) }
-        fn width(&self) -> f32 { crate::genui::width(self) }
-        fn open(&self, thumb: El, held: El, strip: Strip, img: Image, message: Option<&str>) -> El {
-            opens(self, thumb, held, strip, img, message)
-        }
-        fn retry(&self, tile: El, retry: Attachment) -> El {
-            tile.on_press(move |s: &mut S, tx: &mut rune::Tx| {
-                tx.instant();
-                s.media_store().retry(&retry);
-            })
-        }
-    }
-}
-
-#[inline(never)]
-fn gallery_inner(s: &dyn gallery_ops::GalleryOps, p: &Pal, key: &str, files: &[Attachment], end: bool, inset: f32, message: Option<&str>) -> Option<El> {
-    let images: Vec<&Attachment> = files.iter().filter(|f| shows(std::slice::from_ref(f))).collect();
-    if images.is_empty() {
-        return None;
-    }
-    let strip: Arc<[Attachment]> = images.iter().map(|&f| f.clone()).collect();
-    let store = s.media_store();
-    // Pictures (ready, loading, or failed) intentionally render in the bento block (differs on
-    // purpose from official's 88 px strip); server-unavailable placeholders show as named chips
-    // (`tool-result-images.tsx:78-94`, `message-part.css:821`).
-    let mut shown = Vec::new();
-    let mut chips = Vec::new();
-    let cap = if images.len() == 1 { SINGLE_THUMB_MAX_PT } else { THUMB_MAX_PT };
-    for (i, f) in images.into_iter().enumerate() {
-        if f.unavailable().is_some() {
-            chips.push(unavailable_chip(p, format!("img-{i}"), f));
-        } else {
-            shown.push((i, f));
-        }
-    }
-    // The web path still decodes before layout at its original fixed target.
-    #[cfg(target_arch = "wasm32")]
-    let states: Vec<_> = shown.iter().map(|(_, f)| classify_tile(store, f, cap)).collect();
-    #[cfg(target_arch = "wasm32")]
-    let sizes: Vec<_> = shown.iter().zip(&states)
-        .map(|((_, f), st)| if matches!(st, TileState::Ready(_)) { store.thumbnail_size(f) } else { (160.0, 120.0) })
-        .collect();
-    #[cfg(not(target_arch = "wasm32"))]
-    let sizes: Vec<_> = shown.iter().map(|(_, f)| store.gallery_size(f)).collect();
-    let bento_w = if sizes.len() > 1 { s.width() - inset } else { 0.0 };
-    let ((bw, bh), tiles) = bento::tiles(&sizes, bento_w);
-    #[cfg(not(target_arch = "wasm32"))]
-    let states = tiles.iter().zip(&sizes).zip(&shown).map(|((tile, size), (_, f))| {
-        classify_tile(store, f, cache::tile_target(*tile, *size, cap))
-    });
-    let mut block = el().key(key).size(bw, bh);
-    // Inset shadows paint beneath `pixels_fit`, so mirror official's `&::after` hairline overlay
-    // (`packages/session-ui/src/components/message-part.css:801-815`): 0.5 pt `border-base` at rest,
-    // fading to `border-strong` on hover (`transition: box-shadow 0.15s ease`).
-    let bordered = |e: El, interactive: bool| {
-        if interactive {
-            e.hover_group()
-                .hover_motion(crate::style::HOVER_FADE, crate::style::HOVER_FADE)
-                .child(tile_ring("border", p.border).group_opacity(1.0, 0.0))
-                .child(tile_ring("hover-border", p.q.border_strong).group_opacity(0.0, 1.0))
-        } else {
-            e.child(tile_ring("border", p.border))
-        }
-    };
-    for ((&(i, f), st), &[x, y, w, h]) in shown.iter().zip(states).zip(&tiles) {
-        let suffix = match st { TileState::Ready(_) => "", TileState::Loading => "-loading", _ => "-failed" };
-        let k = format!("img-{i}{suffix}");
-        let tile = el().key(k.clone()).label(f.name.clone()).size(w, h).radius(bento::RADIUS).fill(p.layer2);
-        block = block.child(match st {
-            TileState::Ready(img) => {
-                let held = with_prefixed_key(&k, "-held", |hk| el().key(hk)).size(w, h).absolute(x, y);
-                // The tile crops to its slot rather than letterboxing inside it.
-                let thumb = bordered(tile.pixels_fit(img.pixels(), SurfaceFit::Fill).absolute(x, y), true);
-                // `opens` sets `Cursor::ZoomIn` (`message-part.css:772,799`).
-                s.open(thumb, held, Strip::new(key, strip.clone(), i), img, message)
-            }
-            TileState::Loading => bordered(tile.absolute(x, y), false),
-            TileState::Failed | TileState::Unavailable => {
-                let err_label = failed_tile_label();
-                let failed = tile.center().absolute(x, y).child(failed_tile_icon(p));
-                if f.media.is_some() {
-                    // `[data-slot="tool-result-image"][data-retry] { cursor: pointer }` (`message-part.css:821`).
-                    s.retry(bordered(failed, true).role("button").label(err_label).cursor(rune::Cursor::Pointer), f.clone())
-                } else {
-                    bordered(failed, false).role("img").label(err_label)
-                }
-            }
-        });
-    }
-    let mut out = col().w_full().pb(8.0).gap(8.0);
-    if bh > 0.0 { out = out.child(if end { row().w_full().justify_end().child(block) } else { block }); }
-    if !chips.is_empty() {
-        let r = with_prefixed_key(key, "-chips", |k| row().key(k)).w_full().gap(8.0).flex_wrap().children(chips);
-        out = out.child(if end { r.justify_end() } else { r });
-    }
-    Some(out)
+/// Kept in `images/mod.rs` so the cursor allow-list entry stays attached to this file.
+pub(super) fn retry_tile_button(tile: El, label: String) -> El {
+    // `[data-slot="tool-result-image"][data-retry] { cursor: pointer }` (`message-part.css:821`).
+    tile.role("button").label(label).cursor(rune::Cursor::Pointer)
 }
 
 /// The shared-element id of the `index`th image in the gallery keyed `key`: its place, not its

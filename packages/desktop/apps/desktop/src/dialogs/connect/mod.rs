@@ -333,7 +333,7 @@ impl ConnectHost for App {
             tx.return_focus(focus, tx.focus_visible());
             return;
         }
-        if crate::auto_focus_composer(tx) { self.composer.focused = self.has_composer() && !self.settings_open(); }
+        crate::settings::focus_session_heading_or_composer(self, false, tx);
     }
 
     fn open_external(&mut self, url: &str, tx: &mut Tx) -> bool { crate::open_in::open_external(tx, url) }

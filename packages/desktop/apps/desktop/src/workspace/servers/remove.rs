@@ -348,6 +348,7 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .key("server-remove-card")
         .role("alertdialog")
         .label(title.clone())
+        .described_by("server-remove-desc")
         .clip_soft(0.0)
         .modal_tx(true, |s: &mut App, tx: &mut Tx| {
             cancel(s, tx);
@@ -360,7 +361,7 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                 .padding(16.0)
                 .gap(4.0)
                 .child(text(title).font(TITLE).color(p.text).wrap().w_full())
-                .child(text(t!("rune.server.remove.description")).font(BODY).color(p.muted).wrap().w_full()),
+                .child(text(t!("rune.server.remove.description")).key("server-remove-desc").font(BODY).color(p.muted).wrap().w_full()),
         )
         .child(row().key("server-remove-footer").w_full().padding(16.0).gap(8.0).child(spacer()).child(keep).child(danger_surface(p, remove)));
     sized_modal("server-remove-dialog", p, DialogSize::Normal, Fit::Content, dialog_window(cx, s.effective_zoom()), card)
