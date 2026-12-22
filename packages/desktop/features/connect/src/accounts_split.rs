@@ -5,7 +5,7 @@
 //! Compiled strictly under `target_arch = "wasm32"` because `opencode-feature-connect` has no
 //! `build.rs` check-cfg for `rune_wasm_split`. Native builds bypass this module completely.
 //! Unsplit `wasm32` builds call [`install_eager`] synchronously before Frame 0; split `wasm32`
-//! builds install [`AccountsCoreOps`] from `connect` (via `connect_accounts_core_ops`) and call
+//! builds install [`AccountsCoreOps`] from the parent `connect` chunk loader and call
 //! [`install_for`] exclusively from the `connect_accounts` chunk loader.
 
 use std::any::Any;
@@ -72,7 +72,7 @@ thread_local! {
 }
 
 /// Builds the `connect`-owned core helper vtable. On split `wasm32`, call solely from
-/// `#[rune::split("connect", symbol = "connect_accounts_core_ops")]`.
+/// the parent `#[rune::split("connect")]` chunk loader.
 #[inline(never)]
 pub fn build_core_ops() -> AccountsCoreOps {
     AccountsCoreOps {

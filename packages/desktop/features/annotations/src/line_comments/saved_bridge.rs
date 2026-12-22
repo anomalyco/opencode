@@ -6,7 +6,7 @@
 //! `build.rs` check-cfg for split web builds. Native builds bypass this module completely and
 //! call `saved::poll_with(host, ())` directly. Unsplit web builds install both [`SavedCoreOps`] and the live
 //! hooks synchronously before Frame 0; split web builds install [`SavedCoreOps`] strictly inside
-//! `annotations` (`install_core_for::<App>` / `annotations_saved_core_ops`) and call [`install`]
+//! `annotations` (via the parent `#[rune::split("annotations")]` loader calling `install_core_for::<App>`) and call [`install`]
 //! exclusively from `annotations_saved` so `<App as LineCommentsHost>` and shared map helpers stay
 //! out of `shared.wasm`.
 
