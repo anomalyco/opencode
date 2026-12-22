@@ -342,9 +342,9 @@ mod imp {
     }
     #[inline] fn any_wants_coalescable(ms: &[Member]) -> bool { ms.iter().any(member_wants_coalescable) }
 
-    fn sync_coalescable_wake(peer: &ServerPeer, prev: bool, next: bool, wakes: &mut Collected) {
+    fn sync_coalescable_wake(peer: &ServerPeer, next: bool, recheck: bool, wakes: &mut Collected) {
         peer.stream.events.set_wake_on_coalescable(next);
-        if !next || prev || !has_shared_pending(peer) { return; }
+        if !recheck || !has_shared_pending(peer) { return; }
         let woken = { let mut e = peer.wakers.lock().unwrap_or_else(PoisonError::into_inner); collect_locked(&mut e, WakePolicy::VisibleOrLeader, wakes) };
         if let Some(token) = woken { clear_member_suppressed(peer, token); }
     }
@@ -411,7 +411,7 @@ mod imp {
             }
         }
         if let Some(woken) = clear_token { clear_member_suppressed(peer, woken); }
-        sync_coalescable_wake(peer, prev_wake, next_wake, wakes);
+        sync_coalescable_wake(peer, next_wake, next_wake && !prev_wake, wakes);
         true
     }
 
@@ -442,7 +442,7 @@ mod imp {
             }
         }
         if mode_or_role_changed { return apply_peer_mode(peer, token, mode, role, Some(prev_wake), wakes); }
-        if wants_changed { sync_coalescable_wake(peer, prev_wake, next_wake, wakes); }
+        if wants_changed { sync_coalescable_wake(peer, next_wake, next_wake && !prev_wake, wakes); }
         true
     }
 
@@ -510,7 +510,7 @@ mod imp {
                 token, wake: w.clone(), state: mode.into_state(Deferred::Quiet), role,
             });
         }
-        let mut out = Collected::None; sync_coalescable_wake(peer, prev_wake, prev_wake || !matches!(mode, WindowMode::Sleeping { .. }), &mut out); out.wake_all();
+        let (next_wake, mut out) = (prev_wake || !matches!(mode, WindowMode::Sleeping { .. }), Collected::None); sync_coalescable_wake(peer, next_wake, next_wake && !prev_wake, &mut out); out.wake_all();
         MemberWake::new(mode, role)
     }
 
@@ -570,7 +570,7 @@ mod imp {
             }
         }
         if clear_suppressed { clear_member_suppressed(peer, token); }
-        sync_coalescable_wake(peer, prev_wake, next_wake, &mut out); out.wake_all();
+        sync_coalescable_wake(peer, next_wake, (next_wake && !prev_wake) || was_none, &mut out); out.wake_all();
     }
 
     pub fn remove_member(peer: &ServerPeer, token: u64) -> Collected {
@@ -602,7 +602,7 @@ mod imp {
             }
         };
         if let Some(woken) = woken_leader { clear_member_suppressed(peer, woken); }
-        sync_coalescable_wake(peer, !borrow_failed, next_wake, &mut out); out
+        sync_coalescable_wake(peer, next_wake, borrow_failed, &mut out); out
     }
 
     pub fn sync_checked_out(s: &mut App, peer: &ServerPeer, token: u64) {

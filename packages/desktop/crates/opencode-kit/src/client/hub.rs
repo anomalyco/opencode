@@ -32,6 +32,10 @@ use super::{Incoming, Request, Server, Write};
 const SUB_QUEUE_SHRINK_TRIGGER: usize = 64;
 /// Retained capacity floor after shrinking an oversized subscriber queue.
 const SUB_QUEUE_SHRINK_FLOOR: usize = 16;
+/// Queued-entry and deferred-payload caps that force a wake so obstructed queues stay bounded.
+const DEFERRED_WAKE_MAX_ENTRIES: usize = 256;
+const DEFERRED_WAKE_MAX_BYTES: usize = 512 * 1024;
+const DEFERRED_EVENT_MAX_NODES: usize = 4_096;
 
 /// Lock-free subscriber queue state bits stored in `AtomicU8`.
 const QUEUE_NON_EMPTY: u8 = 1;
@@ -113,6 +117,8 @@ struct SubQueue {
     item_gens: VecDeque<u64>,
     /// Waking stream deliveries accumulated since this subscriber last drained empty.
     unpolled_batches: u64,
+    /// Approximate coalescable payload bytes queued since the last wake or drain.
+    deferred_bytes: usize,
     /// Monotonic barrier generation; incremented on every filtered-out barrier regardless of
     /// whether `items` is empty or non-empty.
     barrier_gen: u64,
@@ -143,10 +149,18 @@ impl SubQueue {
         self.current_gen_floor = self.items.len();
     }
 
-    fn push_coalesced(&mut self, m: Incoming, retired: &mut Vec<Incoming>) {
+    fn push_coalesced(&mut self, m: Incoming, track_bytes: bool, retired: &mut Vec<Incoming>) {
+        if track_bytes {
+            self.deferred_bytes = self.deferred_bytes.saturating_add(coalescable_payload_bytes(&m));
+        }
         let floor = self.current_gen_floor;
         match try_coalesce_stream_event_from(&mut self.items, m, floor) {
-            CoalesceOutcome::Coalesced(old) => retired.push(old),
+            CoalesceOutcome::Coalesced(old) => {
+                if track_bytes && is_tool_progress(&old) {
+                    self.deferred_bytes = self.deferred_bytes.saturating_sub(coalescable_payload_bytes(&old));
+                }
+                retired.push(old);
+            }
             CoalesceOutcome::Unchanged(m) => {
                 self.items.push_back(m);
                 self.item_gens.push_back(self.barrier_gen);
@@ -158,6 +172,7 @@ impl SubQueue {
         let m = self.items.pop_front()?;
         let item_gen = self.item_gens.pop_front().unwrap_or(self.barrier_gen);
         self.current_gen_floor = self.current_gen_floor.saturating_sub(1);
+        self.deferred_bytes = 0;
         if self.items.is_empty() {
             self.unpolled_batches = 0;
         }
@@ -296,6 +311,7 @@ impl EventReceiver {
         let more = !q.items.is_empty();
         let cleared_batches = if !more {
             q.unpolled_batches = 0;
+            q.deferred_bytes = 0;
             batches_before
         } else {
             0
@@ -314,6 +330,7 @@ impl EventReceiver {
             q.current_gen_floor = 0;
             q.dst_segment = None;
             q.unpolled_batches = 0;
+            q.deferred_bytes = 0;
             q.item_gens.clear();
             let items = std::mem::take(&mut q.items);
             q.shrink_if_oversized();
@@ -352,6 +369,7 @@ impl Drop for EventReceiver {
             q.current_gen_floor = 0;
             q.dst_segment = None;
             q.unpolled_batches = 0;
+            q.deferred_bytes = 0;
             q.item_gens.clear();
             let items = std::mem::take(&mut q.items);
             self.state.store(q.state_bits(), Ordering::Release);
@@ -408,7 +426,12 @@ impl Sub {
         // Publish `QUEUE_NON_EMPTY` with `SeqCst` before reading `wake_on_coalescable`
         // (Dekker pair with `EventReceiver::set_wake_on_coalescable` + `has_pending`).
         self.state.store(q.state_bits(), Ordering::SeqCst);
-        if barrier || self.wake_on_coalescable.load(Ordering::SeqCst) {
+        if barrier
+            || self.wake_on_coalescable.load(Ordering::SeqCst)
+            || q.items.len() >= DEFERRED_WAKE_MAX_ENTRIES
+            || q.deferred_bytes >= DEFERRED_WAKE_MAX_BYTES
+        {
+            q.deferred_bytes = 0;
             q.unpolled_batches = q.unpolled_batches.saturating_add(1);
             SendOutcome::Sent
         } else {
@@ -430,7 +453,7 @@ impl Sub {
             retired.push(cloned);
             return SendOutcome::Closed;
         }
-        q.push_coalesced(cloned, retired);
+        q.push_coalesced(cloned, !barrier, retired);
         self.finish_send_locked(&mut q, barrier)
     }
 
@@ -448,7 +471,7 @@ impl Sub {
             retired.push(m);
             return SendOutcome::Closed;
         }
-        q.push_coalesced(m, retired);
+        q.push_coalesced(m, !barrier, retired);
         self.finish_send_locked(&mut q, barrier)
     }
 
@@ -468,7 +491,7 @@ impl Sub {
                 return SendOutcome::Closed;
             }
             for m in cloned {
-                q.push_coalesced(m, retired);
+                q.push_coalesced(m, !any_barrier, retired);
             }
             return self.finish_send_locked(&mut q, any_barrier);
         }
@@ -489,7 +512,7 @@ impl Sub {
         }
         for step in steps {
             match step {
-                Some(m) => q.push_coalesced(m, retired),
+                Some(m) => q.push_coalesced(m, !any_barrier, retired),
                 None => q.record_barrier(),
             }
         }
@@ -506,7 +529,7 @@ impl Sub {
         let mut sent = false;
         for m in batch {
             if self.wants(&m) {
-                q.push_coalesced(m, retired);
+                q.push_coalesced(m, !any_barrier, retired);
                 sent = true;
             } else {
                 if self.only.is_some() && is_coalesce_barrier(&m) {
@@ -520,6 +543,19 @@ impl Sub {
         } else {
             SendOutcome::Quiet
         }
+    }
+}
+
+fn is_tool_progress(m: &Incoming) -> bool {
+    matches!(m, Incoming::ToolProgress { .. }) || matches!(m, Incoming::Event { ty, .. } if ty == "session.tool.progress")
+}
+
+fn coalescable_payload_bytes(m: &Incoming) -> usize {
+    match m {
+        Incoming::Delta(d) => d.delta.len(),
+        Incoming::ToolProgress { raw_metadata, prepared, .. } => raw_metadata.as_ref().map_or(0, |r| r.len()).saturating_add(prepared.as_ref().map_or(0, |p| p.heap_bytes())),
+        Incoming::Event { ty, data } => ty.len().saturating_add(crate::json::value_heap_bytes_capped(data, DEFERRED_EVENT_MAX_NODES)),
+        _ => 0,
     }
 }
 
@@ -594,6 +630,7 @@ impl EventHub {
             items: VecDeque::new(),
             item_gens: VecDeque::new(),
             unpolled_batches: 0,
+            deferred_bytes: 0,
             barrier_gen: 0,
             current_gen_floor: 0,
             dst_segment: None,
