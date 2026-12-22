@@ -142,11 +142,6 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     fn software_decorative_reduced(&self) -> bool {
         false
     }
-    /// Whether the composer has no text, attachments, or quotes (used for Esc-to-parent on a
-    /// subagent's page).
-    fn composer_is_empty(&self) -> bool {
-        false
-    }
     /// Whether the window is at least 640 pt wide (`sm:` breakpoint), showing the `ESC` keycap
     /// on the subagent status bar.
     fn shows_esc_keycap(&self) -> bool {

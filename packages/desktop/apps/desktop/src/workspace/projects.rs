@@ -282,12 +282,6 @@ impl ProjectsHost for App {
         crate::servers::runtime::with_server(self, server, |s| f(s)).is_some()
     }
 
-    fn request_projects(&self) {
-        if let Source::Live { requests: Some(r), .. } = &*self.source {
-            r.send(Request::Projects).ok();
-        }
-    }
-
     fn retry_servers(&mut self, tx: &mut Tx) {
         crate::servers::health::retry(self, tx);
         if crate::launch::offline(self) {

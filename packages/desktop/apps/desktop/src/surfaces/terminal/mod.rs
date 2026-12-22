@@ -8,6 +8,7 @@ pub mod story;
 
 pub(crate) use self::split::{TERMINAL_SURFACE_SPLIT, flush_persisted};
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 
 use opencode_kernel::{Feature, KernelBuilder, OverlayRegistration, Slot};
@@ -202,10 +203,6 @@ impl TerminalSurfaceHost for App {
         narrow.view.shown(sid).starts_with("terminal:")
     }
 
-    fn terminal_font(&self) -> (usize, &str) {
-        (self.settings.terminal_font, &self.settings.terminal_font_name)
-    }
-
     fn terminal_dark_default(&self) -> bool {
         self.settings.scheme == crate::settings::Scheme::Dark
     }
@@ -230,6 +227,7 @@ impl TerminalSurfaceHost for App {
         &self.settings.terminal_marks
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn shell_integration_dir(&self) -> Option<PathBuf> {
         crate::dirs::data().map(|d| d.join("shell-integration"))
     }

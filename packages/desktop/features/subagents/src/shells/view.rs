@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
+use std::rc::Rc;
 
 use rune::{Color, El, Key, KeyEvent, Tx, col, icon, row, text};
 use rune_knobs::Knobs;
@@ -78,11 +79,11 @@ pub(super) fn row_of_any<H: 'static>(host: &dyn Any, p: &Pal, sh: &Shell, time_c
 
 fn row_of_inner<H: ViewHost>(host: &dyn SubagentsHost, p: &Pal, sh: &Shell, time_col_w: f32) -> El {
     let open = sh.clone();
-    let stop_key = sh.id.clone();
-    let end_el = end_inner::<H>(host, p, &sh.id, Kind::Shell, (sh.started > 0).then(|| panel_clock(host) - sh.started), time_col_w);
+    let key: Rc<str> = Rc::from(sh.id.as_str());
+    let end_el = end_inner::<H>(host, p, &sh.id, Some(&key), Kind::Shell, (sh.started > 0).then(|| panel_clock(host) - sh.started), time_col_w);
     with_prefixed_key("shell-", &sh.id, |k| build_row_shell(p, k, core_ops::mark_lead(p, Kind::Shell), &sh.command, None, end_el))
         .on_press(move |s: &mut H, tx: &mut Tx| s.run(|h| select_shell(h, open.clone(), tx)))
-        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| s.run_key(|h| stop_on_delete(h, &stop_key, Kind::Shell, ev, tx)))
+        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| s.run_key(|h| stop_on_delete(h, &key, Kind::Shell, ev, tx)))
 }
 
 /// A background Code Mode script's row: the script tile, its first line, and its run time in the
@@ -100,11 +101,11 @@ pub(super) fn script_row_any<H: 'static>(host: &dyn Any, p: &Pal, sc: &Script, t
 
 fn script_row_inner<H: ViewHost>(host: &dyn SubagentsHost, p: &Pal, sc: &Script, time_col_w: f32) -> El {
     let open = sc.clone();
-    let stop_key = sc.id.clone();
-    let end_el = end_inner::<H>(host, p, &sc.id, Kind::Script, (sc.started > 0).then(|| panel_clock(host) - sc.started), time_col_w);
+    let key: Rc<str> = Rc::from(sc.id.as_str());
+    let end_el = end_inner::<H>(host, p, &sc.id, Some(&key), Kind::Script, (sc.started > 0).then(|| panel_clock(host) - sc.started), time_col_w);
     with_prefixed_key("script-", &sc.id, |k| build_row_shell(p, k, core_ops::mark_lead(p, Kind::Script), &sc.label, None, end_el))
         .on_press(move |s: &mut H, tx: &mut Tx| s.run(|h| open_script(h, open.clone(), tx)))
-        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| s.run_key(|h| stop_on_delete(h, &stop_key, Kind::Script, ev, tx)))
+        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| s.run_key(|h| stop_on_delete(h, &key, Kind::Script, ev, tx)))
 }
 
 /// A running image or video generation's row: its tile, the file it makes, its model and progress,
@@ -124,11 +125,11 @@ fn media_row_inner<H: ViewHost>(host: &dyn SubagentsHost, p: &Pal, m: &Media, ti
         MediaKind::Image => Kind::Image,
         MediaKind::Video => Kind::Video,
     };
-    let stop_key = m.id.clone();
-    let end_el = end_inner::<H>(host, p, &m.id, kind, (m.started > 0).then(|| panel_clock(host) - m.started), time_col_w);
+    let key: Rc<str> = Rc::from(m.id.as_str());
+    let end_el = end_inner::<H>(host, p, &m.id, Some(&key), kind, (m.started > 0).then(|| panel_clock(host) - m.started), time_col_w);
     let detail = media_detail(m).map(|words| text(words).key("detail").font(UI).color(p.muted).single_line());
     with_prefixed_key("media-", &m.id, |k| build_row_shell(p, k, core_ops::mark_lead(p, kind), &m.file, detail, end_el))
-        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| s.run_key(|h| stop_on_delete(h, &stop_key, kind, ev, tx)))
+        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| s.run_key(|h| stop_on_delete(h, &key, kind, ev, tx)))
 }
 
 /// A media row's words after its file name: its model, then its progress.
@@ -284,22 +285,23 @@ pub(crate) fn panel_end_w(time_col_w: f32) -> f32 {
 /// or while its Stop is out.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn end<H: SubagentsHost + 'static>(host: &H, p: &Pal, key: &str, kind: Kind, ms: Option<i64>, time_col_w: f32) -> El {
-    end_inner::<H>(host, p, key, kind, ms, time_col_w)
+    end_inner::<H>(host, p, key, None, kind, ms, time_col_w)
 }
 
 #[cfg(target_arch = "wasm32")]
 pub(super) fn end_any<H: 'static>(host: &dyn Any, p: &Pal, key: &str, kind: Kind, ms: Option<i64>, time_col_w: f32) -> El {
-    core_ops::as_host(host).map_or_else(rune::el, |h| end_inner::<H>(h, p, key, kind, ms, time_col_w))
+    core_ops::as_host(host).map_or_else(rune::el, |h| end_inner::<H>(h, p, key, None, kind, ms, time_col_w))
 }
 
-fn end_inner<H: ViewHost>(host: &dyn SubagentsHost, p: &Pal, key: &str, kind: Kind, ms: Option<i64>, time_col_w: f32) -> El {
+fn end_inner<H: ViewHost>(host: &dyn SubagentsHost, p: &Pal, key: &str, shared: Option<&Rc<str>>, kind: Kind, ms: Option<i64>, time_col_w: f32) -> El {
     let stopping = is_stopping(host, key);
     let armed = !stopping && is_armed(host, key);
     let stop = build_stop_button_shell(p, kind, stopping, armed);
     let stop = if stopping {
         stop
     } else {
-        let (target, left, esc) = (key.to_owned(), key.to_owned(), key.to_owned());
+        let target: Rc<str> = shared.map_or_else(|| Rc::from(key), Rc::clone);
+        let (left, esc) = (Rc::clone(&target), Rc::clone(&target));
         stop.on_press(move |s: &mut H, tx: &mut Tx| s.run(|h| press_stop(h, &target, kind, tx)))
             .on_hover_change(move |s: &mut H, inside, _: &mut Tx| {
                 if !inside {

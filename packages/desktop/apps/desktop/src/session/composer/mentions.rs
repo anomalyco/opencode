@@ -443,7 +443,6 @@ impl MentionsHost for App {
     fn mentions(&self) -> &Mentions { self.kernel.slots.get(&MENTIONS) }
     fn mentions_mut(&mut self) -> &mut Mentions { self.kernel.slots.get_mut(&MENTIONS) }
     fn session_refs(&self) -> &refs::Lookups { self.kernel.slots.get(&SESSION_REFS) }
-    fn session_refs_mut(&mut self) -> &mut refs::Lookups { self.kernel.slots.get_mut(&SESSION_REFS) }
     fn composer(&self) -> &TextEdit { &self.composer }
     fn composer_mut(&mut self) -> &mut TextEdit { &mut self.composer }
     fn server_key(&self) -> ServerKey { crate::servers::runtime::active(self).clone() }

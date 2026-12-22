@@ -1,3 +1,4 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -109,10 +110,6 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
 
     /// Live look-and-feel knobs (`TERM_FONT`, `TERM_SIZE`).
     fn knobs(&self) -> &Knobs;
-    /// Configured `(font_choice_index, custom_font_name)` from appearance settings.
-    fn terminal_font(&self) -> (usize, &str) {
-        (3, "")
-    }
     /// Default dark/light appearance before the first frame paints.
     fn terminal_dark_default(&self) -> bool {
         false
@@ -139,21 +136,15 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
         &[]
     }
     /// Directory where shell-integration helper scripts (such as `bash.sh`) may be written on local hosts.
+    #[cfg(not(target_arch = "wasm32"))]
     fn shell_integration_dir(&self) -> Option<PathBuf> {
         None
     }
     /// Reads an environment variable for local shell integration (`WSLENV`, `SHELL`).
+    #[cfg(not(target_arch = "wasm32"))]
     fn env_var(&self, name: &str) -> Option<String> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            #[allow(clippy::disallowed_methods)]
-            std::env::var(name).ok()
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = name;
-            None
-        }
+        #[allow(clippy::disallowed_methods)]
+        std::env::var(name).ok()
     }
     /// On `wasm32`, loads bundled terminal font faces on demand when a terminal first attaches.
     fn fetch_terminal_fonts_if_wasm(&self) {}
