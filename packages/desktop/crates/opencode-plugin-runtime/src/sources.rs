@@ -337,8 +337,6 @@ impl Origin {
     pub fn own_scripts(&self, folder: &str, entry: &str) -> rune_psychoscript::Sources {
         match self {
             Origin::Embedded { files, psbc, .. } => {
-                #[cfg(not(target_arch = "wasm32"))]
-                crate::icons::prewarm_static_files(files);
                 script_sources_with_psbc(files.iter().copied(), psbc, true, folder, entry)
             }
             Origin::Dir { files, .. } => script_sources(files, folder, entry),
@@ -406,6 +404,12 @@ impl Origin {
             Origin::Embedded { files, .. } => intern_icons_iter(plugin, files.iter().copied()),
             Origin::Dir { files, .. } => intern_icons(plugin, files),
         }
+    }
+
+    /// Pre-sanitizes embedded `icons/<name>.svg` files fenced by [`crate::icons::rest_generation`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn prewarm_icons(&self, rest_gen: u64) {
+        if let Origin::Embedded { files, .. } = self { crate::icons::prewarm_static_files_at(files, rest_gen); }
     }
 
     /// The SHA-256 of every file (and embedded `.psbc` bytecode) in this origin without cloning

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! `REST_GEN`-fenced off-thread SVG pre-sanitization buffer for embedded built-in plugins.
 //!
-//! `Origin::own_scripts` populates this side buffer from background precompile workers without
+//! `Origin::prewarm_icons` populates this side buffer from background precompile workers without
 //! locking live `POOL` or bumping `NAMED`, so a cancelled precompile can never publish stale
 //! icons. [`super::replace_plugin`] consumes matching entries on the UI thread (freeing them
 //! immediately), and [`super::trim`] drains the buffer with zero retained allocation while
@@ -24,8 +24,8 @@ type PrewarmEntry = Result<SanitizedIcon, String>;
 static PREWARM: Mutex<BTreeMap<PrewarmKey, PrewarmEntry>> = Mutex::new(BTreeMap::new());
 
 /// Monotonic trim counter incremented while holding [`PREWARM`] inside [`clear_on_trim`].
-/// Workers snapshot this value before sanitizing and drop results instead of inserting when a
-/// trim cycle began in the meantime.
+/// Callers snapshot this value via [`rest_generation`] before dispatching worker tasks; workers
+/// drop results instead of inserting when a trim cycle began in the meantime.
 static REST_GEN: AtomicU64 = AtomicU64::new(0);
 
 /// Fast-path hint mirroring `!PREWARM.is_empty()`, updated strictly while holding [`PREWARM`].
@@ -40,14 +40,25 @@ fn lock_prewarm() -> MutexGuard<'static, BTreeMap<PrewarmKey, PrewarmEntry>> {
     PREWARM.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Returns the current [`super::trim`] generation for fencing off-thread `Origin::prewarm_icons`
+/// batches so icons parsed before a trim cycle are discarded instead
+/// of inserted afterward.
+#[inline]
+pub fn rest_generation() -> u64 {
+    REST_GEN.load(Ordering::Acquire)
+}
+
 /// Pre-sanitizes non-empty embedded `icons/<name>.svg` entries from `files` into [`PREWARM`],
-/// stopping immediately if [`clear_on_trim`] advances [`REST_GEN`] or [`MAX_ENTRIES`] is reached.
-/// All parsing and any dropped unused or displaced results happen outside [`PREWARM`].
-pub(crate) fn prewarm_static_files(files: &'static [(&'static str, &'static str)]) {
-    if files.is_empty() {
+/// stopping immediately if [`clear_on_trim`] advances [`REST_GEN`] past `rest_gen` or
+/// [`MAX_ENTRIES`] is reached. All parsing and any dropped unused or displaced results happen
+/// outside [`PREWARM`].
+pub(crate) fn prewarm_static_files_at(
+    files: &'static [(&'static str, &'static str)],
+    rest_gen: u64,
+) {
+    if files.is_empty() || REST_GEN.load(Ordering::Acquire) != rest_gen {
         return;
     }
-    let rest_gen = REST_GEN.load(Ordering::Acquire);
     for &(path, svg) in files {
         if svg.is_empty() || crate::sources::icon_name(path).is_none() {
             continue;
@@ -92,7 +103,7 @@ pub(crate) fn prewarm_static_files(files: &'static [(&'static str, &'static str)
 }
 
 /// Removes and returns a buffered sanitization result for `svg` when its non-empty `(addr, len)`
-/// matches a live `'static` entry inserted by [`prewarm_static_files`].
+/// matches a live `'static` entry inserted by [`prewarm_static_files_at`].
 ///
 /// Soundness for non-static callers (such as temporary heap `String`s from `Origin::Dir`): only
 /// non-empty `&'static str` slices are ever inserted, so their byte ranges remain permanently

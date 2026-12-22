@@ -38,7 +38,8 @@ pub use theme::{
     ThemeIconLoadState, has_theme_icon_lookup, has_theme_icon_request, register_theme_icon_waker,
     set_theme_icon_load_state, take_theme_icon_request,
 };
-#[cfg(not(target_arch = "wasm32"))] pub(crate) use prewarm::prewarm_static_files;
+#[cfg(not(target_arch = "wasm32"))] pub use prewarm::rest_generation;
+#[cfg(not(target_arch = "wasm32"))] pub(crate) use prewarm::prewarm_static_files_at;
 pub use theme::{CLOCK_ICON, TERMINAL_ICON, lookup_all_theme_icons, panel_icon};
 
 /// Hard cap on distinct icon files one plugin may register.
@@ -331,7 +332,7 @@ static POOL: Mutex<Option<Pool>> = Mutex::new(None);
 /// [`resolve`] caches drop stale [`OwnedIcon`] references.
 static NAMED: AtomicU64 = AtomicU64::new(0);
 
-fn shrink_map<K, V>(map: &mut HashMap<K, V>) {
+fn shrink_map<K: Eq + Hash, V>(map: &mut HashMap<K, V>) {
     let cap = map.len().saturating_mul(2).max(8);
     if map.capacity() > cap { map.shrink_to(cap); }
 }
@@ -514,8 +515,14 @@ pub fn replace_plugin(plugin: &str, entries: &[(&str, &str)]) -> Vec<(String, St
         entries.hash(&mut h);
         (entries.len(), h.finish())
     });
-    let cached = fingerprint
-        .is_some_and(|fp| pool().as_ref().is_some_and(|p| p.plugin_hashes.get(plugin) == Some(&fp)));
+    let cached = fingerprint.is_some_and(|fp| {
+        let mut guard = pool();
+        let Some(pool) = guard.as_mut() else { return false };
+        if pool.plugin_hashes.get(plugin) != Some(&fp) { return false; }
+        let Some(prev) = pool.named.get(plugin).filter(|m| m.len() == entries.len()) else { return false };
+        let icons = &mut pool.plugin_icons;
+        entries.iter().all(|&(name, _)| prev.get(name).is_some_and(|&id| icons.get(id).is_some()))
+    });
     if cached {
         #[cfg(not(target_arch = "wasm32"))] prewarm::discard(entries);
         return Vec::new();
@@ -640,10 +647,10 @@ pub fn replace_plugin(plugin: &str, entries: &[(&str, &str)]) -> Vec<(String, St
             next_map.retain(|_, id| pool.plugin_icons.contains(*id));
         }
         if !next_map.is_empty() {
-            pool.named.insert(plugin.to_owned(), next_map);
-            if let Some(fp) = fingerprint && rejected.is_empty() && !evicted_any {
+            if let Some(fp) = fingerprint && rejected.is_empty() && !evicted_any && next_map.len() == entries.len() {
                 pool.plugin_hashes.insert(plugin.to_owned(), fp);
             }
+            pool.named.insert(plugin.to_owned(), next_map);
         }
         if removed_any || evicted_any {
             pool.plugin_icons.trim();
