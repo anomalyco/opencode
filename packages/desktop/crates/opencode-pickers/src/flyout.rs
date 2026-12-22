@@ -66,7 +66,7 @@ fn active_option_key_in(pk: &Pickers) -> Option<Cow<'static, str>> {
     let model = pk.catalog.models.find_first_key(flyout)?;
     Some(match i {
         0 => Cow::Borrowed("effort-default"),
-        i => model.variants.get(i - 1).map_or_else(|| Cow::Borrowed("effort-favorite"), |v| Cow::Owned(format!("effort-{v}"))),
+        i => model.variants.get(i - 1).map_or_else(|| Cow::Borrowed("effort-favorite"), |v| Cow::Owned(["effort-", v.as_str()].concat())),
     })
 }
 
@@ -211,7 +211,7 @@ fn build_flyout(s: &dyn flyout_ops::FlyoutOps, p: &Pal, inputs: FlyoutInputs<'_>
         let default = is_default_effort(&effort);
         let label = if default { Cow::Borrowed(opencode_i18n::t!("common.default")) } else { Cow::Owned(effort_label(&effort)) };
         flyout_w = flyout_w.max(row_chrome + measure(&label, UI) + pop::SLOT);
-        let id = if default { Cow::Borrowed("effort-default") } else { Cow::Owned(format!("effort-{effort}")) };
+        let id = if default { Cow::Borrowed("effort-default") } else { Cow::Owned(["effort-", effort.as_str()].concat()) };
         let is_checked = if default { is_default_effort(&now) } else { effort == now };
         let indicator = row().key("indicator").size(pop::SLOT, pop::SLOT).center().children(is_checked.then(|| icon(&ic::CHECK, pop::SLOT).color(p.icon)));
         let spec = flyout_ops::ItemSpec { lit, id, role: "menuitemradio", checked: Some(is_checked), label, end: indicator };
