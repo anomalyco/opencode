@@ -3,7 +3,7 @@
 //! As…, Open in Preview), then the message's own, the same items its chevron opens
 //! (`rewind::message_items`).
 
-use rune::{PointerPress, PopupAnchor, Tx};
+use rune::{PointerPress, PopupAnchor, PopupMenu as RunePopupMenu, SelectionMenuContext, Tx};
 use rune_theme_opencode::icons as ic;
 use session_view::images::menu::{self as image_menu, MenuAt};
 
@@ -211,6 +211,62 @@ fn copyable_message_text(s: &App, at: &MenuAt) -> Option<String> {
     let session = at.session.as_deref().or_else(|| s.active_session_id())?;
     let (_, text) = message_role_and_text(s, session, message)?;
     (!text.trim().is_empty()).then_some(text)
+}
+
+/// Rune's selectable-text menu for a message on touch hosts: keeps its built-in Copy (and
+/// link/image items), then offers Quote for the selected text and Copy message for the whole
+/// reply/prompt.
+pub(crate) fn selection_menu(
+    s: &App,
+    session: &str,
+    message: &str,
+    ctx: &SelectionMenuContext,
+    base: RunePopupMenu,
+) -> RunePopupMenu {
+    let session = (!session.is_empty()).then(|| session.to_owned());
+    let at = MenuAt { session, message: Some(message.to_owned()), image: None };
+    let mut menu = Menu::from_popup_menu(opencode_i18n::t!("ui.message.moreActions"), &base);
+    let selected = ctx.text();
+    if !selected.trim().is_empty() {
+        menu = menu.item(
+            Item::new(QUOTE_SELECTION, opencode_i18n::t!("rune.message.quote"))
+                .icon(&crate::quote::OUTLINE_QUOTE)
+                .enabled(crate::quote::can_quote(s, selected)),
+        );
+    }
+    if has_copyable_message_text(s, &at) {
+        menu = menu.separator().item(touch_copy_message_item());
+    }
+    menu.native()
+}
+
+/// Runs an item added by [`selection_menu`]; Rune handles its built-in Copy itself.
+pub(crate) fn run_selection_menu_item(
+    s: &mut App,
+    session: &str,
+    message: &str,
+    id: &str,
+    ctx: &SelectionMenuContext,
+    tx: &mut Tx,
+) -> bool {
+    let session = (!session.is_empty()).then(|| session.to_owned());
+    let at = MenuAt { session, message: Some(message.to_owned()), image: None };
+    match id {
+        QUOTE_SELECTION => {
+            let selected = ctx.text();
+            if !selected.trim().is_empty() {
+                crate::quote::quote_selected(s, selected, tx);
+            }
+            true
+        }
+        COPY_MESSAGE => {
+            if let Some(text) = copyable_message_text(s, &at) {
+                tx.copy(text);
+            }
+            true
+        }
+        _ => false,
+    }
 }
 
 /// The menu for a right-click on `at`, `None` when nothing there has items.

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use rune::{ClipboardContent, ClipboardImage, El, FileDialogOptions, PointerPress, PopupItem, PopupMenu, Tx};
+use rune::{ClipboardContent, ClipboardImage, El, FileDialogOptions, PointerPress, PopupItem, PopupMenu, SelectionMenuContext, Tx};
 
 use super::Dragged;
 use super::drag::save_file_name;
@@ -55,8 +55,29 @@ pub fn on_image<S: TimelineHost>(e: El, d: Dragged, message: Option<&str>) -> El
 }
 
 /// `e`, message `message`'s face, opens its menu on a right-click.
+///
+/// On touch hosts, long-pressing selectable text selects the word under the finger and opens
+/// Rune's selection menu instead: a nearer `selection_menu` wins over this outer secondary
+/// press, while a hold outside the text still opens the message menu. The host extends the
+/// selection menu with message actions (`TimelineHost::message_selection_menu`).
 pub fn on_message<S: TimelineHost>(e: El, session: &str, message: &str) -> El {
     let session = (!session.is_empty()).then(|| session.to_owned());
+    let e = if crate::style::touch_controls() {
+        let build_session = session.clone().unwrap_or_default();
+        let pick_session = build_session.clone();
+        let build_message = message.to_owned();
+        let pick_message = message.to_owned();
+        e.selection_menu(
+            move |s: &S, ctx: &SelectionMenuContext, menu: PopupMenu| {
+                s.message_selection_menu(&build_session, &build_message, ctx, menu)
+            },
+            move |s: &mut S, id: &str, ctx: &SelectionMenuContext, tx: &mut Tx| {
+                s.run_message_selection_menu_item(&pick_session, &pick_message, id, ctx, tx);
+            },
+        )
+    } else {
+        e
+    };
     on::<S>(e, MenuAt { session, message: Some(message.to_owned()), image: None })
 }
 
