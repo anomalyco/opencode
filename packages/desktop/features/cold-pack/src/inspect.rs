@@ -4,11 +4,10 @@
 #![forbid(unsafe_code)]
 
 use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::{Message, Part, SessionInfo, ToolPart, Transcript};
 use rune::time::Instant;
-use rustc_hash::FxHashMap;
 
 use super::driver::TabIdle;
 use super::host::{ColdPackHost, PackGuard, RunningWork, SessionGuard};
@@ -69,28 +68,49 @@ pub struct ColdPackInspector<'a> {
     host: &'a dyn ColdPackHost,
     active_id: Option<&'a str>,
     active_root: OnceCell<&'a str>,
-    parents: OnceCell<FxHashMap<&'a str, Option<&'a str>>>,
-    other_shown: Vec<String>,
+    parents: OnceCell<HashMap<&'a str, Option<&'a str>>>,
+    any_other_live_window: OnceCell<bool>,
+    other_shown: OnceCell<Vec<String>>,
     near_top: Option<std::cell::Ref<'a, NearTopState>>,
 }
 
 impl<'a> ColdPackInspector<'a> {
     pub(super) fn capture_with_active(host: &'a dyn ColdPackHost, active_id: Option<&'a str>) -> Self {
-        let other_shown = host.other_windows_shown();
         let near_top = host.refs().near_top.try_borrow().ok();
         Self {
             host,
             active_id,
             active_root: OnceCell::new(),
             parents: OnceCell::new(),
-            other_shown,
+            any_other_live_window: OnceCell::new(),
+            other_shown: OnceCell::new(),
             near_top,
         }
     }
 
-    fn parents(&self) -> &FxHashMap<&'a str, Option<&'a str>> {
+    fn parents(&self) -> &HashMap<&'a str, Option<&'a str>> {
         let sessions = self.host.refs().sessions;
         self.parents.get_or_init(|| build_parent_map(sessions))
+    }
+
+    pub(super) fn has_running_descendant(&self, ancestor: &str) -> bool {
+        let refs = self.host.refs();
+        !refs.running.is_empty()
+            && !refs.sessions.is_empty()
+            && has_running_descendant_in(self.parents(), refs.running, ancestor)
+    }
+
+    fn any_other_live_window(&self) -> bool {
+        *self
+            .any_other_live_window
+            .get_or_init(|| self.host.guard(PackGuard::AnyOtherLiveWindow))
+    }
+
+    fn other_shown(&self) -> &[String] {
+        if !self.any_other_live_window() {
+            return &[];
+        }
+        self.other_shown.get_or_init(|| self.host.other_windows_shown())
     }
 
     #[cfg(feature = "perf-monitor")]
@@ -238,7 +258,7 @@ impl<'a> ColdPackInspector<'a> {
             return (TranscriptPackClass::BgIneligible(IneligibleReason::BelowMinMessages), 0, None);
         }
         // Never pack a transcript displayed in another window (it may be scrolled up there).
-        if self.other_shown.iter().any(|o| o.as_str() == sid) {
+        if self.other_shown().iter().any(|o| o.as_str() == sid) {
             return (TranscriptPackClass::BgIneligible(IneligibleReason::OtherWindow), 0, None);
         }
         if self.blocked_structural(sid) {
@@ -327,13 +347,16 @@ impl<'a> ColdPackInspector<'a> {
         now: Instant,
     ) -> Option<(usize, usize, Option<Instant>)> {
         if t.messages.len() <= ACTIVE_HEAVY_KEEP_TAIL
-            || self.host.guard(PackGuard::AnyOtherLiveWindow)
+            || self.any_other_live_window()
             || self.blocked_live(sid, t)
         {
             return None;
         }
         let refs = self.host.refs();
-        if !refs.running.is_empty() && has_running_descendant_in(self.parents(), refs.running, sid) {
+        if !refs.running.is_empty()
+            && !refs.sessions.is_empty()
+            && has_running_descendant_in(self.parents(), refs.running, sid)
+        {
             return None;
         }
         if self.modal_open() {
@@ -417,8 +440,8 @@ pub(super) fn is_line_draining(
 
 /// Maps each session ID to its first-seen `parent` so ancestor walks stay `O(1)` per hop while
 /// matching `sessions.iter().find(|s| s.id == cur).and_then(|s| s.parent.as_deref())`.
-fn build_parent_map(sessions: &[SessionInfo]) -> FxHashMap<&str, Option<&str>> {
-    let mut parents = FxHashMap::with_capacity_and_hasher(sessions.len(), Default::default());
+fn build_parent_map(sessions: &[SessionInfo]) -> HashMap<&str, Option<&str>> {
+    let mut parents = HashMap::with_capacity(sessions.len());
     for s in sessions {
         parents.entry(s.id.as_str()).or_insert(s.parent.as_deref());
     }
@@ -426,7 +449,7 @@ fn build_parent_map(sessions: &[SessionInfo]) -> FxHashMap<&str, Option<&str>> {
 }
 
 /// Walks `SessionInfo::parent` links (capped at 8 hops) to the root ancestor of `sid`.
-fn root_session_id<'a, 'b>(parents: &FxHashMap<&'a str, Option<&'a str>>, sid: &'b str) -> &'b str
+fn root_session_id<'a, 'b>(parents: &HashMap<&'a str, Option<&'a str>>, sid: &'b str) -> &'b str
 where
     'a: 'b,
 {
@@ -440,6 +463,7 @@ where
     cur
 }
 
+#[cfg(target_arch = "wasm32")]
 pub(super) fn has_running_descendant(
     sessions: &[SessionInfo],
     running: &HashSet<String>,
@@ -453,7 +477,7 @@ pub(super) fn has_running_descendant(
 }
 
 fn has_running_descendant_in(
-    parents: &FxHashMap<&str, Option<&str>>,
+    parents: &HashMap<&str, Option<&str>>,
     running: &HashSet<String>,
     ancestor: &str,
 ) -> bool {

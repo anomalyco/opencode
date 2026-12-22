@@ -43,6 +43,56 @@ pub(crate) fn nfd() -> &'static DecomposingNormalizerBorrowed<'static> {
     &NFD
 }
 
+/// Deferred ICU normalization and Unicode grapheme-segmentation hooks installed on `wasm32`
+/// once a split chunk that runs non-empty Unicode search loads (or eagerly before Frame 0 on
+/// unsplit web builds).
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy)]
+pub struct UnicodeOps {
+    pub(crate) for_query: fn(&str) -> SearchFold,
+    pub(crate) fold_into: fn(SearchFold, &str, &mut String),
+    pub(crate) fold_with_map: fn(SearchFold, &str) -> Folded,
+    pub(crate) tokenize: tokenizer::UnicodeFn,
+}
+
+#[cfg(target_arch = "wasm32")]
+static UNICODE_OPS: std::sync::OnceLock<UnicodeOps> = std::sync::OnceLock::new();
+
+/// Returns the full `icu_normalizer` and `unicode-segmentation` hook table on `wasm32`.
+///
+/// Call only from lazy split chunks (or unsplit web startup) so eager startup code keeps no
+/// static reference to the compiled ICU and UAX #29 tables.
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+pub fn default_unicode_ops() -> UnicodeOps {
+    UnicodeOps {
+        for_query: fold::for_query_unicode_impl,
+        fold_into: fold::fold_unicode_into_impl,
+        fold_with_map: fold::fold_with_map_unicode_impl,
+        tokenize: tokenizer::tokenize_unicode_impl,
+    }
+}
+
+/// Installs `ops` for subsequent non-ASCII `SearchFold` and tokenizer calls on `wasm32`
+/// (idempotent; the first installation wins).
+#[cfg(target_arch = "wasm32")]
+pub fn install_unicode_ops(ops: UnicodeOps) {
+    UNICODE_OPS.get_or_init(|| ops);
+}
+
+/// Returns `true` once [`install_unicode_ops`] has populated the `wasm32` Unicode hook table.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn has_unicode_ops() -> bool {
+    UNICODE_OPS.get().is_some()
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn unicode_ops() -> Option<UnicodeOps> {
+    UNICODE_OPS.get().copied()
+}
+
 pub use arena::{SUBSTRING, SearchArena};
 pub use fold::{Folded, SearchFold};
 pub use slab::{SlabFind, SlabMatch};

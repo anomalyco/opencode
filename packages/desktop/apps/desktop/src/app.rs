@@ -511,6 +511,10 @@ impl App {
             launch::saved_catalog::restore(self);
             launch::saved_gutters::restore(self);
         }
+        // And what its other servers last listed.
+        if deferred {
+            servers::runtime::list_saved(self);
+        }
         model_prefs::hydrate_or_defer_launch(self, deferred, is_settings, boot_previews_deferred);
         if let Route::Session { server: ref srv, ref id } = *self.route
             && !srv.is_sidecar()
@@ -769,7 +773,7 @@ impl App {
             self.home_selected().or_else(|| self.last_used_project()).or_else(|| self.projects.first()).map(|p| start_location::Here::Page(p.directory.clone()))
         } else {
             match &*self.route {
-                Route::Session { id, .. } => self.session(id).map(|s| start_location::Here::Page(s.directory.clone())),
+                Route::Session { id, .. } => self.session(id).map(|s| start_location::Here::Page(self.session_draft_dir(s))),
                 Route::Draft(_) => Some(start_location::Here::Page(self.draft_dir().to_owned())),
                 Route::Home | Route::Automations => None,
             }

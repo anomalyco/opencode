@@ -11,6 +11,7 @@ mod row;
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
@@ -18,7 +19,6 @@ use std::rc::Rc;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::markdown_mark;
 use rune::{El, GrowthSpec, Tx, col, memo};
-use rustc_hash::FxHashSet;
 
 pub(super) use self::copy::format_plain_range;
 use self::copy::truncated_copy_fallback;
@@ -40,7 +40,7 @@ struct SharedRowCtx {
     sid: String,
     path: String,
     base: Rc<str>,
-    found: Rc<FxHashSet<String>>,
+    found: Rc<HashSet<String>>,
     pal: Pal,
     read_w: f32,
     width: ReadWidth,

@@ -83,6 +83,13 @@ const NON_INTERACTIVE_ENV = {
 
 type Info = Shell.Info
 export type StopReason = "timeout" | "killed"
+export type ResultOptions = {
+  readonly wait?: Duration.Input
+  // Acts as a floor against config.tool_output.max_bytes (clamped to ShellCapture.MAX_RESULT_BYTES).
+  readonly maxBytes?: number
+  // null disables line capping.
+  readonly maxLines?: number | null
+}
 /** The tool call that started a command, so a server that took over can settle it. */
 export const ToolCall = Schema.Struct({
   sessionID: Schema.String,
@@ -180,10 +187,7 @@ export interface Interface {
   readonly wait: (id: Shell.ID) => Effect.Effect<Shell.Info, NotFoundError>
   // A known shell's terminal state and bounded tail. Missing capture remains distinct from its exit status.
   // With `wait`, stops waiting for the exit after that long and returns the output so far, still running.
-  readonly result: (
-    started: Shell.Info,
-    options?: { readonly wait?: Duration.Input },
-  ) => Effect.Effect<ShellResult.Result>
+  readonly result: (started: Shell.Info, options?: ResultOptions) => Effect.Effect<ShellResult.Result>
   // Replaces the running command's timeout from now; zero clears it. Ignored once the command has
   // ended or timed out, even while its process is still being killed or its output captured.
   readonly timeout: (id: Shell.ID, duration: number) => Effect.Effect<Shell.Info, NotFoundError>
@@ -827,10 +831,7 @@ const layer = () =>
         }
       })
 
-      const result = Effect.fn("Shell.result")(function* (
-        started: Shell.Info,
-        options?: { readonly wait?: Duration.Input },
-      ) {
+      const result = Effect.fn("Shell.result")(function* (started: Shell.Info, options?: ResultOptions) {
         yield* annotate(started)
         const info = yield* (
           options?.wait === undefined
@@ -847,8 +848,14 @@ const layer = () =>
         yield* annotate(info)
         const capture = yield* Effect.gen(function* () {
           const limits = Config.latest(yield* config.entries(), "tool_output")
-          const maxLines = limits?.max_lines ?? ToolOutput.MAX_LINES
-          const maxBytes = Math.min(limits?.max_bytes ?? ToolOutput.MAX_BYTES, ShellCapture.MAX_RESULT_BYTES)
+          const maxLines =
+            options?.maxLines === null ? undefined : (options?.maxLines ?? limits?.max_lines ?? ToolOutput.MAX_LINES)
+          const configuredBytes = limits?.max_bytes
+          const requestedBytes =
+            options?.maxBytes !== undefined && configuredBytes !== undefined
+              ? Math.max(options.maxBytes, configuredBytes)
+              : (options?.maxBytes ?? configuredBytes ?? ToolOutput.MAX_BYTES)
+          const maxBytes = Math.min(requestedBytes, ShellCapture.MAX_RESULT_BYTES)
           const run = (yield* locateRun(info.id)).run
           const store = run.process.output
           const written = yield* store.size()
@@ -874,7 +881,8 @@ const layer = () =>
           const killed = run.killed ? { killed: run.killed } : {}
           if (
             whole &&
-            ToolOutput.newlinesIn(whole) + (whole.at(-1) === 10 || whole.length === 0 ? 0 : 1) <= maxLines
+            (maxLines === undefined ||
+              ToolOutput.newlinesIn(whole) + (whole.at(-1) === 10 || whole.length === 0 ? 0 : 1) <= maxLines)
           ) {
             const stoppedEarly = formatStoppedEarly()
             const text = whole.toString("utf8")

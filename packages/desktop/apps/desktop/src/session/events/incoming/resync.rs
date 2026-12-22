@@ -20,7 +20,7 @@ use super::batch::{STREAM_BACKLOG, phase_stats, take_phase};
 use crate::{App, Route, windows};
 
 const MAX_BASELINE: usize = 256;
-const RESYNC_TIMEOUT_WAKE_KEY: WakeKey = WakeKey::new(0x7265_7379_6e63_746f);
+const RESYNC_TIMEOUT_WAKE_KEY: WakeKey = WakeKey::new(0x7265_7379_6e63_7430);
 
 type Event = machine::Event<GapBaseline, crate::sounds::ResyncSoundPriority>;
 pub(super) type ResidentMeta = (String, i64, OptTimestamp, OptTimestamp, Option<String>);

@@ -312,6 +312,8 @@ fn auto_scroll(s: &App, d: &Drag, tx: &mut Tx) {
     const VELOCITY: f32 = 540.0;
     const TOLERANCE: f32 = 48.0;
     const FRAME: Duration = Duration::from_micros(8_333);
+    // Past the last place the drag can land, enough list to clear the edge fade and a header.
+    const ROOM: f32 = 48.0;
 
     let live = s.kernel.slots.untracked(&LIVE);
     let (at, [x, y, w, h]) = (live.scroll_pos.get(), live.scroll_rect.get());
@@ -326,9 +328,11 @@ fn auto_scroll(s: &App, d: &Drag, tx: &mut Tx) {
     }
     let band = (h * 0.12).clamp(24.0, 44.0);
     let pos = p[1] - y;
-    let rate = if pos <= band && at.offset[1] > 0.0 {
+    let [top, bottom] = state(s).drag.reach();
+    let (above, below) = viewport_bounds(s).map_or((true, true), |[vt, vb]| (vt > top - ROOM, vb < bottom + ROOM));
+    let rate = if pos <= band && at.offset[1] > 0.0 && above {
         -VELOCITY * ((band - pos) / band).clamp(0.0, 1.5)
-    } else if pos >= h - band && at.offset[1] < at.max[1] {
+    } else if pos >= h - band && at.offset[1] < at.max[1] && below {
         VELOCITY * ((pos - (h - band)) / band).clamp(0.0, 1.5)
     } else {
         0.0

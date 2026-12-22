@@ -11,10 +11,10 @@ mod shell;
 
 use std::rc::Rc;
 
-use rune::{Cx, El, KeyEvent, Mods, Spring, TextEdit, TextStyle, Transition, Tx, col, el, row, text};
+use rune::{Cx, El, KeyEvent, Mods, Spring, TextEdit, TextStyle, Transition, Tx, WakeKey, col, el, row, text};
 use session_view::palette::{Elevate as _, Pal};
 
-use super::QuoteHost;
+use super::{QuoteHost, Quotes};
 use super::cards::chip_key;
 use super::comment::{self, Anchor, Bounds, Comment, Config, Event, FieldEffect, FieldEvent, FieldKey, Mention};
 use super::place::{self, Place, Placing};
@@ -32,6 +32,27 @@ pub use shell::{
 
 /// `line-comment-v2-textarea`: 13 at 440 on the 20 pt base line.
 const FIELD: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
+/// Unique even ASCII `WakeKey` (`b"quo_mnt0"`, LSB `0`) for quote-comment `@` mention timeout wakes.
+const QUOTE_MENTION_WAKE_KEY: WakeKey = WakeKey::new(0x7175_6f5f_6d6e_7430);
+
+fn disarm_mention_wake(q: &Quotes, tx: &mut Tx) {
+    if q.mention_wake.take().is_some() {
+        tx.cancel_wake(QUOTE_MENTION_WAKE_KEY);
+    }
+}
+
+fn arm_mention_wake(q: &Quotes, due: f64, tx: &mut Tx) {
+    let clock = tx.clock();
+    if !clock.is_finite() || !due.is_finite() {
+        disarm_mention_wake(q, tx);
+        return;
+    }
+    if q.mention_wake.get().is_some_and(|prev| prev > clock && prev.to_bits() == due.to_bits()) {
+        return;
+    }
+    q.mention_wake.set(Some(due));
+    tx.wake_at_key(QUOTE_MENTION_WAKE_KEY, due);
+}
 
 fn step_comment(host: &mut dyn QuoteHost, event: Event) -> rune::machine::Effects<comment::Effect> {
     let q = host.quotes_mut();
@@ -59,11 +80,19 @@ pub fn open(host: &mut dyn QuoteHost, key: u64, anchor: Option<Anchor>) {
 }
 
 /// Closes the editor; Cancel and a save put focus back in the prompt.
+///
+/// Callers without a [`Tx`] leave any armed `QUOTE_MENTION_WAKE_KEY` to be cancelled on the next
+/// [`poll`], replaced by the next `wake_at_key`, or drained once as a no-op.
 pub fn close(host: &mut dyn QuoteHost, focus: bool) {
     step_comment(host, Event::Closed);
     if focus && !session_view::style::touch_controls() {
         host.set_composer_focused(true);
     }
+}
+
+fn close_tx(host: &mut dyn QuoteHost, focus: bool, tx: &mut Tx) {
+    close(host, focus);
+    disarm_mention_wake(host.quotes(), tx);
 }
 
 fn saved(host: &dyn QuoteHost, key: u64) -> &str {
@@ -95,14 +124,14 @@ pub fn can_dismiss(host: &dyn QuoteHost) -> bool {
 
 /// The primary action (`onSubmit`): the trimmed draft becomes the quote's comment, an empty one
 /// clearing it, and focus goes back to the prompt.
-fn save(host: &mut dyn QuoteHost) {
+fn save(host: &mut dyn QuoteHost, tx: &mut Tx) {
     let (key, comment) = {
         let q = host.quotes();
         let (Some(key), Some(draft)) = (q.comment.key(), q.comment.draft()) else { return };
         (key, draft.text.trim().to_owned())
     };
     set_quote_comment(host, key, comment);
-    close(host, true);
+    close_tx(host, true, tx);
 }
 
 /// Where Ctrl+Return sends the prompt (`quoteSubmit.delivery`): steering or queueing, whichever
@@ -138,6 +167,10 @@ fn send(host: &mut dyn QuoteHost, tx: &mut Tx) {
         if let Some(result) = result {
             settle(host, attempt, result, false);
         }
+    }
+    let q = host.quotes();
+    if !q.comment.field().is_some_and(|f| matches!(f.mention, Mention::Loading { .. })) {
+        disarm_mention_wake(q, tx);
     }
 }
 
@@ -198,29 +231,42 @@ fn config(host: &dyn QuoteHost) -> Config {
 
 fn field(host: &mut dyn QuoteHost, event: FieldEvent, tx: &mut Tx) -> bool {
     if host.quotes().comment.field().is_none() {
+        disarm_mention_wake(host.quotes(), tx);
         return false;
     }
     let (effects, handled) = {
         let q = host.quotes_mut();
-        let Some(f) = q.comment.field_mut() else { return false };
-        comment::field_step(&mut q.comment_seq, f, event)
+        let (res, loading) = {
+            let Some(f) = q.comment.field_mut() else { return false };
+            let res = comment::field_step(&mut q.comment_seq, f, event);
+            (res, matches!(f.mention, Mention::Loading { .. }))
+        };
+        if !loading {
+            disarm_mention_wake(q, tx);
+        }
+        res
     };
     for effect in effects {
         match effect {
-            FieldEffect::Search { attempt, query, due } => {
-                let ps = prepare_path_search(host, &query);
-                if let Some(items) = dispatch_path_search(ps, &mut host.quotes_mut().mention_fetch, attempt, query, due, tx) {
+            FieldEffect::Search { attempt, query, due } => match prepare_path_search(host, &query) {
+                PathSearch::Immediate(items) => {
+                    disarm_mention_wake(host.quotes(), tx);
                     field(host, FieldEvent::Loaded { attempt, items }, tx);
                 }
-            }
+                PathSearch::Live { server, directory } => {
+                    let q = host.quotes_mut();
+                    request_path_search(&mut q.mention_fetch, server, directory, attempt, query);
+                    arm_mention_wake(q, due, tx);
+                }
+            },
             FieldEffect::Insert { path, token } => {
                 if let Some(draft) = host.quotes_mut().comment.draft_mut() {
                     insert_mention(draft, &path, &token);
                 }
             }
             FieldEffect::Submit { alternate: true } => send(host, tx),
-            FieldEffect::Submit { alternate: false } => save(host),
-            FieldEffect::Cancel => close(host, true),
+            FieldEffect::Submit { alternate: false } => save(host, tx),
+            FieldEffect::Cancel => close_tx(host, true, tx),
         }
     }
     handled
@@ -267,11 +313,15 @@ pub fn poll(host: &mut dyn QuoteHost, tx: &mut Tx) -> bool {
         Mention::Loading { due, .. } => Some((due, f.attempt)),
         _ => None,
     });
-    if let Some((due, attempt)) = loading
-        && tx.clock() + 1e-9 >= due
-    {
-        field(host, FieldEvent::Failed { attempt }, tx);
-        changed = true;
+    if let Some((due, attempt)) = loading {
+        if tx.clock() + 1e-9 >= due {
+            field(host, FieldEvent::Failed { attempt }, tx);
+            changed = true;
+        } else {
+            arm_mention_wake(host.quotes(), due, tx);
+        }
+    } else {
+        disarm_mention_wake(host.quotes(), tx);
     }
     changed
 }
@@ -310,10 +360,10 @@ fn on_action_press(host: &mut dyn QuoteHost, tx: &mut Tx) {
 /// A press anywhere but on the editor (`size`, from its own corner) or on its quote's card closes
 /// an unchanged editor, whatever the press lands on; a key that moves focus doesn't (the
 /// document's `pointerdown`, `quote-comment.tsx:88-94`).
-fn on_press_anywhere(host: &mut dyn QuoteHost, size: [f32; 2], chip: Option<[f32; 4]>, at: rune::PointerEvent) {
+fn on_press_anywhere(host: &mut dyn QuoteHost, size: [f32; 2], chip: Option<[f32; 4]>, at: rune::PointerEvent, tx: &mut Tx) {
     let on = |r: [f32; 4], x: f32, y: f32| x >= r[0] && y >= r[1] && x <= r[0] + r[2] && y <= r[1] + r[3];
     if !on([0.0, 0.0, size[0], size[1]], at.x, at.y) && !chip.is_some_and(|c| on(c, at.window_x, at.window_y)) && can_dismiss(host) {
-        close(host, false);
+        close_tx(host, false, tx);
     }
 }
 
@@ -394,7 +444,7 @@ impl<H: QuoteHost + 'static> QuoteEditorOps for HostQuoteEditor<'_, H> {
 
     fn wire_editor_press(&self, el: El, size: [f32; 2], chip: Option<[f32; 4]>) -> El {
         el.on_press(|_: &mut H| {})
-            .on_any_press(move |s: &mut H, _, at, _: &mut Tx| on_press_anywhere(s, size, chip, at))
+            .on_any_press(move |s: &mut H, _, at, tx: &mut Tx| on_press_anywhere(s, size, chip, at, tx))
     }
 }
 

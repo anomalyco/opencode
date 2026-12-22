@@ -719,10 +719,25 @@ const failTools = (locationClosed: boolean, ...errors: SessionModelRequest.Execu
     return { exit, stops, data: message?.data }
   })
 
+it.live("reports the cause even when its text also appears in the command", () =>
+  Effect.gen(function* () {
+    const { data } = yield* failTools(
+      false,
+      new Tool.Error({ message: "Unable to execute command: echo denied", error: new Error("denied") }),
+    )
+    expect(data).toMatchObject({
+      content: [{ type: "tool", state: { status: "error", error: { message: "denied" } } }],
+    })
+  }),
+)
+
 it.live("cuts a failed tool's message to the tool output limits", () =>
   Effect.gen(function* () {
     const lines = Array.from({ length: 2_400 }, (_, index) => `line ${index + 1}`)
-    const { data } = yield* failTools(false, new Tool.Error({ message: lines.join("\n") }))
+    const { data } = yield* failTools(
+      false,
+      new Tool.Error({ message: "Command failed", error: new Error(lines.join("\n")) }),
+    )
     expect(data).toMatchObject({
       content: [
         {

@@ -336,6 +336,9 @@ fn mcp_hub_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usize {
                 .saturating_add(sign_in.name().len())
                 .saturating_add(sign_in.attempt().len());
         }
+        if let Some(sign_out) = &mcp.sign_out {
+            total = total.saturating_add(sign_out.dir.capacity()).saturating_add(sign_out.name.capacity());
+        }
         for (server, dir, list) in mcp.iter_servers() {
             total = total.saturating_add(server.as_str().len());
             add_mcp_dir(dir, list, &mut total);

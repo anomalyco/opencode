@@ -554,7 +554,7 @@ impl Feature<App> for SessionMenuFeature {
                 "session.cd",
                 opencode_i18n::key!("command.session.cd"),
                 crate::commands::order::SESSION_CD,
-                |_, _| {},
+                |s, tx| change_directory(s, "", tx),
             )
             .describe(opencode_i18n::key!("command.session.cd.description"))
             .slash("cd")

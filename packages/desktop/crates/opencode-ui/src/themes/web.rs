@@ -236,8 +236,9 @@ pub mod split_bridge {
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum LoadKind { Initial, Retry }
+    /// `Chunk` loads `theme_catalog.wasm` without fetching `themes.json`.
     #[derive(Clone, Copy, Default, PartialEq, Eq)]
-    enum FetchIntent { #[default] None, Load, Retry }
+    enum FetchIntent { #[default] None, Chunk, Load, Retry }
     #[derive(Clone, Copy, Default, PartialEq, Eq)]
     enum DeferredRead { #[default] None, Pending }
     #[derive(Default)]
@@ -247,7 +248,12 @@ pub mod split_bridge {
 
     impl FetchIntent {
         fn merge(self, next: Self) -> Self {
-            match (self, next) { (Self::Retry, _) | (_, Self::Retry) => Self::Retry, (Self::Load, _) | (_, Self::Load) => Self::Load, _ => Self::None }
+            match (self, next) {
+                (Self::Retry, _) | (_, Self::Retry) => Self::Retry,
+                (Self::Load, _) | (_, Self::Load) => Self::Load,
+                (Self::Chunk, _) | (_, Self::Chunk) => Self::Chunk,
+                _ => Self::None,
+            }
         }
     }
 
@@ -453,7 +459,7 @@ pub mod split_bridge {
         match pending.fetch {
             FetchIntent::Retry => super::retry_load_impl(),
             FetchIntent::Load => super::ensure_loaded_impl(),
-            FetchIntent::None => {}
+            FetchIntent::None | FetchIntent::Chunk => {}
         }
         if let ActiveSelection::Named(id) = pending.active { set_active_impl(&id); }
         let gen_changed = GENERATION.load(Ordering::Acquire) != gen_before;
@@ -499,6 +505,7 @@ pub mod split_bridge {
         CONTRAST
     }
 
+    pub(in crate::themes) fn request_chunk() { if HOOKS.get().is_none() { queue(QueueOp::Fetch(FetchIntent::Chunk)); } }
     pub(in crate::themes) fn ensure_loaded() { if let Some(h) = HOOKS.get() { (h.ensure_loaded)(); } else { queue(QueueOp::Fetch(FetchIntent::Load)); } }
     pub(in crate::themes) fn retry_load() { if let Some(h) = HOOKS.get() { (h.retry_load)(); } else { queue(QueueOp::Fetch(FetchIntent::Retry)); } }
     pub(in crate::themes) fn loaded_len() -> usize { HOOKS.get().map_or(0, |h| (h.all)().len()) }

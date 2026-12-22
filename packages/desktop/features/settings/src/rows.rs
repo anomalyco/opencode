@@ -3,7 +3,7 @@
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
-use opencode_ui::popup::{MenuButton as _, PopupHost};
+use opencode_ui::popup::PopupHost;
 use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 use opencode_ui::widgets;
 use rune::{Color, Direction, El, Shadow, TextStyle, Tx, col, el, icon, row, rule, text};
@@ -228,30 +228,6 @@ pub(crate) fn count_fold_trigger<H: SettingsHost + 'static>(
     p: &Pal, key: &'static str, title: &'static str, count: usize, open: bool, press: fn(&mut dyn SettingsHost, &mut Tx),
 ) -> El {
     count_fold_trigger_face(p, key, title, count, open).on_press(move |s: &mut H, tx: &mut Tx| press(s, tx))
-}
-
-#[inline(never)]
-fn dots_menu_button_face(p: &Pal, anchor: &str, size: f32, open: bool) -> El {
-    row()
-        .key(anchor)
-        .role("button")
-        .label_static(t!("common.moreOptions"))
-        .expanded(open)
-        .size(size, size)
-        .center()
-        .radius(if size > 24.0 { 6.0 } else { 4.0 })
-        .focus_default(p)
-        .fill(if open { p.pressed } else { Color::TRANSPARENT })
-        .hover(if open { p.pressed } else { p.hover })
-        .press(p.pressed)
-        .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted))
-}
-
-/// Square `⋯` ("More options") popup menu trigger button (`size × size`).
-pub(crate) fn dots_menu_button<H: SettingsHost + PopupHost + 'static>(
-    p: &Pal, anchor: String, size: f32, open: bool, on_open: impl Fn(&mut H, &mut Tx) + 'static,
-) -> El {
-    dots_menu_button_face(p, &anchor, size, open).menu_button(anchor, on_open)
 }
 
 #[inline(never)]

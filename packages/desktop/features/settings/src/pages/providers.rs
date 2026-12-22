@@ -576,7 +576,7 @@ fn account_menu(s: &dyn SettingsHost, ops: &dyn ProvidersOps, p: &Pal, provider:
         AccountsMenuArgs { anchor: accounts_anchor, account_list, active_id, has_identity, add_id: id.to_owned(), provider_name: name.to_owned() },
     );
     let options_label = t!("dialog.provider.accounts.options", account = active.as_ref().map(|a| a.1.as_str()).unwrap_or_default());
-    let dots_face = options_dots_face(p, &options_anchor, options_label, options_open);
+    let dots_face = popup::dots_menu_button_face(p, &options_anchor, options_label, 32.0, options_open);
     let dots = ops.wire_options_menu(
         dots_face,
         OptionsMenuArgs { anchor: options_anchor, provider: provider.to_owned(), name: name.to_owned(), active, last: accounts.len() == 1 },
@@ -598,13 +598,6 @@ fn accounts_trigger_face(p: &Pal, key: &str, label: String, open: bool) -> El {
         .expanded(open)
         .build(&kit(p))
         .key(key)
-}
-
-#[inline(never)]
-fn options_dots_face(p: &Pal, key: &str, label: String, open: bool) -> El {
-    el().key(key).role("button").label(label).size(32.0, 32.0).radius(6.0).center().focus_default(p)
-        .fill(if open { p.pressed } else { Color::TRANSPARENT }).hover(if open { p.pressed } else { p.hover }).press(p.pressed)
-        .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted))
 }
 
 #[inline(never)]

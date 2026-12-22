@@ -65,10 +65,13 @@ pub(crate) fn needs_viewport_scan(
     scan: crate::user_markdown::UserMarkdownScan,
     len: usize,
 ) -> bool {
+    if len > crate::user_markdown::MAX_USER_MARKDOWN_BYTES {
+        return false;
+    }
     if scan.is_active() {
         return len > 80;
     }
-    scan.plain_needs_viewport()
+    !scan.has_over_lines() && scan.plain_needs_viewport()
 }
 
 /// Whether `text` can change fold state with viewport width (`lines` skips measuring when
@@ -168,6 +171,7 @@ pub(crate) fn rest_trim_impl(has_active: bool, full_rest: bool) {
 
 pub(crate) fn cache_bytes_impl() -> usize {
     FOLD_THRESHOLDS.with(|c| c.try_borrow().map_or(0, |m| m.table_bytes()))
+        .saturating_add(crate::user_quotes::cache_bytes())
 }
 
 /// Like [`viewport_for`] for settled [`opencode_kit::model::ProseText`], avoiding `ColdStr`
@@ -405,6 +409,9 @@ fn plain_fold_check(text: &str, width: f32, max_h: f32) -> (usize, f32) {
         let hard = trimmed.split('\n').count();
         return (hard, (hard as f32 * lh).min(max_h));
     }
+    if trimmed.len() > crate::user_markdown::MAX_USER_MARKDOWN_BYTES {
+        return (OVER + 1, max_h);
+    }
     let avail = width.max(1.0);
     let max_hard = ((max_h / lh).ceil() as usize).max(OVER + 1);
     let finite_w = width.is_finite();
@@ -623,12 +630,16 @@ fn view_inner(p: &Pal, words: El, scrim: El, toggle_btn: El, open: bool, shuttin
 /// `quotes`: the bubble holds quote cards. `surface`: the bubble's composited opaque background.
 #[allow(clippy::too_many_arguments)]
 pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &str, words: El, fold: Fold, quotes: bool, surface: Color, bottom_pad: f32) -> (El, bool) {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { view_impl(s, p, session, id, shown, words, fold, quotes, surface, bottom_pad) }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { split_bridge::view(s, p, session, id, shown, words, fold, quotes, surface, bottom_pad) }
+    view_or_force(s, p, session, id, shown, words, fold, quotes, surface, bottom_pad, false)
 }
 #[allow(clippy::too_many_arguments)]
-fn view_impl<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &str, words: El, fold: Fold, quotes: bool, surface: Color, bottom_pad: f32) -> (El, bool) {
-    if !s.fold_user_messages() || !should_fold(shown, fold.viewport, quotes, &|| s.wrap_code_blocks()) {
+pub(crate) fn view_or_force<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &str, words: El, fold: Fold, quotes: bool, surface: Color, bottom_pad: f32, force_overflow: bool) -> (El, bool) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { view_impl(s, p, session, id, shown, words, fold, quotes, surface, bottom_pad, force_overflow) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))] { split_bridge::view(s, p, session, id, shown, words, fold, quotes, surface, bottom_pad, force_overflow) }
+}
+#[allow(clippy::too_many_arguments)]
+fn view_impl<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &str, words: El, fold: Fold, quotes: bool, surface: Color, bottom_pad: f32, force_overflow: bool) -> (El, bool) {
+    if !s.fold_user_messages() || (!force_overflow && !should_fold(shown, fold.viewport, quotes, &|| s.wrap_code_blocks())) {
         return (words, false);
     }
     let fold_key = key(id);

@@ -1,7 +1,9 @@
 //! Pre-parses `apps/desktop/assets/theme.json` and the bundled default `oc-2` overlay from
-//! `themes.json` into compact RGBA tables (and minifies `themes.json`) with zero build deps.
+//! `themes.json` into compact RGBA tables (and packs or indexes `themes.json`) with zero build deps.
 
 #![forbid(unsafe_code)]
+
+mod build_themes;
 
 use std::env;
 use std::error::Error;
@@ -566,92 +568,6 @@ fn render_default_oc2(base_src: &[u8], themes_src: &[u8]) -> Result<String, Stri
     Ok(code)
 }
 
-struct ThemeSpan {
-    id: String,
-    name: String,
-    offset: u32,
-    len: u32,
-}
-
-fn fnv1a_128(bytes: &[u8]) -> (u64, u64) {
-    const OFFSET_BASIS: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
-    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
-    let mut hash = OFFSET_BASIS;
-    for &byte in bytes {
-        hash ^= u128::from(byte);
-        hash = hash.wrapping_mul(PRIME);
-    }
-    ((hash >> 64) as u64, hash as u64)
-}
-
-fn index_themes(themes_min: &[u8]) -> Result<(&[u8], Vec<ThemeSpan>), String> {
-    let mut scanner = Scanner { src: themes_min, pos: 0 };
-    scanner.expect_byte(b'[')?;
-    scanner.skip_ws();
-    if scanner.peek() == Some(b']') {
-        scanner.pos += 1;
-        scanner.skip_ws();
-        if scanner.pos != themes_min.len() {
-            return Err(format!("trailing bytes at offset {}", scanner.pos));
-        }
-        return Err("missing \"oc-2\" entry".to_owned());
-    }
-    let mut oc2: Option<&[u8]> = None;
-    let mut entries = Vec::new();
-    loop {
-        scanner.skip_ws();
-        let start = scanner.pos;
-        let fields = scanner.parse_object()?;
-        let end = scanner.pos;
-        let id_raw = find_last_val(&fields, "id")
-            .ok_or_else(|| format!("theme entry at offset {start} is missing \"id\""))?;
-        let name_raw = find_last_val(&fields, "name")
-            .ok_or_else(|| format!("theme entry at offset {start} is missing \"name\""))?;
-        let id = unescape_json_str(id_raw)?;
-        let name = unescape_json_str(name_raw)?;
-        if id == DEFAULT_THEME_ID {
-            if oc2.is_none() {
-                oc2 = Some(&themes_min[start..end]);
-            }
-        } else {
-            let offset = u32::try_from(start).map_err(|_| "theme offset overflow".to_owned())?;
-            let len = u32::try_from(end - start).map_err(|_| "theme length overflow".to_owned())?;
-            entries.push(ThemeSpan { id, name, offset, len });
-        }
-        scanner.skip_ws();
-        match scanner.bump() {
-            Some(b',') => {}
-            Some(b']') => break,
-            _ => return Err(format!("expected ',' or ']' at offset {}", scanner.pos)),
-        }
-    }
-    scanner.skip_ws();
-    if scanner.pos != themes_min.len() {
-        return Err(format!("trailing bytes at offset {}", scanner.pos));
-    }
-    let oc2 = oc2.ok_or_else(|| "missing \"oc-2\" entry".to_owned())?;
-    Ok((oc2, entries))
-}
-
-fn render_themes_index(themes_min: &[u8]) -> Result<String, String> {
-    let (oc2_bytes, entries) = index_themes(themes_min)?;
-    let oc2 = std::str::from_utf8(oc2_bytes)
-        .map_err(|_| "themes.min.json oc-2 entry is not valid UTF-8".to_owned())?;
-    let (hash_hi, hash_lo) = fnv1a_128(themes_min);
-    let mut code = String::new();
-    writeln!(code, "const EXPECTED_LEN: usize = {};", themes_min.len()).ok();
-    writeln!(code, "const EXPECTED_HASH_HI: u64 = 0x{hash_hi:016x};").ok();
-    writeln!(code, "const EXPECTED_HASH_LO: u64 = 0x{hash_lo:016x};").ok();
-    writeln!(code, "static DEFAULT_OC2_JSON: &str = {oc2:?};").ok();
-    code.push_str("static ENTRIES: &[(&str, &str, u32, u32)] = &[\n");
-    for entry in &entries {
-        writeln!(code, "    ({:?}, {:?}, {}, {}),", entry.id, entry.name, entry.offset, entry.len)
-            .ok();
-    }
-    code.push_str("];\n");
-    Ok(code)
-}
-
 fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if fs::read(path).ok().as_deref() != Some(bytes) {
         fs::write(path, bytes)?;
@@ -685,23 +601,26 @@ fn write_if_changed_atomic(dest: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    println!("cargo:rerun-if-changed={THEME_SRC}");
-    println!("cargo:rerun-if-changed={THEMES_SRC}");
-    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo::rerun-if-changed={THEME_SRC}");
+    println!("cargo::rerun-if-changed={THEMES_SRC}");
+    println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rerun-if-changed=build_themes.rs");
     println!("cargo::rustc-check-cfg=cfg(bundle_themes)");
     println!("cargo::rustc-check-cfg=cfg(rune_wasm_split)");
     println!("cargo::rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ASSETS");
     let bundle_themes = env::var_os("CARGO_CFG_TARGET_OS").is_some_and(|v| v == "macos")
         && env::var_os("OPENCODE_RUNE_BUNDLE_ASSETS").is_some_and(|v| v == "1");
+    let is_wasm = env::var_os("CARGO_CFG_TARGET_ARCH").is_some_and(|v| v == "wasm32");
     let theme_raw = fs::read_to_string(THEME_SRC)?;
     let themes_raw = fs::read_to_string(THEMES_SRC)?;
-    let themes_min = strip_json_whitespace(themes_raw.as_bytes());
     let default_oc2 = render_default_oc2(theme_raw.as_bytes(), themes_raw.as_bytes())?;
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").ok_or("OUT_DIR is not set")?);
     write_if_changed(&out_dir.join("default_oc2.rs"), default_oc2.as_bytes())?;
     if bundle_themes {
         println!("cargo::rustc-cfg=bundle_themes");
-        let index = render_themes_index(&themes_min).map_err(|e| format!("themes.json: {e}"))?;
+        let themes_min = strip_json_whitespace(themes_raw.as_bytes());
+        let index = build_themes::render_themes_index(&themes_min)
+            .map_err(|e| format!("themes.json: {e}"))?;
         write_if_changed(&out_dir.join("themes_index.rs"), index.as_bytes())?;
         let profile_dir = out_dir.ancestors().nth(3).ok_or_else(|| {
             format!("could not derive target profile directory from OUT_DIR={}", out_dir.display())
@@ -709,8 +628,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         // Leave any existing `themes.min.json` untouched on unbundled builds so sibling cached
         // bundled builds keep their staged file and Cargo never hits an mtime rebuild loop.
         write_if_changed_atomic(&profile_dir.join("themes.min.json"), &themes_min)?;
-    } else {
+    } else if is_wasm {
+        let themes_min = strip_json_whitespace(themes_raw.as_bytes());
         write_if_changed(&out_dir.join("themes.min.json"), &themes_min)?;
+    } else {
+        build_themes::write_packed(&out_dir, themes_raw.as_bytes())
+            .map_err(|e| format!("themes.json: {e}"))?;
     }
     Ok(())
 }

@@ -285,6 +285,8 @@ pub(crate) trait ServerRuntimeHost {
     fn retry_sidecar_plugins_if_failed(&mut self, key: &ServerKey);
     fn leave_server_peer(&mut self, key: &ServerKey);
     fn forget_parked_server(&mut self, key: &ServerKey, old_base: &str);
+    /// `key`'s half is new: what the server last listed shows in it until the server answers.
+    fn restore_saved_list(&mut self, key: &ServerKey);
     fn launch_is_probing(&self, key: &str) -> bool;
     fn peer_reading(&self) -> Box<dyn Any>;
     fn peer_leave_and_touch_server(&mut self);

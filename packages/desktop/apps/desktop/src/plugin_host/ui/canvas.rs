@@ -4,7 +4,8 @@
 //! desktop (Metal/Vulkan/D3D12) and `wasm32` (WebGPU), bounded to `MAX_CANVAS_OPS` operations,
 //! `MAX_CANVAS_POINTS` total vertices, and `MAX_SVG_PATH_BYTES` per SVG `d` string.
 
-#![forbid(unsafe_code)]
+// `deny` instead of `forbid`: `split` uses `#[rune::split]` which expands `#[allow(unsafe_code)]`.
+#![deny(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::{DefaultHasher, Entry};
@@ -17,6 +18,8 @@ use rune_psychoscript::{Data, NodeArgs};
 
 use super::surface::{FitMode, button_info, pointer_fields, scroll_fields};
 use crate::App;
+
+mod split;
 
 const MAX_CANVAS_OPS: usize = 2_048;
 const MAX_CANVAS_POINTS: usize = 16_384;
@@ -206,7 +209,7 @@ fn with_cached_svg_path<R>(d: &str, f: impl FnOnce(&Path) -> R) -> R {
             .unwrap_or(false)
         && let Ok(true) = PATH_REST_HOOK.try_with(|r| !r.replace(true))
     {
-        rune::register_thread_rest_hook(|| { trim_cache(true); });
+        rune::register_thread_rest_hook(|| { trim_cache_impl(true); });
     }
     out
 }
@@ -214,6 +217,10 @@ fn with_cached_svg_path<R>(d: &str, f: impl FnOnce(&Path) -> R) -> R {
 /// Trims the UI-thread `ui.canvas` SVG path cache (`0 B` when `clear_all`, `256 KiB` otherwise),
 /// evicting unconditionally regardless of the current render and shrinking table and queue slack.
 pub(super) fn trim_cache(clear_all: bool) -> bool {
+    split::trim_cache(clear_all)
+}
+
+fn trim_cache_impl(clear_all: bool) -> bool {
     PATH_CACHE
         .try_with(|c| {
             c.try_borrow_mut().is_ok_and(|mut slot| {
@@ -227,6 +234,11 @@ pub(super) fn trim_cache(clear_all: bool) -> bool {
 /// Approximate UI-thread heap bytes retained by the `ui.canvas` SVG path cache.
 #[cfg(feature = "perf-monitor")]
 pub(super) fn estimated_bytes() -> usize {
+    split::estimated_bytes()
+}
+
+#[cfg(feature = "perf-monitor")]
+fn estimated_bytes_impl() -> usize {
     PATH_CACHE
         .try_with(|c| c.try_borrow().map_or(0, |slot| slot.as_ref().map_or(0, PathCache::estimated_bytes)))
         .unwrap_or(0)
@@ -523,6 +535,10 @@ fn build_shape(a: &NodeArgs) -> Shape {
 }
 
 pub fn node(a: &mut NodeArgs) -> Result<El, String> {
+    split::node(a)
+}
+
+fn node_impl(a: &mut NodeArgs) -> Result<El, String> {
     let shape = build_shape(a);
     let children = std::mem::take(&mut a.children);
     let mut out = el().role("img").shape(shape).children(children);

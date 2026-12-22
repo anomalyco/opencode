@@ -77,6 +77,17 @@ impl DriverState {
 #[derive(Default)]
 pub(crate) struct HookSplitDriver { inner: Option<DriverState> }
 
+impl HookSplitDriver {
+    /// Disarms any armed deadline gate and detaches the in-flight slot's waker without clearing
+    /// the thread-local host waker or `LocalState`.
+    pub(crate) fn disarm(&mut self) {
+        if let Some(st) = self.inner.as_mut() {
+            st.disarm();
+            st.clear_waker();
+        }
+    }
+}
+
 /// Reloads the page on stale-chunk recovery, or shows a stale-build failure toast when blocked.
 pub(crate) fn reload_or_toast(host: &mut dyn Any, surface: &'static str) {
     if !reload_browser_page() && let Some(s) = host.downcast_mut::<App>() { toast_load_failure(s, surface, true); }

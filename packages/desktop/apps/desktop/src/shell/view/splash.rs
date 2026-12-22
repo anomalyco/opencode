@@ -23,7 +23,7 @@ use rune::{Cx, El, Tx};
 #[cfg(not(target_arch = "wasm32"))]
 use rune::{
     Anim, Color, Direction, Easing, LineCap, LineJoin, Path, Shape, StrokeStyle, Transition,
-    canvas, el,
+    WakeKey, canvas, el,
 };
 
 use crate::palette::Pal;
@@ -90,6 +90,9 @@ const FADE_DURATION_SECS: f32 = 0.3;
 /// Animation tick cadence (~60 Hz, aligned with `crate::AMBIENT_FPS`).
 #[cfg(not(target_arch = "wasm32"))]
 const DRAW_STEP_INTERVAL: Duration = Duration::from_millis(16);
+/// Unique even ASCII `WakeKey` (`b"splsh_w0"`, LSB `0`) for first-launch splash draw and timeout wakes.
+#[cfg(not(target_arch = "wasm32"))]
+const SPLASH_WAKE_KEY: WakeKey = WakeKey::new(0x7370_6c73_685f_7730);
 
 #[cfg(not(target_arch = "wasm32"))]
 const WORDMARK_VIEW_W: f32 = 234.0;
@@ -277,6 +280,21 @@ fn step(state: &mut State, event: Event) -> Effects<Effect> {
 #[derive(Default)]
 pub(crate) struct Splash {
     state: Cell<State>,
+    wake_armed: Cell<bool>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn arm_wake(slot: &Splash, delay: Duration, tx: &mut Tx) {
+    slot.wake_armed.set(true);
+    tx.wake_after_key(SPLASH_WAKE_KEY, delay);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn disarm_wake(slot: &Splash, tx: &mut Tx) {
+    if slot.wake_armed.get() {
+        slot.wake_armed.set(false);
+        tx.cancel_wake(SPLASH_WAKE_KEY);
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -333,9 +351,10 @@ fn should_abort_fade(s: &App, target_stamp: u64) -> bool {
 /// Arms the first animation or timeout wake right after Frame 1 presents (`launch::ready`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn on_ready(s: &mut App, tx: &mut Tx) {
-    let Some(state) = s.kernel.slots.try_untracked(&SPLASH).map(|slot| slot.state.get()) else {
+    let Some(slot) = s.kernel.slots.try_untracked(&SPLASH) else {
         return;
     };
+    let state = slot.state.get();
     let now = Instant::now();
     let reduced_motion = s.effective_reduced_motion_now();
     let delay = match state {
@@ -368,33 +387,38 @@ pub(crate) fn on_ready(s: &mut App, tx: &mut Tx) {
         State::Booting | State::Revealed => None,
     };
     if let Some(delay) = delay {
-        tx.wake_after(delay);
+        arm_wake(slot, delay, tx);
+    } else {
+        disarm_wake(slot, tx);
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn apply_event(s: &mut App, event: Event, tx: &mut Tx) {
-    let Some(current) = s.kernel.slots.try_untracked(&SPLASH).map(|slot| slot.state.get()) else {
+    let Some(slot) = s.kernel.slots.try_untracked(&SPLASH) else {
         return;
     };
+    let current = slot.state.get();
     if current == State::Revealed {
+        disarm_wake(slot, tx);
         return;
     }
     let mut state = current;
     let effects = step(&mut state, event);
-    if let Some(slot) = s.kernel.slots.try_untracked(&SPLASH) {
-        slot.state.set(state);
-    }
+    slot.state.set(state);
     let mut armed = false;
     let mut repaint = false;
     for effect in effects {
         match effect {
             Effect::WakeAfter(dur) => {
-                tx.wake_after(dur);
+                arm_wake(slot, dur, tx);
                 armed = true;
             }
             Effect::Repaint => repaint = true,
         }
+    }
+    if !armed && state == State::Revealed {
+        disarm_wake(slot, tx);
     }
     if repaint && !armed {
         tx.wake_after(Duration::ZERO);
@@ -431,10 +455,12 @@ pub(crate) fn onboarding_settled(s: &mut App, tx: &mut Tx) {
 /// Per-frame poll advancing the stroke draw, 30 s hydration cap, instant reveals, and 350 ms fade.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let Some(current) = s.kernel.slots.try_untracked(&SPLASH).map(|slot| slot.state.get()) else {
+    let Some(slot) = s.kernel.slots.try_untracked(&SPLASH) else {
         return false;
     };
+    let current = slot.state.get();
     if current == State::Revealed {
+        disarm_wake(slot, tx);
         return false;
     }
     let now = Instant::now();
@@ -457,15 +483,20 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     };
     let mut state = current;
     let effects = step(&mut state, event);
-    if let Some(slot) = s.kernel.slots.try_untracked(&SPLASH) {
-        slot.state.set(state);
-    }
+    slot.state.set(state);
+    let mut armed = false;
     let mut changed = false;
     for effect in effects {
         match effect {
-            Effect::WakeAfter(dur) => tx.wake_after(dur),
+            Effect::WakeAfter(dur) => {
+                arm_wake(slot, dur, tx);
+                armed = true;
+            }
             Effect::Repaint => changed = true,
         }
+    }
+    if !armed && state == State::Revealed {
+        disarm_wake(slot, tx);
     }
     changed
 }

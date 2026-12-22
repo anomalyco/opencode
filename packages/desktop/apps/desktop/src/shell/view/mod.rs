@@ -165,6 +165,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     };
     let narrow = measured && s.fixture_run.stage.is_none();
     if was_narrow != narrow {
+        composer::note_editor_scroll_narrow_flip(s);
         let reading = narrow.then(|| s.active_session_id()).flatten()
             .filter(|id| !s.timeline_fx.ends.due(id) && s.displayed_session(id) == Some(*id) && !s.settings_open())
             .and_then(|id| s.timeline_fx.ends.recall.place(id).map(|(key, y)| (id.to_owned(), key, y)));
@@ -283,7 +284,8 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         .on_any_press(|s: &mut App, _, at, tx| {
             crate::tabs::navigation::cancel(s);
             let changed = crate::panels::on_window_press(s, [at.window_x, at.window_y])
-                | crate::key_sequence::disarm_leader(s, tx);
+                | crate::key_sequence::disarm_leader(s, tx)
+                | crate::background::cancel_row_handoff(s, tx);
             *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
             s.preview_pointer_pressed(tx);
             if !changed { tx.live_only(); }
@@ -406,6 +408,7 @@ pub(crate) fn session_timeline_visible(s: &App) -> bool {
 }
 
 fn clear_rendered_dock(s: &App) {
+    composer::note_editor_scroll_commit(s);
     if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.clear_rendered(); }
 }
 
@@ -784,6 +787,6 @@ fn active_main_tab_key(s: &App) -> Option<String> {
     if side {
         crate::tabs::sections::is_tab_visible(s, uid).then(|| format!("sec-tab-{uid}"))
     } else {
-        Some(format!("t-{uid}"))
+        Some(format!("t-{uid}/pill"))
     }
 }

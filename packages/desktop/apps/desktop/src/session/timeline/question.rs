@@ -94,54 +94,113 @@ impl App {
         opencode_feature_timeline_extras::question::key(self, ev, tx)
     }
 
+    /// Whether the current route belongs to the active server peer (or is not a live session).
+    pub(crate) fn on_active_peer(&self) -> bool {
+        !matches!(
+            &*self.route,
+            crate::Route::Session { server, .. }
+                if self.live()
+                    && !crate::servers::runtime::same_peer_key(
+                        server,
+                        crate::servers::runtime::active(self),
+                    )
+        )
+    }
+
+    /// Moves focus onto the active dock (question or permission) or prompt composer when
+    /// eligible. Skips a busy question form (whose dock handler would blur to nothing) and
+    /// returns [`SessionEntryFocus::StageHeld`] while a story stage owns focus.
+    pub(crate) fn focus_session_entry(
+        &mut self,
+        can_compose: bool,
+        ring: bool,
+        tx: &mut Tx,
+    ) -> SessionEntryFocus {
+        use session_view::dock::DockHost as _;
+
+        let on_active = self.on_active_peer();
+        let dock_req = on_active.then(|| self.dock_request()).flatten();
+        let dock_shown = dock_req.is_some();
+        let dock_busy_form = matches!(
+            dock_req,
+            Some(opencode_kit::model::Pending::Form { id, .. }) if self.dock_busy(id)
+        );
+        let eligible = crate::auto_focus_composer(tx)
+            && (dock_shown || (can_compose && self.has_composer()));
+        if self.fixture_run.stage.is_some() {
+            if (!eligible || !can_compose || dock_shown)
+                && rune::Tracked::untracked(&self.composer).focused
+            {
+                self.composer.focused = false;
+            }
+            if !eligible && tx.focused() == Some("prompt") {
+                tx.blur();
+            }
+            return SessionEntryFocus::StageHeld;
+        }
+        if !eligible {
+            return SessionEntryFocus::Skipped;
+        }
+        blur_competing_fields(self);
+        if dock_shown {
+            if dock_busy_form {
+                return SessionEntryFocus::Skipped;
+            }
+            session_view::dock::focus(self, tx);
+            return SessionEntryFocus::Focused;
+        }
+        if !rune::Tracked::untracked(&self.composer).focused {
+            self.composer.focused = true;
+        }
+        if tx.focused() != Some("prompt") || ring != tx.focus_visible() {
+            tx.focus("prompt", ring);
+        }
+        SessionEntryFocus::Focused
+    }
+
     /// Moves focus onto the opened session or draft's active dock (question or permission) or
     /// prompt composer, leaving roving keyboard focus in a `tablist` untouched when requested.
     pub(crate) fn focus_opened_entry(&mut self, can_compose: bool, keep_tablist_focus: bool, tx: &mut Tx) {
-        let on_active = !matches!(
-            &*self.route,
-            crate::Route::Session { server, .. }
-                if self.live() && !crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(self))
-        );
-        let dock = on_active && self.dock_shown();
-        if keep_tablist_focus || !crate::auto_focus_composer(tx) || (!dock && (!can_compose || !self.has_composer())) {
+        if keep_tablist_focus {
             if rune::Tracked::untracked(&self.composer).focused {
                 self.composer.focused = false;
             }
-            if !keep_tablist_focus && tx.focused() == Some("prompt") {
-                tx.blur();
-            }
             return;
         }
-        if self.fixture_run.stage.is_some() {
-            if (!can_compose || dock) && rune::Tracked::untracked(&self.composer).focused {
+        if self.focus_session_entry(can_compose, tx.focus_visible(), tx) == SessionEntryFocus::Skipped {
+            if rune::Tracked::untracked(&self.composer).focused {
                 self.composer.focused = false;
             }
-            return;
-        }
-        if rune::Tracked::untracked(&self.search).focused {
-            self.search.focused = false;
-        }
-        if self.kernel.slots.untracked(&crate::find::FIND).input.focused {
-            self.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
-        }
-        let side = self.kernel.slots.untracked(&crate::panels::SIDE);
-        if side.focus.is_focused() || side.active_pane_focus != crate::panels::SessionPane::Side {
-            let side = self.kernel.slots.get_mut(&crate::panels::SIDE);
-            side.focus.blur();
-            side.active_pane_focus = crate::panels::SessionPane::Side;
-        }
-        crate::plugin_host::blur_fields(self);
-        if dock {
-            session_view::dock::focus(self, tx);
-        } else {
-            if !rune::Tracked::untracked(&self.composer).focused {
-                self.composer.focused = true;
-            }
-            if tx.focused() != Some("prompt") {
-                tx.focus("prompt", tx.focus_visible());
+            if tx.focused() == Some("prompt") {
+                tx.blur();
             }
         }
     }
+}
+
+/// Outcome of [`App::focus_session_entry`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionEntryFocus {
+    Focused,
+    StageHeld,
+    Skipped,
+}
+
+fn blur_competing_fields(app: &mut App) {
+    if rune::Tracked::untracked(&app.search).focused {
+        app.search.focused = false;
+    }
+    if app.kernel.slots.untracked(&crate::find::FIND).input.focused {
+        app.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
+    }
+    crate::panels::blur_side_focus(app);
+    if app.kernel.slots.untracked(&crate::panels::SIDE).active_pane_focus
+        != crate::panels::SessionPane::Side
+    {
+        app.kernel.slots.get_mut(&crate::panels::SIDE).active_pane_focus =
+            crate::panels::SessionPane::Side;
+    }
+    crate::plugin_host::blur_fields(app);
 }
 
 pub fn face_transition(s: &App) -> Transition {

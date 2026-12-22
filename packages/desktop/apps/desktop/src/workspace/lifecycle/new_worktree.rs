@@ -7,17 +7,18 @@
 pub(crate) mod split;
 
 pub use opencode_feature_workspace_tools::new_worktree::{NewWorktree, TriggerBranch};
-use opencode_feature_workspace_tools::new_worktree::{DraftWorktree, NewWorktreeHost};
+use opencode_feature_workspace_tools::new_worktree::NewWorktreeHost;
 
 use std::cell::Cell;
 
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, Slot};
 use opencode_kit::client::{Prompt, Request, Write};
-use opencode_kit::model::Project;
+use opencode_kit::model::{Project, SessionInfo};
 use rune::{El, KeyEvent, Tracked, Tx};
 use session_view::palette::Pal;
 
 use crate::keymap::Bind;
+use crate::settings::{StartIn, Worktree};
 use crate::{App, Route, Source};
 
 pub(crate) static NEW_WORKTREE: Slot<NewWorktree> = Slot::new();
@@ -83,26 +84,6 @@ fn send_request_live(s: &App, req: Request) {
     }
 }
 
-fn draft_worktree_setting(s: &App) -> DraftWorktree {
-    use crate::settings::{StartIn, Worktree};
-    match (s.settings.start_in, s.settings.worktree) {
-        (StartIn::Directory, _) | (StartIn::Project, Worktree::Default) => DraftWorktree::Default,
-        (StartIn::Project, Worktree::New) => DraftWorktree::New,
-        (StartIn::Project, Worktree::LastUsed) => DraftWorktree::LastUsed,
-    }
-}
-
-fn last_used_destination_for<'a>(s: &'a App, project_id: &str) -> Option<&'a str> {
-    let scope = crate::servers::runtime::active(s).scope().to_string();
-    s.settings.last_used_for(&scope, project_id)
-}
-
-fn set_last_used_destination_for(s: &mut App, project_id: String, place: &str) {
-    let scope = crate::servers::runtime::active(s).scope().to_string();
-    let place = place.to_owned();
-    s.change_settings(|cfg| cfg.set_last_used_for(&scope, &project_id, place));
-}
-
 impl NewWorktreeHost for App {
     fn new_worktree(&self) -> &NewWorktree {
         nw(self)
@@ -127,6 +108,10 @@ impl NewWorktreeHost for App {
         App::set_draft_dir(self, directory);
     }
 
+    fn update_draft_dir(&mut self, directory: String) {
+        App::update_draft_dir(self, directory);
+    }
+
     fn draft_project(&self) -> Option<&Project> {
         App::draft_project(self)
     }
@@ -137,10 +122,6 @@ impl NewWorktreeHost for App {
 
     fn project(&self, id: &str) -> Option<&Project> {
         App::project(self, id)
-    }
-
-    fn project_at(&self, dir: &str) -> Option<&Project> {
-        App::project_at(self, dir)
     }
 
     fn touch_project(&mut self, id: &str) {
@@ -184,9 +165,6 @@ impl NewWorktreeHost for App {
         self.session_search.invalidate();
     }
 
-    fn draft_worktree(&self) -> DraftWorktree { draft_worktree_setting(self) }
-    fn last_used_destination(&self, project_id: &str) -> Option<&str> { last_used_destination_for(self, project_id) }
-    fn set_last_used_destination(&mut self, project_id: String, place: &str) { set_last_used_destination_for(self, project_id, place); }
     fn send_request(&self, req: Request) { send_request_live(self, req); }
 }
 
@@ -259,14 +237,39 @@ impl App {
         if let Some(m) = split::ready_module(self) { (m.note_existing_worktree)(self, project, dir); } else { split::stash::note_existing_worktree_unloaded(self, project, dir); }
     }
 
-    /// An explicit checkout wins for this draft. Last used remembers only the kind of checkout.
-    pub fn set_draft_dir(&mut self, dir: String) {
-        if self.project_at(&dir).is_some_and(|p| self.has_worktree_at(p, &dir)) {
-            crate::view::draft_location::mark_used(self);
-            self.note_destination(&dir, "workspace");
-        } else {
-            self.note_destination(&dir, "default");
+    fn last_used_checkout(&self, project: &str) -> Option<&str> {
+        let scope = crate::servers::runtime::active(self).scope();
+        self.settings.last_used_for(scope.as_str(), project)
+    }
+
+    /// Resolve Last used from the session's project even after its checkout was removed.
+    pub(crate) fn session_draft_dir(&self, session: &SessionInfo) -> String {
+        if self.settings.worktree == Worktree::LastUsed
+            && self.settings.start_in == StartIn::Project
+            && let Some(project) = self.project_for_session(session)
+            && self.last_used_checkout(&project.id).is_some()
+        {
+            return project.directory.clone();
         }
+        session.directory.clone()
+    }
+
+    /// Remember explicit picks and confirmed starts, including worktrees created on send.
+    pub(super) fn remember_checkout(&mut self, dir: &str) {
+        let Some(project) = self.project_at(dir) else { return };
+        let linked = self.has_worktree_at(project, dir);
+        let id = project.id.clone();
+        if linked {
+            crate::view::draft_location::mark_used(self);
+        }
+        let place = if linked { dir } else { "default" };
+        if self.last_used_checkout(&id) == Some(place) { return; }
+        let scope = crate::servers::runtime::active(self).scope();
+        self.change_settings(|cfg| cfg.set_last_used_for(scope.as_str(), &id, place.to_owned()));
+    }
+
+    pub fn set_draft_dir(&mut self, dir: String) {
+        self.remember_checkout(&dir);
         self.update_draft_dir(dir);
     }
 
@@ -276,18 +279,49 @@ impl App {
         self.apply_default_destination();
     }
 
-    fn note_destination(&mut self, dir: &str, place: &str) {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        (split::eager_module().note_destination)(self, dir, place);
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        if let Some(m) = split::ready_module(self) { (m.note_destination)(self, dir, place); } else { split::stash::note_destination_unloaded(self, dir, place); }
+    /// The open draft follows a changed Worktree setting, from its project's main checkout.
+    pub(crate) fn sync_draft_worktree(&mut self) {
+        if self.settings.start_in != StartIn::Project { return; }
+        let Route::Draft(id) = &*self.route else { return };
+        let Some(server) = self.tabs.iter().find(|t| t.id == *id).map(|t| t.server.clone()) else { return };
+        // Settings can be on another server's page while this draft is open.
+        crate::servers::runtime::with_server(self, &server, |s| {
+            if let Some(dir) = s.draft_project().map(|p| p.directory.clone()) {
+                s.set_draft_project(dir);
+            }
+        });
+    }
+
+    fn restore_checkout(&mut self) {
+        let Route::Draft(draft) = &*self.route else { return };
+        let Some(project) = self.draft_project() else { return };
+        let Some(saved) = self.last_used_checkout(&project.id) else { return };
+        if !opencode_kit::path::is_absolute(saved) { return; }
+        // A specific checkout supplied by the caller wins over the project's default.
+        let dir = self.draft_dir();
+        if dir != saved && !opencode_kit::path::same_directory(dir, &project.directory) { return; }
+        let pid = project.id.clone();
+        let root = project.directory.clone();
+        let restore = (draft.clone(), saved.to_owned());
+        if let Some(dir) = self.project_worktree_at(&pid, saved)
+            && dir != self.draft_dir()
+        {
+            self.update_draft_dir(dir);
+        }
+        // The inventory can be cold at startup or stale after an external git worktree remove.
+        self.refresh_worktrees(pid, root, Some(restore));
     }
 
     pub(crate) fn apply_default_destination(&mut self) {
+        match (self.settings.start_in, self.settings.worktree) {
+            (StartIn::Project, Worktree::LastUsed) => return self.restore_checkout(),
+            (StartIn::Project, Worktree::New) if self.draft_project().is_some() => {}
+            _ => return,
+        }
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        (split::eager_module().apply_default_destination)(self);
+        (split::eager_module().mark_new_worktree)(self);
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        if let Some(m) = split::ready_module(self) { (m.apply_default_destination)(self); } else { split::stash::apply_default_destination_unloaded(self); }
+        if let Some(m) = split::ready_module(self) { (m.mark_new_worktree)(self); } else { split::stash::mark_new_worktree_unloaded(self); }
         if self.draft_creates() {
             let branch_dir = self.draft_branch_dir().to_owned();
             if branch_dir != self.draft_dir() {
@@ -427,6 +461,11 @@ impl App {
         if !first && !(force && !known) {
             return;
         }
+        self.refresh_worktrees(pid, root, None);
+    }
+
+    fn refresh_worktrees(&mut self, pid: String, root: String, restore: Option<(String, String)>) {
+        let key = crate::servers::runtime::active(self).clone();
         self.job_async(move |srv| async move {
             let body = serde_json::json!({ "projectID": pid });
             let listed = if srv.write("POST", "/api/worktree/refresh", Some(body)).await.is_ok() {
@@ -442,8 +481,21 @@ impl App {
             Box::new(move |s: &mut App, tx: &mut Tx| {
                 if let Some((directories, managed)) = listed {
                     crate::servers::runtime::with_server(s, &key, |s| {
-                        if s.worktrees_listed(pid, directories, managed) {
+                        if s.worktrees_listed(pid.clone(), directories, managed) {
                             tx.wake_after(std::time::Duration::ZERO);
+                        }
+                        if let Some((draft, saved)) = restore
+                            && (s.settings.start_in, s.settings.worktree) == (StartIn::Project, Worktree::LastUsed)
+                            && matches!(&*s.route, Route::Draft(id) if *id == draft)
+                            && let Some(tab) = s.tabs.iter().find(|t| t.id == draft && t.server == key)
+                            && (tab.directory == saved || tab.directory == root)
+                            && !s.draft_creates()
+                            && s.last_used_checkout(&pid) == Some(saved.as_str())
+                        {
+                            let dir = s.project_worktree_at(&pid, &saved).unwrap_or(root);
+                            if dir != tab.directory {
+                                s.update_draft_dir(dir);
+                            }
                         }
                     });
                 }

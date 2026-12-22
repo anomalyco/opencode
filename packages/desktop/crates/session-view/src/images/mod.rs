@@ -16,13 +16,13 @@ pub use split_bridge::AttachmentMediaLoadState;
 pub mod viewer;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rune::{Color, El, Image, ImageCache, SurfaceFit, TextStyle, Waker, col, el, row, text};
-use rustc_hash::FxHashMap;
 
 use opencode_kit::model::{Attachment, Transcript};
 use opencode_ui::virtual_key::with_prefixed_key;
@@ -220,7 +220,14 @@ impl MediaStore {
         self.media.state.lock().unwrap_or_else(|e| e.into_inner()).insert(hash.into(), bytes.map_or(Fetched::Loading, |b| Fetched::Ready(b.into())));
         if ready {
             let f = Attachment { mime: "image/png".into(), media: Some(hash.into()), ..Default::default() };
-            if let Some(img) = self.image(&f) { img.wait().ok(); }
+            // Scene callbacks run before the first `view()` sets `device_scale`, so match the
+            // primary/headless display scale to avoid Frame-0 `Resize::Replacing` re-decodes.
+            // Cap at 2× so 3 thumbnails with mips stay within `PIXEL_BUDGET` (12 MiB) before Frame 1 upload without `evict_pixels()`.
+            #[cfg(not(target_arch = "wasm32"))]
+            let max_pt = if display_scale() <= 1.0 { THUMB_MAX_PT * rune::primary_display_scale().unwrap_or(1.0).clamp(1.0, 2.0) } else { THUMB_MAX_PT };
+            #[cfg(target_arch = "wasm32")]
+            let max_pt = THUMB_MAX_PT;
+            if let Some(img) = self.image_sized_impl(&f, max_pt) { img.wait().ok(); }
         }
     }
 
@@ -543,7 +550,7 @@ pub fn markdown_pictures<S: TimelineHost>(p: &Pal, md: rune_kit::Markdown, m: ma
 fn markdown_pictures_impl<S: TimelineHost>(p: &Pal, md: rune_kit::Markdown, m: markdown::MdMedia) -> rune_kit::Markdown {
     let pal = *p;
     let (images, favicons) = (m.clone(), m.store.clone());
-    let seen = RefCell::new(FxHashMap::<String, usize>::default());
+    let seen = RefCell::new(HashMap::<String, usize>::new());
     md.images(move |src| images.store.read_image(images.directory.as_deref(), src).ok().flatten())
         .missing_image(rune_kit::markdown::MissingImage::AltText)
         .link_favicon_key(favicons.favicon_key())
