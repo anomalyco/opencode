@@ -97,8 +97,6 @@ module.exports = plugin.defineWindow((ctx) => {
         return [visible, visible && !pinned];
     }
 
-    let barSlot = null;
-
     // The Knobs panel shows while the bar does.
     function show(visible) {
         const b = bar.Get();
@@ -106,7 +104,6 @@ module.exports = plugin.defineWindow((ctx) => {
         if (debugBuild && b.motion) {
             Diagnostics.Set("knobs", visible);
         }
-        syncBarSlot();
     }
 
     if (debugBuild && barView()[0] && bar.Get().motion) {
@@ -192,38 +189,16 @@ module.exports = plugin.defineWindow((ctx) => {
 
     // The bar (`bar.tsx`, inline): across the window's foot in the mono face, the close button,
     // the latest turn's TIME and TPS, MEMLOG in debug builds, and at the far end the motion tools.
-    // Register only while visible so a hidden debug bar leaves `window.bottom` unmounted.
-    function syncBarSlot() {
-        if (barView()[0]) {
-            if (barSlot === null) {
-                barSlot = ctx.AddSlot({
-                    id: "bar",
-                    at: "window.bottom",
-                    render: (v, props) => {
-                        const [visible, closable] = barView();
-                        // `hidden md:block`: the bar shows from 768 points up.
-                        if (!visible || Layout.Narrow()) {
-                            return null;
-                        }
-                        return getBar().render(barEnv, v, props, closable);
-                    },
-                });
+    ctx.AddSlot({
+        id: "bar",
+        at: "window.bottom",
+        render: (v, props) => {
+            const [visible, closable] = barView();
+            // `hidden md:block`: the bar shows from 768 points up.
+            if (!visible || Layout.Narrow()) {
+                return null;
             }
-            return;
-        }
-        if (barSlot !== null) {
-            barSlot.Withdraw();
-            barSlot = null;
-        }
-    }
-
-    syncBarSlot();
-    bar.Changed.Connect(() => {
-        syncBarSlot();
+            return getBar().render(barEnv, v, props, closable);
+        },
     });
-    if (debugBuild) {
-        memory.Changed.Connect(() => {
-            syncBarSlot();
-        });
-    }
 });
