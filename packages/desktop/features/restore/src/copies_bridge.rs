@@ -47,8 +47,8 @@ pub enum LoadState { #[default] Idle, Loading, Ready, Failed { stale: bool } }
 pub enum PendingCopiesWork {
     AskCopy { window: String, server: ServerKey, id: String },
     CopyDue { window: String, server: ServerKey, id: String },
-    ArmUndoSettle { window: String, tab_encoded: String, key: String, settle: Option<(u64, f64)>, trigger: bool },
-    PollUndo { window: String, tab_encoded: String, key: String, settle: Option<(u64, f64)>, trigger: bool },
+    ArmUndoSettle { window: String, tab_encoded: String, key: String, settle: Option<(u64, f64)>, trigger: bool, touch_seq: u64 },
+    PollUndo { window: String, tab_encoded: String, key: String, settle: Option<(u64, f64)>, trigger: bool, touch_seq: u64 },
     ForgetUndo { window: String, tab: TabKey, tab_encoded: String },
 }
 
@@ -88,7 +88,7 @@ struct CopiesUndoHooks {
 
 #[derive(Clone, Copy)]
 struct RetryEntry { attempts: u32, retry_after: Option<f64>, seq: u64 }
-struct UnloadedUndoSettle { window: String, key: String, tab_encoded: String, version: u64, since: f64 }
+struct UnloadedUndoSettle { window: String, key: String, tab_encoded: String, version: u64, since: f64, touch_seq: u64 }
 struct EmptyUndoKey { window: String, key: String, tab_encoded: String }
 
 thread_local! {
@@ -101,6 +101,7 @@ thread_local! {
     static PENDING_BYTES: Cell<usize> = const { Cell::new(0) };
     static RETRY_BYTES: Cell<usize> = const { Cell::new(0) };
     static NEXT_RETRY_SEQ: Cell<u64> = const { Cell::new(0) };
+    static NEXT_UNDO_SEQ: Cell<u64> = const { Cell::new(0) };
     static HOST_WAKE: Cell<Option<fn()>> = const { Cell::new(None) };
     static PENDING: RefCell<VecDeque<PendingCopiesWork>> = const { RefCell::new(VecDeque::new()) };
     static RETRY_MAP: RefCell<HashMap<String, RetryEntry>> = RefCell::new(HashMap::new());
@@ -204,7 +205,7 @@ pub fn estimated_bytes() -> usize {
 /// Moves any active unloaded 10 s undo-settle entry into `PENDING` right before `set_state(Ready)`.
 pub fn promote_unloaded_undo() {
     let Some(u) = UNLOADED_UNDO.with(|c| c.borrow_mut().take()) else { return };
-    let item = make_undo_item(u.window, u.tab_encoded, u.key, u.since.is_finite().then_some((u.version, u.since)), true, false);
+    let item = make_undo_item(u.window, u.tab_encoded, u.key, u.since.is_finite().then_some((u.version, u.since)), true, false, u.touch_seq);
     PENDING.with(|c| { let _cancel = insert_or_coalesce(&mut c.borrow_mut(), item, true); });
 }
 
@@ -221,7 +222,7 @@ pub fn set_failed(stale: bool, now: f64) {
     LOAD_REQ.set(false);
     let dropped = take_pending();
     if stale { drop(dropped); drop_retry_map(); clear_undo_caches(); return; }
-    let (mut seen, mut undo): (HashSet<String>, Option<UnloadedUndoSettle>) = (HashSet::new(), None);
+    let (mut seen, mut undo): (HashSet<String>, Vec<UnloadedUndoSettle>) = (HashSet::new(), Vec::new());
     for item in dropped {
         match &item {
             PendingCopiesWork::AskCopy { server, id, .. } | PendingCopiesWork::CopyDue { server, id, .. } => { let _ins = seen.insert(copy_retry_key(server, id)); }
@@ -230,7 +231,7 @@ pub fn set_failed(stale: bool, now: f64) {
         }
         fold_undo_candidate(&mut undo, item);
     }
-    commit_undo_candidate(undo);
+    commit_undo_candidates(undo);
     for key in seen { record_retry_failure(key, now); }
 }
 
@@ -239,12 +240,12 @@ pub fn set_failed(stale: bool, now: f64) {
 pub fn reset_on_hide() -> bool {
     SUPPRESSED.set(true);
     LOAD_REQ.set(false);
-    let (mut had_copy, mut undo) = (false, None);
+    let (mut had_copy, mut undo) = (false, Vec::new());
     for item in take_pending() {
         had_copy |= matches!(item, PendingCopiesWork::CopyDue { .. });
         fold_undo_candidate(&mut undo, item);
     }
-    commit_undo_candidate(undo);
+    commit_undo_candidates(undo);
     if LOAD_STATE.get() == LoadState::Loading { LOAD_STATE.set(LoadState::Idle); }
     had_copy
 }
@@ -279,9 +280,15 @@ fn retry_entry_bytes(cap: usize) -> usize { size_of::<String>() + size_of::<Retr
 fn clear_undo_caches() { UNLOADED_UNDO.with(|c| *c.borrow_mut() = None); LAST_EMPTY_UNDO.with(|c| *c.borrow_mut() = None); }
 fn drop_retry_map() { RETRY_MAP.with(|c| drop(std::mem::take(&mut *c.borrow_mut()))); RETRY_BYTES.set(0); }
 
-fn make_undo_item(window: String, tab_encoded: String, key: String, settle: Option<(u64, f64)>, is_poll: bool, trigger: bool) -> PendingCopiesWork {
-    if is_poll { PendingCopiesWork::PollUndo { window, tab_encoded, key, settle, trigger } }
-    else { PendingCopiesWork::ArmUndoSettle { window, tab_encoded, key, settle, trigger } }
+fn next_undo_seq() -> u64 {
+    let seq = NEXT_UNDO_SEQ.get().saturating_add(1);
+    NEXT_UNDO_SEQ.set(seq);
+    seq
+}
+
+fn make_undo_item(window: String, tab_encoded: String, key: String, settle: Option<(u64, f64)>, is_poll: bool, trigger: bool, touch_seq: u64) -> PendingCopiesWork {
+    if is_poll { PendingCopiesWork::PollUndo { window, tab_encoded, key, settle, trigger, touch_seq } }
+    else { PendingCopiesWork::ArmUndoSettle { window, tab_encoded, key, settle, trigger, touch_seq } }
 }
 
 fn is_fetch_trigger(item: &PendingCopiesWork) -> bool {
@@ -292,36 +299,38 @@ fn is_fetch_trigger(item: &PendingCopiesWork) -> bool {
     }
 }
 
-fn fold_undo_candidate(slot: &mut Option<UnloadedUndoSettle>, item: PendingCopiesWork) {
+fn fold_undo_candidate(surviving: &mut Vec<UnloadedUndoSettle>, item: PendingCopiesWork) {
     match item {
-        PendingCopiesWork::ArmUndoSettle { window, tab_encoded, key, settle: Some((version, since)), .. }
-        | PendingCopiesWork::PollUndo { window, tab_encoded, key, settle: Some((version, since)), .. }
+        PendingCopiesWork::ArmUndoSettle { window, tab_encoded, key, settle: Some((version, since)), touch_seq, .. }
+        | PendingCopiesWork::PollUndo { window, tab_encoded, key, settle: Some((version, since)), touch_seq, .. }
             if since.is_finite() => {
-            let next = match slot.as_ref() {
-                Some(p) if p.window == window && p.tab_encoded == tab_encoded && p.version == version => p.since.min(since),
-                Some(p) if p.window == window && p.tab_encoded == tab_encoded && p.version > version => return,
-                _ => since,
-            };
-            *slot = Some(UnloadedUndoSettle { window, key, tab_encoded, version, since: next });
+            if let Some(p) = surviving.iter_mut().find(|p| p.window == window && p.tab_encoded == tab_encoded) {
+                p.touch_seq = p.touch_seq.max(touch_seq);
+                if let Some((v, s)) = merge_settle(Some((p.version, p.since)), Some((version, since))) { (p.version, p.since) = (v, s); }
+                return;
+            }
+            surviving.push(UnloadedUndoSettle { window, key, tab_encoded, version, since, touch_seq });
         }
         PendingCopiesWork::ForgetUndo { window, tab_encoded, .. } => {
-            if slot.as_ref().is_some_and(|p| p.window == window && p.tab_encoded == tab_encoded) { *slot = None; }
+            surviving.retain(|p| !(p.window == window && p.tab_encoded == tab_encoded));
         }
         _ => {}
     }
 }
 
-fn commit_undo_candidate(restored: Option<UnloadedUndoSettle>) {
-    let Some(restored) = restored else { return };
+fn commit_undo_candidates(surviving: Vec<UnloadedUndoSettle>) {
+    let Some(restored) = surviving.into_iter().max_by_key(|u| u.touch_seq) else { return };
     UNLOADED_UNDO.with(|c| {
         let mut slot = c.borrow_mut();
-        if let Some(cur) = slot.as_ref() && cur.window == restored.window && cur.tab_encoded == restored.tab_encoded {
-            if cur.version > restored.version { return; }
-            if cur.version == restored.version {
-                let since = cur.since.min(restored.since);
-                *slot = Some(UnloadedUndoSettle { since, ..restored });
+        if let Some(cur) = slot.as_ref() {
+            if cur.window == restored.window && cur.tab_encoded == restored.tab_encoded {
+                if let Some((version, since)) = merge_settle(Some((cur.version, cur.since)), Some((restored.version, restored.since))) {
+                    let touch_seq = cur.touch_seq.max(restored.touch_seq);
+                    *slot = Some(UnloadedUndoSettle { version, since, touch_seq, ..restored });
+                }
                 return;
             }
+            if cur.touch_seq > restored.touch_seq { return; }
         }
         *slot = Some(restored);
     });
@@ -394,20 +403,23 @@ fn clear_unloaded_undo_for(window: &str) {
     UNLOADED_UNDO.with(|c| { let mut s = c.borrow_mut(); if s.as_ref().is_some_and(|u| u.window == window) { *s = None; } });
 }
 
-fn take_matching_since(window: &str, key: &str, version: u64) -> Option<f64> {
+fn take_matching_since(window: &str, tab_encoded: &str, key: &str, version: u64) -> Option<f64> {
     UNLOADED_UNDO.with(|c| {
         let mut s = c.borrow_mut();
-        let since = s.as_ref().filter(|u| u.window == window && u.key == key && u.version == version).map(|u| u.since);
-        if since.is_some() { *s = None; }
-        since
+        let cur_ver = s.as_ref().filter(|u| u.window == window && (u.tab_encoded == tab_encoded || u.key == key)).map(|u| u.version)?;
+        if cur_ver == version { return s.take().map(|u| u.since); }
+        if cur_ver < version { *s = None; }
+        None
     })
 }
 
 fn merge_settle(old: Option<(u64, f64)>, new: Option<(u64, f64)>) -> Option<(u64, f64)> {
     match (old, new) {
         (Some((ov, os)), Some((nv, ns))) if ov == nv => Some((ov, os.min(ns))),
+        (Some((ov, os)), Some((nv, _))) if ov > nv => Some((ov, os)),
+        (Some(_), Some(n)) => Some(n),
         (old, None) => old,
-        (_, Some(n)) => Some(n),
+        (None, new) => new,
     }
 }
 
@@ -442,7 +454,7 @@ fn push_with_budget(q: &mut VecDeque<PendingCopiesWork>, item: PendingCopiesWork
     }
 }
 
-fn upsert_undo(q: &mut VecDeque<PendingCopiesWork>, window: String, tab_encoded: String, key: String, settle: Option<(u64, f64)>, is_poll: bool, trigger: bool) {
+fn upsert_undo(q: &mut VecDeque<PendingCopiesWork>, window: String, tab_encoded: String, key: String, settle: Option<(u64, f64)>, is_poll: bool, trigger: bool, touch_seq: u64) {
     let start = q.iter().rposition(|e| matches!(e, PendingCopiesWork::ForgetUndo { window: w, tab_encoded: t, .. } if *w == window && *t == tab_encoded)).map_or(0, |i| i + 1);
     let existing = q.iter().enumerate().skip(start).find_map(|(i, e)| match e {
         PendingCopiesWork::PollUndo { window: w, tab_encoded: t, .. } | PendingCopiesWork::ArmUndoSettle { window: w, tab_encoded: t, .. } if *w == window && *t == tab_encoded => Some(i),
@@ -450,17 +462,17 @@ fn upsert_undo(q: &mut VecDeque<PendingCopiesWork>, window: String, tab_encoded:
     });
     if let Some(pos) = existing {
         let upgrade = match &mut q[pos] {
-            PendingCopiesWork::PollUndo { settle: old, trigger: ot, .. } => { *old = merge_settle(*old, settle); *ot |= trigger; false }
-            PendingCopiesWork::ArmUndoSettle { settle: old, trigger: ot, .. } if !is_poll => { *old = merge_settle(*old, settle); *ot |= trigger; false }
+            PendingCopiesWork::PollUndo { settle: old, trigger: ot, touch_seq: os, .. } => { *old = merge_settle(*old, settle); *ot |= trigger; *os = (*os).max(touch_seq); false }
+            PendingCopiesWork::ArmUndoSettle { settle: old, trigger: ot, touch_seq: os, .. } if !is_poll => { *old = merge_settle(*old, settle); *ot |= trigger; *os = (*os).max(touch_seq); false }
             PendingCopiesWork::ArmUndoSettle { .. } => true,
             _ => false,
         };
-        if upgrade && let Some(PendingCopiesWork::ArmUndoSettle { window, tab_encoded, key, settle: old, trigger: ot }) = q.remove(pos) {
-            q.insert(pos, PendingCopiesWork::PollUndo { window, tab_encoded, key, settle: merge_settle(old, settle), trigger: ot || trigger });
+        if upgrade && let Some(PendingCopiesWork::ArmUndoSettle { window, tab_encoded, key, settle: old, trigger: ot, touch_seq: os }) = q.remove(pos) {
+            q.insert(pos, PendingCopiesWork::PollUndo { window, tab_encoded, key, settle: merge_settle(old, settle), trigger: ot || trigger, touch_seq: os.max(touch_seq) });
         }
         return;
     }
-    push_with_budget(q, make_undo_item(window, tab_encoded, key, settle, is_poll, trigger), false);
+    push_with_budget(q, make_undo_item(window, tab_encoded, key, settle, is_poll, trigger, touch_seq), false);
 }
 
 fn insert_or_coalesce(q: &mut VecDeque<PendingCopiesWork>, item: PendingCopiesWork, is_loading: bool) -> bool {
@@ -475,8 +487,8 @@ fn insert_or_coalesce(q: &mut VecDeque<PendingCopiesWork>, item: PendingCopiesWo
                 push_with_budget(q, PendingCopiesWork::CopyDue { window, server, id }, false);
             }
         }
-        PendingCopiesWork::ArmUndoSettle { window, tab_encoded, key, settle, trigger } => upsert_undo(q, window, tab_encoded, key, settle, false, trigger),
-        PendingCopiesWork::PollUndo { window, tab_encoded, key, settle, trigger } => upsert_undo(q, window, tab_encoded, key, settle, true, trigger),
+        PendingCopiesWork::ArmUndoSettle { window, tab_encoded, key, settle, trigger, touch_seq } => upsert_undo(q, window, tab_encoded, key, settle, false, trigger, touch_seq),
+        PendingCopiesWork::PollUndo { window, tab_encoded, key, settle, trigger, touch_seq } => upsert_undo(q, window, tab_encoded, key, settle, true, trigger, touch_seq),
         PendingCopiesWork::ForgetUndo { window, tab, tab_encoded } => {
             let mut removed = 0usize;
             q.retain(|e| {
@@ -487,10 +499,10 @@ fn insert_or_coalesce(q: &mut VecDeque<PendingCopiesWork>, item: PendingCopiesWo
             PENDING_BYTES.set(PENDING_BYTES.get().saturating_sub(removed));
             let has_fetch = q.iter().any(is_fetch_trigger);
             if !is_loading && !has_fetch {
-                let mut undo = None;
+                let mut undo = Vec::new();
                 for e in std::mem::take(q) { fold_undo_candidate(&mut undo, e); }
                 PENDING_BYTES.set(0);
-                commit_undo_candidate(undo);
+                commit_undo_candidates(undo);
                 return true;
             }
             push_with_budget(q, PendingCopiesWork::ForgetUndo { window, tab, tab_encoded }, true);
@@ -520,8 +532,8 @@ fn enqueue_work(item: PendingCopiesWork, request_fetch: bool, now: f64) {
 }
 
 fn queue_undo_while_loading(window_id: &str, key: &str, tab_encoded: String, version: u64, now: f64, is_poll: bool, req: bool) {
-    let settle = take_matching_since(window_id, key, version).or_else(|| now.is_finite().then_some(now)).map(|s| (version, s));
-    enqueue_work(make_undo_item(window_id.to_owned(), tab_encoded, key.to_owned(), settle, is_poll, req), req, now);
+    let settle = take_matching_since(window_id, &tab_encoded, key, version).or_else(|| now.is_finite().then_some(now)).map(|s| (version, s));
+    enqueue_work(make_undo_item(window_id.to_owned(), tab_encoded, key.to_owned(), settle, is_poll, req, next_undo_seq()), req, now);
 }
 
 #[inline] pub(crate) fn payload_sig(server: &str, bytes: &[u8]) -> (usize, u64) { CORE_OPS.get().map_or((bytes.len(), 0), |c| (c.payload_sig)(server, bytes)) }
@@ -610,9 +622,10 @@ pub fn arm_undo_settle(r: &Restore, window_id: &str, server: &ServerKey, compose
         let mut slot = c.borrow_mut();
         if let Some(u) = slot.as_mut() && u.window == window_id && u.key == key {
             if u.version != composer_version { (u.version, u.since) = (composer_version, now); }
+            u.touch_seq = next_undo_seq();
             return u.since;
         }
-        *slot = Some(UnloadedUndoSettle { window: window_id.to_owned(), key: key.to_owned(), tab_encoded: shown_tab_encoded(r, key, server), version: composer_version, since: now });
+        *slot = Some(UnloadedUndoSettle { window: window_id.to_owned(), key: key.to_owned(), tab_encoded: shown_tab_encoded(r, key, server), version: composer_version, since: now, touch_seq: next_undo_seq() });
         now
     });
     r.undo.wake.arm_at(tx, RESTORE_UNDO_WAKE_KEY, since + UNDO_SETTLE_SECS);
@@ -647,16 +660,17 @@ pub fn poll_undo(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {
                 let mut slot = c.borrow_mut();
                 if let Some(u) = slot.as_mut() && u.window == window_id && u.key == key {
                     if u.version != version { (u.version, u.since) = (version, now); }
+                    u.touch_seq = next_undo_seq();
                     if now - u.since + 1e-9 >= UNDO_SETTLE_SECS { let since = u.since; *slot = None; Ok(Some((version, since))) } else { Err(u.since + UNDO_SETTLE_SECS) }
                 } else {
-                    *slot = Some(UnloadedUndoSettle { window: window_id.to_owned(), key: key.to_owned(), tab_encoded: tab_encoded.clone(), version, since: now });
+                    *slot = Some(UnloadedUndoSettle { window: window_id.to_owned(), key: key.to_owned(), tab_encoded: tab_encoded.clone(), version, since: now, touch_seq: next_undo_seq() });
                     Err(now + UNDO_SETTLE_SECS)
                 }
             })
         };
         let settle = match settled { Err(at) => { host.restore().undo.wake.arm_at(tx, RESTORE_UNDO_WAKE_KEY, at); return; } Ok(s) => s };
         host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY);
-        enqueue_work(PendingCopiesWork::PollUndo { window: window_id.to_owned(), tab_encoded, key: key.to_owned(), settle, trigger: true }, true, now);
+        enqueue_work(PendingCopiesWork::PollUndo { window: window_id.to_owned(), tab_encoded, key: key.to_owned(), settle, trigger: true, touch_seq: next_undo_seq() }, true, now);
         return;
     }
     clear_unloaded_undo_for(window_id);
@@ -667,7 +681,7 @@ pub fn poll_undo(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {
     if LAST_EMPTY_UNDO.with(|c| c.borrow().as_ref().is_some_and(|e| e.window == window_id && e.key == key && e.tab_encoded == draft_encoded)) { return; }
     match host.storage_doc(&crate::undo::undo_document(window_id, &draft_tab)) {
         Lookup::Ready(None) => LAST_EMPTY_UNDO.with(|c| *c.borrow_mut() = Some(EmptyUndoKey { window: window_id.to_owned(), key: key.to_owned(), tab_encoded: draft_encoded })),
-        Lookup::Ready(Some(_)) | Lookup::Pending => enqueue_work(PendingCopiesWork::PollUndo { window: window_id.to_owned(), tab_encoded, key: key.to_owned(), settle: None, trigger: true }, true, now),
+        Lookup::Ready(Some(_)) | Lookup::Pending => enqueue_work(PendingCopiesWork::PollUndo { window: window_id.to_owned(), tab_encoded, key: key.to_owned(), settle: None, trigger: true, touch_seq: next_undo_seq() }, true, now),
     }
 }
 
