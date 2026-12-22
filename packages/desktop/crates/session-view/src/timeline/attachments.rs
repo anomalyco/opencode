@@ -5,10 +5,11 @@
 //! card that shows the file. 8 apart, wrapping, flush right in the bubble's `min(82%, 64ch)`.
 
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
-use opencode_kit::model::{self, Attachment, Message, Part};
+use opencode_kit::model::{self, Assistant, Attachment, Message, Part};
 use opencode_ui::virtual_key::{format_index_key, with_prefixed_key};
 use rune::{El, FileDialogOptions, SurfaceFit, Tx, col, el, icon, row, text};
 
@@ -205,51 +206,105 @@ fn open<S: TimelineHost>(s: &mut S, f: &Attachment, tx: &mut Tx) {
     });
 }
 
+const DEDUP_HASH_THRESHOLD: usize = 16;
+const TOOL_INDEX_THRESHOLD: usize = 2;
+
 /// Unique source tool call IDs in a folded group whose results carry displayable images, in step
 /// order (`packages/session-ui/src/timeline-next/tools/context-group.tsx:370-373`).
 pub(super) fn group_tool_image_ids(steps: &[crate::turns::Step<'_>]) -> Vec<String> {
-    let mut tools = Vec::new();
+    let mut tools: Vec<&str> = Vec::new();
+    let mut seen: Option<HashSet<&str>> = None;
     for st in steps {
         if let Some(t) = st.tool_ref()
             && crate::images::shows(t.files)
         {
             let call_id = t.summary().raw_source_call_id().filter(|s| !s.is_empty()).unwrap_or(t.id);
-            if !tools.iter().any(|existing: &String| existing == call_id) {
-                tools.push(call_id.to_owned());
+            if seen.is_none() && tools.len() < DEDUP_HASH_THRESHOLD {
+                if !tools.contains(&call_id) {
+                    tools.push(call_id);
+                }
+                continue;
+            }
+            let set = seen.get_or_insert_with(|| {
+                let mut set = HashSet::with_capacity(tools.len() + 1);
+                set.extend(tools.iter().copied());
+                set
+            });
+            if set.insert(call_id) {
+                tools.push(call_id);
             }
         }
     }
-    tools
+    tools.into_iter().map(str::to_owned).collect()
+}
+
+fn message_step(m: &Message) -> Option<&Assistant> {
+    match m {
+        Message::Assistant(a) => Some(a),
+        Message::Note { step, .. } => Some(step),
+        _ => None,
+    }
 }
 
 fn find_tool_files<'a>(messages: &'a [Message], tool_id: &str) -> Option<&'a [Attachment]> {
     messages.iter().find_map(|m| {
-        let step = match m {
-            Message::Assistant(a) => Some(a),
-            Message::Note { step, .. } => Some(&**step),
-            _ => None,
-        };
-        step?.parts.iter().find_map(|part| match part {
+        message_step(m)?.parts.iter().find_map(|part| match part {
             Part::Tool(t) if &*t.id == tool_id => Some(t.files()),
             _ => None,
         })
     })
 }
 
+/// Visits the first matching `Part::Tool` slice in `messages` for each ID in `tools`,
+/// preserving `tools` order (including `Some(&[])` hits and `None` misses).
+fn for_each_tool_files<'a>(
+    messages: &'a [Message],
+    tools: &[String],
+    visit: &mut dyn FnMut(Option<&'a [Attachment]>),
+) {
+    if messages.is_empty() || tools.len() <= TOOL_INDEX_THRESHOLD {
+        for tool_id in tools {
+            visit(find_tool_files(messages, tool_id));
+        }
+        return;
+    }
+    let mut index: HashMap<&str, Option<&'a [Attachment]>> = HashMap::with_capacity(tools.len());
+    for tool_id in tools {
+        index.insert(tool_id.as_str(), None);
+    }
+    let mut remaining = index.len();
+    'messages: for m in messages {
+        let Some(step) = message_step(m) else { continue };
+        for part in &step.parts {
+            if let Part::Tool(t) = part
+                && let Some(slot) = index.get_mut(&*t.id)
+                && slot.is_none()
+            {
+                *slot = Some(t.files());
+                remaining -= 1;
+                if remaining == 0 {
+                    break 'messages;
+                }
+            }
+        }
+    }
+    for tool_id in tools {
+        visit(index.get(tool_id.as_str()).copied().flatten());
+    }
+}
+
 /// Content/identity fingerprint of the attachment slices matched by `tools` in `messages`.
 pub(super) fn tool_images_stamp(messages: &[Message], tools: &[String]) -> u64 {
     let mut h = DefaultHasher::new();
-    for tool_id in tools {
-        match find_tool_files(messages, tool_id) {
-            Some(files) => {
-                (true, files.len()).hash(&mut h);
-                for f in files {
-                    (f.mime.as_str(), f.name.as_str(), f.bytes.as_ptr() as usize, f.bytes.len(), f.media.as_deref()).hash(&mut h);
-                }
+    for_each_tool_files(messages, tools, &mut |found| match found {
+        Some(files) => {
+            (true, files.len()).hash(&mut h);
+            for f in files {
+                (f.mime.as_str(), f.name.as_str(), f.bytes.as_ptr() as usize, f.bytes.len(), f.media.as_deref()).hash(&mut h);
             }
-            None => false.hash(&mut h),
         }
-    }
+        None => false.hash(&mut h),
+    });
     h.finish()
 }
 
@@ -261,11 +316,11 @@ pub(super) fn tool_images<S: TimelineHost>(s: &S, p: &Pal, messages: &[Message],
         Cow::Borrowed(find_tool_files(messages, only).unwrap_or(&[]))
     } else {
         let mut combined = Vec::new();
-        for tool_id in tools {
-            if let Some(f) = find_tool_files(messages, tool_id) {
+        for_each_tool_files(messages, tools, &mut |found| {
+            if let Some(f) = found {
                 combined.extend(f.iter().cloned());
             }
-        }
+        });
         Cow::Owned(combined)
     };
     let cfg = crate::media::Config::read(s.transcript_media(), s.knobs());
