@@ -37,6 +37,9 @@ extern "C" {
 
     #[wasm_bindgen(structural, method, getter, js_name = "opencodeStarted")]
     fn opencode_started(this: &StartedWindow) -> JsValue;
+
+    #[wasm_bindgen(structural, method, setter, js_name = "opencodeStarted")]
+    fn set_opencode_started(this: &StartedWindow, value: &JsValue);
 }
 
 /// A GET [`start_get`] began, for the next GET of `url` with `auth` from task work to take up.
@@ -149,8 +152,9 @@ pub fn start_get(url: &str, headers: &[(&str, &str)]) {
 /// What the page started before the module loaded, taken out of the page with a fresh retention
 /// clock (`at = Instant::now()`) and each entry's per-request `AbortController`.
 fn page_started(window: &web_sys::Window) -> Vec<Started> {
-    let Ok(map) = window.unchecked_ref::<StartedWindow>().opencode_started().dyn_into::<js_sys::Map>() else { return Vec::new() };
-    js_sys::Reflect::delete_property(window, &JsValue::from_str("opencodeStarted")).ok();
+    let started_window = window.unchecked_ref::<StartedWindow>();
+    let Ok(map) = started_window.opencode_started().dyn_into::<js_sys::Map>() else { return Vec::new() };
+    started_window.set_opencode_started(&JsValue::UNDEFINED);
     let now = Instant::now();
     let mut out = Vec::new();
     map.for_each(&mut |raw_entry, url| {
