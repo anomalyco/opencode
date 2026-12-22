@@ -1,3 +1,4 @@
+import { AI } from "@opencode/ai/effect"
 import type { IntegrationEditor, IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define, type Context } from "@opencode/plugin/effect/plugin"
 import type { ProviderEditor } from "@opencode/plugin/effect/provider"
@@ -9,6 +10,7 @@ import { App } from "../../app.js"
 import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
+import { AIHttpClient } from "../../effect/app-node-platform.js"
 import { Identity } from "../../identity.js"
 import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
@@ -23,7 +25,7 @@ import { gatewayURL } from "../../util/gateway-url.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
 import { configuredAPIKey, foldProvider } from "./configured.js"
-import { catalogModel, fetchModels, type Listed, Rejected } from "./discovery.js"
+import { applyDiscoveredModels, catalogModel, fetchModels, type Listed, listURL, Rejected } from "./discovery.js"
 import { fingerprint } from "./gateway.js"
 import { ProviderRefresh } from "./refresh.js"
 
@@ -194,10 +196,18 @@ function register(ctx: Context, id: string, gateway: Gateway) {
     const identities = yield* Identity.Service
     const cache = yield* SharedCache.Service
     const client = yield* HttpClient.HttpClient
+    const ai = yield* AIHttpClient
     const readConfigured = Effect.fnUntraced(function* () {
       const entries = Option.isSome(config) ? yield* config.value.entries() : []
+      const folded = foldProvider(entries, providerID)
+      // Only the literal built-in provider ignores an explicit discovery source.
+      const discovery = id === builtin ? undefined : folded.discovery
+      const tls = discovery && Provider.tls(folded.settings ?? {})
       return {
-        ...foldProvider(entries, providerID),
+        ...folded,
+        discovery,
+        tls,
+        catalogKey: discovery && fingerprint(JSON.stringify([discovery, folded.settings?.baseURL, tls])),
         // The models config names, and the ones they point at.
         models: new Set(
           entries.flatMap((entry) =>
@@ -272,7 +282,12 @@ function register(ctx: Context, id: string, gateway: Gateway) {
     const discovered = yield* ProviderRefresh.start({
       integrationID,
       initial: undefined as
-        | { readonly key: string; readonly baseURL: string; readonly models: readonly Listed[] }
+        | {
+            readonly key: string
+            readonly catalogKey?: string
+            readonly baseURL: string
+            readonly models: readonly Listed[]
+          }
         | undefined,
       active: ctx.integration.connection.active(integrationID),
       reload: ctx.provider.reload(),
@@ -339,7 +354,26 @@ function register(ctx: Context, id: string, gateway: Gateway) {
               : request.apiKey
         // A sign-in's or identity's token changes on every renewal, but the user it names stays the same.
         const secret = named ? `identity:${named}` : credential?.type === "oauth" ? "sign-in" : fingerprint(apiKey)
-        const key = `litellm:${id}:${IntegrationConnection.key(connection) ?? "settings"}:${secret}:${fingerprint(JSON.stringify(request.headers))}:${root}`
+        // A custom catalog resolves paths against the configured URL, before LiteLLM normalizes its /v1 suffix.
+        const source = configured.discovery
+        const baseURL = new URL(
+          source && typeof configured.settings?.baseURL === "string"
+            ? configured.settings.baseURL.trim()
+            : `${root}/v1`,
+        )
+        const url = source ? listURL(source, baseURL) : `${root}/v1/model/info`
+        if (!url) return { connection, value: undefined, poll: false }
+        const tls = configured.tls
+        const catalogKey = configured.catalogKey
+        const key = [
+          "litellm",
+          id,
+          IntegrationConnection.key(connection) ?? "settings",
+          secret,
+          fingerprint(JSON.stringify(request.headers)),
+          root,
+          ...(catalogKey ? [catalogKey] : []),
+        ].join(":")
         // Like a chat request: the provider's headers, then the key's Authorization over them.
         const sent =
           named && credential?.type === "key"
@@ -358,11 +392,11 @@ function register(ctx: Context, id: string, gateway: Gateway) {
             key,
             ...options,
             load: fetchModels(
-              client,
-              { source: { format: "litellm" }, url: `${root}/v1/model/info`, baseURL: new URL(`${root}/v1`) },
+              tls ? ai : client,
+              { source: source ?? { format: "litellm" }, url, baseURL },
               sent ?? {},
               ctx.app,
-            ),
+            ).pipe(Effect.provideService(AI.CurrentTls, tls)),
             keep: (error) => !(error instanceof Rejected),
           })
           .pipe(Effect.result)
@@ -383,7 +417,12 @@ function register(ctx: Context, id: string, gateway: Gateway) {
         if (Result.isFailure(loaded)) return { connection, value: rejected ? undefined : previous, poll: true }
         return {
           connection,
-          value: { key, baseURL: `${root}/v1`, models: loaded.success.filter((item) => item.chat !== false) },
+          value: {
+            key,
+            catalogKey,
+            baseURL: `${root}/v1`,
+            models: loaded.success.filter((item) => item.chat !== false),
+          },
           poll: true,
         }
       }),
@@ -394,6 +433,7 @@ function register(ctx: Context, id: string, gateway: Gateway) {
       const connection = yield* ctx.integration.connection.active(integrationID)
       return [
         gatewayURL(configured.settings?.baseURL, versionPath),
+        configured.catalogKey,
         request.identity,
         IntegrationConnection.key(connection),
         fingerprint(request.apiKey),
@@ -437,7 +477,7 @@ function register(ctx: Context, id: string, gateway: Gateway) {
 
     gateway.catalog = (providers) => {
       const state = discovered.current
-      if (!state || state.models.length === 0) return
+      if (!state || state.catalogKey !== configured.catalogKey || state.models.length === 0) return
       providers.update(providerID, (provider) => {
         provider.name = id === builtin ? "LiteLLM" : id
         provider.integrationID = integrationID
@@ -446,6 +486,7 @@ function register(ctx: Context, id: string, gateway: Gateway) {
         provider.activation = "enabled"
         provider.settings = { ...provider.settings, baseURL: state.baseURL, provider: providerID }
       })
+      if (state.catalogKey) return applyDiscoveredModels(providers, providerID, state.models)
       for (const item of state.models) {
         // An exposed model name is often an alias, so the underlying target decides the catalog entry first.
         const known = [item.upstream, ...(item.targets ?? []), item.id]
@@ -455,7 +496,11 @@ function register(ctx: Context, id: string, gateway: Gateway) {
         if (known?.type !== undefined && known.type !== "chat" && !configured.models.has(item.id)) continue
         providers.models.update(providerID, item.id, (model) => {
           model.modelID = Model.ID.make(item.id)
-          model.name = known?.name ?? item.id
+          // The model picker searches the display name, so keep the proxy's alias alongside the catalog label.
+          model.name =
+            known && item.id !== known.id && item.id !== `${known.providerID}/${known.id}`
+              ? `${known.name} (${item.id})`
+              : (known?.name ?? item.id)
           // LiteLLM's tools and media win, and what it doesn't report comes from models.dev. Without anyone's word on
           // the model, tools stay off so a text-only model never receives an image. A model written in config keeps its
           // own when LiteLLM can't report any, as it did before LiteLLM was built in.
