@@ -7,7 +7,7 @@
 const plugin = require("@opencode/plugin");
 
 let _consolePanel = null;
-function getConsolePanel() {
+function loadConsolePanel() {
     return _consolePanel || (_consolePanel = require("./console"));
 }
 
@@ -48,13 +48,13 @@ module.exports = plugin.defineWindow((ctx) => {
     const runtime = { heap: HEAP_IDLE, focus: FOCUS_IDLE };
     const changed = ctx.CreateSignal();
     const state = { target: null };
-    const editor = ctx.CreateEditor();
+    let editor = null;
     const consoleEnv = {
         Console: ctx.GetService("Console"),
         Diagnostics,
         Links: ctx.GetService("Links"),
         I18n,
-        editor,
+        editor: null,
         state,
         own: ctx.id,
         refresh: () => changed.Fire(),
@@ -66,9 +66,20 @@ module.exports = plugin.defineWindow((ctx) => {
         changed,
         state: runtime,
     };
-    editor.Submitted.Connect((text) => {
-        getConsolePanel().submit(consoleEnv, text);
-    });
+
+    // Allocate the console's sole editor lazily on first open so index 0 stays stable across
+    // hot reloads while sessions that never open the console pay no host TextEdit entry.
+    function getConsolePanel() {
+        const panel = loadConsolePanel();
+        if (editor === null) {
+            editor = ctx.CreateEditor();
+            consoleEnv.editor = editor;
+            editor.Submitted.Connect((text) => {
+                panel.submit(consoleEnv, text);
+            });
+        }
+        return panel;
+    }
 
     if (debugBuild) {
         Diagnostics.Set("memoryLog", memory.Get());
