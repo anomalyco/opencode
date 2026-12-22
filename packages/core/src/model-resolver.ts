@@ -369,6 +369,7 @@ const defaultEncoding = (
 // Connection settings a provider's plugin sets or reads for the whole provider, which only its own package paths take.
 // Its models on other packages (Azure's Claude models on anthropic-compatible) would send them as provider options.
 const CONNECTION_SETTINGS: Record<string, { package: string; keys: ReadonlyArray<string> }> = {
+  [Provider.ID.amazonBedrock]: { package: "@opencode/ai/providers/amazon-bedrock", keys: ["region", "profile"] },
   [Provider.ID.azure]: {
     package: "@opencode/ai/providers/azure",
     keys: ["resourceName", "apiVersion", "useDeploymentBasedUrls"],

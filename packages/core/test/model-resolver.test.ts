@@ -1158,6 +1158,25 @@ describe("ModelResolver", () => {
     }),
   )
 
+  it.effect("keeps Bedrock's connection settings out of a canonical amazon-bedrock provider's other packages", () =>
+    Effect.gen(function* () {
+      const resolved = yield* ModelResolver.fromCatalogModel(
+        model("@opencode/ai/providers/openai-compatible", {
+          providerID: Provider.ID.make("fixture"),
+          canonical: Provider.ID.amazonBedrock,
+          settings: { baseURL: "https://${AWS_REGION}.proxy.example.com/v1", region: "eu-west-1", profile: "dev" },
+          body: {},
+        }),
+        Credential.Key.make({ type: "key", key: "secret" }),
+      )
+      const prepared = yield* compileRequest(ai.request({ model: resolved, prompt: "Hello" }))
+
+      expect(resolved.api.baseURL).toBe("https://eu-west-1.proxy.example.com/v1")
+      expect(prepared.body).not.toHaveProperty("region")
+      expect(prepared.body).not.toHaveProperty("profile")
+    }),
+  )
+
   it.effect("maps a v1 config's AI SDK option names onto the native API's typed options", () =>
     Effect.gen(function* () {
       const body = (packageName: string, modelID: string, settings: Info["settings"]) =>
