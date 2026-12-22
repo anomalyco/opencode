@@ -11,7 +11,7 @@ use rune::{
     text,
 };
 use rune_kit::{Badge, BadgeVariant};
-use rune_psychoscript::{Data, NodeArgs, Prop};
+use rune_psychoscript::{Data, NodeArgs, Press, Prop};
 
 use super::{named_icon, p, rendering};
 
@@ -23,6 +23,12 @@ const MAX_TREE_NODES: usize = 2_000;
 const TABLE_ROWS_DIGEST_TAG: u64 = 0x706c_675f_7462_6c31;
 /// Domain tag (`b"plg_tree"`) isolating `ui.tree` subtrees from sibling `rune::memo::cached` callers.
 const TREE_DIGEST_TAG: u64 = 0x706c_675f_7472_6565;
+
+/// Resolves a press handler once without calling `NodeArgs::press_later` (which allocates `key`
+/// as `Rc<str>`) when the prop is absent or not a JS function.
+fn press_if_present(a: &NodeArgs, name: &str) -> Option<Press> {
+    if matches!(a.get(name), Some(Prop::Function(_))) { a.press_later(name) } else { None }
+}
 
 /// Desktop's compact `Badge` (`data-display/badge/badge.css:1-23`): a 16 pt tag, 4 in, radius 2,
 /// on `bg-layer-02` with a 0.5 hairline, its label 11/530 muted with tabular figures.
@@ -40,7 +46,7 @@ pub(super) fn badge_widget(k: &rune_kit::Kit, label: &str) -> El {
         .shrink()
         .min_w(0.0)
         .child(
-            text(label.to_owned())
+            text(label)
                 .font(TextStyle::new(11.0, 530.0).lh(11.0).tracking(0.05).features("\"tnum\""))
                 .color(c.text_muted)
                 .truncate()
@@ -69,7 +75,7 @@ pub(super) fn badge(a: &mut NodeArgs) -> Result<El, String> {
         Some("success") => BadgeVariant::Success,
         _ => BadgeVariant::Neutral,
     };
-    let mut b = Badge::new(label.to_owned()).variant(variant).truncate();
+    let mut b = Badge::new(label).variant(variant).truncate();
     if mono {
         b = b.mono();
     }
@@ -105,7 +111,7 @@ pub(super) fn progress_bar(a: &mut NodeArgs) -> Result<El, String> {
     };
     let mut track = el().w_full().h(h).radius(r).fill(pal.layer2).clip_rounded(r).role("progressbar");
     if let Some(label) = a.string("label").filter(|s| !s.is_empty()) {
-        track = track.label(label.to_owned());
+        track = track.label(label);
     }
     if indeterminate {
         let spec = LoopSpec::slide(1.4, [-1.0, 0.0], [3.0, 0.0]).fps(AnimRate::DEFAULT_ICON_FPS);
@@ -117,9 +123,9 @@ pub(super) fn progress_bar(a: &mut NodeArgs) -> Result<El, String> {
     Ok(track)
 }
 
-struct TableCol {
-    key: String,
-    title: String,
+struct TableCol<'a> {
+    key: &'a str,
+    title: &'a str,
     width: Option<ColWidth>,
     min_w: Option<f32>,
     align: ColAlign,
@@ -153,7 +159,7 @@ fn parse_col_width(d: &Data) -> Option<ColWidth> {
     Some(ColWidth::Frac((pct / 100.0).clamp(0.01, 1.0)))
 }
 
-fn apply_col_layout(mut cell: El, c: &TableCol) -> El {
+fn apply_col_layout(mut cell: El, c: &TableCol<'_>) -> El {
     match c.width {
         Some(ColWidth::Points(w)) => cell = cell.w(w).shrink(),
         Some(ColWidth::Frac(f)) => cell = cell.w_frac(f).shrink().min_w(0.0),
@@ -177,6 +183,17 @@ fn cell_text(d: &Data) -> String {
         Data::Number(n) => if n.fract() == 0.0 { format!("{}", *n as i64) } else { format!("{n}") },
         Data::String(s) => s.clone(),
         _ => String::new(),
+    }
+}
+
+fn cell_text_el(d: &Data) -> El {
+    match d {
+        Data::Bool(b) => text(if *b { "true" } else { "false" }),
+        Data::Integer(n) => rune::el::text_fmt(format_args!("{n}")),
+        Data::Number(n) if n.fract() == 0.0 => rune::el::text_fmt(format_args!("{}", *n as i64)),
+        Data::Number(n) => rune::el::text_fmt(format_args!("{n}")),
+        Data::String(s) => text(s.as_str()),
+        _ => text(""),
     }
 }
 
@@ -248,7 +265,7 @@ fn hash_data(d: &Data, h: &mut PairHasher) {
 
 struct TableBody<'a> {
     pal: &'a Pal,
-    cols: &'a [TableCol],
+    cols: &'a [TableCol<'a>],
     rows: &'a [Data],
     row_key: &'a str,
     selected: Option<&'a str>,
@@ -275,7 +292,7 @@ fn table_rows_digest(b: &TableBody<'_>) -> (u64, u64) {
     hash_opt_str(b.selected, &mut h);
     b.cols.len().hash(&mut h);
     for c in b.cols {
-        hash_str(&c.key, &mut h);
+        hash_str(c.key, &mut h);
         match c.width {
             None => 0u8.hash(&mut h),
             Some(ColWidth::Points(w)) => (1u8, f32_bits(w)).hash(&mut h),
@@ -298,7 +315,7 @@ fn table_rows_digest(b: &TableBody<'_>) -> (u64, u64) {
     for r in rows {
         hash_data(r.get(b.row_key), &mut h);
         for c in b.cols {
-            hash_data(r.get(&c.key), &mut h);
+            hash_data(r.get(c.key), &mut h);
         }
     }
     h.finish128()
@@ -335,28 +352,34 @@ fn build_table_row(b: &TableBody<'_>, idx: usize, r: &Data, rk: &str, hover: boo
             font = font.mono();
         }
         let cell = apply_col_layout(row().role("cell").center_y(), c)
-            .child(text(cell_text(r.get(&c.key))).font(font).color(b.pal.text).truncate());
+            .child(cell_text_el(r.get(c.key)).font(font).color(b.pal.text).truncate());
         tr = tr.child(cell);
     }
     tr
 }
 
-fn build_table_rows(b: &TableBody<'_>, a: Option<&NodeArgs>) -> El {
+fn build_table_rows(b: &TableBody<'_>, hover: bool, on_row_press: Option<&Press>) -> El {
     let mut group = col().w_full().role("rowgroup");
     for (idx, r) in b.rows.iter().take(MAX_TABLE_ROWS).enumerate() {
-        let rk = row_key_for(r, b.row_key, idx);
-        let mut tr = build_table_row(b, idx, r, &rk, a.is_some());
-        if let Some(a) = a {
-            tr = a.on_press_with(
+        let tr = if let Some(cb) = on_row_press {
+            let rk = row_key_for(r, b.row_key, idx);
+            let tr = build_table_row(b, idx, r, &rk, hover);
+            cb.attach(
                 tr,
-                "onRowPress",
                 vec![
                     ("key", Data::String(rk)),
                     ("row", r.clone()),
                     ("index", Data::Integer(idx as i64)),
                 ],
-            );
-        }
+            )
+        } else if let Data::String(s) = r.get(b.row_key)
+            && !s.is_empty()
+        {
+            build_table_row(b, idx, r, s.as_str(), hover)
+        } else {
+            let rk = row_key_for(r, b.row_key, idx);
+            build_table_row(b, idx, r, &rk, hover)
+        };
         group = group.child(tr);
     }
     group
@@ -367,12 +390,12 @@ pub(super) fn table(a: &mut NodeArgs) -> Result<El, String> {
     let Some(Prop::Data(Data::List(raw_cols))) = a.get("columns") else {
         return Err("ui.table needs columns".into());
     };
-    let cols: Vec<TableCol> = raw_cols
+    let cols: Vec<TableCol<'_>> = raw_cols
         .iter()
         .take(MAX_TABLE_COLS)
         .map(|c| TableCol {
-            key: c.get("key").as_str().unwrap_or_default().to_owned(),
-            title: c.get("title").as_str().unwrap_or_default().to_owned(),
+            key: c.get("key").as_str().unwrap_or_default(),
+            title: c.get("title").as_str().unwrap_or_default(),
             width: parse_col_width(c.get("width")),
             min_w: c.get("minW").as_f64().or_else(|| c.get("minW").as_i64().map(|v| v as f64)).map(|v| v.max(0.0) as f32),
             align: match c.get("align").as_str() {
@@ -408,30 +431,33 @@ pub(super) fn table(a: &mut NodeArgs) -> Result<El, String> {
     if sticky {
         header = header.sticky_top(0.0);
     }
+    let on_sort = if cols.iter().any(|c| c.sortable) { press_if_present(a, "onSort") } else { None };
     for c in &cols {
-        let is_sorted = sort_key == Some(c.key.as_str());
+        let is_sorted = sort_key == Some(c.key);
         let label = if is_sorted {
             let arrow = if sort_dir == "desc" { " ↓" } else { " ↑" };
-            format!("{}{arrow}", c.title)
+            rune::el::text_fmt(format_args!("{}{arrow}", c.title))
         } else {
-            c.title.clone()
+            text(c.title)
         };
         let mut cell = apply_col_layout(row().role("columnheader").center_y().gap(4.0), c).child(
-            text(label)
+            label
                 .font(TextStyle::new(11.0, 530.0).lh(14.0))
                 .color(if is_sorted { pal.text } else { pal.muted })
                 .truncate(),
         );
         if c.sortable {
-            let next_dir = if is_sorted && sort_dir == "asc" { "desc" } else { "asc" };
-            cell = a.on_press_with(
-                cell.hover(pal.hover).radius(4.0),
-                "onSort",
-                vec![
-                    ("key", Data::String(c.key.clone())),
-                    ("dir", Data::String(next_dir.to_owned())),
-                ],
-            );
+            cell = cell.hover(pal.hover).radius(4.0);
+            if let Some(cb) = &on_sort {
+                let next_dir = if is_sorted && sort_dir == "asc" { "desc" } else { "asc" };
+                cell = cb.attach(
+                    cell,
+                    vec![
+                        ("key", Data::String(c.key.to_owned())),
+                        ("dir", Data::String(next_dir.to_owned())),
+                    ],
+                );
+            }
         }
         header = header.child(cell);
     }
@@ -455,9 +481,10 @@ pub(super) fn table(a: &mut NodeArgs) -> Result<El, String> {
             compact,
         };
         let body_el = if has_press {
-            build_table_rows(&body, Some(&*a))
+            let on_row_press = press_if_present(a, "onRowPress");
+            build_table_rows(&body, true, on_row_press.as_ref())
         } else {
-            rune::memo::cached(table_rows_digest(&body), || build_table_rows(&body, None))
+            rune::memo::cached(table_rows_digest(&body), || build_table_rows(&body, false, None))
         };
         out = out.child(body_el);
     }
@@ -578,7 +605,8 @@ fn tree_digest(ctx: &TreeCtx<'_>, items: &[Data]) -> (u64, u64) {
 fn build_tree(ctx: &TreeCtx<'_>, items: &[Data]) -> El {
     let mut rows = Vec::new();
     let mut count = 0usize;
-    collect_tree_rows(ctx, items, 0, &mut count, &mut rows);
+    let mut on_toggle = None;
+    collect_tree_rows(ctx, items, 0, &mut count, &mut rows, &mut on_toggle);
     col().role("tree").w_full().children(rows)
 }
 
@@ -600,16 +628,25 @@ pub(super) fn tree(a: &mut NodeArgs) -> Result<El, String> {
         Some(Prop::Data(Data::List(list))) => list.iter().filter_map(Data::as_str).collect(),
         _ => HashSet::new(),
     };
+    let args: &NodeArgs = a;
+    let ctx = TreeCtx {
+        toggle_args: has_toggle.then_some(args),
+        on_select: if has_select { press_if_present(args, "onSelect") } else { None },
+        pal: &pal,
+        k: &k,
+        selected,
+        expanded: &expanded,
+        indent,
+    };
     if has_toggle || has_select {
-        let ctx = TreeCtx { a: Some(&*a), pal: &pal, k: &k, selected, expanded: &expanded, indent };
         return Ok(build_tree(&ctx, items));
     }
-    let ctx = TreeCtx { a: None, pal: &pal, k: &k, selected, expanded: &expanded, indent };
     Ok(rune::memo::cached(tree_digest(&ctx, items), || build_tree(&ctx, items)))
 }
 
 struct TreeCtx<'a> {
-    a: Option<&'a NodeArgs>,
+    toggle_args: Option<&'a NodeArgs>,
+    on_select: Option<Press>,
     pal: &'a Pal,
     k: &'a rune_kit::Kit,
     selected: Option<&'a str>,
@@ -617,7 +654,14 @@ struct TreeCtx<'a> {
     indent: f32,
 }
 
-fn collect_tree_rows(ctx: &TreeCtx<'_>, items: &[Data], depth: usize, count: &mut usize, out: &mut Vec<El>) {
+fn collect_tree_rows(
+    ctx: &TreeCtx<'_>,
+    items: &[Data],
+    depth: usize,
+    count: &mut usize,
+    out: &mut Vec<El>,
+    on_toggle: &mut Option<Option<Press>>,
+) {
     if depth >= MAX_TREE_DEPTH {
         return;
     }
@@ -626,8 +670,8 @@ fn collect_tree_rows(ctx: &TreeCtx<'_>, items: &[Data], depth: usize, count: &mu
             return;
         }
         *count += 1;
-        let id = item.get("id").as_str().unwrap_or_default().to_owned();
-        let label = item.get("label").as_str().unwrap_or_default().to_owned();
+        let id = item.get("id").as_str().unwrap_or_default();
+        let label = item.get("label").as_str().unwrap_or_default();
         let detail = item.get("detail").as_str().filter(|s| !s.is_empty());
         let badge_txt = item.get("badge").as_str().filter(|s| !s.is_empty());
         let icon_name = item.get("icon").as_str().filter(|s| !s.is_empty());
@@ -636,12 +680,12 @@ fn collect_tree_rows(ctx: &TreeCtx<'_>, items: &[Data], depth: usize, count: &mu
             _ => None,
         };
         let expandable = item.get("expandable").as_bool() == Some(true) || children.is_some();
-        let is_expanded = expandable && ctx.expanded.contains(id.as_str());
-        let is_selected = ctx.selected == Some(id.as_str());
+        let is_expanded = expandable && ctx.expanded.contains(id);
+        let is_selected = ctx.selected == Some(id);
 
-        let mut r = with_prefixed_key("tree-", &id, |k| row().key(k))
+        let mut r = with_prefixed_key("tree-", id, |k| row().key(k))
             .role("treeitem")
-            .label(label.clone())
+            .label(label)
             .focus_selected(is_selected)
             .w_full()
             .h(26.0)
@@ -661,13 +705,19 @@ fn collect_tree_rows(ctx: &TreeCtx<'_>, items: &[Data], depth: usize, count: &mu
                 .center()
                 .radius(3.0)
                 .child(rune_icon(named_icon(chevron), 12.0).color(ctx.pal.icon_muted));
-            let btn = match ctx.a {
-                Some(a) => a.on_press_with(
+            let btn = if let Some(a) = ctx.toggle_args
+                && let Some(cb) =
+                    on_toggle.get_or_insert_with(|| press_if_present(a, "onToggle")).as_ref()
+            {
+                cb.attach(
                     btn,
-                    "onToggle",
-                    vec![("id", Data::String(id.clone())), ("expanded", Data::Bool(!is_expanded))],
-                ),
-                None => btn,
+                    vec![
+                        ("id", Data::String(id.to_owned())),
+                        ("expanded", Data::Bool(!is_expanded)),
+                    ],
+                )
+            } else {
+                btn
             };
             r = r.child(btn);
         } else {
@@ -687,7 +737,7 @@ fn collect_tree_rows(ctx: &TreeCtx<'_>, items: &[Data], depth: usize, count: &mu
         );
         if let Some(d) = detail {
             r = r.child(
-                text(d.to_owned())
+                text(d)
                     .font(TextStyle::new(11.0, 440.0).lh(14.0))
                     .color(ctx.pal.faint)
                     .truncate()
@@ -698,15 +748,15 @@ fn collect_tree_rows(ctx: &TreeCtx<'_>, items: &[Data], depth: usize, count: &mu
         if let Some(b) = badge_txt {
             r = r.child(badge_widget(ctx.k, b));
         }
-        if let Some(a) = ctx.a {
-            r = a.on_press_with(r, "onSelect", vec![("id", Data::String(id))]);
+        if let Some(cb) = &ctx.on_select {
+            r = cb.attach(r, vec![("id", Data::String(id.to_owned()))]);
         }
         out.push(r);
 
         if is_expanded
             && let Some(kids) = children
         {
-            collect_tree_rows(ctx, kids, depth + 1, count, out);
+            collect_tree_rows(ctx, kids, depth + 1, count, out, on_toggle);
         }
     }
 }
