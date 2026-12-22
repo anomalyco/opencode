@@ -20,7 +20,7 @@
 mod accounts_loader;
 mod aux_core_ops;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-mod aux_loader;
+pub(crate) mod aux_loader;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) mod servers;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

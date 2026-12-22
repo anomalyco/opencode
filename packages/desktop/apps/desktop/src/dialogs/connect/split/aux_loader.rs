@@ -25,6 +25,7 @@ use super::CONNECT_SPLIT;
 use super::aux_core_ops::{
     ConnectAuxModule, any_aux_direct_open_untracked, has_direct_open_untracked, replace_pending_modal,
 };
+pub(crate) use super::super::pending::McpRowAction;
 use super::super::pending::{
     ActionContext, LoadPhase, PendingConnectAction, PendingModal, SplitOverlay, drain_nonmodal,
     replay_aux_actions, settle_failed_nonmodal,
@@ -259,6 +260,42 @@ pub(super) fn start_or_enqueue(s: &mut App, action: Option<PendingConnectAction>
     };
     if changed { s.kernel.slots.touch(&CONNECT_SPLIT); }
     if ready { let _polled = poll(s, &mut Tx::default()); } else if changed { schedule_poll(s); }
+}
+
+/// Runs a Settings MCP row action immediately when `connect_aux` is ready for this window, or
+/// opens its pending modal placeholder (for modal actions) and queues it while loading.
+pub(crate) fn run_mcp_row_action(
+    s: &mut App,
+    server: &ServerKey,
+    dir: &str,
+    name: &str,
+    action: McpRowAction,
+    tx: &mut Tx,
+) {
+    if let Some(m) = ready_module(s) {
+        (m.run_mcp_row_action)(s, server, dir, name, action, tx);
+        return;
+    }
+    tx.instant();
+    let return_focus = tx.focused().map(str::to_owned);
+    let modal = action.modal_overlay();
+    if modal == Some(SplitOverlay::Mcp) {
+        crate::mcp::before_mcp_dialog_open(s);
+    }
+    let ctx = ActionContext::capture(s, server.clone());
+    if let Some(which) = modal {
+        super::accounts_loader::begin_pending_modal(s, which, ctx.clone(), false, return_focus);
+    }
+    start_or_enqueue(
+        s,
+        Some(PendingConnectAction::McpRowAction {
+            ctx,
+            dir: dir.to_owned(),
+            name: name.to_owned(),
+            action,
+        }),
+        Some(tx),
+    );
 }
 
 pub(super) fn retry_load(s: &mut App, tx: &mut Tx) {

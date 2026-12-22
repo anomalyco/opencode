@@ -156,6 +156,33 @@ fn server_row<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, server: &ServerK
         .on_press(move |s: &mut H, tx: &mut Tx| select(s, &name, tx))
 }
 
+/// Pre-read inputs for [`trailing_with`], keeping callers free of a [`McpHost`] bound.
+#[derive(Clone, Copy)]
+pub struct TrailingArgs<'a> {
+    pub server: &'a ServerKey,
+    pub dir: &'a str,
+    pub mcp: &'a McpServer,
+    pub busy: bool,
+    pub has_credentials: bool,
+}
+
+/// Plain function-pointer callbacks invoked by [`trailing_with`]'s controls.
+pub struct TrailingActions<H> {
+    pub on_view_error: fn(&mut H, &ServerKey, &str, &str, &mut Tx),
+    pub on_toggle: fn(&mut H, &ServerKey, &str, &str, bool, &mut Tx),
+    pub on_sign_out: fn(&mut H, &ServerKey, &str, &str, &mut Tx),
+}
+
+/// Opens a failed server's error view from a row control.
+pub fn open_error_from_row(host: &mut dyn McpHost, server: &ServerKey, dir: &str, name: &str, tx: &mut Tx) {
+    crate::open_error_from_row(host, server, dir, name, tx);
+}
+
+/// Connects, disconnects, or starts sign-in for a server from a row control.
+pub fn toggle_from_ui(host: &mut dyn McpHost, server: &ServerKey, dir: &str, name: &str, enabled: bool, tx: &mut Tx) {
+    crate::toggle_from_ui(host, server, dir, name, enabled, tx);
+}
+
 /// The switch or Sign in a server row ends with, and View error before it when it failed; the
 /// Settings page's rows end the same.
 pub fn trailing<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, dir: &str, m: &McpServer) -> El {
@@ -166,18 +193,59 @@ pub fn trailing<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, dir: &str, m: 
 fn trailing_on<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, m: &McpServer) -> El {
     let busy = s.mcp().is_busy_on(server, dir, &m.name);
     let pending = busy || m.status == McpStatus::Pending;
+    trailing_with(
+        s,
+        p,
+        TrailingArgs {
+            server,
+            dir,
+            mcp: m,
+            busy,
+            has_credentials: !pending && has_credentials(s, server, dir, m),
+        },
+        TrailingActions {
+            on_view_error: open_error_cb::<H>,
+            on_toggle: toggle_cb::<H>,
+            on_sign_out: prompt_sign_out_cb::<H>,
+        },
+    )
+}
+
+fn open_error_cb<H: McpHost>(s: &mut H, server: &ServerKey, dir: &str, name: &str, tx: &mut Tx) {
+    crate::open_error_from_row(s, server, dir, name, tx);
+}
+
+fn toggle_cb<H: McpHost>(s: &mut H, server: &ServerKey, dir: &str, name: &str, enabled: bool, tx: &mut Tx) {
+    crate::toggle_from_ui(s, server, dir, name, enabled, tx);
+}
+
+fn prompt_sign_out_cb<H: McpHost>(s: &mut H, server: &ServerKey, dir: &str, name: &str, tx: &mut Tx) {
+    crate::prompt_sign_out(s, server.clone(), dir, name, tx);
+}
+
+/// Host-trait-free [`trailing`], taking pre-read row state and plain callbacks so split callers
+/// avoid referencing [`McpHost`] or pulling MCP dialog and toggle state machines into shared code.
+pub fn trailing_with<H: PopupHost + 'static>(
+    s: &H,
+    p: &Pal,
+    args: TrailingArgs<'_>,
+    actions: TrailingActions<H>,
+) -> El {
+    let TrailingArgs { server, dir, mcp: m, busy, has_credentials } = args;
+    let TrailingActions { on_view_error, on_toggle, on_sign_out } = actions;
+    let pending = busy || m.status == McpStatus::Pending;
     let view_error = matches!(m.status, McpStatus::Failed(_)).then(|| {
         let (srv, name, dir2) = (server.clone(), m.name.clone(), dir.to_owned());
         action_shell(p, "mcp-view-error", opencode_i18n::t!("dialog.mcp.error.view"), &opencode_i18n::t!("dialog.mcp.error.viewLabel", name = m.name), false)
-            .on_press(move |s: &mut H, tx: &mut Tx| crate::open_error_from_row(s, &srv, &dir2, &name, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| on_view_error(s, &srv, &dir2, &name, tx))
     });
-    let menu = (!pending && has_credentials(s, server, dir, m)).then(|| options_menu::<H>(s, p, server, dir, &m.name));
+    let menu = (!pending && has_credentials).then(|| options_menu::<H>(s, p, server, dir, &m.name, on_sign_out));
     let (srv, dir, name) = (server.clone(), dir.to_owned(), m.name.clone());
     if matches!(m.status, McpStatus::NeedsAuth(_)) && m.integration.is_some() {
         let label = if busy { opencode_i18n::t!("dialog.mcp.signingIn") } else { opencode_i18n::t!("dialog.mcp.signIn") };
         let mut sign_in_btn = action_shell(p, "mcp-sign-in", label, &opencode_i18n::t!("dialog.mcp.signIn.open", name = m.name), busy);
         if !busy {
-            sign_in_btn = sign_in_btn.on_press(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &srv, &dir, &name, true, tx));
+            sign_in_btn = sign_in_btn.on_press(move |s: &mut H, tx: &mut Tx| on_toggle(s, &srv, &dir, &name, true, tx));
         }
         // `.mcp-status-action:last-child`: the label lines up with the switches above and below it.
         return build_trailing(view_error, menu, sign_in_btn.mr(-5.0));
@@ -191,7 +259,7 @@ fn trailing_on<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server
         .label(m.name.clone())
         .hide_label()
         .disabled(pending)
-        .on_toggle_tx(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &srv, &dir, &name, !on, tx))
+        .on_toggle_tx(move |s: &mut H, tx: &mut Tx| on_toggle(s, &srv, &dir, &name, !on, tx))
         .build(&kit(p))
         .key("mcp-switch");
     build_trailing(view_error, menu, row().key("mcp-switch-root").pl(8.0).center_y().child(switch))
@@ -205,18 +273,36 @@ fn has_credentials(s: &dyn McpHost, server: &ServerKey, dir: &str, m: &McpServer
 }
 
 /// The row's `⋯` menu offering Sign out.
-fn options_menu<H: McpHost + PopupHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, name: &str) -> El {
+fn options_menu<H: PopupHost + 'static>(
+    s: &H,
+    p: &Pal,
+    server: &ServerKey,
+    dir: &str,
+    name: &str,
+    on_sign_out: fn(&mut H, &ServerKey, &str, &str, &mut Tx),
+) -> El {
     let anchor = format!("mcp-options-{name}");
     let open = s.popup().open_at(&anchor);
     let label = opencode_i18n::t!("dialog.mcp.options", name = name);
     let (srv, dir, name) = (server.clone(), dir.to_owned(), name.to_owned());
     popup::dots_menu_button::<H>(p, anchor, label, 20.0, open, move |s: &mut H, tx: &mut Tx| {
-        open_options(s, &srv, &dir, &name, tx);
+        open_options_with(s, &srv, &dir, &name, tx, on_sign_out);
     })
 }
 
 /// Opens server `name`'s `⋯` menu under its row's button.
 pub fn open_options<H: McpHost + PopupHost + 'static>(s: &mut H, server: &ServerKey, dir: &str, name: &str, tx: &mut Tx) {
+    open_options_with(s, server, dir, name, tx, prompt_sign_out_cb::<H>);
+}
+
+fn open_options_with<H: PopupHost + 'static>(
+    s: &mut H,
+    server: &ServerKey,
+    dir: &str,
+    name: &str,
+    tx: &mut Tx,
+    on_sign_out: fn(&mut H, &ServerKey, &str, &str, &mut Tx),
+) {
     let menu = Menu::new(opencode_i18n::t!("common.moreOptions"))
         .align(Align::End)
         .gap(6.0)
@@ -224,7 +310,7 @@ pub fn open_options<H: McpHost + PopupHost + 'static>(s: &mut H, server: &Server
     let (srv, dir, name) = (server.clone(), dir.to_owned(), name.to_owned());
     popup::open(s, menu, format!("mcp-options-{name}"), tx, move |s: &mut H, picked, tx| {
         if picked == Some("sign-out") {
-            crate::prompt_sign_out(s, srv.clone(), &dir, &name, tx);
+            on_sign_out(s, &srv, &dir, &name, tx);
         }
     });
 }

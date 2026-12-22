@@ -12,14 +12,17 @@
 //! using `unpaid::{key_with, layer_with}` so provider-card presses route through `main`'s
 //! `split::open_connect` without retaining a static edge into `opencode_feature_connect::open`.
 //! `<App as ConnectHost>` is already in `main` (via `integrations`, `provider_infos`,
-//! `sync_catalogs`, and `run::apply_catalog_reply_on`), and `<App as McpHost>` is already in
-//! `shared.wasm` (via `dialogs/settings/split.rs`'s `mcp::view::trailing`).
+//! `sync_catalogs`, and `run::apply_catalog_reply_on`), while `<App as McpHost>` stays isolated
+//! in `connect_aux` (Settings row trailing controls use `mcp::view::trailing_with` and route
+//! clicks through `aux_loader::run_mcp_row_action`).
 
 #![deny(unsafe_code)]
 
 use std::collections::VecDeque;
 
 use opencode_feature_connect::{Connect, Modal, usage_limit, welcome};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use opencode_feature_mcp::prompt_sign_out as mcp_prompt_sign_out;
 use opencode_feature_mcp::{
     McpReply, McpRequest, OVERLAY_ID as MCP_OVERLAY_ID, SIGN_OUT_OVERLAY_ID as MCP_SIGN_OUT_OVERLAY_ID, apply_reply_on as mcp_apply_reply_on, close_dialog as mcp_close_dialog,
     close_for_server as mcp_close_for_server_impl, close_sign_out as mcp_close_sign_out,
@@ -35,6 +38,8 @@ use rune::split::SplitSlot;
 use rune::{Cx, El, KeyEvent, Tx, el};
 use session_view::palette::Pal;
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use super::super::pending::McpRowAction;
 use super::super::pending::{ActionContext, PendingConnectAction, PendingModal, SplitOverlay};
 use super::super::{CONNECT, fallback};
 use crate::App;
@@ -55,6 +60,8 @@ pub(in super::super) struct ConnectAuxModule {
     pub(in super::super) apply_mcp_reply_on: fn(&mut App, &ServerKey, McpReply, &mut Tx),
     pub(super) render_overlay: fn(&App, &Pal, &Cx<App>, SplitOverlay) -> Vec<El>,
     pub(super) dismiss_overlay: fn(&mut App, &mut Tx, SplitOverlay),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(in super::super) run_mcp_row_action: fn(&mut App, &ServerKey, &str, &str, McpRowAction, &mut Tx),
 }
 
 /// Builds [`ConnectAuxModule`]. On split `wasm32`, called solely inside
@@ -75,6 +82,24 @@ pub(super) fn build_module() -> ConnectAuxModule {
         apply_mcp_reply_on: |s, server, reply, tx| mcp_apply_reply_on(s, server, reply, tx),
         render_overlay: render_aux_overlay,
         dismiss_overlay: dismiss_aux_overlay,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        run_mcp_row_action: run_mcp_row_action_impl,
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn run_mcp_row_action_impl(
+    s: &mut App,
+    server: &ServerKey,
+    dir: &str,
+    name: &str,
+    action: McpRowAction,
+    tx: &mut Tx,
+) {
+    match action {
+        McpRowAction::ViewError => mcp_view::open_error_from_row(s, server, dir, name, tx),
+        McpRowAction::Toggle { enabled } => mcp_view::toggle_from_ui(s, server, dir, name, enabled, tx),
+        McpRowAction::SignOut => mcp_prompt_sign_out(s, server.clone(), dir, name, tx),
     }
 }
 
