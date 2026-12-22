@@ -4,12 +4,12 @@
 //!
 //! `opencode-feature-files` has no `build.rs` check-cfg for `rune_wasm_split`, so its
 //! `markdown::split_bridge` compiles under `target_arch = "wasm32"`. Unsplit `wasm32` builds
-//! install `MarkdownCoreOps`, `workspace_markdown` hooks, and tall table/fence hooks synchronously
-//! via [`install_eager`] before Frame 0. Split `wasm32` builds poll `MarkdownCoreOps` from
-//! `workspace_code` and `workspace_markdown` concurrently (installing `MarkdownCoreOps` before
-//! returning `HookModule`) so `workspace_markdown` never coerces `App` to `dyn FilesHost` or pulls
-//! `workspace_code`-owned helpers into `shared.wasm`, and install tall table/fence hooks right
-//! after `install_for` (which populates `TallHostOps`) inside `install_hooks` with `0` separate
+//! install `MarkdownCoreOps` and `workspace_markdown` hooks synchronously via [`install_eager`]
+//! before Frame 0. Split `wasm32` builds poll `MarkdownCoreOps` from `workspace_code` and
+//! `workspace_markdown` concurrently (installing `MarkdownCoreOps` before returning
+//! `HookModule`) so `workspace_markdown` never coerces `App` to `dyn FilesHost` or pulls
+//! `workspace_code`-owned helpers into `shared.wasm`; tall table/fence virtualization shares
+//! `workspace_markdown` directly once `install_for` populates the hook table, with `0` separate
 //! chunk, slot, or wake key.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
@@ -21,7 +21,6 @@
 pub(super) fn install_eager() {
     opencode_feature_files::markdown::split_bridge::install_core_for::<crate::App>();
     opencode_feature_files::markdown::split_bridge::install_for::<crate::App>();
-    let _deferred = opencode_feature_files::markdown::split_bridge::install_tall();
     let _waiting = opencode_feature_files::markdown::split_bridge::install_markdown_find(
         rune_kit::markdown::find_with,
     );
@@ -85,8 +84,7 @@ mod imp {
 
     fn install_hooks(s: &mut App, tx: &mut Tx) {
         split_bridge::install_for::<App>();
-        let tall_deferred = split_bridge::install_tall();
-        let deferred = split_bridge::take_deferred() || tall_deferred;
+        let deferred = split_bridge::take_deferred();
         if s.kernel.slots.try_untracked(&crate::files::FILES).is_some() {
             split_bridge::replay_pending_host(s, tx);
             if deferred {
