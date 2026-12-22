@@ -22,7 +22,9 @@ use std::collections::VecDeque;
 
 use opencode_feature_connect::{Connect, Modal, usage_limit, welcome};
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-use opencode_feature_mcp::prompt_sign_out as mcp_prompt_sign_out;
+use opencode_feature_mcp::{
+    Toggle, prompt_sign_out as mcp_prompt_sign_out, run_reserved_toggle as mcp_run_reserved_toggle,
+};
 use opencode_feature_mcp::{
     McpReply, McpRequest, OVERLAY_ID as MCP_OVERLAY_ID, SIGN_OUT_OVERLAY_ID as MCP_SIGN_OUT_OVERLAY_ID, apply_reply_on as mcp_apply_reply_on, close_dialog as mcp_close_dialog,
     close_for_server as mcp_close_for_server_impl, close_sign_out as mcp_close_sign_out,
@@ -62,6 +64,8 @@ pub(in super::super) struct ConnectAuxModule {
     pub(super) dismiss_overlay: fn(&mut App, &mut Tx, SplitOverlay),
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     pub(in super::super) run_mcp_row_action: fn(&mut App, &ServerKey, &str, &str, McpRowAction, &mut Tx),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(in super::super) run_reserved_mcp_toggle: fn(&mut App, Toggle, bool, &mut Tx),
 }
 
 /// Builds [`ConnectAuxModule`]. On split `wasm32`, called solely inside
@@ -84,6 +88,8 @@ pub(super) fn build_module() -> ConnectAuxModule {
         dismiss_overlay: dismiss_aux_overlay,
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         run_mcp_row_action: run_mcp_row_action_impl,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        run_reserved_mcp_toggle: |s, toggle, enabled, tx| mcp_run_reserved_toggle(s, toggle, enabled, tx),
     }
 }
 

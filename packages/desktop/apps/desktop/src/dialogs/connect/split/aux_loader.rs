@@ -276,6 +276,15 @@ pub(crate) fn run_mcp_row_action(
         (m.run_mcp_row_action)(s, server, dir, name, action, tx);
         return;
     }
+    if let McpRowAction::Toggle { enabled } = action {
+        let Some(toggle) = s.kernel.slots.get_mut(&crate::mcp::MCP).reserve_toggle(server.clone(), dir, name) else {
+            return;
+        };
+        tx.instant();
+        let ctx = ActionContext::capture(s, server.clone());
+        start_or_enqueue(s, Some(PendingConnectAction::McpToggle { ctx, toggle, enabled }), Some(tx));
+        return;
+    }
     tx.instant();
     let return_focus = tx.focused().map(str::to_owned);
     let modal = action.modal_overlay();
@@ -356,11 +365,21 @@ pub(super) fn reset_if_idle(s: &mut App, tx: &mut Tx) {
 
 pub(super) fn cancel_for_server(s: &mut App, server: &ServerKey, tx: &mut Tx) {
     let direct_open = any_aux_direct_open_untracked(s);
-    let (closed_overlay, touched, reset_slot) = {
+    let (closed_overlay, dropped_toggles, touched, reset_slot) = {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&CONNECT_SPLIT) else { return };
         let aux = &mut st.aux_split;
         let before = aux.pending.len();
-        aux.pending.retain(|a| !crate::servers::runtime::same_peer_key(a.server(), server));
+        let mut dropped_toggles = Vec::new();
+        let mut i = 0;
+        while i < aux.pending.len() {
+            if crate::servers::runtime::same_peer_key(aux.pending[i].server(), server) {
+                if let Some(PendingConnectAction::McpToggle { ctx, toggle, .. }) = aux.pending.remove(i) {
+                    dropped_toggles.push((ctx.server, toggle));
+                }
+            } else {
+                i += 1;
+            }
+        }
         let closed_overlay = match &aux.pending_modal {
             PendingModal::Active { which, ctx, .. } if crate::servers::runtime::same_peer_key(&ctx.server, server) => {
                 let ov = *which;
@@ -371,10 +390,28 @@ pub(super) fn cancel_for_server(s: &mut App, server: &ServerKey, tx: &mut Tx) {
         };
         let reset_phase = aux.maybe_reset_requested(direct_open);
         let reset_slot = aux.reset_if_idle_and_active(direct_open, tx);
-        (closed_overlay, aux.pending.len() != before || closed_overlay.is_some() || reset_phase || reset_slot, reset_slot)
+        (closed_overlay, dropped_toggles, aux.pending.len() != before || closed_overlay.is_some() || reset_phase || reset_slot, reset_slot)
     };
     if reset_slot { sync_wake(s, tx, None); }
     if touched { s.kernel.slots.touch(&CONNECT_SPLIT); }
+    if !dropped_toggles.is_empty() {
+        let removed: Vec<_> = s.kernel.slots.try_get_mut(&crate::mcp::MCP).map_or_else(Vec::new, |mcp| {
+            dropped_toggles
+                .into_iter()
+                .filter(|(_, toggle)| mcp.clear_toggle(toggle))
+                .map(|(srv, toggle)| (srv, toggle.dir, toggle.attempt))
+                .collect()
+        });
+        if !removed.is_empty() {
+            s.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                for (srv, dir, attempt) in removed {
+                    crate::servers::runtime::with_server(s, &srv, |s| {
+                        s.start_mcp_settled(&dir, attempt, false, tx);
+                    });
+                }
+            }) as crate::jobs::Apply);
+        }
+    }
     if let Some(ov) = closed_overlay { AppOverlays::on_overlay_closed(s, ov.overlay_id()); }
 }
 

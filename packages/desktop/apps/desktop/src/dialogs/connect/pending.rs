@@ -225,6 +225,8 @@ pub(super) enum PendingConnectAction {
     CloseMcpForServer { server: ServerKey, permanent: bool },
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     McpRowAction { ctx: ActionContext, dir: String, name: String, action: McpRowAction },
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    McpToggle { ctx: ActionContext, toggle: Toggle, enabled: bool },
 }
 
 impl PendingConnectAction {
@@ -242,6 +244,8 @@ impl PendingConnectAction {
             | Self::CloseMcpForServer { .. } => None,
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
             Self::McpRowAction { action, .. } => action.modal_overlay(),
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            Self::McpToggle { .. } => None,
         }
     }
 
@@ -258,7 +262,7 @@ impl PendingConnectAction {
             | Self::McpReply { server, .. }
             | Self::CloseMcpForServer { server, .. } => server,
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-            Self::McpRowAction { ctx, .. } => &ctx.server,
+            Self::McpRowAction { ctx, .. } | Self::McpToggle { ctx, .. } => &ctx.server,
         }
     }
 }
@@ -407,9 +411,11 @@ pub(super) fn settle_failed_nonmodal(s: &mut App, actions: Vec<PendingConnectAct
             | PendingConnectAction::OpenUnpaid { .. }
             | PendingConnectAction::OpenMcp { .. } => {}
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-            PendingConnectAction::McpRowAction { dir, name, action: McpRowAction::Toggle { .. }, .. } => {
-                if toasted_toggles.insert((dir, name.clone())) {
-                    toast_mcp_failure(s, &name, stale);
+            PendingConnectAction::McpToggle { ctx, toggle, .. } => {
+                if settle_dropped_mcp_toggle(s, &ctx.server, &toggle, tx)
+                    && toasted_toggles.insert((toggle.dir, toggle.name.clone()))
+                {
+                    toast_mcp_failure(s, &toggle.name, stale);
                 }
             }
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -458,12 +464,16 @@ fn replay_aux_action(s: &mut App, m: ConnectAuxModule, action: PendingConnectAct
         }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         PendingConnectAction::McpRowAction { ctx, dir, name, action } => {
-            let valid = match action.modal_overlay() {
-                Some(which) => ctx.matches_dialog(s, which, false),
-                None => ctx.token_alive() && crate::servers::runtime::same_peer_key(&ctx.server, &active_mcp_server(s)),
-            };
-            if valid {
+            if let Some(which) = action.modal_overlay() && ctx.matches_dialog(s, which, false) {
                 (m.run_mcp_row_action)(s, &ctx.server, &dir, &name, action, tx);
+            }
+        }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        PendingConnectAction::McpToggle { ctx, toggle, enabled } => {
+            if ctx.token_alive() && crate::servers::runtime::same_peer_key(&ctx.server, &active_mcp_server(s)) {
+                (m.run_reserved_mcp_toggle)(s, toggle, enabled, tx);
+            } else {
+                settle_dropped_mcp_toggle(s, &ctx.server, &toggle, tx);
             }
         }
         PendingConnectAction::OpenConnect { .. }
@@ -526,6 +536,10 @@ pub(super) fn replay_actions(s: &mut App, m: ConnectDialogsModule, actions: Vec<
             | PendingConnectAction::McpReply { .. }
             | PendingConnectAction::CloseMcpForServer { .. }
             | PendingConnectAction::McpRowAction { .. } => {}
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            PendingConnectAction::McpToggle { ctx, toggle, .. } => {
+                settle_dropped_mcp_toggle(s, &ctx.server, &toggle, tx);
+            }
         }
     }
 }
