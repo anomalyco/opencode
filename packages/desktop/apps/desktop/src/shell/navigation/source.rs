@@ -459,7 +459,7 @@ fn collect_server<'a>(
                 id: c.nav.id.clone(), parent_id: info.parent.clone(), title: info.title.clone(),
                 directory: c.nav.directory.share(), project_id: c.nav.project_id.clone(),
                 project_name: Rc::clone(&c.nav.project_name), branch, detached, worktree: c.nav.worktree.clone(),
-                running_children, status: st, request_since, run_since, activity, archived, hidden, hidden_at,
+                running_children, status: st, request_since, run_since, activity, created: info.created, archived, hidden, hidden_at,
             });
             c.nav = Rc::clone(&updated);
             sessions.push(updated);
@@ -510,7 +510,7 @@ fn collect_server<'a>(
             title: info.title.clone(),
             directory: info.directory.share(),
             project_id, project_name, branch: branch_str.map(Rc::from), detached, worktree,
-            running_children, status: st, request_since, run_since, activity, archived, hidden, hidden_at,
+            running_children, status: st, request_since, run_since, activity, created: info.created, archived, hidden, hidden_at,
         });
         sc.by_id.insert(
             info.id.clone(),

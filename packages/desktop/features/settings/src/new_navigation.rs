@@ -14,10 +14,13 @@ named_enum! {
 }
 
 named_enum! {
-    /// How the Sidebar orders its sessions: Recent lists every session, newest first, under the
-    /// List options; Manual lists the open tabs in the order a person drags them into.
+    /// How the Sidebar orders its sessions: Recent, Created and Name list every session under the
+    /// List options, by last activity, by creation date or A to Z; Manual lists the open tabs in the
+    /// order a person drags them into.
     SidebarSort {
         Recent => "recent", "rune.navigation.sort.recent",
+        Created => "created", "sidebar.recent.view.sortBy.created",
+        Name => "name", "sidebar.recent.view.sortBy.name",
         Manual => "manual", "rune.navigation.sort.manual",
     } default Recent
 }
@@ -157,9 +160,9 @@ impl Default for NavigationSettings {
 }
 
 impl NavigationSettings {
-    /// The Sidebar sorted by Recent: every session, with the List options.
+    /// The Sidebar sorted by anything but Manual: every session, with the List options.
     pub fn recent_list(&self) -> bool {
-        self.mode == NavMode::Sessions && self.sidebar_sort == SidebarSort::Recent
+        self.mode == NavMode::Sessions && self.sidebar_sort != SidebarSort::Manual
     }
 
     /// The Sidebar sorted by Manual: the open tabs down the side, in their sections.
