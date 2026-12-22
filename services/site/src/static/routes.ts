@@ -23,7 +23,7 @@ export const staticPaths = [
   "/press",
   "/changelog",
   "/changelog/:tag",
-  "/product/browse",
+  "/browse",
   "/font",
 ]
 

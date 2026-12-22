@@ -168,6 +168,9 @@ function movedPath(pathname: string) {
   // The download page is gone; its desktop files stay at /download/<channel>/<platform>.
   if (pathname === "/download" || pathname === "/download/") return "/product"
   if (pathname === "/download.md") return "/product.md"
+  // Browse moved to a top-level product page; keep old /product/browse links working.
+  if (pathname === "/product/browse" || pathname === "/product/browse/") return "/browse"
+  if (pathname === "/product/browse.md") return "/browse.md"
   if (/^\/products(?=$|[/.])/.test(pathname)) return `/product${pathname.slice("/products".length)}`
 }
 
