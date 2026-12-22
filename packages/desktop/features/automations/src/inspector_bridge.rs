@@ -317,6 +317,7 @@ pub(crate) fn delete_dialog_view<H: AutomationsHost + 'static>(s: &H, p: &Pal, c
 
 pub(crate) fn mutate(s: &mut dyn AutomationsHost, entry: &Entry, op: Operation, tx: &mut Tx) {
     if let Some(hooks) = HOOKS.get() { (hooks.mutate)(s, entry, op, tx); return; }
+    if matches!(STATE.get(), LoadState::Failed { stale: true }) { return; }
     let (idle, fixture_mode) = {
         let st = s.automations_untracked();
         (matches!(st.mutate, MutatePhase::Idle), st.fixture_mode)
