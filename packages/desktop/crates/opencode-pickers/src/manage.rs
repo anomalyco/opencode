@@ -642,10 +642,18 @@ fn manage_row_shell(p: &Pal, name: &str) -> El {
 fn build_manage_row<S: ManageHost>(p: &Pal, m: &Model, shown: bool) -> El {
     let key: Rc<str> = Rc::from(m.key.as_ref());
     let layout_key = key.clone();
-    let drag_key = key.clone();
-    let drag = DragHandler::new(move |s: &mut S, d, tx: &mut Tx| {
-        <S as ManageHost>::with_pickers_mut(s, |pk| ui::paint_drag(pk, &drag_key, shown, d, tx));
-    });
+    // Omit drag-to-paint under touch so diagonal swipes pan and fling-stop taps don't toggle;
+    // lock to horizontal otherwise so the first vertical swipe on a hybrid screen still pans.
+    let drag = if !opencode_ui::style::touch_controls() {
+        let drag_key = key.clone();
+        Some(DragHandler::new(move |s: &mut S, d, tx: &mut Tx| {
+            <S as ManageHost>::with_pickers_mut(s, |pk| {
+                ui::paint_drag(pk, &drag_key, shown, d, tx)
+            });
+        }))
+    } else {
+        None
+    };
     let toggle = move |s: &mut S, tx: &mut Tx| {
         <S as ManageHost>::with_pickers_mut(s, |pk| {
             if tx.press_point().is_some()
@@ -660,7 +668,7 @@ fn build_manage_row<S: ManageHost>(p: &Pal, m: &Model, shown: bool) -> El {
             pk.set_manage_shown(vec![key.to_string()], !shown);
         });
     };
-    manage_row_shell(p, m.name.as_ref())
+    let mut item = manage_row_shell(p, m.name.as_ref())
         .checked(shown)
         .on_layout_tx(move |s: &mut S, rect, tx: &mut Tx| {
             if let Some(m) = <S as ManageHost>::pickers_ref(s).and_then(|pk| pk.manage.as_ref()) {
@@ -668,18 +676,19 @@ fn build_manage_row<S: ManageHost>(p: &Pal, m: &Model, shown: bool) -> El {
             }
             tx.live_only();
         })
-        .on_drag_handler(drag.clone())
-        .on_press(toggle.clone())
-        .child(
-            rune_kit::Switch::new(shown)
-                .web()
-                .label(m.name.to_string())
-                .hide_label()
-                .on_toggle_tx(toggle)
-                .build(&opencode_ui::palette::kit(p))
-                .key("switch")
-                .on_drag_handler(drag),
-        )
+        .on_press(toggle.clone());
+    let mut switch = rune_kit::Switch::new(shown)
+        .web()
+        .label(m.name.to_string())
+        .hide_label()
+        .on_toggle_tx(toggle)
+        .build(&opencode_ui::palette::kit(p))
+        .key("switch");
+    if let Some(handler) = drag {
+        item = item.on_drag_handler(handler.clone()).touch_drag_axis(true);
+        switch = switch.on_drag_handler(handler).touch_drag_axis(true);
+    }
+    item.child(switch)
 }
 
 /// The header's `button-v2` neutral at size small with its plus (`manage.tsx:107-109`): it

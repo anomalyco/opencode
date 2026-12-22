@@ -599,6 +599,7 @@ pub(super) fn row_hash(host_type: TypeId, p: &Pal, key: &str, name: &str, shown:
     (
         opencode_i18n::locale().id(),
         opencode_i18n::direction() as u8,
+        opencode_ui::style::touch_controls(),
         key,
         name,
         shown,

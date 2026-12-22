@@ -494,7 +494,7 @@ fn console_provider_card<H: ModelsHost>(
         rows_hash,
         pages::pal_key(p),
         opencode_i18n::locale().id(),
-        opencode_ui::style::settled_software(),
+        (opencode_ui::style::touch_controls(), opencode_ui::style::settled_software()),
     );
     with_prefixed_key(PROVIDER_KEY_PREFIX, provider, |key| {
         rune::memo(key, version, || {
@@ -603,7 +603,7 @@ fn group<H: ModelsHost>(
         rows_hash,
         pages::pal_key(p),
         opencode_i18n::locale().id(),
-        opencode_ui::style::settled_software(),
+        (opencode_ui::style::touch_controls(), opencode_ui::style::settled_software()),
     );
     with_prefixed_key(PROVIDER_KEY_PREFIX, category, |key| {
         rune::memo(key, version, || {
@@ -649,7 +649,7 @@ fn build_group<H: ModelsHost>(
 #[inline(never)]
 fn model_row<H: ModelsHost>(host: &dyn SettingsHost, p: &Pal, m: &Model) -> El {
     let shown = host.model_visible(m);
-    let version = (&*m.key, &*m.name, shown, pages::pal_key(p), opencode_i18n::locale().id());
+    let version = (&*m.key, &*m.name, shown, pages::pal_key(p), opencode_i18n::locale().id(), opencode_ui::style::touch_controls());
     with_prefixed_key("settings-model-", &m.key, |key| {
         rune::memo(key, version, || build_model_row::<H>(p, m, shown))
     })
@@ -658,18 +658,29 @@ fn model_row<H: ModelsHost>(host: &dyn SettingsHost, p: &Pal, m: &Model) -> El {
 #[inline(never)]
 fn build_model_row<H: ModelsHost>(p: &Pal, m: &Model, shown: bool) -> El {
     let key: Rc<str> = Rc::from(m.key.as_ref());
-    let (press_key, layout_key, drag_key) = (key.clone(), key.clone(), key.clone());
+    let (press_key, layout_key) = (key.clone(), key.clone());
     // Rune delivers the drag to the innermost press target. Cover the switch itself as
     // well as its row, like the delegated pointerdown in packages/app/src/providers/models/paint.ts.
-    let drag = DragHandler::new(move |s: &mut H, d: &mut Drag, tx: &mut Tx| {
-        <H as ModelsHost>::with_host_mut(s, |h| paint_model_drag(h, &drag_key, shown, d, tx));
-    });
-    let switch = Switch::new(shown).web().label(m.name.to_string()).hide_label()
+    // Omit drag-to-paint under touch so diagonal swipes pan and fling-stop taps don't toggle;
+    // lock to horizontal otherwise so the first vertical swipe on a hybrid screen still pans.
+    let drag = if !opencode_ui::style::touch_controls() {
+        let drag_key = key.clone();
+        Some(DragHandler::new(move |s: &mut H, d: &mut Drag, tx: &mut Tx| {
+            <H as ModelsHost>::with_host_mut(s, |h| paint_model_drag(h, &drag_key, shown, d, tx));
+        }))
+    } else {
+        None
+    };
+    let mut switch = Switch::new(shown).web().label(m.name.to_string()).hide_label()
         .on_toggle_tx(move |s: &mut H, tx: &mut Tx| <H as ModelsHost>::with_host_mut(s, |h| toggle_model_visibility(h, &key, !shown, tx)))
-        .build(&kit(p))
-        .on_drag_handler(drag.clone());
-    model_row_frame(p, &m.name, switch)
-        .on_layout_tx(move |s: &mut H, rect: [f32; 4], tx: &mut Tx| <H as ModelsHost>::with_host(&*s, |h| record_model_rect(h, &layout_key, rect, tx)))
-        .on_drag_handler(drag)
-        .on_press(move |s: &mut H, tx: &mut Tx| <H as ModelsHost>::with_host_mut(s, |h| toggle_model_visibility(h, &press_key, !shown, tx)))
+        .build(&kit(p));
+    if let Some(handler) = drag.as_ref() {
+        switch = switch.on_drag_handler(handler.clone()).touch_drag_axis(true);
+    }
+    let mut item = model_row_frame(p, &m.name, switch)
+        .on_layout_tx(move |s: &mut H, rect: [f32; 4], tx: &mut Tx| <H as ModelsHost>::with_host(&*s, |h| record_model_rect(h, &layout_key, rect, tx)));
+    if let Some(handler) = drag {
+        item = item.on_drag_handler(handler).touch_drag_axis(true);
+    }
+    item.on_press(move |s: &mut H, tx: &mut Tx| <H as ModelsHost>::with_host_mut(s, |h| toggle_model_visibility(h, &press_key, !shown, tx)))
 }
