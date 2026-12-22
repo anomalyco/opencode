@@ -517,6 +517,7 @@ fn build_session(app: &App, srv_id: &str, s: &BuiltSession<'_>) -> spec::Session
 fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let plugin = vmx.half.id.clone();
     let half = vmx.half.clone();
+    let window = half.kind == crate::plugin_host::plugin::Kind::Window;
     method(ctx, obj, server_binding::KEY_RESOURCE.as_str(), move |ctx, args| {
         let path = arg_str(ctx, args, 0)?;
         let version_val = arg_val(args, 1);
@@ -540,8 +541,9 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             // server's answer, never this one's. Strip any `local:` prefix when an explicit server
             // is named, matching `Server.RequestAsync`.
             let (target, path) = match explicit_server.as_deref() {
-                Some(srv) => (
-                    resolve_server_key(srv),
+                Some(srv) => (resolve_server_key(srv), path.strip_prefix("local:").map_or_else(|| path.clone(), str::to_owned)),
+                None if !window || path.starts_with("local:") => (
+                    opencode_kit::servers::ServerKey::sidecar(),
                     path.strip_prefix("local:").map_or_else(|| path.clone(), str::to_owned),
                 ),
                 None => (crate::servers::runtime::active(app).clone(), path.clone()),
@@ -563,11 +565,13 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
                 half.resource_attempt.set(attempt);
             }
             for TicketEffect::Fetch(asked) in effects {
+                let resolve_local = target.is_sidecar();
                 let (plugin, path, key) = (plugin.to_string(), path.clone(), key.clone());
                 let finish = move |answer: Result<Fetched, String>| -> crate::jobs::Apply {
                     Box::new(move |s: &mut App, tx: &mut Tx| land(s, &plugin, &key, asked, answer, tx))
                 };
                 let fetch_from = move |srv: opencode_kit::client::Server| async move {
+                    let srv = if resolve_local { super::fs_net_adapter::resolve_local_sidecar_blocking(Some(srv))? } else { srv };
                     // A server still loading its plugins answers `/api/skill` with 503 for a while.
                     srv.get_text_ready(&path)
                         .await
@@ -580,13 +584,17 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
                         })
                         .map_err(|e| e.to_string())
                 };
-                if let Some(target_label) = explicit_server.clone() {
+                let missing = explicit_server
+                    .as_deref()
+                    .map(|label| format!("Server {label:?} is not connected"))
+                    .or_else(|| (resolve_local && !crate::servers::runtime::active(app).is_sidecar()).then(|| "This app has no local server".to_owned()));
+                if let Some(missing) = missing {
                     match live_server(app, &target) {
                         Some(srv) => {
                             let deliver = app.deliverer();
                             crate::plugin_host::tasks::run_async(async move { deliver(finish(fetch_from(srv).await)) });
                         }
-                        None => app.later(finish(Err(format!("Server {target_label:?} is not connected")))),
+                        None => app.later(finish(Err(missing))),
                     }
                 } else {
                     app.job_async(move |srv| async move { finish(fetch_from(srv).await) });
@@ -601,7 +609,6 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             Ok(out)
         })
     });
-    let window = vmx.half.kind == crate::plugin_host::plugin::Kind::Window;
     server_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(ServerHost { vmx: vmx.clone(), window }))?;
     super::net::attach_server_asyncs(ctx, vmx, obj)?;
     lazy_signals(ctx, vmx, obj, server_binding::SERVICE, server_binding::SIGNALS)

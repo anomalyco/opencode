@@ -12,7 +12,7 @@ use opencode_plugin_runtime::capabilities::{
     self, CapabilitySet, builtin_only_error, denied_error, is_privileged_tier,
 };
 use opencode_plugin_spec::{Capability, Manifest};
-use opencode_plugin_runtime::machines::LiveVm;
+use opencode_plugin_runtime::machines::{LiveVm, Ticket};
 use rune_psychoscript::{Data, JsError, JsFn, JsVal};
 use rustc_hash::FxHashMap;
 
@@ -619,4 +619,52 @@ impl Plugin {
         self.manifest = next_manifest;
         Ok(())
     }
+}
+
+/// Drops cached `Server.Resource` entries scoped to `server` (only `Ticket::Failed` entries when
+/// `failed_only` is `true`), returning `true` if any entry was removed.
+pub(crate) fn clear_server_resources(
+    app: &crate::App,
+    server: &opencode_kit::servers::ServerKey,
+    failed_only: bool,
+) -> bool {
+    let prefix = format!("{server}\n");
+    let drop_from = |half: &Half| -> bool {
+        let Ok(mut resources) = half.resources.try_borrow_mut() else {
+            return false;
+        };
+        let before = resources.len();
+        resources.retain(|key, res| {
+            !key.starts_with(&prefix) || (failed_only && !matches!(res.ticket, Ticket::Failed { .. }))
+        });
+        if resources.len() != before {
+            half.epoch.set(half.epoch.get().wrapping_add(1));
+            true
+        } else {
+            false
+        }
+    };
+    let mut cleared = false;
+    for p in &rune::Tracked::untracked(&app.plugins).list {
+        cleared |= drop_from(&p.half);
+    }
+    if server.is_sidecar() {
+        let halves = super::app_half::each(|a| Some(a.half.clone()));
+        for half in &halves {
+            cleared |= drop_from(half);
+        }
+    }
+    if cleared {
+        crate::plugin_host::bump_all_scopes();
+        super::poll_state::mark_dirty(app);
+    }
+    cleared
+}
+
+/// Drops cached failed `Server.Resource` entries for `server` so the next render retries them.
+pub(crate) fn retry_failed_resources(
+    app: &crate::App,
+    server: &opencode_kit::servers::ServerKey,
+) -> bool {
+    clear_server_resources(app, server, true)
 }

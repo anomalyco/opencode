@@ -24,6 +24,51 @@ use crate::plugin_host::cx;
 use crate::plugin_host::plugin::{Half, Kind};
 use crate::plugin_host::vm::Vmx;
 
+const NO_LOCAL_SERVER: &str = "This app has no local server";
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn resolve_local_sidecar_blocking(fallback: Option<Server>) -> Result<Server, String> {
+    use crate::servers::sidecar;
+    use opencode_kit::servers::ServerKey;
+
+    if crate::servers::local_server_disabled() {
+        return Err(NO_LOCAL_SERVER.into());
+    }
+    if sidecar::managed() {
+        if !sidecar::is_starting() && let Some(published) = sidecar::current() {
+            return Ok(published.with_scope(ServerKey::SIDECAR));
+        }
+        if sidecar::is_starting() || sidecar::bundled_probe_version().is_some() {
+            match sidecar::connection() {
+                Ok(actual) => return Ok(actual.with_scope(ServerKey::SIDECAR)),
+                Err(err) => {
+                    if !crate::servers::local_server_disabled()
+                        && sidecar::bundled_probe_version().is_none()
+                    {
+                        let mut plain = Server::anonymous(opencode_kit::client::DEFAULT_SERVER);
+                        if let Some(pw) = std::env::var_os("OPENCODE_SERVER_PASSWORD")
+                            .and_then(|v| v.into_string().ok())
+                            .filter(|p| !p.is_empty())
+                        {
+                            plain = plain.with_password(&pw);
+                        }
+                        if plain.reachable() {
+                            return Ok(plain.with_scope(ServerKey::SIDECAR));
+                        }
+                    }
+                    return Err(err);
+                }
+            }
+        }
+    }
+    fallback.ok_or_else(|| NO_LOCAL_SERVER.into())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn resolve_local_sidecar_blocking(fallback: Option<Server>) -> Result<Server, String> {
+    fallback.ok_or_else(|| NO_LOCAL_SERVER.into())
+}
+
 #[inline]
 pub(super) fn fs_net_env() -> PluginFsNetEnv {
     PluginFsNetEnv {
@@ -31,6 +76,7 @@ pub(super) fn fs_net_env() -> PluginFsNetEnv {
         downloads_dir: crate::dirs::downloads,
         relative_path: crate::tool_open::relative,
         own_server: crate::servers::runtime::own_server,
+        resolve_own_server: resolve_local_sidecar_blocking,
     }
 }
 
@@ -118,6 +164,10 @@ impl PluginFsNetHost for App {
     fn live_server_for_target(&self, target: &str) -> Option<Server> {
         let key = super::session::resolve_server_key(target);
         super::session::live_server(self, &key)
+    }
+
+    fn active_is_own_server(&self) -> bool {
+        crate::servers::runtime::active(self).is_sidecar()
     }
 
     fn active_server_id(&self) -> String {
