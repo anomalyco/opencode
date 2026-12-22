@@ -53,6 +53,8 @@ pub(crate) struct ActionRow<'a> {
     pub hideable: bool,
     /// In the Hidden section: Hide's button shows it again instead.
     pub unhide: bool,
+    /// What Archive does here: archive the row, restore it, or neither.
+    pub archive: ArchiveAction,
 }
 
 impl<'a> ActionRow<'a> {
@@ -66,6 +68,7 @@ impl<'a> ActionRow<'a> {
             unread: sr.status == Status::Unread,
             hideable: !sr.archived && !sr.session.archived,
             unhide: ArchiveAction::for_row(sr) == ArchiveAction::ShowAgain,
+            archive: ArchiveAction::for_row(sr),
         }
     }
 }
@@ -73,6 +76,7 @@ impl<'a> ActionRow<'a> {
 fn action_visible(row: &ActionRow<'_>, act: RowAction) -> bool {
     match act {
         RowAction::HideUntilReply => row.hideable || row.unhide,
+        RowAction::Archive => matches!(row.archive, ArchiveAction::Archive | ArchiveAction::Unarchive),
         RowAction::Pin | RowAction::MarkRead => true,
     }
 }
@@ -104,6 +108,13 @@ pub(crate) static EYE: rune::Icon = rune::Icon {
     name: "eye",
     view: 16.0,
     body: r#"<path d="M1.5 8C2.5 6.5 4.5 4 8 4C11.5 4 13.5 6.5 14.5 8C13.5 9.5 11.5 12 8 12C4.5 12 2.5 9.5 1.5 8ZM10 8A2 2 0 1 1 6 8A2 2 0 0 1 10 8Z" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
+};
+
+/// Archive glyph (the archive box, as `packages/ui/src/icons/catalog.ts` draws it).
+pub(crate) static ARCHIVE: rune::Icon = rune::Icon {
+    name: "archive",
+    view: 16.0,
+    body: r#"<rect x="1.5" y="2" width="13" height="3.5" rx="1"/><path d="M2.5 5.5v7A1.5 1.5 0 0 0 4 14h8a1.5 1.5 0 0 0 1.5-1.5v-7"/><path d="M6.5 8.5h3" stroke-linecap="round" stroke="currentColor"/>"#,
 };
 
 /// Resolves the live `recent_page` activity time (derived from `time.idle`) for `(server, id)` at
@@ -189,10 +200,20 @@ pub(crate) fn action_bar(p: &Pal, target: &ActionRow<'_>, actions: &[RowAction])
             continue;
         }
         count += 1;
-        let (srv, id, activity, pinned, unread, unhide) = (target.server.clone(), target.id.to_owned(), target.activity, target.pinned, target.unread, target.unhide);
+        let (srv, id, activity, pinned, unread, unhide, unarchive) = (
+            target.server.clone(),
+            target.id.to_owned(),
+            target.activity,
+            target.pinned,
+            target.unread,
+            target.unhide,
+            target.archive == ArchiveAction::Unarchive,
+        );
         let (glyph, label) = match act {
             RowAction::Pin => (&PIN, if pinned { t!("navigation.rowAction.undo.pin") } else { t!("navigation.rowAction.pin") }),
             RowAction::MarkRead => (&ic::CHECK, if unread { t!("navigation.rowAction.markRead") } else { t!("navigation.rowAction.undo.markRead") }),
+            RowAction::Archive if unarchive => (&ARCHIVE, t!("navigation.rowAction.undo.archive")),
+            RowAction::Archive => (&ARCHIVE, t!("navigation.rowAction.archive")),
             RowAction::HideUntilReply if unhide => (&EYE, t!("sidebar.recent.unhide")),
             RowAction::HideUntilReply => (&EYE_OFF, t!("rune.navigation.rowAction.hide")),
         };
@@ -220,6 +241,10 @@ pub(crate) fn action_bar(p: &Pal, target: &ActionRow<'_>, actions: &[RowAction])
                     RowAction::MarkRead => {
                         let target = Target::on(&srv, &id, Spot::Row);
                         crate::session_menu::run(s, &target, if unread { "read" } else { "unread" }, tx);
+                    }
+                    RowAction::Archive => {
+                        let target = Target::on(&srv, &id, Spot::Row);
+                        crate::session_menu::run(s, &target, if unarchive { "unarchive" } else { "archive" }, tx);
                     }
                     RowAction::HideUntilReply if unhide => super::hide::unhide(s, &srv, &id),
                     RowAction::HideUntilReply if s.settings.new_navigation.hide_action != HideAction::Ask => {
@@ -308,6 +333,13 @@ pub(super) fn open_session_menu(
     }
     if !archived {
         menu = menu.submenu("hide", t!("rune.navigation.rowAction.hide"), hide_menu(t!("rune.navigation.rowAction.hide"), false));
+    }
+    // Archive takes the session to the server's archive (the TUI list and `--continue` skip it);
+    // Restore brings one back. A locally hidden row shows it again first (`unhide`).
+    if archive_action == ArchiveAction::Archive {
+        menu = menu.item(Item::new("archive", t!("common.archive")));
+    } else if archive_action == ArchiveAction::Unarchive {
+        menu = menu.item(Item::new("unarchive", t!("sidebar.inbox.unarchive")));
     }
     menu = menu.item(Item::new("delete", format!("{}\u{2026}", t!("common.delete"))).danger(true));
     let (srv, sid, suid) = (server.clone(), id.to_owned(), uid.to_owned());
