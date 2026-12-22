@@ -1,6 +1,9 @@
 export type { PluginOptions } from "../options.js"
 export type { StorageEntry, StorageScanOptions, StorageScanResult } from "../storage.js"
 export * as Plugin from "./plugin.js"
+export { experimentalToolWithdrawal } from "../tool-withdrawal.js"
+export { experimentalSupportsToolSettlement, experimentalToolSettlement } from "../tool-settlement.js"
+export type { ToolSettlement } from "../tool-settlement.js"
 
 export { Agent } from "@opencode/schema/agent"
 export { Artifact } from "@opencode/schema/artifact"

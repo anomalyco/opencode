@@ -116,6 +116,9 @@ const isFetch = (value: unknown): value is typeof globalThis.fetch => typeof val
 
 // The SDK's fetch is baked into the cached language model, so each call's `fetch` rides along in async context.
 const callFetch = new AsyncLocalStorage<Api.Fetch>()
+export const ToolSettlement = Context.Reference<boolean>("@opencode/ai/tool-settlement", {
+  defaultValue: () => false,
+})
 
 export class InitError extends Schema.TaggedError<InitError>()("AISDK.InitError", {
   providerID: Provider.ID,
@@ -288,7 +291,12 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
     kind: "language",
     async *stream(request, context) {
       const options = await Promise.try(() => callOptions(request, packageName, modelID, optionKey)).catch(invalid)
-      const result = await Promise.try(() => callFetch.run(context.fetch, () => language.doStream(options))).catch(
+      // A bundled provider can also run on older hosts. It must know before
+      // emitting a tool call whether it can wait for a result inside this stream.
+      const streamOptions = { ...options, abortSignal: context.signal }
+      if (context.toolSettlement)
+        Object.defineProperty(streamOptions, Symbol.for("@opencode/plugin/tool-settlement"), { value: true })
+      const result = await Promise.try(() => callFetch.run(context.fetch, () => language.doStream(streamOptions))).catch(
         failure,
       )
       const state: StreamState = { toolNames: {}, open: {} }
@@ -710,6 +718,14 @@ function streamPartEvents(state: StreamState, event: LanguageModelV3StreamPart):
         providerExecuted: event.providerExecuted,
         native: nativeMetadata(event.providerMetadata),
       })
+      const key = Symbol.for("@opencode/plugin/tool-withdrawal")
+      const signal: unknown = Object.getOwnPropertyDescriptor(event, key)?.value
+      if (call.type === "tool-call" && !event.providerExecuted && signal instanceof AbortSignal)
+        Object.defineProperty(call, key, { value: signal })
+      const settlementKey = Symbol.for("@opencode/plugin/tool-settlement")
+      const settlement: unknown = Object.getOwnPropertyDescriptor(event, settlementKey)?.value
+      if (!event.providerExecuted && typeof settlement === "function")
+        Object.defineProperty(call, settlementKey, { value: settlement })
       if (call.type === "tool-call" || !event.providerExecuted) return [call]
       throw new AIError({
         reason: new AIError.InvalidOutput({

@@ -73,6 +73,10 @@ export const Unattended = Context.Reference<Permission.Ruleset | undefined>("@op
   defaultValue: () => undefined,
 })
 
+export const Withdrawal = Context.Reference<AbortSignal | undefined>("@opencode/Permission/Withdrawal", {
+  defaultValue: () => undefined,
+})
+
 export class DeclinedError extends Schema.TaggedError<DeclinedError>()("Permission.DeclinedError", {}) {}
 
 export class CancelledError extends Schema.TaggedError<CancelledError>()("Permission.CancelledError", {}) {
@@ -188,6 +192,7 @@ interface Pending {
   readonly request: Request
   readonly agent?: Agent.ID
   readonly deferred: Deferred.Deferred<void, DeclinedError | CancelledError | CorrectedError>
+  readonly detach: () => void
 }
 
 const layer = Layer.effect(
@@ -207,16 +212,18 @@ const layer = Layer.effect(
 
     const close = Effect.gen(function* () {
       closed = true
-      yield* Effect.forEach(Array.from(pending.values()), (item) =>
-        bus
+      const items = Array.from(pending.values())
+      pending.clear()
+      yield* Effect.forEach(items, (item) => {
+        item.detach()
+        return bus
           .publish(Permission.Event.Replied, {
             sessionID: item.request.sessionID,
             requestID: item.request.id,
             reply: "reject",
           })
-          .pipe(Effect.ensuring(Deferred.fail(item.deferred, new CancelledError()))),
-      )
-      pending.clear()
+          .pipe(Effect.ensuring(Deferred.fail(item.deferred, new CancelledError())))
+      })
     }).pipe(Effect.uninterruptible)
     yield* Effect.addFinalizer(() => close)
 
@@ -328,20 +335,42 @@ const layer = Layer.effect(
       }
     }
 
-    const create = (request: Request, agent?: Agent.ID) =>
+    const create = (request: Request, agent?: Agent.ID, signal?: AbortSignal) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           const deferred = yield* Deferred.make<void, DeclinedError | CancelledError | CorrectedError>()
-          const item = { request, agent, deferred }
+          const withdraw = () => {
+            if (pending.get(request.id) !== item) return
+            pending.delete(request.id)
+            item.withdrawn = true
+            Deferred.doneUnsafe(deferred, Effect.interrupt)
+          }
+          const item = {
+            request,
+            agent,
+            deferred,
+            withdrawn: false,
+            detach: () => signal?.removeEventListener("abort", withdraw),
+          }
           if (closed) {
             yield* Deferred.fail(deferred, new CancelledError())
             return item
           }
           if (pending.has(request.id)) return yield* new AlreadyExistsError({ requestID: request.id })
           pending.set(request.id, item)
-          yield* bus
-            .publish(Permission.Event.Asked, request)
-            .pipe(Effect.onError(() => Effect.sync(() => pending.delete(request.id))))
+          signal?.addEventListener("abort", withdraw, { once: true })
+          if (signal?.aborted) {
+            withdraw()
+            return item
+          }
+          yield* bus.publish(Permission.Event.Asked, request).pipe(
+            Effect.onError(() =>
+              Effect.sync(() => {
+                item.detach()
+                if (pending.get(request.id) === item) pending.delete(request.id)
+              }),
+            ),
+          )
           return item
         }),
       )
@@ -358,11 +387,13 @@ const layer = Layer.effect(
       Effect.gen(function* () {
         // A running step still borrows this Location after reload. Only creating a prompt needs an open Location.
         const result = yield* evaluateInput(input)
+        const signal = yield* Withdrawal
         return yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
+            if (signal?.aborted) return yield* Effect.interrupt
             if (result.effect === "deny") return yield* blocked(input, result)
             if (result.effect === "allow") return
-            const item = yield* create(request(input, result), input.agent).pipe(
+            const item = yield* create(request(input, result), input.agent, signal).pipe(
               // Internal callers never supply a request ID, so a duplicate is a defect here, not caller input.
               Effect.catchTag("Permission.AlreadyExistsError", (error) => Effect.die(error)),
             )
@@ -371,10 +402,19 @@ const layer = Layer.effect(
               // SessionModelRequest recovers them. Corrections stay typed so the model gets the feedback.
               Effect.catchTag(["Permission.DeclinedError", "Permission.CancelledError"], Effect.die),
               Effect.ensuring(
-                Effect.sync(() => {
-                  pending.delete(item.request.id)
+                Effect.suspend(() => {
+                  const wasPending = pending.get(item.request.id) === item
+                  if (wasPending) pending.delete(item.request.id)
+                  item.detach()
+                  if (!wasPending && !item.withdrawn) return Effect.void
+                  return bus.publish(Permission.Event.Replied, {
+                    sessionID: item.request.sessionID,
+                    requestID: item.request.id,
+                    reply: "withdrawn",
+                  })
                 }),
               ),
+              Effect.andThen(() => (signal?.aborted ? Effect.interrupt : Effect.void)),
             )
           }),
         )
@@ -396,45 +436,64 @@ const layer = Layer.effect(
         Effect.gen(function* () {
           const existing = pending.get(input.requestID)
           if (!existing) return yield* new NotFoundError({ requestID: input.requestID })
-          yield* bus.publish(Permission.Event.Replied, {
-            sessionID: existing.request.sessionID,
-            requestID: existing.request.id,
-            reply: input.reply,
-          })
+          pending.delete(input.requestID)
+          existing.detach()
+          yield* bus
+            .publish(Permission.Event.Replied, {
+              sessionID: existing.request.sessionID,
+              requestID: existing.request.id,
+              reply: input.reply,
+            })
+            .pipe(
+              Effect.onError((cause) =>
+                Effect.sync(() => Deferred.doneUnsafe(existing.deferred, Effect.failCause(cause))),
+              ),
+            )
 
           if (input.reply === "reject") {
             yield* Deferred.fail(
               existing.deferred,
               input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
             )
-            pending.delete(input.requestID)
             for (const [id, item] of pending) {
               if (item.request.sessionID !== existing.request.sessionID) continue
               if (item.request.source?.messageID !== existing.request.source?.messageID) continue
-              yield* bus.publish(Permission.Event.Replied, {
-                sessionID: item.request.sessionID,
-                requestID: item.request.id,
-                reply: "reject",
-              })
+              pending.delete(id)
+              item.detach()
+              yield* bus
+                .publish(Permission.Event.Replied, {
+                  sessionID: item.request.sessionID,
+                  requestID: item.request.id,
+                  reply: "reject",
+                })
+                .pipe(
+                  Effect.onError((cause) =>
+                    Effect.sync(() => Deferred.doneUnsafe(item.deferred, Effect.failCause(cause))),
+                  ),
+                )
               // Feedback applies to the whole batch, so parallel asks don't end the step.
               yield* Deferred.fail(
                 item.deferred,
                 input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
               )
-              pending.delete(id)
             }
             return
           }
 
           if (input.reply === "always" && existing.request.save?.length) {
-            yield* saved.add({
-              projectID: location.project.id,
-              action: existing.request.action,
-              resources: existing.request.save,
-            })
+            yield* saved
+              .add({
+                projectID: location.project.id,
+                action: existing.request.action,
+                resources: existing.request.save,
+              })
+              .pipe(
+                Effect.onError((cause) =>
+                  Effect.sync(() => Deferred.doneUnsafe(existing.deferred, Effect.failCause(cause))),
+                ),
+              )
           }
           yield* Deferred.succeed(existing.deferred, undefined)
-          pending.delete(input.requestID)
           if (input.reply !== "always" || !existing.request.save?.length) return
 
           for (const [id, item] of pending) {
@@ -443,13 +502,21 @@ const layer = Layer.effect(
               Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
             )
             if (result?.effect !== "allow") continue
-            yield* bus.publish(Permission.Event.Replied, {
-              sessionID: item.request.sessionID,
-              requestID: item.request.id,
-              reply: "always",
-            })
-            yield* Deferred.succeed(item.deferred, undefined)
+            if (pending.get(id) !== item) continue
             pending.delete(id)
+            item.detach()
+            yield* bus
+              .publish(Permission.Event.Replied, {
+                sessionID: item.request.sessionID,
+                requestID: item.request.id,
+                reply: "always",
+              })
+              .pipe(
+                Effect.onError((cause) =>
+                  Effect.sync(() => Deferred.doneUnsafe(item.deferred, Effect.failCause(cause))),
+                ),
+              )
+            yield* Deferred.succeed(item.deferred, undefined)
           }
         }),
       ),

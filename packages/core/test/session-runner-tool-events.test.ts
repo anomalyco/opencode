@@ -34,6 +34,7 @@ const base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"
 const capture = (
   metadataKey = "anthropic",
   options?: {
+    readonly deliveryFailed?: () => void
     readonly interruptProgress?: boolean
     readonly beforeTextDelta?: Effect.Effect<void>
     readonly pendingSnapshot?: Effect.Effect<Snapshot.ID | undefined>
@@ -68,6 +69,7 @@ const capture = (
       },
       metadataKey,
       pendingSnapshot: options?.pendingSnapshot,
+      deliveryFailed: options?.deliveryFailed,
       started: 0,
       assistantMessageID: SessionMessage.ID.create(),
     }),
@@ -113,6 +115,69 @@ test("rejects a repeated tool input start after input arrives", async () => {
 })
 
 const call = StreamEvent.toolCall({ id: "call-image", name: "read", input: { path: "pixel.png" } })
+test("throwing and rejecting stream waiters cannot interrupt sibling cleanup", async () => {
+  let failures = 0
+  const { publisher, published } = capture(undefined, { deliveryFailed: () => failures++ })
+  for (const id of ["throws", "rejects", "ordinary"]) {
+    const part = { ...call, id }
+    if (id !== "ordinary")
+      Object.defineProperty(part, Symbol.for("@opencode/plugin/tool-settlement"), {
+        value: () => {
+          if (id === "throws") throw new Error("closed")
+          return Promise.reject(new Error("closed"))
+        },
+      })
+    await Effect.runPromise(publisher.publish(part))
+  }
+  await Effect.runPromise(publisher.failUnsettledTools({ type: "aborted", message: "Stop" }))
+  expect(published.filter((event) => event.type === "session.tool.failed.2")).toHaveLength(3)
+  expect(failures).toBe(2)
+})
+
+test("malformed local input settles its waiter before stream flush without execution", async () => {
+  const { publisher, published } = capture()
+  const results: unknown[] = []
+  const part = StreamEvent.toolCallText({ id: "bad", name: "read", input: "{" })
+  Object.defineProperty(part, Symbol.for("@opencode/plugin/tool-settlement"), {
+    value: (value: unknown) => results.push(value),
+  })
+  await Effect.runPromise(publisher.publish(part))
+  expect(results).toEqual([{ status: "error", message: expect.stringContaining("not executed") }])
+  await Effect.runPromise(publisher.flush())
+  expect(results).toHaveLength(1)
+  expect(published.filter((event) => event.type === "session.tool.failed.2")).toHaveLength(1)
+  expect(publisher.record().needsContinuation).toBe(false)
+})
+
+test("a result consumed by the active provider stream does not request another step", async () => {
+  const { publisher, published } = capture()
+  const results: unknown[] = []
+  const local = Object.defineProperty({ ...call }, Symbol.for("@opencode/plugin/tool-settlement"), {
+    value: (result: unknown) => results.push(result),
+  })
+  await Effect.runPromise(publisher.publish(local))
+  const outcome = { content: [{ type: "text", text: "ok" }], metadata: { value: 1 } } as const
+  await Effect.runPromise(publisher.toolExecution(call.id, call.name, outcome))
+  expect(results).toEqual([{ status: "completed", ...outcome }])
+  expect(published.find((event) => event.type === "session.tool.success.2")?.data).toMatchObject({ executed: false })
+  expect(publisher.record().needsContinuation).toBe(false)
+  await Effect.runPromise(publisher.publish(StreamEvent.toolCall({ ...call, id: "another" })))
+  expect(publisher.record().needsContinuation).toBe(true)
+})
+
+test("a failed local call settles its stream waiter only once", async () => {
+  const { publisher } = capture()
+  const results: unknown[] = []
+  const local = Object.defineProperty({ ...call }, Symbol.for("@opencode/plugin/tool-settlement"), {
+    value: (result: unknown) => results.push(result),
+  })
+  await Effect.runPromise(publisher.publish(local))
+  const failure = { type: "tool.execution", message: "failed" } as const
+  await Effect.runPromise(publisher.failTool(call.id, failure))
+  await Effect.runPromise(publisher.failTool(call.id, failure))
+  expect(results).toEqual([{ status: "error", message: "failed" }])
+  expect(publisher.record().needsContinuation).toBe(false)
+})
 const hostedResult = StreamEvent.toolResult({
   id: "call-image",
   name: "read",

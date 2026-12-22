@@ -17,10 +17,12 @@ import {
   type LLMRequest,
 } from "@opencode/ai/effect"
 import { expect } from "bun:test"
-import { Effect, Fiber, Layer, Stream } from "effect"
+import { Context, Effect, Fiber, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
+import { experimentalToolWithdrawal } from "../../plugin/src/promise/index"
+import { experimentalSupportsToolSettlement, experimentalToolSettlement } from "../../plugin/src/effect/index"
 
 const it = testEffect(AISDK.locationLayer)
 
@@ -821,6 +823,123 @@ it.effect("fails with a retryable transport error when response headers time out
 
     expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request", scope: "headers" })
     expect(error.isRetryable).toBeTrue()
+  }),
+)
+
+it.effect("preserves only local ordinary tool withdrawal signals without serialization", () =>
+  Effect.gen(function* () {
+    const aisdk = yield* AISDK.Service
+    const key = Symbol.for("@opencode/plugin/tool-withdrawal")
+    const settlementKey = Symbol.for("@opencode/plugin/tool-settlement")
+    const signal = new AbortController().signal
+    const settle = () => {}
+    const ordinary = experimentalToolWithdrawal(
+      { type: "tool-call" as const, toolCallId: "local", toolName: "lookup", input: "{}" },
+      signal,
+    )
+    expect(Object.getOwnPropertyDescriptor(ordinary, key)?.enumerable).toBeFalse()
+    const hosted = Object.defineProperty(
+      { type: "tool-call" as const, toolCallId: "hosted", toolName: "lookup", input: "{}", providerExecuted: true },
+      key,
+      { value: signal },
+    )
+    const invalid = Object.defineProperty(
+      { type: "tool-call" as const, toolCallId: "invalid", toolName: "lookup", input: "{}" },
+      key,
+      { value: { aborted: false } },
+    )
+    const malformed = experimentalToolSettlement(
+      { type: "tool-call" as const, toolCallId: "malformed", toolName: "lookup", input: "{" },
+      settle,
+    )
+    experimentalToolSettlement(ordinary, settle)
+    expect(Object.getOwnPropertyDescriptor(ordinary, settlementKey)?.enumerable).toBeFalse()
+    Object.defineProperty(hosted, settlementKey, { value: settle })
+    Object.defineProperty(invalid, settlementKey, { value: "not a callback" })
+    let streamSignal: AbortSignal | undefined
+    let supportsSettlement = false
+    const language = streamModel([
+      ordinary,
+      hosted,
+      invalid,
+      malformed,
+      { type: "finish", finishReason: { unified: "tool-calls", raw: undefined }, usage },
+    ])
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = {
+        languageModel: () => ({
+          ...language,
+          doStream: (options: LanguageModelV3CallOptions) => {
+            streamSignal = options.abortSignal
+            supportsSettlement = experimentalSupportsToolSettlement(options)
+            expect(experimentalSupportsToolSettlement({ ...options })).toBeFalse()
+            return language.doStream(options)
+          },
+        }),
+      }
+    })
+    const resolved = yield* aisdk.model(model("test-ai-sdk"))
+    const events = Array.from(
+      yield* ai
+        .stream(ai.request({ model: resolved, prompt: "Lookup" }))
+        .pipe(Stream.runCollect, Effect.provide(client)),
+    )
+    const local = events.find((event) => event.type === "tool-call" && event.id === "local")!
+    expect(streamSignal).toBeInstanceOf(AbortSignal)
+    expect(supportsSettlement).toBeFalse()
+    expect(Object.getOwnPropertyDescriptor(local, key)?.value).toBe(signal)
+    expect(Object.getOwnPropertyDescriptor(local, settlementKey)?.value).toBe(settle)
+    expect(Object.getOwnPropertyDescriptor(local, settlementKey)?.enumerable).toBeFalse()
+    expect(Object.hasOwn({ ...local }, settlementKey)).toBeFalse()
+    expect(Object.getOwnPropertyDescriptor(local, key)?.enumerable).toBeFalse()
+    expect(Object.hasOwn({ ...local }, key)).toBeFalse()
+    expect(JSON.stringify(local)).not.toContain("tool-withdrawal")
+    expect(JSON.stringify(local)).not.toContain("tool-settlement")
+    for (const id of ["hosted", "invalid"]) {
+      const part = events.find(
+        (event) => (event.type === "tool-call" || event.type === "tool-input-error") && event.id === id,
+      )!
+      expect(Object.hasOwn(part, key)).toBeFalse()
+      expect(Object.hasOwn(part, settlementKey)).toBeFalse()
+    }
+    const bad = events.find((event) => event.type === "tool-input-error" && event.id === "malformed")!
+    expect(Object.hasOwn(bad, key)).toBeFalse()
+    expect(Object.getOwnPropertyDescriptor(bad, settlementKey)?.value).toBe(settle)
+  }),
+)
+
+it.effect("advertises settlement only for the scoped stream consumer, including with generation tools", () =>
+  Effect.gen(function* () {
+    const aisdk = yield* AISDK.Service
+    const seen: boolean[] = []
+    const language = streamModel([{ type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage }])
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = {
+        languageModel: () => ({
+          ...language,
+          doStream: (options: LanguageModelV3CallOptions) => {
+            seen.push(experimentalSupportsToolSettlement(options))
+            expect(options.tools).toHaveLength(1)
+            return language.doStream(options)
+          },
+        }),
+      }
+    })
+    const resolved = yield* aisdk.model(model("test-ai-sdk"))
+    const request = ai.request({
+      model: resolved,
+      prompt: "Lookup",
+      tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }],
+    })
+    yield* ai.generate(request).pipe(Effect.provide(client))
+    yield* ai.stream(request).pipe(
+      Stream.provideContext(Context.empty()),
+      Stream.provideService(AISDK.ToolSettlement, true),
+      Stream.runDrain,
+      Effect.provide(client),
+    )
+    yield* ai.generate(request).pipe(Effect.provide(client))
+    expect(seen).toEqual([false, true, false])
   }),
 )
 

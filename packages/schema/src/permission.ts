@@ -48,7 +48,7 @@ const Replied = ephemeral({
   schema: {
     sessionID: SessionID,
     requestID: ID,
-    reply: Reply,
+    reply: Schema.Union([Reply, Schema.Literal("withdrawn")]),
   },
 })
 export const Event = { Asked, Replied, Definitions: inventory(Asked, Replied) }

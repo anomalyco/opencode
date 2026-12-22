@@ -4,7 +4,9 @@ import { AI, AIError, type LLMRequest, type ToolCall } from "@opencode/ai/effect
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Context, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
+import { AISDK } from "../../aisdk.js"
 import { Bus } from "../../bus.js"
+import { Permission } from "../../permission.js"
 import { Snapshot } from "../../snapshot.js"
 import { Tool } from "../../tool.js"
 import { ToolOutput } from "../../tool-output.js"
@@ -95,7 +97,15 @@ export const make = Effect.gen(function* () {
       ...(input.retryAttempt === undefined ? {} : { "opencode.retry.attempt": input.retryAttempt }),
     })
     const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
+    const interaction = yield* Deferred.make<void>()
+    const deliveryFailure = yield* Deferred.make<void>()
+    let deliveryFailed = false
     const publisher = createStreamEventPublisher(bus, {
+      deliveryFailed: () => {
+        deliveryFailed = true
+        Deferred.doneUnsafe(deliveryFailure, Effect.void)
+        Deferred.doneUnsafe(interaction, Effect.die(new Error("Provider tool result delivery failed")))
+      },
       sessionID: input.sessionID,
       assistantMessageID: input.assistantMessageID,
       agent: input.agent,
@@ -143,8 +153,14 @@ export const make = Effect.gen(function* () {
     // A local execution starts only after its Tool.Called publication completes.
     // Read to the end, not just the finish event, so the next request can reuse this response.
     // The span covers only the provider stream, so model time separates from tools, which run in this consumer.
+    // A provider waiting on an in-stream result cannot close the stream after a
+    // decline. End the read so the normal interaction handler can settle the call.
+    let waiting = false
+    let workerFailed = false
     const providerStream = llm.stream(input.prepared.request, input.prepared.options).pipe(
+      Stream.interruptWhen(Deferred.await(interaction)),
       Stream.provideContext(input.prepared.context ?? Context.empty()),
+      Stream.provideService(AISDK.ToolSettlement, true),
       Stream.withSpan("LLM.stream", { attributes: modelAttributes }),
       Stream.runForEach((event) =>
         Effect.gen(function* () {
@@ -154,12 +170,24 @@ export const make = Effect.gen(function* () {
           yield* publisher.publish(event)
           if (firstOutputAt === undefined && publisher.outputStarted()) firstOutputAt = yield* Clock.currentTimeMillis
           if (event.type !== "tool-call" || event.providerExecuted) return
+          if (Object.hasOwn(event, Symbol.for("@opencode/plugin/tool-settlement"))) {
+            waiting = true
+            if (workerFailed) {
+              yield* Deferred.succeed(interaction, undefined)
+              return
+            }
+          }
           const cancel = makeCancel()
+          const signal: unknown = Object.getOwnPropertyDescriptor(
+            event,
+            Symbol.for("@opencode/plugin/tool-withdrawal"),
+          )?.value
+          const execution = executeTool(event, cancel)
           toolRuns.push({
             call: event,
             cancel,
             fiber: yield* Effect.uninterruptibleMask((restore) =>
-              restore(executeTool(event, cancel)).pipe(
+              restore(signal instanceof AbortSignal ? withWithdrawal(execution, cancel, signal) : execution).pipe(
                 Effect.flatMap(toolOutput.truncate),
                 Effect.flatMap((outcome) => {
                   if (input.endsTurnTool !== undefined && event.name === input.endsTurnTool) endsTurn = true
@@ -173,7 +201,13 @@ export const make = Effect.gen(function* () {
                   }),
                 ),
               ),
-            ).pipe(Effect.forkScoped),
+            ).pipe(
+              Effect.onError(() => {
+                workerFailed = true
+                return waiting ? Deferred.succeed(interaction, undefined) : Effect.void
+              }),
+              Effect.forkScoped,
+            ),
           })
         }),
       ),
@@ -197,7 +231,7 @@ export const make = Effect.gen(function* () {
         )
           return yield* Effect.failCause(stream.cause)
         if (publisher.hasStarted()) yield* publisher.streamed()
-        if (streamInterrupted) yield* stopTools
+        if (streamInterrupted || deliveryFailed) yield* stopTools
         const fibers = toolRuns.map((run) => run.fiber)
         // Waiting for every tool hides a failure behind a sibling that keeps running, so a decline would leave the
         // step waiting for that sibling instead of stopping it. Watch for the first failure and stop the rest. During a
@@ -211,6 +245,7 @@ export const make = Effect.gen(function* () {
             : yield* restore(
                 Effect.raceAll([
                   Fiber.awaitAll(fibers),
+                  Deferred.await(deliveryFailure).pipe(Effect.andThen(stopTools), Effect.andThen(Fiber.awaitAll(fibers))),
                   Effect.raceAll(
                     fibers.map((fiber) =>
                       Fiber.await(fiber).pipe(
@@ -405,6 +440,7 @@ export const make = Effect.gen(function* () {
           return Outcome.Retry({ error: llmError, decision: retry, freshAssistant: true })
 
         if (Exit.isFailure(stream)) return yield* Effect.failCause(stream.cause)
+        if (deliveryFailed) return yield* Effect.die(new Error("Provider tool result delivery failed"))
         if (tools.interactions.length > 0) {
           // A user rejection still stops the session if a sibling was cancelled by a reload.
           if (tools.interactions.some((interaction) => interaction.user)) {
@@ -484,6 +520,35 @@ const classifyToolExits = (
 const COOPERATIVE_STOP = "5 seconds"
 
 type Cancel = ReturnType<typeof makeCancel>
+
+// A provider may abandon one request after its stream ends. Keep withdrawal inside the
+// worker so the normal tool error publisher settles its row without stopping siblings.
+export const withWithdrawal = <A, E, R>(work: Effect.Effect<A, E, R>, cancel: Cancel, signal: AbortSignal) =>
+  Effect.suspend(() => {
+    const withdrawn = Effect.fail(new Tool.Error({ message: "Tool call withdrawn by provider" }))
+    if (signal.aborted) return withdrawn
+    const wait = Effect.callback<void>((resume) => {
+      // Let pending permission listeners claim withdrawal before cooperative tool
+      // cancellation can turn the same signal into an ordinary user Stop.
+      const abort = () => queueMicrotask(() => resume(Effect.void))
+      signal.addEventListener("abort", abort, { once: true })
+      if (signal.aborted) abort()
+      return Effect.sync(() => signal.removeEventListener("abort", abort))
+    })
+    return Effect.raceFirst(
+      Effect.suspend<A, E | Tool.Error, R>(() =>
+        signal.aborted ? withdrawn : Effect.provideService(work, Permission.Withdrawal, signal),
+      ),
+      wait.pipe(
+        Effect.andThen(() => (cancel.trigger() ? Effect.sleep(COOPERATIVE_STOP) : Effect.void)),
+        Effect.andThen(withdrawn),
+      ),
+    ).pipe(
+      Effect.catchCause((cause) =>
+        signal.aborted && Cause.hasInterruptsOnly(cause) ? withdrawn : Effect.failCause(cause),
+      ),
+    )
+  })
 
 /**
  * A tool call's `cancel`. `trigger` completes it, and reports whether the tool was awaiting it, so would stop on its

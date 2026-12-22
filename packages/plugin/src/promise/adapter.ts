@@ -4,14 +4,16 @@ import type { Rpc } from "@opencode/schema/rpc"
 import type { OpenCodeEvent } from "@opencode/client"
 import type { RpcCallOptions, RpcEventPayload, SelectedEvent, SubscribeOptions } from "@opencode/client/promise/api"
 import { Effect, Schema, SchemaAST, Stream } from "effect"
-import type { Scope } from "effect"
+import type { Context, Scope } from "effect"
 import { HttpApiEndpoint, HttpApiSchema } from "effect/http-api"
 import { define } from "../effect/plugin.js"
 import { AssertInput } from "../permission.js"
 import type { Plugin } from "./plugin.js"
 import type { Info, ToolHooks } from "./tool.js"
 import type { RpcDomain, RpcHandlers } from "./rpc.js"
+import { AsyncLocalStorage } from "node:async_hooks"
 
+type Invocation = { readonly services: Context.Context<never>; readonly signal: AbortSignal }
 type HostRegistration = { readonly dispose: Effect.Effect<void> }
 type Registration = { readonly dispose: () => Promise<void> }
 type PromiseContext = Parameters<Plugin["setup"]>[0]
@@ -249,6 +251,7 @@ export function fromPromise(plugin: Plugin) {
         const WebSearchEndpoints = ClientApi.groups["server.websearch"].endpoints
         const WorktreeEndpoints = ClientApi.groups["server.worktree"].endpoints
         const runtime = yield* Effect.context<Scope.Scope>()
+        const invocation = new AsyncLocalStorage<Invocation>()
         const streams = yield* makeStreams()
 
         // Run a hook registration on the plugin scope and resolve once it is registered.
@@ -575,8 +578,16 @@ export function fromPromise(plugin: Plugin) {
             list: adaptApiMethod(PermissionEndpoints["session.permission.list"], host.permission.list),
             get: adaptApiMethod(PermissionEndpoints["session.permission.get"], host.permission.get),
             reply: adaptApiMethod(PermissionEndpoints["session.permission.reply"], host.permission.reply),
-            assert: (input) =>
-              run(Schema.decodeUnknownEffect(AssertInput)(input).pipe(Effect.flatMap(host.permission.assert))),
+            assert: (input) => {
+              const current = invocation.getStore()
+              const signal = current?.signal
+              if (signal?.aborted) return Promise.reject(signal.reason)
+              // Permission checks inherit the calling tool's scope, including withdrawal.
+              return Effect.runPromiseWith(current?.services ?? runtime)(
+                Schema.decodeUnknownEffect(AssertInput)(input).pipe(Effect.flatMap(host.permission.assert)),
+                { signal },
+              )
+            },
           },
           plugin: {
             list: adaptApiMethod(PluginEndpoints["plugin.list"], host.plugin.list),
@@ -617,7 +628,7 @@ export function fromPromise(plugin: Plugin) {
                     add: (tool: Info) =>
                       editor.add({
                         ...tool,
-                        execute: (input, context) => executePromiseTool(tool, input, context),
+                        execute: (input, context) => executePromiseTool(tool, input, context, invocation),
                       }),
                     update: (id, update) =>
                       editor.update(id, (tool) => {
@@ -636,7 +647,7 @@ export function fromPromise(plugin: Plugin) {
                             value.execute === wrapped
                               ? original
                               : (input: Parameters<Info["execute"]>[0], context: Tool.Context) =>
-                                  executePromiseTool(value, input, context),
+                                  executePromiseTool(value, input, context, invocation),
                         })
                       }),
                     remove: editor.remove,
@@ -788,35 +799,46 @@ const toolError = (error: unknown) =>
     ? error
     : new Tool.Error({ message: error instanceof Error ? error.message : String(error), error })
 
-const executePromiseTool = (tool: Info, input: any, context: Tool.Context) =>
-  Effect.tryPromise({
-    try: (interrupted) => {
-      // `signal` aborts when the call is interrupted, and also when the user stops the call once the tool has read
-      // it. Reading it awaits `cancel`, which tells the step this tool stops on its own instead of being interrupted.
-      const stopped = new AbortController()
-      const finished = new AbortController()
-      const signal = AbortSignal.any([interrupted, stopped.signal])
-      // `cancel` stays out of the promise context; promise tools stop through `signal`.
-      const { cancel, ...rest } = context
-      let listening = false
-      const listen = () => {
-        if (listening || !cancel) return
-        listening = true
-        Effect.runPromise(cancel, { signal: AbortSignal.any([interrupted, finished.signal]) }).then(
-          () => stopped.abort(),
-          () => {},
-        )
-      }
-      return Promise.resolve(
-        tool.execute(input, {
-          ...rest,
-          get signal() {
-            listen()
-            return signal
-          },
-          progress: (update) => Effect.runPromise(context.progress(update), { signal: interrupted }),
-        }),
-      ).finally(() => finished.abort())
-    },
-    catch: toolError,
-  })
+const executePromiseTool = (
+  tool: Info,
+  input: any,
+  context: Tool.Context,
+  invocation: AsyncLocalStorage<Invocation>,
+) =>
+  Effect.contextWith((services: Context.Context<never>) =>
+    Effect.tryPromise({
+      try: (interrupted) => {
+        // `signal` aborts when the call is interrupted, and also when the user stops the call once the tool has read
+        // it. Reading it awaits `cancel`, which tells the step this tool stops on its own instead of being interrupted.
+        const stopped = new AbortController()
+        const finished = new AbortController()
+        const signal = AbortSignal.any([interrupted, stopped.signal])
+        // `cancel` stays out of the promise context; promise tools stop through `signal`.
+        const { cancel, ...rest } = context
+        let listening = false
+        const listen = () => {
+          if (listening || !cancel) return
+          listening = true
+          Effect.runPromise(cancel, { signal: AbortSignal.any([interrupted, finished.signal]) }).then(
+            () => stopped.abort(),
+            () => {},
+          )
+        }
+        return Promise.try(() =>
+          invocation.run(
+            { services, signal: AbortSignal.any([interrupted, stopped.signal, finished.signal]) },
+            () =>
+              tool.execute(input, {
+                ...rest,
+                get signal() {
+                  listen()
+                  return signal
+                },
+                progress: (update) => Effect.runPromise(context.progress(update), { signal: interrupted }),
+              }),
+          ),
+        ).finally(() => finished.abort())
+      },
+      catch: toolError,
+    }),
+  )
