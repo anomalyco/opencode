@@ -1,8 +1,10 @@
 //! Lazy Wasm split boundary (`#[rune::split("composer_guards")]`) shared by the rare composer
 //! recovery, quota-limit, and deep-link UIs: `location_missing` (card/view/move
 //! lifecycle and catalog recovery), `go_limit` (refusal decoding, tray view, and Go model reload),
-//! `free_limit` (panel view), `deep_links` (confirmation dialog and link drain on `wasm32`), and
-//! `turn_notices` (`session_view::{compaction, turn_errors}` cards and dividers on split `wasm32`).
+//! `free_limit` (panel view), `deep_links` (confirmation dialog and link drain on `wasm32`),
+//! `turn_notices` (`session_view::{compaction, turn_errors}` cards and dividers on split `wasm32`),
+//! and `status_toasts` (`opencode_ui::toast` rendering, pulse easing, timers, and keys on split
+//! `wasm32`).
 //!
 //! Lightweight slots (`LOCATION_MISSING`, `GO_LIMIT`, `FREE_LIMIT`, `LOOKUPS`)
 //! and `O(1)` fast-path predicates stay eager in `main.wasm` so idle sessions never download this
@@ -15,6 +17,8 @@
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod actions;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod hooks;
 pub(crate) mod location;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod pending;
@@ -61,6 +65,8 @@ impl Default for ComposerGuardsSplit {
 pub(crate) async fn load_composer_guards_module() -> ComposerGuardsModule {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     session_view::compaction::install_split_hooks::<App>();
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    hooks::register_toast_installer(opencode_ui::toast::split::install::<App>);
     vtable::build_module()
 }
 
@@ -80,7 +86,7 @@ pub(crate) fn ready_module(s: &App) -> Option<ComposerGuardsModule> {
 
 /// Wires the window waker (and, on split `wasm32`, a `jobs.poll`-backed `App::deliverer` wake so
 /// chunk completion and retry deadlines run even while `location_missing.poll` is gated by
-/// `SKIP_QUIET`, plus the `session_view::compaction` turn-notices host callbacks).
+/// `SKIP_QUIET`, plus the `turn_notices` and `status_toasts` host-bridge callbacks).
 pub(super) fn setup_waker(s: &mut App, w: Waker) {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
@@ -101,14 +107,12 @@ pub(super) fn on_close(s: &mut App) { lazy::on_close(s); }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) mod lazy {
-    use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::sync::Arc;
 
     use opencode_kernel::Slot;
     use opencode_kit::servers::ServerKey;
     use rune::{Tx, Waker};
-    use session_view::compaction::{self, TurnNoticesLoadState, set_load_state};
 
     use super::super::LOCATION_MISSING;
     use super::actions::execute_batch;
@@ -123,6 +127,10 @@ pub(crate) mod lazy {
         request_deep_links_drain,
     };
     pub(super) use super::actions::dismiss_go_limit;
+    use super::hooks::{
+        self, BridgeDemand, BridgeState, CloseReset, FailureNotice, SlotActivity, StepChange,
+        ToastProbe,
+    };
     pub(crate) use super::pending::server_key_allowed;
     use super::pending::{
         PendingDeepLinkDrain, PendingGoFailure, PendingLocationAction, PendingRecover,
@@ -132,33 +140,7 @@ pub(crate) mod lazy {
     use super::ui::{FreeLimitUi, free_limit_ui_from_slot, set_free_limit_ui};
     use super::{COMPOSER_GUARDS_SPLIT, ComposerGuardsModule, ComposerGuardsSplit, ready_module};
     use crate::App;
-    use crate::surfaces::split::hook_driver::{invalidate_instant, reload_or_toast};
-    use crate::surfaces::split::{LoadPhase, build_poll_waker, slot_failed_stale, toast_load_failure, wake_app};
-
-    const TURN_NOTICES_SURFACE: &str = "turn notices";
-    enum NoticesHost { Pending, Open(Waker), Closed }
-    thread_local! { static NOTICES_HOST: RefCell<NoticesHost> = const { RefCell::new(NoticesHost::Pending) }; }
-
-    fn notices_closed() -> bool { NOTICES_HOST.with(|c| matches!(&*c.borrow(), NoticesHost::Closed)) }
-
-    fn wake_turn_notices() {
-        let wake = NOTICES_HOST.with(|c| match &*c.borrow() {
-            NoticesHost::Open(w) => Some(Arc::clone(w)),
-            NoticesHost::Pending | NoticesHost::Closed => None,
-        });
-        if let Some(wake) = wake { wake(); }
-    }
-
-    fn turn_notices_state(st: &ComposerGuardsSplit) -> TurnNoticesLoadState {
-        if st.phase == LoadPhase::Initialized { return TurnNoticesLoadState::Ready; }
-        if let Some(stale) = slot_failed_stale(&st.slot) && (!st.phase.is_requested() || stale) { return TurnNoticesLoadState::Failed { stale }; }
-        match st.phase {
-            LoadPhase::Idle => TurnNoticesLoadState::Idle,
-            LoadPhase::Requested { .. } => TurnNoticesLoadState::Loading,
-            LoadPhase::Initialized => TurnNoticesLoadState::Ready,
-            LoadPhase::Failed { stale } => TurnNoticesLoadState::Failed { stale },
-        }
-    }
+    use crate::surfaces::split::{LoadPhase, build_poll_waker, slot_failed_stale, wake_app};
 
     fn begin_request(st: &mut ComposerGuardsSplit, explicit: bool, allow_retry: bool) -> bool {
         st.lazy.explicit_request |= explicit;
@@ -250,7 +232,7 @@ pub(crate) mod lazy {
         module: Option<ComposerGuardsModule>,
         batch: Option<ReplayBatch>,
         free_ui: FreeLimitUi,
-        notices_state: TurnNoticesLoadState,
+        bridge_state: BridgeState,
     }
 
     pub(super) fn touch_if_present<T: 'static>(s: &App, slot: &'static Slot<T>) {
@@ -287,7 +269,7 @@ pub(crate) mod lazy {
     }
 
     pub(super) fn restore_phase_if_idle(st: &mut ComposerGuardsSplit) {
-        if st.lazy.has_replayable_pending() || compaction::has_request() { return; }
+        if st.lazy.has_replayable_pending() || hooks::has_pending_request() { return; }
         st.lazy.explicit_request = false;
         let prev = st.phase;
         if matches!(st.phase, LoadPhase::Failed { stale: false }) {
@@ -295,7 +277,7 @@ pub(crate) mod lazy {
         } else if st.phase.is_requested() && !st.slot.is_loading() && !st.slot.is_waiting_retry() {
             st.phase = slot_failed_stale(&st.slot).map_or(LoadPhase::Idle, |stale| LoadPhase::Failed { stale });
         }
-        if st.phase != prev { set_load_state(turn_notices_state(st)); }
+        if st.phase != prev { hooks::sync_state(hooks::bridge_state(st)); }
     }
 
     fn drive_requested(st: &mut ComposerGuardsSplit, tx: &mut Tx) -> bool {
@@ -314,7 +296,7 @@ pub(crate) mod lazy {
     pub(super) fn mark_stale(st: &mut ComposerGuardsSplit) -> (bool, TouchMask) {
         let was_stale = matches!(st.phase, LoadPhase::Failed { stale: true });
         st.phase = LoadPhase::Failed { stale: true };
-        set_load_state(TurnNoticesLoadState::Failed { stale: true });
+        hooks::sync_state(BridgeState::Failed { stale: true });
         st.lazy.explicit_request = false;
         st.lazy.wake_gate.disarm();
         let had_recover = !st.lazy.pending_recover.is_empty();
@@ -410,42 +392,33 @@ pub(crate) mod lazy {
 
     pub(super) fn setup_waker(s: &mut App) {
         let schedule = build_poll_waker(s, poll);
-        NOTICES_HOST.with(|c| *c.borrow_mut() = NoticesHost::Open(Arc::clone(&schedule)));
-        let (pending, notices_state) = {
+        let (activity, state) = {
             let st = s.kernel.slots.get_or_default_mut_untracked(&COMPOSER_GUARDS_SPLIT);
             st.lazy.schedule_poll = Some(Arc::clone(&schedule));
             st.slot.set_waker(Arc::clone(&schedule));
             let pending = st.phase != LoadPhase::Initialized && (st.phase.is_requested() || st.slot.is_loading() || st.slot.is_waiting_retry() || st.slot.value().is_some() || slot_failed_stale(&st.slot).is_some());
-            (pending, turn_notices_state(st))
+            (if pending { SlotActivity::Pending } else { SlotActivity::Quiet }, hooks::bridge_state(st))
         };
-        compaction::register_host(wake_turn_notices, |h| reload_or_toast(h, TURN_NOTICES_SURFACE));
-        if notices_state != TurnNoticesLoadState::Idle { set_load_state(notices_state); }
-        if notices_state == TurnNoticesLoadState::Ready {
-            if compaction::has_request() { drop(compaction::take_requests()); }
-        } else if pending || compaction::has_request() { schedule(); }
+        hooks::setup(s, schedule, state, activity);
     }
 
     fn ensure_waker(s: &mut App) {
-        if notices_closed() || rune::Tracked::untracked(&s.waker).is_none() { return; }
+        if hooks::is_closed() || rune::Tracked::untracked(&s.waker).is_none() { return; }
         if s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT).is_none_or(|st| st.lazy.schedule_poll.is_none()) { setup_waker(s); }
     }
 
     pub(super) fn on_close(s: &mut App) {
-        NOTICES_HOST.with(|c| *c.borrow_mut() = NoticesHost::Closed);
-        drop(compaction::take_requests());
-        if s.kernel.slots.try_get_mut_untracked(&COMPOSER_GUARDS_SPLIT).is_some_and(|st| {
+        let reset = if s.kernel.slots.try_get_mut_untracked(&COMPOSER_GUARDS_SPLIT).is_some_and(|st| {
             st.lazy.wake_gate.disarm(); st.slot.clear_waker(); st.lazy.schedule_poll = None;
             st.phase != LoadPhase::Initialized && !is_slot_stale(st)
-        }) {
-            drop(compaction::take_any_rendered());
-            set_load_state(TurnNoticesLoadState::Idle);
-        }
+        }) { CloseReset::ResetIdle } else { CloseReset::KeepState };
+        hooks::close(reset);
     }
 
     pub(super) fn schedule_poll_now(s: &App) {
         if let Some(schedule) = s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT).and_then(|st| st.lazy.schedule_poll.clone()) {
             schedule();
-        } else if !notices_closed() {
+        } else if !hooks::is_closed() {
             s.later(Box::new(|app: &mut App, tx: &mut Tx| { let _polled = poll(app, tx); }));
         }
     }
@@ -472,7 +445,7 @@ pub(crate) mod lazy {
             })
             && !has_external_retry_surface(s)
             && !bg_caller_active(s);
-        let (changed, settled, became_stale, touches, free_ui, notices_state) = {
+        let (changed, settled, became_stale, touches, free_ui, bridge_state) = {
             let st = s.kernel.slots.get_or_default_mut_untracked(&COMPOSER_GUARDS_SPLIT);
             let (mut changed, mut became_stale, mut touches) = (false, false, TouchMask::default());
             if is_slot_stale(st) {
@@ -488,15 +461,15 @@ pub(crate) mod lazy {
                     changed |= drive_requested(st, tx_ref);
                 }
             }
-            (changed, st.slot.value().is_some() || st.slot.is_failed(), became_stale, touches, free_limit_ui_from_slot(st), turn_notices_state(st))
+            (changed, st.slot.value().is_some() || st.slot.is_failed(), became_stale, touches, free_limit_ui_from_slot(st), hooks::bridge_state(st))
         };
-        set_load_state(notices_state);
+        hooks::sync_state(bridge_state);
         if changed {
             s.kernel.slots.touch(&COMPOSER_GUARDS_SPLIT);
             set_free_limit_ui(free_ui);
             touch_active_guard_slots(s, touches);
         }
-        if became_stale { toast_load_failure(s, SURFACE_NAME, true); return; }
+        if became_stale { hooks::emit_failure_toast(s, SURFACE_NAME, true); return; }
         if let Some(tx_ref) = tx {
             if settled {
                 let _polled = poll(s, tx_ref);
@@ -550,6 +523,7 @@ pub(crate) mod lazy {
         super::super::has_card_or_running(s)
             || super::super::is_missing_ignoring_dock(s)
             || s.services.deep_links.has_waiting_or_prompt()
+            || hooks::has_unloaded_toasts(s)
     }
 
     /// Keeps queued recovery, picker/worktree actions, and retry-visible Go refusals across
@@ -568,7 +542,7 @@ pub(crate) mod lazy {
         dropped_go
     }
 
-    fn step_slot(s: &mut App, plan: &PrunePlan, elig: Eligibility, notices_req: (bool, bool), tx: &mut Tx) -> PollStep {
+    fn step_slot(s: &mut App, plan: &PrunePlan, elig: Eligibility, demand: BridgeDemand, tx: &mut Tx) -> PollStep {
         let check_retry_ui = s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT).is_some_and(|st| {
             st.phase != LoadPhase::Initialized
                 && (plan.any()
@@ -579,8 +553,13 @@ pub(crate) mod lazy {
         let bg_active = check_retry_ui && bg_caller_active(s);
         let st = s.kernel.slots.get_or_default_mut_untracked(&COMPOSER_GUARDS_SPLIT);
         let (mut changed, mut touches) = apply_prune(st, plan);
-        if (notices_req.0 || notices_req.1) && !is_slot_stale(st) {
-            changed |= begin_request(st, notices_req.1, false);
+        if !is_slot_stale(st) {
+            match demand {
+                BridgeDemand::None => {}
+                BridgeDemand::Load => changed |= begin_request(st, false, false),
+                BridgeDemand::BackgroundRetry => changed |= begin_request(st, false, true),
+                BridgeDemand::ExplicitRetry => changed |= begin_request(st, true, false),
+            }
         }
         changed |= drive_requested(st, tx);
         if st.phase != LoadPhase::Initialized {
@@ -597,7 +576,7 @@ pub(crate) mod lazy {
             }
             let batch = pop_next_eligible(&mut st.lazy, elig, &mut touches);
             changed |= became_ready || batch.is_some();
-            return PollStep { changed, touches, outcome: Outcome::Ready { became_ready }, module: Some(module), batch, free_ui: free_limit_ui_from_slot(st), notices_state: turn_notices_state(st) };
+            return PollStep { changed, touches, outcome: Outcome::Ready { became_ready }, module: Some(module), batch, free_ui: free_limit_ui_from_slot(st), bridge_state: hooks::bridge_state(st) };
         }
         if let Some(stale) = slot_failed_stale(&st.slot) {
             st.lazy.wake_gate.disarm();
@@ -613,27 +592,27 @@ pub(crate) mod lazy {
             };
             st.lazy.explicit_request = false;
             if transitioned { st.lazy.failure_toast_shown |= show_toast; }
-            return PollStep { changed: changed || cleared || transitioned, touches, outcome: Outcome::Failed { stale, show_toast }, module: None, batch: None, free_ui: free_limit_ui_from_slot(st), notices_state: turn_notices_state(st) };
+            return PollStep { changed: changed || cleared || transitioned, touches, outcome: Outcome::Failed { stale, show_toast }, module: None, batch: None, free_ui: free_limit_ui_from_slot(st), bridge_state: hooks::bridge_state(st) };
         }
         let loading = st.slot.is_loading() || st.slot.is_waiting_retry() || st.slot.next_wake_at().is_some();
-        PollStep { changed, touches, outcome: Outcome::Pending { loading }, module: None, batch: None, free_ui: free_limit_ui_from_slot(st), notices_state: turn_notices_state(st) }
+        PollStep { changed, touches, outcome: Outcome::Pending { loading }, module: None, batch: None, free_ui: free_limit_ui_from_slot(st), bridge_state: hooks::bridge_state(st) }
     }
 
     pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
-        let notices_req = if compaction::has_request() { let r = compaction::take_requests(); if notices_closed() { (false, false) } else { r } } else { (false, false) };
-        let has_notices_req = notices_req.0 || notices_req.1;
+        let probe = if s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT).is_none_or(|st| st.phase == LoadPhase::Idle && slot_failed_stale(&st.slot).is_none()) { ToastProbe::IfIdleUnfailed } else { ToastProbe::Skip };
+        let demand = hooks::take_demand(s, probe);
         let (needs_step, plan, elig) = match s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT) {
             Some(st) => {
                 let has_pending = st.lazy.has_any_pending();
                 let plan = if has_pending { compute_prune(s, st) } else { PrunePlan::default() };
                 let elig = if has_pending { Eligibility::capture(s) } else { Eligibility::default() };
-                let needs_step = (has_notices_req && st.phase != LoadPhase::Initialized)
+                let needs_step = (demand.is_active() && st.phase != LoadPhase::Initialized)
                     || st.phase.is_requested() || st.slot.is_loading() || st.slot.is_waiting_retry()
                     || (st.phase != LoadPhase::Initialized && st.slot.value().is_some())
                     || (st.phase == LoadPhase::Initialized && has_eligible_pending(s, st, elig));
                 (needs_step, plan, elig)
             }
-            None if has_notices_req => (true, PrunePlan::default(), Eligibility::default()),
+            None if demand.is_active() => (true, PrunePlan::default(), Eligibility::default()),
             None => return false,
         };
         if !needs_step {
@@ -673,9 +652,9 @@ pub(crate) mod lazy {
             return changed;
         }
         ensure_waker(s);
-        let step = step_slot(s, &plan, elig, notices_req, tx);
+        let step = step_slot(s, &plan, elig, demand, tx);
         set_free_limit_ui(step.free_ui);
-        set_load_state(step.notices_state);
+        hooks::sync_state(step.bridge_state);
         if step.changed {
             s.kernel.slots.touch(&COMPOSER_GUARDS_SPLIT);
             touch_active_guard_slots(s, step.touches);
@@ -683,20 +662,21 @@ pub(crate) mod lazy {
         match step.outcome {
             Outcome::Pending { loading } => {
                 if loading { sync_wake_timer(s, tx.clock()); }
-                if step.changed || has_notices_req { wake_app(s); }
+                if step.changed || demand.is_active() { wake_app(s); }
                 step.changed
             }
             Outcome::Failed { stale, show_toast } => {
-                if show_toast { toast_load_failure(s, SURFACE_NAME, stale); }
-                if step.changed || has_notices_req { wake_app(s); }
+                let notice = if show_toast { FailureNotice::Emit(SURFACE_NAME) } else { FailureNotice::Silent };
+                let change = if step.changed { StepChange::Changed } else { StepChange::Unchanged };
+                hooks::on_failed(s, tx, stale, notice, change);
+                if step.changed || demand.is_active() { wake_app(s); }
                 step.changed
             }
             Outcome::Ready { became_ready } => {
                 let Some(module) = step.module else { return step.changed };
                 let mut replayed = false;
                 if became_ready {
-                    if compaction::has_request() { drop(compaction::take_requests()); }
-                    if compaction::take_any_rendered() { invalidate_instant(tx); wake_app(s); }
+                    hooks::on_ready(s, tx);
                     if s.kernel.slots.try_untracked(&LOCATION_MISSING).is_some_and(|st| st.is_active()) {
                         let now = *s.clock;
                         replayed |= (module.location_poll_card)(s, now, tx);
