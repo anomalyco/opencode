@@ -229,9 +229,10 @@ export default function StatsModel() {
                     catalogLabs(),
                     catalogEntry() ?? null,
                     stats() ?? null,
+                    i18n,
                   )}
-                  title="Compare This Model"
-                  description="Other models to compare with this one."
+                  title={i18n.t("model.compareTitle")}
+                  description={i18n.t("model.compareDescription")}
                   variant="featured"
                 />
               </>
@@ -242,7 +243,7 @@ export default function StatsModel() {
           themePreference={themePreference()}
           onThemePreferenceChange={updateThemePreference}
           links={modelFooterLinks()}
-          bridge={{ href: "#model-comparison", label: "MODEL COMPARISONS" }}
+          bridge={{ href: "#model-comparison", label: i18n.t("home.comparisonsTitle").toUpperCase() }}
         />
       </div>
     </main>
@@ -321,7 +322,7 @@ function ModelHero(props: {
     props.catalogData?.labModels ?? (props.catalog ? [{ ...props.catalog, path: catalogModelPath(props.catalog) }] : [])
   return (
     <section id="overview" data-section="model-hero">
-      <nav data-component="model-hero-breadcrumb" aria-label="Data breadcrumb">
+      <nav data-component="model-hero-breadcrumb" aria-label={i18n.t("nav.dataBreadcrumb")}>
         <a data-slot="model-hero-crumb" href={language.route(import.meta.env.BASE_URL)}>
           Data
         </a>
@@ -329,7 +330,7 @@ function ModelHero(props: {
           <span data-slot="model-hero-separator">/</span>
           <Show when={labs().length > 0} fallback={<span data-slot="model-hero-crumb">{props.labName}</span>}>
             <BreadcrumbSelect
-              ariaLabel="Choose a lab"
+              ariaLabel={i18n.t("nav.chooseLab")}
               label={props.labName ?? ""}
               options={labs().map((lab) => ({
                 href: language.route(`${import.meta.env.BASE_URL}${lab.id}`),
@@ -351,7 +352,7 @@ function ModelHero(props: {
           }
         >
           <BreadcrumbSelect
-            ariaLabel="Choose a model"
+            ariaLabel={i18n.t("nav.chooseModel")}
             current
             label={modelName()}
             options={labModels().map((model) => ({
@@ -376,7 +377,7 @@ function ModelHero(props: {
             {(weight) => (
               <a data-slot="model-hero-action" href={weight().url} target="_blank" rel="noopener noreferrer">
                 <ModelHeroActionIcon kind="weights" />
-                <span>Model weights</span>
+                <span>{i18n.t("model.weightsLabel")}</span>
               </a>
             )}
           </Show>
@@ -387,27 +388,27 @@ function ModelHero(props: {
         when={props.data}
         fallback={
           <p data-slot="model-hero-state">
-            <Show when={props.formerName}>{(name) => <span>{`Formerly ${name()}.`}</span>}</Show>
-            <span>Listed</span>
-            <span>across the shared model catalog.</span>
+            <Show when={props.formerName}>{(name) => <span>{i18n.t("model.formerly", { name: name() })}</span>}</Show>
+            <span>{i18n.t("model.listed")}</span>
+            <span>{i18n.t("model.listedScope")}</span>
           </p>
         }
       >
         {(data) => (
           <p data-slot="model-hero-rankline">
-            <Show when={props.formerName}>{(name) => <span>{`Formerly ${name()}.`}</span>}</Show>
-            <span>Ranked</span>
+            <Show when={props.formerName}>{(name) => <span>{i18n.t("model.formerly", { name: name() })}</span>}</Show>
+            <span>{i18n.t("model.heroRankPrefix")}</span>
             <span data-slot="model-hero-rank-group">
               <span data-slot="model-hero-pill">{formatHeroRank(data().rank)}</span>
               <ModelHeroSparkline data={data()} />
             </span>
-            <span>across last week's</span>
+            <span>{i18n.t("model.heroRankPeriod")}</span>
             <span data-slot="model-hero-pill">OpenCode</span>
-            <span>usage with</span>
+            <span>{i18n.t("model.heroUsageWith")}</span>
             <span data-slot="model-hero-pill">{formatPercent(data().tokenShare)}</span>
-            <span>of observed</span>
-            <span data-slot="model-hero-pill">2-month</span>
-            <span>volume.</span>
+            <span>{i18n.t("model.heroObservedPrefix")}</span>
+            <span data-slot="model-hero-pill">{i18n.t("model.heroWindowLabel")}</span>
+            <span>{i18n.t("model.heroVolumeSuffix")}</span>
           </p>
         )}
       </Show>
@@ -515,7 +516,7 @@ function ModelMomentumSection(props: { data: StatsModelPageData | null }) {
                 value={formatInteger(data().totals.sessions)}
               />
               <MomentumMetric label={i18n.t("model.tokenShare")} value={formatPercent(data().tokenShare)} />
-              <MomentumMetric label="Weekly Retention" value={formatModelRetention(data())} />
+              <MomentumMetric label="Weekly Retention" value={formatModelRetention(data(), i18n.t("model.pending"))} />
               <MomentumMetric
                 label="Rank"
                 value={formatRankLabel(data().rank)}
@@ -530,10 +531,11 @@ function ModelMomentumSection(props: { data: StatsModelPageData | null }) {
 }
 
 function MomentumChart(props: { data: StatsModelPageData; locale: string }) {
+  const i18n = useI18n()
   const chart = createMemo(() => momentumChart(props.data.usage, props.data.updatedAt))
   const changeState = createMemo(() => (props.data.tokenChange < 0 ? "negative" : "positive"))
   return (
-    <div data-component="model-momentum-chart" role="img" aria-label="Recent model token momentum">
+    <div data-component="model-momentum-chart" role="img" aria-label={i18n.t("model.momentumAria")}>
       <div data-slot="model-momentum-summary">
         <div data-slot="model-momentum-total">
           <strong>{formatTokens(props.data.totals.tokens)} tokens</strong>
@@ -586,8 +588,8 @@ function MomentumMetric(props: { label: string; value: string; watermark?: strin
   )
 }
 
-function formatModelRetention(data: StatsModelPageData) {
-  if (!data.weeklyRetention || data.weeklyRetention.eligibleUserWeeks < 100) return "Pending"
+function formatModelRetention(data: StatsModelPageData, pending: string) {
+  if (!data.weeklyRetention || data.weeklyRetention.eligibleUserWeeks < 100) return pending
   return formatPercent(data.weeklyRetention.rate)
 }
 
@@ -1128,6 +1130,7 @@ function modelComparisonPairs(
   catalogLabs: readonly string[],
   catalogEntry: ModelCatalogEntry | null,
   data: StatsModelPageData | null,
+  i18n: ReturnType<typeof useI18n>,
 ) {
   const current = modelComparisonRef(catalogEntry, data)
   if (!current) return []
@@ -1143,7 +1146,7 @@ function modelComparisonPairs(
         labName: isKnownCatalogLab(peer.provider, catalogLabs) ? peer.author : undefined,
         metric: `#${peer.rank} / ${formatTokens(peer.tokens)}`,
       },
-      detail: "Usage peer",
+      detail: i18n.t("compare.usagePeer"),
     }))
   const catalogPairs = (catalogEntry ? (catalogModels ?? []) : [])
     .filter((model) => model.id !== catalogEntry?.id)
@@ -1151,7 +1154,7 @@ function modelComparisonPairs(
     .map((model) => ({
       first: current,
       second: modelRefFromCatalog(model),
-      detail: "Same lab pair",
+      detail: i18n.t("compare.sameLabPair"),
     }))
   return uniqueComparisonPairs([...peerPairs, ...catalogPairs])
 }
