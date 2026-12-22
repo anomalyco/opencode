@@ -511,28 +511,29 @@ fn step_inner(s: &mut App, event: LaunchEvent, tx: &mut Tx, confirmed: bool) -> 
         }
     }
     wake::sync_step(s, tx, confirmed);
-    if confirmed { wake::sync_slow_if_armed(rune::Tracked::untracked(&s.launch), tx); }
+    if confirmed { wake::sync_slow_if_armed(s, tx); }
     changed
 }
 
 /// Marks the server slow (`Link::Slow`) once an accepted probe waits `FIRST_PATIENCE`.
 fn first_reads_slow(s: &mut App, tx: &mut Tx) -> bool {
-    let launch = rune::Tracked::untracked(&s.launch);
-    let accepted = match launch.phase(crate::servers::runtime::active(s).as_str()) {
+    let accepted = match rune::Tracked::untracked(&s.launch).phase(crate::servers::runtime::active(s).as_str()) {
         Some(Phase::Probing { again: None, accepted, .. }) => accepted.get().copied(),
         _ => None,
     };
-    let Some(at) = accepted else { wake::sync_slow_if_armed(launch, tx); return false; };
-    let now = Instant::now();
-    let left = (at + FIRST_PATIENCE).saturating_duration_since(now);
-    wake::sync_slow(launch, now, tx);
-    if !left.is_zero() { return false; }
-    let Some(server) = window_server(s) else { return false };
-    use opencode_kit::servers::link::{Event, Link};
-    if !matches!(crate::reconnect::link_of(s, &server), Link::Online | Link::Connecting) { return false; }
-    let now = *s.clock;
-    rune::marks::mark("link.slow");
-    crate::reconnect::step_link(s, &server, Event::FirstReadsSlow { now }, tx)
+    let Some(at) = accepted else { wake::sync_slow_if_armed(s, tx); return false; };
+    let now_inst = Instant::now();
+    if !(at + FIRST_PATIENCE).saturating_duration_since(now_inst).is_zero() { wake::sync_slow(s, now_inst, tx); return false; }
+    let mut changed = false;
+    if let Some(server) = window_server(s)
+        && matches!(crate::reconnect::link_of(s, &server), opencode_kit::servers::link::Link::Online | opencode_kit::servers::link::Link::Connecting)
+    {
+        let now = *s.clock;
+        rune::marks::mark("link.slow");
+        changed = crate::reconnect::step_link(s, &server, opencode_kit::servers::link::Event::FirstReadsSlow { now }, tx);
+    }
+    wake::sync_slow_if_armed(s, tx);
+    changed
 }
 
 /// Runs post-launch browser work once `input.ready` arrives and the window is not waiting (or
@@ -674,7 +675,7 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
         if let Some((rx, accepted)) = boot::supersede_stale_sidecar(s, &ready, grace, tx) {
             if let Some(tabs) = ready.beta_tabs { queue_beta_tabs(s, tabs, tx); }
             s.launch.set_phase(&server_id, Phase::Probing { rx, again: None, accepted, defer_plugins });
-            wake::sync_slow_if_armed(rune::Tracked::untracked(&s.launch), tx);
+            wake::sync_slow_if_armed(s, tx);
             return true;
         }
     }

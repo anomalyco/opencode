@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
+use opencode_kit::servers::link::Link;
 use rune::time::Instant;
 use rune::{Tracked, Tx, WakeKey};
 
@@ -82,12 +83,18 @@ pub(super) fn sync_engine(launch: &Launch, want: Option<f64>, now: f64, tx: &mut
     sync_clock(&launch.wakes.engine, LAUNCH_ENGINE_WAKE_KEY, want, tx_clock(now, tx), tx, true);
 }
 
-/// Reconciles `LAUNCH_STEP_WAKE_KEY` to the earliest future finite `Phase::Offline` retry deadline.
+fn is_pollable(s: &App, id: &str, is_live: bool) -> bool {
+    if is_live { s.checkout.keys_untracked_ref().any(|k| k.as_str() == id) } else { id == s.checkout.active_untracked().as_str() }
+}
+
+/// Reconciles `LAUNCH_STEP_WAKE_KEY` to the earliest finite `Phase::Offline` retry deadline across
+/// pollable servers (retaining due entries so a sibling poll cannot cancel an unprocessed retry).
 pub(super) fn sync_step(s: &App, tx: &mut Tx, confirmed: bool) {
     let (launch, clock) = (Tracked::untracked(&s.launch), tx_clock(*s.clock, tx));
-    let want = (matches!(*Tracked::untracked(&s.source), Source::Live { .. }) && crate::attended())
-        .then(|| launch.phases.values().filter_map(|phase| match phase {
-            Phase::Offline { retry_at, .. } if retry_at.is_finite() && *retry_at > clock => Some(*retry_at),
+    let is_live = matches!(*Tracked::untracked(&s.source), Source::Live { .. });
+    let want = (is_live && crate::attended())
+        .then(|| launch.phases.iter().filter_map(|(id, phase)| match phase {
+            Phase::Offline { retry_at, .. } if retry_at.is_finite() && is_pollable(s, id, is_live) => Some(*retry_at),
             _ => None,
         }).min_by(f64::total_cmp))
         .flatten();
@@ -100,17 +107,24 @@ pub(super) fn sync_step_if_needed(s: &App, tx: &mut Tx) {
     if launch.wakes.step.get() != ClockWake::Idle || active_offline { sync_step(s, tx, true); }
 }
 
-/// Reconciles `LAUNCH_SLOW_WAKE_KEY` to the earliest future accepted-probe slow-link deadline.
-pub(super) fn sync_slow(launch: &Launch, now: Instant, tx: &mut Tx) {
-    let want = launch.phases.values().filter_map(|phase| match phase {
-        Phase::Probing { again: None, accepted, .. } => { let due = *accepted.get()? + FIRST_PATIENCE; (due > now).then_some(due) }
+/// Reconciles `LAUNCH_SLOW_WAKE_KEY` to the earliest accepted-probe slow-link deadline for a
+/// pollable server still in `Link::Online | Link::Connecting` (retaining due entries until that
+/// server transitions via `Event::FirstReadsSlow`, so a sibling poll cannot cancel it mid-turn).
+pub(super) fn sync_slow(s: &App, now: Instant, tx: &mut Tx) {
+    let (launch, links) = (Tracked::untracked(&s.launch), Tracked::untracked(&s.services.server_links));
+    let is_live = matches!(*Tracked::untracked(&s.source), Source::Live { .. });
+    let want = launch.phases.iter().filter_map(|(id, phase)| match phase {
+        Phase::Probing { again: None, accepted, .. } => {
+            let at = *accepted.get()?;
+            (is_pollable(s, id, is_live) && matches!(links.state(id), Link::Online | Link::Connecting)).then_some(at + FIRST_PATIENCE)
+        }
         _ => None,
     }).min();
     let clock = tx.clock();
     match (launch.wakes.slow.get(), want) {
         (None, None) => {}
         (Some(_), None) => { launch.wakes.slow.set(None); tx.cancel_wake(LAUNCH_SLOW_WAKE_KEY); }
-        (Some((prev, clk)), Some(due)) if prev == due && clock.is_finite() && clock + 0.005 < clk => {}
+        (Some((prev, clk)), Some(due)) if prev == due && now < due && clock.is_finite() && clock + 0.005 < clk => {}
         (_, Some(due)) => {
             let left = due.saturating_duration_since(now);
             launch.wakes.slow.set(Some((due, clock + left.as_secs_f64())));
@@ -119,8 +133,8 @@ pub(super) fn sync_slow(launch: &Launch, now: Instant, tx: &mut Tx) {
     }
 }
 
-pub(super) fn sync_slow_if_armed(launch: &Launch, tx: &mut Tx) {
-    if launch.wakes.slow.get().is_some() { sync_slow(launch, Instant::now(), tx); }
+pub(super) fn sync_slow_if_armed(s: &App, tx: &mut Tx) {
+    if Tracked::untracked(&s.launch).wakes.slow.get().is_some() { sync_slow(s, Instant::now(), tx); }
 }
 
 /// Reconciles `LAUNCH_REST_WAKE_KEY` with the remaining delay returned by `windows::open_rest`.
