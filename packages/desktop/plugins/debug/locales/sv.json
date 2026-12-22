@@ -11,7 +11,7 @@
   "direction.rtl": "RTL",
   "direction.tip": "Tvinga fram hela appens layoutriktning utan att ändra valt språk",
   "duration.label": "TIME",
-  "duration.tip": "Tid från prompten som startade den senaste turen tills svaret var klart.",
+  "duration.tip": "Tid från prompten som startade den senaste omgången tills svaret var klart.",
   "focus.label": "FOCUS",
   "focus.off": "AV",
   "focus.on": "PÅ",
@@ -48,5 +48,5 @@
   "speed.label": "SPEED",
   "speed.tip": "Global animationshastighet. Klicka för att stega genom 0,5× och 0,25× tillbaka till 1×.",
   "tps.label": "TPS",
-  "tps.tip": "Utdata- och resonemangstoken per sekund över modellförfrågningarna i den senaste turen, utan verktygstid."
+  "tps.tip": "Utdata- och resonemangstokens per sekund över modellförfrågningarna i den senaste omgången, utan verktygstid."
 }

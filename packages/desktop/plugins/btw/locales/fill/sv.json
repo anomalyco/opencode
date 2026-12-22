@@ -1,0 +1,12 @@
+{
+  "command.description": "Få ett engångssvar utan att lägga till det i konversationen",
+  "command.title": "Ställ en sidofråga",
+  "copy": "Kopiera svar",
+  "error": "Det gick inte att besvara frågan",
+  "error.empty": "Modellen svarade utan någon text.",
+  "modelVariant": "{{model}} ({{variant}})",
+  "question.required": "Lägg till en fråga efter /btw",
+  "retry": "Försök igen",
+  "tab.title": "/btw",
+  "tab.unread": "Nytt svar"
+}

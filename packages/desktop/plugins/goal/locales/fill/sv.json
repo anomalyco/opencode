@@ -1,0 +1,14 @@
+{
+  "active": "Följer mål",
+  "clear": "Rensa",
+  "clearCommand": "Rensa mål",
+  "clearDescription": "Avfärda eller rensa den aktuella sessionens mål",
+  "dismiss": "Avfärda",
+  "pause": "Pausa",
+  "paused": "Mål pausat",
+  "reached": "Mål uppnått",
+  "resume": "Återuppta",
+  "statusActive": "Aktivt",
+  "statusFinished": "Avslutat",
+  "statusPaused": "Pausat"
+}

@@ -1,0 +1,13 @@
+{
+  "automations": "Automatiseringar",
+  "automations.all": "Alla automatiseringar",
+  "automations.next.days": "om {{count}} d",
+  "automations.next.hours": "om {{count}} h",
+  "automations.next.minutes": "om {{count}} min",
+  "automations.next.now": "nu",
+  "mcp.signIn.paste.label": "Omdirigerings-URL",
+  "mcp.signIn.paste.placeholder": "http://127.0.0.1:…/callback?code=…",
+  "mcp.signIn.paste.required": "Klistra in URL:en från webbläsarens adressfält",
+  "readOnly": "Det här fönstret är skrivskyddat. Starta om utan --read-only för att agera.",
+  "tryAgain": "Försök igen"
+}
