@@ -459,7 +459,7 @@ fn tab_pill_face(p: &Pal, id: &'static str, label: &'static str, picked: bool) -
 
 #[inline(never)]
 fn tabs_bar(pills: Vec<El>) -> El {
-    row().key("settings-extensions-tabs").role("tablist").focus_group().w_full().max_w(280.0).gap(6.0).pb(8.0).children(pills)
+    row().key("settings-extensions-tabs").role("tablist").label_static(t!("settings.tab.extensions")).focus_group().w_full().max_w(280.0).gap(6.0).pb(8.0).children(pills)
 }
 
 /// Pill tabs (`tabs-v2` pill in `.settings-subtabs`).

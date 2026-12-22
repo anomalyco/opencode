@@ -176,9 +176,31 @@ pub(super) fn context_button(
             };
             let circle = compact_progress_circle(p, percent);
             let btn_key = scoped(scope, "context-usage");
+            let label = if compact {
+                plugin_message(s, "context", lang, "usage.view", "View context usage")
+            } else {
+                plugin_message(s, "context", lang, "usage.toggle", "Toggle session context")
+            };
+            let tokens_text = usage.reading.total().map(|total| {
+                format_number(total as f64, &NumberFormat { notation: Some(NumberNotation::Compact), ..Default::default() })
+            });
+            let cost_text = (usage.show_cost || !compact).then(|| {
+                format_number(usage.cost, &NumberFormat { style: Some(NumberStyle::Currency), ..Default::default() })
+            });
+            let mut spoken = label.as_ref().to_owned();
+            if let Some(tok) = tokens_text.as_deref() {
+                spoken.push_str(", ");
+                spoken.push_str(tok);
+                if let MeterReading::Measured { percent: Some(pct), .. } = usage.reading {
+                    spoken.push_str(&format!(", {pct}%"));
+                }
+            }
+            if usage.show_cost && let Some(cost) = cost_text.as_deref() {
+                spoken.push_str(", ");
+                spoken.push_str(cost);
+            }
 
             if compact {
-                let label = plugin_message(s, "context", lang, "usage.view", "View context usage");
                 let anchor_key = btn_key.clone();
                 let mut btn = row()
                     .key(btn_key)
@@ -191,7 +213,7 @@ pub(super) fn context_button(
                     .radius(6.0)
                     .hover(p.hover)
                     .press(p.pressed)
-                    .label(label.as_ref())
+                    .label(spoken)
                     .help(label.as_ref())
                     .on_press(move |s: &mut App, tx: &mut Tx| toggle_context_popover(s, &anchor_key, tx))
                     .child(circle);
@@ -202,31 +224,11 @@ pub(super) fn context_button(
                 return if scope.is_empty() { row().center_y().child(inner) } else { inner };
             }
 
-            let label = plugin_message(s, "context", lang, "usage.toggle", "Toggle session context");
-            let cost_text = format_number(
-                usage.cost,
-                &NumberFormat { style: Some(NumberStyle::Currency), ..Default::default() },
-            );
+            let cost_text = cost_text.unwrap_or_default();
             // Count sits in a `button-v2`, which sets figures at one width (`button.css:21`).
             let metric_font = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04).features("\"tnum\"");
             // Light-mode `faint` drops to ~3.1:1 on white; lift metric digits to `muted` (`ui_nodes.rs:311`).
             let faint_digit = if !p.dark { p.muted } else { p.faint };
-
-            let tokens_text = usage.reading.total().map(|total| {
-                format_number(total as f64, &NumberFormat { notation: Some(NumberNotation::Compact), ..Default::default() })
-            });
-            let mut spoken = label.as_ref().to_owned();
-            if let Some(tok) = tokens_text.as_deref() {
-                spoken.push_str(", ");
-                spoken.push_str(tok);
-                if let MeterReading::Measured { percent: Some(pct), .. } = usage.reading {
-                    spoken.push_str(&format!(", {pct}%"));
-                }
-            }
-            if usage.show_cost {
-                spoken.push_str(", ");
-                spoken.push_str(&cost_text);
-            }
             let mut btn = row()
                 .key(btn_key)
                 .role("button")
