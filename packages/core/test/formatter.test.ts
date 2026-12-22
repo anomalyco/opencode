@@ -276,6 +276,29 @@ describe("Formatter", () => {
     ),
   )
 
+  it.live("reports a formatter that rewrote the file before failing", () =>
+    withFormatter(
+      {
+        partial: {
+          command: [
+            process.execPath,
+            "-e",
+            "require('fs').writeFileSync(process.argv.at(-1), 'FORMATTED'); process.exit(1)",
+            "$FILE",
+          ],
+          extensions: [".partial"],
+        },
+      },
+      (formatter, directory) =>
+        Effect.gen(function* () {
+          const file = path.join(directory, "test.partial")
+          yield* Effect.promise(() => fs.writeFile(file, "x"))
+          expect(yield* format(formatter, file)).toBe(true)
+          expect(yield* Effect.promise(() => fs.readFile(file, "utf8"))).toBe("FORMATTED")
+        }),
+    ),
+  )
+
   it.live("rebuilds formatter state and clears resolved commands", () =>
     withFormatter(false, (formatter, directory) =>
       Effect.gen(function* () {
