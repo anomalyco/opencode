@@ -264,8 +264,12 @@ impl RuneMcpHost for App {
                 session_id,
                 call,
                 tx,
-                host_control_refusal,
-                dispatch_unhandled_control,
+                control::DispatchHooks {
+                    refusal: host_control_refusal,
+                    endpoint: active_endpoint,
+                    folder_active: is_folder_active,
+                    unhandled: dispatch_unhandled_control,
+                },
             )?;
             crate::plugin_host::mcp_call(self, session_id, call, tx)
         }
@@ -280,6 +284,26 @@ impl RuneMcpHost for App {
 fn host_control_refusal(s: &App) -> Option<&'static str> {
     (!is_same_machine(s, crate::servers::runtime::active(s)))
         .then_some(REMOTE_HOST_CONTROL_MCP_ERROR)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn active_endpoint(s: &App) -> Option<(String, u64)> {
+    match rune::Tracked::untracked(&s.source) {
+        Source::Live { server, .. } => Some(server.endpoint_key()),
+        Source::Fixture => None,
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn is_folder_active(s: &App, endpoint: &(String, u64), directory: &str) -> bool {
+    if s.kernel.slots.try_untracked(super::window_mcp_slot()).is_none() {
+        return false;
+    }
+    opencode_feature_workspace_tools::rune_mcp::sync_window(s);
+    s.kernel
+        .slots
+        .try_untracked(super::window_mcp_slot())
+        .is_some_and(|mcp| mcp.is_folder_active(endpoint, directory))
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

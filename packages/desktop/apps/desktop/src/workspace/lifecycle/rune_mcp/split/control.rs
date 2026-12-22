@@ -16,6 +16,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock, Weak};
 
+use opencode_feature_workspace_tools::rune_mcp::SESSION_NOT_OPEN_ERROR;
 use opencode_kit::client_mcp::{McpCall, McpResult};
 use rune::split::{SplitSlot, slot};
 use rune::tracked::Paused;
@@ -34,8 +35,15 @@ const CLOSED_ERROR: &str = "Host control MCP request cancelled: window closed.";
 const ORIGIN_CHANGED_ERROR: &str = "Host control MCP request cancelled: active server changed.";
 
 type ControlCallFn = fn(&mut App, McpCall, &mut Tx) -> Option<McpCall>;
-pub(super) type RefusalFn = fn(&App) -> Option<&'static str>;
-pub(super) type UnhandledFn = fn(&mut App, &str, McpCall, &mut Tx);
+
+/// Host callbacks owned by `rune_mcp` so `control` avoids static edges into `rune_mcp` or plugins.
+#[derive(Clone, Copy)]
+pub(super) struct DispatchHooks {
+    pub(super) refusal: fn(&App) -> Option<&'static str>,
+    pub(super) endpoint: fn(&App) -> Option<(String, u64)>,
+    pub(super) folder_active: fn(&App, &(String, u64), &str) -> bool,
+    pub(super) unhandled: fn(&mut App, &str, McpCall, &mut Tx),
+}
 
 /// `Copy` vtable of plain function pointers returned across `#[rune::split("rune_mcp_control")]`.
 #[derive(Clone, Copy)]
@@ -70,8 +78,8 @@ struct PendingCall {
     session_id: String,
     call: McpCall,
     origin_token: Weak<()>,
-    refusal: RefusalFn,
-    unhandled: UnhandledFn,
+    origin_endpoint: Option<(String, u64)>,
+    hooks: DispatchHooks,
 }
 
 #[derive(Clone, Copy)]
@@ -209,12 +217,20 @@ fn drain_ready_guarded(s: &mut App, call_fn: ControlCallFn, tx: &mut Tx) -> bool
             item.call.respond(McpResult::error(ORIGIN_CHANGED_ERROR));
             continue;
         }
-        if let Some(reason) = (item.refusal)(s) {
+        if let Some(reason) = (item.hooks.refusal)(s) {
             item.call.respond(McpResult::error(reason));
             continue;
         }
+        let folder_open = item
+            .origin_endpoint
+            .as_ref()
+            .is_some_and(|ep| (item.hooks.folder_active)(s, ep, &item.call.directory));
+        if !folder_open {
+            item.call.respond(McpResult::error(SESSION_NOT_OPEN_ERROR));
+            continue;
+        }
         if let Some(rest) = call_fn(s, item.call, tx) {
-            (item.unhandled)(s, &item.session_id, rest, tx);
+            (item.hooks.unhandled)(s, &item.session_id, rest, tx);
         }
     }
     drained
@@ -344,8 +360,7 @@ pub(super) fn dispatch(
     session_id: &str,
     call: McpCall,
     tx: &mut Tx,
-    refusal: RefusalFn,
-    unhandled: UnhandledFn,
+    hooks: DispatchHooks,
 ) -> Option<McpCall> {
     if is_closed(s) {
         call.respond(McpResult::error(CLOSED_ERROR));
@@ -366,12 +381,13 @@ pub(super) fn dispatch(
         return None;
     }
     let origin_token = s.server_jobs_token();
+    let origin_endpoint = (hooks.endpoint)(s);
     lazy::control_init(s).pending.push_back(PendingCall {
         session_id: session_id.to_owned(),
         call,
         origin_token,
-        refusal,
-        unhandled,
+        origin_endpoint,
+        hooks,
     });
     lazy::touch_split(s);
     if !DRAINING.get() {
