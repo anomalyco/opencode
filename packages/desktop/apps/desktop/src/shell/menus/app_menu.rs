@@ -189,14 +189,14 @@ fn glyph_button(s: &App, p: &Pal) -> El {
 #[cfg(all(not(target_os = "macos"), not(target_arch = "wasm32")))]
 fn on_menu_bar_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let ext = tx.key_modifier_state();
-    let is_f10 = ev.key == Key::Function(10)
-        && ev.mods == Mods::default()
-        && !(ext.hyper() || ext.xkb_meta());
+    if ext.alt_graph() || ext.hyper() || ext.xkb_meta() {
+        return false;
+    }
+    let is_f10 = ev.key == Key::Function(10) && ev.mods == Mods::default();
     let is_lone_alt = matches!(
         ev.key,
         Key::Modifier { modifier: Modifier::AltLeft | Modifier::AltRight, pressed: false }
-    ) && !(ev.mods.ctrl || ev.mods.shift || ev.mods.cmd || ev.mods.logo)
-        && !ext.alt_graph();
+    ) && !(ev.mods.ctrl || ev.mods.shift || ev.mods.cmd || ev.mods.logo);
     if !is_f10 && !is_lone_alt {
         return false;
     }

@@ -407,6 +407,7 @@ pub(super) fn close<S: PopupHost + 'static>(
     let Some(shown) = s.popup_mut().shown.take() else {
         return;
     };
+    let holds_focus = shown.holds_focus();
     let restore_remembered = std::mem::take(&mut s.popup_mut().restore_remembered_on_key_close);
     let mut opened = shown.opened;
     if restore_remembered
@@ -416,7 +417,7 @@ pub(super) fn close<S: PopupHost + 'static>(
     {
         opened.origin = focus::Origin::Trigger(remembered);
     }
-    let effect = ops::begin_close(s, shown.holds_focus(), opened, reason, tx);
+    let effect = ops::begin_close(s, holds_focus, opened, reason, tx);
     (shown.pick)(s, picked, tx);
     // A pick that opened another menu has focus where that put it, as Kobalte's restore finds
     // focus outside the menu and leaves it (menu.tsx:349-352); a field it focused through its
