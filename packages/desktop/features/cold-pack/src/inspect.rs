@@ -4,9 +4,13 @@
 #![forbid(unsafe_code)]
 
 use std::cell::OnceCell;
-use std::collections::{HashMap, HashSet};
+#[cfg(target_arch = "wasm32")]
+use std::collections::HashMap;
+use std::collections::HashSet;
 
-use opencode_kit::model::{Message, Part, SessionInfo, ToolPart, Transcript};
+#[cfg(target_arch = "wasm32")]
+use opencode_kit::model::SessionInfo;
+use opencode_kit::model::{Message, Part, ToolPart, Transcript};
 use rune::time::Instant;
 
 use super::driver::TabIdle;
@@ -68,7 +72,6 @@ pub struct ColdPackInspector<'a> {
     host: &'a dyn ColdPackHost,
     active_id: Option<&'a str>,
     active_root: OnceCell<&'a str>,
-    parents: OnceCell<HashMap<&'a str, Option<&'a str>>>,
     any_other_live_window: OnceCell<bool>,
     other_shown: OnceCell<Vec<String>>,
     near_top: Option<std::cell::Ref<'a, NearTopState>>,
@@ -81,23 +84,17 @@ impl<'a> ColdPackInspector<'a> {
             host,
             active_id,
             active_root: OnceCell::new(),
-            parents: OnceCell::new(),
             any_other_live_window: OnceCell::new(),
             other_shown: OnceCell::new(),
             near_top,
         }
     }
 
-    fn parents(&self) -> &HashMap<&'a str, Option<&'a str>> {
-        let sessions = self.host.refs().sessions;
-        self.parents.get_or_init(|| build_parent_map(sessions))
-    }
-
     pub(super) fn has_running_descendant(&self, ancestor: &str) -> bool {
         let refs = self.host.refs();
         !refs.running.is_empty()
             && !refs.sessions.is_empty()
-            && has_running_descendant_in(self.parents(), refs.running, ancestor)
+            && has_running_descendant_in(refs.running, ancestor, |cur| self.host.parent_of(cur))
     }
 
     fn any_other_live_window(&self) -> bool {
@@ -182,11 +179,11 @@ impl<'a> ColdPackInspector<'a> {
         let Some(active_id) = self.active_id else {
             return false;
         };
-        let parents = self.parents();
+        let host = self.host;
         let active_root = *self
             .active_root
-            .get_or_init(|| root_session_id(parents, active_id));
-        root_session_id(parents, sid) == active_root
+            .get_or_init(|| root_session_id(host, active_id));
+        root_session_id(host, sid) == active_root
     }
 
     fn has_running_shell_or_job(&self, sid: &str) -> bool {
@@ -355,7 +352,7 @@ impl<'a> ColdPackInspector<'a> {
         let refs = self.host.refs();
         if !refs.running.is_empty()
             && !refs.sessions.is_empty()
-            && has_running_descendant_in(self.parents(), refs.running, sid)
+            && has_running_descendant_in(refs.running, sid, |cur| self.host.parent_of(cur))
         {
             return None;
         }
@@ -438,24 +435,14 @@ pub(super) fn is_line_draining(
     })
 }
 
-/// Maps each session ID to its first-seen `parent` so ancestor walks stay `O(1)` per hop while
-/// matching `sessions.iter().find(|s| s.id == cur).and_then(|s| s.parent.as_deref())`.
-fn build_parent_map(sessions: &[SessionInfo]) -> HashMap<&str, Option<&str>> {
-    let mut parents = HashMap::with_capacity(sessions.len());
-    for s in sessions {
-        parents.entry(s.id.as_str()).or_insert(s.parent.as_deref());
-    }
-    parents
-}
-
 /// Walks `SessionInfo::parent` links (capped at 8 hops) to the root ancestor of `sid`.
-fn root_session_id<'a, 'b>(parents: &HashMap<&'a str, Option<&'a str>>, sid: &'b str) -> &'b str
+fn root_session_id<'a, 'b>(host: &'a dyn ColdPackHost, sid: &'b str) -> &'b str
 where
     'a: 'b,
 {
     let mut cur = sid;
     for _ in 0..8 {
-        let Some(parent) = parents.get(cur).copied().flatten() else {
+        let Some(parent) = host.parent_of(cur) else {
             break;
         };
         cur = parent;
@@ -463,6 +450,11 @@ where
     cur
 }
 
+/// Checks whether any session in `running` descends from `ancestor` within 8 parent hops.
+///
+/// Retained strictly for `wasm32` callers (`cold_pack::active_busy`) that run before the split
+/// chunk is loaded; native and loaded `ColdPackInspector` paths query [`ColdPackHost::parent_of`]
+/// directly without building a map over all sessions.
 #[cfg(target_arch = "wasm32")]
 pub(super) fn has_running_descendant(
     sessions: &[SessionInfo],
@@ -472,22 +464,25 @@ pub(super) fn has_running_descendant(
     if running.is_empty() || sessions.is_empty() {
         return false;
     }
-    let parents = build_parent_map(sessions);
-    has_running_descendant_in(&parents, running, ancestor)
+    let mut parents = HashMap::with_capacity(sessions.len());
+    for s in sessions {
+        parents.entry(s.id.as_str()).or_insert(s.parent.as_deref());
+    }
+    has_running_descendant_in(running, ancestor, |cur| parents.get(cur).copied().flatten())
 }
 
-fn has_running_descendant_in(
-    parents: &HashMap<&str, Option<&str>>,
+fn has_running_descendant_in<'a>(
     running: &HashSet<String>,
     ancestor: &str,
+    mut parent_of: impl FnMut(&str) -> Option<&'a str>,
 ) -> bool {
-    if running.is_empty() || parents.is_empty() {
+    if running.is_empty() {
         return false;
     }
     running.iter().any(|rid| {
         let mut cur = rid.as_str();
         for _ in 0..8 {
-            let Some(parent) = parents.get(cur).copied().flatten() else {
+            let Some(parent) = parent_of(cur) else {
                 return false;
             };
             if parent == ancestor {
