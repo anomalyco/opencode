@@ -45,7 +45,7 @@ fn has_bidi(s: &str) -> bool {
 
 fn counted_detail(odo_key: &str, phrase: &str, count: usize, color: Color, animate: bool) -> El {
     let plain = || {
-        text(phrase.to_owned())
+        text(phrase)
             .key("detail")
             .font(UI)
             .color(color)
@@ -347,8 +347,8 @@ fn mark_frame(word: &str) -> El {
         .size(GLYPH, GLYPH)
         .transition(Transition::none())
         .role("img")
-        .label(word.to_owned())
-        .help(word.to_owned())
+        .label(word)
+        .help(word)
 }
 
 /// An interactive event row's hover: a quiet fill that comes and goes at once, 6 past its words

@@ -4,6 +4,7 @@
 //! never count: each is a row of its own (anomalyco/opencode#64017). Every count comes from the
 //! steps' parts, never from the rows drawn (`timeline/facts.ts`' `summarize`, #65012).
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use super::events::{self, Event, Kind, Verb};
@@ -17,7 +18,7 @@ use crate::turns::Step;
 /// surviving clauses glide horizontally instead of tearing down and remounting the whole row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clause {
-    pub id: String,
+    pub id: Cow<'static, str>,
     pub count: Option<usize>,
     pub text: String,
 }
@@ -27,7 +28,7 @@ pub struct Clause {
 /// in front of it, so surviving cars glide smoothly right as 100% rigid blocks.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Car {
-    pub id: String,
+    pub id: &'static str,
     pub verb: String,
     pub chips: Vec<String>,
     pub clauses: Vec<Clause>,
@@ -340,23 +341,34 @@ fn bump(n: &mut u32, by: usize) {
     *n = n.saturating_add(u32::try_from(by).unwrap_or(u32::MAX));
 }
 
-fn clause(id: impl Into<String>, count: Option<usize>, text: String) -> Clause {
+#[inline]
+fn clause(id: impl Into<Cow<'static, str>>, count: Option<usize>, text: String) -> Clause {
     Clause { id: id.into(), count, text }
 }
 
-fn car(id: impl Into<String>, verb: &str, chips: Vec<String>, clauses: Vec<Clause>) -> Car {
-    Car { id: id.into(), verb: verb.to_owned(), chips, clauses }
+fn car(id: &'static str, verb: &str, chips: Vec<String>, clauses: Vec<Clause>) -> Car {
+    Car { id, verb: verb.to_owned(), chips, clauses }
+}
+
+const fn shell_verb_id(verb: Verb) -> &'static str {
+    match verb {
+        Verb::Started => "shell-Started",
+        Verb::Ran => "shell-Ran",
+        Verb::Finished => "shell-Finished",
+        Verb::Stopped => "shell-Stopped",
+        Verb::Updated => "shell-Updated",
+    }
 }
 
 /// A shell bucket's clause, reading `text`.
 fn shell_clause(b: &events::Bucket, text: String) -> Clause {
-    clause(format!("shell-{:?}", b.verb), Some(b.count), text)
+    clause(shell_verb_id(b.verb), Some(b.count), text)
 }
 
 /// A shell bucket's own self-verbed car (`Started 1 shell`).
 fn shell_car(b: &events::Bucket) -> Car {
     let text = opencode_i18n::plural!("ui.timeline.event.shells", b.count);
-    car(format!("shell-{:?}", b.verb), events::verb_word(b.verb), Vec::new(), vec![shell_clause(b, text)])
+    car(shell_verb_id(b.verb), events::verb_word(b.verb), Vec::new(), vec![shell_clause(b, text)])
 }
 
 /// The verb a mode names a group with.
@@ -473,7 +485,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     let calls = counts.model_calls as usize;
     let mut used: Vec<Clause> = (calls > 0).then(|| clause("model-call", Some(calls), plural!("ui.timeline.activity.modelCalls", calls))).into_iter().collect();
     let unknown_tool = counts.has_flag(Counts::FLAG_UNKNOWN_TOOL);
-    used.extend(counts.used.into_iter().map(|u| clause(format!("tool-{u}"), None, u.to_owned())));
+    used.extend(counts.used.into_iter().map(|u| clause(["tool-", u].concat(), None, u.to_owned())));
     if unknown_tool {
         let other = t!("ui.timeline.activity.otherTool");
         if counts.seen_used.insert(other) {
@@ -497,16 +509,18 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         files
             .iter()
             .map(|p| {
-                let name = crate::tools::file_name(p).to_owned();
-                clause(format!("edit-file-{name}"), None, name)
+                let name = crate::tools::file_name(p);
+                clause(["edit-file-", name].concat(), None, name.to_owned())
             })
             .collect()
     };
+    let edit = (!files.is_empty()).then(edit_clauses);
+    let explore_main = explore(true);
     let main_clauses: Vec<Clause> = match mode {
-        Mode::Edit => edit_clauses(),
+        Mode::Edit => edit.clone().unwrap_or_default(),
         Mode::Run => commands.clone(),
         Mode::Tool => used.clone(),
-        Mode::Explore => explore(true),
+        Mode::Explore => explore_main.clone(),
     };
     let mut main = String::with_capacity(main_clauses.iter().map(|c| c.text.len() + 2).sum());
     push_joined(&mut main, main_clauses.iter().map(|c| c.text.as_str()), ", ");
@@ -524,20 +538,19 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     // Crucially, Explore keeps "Read 2 files, 1 search" (or "Explored 1 search" when 0 reads)
     // untouched when Ran or Edited promotes in front — zero renames, zero verb swaps!
     let mut cars: Vec<Car> = Vec::new();
-    if !files.is_empty() {
-        cars.push(car("edit", mode_verb(Mode::Edit), Vec::new(), edit_clauses()));
+    if let Some(clauses) = edit {
+        cars.push(car("edit", mode_verb(Mode::Edit), Vec::new(), clauses));
     }
     if !commands.is_empty() {
-        cars.push(car("run", mode_verb(Mode::Run), Vec::new(), commands.clone()));
+        cars.push(car("run", mode_verb(Mode::Run), Vec::new(), commands));
     }
     let ns_chips = if mode == Mode::Tool { chips.clone() } else { other_chips.clone() };
     if !used.is_empty() || !ns_chips.is_empty() {
-        cars.push(car("tool", mode_verb(Mode::Tool), ns_chips, used.clone()));
+        cars.push(car("tool", mode_verb(Mode::Tool), ns_chips, used));
     }
-    let explore_clauses = explore(true);
-    if !explore_clauses.is_empty() {
+    if !explore_main.is_empty() {
         let verb = if counts.reads.is_empty() { mode_verb(Mode::Explore) } else { t!("rune.activity.read") };
-        cars.push(car("explore", verb, Vec::new(), explore_clauses));
+        cars.push(car("explore", verb, Vec::new(), explore_main));
     }
     cars.extend(buckets.iter().map(shell_car));
     Some(Activity { verb: mode_verb(mode).to_owned(), chips, main, main_clauses, others, other_clauses, other_chips, other_chips_verb, cars })
