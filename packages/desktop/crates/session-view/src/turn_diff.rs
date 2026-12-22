@@ -4,6 +4,8 @@
 //! loads the run's diff (`TimelineHost::turn_diff`); until then the header shows alone, and a
 //! failure says Diff unavailable beside Retry. Past five files, Show all and Show less.
 
+use std::collections::HashSet;
+
 use opencode_kit::json::lenient::{
     KeyStr, StrictIgnored, StrictLenientStr, StrictLenientString, lenient_arms, strict_drain_map,
     strict_drain_seq,
@@ -347,7 +349,7 @@ impl<'a> ChangedSummary<'a> {
 fn summarize_changed(files: &[TurnDiffFile]) -> ChangedSummary<'_> {
     let mut seen = [""; INLINE_SEEN];
     let mut seen_len = 0usize;
-    let mut extra: Option<rustc_hash::FxHashSet<&str>> = None;
+    let mut extra: Option<HashSet<&str>> = None;
     let mut first = [""; LIMIT];
     let mut first_len = 0usize;
     let mut first_end = 0usize;
@@ -390,11 +392,11 @@ fn summarize_changed(files: &[TurnDiffFile]) -> ChangedSummary<'_> {
             seen[seen_len] = path;
             seen_len += 1;
         } else {
-            extra.get_or_insert_with(rustc_hash::FxHashSet::default).insert(path);
+            extra.get_or_insert_with(HashSet::new).insert(path);
         }
     }
 
-    let unique = seen_len + extra.as_ref().map_or(0, rustc_hash::FxHashSet::len);
+    let unique = seen_len + extra.as_ref().map_or(0, HashSet::len);
     ChangedSummary { unique, adds, dels, first, first_len, first_end, first_split }
 }
 
