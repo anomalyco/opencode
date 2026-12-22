@@ -144,8 +144,8 @@ pub(crate) fn view_impl<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str
 fn cached_answers(payload: &ToolPayload) -> std::rc::Rc<(Vec<String>, Option<Vec<String>>)> {
     type Qa = std::rc::Rc<(Vec<String>, Option<Vec<String>>)>;
     thread_local! {
-        static CACHE: std::cell::RefCell<std::collections::VecDeque<((u64, u64), Qa)>> =
-            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+        static CACHE: std::cell::RefCell<Vec<((u64, u64), Qa)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
     let key = (payload.summary().input.input_hash, payload.summary().metadata_hash);
     crate::tools::fifo_cache(&CACHE, 16, |k| *k == key, || {
