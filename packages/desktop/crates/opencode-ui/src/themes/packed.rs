@@ -65,9 +65,20 @@ fn inflate_cold() -> Option<ColdThemes> {
     Some(ColdThemes { bytes: raw.into_boxed_slice(), key_sets, key_set_order })
 }
 
+static COLD: OnceLock<Option<ColdThemes>> = OnceLock::new();
+
 fn cold() -> Option<&'static ColdThemes> {
-    static COLD: OnceLock<Option<ColdThemes>> = OnceLock::new();
     COLD.get_or_init(inflate_cold).as_ref()
+}
+
+pub(super) fn raw_bytes() -> usize {
+    COLD.get().and_then(Option::as_ref).map_or(0, |tables| {
+        tables
+            .bytes
+            .len()
+            .saturating_add(tables.key_sets.len().saturating_mul(size_of::<u16>()))
+            .saturating_add(tables.key_set_order.len().saturating_mul(size_of::<u16>()))
+    })
 }
 
 fn mode_index(theme: usize, dark: bool) -> Option<usize> {
