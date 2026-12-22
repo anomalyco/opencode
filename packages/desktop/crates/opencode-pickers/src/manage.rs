@@ -58,6 +58,8 @@ pub(super) struct ManageSection<'a> {
 impl Pickers {
     /// Opens Manage models with an empty search, its field taking the keys.
     pub fn open_manage(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        let was_open = self.manage.is_some();
         let mut search = TextEdit::new("");
         search.focused = true;
         self.manage = Some(Manage {
@@ -67,7 +69,9 @@ impl Pickers {
             paint: PaintTracker::default(),
         });
         #[cfg(target_arch = "wasm32")]
-        split_bridge::note_opened();
+        if !was_open {
+            split_bridge::note_opened();
+        }
     }
 
     pub fn close_manage(&mut self) {

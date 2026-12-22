@@ -45,6 +45,7 @@ type LayerHook = fn(&dyn Any, &Pal) -> Vec<El>;
 type ReloadHook = fn(&mut dyn Any);
 type CancelHook = fn(&mut dyn Any, &mut Tx);
 type VisibleHook = fn(&dyn Any) -> bool;
+type CaptureOriginHook = fn(&dyn Any, bool);
 type MenuCloseFn = fn(&mut Pickers, &mut Tx);
 type SplitFreeFn = for<'a> fn(Vec<(String, Vec<&'a Model>)>) -> FreeSplit<'a>;
 
@@ -85,6 +86,7 @@ thread_local! {
     static HOST_RELOAD: Cell<Option<ReloadHook>> = const { Cell::new(None) };
     static HOST_CANCEL: Cell<Option<CancelHook>> = const { Cell::new(None) };
     static HOST_VISIBLE: Cell<Option<VisibleHook>> = const { Cell::new(None) };
+    static HOST_CAPTURE_ORIGIN: Cell<Option<CaptureOriginHook>> = const { Cell::new(None) };
     static LOAD_REQ: Cell<bool> = const { Cell::new(false) };
     static RETRY_REQ: Cell<bool> = const { Cell::new(false) };
     static DEFERRED_RENDERED: Cell<bool> = const { Cell::new(false) };
@@ -112,17 +114,19 @@ fn wake_host() {
 }
 
 /// Registers host callbacks used to wake polling, reload on stale builds, cancel immediately on
-/// dismiss, and query whether the host foreground is still visible for Manage models.
+/// dismiss, query foreground visibility, and snapshot the originating foreground before load.
 pub fn register_host(
     wake: fn(),
     reload: ReloadHook,
     cancel: CancelHook,
     visible: VisibleHook,
+    capture_origin: CaptureOriginHook,
 ) {
     HOST_WAKE.set(Some(wake));
     HOST_RELOAD.set(Some(reload));
     HOST_CANCEL.set(Some(cancel));
     HOST_VISIBLE.set(Some(visible));
+    HOST_CAPTURE_ORIGIN.set(Some(capture_origin));
 }
 
 /// Updates the mirrored loader phase and invalidates subscribed overlay regions on change.
@@ -270,8 +274,12 @@ pub(super) fn cancel_and_wake() {
     }
 }
 
-fn request_load() {
-    if LOAD_STATE.get() == LoadState::Idle && !LOAD_REQ.replace(true) {
+fn request_load_for(host: &dyn Any) {
+    if LOAD_STATE.get() == LoadState::Idle && !LOAD_REQ.get() {
+        if let Some(capture) = HOST_CAPTURE_ORIGIN.get() {
+            capture(host, false);
+        }
+        LOAD_REQ.set(true);
         wake_host();
     }
 }
@@ -307,6 +315,11 @@ pub(super) fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         WAS_OPEN.set(true);
         return (hooks.layer)(s, p);
     }
+    if let Some(capture) = HOST_CAPTURE_ORIGIN.get()
+        && NEEDS_ORIGIN_RESET.replace(false)
+    {
+        capture(s, true);
+    }
     if HOST_VISIBLE.get().is_some_and(|is_visible| !is_visible(s)) {
         if WAS_OPEN.replace(false) {
             cancel_and_wake();
@@ -316,7 +329,7 @@ pub(super) fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     WAS_OPEN.set(true);
     DEFERRED_RENDERED.set(true);
     subscribe_ready();
-    request_load();
+    request_load_for(s);
     fallback_layer::<S>(p, LOAD_STATE.get(), RETRY_REQ.get())
 }
 

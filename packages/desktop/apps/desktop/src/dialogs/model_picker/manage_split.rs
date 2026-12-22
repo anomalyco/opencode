@@ -66,6 +66,7 @@ mod imp {
                 |host| reload_or_toast(host, SURFACE_NAME),
                 cancel_from_host,
                 host_visible,
+                capture_origin,
             );
         },
         has_request: split_bridge::has_request,
@@ -144,6 +145,18 @@ mod imp {
     fn origin_still_valid(s: &App) -> bool {
         !settings_open_untracked(s)
             && (split_bridge::needs_origin_reset() || origin_matches_foreground(s))
+    }
+
+    fn capture_origin(host: &dyn Any, replace: bool) {
+        let Some(s) = host.downcast_ref::<App>() else {
+            return;
+        };
+        if replace {
+            clear_origin();
+        }
+        if !settings_open_untracked(s) {
+            ensure_origin(s);
+        }
     }
 
     fn host_visible(host: &dyn Any) -> bool {
