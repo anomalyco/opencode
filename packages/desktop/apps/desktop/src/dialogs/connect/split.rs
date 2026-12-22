@@ -172,6 +172,8 @@ impl ConnectSplit {
 
 #[rune::split("connect")]
 pub(crate) async fn load_connect_dialogs_module() -> ConnectDialogsModule {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if !opencode_feature_connect::accounts_split::has_core_ops() { opencode_feature_connect::accounts_split::install_core_ops(opencode_feature_connect::accounts_split::build_core_ops()); }
     ConnectDialogsModule {
         open_connect: |s, provider, from_settings, tx| connect_open(s, provider, from_settings, tx),
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
