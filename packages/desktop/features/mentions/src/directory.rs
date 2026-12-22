@@ -247,14 +247,14 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
         if reply_matches
             && let Some((_, _, attempt, paths)) = fetched
         {
-            let before = d.search.clone();
-            effects.extend(search::step(&mut d.seq, &mut d.search, search::Event::Files { attempt, paths }));
-            changed |= d.search != before;
+            let (stepped, next) = search::step_changed(&mut d.seq, &mut d.search, search::Event::Files { attempt, paths });
+            effects.extend(next);
+            changed |= stepped;
         }
         if d.search.next_due().is_some_and(|due| now + 1e-9 >= due) {
-            let before = d.search.clone();
-            effects.extend(search::step(&mut d.seq, &mut d.search, search::Event::Due { now }));
-            changed |= d.search != before;
+            let (stepped, next) = search::step_changed(&mut d.seq, &mut d.search, search::Event::Due { now });
+            effects.extend(next);
+            changed |= stepped;
         }
         (changed, effects)
     };
