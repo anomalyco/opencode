@@ -68,6 +68,8 @@ pub(crate) struct SelectionSummary {
     pub sessions: Vec<SelectedSessionTarget>,
     /// The sessions Hide takes out of the list: every one not archived.
     pub hideable: Vec<SelectedSessionTarget>,
+    /// The sessions Archive takes to the server's archive.
+    pub archivable: Vec<SelectedSessionTarget>,
     pub unarchivable: Vec<SelectedSessionTarget>,
     pub regenerable: Vec<SelectedSessionTarget>,
     pub regenerating_all: bool,
@@ -249,6 +251,7 @@ pub(crate) fn summarize(s: &App, selected_keys: &[String], items: &[SelectableIt
         .cloned()
         .collect();
     let unarchivable: Vec<SelectedSessionTarget> = archive_targets.iter().filter(|t| t.archived).cloned().collect();
+    let archivable: Vec<SelectedSessionTarget> = archive_targets.iter().filter(|t| !t.archived).cloned().collect();
     let hideable: Vec<SelectedSessionTarget> = sessions.iter().filter(|t| !t.archived).cloned().collect();
 
     let menus = s.kernel.slots.get(&crate::session_menu::MENUS);
@@ -306,6 +309,7 @@ pub(crate) fn summarize(s: &App, selected_keys: &[String], items: &[SelectableIt
         count: sessions.len() + standalone_tab_count,
         sessions,
         hideable,
+        archivable,
         unarchivable,
         regenerable,
         regenerating_all,
