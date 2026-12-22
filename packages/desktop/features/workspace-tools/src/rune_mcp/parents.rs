@@ -5,11 +5,11 @@
 //! small burst of newly created subagent/session rows arriving over SSE.
 
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use opencode_kit::model::{OptParentId, SessionInfo, SharedStr};
 use opencode_kit::servers::ServerKey;
-use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{EndpointKey, RuneMcpHost};
 
@@ -29,7 +29,7 @@ pub(super) struct BaseEntry {
 }
 
 /// Maps each session ID to its [`BaseEntry`] (inline-SSO [`SharedStr`] keys, 0 B heap for `<= 30 B`).
-pub(super) type ParentsMap = FxHashMap<SharedStr, BaseEntry>;
+pub(super) type ParentsMap = HashMap<SharedStr, BaseEntry>;
 
 /// Incremental per-session delta against [`KnownParents::base`], supporting both added/re-parented
 /// rows (`Set`) and small removals (`Removed` tombstones) without rebuilding the full base map.
@@ -40,14 +40,14 @@ enum ParentOverlay {
 }
 
 /// Indexed overlay entry pairing a dense `0..MAX_OVERLAY` bit position (for `diff`'s `u64` seen
-/// mask) with its [`ParentOverlay`] state for O(1) `FxHashMap` lookups.
+/// mask) with its [`ParentOverlay`] state for O(1) `HashMap` lookups.
 #[derive(Clone)]
 struct OverlayEntry {
     bit: u8,
     state: ParentOverlay,
 }
 
-type ParentOverlayMap = FxHashMap<SharedStr, OverlayEntry>;
+type ParentOverlayMap = HashMap<SharedStr, OverlayEntry>;
 
 /// Immutable shared snapshot of `(session_id -> parent_id)` pairs with a small indexed
 /// incremental overlay so spawning, re-parenting, or pruning a few sessions does not clone and
@@ -173,7 +173,7 @@ impl ParentsCache {
         }
     }
 
-    fn retain_servers(&mut self, keep: &FxHashSet<ServerKey>, retired: &mut Vec<ParentsMap>) {
+    fn retain_servers(&mut self, keep: &HashSet<ServerKey>, retired: &mut Vec<ParentsMap>) {
         let mut i = 0;
         while i < self.entries.len() {
             if keep.contains(&self.entries[i].server) {
@@ -202,7 +202,7 @@ pub(super) fn resolve(
     host: &dyn RuneMcpHost,
     server: &ServerKey,
     endpoint: EndpointKey,
-    keep: Option<&FxHashSet<ServerKey>>,
+    keep: Option<&HashSet<ServerKey>>,
     retired: &mut Vec<ParentsMap>,
 ) -> (KnownParents, bool) {
     let version = host.sessions_version();
@@ -225,8 +225,7 @@ pub(super) fn resolve(
             Diff::Overlay { has_base_override, has_base_removal } => {
                 let total = scratch.pending.len() + scratch.removed.len();
                 let overlay = (total > 0).then(|| {
-                    let mut map: ParentOverlayMap =
-                        FxHashMap::with_capacity_and_hasher(total, Default::default());
+                    let mut map: ParentOverlayMap = HashMap::with_capacity(total);
                     let mut bit: u8 = 0;
                     for &i in &scratch.pending {
                         map.insert(
@@ -423,7 +422,7 @@ fn diff(cached: &KnownParents, sessions: &[SessionInfo], scratch: &mut ScanScrat
 
 /// Builds a new parent map with exact capacity and last-write-wins semantics on duplicate IDs.
 fn build(sessions: &[SessionInfo]) -> KnownParents {
-    let mut map: ParentsMap = FxHashMap::with_capacity_and_hasher(sessions.len(), Default::default());
+    let mut map: ParentsMap = HashMap::with_capacity(sessions.len());
     for info in sessions {
         let next_idx = map.len();
         match map.entry(info.id.clone()) {
@@ -445,7 +444,7 @@ pub(super) fn collect_retirable(known: KnownParents, retired: &mut Vec<ParentsMa
     }
 }
 
-pub(super) fn resolve_root<'a>(sid: &'a str, parents: &FxHashMap<&'a str, Option<&'a str>>) -> &'a str {
+pub(super) fn resolve_root<'a>(sid: &'a str, parents: &HashMap<&'a str, Option<&'a str>>) -> &'a str {
     let mut cur = sid;
     for _ in 0..32 {
         match parents.get(cur).copied().flatten() {
