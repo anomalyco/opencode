@@ -106,7 +106,7 @@ pub fn config() -> Option<PathBuf> {
 pub fn cache() -> Option<PathBuf> {
     Some(app()?.cache().to_owned())
 }
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "office"))]
 #[inline]
 pub fn cache() -> Option<PathBuf> { None }
 
