@@ -225,13 +225,13 @@ fn shape_visual_row(
     layout: LineLayout,
 ) -> El {
     let slice = &raw[vrow.start..vrow.end];
-    let content = if !slice.contains('\t') {
-        match (ink, paint) {
-            (None, Some((side, theme, limit))) if !slice.is_empty() && vrow.start < limit => {
-                let end = vrow.end.min(limit);
-                let lo = side.0.partition_point(|(r, _)| r.end <= vrow.start);
-                let hi = lo + side.0[lo..].iter().take_while(|(r, _)| r.start < end).count();
-                let segs = &side.0[lo..hi];
+    let content = match (ink, paint) {
+        (None, Some((side, theme, limit))) if !slice.is_empty() && vrow.start < limit => {
+            let end = vrow.end.min(limit);
+            let lo = side.0.partition_point(|(r, _)| r.end <= vrow.start);
+            let hi = lo + side.0[lo..].iter().take_while(|(r, _)| r.start < end).count();
+            let segs = &side.0[lo..hi];
+            if !slice.contains('\t') {
                 if segs.is_empty() {
                     text(slice)
                 } else if !theme.has_weights_in(segs) && u32::try_from(end - vrow.start).is_ok() {
@@ -249,24 +249,85 @@ fn shape_visual_row(
                 } else {
                     text(slice).spans(theme.spans(&side.within(vrow.start..end), 0))
                 }
+            } else if segs.is_empty() {
+                text(slice.replace('\t', "  "))
+            } else if let Some(el) = tabbed_color_text(slice, vrow.start, end, segs, theme) {
+                el
+            } else {
+                let (shown, spans) = expand_tabs(slice, theme.spans(&side.within(vrow.start..end), 0));
+                if spans.is_empty() { text(shown) } else { text(shown).spans(spans) }
             }
-            _ => text(slice),
         }
-    } else {
-        let spans = match (ink, paint) {
-            (None, Some((side, theme, limit))) if vrow.start < limit => {
-                theme.spans(&side.within(vrow.start..vrow.end.min(limit)), 0)
-            }
-            _ => Vec::new(),
-        };
-        let (shown, spans) = expand_tabs(slice, spans);
-        if spans.is_empty() { text(shown) } else { text(shown).spans(spans) }
+        _ if slice.contains('\t') => text(slice.replace('\t', "  ")),
+        _ => text(slice),
     };
     let base_ink = ink.unwrap_or(p.syntax.parameter);
     row()
         .w_full().h(LINE_H).items_start()
         .children(gutter_cell(layout, vrow.mark))
         .child(row().key("c").h(LINE_H).pl(CODE_PL + layout.ch * f32::from(vrow.indent)).pr(CODE_PR).center_y().child(readable(p, content.font(CODE_FONT).color(base_ink).nowrap())))
+}
+
+/// Expands each `\t` in `slice` to two spaces and shifts `segs` (clamped to `row_start..end`)
+/// into compact 24-byte [`ColorSpan`]s, matching [`expand_tabs`]'s strictly-before-endpoint rule.
+/// Returns `None` when `segs` carries a font-weight override or the expanded length exceeds `u32`.
+fn tabbed_color_text(
+    slice: &str,
+    row_start: usize,
+    end: usize,
+    segs: &[rune_kit::syntax::Highlight],
+    theme: &rune_kit::syntax::SyntaxTheme,
+) -> Option<El> {
+    if theme.has_weights_in(segs) {
+        return None;
+    }
+    let tab_count = slice.bytes().filter(|&b| b == b'\t').count();
+    let expanded = slice.len().checked_add(tab_count).filter(|&n| u32::try_from(n).is_ok())?;
+    let mut shown = String::with_capacity(expanded);
+    let mut last = 0usize;
+    for (t, _) in slice.match_indices('\t') {
+        shown.push_str(&slice[last..t]);
+        shown.push_str("  ");
+        last = t + 1;
+    }
+    shown.push_str(&slice[last..]);
+    let bytes = slice.as_bytes();
+    let (mut cur, mut tabs_before) = (0usize, 0usize);
+    let mut shift = |at: usize| -> u32 {
+        while cur > at {
+            cur -= 1;
+            tabs_before -= usize::from(bytes[cur] == b'\t');
+        }
+        while cur < at {
+            tabs_before += usize::from(bytes[cur] == b'\t');
+            cur += 1;
+        }
+        (at + tabs_before) as u32
+    };
+    let cspans: Rc<[ColorSpan]> = if segs.iter().all(|(r, _)| r.start.max(row_start) < r.end.min(end)) {
+        segs.iter()
+            .map(|(r, kind)| {
+                let start = shift(r.start.max(row_start) - row_start);
+                let stop = shift(r.end.min(end) - row_start);
+                ColorSpan::new(start, stop, theme.paint(*kind))
+            })
+            .collect()
+    } else {
+        let mut out = Vec::with_capacity(segs.len());
+        for (r, kind) in segs {
+            let (a, b) = (r.start.max(row_start), r.end.min(end));
+            if a < b {
+                let start = shift(a - row_start);
+                let stop = shift(b - row_start);
+                out.push(ColorSpan::new(start, stop, theme.paint(*kind)));
+            }
+        }
+        if out.is_empty() {
+            return Some(text(shown));
+        }
+        Rc::from(out)
+    };
+    Some(if cspans.is_empty() { text(shown) } else { text(shown).color_spans_shared(cspans) })
 }
 
 /// `(physical_lines, visual_rows)` of `raw` as [`build_lines`] lays it out at `wrap` columns.
