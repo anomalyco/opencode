@@ -4,6 +4,7 @@ import { define, type Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Model } from "@opencode/schema/model"
 import { Effect } from "effect"
+import { PluginHooks } from "./hooks.js"
 
 import PROMPT_GPT from "./system-prompt/gpt.txt"
 import PROMPT_GPT_6_2 from "./system-prompt/gpt-6.2.txt"
@@ -119,6 +120,7 @@ function make(id: string, input: readonly Rule[] | Rule["optimize"], mode: Mode 
     effect: Effect.fn(`OptimizePlugin.${id}`)(function* (ctx) {
       const hook = (event: SessionHooks["context"]) =>
         Effect.gen(function* () {
+          if (yield* PluginHooks.ReadOnly) return
           const model = yield* resolveModel(ctx, event)
           if (!pluginRules.some((rule) => rule.optimize(model))) return
           if ((yield* ctx.agent.get({ agentID: event.agent })).data.system) return
