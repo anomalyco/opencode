@@ -503,11 +503,20 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
         // grows and clips (a panel root without `h: "full"` or `grow: 1` sizes to content, matching
         // `surfaces::file_viewer`), and its static key keeps `same_path` stable across `review_bar`
         // toggles.
+        let panel_body = col().key("panel-body").w_full().grow(1.0).min_h(0.0).clip_soft(0.0).child(body);
+        let panel_body = if ctx.plugin == super::panel_scroll::PLUGIN_ID
+            && ctx.tab.id == super::panel_scroll::PANEL_ID
+            && plugins.is_builtin_plugin(ctx.plugin)
+        {
+            super::panel_scroll::on_panel_body_mount(panel_body, ctx.mobile)
+        } else {
+            panel_body
+        };
         with_stack_key_parts(&key_parts, |k| col().key(k))
             .w_full()
             .h_full()
             .children(review_bar)
-            .child(col().key("panel-body").w_full().grow(1.0).min_h(0.0).clip_soft(0.0).child(body))
+            .child(panel_body)
     })
 }
 
@@ -638,6 +647,12 @@ pub fn closed(app: &mut App, plugin: &str, session: &str, tab: &str, tx: &mut Tx
         && let Ok(id) = tab.parse::<u64>()
     {
         app.workspace_panes.browser.closing_tabs.insert(id);
+    }
+    if plugin == super::panel_scroll::PLUGIN_ID
+        && tab == super::panel_scroll::PANEL_ID
+        && rune::Tracked::untracked(&app.plugins).is_builtin_plugin(plugin)
+    {
+        super::panel_scroll::forget_media_scroll(app);
     }
     let Some((i, _, is_instance, f)) = find_panel_fn(app, plugin, tab, "onClose") else { return };
     let data = props(app, is_instance, session, tab, false, "side", (0.0, 0.0));

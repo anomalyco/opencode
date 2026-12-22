@@ -180,6 +180,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         builder.register_slot(&ui::dnd::DRAG);
         builder.register_slot(&ui::split_pane::SPLIT_PANE);
         builder.register_slot(&services::ui::LAYOUT_SCROLL);
+        builder.register_slot(&ui::panel_scroll::MEDIA_SCROLL);
         builder.register_slot(&crate::popup::context::MESSAGE_MENU_SNAPSHOT);
         builder.register_slot(&ui::prompt_dialog::PROMPT_DIALOG);
         builder.register_slot(&ui::inspector::PLUGIN_INSPECTOR);
