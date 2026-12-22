@@ -650,7 +650,7 @@ impl PluginLifecycleVmHost for App {
             VA::CloseOverlay => self.plugins.overlay = Overlay::Closed,
             VA::CloseOverlayFor(id) => self.plugins.overlay.close_for(id),
             VA::ClearTitlebarPill(id) => ui::titlebar_pill::clear_plugin(self, id),
-            VA::ClearPluginScroll(id) => services::ui::clear_plugin_scroll(self, id),
+            VA::ClearPluginScroll(id) => { services::ui::clear_plugin_scroll(self, id); if id == ui::panel_scroll::PLUGIN_ID { ui::panel_scroll::forget_media_scroll(self); } }
             VA::ReapShaders { id, keep_vm } => services::shaders::reap_plugin(self, id, keep_vm),
             VA::ReapShadersAndSessionOwners { id, keep_vm } => { services::shaders::reap_plugin(self, id, keep_vm); services::session::owners::reap_plugin(self, id, keep_vm); }
         }

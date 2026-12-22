@@ -408,6 +408,7 @@ function render(env, props) {
         }, false) : action("media-group", I18n.T(state.group ? "grid" : "byTurn"), () => {
             state.group = !state.group;
             state.scroll = 0;
+            env.Layout.ScrollSet("media-list", 0);
             env.changed.Fire();
         }, false),
     ]);
@@ -455,7 +456,7 @@ function render(env, props) {
     });
     const above = lo > 0 ? [ui.box({ key: "media-above", w: "full", h: tops[lo] - gap })] : [];
     const below = hi < rows.length ? [ui.box({ key: "media-below", w: "full", h: total - gap - tops[hi] })] : [];
-    const listKey = `media-list-${state.turn ? state.turn.id : "session"}-${state.filter}-${state.group ? "turns" : "grid"}`;
+    const listKey = "media-list";
     return frame([summary, ui.col({
         key: listKey, w: "full", grow: 1, minH: 0, scrollY: true,
         onScroll(event) {

@@ -756,6 +756,7 @@ impl Feature<App> for RestoreFeature {
         builder.schedule(stage::REACT_SHELL, "restore.show_draft", |s, _, tx| {
             let changed = s.show_draft();
             crate::view::sync_editor_scroll(s, tx);
+            crate::plugin_host::ui::panel_scroll::sync_media_scroll(s, tx);
             changed
         }).after("narrow.poll");
         builder.schedule(stage::PERSIST_FLUSH, "restore.persist", split::poll_persist);

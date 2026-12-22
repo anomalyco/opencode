@@ -121,6 +121,7 @@ pub(crate) fn active_zoom(user_zoom: f32) -> f32 {
 /// into the device scale, so every size, border, icon and motion is the zoomed one.
 pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     s.bump_view_runs();
+    crate::plugin_host::ui::panel_scroll::note_media_scroll_commit(s);
     s.set_active_renderer(cx.renderer_kind());
     s.set_render_tier(cx.render_tier());
     rune::Tracked::untracked(&s.plugins).shared.images.borrow().sync_frame(s.view_runs());
@@ -166,6 +167,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     let narrow = measured && s.fixture_run.stage.is_none();
     if was_narrow != narrow {
         composer::note_editor_scroll_narrow_flip(s);
+        crate::plugin_host::ui::panel_scroll::note_media_scroll_narrow_flip(s);
         let reading = narrow.then(|| s.active_session_id()).flatten()
             .filter(|id| !s.timeline_fx.ends.due(id) && s.displayed_session(id) == Some(*id) && !s.settings_open())
             .and_then(|id| s.timeline_fx.ends.recall.place(id).map(|(key, y)| (id.to_owned(), key, y)));
