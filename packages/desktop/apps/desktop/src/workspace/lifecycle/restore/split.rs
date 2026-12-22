@@ -20,6 +20,9 @@ use opencode_kernel::KernelBuilder;
 use opencode_storage::FlushReason;
 use rune::{Tracked, Tx};
 
+#[cfg(target_arch = "wasm32")]
+#[path = "copies_split.rs"]
+mod copies_split;
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use self::eager as imp;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -44,7 +47,7 @@ pub(super) fn poll_persist(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let blur_flush = !is_settings && cache.prev_focused.replace(focused) && !focused && r.has_pending_draft_debounce();
     let cur_urgent = urgent_persist_ver(s);
     let urgent_changed = cache.last_urgent.get() != Some(cur_urgent);
-    if !changed && !blur_flush && !urgent_changed
+    if !changed && !blur_flush && !urgent_changed && !imp::copies_needs_poll()
         && let Some(c) = cache.clean_tick.get()
         && c.is_settings == is_settings && now.is_finite() && now < c.next_due_clock
         && c.tracked_epoch == rune::tracked::current_mutation_epoch() && c.checkout_ver == s.checkout.version()
@@ -114,7 +117,8 @@ mod eager {
     use rune::{Tracked, Tx};
     use super::RESTORE;
     use crate::App;
-    #[inline] pub(super) fn register(_builder: &mut KernelBuilder<App>) {}
+    #[inline] pub(super) fn register(_builder: &mut KernelBuilder<App>) { #[cfg(target_arch = "wasm32")] super::copies_split::install_eager(); }
+    #[inline] pub(super) fn copies_needs_poll() -> bool { false }
     #[inline] pub(super) fn note_flushed(_s: &App, _force: bool) {}
     #[inline] pub(super) fn note_unhydrated() {}
     #[inline] pub(super) fn clean_tick_next_due(s: &App, now: f64, is_settings: bool) -> Option<f64> { persist::clean_tick_next_due(s, now, is_settings) }
@@ -145,7 +149,7 @@ mod lazy {
     use crate::{App, Route, servers::runtime::same_peer_key, surfaces::split::{LoadPhase, WakeGate, arm_deadline, build_poll_waker, slot_failed_stale, wake_app}};
 
     /// Even static `WakeKey` (`b"rstr_snp"`, LSB `0`, disjoint from `cold_pack` and restore keys).
-    const RESTORE_SNAPSHOTS_WAKE_KEY: WakeKey = WakeKey::new(0x7273_7472_5f73_6e70);
+    pub(super) const RESTORE_SNAPSHOTS_WAKE_KEY: WakeKey = WakeKey::new(0x7273_7472_5f73_6e70);
     const MAX_PENDING_COPIES: usize = 64;
     const MAX_PENDING_DEPARTED: usize = 16;
     const MAX_RETRY_ATTEMPTS: u32 = 8;
@@ -185,7 +189,7 @@ mod lazy {
     }
 
     mod loader {
-        use opencode_feature_restore::{copies, persist, preview, undo};
+        use opencode_feature_restore::{copies_bridge, persist, preview};
         use opencode_kit::servers::ServerKey;
         use rune::{Tracked, Tx};
         use super::super::RESTORE;
@@ -194,7 +198,7 @@ mod lazy {
 
         fn arm_undo_impl(s: &mut App, now: f64, tx: &mut Tx) {
             let (r, win, srv) = (s.kernel.slots.untracked(&RESTORE), &Tracked::untracked(&s.window).id, s.checkout.active_untracked());
-            undo::arm_undo_settle(r, win, srv, Tracked::untracked(&s.composer), Tracked::version(&s.composer), now, tx);
+            copies_bridge::arm_undo_settle(r, win, srv, Tracked::untracked(&s.composer), Tracked::version(&s.composer), now, tx);
         }
         fn trim_impl(s: &mut App, force: bool, can_drop: Option<&dyn Fn(&ServerKey) -> bool>) { opencode_feature_restore::trim_restore(s, force, can_drop); }
         fn save_departed_impl(s: &mut App, server: &ServerKey, id: &str) {
@@ -202,12 +206,13 @@ mod lazy {
             else { let _ran = with_server_no_snap(s, server, |app| preview::save_departed_session(app, server, id)); }
         }
         fn build_module() -> RestoreSnapshotsModule {
+            copies_bridge::install_core_for::<App>();
             RestoreSnapshotsModule {
-                ask_copy: |s, srv, id| copies::ask_copy(s, srv, id), save_departed: save_departed_impl,
+                ask_copy: |s, srv, id| copies_bridge::ask_copy(s, srv, id), save_departed: save_departed_impl,
                 clean_tick_next_due: |s, now, is_settings| persist::clean_tick_next_due(s, now, is_settings),
                 poll_persist_tick_side: |s, now, tx, is_settings| persist::poll_persist_tick_side(s, now, tx, is_settings),
                 poll_preview_side: |s, now| preview::poll_preview_side(s, now), poll_places: |s, now, tx| opencode_feature_restore::poll_places(s, now, tx),
-                poll_undo: |s, now, tx| undo::poll_undo(s, now, tx), arm_undo_settle: arm_undo_impl,
+                poll_undo: |s, now, tx| copies_bridge::poll_undo(s, now, tx), arm_undo_settle: arm_undo_impl,
                 save_on_close: |s| opencode_feature_restore::save_on_close(s), save_on_quit: |s| opencode_feature_restore::save_on_quit(s),
                 stash_background_boot_previews: |s| opencode_feature_restore::stash_background_boot_previews(s),
                 clear_boot_preview: |s, srv, id| preview::clear_boot_preview(s, srv, id),
@@ -223,10 +228,10 @@ mod lazy {
     impl PendingWork {
         fn has_any(&self) -> bool { !self.copies.is_empty() || !self.departed.is_empty() || self.persist || self.preview_now || self.undo || self.places || self.stash_boot || self.trim.is_some() }
     }
-    struct RestoreSnapshotsSplit { slot: SplitSlot<RestoreSnapshotsModule>, phase: LoadPhase, schedule_poll: Option<Waker>, wake_gate: Arc<WakeGate>, stale_waker_set: bool, retry_after: Option<f64>, retry_attempt: u32, pending: PendingWork }
+    struct RestoreSnapshotsSplit { slot: SplitSlot<RestoreSnapshotsModule>, phase: LoadPhase, schedule_poll: Option<Waker>, wake_gate: Arc<WakeGate>, stale_waker_set: bool, retry_after: Option<f64>, retry_attempt: u32, pending: PendingWork, copies: super::copies_split::CopiesSlot }
     impl Default for RestoreSnapshotsSplit {
         fn default() -> Self {
-            Self { slot: slot(loader::load).with_wake_key(RESTORE_SNAPSHOTS_WAKE_KEY), phase: LoadPhase::Idle, schedule_poll: None, wake_gate: Arc::default(), stale_waker_set: false, retry_after: None, retry_attempt: 0, pending: PendingWork::default() }
+            Self { slot: slot(loader::load).with_wake_key(RESTORE_SNAPSHOTS_WAKE_KEY), phase: LoadPhase::Idle, schedule_poll: None, wake_gate: Arc::default(), stale_waker_set: false, retry_after: None, retry_attempt: 0, pending: PendingWork::default(), copies: super::copies_split::CopiesSlot::default() }
         }
     }
     #[derive(Clone, Copy)] enum Outcome { Pending, Failed, Ready { became_ready: bool } }
@@ -237,6 +242,21 @@ mod lazy {
     #[inline] fn slot_ref(s: &App) -> Option<&RestoreSnapshotsSplit> { s.kernel.slots.try_untracked(&RESTORE_SNAPSHOTS_SPLIT) }
     #[inline] fn slot_init(s: &mut App) -> &mut RestoreSnapshotsSplit { s.kernel.slots.get_or_default_mut_untracked(&RESTORE_SNAPSHOTS_SPLIT) }
     #[inline] fn ready_module(s: &App) -> Option<RestoreSnapshotsModule> { let st = slot_ref(s)?; (st.phase == LoadPhase::Initialized).then(|| st.slot.value().copied()).flatten() }
+    #[inline] pub(super) fn is_snapshots_ready(s: &App) -> bool { ready_module(s).is_some() }
+    #[inline] pub(super) fn copies_needs_poll() -> bool { super::copies_split::needs_poll() }
+    #[inline] pub(super) fn copies_state_ref(s: &App) -> Option<&super::copies_split::CopiesSlot> { slot_ref(s).map(|st| &st.copies) }
+    #[inline] pub(super) fn copies_state_mut(s: &mut App) -> Option<&mut super::copies_split::CopiesSlot> { s.kernel.slots.try_get_mut_untracked(&RESTORE_SNAPSHOTS_SPLIT).map(|st| &mut st.copies) }
+    pub(super) fn wake_host_poll() { let wake = HOST_WAKE.with(|c| c.borrow().clone()); if let Some(w) = wake { w(); } }
+    pub(super) fn clear_host_wake() { HOST_WAKE.with(|c| *c.borrow_mut() = None); }
+    pub(super) fn get_or_build_wake(s: &App) -> Waker {
+        HOST_WAKE.with(|c| c.borrow().clone()).unwrap_or_else(|| {
+            let created = build_poll_waker(s, poll_slot);
+            HOST_WAKE.with(|c| *c.borrow_mut() = Some(Arc::clone(&created)));
+            created
+        })
+    }
+    pub(super) fn replay_preview_side(s: &mut App, now: bool) { if let Some(m) = ready_module(s) { (m.poll_preview_side)(s, now); } }
+    pub(super) fn replay_save_departed(s: &mut App, server: &ServerKey, id: &str) { if let Some(m) = ready_module(s) { (m.save_departed)(s, server, id); } }
     #[inline] fn is_slot_stale(st: &RestoreSnapshotsSplit) -> bool { matches!(st.phase, LoadPhase::Failed { stale: true }) || slot_failed_stale(&st.slot) == Some(true) }
     #[inline] fn is_actively_loading(st: &RestoreSnapshotsSplit) -> bool { st.slot.is_loading() && !st.slot.is_waiting_retry() }
     #[inline] fn can_start_slot(st: &RestoreSnapshotsSplit, failed_stale: Option<bool>) -> bool { !st.slot.is_loading() && !st.slot.is_waiting_retry() && (st.slot.is_idle() || failed_stale == Some(false)) }
@@ -257,6 +277,7 @@ mod lazy {
     }
 
     fn ensure_waker(s: &mut App) {
+        opencode_feature_restore::copies_bridge::register_host(wake_host_poll);
         let (needs_poll, needs_stale) = slot_ref(s).map_or((true, true), |st| (st.schedule_poll.is_none(), !st.stale_waker_set));
         if !needs_poll && !needs_stale { return; }
         let Some(window_waker) = Tracked::untracked(&s.waker).clone() else { return };
@@ -287,7 +308,15 @@ mod lazy {
     }
 
     fn setup_waker(s: &mut App, waker: Waker) {
-        if ready_module(s).is_some() { return; }
+        super::copies_split::mark_open();
+        opencode_feature_restore::copies_bridge::register_host(wake_host_poll);
+        if ready_module(s).is_some() {
+            if !super::copies_split::is_ready() {
+                let schedule = build_poll_waker(s, poll_slot);
+                HOST_WAKE.with(|c| *c.borrow_mut() = Some(schedule));
+            }
+            return;
+        }
         rune::split::set_stale_build_waker(waker);
         let schedule = build_poll_waker(s, poll_slot);
         HOST_WAKE.with(|c| *c.borrow_mut() = Some(Arc::clone(&schedule)));
@@ -368,7 +397,7 @@ mod lazy {
     }
 
     fn poll_slot(s: &mut App, tx: &mut Tx) -> bool {
-        if ready_module(s).is_some() { return false; }
+        if ready_module(s).is_some() { return super::copies_split::poll_if_needed(s, tx); }
         let now = tx.clock();
         let Some((needs_step, needs_waker)) = slot_ref(s).map(|st| {
             let failed_stale = slot_failed_stale(&st.slot);
@@ -385,14 +414,14 @@ mod lazy {
             Outcome::Ready { became_ready } => {
                 if became_ready {
                     sync_wake(s, tx, None, tx.clock());
-                    HOST_WAKE.with(|c| *c.borrow_mut() = None);
                     LAST_EMPTY_UNDO.with(|c| *c.borrow_mut() = None);
                     PLACES_GATE.set(None);
                     UNLOADED_PERSIST.set(EMPTY_PERSIST);
                     if let Some(cache) = s.kernel.slots.try_untracked(&SIDE_PERSIST) { cache.clean_tick.set(None); }
                 }
                 let Some(module) = module else { return false };
-                let changed = replay_pending(s, module, pending, tx);
+                let mut changed = replay_pending(s, module, pending, tx);
+                changed |= super::copies_split::poll_if_needed(s, tx);
                 if changed { wake_app(s); }
                 changed
             }
@@ -469,7 +498,10 @@ mod lazy {
     }
 
     pub(super) fn clean_tick_next_due(s: &App, now: f64, is_settings: bool) -> Option<f64> {
-        if let Some(m) = ready_module(s) { return (m.clean_tick_next_due)(s, now, is_settings); }
+        if let Some(m) = ready_module(s) {
+            if super::copies_split::needs_poll() { return None; }
+            return (m.clean_tick_next_due)(s, now, is_settings);
+        }
         if !now.is_finite() { return None; }
         let r = s.kernel.slots.untracked(&RESTORE);
         if persist::has_pending_restore_blobs(r) || <App as persist::RestoreSideHost>::has_aborted_side_writes(s) { return None; }
@@ -540,19 +572,31 @@ mod lazy {
     }
 
     pub(super) fn save_on_close(s: &mut App) {
-        if let Some(m) = ready_module(s) { (m.save_on_close)(s); return; }
-        persist::save_on_close_with(s, |_| {});
+        let ready = super::copies_split::is_ready();
+        if !ready { super::copies_split::on_close(s); }
+        match ready_module(s) { Some(m) => (m.save_on_close)(s), None => persist::save_on_close_with(s, |_| {}) }
+        if ready { super::copies_split::on_close(s); }
     }
     pub(super) fn save_on_quit(s: &mut App) {
-        if let Some(m) = ready_module(s) { (m.save_on_quit)(s); return; }
-        persist::save_on_quit_with(s, |_| {});
+        let ready = super::copies_split::is_ready();
+        if !ready { super::copies_split::on_close(s); }
+        match ready_module(s) { Some(m) => (m.save_on_quit)(s), None => persist::save_on_quit_with(s, |_| {}) }
+        if ready { super::copies_split::on_close(s); }
     }
     pub(super) fn arm_undo_settle(s: &mut App, now: f64, tx: &mut Tx) {
-        if let Some(m) = ready_module(s) { (m.arm_undo_settle)(s, now, tx); return; }
+        if let Some(m) = ready_module(s) {
+            (m.arm_undo_settle)(s, now, tx);
+            if super::copies_split::has_request() { let _polled = super::copies_split::poll_if_needed(s, tx); }
+            return;
+        }
         if needs_undo_load(s) { let _polled = request_load(s, now, None, |p| p.undo = true); }
     }
     pub(super) fn poll_undo(s: &mut App, now: f64, tx: &mut Tx) {
-        if let Some(m) = ready_module(s) { (m.poll_undo)(s, now, tx); return; }
+        if let Some(m) = ready_module(s) {
+            (m.poll_undo)(s, now, tx);
+            let _polled = super::copies_split::poll_if_needed(s, tx);
+            return;
+        }
         if needs_undo_load(s) { let _polled = request_load(s, now, Some(tx), |p| p.undo = true); }
     }
     pub(super) fn poll_places(s: &mut App, now: f64, tx: &mut Tx) -> bool {
@@ -587,7 +631,11 @@ mod lazy {
         }
     }
     pub(super) fn poll_persist_tick_side(s: &mut App, now: f64, tx: &mut Tx, is_settings: bool) -> bool {
-        if let Some(m) = ready_module(s) { return (m.poll_persist_tick_side)(s, now, tx, is_settings); }
+        if let Some(m) = ready_module(s) {
+            let mut changed = (m.poll_persist_tick_side)(s, now, tx, is_settings);
+            changed |= super::copies_split::poll_if_needed(s, tx);
+            return changed;
+        }
         if !is_settings {
             let (busy, resizing) = (<App as RestoreHost>::persist_frame_busy(s), <App as RestoreHost>::side_resizing(s));
             persist::poll_restore_debounced(s, now, tx);
