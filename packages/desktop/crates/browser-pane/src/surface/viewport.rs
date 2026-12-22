@@ -10,7 +10,7 @@
 //! `(rect, scale, view_zoom)` to hold steady for [`SETTLE_DELAY`].
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -90,8 +90,8 @@ struct HostViewportState {
 }
 
 thread_local! {
-    static SURFACE_VIEWPORTS: RefCell<VecDeque<(usize, HostViewportState)>> =
-        const { RefCell::new(VecDeque::new()) };
+    static SURFACE_VIEWPORTS: RefCell<Vec<(usize, HostViewportState)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 fn with_host_viewport<R>(host_key: usize, f: impl FnOnce(Option<&HostViewportState>) -> R) -> R {
@@ -106,9 +106,9 @@ fn with_host_viewport_mut<R>(host_key: usize, f: impl FnOnce(&mut HostViewportSt
             return f(&mut entries[pos].1);
         }
         if entries.len() >= MAX_VIEWPORT_HOSTS {
-            entries.pop_front();
+            entries.remove(0);
         }
-        entries.push_back((host_key, HostViewportState::default()));
+        entries.push((host_key, HostViewportState::default()));
         let last = entries.len() - 1;
         f(&mut entries[last].1)
     })

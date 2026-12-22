@@ -7,7 +7,7 @@
 //!
 //! Everything goes to the connection the frame came on, never to a later engine's.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError};
@@ -261,12 +261,12 @@ const MAX_PENDING_OPS: usize = 32;
 /// Each removed buffer leaves the lock inside its `Vec` and is dropped by the caller after.
 pub(crate) struct SharedPools {
     pools: Mutex<Pools>,
-    pending: Mutex<VecDeque<(u64, PoolOp)>>,
+    pending: Mutex<Vec<(u64, PoolOp)>>,
 }
 
 impl SharedPools {
     pub(crate) fn new(pools: Pools) -> Self {
-        Self { pools: Mutex::new(pools), pending: Mutex::new(VecDeque::new()) }
+        Self { pools: Mutex::new(pools), pending: Mutex::new(Vec::new()) }
     }
 
     /// The UI thread: drops `tab_id`'s buffers (keeping the `forget` tombstone), or queues the op
@@ -313,7 +313,7 @@ impl SharedPools {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         pending.retain(|(id, _)| *id != tab_id);
         if pending.len() < MAX_PENDING_OPS {
-            pending.push_back((tab_id, op));
+            pending.push((tab_id, op));
             drop(pending);
             // Double-check once the op is queued: if the rx thread left `settle` between our
             // `try_lock` failing and this push, nothing later would wake the op. Taking the lock

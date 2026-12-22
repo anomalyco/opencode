@@ -12,7 +12,6 @@
 //! - drop idle buffers outside the pool mutex on resize, reset, tab hide/close, or disconnect,
 //!   and immediately discard late recycled frames after drop via a `Weak` pool reference.
 
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
@@ -313,7 +312,7 @@ pub(super) struct DeltaEntry {
 pub(super) struct DoubleBgra {
     baseline: Vec<u8>,
     baseline_seq: u64,
-    history: VecDeque<DeltaEntry>,
+    history: Vec<DeltaEntry>,
     pool: BgraPool,
 }
 
@@ -325,12 +324,12 @@ impl DoubleBgra {
         self.pool.clear();
     }
 
-    /// Drains idle recycled BGRA buffers and any retained delta-history ring into caller-owned
+    /// Drains idle recycled BGRA buffers and any retained delta history into caller-owned
     /// vectors for off-lock deallocation while keeping `baseline` intact for the next frame.
     pub(super) fn try_trim_idle(
         &mut self,
         bufs: &mut Vec<Vec<u8>>,
-        histories: &mut Vec<VecDeque<DeltaEntry>>,
+        histories: &mut Vec<Vec<DeltaEntry>>,
     ) {
         self.pool.try_drain_idle(bufs);
         if self.history.capacity() > 0 {
@@ -379,9 +378,9 @@ impl DoubleBgra {
             return false;
         }
         if self.history.len() >= MAX_DELTA_HISTORY {
-            self.history.pop_front();
+            self.history.remove(0);
         }
-        self.history.push_back(DeltaEntry {
+        self.history.push(DeltaEntry {
             prev_seq: self.baseline_seq,
             seq,
             rects: rects.to_vec(),

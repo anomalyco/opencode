@@ -39,7 +39,7 @@ thread_local! {
 
 #[inline]
 fn hover_host_key(host: &BrowserHost) -> usize {
-    std::ptr::from_ref(host) as usize
+    std::ptr::from_ref(host).addr()
 }
 
 #[inline]
