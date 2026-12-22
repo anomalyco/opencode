@@ -15,6 +15,7 @@ import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { Model } from "./model.js"
 import { AISDKNative } from "./aisdk-native.js"
 import { Provider } from "./provider.js"
+import { ProviderPackages } from "./provider-packages.js"
 import { Variant } from "./variant.js"
 import { KV } from "./kv.js"
 import { bundled } from "./models-dev/bundled.js"
@@ -294,13 +295,28 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
       return model && target ? [{ model, route: target }] : []
     })
     if (sources.length === 0) return []
-    // v2 lists APIs per model, so the provider defaults are what most of its models use. A model that
-    // builds its own URL would inherit a provider baseURL, so then every model carries its own instead.
-    const packaged = sources.filter((source) => source.route.package !== undefined)
-    const packageName = mostCommon(packaged.map((source) => source.route.package))
+    // v2 lists APIs per model, so the provider defaults come from its chat models when it has any
+    // (falling back to all packaged models otherwise), and its baseURL is paired with that package.
+    // A model that builds its own URL would inherit a provider baseURL, so then every model carries its own instead.
+    const packaged = sources.filter(
+      (source): source is typeof source & { readonly route: { readonly package: string } } =>
+        source.route.package !== undefined,
+    )
+    const allHaveURL = packaged.every((source) => source.route.baseURL !== undefined)
+    const chat = packaged.filter((source) => source.model.type === "chat")
+    const candidates = chat.length > 0 ? chat : packaged
+    const packageName = mostCommon(
+      candidates.map((source) => source.route.package),
+      (a, b) => comparePackage(providerID, allHaveURL, a, b),
+    )
     if (!packageName) return []
-    const urls = packaged.map((source) => source.route.baseURL)
-    const baseURL = urls.every((url) => url !== undefined) ? mostCommon(urls) : undefined
+    const baseURL = allHaveURL
+      ? mostCommon(
+          candidates.flatMap((source) =>
+            source.route.package === packageName && source.route.baseURL !== undefined ? [source.route.baseURL] : [],
+          ),
+        )
+      : undefined
     const info = {
       id: providerID,
       name: item.name,
@@ -510,11 +526,27 @@ function loadable(opencodeai: string | undefined, unknown: Set<string>) {
   return undefined
 }
 
-function mostCommon<T>(values: readonly T[]) {
-  const counts = new Map<T, number>()
+function comparePackage(providerID: string, allHaveURL: boolean, a: string, b: string) {
+  // When no shared provider baseURL will be set, prefer packages that build their own URL over ones that require one.
+  if (!allHaveURL) {
+    const urlDiff = Number(BUILDS_OWN_URL.has(b)) - Number(BUILDS_OWN_URL.has(a))
+    if (urlDiff !== 0) return urlDiff
+  }
+  const ownDiff =
+    Number(ProviderPackages.get(b)?.provider === providerID) - Number(ProviderPackages.get(a)?.provider === providerID)
+  if (ownDiff !== 0) return ownDiff
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+function mostCommon(
+  values: readonly string[],
+  compare: (a: string, b: string) => number = (a, b) => (a < b ? -1 : a > b ? 1 : 0),
+) {
+  const counts = new Map<string, number>()
   for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1)
-  return [...counts].reduce<[T, number] | undefined>(
-    (best, entry) => (!best || entry[1] > best[1] ? entry : best),
+  return [...counts].reduce<[string, number] | undefined>(
+    (best, entry) =>
+      !best || entry[1] > best[1] || (entry[1] === best[1] && compare(entry[0], best[0]) < 0) ? entry : best,
     undefined,
   )?.[0]
 }

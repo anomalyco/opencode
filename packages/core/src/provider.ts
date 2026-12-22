@@ -4,7 +4,16 @@ import { Context, Effect, Layer, Option, Schema, Stream, Struct } from "effect"
 import { Provider } from "@opencode/schema/provider"
 import { Model } from "@opencode/schema/model"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { HttpTimeout, type LanguageModel } from "@opencode/ai/effect"
+import {
+  HttpTimeout,
+  type DecisionModel,
+  type EmbeddingModel,
+  type ImageModel,
+  type LanguageModel,
+  type SpeechModel,
+  type TranscriptionModel,
+  type VideoModel,
+} from "@opencode/ai/effect"
 import { Npm } from "@opencode/util/npm"
 import type { DeepMutable } from "./schema.js"
 import { importModule, resolveModule } from "@opencode/util/runtime-import"
@@ -35,7 +44,10 @@ export const builtinPackages: ReadonlySet<string> = ProviderPackages.all
 
 /** What a provider package path exports: `model(modelID, settings)`. */
 export interface Package {
-  readonly model: (modelID: string, settings: Readonly<Record<string, unknown>>) => LanguageModel
+  readonly model: (
+    modelID: string,
+    settings: Readonly<Record<string, unknown>>,
+  ) => LanguageModel | ImageModel | VideoModel | DecisionModel | EmbeddingModel | TranscriptionModel | SpeechModel
 }
 
 export const loadPackage = Effect.fn("Provider.loadPackage")(function* (input: string, npm?: Npm.Interface) {
