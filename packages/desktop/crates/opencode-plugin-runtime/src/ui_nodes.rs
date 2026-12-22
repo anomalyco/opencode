@@ -719,13 +719,14 @@ fn insert_bounded<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, cap: usiz
 /// The ring's track and arc icons (`None` for an empty arc), sharing one cached track slot per
 /// `(view, stroke)` and bounded ephemeral arc entries regenerated transparently if evicted.
 pub fn ring_icons(view: f32, stroke: f32, percent: u32) -> (Option<OwnedIcon>, Option<OwnedIcon>) {
+    type TrackEntry = ((u32, u32), DynamicIconId);
     thread_local! {
-        static TRACKS: RefCell<Vec<((u32, u32), DynamicIconId)>> = const { RefCell::new(Vec::new()) };
+        static TRACKS: RefCell<[Option<TrackEntry>; 16]> = const { RefCell::new([const { None }; 16]) };
         static ARCS: RefCell<HashMap<(u32, u32, u32), Option<DynamicIconId>>> = RefCell::default();
     }
     let tk = (view.to_bits(), stroke.to_bits());
     let ak = (tk.0, tk.1, percent);
-    let hit_track = TRACKS.with_borrow(|t| t.iter().find_map(|&(k, id)| (k == tk).then_some(id))).and_then(icons::icon);
+    let hit_track = TRACKS.with_borrow(|t| t.iter().flatten().find_map(|&(k, id)| (k == tk).then_some(id))).and_then(icons::icon);
     let hit_arc = ARCS.with_borrow(|a| a.get(&ak).copied()).and_then(|aid| aid.map_or(Some(None), |id| icons::icon(id).map(Some)));
     if let (Some(track), Some(arc)) = (hit_track.as_ref(), hit_arc.as_ref()) {
         return (Some(track.clone()), arc.clone());
@@ -737,14 +738,16 @@ pub fn ring_icons(view: f32, stroke: f32, percent: u32) -> (Option<OwnedIcon>, O
         let svg = circle.get_or_insert_with(circle_svg);
         let (tid, ic) = icons::register_ephemeral(&format!("ring-track-{view}-{stroke}"), view, svg.as_str())?;
         TRACKS.with_borrow_mut(|t| {
-            if let Some((_, slot)) = t.iter_mut().find(|(k, _)| *k == tk) {
+            if let Some((_, slot)) = t.iter_mut().flatten().find(|entry| entry.0 == tk) {
                 *slot = tid;
                 return;
             }
-            if t.len() >= 16 {
-                t.clear();
+            if let Some(empty) = t.iter_mut().find(|slot| slot.is_none()) {
+                *empty = Some((tk, tid));
+                return;
             }
-            t.push((tk, tid));
+            t.fill(None);
+            t[0] = Some((tk, tid));
         });
         Some(ic)
     });
