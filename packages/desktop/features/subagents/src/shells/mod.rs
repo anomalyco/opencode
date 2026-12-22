@@ -8,6 +8,7 @@
 mod bytes;
 mod capsule;
 pub use capsule::PollChange;
+mod core_ops;
 mod ownership;
 pub use ownership::job_running;
 pub(crate) use ownership::retire;
@@ -267,9 +268,9 @@ pub fn running_for<'a>(host: &'a dyn SubagentsHost, id: &str) -> Vec<&'a Shell> 
 /// What runs in the open session's background now, as the machine sees it.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn work(host: &dyn SubagentsHost) -> Work {
-    work_impl(host)
+    work_core(host)
 }
-fn work_impl(host: &dyn SubagentsHost) -> Work {
+fn work_core(host: &dyn SubagentsHost) -> Work {
     if !host.active_route_matches_server() { return Work::default(); }
     let Some(id) = host.active_session_id() else { return Work::default() };
     Work {
@@ -286,7 +287,7 @@ pub fn dispatch(host: &mut dyn SubagentsHost, event: Event) {
     dispatch_impl(host, event);
 }
 fn dispatch_impl(host: &mut dyn SubagentsHost, event: Event) {
-    let work = work_impl(host);
+    let work = core_ops::work(host);
     dispatch_with_work(host, event, work);
 }
 
@@ -388,7 +389,7 @@ pub fn apply_reply(host: &mut dyn SubagentsHost, reply: SubagentReply) {
 fn apply_reply_non_jobs(host: &mut dyn SubagentsHost, reply: SubagentReply) {
     let now = host.now_ms();
     match reply {
-        SubagentReply::Listed { scope, directory, shells } => replace(host, &scope, &directory, shells),
+        SubagentReply::Listed { scope, directory, shells } => core_ops::replace(host, &scope, &directory, shells),
         SubagentReply::PanelOutput { scope, panel_attempt, id, attempt, page } => {
             let matches = host.same_server_scope(&scope, host.server_scope())
                 && host.shells().activity.panel_attempt == panel_attempt
@@ -439,7 +440,7 @@ pub fn sync_capsule(host: &dyn SubagentsHost, active_session: Option<&str>) -> b
     sync_capsule_impl(host, active_session)
 }
 fn sync_capsule_impl(host: &dyn SubagentsHost, active_session: Option<&str>) -> bool {
-    let active = active_session.map(|id| (id, crate::counts(host, id)));
+    let active = active_session.map(|id| (id, core_ops::counts(host, id)));
     host.shells().capsule_track.borrow_mut().sync(host.server_scope(), active)
 }
 
@@ -459,7 +460,7 @@ fn work_stamp_parts(host: &dyn SubagentsHost) -> Option<WorkStampVersions> {
             let has_bg = cached.unwrap_or_else(|| {
                 sh.has_running_work()
                     || sh.running_scoped().any(|(s, r)| r.session == id && host.same_server_scope(s, scope))
-                    || jobs::owned_by(host, id).next().is_some()
+                    || core_ops::has_owned_job(host, id)
             });
             if has_bg { Some(host.transcript_tools_version(id)?) } else { None }
         }
@@ -535,7 +536,7 @@ fn poll_impl(host: &mut dyn SubagentsHost, tx: &mut Tx) -> PollChange {
     }
     let mut work_v = work_stamp_parts(host);
     if !stamp_matches(host, |s| &s.work_stamp, work_v) {
-        let current_work = work_impl(host);
+        let current_work = core_ops::work(host);
         let scope = host.server_scope().to_owned();
         let scope_changed = host.shells().activity.is_open()
             && !host.same_server_scope(&host.shells().activity.panel_scope, &scope);
@@ -548,7 +549,7 @@ fn poll_impl(host: &mut dyn SubagentsHost, tx: &mut Tx) -> PollChange {
         }
         store_stamp(host, |s| &s.work_stamp, work_v);
     }
-    let follow_v = follow_stamp_parts(host);
+    let follow_v = core_ops::follow_stamp_parts(host);
     if !stamp_matches(host, |s| &s.follow_stamp, follow_v) {
         let shown = followed(host);
         let scope = host.server_scope().to_owned();
@@ -568,7 +569,7 @@ fn poll_impl(host: &mut dyn SubagentsHost, tx: &mut Tx) -> PollChange {
             let mut synced = host.shells().follow_synced.borrow_mut();
             if synced.is_some() { *synced = None; }
         }
-        let follow_v = follow_stamp_parts(host);
+        let follow_v = core_ops::follow_stamp_parts(host);
         store_stamp(host, |s| &s.follow_stamp, follow_v);
     }
     // Settle the capsule's counts after the work and the panel moved: treat a list that
@@ -615,7 +616,7 @@ fn followed(host: &dyn SubagentsHost) -> Vec<(String, String, bool)> {
             Part::Tool(tool) => {
                 let call = session_view::tools::Call::from_payload(&tool.id, &tool.name, &tool.status, &tool.payload);
                 let note = matches!(t.messages[mi], Message::Note { .. });
-                let (shell, live) = session_view::tools::shell_follow(&call, |sh| ownership::activity(host, id, &call, sh, note).live())?;
+                let (shell, live) = session_view::tools::shell_follow(&call, |sh| core_ops::shell_activity_live(host, id, &call, sh, note))?;
                 host.is_shell_console_open(&call).then(|| (shell.to_owned(), directory.to_owned(), live))
             }
             _ => None,
@@ -722,7 +723,10 @@ fn run(host: &mut dyn SubagentsHost, effect: Effect) {
                     directory: host.shells().running_scoped().find(|&(s, r)| r.id == key && host.same_server_scope(s, &scope)).map(|(_, r)| r.directory.clone()).unwrap_or_default(),
                     id: key,
                 },
-                Kind::Subagent => subagent_stop_target(host, key),
+                Kind::Subagent => {
+                    let Some(target) = core_ops::subagent_stop_target(host, key) else { return };
+                    target
+                }
                 Kind::Script | Kind::Image | Kind::Video => StopTarget::Job { job: key },
             };
             send_request(host, SubagentRequest::Stop { scope, attempt, target });

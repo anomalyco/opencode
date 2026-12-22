@@ -11,7 +11,8 @@ use opencode_kit::model::Part;
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
 use session_view::palette::Pal;
-use super::{FollowStampVersions, PollChange, Shell, Shells, SubagentReply, assistant_step, follow_stamp_parts, replace, replace_scoped_vecs, tail_impl, wire};
+pub use super::core_ops::wasm::{CoreSubagentsOps, install_core_for, is_core_installed};
+use super::{FollowStampVersions, PollChange, Shell, Shells, SubagentReply, assistant_step, core_ops, follow_stamp_parts, replace, replace_scoped_vecs, tail_impl, wire};
 use crate::{SubagentsHost, activity::{Event, Kind, Work}, jobs::{Media, Script}};
 
 const MAX_PENDING_LISTS: usize = 32;
@@ -145,9 +146,15 @@ pub fn replay_ui(h: &mut dyn SubagentsHost, tx: &mut Tx, ui: PendingUi) {
     let Some(k) = HOOKS.get() else { return };
     match ui { PendingUi::OpenList { .. } => (k.set_open)(h, true), PendingUi::OpenScript { script, .. } => (k.view_open_script)(h, script, tx), PendingUi::SelectShell { shell, .. } => (k.dispatch)(h, Event::Selected(shell)), PendingUi::ScriptSelected { script, code, now, .. } => (k.dispatch)(h, Event::ScriptSelected { script, code, now }) }
 }
-/// Installs the live `ShellsHooks` table (idempotent) for host `H`.
+/// Type-erased [`list_if_ready`] routing through [`CoreSubagentsOps`] without unsizing `SubagentsHost`.
+pub fn list_if_ready_host(h: &mut dyn Any, dir: &str) { if let Some(host) = core_ops::as_host_mut(h) { list_if_ready(host, dir); } }
+/// Type-erased [`apply_shell_reply`] routing through [`CoreSubagentsOps`] without unsizing `SubagentsHost`.
+pub fn apply_shell_reply_host(h: &mut dyn Any, reply: SubagentReply) { core_ops::apply_reply(h, reply); }
+/// Type-erased [`replay_ui`] routing through [`CoreSubagentsOps`] without unsizing `SubagentsHost`.
+pub fn replay_ui_host(h: &mut dyn Any, tx: &mut Tx, ui: PendingUi) { if let Some(host) = core_ops::as_host_mut(h) { replay_ui(host, tx, ui); } }
+/// Installs the live `ShellsHooks` table (idempotent) for host `H` (call [`install_core_for`] first).
 #[inline(never)]
-pub fn install_for<H: SubagentsHost + 'static>() {
+pub fn install_for<H: 'static>() {
     if HOOKS.get().is_none() { HOOKS.set(Some(cold::build::<H>())); }
     LOAD_REQ.set(false); RETRY_REQ.set(false); NEEDS_DRIVER_RESET.set(false); FRESH_PENDING_UI.set(false);
     PENDING.with(|c| c.borrow_mut().follow_check = None);
@@ -256,24 +263,16 @@ pub mod view {
 }
 
 mod cold {
-    use std::any::Any;
-    use rune::El;
-    use session_view::palette::Pal;
-    use super::super::{Shell, Shells, apply_reply_non_jobs, dispatch_impl, list_impl, poll_impl, set_open_impl, sync_capsule_impl, tail_impl, view_impl, work_impl};
-    use super::{Kind, Media, Script, ShellsHooks, SubagentsHost};
-    fn row_of<H: SubagentsHost + 'static>(h: &dyn Any, p: &Pal, sh: &Shell, w: f32) -> El { h.downcast_ref::<H>().map_or_else(rune::el, |s| view_impl::row_of(s, p, sh, w)) }
-    fn script_row<H: SubagentsHost + 'static>(h: &dyn Any, p: &Pal, sc: &Script, w: f32) -> El { h.downcast_ref::<H>().map_or_else(rune::el, |s| view_impl::script_row(s, p, sc, w)) }
-    fn media_row<H: SubagentsHost + 'static>(h: &dyn Any, p: &Pal, m: &Media, w: f32) -> El { h.downcast_ref::<H>().map_or_else(rune::el, |s| view_impl::media_row(s, p, m, w)) }
-    fn end<H: SubagentsHost + 'static>(h: &dyn Any, p: &Pal, k: &str, kind: Kind, ms: Option<i64>, w: f32) -> El { h.downcast_ref::<H>().map_or_else(rune::el, |s| view_impl::end(s, p, k, kind, ms, w)) }
-    fn panel<H: SubagentsHost + 'static>(h: &dyn Any, p: &Pal, id: &str) -> Option<El> { h.downcast_ref::<H>().and_then(|s| view_impl::panel(s, p, id)) }
-    pub(super) fn build<H: SubagentsHost + 'static>() -> ShellsHooks {
+    use super::super::{Shells, apply_reply_non_jobs, core_ops, dispatch_impl, list_impl, poll_impl, set_open_impl, sync_capsule_impl, tail_impl, view_impl};
+    use super::ShellsHooks;
+    pub(super) fn build<H: 'static>() -> ShellsHooks {
         ShellsHooks {
-            capsule_seen: Shells::capsule_seen_impl, timers_quiet: Shells::timers_quiet_impl, work: work_impl, dispatch: dispatch_impl,
+            capsule_seen: Shells::capsule_seen_impl, timers_quiet: Shells::timers_quiet_impl, work: core_ops::work, dispatch: dispatch_impl,
             set_open: set_open_impl, list: list_impl, apply_reply: apply_reply_non_jobs, sync_capsule: sync_capsule_impl,
             poll: poll_impl, tail_start: tail_impl::start, tail_resume: tail_impl::resume, tail_step: tail_impl::step,
-            view_row_of: row_of::<H>, view_script_row: script_row::<H>, view_media_row: media_row::<H>, view_media_detail: view_impl::media_detail,
+            view_row_of: view_impl::row_of_any::<H>, view_script_row: view_impl::script_row_any::<H>, view_media_row: view_impl::media_row_any::<H>, view_media_detail: view_impl::media_detail,
             view_stop_on_delete: view_impl::stop_on_delete, view_badge_w: view_impl::badge_w, view_panel_end_w: view_impl::panel_end_w,
-            view_max_time_w: |clock, starts| view_impl::max_time_w(clock, starts), view_end: end::<H>, view_panel: panel::<H>,
+            view_max_time_w: |clock, starts| view_impl::max_time_w(clock, starts), view_end: view_impl::end_any::<H>, view_panel: view_impl::panel_any::<H>,
             view_open_script: view_impl::open_script, view_one_line: view_impl::one_line,
         }
     }
