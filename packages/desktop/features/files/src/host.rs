@@ -3,7 +3,7 @@
 use opencode_code_view::KeyMatch;
 use opencode_kit::client::Server;
 use opencode_kit::wire_error::WireError;
-use opencode_ui::keymap::Bind;
+use opencode_ui::keymap::{Bind, is_bare_escape};
 use opencode_ui::popup::Menu;
 use rune::{DragItem, El, KeyEvent, PopupAnchor, Tx};
 use rune_kit::diff::FileStatus;
@@ -18,11 +18,11 @@ pub struct FilesKeyMatch;
 
 impl KeyMatch for FilesKeyMatch {
     fn is_find(&self, ev: &KeyEvent, tx: &Tx) -> bool {
-        Bind::Find.matches_tx(ev, tx)
+        !is_bare_escape(ev, tx) && Bind::Find.matches_tx(ev, tx)
     }
 
     fn is_copy_selection(&self, ev: &KeyEvent, tx: &Tx) -> bool {
-        Bind::CopySelection.matches_tx(ev, tx)
+        !is_bare_escape(ev, tx) && Bind::CopySelection.matches_tx(ev, tx)
     }
 }
 
@@ -68,6 +68,7 @@ pub enum FilesJob {
     /// Checks whether workspace path `target` exists inside `directory` by listing its parent folder.
     CheckCodePath {
         session_id: String,
+        server_base: String,
         doc_path: String,
         code: String,
         directory: String,
@@ -76,6 +77,7 @@ pub enum FilesJob {
     /// Resolves a clicked relative inline-code path against `/api/fs/find` in `directory`.
     ResolveCodeLink {
         session_id: String,
+        server_base: String,
         directory: String,
         path: String,
         code: String,
@@ -87,6 +89,7 @@ pub enum FilesJob {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolvedCodeLink {
     File(String),
+    Directory(String),
     Picker(String),
 }
 
@@ -95,12 +98,16 @@ pub enum ResolvedCodeLink {
 pub enum FilesReply {
     CodePathChecked {
         session_id: String,
+        server_base: String,
+        directory: String,
         doc_path: String,
         code: String,
         exists: bool,
     },
     CodeLinkResolved {
         session_id: String,
+        server_base: String,
+        directory: String,
         code: String,
         lines: Option<(u32, u32)>,
         target: Option<ResolvedCodeLink>,
@@ -128,6 +135,18 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
 
     /// Working directory of session `sid`, if loaded.
     fn session_directory(&self, sid: &str) -> Option<&str>;
+    /// Active session ID only when the routed session belongs to the currently checked-out server
+    /// (outside live mode, equivalent to [`opencode_kernel::AppEnv::active_session_id`]).
+    fn checked_out_active_session_id(&self) -> Option<&str> {
+        self.active_session_id()
+    }
+    /// Live `(server_base, directory)` for session `sid`, checking the checked-out server first
+    /// and then unambiguous parked server halves (`None` when absent, empty, or ambiguous).
+    fn session_live_dir_key(&self, sid: &str) -> Option<(String, String)> {
+        let base = self.live_server()?.base.clone();
+        let dir = self.session_directory(sid).filter(|d| !d.is_empty())?;
+        Some((base, dir.to_owned()))
+    }
     /// Pinned physical local working directory of session `sid` (resolved once on first encounter
     /// for local servers so symlinked/junction-aliased workspaces work without re-resolving
     /// aliases later). On remote servers, returns the remote directory unchanged.
@@ -178,6 +197,12 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         tx: &mut Tx,
     ) {
         let _ = (id, name, directory, src, image, tx);
+    }
+
+    /// This window's math client, held while a rendered Markdown preview contains math so
+    /// background rasterizations are not discarded while every other window rests.
+    fn math_client(&self) -> Option<&rune_kit::math::Client> {
+        None
     }
 
     /// The open file diagram's scoped id. Reply diagrams have no file id.
@@ -234,10 +259,17 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         harness_log::open_url(tx, url);
     }
     /// Routes a web or app-scheme link clicked in chat or a rendered file through browser URL
-    /// policy and `Settings > Browser` (`Open links in`).
+    /// policy.
     fn route_web_link(&mut self, sid: Option<&str>, url: &str, from_file: bool, tx: &mut Tx) {
         let _ = (sid, from_file);
         self.open_external(url, tx);
+    }
+
+    /// Opens the link menu for web link `url` right-clicked in a rendered file; false, with no
+    /// menu, when the host has none for it.
+    fn web_link_menu(&mut self, url: &str, press: rune::PointerPress, tx: &mut Tx) -> bool {
+        let _ = (url, press, tx);
+        false
     }
 
     /// Whether opening files in external local apps is available on this host.
@@ -328,6 +360,18 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     /// (wide Files tab with its sidebar open or `file:open` launcher, or narrow Files tree view).
     fn files_tree_shown_session(&self) -> Option<String> {
         None
+    }
+    /// Returns whether `sid`'s workspace file tree is currently visible on screen (built-in Files
+    /// panel or any visible third-party plugin `ui.fileTree`).
+    fn files_tree_shown_for(&self, sid: &str) -> bool {
+        self.files_tree_shown_session().as_deref() == Some(sid)
+    }
+    /// Appends every distinct session ID whose workspace file tree is currently visible on screen
+    /// (built-in Files panel and any visible third-party plugin `ui.fileTree`).
+    fn files_tree_shown_sessions(&self, out: &mut Vec<String>) {
+        if let Some(sid) = self.files_tree_shown_session() {
+            out.push(sid);
+        }
     }
     /// Returns `(opened_tab_ids, active_tab_id)` of concrete `file:` tabs (excluding `file:open`)
     /// in session `sid`'s side panel strip, for the narrow Files view.
@@ -467,11 +511,6 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     }
     /// A clicked absolute HTML link. Fall back to Files if no isolated pane is available.
     fn try_open_outside_html(&mut self, _sid: &str, _path: &str, _tx: &mut Tx) -> bool {
-        false
-    }
-    /// Opens `href` as an isolated `artifact://` preview tab if it targets an artifact on the active server.
-    fn try_open_artifact_link(&mut self, sid: &str, href: &str) -> bool {
-        let _ = (sid, href);
         false
     }
 

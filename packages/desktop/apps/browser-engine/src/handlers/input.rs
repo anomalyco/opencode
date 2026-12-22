@@ -64,8 +64,8 @@ pub fn wheel_delta(dx: f32, dy: f32) -> (f32, f32) {
     (units(dx, SPI_GETWHEELSCROLLCHARS), units(dy, SPI_GETWHEELSCROLLLINES))
 }
 
-/// The key's `native_key_code`: a macOS virtual key code, or on Windows the `WM_KEYDOWN`
-/// `lParam` with the key's scan code, which gives the page its `KeyboardEvent.code`.
+/// The key's `native_key_code`: a macOS virtual key code, which gives the page its
+/// `KeyboardEvent.code`.
 #[cfg(target_os = "macos")]
 pub fn native_key_code(_vk: i32, mac: i32) -> i32 {
     mac
@@ -92,9 +92,15 @@ pub fn native_key_code(vk: i32, _mac: i32) -> i32 {
     }
 }
 
+/// CEF `158.0.7+g8900448`'s `GetLegacyUiKeyEvent` (`libcef/browser/key_event_util_aura.cc`)
+/// passes `CefKeyEvent::native_key_code` straight to `ui::KeycodeConverter::NativeKeycodeToDomCode`
+/// without unpacking a `WM_KEYDOWN` `lParam`, so Windows must return a raw 16-bit scan code
+/// (`0x00nn`, or `0xE0nn` for extended keys). `MapVirtualKeyW(..., MAPVK_VK_TO_VSC_EX)` returns
+/// unshifted `0x00nn` numpad scan codes for navigation VKs (`VK_PRIOR..=VK_DOWN`, `VK_INSERT`,
+/// `VK_DELETE`), so restore the `0xE000` prefix for those keys.
 #[cfg(windows)]
 pub fn native_key_code(vk: i32, _mac: i32) -> i32 {
-    if vk == 0 {
+    if vk <= 0 {
         return 0;
     }
     use windows::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC_EX, MapVirtualKeyW};
@@ -102,9 +108,11 @@ pub fn native_key_code(vk: i32, _mac: i32) -> i32 {
     if scan == 0 {
         return 0;
     }
-    // Extended keys (arrows, Home, Delete…) come back as 0xE0nn; lParam bit 24 marks them.
-    let extended = u32::from(scan & 0xFF00 == 0xE000) << 24;
-    (((scan & 0xFF) << 16) | extended | 1) as i32
+    if matches!(vk, 0x21..=0x28 | 0x2D | 0x2E) {
+        ((scan & 0xFF) | 0xE000) as i32
+    } else {
+        (scan & 0xFFFF) as i32
+    }
 }
 
 /// Windows virtual-key code for a character on a US layout, or `0` (`VKEY_UNKNOWN`) so raw

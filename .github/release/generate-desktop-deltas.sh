@@ -19,6 +19,32 @@ fi
 feed_url="$update_base/api/$wire_channel/desktop/opencode"
 work=$(mktemp -d)
 entries_dir="" out_dir=""
+pids=()
+# Each worker starts in its own process group (PGID == worker PID via `set -m`), and `run_bounded`
+# uses `timeout --foreground` so `update-delta` stays inside that group. Signaling `-$pid` reaches
+# surviving descendants even if the worker shell has already exited.
+cleanup_workers() {
+  [ "${#pids[@]}" -gt 0 ] || return 0
+  local pid alive _
+  for pid in "${pids[@]}"; do
+    kill -s TERM -- "-$pid" 2> /dev/null || kill -s TERM "$pid" 2> /dev/null || true
+  done
+  for _ in 1 2 3 4 5; do
+    alive=0
+    for pid in "${pids[@]}"; do
+      if kill -0 -- "-$pid" 2> /dev/null || kill -0 "$pid" 2> /dev/null; then alive=1; break; fi
+    done
+    if [ "$alive" -eq 0 ]; then break; fi
+    sleep 1
+  done
+  for pid in "${pids[@]}"; do
+    if kill -0 -- "-$pid" 2> /dev/null || kill -0 "$pid" 2> /dev/null; then
+      kill -s KILL -- "-$pid" 2> /dev/null || kill -s KILL "$pid" 2> /dev/null || true
+    fi
+  done
+  for pid in "${pids[@]}"; do wait "$pid" 2> /dev/null || true; done
+  pids=()
+}
 merge_entries() {
   if [ -n "$entries_dir" ] && [ -d "$entries_dir" ] && [ -n "$out_dir" ]; then
     shopt -s nullglob
@@ -27,7 +53,15 @@ merge_entries() {
   fi
   rm -rf "$work"
 }
+on_signal() {
+  local code=$1
+  trap - TERM INT
+  cleanup_workers
+  exit "$code"
+}
 trap merge_entries EXIT
+trap 'on_signal 143' TERM
+trap 'on_signal 130' INT
 
 if [ "${1:-}" = --preflight ]; then
   feed_kind=$(read_desktop_feed "$feed_url" "$work/feed.json" "$wire_channel" "$OPENCODE_VERSION")
@@ -41,6 +75,12 @@ fi
 
 history_k=${DELTA_HISTORY_COUNT:-3}
 max_percent=${DELTA_MAX_PERCENT:-75}
+max_conc=${DELTA_CONCURRENCY:-3}
+delta_threads=${DELTA_THREADS:-5}
+zstd_level=${DELTA_ZSTD_LEVEL:-19}
+[[ "$max_conc" =~ ^[1-9][0-9]*$ ]] || die "DELTA_CONCURRENCY must be a positive integer (got '$max_conc')"
+{ [[ "$delta_threads" =~ ^[1-9][0-9]*$ ]] && [ "$delta_threads" -le 64 ]; } || die "DELTA_THREADS must be an integer in 1..=64 (got '$delta_threads')"
+{ [[ "$zstd_level" =~ ^[1-9][0-9]*$ ]] && [ "$zstd_level" -le 22 ]; } || die "DELTA_ZSTD_LEVEL must be an integer in 1..=22 (got '$zstd_level')"
 url_re=${DELTA_ALLOWED_URL_RE:-'^(https://opencode\.ai/files/|http://127\.0\.0\.1:)'}
 in_dir=$(posix "$IN_DIR")
 out_dir=$(posix "$OUT_DIR")
@@ -101,7 +141,7 @@ total_budget=${DELTA_DEADLINE_SECS:-840}
 deadline=$(($(date +%s) + total_budget))
 run_bounded() {
   local sec=$1; shift
-  if command -v timeout > /dev/null 2>&1; then timeout "$sec" "$@"; else "$@"; fi
+  if command -v timeout > /dev/null 2>&1; then timeout --foreground --kill-after=15s "$sec" "$@"; else "$@"; fi
 }
 
 priors=$(jq -c --arg cur "$OPENCODE_VERSION" --argjson k "$history_k" '
@@ -140,7 +180,7 @@ process_target() {
   new_root=$(unpack_zst "$key" "$arc" "$tdir/new") || { echo "deltas: could not unpack $arc; skipping" >&2; rm -rf "$tdir"; return 0; }
   seen_shas=" $to_sha "
 
-  local from_ver from_url from_size from_sha rem dl_cap old_arc old_root step_cap patch verify_dir psize psha fname
+  local from_ver from_url from_size from_sha rem dl_cap old_arc old_root step_cap patch verify_dir psize psha fname t0 rc elapsed reason
   while IFS=$'\t' read -r from_ver from_url from_size from_sha; do
     rem=$((deadline - $(date +%s)))
     if [ "$rem" -le 15 ]; then
@@ -172,20 +212,29 @@ process_target() {
     patch="$tdir/patch.ocpatch"
     verify_dir="$tdir/verify"
     rm -rf "$patch" "$verify_dir"
-    if ! RAYON_NUM_THREADS=3 run_bounded "$step_cap" "$delta_bin" diff "$old_root" "$new_root" "$patch" \
-        --format ocpatch-v1 --from-sha256 "$from_sha" --to-sha256 "$to_sha" --level 19 --zstd-threads 3 --partitions 1; then
-      echo "::warning::deltas: diff failed/timed out for $key ($from_ver -> $OPENCODE_VERSION); skipping" >&2; rm -rf "$patch" "$tdir/old"; continue
+    t0=$(date +%s)
+    rc=0
+    RAYON_NUM_THREADS=$delta_threads run_bounded "$step_cap" "$delta_bin" diff "$old_root" "$new_root" "$patch" \
+      --format ocpatch-v1 --from-sha256 "$from_sha" --to-sha256 "$to_sha" --level "$zstd_level" --zstd-threads "$delta_threads" --partitions 1 || rc=$?
+    elapsed=$(($(date +%s) - t0))
+    if [ "$rc" -ne 0 ]; then
+      case "$rc" in
+        124) reason="timeout after ${step_cap}s" ;;
+        137) reason="SIGKILL (timeout or OOM)" ;;
+        *) reason="error" ;;
+      esac
+      echo "::warning::deltas: diff failed for $key ($from_ver -> $OPENCODE_VERSION): rc=$rc ($reason, elapsed=${elapsed}s); skipping" >&2; rm -rf "$patch" "$tdir/old"; continue
     fi
     psize=$(size "$patch")
     psha=$(sha256 "$patch" | cut -c1-64)
     if [ "$psize" -le 0 ] || [ $((psize * 100)) -ge $((to_size * max_percent)) ] || [ "$psha" = "$to_sha" ] || [ "$psha" = "$from_sha" ]; then
-      echo "deltas: discarding $key ($from_ver -> $OPENCODE_VERSION): size=$psize/$to_size" >&2; rm -f "$patch"; continue
+      echo "deltas: discarding $key ($from_ver -> $OPENCODE_VERSION): size=$psize/$to_size (diff=${elapsed}s)" >&2; rm -rf "$patch" "$tdir/old"; continue
     fi
     rem=$((deadline - $(date +%s)))
     step_cap=$((rem < 120 ? (rem > 10 ? rem : 10) : 120))
     if ! run_bounded "$step_cap" "$delta_bin" apply "$old_root" "$patch" "$verify_dir" --expect-from-sha256 "$from_sha" --expect-to-sha256 "$to_sha" \
         || ! verify_tree "$new_root" "$verify_dir"; then
-      echo "::warning::deltas: self-verify failed for $key ($from_ver -> $OPENCODE_VERSION); discarding" >&2; rm -rf "$patch" "$verify_dir"; continue
+      echo "::warning::deltas: self-verify failed for $key ($from_ver -> $OPENCODE_VERSION, diff=${elapsed}s); discarding" >&2; rm -rf "$patch" "$verify_dir" "$tdir/old"; continue
     fi
     rm -rf "$verify_dir" "$tdir/old"
 
@@ -198,16 +247,39 @@ process_target() {
       '. + [{target_key: $target_key, file: $file, from_version: $from_version, from_sha256: $from_sha256, to_sha256: $to_sha256, size: $size, sha256: $sha256}]' \
       "$entry_file" > "$entry_file.tmp"
     mv -f "$entry_file.tmp" "$entry_file"
-    echo "deltas: verified $fname ($psize B, $((psize * 100 / to_size))% of $to_size B)" >&2
+    echo "deltas: verified $fname ($psize B, $((psize * 100 / to_size))% of $to_size B, diff=${elapsed}s)" >&2
   done < <(jq -r --arg k "$key" '.[] | select(.targets[$k] | type == "object") | [.version, (.targets[$k].url // ""), (.targets[$k].size // 0 | tostring), (.targets[$k].sha256 // "")] | @tsv' <<< "$priors" | tr -d '\r')
 
   rm -rf "$tdir"
 }
 
-pids=() idx=0 worker_rc=0
+reap_one() {
+  local done_pid rc=0 p
+  local -a next_pids=()
+  wait -n -p done_pid || rc=$?
+  if [ -n "${done_pid:-}" ]; then
+    if [ "$rc" -ne 0 ]; then worker_rc=$rc; fi
+    running=$((running - 1))
+    for p in "${pids[@]}"; do
+      if [ "$p" != "$done_pid" ]; then next_pids+=("$p"); fi
+    done
+    pids=("${next_pids[@]}")
+  elif [ "$rc" -eq 127 ]; then
+    running=0
+    pids=()
+  else
+    sleep 1
+  fi
+}
+
+pids=() idx=0 running=0 worker_rc=0
 for spec in "${target_specs[@]}"; do
+  while [ "$running" -ge "$max_conc" ]; do reap_one; done
+  set -m
   process_target "$idx" "${spec%%=*}" "${spec#*=}" &
-  pids+=("$!"); idx=$((idx + 1))
+  pid=$!
+  set +m
+  pids+=("$pid"); idx=$((idx + 1)); running=$((running + 1))
 done
-for pid in "${pids[@]}"; do wait "$pid" || worker_rc=$?; done
+while [ "$running" -gt 0 ]; do reap_one; done
 [ "$worker_rc" -eq 0 ] || echo "::warning::One or more delta workers exited non-zero ($worker_rc); keeping verified patches" >&2

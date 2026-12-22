@@ -1,21 +1,113 @@
 //! Post-connect launch completion and RAM eviction of consumed `rune.launch.*` boot rows.
 
+#[cfg(not(target_arch = "wasm32"))]
 use opencode_kit::model::Transcript;
 use opencode_kit::servers::ServerKey;
+use opencode_search::case_fold::LowerQuery;
 use rune::Tx;
 
-use super::{deferred, newest_page};
-use crate::{App, Route, Source, arg, headless, session_pages};
+use super::deferred;
+#[cfg(not(target_arch = "wasm32"))]
+use super::newest_page;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::headless;
+use crate::{App, Route, Source, arg, session_pages};
+
+fn sidecar_listed() -> bool {
+    if cfg!(target_arch = "wasm32") {
+        crate::servers::has_explicit_server()
+    } else {
+        !crate::servers::local_server_disabled()
+    }
+}
+
+/// Clears `doc.last_active_url` for an explicit `--session` launch unless it already names that
+/// session on a valid server (enabled `"sidecar"`, or present in `doc.tabs` or `servers::list()`),
+/// returning that validated server so `apply_explicit_session_route` retains it even if
+/// `restore_ui` drops a child/subagent route hosted inside its root tab.
+pub(crate) fn prepare_explicit_session_doc(
+    doc: &mut opencode_servers::tabs::WindowDoc,
+    explicit_session: Option<&str>,
+) -> Option<ServerKey> {
+    let raw = explicit_session?;
+    let saved = crate::switcher::parse_session_id(raw).and_then(|id| {
+        let opencode_kit::servers::key::Route::Session { server, session_id } =
+            doc.last_active_url.as_deref().and_then(opencode_kit::servers::key::Route::parse)?
+        else {
+            return None;
+        };
+        let valid = session_id == id
+            && if server.is_sidecar() {
+                sidecar_listed()
+            } else {
+                doc.tabs.iter().flatten().any(|t| *t.server() == server)
+                    || crate::servers::list().iter().any(|x| x.url == server.as_str())
+            };
+        valid.then_some(server)
+    });
+    if saved.is_none() {
+        doc.last_active_url = None;
+    }
+    saved
+}
+
+/// Applies `--session` after `restore_ui`, keeping a restored route for that session, else a
+/// validated `saved_server` from `doc.last_active_url`, else an unambiguous non-draft tab's listed
+/// server before falling back to `"sidecar"`.
+pub(crate) fn apply_explicit_session_route(
+    s: &mut App,
+    explicit_session: Option<&str>,
+    saved_server: Option<ServerKey>,
+) {
+    let Some(id) = explicit_session.and_then(crate::switcher::parse_session_id) else { return };
+    if matches!(&*s.route, Route::Session { id: cur, .. } if cur == id) {
+        return;
+    }
+    let listed = crate::servers::list();
+    let sidecar_ok = sidecar_listed();
+    let is_listed = |srv: &ServerKey| {
+        if srv.is_sidecar() {
+            sidecar_ok
+        } else {
+            listed.iter().any(|x| x.url == srv.as_str())
+        }
+    };
+    if let Some(server) = saved_server && is_listed(&server) {
+        *s.route = Route::Session { id: id.to_owned(), server };
+        return;
+    }
+    let mut found = None::<ServerKey>;
+    let mut ambiguous = false;
+    for tab in s.tabs.iter() {
+        if tab.is_draft() || tab.id != id || !is_listed(&tab.server) {
+            continue;
+        }
+        match &found {
+            None => found = Some(tab.server.clone()),
+            Some(prev) if *prev == tab.server => {}
+            Some(_) => {
+                ambiguous = true;
+                break;
+            }
+        }
+    }
+    let server = found.filter(|_| !ambiguous).unwrap_or_else(ServerKey::sidecar);
+    *s.route = Route::Session { id: id.to_owned(), server };
+}
 
 /// Evicts consumed `rune.launch.{list,catalog,gutters}` boot rows from storage RAM once post-boot
 /// server reads complete, leaving their persisted SQLite/`localStorage` copies intact for the next
 /// launch.
 pub(super) fn evict_consumed_launch_rows(s: &App) {
-    if !s.persists() || !crate::servers::runtime::active(s).is_sidecar() {
+    if !s.persists() {
         return;
     }
     let Source::Live { server, .. } = &*s.source else { return };
-    super::super::saved_list::evict(&server.base);
+    let key = crate::servers::runtime::active(s);
+    super::super::saved_list::evict(key, &server.base);
+    if !key.is_sidecar() {
+        return;
+    }
     super::super::saved_catalog::evict(&server.base);
     super::super::saved_gutters::evict();
 }
@@ -48,7 +140,10 @@ pub(super) fn on_live_connected(
     }
     crate::shell::navigation::subagents::resume(s, active_srv);
     if let Source::Live { requests: Some(r), .. } = &*s.source {
-        for id in missing_tabs.into_iter().chain(missing) {
+        for id in missing_tabs {
+            r.send(opencode_kit::client::Request::Lookup(id)).ok();
+        }
+        for id in missing {
             r.send(opencode_kit::client::Request::Info(id)).ok();
         }
     }
@@ -62,10 +157,12 @@ pub(super) fn finish_connect(s: &mut App, active_srv: &ServerKey, tx: &mut Tx) {
     // `--session <id or title words>` opens a session of the app's own server at start; in a
     // browser, of the page's server (`?session=`, the address a session's page has).
     if let Some(raw) = arg("--session").filter(|_| cfg!(target_arch = "wasm32") || active_srv.is_sidecar()) {
-        let already = |id: &str| matches!(&*s.route, Route::Session { id: cur, server } if cur == id && *server == *active_srv);
-        let q = raw.to_lowercase();
+        let already = |id: &str| matches!(&*s.route, Route::Session { id: cur, .. } if cur == id);
         let found = s.sessions.iter().find(|x| x.id == raw)
-            .or_else(|| s.sessions.iter().find(|x| x.title.to_lowercase().contains(&q)))
+            .or_else(|| {
+                let q = LowerQuery::new(&raw);
+                s.sessions.iter().find(|x| q.matches(&x.title))
+            })
             .map(|x| x.id.clone());
         if let Some(id) = found {
             if !already(&id) { s.open(&id, tx); }
@@ -88,37 +185,56 @@ pub(super) fn finish_connect(s: &mut App, active_srv: &ServerKey, tx: &mut Tx) {
     evict_consumed_launch_rows(s);
     // Small newest pages, on the speculative lane after foreground startup work is queued
     // (strictly for the window's foreground/desired server so parked servers do not prefetch).
-    if crate::servers::runtime::desired(s) == *active_srv {
-        let mut recent: Vec<_> = s.sessions.iter().filter(|s| s.parent.is_none()).collect();
-        recent.sort_by_key(|s| std::cmp::Reverse(s.updated));
-        for session in recent.into_iter().take(session_pages::WARM) { s.prefetch_page(&session.id); }
+    let warm = session_pages::WARM;
+    if warm > 0 && crate::servers::runtime::desired(s) == *active_srv {
+        let sessions = &*s.sessions;
+        let mut roots: Vec<usize> = sessions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, session)| session.parent.is_none().then_some(i))
+            .collect();
+        // Partition to the newest `warm` roots in O(n); the original index preserves `sort_by_key`'s tie order.
+        let cmp = |&a: &usize, &b: &usize| {
+            sessions[b].updated.cmp(&sessions[a].updated).then_with(|| a.cmp(&b))
+        };
+        if roots.len() > warm {
+            roots.select_nth_unstable_by(warm, cmp);
+            roots.truncate(warm);
+        }
+        roots.sort_by(cmp);
+        for idx in roots {
+            s.prefetch_page(&sessions[idx].id);
+        }
     }
     // Deterministic headless snapshots have no wall-clock event loop to await the worker, so
     // they read the open session inline. A `--realtime` probe stands in for a window and has
     // one: `open` above already asked for both on the fetch thread, and a read here held its
     // frame for a whole round trip, twice (5 and 10 s behind a server that answers in 5 s),
     // which no window does.
-    let inline = headless() && !crate::realtime();
-    if inline
-        && let (Route::Session { id, server: on }, Source::Live { server, .. }) = (&*s.route, &*s.source)
-        && *on == *active_srv
+    #[cfg(not(target_arch = "wasm32"))]
     {
-        let (id, server) = (id.clone(), server.clone());
-        if !s.transcripts.contains_key(&id)
-            && let Ok((page, _)) = server.read_message_page(&newest_page(&id), true, false)
+        let inline = headless() && !crate::realtime();
+        if inline
+            && let (Route::Session { id, server: on }, Source::Live { server, .. }) = (&*s.route, &*s.source)
+            && *on == *active_srv
         {
-            s.transcripts.insert(id.clone(), Transcript::new(id.clone(), page.messages));
-        }
-        // And what waits in its inbox: steers, and shells and subagents that came back.
-        let since = match rune::Tracked::untracked(&s.inboxes).get(&id) {
-            Some(ib) => ib.list_since(),
-            None => s.inboxes.entry(id.clone()).or_default().list_since(),
-        };
-        if let Ok(v) = server.read(&format!("/api/session/{id}/inbox")) {
-            let items = v["data"].as_array().or_else(|| v.as_array()).cloned().unwrap_or_default();
-            s.inbox_listed(&id, &items, since);
-            if let Some(dir) = s.session(&id).map(|i| i.directory.clone()) { crate::subagents::shells::list(s, &dir); }
-            crate::subagents::jobs::list(s, &id);
+            let (id, server) = (id.clone(), server.clone());
+            if !s.transcripts.contains_key(&id)
+                && let Ok((page, _)) = opencode_kit::async_task::block_on_fast(server.read_message_page(&newest_page(&id), true, false))
+            {
+                s.transcripts.insert(id.clone(), Transcript::new(id.clone(), page.messages));
+            }
+            // And what waits in its inbox: steers, and shells and subagents that came back.
+            let since = match rune::Tracked::untracked(&s.inboxes).get(&id) {
+                Some(ib) => ib.list_since(),
+                None => s.inboxes.entry(id.clone()).or_default().list_since(),
+            };
+            if let Ok(v) = opencode_kit::async_task::block_on_fast(server.read(&format!("/api/session/{id}/inbox"))) {
+                let items = v["data"].as_array().or_else(|| v.as_array()).cloned().unwrap_or_default();
+                s.inbox_listed(&id, &items, since);
+                if let Some(dir) = s.session(&id).map(|i| i.directory.clone()) { crate::subagents::shells::list(s, &dir); }
+                crate::subagents::jobs::list(s, &id);
+            }
         }
     }
 }

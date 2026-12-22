@@ -6,8 +6,9 @@
 
 use rune::{Tx, WakeKey};
 
+use super::core_ops;
+use crate::SubagentsHost;
 use crate::shells::Shells;
-use crate::{SubagentsHost, live_counts, subtree_running};
 
 /// How long a count the capsule shows survives its drop while its session still runs. Long
 /// enough to bridge the gap between back-to-back shells and scripts in one turn.
@@ -18,6 +19,15 @@ pub const CAPSULE_IDLE_HOLD_SECS: f64 = 0.35;
 /// Window after a manual Stop succeeds during which incoming SSE drops adopt live counts at
 /// once instead of starting a hold.
 const STOP_SETTLE_SECS: f64 = 1.0;
+
+/// Outcome of [`super::poll`], distinguishing pure settled-capsule ticks (zero `SHELLS` writes
+/// outside [`steady`] and no activity or activity-clock change) from full-rebuild changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PollChange {
+    None,
+    CapsuleOnly,
+    Full,
+}
 
 /// Replaceable host-clock wake slot for the active session's earliest held capsule drop.
 const CAPSULE_HOLD_WAKE_KEY: WakeKey = WakeKey::new(0x6361_7073_686f_6c64);
@@ -472,7 +482,7 @@ pub(crate) fn steady(host: &mut dyn SubagentsHost, live: Counts, open: bool, tx:
         let scope = host.server_scope();
         let active = host.active_session_id();
         let (live, busy) = match active {
-            Some(id) => (live, subtree_running(host, id)),
+            Some(id) => (live, core_ops::subtree_running(host, id)),
             None => ((0, 0, 0), false),
         };
         let open = open || !host.background_activity_enabled();
@@ -498,7 +508,7 @@ pub(crate) fn release(host: &mut dyn SubagentsHost) {
         let scope = host.server_scope();
         let active = host.active_session_id();
         let live = match active {
-            Some(id) if host.background_activity_enabled() => live_counts(host, id),
+            Some(id) if host.background_activity_enabled() => core_ops::live_counts(host, id),
             _ => (0, 0, 0),
         };
         host.shells().capsule_track.borrow_mut().apply(
@@ -520,7 +530,7 @@ pub(crate) fn stop_settled(host: &mut dyn SubagentsHost) {
         let scope = host.server_scope();
         let active = host.active_session_id();
         let live = match active {
-            Some(id) if host.background_activity_enabled() => live_counts(host, id),
+            Some(id) if host.background_activity_enabled() => core_ops::live_counts(host, id),
             _ => (0, 0, 0),
         };
         let clock = host.clock();

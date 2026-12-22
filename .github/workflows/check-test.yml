@@ -200,7 +200,7 @@ jobs:
         if: steps.bindgen-cache.outputs.cache-hit != 'true'
         env:
           WASM_BINDGEN_VERSION: ${{ steps.bindgen.outputs.version }}
-        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
+        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked --force
       - if: ${{ !inputs.release_gate }}
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:

@@ -46,6 +46,7 @@ pub(super) struct PanelsPollFastKey {
     store_gen: u64,
     console_ver: u64,
     updater_rev: u64,
+    mcp_apps_panel_ver: u64,
     half_fp: u64,
     locale: usize,
     pub(super) browser_dep: BrowserDepStamp,
@@ -173,17 +174,20 @@ pub(super) fn capture_panels_poll_fast_key(app: &App) -> PanelsPollFastKey {
         side_struct: structural_version(app),
         sessions_struct: crate::session_cost::sessions_structural_version(app),
         plugins: tracked_stamp(&app.plugins),
-        terminal: slots
-            .try_tracked(&crate::terminal::TERMINAL)
-            .map_or((0, 0), tracked_stamp),
-        files: slots
-            .try_tracked(&crate::files::FILES)
-            .map_or((0, 0), tracked_stamp),
+        terminal: {
+            let (id, v) = slots.try_tracked(&crate::terminal::TERMINAL).map_or((0, 0), tracked_stamp);
+            (id, v ^ slots.version(&crate::terminal::TERMINAL_SURFACE_SPLIT).rotate_left(17))
+        },
+        files: {
+            let (id, v) = slots.try_tracked(&crate::files::FILES).map_or((0, 0), tracked_stamp);
+            (id, v ^ slots.version(&crate::files::split::WORKSPACE_CODE_SPLIT).rotate_left(17))
+        },
         plugin_epoch: crate::plugin_host::epoch(),
         contrib_epoch: crate::plugin_host::contrib::epoch(),
         store_gen: crate::plugin_host::services::store::generation(),
         console_ver: crate::plugin_host::console::version(),
         updater_rev: crate::updater::revision_untracked(app),
+        mcp_apps_panel_ver: crate::surfaces::mcp_apps::panel_version(app),
         half_fp,
         locale: opencode_i18n::I18N.locale_untracked(),
         browser_dep: crate::plugin_host::native::browser::dep_fast_stamp(app),
@@ -275,8 +279,7 @@ fn watch_signal_bit(name: &str) -> u32 {
 
 #[inline]
 fn slot_stamp<T: 'static>(app: &App, slot: &'static Slot<T>) -> (u64, u64) {
-    let slots = &app.kernel.slots;
-    (slots.cell_id(slot), slots.version(slot))
+    app.kernel.slots.try_tracked(slot).map_or((0, 0), tracked_stamp)
 }
 
 #[inline]
@@ -404,11 +407,13 @@ pub(super) fn capture_watched_fast_key(app: &App, signal_mask: u32) -> WatchedFa
     let watch_focus = signal_mask & WATCH_COMPOSER_FOCUS != 0;
     let watch_theme = signal_mask & WATCH_THEME != 0;
     let watch_window_focus = signal_mask & WATCH_WINDOW_FOCUS != 0;
+    let watch_editors = signal_mask & WATCH_EDITORS != 0;
     let flags = u8::from(watch_theme && plugins.dark.get())
         | (u8::from(watch_window_focus && plugins.window_blurred.get()) << 1)
         | (u8::from(watch_focus && app.settings_open()) << 2)
         | (u8::from(watch_focus && app.has_composer()) << 3)
-        | (u8::from(watch_focus && Tracked::untracked(&app.composer).focused) << 4);
+        | (u8::from(watch_focus && Tracked::untracked(&app.composer).focused) << 4)
+        | (u8::from(watch_editors && crate::popup::field_menu_open(app)) << 5);
     WatchedFastKey {
         plugins: tracked_stamp(&app.plugins),
         plugin_epoch: crate::plugin_host::epoch(),
@@ -425,7 +430,7 @@ pub(super) fn capture_watched_fast_key(app: &App, signal_mask: u32) -> WatchedFa
             (0, 0)
         },
         sessions: sessions_watched_stamp(app, signal_mask),
-        projects: if watch_sessions { tracked_stamp(&app.projects) } else { (0, 0) },
+        projects: if watch_sessions { crate::session_cost::projects_structural_version(app) } else { (0, 0) },
         running: if signal_mask & (WATCH_SESSIONS | WATCH_TIMELINE) != 0 {
             tracked_stamp(&app.running)
         } else {
@@ -452,7 +457,12 @@ pub(super) fn capture_watched_fast_key(app: &App, signal_mask: u32) -> WatchedFa
         } else {
             (0, 0)
         },
-        review: if signal_mask & WATCH_DIFF != 0 { slot_stamp(app, &crate::review::REVIEW) } else { (0, 0) },
+        review: if signal_mask & WATCH_DIFF != 0 {
+            let (id, v) = slot_stamp(app, &crate::review::REVIEW);
+            (id, v ^ app.kernel.slots.version(&crate::files::split::WORKSPACE_CODE_SPLIT).rotate_left(17))
+        } else {
+            (0, 0)
+        },
         server_links: if signal_mask & WATCH_SERVER_CONNECTED != 0 {
             tracked_stamp(&app.services.server_links)
         } else {
@@ -568,7 +578,7 @@ pub(super) fn plugin_watched_stamp(app: &App) -> (u64, u32) {
         .hash(&mut h);
     let mut mask = 0u32;
     for p in &plugins.list {
-        if let Some(vm) = p.script().and_then(rune_psychoscript::Script::vm_id) {
+        if let Some(vm) = p.script().and_then(crate::plugin_host::LiveVm::vm_id) {
             let signals = p.half.signals.borrow();
             if let Some(vm_signals) = signals.get(&vm) {
                 for name in vm_signals.keys() {
@@ -595,7 +605,7 @@ pub(super) fn plugin_watched_stamp(app: &App) -> (u64, u32) {
     }
     if mask & WATCH_SESSIONS != 0 {
         (
-            tracked_stamp(&app.projects),
+            crate::session_cost::projects_structural_version(app),
             tracked_stamp(&app.context_windows),
             tracked_stamp(&app.requests),
             tracked_stamp(&app.pending),
@@ -610,7 +620,7 @@ pub(super) fn plugin_watched_stamp(app: &App) -> (u64, u32) {
         tracked_stamp(&app.tabs).hash(&mut h);
     }
     if mask & WATCH_DIFF != 0 {
-        slot_stamp(app, &crate::review::REVIEW).hash(&mut h);
+        (slot_stamp(app, &crate::review::REVIEW), app.kernel.slots.version(&crate::files::split::WORKSPACE_CODE_SPLIT)).hash(&mut h);
     }
     if mask & (WATCH_SERVER_CONNECTED | WATCH_DIFF | WATCH_TIMELINE) != 0 {
         match Tracked::untracked(&app.source) {
@@ -690,6 +700,7 @@ pub(super) fn plugin_watched_stamp(app: &App) -> (u64, u32) {
         aux_windows_stamp(app).hash(&mut h);
     }
     if mask & WATCH_EDITORS != 0 {
+        crate::popup::field_menu_open(app).hash(&mut h);
         // Editor focus can change through interior mutability (`editors::{focus,blur}`) before
         // `requests::carry_out` bumps the plugin epoch; XOR makes the hash order-independent.
         let editors = plugins.editors.borrow();

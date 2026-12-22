@@ -69,6 +69,8 @@ pub struct Blobs {
     /// Active-tab durable stubs retained after a read miss or deferred while editing a queued
     /// prompt: kept verbatim in saves and folded back into `Parked::files` on park.
     unhydrated: HashMap<String, Vec<BlobStub>>,
+    /// Promoted draft keys (`from` -> `to`) with in-flight SQLite blob reads.
+    promoted: HashMap<String, String>,
     /// Grows when what the drafts' documents name changes (an id known, a file in).
     pub revision: u64,
 }
@@ -164,9 +166,11 @@ impl Blobs {
             .count()
     }
 
-    /// Removes and returns retained unhydrated `(slot, meta)` stubs for `key` (when parking).
-    pub(crate) fn take_unhydrated(&mut self, key: &str) -> Vec<(usize, DehydratedFile)> {
-        let taken: Vec<_> = self.unhydrated.remove(key).unwrap_or_default().into_iter().map(|s| (s.slot, s.meta)).collect();
+    /// Removes and returns all pending and unhydrated `(slot, meta)` stubs for `key`, sorted by slot.
+    pub(crate) fn take_all_stubs(&mut self, key: &str) -> Vec<(usize, DehydratedFile)> {
+        let mut taken: Vec<_> = self.pending.remove(key).into_iter().flatten().chain(self.unhydrated.remove(key).into_iter().flatten()).map(|s| (s.slot, s.meta)).collect();
+        self.promoted.retain(|_, v| v.as_str() != key);
+        taken.sort_by_key(|(slot, _)| *slot);
         if !taken.is_empty() { self.revision += 1; }
         taken
     }
@@ -196,14 +200,22 @@ impl Blobs {
         self.take_unhydrated_where(key, |k| k == UnhydratedKind::DeferredForQueueEdit)
     }
 
-    /// Moves any retained `unhydrated` stubs from promoted draft `from` to session `to`.
-    pub(crate) fn move_unhydrated(&mut self, from: &str, to: &str) {
-        if let Some(stubs) = self.unhydrated.remove(from)
-            && !stubs.is_empty()
-        {
-            self.unhydrated.entry(to.to_owned()).or_default().extend(stubs);
-            self.revision += 1;
+    /// Moves pending and unhydrated stubs from `from` to `to` and forwards in-flight arrivals.
+    pub(crate) fn promote_draft(&mut self, from: &str, to: &str) {
+        if from == to { return; }
+        for target in self.promoted.values_mut() { if target.as_str() == from { to.clone_into(target); } }
+        self.promoted.remove(to);
+        let mut moved = false;
+        if let Some(s) = self.pending.remove(from) && !s.is_empty() {
+            self.pending.entry(to.to_owned()).or_default().extend(s);
+            self.promoted.insert(from.to_owned(), to.to_owned());
+            moved = true;
         }
+        if let Some(s) = self.unhydrated.remove(from) && !s.is_empty() {
+            self.unhydrated.entry(to.to_owned()).or_default().extend(s);
+            moved = true;
+        }
+        if moved { self.revision += 1; }
     }
 
     /// Lock-free check whether storage answers are queued (avoids atomic writes on idle frames).
@@ -215,35 +227,31 @@ impl Blobs {
     /// Send after an exhausted retry never silently wipes durable attachment metadata.
     pub(crate) fn clear_pending(&mut self, key: &str) -> bool {
         let changed = self.pending.remove(key).is_some();
-        if changed { self.revision += 1; }
+        if changed { self.promoted.retain(|_, v| v.as_str() != key); self.revision += 1; }
         changed
     }
 
-    /// Cancels in-flight reads and clears retained unhydrated stubs for `key` (on discard,
-    /// promote, or tab tear) so late arrivals never resurrect a cleared draft.
+    /// Cancels in-flight reads and clears retained unhydrated stubs for `key` (on discard or tear).
     pub(crate) fn clear_draft(&mut self, key: &str) -> bool {
         let changed = self.pending.remove(key).is_some() | self.unhydrated.remove(key).is_some();
+        self.promoted.retain(|k, v| k.as_str() != key && v.as_str() != key);
         if changed { self.revision += 1; }
         changed
     }
 
     pub(crate) fn has_trimmable(&self) -> bool {
         self.ids.values().any(|(w, _, _)| w.strong_count() == 0)
-            || map_has_slack(&self.ids)
-            || set_has_slack(&self.asked)
-            || map_has_slack(&self.pending)
-            || map_has_slack(&self.unhydrated)
+            || map_has_slack(&self.ids) || set_has_slack(&self.asked)
+            || map_has_slack(&self.pending) || map_has_slack(&self.unhydrated)
+            || map_has_slack(&self.promoted) || self.promoted.values().any(|v| !self.pending.contains_key(v.as_str()))
     }
 
     pub(crate) fn trim_slack(&mut self) -> bool {
-        let before = self.ids.len();
+        let before = self.ids.len() + self.promoted.len();
         self.ids.retain(|_, (w, _, _)| w.strong_count() > 0);
-        let pruned = self.ids.len() != before;
-        pruned
-            | shrink_map_2x(&mut self.ids)
-            | shrink_set_2x(&mut self.asked)
-            | shrink_map_2x(&mut self.pending)
-            | shrink_map_2x(&mut self.unhydrated)
+        self.promoted.retain(|_, v| self.pending.contains_key(v.as_str()));
+        (self.ids.len() + self.promoted.len() != before) | shrink_map_2x(&mut self.ids) | shrink_set_2x(&mut self.asked)
+            | shrink_map_2x(&mut self.pending) | shrink_map_2x(&mut self.unhydrated) | shrink_map_2x(&mut self.promoted)
     }
 
     /// Approximate heap bytes retained by blob id tracking and stub metadata.
@@ -577,6 +585,7 @@ fn dispatch_blob_reads(
     }
     let (arrived, has_arrived) = {
         let blobs = &mut host.restore_mut().blobs;
+        blobs.promoted.remove(key);
         blobs.pending.entry(key.to_owned()).or_default().extend(
             files.iter().map(|(slot, meta)| BlobStub {
                 slot: *slot,
@@ -709,20 +718,19 @@ pub fn poll_draft_files(host: &mut dyn RestoreHost) -> bool {
                 // Speculative `put_blob` enqueue is NOT confirmed durable on disk (`confirmed = false`).
                 blobs.insert_id(at, bytes, id, false);
             }
-            Arrival::Read { draft, slot, mut meta, retried, bytes } => {
+            Arrival::Read { mut draft, slot, mut meta, retried, bytes } => {
                 let still_pending = {
                     let blobs = &mut host.restore_mut().blobs;
-                    if let Some(list) = blobs.pending.get_mut(&draft)
+                    if let Some(mapped) = blobs.promoted.get(&draft).cloned() { draft = mapped; }
+                    let matched = if let Some(list) = blobs.pending.get_mut(&draft)
                         && let Some(pos) = list.iter().position(|e| e.slot == slot && e.meta == meta)
                     {
                         list.remove(pos);
-                        if list.is_empty() {
-                            blobs.pending.remove(&draft);
-                        }
+                        if list.is_empty() { blobs.pending.remove(&draft); }
                         true
-                    } else {
-                        false
-                    }
+                    } else { false };
+                    if !blobs.promoted.is_empty() { blobs.promoted.retain(|_, v| blobs.pending.contains_key(v.as_str())); }
+                    matched
                 };
                 if !still_pending {
                     continue;

@@ -15,6 +15,8 @@ pub const TIP_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
 pub const FIRST_TIP_DELAY_MS: i64 = 60 * 60 * 1000;
 /// `model.ts` `STARTUP_DELAY`, in the clock's seconds.
 pub const STARTUP_DELAY: f64 = 2.0 * 60.0;
+/// Tolerance around [`STARTUP_DELAY`] when checking whether the startup quiet window has elapsed.
+const STARTUP_EPS: f64 = 1e-3;
 
 /// One of `model.ts`'s tips, in its order, which is their priority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,13 +177,37 @@ pub enum State {
     Awake { sync: Sync, phase: Phase },
 }
 
+impl State {
+    /// Returns whether [`Event::Polled`] is guaranteed to leave `self` unchanged and emit no
+    /// effects, evaluating `clock` and `online` only when the current state depends on them.
+    pub fn is_idle(
+        &self,
+        acted: bool,
+        clock: impl FnOnce() -> f64,
+        online: impl FnOnce() -> bool,
+    ) -> bool {
+        match self {
+            Self::Starting { until } => !acted || clock() + STARTUP_EPS < *until,
+            Self::Awake {
+                sync,
+                phase: Phase::Idle,
+            } => !acted && (*sync == Sync::Offline || online()),
+            Self::Unstarted
+            | Self::Awake {
+                phase: Phase::Checking | Phase::Showing { .. },
+                ..
+            } => false,
+        }
+    }
+}
+
 /// What a poll reads.
-pub struct Poll {
+pub struct Poll<'a> {
     /// The app's clock, in seconds.
     pub clock: f64,
     /// The wall time, in epoch milliseconds.
     pub now: i64,
-    pub history: History,
+    pub history: &'a History,
     /// Whether the server's MCP list has a `browse` server; `None` until it's listed.
     pub browse_installed: Option<bool>,
     /// The launch's local Hex check; unknown until the worker finishes.
@@ -202,12 +228,12 @@ pub struct Installed {
     pub touch: bool,
 }
 
-pub enum Event {
-    Polled(Poll),
+pub enum Event<'a> {
+    Polled(Poll<'a>),
     /// The toast of [`Effect::Show`] is up.
     Opened { tip: Tip, toast: u64, claim: Claim },
     /// Toast `toast` was closed by the person, or its button pressed (`onDismiss`, the action).
-    Handled { toast: u64, history: History, now: i64 },
+    Handled { toast: u64, history: &'a History, now: i64 },
     /// A scene shows `tip` at once, outside the pacing.
     Forced(Tip),
 }
@@ -222,7 +248,7 @@ pub enum Effect {
     Write(History),
 }
 
-pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
+pub fn step(state: &mut State, event: Event<'_>) -> Vec<Effect> {
     match event {
         Event::Polled(poll) => polled(state, poll),
         Event::Opened { tip, toast, claim } => {
@@ -247,13 +273,13 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
     }
 }
 
-fn polled(state: &mut State, poll: Poll) -> Vec<Effect> {
+fn polled(state: &mut State, poll: Poll<'_>) -> Vec<Effect> {
     match state {
         State::Unstarted => {
             *state = State::Starting { until: poll.clock + STARTUP_DELAY };
             vec![]
         }
-        State::Starting { until } if poll.clock + 1e-3 < *until || !poll.acted => vec![],
+        State::Starting { until } if poll.clock + STARTUP_EPS < *until || !poll.acted => vec![],
         State::Starting { .. } => {
             // Past the startup quiet window, checked on the person's next input, focus or route
             // change instead of a timer. Browse can show once listed; Hex waits for an explicit false
@@ -282,7 +308,7 @@ fn polled(state: &mut State, poll: Poll) -> Vec<Effect> {
                 effects.push(Effect::SyncMcp);
             }
             let Some(browse) = poll.browse_installed else { return effects };
-            let selected = select(&poll.history, poll.now, &Installed { browse, hex: poll.hex_installed, touch: poll.touch });
+            let selected = select(poll.history, poll.now, &Installed { browse, hex: poll.hex_installed, touch: poll.touch });
             if let Phase::Showing { tip, toast, .. } = phase {
                 if selected == Some(*tip) {
                     return effects;
@@ -298,7 +324,7 @@ fn polled(state: &mut State, poll: Poll) -> Vec<Effect> {
             *phase = Phase::Idle;
             let Some(tip) = selected.filter(|_| poll.open) else { return effects };
             // `model.ts`'s show callback: the first showing of a tip starts its day.
-            let history = (poll.history.current != tip.id()).then(|| History { current: tip.id().to_owned(), shown_at: poll.now, ..poll.history });
+            let history = (poll.history.current != tip.id()).then(|| History { current: tip.id().to_owned(), shown_at: poll.now, ..poll.history.clone() });
             effects.push(Effect::Show { tip, history });
             effects
         }

@@ -8,6 +8,7 @@ import { Deepgram } from "../src/providers/deepgram.js"
 import { ElevenLabs } from "../src/providers/elevenlabs.js"
 import { Google } from "../src/providers/google.js"
 import { OpenAI } from "../src/providers/openai.js"
+import { OpenCode } from "../src/providers/opencode.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, type Call } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
@@ -209,6 +210,53 @@ describe("Transcription", () => {
           usage: { audio: { input: { seconds: 2 } }, native: { openai: { type: "duration", seconds: 2 } } },
         }),
       ])
+    }),
+  )
+
+  it.effect("requests OpenCode's jeff-asr word timestamps as verbose_json", () =>
+    Effect.gen(function* () {
+      const calls: Array<Call> = []
+      const response = yield* Transcription.generate({
+        model: OpenCode.opencode({ apiKey: "test" }).transcription("jeff-asr"),
+        audio,
+        timestamps: "word",
+      }).pipe(
+        Effect.provide(
+          layer((input) =>
+            observe(calls, input).pipe(
+              Effect.as(
+                json(input, {
+                  task: "transcribe",
+                  text: "Hello world",
+                  language: "en",
+                  duration: 1.25,
+                  words: [
+                    { word: "Hello", start: 0.0, end: 0.44 },
+                    { word: "world", start: 0.48, end: 0.92 },
+                  ],
+                  segments: [{ id: 0, seek: 0, text: " Hello world", start: 0.0, end: 0.92 }],
+                }),
+              ),
+            ),
+          ),
+        ),
+      )
+
+      expect(calls[0].url).toBe("https://opencode.ai/inference/openai/v1/audio/transcriptions")
+      expect(yield* formFields(calls[0])).toMatchObject({
+        model: ["jeff-asr"],
+        response_format: ["verbose_json"],
+        "timestamp_granularities[]": ["word"],
+      })
+      expect(response).toMatchObject({
+        text: "Hello world",
+        words: [
+          { text: "Hello", startSeconds: 0.0, endSeconds: 0.44 },
+          { text: "world", startSeconds: 0.48, endSeconds: 0.92 },
+        ],
+        segments: [{ text: "Hello world", startSeconds: 0.0, endSeconds: 0.92 }],
+        durationSeconds: 1.25,
+      })
     }),
   )
 

@@ -333,8 +333,12 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
                     options_url.filter(|u| u.starts_with(&format!("chrome-extension://{ext_id}/")))
             {
                 let new_id = host.open_extension_page_tab(&url);
-                if let Some(sid) = s.active_session_id().map(str::to_owned) {
-                    s.workspace_panes.browser.session_tabs.entry(sid).or_default().push(new_id);
+                let routed = match &*s.route {
+                    crate::Route::Session { server, id } => Some((server.clone(), id.clone())),
+                    _ => None,
+                };
+                if let Some(key) = routed {
+                    s.workspace_panes.browser.session_tabs.entry(key).or_default().push(new_id);
                 }
                 s.workspace_panes.browser.host.focus_tab(new_id);
                 return;

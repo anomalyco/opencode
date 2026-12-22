@@ -154,9 +154,11 @@ pub mod process_handle {
     pub const KEY_ID: Key = Key::new("Id");
     pub const KEY_RUNNING: Key = Key::new("Running");
     pub const KEY_WRITE: Key = Key::new("Write");
+    pub const KEY_WRITE_BYTES: Key = Key::new("WriteBytes");
     pub const KEY_KILL: Key = Key::new("Kill");
     pub const KEY_WAIT_ASYNC: Key = Key::new("WaitAsync");
     pub const KEY_OUTPUT: Key = Key::new("Output");
+    pub const KEY_OUTPUT_BYTES: Key = Key::new("OutputBytes");
     pub const KEY_EXITED: Key = Key::new("Exited");
 }
 

@@ -1,7 +1,9 @@
 //! Unified command registry shared across command palettes, slash menus, and shortcut sheets.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fmt;
+use std::sync::OnceLock;
 
 /// Localized or static label for a command title or description.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +95,20 @@ fn always_enabled<S>(_: &S) -> bool {
     true
 }
 
+const fn canonical_slash(name: &'static str) -> Option<&'static str> {
+    let mut bytes = name.as_bytes();
+    while let [b'/', rest @ ..] = bytes {
+        bytes = rest;
+    }
+    if bytes.is_empty() {
+        return None;
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(stripped) => Some(stripped),
+        Err(_) => None,
+    }
+}
+
 impl<S> CommandEntry<S> {
     /// Creates an enabled command with a localized or static title and explicit palette `order`.
     pub fn new(
@@ -150,9 +166,9 @@ impl<S> CommandEntry<S> {
         self
     }
 
-    /// Attaches a composer `/slash` trigger name (without a leading `/`).
+    /// Attaches a composer `/slash` trigger name (stripping any leading `/`).
     pub const fn slash(mut self, name: &'static str) -> Self {
-        self.slash = Some(name);
+        self.slash = canonical_slash(name);
         self
     }
 
@@ -240,10 +256,25 @@ impl<S> CommandEntry<S> {
     }
 }
 
+fn initial_keybind<S>(entry: &CommandEntry<S>) -> OnceLock<Option<rune::Keybind>> {
+    if entry.bind_id.is_some() || entry.keybind.is_none() {
+        return OnceLock::new();
+    }
+    OnceLock::from(entry.parsed_keybind())
+}
+
+fn cached_keybind<'a, S>(
+    entry: &CommandEntry<S>,
+    slot: &'a OnceLock<Option<rune::Keybind>>,
+) -> Option<&'a rune::Keybind> {
+    entry.keybind?;
+    slot.get_or_init(|| entry.parsed_keybind()).as_ref()
+}
+
 /// Ordered registry of [`CommandEntry`] definitions indexed by id and slash trigger.
 pub struct CommandRegistry<S> {
     entries: Vec<CommandEntry<S>>,
-    keybinds: Vec<Option<rune::Keybind>>,
+    keybinds: Vec<OnceLock<Option<rune::Keybind>>>,
     by_id: HashMap<&'static str, usize>,
     by_slash: HashMap<&'static str, usize>,
 }
@@ -265,10 +296,77 @@ impl<S> CommandRegistry<S> {
         }
     }
 
+    /// Appends a command without sorting or updating indices.
+    ///
+    /// Used by [`crate::KernelBuilder`] to batch startup registrations into a single
+    /// [`Self::resolve`] pass; callers must invoke [`Self::resolve`] before reading the registry
+    /// or calling [`Self::register`] or [`Self::unregister`].
+    pub(crate) fn push_deferred(&mut self, mut entry: CommandEntry<S>) {
+        entry.slash = entry.slash.and_then(canonical_slash);
+        self.entries.push(entry);
+    }
+
+    /// Deduplicates buffered entries by `id` (last registration wins, using its own registration
+    /// position for equal-`order` ties), sorts by ascending [`CommandEntry::order`], initializes
+    /// default keybind slots (lazily for entries with [`CommandEntry::bind_id`]), and builds the
+    /// `id` and slash lookup tables once.
+    pub(crate) fn resolve(&mut self) {
+        let len = self.entries.len();
+        if len == 0 {
+            self.keybinds.clear();
+            self.by_id.clear();
+            self.by_slash.clear();
+            return;
+        }
+        let mut order: Vec<usize> = (0..len).collect();
+        order.sort_unstable_by_key(|&seq| (self.entries[seq].order, seq));
+
+        self.by_id.clear();
+        self.by_id.reserve(len);
+        let mut has_dups = false;
+        for (pos, &seq) in order.iter().enumerate() {
+            match self.by_id.entry(self.entries[seq].id) {
+                Entry::Vacant(slot) => {
+                    slot.insert(pos);
+                }
+                Entry::Occupied(mut slot) => {
+                    has_dups = true;
+                    if seq > order[*slot.get()] {
+                        *slot.get_mut() = pos;
+                    }
+                }
+            }
+        }
+
+        if has_dups {
+            let mut sorted = Vec::with_capacity(self.by_id.len());
+            for (pos, &seq) in order.iter().enumerate() {
+                let entry = self.entries[seq];
+                if self.by_id.get(entry.id).copied() == Some(pos) {
+                    sorted.push(entry);
+                }
+            }
+            self.entries = sorted;
+            self.rebuild_indices();
+        } else {
+            self.entries = order.into_iter().map(|seq| self.entries[seq]).collect();
+            self.rebuild_slash_index();
+        }
+
+        self.keybinds.clear();
+        self.keybinds.extend(self.entries.iter().map(initial_keybind));
+    }
+
     /// Registers a command in ascending [`CommandEntry::order`] (ties preserve registration
     /// order), replacing any existing entry with the same `id`.
-    pub fn register(&mut self, entry: CommandEntry<S>) {
-        let parsed = entry.parsed_keybind();
+    pub fn register(&mut self, mut entry: CommandEntry<S>) {
+        debug_assert_eq!(
+            self.entries.len(),
+            self.keybinds.len(),
+            "CommandRegistry::resolve must be called after push_deferred",
+        );
+        entry.slash = entry.slash.and_then(canonical_slash);
+        let parsed = initial_keybind(&entry);
         if let Some(&old_idx) = self.by_id.get(entry.id) {
             self.entries.remove(old_idx);
             self.keybinds.remove(old_idx);
@@ -281,6 +379,11 @@ impl<S> CommandRegistry<S> {
 
     /// Removes a command by id, returning it if it was registered.
     pub fn unregister(&mut self, id: &str) -> Option<CommandEntry<S>> {
+        debug_assert_eq!(
+            self.entries.len(),
+            self.keybinds.len(),
+            "CommandRegistry::resolve must be called after push_deferred",
+        );
         let idx = self.by_id.remove(id)?;
         let removed = self.entries.remove(idx);
         self.keybinds.remove(idx);
@@ -296,7 +399,10 @@ impl<S> CommandRegistry<S> {
 
     /// Looks up a command by its slash trigger (accepts `"foo"` or `"/foo"`).
     pub fn by_slash(&self, slash: &str) -> Option<&CommandEntry<S>> {
-        let key = slash.strip_prefix('/').unwrap_or(slash);
+        let key = slash.trim_start_matches('/');
+        if key.is_empty() {
+            return None;
+        }
         let &idx = self.by_slash.get(key)?;
         self.entries.get(idx)
     }
@@ -322,10 +428,18 @@ impl<S> CommandRegistry<S> {
     /// Iterates registered commands in ascending [`CommandEntry::order`] together with their
     /// cached default first chord.
     pub fn iter_with_chords(&self) -> impl Iterator<Item = (&CommandEntry<S>, Option<rune::Chord>)> {
+        self.entries.iter().zip(self.keybinds.iter()).map(|(entry, kb)| {
+            (entry, cached_keybind(entry, kb).and_then(|k| k.chords().first().copied()))
+        })
+    }
+
+    /// Iterates registered commands in ascending [`CommandEntry::order`] together with their full
+    /// cached default [`rune::Keybind`] (preserving all comma-separated alternatives).
+    pub fn iter_with_keybinds(&self) -> impl Iterator<Item = (&CommandEntry<S>, Option<&rune::Keybind>)> {
         self.entries
             .iter()
             .zip(self.keybinds.iter())
-            .map(|(entry, kb)| (entry, kb.as_ref().and_then(|k| k.chords().first().copied())))
+            .map(|(entry, kb)| (entry, cached_keybind(entry, kb)))
     }
 
     /// Finds the first command associated with host keymap `bind_id`, returning it when enabled.
@@ -364,7 +478,7 @@ impl<S> CommandRegistry<S> {
             .find(|(entry, default_kb)| {
                 entry.bind_id.is_none()
                     && !has_override(entry.id)
-                    && default_kb.as_ref().is_some_and(|kb| kb.matches_tx(ev, tx))
+                    && cached_keybind(entry, default_kb).is_some_and(|kb| kb.matches_tx(ev, tx))
             })?;
         entry.is_enabled(state).then_some(*entry)
     }
@@ -386,11 +500,20 @@ impl<S> CommandRegistry<S> {
 
     fn rebuild_indices(&mut self) {
         self.by_id.clear();
-        self.by_slash.clear();
+        self.by_id.reserve(self.entries.len());
         for (idx, entry) in self.entries.iter().enumerate() {
             self.by_id.insert(entry.id, idx);
-            if let Some(slash) = entry.slash {
-                self.by_slash.insert(slash, idx);
+        }
+        self.rebuild_slash_index();
+    }
+
+    fn rebuild_slash_index(&mut self) {
+        self.by_slash.clear();
+        let slash_count = self.entries.iter().filter(|entry| entry.slash.is_some()).count();
+        self.by_slash.reserve(slash_count);
+        for (idx, entry) in self.entries.iter().enumerate() {
+            if let Some(key) = entry.slash.map(|s| s.trim_start_matches('/')).filter(|s| !s.is_empty()) {
+                self.by_slash.insert(key, idx);
             }
         }
     }
@@ -413,7 +536,7 @@ impl<S> CommandRegistry<S> {
             .saturating_add(
                 self.keybinds
                     .capacity()
-                    .saturating_mul(size_of::<Option<rune::Keybind>>()),
+                    .saturating_mul(size_of::<OnceLock<Option<rune::Keybind>>>()),
             )
             .saturating_add(map_bytes(self.by_id.capacity()))
             .saturating_add(map_bytes(self.by_slash.capacity()))

@@ -20,7 +20,8 @@ use rune::time::Instant;
 
 pub use sync::{
     ensure_active, ensure_active_agents, first, on_updated, poll, recover_missing_model, refresh,
-    refresh_if_stale, refresh_lists, sync_active, sync_active_stamped,
+    refresh_if_models_idle, refresh_if_stale, refresh_lists, set_server_directory, sync_active,
+    sync_active_stamped,
 };
 pub(crate) use sync::{apply, drop_evicted, invalidate_non_default, seed, seed_preparsed};
 pub use wire::{PickerRead, fetch_boot_staged};
@@ -121,7 +122,9 @@ enum CatalogSlot {
     /// last known list so the picker does not flicker empty while waiting.
     Debouncing { due: f64, list: Option<StoredList>, rev: u64 },
     /// A GET is in flight for this location; preserves the last known list while reloading.
-    Loading { attempt: Attempt, list: Option<StoredList>, rev: u64 },
+    /// `dirty_at` stores the latest SSE invalidation clock received while in flight so bursts
+    /// coalesce into at most one trailing debounced refetch after the reply lands.
+    Loading { attempt: Attempt, list: Option<StoredList>, rev: u64, dirty_at: Option<f64> },
     /// Loaded and fresh for this location.
     Loaded { list: StoredList, rev: u64, loaded_at: Instant },
     /// Retries exhausted (or 4xx); retries on invalidation, reconnect, or opening the picker.
@@ -130,6 +133,7 @@ enum CatalogSlot {
 
 impl CatalogSlot {
     fn is_debouncing(&self) -> bool { matches!(self, Self::Debouncing { .. }) }
+    fn is_loading(&self) -> bool { matches!(self, Self::Loading { .. }) }
     fn is_in_flight(&self) -> bool { matches!(self, Self::Loading { .. } | Self::Debouncing { .. }) }
 
     fn list(&self) -> Option<(&StoredList, u64)> {
@@ -284,9 +288,33 @@ impl LocationCatalog {
         cid
     }
 
-    fn schedule_slot(&mut self, dir: &str, now: f64) -> f64 {
+    fn schedule_slot(&mut self, dir: &str, now: f64) -> Option<f64> {
+        self.schedule_slot_with_fallback(dir, None, now)
+    }
+
+    /// Queues a debounced refetch for `dir`, returning `Some(due)` when a `Debouncing` timer is
+    /// armed. When `dir` is already `Loading`, keeps the in-flight GET intact and records
+    /// `dirty_at` so the invalidation coalesces into at most one trailing refetch after reply.
+    fn schedule_slot_with_fallback(
+        &mut self,
+        dir: &str,
+        fallback: Option<(StoredList, u64)>,
+        now: f64,
+    ) -> Option<f64> {
+        if let Some(CatalogSlot::Loading { list, rev, dirty_at, .. }) = self.slots.get_mut(dir) {
+            if let Some((fb_list, fb_rev)) = fallback && (list.is_none() || fb_rev > *rev) {
+                *list = Some(fb_list);
+                *rev = fb_rev;
+            }
+            *dirty_at = Some(dirty_at.map_or(now, |prev| prev.max(now)));
+            return None;
+        }
         self.evict_if_full(dir, dir, None);
-        let (list, rev) = self.remove_slot(dir).map_or((None, 0), CatalogSlot::take_list);
+        let (mut list, mut rev) = self.remove_slot(dir).map_or((None, 0), CatalogSlot::take_list);
+        if let Some((fb_list, fb_rev)) = fallback && (list.is_none() || fb_rev > rev) {
+            list = Some(fb_list);
+            rev = fb_rev;
+        }
         // A cold location's first registrations unblock the composer. Coalesce the provider
         // and model notifications in this frame, without the warm catalog's trailing delay.
         let due = if !dir.is_empty() && self.kind.plugin_choices() && list.as_ref().is_none_or(StoredList::is_empty) {
@@ -296,14 +324,14 @@ impl LocationCatalog {
             (now + SETTLE_SECS).max(min_at)
         };
         self.set_slot(dir.to_owned(), CatalogSlot::Debouncing { due, list, rev });
-        due
+        Some(due)
     }
 
     fn start_fetch(&mut self, dir: &str, read: PickerRead) -> CatalogEffect {
         self.evict_if_full(dir, dir, None);
         let (list, rev) = self.remove_slot(dir).map_or((None, 0), CatalogSlot::take_list);
         let attempt = self.seq.next();
-        self.set_slot(dir.to_owned(), CatalogSlot::Loading { attempt, list, rev });
+        self.set_slot(dir.to_owned(), CatalogSlot::Loading { attempt, list, rev, dirty_at: None });
         CatalogEffect::Fetch { dir: dir_opt(dir), attempt, read }
     }
 
@@ -335,6 +363,10 @@ impl LocationCatalog {
             Some(CatalogSlot::Loaded { loaded_at, .. }) => now.saturating_duration_since(*loaded_at) >= max_age,
             Some(CatalogSlot::Failed { failed_at, .. }) => now.saturating_duration_since(*failed_at) >= max_age,
         }
+    }
+
+    fn is_loading(&self, dir: &str) -> bool {
+        self.slots.get(dir).is_some_and(CatalogSlot::is_loading)
     }
 
     fn is_in_flight(&self, dir: &str) -> bool {
@@ -397,30 +429,68 @@ fn step_catalog(state: &mut LocationCatalog, event: CatalogEvent<'_>) -> Effects
         }
         CatalogEvent::Updated { loc, active_dir, server_dir, now } => {
             let active = active_dir.filter(|d| !d.is_empty());
+            let server = server_dir.filter(|d| !d.is_empty());
+            let active_is_default = active.is_some_and(|a| server.is_some_and(|s| dir_eq(a, s)));
+            let mut due = None;
+            let mut push_due = |next: Option<f64>| {
+                if let Some(d) = next {
+                    due = Some(due.map_or(d, |at: f64| at.min(d)));
+                }
+            };
             match loc.filter(|d| !d.is_empty()) {
                 None => {
-                    state.retain_locations(|k| k.is_empty() || active.is_some_and(|a| k == a));
-                    let mut due = state.schedule_slot("", now);
-                    if let Some(dir) = active {
-                        due = due.min(state.schedule_slot(dir, now));
+                    if let Some(dir) = active && !active_is_default {
+                        // A distinct directory may carry project-scoped config, providers, models,
+                        // or agents, so refresh it. Only also refresh `""` when already cached;
+                        // when absent, skip the speculative second GET (Home/Settings load lazily).
+                        let keep_default = state.slots.contains_key("");
+                        state.retain_locations(|k| (keep_default && k.is_empty()) || k == dir);
+                        if keep_default {
+                            push_due(state.schedule_slot("", now));
+                        }
+                        push_due(state.schedule_slot(dir, now));
+                    } else if let Some(dir) = active && state.is_loading(dir) {
+                        // `active` aliases `server_dir` and already has an in-flight read:
+                        // preserve it and mark it dirty even when `""` already exists.
+                        let fallback = state.slots.get("").and_then(CatalogSlot::list).map(|(l, r)| (l.clone(), r));
+                        state.retain_locations(|k| k == dir);
+                        push_due(state.schedule_slot_with_fallback(dir, fallback, now));
+                    } else {
+                        // Either no active directory, or `active` aliases `server_dir` (both hit
+                        // the same server default location, and `""`'s reply aliases `canon`).
+                        let fallback = active.and_then(|dir| {
+                            state.slots.get(dir).and_then(CatalogSlot::list).map(|(l, r)| (l.clone(), r))
+                        });
+                        state.retain_locations(str::is_empty);
+                        push_due(state.schedule_slot_with_fallback("", fallback, now));
                     }
-                    effects.push(CatalogEffect::WakeAfter(Duration::from_secs_f64(due - now)));
                 }
                 Some(dir) => {
-                    let mut due = None;
+                    let is_default = server.is_some_and(|s| dir_eq(s, dir));
                     if let Some(a) = active.filter(|a| dir_eq(a, dir)) {
-                        due = Some(state.schedule_slot(a, now));
+                        if is_default {
+                            if state.is_loading(a) {
+                                let fallback = state.slots.get("").and_then(CatalogSlot::list).map(|(l, r)| (l.clone(), r));
+                                state.retain_locations(|k| k == a || (!k.is_empty() && !dir_eq(k, dir)));
+                                push_due(state.schedule_slot_with_fallback(a, fallback, now));
+                            } else {
+                                let fallback = state.slots.get(a).and_then(CatalogSlot::list).map(|(l, r)| (l.clone(), r));
+                                state.retain_locations(|k| k.is_empty() || !dir_eq(k, dir));
+                                push_due(state.schedule_slot_with_fallback("", fallback, now));
+                            }
+                        } else {
+                            push_due(state.schedule_slot(a, now));
+                        }
                     } else {
                         state.retain_locations(|k| k.is_empty() || !dir_eq(k, dir));
-                    }
-                    if server_dir.is_some_and(|s| dir_eq(s, dir)) {
-                        let default = state.schedule_slot("", now);
-                        due = Some(due.map_or(default, |at| at.min(default)));
-                    }
-                    if let Some(at) = due {
-                        effects.push(CatalogEffect::WakeAfter(Duration::from_secs_f64(at - now)));
+                        if is_default && (active.is_none() || state.slots.contains_key("")) {
+                            push_due(state.schedule_slot("", now));
+                        }
                     }
                 }
+            }
+            if let Some(at) = due {
+                effects.push(CatalogEffect::WakeAfter(Duration::from_secs_f64((at - now).max(0.0))));
             }
         }
         CatalogEvent::Tick { now } => {
@@ -444,24 +514,41 @@ fn step_catalog(state: &mut LocationCatalog, event: CatalogEvent<'_>) -> Effects
             }
         }
         CatalogEvent::Reply { dir, attempt, read, payload, client_error, connected, now, clock } => {
-            let matches = matches!(state.slots.get(dir), Some(CatalogSlot::Loading { attempt: cur, .. }) if *cur == attempt);
-            if !matches { return effects; }
+            let dirty_at = match state.slots.get(dir) {
+                Some(CatalogSlot::Loading { attempt: cur, dirty_at, .. }) if *cur == attempt => *dirty_at,
+                _ => return effects,
+            };
             if let Some((stored, canon)) = payload {
                 // Keep the server default visible until registration. If no update arrives,
                 // confirm once with a normal read so a legitimately empty list wins too.
                 if read == PickerRead::Initial && stored.is_empty() {
-                    state.set_slot(dir.to_owned(), CatalogSlot::Debouncing { due: clock + CONFIRM_EMPTY_SECS, list: None, rev: 0 });
-                    effects.push(CatalogEffect::WakeAfter(Duration::from_secs_f64(CONFIRM_EMPTY_SECS)));
+                    if let Some(at) = dirty_at {
+                        state.set_slot(dir.to_owned(), CatalogSlot::Idle);
+                        if let Some(due) = state.schedule_slot(dir, at) {
+                            effects.push(CatalogEffect::WakeAfter(Duration::from_secs_f64((due - clock).max(0.0))));
+                        }
+                    } else {
+                        state.set_slot(dir.to_owned(), CatalogSlot::Debouncing { due: clock + CONFIRM_EMPTY_SECS, list: None, rev: 0 });
+                        effects.push(CatalogEffect::WakeAfter(Duration::from_secs_f64(CONFIRM_EMPTY_SECS)));
+                    }
                     return effects;
                 }
                 effects.push(CatalogEffect::Changed(state.store_stored(dir, stored, canon, now)));
+                if let Some(at) = dirty_at && let Some(due) = state.schedule_slot(dir, at) {
+                    effects.push(CatalogEffect::WakeAfter(Duration::from_secs_f64((due - clock).max(0.0))));
+                }
             } else {
                 let (list, rev) = state.remove_slot(dir).map_or((None, 0), CatalogSlot::take_list);
                 if connected && !client_error {
-                    state.set_slot(dir.to_owned(), CatalogSlot::Loading { attempt, list, rev });
+                    // The scheduled retry starts strictly after `dirty_at`, so it will observe any
+                    // invalidation that arrived while this failed attempt was in flight.
+                    state.set_slot(dir.to_owned(), CatalogSlot::Loading { attempt, list, rev, dirty_at: None });
                     effects.push(CatalogEffect::Fetch { dir: dir_opt(dir), attempt, read: read.failed() });
                 } else {
                     state.set_slot(dir.to_owned(), CatalogSlot::Failed { list, rev, failed_at: now });
+                    if connected && let Some(at) = dirty_at && let Some(due) = state.schedule_slot(dir, at) {
+                        effects.push(CatalogEffect::WakeAfter(Duration::from_secs_f64((due - clock).max(0.0))));
+                    }
                 }
             }
         }
@@ -470,7 +557,10 @@ fn step_catalog(state: &mut LocationCatalog, event: CatalogEvent<'_>) -> Effects
             let cid = stored.content_id;
             let rev = state.next_rev();
             match state.slots.get_mut(dir) {
-                Some(CatalogSlot::Debouncing { list: cur, rev: cur_rev, .. }) => {
+                Some(
+                    CatalogSlot::Debouncing { list: cur, rev: cur_rev, .. }
+                    | CatalogSlot::Loading { list: cur, rev: cur_rev, .. },
+                ) => {
                     *cur = Some(stored.clone());
                     *cur_rev = rev;
                 }
@@ -512,6 +602,9 @@ pub struct PickerReads {
     rev: u64,
     /// Last verified [`SyncActiveStamp`] (stored in `Cell` for untracked O(1) fast-path hits).
     last_sync: Cell<Option<SyncActiveStamp>>,
+    /// Server's reported default directory (`GET /api/location`), so reads against that directory
+    /// share the server-default (`""`) slot instead of issuing duplicate GETs.
+    default_dir: Option<String>,
     /// Per-server bounded throttle of missing-model recovery attempts keyed by `(dir, model_key)`.
     missing_recovery: HashMap<(String, String), Instant>,
 }
@@ -522,19 +615,86 @@ impl Default for PickerReads {
             catalogs: PickerList::POLL_ALL.map(LocationCatalog::new),
             rev: 0,
             last_sync: Cell::new(None),
+            default_dir: None,
             missing_recovery: HashMap::new(),
         }
     }
 }
 
 impl PickerReads {
+    /// Records the server's reported default directory and returns `true` when it changed away
+    /// from a previously known directory (after dropping obsolete `""` default-alias slots).
+    pub fn set_server_dir(&mut self, dir: &str) -> bool {
+        let next = (!dir.is_empty()).then_some(dir);
+        if self.default_dir.as_deref() == next {
+            return false;
+        }
+        // Preserve an initial cold-boot `""` slot when learning `default_dir` for the first time
+        // (`None -> Some`), and drop obsolete `""` aliases whenever a known default changes or clears.
+        let changed_from_known = match (self.default_dir.as_deref(), next) {
+            (Some(old), Some(new)) => !dir_eq(old, new),
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if changed_from_known {
+            for cat in &mut self.catalogs {
+                cat.remove_slot("");
+                cat.last_sent.remove("");
+                shrink_map(&mut cat.slots);
+                shrink_map(&mut cat.last_sent);
+            }
+        }
+        self.default_dir = next.map(str::to_owned);
+        self.rev = self.rev.wrapping_add(1);
+        changed_from_known
+    }
+
+    fn default_dir(&self) -> Option<&str> {
+        self.default_dir.as_deref()
+    }
+
+    fn is_default_alias_covered(&self, list: PickerList, force_retry: bool) -> bool {
+        let Some(default) = self.default_dir.as_deref() else { return false };
+        let cat = self.catalog(list);
+        cat.slots.keys().any(|k| !k.is_empty() && dir_eq(k, default) && !cat.needs_ensure(k, force_retry))
+    }
+
+    fn is_default_dir(&self, dir: &str) -> bool {
+        !dir.is_empty() && self.default_dir.as_deref().is_some_and(|s| dir_eq(dir, s))
+    }
+
+    fn effective_needs_ensure(&self, list: PickerList, dir: &str, force_retry: bool) -> bool {
+        let cat = self.catalog(list);
+        if !cat.needs_ensure(dir, force_retry) {
+            return false;
+        }
+        !(self.is_default_dir(dir) && !cat.needs_ensure("", force_retry))
+    }
+
+    fn effective_needs_stale_refresh(&self, list: PickerList, dir: &str, max_age: Duration, now: Instant) -> bool {
+        let cat = self.catalog(list);
+        if !cat.needs_stale_refresh(dir, max_age, now) {
+            return false;
+        }
+        !(self.is_default_dir(dir) && !cat.needs_stale_refresh("", max_age, now))
+    }
+
     /// The server default is a display fallback, not permission to send with another
-    /// location's model or agent. A refresh with an exact list needn't hold a submission.
+    /// location's model or agent. When `dir` matches this server's own reported default directory,
+    /// the `""` slot represents the exact same location. A refresh with an exact list needn't
+    /// hold a submission.
     pub fn draft_choices(&self, dir: &str) -> DraftChoices {
         let mut result = DraftChoices::Ready;
+        let use_default = self.is_default_dir(dir);
         for kind in [PickerList::Models, PickerList::Agents] {
             let catalog = self.catalog(kind);
-            let Some(slot) = catalog.slots.get(dir) else { return DraftChoices::Unavailable };
+            let Some(slot) = catalog
+                .slots
+                .get(dir)
+                .or_else(|| use_default.then(|| catalog.slots.get("")).flatten())
+            else {
+                return DraftChoices::Unavailable;
+            };
             if slot.list().is_some_and(|(list, _)| list.content_id == catalog.projected_cid) {
                 continue;
             }

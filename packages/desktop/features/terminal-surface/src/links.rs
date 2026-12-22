@@ -7,7 +7,7 @@
 //! | `https://…`, `http://…`, `file://…` (balanced brackets kept, trailing punctuation dropped) | The address |
 //! | `src/a.rs:12:5`, `src/a.rs:12`, `src\a.ts(12,5)`, `File "a.py", line 9`, a bare `src/a.rs` | The file in the side viewer at that line, resolved against the shell's folder |
 
-use rune::Tx;
+use rune::{KeyPlatform, Mods, Tx};
 use terminal::{CellFlags, TerminalSnapshot};
 
 use crate::TerminalSurfaceHost;
@@ -498,21 +498,68 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Whether `mods` holds the primary link-follow modifier for `platform`: `⌘` on macOS
+/// (excluding `Ctrl`, since `Mods::cmd` is `logo || ctrl` on `wasm32`), else `Ctrl`.
+pub(crate) fn primary_link_mod(mods: Mods, platform: KeyPlatform) -> bool {
+    if platform == KeyPlatform::Mac { mods.cmd && !mods.ctrl } else { mods.ctrl }
+}
+
 /// Ctrl+click (⌘-click) or Shift+click at (`col`, `row`) of terminal `tid`: opens the cell's OSC 8
 /// link (with confirmation when the target differs from the visible text or uses a non-web scheme),
 /// else what [`at`] finds (plain URLs for Shift+click; URLs and file references for Ctrl/⌘-click).
 /// Plain web URLs route through [`TerminalSurfaceHost::open_web_link`] with `shift` so Shift+click
 /// opens in the system browser (`terminal-key-event.ts:51`) and Ctrl/⌘-click obeys browser policy.
 pub fn follow(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, col: u16, row: u16, tx: &mut Tx) {
+    let mods = tx.mods();
+    let primary = primary_link_mod(mods, tx.key_platform());
+    let shift = mods.shift;
+    let shift_only = shift && !primary;
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::split_bridge::links_follow(host, wk, tid, (col, row), (shift, shift_only), tx);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        follow_with_flags(host, wk, tid, (col, row), (shift, shift_only), tx);
+    }
+}
+
+/// Snapshot-resolved hyperlink data returned across `TerminalCoreOps::resolve_link` so
+/// `terminal_overlays` runs confirmation/dispatch without linking `at`, `shell_folder`, or
+/// `TerminalSession::snapshot` / `hyperlink_at`.
+pub(crate) struct ResolvedLink {
+    pub(crate) osc8: Option<String>,
+    pub(crate) osc8_visible: Option<String>,
+    pub(crate) plain: Option<Target>,
+    pub(crate) folder: String,
+}
+
+pub(crate) fn resolve_at(
+    host: &mut dyn TerminalSurfaceHost,
+    wk: &str,
+    tid: &str,
+    col: u16,
+    row: u16,
+) -> Option<ResolvedLink> {
     let is_local = crate::ops::live_terminals(host).is_none_or(|(srv, _)| srv.is_local());
-    let Some((osc8, osc8_visible, plain, folder)) = crate::ops::terminal_tab_mut(host, wk, tid).map(|t| {
+    crate::ops::terminal_tab_mut(host, wk, tid).map(|t| {
         let snap = t.session.snapshot();
         let linked = snap
             .screen_rows
             .get(usize::from(row))
             .and_then(|r| r.cells.get(usize::from(col)))
             .is_some_and(|c| c.flags.contains(CellFlags::HYPERLINK));
-        let osc8 = linked.then(|| t.session.hyperlink_at(col, row)).flatten();
+        let osc8 = linked
+            .then(|| {
+                snap.hyperlink_at(col, row).map(str::to_owned).or_else(|| {
+                    snap.hyperlinks
+                        .as_ref()
+                        .is_some_and(|h| h.truncated)
+                        .then(|| t.session.hyperlink_at(col, row))
+                        .flatten()
+                })
+            })
+            .flatten();
         let osc8_visible = osc8.as_ref().map(|_| {
             let Some(row_data) = snap.screen_rows.get(usize::from(row)) else {
                 return String::new();
@@ -536,15 +583,31 @@ pub fn follow(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, col: u16,
         });
         let plain = if osc8.is_none() { at(&snap, col, row) } else { None };
         let folder = shell_folder(&snap, &t.cwd, is_local);
-        (osc8, osc8_visible, plain, folder)
-    }) else {
+        ResolvedLink { osc8, osc8_visible, plain, folder }
+    })
+}
+
+pub(crate) fn follow_with_flags(
+    host: &mut dyn TerminalSurfaceHost,
+    wk: &str,
+    tid: &str,
+    (col, row): (u16, u16),
+    (shift, shift_only): (bool, bool),
+    tx: &mut Tx,
+) {
+    #[cfg(target_arch = "wasm32")]
+    let Some(ResolvedLink { osc8, osc8_visible, plain, folder }) =
+        crate::split_bridge::core_ops::resolve_link(host, wk, tid, col, row)
+    else {
+        return;
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let Some(ResolvedLink { osc8, osc8_visible, plain, folder }) =
+        resolve_at(host, wk, tid, col, row)
+    else {
         return;
     };
     let sid = wk.split_once('\0').map_or("", |(_, s)| s).to_owned();
-    let mods = tx.mods();
-    let primary = if cfg!(target_os = "macos") { mods.cmd } else { mods.ctrl };
-    let shift = mods.shift;
-    let shift_only = shift && !primary;
     if let Some(url) = osc8 {
         let visible = osc8_visible.unwrap_or_default();
         if browser_policy::is_http_with_credentials(&url) {
@@ -558,14 +621,20 @@ pub fn follow(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, col: u16,
         let is_file = url.trim().get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:"));
         if is_file {
             if browser_policy::osc8_needs_confirm(&visible, &url) {
-                crate::osc8::ask(host, crate::osc8::Pending { sid, visible, url, shift }, tx);
+                #[cfg(target_arch = "wasm32")]
+                crate::osc8::ask_loaded(host, crate::osc8::Pending { ws: wk.to_owned(), sid, visible, url, shift });
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::osc8::ask(host, crate::osc8::Pending { ws: wk.to_owned(), sid, visible, url, shift }, tx);
             } else {
                 host.open_link(&sid, &url, tx);
             }
             return;
         }
         if browser_policy::osc8_needs_confirm(&visible, &url) {
-            crate::osc8::ask(host, crate::osc8::Pending { sid, visible, url, shift }, tx);
+            #[cfg(target_arch = "wasm32")]
+            crate::osc8::ask_loaded(host, crate::osc8::Pending { ws: wk.to_owned(), sid, visible, url, shift });
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::osc8::ask(host, crate::osc8::Pending { ws: wk.to_owned(), sid, visible, url, shift }, tx);
             return;
         }
         host.open_web_link(&sid, &url, shift, tx);

@@ -6,6 +6,7 @@
 //! and OpenCode Zen/Go Chat routes.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
@@ -549,6 +550,30 @@ fn lower_native_options(
     }
 }
 
+/// Templates that need an assistant turn after a tool (Mistral's) also reject two user messages in a row, which a turn
+/// that failed before answering leaves behind, so with `strict` those merge.
+fn push_user(out: &mut Vec<Value>, content: Value, strict: bool) {
+    let previous = out
+        .last_mut()
+        .filter(|last| strict && last.get("role").and_then(Value::as_str) == Some("user"))
+        .and_then(|last| last.get_mut("content"));
+    let Some(previous) = previous else {
+        out.push(json!({ "role": "user", "content": content }));
+        return;
+    };
+    let as_parts = |value: Value| match value {
+        Value::String(text) => vec![json!({ "type": "text", "text": text })],
+        Value::Array(parts) => parts,
+        other => vec![other],
+    };
+    *previous = match (std::mem::take(previous), content) {
+        (Value::String(before), Value::String(after)) => {
+            Value::String(format!("{before}\n{after}"))
+        }
+        (before, after) => Value::Array([as_parts(before), as_parts(after)].concat()),
+    };
+}
+
 fn lower_messages(
     request: &Request,
     metadata_key: &str,
@@ -641,7 +666,11 @@ fn lower_messages(
         .require_assistant_after_tool
         .unwrap_or(is_mistral);
 
+    let native_mid_turn_system = request.model.capabilities().system_updates == Some(true);
+
     let mut pending_attachments: Vec<Value> = Vec::new();
+    let mut pending_tool_calls: HashSet<String> = HashSet::new();
+    let mut pending_system_updates: Vec<Value> = Vec::new();
     let bridge_tools = |msgs: &mut Vec<Value>| {
         if require_assistant_after_tool
             && msgs
@@ -661,14 +690,66 @@ fn lower_messages(
         let parts = std::mem::take(pending);
         msgs.push(json!({ "role": "user", "content": parts }));
     };
+    let flush_system_updates =
+        |msgs: &mut Vec<Value>, attachments: &mut Vec<Value>, sys_updates: &mut Vec<Value>| {
+            if sys_updates.is_empty() {
+                return;
+            }
+            flush_attachments(msgs, attachments);
+            bridge_tools(msgs);
+            msgs.append(sys_updates);
+        };
 
     for message in &request.messages {
+        if !matches!(message, Message::Tool(_) | Message::System(_)) {
+            pending_tool_calls.clear();
+            flush_system_updates(
+                &mut out,
+                &mut pending_attachments,
+                &mut pending_system_updates,
+            );
+        }
         if matches!(message, Message::User(_)) {
             bridge_tools(&mut out);
         }
         match message {
             Message::System(sys) => {
+                if native_mid_turn_system {
+                    let has_cache = sys.content.iter().any(|p| p.cache.is_some());
+                    let lowered = if has_cache && cache_budget.is_some() {
+                        let parts: Vec<Value> = sys
+                            .content
+                            .iter()
+                            .map(|p| {
+                                let mut obj = Map::new();
+                                obj.insert("type".into(), Value::String("text".into()));
+                                obj.insert("text".into(), Value::String(p.text.clone()));
+                                if let Some(cc) = cache_budget
+                                    .as_deref_mut()
+                                    .and_then(|b| b.take(p.cache.as_ref()))
+                                {
+                                    obj.insert("cache_control".into(), cc);
+                                }
+                                Value::Object(obj)
+                            })
+                            .collect();
+                        json!({ "role": "system", "content": parts })
+                    } else {
+                        let text = join_text(sys.content.iter().map(|p| p.text.as_str()));
+                        json!({ "role": "system", "content": text })
+                    };
+                    if !pending_tool_calls.is_empty() {
+                        pending_system_updates.push(lowered);
+                    } else {
+                        flush_attachments(&mut out, &mut pending_attachments);
+                        bridge_tools(&mut out);
+                        out.push(lowered);
+                    }
+                    continue;
+                }
                 let part = wrapped_system_update(sys);
+                // Sent as a user message, the update needs the same bridge after a tool result as a prompt.
+                bridge_tools(&mut out);
                 let cache_ctrl = cache_budget
                     .as_deref_mut()
                     .and_then(|b| b.take(part.cache.as_ref()));
@@ -760,11 +841,12 @@ fn lower_messages(
                         }
                     }
                 }
-                if all_plain_text {
-                    out.push(json!({ "role": "user", "content": plain_buf }));
+                let content = if all_plain_text {
+                    Value::String(plain_buf)
                 } else {
-                    out.push(json!({ "role": "user", "content": parts }));
-                }
+                    Value::Array(parts)
+                };
+                push_user(&mut out, content, require_assistant_after_tool);
             }
             Message::Assistant(assistant) => {
                 // Skip reasoning-only / whitespace-only assistant messages without burning cache markers.
@@ -804,6 +886,7 @@ fn lower_messages(
                         }
                         AssistantContentPart::Reasoning(r) => reasoning_parts.push(r),
                         AssistantContentPart::ToolCall(call) => {
+                            pending_tool_calls.insert(call.id.clone());
                             tool_calls.push(lower_tool_call(
                                 call,
                                 metadata_key,
@@ -918,6 +1001,7 @@ fn lower_messages(
             }
             Message::Tool(tool_msg) => {
                 for part in &tool_msg.content {
+                    pending_tool_calls.remove(&part.id);
                     lower_tool_result(
                         part,
                         &normalize_id,
@@ -927,9 +1011,21 @@ fn lower_messages(
                         hooks,
                     )?;
                 }
+                if pending_tool_calls.is_empty() {
+                    flush_system_updates(
+                        &mut out,
+                        &mut pending_attachments,
+                        &mut pending_system_updates,
+                    );
+                }
             }
         }
     }
+    flush_system_updates(
+        &mut out,
+        &mut pending_attachments,
+        &mut pending_system_updates,
+    );
     flush_attachments(&mut out, &mut pending_attachments);
     Ok(out)
 }
@@ -1024,7 +1120,15 @@ fn lower_tool_result(
                         {
                             let mut mp = MediaPart::new(asset);
                             mp.filename = filename.clone();
-                            attachments.push(lower_media_part(&mp, hooks)?);
+                            let lowered = lower_media_part(&mp, hooks)?;
+                            // Image, video, and audio parts have no wire filename field, so label
+                            // hoisted attachments with their name; PDFs already carry file.filename.
+                            if let Some(name) = filename.as_deref().filter(|n| !n.is_empty())
+                                && lowered.get("type").and_then(Value::as_str) != Some("file")
+                            {
+                                attachments.push(json!({ "type": "text", "text": name }));
+                            }
+                            attachments.push(lowered);
                         }
                     }
                 }
@@ -2019,6 +2123,8 @@ pub struct ParserState {
     finished_tool_events: Vec<StreamEvent>,
     next_tool_index: usize,
     latest_tool_index: Option<usize>,
+    /// Where a wire `index` reused by a call with a new `id` now points, so its later chunks follow that call.
+    tool_index_aliases: BTreeMap<usize, usize>,
     usage: Option<Usage>,
     finish: Option<FinishDetails>,
     stream_phase: StreamPhase,
@@ -2046,6 +2152,7 @@ impl ParserState {
             finished_tool_events: Vec::new(),
             next_tool_index: 0,
             latest_tool_index: None,
+            tool_index_aliases: BTreeMap::new(),
             usage: None,
             finish: None,
             stream_phase: StreamPhase::Active,
@@ -2354,7 +2461,24 @@ impl ParserState {
             self.latest_tool_index.unwrap_or(position)
         };
         let fallback_id = self.tool_id_at(fallback);
-        let index = tc.index.or(matched).unwrap_or_else(|| {
+        // Some (Ollama) send every parallel call at the same `index`, each with a new `id`: that `index` then names
+        // the newest call.
+        let wire = tc.index.map(|index| {
+            self.tool_index_aliases
+                .get(&index)
+                .copied()
+                .unwrap_or(index)
+        });
+        let reused = match (tc_id, wire.and_then(|index| self.tool_id_at(index))) {
+            (Some(id), Some(occupant)) => occupant != id,
+            _ => false,
+        };
+        let slot = if reused {
+            Some(matched.unwrap_or(self.next_tool_index))
+        } else {
+            wire
+        };
+        let index = slot.or(matched).unwrap_or_else(|| {
             if let (Some(id), Some(existing)) = (tc_id, fallback_id)
                 && existing != id
             {
@@ -2363,6 +2487,9 @@ impl ParserState {
                 fallback
             }
         });
+        if let (true, Some(raw)) = (reused, tc.index) {
+            self.tool_index_aliases.insert(raw, index);
+        }
 
         self.latest_tool_index = Some(index);
         self.next_tool_index = self.next_tool_index.max(index + 1);
@@ -2810,6 +2937,41 @@ mod tests {
             .try_model("gpt-4.1-mini")
             .unwrap();
         ParserState::from_request(&Request::prompt(model, "hi"))
+    }
+
+    #[test]
+    fn keeps_parallel_calls_apart_when_each_new_id_reuses_index_zero() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        for chunk in [
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_paris","function":{"name":"lookup","arguments":"{\"city\":\"Paris\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_london","function":{"name":"lookup","arguments":"{\"city\":\""}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"London\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ] {
+            state.step_str_into(chunk, &mut out).unwrap();
+        }
+        out.extend(state.finalize().unwrap());
+        let calls: Vec<_> = out
+            .iter()
+            .filter_map(|event| match event {
+                StreamEvent::ToolCall(call) => Some((call.id.clone(), call.input.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                (
+                    "call_paris".to_owned(),
+                    serde_json::json!({ "city": "Paris" })
+                ),
+                (
+                    "call_london".to_owned(),
+                    serde_json::json!({ "city": "London" })
+                ),
+            ]
+        );
     }
 
     #[test]

@@ -1,20 +1,30 @@
 //! Polls Home navigation, session-list loading, and their deadlines.
 
+use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use opencode_kit::servers::ServerKey;
 use opencode_servers::health::{Health, ProbeResult};
 use opencode_servers::home_load::{self, Connection, Target, Timer, Unavailable};
-use rune::Tx;
+use rune::{Tx, WakeKey};
 use rune::machine::Effects;
 
-use super::navigation::{sync, sync_stamp, topology_stamp};
-use super::{Adding, Armed, Browser, Landing, selection, server};
+use super::navigation::{sync, sync_stamp, topology_stamp, with_selection};
+use super::{Adding, Armed, Browser, server};
 use crate::host::ProjectsHost;
-use crate::{project_for_session, remote_picker};
 
-enum Visit {
-    Left,
-    Arrived(Option<String>),
+/// Unique even ASCII `WakeKey` (`b"home_ldp"`, LSB `0`) for `home_load` timer deadlines.
+const HOME_LOAD_WAKE_KEY: WakeKey = WakeKey::new(0x686f_6d65_5f6c_6470);
+/// Cap on tracked per-window armed deadlines so closed windows cannot retain entries unboundedly.
+const MAX_ARMED_WINDOWS: usize = 64;
+
+struct ArmedWakes {
+    entries: Vec<(u64, f64)>,
+    evicted: bool,
+}
+
+thread_local! {
+    static ARMED_WAKES: RefCell<ArmedWakes> = const { RefCell::new(ArmedWakes { entries: Vec::new(), evicted: false }) };
 }
 
 /// Read-only check matching `home_load::retarget`: `true` when `ContextChanged(target)` would
@@ -41,11 +51,51 @@ fn needs_retarget(state: &home_load::State, target: Option<&Target>) -> bool {
     }
 }
 
+/// What [`poll`] records before stepping state so it skips server-list hashing unless a sync runs,
+/// and skips snapshotting completely when `closed || import_settled` already guarantees `true`.
+enum BeforeSnapshot {
+    Ignored,
+    List(home_load::ListView),
+    Full(u64),
+}
+
+/// Hashes Home's visible state from borrowed fields so active polls detect changes without
+/// allocating a snapshot `Vec` or cloning `ServerKey`, `Health`, or steady-state selection.
+fn snapshot_stamp(host: &dyn ProjectsHost) -> u64 {
+    let mut h = DefaultHasher::new();
+    let st = host.home_state();
+    with_selection(&st.machine, |sel_server, sel_dir| {
+        (sel_server.map(ServerKey::as_str), sel_dir).hash(&mut h);
+    });
+    st.machine.is_pending_verification().hash(&mut h);
+    st.servers.len().hash(&mut h);
+    for v in &st.servers {
+        (
+            v.key.as_str(),
+            &v.health,
+            v.projects.len(),
+            v.loaded,
+            v.label.as_str(),
+            v.conn.label(),
+            v.sign_in_required(),
+            v.connecting(),
+        )
+            .hash(&mut h);
+        for p in &v.projects {
+            (&p.id, &p.name, &p.directory, &p.icon.url, &p.icon.override_url, &p.icon.color).hash(&mut h);
+        }
+    }
+    list_view(host).hash(&mut h);
+    h.finish()
+}
+
 /// Each poll: syncs on initial hydration, topology/store changes, picker close, or landed [`super::add`]
 /// (and full input changes while Home or its browser modal shows); keeps `home_load` in step.
 pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
-    let landed = landing(host, tx);
-    let closed = remote_picker::poll(host, tx);
+    let import_poll = host.project_state().state_untracked().import.poll_fn;
+    let import_settled = import_poll.is_some_and(|poll_fn| poll_fn(host, tx));
+    let picker_poll = host.remote_picker().open().map(|o| o.poll_fn);
+    let closed = picker_poll.is_some_and(|poll_fn| poll_fn(host, tx));
     let shown = host.is_home_route() && !host.settings_open();
     let st = host.home_state();
     let active = shown || !matches!(st.browser, Browser::Closed);
@@ -62,19 +112,16 @@ pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
     let now = host.clock();
     let any_due = host.home_state().timers.iter().any(|t| matches!(t, Armed::At { due, .. } if *due <= now));
     if !needs_sync && !retarget && !any_due {
-        wake_timers(&host.home_state().timers, tx);
-        return landed;
+        sync_wake(host, now, tx);
+        return import_settled;
     }
-    let snapshot = |h: &dyn ProjectsHost| {
-        let servers = h.home_state().servers.iter().map(|v| {
-            let mut ph = DefaultHasher::new();
-            (v.label.as_str(), v.conn.label(), v.sign_in_required(), v.connecting()).hash(&mut ph);
-            for p in &v.projects { (&p.id, &p.name, &p.directory, &p.icon.url, &p.icon.override_url, &p.icon.color).hash(&mut ph); }
-            (v.key.clone(), v.health.clone(), v.projects.len(), v.loaded, ph.finish())
-        }).collect::<Vec<_>>();
-        (selection(h), servers, list_view(h))
+    let before = if closed || import_settled {
+        BeforeSnapshot::Ignored
+    } else if needs_sync {
+        BeforeSnapshot::Full(snapshot_stamp(host))
+    } else {
+        BeforeSnapshot::List(list_view(host))
     };
-    let before = snapshot(host);
     if needs_sync { sync(host); }
     let next_target = if needs_sync { shown.then(|| target(host)) } else { next_target };
     if needs_retarget(&host.home_state().load, next_target.as_ref()) {
@@ -101,80 +148,60 @@ pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
         let fx = home_load::step(&mut host.home_state_mut().load, event);
         run_load(host, fx, tx);
     }
-    wake_timers(&host.home_state().timers, tx);
-    landed || closed || before != snapshot(host)
-}
-
-fn wake_timers(timers: &[Armed; 3], tx: &mut Tx) {
-    for t in timers {
-        if let Armed::At { due, .. } = t {
-            tx.wake_at(*due);
-        }
+    sync_wake(host, now, tx);
+    match before {
+        BeforeSnapshot::Ignored => true,
+        BeforeSnapshot::List(prev) => prev != list_view(host),
+        BeforeSnapshot::Full(prev) => prev != snapshot_stamp(host),
     }
 }
 
-fn landing_step(state: &mut Landing, event: Visit) -> Option<String> {
-    match event {
-        Visit::Left => *state = Landing::Away,
-        Visit::Arrived(tab) if *state == Landing::Away => {
-            *state = Landing::Visited;
-            return tab;
-        }
-        Visit::Arrived(_) => {}
-    }
-    None
+fn earliest_due(timers: &[Armed; 3]) -> Option<f64> {
+    timers
+        .iter()
+        .filter_map(|t| match t {
+            Armed::At { due, .. } if due.is_finite() => Some(*due),
+            Armed::At { .. } | Armed::Idle => None,
+        })
+        .reduce(f64::min)
 }
 
-fn landing(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
-    let project_nav = host.project_navigation();
-    if project_nav && !host.settings_open() && !host.is_home_route() {
-        let already_synced = {
-            let h: &dyn ProjectsHost = host;
-            h.active_session_id().is_some_and(|sid| {
-                let Some((last_srv, last_dir)) = h.home_state().last_project.as_ref() else {
-                    return false;
-                };
-                let root = h.panel_root(sid);
-                h.session(root)
-                    .and_then(|ses| project_for_session(h, ses))
-                    .is_some_and(|p| p.directory == *last_dir && *last_srv == h.active_server())
-            })
-        };
-        if !already_synced
-            && let Some(tab) = host.current_tab()
-        {
-            let next_opt = {
-                let h: &dyn ProjectsHost = host;
-                let directory = h
-                    .session(&tab.id)
-                    .and_then(|ses| project_for_session(h, ses))
-                    .map_or(tab.directory.as_str(), |p| p.directory.as_str());
-                let unchanged = h
-                    .home_state()
-                    .last_project
-                    .as_ref()
-                    .is_some_and(|(s, d)| *s == tab.server && d == directory);
-                (!unchanged).then(|| (tab.server, directory.to_owned()))
-            };
-            if let Some(next) = next_opt {
-                host.home_state_mut().last_project = Some(next);
+fn sync_wake(host: &dyn ProjectsHost, now: f64, tx: &mut Tx) {
+    let window_id = host.project_state().state_id();
+    let due = now.is_finite().then(|| earliest_due(&host.home_state().timers)).flatten();
+    if let Some(at) = due {
+        let clock = tx.clock();
+        let already = ARMED_WAKES.with_borrow_mut(|armed| {
+            if let Some((_, prev)) = armed.entries.iter_mut().find(|(id, _)| *id == window_id) {
+                if *prev > clock && prev.to_bits() == at.to_bits() {
+                    return true;
+                }
+                *prev = at;
+                return false;
             }
+            if armed.entries.len() >= MAX_ARMED_WINDOWS {
+                armed.entries.remove(0);
+                armed.evicted = true;
+            }
+            armed.entries.push((window_id, at));
+            false
+        });
+        if !already {
+            tx.wake_at_key(HOME_LOAD_WAKE_KEY, at);
         }
+        return;
     }
-    let visit = if project_nav && host.is_home_route() && !host.settings_open() {
-        if host.home_state().landing == Landing::Visited {
-            return false;
+    let should_cancel = ARMED_WAKES.with_borrow_mut(|armed| {
+        if let Some(pos) = armed.entries.iter().position(|(id, _)| *id == window_id) {
+            armed.entries.swap_remove(pos);
+            true
+        } else {
+            armed.evicted
         }
-        Visit::Arrived(host.restore_project_tab_uid())
-    } else {
-        if host.home_state().landing == Landing::Away {
-            return false;
-        }
-        Visit::Left
-    };
-    let Some(uid) = landing_step(&mut host.home_state_mut().landing, visit) else { return false };
-    host.select_tab(&uid, tx);
-    true
+    });
+    if should_cancel {
+        tx.cancel_wake(HOME_LOAD_WAKE_KEY);
+    }
 }
 
 /// The focused server as the list sees it (`HomeSessionsTarget`).
@@ -212,7 +239,6 @@ fn run_load(host: &mut dyn ProjectsHost, fx: Effects<home_load::Effect>, tx: &mu
             home_load::Effect::TimerStart { timer, delay_ms, event } => {
                 let due = host.clock() + delay_ms as f64 / 1000.0;
                 host.home_state_mut().timers[slot(timer)] = Armed::At { due, event };
-                tx.wake_at(due);
             }
             home_load::Effect::TimerStop(timer) => host.home_state_mut().timers[slot(timer)] = Armed::Idle,
         }
@@ -251,5 +277,7 @@ pub fn retry(host: &mut dyn ProjectsHost, tx: &mut Tx) {
     }
     let fx = home_load::step(&mut host.home_state_mut().load, home_load::Event::Retry);
     run_load(host, fx, tx);
+    let now = host.clock();
+    sync_wake(host, now, tx);
     tx.instant();
 }

@@ -11,8 +11,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
+use super::json;
 use super::legacy::OfficialState;
 use super::leveldb::RendererStorage;
 use super::plugins::read_renderer_plugin;
@@ -113,6 +114,7 @@ pub(super) fn extract_settings(
         Some(mut map) => {
             migrate_keybinds(&mut map);
             migrate_legacy_timeline_detail(&mut map);
+            migrate_legacy_navigation(&mut map);
             normalize_scoped_project_maps(&mut map, &server_urls);
             sanitize_font_size(&mut map);
             if let Some(wrap) = plugin_mobile_diff_wrap {
@@ -123,7 +125,7 @@ pub(super) fn extract_settings(
             }
             Some(Value::Object(map).to_string())
         }
-        None => plugin_mobile_diff_wrap.map(|wrap| json!({ "general": { "mobileDiffWrap": wrap } }).to_string()),
+        None => plugin_mobile_diff_wrap.map(|wrap| json::pair("general", json::pair("mobileDiffWrap", Value::Bool(wrap))).to_string()),
     };
 
     // 2. Synthesize `rune.settings` from Electron's native `opencode.settings`, dismissal rows,
@@ -161,10 +163,10 @@ pub(super) fn extract_settings(
         rune.insert("newCodeModeTimeline".into(), Value::Bool(on));
     }
     if let Some(theme) = &renderer.theme_id {
-        rune.insert("theme".into(), json!(theme));
+        rune.insert("theme".into(), Value::from(theme.as_str()));
     }
     if let Some(scheme) = &renderer.color_scheme {
-        rune.insert("appearance".into(), json!(scheme));
+        rune.insert("appearance".into(), Value::from(scheme.as_str()));
     }
     let rune_settings_json = (!rune.is_empty()).then(|| Value::Object(rune).to_string());
 
@@ -176,7 +178,7 @@ pub(super) fn extract_settings(
         .get("zoomLevel")
         .and_then(Value::as_f64)
         .filter(|z| z.is_finite() && (0.25..=4.0).contains(z))
-        .map(|z| json!(z).to_string());
+        .map(|z| Value::from(z).to_string());
 
     // 5. Onboarding completion: respect explicit boolean in `opencode.settings`; if absent on an
     //    existing Electron profile (`packages/desktop/src/main/storage/install-state.ts:1-13`),
@@ -230,7 +232,7 @@ fn extract_language(state: &OfficialState<'_>, renderer: &RendererStorage) -> Re
         .and_then(|raw| parse_locale_json(&raw))
         .or_else(|| renderer.global_language_json.as_deref().and_then(parse_locale_json))
         .or_else(|| renderer.desktop_language.as_deref().filter(|s| is_valid_locale(s)).map(str::to_owned));
-    Ok(locale.map(|loc| json!({ "locale": loc }).to_string()))
+    Ok(locale.map(|loc| json::pair("locale", Value::String(loc)).to_string()))
 }
 
 fn parse_locale_json(raw: &str) -> Option<String> {
@@ -302,7 +304,7 @@ fn normalize_scoped_project_maps(v3: &mut Map<String, Value>, server_urls: &[Str
         let mut clean = Map::new();
         for (k, v) in raw_map {
             if let (Some(s), Some((_, nk))) = (v.as_str(), norm_key(k)) {
-                clean.entry(nk).or_insert_with(|| json!(s));
+                clean.entry(nk).or_insert_with(|| Value::from(s));
             }
         }
         ws.insert("lastUsed".into(), Value::Object(clean));
@@ -316,7 +318,7 @@ fn sanitize_font_size(v3: &mut Map<String, Value>) {
         match val {
             Some(px) => {
                 let clamped = px.round().clamp(10.0, 24.0) as u64;
-                app.insert("fontSize".into(), json!(clamped));
+                app.insert("fontSize".into(), Value::from(clamped));
             }
             None => {
                 app.remove("fontSize");
@@ -338,6 +340,48 @@ fn migrate_keybinds(v3: &mut Map<String, Value>) {
     }
     // Drop non-string invalid entries individually (`settings/model.tsx:258`).
     kb.retain(|_, v| v.is_string());
+}
+
+/// Migrates pre-#71934 `appearance.tabLayout` / `general.sidebarOrganize` into `navigation`
+/// when `navigation` is absent, non-object, or still carries `enabled: false` (matching
+/// `v2.5.1`'s `shell/navigation/seed.ts`).
+fn migrate_legacy_navigation(v3: &mut Map<String, Value>) {
+    if let Some(nav) = v3.get("navigation").and_then(Value::as_object)
+        && nav.get("enabled").and_then(Value::as_bool) != Some(false)
+    {
+        return;
+    }
+    // v2.5.1 reads an absent `tabLayout` as its default, `horizontal`.
+    let tab_layout = v3.get("appearance").and_then(|a| a.get("tabLayout")).and_then(Value::as_str).or(Some("horizontal"));
+    let proto_nav = v3.get("appearance").and_then(|a| a.get("navigation")).and_then(Value::as_str);
+    let organize = v3.get("general").and_then(|g| g.get("sidebarOrganize")).and_then(Value::as_str);
+    let derived = match organize {
+        Some("consolidated") if proto_nav == Some("tabs") => Some(json::str_obj(&[
+            ("mode", "tabs"),
+            ("tabPosition", if tab_layout == Some("horizontal") { "top" } else { "side" }),
+        ])),
+        Some("consolidated") => Some(json::str_obj(&[("mode", "sessions")])),
+        _ => match tab_layout {
+            Some("horizontal") => Some(json::str_obj(&[("mode", "tabs"), ("tabPosition", "top")])),
+            Some("inbox") => Some(json::obj(&mut [
+                ("mode", Value::from("sessions")),
+                ("groupBy", Value::from("status")),
+                ("rowDetails", Value::from("detailed")),
+                ("rowActions", Value::Array(vec![Value::from("archive")])),
+            ])),
+            _ if organize == Some("recent") => Some(json::obj(&mut [
+                ("mode", Value::from("sessions")),
+                ("groupBy", Value::from("none")),
+                ("rowActions", Value::Array(Vec::new())),
+            ])),
+            _ if organize == Some("customize") => Some(json::str_obj(&[("mode", "sessions"), ("groupBy", "project")])),
+            Some("vertical") => Some(json::str_obj(&[("mode", "tabs"), ("tabPosition", "side")])),
+            _ => None,
+        },
+    };
+    if let Some(nav) = derived {
+        v3.insert("navigation".into(), nav);
+    }
 }
 
 /// Mirrors `settingsPersistence` (`packages/app/src/settings/model.tsx:301-355`):
@@ -378,29 +422,29 @@ fn migrate_legacy_timeline_detail(v3: &mut Map<String, Value>) {
     // Exact match for `legacyTimelineActivity` (`packages/app/src/settings/model.tsx:297-305`):
     // `false` maps to `grouped / collapsed` (NOT `hidden`!).
     let bool_entry = |expanded: Option<bool>| match expanded {
-        Some(true) => json!({ "placement": "separate", "details": "expanded" }),
-        _ => json!({ "placement": "grouped", "details": "collapsed" }),
+        Some(true) => json::str_obj(&[("placement", "separate"), ("details", "expanded")]),
+        _ => json::str_obj(&[("placement", "grouped"), ("details", "collapsed")]),
     };
     let thinking = if reasoning_present {
         match reasoning_mode {
-            Some("full") => json!({ "placement": "separate", "details": "expanded" }),
-            Some("hidden") => json!({ "placement": "hidden", "details": "collapsed" }),
-            _ => json!({ "placement": "grouped", "details": "collapsed" }),
+            Some("full") => json::str_obj(&[("placement", "separate"), ("details", "expanded")]),
+            Some("hidden") => json::str_obj(&[("placement", "hidden"), ("details", "collapsed")]),
+            _ => json::str_obj(&[("placement", "grouped"), ("details", "collapsed")]),
         }
     } else {
         bool_entry(show_reasoning)
     };
     general.insert(
         "timelineDetail".into(),
-        json!({
-            "shell": bool_entry(shell_exp),
-            "edit": bool_entry(edit_exp),
-            "thinking": thinking,
-            "subagents": { "placement": "separate" },
-            "notices": { "placement": "grouped" },
-            "tools": { "placement": "grouped" },
-            "commentary": { "placement": "separate" },
-        }),
+        json::obj(&mut [
+            ("shell", bool_entry(shell_exp)),
+            ("edit", bool_entry(edit_exp)),
+            ("thinking", thinking),
+            ("subagents", json::str_obj(&[("placement", "separate")])),
+            ("notices", json::str_obj(&[("placement", "grouped")])),
+            ("tools", json::str_obj(&[("placement", "grouped")])),
+            ("commentary", json::str_obj(&[("placement", "separate")])),
+        ]),
     );
 }
 
@@ -421,8 +465,8 @@ fn expand_detail_string(category: &str, s: &str, with_details: bool) -> Option<V
     };
     let details = if s == "expanded" { "expanded" } else { "collapsed" };
     if with_details {
-        Some(json!({ "placement": placement, "details": details }))
+        Some(json::str_obj(&[("placement", placement), ("details", details)]))
     } else {
-        Some(json!({ "placement": placement }))
+        Some(json::str_obj(&[("placement", placement)]))
     }
 }

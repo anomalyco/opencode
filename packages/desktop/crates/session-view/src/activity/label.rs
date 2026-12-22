@@ -111,7 +111,7 @@ pub fn step_event(st: &Step) -> Option<Event> {
 /// server, so `FxHash` is safe here.
 pub fn work_events(steps: &[Step]) -> Vec<Event> {
     /// What becomes of a step's event once launches and reports are matched.
-    enum Fate { Drop, Keep, Ended { verb: Verb, failed: bool } }
+    enum Fate { Drop, Keep, Ended { verb: Verb, failed: bool, shell_result: Option<std::sync::Arc<opencode_kit::model::ShellFinished>> } }
     let evs: Vec<Option<Event>> = steps.iter().map(step_event).collect();
     let fates: Vec<Fate> = {
         let launched: FxHashSet<(Kind, &str)> =
@@ -128,7 +128,7 @@ pub fn work_events(steps: &[Step]) -> Vec<Event> {
                     if events::work_key(e).is_none_or(|key| !launched.contains(&key)) { Fate::Keep } else { Fate::Drop }
                 }
                 (st, Some(e)) if st.tool_ref().is_some() => match events::work_key(e).and_then(|key| reports.get(&key)) {
-                    Some(o) if e.verb == Verb::Started => Fate::Ended { verb: o.verb, failed: o.failed },
+                    Some(o) if e.verb == Verb::Started => Fate::Ended { verb: o.verb, failed: o.failed, shell_result: o.shell_result.clone() },
                     _ => Fate::Keep,
                 },
                 _ => Fate::Drop,
@@ -140,7 +140,7 @@ pub fn work_events(steps: &[Step]) -> Vec<Event> {
         .filter_map(|(e, fate)| match fate {
             Fate::Drop => None,
             Fate::Keep => e,
-            Fate::Ended { verb, failed } => e.map(|e| Event { verb, failed, running: false, ..e }),
+            Fate::Ended { verb, failed, shell_result } => e.map(|e| Event { verb, failed, running: false, shell_result: shell_result.or(e.shell_result), ..e }),
         })
         .collect()
 }
@@ -350,7 +350,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
             continue;
         }
         // A flattened error describes the calls alongside it, not an extra command.
-        if (script_steps || sum.script_error) && rule.name == "execute" {
+        if (script_steps || sum.script_error()) && rule.name == "execute" {
             if counts.record_script_summary(sum) {
                 non_fallback_calls = true;
             } else {

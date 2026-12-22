@@ -7,9 +7,12 @@
 mod reveal;
 mod row;
 
+use std::any::TypeId;
+use std::cell::Cell;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use opencode_kit::model::{self, InboxItem, PromptComment};
+use opencode_kit::model::{self, Inbox, InboxItem, PromptComment};
 use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 use opencode_ui::keymap::Bind;
 use opencode_ui::odometer::odometer_reduced;
@@ -21,7 +24,7 @@ use super::QueueHost;
 use super::drag;
 use super::machine::Queue;
 pub use reveal::RowReveals;
-use row::{queue_row, row_state};
+use row::{RowState, queue_row, row_state};
 
 const LABEL: rune::TextStyle = rune::TextStyle::new(11.0, 530.0).lh(14.0).tracking(0.05);
 /// Four rows show; more scroll, with half a row peeking.
@@ -32,6 +35,7 @@ pub(super) fn fits(n: usize) -> bool { n as f32 * ROW_H <= MAX_LIST_H }
 
 /// How far the tray runs under the composer card (`-mb-3`, `queue-panel.tsx:93`).
 const TUCK: f32 = 12.0;
+const PANEL_KEY: &str = "queue";
 
 /// Preview shown in place of missing prompt text for a queued prompt carrying quotes or plugin
 /// notes (`QueuePreview`, `packages/app/src/session/composer/queue-machine.ts:39-41`, `opencode#67544`).
@@ -173,14 +177,204 @@ pub(super) fn format_counts(has_preview: bool, quotes: usize, files: usize) -> S
     }
 }
 
+fn row_slot() -> El {
+    el().w_full().transition(rune::Transition::none())
+}
+
+struct VirtualQueueList {
+    pal: Pal,
+    session: String,
+    busy: bool,
+    keys: Rc<[String]>,
+    rows: Rc<[QueueRow]>,
+    ids: Rc<[String]>,
+}
+
+trait QueuePanelOps {
+    fn host_type(&self) -> TypeId;
+    fn virtual_list(&self, list: El, spec: VirtualQueueList) -> El;
+    fn row(&self, p: &Pal, session: &str, r: &QueueRow, ids: &[String], st: RowState) -> El;
+}
+
+const _: Option<&dyn QueuePanelOps> = None;
+
+impl<H: QueueHost + 'static> QueuePanelOps for H {
+    fn host_type(&self) -> TypeId {
+        TypeId::of::<H>()
+    }
+
+    fn virtual_list(&self, list: El, spec: VirtualQueueList) -> El {
+        let VirtualQueueList { pal, session, busy, keys, rows, ids } = spec;
+        let n = rows.len();
+        let version = keys.clone();
+        list.virtual_rows_key_with(
+            n,
+            ROW_H,
+            move |_: &H, k, emit| emit(&keys[k]),
+            move |s: &H, k| row_slot().child(queue_row::<H>(&pal, &session, &rows[k], &ids, row_state(s, &session, &rows[k], k, busy))),
+        )
+        .virtual_rows_version(version)
+    }
+
+    fn row(&self, p: &Pal, session: &str, r: &QueueRow, ids: &[String], st: RowState) -> El {
+        queue_row::<H>(p, session, r, ids, st)
+    }
+}
+
 /// The queue: Desktop's tray above the composer (`queue-panel.tsx:88-158`).
 pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: bool) -> El {
-    let rows = shown_rows(host, session);
-    let ops = host.queue_ops().get(session);
+    panel_inner(host, p, session, busy, host)
+}
+
+struct PanelInputs<'a> {
+    host_type: TypeId,
+    session: &'a str,
+    busy: bool,
+    dock_shown: bool,
+    reduced_motion: bool,
+    dismissed: bool,
+    reveals_empty: bool,
+    metrics: (u64, u64),
+    bypass_epoch: u64,
+}
+
+#[inline]
+fn f32_bits(v: f32) -> u32 {
+    if v.is_nan() { f32::NAN.to_bits() } else if v == 0.0 { 0 } else { v.to_bits() }
+}
+
+fn panel_bypass_epoch() -> Option<u64> {
+    PANEL_BYPASS_EPOCH.try_with(Cell::get).ok()
+}
+
+fn bump_panel_bypass_epoch() {
+    PANEL_BYPASS_EPOCH.try_with(|c| c.set(c.get().wrapping_add(1))).ok();
+}
+
+fn hash_inbox(inbox: Option<&Inbox>, dock_shown: bool, h: &mut DefaultHasher) {
+    let Some(inbox) = inbox else {
+        0u8.hash(h);
+        return;
+    };
+    (1u8, inbox.created_rev(), inbox.revision(), inbox.synced).hash(h);
+    if dock_shown {
+        return;
+    }
+    // Hash queued items too because `Inbox::merge_listed` updates `items` without bumping `revision()`.
+    let mut count = 0usize;
+    for item in inbox.queued() {
+        (item.id.as_str(), item.text.as_str(), item.files.len()).hash(h);
+        count += 1;
+    }
+    count.hash(h);
+}
+
+fn panel_version(inputs: &PanelInputs<'_>, p: &Pal, inbox: Option<&Inbox>) -> u64 {
+    let mut h = DefaultHasher::new();
+    // Hash untrusted strings (`session`, queued item ids/text) with SipHash (`DefaultHasher`).
+    (
+        inputs.host_type,
+        inputs.session,
+        inputs.busy,
+        inputs.dock_shown,
+        inputs.reduced_motion,
+        inputs.dismissed,
+        inputs.reveals_empty,
+        inputs.bypass_epoch,
+        model::prompt_extras_generation(),
+    )
+        .hash(&mut h);
+    (p.generation, p.theme, p.dark, p.forced, p.readable).hash(&mut h);
+    (
+        opencode_ui::style::settled_software(),
+        opencode_ui::themes::raised_contrast(),
+        opencode_ui::readability::stamp(),
+        rune::theme::blends_srgb(),
+        opencode_ui::style::hover_none(),
+        opencode_ui::keymap::overrides::version(),
+    )
+        .hash(&mut h);
+    (
+        inputs.metrics,
+        rune::text::font_epoch(),
+        rune::text::system_fonts_enabled(),
+        f32_bits(opencode_ui::scroller::device_scale()),
+        f32_bits(opencode_ui::style::dock_w()),
+    )
+        .hash(&mut h);
+    // `locale()` records the reactive i18n read outside `rune::memo` (which pauses tracking).
+    (opencode_i18n::locale().id(), opencode_i18n::I18N.locale_revision(), opencode_i18n::direction() as u8)
+        .hash(&mut h);
+    hash_inbox(inbox, inputs.dock_shown, &mut h);
+    h.finish()
+}
+
+#[inline(never)]
+fn panel_inner(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &dyn QueuePanelOps) -> El {
+    // Keep all reactive `Tracked` reads and `RowReveals` mutations outside `rune::memo` (which
+    // pauses tracking and skips its closure on cache hits) so enclosing `region_with` scopes stay
+    // subscribed and stale dismissals/reveal entries are always pruned.
+    let dock_shown = host.dock_shown();
+    let inbox = host.inboxes().get(session);
+    let queue_ops = host.queue_ops().get(session);
+    let ops_active = queue_ops.is_some_and(|q| !q.is_prunable());
+    let drag_active = host.queue_drag().active(session);
+    let card_flying = host.queue_card().is_flying();
+    let reduced_motion = host.reduced_motion();
     let reveals = host.queue_reveals();
-    let revision = host.inboxes().get(session).map(|i| i.revision());
-    let dismissed = reveals.closing(session, revision, &rows);
-    reveals.retain_session_rows(session, &rows, ops);
+    let revision = inbox.map(Inbox::revision);
+    let cache_key = if ops_active || drag_active || card_flying {
+        None
+    } else {
+        rune::text::metrics_stamp().zip(panel_bypass_epoch())
+    };
+    let Some((metrics, bypass_epoch)) = cache_key else {
+        bump_panel_bypass_epoch();
+        let rows = shown_rows(host, session);
+        let dismissed = reveals.closing(session, revision, &rows);
+        reveals.retain_session_rows(session, &rows, queue_ops);
+        return build_panel(host, p, session, busy, ops, rows, dismissed).key(PANEL_KEY);
+    };
+    let (dismissed, reveals_empty) = if reveals.is_empty() {
+        (false, true)
+    } else {
+        let visible = if dock_shown { None } else { inbox };
+        let dismissed = reveals.closing_plain(session, revision, visible);
+        reveals.retain_session_plain(session, visible);
+        (dismissed, reveals.is_empty())
+    };
+    let ver = panel_version(
+        &PanelInputs {
+            host_type: ops.host_type(),
+            session,
+            busy,
+            dock_shown,
+            reduced_motion,
+            dismissed,
+            reveals_empty,
+            metrics,
+            bypass_epoch,
+        },
+        p,
+        inbox,
+    );
+    // Omit `.key(...)` inside `build_panel`: `rune::memo` assigns `PANEL_KEY` without debug
+    // `memo_key_replaced` warnings, and Rune's virtualizer remounts scrolled rows on its own.
+    rune::memo(PANEL_KEY, ver, || build_panel(host, p, session, busy, ops, shown_rows(host, session), dismissed))
+}
+
+/// Builds the unkeyed queue tray root; any new input read inside must be included in `panel_version`.
+#[inline(never)]
+fn build_panel(
+    host: &dyn QueueHost,
+    p: &Pal,
+    session: &str,
+    busy: bool,
+    ops: &dyn QueuePanelOps,
+    rows: Vec<QueueRow>,
+    dismissed: bool,
+) -> El {
+    let queue_ops = host.queue_ops().get(session);
     // Override the departing child only on the commit that removes it. The
     // shell owns the final tray; on earlier removals the list owns its slots.
     let retire = |parent: El| {
@@ -201,7 +395,7 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
         .opacity(if rows.is_empty() { 0.0 } else { 1.0 })
         .opacity_motion(fade)
         .inert().a11y_hidden();
-    let shell = col().key("queue").w_full().max_w(opencode_ui::style::dock_w()).radius(10.0).clip_soft(0.0).child(surface);
+    let shell = col().w_full().max_w(opencode_ui::style::dock_w()).radius(10.0).clip_soft(0.0).child(surface);
     if rows.is_empty() {
         return retire(shell).h(0.0);
     }
@@ -209,29 +403,26 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
     let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
     // Keep the same row keys when scrolling starts. Every scrollable queue
     // holds its visible row still when an earlier prompt leaves.
-    let slot = || el().w_full().transition(rune::Transition::none());
-    let slot_key = |r: &QueueRow| format!("{}-row", row_key(ops, r));
+    let slot_key = |r: &QueueRow| format!("{}-row", row_key(queue_ops, r));
     let list = if !fits(n) {
         let keys: Rc<[String]> = rows.iter().map(slot_key).collect();
-        let (rows, ids, session_id, pal) = (Rc::<[QueueRow]>::from(rows), Rc::<[String]>::from(ids), session.to_owned(), *p);
-        let version = keys.clone();
-        col()
-            .key("queue-list")
-            .w_full()
-            .growth(rune::GrowthSpec::default())
-            .virtual_rows_key_with(
-                n,
-                ROW_H,
-                move |_: &H, k, emit| emit(&keys[k]),
-                move |s: &H, k| slot().child(queue_row::<H>(&pal, &session_id, &rows[k], &ids, row_state(s, &session_id, &rows[k], k, busy))),
-            )
-            .virtual_rows_version(version)
-            .whole_rows()
+        ops.virtual_list(
+            col().key("queue-list").w_full().growth(rune::GrowthSpec::default()),
+            VirtualQueueList {
+                pal: *p,
+                session: session.to_owned(),
+                busy,
+                keys,
+                rows: Rc::<[QueueRow]>::from(rows),
+                ids: Rc::<[String]>::from(ids),
+            },
+        )
+        .whole_rows()
     } else {
         let mut list = col().key("queue-list").w_full();
         for (k, r) in rows.iter().enumerate() {
-            let row = queue_row::<H>(p, session, r, &ids, row_state(host, session, r, k, busy));
-            list = list.child(slot().key(slot_key(r)).child(row));
+            let row = ops.row(p, session, r, &ids, row_state(host, session, r, k, busy));
+            list = list.child(row_slot().key(slot_key(r)).child(row));
         }
         list
     };
@@ -264,12 +455,54 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
     shell.role("list").label_static(opencode_i18n::t!("rune.queue.label")).mb(-TUCK).child(tray.child(viewport.child(retire(list))))
 }
 
+type HintWordCache = ((u64, u64), &'static str, [Option<f32>; 2]);
+
+thread_local! {
+    static HINT_WORD_W: Cell<Option<HintWordCache>> = const { Cell::new(None) };
+    /// Bumped on uncached `panel` builds so exiting a bypass never revives a cold pre-bypass memo.
+    static PANEL_BYPASS_EPOCH: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Returns the localized alternate-delivery word (`"Queue"` / `"Steer"`) and its `UI_MED` width,
+/// caching `[queue_w, steer_w]` in a fixed-size inline `Cell` keyed by `(metrics_stamp, locale)`.
+/// Bypasses caching when `metrics_stamp` is `None`, shifts mid-call, or yields `NaN`.
+fn alternate_hint_word(steer: bool) -> (&'static str, f32) {
+    let locale = opencode_i18n::locale().id();
+    let word = if steer { opencode_i18n::t!("ui.promptInput.steer") } else { opencode_i18n::t!("ui.promptInput.queue") };
+    let Some(stamp) = rune::text::metrics_stamp() else {
+        return (word, rune::text::measure(word, &[], UI_MED, None).0);
+    };
+    let slot = usize::from(steer);
+    if let Some(width) = HINT_WORD_W
+        .try_with(Cell::get)
+        .ok()
+        .flatten()
+        .and_then(|(s, l, widths)| if s == stamp && l == locale { widths[slot] } else { None })
+    {
+        return (word, width);
+    }
+    let width = rune::text::measure(word, &[], UI_MED, None).0;
+    if !width.is_nan() && rune::text::metrics_stamp() == Some(stamp) && opencode_i18n::locale().id() == locale {
+        HINT_WORD_W
+            .try_with(|cell| {
+                let mut widths = match cell.get() {
+                    Some((s, l, prev)) if s == stamp && l == locale => prev,
+                    _ => [None; 2],
+                };
+                widths[slot] = Some(width);
+                cell.set(Some((stamp, locale, widths)));
+            })
+            .ok();
+    }
+    (word, width)
+}
+
 /// Like [`alternate_hint`], evaluating width thresholds inside `rune::memo::layout_with`.
 pub fn alternate_hint_for_room<H: QueueHost + 'static>(p: &Pal, room_key: &str, sm: bool, steer: bool, has_queue: bool) -> Option<El> {
-    let word = if steer { opencode_i18n::t!("ui.promptInput.steer") } else { opencode_i18n::t!("ui.promptInput.queue") };
-    let labels = Bind::SubmitAlternate.keycaps();
+    let (word, word_w) = alternate_hint_word(steer);
+    let labels = if sm { Bind::SubmitAlternate.keycaps() } else { Vec::new() };
     let keys = if labels.is_empty() { 0.0 } else { 6.0 + keycap::chord_width(&labels, KeycapSize::Sm) };
-    let width = rune::text::measure(word, &[], UI_MED, None).0 + 12.0 + 10.0;
+    let width = word_w + 12.0 + 10.0;
     let tier = rune::memo::layout_with(room_key, move |r| {
         if r[2] < width {
             0u8
@@ -280,22 +513,23 @@ pub fn alternate_hint_for_room<H: QueueHost + 'static>(p: &Pal, room_key: &str, 
         }
     })
     .unwrap_or(if sm { 2 } else { 1 });
-    let shown_labels = match tier {
-        0 => return None,
-        2 => labels,
-        _ => Vec::new(),
-    };
-    Some(alternate_hint_el::<H>(p, word, shown_labels, steer, has_queue))
+    if tier == 0 {
+        return None;
+    }
+    let labels = if !sm && has_queue { Bind::SubmitAlternate.keycaps() } else { labels };
+    Some(alternate_hint_el::<H>(p, word, labels, tier == 2, steer, has_queue))
 }
 
 /// "Queue ⌘⏎" (or "Steer ⌘⏎") beside the submit button while a turn runs and the composer holds
 /// a prompt.
 pub fn alternate_hint<H: QueueHost + 'static>(p: &Pal, room: f32, sm: bool, steer: bool, has_queue: bool) -> Option<El> {
     let (word, labels) = alternate_hint_spec(room, sm, steer)?;
-    Some(alternate_hint_el::<H>(p, word, labels, steer, has_queue))
+    let show_keys = !labels.is_empty();
+    let labels = if has_queue && !show_keys { Bind::SubmitAlternate.keycaps() } else { labels };
+    Some(alternate_hint_el::<H>(p, word, labels, show_keys, steer, has_queue))
 }
 
-fn alternate_hint_el<H: QueueHost + 'static>(p: &Pal, word: &'static str, labels: Vec<String>, steer: bool, has_queue: bool) -> El {
+fn alternate_hint_el<H: QueueHost + 'static>(p: &Pal, word: &'static str, labels: Vec<String>, show_keys: bool, steer: bool, has_queue: bool) -> El {
     let hint = hrow()
         .key("alternate-delivery")
         .role("button")
@@ -311,10 +545,10 @@ fn alternate_hint_el<H: QueueHost + 'static>(p: &Pal, word: &'static str, labels
         .transition(rune::Transition::opacity())
         .on_press(|s: &mut H, tx: &mut Tx| on_alternate_press(s, tx))
         .child(text(word).font(UI_MED).color(p.faint))
-        .children((!labels.is_empty()).then(|| keycap::chord(p, &labels, KeycapSize::Sm, KeycapTone::Row)));
+        .children((show_keys && !labels.is_empty()).then(|| keycap::chord(p, &labels, KeycapSize::Sm, KeycapTone::Row)));
     if has_queue {
         hint.help(word)
-            .help_keys(Bind::SubmitAlternate.keycaps())
+            .help_keys(labels)
             .help_row(opencode_i18n::t!("session.queue.first"))
             .help_keys(Bind::SubmitFirst.keycaps())
             .help_above()
@@ -326,14 +560,17 @@ fn alternate_hint_el<H: QueueHost + 'static>(p: &Pal, word: &'static str, labels
 }
 
 fn alternate_hint_spec(room: f32, sm: bool, steer: bool) -> Option<(&'static str, Vec<String>)> {
-    let word = if steer { opencode_i18n::t!("ui.promptInput.steer") } else { opencode_i18n::t!("ui.promptInput.queue") };
-    let labels = Bind::SubmitAlternate.keycaps();
-    let keys = if labels.is_empty() { 0.0 } else { 6.0 + keycap::chord_width(&labels, KeycapSize::Sm) };
-    let width = rune::text::measure(word, &[], UI_MED, None).0 + 12.0 + 10.0;
+    let (word, word_w) = alternate_hint_word(steer);
+    let width = word_w + 12.0 + 10.0;
     if room < width {
         return None;
     }
-    let labels = if sm && room >= width + keys { labels } else { Vec::new() };
+    if !sm {
+        return Some((word, Vec::new()));
+    }
+    let labels = Bind::SubmitAlternate.keycaps();
+    let keys = if labels.is_empty() { 0.0 } else { 6.0 + keycap::chord_width(&labels, KeycapSize::Sm) };
+    let labels = if room >= width + keys { labels } else { Vec::new() };
     Some((word, labels))
 }
 

@@ -8,13 +8,13 @@
 
 use std::sync::OnceLock;
 
-use rune::{Anim, Color, Cycle, Direction, El, Icon, Shadow, TextStyle, el, icon, row, text};
+use rune::{Color, Cycle, Direction, El, Icon, Shadow, TextStyle, el, icon, row, text};
 use rune_knobs::Knobs;
 
 use crate::focus::FocusExt;
 use crate::knobs::{CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING};
 use crate::palette::{Elevate as _, Pal};
-use crate::style::{UI, UI_SMALL};
+use crate::style::{UI, UI_SMALL, activity_ring_sized, activity_ring_static};
 
 /// Centred vertical lift (`bottom: 32 pt`) matching Desktop's default (`virtualizer.tsx:1128`).
 pub const LIFT_DEFAULT: f32 = 32.0;
@@ -164,7 +164,7 @@ fn live_halo_cycle() -> Cycle {
 fn attach_button(node: El, p: &Pal, inset_focus: bool) -> El {
     let node = node.key("jump-latest").role("button").label_static(opencode_i18n::t!("session.messages.jumpToLatest"));
     let node = if inset_focus { node.focus_inset(p) } else { node.focus_default(p) };
-    node.hover(p.hover).press(p.pressed).hover_motion(Anim::INSTANT, Anim::INSTANT)
+    node.hover(p.hover).press(p.pressed)
 }
 
 fn forced_or(node: El, p: &Pal, decorate: impl FnOnce(El) -> El) -> El {
@@ -390,4 +390,22 @@ fn face_frosted_circle(p: &Pal, shown: bool) -> El {
         node = node.box_shadow(Shadow { y: 0.5, color: w(0.85), inset: true, ..Shadow::default() });
     }
     node
+}
+
+/// Loading pill shown below the header while fetching older timeline history.
+pub(super) fn older_loading_pill(p: &Pal, sw_quiet: bool) -> El {
+    let ring = if sw_quiet { activity_ring_static(p, 12.0) } else { activity_ring_sized(p, 12.0) };
+    let bg = if p.forced { p.bg_base } else { crate::composer::composer_fill(p) };
+    let label_ink = if p.forced { p.text } else { p.muted };
+    let pill = row()
+        .key("older-loading-pill")
+        .h(28.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(999.0)
+        .fill(bg)
+        .child(ring)
+        .child(text(opencode_i18n::t!("rune.session.loadingEarlier")).font(UI_SMALL).color(label_ink));
+    if p.forced { pill.border(1.0, p.border) } else { pill.elevate(p.raised) }
 }

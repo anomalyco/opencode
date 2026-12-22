@@ -1,8 +1,7 @@
 //! Pin visible attachments while trimming media on tab changes and during server sweeps.
 
-use std::collections::HashSet;
-
 use rune::Tracked;
+use rustc_hash::FxHashSet;
 
 use super::SweepMode;
 use crate::{App, Route};
@@ -12,10 +11,20 @@ use crate::{App, Route};
 /// right away (pinning remaining visible tabs via `active_ref_hashes`) rather than waiting for
 /// the `24 MiB` active cap.
 pub(in super::super) fn trim_media_after_tab_close(s: &mut App, was_shown: bool, dropped_any: bool) {
+    if was_shown
+        && matches!(&*s.route, Route::Home)
+        && Tracked::untracked(&s.composer_ext.attach.store).viewing.is_some()
+    {
+        s.composer_ext.attach.store.clear_viewing();
+    }
+    trim_media_after_tab_close_keep_viewing(s, was_shown, dropped_any);
+}
+
+/// Deferred-replay body of [`trim_media_after_tab_close`] when any prior lightbox was already
+/// dismissed synchronously at close time, leaving any newly opened lightbox intact and pinned.
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn trim_media_after_tab_close_keep_viewing(s: &mut App, was_shown: bool, dropped_any: bool) {
     if was_shown && matches!(&*s.route, Route::Home) {
-        if Tracked::untracked(&s.composer_ext.attach.store).viewing.is_some() {
-            s.composer_ext.attach.store.clear_viewing();
-        }
         s.composer_ext.attach.store.rest();
     } else if dropped_any || was_shown {
         s.composer_ext.attach.store.trim_active();
@@ -93,8 +102,8 @@ pub(in super::super) fn drop_transcripts_now(mut transcripts: Vec<opencode_kit::
 
 fn record_attachments(
     files: &[opencode_kit::model::Attachment],
-    ref_hashes: &mut HashSet<String>,
-    inline_keys: &mut Option<&mut HashSet<(usize, usize)>>,
+    ref_hashes: &mut FxHashSet<String>,
+    inline_keys: &mut Option<&mut FxHashSet<(usize, usize)>>,
 ) {
     for f in files {
         if let Some(hash) = &f.media {
@@ -109,8 +118,8 @@ fn record_attachments(
 
 fn collect_parts_media(
     parts: &opencode_kit::model::Parts,
-    ref_hashes: &mut HashSet<String>,
-    inline_keys: &mut Option<&mut HashSet<(usize, usize)>>,
+    ref_hashes: &mut FxHashSet<String>,
+    inline_keys: &mut Option<&mut FxHashSet<(usize, usize)>>,
 ) {
     for p in parts {
         if let opencode_kit::model::Part::Tool(tool) = p {
@@ -121,8 +130,8 @@ fn collect_parts_media(
 
 fn collect_messages_media(
     messages: &[opencode_kit::model::Message],
-    ref_hashes: &mut HashSet<String>,
-    mut inline_keys: Option<&mut HashSet<(usize, usize)>>,
+    ref_hashes: &mut FxHashSet<String>,
+    mut inline_keys: Option<&mut FxHashSet<(usize, usize)>>,
 ) {
     use opencode_kit::model::{Message, has_user_files, user_files};
     let check_user_files = has_user_files();
@@ -138,8 +147,8 @@ fn collect_messages_media(
 
 fn collect_transcript_media(
     t: &opencode_kit::model::Transcript,
-    ref_hashes: &mut HashSet<String>,
-    mut inline_keys: Option<&mut HashSet<(usize, usize)>>,
+    ref_hashes: &mut FxHashSet<String>,
+    mut inline_keys: Option<&mut FxHashSet<(usize, usize)>>,
 ) {
     collect_messages_media(&t.messages, ref_hashes, inline_keys.as_deref_mut());
     if opencode_kit::model::has_user_files() {
@@ -153,8 +162,8 @@ fn collect_transcript_media(
 
 fn collect_inbox_media(
     inbox: &opencode_kit::model::Inbox,
-    ref_hashes: &mut HashSet<String>,
-    mut inline_keys: Option<&mut HashSet<(usize, usize)>>,
+    ref_hashes: &mut FxHashSet<String>,
+    mut inline_keys: Option<&mut FxHashSet<(usize, usize)>>,
 ) {
     for item in &inbox.items {
         record_attachments(&item.files, ref_hashes, &mut inline_keys);
@@ -172,11 +181,22 @@ pub(in super::super) fn on_tab_switched(s: &mut App, incoming_session: Option<&s
     if Tracked::untracked(&s.composer_ext.attach.store).viewing.is_some() {
         s.composer_ext.attach.store.clear_viewing();
     }
+    trim_after_tab_switch(s, incoming_session);
+    #[cfg(not(target_arch = "wasm32"))]
+    if Tracked::untracked(&s.composer_ext.attach.store).viewing.is_some() {
+        s.composer_ext.attach.store.clear_viewing();
+    }
+}
+
+/// Deferred-replay body of [`on_tab_switched`] when the departing lightbox was already dismissed
+/// synchronously on `wasm32`, leaving any newly opened lightbox intact and pinned.
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn trim_after_tab_switch(s: &App, incoming_session: Option<&str>) {
     let store = Tracked::untracked(&s.composer_ext.attach.store);
     let pinned = &Tracked::untracked(s.composer_ext.attach.queue_tracked()).files;
     if let Some(sid) = incoming_session && store.needs_tab_switch_pins() {
-        let mut ref_hashes = HashSet::new();
-        let mut inline_keys = HashSet::new();
+        let mut ref_hashes = FxHashSet::default();
+        let mut inline_keys = FxHashSet::default();
         if let Some(t) = Tracked::untracked(&s.transcripts).get(sid) {
             // Match transcript_ready's opening window. Older inline bytes live on their
             // attachments; demoted refs stay encoded or refetch on scroll-back.
@@ -197,16 +217,16 @@ pub(in super::super) fn on_tab_switched(s: &mut App, incoming_session: Option<&s
             (!inline_keys.is_empty()).then_some(&inline_keys),
         );
     } else {
-        store.trim_on_tab_switch(pinned, None, None);
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    if store.viewing.is_some() {
-        s.composer_ext.attach.store.clear_viewing();
+        store.trim_on_tab_switch(
+            pinned,
+            None::<&FxHashSet<String>>,
+            None::<&FxHashSet<(usize, usize)>>,
+        );
     }
 }
 
-fn collect_visible_ref_hashes(s: &App, other_shown: &[String]) -> HashSet<String> {
-    let mut out = HashSet::new();
+pub(super) fn collect_visible_ref_hashes(s: &App, other_shown: &[String]) -> FxHashSet<String> {
+    let mut out = FxHashSet::default();
     let active_server = crate::servers::runtime::active(s);
     let transcripts = Tracked::untracked(&s.transcripts);
     let inboxes = Tracked::untracked(&s.inboxes);
@@ -244,7 +264,7 @@ pub(in super::super) fn sweep_media_store(
             let pinned = &Tracked::untracked(s.composer_ext.attach.queue_tracked()).files;
             Tracked::untracked(&s.composer_ext.attach.store).rest_hidden(pinned, &active_refs, true);
         } else {
-            Tracked::untracked(&s.composer_ext.attach.store).rest_hidden(&[], &HashSet::new(), false);
+            Tracked::untracked(&s.composer_ext.attach.store).rest_hidden(&[], &FxHashSet::default(), false);
         }
         return;
     }

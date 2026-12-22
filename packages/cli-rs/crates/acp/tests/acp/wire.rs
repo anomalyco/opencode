@@ -301,6 +301,8 @@ pub enum Reply {
     Error(String),
     /// Held until the agent sends `$/cancel_request` for it, then answered with the value.
     UntilCancelled(Value),
+    /// Held unanswered until the test writes its JSON-RPC response directly.
+    Pending,
 }
 
 /// Answers a `session/request_permission` or `elicitation/create`.
@@ -884,6 +886,7 @@ impl Reader {
                 lock(&self.held).push((id.clone(), result));
                 return;
             }
+            Reply::Pending => return,
         };
         let _ = answers.send(message);
     }

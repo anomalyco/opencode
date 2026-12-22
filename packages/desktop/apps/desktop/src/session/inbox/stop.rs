@@ -4,21 +4,18 @@
 //! `resume`, as Desktop's composer asks (`session/composer/adapter.ts:56-60`; `composer/machine.ts`
 //! `stop` → `interrupt`), so steers already waiting run next. Its execution end, already-idle
 //! reply or idle snapshot confirms the stop. An interrupt that fails, or that the server hasn't
-//! confirmed within [`CONFIRM_SECS`], puts the run back and says so. Each stop has its attempt,
+//! confirmed within `opencode_runtime::machines::stop::CONFIRM_SECS`, puts the run back and says so. Each stop has its attempt,
 //! which its interrupt's answer carries back (`Ticket`), so the answer to an earlier stop never
 //! touches a later one.
 
-use std::collections::HashMap;
-
 use opencode_kit::client::{Ticket, TicketKind, Write};
 use opencode_kit::model::Message;
-use rune::machine::{Attempt, Effects, Seq};
+use opencode_runtime::machines::stop::{Effect, Event, Readiness, StopMachine};
+use rune::machine::Attempt;
 use serde_json::json;
 
 use crate::{App, Route, Source};
 
-/// How long the server has to confirm a stop before the run shows again.
-pub const CONFIRM_SECS: f64 = 5.0;
 /// How long the fixture's server takes to confirm one.
 pub const FIXTURE_SECS: f64 = 1.2;
 /// How much of the fixture's stream was already on its way when the stop went out.
@@ -28,194 +25,28 @@ const ON_THE_WAY_SECS: f64 = 0.3;
 /// pressed holds in all of them.
 #[derive(Default)]
 pub struct Stops {
-    /// Sessions stopped, through the frame in which the server confirms.
-    by: HashMap<String, Stop>,
-    seq: Seq,
+    inner: StopMachine,
     /// `/api/session/active` sync & retry state shared across the server's windows
     /// (`reconnect::ActiveSync`). Stored here rather than adding another field to `App`.
     pub(crate) active_sync: crate::reconnect::ActiveSync,
 }
 
-/// One session's stop.
-#[derive(Clone, Debug, PartialEq)]
-enum Stop {
-    /// Asked at `at` (wall milliseconds, `App::now_ms`, the same in every window), until the
-    /// server confirms within `CONFIRM_SECS`; `attempt` is its interrupt's.
-    Asked { at: i64, attempt: Attempt, prompt: Option<String>, started: Option<i64> },
-    /// Retire on the next poll, even if no final step event ever arrives.
-    Confirmed { prompt: Option<String> },
+impl std::ops::Deref for Stops {
+    type Target = StopMachine;
+    fn deref(&self) -> &Self::Target { &self.inner }
 }
 
-/// What happens to a session's stop.
-enum Event {
-    /// Stop pressed, at `now` (wall milliseconds).
-    Pressed { now: i64, prompt: Option<String> },
-    /// The run ended, or the server said it was already idle.
-    Confirmed,
-    /// Its interrupt failed (`attempt`'s answer).
-    Failed { attempt: Attempt },
-    /// `now` is past its confirmation window.
-    Due { now: i64 },
-    /// A start raced the interrupt; keep its timestamp until a delivery proves ownership.
-    Started(i64),
-    /// A successor was identified.
-    Resumed,
-    /// A prompt went to the session, or a send failed before asking.
-    Forgotten,
-    /// The frame that confirmed the stop has finished.
-    Closed,
-}
-
-#[derive(Debug, PartialEq)]
-enum Effect {
-    /// Send the interrupt under this attempt.
-    Interrupt(Attempt),
-    /// The stop is undone: the run shows again; `failed` says the interrupt failed rather than
-    /// went unconfirmed.
-    Resume { failed: bool },
-}
-
-fn is_due(at: i64, now: i64) -> bool {
-    (now - at) as f64 / 1000.0 >= CONFIRM_SECS
-}
-
-/// One session's stop machine: `None` is not stopping.
-fn step(stop: &mut Option<Stop>, seq: &mut Seq, event: Event) -> Effects<Effect> {
-    match (stop.take(), event) {
-        (None | Some(Stop::Confirmed { .. }), Event::Pressed { now, prompt }) => {
-            let attempt = seq.next();
-            *stop = Some(Stop::Asked { at: now, attempt, prompt, started: None });
-            Effects::one(Effect::Interrupt(attempt))
-        }
-        (Some(Stop::Asked { at, attempt, prompt, .. }), Event::Started(started)) => {
-            *stop = Some(Stop::Asked { at, attempt, prompt, started: Some(started) });
-            Effects::none()
-        }
-        (Some(Stop::Asked { prompt, .. }), Event::Confirmed) => {
-            *stop = Some(Stop::Confirmed { prompt });
-            Effects::none()
-        }
-        (Some(Stop::Asked { attempt, .. }), Event::Failed { attempt: a }) if attempt == a => {
-            *stop = None;
-            Effects::one(Effect::Resume { failed: true })
-        }
-        (Some(Stop::Asked { at, .. }), Event::Due { now }) if is_due(at, now) => {
-            *stop = None;
-            Effects::one(Effect::Resume { failed: false })
-        }
-        (Some(_), Event::Forgotten | Event::Resumed)
-        | (Some(Stop::Confirmed { .. }), Event::Closed) => Effects::none(),
-        (previous, _) => {
-            *stop = previous;
-            Effects::none()
-        }
-    }
+impl std::ops::DerefMut for Stops {
+    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.inner }
 }
 
 impl Stops {
-    /// Approximate heap bytes owned by pending/confirmed stop entries.
-    #[cfg(feature = "perf-monitor")]
-    pub(crate) fn estimated_bytes(&self) -> usize {
-        let mut total = self.by.capacity().saturating_mul(size_of::<String>() + size_of::<Stop>() + 1);
-        for (sid, stop) in &self.by {
-            total = total.saturating_add(sid.capacity());
-            let prompt = match stop {
-                Stop::Asked { prompt, .. } | Stop::Confirmed { prompt } => prompt.as_ref(),
-            };
-            if let Some(p) = prompt {
-                total = total.saturating_add(p.capacity());
-            }
-        }
-        total
-    }
-
-    /// Stopped, and its last step may still be open: it doesn't count as busy.
-    pub fn has(&self, sid: &str) -> bool {
-        self.by.contains_key(sid)
-    }
-
-    /// Stopped and not confirmed yet: a resync mustn't bring it back.
-    pub fn pending(&self, sid: &str) -> bool {
-        matches!(self.by.get(sid), Some(Stop::Asked { .. }))
-    }
-
-    /// Confirmed this frame; a new execution may start immediately.
-    pub fn confirmed(&self, sid: &str) -> bool {
-        matches!(self.by.get(sid), Some(Stop::Confirmed { .. }))
-    }
-
-    fn step(&mut self, sid: &str, event: Event) -> Effects<Effect> {
-        let mut stop = self.by.remove(sid);
-        let effects = step(&mut stop, &mut self.seq, event);
-        if let Some(stop) = stop { self.by.insert(sid.to_owned(), stop); }
-        effects
-    }
-
-    pub fn defer_start(&mut self, sid: &str, at: i64) {
-        self.step(sid, Event::Started(at));
-    }
-
-    /// Neither the original echo nor its delivery proves a successor. If the
-    /// start preceded delivery, use the server's start time for Working's age.
-    pub fn resumed(&mut self, sid: &str, message: Option<&str>, now: i64) -> Option<i64> {
-        let (prompt, started) = match self.by.get(sid)? {
-            Stop::Asked { prompt, started, .. } => (prompt, *started),
-            Stop::Confirmed { prompt } => (prompt, None),
-        };
-        if message.is_some() && message == prompt.as_deref() {
-            return None;
-        }
-        self.step(sid, Event::Resumed);
-        Some(started.unwrap_or(now))
-    }
-
-    fn close(&mut self, sid: &str) -> bool {
-        let had = self.confirmed(sid);
-        self.step(sid, Event::Closed);
-        had && !self.by.contains_key(sid)
-    }
-
-    /// A prompt went to `sid`: it's no longer being stopped.
-    pub fn forget(&mut self, sid: &str) {
-        self.step(sid, Event::Forgotten);
-    }
-
-    /// Seconds left until this server's earliest unconfirmed Stop.
-    pub(crate) fn next_timeout(&self, now_ms: i64) -> Option<f64> {
-        self.by.values().filter_map(|stop| match *stop {
-            Stop::Asked { at, .. } => Some(at),
-            Stop::Confirmed { .. } => None,
-        }).min().map(|at| ((at - now_ms) as f64 / 1000.0 + CONFIRM_SECS).max(0.0))
-    }
-
     /// Parked servers retire confirmations and honor the same deadlines as poll.
     pub(crate) fn parked_readiness(&self, now_ms: i64, now_inst: rune::time::Instant) -> crate::tick::ParkedReadiness {
-        use crate::tick::ParkedReadiness;
-        if self.by.is_empty() {
-            return ParkedReadiness::Idle;
-        }
-        let mut out = ParkedReadiness::Idle;
-        for stop in self.by.values() {
-            let r = match *stop {
-                Stop::Asked { at, .. } => {
-                    if is_due(at, now_ms) {
-                        return ParkedReadiness::ReadyNow;
-                    }
-                    let left = ((at - now_ms) as f64 / 1000.0 + CONFIRM_SECS).max(0.0);
-                    ParkedReadiness::DueAt(now_inst + std::time::Duration::from_secs_f64(left))
-                }
-                Stop::Confirmed { .. } => return ParkedReadiness::ReadyNow,
-            };
-            out = out.merge(r);
-        }
-        out
-    }
-
-    /// A fresh active list also confirms sessions that ended while the event stream was away.
-    pub fn reconcile(&mut self, active: &[String]) {
-        let ended: Vec<String> = self.by.keys().filter(|id| !active.contains(id)).cloned().collect();
-        for id in ended {
-            self.step(&id, Event::Confirmed);
+        match self.inner.readiness(now_ms, now_inst) {
+            Readiness::Idle => crate::tick::ParkedReadiness::Idle,
+            Readiness::ReadyNow => crate::tick::ParkedReadiness::ReadyNow,
+            Readiness::DueAt(at) => crate::tick::ParkedReadiness::DueAt(at),
         }
     }
 }
@@ -257,8 +88,7 @@ impl App {
                 self.running.remove(&sid);
                 // Working goes and the turn's actions turn back to Send: glide them.
                 self.tail_moves(&sid);
-                // A stop that comes before the model has answered takes the prompt back.
-                crate::rewind::take_back::stopped(self, &sid, attempt);
+                crate::speech::note_stopping(self, &sid);
             } else {
                 self.stops.step(&sid, Event::Forgotten);
             }
@@ -351,14 +181,11 @@ pub fn resuming(inbox: &opencode_kit::model::Inbox) -> bool {
     inbox.steering().next().is_some() || inbox.compaction.is_some()
 }
 
-/// A late negative reply must not confirm the next Stop. Take-back also
-/// checks the attempt: its positive reply may arrive after the stop closed.
+/// A late negative reply (`!interrupted`) must not confirm a newer Stop.
 pub fn acknowledged(s: &mut App, sid: &str, attempt: u32, interrupted: bool) {
-    let attempt = Attempt(attempt);
-    if !interrupted && matches!(s.stops.by.get(sid), Some(Stop::Asked { attempt: a, .. }) if *a == attempt) {
+    if !interrupted && s.stops.is_asked_attempt(sid, Attempt(attempt)) {
         confirmed(s, sid);
     }
-    crate::rewind::take_back::acknowledged(s, sid, attempt, interrupted);
 }
 
 /// The server ended `sid`'s run.
@@ -373,7 +200,6 @@ pub fn failed(s: &mut App, sid: &str, attempt: u32, e: &opencode_kit::wire_error
         if effect == (Effect::Resume { failed: true }) {
             s.running.insert(sid.to_owned());
             s.tail_moves(sid);
-            crate::rewind::take_back::forget(s, sid);
             crate::windows::peer::touch(s);
             crate::status_toast::failed_wire(s, opencode_i18n::t!("rune.stop.failed"), e);
         }
@@ -385,25 +211,16 @@ pub fn failed(s: &mut App, sid: &str, attempt: u32, e: &opencode_kit::wire_error
 /// leave a user prompt or an unfinished assistant at the tail indefinitely.
 pub fn poll(s: &mut App) -> bool {
     let stops = rune::Tracked::untracked(&s.stops);
-    if stops.by.is_empty() {
+    if stops.is_empty() {
         return false;
     }
     let now = *s.now_ms;
-    let mut due = Vec::new();
-    let mut closing = Vec::new();
-    for (sid, stop) in &stops.by {
-        match *stop {
-            Stop::Asked { at, .. } if is_due(at, now) => due.push(sid.clone()),
-            Stop::Confirmed { .. } => closing.push(sid.clone()),
-            Stop::Asked { .. } => {}
-        }
-    }
+    let (due, closing) = stops.due_and_closing(now);
     let mut late = false;
     for sid in due {
         for effect in s.stops.step(&sid, Event::Due { now }) {
             if effect == (Effect::Resume { failed: false }) {
                 late = true;
-                crate::rewind::take_back::forget(s, &sid);
                 s.running.insert(sid.clone());
                 s.tail_moves(&sid);
                 let why = if crate::reconnect::down(s) { opencode_i18n::t!("rune.stop.unreachable") } else { opencode_i18n::t!("rune.stop.unconfirmed") };
@@ -426,4 +243,3 @@ pub fn poll(s: &mut App) -> bool {
     }
     late || closed
 }
-

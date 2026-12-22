@@ -964,6 +964,25 @@ describe("Config", () => {
     ),
   )
 
+  it.live("skips subscribing to watchers when the local location directory is missing", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => {
+        const global = path.join(tmp.path, "global")
+        const missing = path.join(tmp.path, "deleted-worktree")
+        return Effect.promise(() => fs.mkdir(global, { recursive: true })).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const config = yield* Config.Service
+              yield* config.entries()
+              const watcher = yield* Watcher.Test
+              expect(yield* watcher.subscriptions()).toEqual([])
+            }).pipe(Effect.provide(testLayer(missing, global, tmp.path))),
+          ),
+        )
+      }),
+    ),
+  )
+
   it.live("reloads file substitutions when their source changes", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) =>
@@ -2489,6 +2508,33 @@ describe("Config", () => {
           expect(sleeps.total()).toBe(before)
           expect(refreshes).toBe(1)
         }).pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, sleeps.clock))
+      }),
+    ),
+  )
+
+  it.live("ignores null deletions for missing keys when updating an empty config", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => {
+        const global = path.join(tmp.path, "global")
+        const project = path.join(tmp.path, "project")
+        return Effect.promise(() => fs.mkdir(project, { recursive: true })).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const config = yield* Config.Service
+              expect(config.update).toBeDefined()
+              yield* config.update!({ shell: null, experimental: { mcp_apps: false } })
+              const afterFirst = JSON.parse(
+                yield* Effect.promise(() => fs.readFile(path.join(global, "opencode.jsonc"), "utf8")),
+              )
+              expect(afterFirst).toEqual({ experimental: { mcp_apps: false } })
+              yield* config.update!({ experimental: { mcp_apps: null } })
+              const afterSecond = JSON.parse(
+                yield* Effect.promise(() => fs.readFile(path.join(global, "opencode.jsonc"), "utf8")),
+              )
+              expect(afterSecond).toEqual({ experimental: {} })
+            }).pipe(Effect.provide(testLayer(project, global))),
+          ),
+        )
       }),
     ),
   )

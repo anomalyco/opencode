@@ -18,7 +18,7 @@ pub(crate) fn is_page_server(url: &str) -> bool {
 /// debounced tabs and drafts are preserved across re-authentication.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn sign_out() {
-    crate::terminal::persist::flush();
+    crate::terminal::flush_persisted();
     crate::storage::flush(opencode_storage::FlushReason::Close, false);
     if let Some(f) = sign_out_fn() {
         let _ = f.call0(&wasm_bindgen::JsValue::UNDEFINED);

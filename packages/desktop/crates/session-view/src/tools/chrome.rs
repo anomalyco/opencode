@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash};
 
 use opencode_kit::model::{ToolPayload, ToolStatus};
+use opencode_ui::virtual_key::with_u64_key;
 use rune::{El, col, el, row, text};
 
 use super::{Call, Ctx, Display, Fold, Phase, Trigger, codemode, key, plain};
@@ -187,14 +188,41 @@ pub(super) fn trigger_button_face(
                 .h(TOOL_CODE.line_px()),
         );
     }
+    let mut a11y_label = toggles.then(|| t.title.into_owned());
+    let push_part = |label: &mut Option<String>, part: &str| {
+        let part = part.trim();
+        if let Some(out) = label.as_mut() && !part.is_empty() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(part);
+        }
+    };
     // Match official `basic-tool.css:107-110, 152-155` (`white-space: nowrap; overflow: hidden`)
     // by collapsing line breaks before `truncate_fade`, so multi-line inputs (such as MCP/plugin
     // tool args) cannot expand vertically out of this fixed 28 pt row and paint over neighbours.
-    if let Some(sub) = t
+    let sub = t
         .subtitle
         .map(plain::one_line_owned)
-        .filter(|x| !x.is_empty())
+        .filter(|x| !x.is_empty());
+    if let Some(sub_str) = sub.as_deref() {
+        push_part(&mut a11y_label, sub_str);
+    } else if t.console_command
+        && let Some(out) = a11y_label.as_mut()
+        && let Some(command) = c.summary().command()
     {
+        let (preview, more) = plain::one_line_prefix(command, 256);
+        if !preview.is_empty() {
+            if !out.is_empty() {
+                out.push_str(": ");
+            }
+            out.push_str(&preview);
+            if more {
+                out.push('\u{2026}');
+            }
+        }
+    }
+    if let Some(sub) = sub {
         // `basic-tool.css:111` sets `font-variant-numeric: tabular-nums` (inherited under
         // `message-part.css:1438`), which in Inter widens digits and operators (`=`, `/`, `*`).
         let font = if t.code {
@@ -234,12 +262,12 @@ pub(super) fn trigger_button_face(
         if a.is_empty() {
             continue;
         }
+        push_part(&mut a11y_label, &a);
         // `basic-tool.css:157`: `font-variant-numeric: tabular-nums` on tool arguments.
         words = words.child(
             readable(
                 p,
-                text(a)
-                    .key(format!("arg-{k}"))
+                with_u64_key("arg-", k as u64, |arg_key| text(a).key(arg_key))
                     .dir(rune::Direction::Auto)
                     .font(UI.features("\"tnum\""))
                     .color(p.text)
@@ -253,6 +281,7 @@ pub(super) fn trigger_button_face(
         words = words.child(l);
     }
     if let Some(m) = t.matches {
+        push_part(&mut a11y_label, &m);
         let dot = el()
             .key("dot")
             .size(6.0, 6.0)
@@ -262,12 +291,17 @@ pub(super) fn trigger_button_face(
             .child(dot)
             .child(text(m).key("matches").font(UI).color(p.muted));
     }
-    let badge = codemode::repeat_badge(p, c.summary().repeat_count());
+    let repeat = c.summary().repeat_count();
+    let badge = codemode::repeat_badge(p, repeat);
     let decorated = t.tag.is_some() || badge.is_some();
-    if let Some((label, danger)) = t.tag {
-        words = words.child(crate::activity::tag(p, &label, danger));
+    if let Some((tag_label, danger)) = t.tag {
+        push_part(&mut a11y_label, &tag_label);
+        words = words.child(crate::activity::tag(p, &tag_label, danger));
     }
     if let Some(badge) = badge {
+        if a11y_label.is_some() && let Some(rep) = codemode::repeat_label(repeat) {
+            push_part(&mut a11y_label, &rep);
+        }
         words = words.child(badge);
     }
     let mut button = row()
@@ -283,7 +317,7 @@ pub(super) fn trigger_button_face(
         words = words.grow(1.0).h(TOOL_CODE.line_px());
     }
     button = button.child(words);
-    if toggles {
+    if let Some(label) = a11y_label {
         let glyph = if t.console_command && springing {
             let angle = if d.open() {
                 0.0
@@ -301,18 +335,6 @@ pub(super) fn trigger_button_face(
             .center()
             .frame_motion(INSTANT)
             .child(glyph);
-        let mut label = t.title.into_owned();
-        if t.console_command
-            && !d.open()
-            && let Some(command) = c.summary().command()
-        {
-            let (preview, more) = plain::one_line_prefix(command, 256);
-            label.push_str(": ");
-            label.push_str(&preview);
-            if more {
-                label.push('\u{2026}');
-            }
-        }
         button = button
             .child(a.group_opacity(
                 if d.open() || crate::style::hover_none() {
@@ -350,7 +372,6 @@ pub(super) fn disclosure_wrap(
     let c = col()
         .w_full()
         .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
         .child(line);
     let Some(content) = content else {
         return c;
@@ -385,9 +406,90 @@ pub(crate) fn fifo_cache<K, V: Clone>(
 pub(crate) type ByteLruSlot<K, V> =
     std::thread::LocalKey<std::cell::RefCell<VecDeque<(K, usize, V)>>>;
 
+#[derive(Clone, Copy)]
+struct ByteLruLimit {
+    max_len: usize,
+    max_bytes: usize,
+    incoming_bytes: usize,
+}
+
+#[inline(never)]
+fn register_rest_hook_once(
+    registered: &'static std::thread::LocalKey<std::cell::Cell<bool>>,
+    on_rest: fn(),
+) {
+    registered.with(|done| {
+        if !done.get() {
+            done.set(true);
+            rune::register_thread_rest_hook(on_rest);
+        }
+    });
+}
+
+#[inline(never)]
+fn byte_lru_evict_front(
+    mut len: usize,
+    mut total: usize,
+    limit: ByteLruLimit,
+    pop_front: &mut dyn FnMut() -> Option<usize>,
+) {
+    while (len > limit.max_len || total.saturating_add(limit.incoming_bytes) > limit.max_bytes)
+        && let Some(old_b) = pop_front()
+    {
+        len = len.saturating_sub(1);
+        total = total.saturating_sub(old_b);
+    }
+}
+
+#[inline(never)]
+fn desired_deque_shrink_cap(len: usize, cap: usize) -> Option<usize> {
+    if len == 0 {
+        return Some(0);
+    }
+    if cap > len.max(2).saturating_mul(2) {
+        return Some(len);
+    }
+    None
+}
+
+#[inline(never)]
+fn byte_lru_get<K, V: Clone>(
+    cache: &mut VecDeque<(K, usize, V)>,
+    matches: &dyn Fn(&K) -> bool,
+) -> Option<V> {
+    let pos = cache.iter().position(|(k, _, _)| matches(k))?;
+    let entry = cache.remove(pos)?;
+    let out = entry.2.clone();
+    cache.push_back(entry);
+    Some(out)
+}
+
+#[inline(never)]
+fn byte_lru_evict<K, V>(cache: &mut VecDeque<(K, usize, V)>, limit: ByteLruLimit) {
+    let total = cache.iter().fold(0usize, |acc, (_, b, _)| acc.saturating_add(*b));
+    let len = cache.len();
+    byte_lru_evict_front(len, total, limit, &mut || cache.pop_front().map(|(_, b, _)| b));
+}
+
+#[inline(never)]
+fn byte_lru_insert<K, V: Clone>(
+    cache: &mut VecDeque<(K, usize, V)>,
+    cap: usize,
+    max_bytes: usize,
+    (key, bytes, value): (K, usize, V),
+) -> V {
+    if cap == 0 || bytes > max_bytes {
+        return value;
+    }
+    byte_lru_evict(cache, ByteLruLimit { max_len: cap - 1, max_bytes, incoming_bytes: bytes });
+    cache.push_back((key, bytes, value.clone()));
+    value
+}
+
 /// Bounded thread-local LRU lookup helper with both entry-count and byte budgets.
 /// Single entries whose own `bytes > max_bytes` are returned directly without caching or evicting
 /// smaller entries.
+#[inline]
 pub(crate) fn byte_lru_cache<K, V: Clone>(
     slot: &'static ByteLruSlot<K, V>,
     registered: &'static std::thread::LocalKey<std::cell::Cell<bool>>,
@@ -397,38 +499,16 @@ pub(crate) fn byte_lru_cache<K, V: Clone>(
     matches: impl Fn(&K) -> bool,
     make: impl FnOnce() -> (K, usize, V),
 ) -> V {
-    registered.with(|done| {
-        if !done.get() {
-            done.set(true);
-            rune::register_thread_rest_hook(on_rest);
-        }
-    });
+    register_rest_hook_once(registered, on_rest);
     slot.with_borrow_mut(|cache| {
-        if let Some(pos) = cache.iter().position(|(k, _, _)| matches(k))
-            && let Some(entry) = cache.remove(pos)
-        {
-            let out = entry.2.clone();
-            cache.push_back(entry);
-            return out;
+        if let Some(hit) = byte_lru_get(cache, &matches) {
+            return hit;
         }
-        let (k, bytes, v) = make();
-        if cap == 0 || bytes > max_bytes {
-            return v;
-        }
-        let mut total: usize = cache
-            .iter()
-            .map(|(_, b, _)| *b)
-            .fold(0, usize::saturating_add);
-        while (cache.len() >= cap || total.saturating_add(bytes) > max_bytes)
-            && let Some((_, old_b, _)) = cache.pop_front()
-        {
-            total = total.saturating_sub(old_b);
-        }
-        cache.push_back((k, bytes, v.clone()));
-        v
+        byte_lru_insert(cache, cap, max_bytes, make())
     })
 }
 
+#[inline(never)]
 pub(crate) fn byte_lru_rest_trim<K, V>(
     slot: &'static ByteLruSlot<K, V>,
     full_rest: bool,
@@ -445,20 +525,11 @@ pub(crate) fn byte_lru_rest_trim<K, V>(
             return;
         }
         cache.retain(|(_, b, _)| *b <= maint_bytes);
-        let mut total: usize = cache
-            .iter()
-            .map(|(_, b, _)| *b)
-            .fold(0, usize::saturating_add);
-        while (cache.len() > maint_cap || total > maint_bytes)
-            && let Some((_, old_b, _)) = cache.pop_front()
-        {
-            total = total.saturating_sub(old_b);
-        }
-        if cache.is_empty() {
-            cache.shrink_to_fit();
-        } else if cache.capacity() > cache.len().max(2).saturating_mul(2) {
-            let len = cache.len();
-            cache.shrink_to(len);
+        byte_lru_evict(&mut cache, ByteLruLimit { max_len: maint_cap, max_bytes: maint_bytes, incoming_bytes: 0 });
+        match desired_deque_shrink_cap(cache.len(), cache.capacity()) {
+            Some(0) => cache.shrink_to_fit(),
+            Some(target) => cache.shrink_to(target),
+            None => {}
         }
     });
 }

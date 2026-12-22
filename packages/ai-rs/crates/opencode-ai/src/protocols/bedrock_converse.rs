@@ -16,7 +16,7 @@ use crate::api::{Api, LanguageProtocol};
 use crate::classify::{ProviderFailureInput, classify_provider_failure, reported_code};
 use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
 use crate::protocols::anthropic_messages::{
-    THINKING_BINDING_BETA, claude_version, supports_thinking_block_binding,
+    THINKING_BINDING_BETA, THINKING_TITLES_BETA, claude_version, supports_thinking_block_binding,
 };
 use crate::protocols::prepare::{fit_thinking_budget, wrap_system_update};
 use crate::protocols::shared::{
@@ -824,9 +824,15 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
     if let Some(top_k) = request.top_k {
         additional.insert("top_k".into(), Value::Number(top_k.into()));
     }
-    let has_block_binding = thinking
-        .as_ref()
-        .is_some_and(|t| t.contains_key("block_binding"));
+    let mut betas: Vec<Value> = Vec::new();
+    if let Some(t) = &thinking {
+        if t.contains_key("block_binding") {
+            betas.push(Value::String(THINKING_BINDING_BETA.to_owned()));
+        }
+        if t.get("display").and_then(Value::as_str) == Some("titles") {
+            betas.push(Value::String(THINKING_TITLES_BETA.to_owned()));
+        }
+    }
     if let Some(t) = thinking {
         additional.insert("thinking".into(), Value::Object(t));
     }
@@ -834,11 +840,8 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
         let (k, v) = effort_fields(request.model.id(), effort);
         additional.insert(k, v);
     }
-    if has_block_binding {
-        additional.insert(
-            "anthropic_beta".into(),
-            Value::Array(vec![Value::String(THINKING_BINDING_BETA.to_owned())]),
-        );
+    if !betas.is_empty() {
+        additional.insert("anthropic_beta".into(), Value::Array(betas));
     }
 
     // Spend 4-breakpoint budget in tools -> system -> messages order.

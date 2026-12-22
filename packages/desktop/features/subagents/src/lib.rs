@@ -19,6 +19,7 @@ pub use cache::running_subagents;
 pub use marks::SubagentFailures;
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use opencode_kit::model::{SessionInfo, Transcript};
 use rune::{Edge, Effect, El, KeyEvent, Reveal, SpringPair, Transition, Tx, col, el, row, text};
@@ -28,7 +29,8 @@ use session_view::inline::InlineSwap;
 use session_view::odometer::odometer;
 use session_view::palette::{Elevate as _, Pal};
 use session_view::roll::SLIDE;
-use session_view::style::{INSTANT, UI, activity_ring_sized, activity_ring_static};
+use session_view::style::{UI, activity_ring_sized, activity_ring_static};
+use session_view::virtual_key::{with_prefixed_key, with_stack_key_parts};
 
 pub use session_view::knobs::{CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING};
 pub use session_view::subagent_card::{elapsed, run_time};
@@ -66,6 +68,9 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     fn shells(&self) -> &Shells;
     /// Background shells state (tracked write — callers only invoke when mutating).
     fn shells_mut(&mut self) -> &mut Shells;
+
+    /// Invalidate session lists and resolve missing owners after a change to working jobs.
+    fn working_jobs_changed(&mut self);
 
     /// Metadata for session `id`, if loaded.
     fn session_info(&self, id: &str) -> Option<&SessionInfo>;
@@ -209,6 +214,17 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     /// stay isolated across server switches.
     fn server_scope(&self) -> &str {
         ""
+    }
+
+    /// Whether two [`Self::server_scope`] values identify the same server (alias-aware when a host
+    /// maps multiple keys onto one shared peer). Empty fixture scopes match only each other.
+    fn same_server_scope(&self, a: &str, b: &str) -> bool {
+        a == b
+    }
+
+    /// Whether the active route belongs to the currently checked-out server.
+    fn active_route_matches_server(&self) -> bool {
+        true
     }
 
     /// Dedicated whole-second clock for the open activity panel's elapsed labels. Kept outside
@@ -367,17 +383,20 @@ pub fn counts(host: &dyn SubagentsHost, id: &str) -> (usize, usize, usize) {
         .unwrap_or_else(|| live_counts(host, id))
 }
 
-/// The session's counts as the shells, scripts and subagents stand right now.
+/// The session's counts as the shells, background jobs (scripts and media generations) and
+/// subagents stand right now.
 pub(crate) fn live_counts(host: &dyn SubagentsHost, id: &str) -> (usize, usize, usize) {
-    let subs = running_subagents(host, id);
+    let subs = cache::running_subagents_rc(host, id);
     let scr = jobs::scripts(host, id);
+    let media = jobs::media(host, id);
     let sh = shells::running_for(host, id);
+    let same_panel = host.same_server_scope(&host.shells().activity.panel_scope, host.server_scope());
     let (extra_scr, extra_sh) = match &host.shells().activity.panel {
-        activity::Panel::Script { script, .. } if script.session == id && !scr.iter().any(|s| s.id == script.id) => (1, 0),
-        activity::Panel::Shell { shell, .. } if shell.session == id && !sh.iter().any(|r| r.id == shell.id) => (0, 1),
+        activity::Panel::Script { script, .. } if same_panel && script.session == id && !scr.iter().any(|s| s.id == script.id) => (1, 0),
+        activity::Panel::Shell { shell, .. } if same_panel && shell.session == id && !sh.iter().any(|r| r.id == shell.id) => (0, 1),
         _ => (0, 0),
     };
-    (subs.len(), scr.len() + extra_scr, sh.len() + extra_sh)
+    (subs.len(), scr.len() + media.len() + extra_scr, sh.len() + extra_sh)
 }
 
 /// "2 subagents · 1 script · 1 shell" over the composer while anything below the session or one
@@ -419,7 +438,7 @@ fn capsule_group(st: &CapsuleStyle<'_>, key: &str, label: &str, n: usize, traili
         (None, label)
     };
 
-    let mut grp = row().key(format!("chip-grp-{key}-{id}")).gap(0.0).center_y();
+    let mut grp = with_stack_key_parts(&["chip-grp-", key, "-", id], |k| row().key(k)).gap(0.0).center_y();
     if !reduced {
         grp = grp.animate_layout().animated_changes().motion(SLIDE);
     }
@@ -471,12 +490,11 @@ fn build_capsule_shell(host: &dyn SubagentsHost, p: &Pal, id: &str, subs: usize,
     let sw_quiet = host.software_decorative_reduced();
     let reduced = host.reduced_motion() || sw_quiet;
     let seen = host.shells().capsule_seen(id);
-    let summary = activity::summary(subs, scr, sh);
+    let summary = activity::summary(subs, scr, jobs::media_count(&jobs::media(host, id)), sh);
     // Leading glyph sits 8 in and 6 from the words, which keep their own 8 apart
     // (`composer-lane.css:62-66`, `session-activity-summary`'s `gap-2`).
-    let chip_key = format!("activity-chip-{id}");
     let glyph = if sw_quiet { activity_ring_static(p, 16.0) } else { activity_ring_sized(p, 16.0) };
-    let mut chip = chip(host, p, &chip_key, summary.label, host.shells().activity.is_open())
+    let mut chip = with_prefixed_key("activity-chip-", id, |k| chip(host, p, k, summary.label, host.shells().activity.is_open()))
         .pl(8.0)
         .gap(6.0)
         .child(glyph);
@@ -485,13 +503,13 @@ fn build_capsule_shell(host: &dyn SubagentsHost, p: &Pal, id: &str, subs: usize,
     }
     // Clip words horizontally at the capsule's animated inner width so the odometer's vertical
     // roll and glyph ink stay unclipped, while keeping the outer chip's raised box_shadow intact.
-    let mut words = row().key(format!("chip-summary-{id}")).h(session_view::jump::chip_height()).gap(0.0).center_y().clip_x();
+    let mut words = with_prefixed_key("chip-summary-", id, |k| row().key(k)).h(session_view::jump::chip_height()).gap(0.0).center_y().clip_x();
     if !reduced {
         words = words.animate_layout().animated_changes().motion(SLIDE);
     }
     let active: Vec<(&str, &str, usize)> = [
         ("count", summary.subagents.as_str(), subs),
-        ("scripts", summary.scripts.as_str(), scr),
+        ("scripts", summary.jobs.as_str(), scr),
         ("shells", summary.shells.as_str(), sh),
     ]
     .into_iter()
@@ -519,6 +537,12 @@ pub fn chip(host: &dyn SubagentsHost, p: &Pal, key: &str, label: String, open: b
 
 /// [`chip`] parameterized directly by `knobs`, usable without a full [`SubagentsHost`].
 pub fn chip_with_knobs(knobs: &Knobs, p: &Pal, key: &str, label: String, open: bool) -> El {
+    chip_with_knobs_expanded(knobs, p, key, label, Some(open))
+}
+
+/// [`chip_with_knobs`] with an optional `aria-expanded` state; pass `None` for action-only pills.
+pub fn chip_with_knobs_expanded(knobs: &Knobs, p: &Pal, key: &str, label: String, expanded: Option<bool>) -> El {
+    let open = expanded.unwrap_or(false);
     let solid = knobs.get(&CAPSULE_FILL);
     let bg = match (open, p.dark) {
         (false, _) => session_view::composer::composer_fill(p),
@@ -532,7 +556,6 @@ pub fn chip_with_knobs(knobs: &Knobs, p: &Pal, key: &str, label: String, open: b
         .key(key)
         .role("button")
         .label(label)
-        .expanded(open)
         .focus_default(p)
         .h(session_view::jump::chip_height())
         .px(10.0)
@@ -543,8 +566,8 @@ pub fn chip_with_knobs(knobs: &Knobs, p: &Pal, key: &str, label: String, open: b
         .box_shadow(thin(far))
         .box_shadow(thin(near))
         .box_shadow(ring)
-        .box_shadow(thin(edge))
-        .hover_motion(INSTANT, INSTANT);
+        .box_shadow(thin(edge));
+    let chip = if let Some(expanded) = expanded { chip.expanded(expanded) } else { chip };
     if open { chip } else { chip.hover(p.hover).press(p.pressed) }
 }
 
@@ -569,10 +592,11 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
     let layout = prepare_panel_layout(host, id)?;
     let clock = panel_clock(host);
     let mut list = col().key("activity-list").w_full().padding(PANEL_PAD);
-    for it in &layout.items {
+    let mut names = layout.names.into_iter();
+    for it in layout.items.iter() {
         let (parent, child, title, agent) = (id.to_owned(), it.session.clone(), it.label.clone(), it.agent.clone());
         let (visible, hover, stop_key) = (child.clone(), child.clone(), child.clone());
-        let name = subagent_name(it);
+        let name = names.next().unwrap_or_else(|| subagent_name(it));
         let model = host.subagent_model(&it.session);
         let ms = (it.started > 0).then(|| clock - it.started);
         let end_el = shells_view::end(host, p, &it.session, activity::Kind::Subagent, ms, layout.time_w);
@@ -586,11 +610,14 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
                 .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| shells_view::stop_on_delete(s, &stop_key, activity::Kind::Subagent, ev, tx)),
         );
     }
-    if !layout.items.is_empty() && (!layout.scripts.is_empty() || !layout.shell_items.is_empty()) {
+    if !layout.items.is_empty() && (!layout.scripts.is_empty() || !layout.media.is_empty() || !layout.shell_items.is_empty()) {
         list = list.child(el().key("activity-sep").w_full().py(4.0).child(session_view::popover::divider(p, "rule")));
     }
     for sc in &layout.scripts {
         list = list.child(shells_view::script_row(host, p, sc, layout.time_w));
+    }
+    for m in &layout.media {
+        list = list.child(shells_view::media_row(host, p, m, layout.time_w));
     }
     for sh in &layout.shell_items {
         list = list.child(shells_view::row_of(host, p, sh, layout.time_w));
@@ -604,8 +631,10 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
 }
 
 struct PanelLayout {
-    items: Vec<Running>,
+    items: Rc<[Running]>,
+    names: Vec<String>,
     scripts: Vec<jobs::Script>,
+    media: Vec<jobs::Media>,
     shell_items: Vec<Shell>,
     time_w: f32,
     width: f32,
@@ -613,39 +642,52 @@ struct PanelLayout {
     label: String,
 }
 
+/// Keep the same width from list to detail, leaving Rune's 8pt popover margin on both sides.
+pub(crate) fn panel_width() -> f32 {
+    rune::memo::window_width().map_or(PANEL_W, |w| (w - 16.0).clamp(0.0, PANEL_W))
+}
+
 fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayout> {
-    let items = running_subagents(host, id);
+    let items = cache::running_subagents_rc(host, id);
     let scripts = jobs::scripts(host, id);
+    let media = jobs::media(host, id);
     let shell_items: Vec<Shell> = shells::running_for(host, id).into_iter().cloned().collect();
-    if items.is_empty() && scripts.is_empty() && shell_items.is_empty() {
+    if items.is_empty() && scripts.is_empty() && media.is_empty() && shell_items.is_empty() {
         return None;
     }
     let clock = panel_clock(host);
-    // Parley shapes an empty string as a synthetic space for caret metrics (`full_width()` > 0),
-    // so an unguarded `measure("")` would count a ghost badge and gap.
-    let width = |t: &str, style| if t.is_empty() { 0.0 } else { rune::text::measure(t, &[], style, None).0 };
-    // A named agent's badge and its gap, then the task: each row's own, with no shared column.
-    let task_w = |it: &Running| {
-        let name = subagent_name(it);
-        let badge = if name.is_empty() { 0.0 } else { shells_view::badge_w(&name) + 6.0 };
-        badge + width(&it.label, UI)
+    let starts = items.iter().map(|it| it.started).chain(scripts.iter().map(|sc| sc.started)).chain(media.iter().map(|m| m.started)).chain(shell_items.iter().map(|sh| sh.started));
+    let time_w = shells_view::max_time_w(clock, starts);
+    // A list with scripts or shells opens as wide as the detail panel, so drilling in doesn't
+    // jump; skip measuring labels and commands whose natural width would be discarded.
+    let (names, width) = if scripts.is_empty() && shell_items.is_empty() {
+        // Parley shapes an empty string as a synthetic space for caret metrics (`full_width()` > 0),
+        // so an unguarded `measure("")` would count a ghost width.
+        let text_w = |t: &str, style| if t.is_empty() { 0.0 } else { rune::text::measure(t, &[], style, None).0 };
+        let names: Vec<String> = items.iter().map(subagent_name).collect();
+        // A named agent's badge and its gap, then the task: each row's own, with no shared column.
+        let label_w = items.iter().zip(&names).map(|(it, name)| {
+            let badge = if name.is_empty() { 0.0 } else { shells_view::badge_w(name) + 6.0 };
+            badge + text_w(&it.label, UI)
+        }).fold(0.0, f32::max);
+        // A media row's file name, then its model and progress 6 after it.
+        let media_w = |m: &jobs::Media| {
+            text_w(&m.file, shells_view::COMMAND)
+                + shells_view::media_detail(m).map_or(0.0, |d| 6.0 + text_w(&d, UI))
+        };
+        let span = label_w.max(media.iter().map(media_w).fold(0.0, f32::max));
+        // Panel inset 4 + hairline 0.5, row inset 4, then the mark, the task and the shared
+        // trailing column, 6 after the mark and 2 (`6 + END_GAP_EXTRA`) before the column.
+        let natural = 2.0 * (PANEL_PAD + 0.5 + 4.0) + 16.0 + 6.0 + span + 6.0 + shells_view::END_GAP_EXTRA + shells_view::panel_end_w(time_w);
+        (names, natural.clamp(PANEL_MIN_W, PANEL_W).ceil().min(panel_width()))
+    } else {
+        (Vec::new(), panel_width())
     };
-    let label_w = items.iter().map(task_w).fold(0.0, f32::max);
-    let commands = scripts.iter().map(|sc| sc.label.as_str()).chain(shell_items.iter().map(|sh| sh.command.as_str()));
-    let command_w = commands.map(|c| width(&rune::text::collapse_whitespace(c), shells_view::COMMAND)).fold(0.0, f32::max);
-    let span = label_w.max(command_w);
-    let starts = items.iter().map(|it| it.started).chain(scripts.iter().map(|sc| sc.started)).chain(shell_items.iter().map(|sh| sh.started));
-    let time_w = starts.map(|started| shells_view::time_w((started > 0).then(|| clock - started))).fold(0.0, f32::max);
-    // Panel inset 4 + hairline 0.5, row inset 4, then the mark, the task (or command) and the
-    // shared trailing column, 6 after the mark and 2 (`6 + END_GAP_EXTRA`) before the column.
-    let natural = 2.0 * (PANEL_PAD + 0.5 + 4.0) + 16.0 + 6.0 + span + 6.0 + shells_view::END_GAP_EXTRA + shells_view::panel_end_w(time_w);
-    // A list with scripts or shells opens as wide as the detail panel, so drilling in doesn't jump.
-    let width = if scripts.is_empty() && shell_items.is_empty() { natural.clamp(PANEL_MIN_W, PANEL_W).ceil() } else { PANEL_W };
-    let n = items.len() + scripts.len() + shell_items.len();
-    let sep_h = if !items.is_empty() && (!scripts.is_empty() || !shell_items.is_empty()) { 9.0 } else { 0.0 };
+    let n = items.len() + scripts.len() + media.len() + shell_items.len();
+    let sep_h = if !items.is_empty() && (!scripts.is_empty() || !media.is_empty() || !shell_items.is_empty()) { 9.0 } else { 0.0 };
     let h = (n as f32 * panel_row() + sep_h + 2.0 * PANEL_PAD).min(PANEL_MAX_H);
-    let label = activity::summary(items.len(), scripts.len(), shell_items.len()).label;
-    Some(PanelLayout { items, scripts, shell_items, time_w, width, h, label })
+    let label = activity::summary(items.len(), scripts.len() + media.len(), jobs::media_count(&media), shell_items.len()).label;
+    Some(PanelLayout { items, names, scripts, media, shell_items, time_w, width, h, label })
 }
 
 /// The agent's name in its column: none for the default `general` agent (`events::agent_name`).
@@ -657,8 +699,7 @@ fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, model: Option<&
     // Leading 16x16 glyph is the model's provider logo when known (falling back to the subagent
     // kind glyph), matching Desktop (`activity-chips.tsx:373-387`, `opencode#68460`), with an
     // optional corner status dot for waiting or failed steps.
-    let mut r = row()
-        .key(format!("sub-{}", it.session))
+    let mut r = with_prefixed_key("sub-", &it.session, |k| row().key(k))
         .role("menuitem")
         .label(if name.is_empty() { it.label.clone() } else { format!("{name} {}", it.label) })
         .w_full()
@@ -669,7 +710,6 @@ fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, model: Option<&
         .radius(ROW_RADIUS)
         .focus_default(p)
         .hover(p.row_active)
-        .hover_motion(INSTANT, INSTANT)
         .hover_group_focus()
         .child(leading)
         // A `general` row's task sits right after the leading glyph; a named agent's compact badge
@@ -692,8 +732,7 @@ fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, model: Option<&
 }
 
 fn build_panel_frame(knobs: &Knobs, p: &Pal, id: &str, width: f32, label: String, rows: El) -> El {
-    col()
-        .key(format!("activity-panel-{id}"))
+    with_prefixed_key("activity-panel-", id, |k| col().key(k))
         .role("menu")
         .label(label)
         .above(format!("activity-chip-{id}"), 8.0)

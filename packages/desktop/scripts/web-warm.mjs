@@ -103,24 +103,45 @@ function resolve() {
   const functionSection = find(3);
   if (functionSection) { p = functionSection.start; for (let n = u32(), i = 0; i < n; i++) funcTypes.push(u32()); }
   const tableSection = find(4);
-  if (!tableSection || !find(7) || !find(9)) return skip('no table, export or element section to add to');
-  if (bytes.includes(Buffer.from('\u0006__warm'))) return skip('the module already has its warming table');
+  const exportSection = find(7);
+  if (!tableSection || !exportSection || !find(9)) return skip('no table, export or element section to add to');
+  p = exportSection.start;
+  for (let n = u32(), i = 0; i < n; i++) {
+    const len = u32();
+    if (len === 6 && bytes.toString('utf8', p, p + 6) === '__warm') return skip('the module already has its warming table');
+    p += len + 1;
+    u32();
+  }
   p = tableSection.start;
   tables += u32();
   // The functions' names and the stack pointer's global.
   const nameSection = find(0, 'name');
   if (!nameSection) return skip('no name section');
+  const wanted = new Set(lanes.flat());
+  const wantedA = new Set();
+  for (const key of wanted) {
+    if (/^[0-9a-f]{16}$/.test(key)) wantedA.add(Number.parseInt(key.slice(0, 8), 16));
+  }
   const byName = new Map();
   let stackPointer = -1;
   p = nameSection.start;
   name();
   while (p < nameSection.end) {
     const sub = bytes[p++], size = u32(), end = p + size;
-    if (sub === 1 || sub === 7) {
+    if (sub === 1 && wantedA.size) {
       for (let n = u32(), i = 0; i < n; i++) {
-        const index = u32(), label = name();
-        if (sub === 7 && label === '__stack_pointer') stackPointer = index;
-        if (sub === 1) { const key = plain(label); byName.set(key, [...(byName.get(key) ?? []), index]); }
+        const index = u32(), len = u32(), start = p;
+        p += len;
+        const key = plain(start, p, wantedA);
+        if (!key || !wanted.has(key)) continue;
+        const list = byName.get(key);
+        if (list) list.push(index);
+        else byName.set(key, [index]);
+      }
+    } else if (sub === 7) {
+      for (let n = u32(), i = 0; i < n; i++) {
+        const index = u32();
+        if (name() === '__stack_pointer') stackPointer = index;
       }
     }
     p = end;
@@ -139,13 +160,47 @@ function resolve() {
   return { lanes: resolved, missing, tables, stackPointer, signatures: resolved.flat().map(i => types[funcTypes[i]]) };
 }
 
+function isHex(c) {
+  return (c >= 0x30 && c <= 0x39) || (c >= 0x61 && c <= 0x66);
+}
+
+function formatKey(a, b, wantedA) {
+  const hi = a >>> 0;
+  if (!wantedA.has(hi)) return undefined;
+  return hi.toString(16).padStart(8, '0') + (b >>> 0).toString(16).padStart(8, '0');
+}
+
+function plainString(label, wantedA) {
+  let a = 0x811c9dc5, b = 0x01000193 ^ 0x5bd1e995;
+  for (let i = 0; i < label.length; i++) {
+    const c = label.charCodeAt(i);
+    if (c === 0x5b && i + 17 < label.length && label.charCodeAt(i + 17) === 0x5d) {
+      let k = 1;
+      while (k <= 16 && isHex(label.charCodeAt(i + k))) k++;
+      if (k > 16) { i += 17; continue; }
+    }
+    a = Math.imul(a ^ c, 0x01000193);
+    b = Math.imul(b ^ c, 0x01000193 + 2);
+  }
+  return formatKey(a, b, wantedA);
+}
+
 // A function's key: two 32-bit FNV-1a hashes of its name without its crates' disambiguating hashes
 // (`[0123456789abcdef]`), so a key holds while those change.
-function plain(label) {
-  const name = label.replace(/\[[0-9a-f]{16}\]/g, '');
+function plain(start, end, wantedA) {
   let a = 0x811c9dc5, b = 0x01000193 ^ 0x5bd1e995;
-  for (let i = 0; i < name.length; i++) { const c = name.charCodeAt(i); a = Math.imul(a ^ c, 0x01000193); b = Math.imul(b ^ c, 0x01000193 + 2); }
-  return (a >>> 0).toString(16).padStart(8, '0') + (b >>> 0).toString(16).padStart(8, '0');
+  for (let i = start; i < end; i++) {
+    const c = bytes[i];
+    if (c >= 0x80) return plainString(bytes.toString('utf8', start, end), wantedA);
+    if (c === 0x5b && i + 17 < end && bytes[i + 17] === 0x5d) {
+      let k = 1;
+      while (k <= 16 && isHex(bytes[i + k])) k++;
+      if (k > 16) { i += 17; continue; }
+    }
+    a = Math.imul(a ^ c, 0x01000193);
+    b = Math.imul(b ^ c, 0x01000193 + 2);
+  }
+  return formatKey(a, b, wantedA);
 }
 
 function rebuild(warm) {

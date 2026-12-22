@@ -20,9 +20,9 @@ use std::rc::Rc;
 
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popup::{Item, Menu, PopupHost, menu_button as ui_menu_button, open as ui_popup_open};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, Cursor, Drag, El, Icon, Phase, TextStyle, Tx, col, el, icon, row, text};
 use session_view::palette::{Elevate as _, Pal};
-use session_view::style::INSTANT;
 
 use super::machine::{Event, GripEvent};
 use super::{CommentMenuPick, LineComment, LineCommentsHost, Range, Spot, Surface, line_comment};
@@ -85,7 +85,7 @@ pub fn popup_menu_button<H: LineCommentsHost + PopupHost + 'static>(
 /// The boxes under line `line` on `side` of `spot`'s file: its saved comments in the order they
 /// were written (one being edited as its editor), then the new comment's editor.
 pub fn annotations<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, side: rune_kit::diff::Side, line: u32) -> Vec<El> {
-    let Some(session) = s.line_comments().session(&spot.session) else {
+    let Some(session) = s.line_comments().session_matching(&spot.server, &spot.session, |a, b| s.same_peer_key(a, b)) else {
         return draft_box::<H>(s, p, spot, side, line).into_iter().collect();
     };
     let mode = session.mode(spot.surface, &spot.path);
@@ -105,7 +105,7 @@ pub fn annotations<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, s
 }
 
 fn draft_box<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, side: rune_kit::diff::Side, line: u32) -> Option<El> {
-    let mode = s.line_comments().mode(spot);
+    let mode = s.line_comments().mode_matching(spot, |a, b| s.same_peer_key(a, b));
     let range = mode.draft_range().filter(|r| r.anchor_side() == side && r.anchor_line() == line)?;
     let draft = mode.draft()?;
     Some(if spot.surface == Surface::Narrow {
@@ -142,15 +142,17 @@ fn on_grip_drag(host: &mut dyn LineCommentsHost, spot: &Spot, height: f32, d: &D
         Phase::Move => GripEvent::Move { dy: d.dy / host.zoom() },
         Phase::Up => GripEvent::Up,
     };
-    if let Some(draft) = host.line_comments_mut().draft_mut(spot) {
-        draft.grip(event, GRIP_MIN);
+    if let Some(bucket) = super::session_bucket(host, &spot.server, &spot.session) {
+        let resolved = Spot { server: bucket, session: spot.session.clone(), surface: spot.surface, path: spot.path.clone() };
+        if let Some(draft) = host.line_comments_mut().draft_mut(&resolved) {
+            draft.grip(event, GRIP_MIN);
+        }
     }
 }
 
 fn card_v2_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineComment) -> El {
     let tools = col().key("tools").h(25.33).child(menu_button(host, p, spot, c, false));
-    row()
-        .key(format!("line-comment-{}", c.id))
+    with_prefixed_key("line-comment-", &c.id, |k| row().key(k))
         .role("button")
         .label(c.comment.clone())
         .w_full()
@@ -163,7 +165,6 @@ fn card_v2_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineComm
         .elevate(p.raised)
         .focus_default(p)
         .hover(p.hover)
-        .hover_motion(INSTANT, INSTANT)
         .child(
             col()
                 .key("column")
@@ -205,8 +206,7 @@ fn menu_button(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineCommen
         .label(label)
         .focus_default(p)
         .hover(p.hover)
-        .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT);
+        .press(p.pressed);
     // `menu-v2` at its 160 floor, its end under the trigger's.
     let menu = Menu::new(label)
         .min_width(160.0)
@@ -233,8 +233,7 @@ fn card_v1_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineComm
         c.selection.label(),
         opencode_i18n::t!("ui.lineComment.label.suffix"),
     );
-    col()
-        .key(format!("line-comment-{}", c.id))
+    with_prefixed_key("line-comment-", &c.id, |k| col().key(k))
         .role("button")
         .label(c.comment.clone())
         .w_full()
@@ -245,7 +244,6 @@ fn card_v1_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineComm
         .box_shadow(Pal::ring_out(ring))
         .focus_default(p)
         .hover(p.hover)
-        .hover_motion(INSTANT, INSTANT)
         .child(
             row()
                 .key("head")

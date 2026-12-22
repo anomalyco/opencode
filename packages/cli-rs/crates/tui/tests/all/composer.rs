@@ -177,13 +177,17 @@ fn mount_routes(endpoint: Option<Endpoint>, routes: Vec<MemoryRoute>) -> Harness
     let home = opencode_util::temp::tempdir().unwrap();
     let paths = support::home_paths(home.path());
     let state = paths.state.clone();
+    let config = r#"{"animations":false,"session":{"verbosity":"medium"}}"#;
+    // On disk as well as in `Deps.config`, so a settings write or reload keeps both fields.
+    std::fs::create_dir_all(&paths.config).unwrap();
+    std::fs::write(paths.config.join("cli.json"), config).unwrap();
     let memory = Memory::new(routes);
     let transport: Arc<dyn Transport> = match endpoint {
         Some(endpoint) => Arc::new(Moving { memory: memory.clone(), endpoint }),
         None => Arc::new(memory.clone()),
     };
     let deps = Deps {
-        config: support::config(support::decode(r#"{"animations":false}"#)),
+        config: support::config(support::decode(config)),
         roots: support::roots(paths, CHANNEL),
         events: true,
         ..support::deps(transport)
@@ -424,9 +428,10 @@ fn space_folds_a_branch_and_ctrl_d_twice_stops_it_and_its_children() {
     let footer = |harness: &Harness| harness.app.text().lines().find(|line| line.contains("ctrl+a")).map(str::to_owned);
     let shown = footer(&harness).unwrap_or_default();
     assert!(shown.contains("ctrl+f failed  ctrl+a all") && shown.contains("space fold  ctrl+d stop"), "{shown}");
-    assert!(harness.app.text().contains("▾ "), "{}", harness.app.text());
+    assert!(!harness.app.text().contains("▾ ") && !harness.app.text().contains("▸ "), "{}", harness.app.text());
     harness.app.press("space");
-    assert!(harness.wait(|harness| harness.rows() == ["Scan"] && harness.app.text().contains("▸ ")));
+    assert!(harness.wait(|harness| harness.rows() == ["Scan"] && harness.app.text().contains("1 agent")));
+    assert!(footer(&harness).unwrap_or_default().contains("space expand"), "{:?}", footer(&harness));
     harness.app.press("space");
     assert!(harness.wait(|harness| harness.rows() == ["Scan", "Test"]));
     harness.app.press("ctrl+f");
@@ -463,7 +468,11 @@ impl support::Mounted for Harness {
 /// its tab and the terminal its connection, and each cell equals them mounted in the new theme.
 #[test]
 fn a_theme_switch_restyles_the_dock_the_composer_and_the_terminal_in_place() {
-    support::assert_restyles_in_place(mount, |_| {}, |screen| screen.contains("1 queued"));
+    support::assert_restyles_in_place(
+        mount,
+        |_| {},
+        |screen| screen.contains("1 queued") && screen.contains("1 agent"),
+    );
     support::assert_restyles_in_place(
         mount,
         |harness| {
@@ -480,7 +489,7 @@ fn a_theme_switch_restyles_the_dock_the_composer_and_the_terminal_in_place() {
             assert!(harness.wait(|harness| harness.selection()["sessions"]["ses_a"] == "pty_1"));
             support::wait_for(&harness.app, TERMINAL_TEXT);
         },
-        |screen| screen.contains(TERMINAL_TEXT) && !screen.contains("+ New terminal"),
+        |screen| screen.contains(TERMINAL_TEXT) && !screen.contains("+ New terminal") && screen.contains("1 agent"),
     );
 }
 
@@ -495,7 +504,7 @@ fn the_footer_pill_opens_the_popup_on_its_tab() {
     assert!(harness.wait(|harness| harness.app.text().contains("1 shell")), "{}", harness.app.text());
     let text = harness.app.text();
     let pill = text.lines().find(|line| line.contains("1 shell")).unwrap();
-    assert!(!pill.contains("working") && !pill.contains('↓'), "{pill}");
+    assert!(!pill.contains("agent") && !pill.contains('↓'), "{pill}");
     let (x, y) = harness.at("1 shell").unwrap();
     harness.app.click(x, y);
     assert!(harness.wait(|harness| harness.app.text().contains("make watch")), "{}", harness.app.text());
@@ -508,7 +517,7 @@ fn the_footer_pill_opens_the_popup_on_its_tab() {
 fn down_opens_the_subagents_and_the_arrows_and_tab_switch_tabs() {
     let harness = mount_family();
     shell_started(&harness);
-    assert!(harness.wait(|harness| harness.app.text().contains("3 working")), "{}", harness.app.text());
+    assert!(harness.wait(|harness| harness.app.text().contains("3 agents")), "{}", harness.app.text());
     assert!(!harness.app.text().contains("1 shell"));
     harness.app.press("down");
     assert!(harness.wait(|harness| harness.rows() == ["Scan", "Lint", "Test"]), "{}", harness.app.text());
@@ -703,16 +712,16 @@ fn a_finished_subagent_leaves_the_active_count_each_time_it_goes_idle() {
         assert!(harness.wait(|harness| harness.app.text().contains(expected)), "{}", harness.app.text());
     };
     let reads = listed(0);
-    count("2 working");
+    count("2 agents");
     harness.emit("session.execution.succeeded", "ses_c");
-    count("1 working");
+    count("1 agent");
     // Resumed, the child runs a new job under the same ID, which the reconnect lists.
     harness.emit("session.execution.started", "ses_c");
     harness.memory.emit(&json!({ "id": "evt_again", "type": "server.connected", "data": {} }));
     listed(reads);
-    count("2 working");
+    count("2 agents");
     harness.emit("session.execution.succeeded", "ses_c");
-    count("1 working");
+    count("1 agent");
     harness.app.press("down");
     assert!(harness.wait(|harness| harness.rows() == ["Lint"]), "{}", harness.app.text());
 }
@@ -778,4 +787,326 @@ fn hovering_popup_rows_keeps_the_hand_pointer() {
     assert_eq!(harness.app.mouse_pointer(), MousePointer::POINTER);
     harness.app.hover(x, y + 3);
     assert_eq!(harness.app.mouse_pointer(), MousePointer::DEFAULT);
+}
+
+#[test]
+fn popup_rows_show_live_subagent_cost_and_keep_title_truncation() {
+    let mut paid = session("ses_c", Some("ses_a"), &format!("Scan {} (@explore subagent)", "x".repeat(120)), 2);
+    paid["cost"] = json!(0.45);
+    let sessions = [session("ses_a", None, "Fix the parser", 3), paid];
+    let mut routes = vec![
+        MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": sessions, "cursor": {} })),
+        MemoryRoute::json("GET", "/api/session/active", 200, &json!({ "data": { "ses_c": { "type": "running" } } })),
+    ];
+    routes.extend(self::routes());
+    let harness = mount_routes(None, routes);
+    harness.app.press("down");
+    assert!(harness.wait(|harness| harness.app.text().contains("$0.45 · 0:00")));
+    let edge = harness.app.text().lines().find(|line| line.contains("esc")).unwrap().trim_end().chars().count();
+    let row = harness.app.text().lines().find(|line| line.contains("Scan ")).unwrap().trim_end().to_owned();
+    assert_eq!(row.chars().count(), edge, "{row:?}");
+    assert!(row.contains("xx…") && row.ends_with("  $0.45 · 0:00"), "{row:?}");
+    harness.memory.emit(&json!({
+        "id": "evt_cost", "created": 60, "type": "session.usage.updated",
+        "location": { "directory": "/project" },
+        "data": {
+            "sessionID": "ses_c", "cost": 1.25,
+            "tokens": { "input": 100, "output": 10, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
+        },
+    }));
+    assert!(harness.wait(|harness| harness.app.text().contains("$1.25 · 0:00")));
+    // First ctrl+d arms the stop prompt and hides the cost segment.
+    harness.app.press("ctrl+d");
+    assert!(harness.wait(|harness| {
+        let text = harness.app.text();
+        text.contains("ctrl+d again to stop") && !text.contains("$1.25")
+    }));
+    harness.app.press("escape");
+    harness.app.press("down");
+    assert!(harness.wait(|harness| harness.app.text().contains("$1.25 · 0:00")));
+    harness.memory.emit(&json!({
+        "id": "evt_zero", "created": 61, "type": "session.usage.updated",
+        "location": { "directory": "/project" },
+        "data": {
+            "sessionID": "ses_c", "cost": 0,
+            "tokens": { "input": 100, "output": 10, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
+        },
+    }));
+    assert!(harness.wait(|harness| !harness.app.text().contains("$1.25") && harness.app.text().contains("  0:00")));
+}
+
+/// The pill and Quiet count every agent working below as the session popup does: an agent whose own session is not
+/// loaded yet counts once through its job, a child that only left a background command running does not, and only
+/// running shells count.
+#[test]
+fn quiet_counts_the_work_as_the_popup_and_the_pill_matches() {
+    let job = |kind: &str, id: &str, session: &str, extra: Value| {
+        let mut job =
+            json!({ "kind": kind, "id": id, "sessionID": session, "status": "running", "time": { "started": 1 } });
+        job.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        job
+    };
+    let jobs = [
+        job("shell", "job_sh", "ses_c", json!({ "shellID": "sh_9", "command": "make watch" })),
+        job(
+            "subagent",
+            "job_g",
+            "ses_d",
+            json!({ "childSessionID": "ses_g", "agent": "explore", "description": "Dig" }),
+        ),
+    ];
+    let sessions = [
+        session("ses_a", None, "Fix the parser", 3),
+        session("ses_c", Some("ses_a"), "Scan (@explore subagent)", 2),
+        session("ses_d", Some("ses_a"), "Lint (@explore subagent)", 2),
+    ];
+    let mut routes = vec![
+        MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": sessions, "cursor": {} })),
+        MemoryRoute::json("GET", "/api/session/active", 200, &json!({ "data": {} })),
+        MemoryRoute::json("GET", "/api/experimental/job", 200, &json!({ "data": jobs })),
+    ];
+    routes.extend(self::routes());
+    let harness = mount_routes(None, routes);
+    shell_started(&harness);
+    let mut exited = shell();
+    (exited["id"], exited["status"]) = (json!("sh_2"), json!("exited"));
+    harness.memory.emit(&json!({
+        "id": "evt_exited", "created": 2, "type": "shell.created",
+        "location": { "directory": "/project", "project": { "id": "proj_test", "directory": "/project" } },
+        "data": { "info": exited },
+    }));
+    assert!(harness.wait(|harness| harness.app.text().contains("1 agent")), "{}", harness.app.text());
+    let id = opencode_api::generated::SessionID("ses_a".into());
+    let busy = |harness: &Harness| harness.tui.data.read(|state| opencode_tui::subagents::Busy::read(state, &id));
+    let expected = opencode_tui::subagents::Busy { agents: 1, scripts: 0, shells: 1, images: 0, videos: 0 };
+    assert!(harness.wait(|harness| busy(harness) == expected), "{:?}", busy(&harness));
+}
+
+/// Folding a completed branch in the All view counts every hidden descendant, not only direct children.
+#[test]
+fn folded_completed_chain_counts_all_hidden_descendants() {
+    let sessions = [
+        session("ses_a", None, "Root", 4),
+        session("ses_1", Some("ses_a"), "Scan (@explore subagent)", 3),
+        session("ses_2", Some("ses_1"), "Lint (@explore subagent)", 2),
+        session("ses_3", Some("ses_2"), "Test (@explore subagent)", 1),
+    ];
+    let mut routes = vec![
+        MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": sessions, "cursor": {} })),
+        MemoryRoute::json("GET", "/api/session/active", 200, &json!({})),
+    ];
+    routes.extend(self::routes());
+    let harness = mount_routes(None, routes);
+    // With nothing active, the popup opens directly in the All view.
+    harness.app.press("down");
+    assert!(harness.wait(|harness| harness.rows() == ["Scan", "Lint", "Test"]), "{}", harness.app.text());
+    harness.app.press("space");
+    assert!(
+        harness.wait(|harness| harness.rows() == ["Scan"] && harness.app.text().contains("2 agents")),
+        "{}",
+        harness.app.text()
+    );
+    harness.app.press("escape");
+}
+
+fn mixed_jobs() -> [Value; 3] {
+    [
+        json!({
+            "kind": "codemode", "id": "cm_1", "sessionID": "ses_a",
+            "status": "running", "title": "Reindex", "time": { "started": FUTURE },
+        }),
+        json!({
+            "kind": "video", "id": "video_1", "sessionID": "ses_a", "status": "running",
+            "path": "/work/out/clip.mp4", "progress": { "progress": 0.42 }, "time": { "started": FUTURE },
+        }),
+        json!({
+            "kind": "image", "id": "image_1", "sessionID": "ses_a", "status": "running",
+            "path": r"C:\work\out\hero", "model": "opencode/painter",
+            "progress": { "message": "Queued" }, "time": { "started": FUTURE },
+        }),
+    ]
+}
+
+fn mount_mixed_jobs(extra: Vec<MemoryRoute>) -> (Harness, [Value; 3]) {
+    let jobs = mixed_jobs();
+    let mut routes = vec![
+        MemoryRoute::json("GET", "/api/session/active", 200, &json!({ "data": {} })),
+        MemoryRoute::json("GET", "/api/experimental/job", 200, &json!({ "data": jobs })),
+    ];
+    routes.extend(extra);
+    routes.extend(self::routes());
+    (mount_routes(None, routes), jobs)
+}
+
+fn emit_job(harness: &Harness, id: &str, info: Value) {
+    harness.memory.emit(&json!({
+        "id": id, "created": 10, "type": "experimental.job.updated",
+        "location": { "directory": "/project" }, "data": { "info": info },
+    }));
+}
+
+#[test]
+fn jobs_tab_lists_mixed_rows_and_updates_progress() {
+    let (harness, [_, mut video, _]) = mount_mixed_jobs(Vec::new());
+    shell_started(&harness);
+    assert!(harness.wait(|harness| harness.app.text().contains("3 jobs")), "{}", harness.app.text());
+    assert!(!harness.app.text().contains("1 shell"));
+
+    let (x, y) = harness.at("3 jobs").unwrap();
+    harness.app.click(x, y);
+    assert!(harness.wait(|harness| harness.app.text().contains("clip.mp4")), "{}", harness.app.text());
+    let text = harness.app.text();
+    let header = text.lines().find(|line| line.contains("Subagents") && line.contains("esc")).unwrap();
+    assert!(header.contains("Jobs") && !header.contains("Scripts"), "{header:?}");
+    assert!(text.contains("Script Reindex"), "{text}");
+    assert!(text.contains("Video  clip.mp4") && text.contains("42% 0:00"), "{text}");
+    assert!(text.contains("Image  hero opencode/painter") && text.contains("Queued 0:00"), "{text}");
+    assert!(text.contains("ctrl+d cancel"), "{text}");
+
+    video["progress"] = json!({ "progress": 4, "total": 5 });
+    emit_job(&harness, "evt_v_mid", video);
+    assert!(harness.wait(|harness| harness.app.text().contains("80% 0:00")), "{}", harness.app.text());
+}
+
+#[test]
+fn ctrl_d_cancels_a_media_job_on_first_press() {
+    let (harness, _) =
+        mount_mixed_jobs(vec![MemoryRoute::body("POST", "/api/experimental/job/video_1/cancel", 204, None, "")]);
+    assert!(harness.wait(|harness| harness.app.text().contains("3 jobs")), "{}", harness.app.text());
+    let (x, y) = harness.at("3 jobs").unwrap();
+    harness.app.click(x, y);
+    assert!(harness.wait(|harness| harness.app.text().contains("clip.mp4")), "{}", harness.app.text());
+
+    harness.app.press("down");
+    harness.app.press("ctrl+d");
+    assert!(harness.wait(|harness| harness.requests("POST", "/api/experimental/job/video_1/cancel").len() == 1));
+}
+
+#[test]
+fn jobs_tab_renames_back_to_scripts_when_media_jobs_finish() {
+    let (harness, [_, mut video, mut image]) = mount_mixed_jobs(Vec::new());
+    assert!(harness.wait(|harness| harness.app.text().contains("3 jobs")), "{}", harness.app.text());
+    let (x, y) = harness.at("3 jobs").unwrap();
+    harness.app.click(x, y);
+    assert!(harness.wait(|harness| harness.app.text().contains("clip.mp4")), "{}", harness.app.text());
+
+    video["status"] = json!("cancelled");
+    emit_job(&harness, "evt_v_done", video);
+    assert!(harness.wait(|harness| !harness.app.text().contains("clip.mp4")), "{}", harness.app.text());
+    assert!(harness.app.text().contains("Jobs") && harness.app.text().contains("hero"));
+
+    image["status"] = json!("completed");
+    emit_job(&harness, "evt_i_done", image);
+    assert!(harness.wait(|harness| !harness.app.text().contains("hero")), "{}", harness.app.text());
+    let text = harness.app.text();
+    let header = text.lines().find(|line| line.contains("Subagents") && line.contains("esc")).unwrap();
+    assert!(header.contains("Scripts") && !header.contains("Jobs"), "{header:?}");
+    assert!(text.contains("Reindex") && !text.contains("Script Reindex"), "{text}");
+}
+
+#[test]
+fn jobs_tab_filters_to_own_running_jobs_and_truncates_long_media_rows() {
+    let jobs = vec![
+        json!({
+            "kind": "image", "id": "img_long", "sessionID": "ses_a", "status": "running",
+            "path": format!("/work/海报_{}.png", "x".repeat(120)),
+            "model": "opencode/very-long-model",
+            "progress": { "message": "Rendering frame 12 of 480 with temporal denoising" },
+            "time": { "started": FUTURE },
+        }),
+        json!({
+            "kind": "image", "id": "img_model", "sessionID": "ses_a", "status": "running",
+            "path": "/work/still.png",
+            "model": format!("opencode/{}", "m".repeat(120)),
+            "time": { "started": FUTURE },
+        }),
+        json!({
+            "kind": "video", "id": "vid_child", "sessionID": "ses_c", "status": "running",
+            "path": "/work/child.mp4", "time": { "started": FUTURE },
+        }),
+        json!({
+            "kind": "shell", "id": "sh_job", "sessionID": "ses_a", "status": "running",
+            "shellID": "sh_1", "command": "bun dev", "time": { "started": FUTURE },
+        }),
+        json!({
+            "kind": "subagent", "id": "sub_job", "sessionID": "ses_a", "childSessionID": "ses_c",
+            "agent": "explore", "description": "scan", "status": "running", "time": { "started": FUTURE },
+        }),
+        json!({
+            "kind": "image", "id": "img_done", "sessionID": "ses_a", "status": "completed",
+            "path": "/work/done.png", "model": "m", "time": { "started": FUTURE },
+        }),
+        json!({
+            "kind": "future", "id": "u_1", "sessionID": "ses_a", "status": "running",
+            "time": { "started": FUTURE },
+        }),
+    ];
+    let mut routes = vec![
+        MemoryRoute::json("GET", "/api/session/active", 200, &json!({ "data": {} })),
+        MemoryRoute::json("GET", "/api/experimental/job", 200, &json!({ "data": jobs })),
+    ];
+    routes.extend(self::routes());
+    let harness = mount_routes(None, routes);
+    assert!(harness.wait(|harness| harness.app.text().contains("1 agent")), "{}", harness.app.text());
+
+    harness.app.press("down");
+    assert!(harness.wait(|harness| harness.app.text().contains("Jobs")), "{}", harness.app.text());
+    harness.app.press("right");
+    harness.app.press("right");
+    assert!(harness.wait(|harness| harness.app.text().contains("海报_")), "{}", harness.app.text());
+
+    let text = harness.app.text();
+    let edge = text.lines().find(|line| line.contains("esc")).unwrap().trim_end().chars().count();
+    for needle in ["海报_", "still.png"] {
+        let line = text.lines().find(|line| line.contains(needle)).unwrap().trim_end().to_owned();
+        let width = unicode_width::UnicodeWidthStr::width(line.as_str());
+        assert_eq!(width, edge, "{needle}: {line:?}");
+        assert!(line.ends_with("0:00") && line.contains('…'), "{needle}: {line:?}");
+    }
+    for hidden in ["child.mp4", "bun dev", "done.png", "scan", "u_1"] {
+        assert!(
+            !text.contains(hidden),
+            "unexpected {hidden} in:
+{text}"
+        );
+    }
+
+    harness.app.resize(34, 24);
+    harness.app.render();
+    assert!(harness.app.text().contains("0:00"), "{}", harness.app.text());
+}
+
+#[test]
+fn removing_the_active_jobs_tab_resets_subagents_selection() {
+    let harness = mount_family();
+    harness.app.press("down");
+    assert!(harness.wait(|harness| harness.rows().len() == 3), "{}", harness.app.text());
+    let first = harness.rows()[0];
+    let job = |id: &str, path: &str| {
+        json!({
+            "kind": "video", "id": id, "sessionID": "ses_a", "status": "running",
+            "path": path, "time": { "started": FUTURE },
+        })
+    };
+    let (v1, v2) = (job("v_1", "/work/a.mp4"), job("v_2", "/work/b.mp4"));
+    let emit = |id: &str, info: Value| {
+        harness.memory.emit(&json!({
+            "id": id, "created": 10, "type": "experimental.job.updated",
+            "location": { "directory": "/project" }, "data": { "info": info },
+        }));
+    };
+    emit("evt_1", v1.clone());
+    emit("evt_2", v2.clone());
+    assert!(harness.wait(|harness| harness.app.text().contains("Jobs")), "{}", harness.app.text());
+    harness.app.press("right");
+    harness.app.press("right");
+    assert!(harness.wait(|harness| harness.app.text().contains("b.mp4")), "{}", harness.app.text());
+    harness.app.press("down");
+    let (mut e1, mut e2) = (v1, v2);
+    e1["status"] = json!("completed");
+    e2["status"] = json!("completed");
+    emit("evt_3", e1);
+    emit("evt_4", e2);
+    assert!(harness.wait(|harness| !harness.app.text().contains("Jobs")), "{}", harness.app.text());
+    assert_eq!(harness.focused(), [first]);
 }

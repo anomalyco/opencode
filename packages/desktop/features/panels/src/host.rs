@@ -97,6 +97,11 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn panel_chrome(&self) -> PanelChrome {
         PanelChrome { top: 8.0, foot: 0.0, stamp: 0 }
     }
+    /// Whether the top-level `Side` panel tab strip acts as a window drag surface (only when the
+    /// host renders no main top titlebar row, such as macOS/Linux vertical tabs).
+    fn panel_header_window_drag(&self) -> bool {
+        false
+    }
     /// Live look-and-feel knobs (used for popover placement and motion).
     fn knobs(&self) -> &Knobs;
 
@@ -309,4 +314,18 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn open_browser_tab_externally(&mut self, id: u64, tx: &mut Tx) {
         let _ = (id, tx);
     }
+    /// Whether stored strip key `key` belongs to the currently active server (returns `false` for
+    /// browser tabs owned by another server while `SideState` remains keyed by bare session ID).
+    fn side_tab_on_active_server(&self, key: &str) -> bool {
+        let _ = key;
+        true
+    }
+    /// Version stamp for `session.panel.end` slots (`0` when no plugin contributes).
+    fn panel_end_slots_version(&self) -> u64 { 0 }
+    /// Plugin `session.panel.end` slot elements rendered before the pane's trailing control.
+    fn panel_end_slots(&self, _p: &Pal, _session_id: &str, _pane: SessionPane) -> Vec<El> { Vec::new() }
+    /// Plugin `session.panel.new` slot elements rendered above launcher cards.
+    fn panel_new_slots(&self, _p: &Pal, _session_id: &str, _pane: SessionPane, _width: f32) -> Vec<El> { Vec::new() }
+    /// Plugin `session.panel.new.list` slot elements rendered below launcher cards.
+    fn panel_new_list_slots(&self, _p: &Pal, _session_id: &str, _pane: SessionPane, _width: f32) -> Vec<El> { Vec::new() }
 }

@@ -4,6 +4,11 @@
 //! `opencode_kernel::Slot` registered by `PluginHostFeature` so `struct App` gains zero fields.
 //! Renders through `opencode_ui::widgets::sized_modal` with `DialogSize::Large`.
 
+// `deny` instead of `forbid`: `split` uses `#[rune::split]` which expands `#[allow(unsafe_code)]`.
+#![deny(unsafe_code)]
+
+mod split;
+
 use std::fmt::Write as _;
 
 use opencode_i18n::t;
@@ -11,14 +16,16 @@ use opencode_ui::dialog::{DialogSize, TITLE};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
 use opencode_ui::style::UI_SMALL;
+use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
 use opencode_ui::widgets::{BODY, DIALOG_CLOSE, Fit, button, dialog_window, sized_modal, status_dot};
 use rune::{Cx, El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, rule, spacer, text};
 use rune_kit::{ButtonVariant, TextInput};
-use rune_psychoscript::{LogLevel, Script};
+use rune_psychoscript::LogLevel;
 
 use crate::App;
 use crate::plugin_host::{
-    Life, Plugin, boot_builtin, bump, console, dormant, ensure_plugin_running, reload, requests,
+    Life, LiveVm, Plugin, boot_builtin, bump, console, dormant, ensure_plugin_running,
+    reload_plugin, requests, runtime::engine,
 };
 use crate::view::UI_MED;
 
@@ -165,14 +172,34 @@ pub fn step(state: &mut InspectorState, event: InspectorEvent) -> Vec<InspectorE
     effects
 }
 
+#[inline]
+fn is_open_untracked(app: &App) -> bool {
+    matches!(app.kernel.slots.try_untracked(&PLUGIN_INSPECTOR).map(|s| &s.state), Some(InspectorState::Open(_)))
+}
+
 fn dispatch(app: &mut App, event: InspectorEvent, tx: Option<&mut Tx>) {
     let effects = step(&mut app.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state, event);
     run_effects(app, effects, tx);
 }
 
-/// Opens the Plugin Inspector modal for `plugin_id`.
+/// Opens the Plugin Inspector modal for `plugin_id`, deferring overlay registration until the
+/// lazy `psychoscript` and `plugin_inspector` chunks finish loading.
 pub fn open(app: &mut App, plugin_id: String, tx: &mut Tx) {
     requests::close_popover(app, tx);
+    if engine::ensure_ready(app, Some(tx)).is_none() {
+        engine::defer_inspector_open(app, plugin_id, tx);
+        return;
+    }
+    open_after_engine_ready(app, plugin_id, tx);
+}
+
+/// Opens the Plugin Inspector once `psychoscript` is ready, loading `plugin_inspector` lazily on
+/// split `wasm32` before registering the overlay.
+pub(in crate::plugin_host) fn open_after_engine_ready(app: &mut App, plugin_id: String, tx: &mut Tx) {
+    split::open(app, plugin_id, tx);
+}
+
+fn open_impl(app: &mut App, plugin_id: String, tx: &mut Tx) {
     let return_focus = tx.focused().map(str::to_owned);
     let focus_repl = app.plugins.find(&plugin_id).is_some_and(|i| can_eval(&app.plugins.list[i]));
     dispatch(
@@ -182,31 +209,60 @@ pub fn open(app: &mut App, plugin_id: String, tx: &mut Tx) {
     );
 }
 
-/// Dismisses the Plugin Inspector modal (Escape, backdrop click, or Close button).
-pub fn dismiss(app: &mut App, tx: &mut Tx) {
-    dispatch(app, InspectorEvent::Close, Some(tx));
+/// Closes an open inspector overlay in `main.wasm` without requiring the engine or inspector chunk,
+/// and clears any deferred `plugin_inspector` open.
+pub(in crate::plugin_host) fn dismiss_unloaded(app: &mut App, tx: &mut Tx) {
+    let cancelled = split::cancel_pending(app);
+    if !is_open_untracked(app) {
+        if cancelled { tx.instant(); }
+        return;
+    }
+    let _ = step(&mut app.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state, InspectorEvent::Close);
+    for fx in app.kernel.step_overlay(opencode_kernel::OverlayEvent::Close(OVERLAY_ID)) {
+        if let opencode_kernel::OverlayEffect::Dismissed { restore_focus: Some(focus), .. } = fx {
+            tx.return_focus(focus, tx.focus_visible());
+        }
+    }
+    bump();
+    tx.instant();
 }
 
-/// Runs once after `plugin_host::setup` finishes so `--scene plugin-inspector` evaluates live in
-/// the booted plugin VM.
-pub fn on_setup(app: &mut App, _waker: rune::Waker) {
+/// Dismisses the Plugin Inspector modal (Escape, backdrop click, or Close button) or cancels a
+/// deferred open while the engine or inspector chunk is still downloading.
+pub fn dismiss(app: &mut App, tx: &mut Tx) {
+    if engine::cancel_pending_inspector(app) { tx.instant(); }
+    dismiss_unloaded(app, tx);
+}
+
+/// Wires the split-chunk waker and runs once after `plugin_host::setup` finishes so
+/// `--scene plugin-inspector` evaluates live in the booted plugin VM.
+pub fn on_setup(app: &mut App, waker: rune::Waker) {
+    split::setup_waker(app, waker);
+    if is_open_untracked(app) && engine::ensure_ready(app, None).is_some() {
+        split::on_setup(app);
+    }
+}
+
+fn on_setup_impl(app: &mut App) {
     dispatch(app, InspectorEvent::TakeSceneEval, None);
 }
 
-/// Live redraw poll (active only while the Inspector is open) so async plugin logs such as
-/// `setTimeout(() => console.log(...))` repaint immediately.
-pub fn poll(app: &mut App, _now: f64, tx: &mut Tx) -> bool {
-    let InspectorState::Open(session) = &app.kernel.slots.get(&PLUGIN_INSPECTOR).state else { return false };
+/// Live redraw poll (active only while the Inspector is open or downloading) so async plugin logs
+/// such as `setTimeout(() => console.log(...))` repaint immediately.
+pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
+    engine::ready(app).is_some() && split::poll(app, now, tx)
+}
+
+fn poll_impl(app: &mut App, _now: f64, tx: &mut Tx) -> bool {
+    let Some(InspectorState::Open(session)) = app.kernel.slots.try_untracked(&PLUGIN_INSPECTOR).map(|s| &s.state) else { return false };
     let ver = console::version();
-    if session.last_console_version == ver {
-        return false;
-    }
+    if session.last_console_version == ver { return false; }
     dispatch(app, InspectorEvent::PollConsole(ver), Some(tx));
     true
 }
 
 fn submit_repl(app: &mut App, tx: &mut Tx) {
-    let InspectorState::Open(session) = &app.kernel.slots.get(&PLUGIN_INSPECTOR).state else { return };
+    let Some(InspectorState::Open(session)) = app.kernel.slots.try_untracked(&PLUGIN_INSPECTOR).map(|s| &s.state) else { return };
     let plugin_id = session.plugin_id.clone();
     let Some(idx) = app.plugins.find(&plugin_id) else { return };
     if matches!(app.plugins.list[idx].life, Life::Dormant) {
@@ -218,7 +274,12 @@ fn submit_repl(app: &mut App, tx: &mut Tx) {
 }
 
 fn sync_console_version(app: &mut App) {
-    let _ = step(&mut app.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state, InspectorEvent::PollConsole(console::version()));
+    let ver = console::version();
+    if app.kernel.slots.try_untracked(&PLUGIN_INSPECTOR).is_some_and(|i| {
+        matches!(&i.state, InspectorState::Open(s) if s.last_console_version != ver)
+    }) {
+        let _ = step(&mut app.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state, InspectorEvent::PollConsole(ver));
+    }
 }
 
 fn run_effects(app: &mut App, effects: Vec<InspectorEffect>, mut tx: Option<&mut Tx>) {
@@ -302,9 +363,25 @@ fn eval_into_console(app: &mut App, plugin_id: &str, source: &str, tx: Option<&m
 
 /// Key handler registered with `OverlayDispatcher` (Escape closes; REPL Enter goes via `on_submit`).
 pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !matches!(app.kernel.slots.get(&PLUGIN_INSPECTOR).state, InspectorState::Open(_))
-        || app.kernel.overlays.top().is_some_and(|top| top.id != OVERLAY_ID)
-    {
+    if !is_open_untracked(app) {
+        if ev.key == Key::Escape && (engine::cancel_pending_inspector(app) | split::cancel_pending(app)) {
+            tx.instant();
+            return true;
+        }
+        return false;
+    }
+    if engine::ready(app).is_some() {
+        return split::key(app, ev, tx);
+    }
+    if ev.key == Key::Escape && !app.kernel.overlays.top().is_some_and(|top| top.id != OVERLAY_ID) {
+        dismiss_unloaded(app, tx);
+        return true;
+    }
+    false
+}
+
+fn key_impl(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !is_open_untracked(app) || app.kernel.overlays.top().is_some_and(|top| top.id != OVERLAY_ID) {
         return false;
     }
     if ev.key == Key::Escape {
@@ -316,7 +393,14 @@ pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Renders the Plugin Inspector modal using `DialogSize::Large`.
 pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
-    let InspectorState::Open(session) = &s.kernel.slots.get(&PLUGIN_INSPECTOR).state else {
+    if engine::ready(s).is_none() || !is_open_untracked(s) {
+        return Vec::new();
+    }
+    split::view(s, p, cx)
+}
+
+fn view_impl(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
+    let Some(InspectorState::Open(session)) = s.kernel.slots.try_get(&PLUGIN_INSPECTOR).map(|slot| &slot.state) else {
         return Vec::new();
     };
     let card = match s.plugins.list.iter().find(|lp| lp.manifest.id == session.plugin_id) {
@@ -412,7 +496,7 @@ fn header(p: &Pal, lp: &Plugin) -> El {
                     return;
                 }
                 if let Some(i) = app.plugins.find(&id) {
-                    reload(app, i, None);
+                    reload_plugin(app, i);
                 }
             })
             .build(k)
@@ -459,7 +543,7 @@ fn status_meta(p: &Pal, life: &Life) -> (&'static str, &'static str, rune::Color
 fn metrics_strip(p: &Pal, lp: &Plugin) -> El {
     let (win_bytes, app_bytes) = lp.memory_bytes_split();
     let heap_text = format_heap_split(win_bytes, app_bytes, win_bytes + app_bytes);
-    let m = lp.script().map(Script::metrics).unwrap_or_default();
+    let m = lp.script().map(LiveVm::metrics).unwrap_or_default();
     let vm_ms = format!("{:.2} ms", m.vm_time.as_secs_f64() * 1e3);
     let items = [
         ("heap", t!("rune.plugins.inspector.metrics.heap"), heap_text, if app_bytes > 0 { 1.9 } else { 1.1 }),
@@ -482,8 +566,7 @@ fn metrics_strip(p: &Pal, lp: &Plugin) -> El {
 }
 
 fn metric_cell(p: &Pal, id: &str, label: &'static str, value: String, grow: f32) -> El {
-    col()
-        .key(format!("plugin-inspector-metric-{id}"))
+    with_prefixed_key("plugin-inspector-metric-", id, |k| col().key(k))
         .grow(grow).min_w(0.0).px(8.0).py(6.0).gap(2.0).radius(6.0)
         .fill(p.layer1)
         .box_shadow(Pal::ring_in(p.border_muted))
@@ -513,7 +596,7 @@ fn format_heap_split(win_bytes: usize, app_bytes: usize, total_bytes: usize) -> 
 }
 
 fn last_error_text(lp: &Plugin) -> Option<String> {
-    lp.life.why().map(str::to_owned).or_else(|| lp.script().and_then(Script::error).map(|e| e.message.clone()))
+    lp.life.why().map(str::to_owned).or_else(|| lp.script().and_then(LiveVm::error).map(|e| e.message.clone()))
 }
 
 fn error_banner(p: &Pal, err: &str) -> El {
@@ -588,8 +671,7 @@ fn log_row(p: &Pal, idx: usize, line: &console::Line) -> El {
         meta = meta.child(rune::el::text_fmt(format_args!("×{}", line.count)).font(MONO_SMALL).color(p.faint));
     }
     let body_color = if is_prompt { p.interactive } else if line.level == LogLevel::Error { p.danger } else { p.text };
-    col()
-        .key(format!("plugin-inspector-log-{idx}"))
+    with_u64_key("plugin-inspector-log-", idx as u64, |k| col().key(k))
         .w_full().px(10.0).py(6.0).gap(2.0).radius(6.0)
         .fill(p.bg_base)
         .box_shadow(Pal::ring_in(border_color))
@@ -632,9 +714,12 @@ fn repl_bar(p: &Pal, lp: &Plugin, session: &InspectorSession) -> El {
         .label(t!("rune.plugins.inspector.repl.placeholder").to_owned())
         .text_style(MONO)
         .selection_style(p.field_selection)
-        .on_edit_opt(|s: &mut App| match &mut s.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state {
-            InspectorState::Open(sess) => Some(sess.repl_input.as_mut()),
-            InspectorState::Closed => None,
+        .on_edit_opt(|s: &mut App| {
+            if !is_open_untracked(s) { return None; }
+            match &mut s.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state {
+                InspectorState::Open(sess) => Some(sess.repl_input.as_mut()),
+                InspectorState::Closed => None,
+            }
         })
         .on_key(|s: &mut App, ev, tx| key(s, ev, tx))
         .on_submit(|s: &mut App, tx: &mut Tx| submit_repl(s, tx))

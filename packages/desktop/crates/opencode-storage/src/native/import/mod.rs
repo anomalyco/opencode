@@ -9,6 +9,7 @@ mod outbox;
 mod retire;
 pub mod shapes;
 
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -272,7 +273,7 @@ fn drive(state: &mut ImportState, effects: Effects<ImportEffect>, d: &mut Driver
             ImportEffect::MarkSeedSettled => mark(d, FLAG_SEED_SETTLED),
             ImportEffect::FallBackToMemory => None,
             ImportEffect::Report(msg) => {
-                eprintln!("opencode-storage: {msg}");
+                writeln!(std::io::stderr(), "opencode-storage: {msg}").ok();
                 d.summary.reports.push(msg);
                 None
             }

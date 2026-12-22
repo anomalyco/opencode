@@ -45,6 +45,10 @@ pub trait EggHost: opencode_kernel::AppEnv {
     fn is_draft_route(&self) -> bool;
     fn interface_sounds(&self) -> bool;
     fn focus_composer(&mut self);
+    /// Whether this window is currently presenting on the GPU renderer.
+    fn is_gpu_renderer(&self) -> bool {
+        gpu::on_gpu()
+    }
 }
 
 pub(crate) fn arg(name: &str) -> Option<String> {
@@ -403,7 +407,7 @@ pub(crate) fn mark(what: &str, now: f64) {
         return;
     }
     let (heap, footprint) = memory_stats();
-    eprintln!("egg memory {what} t={now:.3} heap={heap} footprint={footprint}");
+    opencode_kernel::diag_eprintln!("egg memory {what} t={now:.3} heap={heap} footprint={footprint}");
 }
 
 /// `--egg-trace <file>`: one JSON line per frame of what the egg drew, as the harness reads

@@ -103,13 +103,14 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     fn layout_has_sidebar(&self) -> bool {
         false
     }
-    /// Whether project/recent navigation (pin & mute items in menus) is enabled.
-    fn project_navigation(&self) -> bool {
-        false
+    /// Whether session `(server, id)`'s browser pages made sound (`Some`), and whether all of those are muted.
+    fn browser_audio(&self, server: &ServerKey, id: &str) -> Option<bool> {
+        let _ = (server, id);
+        None
     }
-    /// Whether Consolidated navigation prototype is active (pin & group items lead tab menus).
-    fn navigation_prototype(&self) -> bool {
-        false
+    /// Mutes or unmutes every browser page of session `(server, id)`.
+    fn set_browser_muted(&mut self, server: &ServerKey, id: &str, muted: bool) {
+        let _ = (server, id, muted);
     }
     /// Whether the side panel region currently holds keyboard focus (used to avoid stealing Ctrl+R).
     fn side_focused(&self) -> bool {
@@ -117,6 +118,10 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     }
     /// Whether a Storybook stage is mounted over the window (writes settle immediately).
     fn stage_active(&self) -> bool {
+        false
+    }
+    /// Whether the window is in narrow layout (inline header/tab rename fields are unmounted).
+    fn is_narrow(&self) -> bool {
         false
     }
 
@@ -254,11 +259,11 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     fn open_session(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
         let _ = (server, id, tx);
     }
-    /// Leading rows the host adds to a session tab's menu (Consolidated's Pin & Add to group).
+    /// Pin rows (Pin or Unpin) the host adds to session `id`'s header menu; none by default.
     fn pin_menu_extra(&self, _server: &ServerKey, _id: &str) -> Vec<crate::Line> {
         Vec::new()
     }
-    /// Runs a row [`SessionMenuHost::pin_menu_extra`] added; `false` for another id.
+    /// Runs a pin row (`pin:…`) the host's menus added; `false` for another id.
     fn run_pin_menu_extra(&mut self, _server: &ServerKey, _id: &str, _menu_id: &str, _tx: &mut Tx) -> bool {
         false
     }
@@ -268,6 +273,14 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     }
     /// Runs a row [`SessionMenuHost::tab_menu_extra`] added; `false` for another id.
     fn run_tab_menu_extra(&mut self, _uid: &str, _menu_id: &str, _tx: &mut Tx) -> bool {
+        false
+    }
+    /// Plugin `session.row` items for `session_id`: `(key, title, enabled, icon)`.
+    fn session_row_menu_items(&self, _session_id: &str) -> Vec<(String, String, bool, Option<rune::IconSource>)> {
+        Vec::new()
+    }
+    /// Runs a plugin `session.row` item when `item_key` matches; returns true if handled.
+    fn run_session_row_menu_item(&mut self, _item_key: &str, _session_id: &str, _tx: &mut Tx) -> bool {
         false
     }
     /// Closes window tab `uid`.
@@ -281,15 +294,6 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     /// Shows window tab `uid`.
     fn show_tab(&mut self, uid: &str, tx: &mut Tx) {
         let _ = (uid, tx);
-    }
-    /// Whether `(server, id)` is currently pinned in the Recent sidebar.
-    fn is_session_pinned(&self, server: &ServerKey, id: &str) -> bool {
-        let _ = (server, id);
-        false
-    }
-    /// Toggles pin state for `(server, id)` in the Recent sidebar.
-    fn toggle_session_pin(&mut self, server: &ServerKey, id: &str) {
-        let _ = (server, id);
     }
     /// Opens session `id` on `server` as a tab behind the page that shows (Home row menu's
     /// "Open in background", upstream #65209/#65212).
@@ -308,9 +312,6 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     fn duplicate_session(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
         let _ = (server, id, tx);
     }
-    /// Snapshots the inbox's visible row order before a delete hides or removes sessions
-    /// (`packages/app/src/shell/titlebar/inbox.tsx:212-248`, `opencode#66558`).
-    fn record_inbox_shown(&mut self) {}
     /// Prunes locally hidden sessions `ids` on `server` from auxiliary caches (such as Home's
     /// selected-project cache and search index) and closes their open tabs while the undoable
     /// delete toast is open.

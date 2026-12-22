@@ -8,6 +8,8 @@ mod auth;
 mod form;
 pub mod models;
 
+use std::borrow::Cow;
+
 use opencode_ui::focus::FocusExt;
 use rune::{El, TextStyle, Tx, col, icon, row, spacer, text};
 #[allow(deprecated)]
@@ -57,25 +59,38 @@ pub fn field_default(d: &Dialog) -> String {
     }
 }
 
-/// The providers a connection to `id` brings and their models, in the server's order.
-pub fn connection_groups(host: &dyn ConnectHost, id: &str) -> Vec<(ProviderInfo, Vec<Model>)> {
-    let models = crate::connection_models(host, id);
-    let mut infos: Vec<ProviderInfo> = catalog::provider_infos(host, crate::connect_dir(host))
+/// Borrowed providers a connection to `id` brings and their models, in the server's order.
+///
+/// Synthesizes an owned [`ProviderInfo`] only when the provider catalog lacks `id` while the
+/// model list still contains models for `id`.
+pub(crate) fn connection_groups_ref<'a>(host: &'a dyn ConnectHost, id: &str) -> Vec<(Cow<'a, ProviderInfo>, Vec<&'a Model>)> {
+    let models = match host.connect().dialog() {
+        Some(open) => host.models_for(&open.server),
+        None => host.models(),
+    };
+    let mut infos: Vec<Cow<'a, ProviderInfo>> = catalog::dialog_provider_infos(host)
         .unwrap_or_default()
         .iter()
         .filter(|p| p.id == id || p.integration.as_deref() == Some(id))
-        .cloned()
+        .map(Cow::Borrowed)
         .collect();
     if infos.is_empty() && models.iter().any(|m| m.provider() == id) {
-        infos.push(ProviderInfo { id: id.to_owned(), name: crate::provider_name(host, id), integration: None });
+        infos.push(Cow::Owned(ProviderInfo { id: id.to_owned(), name: crate::provider_name(host, id), integration: None }));
     }
     infos
         .into_iter()
-        .map(|p| {
-            let list = models.iter().filter(|m| m.provider() == p.id).cloned().collect();
-            (p, list)
+        .filter_map(|p| {
+            let list: Vec<&'a Model> = models.iter().filter(|m| m.provider() == p.id.as_str()).collect();
+            (!list.is_empty()).then_some((p, list))
         })
-        .filter(|(_, m): &(_, Vec<_>)| !m.is_empty())
+        .collect()
+}
+
+/// The providers a connection to `id` brings and their models, in the server's order.
+pub fn connection_groups(host: &dyn ConnectHost, id: &str) -> Vec<(ProviderInfo, Vec<Model>)> {
+    connection_groups_ref(host, id)
+        .into_iter()
+        .map(|(p, list)| (p.into_owned(), list.into_iter().cloned().collect()))
         .collect()
 }
 
@@ -386,7 +401,7 @@ fn build_no_models_layout(p: &Pal, pending: bool, open_again: Option<El>, refres
 
 #[inline(never)]
 fn claude_setup_info(s: &dyn ConnectHost, timed_out: bool) -> (Option<String>, bool, String) {
-    let problem = catalog::integration_of(s, crate::connect_dir(s), dialog::CLAUDE)
+    let problem = catalog::dialog_integration_of(s, dialog::CLAUDE)
         .and_then(|i| i.accounts().first().and_then(|a| a.status.clone()));
     let words = problem
         .as_ref()
@@ -441,7 +456,7 @@ fn claude<H: ConnectHost + 'static>(s: &H, p: &Pal, checking: bool, can_check: b
 
 fn trigger_claude_check(host: &mut dyn ConnectHost, tx: &mut Tx) {
     tx.instant();
-    let replacing = catalog::integration_of(host, crate::connect_dir(host), dialog::CLAUDE)
+    let replacing = catalog::dialog_integration_of(host, dialog::CLAUDE)
         .map(|i| i.accounts().iter().map(|a| a.id.clone()).collect())
         .unwrap_or_default();
     crate::connect_event(host, Event::ClaudeCheck { replacing }, tx);

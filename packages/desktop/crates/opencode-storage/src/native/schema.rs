@@ -75,6 +75,8 @@ pub const MIGRATIONS: &[(&str, &[&str])] = &[(
         "CREATE TABLE document (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
         // Large values: a rowid table keeps a blob's overflow chain out of the key's B-tree.
         "CREATE TABLE blob (id TEXT PRIMARY KEY, data BLOB NOT NULL, touched_at INTEGER NOT NULL DEFAULT 0)",
+        // Orders blob GC by touched_at before schema 2 (search/migrate.sql uses IF NOT EXISTS).
+        "CREATE INDEX IF NOT EXISTS blob_by_touch ON blob(touched_at)",
         "CREATE TABLE plugin (id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, manifest TEXT, revision TEXT) WITHOUT ROWID",
         "CREATE TABLE plugin_trust (id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, trusted_at INTEGER NOT NULL) WITHOUT ROWID",
         "CREATE TABLE window_state (id TEXT PRIMARY KEY, x INTEGER, y INTEGER, width INTEGER NOT NULL, height INTEGER NOT NULL, maximized INTEGER NOT NULL DEFAULT 0, \

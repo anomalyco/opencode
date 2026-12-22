@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Anthropic Messages and Bedrock Converse:** attached the `thinking-display-titles-2026-12-01` beta only when `thinking.display` is `"titles"`.
+- **Decisions:** Azure OpenAI and Google Vertex AI now expose `decision()` with the `decision` feature.
+- **Meta video:** Muse Video 2 (`muse-video-2.0`) generates video through `Meta::from_env().video(...)` on the `meta-video` API, with `MetaVideoOptions` for `previous_video`, `safety_identifier` and `moderation`. `start` and image references go to `reference_images`, video and audio references to `reference_videos` and `reference_audios`, and the result's `/videos/{id}/content` URL downloads with the API key. A host's reported `usage.cost`, such as OpenCode's inference, becomes the cost.
+- **OpenAI Transcription:** OpenCode's `jeff-asr` accepts `TranscriptionTimestamps::Segment` or `TranscriptionTimestamps::Word`, requesting `verbose_json` and returning timed segments and words.
 - **Bedrock Converse:** user messages and tool results now accept inline audio and `s3://` audio URLs.
 - **Cohere Chat:** tool results can include images alongside text, keeping each image with its tool call.
 - **Azure without a key:** `AzureBuilder::without_api_key()` sends no Azure key and keeps the caller's `authorization` header, such as a Microsoft Entra ID token, like `apiKey: false` in `@opencode/ai`. A per-request `api_key` still replaces it.
@@ -15,9 +19,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Bedrock Converse:** user messages and tool results now accept inline video and `s3://` video URLs.
 - **Persistent reasoning on OpenAI Responses (experimental):** `OpenAiResponsesOptions::persistent_reasoning(PersistentReasoning::new("24h"))` turns on OpenAI's persistent reasoning (beta). Requests and `/responses/compact` send `reasoning.experimental.persistent` without an effort, add the hosted `clock` tool, and reject `truncation: "auto"`. The `reasoning_deadline`, `current_time_reminder`, `clock_call` and `clock_call_output` items decode as provider-executed tool calls whose results keep the whole item for stateless replay (and drop when persistent reasoning is off). `incomplete_details.reason: "reasoning_deadline_exceeded"` maps to `FinishReason::Stop` (or `FinishReason::ToolCalls` when a function call completed) with the raw reason preserved.
 
+### Changed
+
+- **OpenAI Chat hoisted tool attachments:** image, video, and audio attachments hoisted from tool results into the trailing `user` message now emit a preceding text part with the file's `filename` (when non-empty) so parallel tool results remain distinguishable; PDF `file` parts continue to carry `file.filename` directly.
+- **OpenAI Chat `system_updates`:** Chat Completions models declaring `capabilities.system_updates == Some(true)` (such as DeepSeek V4.1-Flash and DeepSeek V4-Pro) now emit mid-conversation system updates as standalone `role: "system"` messages (preserving prefix caches and deferring updates across pending tool calls).
+
 ### Fixed
 
+- **Anthropic Messages:** `stop_reason: "schema_enforcement_failed"` now maps to `FinishReason::Error` and fails the stream with a retryable `AiErrorReason::Provider` (`IncompleteStream`, code `schema_enforcement_failed`) instead of completing with `FinishReason::Unknown`.
+- **OpenAI Chat:** models that need an assistant turn after a tool (Mistral's templates) get the `Done.` bridge before a system update sent as a user message, and consecutive user messages merge into one, as strict templates reject both. A parallel call that reuses another's stream `index` with a new `id` (Ollama) stays a separate call instead of joining the first one's arguments.
 - **OpenRouter:** replay `reasoning` and `reasoning_details` after tool calls even when the model declares `reasoning_content`.
+- **Amazon Bedrock:** `AmazonBedrockBuilder::no_auth()` sends no credential (no bearer token, no SigV4 signature) and keeps the caller's `authorization` header.
 - Enable prompt cache breakpoints for Claude on Microsoft Foundry through Azure Messages.
 - Default Responses image detail to `auto` for user messages and tool results so strict providers accept them.
 - **Open Responses:** the shared parser now streams raw reasoning as `response.reasoning_text.delta` events arrive instead of waiting for `response.reasoning_text.done`.

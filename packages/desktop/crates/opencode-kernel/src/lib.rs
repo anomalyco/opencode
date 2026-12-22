@@ -18,6 +18,28 @@ pub mod slots;
 
 use std::fmt;
 
+/// Writes a formatted diagnostic line to stderr, ignoring I/O errors so a detached or broken
+/// standard error handle (such as on Windows GUI launches) never panics.
+#[doc(hidden)]
+#[inline]
+pub fn __diag_eprintln(args: fmt::Arguments<'_>) {
+    let mut out = std::io::stderr().lock();
+    if std::io::Write::write_fmt(&mut out, args).is_ok() {
+        std::io::Write::write_all(&mut out, b"\n").ok();
+    }
+}
+
+/// Writes a diagnostic line to stderr without panicking on broken or detached standard handles.
+#[macro_export]
+macro_rules! diag_eprintln {
+    () => {{
+        ::std::io::Write::write_all(&mut ::std::io::stderr(), b"\n").ok();
+    }};
+    ($($arg:tt)*) => {
+        $crate::__diag_eprintln(::std::format_args!($($arg)*))
+    };
+}
+
 pub use commands::{CommandEntry, CommandRegistry, CommandTitle, SlashComplete};
 pub use feature::Feature;
 pub use host::{AppEnv, AppFeedback, AppOverlays};
@@ -187,7 +209,7 @@ impl<S> KernelBuilder<S> {
 
     /// Registers a palette or slash command.
     pub fn add_command(&mut self, entry: CommandEntry<S>) -> &mut Self {
-        self.kernel.commands.register(entry);
+        self.kernel.commands.push_deferred(entry);
         self
     }
 
@@ -233,10 +255,12 @@ impl<S> KernelBuilder<S> {
         self
     }
 
-    /// Finalizes and validates the tick schedule and overlay dispatcher and returns the assembled [`Kernel`].
+    /// Finalizes and validates the tick schedule, overlay dispatcher, and command registry and
+    /// returns the assembled [`Kernel`].
     pub fn build(mut self) -> Kernel<S> {
         self.kernel.scheduler.resolve();
         self.kernel.overlay_dispatcher.resolve();
+        self.kernel.commands.resolve();
         self.kernel
     }
 }

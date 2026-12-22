@@ -1,6 +1,7 @@
 //! Shared `desktop-rune-mcp-router` service, session-chain routing, off-router ancestor probes,
 //! and off-UI connection/parent-map disposal.
 
+use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, Weak};
@@ -9,16 +10,15 @@ use opencode_kit::client::Server;
 use opencode_kit::client_mcp::{ClientMcp, McpCall, McpResult};
 use rune::Waker;
 use rune::task::Queue;
-use rustc_hash::FxHashMap;
 
 use super::{
-    EndpointKey, RoutedCall, RuneMcpHub, SESSION_NOT_OPEN_ERROR, WindowEntry, is_browser_tool,
-    is_host_control_tool, lock, parents,
+    EndpointKey, FolderKey, RoutedCall, RuneMcpHub, SESSION_NOT_OPEN_ERROR, WindowEntry, clean_dir,
+    folder_key, is_browser_tool, is_host_control_tool, lock, parents,
 };
 
 /// Cached `(endpoint_key, session_id) -> parent_id` entries discovered via `/api/session/<id>`,
 /// keyed by [`Server::endpoint_key`] so distinct credentials on the same URL never share state.
-pub(super) type ParentCache = FxHashMap<(EndpointKey, String), Option<String>>;
+pub(super) type ParentCache = HashMap<(EndpointKey, String), Option<String>>;
 
 /// Explicit lifecycle state machine for the process-wide shared `desktop-rune-mcp-router` queue.
 /// Borrows a shared task-pool worker only while routing a `tools/call` (zero idle OS threads at
@@ -41,7 +41,7 @@ impl RouterState {
             return tx.clone();
         }
         let weak = Arc::downgrade(hub);
-        let parent_cache: Arc<Mutex<ParentCache>> = Arc::new(Mutex::new(FxHashMap::default()));
+        let parent_cache: Arc<Mutex<ParentCache>> = Arc::new(Mutex::new(HashMap::new()));
         let tx = rune::task::queue("desktop-rune-mcp-router", move |(router_srv, call)| {
             route(&weak, &router_srv, &parent_cache, call)
         });
@@ -63,6 +63,11 @@ fn route(
         call.respond(McpResult::error(SESSION_NOT_OPEN_ERROR));
         return ControlFlow::Break(());
     };
+    let fk: FolderKey = (server.endpoint_key(), folder_key(&clean_dir(&call.directory)));
+    if !hub.is_connection_active(&fk) {
+        call.respond(McpResult::error(SESSION_NOT_OPEN_ERROR));
+        return ControlFlow::Continue(());
+    }
     // Hard enforcement at execution time (not merely hiding from `tools/list`): refuse `browser_*`
     // and raw `browser_cdp` unconditionally on remote servers, and per session on local servers
     // when that session is attached via `experimental.browser` v4.
@@ -83,8 +88,8 @@ fn route(
         return ControlFlow::Continue(());
     };
 
-    if let Some((tx, waker, target_session)) = match_window(&hub, server, &sid, parent_cache) {
-        if tx.send(RoutedCall { target_session, call }).is_ok() {
+    if let Some((tx, waker, target_session)) = match_window(&hub, server, &fk, &sid, parent_cache) {
+        if tx.send(RoutedCall { target_session, call, folder: fk }).is_ok() {
             waker();
         }
         return ControlFlow::Continue(());
@@ -92,18 +97,18 @@ fn route(
 
     // Subagent sessions may call a `rune` tool milliseconds before their `SessionInfo` arrives on
     // SSE. Walk `/api/session/<id>` on a task pool worker / fiber if any window has open tabs.
-    if should_probe_ancestors(&hub, server, &sid, parent_cache) {
+    if should_probe_ancestors(&hub, server, &fk, &sid, parent_cache) {
         let weak_hub = Weak::clone(weak_hub);
         let lookup_srv = server.clone();
         let cache = Arc::clone(parent_cache);
-        drop(rune::task::spawn("desktop-rune-mcp-lookup", move || {
-            parents::fetch_chain(&lookup_srv, &sid, &cache);
+        drop(opencode_kit::async_task::spawn_async("desktop-rune-mcp-lookup", async move {
+            parents::fetch_chain(&lookup_srv, &sid, &cache).await;
             let Some(hub) = weak_hub.upgrade() else {
                 call.respond(McpResult::error(SESSION_NOT_OPEN_ERROR));
                 return;
             };
-            if let Some((tx, waker, target_session)) = match_window(&hub, &lookup_srv, &sid, &cache) {
-                if tx.send(RoutedCall { target_session, call }).is_ok() {
+            if let Some((tx, waker, target_session)) = match_window(&hub, &lookup_srv, &fk, &sid, &cache) {
+                if tx.send(RoutedCall { target_session, call, folder: fk }).is_ok() {
                     waker();
                 }
                 return;
@@ -120,6 +125,7 @@ fn route(
 fn match_window(
     hub: &RuneMcpHub,
     server: &Server,
+    folder: &FolderKey,
     sid: &str,
     extra_parents: &Mutex<ParentCache>,
 ) -> Option<(Sender<RoutedCall>, Waker, String)> {
@@ -139,23 +145,31 @@ fn match_window(
     };
 
     let inner = lock(&hub.inner);
-    let mut merged_parents: FxHashMap<&str, Option<&str>> = FxHashMap::default();
+    if !inner.connections.get(folder).is_some_and(|entry| entry.left_at.is_none()) {
+        return None;
+    }
+    let mut merged_parents: HashMap<&str, Option<&str>> = HashMap::new();
     for (k, v) in &cached_for_ep {
         merged_parents.insert(k.as_str(), v.as_deref());
     }
-    for win in inner.windows.values() {
-        if win.server.as_ref().is_some_and(|s| s.same_target(server)) {
-            win.known_parents.for_each(|k, v| {
-                merged_parents.insert(k, v);
-            });
-        }
+    let mut matching_wins: Vec<_> = inner
+        .windows
+        .iter()
+        .filter(|(_, win)| win.server.as_ref().is_some_and(|s| s.same_target(server)))
+        .collect();
+    matching_wins.sort_unstable_by(|(ka, _), (kb, _)| ka.cmp(kb));
+    for (_, win) in matching_wins {
+        win.known_parents.for_each(|k, v| {
+            merged_parents.insert(k, v);
+        });
     }
 
     let root = parents::resolve_root(sid, &merged_parents);
     let mut best: Option<(u8, u64, Sender<RoutedCall>, Waker, String)> = None;
 
-    for (&(wid, _), win) in &inner.windows {
-        if !win.server.as_ref().is_some_and(|s| s.same_target(server)) {
+    for ((wid, win_ep), win) in &inner.windows {
+        let wid = *wid;
+        if win_ep != &ep || !win.folders.contains_key(&folder.1) {
             continue;
         }
         let score = if win.routed_exact.as_deref() == Some(sid) {
@@ -193,14 +207,24 @@ fn match_window(
     best.map(|(_, _, tx, waker, target)| (tx, waker, target))
 }
 
-fn should_probe_ancestors(hub: &RuneMcpHub, server: &Server, sid: &str, cache: &Mutex<ParentCache>) -> bool {
-    if lock(cache).contains_key(&(server.endpoint_key(), sid.to_owned())) {
+fn should_probe_ancestors(
+    hub: &RuneMcpHub,
+    server: &Server,
+    folder: &FolderKey,
+    sid: &str,
+    cache: &Mutex<ParentCache>,
+) -> bool {
+    let ep = server.endpoint_key();
+    if lock(cache).contains_key(&(ep.clone(), sid.to_owned())) {
         return false;
     }
     let inner = lock(&hub.inner);
+    if !inner.connections.get(folder).is_some_and(|entry| entry.left_at.is_none()) {
+        return false;
+    }
     let mut has_open = false;
-    for win in inner.windows.values() {
-        if !win.server.as_ref().is_some_and(|s| s.same_target(server)) {
+    for ((_, win_ep), win) in &inner.windows {
+        if win_ep != &ep || !win.folders.contains_key(&folder.1) {
             continue;
         }
         if win.known_parents.contains_key(sid) {

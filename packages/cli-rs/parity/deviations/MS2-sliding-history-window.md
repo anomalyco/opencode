@@ -1,8 +1,9 @@
 # MS2: the loaded history is a bounded window of pages
 
 TypeScript: a session's loaded messages only grow. `session.first` (`Home`) loads every older page at once
-(`loadMore({ all: true })`), a scroll near the top loads the next older page of 20, and the Timeline loads every older
-page, 200 at a time, once it opens, and lists their prompts when the last one lands (`dialog-timeline.tsx`).
+(`loadMore({ all: true })`), a scroll near the top loads the next older page of 20, and the Timeline opens at once with
+the loaded prompts, loads every older page, 200 at a time, and lists their prompts when the last one lands
+(`dialog-timeline.tsx`).
 
 Rust (`crates/store/src/messages.rs`, `driver/requests.rs`, `crates/tui/src/routes/session/messages/list.rs`):
 - `Home` reads one page of 60 with `order=asc` in place of the loaded messages, unless they already reach the first
@@ -17,9 +18,9 @@ Rust (`crates/store/src/messages.rs`, `driver/requests.rs`, `crates/tui/src/rout
   reads the newest page in place of the window, and ends a `Home` or Timeline page still in flight; the window counts as
   short of the tail until that read lands. A newer page that reaches the newest message reads it too, keeping the
   window. A revert committed inside the window returns it to the tail. The staged-revert banner hides meanwhile.
-- The Timeline lists the prompts of the older pages from the server, 200 at a time, and loads none of them. Selecting
-  a prompt above the loaded ones reads the server's pages, newest first, 200 at a time, and keeps only the one that
-  holds the prompt.
+- The Timeline also opens at once with the loaded prompts, then lists the prompts of the older pages from the server,
+  200 at a time, and loads none of them. Selecting a prompt above the loaded ones reads the server's pages, newest
+  first, 200 at a time, and keeps only the one that holds the prompt.
   Readers of the whole session (undo, copy, Timeline and fork prompts) list it from the server's newest page while
   the window stops short of the tail, after the prompts waiting in the inbox. A Timeline closed before its page comes
   moves nothing.

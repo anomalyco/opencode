@@ -162,7 +162,7 @@ fn failed(message: &str, mut extra: Value) -> Value {
 }
 
 fn finished(agent: Option<&str>, outcome: Outcome, data: &str, shell: Option<&str>, child: Option<String>) -> NoticeKind {
-    NoticeKind::Finished(Finished { agent: agent.map(Into::into), subagent: agent.is_some(), outcome, data: Some(data.into()), required: outcome == Outcome::Error, shell: shell.map(Into::into), child })
+    NoticeKind::Finished(Finished { agent: agent.map(Into::into), subagent: agent.is_some(), outcome, data: Some(data.into()), required: outcome == Outcome::Error, shell: shell.map(Into::into), child, shell_result: None })
 }
 
 fn subagents(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
@@ -338,8 +338,9 @@ fn icon_tiles(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
         action: "bash".into(),
         resources: vec!["cargo check --workspace".into()],
         message: "Allow running cargo check --workspace?".into(),
-        input: Vec::new(),
+        input: None,
         can_save: true,
+        automation: None,
         required: true,
     });
     s.kernel.slots.get_mut(&crate::subagents::SHELLS).push_running(opencode_feature_subagents::Shell {
@@ -444,8 +445,9 @@ fn running_stack(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
         action: "bash".into(),
         resources: vec!["cargo check --workspace".into()],
         message: "Allow running cargo check --workspace?".into(),
-        input: Vec::new(),
+        input: None,
         can_save: true,
+        automation: None,
         required: true,
     });
     let sub = |k: usize, agent: &str, title: &str, status, metadata: Value| {
@@ -486,8 +488,9 @@ fn lifecycle_and_rhythm(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind
         action: "bash".into(),
         resources: vec!["cargo check --workspace".into()],
         message: "Allow running cargo check --workspace?".into(),
-        input: Vec::new(),
+        input: None,
         can_save: true,
+        automation: None,
         required: true,
     });
     let sub = |k: usize, agent: &str, title: &str, status, metadata: Value| {

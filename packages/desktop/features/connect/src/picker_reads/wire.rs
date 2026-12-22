@@ -179,9 +179,9 @@ fn is_retryable_catalog_error(err: &opencode_kit::wire_error::WireError) -> bool
     }
 }
 
-pub(crate) fn execute(server: &Server, generation: Attempt, list: PickerList, dir: Option<String>, read: PickerRead) -> ConnectReply {
+pub(crate) async fn execute(server: &Server, generation: Attempt, list: PickerList, dir: Option<String>, read: PickerRead) -> ConnectReply {
     let path = list.path(dir.as_deref());
-    let (value, client_error) = match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)) {
+    let (value, client_error) = match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)).await {
         Ok(Some(preparsed)) => (Some(stash_preparsed(list, preparsed)), false),
         Ok(None) => (None, false),
         Err(e) => (None, !is_retryable_catalog_error(&e)),
@@ -192,9 +192,9 @@ pub(crate) fn execute(server: &Server, generation: Attempt, list: PickerList, di
 /// Streams a single boot-time default-location catalog (`/api/{provider,config,model,agent}`) off
 /// the UI thread with zero intermediate root `Value` DOM, staging the pre-interned payload as a
 /// `Value::Number` ticket for [`super::first`].
-pub fn fetch_boot_staged(server: &Server, list: PickerList) -> Option<Value> {
+pub async fn fetch_boot_staged(server: &Server, list: PickerList) -> Option<Value> {
     let path = list.path(None);
-    match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)) {
+    match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)).await {
         Ok(Some(preparsed)) => Some(stash_preparsed(list, preparsed)),
         Ok(None) | Err(_) => None,
     }
@@ -202,9 +202,9 @@ pub fn fetch_boot_staged(server: &Server, list: PickerList) -> Option<Value> {
 
 /// Streams a single catalog sync read off the UI thread and stages the pre-interned payload as a
 /// `Value::Number` ticket (or `Value::Null` on a valid non-array 2xx reply).
-pub(crate) fn fetch_staged(server: &Server, list: PickerList, dir: Option<&str>) -> Option<Value> {
+pub(crate) async fn fetch_staged(server: &Server, list: PickerList, dir: Option<&str>) -> Option<Value> {
     let path = list.path(dir);
-    match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)) {
+    match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)).await {
         Ok(Some(preparsed)) => Some(stash_preparsed(list, preparsed)),
         Ok(None) => Some(Value::Null),
         Err(_) => None,
@@ -212,9 +212,9 @@ pub(crate) fn fetch_staged(server: &Server, list: PickerList, dir: Option<&str>)
 }
 
 /// Streams `/api/integration` directly into `Vec<Integration>` without building a root `Value` DOM.
-pub(crate) fn fetch_integrations(server: &Server, dir: Option<&str>) -> Option<Vec<Integration>> {
+pub(crate) async fn fetch_integrations(server: &Server, dir: Option<&str>) -> Option<Vec<Integration>> {
     let path = format!("/api/integration{}", location_query(dir));
-    server.get_json_within_with(&path, INTEGRATIONS_SYNC_TIMEOUT, decode_integrations_only).ok()
+    server.get_json_within_with(&path, INTEGRATIONS_SYNC_TIMEOUT, decode_integrations_only).await.ok()
 }
 
 pub(crate) struct PickerReadReply {
@@ -235,6 +235,8 @@ pub(crate) struct JsonScanner<'a> {
     src: &'a str,
     pos: usize,
 }
+
+type EnvelopeArr<'s, 'a> = dyn FnMut(Option<&mut JsonScanner<'a>>, usize) -> Result<(), String> + 's;
 
 impl<'a> JsonScanner<'a> {
     fn new(src: &'a str) -> Self { Self { src, pos: 0 } }
@@ -424,7 +426,13 @@ impl<'a> JsonScanner<'a> {
         self.read_raw_value(depth).map(Some)
     }
 
+    #[inline]
     pub(crate) fn read_object(&mut self, depth: usize, mut on_field: impl FnMut(&mut Self, &str, usize) -> Result<(), String>) -> Result<(), String> {
+        self.read_object_dyn(depth, &mut on_field)
+    }
+
+    #[inline(never)]
+    fn read_object_dyn(&mut self, depth: usize, on_field: &mut dyn FnMut(&mut Self, &str, usize) -> Result<(), String>) -> Result<(), String> {
         if depth >= MAX_JSON_DEPTH { return Err("nesting limit exceeded".into()); }
         if !self.enter_container(b'{', b'}')? { return Ok(()); }
         let inner = depth + 1;
@@ -436,7 +444,13 @@ impl<'a> JsonScanner<'a> {
         }
     }
 
+    #[inline]
     pub(crate) fn read_array(&mut self, depth: usize, mut on_item: impl FnMut(&mut Self, usize) -> Result<(), String>) -> Result<(), String> {
+        self.read_array_dyn(depth, &mut on_item)
+    }
+
+    #[inline(never)]
+    fn read_array_dyn(&mut self, depth: usize, on_item: &mut dyn FnMut(&mut Self, usize) -> Result<(), String>) -> Result<(), String> {
         if depth >= MAX_JSON_DEPTH { return Err("nesting limit exceeded".into()); }
         if !self.enter_container(b'[', b']')? { return Ok(()); }
         let inner = depth + 1;
@@ -447,46 +461,83 @@ impl<'a> JsonScanner<'a> {
         }
     }
 
-    pub(crate) fn read_opt_object(&mut self, depth: usize, on_field: impl FnMut(&mut Self, &str, usize) -> Result<(), String>) -> Result<bool, String> {
-        self.skip_ws();
-        if self.peek() == Some(b'{') { self.read_object(depth, on_field)?; Ok(true) } else { self.skip_value(depth)?; Ok(false) }
+    #[inline]
+    pub(crate) fn read_opt_object(&mut self, depth: usize, mut on_field: impl FnMut(&mut Self, &str, usize) -> Result<(), String>) -> Result<bool, String> {
+        self.read_opt_object_dyn(depth, &mut on_field)
     }
 
-    pub(crate) fn read_opt_array(&mut self, depth: usize, on_item: impl FnMut(&mut Self, usize) -> Result<(), String>) -> Result<bool, String> {
+    #[inline(never)]
+    fn read_opt_object_dyn(&mut self, depth: usize, on_field: &mut dyn FnMut(&mut Self, &str, usize) -> Result<(), String>) -> Result<bool, String> {
         self.skip_ws();
-        if self.peek() == Some(b'[') { self.read_array(depth, on_item)?; Ok(true) } else { self.skip_value(depth)?; Ok(false) }
+        if self.peek() == Some(b'{') { self.read_object_dyn(depth, on_field)?; Ok(true) } else { self.skip_value(depth)?; Ok(false) }
     }
 
+    #[inline]
+    pub(crate) fn read_opt_array(&mut self, depth: usize, mut on_item: impl FnMut(&mut Self, usize) -> Result<(), String>) -> Result<bool, String> {
+        self.read_opt_array_dyn(depth, &mut on_item)
+    }
+
+    #[inline(never)]
+    fn read_opt_array_dyn(&mut self, depth: usize, on_item: &mut dyn FnMut(&mut Self, usize) -> Result<(), String>) -> Result<bool, String> {
+        self.skip_ws();
+        if self.peek() == Some(b'[') { self.read_array_dyn(depth, on_item)?; Ok(true) } else { self.skip_value(depth)?; Ok(false) }
+    }
+
+    #[inline]
     fn read_envelope<T>(&mut self, mut parse_arr: impl FnMut(&mut Self, usize) -> Result<T, String>) -> Result<Option<(T, Option<String>)>, String> {
+        let mut data = None;
+        let canon = self.read_envelope_dyn(&mut |sc, d| {
+            if let Some(sc) = sc {
+                data = Some(parse_arr(sc, d)?);
+            } else {
+                data = None;
+            }
+            Ok(())
+        })?;
+        Ok(data.map(|list| (list, canon)))
+    }
+
+    #[inline(never)]
+    fn read_envelope_dyn(&mut self, parse_arr: &mut EnvelopeArr<'_, 'a>) -> Result<Option<String>, String> {
         self.skip_ws();
-        let out = match self.peek() {
+        let mut canon = None;
+        match self.peek() {
             None => return Err("unexpected end of input".into()),
-            Some(b'[') => Some((parse_arr(self, 0)?, None)),
+            Some(b'[') => parse_arr(Some(self), 0)?,
             Some(b'{') => {
-                let (mut data, mut canon) = (None, None);
-                self.read_object(0, |sc, key, d| {
+                let mut has_data = false;
+                self.read_object_dyn(0, &mut |sc, key, d| {
                     match key {
                         "location" => {
                             canon = None;
-                            sc.read_opt_object(d, |sc, lk, ld| {
+                            sc.read_opt_object_dyn(d, &mut |sc, lk, ld| {
                                 if lk == "directory" { canon = sc.read_opt_owned(ld)?.filter(|s| !s.is_empty()); } else { sc.skip_value(ld)?; }
                                 Ok(())
                             })?;
                         }
                         "data" => {
                             sc.skip_ws();
-                            data = if sc.peek() == Some(b'[') { Some(parse_arr(sc, d)?) } else { sc.skip_value(d)?; None };
+                            if sc.peek() == Some(b'[') {
+                                parse_arr(Some(sc), d)?;
+                                has_data = true;
+                            } else {
+                                sc.skip_value(d)?;
+                                if has_data {
+                                    parse_arr(None, 0)?;
+                                    has_data = false;
+                                }
+                            }
                         }
                         _ => sc.skip_value(d)?,
                     }
                     Ok(())
                 })?;
-                data.map(|list| (list, canon))
+                if !has_data { canon = None; }
             }
-            _ => { self.skip_value(0)?; None }
-        };
+            _ => self.skip_value(0)?,
+        }
         self.skip_ws();
         if self.pos != self.src.len() { return Err(format!("trailing characters at byte {}", self.pos)); }
-        Ok(out)
+        Ok(canon)
     }
 }

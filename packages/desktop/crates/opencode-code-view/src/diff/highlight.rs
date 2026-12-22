@@ -1,15 +1,21 @@
 //! Non-blocking [`SyntaxSessionPool`](rune_kit::syntax::SyntaxSessionPool)-backed
 //! [`DiffHighlightProvider`] and byte-budgeted `Arc<str>` attached full-text LRU for [`DiffDocState`].
 
+mod sources;
+
 use std::cell::RefCell;
-use std::collections::{HashMap, hash_map::Entry};
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use rune_kit::diff::{
-    DiffHighlightProvider, FileDiff, LineRef, ProvidedHighlights, SharedFileDiffs, Side,
+    DiffHighlightProvider, FileDiff, Line, LineRef, ProvidedHighlights, SharedFileDiffs, Side,
 };
+
+pub(crate) use sources::{SharedLines, SourceLru};
+use sources::{attach_source, trim_inactive_sources};
 
 use crate::highlight::{
     ChunkQuery, DiffDocGuard, PendingFlag, RefreshOutcome, SessionKey, has_any_diff_job,
@@ -37,8 +43,49 @@ pub const ACTIVE_FULL_TEXT_BYTES: usize = MAX_FULL_TEXT_BYTES;
 /// diffs pass `MAX_FULL_TEXT_BYTES` to preserve revision-exact snapshots.
 pub const MAX_DEFERRED_FULL_TEXT_BYTES: usize = 256 * 1024;
 const MAX_SPARSE_DIFF_LINES: u32 = 16_384;
+const SMALL_SET_MAX: usize = 16;
+type ChunkKey = (u32, Side, u32);
 
-fn source_fingerprint(text: &str) -> (u64, usize) {
+/// Small-size linear set (0 B heap for `<= SMALL_SET_MAX` entries) promoting to a `HashSet` above it.
+enum SeenChunks {
+    Inline { buf: [ChunkKey; SMALL_SET_MAX], len: usize },
+    Heap(HashSet<ChunkKey>),
+}
+
+impl SeenChunks {
+    fn new() -> Self {
+        Self::Inline { buf: [(0, Side::Old, 0); SMALL_SET_MAX], len: 0 }
+    }
+
+    fn insert(&mut self, key: ChunkKey) -> bool {
+        match self {
+            Self::Inline { buf, len } => {
+                if buf[..*len].contains(&key) {
+                    return false;
+                }
+                if *len < SMALL_SET_MAX {
+                    buf[*len] = key;
+                    *len += 1;
+                    return true;
+                }
+                let mut set = HashSet::with_capacity(SMALL_SET_MAX * 2);
+                set.extend(buf.iter().copied());
+                let inserted = set.insert(key);
+                *self = Self::Heap(set);
+                inserted
+            }
+            Self::Heap(set) => set.insert(key),
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn attach_pending_source(d: &mut DiffSyntaxData, f: usize, src: SharedLines, ea: &mut Vec<(usize, SharedLines)>, ed: &mut Vec<Arc<str>>) {
+    let (a, b) = attach_source(&mut d.attached, &mut d.deferred, f, src, None, MAX_FULL_TEXT_BYTES);
+    ea.extend(a); ed.extend(b);
+}
+
+pub(super) fn source_fingerprint(text: &str) -> (u64, usize) {
     let mut h = DefaultHasher::new();
     text.hash(&mut h);
     (h.finish(), text.len())
@@ -49,29 +96,9 @@ pub(crate) fn empty_shared_files() -> SharedFileDiffs {
     E.with(Rc::clone)
 }
 
-/// Line-indexed view over the exact `Arc<str>` shared with `rune_kit::diff::DiffState` (1x text RAM).
-pub(crate) struct SharedLines {
-    pub(crate) text: Arc<str>,
-    starts: Box<[u32]>,
-}
-
-impl SharedLines {
-    pub(crate) fn new(text: Arc<str>) -> Self {
-        let mut starts = if text.is_empty() { Vec::new() } else { vec![0u32] };
-        starts.extend(text.match_indices('\n').filter_map(|(i, _)| (i + 1 < text.len()).then_some((i + 1) as u32)));
-        Self { text, starts: starts.into_boxed_slice() }
-    }
-
-    pub(crate) fn len(&self) -> u32 { self.starts.len() as u32 }
-
-    pub(crate) fn line(&self, n: u32) -> Option<&str> {
-        let idx = (n as usize).checked_sub(1)?;
-        let (a, b) = (*self.starts.get(idx)? as usize, self.starts.get(idx + 1).map_or(self.text.len(), |&v| v as usize));
-        Some(self.text[a..b].trim_end_matches(['\r', '\n']))
-    }
-
-    /// 1x shared `Arc<str>` bytes + 2x `u32` line-start tables (DiffState + DiffSyntax).
-    pub(crate) fn bytes(&self) -> usize { self.text.len().saturating_add(self.starts.len() * size_of::<u32>() * 2) }
+#[inline]
+const fn side_slot(side: Side) -> usize {
+    match side { Side::Old => 0, Side::New => 1 }
 }
 
 pub(crate) struct DiffSyntaxData {
@@ -81,19 +108,22 @@ pub(crate) struct DiffSyntaxData {
     last_hl_epoch: u64,
     last_web_gen: u64,
     chunks: ChunkMap<(u32, Side, u32)>,
-    pub(crate) attached: Vec<(usize, SharedLines)>,
+    recent: [Option<((u32, u32), Arc<HighlightChunk>)>; 2],
+    pub(crate) attached: SourceLru<SharedLines>,
     /// Unindexed `Side::New` texts kept for non-active files in single-file `only == Some(_)`
     /// diffs so switching files attaches text lazily without eager dual line tables.
-    pub(crate) deferred: Vec<(usize, Arc<str>)>,
+    pub(crate) deferred: SourceLru<Arc<str>>,
     /// Sorted per-file `(file_idx, hash, len)` fingerprints of every `Side::New` full text seen at
     /// preparation or attach time so `attached_matches` never skips a refresh when an uncached
     /// non-active file's out-of-hunk context changed.
-    source_fingerprints: Vec<(usize, u64, usize)>,
+    pub(super) source_fingerprints: Vec<(usize, u64, usize)>,
+    #[cfg(target_arch = "wasm32")] pub(super) pending_texts: Vec<(usize, Arc<str>)>,
+    #[cfg(target_arch = "wasm32")] pub(super) pending_deferred: Vec<(usize, Arc<str>)>,
 }
 
 impl DiffSyntaxData {
     pub(crate) fn empty() -> Self {
-        Self { doc: DiffDocGuard::new(), content_id: next_content_id(), has_pending: PendingFlag::default(), last_hl_epoch: 0, last_web_gen: rune_kit::syntax::web_ready_generation(), chunks: HashMap::new(), attached: Vec::new(), deferred: Vec::new(), source_fingerprints: Vec::new() }
+        Self { doc: DiffDocGuard::new(), content_id: next_content_id(), has_pending: PendingFlag::default(), last_hl_epoch: 0, last_web_gen: rune_kit::syntax::web_ready_generation(), chunks: HashMap::new(), recent: [None, None], attached: SourceLru::new(), deferred: SourceLru::new(), source_fingerprints: Vec::new(), #[cfg(target_arch = "wasm32")] pending_texts: Vec::new(), #[cfg(target_arch = "wasm32")] pending_deferred: Vec::new() }
     }
 
     fn has_fallback_auto_chunks(&self) -> bool {
@@ -106,6 +136,7 @@ impl DiffSyntaxData {
             return false;
         }
         self.last_web_gen = ready_gen;
+        self.recent = [None, None];
         let mut stale_sessions: Vec<(u32, Side)> = Vec::new();
         let before = self.chunks.len();
         self.chunks.retain(|&(file, side, _), ch| {
@@ -130,49 +161,42 @@ impl DiffSyntaxData {
         true
     }
 
-    pub(crate) fn attached_src(&self, f: usize) -> Option<&SharedLines> { self.attached.iter().find(|(i, _)| *i == f).map(|(_, s)| s) }
-    pub(crate) fn source_text(&self, f: usize) -> Option<&Arc<str>> {
-        self.attached_src(f)
-            .map(|s| &s.text)
-            .or_else(|| self.deferred.iter().find(|(i, _)| *i == f).map(|(_, t)| t))
-    }
-    pub(crate) fn deferred_bytes(&self) -> usize {
-        self.deferred.iter().fold(0usize, |a, (_, t)| a.saturating_add(t.len()))
-    }
-
-    pub(crate) fn attached_bytes(&self) -> usize {
-        let attached = self.attached.iter().fold(0usize, |a, (_, s)| a.saturating_add(s.bytes()));
-        attached.saturating_add(self.deferred_bytes())
-    }
+    pub(crate) fn attached_src(&self, f: usize) -> Option<&SharedLines> { self.attached.get(f) }
+    #[cfg(target_arch = "wasm32")] pub(crate) fn source_text(&self, f: usize) -> Option<&Arc<str>> { super::split_bridge::data_source_text(self, f) }
+    #[cfg(not(target_arch = "wasm32"))] pub(crate) fn source_text(&self, f: usize) -> Option<&Arc<str>> { self.source_text_impl(f) }
+    pub(super) fn source_text_impl(&self, f: usize) -> Option<&Arc<str>> { self.attached.get(f).map(|s| &s.text).or_else(|| self.deferred.get(f)) }
+    pub(crate) fn deferred_bytes(&self) -> usize { self.deferred.bytes() }
+    #[cfg(target_arch = "wasm32")] pub(crate) fn attached_bytes(&self) -> usize { super::split_bridge::data_attached_bytes(self) }
+    #[cfg(not(target_arch = "wasm32"))] pub(crate) fn attached_bytes(&self) -> usize { self.attached_bytes_impl() }
+    pub(super) fn attached_bytes_impl(&self) -> usize { self.attached.bytes().saturating_add(self.deferred.bytes()) }
 
     /// Extracts shared `Side::New` texts: when `only == Some(idx)` (single-file Review preview),
     /// builds `SharedLines` (and dual `u32` line-start tables) only for `idx` and retains remaining
     /// files as unindexed raw `Arc<str>`s in `deferred` within `deferred_cap` (keeping
     /// `MAX_FULL_TEXT_BYTES` intact when `only.is_none()`).
-    pub(crate) fn extract_sources(&mut self, files: &[FileDiff], only: Option<usize>, deferred_cap: usize) {
-        let mut total = self.attached_bytes();
-        let mut deferred_total = self.deferred_bytes();
+    #[cfg(target_arch = "wasm32")] pub(crate) fn extract_sources(&mut self, files: &[FileDiff], only: Option<usize>, deferred_cap: usize) { super::split_bridge::data_extract_sources(self, files, only, deferred_cap); }
+    #[cfg(not(target_arch = "wasm32"))] pub(crate) fn extract_sources(&mut self, files: &[FileDiff], only: Option<usize>, deferred_cap: usize) { self.extract_sources_impl(files, only, deferred_cap); }
+    pub(super) fn extract_sources_impl(&mut self, files: &[FileDiff], only: Option<usize>, deferred_cap: usize) {
+        #[cfg(target_arch = "wasm32")] { self.pending_texts.clear(); self.pending_deferred.clear(); }
         self.source_fingerprints.clear();
         for f in only.into_iter().chain((0..files.len()).filter(|&f| Some(f) != only)) {
             let Some(text) = files[f].text(Side::New) else { continue };
             let (hash, len) = source_fingerprint(text);
             self.source_fingerprints.push((f, hash, len));
+            let total = self.attached_bytes_impl();
             if only.is_none() || only == Some(f) {
                 let src = SharedLines::new(Arc::from(text));
                 let bytes = src.bytes();
                 if !self.attached.is_empty() && total.saturating_add(bytes) > MAX_FULL_TEXT_BYTES { continue; }
-                total = total.saturating_add(bytes);
-                self.attached.push((f, src));
-            } else {
-                if deferred_total.saturating_add(len) > deferred_cap
-                    || total.saturating_add(len) > MAX_FULL_TEXT_BYTES
-                {
-                    continue;
-                }
-                deferred_total = deferred_total.saturating_add(len);
-                total = total.saturating_add(len);
-                self.deferred.push((f, Arc::from(text)));
+                self.attached.insert(f, src, bytes);
+                continue;
             }
+            if self.deferred_bytes().saturating_add(len) > deferred_cap
+                || total.saturating_add(len) > MAX_FULL_TEXT_BYTES
+            {
+                continue;
+            }
+            self.deferred.insert(f, Arc::from(text), len);
         }
         self.source_fingerprints.sort_unstable_by_key(|&(f, _, _)| f);
         self.source_fingerprints.shrink_to_fit();
@@ -181,28 +205,38 @@ impl DiffSyntaxData {
     /// Attaches one already-allocated `Side::New` `Arc<str>` to file `0` of a single-file
     /// prepared diff (sharing the buffer with the main review `DiffSyntaxData` instead of
     /// allocating a duplicate copy).
-    pub(crate) fn attach_prepared_single(&mut self, text: Arc<str>) {
+    #[cfg(target_arch = "wasm32")] pub(crate) fn attach_prepared_single(&mut self, text: Arc<str>) { super::split_bridge::data_attach_prepared_single(self, text); }
+    #[cfg(not(target_arch = "wasm32"))] pub(crate) fn attach_prepared_single(&mut self, text: Arc<str>) { self.attach_prepared_single_impl(text); }
+    pub(super) fn attach_prepared_single_impl(&mut self, text: Arc<str>) {
+        #[cfg(target_arch = "wasm32")] { self.pending_texts.clear(); self.pending_deferred.clear(); }
         let (hash, len) = source_fingerprint(&text);
         self.source_fingerprints.clear();
         self.source_fingerprints.push((0, hash, len));
         self.source_fingerprints.shrink_to_fit();
-        self.attached.push((0, SharedLines::new(text)));
+        let src = SharedLines::new(text);
+        let bytes = src.bytes();
+        self.attached.insert(0, src, bytes);
     }
 
-    pub(crate) fn prewarm(&mut self, files: &[FileDiff], only: Option<usize>) {
+    #[cfg(target_arch = "wasm32")] pub(crate) fn prewarm(&mut self, files: &[FileDiff], only: Option<usize>) { super::split_bridge::data_prewarm(self, files, only); }
+    #[cfg(not(target_arch = "wasm32"))] pub(crate) fn prewarm(&mut self, files: &[FileDiff], only: Option<usize>) { self.prewarm_impl(files, only); }
+    pub(super) fn prewarm_impl(&mut self, files: &[FileDiff], only: Option<usize>) {
+        #[cfg(target_arch = "wasm32")] super::split_bridge::materialize_pending_impl(self);
+        self.recent = [None, None];
         let (doc_id, cid, epoch) = (self.doc.id(), self.content_id, settled_epoch());
-        let (mut seen, mut pending, mut budget) = (Vec::new(), Vec::new(), 96usize);
+        let (mut seen, mut pending, mut budget) = (SeenChunks::new(), Vec::new(), 96usize);
         for f in only.map_or(0..files.len(), |f| f..f.saturating_add(1).min(files.len())) {
+            if budget == 0 { break; }
             let Some(lang) = lang_for_path(files[f].path()) else { continue };
+            let mut cached_src = None;
             for l in files[f].hunks.iter().flat_map(|h| &h.lines) {
                 if budget == 0 { break; }
                 budget -= 1;
                 for side in [Side::Old, Side::New] {
                     let Some(n) = l.number(side) else { continue };
                     let (c, key) = (n.saturating_sub(1) / CHUNK_LINES, (f as u32, side, n.saturating_sub(1) / CHUNK_LINES));
-                    if seen.contains(&key) { continue; }
-                    seen.push(key);
-                    let src = self.attached.iter().find(|(i, _)| *i == f).map(|(_, s)| s);
+                    if !seen.insert(key) { continue; }
+                    let src = *cached_src.get_or_insert_with(|| self.attached.get(f));
                     let (ch, pend) = fetch_chunk(doc_id, cid, f, &files[f], src, lang, side, c, None, true);
                     if let Some((base, cap)) = pend {
                         let skey = SessionKey::Diff { doc: doc_id, file: f as u32, side };
@@ -223,43 +257,60 @@ impl DiffSyntaxData {
     }
 }
 
-pub(crate) struct DiffSyntax(RefCell<(SharedFileDiffs, DiffSyntaxData)>);
+pub(crate) struct DiffSyntax(pub(super) RefCell<(SharedFileDiffs, DiffSyntaxData)>);
 
 impl DiffSyntax {
-    pub(crate) fn from_data(files: SharedFileDiffs, data: DiffSyntaxData) -> Rc<Self> { Rc::new(Self(RefCell::new((files, data)))) }
-    pub(crate) fn clear_files(&self) { self.0.borrow_mut().0 = empty_shared_files(); }
-    pub(crate) fn set_files(&self, files: SharedFileDiffs) { self.0.borrow_mut().0 = files; }
-    pub(crate) fn attached_bytes(&self) -> usize { self.0.borrow().1.attached_bytes() }
-    pub(crate) fn has_pending(&self) -> bool {
-        let d = &self.0.borrow().1;
-        d.has_pending.get()
-            || (d.last_web_gen != rune_kit::syntax::web_ready_generation()
-                && d.has_fallback_auto_chunks())
+    pub(crate) fn from_data(files: SharedFileDiffs, mut data: DiffSyntaxData) -> Rc<Self> {
+        data.recent = [None, None];
+        let syntax = Rc::new(Self(RefCell::new((files, data))));
+        #[cfg(target_arch = "wasm32")] super::split_bridge::syntax_materialize(&syntax);
+        syntax
     }
-    pub(crate) fn set_attached(&self, a: Vec<(usize, SharedLines)>) -> Vec<(usize, SharedLines)> { std::mem::replace(&mut self.0.borrow_mut().1.attached, a) }
+    pub(crate) fn clear_files(&self) { let mut g = self.0.borrow_mut(); g.0 = empty_shared_files(); g.1.recent = [None, None]; }
+    pub(crate) fn set_files(&self, files: SharedFileDiffs) { let mut g = self.0.borrow_mut(); g.0 = files; g.1.recent = [None, None]; }
+    pub(crate) fn attached_bytes(&self) -> usize { self.0.borrow().1.attached_bytes() }
+    #[cfg(target_arch = "wasm32")] pub(crate) fn has_pending(&self) -> bool { super::split_bridge::syntax_has_pending(self) }
+    #[cfg(not(target_arch = "wasm32"))] pub(crate) fn has_pending(&self) -> bool { self.has_pending_impl() }
+    pub(super) fn has_pending_impl(&self) -> bool {
+        let d = &self.0.borrow().1;
+        d.has_pending.get() || (d.last_web_gen != rune_kit::syntax::web_ready_generation() && d.has_fallback_auto_chunks())
+    }
+    #[cfg(not(target_arch = "wasm32"))] pub(crate) fn set_attached(&self, a: SourceLru<SharedLines>) -> SourceLru<SharedLines> { std::mem::replace(&mut self.0.borrow_mut().1.attached, a) }
 
     pub(crate) fn take_data(&self) -> DiffSyntaxData {
         let mut g = self.0.borrow_mut();
         g.0 = empty_shared_files();
+        g.1.recent = [None, None];
         std::mem::replace(&mut g.1, DiffSyntaxData::empty())
     }
 
-    pub(crate) fn reset(&self, floor: usize) {
+    #[cfg(target_arch = "wasm32")] pub(crate) fn reset(&self, floor: usize) { super::split_bridge::syntax_reset(self, floor); }
+    #[cfg(not(target_arch = "wasm32"))] pub(crate) fn reset(&self, floor: usize) { self.reset_impl(floor); }
+    pub(super) fn reset_impl(&self, floor: usize) {
         let d = &mut self.0.borrow_mut().1;
         d.last_web_gen = rune_kit::syntax::web_ready_generation();
         d.has_pending.set(false);
         remove_diff_doc(d.doc.id());
         d.content_id = next_content_id();
         crate::clear_shrink_map(&mut d.chunks, floor);
+        d.recent = [None, None];
     }
 
     pub(crate) fn invalidate_for_files(&self, changed: usize, evicted: &[usize]) {
-        let d = &mut self.0.borrow_mut().1;
+        let d = &mut self.0.borrow_mut().1; #[cfg(target_arch = "wasm32")] super::split_bridge::materialize_pending_impl(d);
         remove_diff_doc(d.doc.id());
         d.content_id = next_content_id();
+        d.recent = [None, None];
+        let evicted_set = (!d.chunks.is_empty() && evicted.len() > SMALL_SET_MAX)
+            .then(|| evicted.iter().copied().collect::<HashSet<usize>>());
         let mut any = false;
         for (&(f, _, _), ch) in d.chunks.iter_mut() {
-            if f as usize == changed || evicted.contains(&(f as usize)) {
+            let fi = f as usize;
+            let hit = fi == changed
+                || evicted_set
+                    .as_ref()
+                    .map_or_else(|| evicted.contains(&fi), |set| set.contains(&fi));
+            if hit {
                 if !ch.is_pending() { *ch = ch.as_pending(); }
                 any = true;
             } else { any |= ch.is_pending(); }
@@ -268,28 +319,19 @@ impl DiffSyntax {
         d.has_pending.set(any);
     }
 
-    pub(crate) fn touch_attached(&self, file: usize) -> bool {
-        let att = &mut self.0.borrow_mut().1.attached;
-        if let Some(pos) = att.iter().position(|(f, _)| *f == file) {
-            let item = att.remove(pos);
-            att.push(item);
-            true
-        } else {
-            false
-        }
-    }
+    pub(crate) fn touch_attached(&self, file: usize) -> bool { let d = &mut self.0.borrow_mut().1; #[cfg(target_arch = "wasm32")] super::split_bridge::materialize_pending_impl(d); d.attached.touch(file) }
 
     pub(crate) fn take_deferred(&self, file: usize) -> Option<Arc<str>> {
-        let def = &mut self.0.borrow_mut().1.deferred;
-        let pos = def.iter().position(|(f, _)| *f == file)?;
-        let (_, text) = def.remove(pos);
-        if def.is_empty() { def.shrink_to_fit(); }
+        let d = &mut self.0.borrow_mut().1; #[cfg(target_arch = "wasm32")] super::split_bridge::materialize_pending_impl(d);
+        let def = &mut d.deferred;
+        let text = def.remove(file)?;
+        def.shrink_if_empty();
         Some(text)
     }
 
     pub(crate) fn take_all_deferred(&self) -> Vec<(usize, Arc<str>)> {
-        let def = &mut self.0.borrow_mut().1.deferred;
-        std::mem::take(def)
+        let d = &mut self.0.borrow_mut().1; #[cfg(target_arch = "wasm32")] super::split_bridge::materialize_pending_impl(d);
+        std::mem::take(&mut d.deferred).into_vec()
     }
 
     pub(crate) fn attach(
@@ -299,32 +341,15 @@ impl DiffSyntax {
         active: Option<usize>,
         max_bytes: usize,
     ) -> Option<(Vec<(usize, SharedLines)>, Vec<Arc<str>>)> {
-        let (src, d) = (SharedLines::new(text), &mut self.0.borrow_mut().1);
+        let (src, d) = (SharedLines::new(text), &mut self.0.borrow_mut().1); #[cfg(target_arch = "wasm32")] super::split_bridge::materialize_pending_impl(d);
         if let Some(act) = active.filter(|&a| a != file)
             && d.attached_src(act).map_or(0, SharedLines::bytes).saturating_add(src.bytes()) > max_bytes
         { return None; }
-        let mut evicted = Vec::new();
-        let mut evicted_deferred = Vec::new();
-        if let Some(pos) = d.deferred.iter().position(|(f, _)| *f == file) {
-            evicted_deferred.push(d.deferred.remove(pos).1);
-        }
         if let Ok(pos) = d.source_fingerprints.binary_search_by_key(&file, |&(f, _, _)| f) {
             let (hash, len) = source_fingerprint(&src.text);
             d.source_fingerprints[pos] = (file, hash, len);
         }
-        if let Some(pos) = d.attached.iter().position(|(f, _)| *f == file) { evicted.push(d.attached.remove(pos)); }
-        d.attached.push((file, src));
-        while d.attached_bytes() > max_bytes {
-            if let Some(pos) = d.deferred.iter().position(|(f, _)| *f != file && active != Some(*f)) {
-                evicted_deferred.push(d.deferred.remove(pos).1);
-                continue;
-            }
-            if d.attached.len() <= 1 { break; }
-            let Some(pos) = d.attached.iter().position(|(f, _)| *f != file && active != Some(*f)) else { break };
-            evicted.push(d.attached.remove(pos));
-        }
-        if d.deferred.is_empty() && d.deferred.capacity() > 0 { d.deferred.shrink_to_fit(); }
-        Some((evicted, evicted_deferred))
+        Some(attach_source(&mut d.attached, &mut d.deferred, file, src, active, max_bytes))
     }
 
     /// Trims non-active caches for single-file preview while always preserving `active`.
@@ -343,44 +368,13 @@ impl DiffSyntax {
         strip_sources: bool,
     ) -> (Vec<(usize, SharedLines)>, Vec<Arc<str>>, Vec<Arc<HighlightChunk>>) {
         let (doc_id, cid, detached, evicted_deferred, evicted_chunks) = {
-            let d = &mut self.0.borrow_mut().1;
-            let mut detached = Vec::new();
-            let mut evicted_deferred = Vec::new();
-            if strip_sources {
-                while d.attached_bytes() > max_bytes {
-                    if let Some(pos) = d.deferred.iter().position(|(f, _)| *f != active) {
-                        evicted_deferred.push(d.deferred.remove(pos).1);
-                        continue;
-                    }
-                    let Some(pos) = d.attached.iter().position(|(f, _)| *f != active) else {
-                        break;
-                    };
-                    detached.push(d.attached.remove(pos));
-                }
-            } else {
-                let mut keep = Vec::with_capacity(d.attached.len().min(1));
-                for (f, src) in d.attached.drain(..) {
-                    if f == active {
-                        keep.push((f, src));
-                    } else {
-                        if !d.deferred.iter().any(|(df, _)| *df == f) {
-                            d.deferred.push((f, Arc::clone(&src.text)));
-                        }
-                        detached.push((f, src));
-                    }
-                }
-                d.attached = keep;
-            }
-            if d.deferred.is_empty() && d.deferred.capacity() > 0 {
-                d.deferred.shrink_to_fit();
-            }
-            if d.attached.capacity() > d.attached.len().max(2).saturating_mul(2) {
-                let len = d.attached.len();
-                d.attached.shrink_to(len);
-            }
+            let d = &mut self.0.borrow_mut().1; #[cfg(target_arch = "wasm32")] super::split_bridge::materialize_pending_impl(d);
+            let (detached, evicted_deferred) =
+                trim_inactive_sources(&mut d.attached, &mut d.deferred, active, max_bytes, strip_sources);
             let active_u32 = active as u32;
             let mut evicted_chunks = Vec::new();
             if d.chunks.keys().any(|&(f, _, _)| f != active_u32) {
+                d.recent = [None, None];
                 let mut still_pending = false;
                 let prev = std::mem::take(&mut d.chunks);
                 for (k, ch) in prev {
@@ -404,18 +398,20 @@ impl DiffSyntax {
         (detached, evicted_deferred, evicted_chunks)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn clear_attached(&self) -> (Vec<SharedLines>, Vec<Arc<str>>) {
         let d = &mut self.0.borrow_mut().1;
-        let out = d.attached.drain(..).map(|(_, s)| s).collect();
-        d.attached.shrink_to_fit();
-        let def = d.deferred.drain(..).map(|(_, t)| t).collect();
-        d.deferred.shrink_to_fit();
+        let out = std::mem::take(&mut d.attached).into_values();
+        let def = std::mem::take(&mut d.deferred).into_values();
         d.source_fingerprints.clear();
         d.source_fingerprints.shrink_to_fit();
         (out, def)
     }
 
-    pub(crate) fn attached_matches(&self, other: &DiffSyntaxData, only: Option<usize>, reloadable: bool) -> bool {
+    #[cfg(target_arch = "wasm32")] pub(crate) fn attached_matches(&self, other: &DiffSyntaxData, only: Option<usize>, reloadable: bool) -> bool { super::split_bridge::syntax_attached_matches(self, other, only, reloadable) }
+    #[cfg(not(target_arch = "wasm32"))] pub(crate) fn attached_matches(&self, other: &DiffSyntaxData, only: Option<usize>, reloadable: bool) -> bool { self.attached_matches_impl(other, only, reloadable) }
+    pub(super) fn attached_matches_impl(&self, other: &DiffSyntaxData, only: Option<usize>, reloadable: bool) -> bool {
+        #[cfg(target_arch = "wasm32")] { super::split_bridge::materialize_self_impl(self); if !other.pending_texts.is_empty() || !other.pending_deferred.is_empty() { return false; } }
         let d = &self.0.borrow().1;
         if !other.source_fingerprints.is_empty() && d.source_fingerprints != other.source_fingerprints {
             return false;
@@ -425,13 +421,13 @@ impl DiffSyntax {
         if other_any && !cur_any {
             return false;
         }
-        let cur_bytes = d.attached_bytes();
+        let cur_bytes = d.attached_bytes_impl();
         let budget = if reloadable && only.is_some() { ACTIVE_FULL_TEXT_BYTES } else { MAX_FULL_TEXT_BYTES };
         let check = |f: usize, want: &Arc<str>, want_bytes: usize, deferred: bool| -> bool {
             if only == Some(f) {
                 return d.attached_src(f).is_some_and(|c| c.text == *want);
             }
-            match d.source_text(f) {
+            match d.source_text_impl(f) {
                 Some(cur) => *cur == *want,
                 None => deferred || cur_bytes.saturating_add(want_bytes) > budget,
             }
@@ -440,26 +436,46 @@ impl DiffSyntax {
             && other.deferred.iter().all(|(f, t)| check(*f, t, t.len(), true))
     }
 
-    pub(crate) fn chunk_of(&self, f: usize, side: Side, n: u32) -> Option<Arc<HighlightChunk>> {
-        let mut g = self.0.borrow_mut();
-        let (files, d) = &mut *g;
+    #[cfg(target_arch = "wasm32")] pub(crate) fn chunk_of(&self, f: usize, side: Side, n: u32) -> Option<Arc<HighlightChunk>> { super::split_bridge::syntax_chunk_of(self, f, side, n) }
+    #[cfg(not(target_arch = "wasm32"))] pub(crate) fn chunk_of(&self, f: usize, side: Side, n: u32) -> Option<Arc<HighlightChunk>> { self.chunk_of_impl(f, side, n) }
+    pub(super) fn chunk_of_impl(&self, f: usize, side: Side, n: u32) -> Option<Arc<HighlightChunk>> {
+        let mut g = self.0.borrow_mut(); let (files, d) = &mut *g; #[cfg(target_arch = "wasm32")] super::split_bridge::materialize_pending_impl(d);
         let _ = d.sync_web_syntax_gen();
         let (file, c, epoch) = (files.get(f)?, n.saturating_sub(1) / CHUNK_LINES, settled_epoch());
+        let (slot, fc) = (side_slot(side), (f as u32, c));
+        if let Some((cached_fc, ch)) = &d.recent[slot]
+            && *cached_fc == fc
+            && !ch.is_pending()
+        {
+            return Some(Arc::clone(ch));
+        }
         let (lang, key) = (lang_for_path(file.path())?, (f as u32, side, c));
         let prev = match d.chunks.get(&key) {
-            Some(ch) if !ch.is_pending() || d.last_hl_epoch == epoch => return Some(Arc::clone(ch)),
+            Some(ch) if !ch.is_pending() || d.last_hl_epoch == epoch => {
+                let hit = Arc::clone(ch);
+                d.recent[slot] = (!hit.is_pending()).then(|| (fc, Arc::clone(&hit)));
+                return Some(hit);
+            }
             other => other.cloned(),
         };
         let (built, _) = fetch_chunk(d.doc.id(), d.content_id, f, file, d.attached_src(f), lang, side, c, prev.as_ref(), false);
         if built.is_pending() { d.last_hl_epoch = epoch; d.has_pending.set(true); }
+        let trimmed = d.chunks.len() >= crate::MAX_HIGHLIGHT_CHUNKS;
         crate::insert_chunk(&mut d.chunks, key, Arc::clone(&built), |&(kf, _, kc)| kf == f as u32 && kc.abs_diff(c) <= crate::KEEP_CHUNK_RADIUS);
+        if trimmed { d.recent = [None, None]; }
+        d.recent[slot] = (!built.is_pending()).then(|| (fc, Arc::clone(&built)));
         if !built.is_pending() && d.has_pending.get() { d.has_pending.set(d.chunks.values().any(|ch| ch.is_pending())); }
         Some(built)
     }
 
+    #[inline]
     pub(crate) fn poll(&self, mut near: impl FnMut(u32, u32) -> bool) -> bool {
-        let mut g = self.0.borrow_mut();
-        let (files, d) = &mut *g;
+        self.poll_inner(&mut near)
+    }
+
+    #[inline(never)]
+    fn poll_inner(&self, near: &mut dyn FnMut(u32, u32) -> bool) -> bool {
+        let mut g = self.0.borrow_mut(); let (files, d) = &mut *g; #[cfg(target_arch = "wasm32")] super::split_bridge::materialize_pending_impl(d);
         if d.sync_web_syntax_gen() { return true; }
         if !d.has_pending.get() { return false; }
         let (doc_id, cid, epoch) = (d.doc.id(), d.content_id, settled_epoch());
@@ -473,21 +489,22 @@ impl DiffSyntax {
             let Some((lang, base, end)) = files.get(fi).and_then(|file| {
                 let (lang, (b, e, full)) = (lang_for_path(file.path())?, side_bounds(file, d.attached_src(fi), side)?);
                 (full || e - b <= MAX_SPARSE_DIFF_LINES).then_some((lang, b, e))
-            }) else { d.chunks.remove(&key); continue; };
+            }) else { d.chunks.remove(&key); d.recent = [None, None]; continue; };
             let first = c * CHUNK_LINES + 1;
             if first > end {
                 d.chunks.remove(&key);
+                d.recent = [None, None];
                 continue;
             }
             let (last, skey) = (((c + 1) * CHUNK_LINES).min(end), SessionKey::Diff { doc: doc_id, file: f, side });
             let live = has_job_for(skey, cid);
             match try_refresh_chunk(skey, lang, cid, base, first, last, d.chunks.get(&key).map(Arc::as_ref)) {
-                RefreshOutcome::Chunk(fresh) if !fresh.is_pending() || live => { still |= fresh.is_pending(); changed |= replace_chunk(&mut d.chunks, key, fresh); }
-                RefreshOutcome::Chunk(fresh) if near(f, c) && worker_available() => { changed |= replace_chunk(&mut d.chunks, key, fresh); push_recover(&mut recover, (fi, side, lang, base, end, last)); still = true; }
+                RefreshOutcome::Chunk(fresh) if !fresh.is_pending() || live => { still |= fresh.is_pending(); changed |= replace_chunk(d, key, fresh); }
+                RefreshOutcome::Chunk(fresh) if near(f, c) && worker_available() => { changed |= replace_chunk(d, key, fresh); push_recover(&mut recover, (fi, side, lang, base, end, last)); still = true; }
                 RefreshOutcome::Busy => (busy, still) = (true, true),
                 RefreshOutcome::Evicted if live => still = true,
                 RefreshOutcome::Evicted if near(f, c) && worker_available() => { push_recover(&mut recover, (fi, side, lang, base, end, last)); still = true; }
-                RefreshOutcome::Chunk(_) | RefreshOutcome::Evicted => { d.chunks.remove(&key); }
+                RefreshOutcome::Chunk(_) | RefreshOutcome::Evicted => { d.chunks.remove(&key); d.recent = [None, None]; }
             }
         }
         if !busy { d.last_hl_epoch = epoch; }
@@ -499,16 +516,19 @@ impl DiffSyntax {
         changed
     }
 
-    pub(crate) fn chunks_bytes(&self) -> usize {
+    #[cfg(target_arch = "wasm32")] pub(crate) fn chunks_bytes(&self) -> usize { super::split_bridge::syntax_chunks_bytes(self) }
+    #[cfg(not(target_arch = "wasm32"))] pub(crate) fn chunks_bytes(&self) -> usize { self.chunks_bytes_impl() }
+    pub(super) fn chunks_bytes_impl(&self) -> usize {
+        #[cfg(target_arch = "wasm32")] super::split_bridge::materialize_self_impl(self);
         let Ok(g) = self.0.try_borrow() else { return 0 };
         g.1.chunks.values().fold(g.1.chunks.capacity() * size_of::<((u32, Side, u32), Arc<HighlightChunk>)>(), |a, ch| a.saturating_add(ch.estimated_bytes()))
     }
-
-    pub(crate) fn source_fingerprints_bytes(&self) -> usize {
+    #[cfg(target_arch = "wasm32")] pub(crate) fn source_fingerprints_bytes(&self) -> usize { super::split_bridge::syntax_fingerprints_bytes(self) }
+    #[cfg(not(target_arch = "wasm32"))] pub(crate) fn source_fingerprints_bytes(&self) -> usize { self.source_fingerprints_bytes_impl() }
+    pub(super) fn source_fingerprints_bytes_impl(&self) -> usize {
+        #[cfg(target_arch = "wasm32")] super::split_bridge::materialize_self_impl(self);
         let Ok(g) = self.0.try_borrow() else { return 0 };
-        g.1.source_fingerprints
-            .capacity()
-            .saturating_mul(size_of::<(usize, u64, usize)>())
+        g.1.source_fingerprints.capacity().saturating_mul(size_of::<(usize, u64, usize)>())
     }
 }
 
@@ -551,8 +571,8 @@ fn fetch_chunk(
     }
 }
 
-fn replace_chunk(chunks: &mut ChunkMap<(u32, Side, u32)>, key: (u32, Side, u32), fresh: Arc<HighlightChunk>) -> bool {
-    match chunks.entry(key) {
+fn replace_chunk(d: &mut DiffSyntaxData, key: (u32, Side, u32), fresh: Arc<HighlightChunk>) -> bool {
+    match d.chunks.entry(key) {
         Entry::Occupied(mut e) => {
             let o = e.get();
             let diff = !o.same_hashes(&fresh)
@@ -560,11 +580,13 @@ fn replace_chunk(chunks: &mut ChunkMap<(u32, Side, u32)>, key: (u32, Side, u32),
                 || o.is_fallback_auto() != fresh.is_fallback_auto();
             if diff {
                 e.insert(fresh);
+                d.recent = [None, None];
             }
             diff
         }
         Entry::Vacant(v) => {
             v.insert(fresh);
+            d.recent = [None, None];
             true
         }
     }
@@ -690,10 +712,36 @@ fn build_source(file: &FileDiff, full: Option<&SharedLines>, side: Side, base: u
     Arc::from(buf)
 }
 
+fn binary_search_side(lines: &[Line], side: Side, n: u32) -> Option<&str> {
+    let (mut lo, mut hi) = (0usize, lines.len());
+    let mut found = None;
+    while lo < hi {
+        let mid = lo.midpoint(hi);
+        let Some((pos, v, line)) = lines[lo..=mid]
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(off, l)| l.number(side).map(|v| (lo + off, v, l)))
+        else {
+            lo = mid + 1;
+            continue;
+        };
+        match v.cmp(&n) {
+            Ordering::Less => lo = mid + 1,
+            Ordering::Equal => {
+                found = Some(line.text.as_str());
+                hi = pos;
+            }
+            Ordering::Greater => hi = pos,
+        }
+    }
+    found
+}
+
 fn file_side_line<'a>(file: &'a FileDiff, full: Option<&'a SharedLines>, side: Side, n: u32) -> Option<&'a str> {
     if let Some(s) = file.side_text_line(side, n) { return Some(s); }
     let (n64, h) = (u64::from(n), file.hunks.partition_point(|hk| hk.end_u64(side) <= u64::from(n)));
-    let in_hk = |hk: &'a rune_kit::diff::Hunk| hk.lines.iter().find(|l| l.number(side) == Some(n)).map(|l| l.text.as_str());
+    let in_hk = |hk: &'a rune_kit::diff::Hunk| binary_search_side(&hk.lines, side, n);
     if let Some(s) = file.hunks.get(h).filter(|hk| hk.first_u64(side) <= n64).and_then(in_hk) { return Some(s); }
     if let Some(s) = file.hunks.iter().filter(|hk| hk.first_u64(side) <= n64 && n64 < hk.end_u64(side)).find_map(in_hk) { return Some(s); }
     let (go, gn) = h.checked_sub(1).and_then(|i| file.hunks.get(i)).map_or((1, 1), |p| (p.end_u64(Side::Old) as u32, p.end_u64(Side::New) as u32));

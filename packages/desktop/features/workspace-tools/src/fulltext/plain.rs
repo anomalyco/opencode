@@ -1,5 +1,7 @@
 //! Search-text normalisers: a reply's Markdown as a line of words, and whitespace collapse.
 
+use std::borrow::Cow;
+
 /// Single-pass sink matching `collapse_ws(&out.replace("**", "").replace("__", "").replace('`', "").replace('|', " "))`.
 struct PlainSink {
     out: String,
@@ -104,16 +106,46 @@ pub(super) fn plain(md: &str) -> String {
     sink.finish()
 }
 
-pub(super) fn collapse_ws(s: &str) -> String {
-    let mut words = s.split_whitespace();
-    let Some(first) = words.next() else {
-        return String::new();
+pub(super) fn collapse_ws(s: &str) -> Cow<'_, str> {
+    let trimmed = s.trim();
+    let already_collapsed = if trimmed.is_ascii() {
+        let mut prev_space = false;
+        trimmed.bytes().all(|b| {
+            if b == b' ' {
+                let ok = !prev_space;
+                prev_space = true;
+                ok
+            } else {
+                prev_space = false;
+                // `u8::is_ascii_whitespace` omits U+000B, which `char::is_whitespace` splits on.
+                !b.is_ascii_whitespace() && b != b'\x0b'
+            }
+        })
+    } else {
+        let mut prev_space = false;
+        trimmed.chars().all(|c| {
+            if c == ' ' {
+                let ok = !prev_space;
+                prev_space = true;
+                ok
+            } else {
+                prev_space = false;
+                !c.is_whitespace()
+            }
+        })
     };
-    let mut out = String::with_capacity(s.len());
+    if already_collapsed {
+        return Cow::Borrowed(trimmed);
+    }
+    let mut words = trimmed.split_whitespace();
+    let Some(first) = words.next() else {
+        return Cow::Borrowed("");
+    };
+    let mut out = String::with_capacity(trimmed.len());
     out.push_str(first);
     for word in words {
         out.push(' ');
         out.push_str(word);
     }
-    out
+    Cow::Owned(out)
 }

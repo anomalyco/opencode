@@ -44,6 +44,23 @@ fn enqueue(task: Task) {
     q.push_back(task);
 }
 
+/// Whether any startup or forwarded jump-list task is waiting to run.
+pub(super) fn has_pending() -> bool {
+    !PENDING.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
+
+fn request_default_dir_if_needed(s: &mut App) {
+    if s.live()
+        && !s.window.is_settings()
+        && s.home_selected().is_none()
+        && s.last_used_project().is_none()
+        && s.projects.is_empty()
+        && crate::start_location::server_directory(s).is_none()
+    {
+        crate::start_location::ask(s);
+    }
+}
+
 /// Whether `s` can create a new session on its active server now without hitting a cold-start
 /// no-op (`Start::Loading` or unhydrated restore/projects).
 fn can_start_new_session(s: &App) -> bool {
@@ -59,8 +76,8 @@ fn can_start_new_session(s: &App) -> bool {
     if !home {
         return true;
     }
-    if s.project_navigation() {
-        return crate::view::home::browse::can_start(s);
+    if crate::projects::home::is_verifying(s) {
+        return false;
     }
     s.home_selected().is_some()
         || s.last_used_project().is_some()
@@ -156,6 +173,7 @@ pub(crate) fn open_args(s: &mut App, launch: LaunchArgs, tx: &mut Tx) {
                     if ready_here(win, Task::NewSession) {
                         run_new_session_here(win, tx);
                     } else {
+                        request_default_dir_if_needed(win);
                         enqueue(Task::NewSession);
                         tx.wake_after(Duration::from_millis(100));
                     }
@@ -165,6 +183,7 @@ pub(crate) fn open_args(s: &mut App, launch: LaunchArgs, tx: &mut Tx) {
             if ready_here(s, Task::NewSession) {
                 run_new_session_here(s, tx);
             } else {
+                request_default_dir_if_needed(s);
                 enqueue(Task::NewSession);
                 tx.wake_after(Duration::from_millis(100));
             }

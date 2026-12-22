@@ -126,6 +126,7 @@ impl Table {
                 }
             } else if ch == '"' && !field_has_text {
                 quoted = true;
+                field_has_text = true;
                 continue;
             } else if ch == delimiter {
                 if total_rows < ROW_LIMIT {
@@ -137,9 +138,10 @@ impl Table {
                 separated = true;
                 field_has_text = false;
                 continue;
-            } else if ch == '\r' {
-                continue;
-            } else if ch == '\n' {
+            } else if ch == '\r' || ch == '\n' {
+                if ch == '\r' {
+                    let _ = chars.next_if_eq(&'\n');
+                }
                 if separated || field_has_text {
                     finish_row(
                         text.len(),

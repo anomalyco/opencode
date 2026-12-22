@@ -3,11 +3,17 @@
 pub use opencode_feature_settings::*;
 
 mod feature;
+pub(crate) mod split;
 mod updater_fallback;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod stories;
 
 pub use feature::SettingsFeature;
+pub(crate) use split::{
+    SETTINGS_SPLIT, SettingsInvalidation, on_invalidate, open_settings_on_server,
+    render_page_lazy, reveal_of_app, reveal_setting, reveal_stamp_app, revealed_target_app,
+    split_needs_poll, sync_appearance_fields,
+};
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -17,12 +23,11 @@ use opencode_kit::servers::ServerKey;
 use opencode_servers::ServerConn;
 use opencode_servers::plugin_server::{PluginStage, PluginStatus};
 use opencode_kit::wire_error::WireError;
+use opencode_pickers::Model;
 use rune::{El, Tx};
 use session_view::palette::Pal;
-use session_view::pickers::Model;
 
 use crate::App;
-use crate::jobs::Apply;
 use crate::pickers::PickerHost as _;
 
 /// Configures the extracted settings crate with desktop's build metadata.
@@ -69,17 +74,21 @@ pub(crate) fn about_others() -> u32 {
 }
 
 /// The contributors past the 16 credited, as GitHub's contributor list's last page says.
-fn about_other_contributors(s: &App) -> u32 {
+pub(super) fn about_other_contributors(s: &App) -> u32 {
     if !crate::headless() {
         ABOUT_ASKED.call_once(|| {
             let waker = (*s.waker).clone();
-            rune::task::spawn("about-contributors", move || {
+            opencode_kit::async_task::spawn_async("about-contributors", async move {
                 let agent = net_trust::build_agent(net_trust::agent_config().build());
-                let link = agent
+                let req = agent
                     .get("https://api.github.com/repos/anomalyco/opencode/contributors?anon=1&per_page=1")
                     .header("Accept", "application/vnd.github+json")
-                    .header("X-GitHub-Api-Version", "2022-11-28")
-                    .call()
+                    .header("X-GitHub-Api-Version", "2022-11-28");
+                #[cfg(target_arch = "wasm32")]
+                let resp = req.call_async().await;
+                #[cfg(not(target_arch = "wasm32"))]
+                let resp = req.call();
+                let link = resp
                     .ok()
                     .and_then(|r| r.headers().get("link").and_then(|v| v.to_str().ok()).map(str::to_owned));
                 let writers = pages::about::WRITERS_COUNT;
@@ -105,7 +114,7 @@ fn last_page(link: &str) -> Option<u32> {
 }
 
 /// `--about-trace <file>` (proof runs): records wordmark letters on each tick while moving.
-fn trace_about_wordmark(now: f64, letters: &str) {
+pub(super) fn trace_about_wordmark(now: f64, letters: &str) {
     use std::io::Write;
     thread_local! {
         static ON: bool = crate::arg("--about-trace").is_some();
@@ -135,9 +144,8 @@ impl SettingsHost for App {
     crate::kernel::forward_app_methods! {
         fn set_settings_open(&mut self, open: bool);
         fn set_zoom_level(&mut self, level: f32);
-        fn tab_layout(&self) -> TabLayout;
-        fn set_tab_layout(&mut self, layout: TabLayout, tx: &mut Tx);
         fn sync_tab_layout(&mut self, tx: &mut Tx);
+        fn sync_draft_worktree(&mut self);
         fn set_auto_accept(&mut self, on: bool);
         fn set_project_auto_accept(&mut self, project_id: &str, value: Option<bool>);
         fn set_pinch_zoom(&mut self, on: bool, tx: &mut Tx);
@@ -184,8 +192,32 @@ impl SettingsHost for App {
         crate::start_location::server_directory(self)
     }
 
-    fn env_secrets_flag(&self, server: &ServerKey) -> Option<bool> {
-        crate::session::meta::flags::server_flag_state(self, server, "env_secrets")
+    fn mcp_apps_flag(&self, server: &ServerKey) -> Option<bool> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::session::meta::flags::server_flag_state(self, server, "mcp_apps")
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = server;
+            None
+        }
+    }
+
+    fn on_mcp_apps_changed(&mut self, server: &ServerKey, enabled: Option<bool>, tx: &mut Tx) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(on) = enabled {
+                crate::session::meta::flags::set_cached_server_flag(self, server, "mcp_apps", on);
+                if !on {
+                    crate::surfaces::mcp_apps::on_flag_disabled(self, server, tx);
+                }
+            }
+            crate::session::meta::flags::connection_replaced(self, server);
+            tx.instant();
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (server, enabled, tx);
     }
 
     fn narrow_sm(&self) -> bool {
@@ -198,6 +230,10 @@ impl SettingsHost for App {
 
     fn live_server_base(&self) -> Option<String> {
         self.live_server_ref().map(|s| s.base.clone())
+    }
+
+    fn refresh_custom_themes(&mut self) {
+        crate::appearance::custom_themes::request_rescan(self);
     }
 
     fn set_language(&mut self, id: &str) {
@@ -255,19 +291,20 @@ impl SettingsHost for App {
         crate::sounds::play(id);
     }
 
+    fn request_notification_permission(&mut self) {
+        crate::notifications::request_permission();
+    }
+
     fn developer_section(&self, p: &Pal) -> Option<El> {
-        Some(crate::glitch::settings_section(self, p))
+        split::developer_section(self, p)
     }
 
     fn about_info(&self) -> AboutInfo {
-        AboutInfo {
-            version: crate::updater::display_version(self),
-            other_contributors: about_other_contributors(self),
-        }
+        split::about_info(self)
     }
 
     fn on_wordmark_tick(&mut self, now: f64, letters: &str) {
-        trace_about_wordmark(now, letters);
+        split::on_wordmark_tick(self, now, letters);
     }
 
     fn sync_catalogs(&mut self, dir: Option<&str>) {
@@ -292,7 +329,7 @@ impl SettingsHost for App {
     }
 
     fn mcp_row_trailing(&self, p: &Pal, dir: &str, server: &McpServer) -> El {
-        crate::mcp::view::trailing(self, p, dir, server)
+        split::mcp_row_trailing(self, p, dir, server)
     }
 
     fn wake_settings_plugins(&mut self) {
@@ -313,21 +350,15 @@ impl SettingsHost for App {
     }
 
     fn plugin_page_view(&self, p: &Pal, id: &str) -> Option<(String, String, El, Option<El>)> {
-        let (title, description, body) = crate::plugin_host::settings_page(self, p, id)?;
-        let actions = crate::plugin_host::settings_page_actions(self, p, id);
-        Some((title, description, body, actions))
+        split::plugin_page_view(self, p, id)
     }
 
     fn plugin_sections_for_page(&self, p: &Pal, page_id: &str) -> Vec<El> {
-        let mut sections = crate::plugin_host::settings_pages(self, p, page_id);
-        if page_id == "general" {
-            updater_fallback::maybe_push(self, p, &mut sections);
-        }
-        sections
+        split::plugin_sections_for_page(self, p, page_id)
     }
 
     fn plugin_extensions_section(&self, p: &Pal) -> Option<El> {
-        crate::plugin_host::settings_section(self, p)
+        split::plugin_extensions_section(self, p)
     }
 
     fn plugin_search_entries(&self) -> Vec<PluginSearchItem> {
@@ -359,8 +390,10 @@ impl SettingsHost for App {
                 title: c.title.to_owned(),
                 section: c.section,
                 chord: c.chord,
+                keybind: c.keybind,
                 has_keys: c.keys.is_some(),
                 follows: c.follows,
+                slash_only: c.slash_only,
             })
             .collect()
     }
@@ -480,7 +513,7 @@ impl SettingsHost for App {
     }
 
     fn is_server_listed(&self, key: &ServerKey) -> bool {
-        crate::servers::runtime::listed().iter().any(|l| l.key == *key)
+        crate::servers::runtime::with_runtime_listed(|l, _| l.iter().any(|e| e.key == *key))
     }
 
     fn retry_server_health(&mut self, tx: &mut Tx) -> Option<u64> {
@@ -535,9 +568,16 @@ impl SettingsHost for App {
         crate::plugin_host::run_menu_item(self, key, "", tx);
     }
 
+    fn server_row_menu_items(&self, server_key: &str) -> Vec<(String, String, bool)> {
+        crate::plugin_host::commands::server_row_menu_items(self, server_key)
+    }
+
+    fn run_server_row_menu_item(&mut self, item_key: &str, server_key: &str, tx: &mut Tx) {
+        crate::plugin_host::run_menu_item(self, item_key, server_key, tx);
+    }
+
     fn plugin_server_row(&self, p: &Pal, key: &str) -> Option<El> {
-        let c = crate::plugin_host::contributed_servers(self).into_iter().find(|c| c.key == key)?;
-        crate::plugin_host::server_row(self, p, &c)
+        split::plugin_server_row(self, p, key)
     }
 
     fn on_server_shell_changed(&mut self, key: &ServerKey) {
@@ -550,40 +590,19 @@ impl SettingsHost for App {
     }
 
     fn before_settings_open(&mut self) {
-        self.clear_header_launch();
-        self.close_picker(false);
-        self.close_switcher(false);
-        self.composer.focused = false;
-        crate::shell::navigation::groups::commit_rename(self);
-    }
-
-    fn try_navigate_back_from_settings(&mut self, tx: &mut Tx) -> bool {
-        self.project_navigation() && self.navigate(false, tx)
+        before_settings_open_app(self);
     }
 
     fn restore_focus_after_settings_close(&mut self, tx: &mut Tx) {
-        if self.window.focused {
-            crate::notifications::seen_routed(self);
-        }
-        if self.has_composer() && crate::auto_focus_composer(tx) {
-            self.composer.focused = true;
-        } else {
-            tx.blur();
-        }
+        restore_focus_after_settings_close_app(self, tx);
     }
 
     fn on_toggle_settings_opened(&mut self, tx: &mut Tx) {
-        if matches!(*self.route, crate::Route::Session { .. }) {
-            tx.focus("settings", tx.focus_visible());
-        }
+        on_toggle_settings_opened_app(self, tx);
     }
 
     fn open_navigation_layout_editor(&mut self, tx: &mut Tx) {
         crate::shell::navigation::layout_editor::open(self, tx);
-    }
-
-    fn migrate_new_navigation(&mut self) {
-        crate::shell::navigation::migrate::run(self);
     }
 
     fn on_settings_changed(&mut self) {
@@ -619,21 +638,35 @@ impl SettingsHost for App {
     }
 
     fn spawn_job(&mut self, job: SettingsJob) {
-        match job {
-            SettingsJob::ActiveServer(request) => {
-                self.job(move |srv| {
-                    let reply = execute_request(srv, request);
-                    Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply
-                });
-            }
-            SettingsJob::ForServer { server, request } => {
-                crate::servers::runtime::with_server(self, &server, |s| {
-                    s.job(move |srv| {
-                        let reply = execute_request(srv, request);
-                        Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply
-                    });
-                });
-            }
-        }
+        split::spawn_job(self, job);
     }
+}
+
+pub(super) fn before_settings_open_app(s: &mut App) {
+    s.clear_header_launch();
+    s.close_picker(false);
+    s.close_switcher(false);
+    s.composer.focused = false;
+}
+
+pub(super) fn restore_focus_after_settings_close_app(s: &mut App, tx: &mut Tx) {
+    if s.window.focused {
+        crate::notifications::seen_routed(s);
+    }
+    if let Some(focus) = s.kernel.overlays.take_dismissed_focus(crate::settings::OVERLAY_ID)
+        && focus != "prompt"
+    {
+        tx.return_focus(focus, tx.focus_visible());
+    } else if s.has_composer() && crate::auto_focus_composer(tx) {
+        s.composer.focused = true;
+    } else {
+        tx.blur();
+    }
+}
+
+pub(super) fn on_toggle_settings_opened_app(s: &mut App, tx: &mut Tx) {
+    // Under assistive tech, focusing the full `settings` scroller triggers NVDA to read the entire
+    // Preferences page in one blocking utterance; land on `settings-back` instead.
+    let target = if !s.window.is_settings() && tx.assistive_technology() { "settings-back" } else { "settings" };
+    tx.focus_when_shown(target, tx.focus_visible());
 }

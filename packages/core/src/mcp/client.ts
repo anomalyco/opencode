@@ -472,6 +472,10 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     // Background work such as the standalone SSE stream reports failures only here; aborts come from close.
     client.onerror = (error) => {
       if (error.name === "AbortError") return
+      if (error.message.startsWith("Received a response for an unknown message ID:")) {
+        runFork(Effect.logDebug("unmatched MCP response", { server }))
+        return
+      }
       lastError = describe(error)
       runFork(Effect.logWarning("mcp transport error", { server, error: lastError }))
     }
@@ -537,6 +541,20 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
   // method is not mistaken for expiry. Other 400s pass through untouched.
   const session: { transport?: StreamableHTTPClientTransport; expired?: () => void; reported: boolean } = {
     reported: false,
+  }
+  // Closing a connection can still send requests, such as the legacy session's DELETE. They reuse the token last sent
+  // instead of asking for one, which could start a refresh: a refresh that shutdown cuts off loses a rotated refresh
+  // token the server has already committed.
+  const auth = { closing: false, token: undefined as string | undefined }
+  const provider = options.authProvider
+  const unauthorized = provider?.onUnauthorized?.bind(provider)
+  const authProvider: AuthProvider | undefined = provider && {
+    token: async () => (auth.closing ? auth.token : (auth.token = await provider.token())),
+    // Without onUnauthorized the transport answers a 401 with UnauthorizedError itself.
+    ...(unauthorized && {
+      onUnauthorized: (context) =>
+        auth.closing ? Promise.reject(new UnauthorizedError("the connection is closing")) : unauthorized(context),
+    }),
   }
   const failure = (error: unknown) => {
     // A tool call that relists first can fail with the list's already mapped expiry.
@@ -604,7 +622,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     const open = Effect.fnUntraced(function* (url: URL, protocol: ConfigMCP.Protocol, startup?: number) {
       session.transport = new StreamableHTTPClientTransport(url, {
         requestInit: target.config.headers ? { headers: target.config.headers } : undefined,
-        authProvider: options.authProvider,
+        authProvider,
         fetch,
       })
       return yield* initialize(session.transport, protocol, startup)
@@ -651,6 +669,9 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
         const transport = session.transport
         // Termination failures are logged below; onerror would report them a second time.
         client.onerror = undefined
+        // On disconnect the SDK detaches the transport, then calls onclose before rejecting pending requests.
+        // Their errors still need the cause, so clear it only when we initiate shutdown.
+        if (client.transport !== undefined) lastError = undefined
         if (transport?.sessionId !== undefined && !session.reported)
           yield* Effect.tryPromise({ try: () => transport.terminateSession(), catch: toError }).pipe(
             Effect.timeoutOrElse({
@@ -1105,6 +1126,12 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
         Effect.forkScoped,
       )
     }
+    // Registered last so it runs first: every request closing makes, listens included, sees it.
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        auth.closing = true
+      }),
+    )
     return connection
   }
 

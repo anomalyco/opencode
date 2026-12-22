@@ -6,16 +6,23 @@ const ui = require("@opencode/ui");
 
 const indicator = {};
 
-indicator.usage = function (env, s) {
+function usageStats(env, s, unmeasured) {
     const u = s.usage;
-    const total = u ? u.input + u.output + u.reasoning + u.cacheRead + u.cacheWrite : 0;
+    const total = u ? u.input + u.output + u.reasoning + u.cacheRead + u.cacheWrite : unmeasured ? null : 0;
     let percent = null;
+    let modelInfo = null;
     if (u && s.usageProviderId && s.usageModelId) {
-        const limit = env.Models.Get(s.usageProviderId, s.usageModelId).contextLimit;
+        modelInfo = env.Models.Get(s.usageProviderId, s.usageModelId);
+        const limit = modelInfo.contextLimit;
         if (limit != null && limit > 0) {
             percent = Math.round((total / limit) * 100);
         }
     }
+    return { total, percent, modelInfo };
+}
+
+indicator.usage = function (env, s, unmeasured) {
+    const stats = usageStats(env, s, unmeasured);
     // Spend anywhere in the family shows the cost, even on a free model; an unknown model too,
     // except OpenCode Go at zero spend (`indicator.tsx`).
     let provider = s.providerId;
@@ -31,11 +38,15 @@ indicator.usage = function (env, s) {
         } else if (model == null || model === "") {
             showCost = true;
         } else {
-            const info = env.Models.Get(provider || "", model);
+            const resolvedProvider = provider || "";
+            const info =
+                stats.modelInfo !== null && resolvedProvider === s.usageProviderId && model === s.usageModelId
+                    ? stats.modelInfo
+                    : env.Models.Get(resolvedProvider, model);
             showCost = info.modelName == null || info.paid === true;
         }
     }
-    return { total, percent, cost: s.cost, showCost };
+    return { total: stats.total, percent: stats.percent, cost: s.cost, showCost };
 };
 
 // The Context tab label's ring at `percent`: Desktop's ProgressCircle in its indicator look.
@@ -50,16 +61,18 @@ function ring(percent) {
 }
 
 function themeKey(env) {
-    return `${env.Theme.Current().id}:${env.Theme.IsDark()}`;
+    const theme = env.Theme.Current();
+    return `${theme.id}:${theme.scheme}`;
 }
 
 // The narrow header's usage menu: tokens, cost, context share, then View context usage.
-indicator.menu = function (env, view, _props) {
+indicator.menu = function (env, view, props) {
     const session = env.Sessions.Routed();
     if (session == null) {
         return null;
     }
-    const usage = indicator.usage(env, session);
+    const unmeasured = props != null && props.data != null && props.data.unmeasured === true;
+    const usage = indicator.usage(env, session, unmeasured);
     const font = { size: 13, weight: "regular", lineHeight: 16, tracking: -0.04 };
     function line(name, value) {
         return ui.row({ w: "full", h: 28, px: 12, gap: 16, align: "center", justify: "between" }, [
@@ -85,11 +98,11 @@ indicator.menu = function (env, view, _props) {
             }),
         ]);
     }
-    const rows = [line(env.I18n.T("usage.tokens"), env.I18n.Number(usage.total))];
+    const rows = [line(env.I18n.T("usage.tokens"), usage.total != null ? env.I18n.Number(usage.total) : "\u2014")];
     if (usage.showCost) {
         rows.push(line(env.I18n.T("usage.cost"), env.I18n.Number(usage.cost, { style: "currency" })));
     }
-    rows.push(line(env.I18n.T("usage.usage"), `${usage.percent ?? 0}%`));
+    rows.push(line(env.I18n.T("usage.usage"), usage.total != null ? `${usage.percent ?? 0}%` : "\u2014"));
     rows.push(ui.box({ w: "full", py: 2 }, [ui.box({ w: "full", h: 1, fill: "border-weak" })]));
     rows.push(
         ui.row(
@@ -139,9 +152,10 @@ indicator.menu = function (env, view, _props) {
 // `minW = 0` so the title shortens with an ellipsis in a narrow tab rather than overlapping
 // the close button).
 indicator.label = function (env, view, props) {
-    const session = env.Sessions.Get(props.sessionId);
-    const percent = session ? (indicator.usage(env, session).percent ?? 0) : 0;
-    return view.Memo("tab-label", `${percent}:${themeKey(env)}`, () => {
+    const session = props.sessionId ? env.Sessions.Get(props.sessionId) : null;
+    const percent = session ? (usageStats(env, session, false).percent ?? 0) : 0;
+    const localeId = env.I18n.Locale().id;
+    return view.Memo("tab-label", `${percent}:${themeKey(env)}:${localeId}`, () => {
         return ui.row({ shrink: true, minW: 0, gap: 8, align: "center" }, [
             ring(percent),
             ui.text(env.I18n.T("tab.title"), {

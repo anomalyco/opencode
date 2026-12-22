@@ -8,6 +8,7 @@ import { Command } from "@opencode/core/command"
 import { Config } from "@opencode/core/config"
 import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
+import { aiHttpClient } from "@opencode/core/effect/app-node-platform"
 import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
 import { Flag } from "@opencode/core/flag"
@@ -134,6 +135,7 @@ export const makePluginTestLayer = (
       Form.node,
       Generate.node,
       LayerNodePlatform.httpClient,
+      aiHttpClient,
       Plugin.node,
       ProviderRefresh.node,
       Agent.node,

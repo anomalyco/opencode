@@ -4,7 +4,7 @@
 //! the prefetch start (`boot::connect`). Headless runs have no `on_ready`: they read the server
 //! before the first frame, as a snapshot needs, and connect from `setup`.
 
-mod boot;
+pub(crate) mod boot;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod drive;
 #[cfg(target_os = "windows")]
@@ -36,7 +36,7 @@ pub(crate) fn pe_module_base() -> *const u8 {
 }
 pub use boot::{Accepted, FIRST_PATIENCE, First, GRACE, Ready, defer, deferred, initial_server, window_title};
 #[cfg(not(target_arch = "wasm32"))]
-pub use boot::{apply_app_icon, attach_console, head_start, instance_id, print_version_if_asked, product, unwind_check_if_asked, write_profile};
+pub use boot::{apply_app_icon, head_start, instance_id, print_version_if_asked, product, unwind_check_if_asked, write_profile};
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
@@ -183,8 +183,7 @@ impl Phase {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum EngineFetch { #[default] NotYet, Owed { since: f64 }, Asked }
 
-/// The engine's fetch starts when the window shows its content, or this long after `on_ready`
-/// when no server has answered by then.
+/// Starts the engine fetch when the window shows content, or this long after `on_ready`.
 #[cfg(not(target_arch = "wasm32"))]
 const ENGINE_FETCH_LATEST: Duration = Duration::from_secs(2);
 
@@ -204,8 +203,8 @@ pub struct Launch {
     saved_write: SavedWrite,
     #[cfg(not(target_arch = "wasm32"))]
     engine_fetch: EngineFetch,
-    /// A quiet poll for network deliveries; unlike an image completion, the inbox
-    /// often contains nothing that changes this window.
+    #[cfg(not(target_arch = "wasm32"))] scroll_wake_armed: std::cell::Cell<bool>,
+    /// Quiet poll for network deliveries; often nothing in the inbox changes this window.
     pub inbox_wake: Option<rune::Waker>,
     /// Each server's launch, many at once: every server the window has a half of (`servers::runtime`).
     phases: std::collections::HashMap<ServerId, Phase>,
@@ -225,8 +224,8 @@ pub struct Launch {
     /// The restored session's newest page, read beside the first reads, until `connect` hands it
     /// to the session's reader.
     pub early_page: Option<crate::session_pages::Early>,
-    /// The session list the first frame drew from the saved state, until the server's lands.
-    pub saved_list: Option<saved_list::SavedList>,
+    /// Each server's session list drawn from the saved state, until the server's own lands.
+    pub saved_lists: std::collections::HashMap<ServerId, saved_list::SavedList>,
     /// What the saved state says of the tab the restored page was in, held until the page's
     /// family is loaded up to its root or the route leaves it (`saved::page_tab`).
     pub page_tab: saved::page_tab::PageTab,
@@ -255,7 +254,12 @@ struct Early {
 impl Launch {
     pub fn phase(&self, server: &str) -> Option<&Phase> { self.phases.get(server) }
     pub fn set_phase(&mut self, server: &str, phase: Phase) { self.phases.insert(server.to_owned(), phase); }
-    pub fn forget(&mut self, server: &str) { self.phases.remove(server); }
+    pub fn forget(&mut self, server: &str) {
+        self.phases.remove(server);
+        self.saved_lists.remove(server);
+    }
+    /// Whether `server`'s sessions on screen are its saved ones: it hasn't listed its own yet.
+    pub(crate) fn lists_saved(&self, server: &str) -> bool { self.saved_lists.contains_key(server) }
     pub(crate) fn has_waiting(&self) -> bool { self.phases.values().any(|p| matches!(p, Phase::Waiting { .. })) }
 
     /// Order-independent hash of which servers are currently in [`Phase::Connected`]
@@ -281,16 +285,9 @@ pub(super) fn wake_for(s: &App) -> Option<rune::Waker> {
     s.launch.inbox_wake.clone().or_else(|| (*s.waker).clone())
 }
 
-/// Writes the saved first screen (session list, picker catalog, gutters) for the next launch.
-pub(crate) fn save_first_screen(s: &mut App) {
-    saved_list::save(s);
-    saved_catalog::save(s);
-    saved_gutters::save(s);
-}
-
-/// A story's window whose server didn't answer; `checking` while a Retry the person pressed is
-/// on its way (its answer never comes).
-#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+/// A story or `--scene no-server` window whose server didn't answer; `checking` while a Retry
+/// the person pressed is on its way (its answer never comes).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn story_offline(s: &mut App, checking: bool) {
     let Some(server) = window_server(s) else { return };
     let phase = if checking {
@@ -388,25 +385,26 @@ fn coalescing_waker(handle: rune::AppHandle<App>, poll: fn(&mut App, &mut Tx) ->
     })
 }
 
-/// Coalesce a burst into one quiet poll. An ordinary window wake requests a drawable even
-/// when the batch only updated a background session; a timer lets Rune skip that present.
+/// Coalesce a burst into one quiet timer poll so background updates skip a present.
 pub fn inbox_waker(handle: rune::AppHandle<App>) -> rune::Waker {
     coalescing_waker(handle, |_, tx| { tx.wake_after(Duration::ZERO); false })
 }
 
-/// What the browser engine's messages wake: a quiet poll that reads them and steps the agent's
-/// browser commands waiting on them, in the turn they arrive. Woken like any other thread, a
-/// shown window would poll only in its next frame, so each DevTools round trip of a command
-/// waited a frame (17-45 ms as measured); a frame now follows only when the pane changed. The
-/// server's announcements of an agent's commands wake it too (`rpc::express`).
+/// Wakes on browser-engine messages (and agent RPC announcements via `rpc::express`): drains them
+/// in a quiet poll so DevTools round trips skip a 17-45 ms frame wait; a frame follows only on change.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn browser_waker(handle: rune::AppHandle<App>) -> rune::Waker {
+    // Even ASCII `WakeKey` (`b"brw_scr0"`, LSB `0`) for deferred scroll-cursor settle.
+    const BROWSER_SCROLL_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x6272_775f_7363_7230);
     coalescing_waker(handle, |s, tx| {
         crate::surfaces::browser::rpc::express::poll(s);
         let changed = s.poll_browser();
         let rpc_changed = crate::surfaces::browser::rpc::poll(s, tx);
         if !changed && !rpc_changed && let Some(at) = s.workspace_panes.browser.host.scroll_cursor_wake_at() {
-            tx.wake_after(at.saturating_duration_since(Instant::now()));
+            rune::Tracked::untracked(&s.launch).scroll_wake_armed.set(true);
+            tx.wake_after_key(BROWSER_SCROLL_WAKE_KEY, at.saturating_duration_since(Instant::now()));
+        } else if rune::Tracked::untracked(&s.launch).scroll_wake_armed.replace(false) {
+            tx.cancel_wake(BROWSER_SCROLL_WAKE_KEY);
         }
         changed | rpc_changed
     })
@@ -414,7 +412,7 @@ pub fn browser_waker(handle: rune::AppHandle<App>) -> rune::Waker {
 
 /// `on_ready`, after the first frame: starts the probe, Beta tab read and first server reads once.
 pub fn ready(s: &mut App, tx: &mut Tx) -> bool {
-    s.hydrate_deferred_launch(tx);
+    s.hydrate_deferred_launch();
     crate::view::splash::on_ready(s, tx);
     if s.live() {
         s.launch.network_change = (*s.waker).clone().and_then(network::subscribe);
@@ -471,7 +469,7 @@ pub(crate) fn clear_sidecar(s: &mut App) {
     if s.launch.early.as_ref().is_some_and(|e| e.server == opencode_kit::servers::ServerKey::SIDECAR) {
         s.launch.early = None;
     }
-    s.launch.saved_list = None;
+    s.launch.saved_lists.remove(opencode_kit::servers::ServerKey::SIDECAR);
     s.launch.set_phase(opencode_kit::servers::ServerKey::SIDECAR, Phase::Unlisted);
 }
 
@@ -567,6 +565,8 @@ fn engine_fetch(s: &mut App) {
     if (waiting(s) && !late) || !input_ready { return; }
     s.launch.engine_fetch = EngineFetch::Asked;
     crate::surfaces::browser::cookie_import::sweep_left_copies();
+    #[cfg(target_os = "macos")]
+    boot::prewarm::schedule();
     if !s.use_mock_browser() && s.plugins.plugin_available(crate::surfaces::browser::PLUGIN) {
         s.workspace_panes.browser.host.fetch_in_background();
     }
@@ -621,7 +621,7 @@ fn saved_write(s: &mut App) {
     // The timer's wake may come a moment early.
     if *s.clock + 0.05 < at { return; }
     s.launch.saved_write = SavedWrite::Idle;
-    save_first_screen(s);
+    saved::save(s);
 }
 
 /// Applies any queued Desktop Beta tabs once Stage B storage reports its seed disposition,
@@ -672,7 +672,7 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
         }
     }
     let slow = first_reads_slow(s, tx);
-    // A server that took the connection after the state was read: the saved list stands in from here.
+    // A server that took the connection after the state was read: its saved list stands in from here.
     let stood_in = matches!(window_phase(s), Some(Phase::Probing { .. })) && saved_list::restore(s);
     if stood_in { tx.instant(); }
     let slow = slow || stood_in;
@@ -752,11 +752,13 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
 /// thread to normal priority before the process ends itself, so an idle one can't hold it.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn quit_last() {
+    crate::updater::mark_quit_timing_once("quit_last");
     // Clear an armed GPU startup probe marker before teardown so quitting cleanly while background
     // GPU init is still pending is not misclassified as a crash on the next launch.
     crate::appearance::disarm_gpu_probe_on_quit();
     // Run plugin `App.BeforeQuit` / `ctx.Disposing("quit")`, flush detached spawns, and clean temp dirs.
     crate::plugin_host::finish_app_quit();
+    crate::updater::mark_quit_timing_once("plugin_finish");
     // Release waiters on local server startup and stop the local daemon when the user turned
     // off "Keep running in the background" (`opencode#66499`).
     crate::servers::sidecar::shutdown_on_quit(crate::background_notice::should_stop_service_on_quit());
@@ -773,6 +775,7 @@ pub(crate) fn quit_last() {
         10
     };
     rune::exit_deadline(std::time::Duration::from_secs(deadline));
+    crate::updater::mark_quit_timing_once("storage.close.start");
     // Landed and closed: the file's lock goes before the update helper takes over (skipping a
     // full WAL truncate checkpoint on update handoff while keeping WAL frames synced and durable).
     crate::storage::close_with(if crate::updater::installs_on_quit() || crate::updater::handoff_quit() {
@@ -781,6 +784,7 @@ pub(crate) fn quit_last() {
         opencode_storage::FlushReason::Quit
     });
     rune::marks::mark("storage.flushed");
+    crate::updater::mark_quit_timing_once("storage.close");
     if !crate::updater::installs_on_quit() {
         rune::release_instance();
     }
@@ -789,4 +793,5 @@ pub(crate) fn quit_last() {
     rune::marks::mark("quit.update_handed_off");
     trace::finish(crate::windows::opened());
     write_profile();
+    crate::updater::flush_quit_timing();
 }

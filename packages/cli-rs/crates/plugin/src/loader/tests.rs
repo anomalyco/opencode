@@ -1183,7 +1183,6 @@ fn the_loader_picks_carrier_by_entry_extension_and_script_wins_without_entry() {
     };
     check("empty", &[], None);
     check("js", &[("plugin.toml", "id = \"js\"\n"), ("init.js", "")], Some(Carrier::Script));
-    // A `.ts` entry still picks the script carrier, which then refuses it as JavaScript only.
     check("ts", &[("plugin.toml", "id = \"ts\"\n"), ("init.ts", "")], Some(Carrier::Script));
     check("luau-only", &[("plugin.toml", "id = \"luau\"\n"), ("init.luau", "")], Some(Carrier::Luau));
     check("both", &[("plugin.toml", "id = \"both\"\n"), ("init.luau", ""), ("init.ts", "")], Some(Carrier::Script));

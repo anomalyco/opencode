@@ -1,6 +1,6 @@
 //! `crates/opencode-plugin-spec/docs/api.md`: the reference manual, for people and models alike.
 
-use super::model::{Contract, HALVES, Member, MemberKind, TypeDef, TypeKind, context_type};
+use super::model::{Contract, Gate, HALVES, Member, MemberKind, TypeDef, TypeKind, context_type};
 use super::sig;
 use super::{GENERATED, Out};
 
@@ -69,7 +69,7 @@ pub fn api(c: &Contract) -> String {
         o.line(&format!("| `services` | `{}` | Lazy host services map for destructuring (`const {{ Server, I18n }} = ctx.services`). |", if half == "app" { "AppServices" } else { "WindowServices" }));
         o.line(&format!("| `GetService` | `(name) => <Name>Service` | One of: {}. |", services.join(", ")));
         for k in c.contributions_for(half) {
-            o.line(&format!("| `{}` | `(spec: {}) => {}` | {} |", k.method, k.spec, k.returns(), cell(&k.doc)));
+            o.line(&format!("| `{}` | `(spec: {}) => {}` | {}{} |", k.method, k.spec, k.returns(), cell(&k.doc), gate_note(k.gate())));
         }
         for e in c.events.iter().filter(|e| e.halves.iter().any(|h| h == half)) {
             o.line(&format!("| `{}` | `Signal<{}>` | {} |", e.name, cell(&sig::ts_signal_payload(&e.payload)), cell(&e.doc)));
@@ -85,7 +85,7 @@ pub fn api(c: &Contract) -> String {
     o.line("|---|---|---|---|---|");
     for k in &c.contributions {
         let official = c.type_def(&k.spec).and_then(|t| t.official.as_deref()).unwrap_or("—");
-        o.line(&format!("| `{}` | `{}` | {} | [`{}`](#{}) | {official}{} |", k.kind, k.method, k.halves.join(", "), k.spec, Anchor(&k.spec), note(&k.since, &None)));
+        o.line(&format!("| `{}` | `{}` | {} | [`{}`](#{}) | {official}{}{} |", k.kind, k.method, k.halves.join(", "), k.spec, Anchor(&k.spec), note(&k.since, &None), gate_note(k.gate())));
     }
     o.blank();
 
@@ -96,7 +96,7 @@ pub fn api(c: &Contract) -> String {
     for s in &c.services {
         o.line(&format!("### {}", s.name));
         o.blank();
-        o.line(&format!("{} Halves: {}.{}", s.doc, s.halves.join(", "), note(&s.since, &None)));
+        o.line(&format!("{} Halves: {}.{}{}", s.doc, s.halves.join(", "), note(&s.since, &None), gate_note(s.gate())));
         o.blank();
         members(&mut o, &s.members);
     }
@@ -226,7 +226,7 @@ fn members(o: &mut Out, list: &[Member]) {
     for m in list {
         let yields = if m.yields { " Async (`Promise`)." } else { "" };
         let deprecated = note(&m.since, &m.deprecated);
-        o.line(&format!("| `.{}` | {} | {}{yields}{deprecated} |", m.name, member_type(m), cell(&m.doc)));
+        o.line(&format!("| `.{}` | {} | {}{yields}{deprecated}{} |", m.name, member_type(m), cell(&m.doc), gate_note(m.gate())));
     }
     o.blank();
 }
@@ -266,6 +266,33 @@ fn code(s: &str) -> String {
     }
     let fence = "`".repeat(max_run + 1);
     format!("{fence} {s} {fence}")
+}
+
+/// Human-readable gate badges rendered inline in `docs/api.md`.
+fn gate_note(g: Gate<'_>) -> String {
+    if g.is_empty() {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    if let Some(cap) = g.capability {
+        parts.push(format!("Requires capability: `\"{cap}\"`"));
+    }
+    match g.tier {
+        Some("bundled") => parts.push("Bundled plugins only".to_owned()),
+        Some("privileged") => parts.push("Privileged plugins only".to_owned()),
+        Some(other) => parts.push(format!("Tier: `{other}`")),
+        None => {}
+    }
+    if !g.channels.is_empty() {
+        let list: Vec<String> = g.channels.iter().map(|ch| format!("`{ch}`")).collect();
+        parts.push(format!("Channels: {}", list.join(", ")));
+    }
+    if g.platforms.len() == 1 && g.platforms[0] == "desktop" {
+        parts.push("Desktop only".to_owned());
+    } else if !g.platforms.is_empty() {
+        parts.push(format!("Platforms: {}", g.platforms.join(", ")));
+    }
+    format!(" {}.", parts.join(". "))
 }
 
 /// "Since 1.2." and "Deprecated: …" notes.

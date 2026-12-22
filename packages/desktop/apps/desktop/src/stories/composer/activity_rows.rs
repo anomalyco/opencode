@@ -2,11 +2,13 @@
 //! subagents across gateway and direct providers (`opencode/gemini-2.5-pro`,
 //! `console-acme/deepseek-v3`, `claude-agent/opus`, `openai/gpt-5`,
 //! `opencode-go/kimi-k2.5`, plus an unnamed model fallback), one waiting on a permission and one
-//! whose step failed, a clickable background script, and two background shells, the list open over
+//! whose step failed, a clickable background script, two video generations and an image generation
+//! (one video reporting its progress), and two background shells, the list open over
 //! the composer. Subagent rows resolve their downstream model-maker logo, scripts and shells drill
 //! into their detail panel in place, a corner dot marks only subagents that need you or failed, and
-//! cut titles fade into the run time (or Stop, under the pointer). O opens and closes it, C drills
-//! into or leaves the script, R replays.
+//! cut titles fade into the run time (or Stop, under the pointer). The Media variant runs the media
+//! jobs alone and Videos the two videos alone, so the capsule names them. O opens and closes it, C
+//! drills into or leaves the script, R replays.
 
 use opencode_kit::model::{Assistant, Message, ModelRef, Pending, Retry, SessionInfo, Transcript};
 use rune::{Play, Tx};
@@ -14,7 +16,7 @@ use rune::{Play, Tx};
 use crate::App;
 use crate::stories::{Trigger, replay, sid};
 
-const VARIANTS: &[(&str, usize)] = &[("List", 0), ("Script", 1)];
+const VARIANTS: &[(&str, usize)] = &[("List", 0), ("Script", 1), ("Media", 2), ("Videos", 3)];
 
 pub const KEYS: &[Trigger] = &[
     replay(open),
@@ -51,6 +53,28 @@ const check = await tools.shell({
 });
 return await llm(`Summarize diagnostics:\\n${check.output}`);";
 
+/// A running image or video generation: its job kind, output path, model (image jobs carry one),
+/// the share done when it reports one, and how long ago it started.
+struct Media {
+    kind: &'static str,
+    path: &'static str,
+    model: &'static str,
+    progress: Option<f64>,
+    ago: i64,
+}
+
+const MEDIA: &[Media] = &[
+    Media { kind: "video", path: "/work/renders/launch-teaser.mp4", model: "", progress: Some(0.4), ago: 184_000 },
+    Media {
+        kind: "video",
+        path: "/work/renders/launch-teaser-b-roll-wide-angle-second-take-with-captions.mp4",
+        model: "",
+        progress: None,
+        ago: 61_000,
+    },
+    Media { kind: "image", path: "/work/renders/poster", model: "opencode/gpt-image-2", progress: None, ago: 8_000 },
+];
+
 const SHELLS: &[(&str, i64)] = &[
     ("cargo build --release --workspace --all-features --locked --target aarch64-apple-darwin", 637_000),
     ("bun run typecheck && bun run lint --max-warnings 0 --cache", 65_000),
@@ -79,67 +103,88 @@ fn open(s: &mut App, play: &mut Play<App>) {
     let parent = sid(s);
     let now = *s.now_ms;
     let from = s.session(&parent).cloned().unwrap_or_default();
-    s.sessions.retain(|i| !i.id.starts_with("ses_story_rows_"));
-    for (k, (agent, provider, model, variant, title, ago)) in TASKS.iter().enumerate() {
-        s.sessions.push(SessionInfo {
-            id: child(k).into(),
-            parent: opencode_kit::model::intern_parent(&parent),
-            project: from.project.clone(),
-            directory: from.directory.share(),
-            title: (*title).into(),
-            agent: opencode_kit::model::intern_agent_opt(agent),
-            model: opencode_kit::model::intern_model_opt(ModelRef {
-                provider: (*provider).into(),
-                id: (*model).into(),
-                variant: (*variant).into(),
-            }),
-            created: now - ago,
-            updated: now,
+    let variant = *s.fixture_run.variant;
+    // The Media and Videos variants run media jobs alone.
+    if variant < 2 {
+        s.sessions.retain(|i| !i.id.starts_with("ses_story_rows_"));
+        for (k, (agent, provider, model, variant, title, ago)) in TASKS.iter().enumerate() {
+            s.sessions.push(SessionInfo {
+                id: child(k).into(),
+                parent: opencode_kit::model::intern_parent(&parent),
+                project: from.project.clone(),
+                directory: from.directory.share(),
+                title: (*title).into(),
+                agent: opencode_kit::model::intern_agent_opt(agent),
+                model: opencode_kit::model::intern_model_opt(ModelRef {
+                    provider: (*provider).into(),
+                    id: (*model).into(),
+                    variant: (*variant).into(),
+                }),
+                created: now - ago,
+                updated: now,
+                ..Default::default()
+            });
+            s.running.insert(child(k));
+        }
+        s.pending.retain(|p| p.session() != child(WAITING));
+        s.pending.push(Pending::Permission {
+            id: "perm_story_rows".into(),
+            session: child(WAITING),
+            action: "bash".into(),
+            resources: vec!["cargo bench -p scanner".into()],
+            message: "Allow running cargo bench -p scanner?".into(),
+            input: None,
+            can_save: true,
+            automation: None,
+            required: true,
+        });
+        let mut failed = Assistant {
+            id: "msg_story_rows_failed".into(),
+            created: now - 20_000,
             ..Default::default()
+        };
+        failed.set_error(Some("Provider overloaded".into()));
+        failed.set_retry(Some(Retry { attempt: 2, at: now + 8_000, message: "Provider overloaded".into() }));
+        s.transcripts.insert(child(FAILED), Transcript::new(child(FAILED), vec![Message::Assistant(failed)]));
+        let info = serde_json::json!({
+            "id": SCRIPT_ID,
+            "kind": "codemode",
+            "status": "running",
+            "sessionID": parent,
+            "time": { "started": now - 655_000 },
         });
-        s.running.insert(child(k));
+        crate::subagents::jobs::event(s, "experimental.job.updated", &serde_json::json!({ "info": info }));
+        super::capsule::name_script(s, &parent, SCRIPT_ID, SCRIPT_CODE);
+        for (k, (command, ago)) in SHELLS.iter().enumerate() {
+            s.kernel.slots.get_mut(&crate::subagents::SHELLS).push_running(opencode_feature_subagents::Shell {
+                id: format!("sh_story_rows_{k}"),
+                session: parent.clone(),
+                call: String::new(),
+                command: (*command).into(),
+                started: now - ago,
+                directory: from.directory.clone(),
+            });
+        }
     }
-    s.pending.retain(|p| p.session() != child(WAITING));
-    s.pending.push(Pending::Permission {
-        id: "perm_story_rows".into(),
-        session: child(WAITING),
-        action: "bash".into(),
-        resources: vec!["cargo bench -p scanner".into()],
-        message: "Allow running cargo bench -p scanner?".into(),
-        input: Vec::new(),
-        can_save: true,
-        required: true,
-    });
-    let mut failed = Assistant {
-        id: "msg_story_rows_failed".into(),
-        created: now - 20_000,
-        ..Default::default()
-    };
-    failed.set_error(Some("Provider overloaded".into()));
-    failed.set_retry(Some(Retry { attempt: 2, at: now + 8_000, message: "Provider overloaded".into() }));
-    s.transcripts.insert(child(FAILED), Transcript::new(child(FAILED), vec![Message::Assistant(failed)]));
-    let info = serde_json::json!({
-        "id": SCRIPT_ID,
-        "kind": "codemode",
-        "status": "running",
-        "sessionID": parent,
-        "time": { "started": now - 655_000 },
-    });
-    crate::subagents::jobs::event(s, "experimental.job.updated", &serde_json::json!({ "info": info }));
-    super::capsule::name_script(s, &parent, SCRIPT_ID, SCRIPT_CODE);
-    for (k, (command, ago)) in SHELLS.iter().enumerate() {
-        s.kernel.slots.get_mut(&crate::subagents::SHELLS).push_running(opencode_feature_subagents::Shell {
-            id: format!("sh_story_rows_{k}"),
-            session: parent.clone(),
-            call: String::new(),
-            command: (*command).into(),
-            started: now - ago,
-            directory: from.directory.clone(),
+    // The Videos variant runs video generations alone, so the capsule names them.
+    for (k, m) in MEDIA.iter().enumerate().filter(|(_, m)| variant != 3 || m.kind == "video") {
+        let mut info = serde_json::json!({
+            "id": format!("{}_story_rows_{k}", m.kind),
+            "kind": m.kind,
+            "status": "running",
+            "sessionID": parent,
+            "time": { "started": now - m.ago },
+            "path": m.path,
+            "model": m.model,
         });
+        if let Some(done) = m.progress {
+            info["progress"] = serde_json::json!({ "progress": done });
+        }
+        crate::subagents::jobs::event(s, "experimental.job.updated", &serde_json::json!({ "info": info }));
     }
     crate::subagents::shells::set_open(s, false);
     crate::subagents::shells::set_open(s, true);
-    if *s.fixture_run.variant == 1 {
+    if variant == 1 {
         toggle_script(s, play);
     }
 }

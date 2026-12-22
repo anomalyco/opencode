@@ -48,6 +48,28 @@ pub trait NotificationsHost: opencode_kernel::AppEnv {
         let _ = window_id;
         false
     }
+    /// Best live main window id to handle or open a notification for `session_id` on `server`,
+    /// using `fallback_root` when `session_id` is a child session whose parent is not yet loaded.
+    fn preferred_window_for_session(
+        &self,
+        server: &ServerKey,
+        session_id: &str,
+        fallback_root: Option<&str>,
+        posting_window: Option<&str>,
+    ) -> Option<String> {
+        let _ = (server, session_id, fallback_root, posting_window);
+        None
+    }
+    /// Whether this window currently routes or holds an open tab for `(server, session_id)`.
+    fn shows_session_on(&self, server: &ServerKey, session_id: &str) -> bool {
+        let _ = (server, session_id);
+        false
+    }
+    /// Schedules an immediate notification poll on `window_id`; returns `true` if it is alive.
+    fn wake_window_for_notifications(&self, window_id: &str) -> bool {
+        let _ = window_id;
+        false
+    }
 
     /// Server key the window is currently checked out on.
     fn active_server_key(&self) -> ServerKey {
@@ -111,14 +133,32 @@ pub trait NotificationsHost: opencode_kernel::AppEnv {
         self.is_tab_open(root_session_id)
     }
 
+    /// Whether `server` is a known, non-signed-out server whose live state may be queried or acted on.
+    fn is_known_live_server(&self, server: &ServerKey) -> bool {
+        *server == self.active_server_key()
+    }
     /// Whether pending request `request_id` is currently loaded in this window.
     fn has_pending_request(&self, request_id: &str) -> bool {
         let _ = request_id;
         false
     }
+    /// Whether pending request `request_id` is currently loaded on `server`.
+    fn has_pending_request_on(&self, server: &ServerKey, request_id: &str) -> bool {
+        *server == self.active_server_key() && self.has_pending_request(request_id)
+    }
+    /// Whether this window tracks `session_id` (or its root session) on `server`.
+    fn has_tab_for_session_on(&self, server: &ServerKey, session_id: &str) -> bool {
+        *server == self.active_server_key() && self.has_tab_for_root(self.root_session_id(session_id))
+    }
     /// Triggers a read of pending permission/form requests for `session_id`.
     fn read_requests(&mut self, session_id: &str) {
         let _ = session_id;
+    }
+    /// Triggers a read of pending permission/form requests for `session_id` on `server`.
+    fn read_requests_on(&mut self, server: &ServerKey, session_id: &str) {
+        if *server == self.active_server_key() {
+            self.read_requests(session_id);
+        }
     }
 
     /// Brings the posting window forward and focuses it after a click on the notification itself.
@@ -138,6 +178,12 @@ pub trait NotificationsHost: opencode_kernel::AppEnv {
     /// Submits an inline permission decision or question/form reply triggered from a toast button.
     fn reply_permission_or_question(&mut self, request_id: &str, reply: NotificationReply<'_>) {
         let _ = (request_id, reply);
+    }
+    /// Submits an inline permission decision or question/form reply for `request_id` on `server`.
+    fn reply_permission_or_question_on(&mut self, server: &ServerKey, request_id: &str, reply: NotificationReply<'_>) {
+        if *server == self.active_server_key() {
+            self.reply_permission_or_question(request_id, reply);
+        }
     }
     /// Marks `session_id` as read locally (optional host hook for callers coordinating read state).
     fn mark_read(&mut self, session_id: &str) {

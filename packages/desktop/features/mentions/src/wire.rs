@@ -32,6 +32,16 @@ pub fn context_input(directory: &str, path: &str, start: u32, end: u32) -> FileI
     }
 }
 
+/// A whole file sent as context without a line range (`file://<path>`).
+pub fn whole_file_input(directory: &str, path: &str) -> FileInput {
+    FileInput {
+        uri: format!("file://{}", encode_path(&absolute(directory, path))),
+        name: filename(path).to_owned(),
+        mime: Some("text/plain".into()),
+        ..Default::default()
+    }
+}
+
 /// What a prompt sends for its pills.
 #[derive(Debug, Default, PartialEq)]
 pub struct Wire {
@@ -49,6 +59,8 @@ pub struct Wire {
     pub marks: Vec<UserMention>,
 }
 
+pub(super) type PillIter<'a> = dyn Iterator<Item = (Range<usize>, &'a str)> + 'a;
+
 /// `text`'s trimmed span as byte offsets, and the pills inside it (empty ones and ones spanning
 /// an edge dropped).
 pub fn inside_trimmed<'a, S>(text: &str, pills: &'a [(Range<usize>, S)]) -> (usize, usize, impl Iterator<Item = &'a (Range<usize>, S)>) {
@@ -62,7 +74,8 @@ pub fn inside_trimmed<'a, S>(text: &str, pills: &'a [(Range<usize>, S)]) -> (usi
 /// resolve against `directory`.
 #[inline]
 pub fn wire<S: AsRef<str>>(text: &str, pills: &[(Range<usize>, S)], directory: &str, skill_name: impl Fn(&str) -> String) -> Wire {
-    wire_with(text, pills, directory, skill_name, |_| false)
+    let (lead, end, inside) = inside_trimmed(text, pills);
+    wire_resolved_inner(text, lead..end, &mut inside.map(|(r, s)| (r.clone(), s.as_ref())), directory, &skill_name, &|_: &str| None)
 }
 
 /// Like [`wire`], resolving `attachment:<key>` pills whose mime is `image/*` via `is_image`.
@@ -74,36 +87,33 @@ pub fn wire_with<S: AsRef<str>>(
     skill_name: impl Fn(&str) -> String,
     is_image: impl Fn(&str) -> bool,
 ) -> Wire {
-    wire_resolved(text, pills, directory, skill_name, |id| is_image(id).then_some(MentionKind::Image))
-}
-
-#[inline]
-fn wire_resolved<S: AsRef<str>>(
-    text: &str,
-    pills: &[(Range<usize>, S)],
-    directory: &str,
-    skill_name: impl Fn(&str) -> String,
-    resolve_attachment: impl Fn(&str) -> Option<MentionKind>,
-) -> Wire {
     let (lead, end, inside) = inside_trimmed(text, pills);
-    let mut flat: Vec<(usize, &Range<usize>, &str)> = inside.enumerate().map(|(i, (r, s))| (i, r, s.as_ref())).collect();
-    wire_resolved_inner(text, lead..end, &mut flat, directory, &skill_name, &resolve_attachment)
+    wire_resolved_inner(
+        text,
+        lead..end,
+        &mut inside.map(|(r, s)| (r.clone(), s.as_ref())),
+        directory,
+        &skill_name,
+        &|id: &str| is_image(id).then_some(MentionKind::Image),
+    )
 }
 
+#[inline(never)]
 fn wire_resolved_inner(
     text: &str,
     span: Range<usize>,
-    pills: &mut [(usize, &Range<usize>, &str)],
+    pills: &mut PillIter<'_>,
     directory: &str,
     skill_name: &dyn Fn(&str) -> String,
     resolve_attachment: &dyn Fn(&str) -> Option<MentionKind>,
 ) -> Wire {
+    let mut flat: Vec<(usize, Range<usize>, &str)> = pills.enumerate().map(|(i, (r, id))| (i, r, id)).collect();
     let trimmed = text.trim();
-    pills.sort_unstable_by_key(|&(idx, r, _)| (r.start, idx));
+    flat.sort_unstable_by_key(|(idx, r, _)| (r.start, *idx));
     let mut out = Wire { display: trimmed.to_owned(), ..Default::default() };
     let utf16 = |s: &str| s.encode_utf16().count();
     let mut at = span.start;
-    for &(_, range, id) in &*pills {
+    for (_, range, id) in flat {
         if range.start < at {
             continue;
         }
@@ -158,7 +168,7 @@ fn wire_resolved_inner(
             // as plain text in `text` (`packages/app/src/composer/request.ts:126-154`); log any
             // unrecognized pill kind here so a malformed/unprefixed pill never vanishes silently.
             other => {
-                eprintln!("opencode-mentions: unrecognized mention pill kind {other:?} (id={id:?}, text={shown:?}); sent as plain text");
+                opencode_kernel::diag_eprintln!("opencode-mentions: unrecognized mention pill kind {other:?} (id={id:?}, text={shown:?}); sent as plain text");
             }
         }
         at = range.end;
@@ -173,18 +183,24 @@ pub fn mention_wire(host: &dyn crate::MentionsHost) -> Wire {
     let pills: Vec<_> = composer.pills().collect();
     let directory = host.active_directory();
     let server = host.server_key();
-    let skills = host.mentions().skills(&server);
+    let skills = if host.is_live() {
+        host.mentions().skills_for_matching(&server, &directory, |a, b| host.same_peer_key(a, b))
+    } else {
+        host.mentions().fixture_skills(&server)
+    };
     let attached = if pills.iter().any(|(_, pid)| pid.starts_with("attachment:")) {
         host.mention_attachments()
     } else {
         Vec::new()
     };
-    wire_resolved(
+    let (lead, end, inside) = inside_trimmed(&composer.text, &pills);
+    wire_resolved_inner(
         &composer.text,
-        &pills,
+        lead..end,
+        &mut inside.map(|(r, s)| (r.clone(), *s)),
         &directory,
-        |id| skills.iter().find(|s| s.id == id).map_or_else(|| id.to_owned(), |s| s.name.clone()),
-        |att_id| attached.iter().find(|a| a.id == att_id).and_then(|a| super::badge::attached_kind(&a.mime)),
+        &|id: &str| skills.iter().find(|s| s.id == id).map_or_else(|| id.to_owned(), |s| s.name.clone()),
+        &|att_id: &str| attached.iter().find(|a| a.id == att_id).and_then(|a| super::badge::attached_kind(&a.mime)),
     )
 }
 

@@ -6,6 +6,8 @@
 //! statuses so callers can quietly fall back without raising an error toast, while preserving
 //! typed [`WireError`]s for auth, captive portals, and transport failures.
 
+use serde_json::Value;
+
 use super::{Server, encode_component};
 use crate::model::{self, JobInfo, JobListQuery};
 use crate::wire_error::{WireError, WireKind};
@@ -47,26 +49,46 @@ pub fn is_job_endpoint_unsupported(err: &WireError) -> bool {
 
 impl Server {
     /// `GET /api/experimental/job` (`experimental.job.list`).
-    pub fn list_jobs(&self, query: &JobListQuery) -> Result<JobEndpoint<Vec<JobInfo>>, WireError> {
+    pub async fn list_jobs(&self, query: &JobListQuery) -> Result<JobEndpoint<Vec<JobInfo>>, WireError> {
         let path = job_list_path(query);
-        match self.get(&path) {
-            Ok(v) => Ok(JobEndpoint::Supported(model::parse_jobs(&v))),
-            Err(e) if is_job_endpoint_unsupported(&e) => Ok(JobEndpoint::Unsupported),
-            Err(e) => Err(e),
-        }
+        let res = self.get(&path).await;
+        drop(path);
+        finish_list_jobs(res)
     }
 
     /// `POST /api/experimental/job/:id/cancel` (`experimental.job.cancel`, 204 No Content).
-    pub fn cancel_job(&self, id: &str) -> Result<JobEndpoint<()>, WireError> {
-        let path = format!("/api/experimental/job/{}/cancel", encode_component(id));
-        match self.write("POST", &path, None) {
-            Ok(_) => Ok(JobEndpoint::Supported(())),
-            Err(e) if is_job_endpoint_unsupported(&e) => Ok(JobEndpoint::Unsupported),
-            Err(e) => Err(e),
-        }
+    pub async fn cancel_job(&self, id: &str) -> Result<JobEndpoint<()>, WireError> {
+        let path = job_cancel_path(id);
+        let res = self.write("POST", &path, None).await;
+        drop(path);
+        finish_cancel_job(res)
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn job_cancel_path(id: &str) -> String {
+    format!("/api/experimental/job/{}/cancel", encode_component(id))
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_list_jobs(res: Result<Value, WireError>) -> Result<JobEndpoint<Vec<JobInfo>>, WireError> {
+    match res {
+        Ok(v) => Ok(JobEndpoint::Supported(model::parse_jobs(&v))),
+        Err(e) if is_job_endpoint_unsupported(&e) => Ok(JobEndpoint::Unsupported),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_cancel_job(res: Result<Value, WireError>) -> Result<JobEndpoint<()>, WireError> {
+    match res {
+        Ok(_) => Ok(JobEndpoint::Supported(())),
+        Err(e) if is_job_endpoint_unsupported(&e) => Ok(JobEndpoint::Unsupported),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn job_list_path(query: &JobListQuery) -> String {
     let mut params = Vec::new();
     if let Some(session_id) = &query.session_id {

@@ -11,6 +11,7 @@
 use rune::{El, Icon, Tx, col, el, icon, row};
 use rune_kit::diff::Side;
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_u64_key;
 
 /// Lines a selection or comment covers (Pierre's `SelectedLineRange`): from `start` to `end`,
 /// either way round; in a diff, the side each end is on (`end_side` only when it differs).
@@ -107,6 +108,10 @@ pub trait LineNotes<S> {
     fn saved_comments_version(&self, s: &S, path: &str) -> u64 { self.version(s, path) }
     /// What shows under line `line` on `side`: each annotation's content, in order.
     fn annotations(&self, s: &S, p: &Pal, path: &str, side: Side, line: u32) -> Vec<El>;
+    /// Whether line `line` on `side` has any annotation, letting callers skip building [`El`] trees.
+    fn has_annotations(&self, s: &S, p: &Pal, path: &str, side: Side, line: u32) -> bool {
+        !self.annotations(s, p, path, side, line).is_empty()
+    }
     /// The view's selection changed under a gesture, or the gesture ended.
     fn handoff(&self, s: &mut S, path: &str, h: Handoff, tx: &mut Tx);
     /// The gutter's `+` on line `line` (`draft.opened`).
@@ -131,6 +136,7 @@ pub trait LineNotes<S> {
 }
 
 /// Read both ends from the same selection snapshot. A range crossing files can't be a file comment.
+#[inline]
 pub fn observe<S: 'static>(
     rows: El,
     viewer: String,
@@ -138,20 +144,25 @@ pub fn observe<S: 'static>(
     file: impl for<'a> Fn(&'a S, usize) -> Option<&'a str> + 'static,
 ) -> El {
     rows.on_selection_change(move |s: &mut S, change, tx| {
-        let selected = change.selection().filter(|_| !change.dragging()).and_then(|sel| {
-            let mut texts = sel.texts().iter().filter(|t| t.is_selected());
-            let first = texts.next()?;
-            let last = texts.next_back().unwrap_or(first);
-            let (f, side, start) = decode(first.key()?)?;
-            let (end_file, end_side, end) = decode(last.key()?)?;
-            if f != end_file {
-                return None;
-            }
-            let path = file(s, f)?.to_owned();
-            Some((path, LineRange { start, end, side, end_side: end_side.filter(|_| side != end_side) }, sel.backward()))
+        let selected = decode_selection(change).and_then(|(f, range, backward)| {
+            file(s, f).map(|path| (path.to_owned(), range, backward))
         });
         notes.text_selection(s, &viewer, change.dragging(), selected.as_ref().map(|(p, r, b)| (p.as_str(), *r, *b)), tx);
     })
+}
+
+#[inline(never)]
+fn decode_selection(change: &rune::SelectionChange) -> Option<(usize, LineRange, bool)> {
+    let sel = change.selection().filter(|_| !change.dragging())?;
+    let mut texts = sel.texts().iter().filter(|t| t.is_selected());
+    let first = texts.next()?;
+    let last = texts.next_back().unwrap_or(first);
+    let (f, side, start) = decode(first.key()?)?;
+    let (end_file, end_side, end) = decode(last.key()?)?;
+    if f != end_file {
+        return None;
+    }
+    Some((f, LineRange { start, end, side, end_side: end_side.filter(|_| side != end_side) }, sel.backward()))
 }
 
 pub fn text_key(file: usize, side: Option<Side>, line: u32) -> String {
@@ -199,7 +210,7 @@ pub fn annotation_slots(items: Vec<El>) -> El {
         .key("slots")
         .grow(1.0)
         .min_w(0.0)
-        .children(items.into_iter().enumerate().map(|(i, item)| col().key(format!("slot-{i}")).w_full().padding(12.0).child(item)))
+        .children(items.into_iter().enumerate().map(|(i, item)| with_u64_key("slot-", i as u64, |k| col().key(k)).w_full().padding(12.0).child(item)))
 }
 
 /// `comment-hover.ts`'s drawn plus.

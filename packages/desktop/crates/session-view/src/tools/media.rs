@@ -18,9 +18,9 @@ pub(super) use wire::{cache_bytes, rest_trim};
 use std::collections::HashMap;
 
 use opencode_kit::model::{JobInfo, JobProgress, Message, Part, ToolPart, ToolPayload, ToolStatus};
-use rune::{El, Tx, col, el, row, text};
+use rune::{El, col, el, row, text};
 
-use super::{Call, Ctx, Display, Press, Trigger, body, busy, still, trigger};
+use super::{Call, Ctx, Trigger, body, busy};
 use crate::TimelineHost;
 use crate::focus::FocusExt as _;
 use crate::media::knobs::{Config as MediaConfig, Dedupe};
@@ -79,9 +79,90 @@ pub fn own_media(name: &str, status: &ToolStatus, payload: &ToolPayload) -> bool
     !wire::media_meta(kind, payload).saved_paths.is_empty()
 }
 
+struct ToolGalleryArgs<'a> {
+    session: &'a str,
+    gallery_key: &'a str,
+    paths: &'a [String],
+    folders: &'a HashMap<String, String>,
+    cfg: &'a MediaConfig,
+    width: f32,
+    call_id: &'a str,
+}
+
+mod ops {
+    use opencode_kit::model::{JobInfo, Transcript};
+    use rune::{El, Tx};
+    use rune_knobs::Knobs;
+
+    use super::super::lists::{generic, loaded_item};
+    use super::super::{Call, Ctx, Display, Press, Trigger, still, trigger};
+    use super::ToolGalleryArgs;
+    use crate::TimelineHost;
+    use crate::palette::Pal;
+
+    pub(super) trait MediaToolOps: 'static {
+        fn running_job(&self, job_id: &str) -> Option<JobInfo>;
+        fn transcript_media(&self) -> bool;
+        fn knobs(&self) -> &Knobs;
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
+        fn generic(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) -> El;
+        fn display_of(&self, cx: Ctx<'_>, c: &Call<'_>, opens: bool) -> Display;
+        fn trigger_still(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>, d: Display, t: Trigger) -> El;
+        fn genui_width(&self) -> f32;
+        fn wire_open_link(&self, btn: El, target: String) -> El;
+        fn render_gallery(&self, p: &Pal, a: ToolGalleryArgs<'_>) -> Option<El>;
+        fn loaded_item(&self, p: &Pal, label: &str, values: &[(String, bool)]) -> El;
+    }
+
+    const _: Option<&dyn MediaToolOps> = None;
+
+    impl<S: TimelineHost> MediaToolOps for S {
+        fn running_job(&self, job_id: &str) -> Option<JobInfo> {
+            <S as TimelineHost>::running_job(self, job_id)
+        }
+
+        fn transcript_media(&self) -> bool {
+            <S as TimelineHost>::transcript_media(self)
+        }
+
+        fn knobs(&self) -> &Knobs {
+            <S as TimelineHost>::knobs(self)
+        }
+
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) {
+            let _ = <S as TimelineHost>::with_transcript(self, session, f);
+        }
+
+        fn generic(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) -> El { generic(self, p, cx, c) }
+        fn display_of(&self, cx: Ctx<'_>, c: &Call<'_>, opens: bool) -> Display { Display::of(self, cx, c, opens) }
+        fn trigger_still(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>, d: Display, t: Trigger) -> El {
+            still(trigger(self, p, cx, c, d, t, Press::None, None))
+        }
+        fn genui_width(&self) -> f32 { crate::genui::width(self) }
+        fn wire_open_link(&self, btn: El, target: String) -> El {
+            btn.on_press(move |s: &mut S, tx: &mut Tx| s.open_link(&target, tx))
+        }
+        fn render_gallery(&self, p: &Pal, a: ToolGalleryArgs<'_>) -> Option<El> {
+            crate::media::gallery::render_gallery(
+                self, p, a.session, a.gallery_key, a.gallery_key, a.paths, &[], a.folders, a.cfg,
+                a.width, false, crate::media::turn::Origin::Tool(a.call_id),
+            )
+        }
+        fn loaded_item(&self, p: &Pal, label: &str, values: &[(String, bool)]) -> El {
+            loaded_item(self, p, label, values, None)
+        }
+    }
+}
+
 /// Stamp of the background job a completed media call follows, so its row rebuilds as job
 /// progress arrives and again when the job leaves the running set.
+#[inline]
 pub fn job_stamp<S: TimelineHost>(s: &S, name: &str, payload: &ToolPayload) -> Option<u64> {
+    job_stamp_inner(s, name, payload)
+}
+
+#[inline(never)]
+fn job_stamp_inner(s: &dyn ops::MediaToolOps, name: &str, payload: &ToolPayload) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let kind = media_tool(name)?;
     let meta = wire::media_meta(kind, payload);
@@ -102,8 +183,8 @@ pub fn job_stamp<S: TimelineHost>(s: &S, name: &str, payload: &ToolPayload) -> O
     Some(h.finish())
 }
 
-fn live_job<S: TimelineHost>(s: &S, kind: MediaTag, c: &Call) -> Option<JobInfo> {
-    let meta = wire::media_meta(kind, c.payload);
+#[inline(never)]
+fn live_job(s: &dyn ops::MediaToolOps, meta: &wire::MediaMeta) -> Option<JobInfo> {
     let id = meta.job_id.as_deref()?;
     s.running_job(id).filter(JobInfo::is_running)
 }
@@ -111,17 +192,27 @@ fn live_job<S: TimelineHost>(s: &S, kind: MediaTag, c: &Call) -> Option<JobInfo>
 /// Whether media call `c` currently displays a body below its trigger row (live monochrome
 /// progress card while running or tracking an active background job, or unified gallery handoff
 /// once completed).
+#[inline]
 pub fn shows_body<S: TimelineHost>(s: &S, cx: Ctx, c: &Call) -> bool {
+    shows_body_inner(s, cx, c)
+}
+
+#[inline(never)]
+fn shows_body_inner(s: &dyn ops::MediaToolOps, cx: Ctx, c: &Call) -> bool {
     let Some(kind) = media_tool(c.name) else {
         return false;
     };
-    if busy(c.status, cx.live) || live_job(s, kind, c).is_some() {
+    if busy(c.status, cx.live) {
+        return true;
+    }
+    let meta = wire::media_meta(kind, c.payload);
+    if live_job(s, &meta).is_some() {
         return true;
     }
     if *c.status != ToolStatus::Completed {
         return false;
     }
-    !filtered_paths(s, &cx, c, kind).is_empty()
+    !filtered_paths(s, &cx, c, &meta).is_empty()
 }
 
 struct Render {
@@ -137,12 +228,6 @@ struct Render {
     refine_step: Option<u64>,
     refine_total: Option<u64>,
     previews: Vec<String>,
-}
-
-fn input_duration(payload: &ToolPayload) -> Option<f64> {
-    payload.input()["duration"]
-        .as_f64()
-        .filter(|v| v.is_finite() && *v > 0.0)
 }
 
 fn render_from_job(job: &JobProgress, duration_s: Option<f64>) -> Render {
@@ -178,7 +263,7 @@ fn render_from_job(job: &JobProgress, duration_s: Option<f64>) -> Render {
     }
 }
 
-fn render_from_meta(meta: &wire::RenderMeta, payload: &ToolPayload) -> Render {
+fn render_from_meta(meta: &wire::RenderMeta, input_duration: Option<f64>) -> Render {
     Render {
         progress: meta.progress,
         message: meta.message.as_deref().map(str::to_owned),
@@ -186,7 +271,7 @@ fn render_from_meta(meta: &wire::RenderMeta, payload: &ToolPayload) -> Render {
         window: meta.window,
         total_windows: meta.total_windows,
         rendered_s: meta.rendered_s,
-        duration_s: meta.duration_s.or_else(|| input_duration(payload)),
+        duration_s: meta.duration_s.or(input_duration),
         eta_s: meta.eta_s,
         phase: meta.phase.as_deref().map(str::to_owned),
         refine_step: meta.refine_step,
@@ -199,37 +284,10 @@ fn whole_s(v: f64) -> u64 {
     v.round().max(0.0) as u64
 }
 
-fn prompt_of(c: &Call) -> Option<String> {
-    let input = c.payload.input();
-    let line = input["prompt"]
-        .as_str()
-        .or_else(|| input["input"].as_str())
-        .or_else(|| input["script"].as_str())?
-        .lines()
-        .next()?
-        .trim();
-    let mut cut = line
-        .char_indices()
-        .nth(100)
-        .map_or(line, |(at, _)| &line[..at]);
-    if cut.len() < line.len() {
-        cut = cut.trim_end();
-    }
-    (!cut.is_empty()).then(|| {
-        format!(
-            "{cut}{}",
-            if cut.len() < line.len() {
-                "\u{2026}"
-            } else {
-                ""
-            }
-        )
-    })
-}
-
 #[inline(never)]
-fn turn_prose_media_in(t: &opencode_kit::model::Transcript, call_id: &str) -> Option<Vec<String>> {
-    let idx = t.messages.iter().position(|m| match m {
+pub(crate) fn call_index(t: &opencode_kit::model::Transcript, call_id: &str) -> Option<usize> {
+    // Scan from the newest message first (matching `super::console::with_call`).
+    t.messages.iter().rposition(|m| match m {
         Message::Assistant(a) => a
             .parts
             .iter()
@@ -239,21 +297,31 @@ fn turn_prose_media_in(t: &opencode_kit::model::Transcript, call_id: &str) -> Op
             .iter()
             .any(|part| matches!(part, Part::Tool(tp) if &*tp.id == call_id)),
         _ => false,
-    })?;
+    })
+}
+
+fn turn_prose_media_in(t: &opencode_kit::model::Transcript, call_id: &str) -> Option<Vec<String>> {
+    let idx = call_index(t, call_id)?;
     let range = crate::media::turn::turn_range(t, idx);
     Some(crate::media::turn::turn_media(&t.messages[range], "", &[]))
 }
 
 /// Media paths already named in assistant prose of the same turn, used to suppress duplicate
 /// tool-row media when `Dedupe::Reply` is enabled.
-fn turn_prose_media<S: TimelineHost>(s: &S, session: &str, call_id: &str) -> Vec<String> {
-    s.with_transcript(session, |t| turn_prose_media_in(t, call_id))
-        .flatten()
-        .unwrap_or_default()
+#[inline(never)]
+fn turn_prose_media(s: &dyn ops::MediaToolOps, session: &str, call_id: &str) -> Vec<String> {
+    let mut out = None;
+    s.visit_transcript(session, &mut |t| out = turn_prose_media_in(t, call_id));
+    out.unwrap_or_default()
 }
 
-fn filtered_paths<S: TimelineHost>(s: &S, cx: &Ctx, c: &Call, kind: MediaTag) -> Vec<String> {
-    let meta = wire::media_meta(kind, c.payload);
+#[inline(never)]
+fn filtered_paths(
+    s: &dyn ops::MediaToolOps,
+    cx: &Ctx,
+    c: &Call,
+    meta: &wire::MediaMeta,
+) -> Vec<String> {
     if meta.saved_paths.is_empty() {
         return Vec::new();
     }
@@ -273,38 +341,39 @@ fn filtered_paths<S: TimelineHost>(s: &S, cx: &Ctx, c: &Call, kind: MediaTag) ->
     meta.saved_paths.iter().map(|s| (&**s).to_owned()).collect()
 }
 
-/// Renders a media tool row: its trigger plus either the live monochrome progress card while
-/// running or the unified gallery handoff once completed.
-pub fn tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
+#[inline(never)]
+fn tool_inner(s: &dyn ops::MediaToolOps, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) -> El {
     let Some(kind) = media_tool(c.name) else {
-        return super::lists::generic(s, p, cx, c);
+        return s.generic(p, cx, c);
     };
     let title = match kind {
         MediaTag::Image => opencode_i18n::t!("rune.mediaTool.image"),
         MediaTag::Video => opencode_i18n::t!("rune.mediaTool.video"),
         MediaTag::Audio => opencode_i18n::t!("rune.mediaTool.speech"),
     };
-    let d = Display::of(s, cx, c, false);
+    let meta = wire::media_meta_with_input(kind, c.payload);
+    let d = s.display_of(cx, c, false);
     let t = Trigger {
         title: title.into(),
-        subtitle: prompt_of(c),
+        subtitle: meta.input.as_ref().and_then(|i| i.prompt_preview.as_deref()).map(str::to_owned),
         ..Default::default()
     };
-    let card = still(trigger(s, p, cx, c, d, t, Press::None, None));
-    let job = live_job(s, kind, c);
+    let card = s.trigger_still(p, cx, c, d, t);
+    let job = live_job(s, &meta);
     if busy(c.status, cx.live) || job.is_some() {
-        return card.child(running_body(
-            s,
-            p,
-            c,
-            kind,
-            job.as_ref().and_then(|j| j.progress.as_ref()),
-        ));
+        return card.child(running_body(s, p, c, kind, &meta, job.as_ref().and_then(|j| j.progress.as_ref())));
     }
-    match finished_body(s, p, &cx, c, kind) {
+    match finished_body(s, p, &cx, c, &meta) {
         Some(done) => card.child(done),
         None => card,
     }
+}
+
+/// Renders a media tool row: its trigger plus either the live monochrome progress card while
+/// running or the unified gallery handoff once completed.
+#[inline]
+pub fn tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
+    tool_inner(s, p, cx, c)
 }
 
 #[inline(never)]
@@ -546,74 +615,53 @@ fn running_body_frame(
 /// Monochrome live progress card. Visual renders (`Video`, `Image`) reserve a fixed 16:9 slot
 /// from frame 0 so progress updates and previews never cause vertical layout shift; generic
 /// [`JobProgress`] labels and `eta_s` roll through Rune's tabular odometer.
-fn running_body<S: TimelineHost>(
-    s: &S,
+#[inline(never)]
+fn running_body(
+    s: &dyn ops::MediaToolOps,
     p: &Pal,
     c: &Call,
     kind: MediaTag,
+    meta: &wire::MediaMeta,
     job_progress: Option<&JobProgress>,
 ) -> El {
+    let input_duration = meta.input.as_ref().and_then(|i| i.duration);
     let r = match job_progress {
-        Some(jp) => render_from_job(jp, input_duration(c.payload)),
-        None => {
-            let meta = wire::media_meta(kind, c.payload);
-            render_from_meta(&meta.render, c.payload)
-        }
+        Some(jp) => render_from_job(jp, input_duration),
+        None => render_from_meta(&meta.render, input_duration),
     };
-    let preview_btn = r.previews.last().map(|url| {
-        let target = url.clone();
-        preview_button_face(p, url).on_press(move |s: &mut S, tx: &mut Tx| s.open_link(&target, tx))
-    });
-    running_body_frame(p, c.id, kind, &r, crate::genui::width(s), preview_btn)
+    let preview_btn = r.previews.last().map(|url| s.wire_open_link(preview_button_face(p, url), url.clone()));
+    running_body_frame(p, c.id, kind, &r, s.genui_width(), preview_btn)
 }
 
 /// Hands completed image/video/audio files directly to the unified [`crate::media::gallery`]
 /// renderer after deduplicating against prose mentions in the same turn.
-fn finished_body<S: TimelineHost>(
-    s: &S,
+#[inline(never)]
+fn finished_body(
+    s: &dyn ops::MediaToolOps,
     p: &Pal,
     cx: &Ctx,
     c: &Call,
-    kind: MediaTag,
+    meta: &wire::MediaMeta,
 ) -> Option<El> {
     if *c.status != ToolStatus::Completed {
         return None;
     }
-    let paths = filtered_paths(s, cx, c, kind);
+    let paths = filtered_paths(s, cx, c, meta);
     if paths.is_empty() {
         return None;
     }
     let cfg = MediaConfig::read(true, s.knobs());
-    let width = crate::genui::width(s).max(320.0);
+    let width = s.genui_width().max(320.0);
     let gallery_key = format!("tool-media-{}", c.id);
     let folders = HashMap::new();
-    let content = crate::media::gallery::render_gallery(
-        s,
-        p,
-        cx.session,
-        &gallery_key,
-        &gallery_key,
-        &paths,
-        &[],
-        &folders,
-        &cfg,
-        width,
-        false,
-        None,
-    )
-    .unwrap_or_else(|| {
-        let names: Vec<_> = paths
-            .iter()
-            .map(|path| (opencode_kit::path::basename(path).to_owned(), false))
-            .collect();
-        super::lists::loaded_item(
-            s,
+    let content = s
+        .render_gallery(
             p,
-            opencode_i18n::t!("rune.mediaTool.saved"),
-            &names,
-            None,
+            ToolGalleryArgs { session: cx.session, gallery_key: &gallery_key, paths: &paths, folders: &folders, cfg: &cfg, width, call_id: c.id },
         )
-        .w_full()
-    });
+        .unwrap_or_else(|| {
+            let names: Vec<_> = paths.iter().map(|path| (opencode_kit::path::basename(path).to_owned(), false)).collect();
+            s.loaded_item(p, opencode_i18n::t!("rune.mediaTool.saved"), &names).w_full()
+        });
     Some(body(content, true, 8.0))
 }

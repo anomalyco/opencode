@@ -6,6 +6,7 @@ use std::collections::{HashSet, VecDeque};
 
 use opencode_kit::client::Request;
 use opencode_kit::mention::SessionRef;
+use opencode_kit::servers::ServerKey;
 use rune::{Icon, PointerPress, Tx};
 
 use crate::{MentionsHost, title_of};
@@ -34,37 +35,58 @@ const MAX_ASKED: usize = 512;
 /// Hard safety ceiling if a single epoch dispatches a pathological burst of unresolved lookups.
 const HARD_MAX_ASKED: usize = 2048;
 
+type LookupKey = (ServerKey, String);
+
 #[derive(Default)]
 struct LookupsInner {
-    asked: HashSet<String>,
-    order: VecDeque<(String, u64)>,
+    asked: HashSet<LookupKey>,
+    order: VecDeque<(LookupKey, u64)>,
     epoch: u64,
 }
 
-/// The ids asked about once (a row asks on every build, even after a miss), bounded in FIFO order.
+fn shrink_lookups(inner: &mut LookupsInner) {
+    if inner.asked.is_empty() {
+        if inner.asked.capacity() > 0 { inner.asked.shrink_to_fit(); }
+        if inner.order.capacity() > 0 { inner.order.shrink_to_fit(); }
+        return;
+    }
+    if inner.asked.capacity() > inner.asked.len().max(16).saturating_mul(2) {
+        let len = inner.asked.len();
+        inner.asked.shrink_to(len);
+    }
+    if inner.order.capacity() > inner.order.len().max(16).saturating_mul(2) {
+        inner.order.shrink_to_fit();
+    }
+}
+
+/// The ids asked about once per server (a row asks on every build, even after a miss), bounded in
+/// FIFO order.
 #[derive(Default)]
 pub struct Lookups {
     inner: RefCell<LookupsInner>,
 }
 
 impl Lookups {
-    /// Marks `id` as looked up; returns `true` the first time `id` is seen.
-    pub fn mark_asked(&self, id: &str) -> bool {
-        self.mark_asked_with(id, |_| false)
-    }
-
-    /// Like [`Self::mark_asked`], reclaiming already-resolved entries and older-epoch entries
-    /// before enforcing the soft cap so in-flight current-epoch lookups stay deduplicated.
-    pub fn mark_asked_with(&self, id: &str, is_resolved: impl Fn(&str) -> bool) -> bool {
+    /// Marks `(server, id)` as looked up (treating alias keys matching `same_peer` as the same
+    /// server); returns `true` the first time it is seen. Reclaims already-resolved entries on
+    /// `server` and older-epoch entries before enforcing the soft cap so in-flight current-epoch
+    /// lookups stay deduplicated.
+    pub fn mark_asked_on(
+        &self,
+        server: &ServerKey,
+        id: &str,
+        is_resolved: impl Fn(&str) -> bool,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+    ) -> bool {
         let mut inner = self.inner.borrow_mut();
-        if inner.asked.contains(id) {
+        if inner.asked.iter().any(|(srv, old)| old == id && same_peer(srv, server)) {
             return false;
         }
         if inner.order.len() >= MAX_ASKED {
             let mut resolved = Vec::new();
-            inner.order.retain(|(old, _)| {
-                if is_resolved(old) {
-                    resolved.push(old.clone());
+            inner.order.retain(|(key, _)| {
+                if same_peer(&key.0, server) && is_resolved(&key.1) {
+                    resolved.push(key.clone());
                     false
                 } else {
                     true
@@ -86,59 +108,70 @@ impl Lookups {
                 inner.asked.remove(&oldest);
             }
         }
-        let owned = id.to_owned();
+        let key = (server.clone(), id.to_owned());
         let ep = inner.epoch;
-        inner.asked.insert(owned.clone());
-        inner.order.push_back((owned, ep));
+        inner.asked.insert(key.clone());
+        inner.order.push_back((key, ep));
         true
     }
 
-    /// Prunes recorded lookups to `keep` sessions plus up to `max_closed` most-recently-asked IDs
-    /// (and advances the epoch so previously dispatched lookups become eligible for cap eviction).
-    pub fn prune(&self, keep: &dyn Fn(&str) -> bool, max_closed: usize) -> bool {
+    /// True when any recorded lookup belongs to `server` (or an equivalent peer per `same_peer`).
+    pub fn has_server(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+        self.inner.try_borrow().is_ok_and(|inner| inner.asked.iter().any(|(srv, _)| same_peer(srv, server)))
+    }
+
+    /// Drops all recorded lookups belonging to `server` (or an equivalent peer per `same_peer`).
+    pub fn forget_server(&mut self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) {
+        let inner = self.inner.get_mut();
+        inner.asked.retain(|(srv, _)| !same_peer(srv, server));
+        inner.order.retain(|((srv, _), _)| !same_peer(srv, server));
+        shrink_lookups(inner);
+    }
+
+    /// Drops recorded lookups for servers rejected by `keep_server`, trims remaining lookups to
+    /// `keep_session` plus up to `max_closed` most-recently-asked entries, and advances the epoch
+    /// so previously dispatched lookups become eligible for cap eviction.
+    pub fn prune_for(
+        &self,
+        keep_server: &dyn Fn(&ServerKey) -> bool,
+        keep_session: &dyn Fn(&str) -> bool,
+        max_closed: usize,
+    ) -> bool {
         let Ok(mut inner) = self.inner.try_borrow_mut() else {
             return false;
         };
         inner.epoch = inner.epoch.wrapping_add(1);
         let before = inner.asked.len();
         if before == 0 {
-            if inner.asked.capacity() > 0 {
-                inner.asked.shrink_to_fit();
-            }
-            if inner.order.capacity() > 0 {
-                inner.order.shrink_to_fit();
-            }
+            shrink_lookups(&mut inner);
             return false;
         }
-        let closed_count = inner.order.iter().filter(|(id, _)| !keep(id)).count();
+        let mut removed = Vec::new();
+        inner.order.retain(|(key, _)| {
+            if keep_server(&key.0) {
+                true
+            } else {
+                removed.push(key.clone());
+                false
+            }
+        });
+        let closed_count = inner.order.iter().filter(|((_, id), _)| !keep_session(id)).count();
         if closed_count > max_closed {
             let mut drop_closed = closed_count - max_closed;
-            let mut removed = Vec::with_capacity(drop_closed);
-            inner.order.retain(|(id, _)| {
-                if drop_closed > 0 && !keep(id) {
+            inner.order.retain(|(key, _)| {
+                if drop_closed > 0 && !keep_session(&key.1) {
                     drop_closed -= 1;
-                    removed.push(id.clone());
+                    removed.push(key.clone());
                     false
                 } else {
                     true
                 }
             });
-            for id in removed {
-                inner.asked.remove(&id);
-            }
         }
-        if inner.asked.is_empty() {
-            if inner.asked.capacity() > 0 { inner.asked.shrink_to_fit(); }
-            if inner.order.capacity() > 0 { inner.order.shrink_to_fit(); }
-        } else {
-            if inner.asked.capacity() > inner.asked.len().max(16).saturating_mul(2) {
-                let len = inner.asked.len();
-                inner.asked.shrink_to(len);
-            }
-            if inner.order.capacity() > inner.order.len().max(16).saturating_mul(2) {
-                inner.order.shrink_to_fit();
-            }
+        for key in removed {
+            inner.asked.remove(&key);
         }
+        shrink_lookups(&mut inner);
         inner.asked.len() != before
     }
 
@@ -147,23 +180,29 @@ impl Lookups {
         let inner = self.inner.get_mut();
         inner.asked.clear();
         inner.order.clear();
+        shrink_lookups(inner);
     }
 
-    /// Approximate heap bytes retained by the recorded session-lookup set and FIFO order queue.
-    pub fn estimated_bytes(&self) -> usize {
+    /// Approximate heap bytes retained by the recorded session-lookup set and FIFO order queue,
+    /// deduplicating shared `ServerKey` handles via `seen_bytes`.
+    pub fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
         let Ok(inner) = self.inner.try_borrow() else {
             return 0;
         };
         let mut total = inner
             .asked
             .capacity()
-            .saturating_mul(size_of::<String>() + 1)
-            .saturating_add(inner.order.capacity().saturating_mul(size_of::<(String, u64)>()));
-        for id in &inner.asked {
-            total = total.saturating_add(id.capacity());
+            .saturating_mul(size_of::<LookupKey>() + 1)
+            .saturating_add(inner.order.capacity().saturating_mul(size_of::<(LookupKey, u64)>()));
+        for (srv, id) in &inner.asked {
+            total = total
+                .saturating_add(crate::bytes::server_key_bytes(srv, seen_bytes))
+                .saturating_add(id.capacity());
         }
-        for (id, _) in &inner.order {
-            total = total.saturating_add(id.capacity());
+        for ((srv, id), _) in &inner.order {
+            total = total
+                .saturating_add(crate::bytes::server_key_bytes(srv, seen_bytes))
+                .saturating_add(id.capacity());
         }
         total
     }
@@ -177,7 +216,10 @@ pub fn session_ref_of(host: &dyn MentionsHost, id: &str) -> Option<SessionRef> {
         return None;
     }
     let server = host.server_key();
-    let Some(info) = host.session_info(id).or_else(|| host.mentions().found_session(&server, id)) else {
+    let Some(info) = host
+        .session_info(id)
+        .or_else(|| host.mentions().found_session_matching(&server, id, |a, b| host.same_peer_key(a, b)))
+    else {
         look_up_session(host, id);
         return None;
     };
@@ -191,9 +233,13 @@ pub fn session_ref_of(host: &dyn MentionsHost, id: &str) -> Option<SessionRef> {
 
 fn look_up_session(host: &dyn MentionsHost, id: &str) {
     let server = host.server_key();
-    if !host.session_refs().mark_asked_with(id, |old| {
-        host.session_info(old).is_some() || host.mentions().found_session(&server, old).is_some()
-    }) {
+    let same = |a: &ServerKey, b: &ServerKey| host.same_peer_key(a, b);
+    if !host.session_refs().mark_asked_on(
+        &server,
+        id,
+        |old| host.session_info(old).is_some() || host.mentions().found_session_matching(&server, old, same).is_some(),
+        same,
+    ) {
         return;
     }
     host.send_request(Request::Lookup(id.to_owned()));
@@ -207,7 +253,7 @@ pub fn open_session_chip_menu(host: &mut dyn MentionsHost, id: &str, press: Poin
     let server = host.server_key();
     let title = host
         .session_info(id)
-        .or_else(|| host.mentions().found_session(&server, id))
+        .or_else(|| host.mentions().found_session_matching(&server, id, |a, b| host.same_peer_key(a, b)))
         .filter(|s| !s.is_archived())
         .map(|s| s.title.trim())
         .filter(|t| !t.is_empty())
@@ -232,7 +278,7 @@ pub fn open_session_chip_menu(host: &mut dyn MentionsHost, id: &str, press: Poin
         press,
         tx,
         Box::new(move |host, picked, tx| match picked {
-            Some(OPEN_SESSION) => crate::open_mentioned(host, &id, tx),
+            Some(OPEN_SESSION) if host.same_peer_key(&host.server_key(), &server) => crate::open_mentioned(host, &id, tx),
             Some(COPY_ID) => {
                 tx.copy(id.clone());
                 host.toast_succeed(opencode_i18n::t!("common.copied").to_owned(), id);

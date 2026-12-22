@@ -1,0 +1,51 @@
+{
+  "events": [
+    {
+      "t": 0.4,
+      "type": "tap",
+      "key": "side-toggle"
+    },
+    {
+      "t": 1,
+      "type": "drag",
+      "key": "side-resize",
+      "dx": -140,
+      "dy": 0,
+      "dur": 0.5
+    },
+    {
+      "t": 1.8,
+      "type": "drag",
+      "key": "side-resize",
+      "dx": 140,
+      "dy": 0,
+      "dur": 0.5
+    },
+    {
+      "t": 2.7,
+      "type": "drag",
+      "key": "sidebar-resize",
+      "dx": 80,
+      "dy": 0,
+      "dur": 0.45
+    },
+    {
+      "t": 3.4,
+      "type": "drag",
+      "key": "sidebar-resize",
+      "dx": -80,
+      "dy": 0,
+      "dur": 0.45
+    },
+    {
+      "t": 4.3,
+      "type": "tap",
+      "key": "side-toggle"
+    },
+    {
+      "t": 5.3,
+      "type": "mark",
+      "name": "end"
+    }
+  ]
+}

@@ -23,6 +23,42 @@ pub(crate) struct PeekInput {
     pointer: Cell<PeekPointer>,
     dwell: Cell<f64>,
     pub(crate) queued: RefCell<Vec<PeekEvent>>,
+    last_edge: Cell<bool>,
+    last_corridor: Cell<bool>,
+    last_held: Cell<bool>,
+}
+
+impl PeekInput {
+    pub(crate) fn replace_edge(&self, inside: bool) -> bool {
+        self.last_edge.replace(inside) != inside
+    }
+
+    pub(crate) fn replace_corridor(&self, inside: bool) -> bool {
+        self.last_corridor.replace(inside) != inside
+    }
+
+    pub(crate) fn replace_held(&self, held: bool) -> bool {
+        self.last_held.replace(held) != held
+    }
+
+    fn note_event(&self, event: &PeekEvent) {
+        match *event {
+            PeekEvent::Edge { inside, held, .. } => {
+                self.last_edge.set(inside);
+                self.last_held.set(held);
+            }
+            PeekEvent::Corridor { inside, held } => {
+                self.last_corridor.set(inside);
+                self.last_held.set(held);
+            }
+            PeekEvent::Disabled => {
+                self.last_edge.set(false);
+                self.last_corridor.set(false);
+                self.last_held.set(false);
+            }
+            _ => {}
+        }
+    }
 }
 
 pub(crate) static PEEK_INPUT: Slot<PeekInput> = Slot::new();
@@ -262,6 +298,11 @@ impl App {
         *self.kernel.slots.get(&PEEK)
     }
 
+    /// Reads the collapsed sidebar's hover-peek state without subscribing the caller to `PEEK`.
+    pub(crate) fn peek_state_untracked(&self) -> SidebarPeekState {
+        *self.kernel.slots.untracked(&PEEK)
+    }
+
     /// Sets the sidebar hover-peek state directly (used by scenes), touching the slot only on change.
     pub fn set_peek_state(&mut self, next: SidebarPeekState) {
         if *self.kernel.slots.untracked(&PEEK) != next {
@@ -273,6 +314,7 @@ impl App {
     /// sample and reach the machine as a `Pointer`, bumping `PEEK` only when its state changes.
     pub fn peek_event(&mut self, event: PeekEvent, now: f64) {
         let input = self.kernel.slots.untracked(&PEEK_INPUT);
+        input.note_event(&event);
         let mut pointer = input.pointer.get();
         let event = pointer.heard(event);
         input.pointer.set(pointer);
@@ -285,26 +327,13 @@ impl App {
         }
     }
 
-    /// Settings' Interface layout: saves the choice and starts the switch. It ends a tab drag,
-    /// a rename and the peek first, so nothing is mid-gesture while the tabs fly.
-    pub fn set_tab_layout(&mut self, layout: TabLayout, tx: &mut Tx) {
-        if self.settings.tab_layout != layout {
-            self.change_settings(|s| s.tab_layout = layout);
-        }
-        self.sync_tab_layout(tx);
-    }
-
-    /// Reconciles the shell layout and Consolidated Tabs/List snapshot with current settings.
+    /// Reconciles the shell layout with Settings' Layout and Tab position, and starts the switch.
+    /// It ends a tab drag, a rename and the peek first, so nothing is mid-gesture while the tabs fly.
     pub fn sync_tab_layout(&mut self, tx: &mut Tx) {
-        crate::model_prefs::ensure_layout_stores(self, tx);
-        crate::tabs::navigation_switch::sync(self, tx);
-        let prev = self.layout.motion.target();
+        crate::model_prefs::ensure_layout_stores(self);
         let layout = self.settings.effective_tab_layout();
         if !self.layout.motion.switch(layout, *self.clock) {
             return;
-        }
-        if prev == TabLayout::Inbox && layout != TabLayout::Inbox {
-            self.ensure_routed_session_tab();
         }
         self.gestures.tab_drag.cancel();
         self.finish_rename(true);
@@ -336,7 +365,9 @@ impl App {
         if !self.shows_sidebar() {
             return;
         }
-        self.kernel.slots.untracked(&PEEK_INPUT).queued.borrow_mut().push(event);
+        let input = self.kernel.slots.untracked(&PEEK_INPUT);
+        input.note_event(&event);
+        input.queued.borrow_mut().push(event);
         tx.wake_after(Duration::ZERO);
     }
 
@@ -360,6 +391,16 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         let event = pointer.heard(event);
         let cx = PeekCx { dwell, at_edge: pointer.at_edge };
         next_peek.on(event, now, cx);
+    }
+    if next_peek.open() || pointer.held {
+        let now_held = crate::view::sidebar::peek_held(s);
+        if now_held != pointer.held {
+            let event = PeekEvent::Corridor { inside: pointer.in_corridor, held: now_held };
+            input.note_event(&event);
+            let event = pointer.heard(event);
+            let cx = PeekCx { dwell, at_edge: pointer.at_edge };
+            next_peek.on(event, now, cx);
+        }
     }
     input.pointer.set(pointer);
     if due(next_peek.due()) {

@@ -1,0 +1,15 @@
+{
+  "requestFailed": "Tuttra ur teddi ara",
+  "active": "Aḍfar n yiswi",
+  "paused": "Aḍfar n yiswi yeḥbes",
+  "reached": "Nessaweḍ ɣer yiswi",
+  "statusActive": "Termed",
+  "statusPaused": "Teḥbes",
+  "statusFinished": "Ifukk",
+  "pause": "Ḥbes",
+  "resume": "Kemmel",
+  "clear": "Sfeḍ",
+  "dismiss": "Mdel",
+  "clearCommand": "Sfeḍ iswi",
+  "clearDescription": "Ffer neɣ sfeḍ iswi n tɣimit tamirant"
+}

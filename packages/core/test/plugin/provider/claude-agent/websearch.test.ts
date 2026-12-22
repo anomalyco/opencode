@@ -11,8 +11,10 @@ import { ClaudeIntegration } from "@opencode/core/plugin/provider/claude-agent/i
 import { ClaudeProvider } from "@opencode/core/plugin/provider/claude-agent/provider"
 import { Provider } from "@opencode/core/provider"
 import { WebSearch } from "@opencode/core/websearch"
+import { Global } from "@opencode/util/global"
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
+import { existsSync } from "node:fs"
 import path from "node:path"
 import { FakeClaude } from "./lib/fake-claude"
 import { FakeIO } from "./lib/fake-io"
@@ -77,6 +79,11 @@ describe("Claude Agent web search", () => {
       expect(found.results.length).toBeGreaterThan(1)
       const search = claude.runs.find((run) => run.args.includes("--tools=WebSearch"))
       expect(search?.args).toContain("--no-session-persistence")
+      expect(search?.args).toContain("--max-turns=1")
+      // Claude Code lists every file in its folder on startup, so a shared one like the temp folder makes searches slow
+      const folder = path.join(Global.Path.cache, "claude-websearch")
+      expect(search?.cwd).toBe(folder)
+      expect(existsSync(folder)).toBe(true)
       // Searches go through the same connection as chats
       expect(search?.env.ANTHROPIC_BASE_URL).toBe("https://gateway.example")
 

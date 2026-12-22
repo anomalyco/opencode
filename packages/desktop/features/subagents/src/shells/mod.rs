@@ -7,28 +7,45 @@
 
 mod bytes;
 mod capsule;
+pub use capsule::PollChange;
+mod core_ops;
 mod ownership;
 pub use ownership::job_running;
 pub(crate) use ownership::retire;
 pub mod follow;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod tail;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod view;
+#[cfg(target_arch = "wasm32")]
+pub mod split_bridge;
+#[cfg(target_arch = "wasm32")]
+#[path = "tail.rs"]
+mod tail_impl;
+#[cfg(target_arch = "wasm32")]
+pub use split_bridge::tail;
+#[cfg(target_arch = "wasm32")]
+#[path = "view.rs"]
+mod view_impl;
+#[cfg(target_arch = "wasm32")]
+pub use split_bridge::{apply_reply, dispatch, list, poll, set_open, sync_capsule, view, work};
 mod wake;
+mod wire;
+pub use wire::{JobListReply, StopTarget, SubagentJob, SubagentReply, SubagentRequest, execute_request};
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 
-use opencode_kit::client::{JobEndpoint, Server};
-use opencode_kit::model::{Assistant, JobInfo, JobKind, JobListQuery, JobTracker, Message, Part, ToolStatus};
+use opencode_kit::model::{Assistant, JobKind, JobTracker, Message, Part, ToolStatus};
 use rune::Tx;
 use serde_json::Value;
 
-use crate::activity::{self, Activity, Effect, EndInfo, EndStatus, Event, Kind, Timer, Work};
+use crate::activity::{self, Activity, Effect, Event, Kind, Timer, Work};
 use crate::jobs;
 use crate::shells::follow::Followers;
-use crate::shells::tail::{Page, TailEffect, TailEvent};
+use crate::shells::tail::{TailEffect, TailEvent};
 use crate::shells::wake::WakeState;
-use crate::{SubagentsHost, running_subagents};
+use crate::{SubagentsHost, cache::running_subagents_rc};
 
 /// A running shell the server lists (`ShellInfo`).
 #[derive(Clone, Debug, PartialEq)]
@@ -45,86 +62,20 @@ pub struct Shell {
     pub directory: String,
 }
 
-/// A background server request scheduled by the host.
-#[derive(Clone, Debug)]
-pub enum SubagentJob {
-    /// Run `request` against the live [`Server`] via [`execute_request`], then deliver the
-    /// resulting [`SubagentReply`] via [`apply_reply`].
-    ///
-    /// When `sync_if_headless` is `true` and the host is headless (startup snapshot in [`list`]),
-    /// the host executes `request` inline and applies the reply immediately so frame 1 already
-    /// sees the listed shells.
-    Server { request: SubagentRequest, sync_if_headless: bool },
-}
-
-/// Off-thread server work executed by [`execute_request`].
-#[derive(Clone, Debug)]
-pub enum SubagentRequest {
-    ListShells { directory: String },
-    ReadPanelOutput { id: String, directory: String, attempt: u64, cursor: u64 },
-    ReadFollowOutput { id: String, directory: String, generation: u64, attempt: u64, cursor: u64 },
-    LoadEnded { id: String, directory: String, attempt: u64 },
-    Stop { attempt: u64, target: StopTarget },
-    /// Running jobs of `session`'s tree (`GET /api/experimental/job`).
-    ListJobs { attempt: u64, session: String },
-}
-
-/// What a Stop ends.
-#[derive(Clone, Debug)]
-pub enum StopTarget {
-    Shell { id: String, directory: String },
-    /// A subagent stops with everything its tree still runs: tracked background jobs and
-    /// best-effort subagent job IDs cancelled first, background shells in its subtree removed,
-    /// then running sessions in its subtree interrupted deepest-first (`stop-tree.ts`,
-    /// `packages/app/src/session/composer/region.tsx`'s `stop`).
-    Subagent {
-        /// Running sessions in the subagent's subtree to interrupt, deepest descendants first.
-        sessions: Vec<String>,
-        /// Tracked running jobs in the subagent's tree (`GET /api/experimental/job`).
-        jobs: Vec<String>,
-        /// Subagent session IDs not present in `jobs`, cancelled best-effort (older servers
-        /// without `/api/experimental/job` return `Unsupported`, which is non-fatal).
-        fallback_jobs: Vec<String>,
-        /// Running background shells `(id, directory)` owned by sessions in the subtree.
-        shells: Vec<(String, String)>,
-    },
-    Script { job: String },
-}
-
-/// Outcome of `GET /api/experimental/job` for [`SubagentReply::Jobs`].
-#[derive(Clone, Debug)]
-pub enum JobListReply {
-    Supported(Vec<JobInfo>),
-    /// Server answered 404/405/501 (not `SessionNotFoundError`): older server without jobs.
-    Unsupported,
-    /// Transient transport error or missing session; does not mark the server unsupported.
-    Failed,
-}
-
-/// Result of a [`SubagentRequest`], applied on the UI thread by [`apply_reply`].
-#[derive(Clone, Debug)]
-pub enum SubagentReply {
-    Listed { directory: String, shells: Vec<Shell> },
-    PanelOutput { id: String, attempt: u64, page: Result<Page, bool> },
-    FollowOutput { id: String, generation: u64, attempt: u64, page: Result<Page, bool> },
-    Ended { attempt: u64, info: Option<EndInfo> },
-    Stopped { attempt: u64, ok: bool, reconcile: bool },
-    Jobs { attempt: u64, result: JobListReply },
-    None,
-}
-
 /// A timer the list's machine started, due on the host clock (ms).
 #[derive(Clone, Debug)]
-enum Due {
+pub(super) enum Due {
     Machine { attempt: u64, timer: Timer },
-    TailWait { attempt: u64 },
-    FollowWait { id: String, generation: u64, attempt: u64 },
+    TailWait { scope: String, panel_attempt: u64, attempt: u64 },
+    FollowWait { scope: String, id: String, generation: u64, attempt: u64 },
 }
 
 #[derive(Default)]
 pub struct Shells {
     running: Vec<Shell>,
-    listed: HashSet<String>,
+    /// Server scopes aligned 1:1 with `running` (empty string for fixture shells).
+    running_scopes: Vec<String>,
+    listed: HashSet<(String, String)>,
     pub activity: Activity,
     /// The timeline consoles' followers.
     pub follow: Followers,
@@ -142,10 +93,10 @@ pub struct Shells {
     clock_wake: Cell<WakeState>,
 }
 
-type WorkStampVersions = ((u64, u64, u64), bool, u64, u64, (u64, u64), Option<u64>);
-type FollowStampVersions = ((u64, u64, u64), u64, u64, (u64, u64), (u64, u64), Option<u64>);
+type WorkStampVersions = ((u64, u64, u64), bool, bool, u64, u64, (u64, u64), Option<u64>);
+type FollowStampVersions = ((u64, u64, u64), bool, u64, u64, (u64, u64), (u64, u64), Option<u64>);
 struct CachedStamp<V> { versions: V, scope: String, session: Option<String> }
-struct FollowSynced { ver: u64, shown: Vec<(String, String, bool)> }
+struct FollowSynced { ver: u64, scope: String, shown: Vec<(String, String, bool)> }
 
 const FOLLOWABLE_KEPT: usize = 8;
 
@@ -160,37 +111,130 @@ struct FollowableCache { tick: u64, entries: Vec<FollowableEntry> }
 impl Shells {
     /// Currently tracked running shells across all locations.
     pub fn running(&self) -> &[Shell] { &self.running }
+    /// Iterates over tracked running shells whose server scope matches `scope`.
+    pub fn running_in<'a>(&'a self, scope: &str, same: impl Fn(&str, &str) -> bool) -> impl Iterator<Item = &'a Shell> {
+        self.running_scoped().filter_map(move |(s, sh)| same(s, scope).then_some(sh))
+    }
+    /// Iterates over `(scope, shell)` pairs for all tracked running shells.
+    pub(super) fn running_scoped(&self) -> impl Iterator<Item = (&str, &Shell)> {
+        self.running_scopes.iter().map(String::as_str).zip(self.running.iter())
+    }
+    fn push_running_scoped(&mut self, scope: String, shell: Shell) {
+        debug_assert_eq!(self.running.len(), self.running_scopes.len());
+        self.running.push(shell);
+        self.running_scopes.push(scope);
+    }
     /// Replaces the tracked running shells (useful for fixture or story setup).
-    pub fn set_running(&mut self, shells: Vec<Shell>) { self.running = shells; }
+    pub fn set_running(&mut self, shells: Vec<Shell>) {
+        self.running_scopes = vec![String::new(); shells.len()];
+        self.running = shells;
+    }
     /// Appends one running shell (useful for fixture or story setup).
     pub fn push_running(&mut self, shell: Shell) {
-        self.running.retain(|r| r.id != shell.id);
-        self.running.push(shell);
+        retain_scoped_vecs(&mut self.running, &mut self.running_scopes, |s, r| !(s.is_empty() && r.id == shell.id));
+        self.push_running_scoped(String::new(), shell);
     }
     /// Whether the capsule was already visible for `session` prior to the current commit.
-    pub fn capsule_seen(&self, session: &str) -> bool { self.capsule_track.borrow().seen(session) }
-
+    pub fn capsule_seen(&self, session: &str) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            split_bridge::capsule_seen(self, session)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.capsule_seen_impl(session)
+        }
+    }
+    fn capsule_seen_impl(&self, session: &str) -> bool {
+        self.capsule_track.borrow().seen(session)
+    }
     /// Whether the activity list or a shell's panel is currently open.
     pub fn is_open(&self) -> bool { self.activity.is_open() }
     /// True when no shell, activity-clock, or capsule-hold timer is due and every wake is synced.
     pub fn timers_quiet(&self, now_ms: i64, now_clock: f64) -> bool {
-        let next_timer = self.timers.iter().map(|(at, _)| *at).min();
+        #[cfg(target_arch = "wasm32")]
+        {
+            split_bridge::timers_quiet(self, now_ms, now_clock)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.timers_quiet_impl(now_ms, now_clock)
+        }
+    }
+    fn timers_quiet_impl(&self, now_ms: i64, now_clock: f64) -> bool {
+        let next = self.timers.iter().map(|(at, _)| *at).min();
         self.capsule_track.borrow().is_quiet(now_clock)
-            && wake::is_quiet(self.timer_wake.get(), self.clock_wake.get(), next_timer, self.is_open() && self.has_running_work(), now_ms, now_clock)
+            && wake::is_quiet(self.timer_wake.get(), self.clock_wake.get(), next, self.is_open() && self.has_running_work(), now_ms, now_clock)
     }
     /// True when the active session's cached `Work` lists any running subagent, script, or shell.
     pub fn has_running_work(&self) -> bool {
-        !self.work.shells.is_empty() || !self.work.scripts.is_empty() || !self.work.subagents.is_empty()
+        !self.work.shells.is_empty() || !self.work.jobs.is_empty() || !self.work.subagents.is_empty()
     }
+}
+
+fn retain_scoped_vecs(running: &mut Vec<Shell>, scopes: &mut Vec<String>, mut keep: impl FnMut(&str, &Shell) -> bool) -> bool {
+    debug_assert_eq!(running.len(), scopes.len());
+    let before = running.len();
+    let mut write = 0;
+    for read in 0..before {
+        if keep(&scopes[read], &running[read]) {
+            if write != read {
+                running.swap(write, read);
+                scopes.swap(write, read);
+            }
+            write += 1;
+        }
+    }
+    running.truncate(write);
+    scopes.truncate(write);
+    write != before
+}
+
+fn replace_scoped_vecs(
+    running: &mut Vec<Shell>,
+    scopes: &mut Vec<String>,
+    scope: &str,
+    directory: &str,
+    list: Vec<Shell>,
+    same_scope: impl Fn(&str, &str) -> bool,
+) {
+    retain_scoped_vecs(running, scopes, |s, r| !(same_scope(s, scope) && r.directory == directory));
+    for sh in list {
+        running.push(sh);
+        scopes.push(scope.to_owned());
+    }
+}
+
+fn with_running_vecs<R>(
+    host: &mut dyn SubagentsHost,
+    f: impl FnOnce(&dyn SubagentsHost, &mut Vec<Shell>, &mut Vec<String>) -> R,
+) -> R {
+    let (mut running, mut scopes) = {
+        let shells = host.shells_mut();
+        (std::mem::take(&mut shells.running), std::mem::take(&mut shells.running_scopes))
+    };
+    let out = f(host, &mut running, &mut scopes);
+    let shells = host.shells_mut();
+    shells.running = running;
+    shells.running_scopes = scopes;
+    out
+}
+
+pub(super) fn retain_running_with(
+    host: &mut dyn SubagentsHost,
+    mut keep: impl FnMut(&dyn SubagentsHost, &str, &Shell) -> bool,
+) -> bool {
+    with_running_vecs(host, |h, running, scopes| {
+        retain_scoped_vecs(running, scopes, |s, sh| keep(h, s, sh))
+    })
 }
 
 /// The running shells of session `id` in the capsule, oldest first: those no running call of its
 /// current turn holds (by shell id, or by command before the call names one). A foreground
 /// running `execute` script also covers the running shells it started (`requests/background.ts`).
 pub fn running_for<'a>(host: &'a dyn SubagentsHost, id: &str) -> Vec<&'a Shell> {
-    if !host.shells().running.iter().any(|sh| sh.session == id) {
-        return Vec::new();
-    }
+    let scope = host.server_scope();
+    if !host.shells().running_scoped().any(|(s, sh)| sh.session == id && host.same_server_scope(s, scope)) { return Vec::new(); }
     let reply = host.transcript(id).and_then(|t| t.open_reply());
     let running = || {
         reply.into_iter().flat_map(|a| a.parts.iter()).filter_map(|p| match p {
@@ -208,12 +252,7 @@ pub fn running_for<'a>(host: &'a dyn SubagentsHost, id: &str) -> Vec<&'a Shell> 
         .collect();
     // A shell whose call ended while it runs has a running job (`background.ts:196-199`,
     // anomalyco/opencode#66402): the script no longer holds it.
-    let moved: HashSet<&str> = jobs::running(host)
-        .filter_map(|j| match &j.kind {
-            JobKind::Shell { shell_id, .. } => Some(shell_id.as_str()),
-            _ => None,
-        })
-        .collect();
+    let moved: HashSet<&str> = jobs::running(host).filter(|j| j.session_id == id).filter_map(|j| match &j.kind { JobKind::Shell { shell_id, .. } => Some(shell_id.as_str()), _ => None }).collect();
     // A script's shell names its `execute` call. A server that names none is matched by the
     // calls the script lists (`background.ts:208-210`).
     let by_script = |sh: &Shell| {
@@ -221,88 +260,89 @@ pub fn running_for<'a>(host: &'a dyn SubagentsHost, id: &str) -> Vec<&'a Shell> 
             (!sh.call.is_empty() && sh.call == *call && !moved.contains(sh.id.as_str())) || (sh.started >= *started && commands.contains(&sh.command.as_str()))
         })
     };
-    let mut out: Vec<&Shell> = host
-        .shells()
-        .running
-        .iter()
-        .filter(|sh| {
-            sh.session == id
-                && !held.iter().any(|(sid, cmd)| *sid == Some(sh.id.as_str()) || (!cmd.is_empty() && *cmd == sh.command))
-                && !by_script(sh)
-                && (moved.contains(sh.id.as_str()) || !ownership::orphan(host, sh))
-        })
-        .collect();
+    let mut out: Vec<&Shell> = host.shells().running_scoped().filter(|&(s, sh)| sh.session == id && host.same_server_scope(s, scope) && !held.iter().any(|(sid, cmd)| *sid == Some(sh.id.as_str()) || (!cmd.is_empty() && *cmd == sh.command)) && !by_script(sh) && (moved.contains(sh.id.as_str()) || !ownership::orphan(host, sh))).map(|(_, sh)| sh).collect();
     out.sort_by(|a, b| (a.started, &a.id).cmp(&(b.started, &b.id)));
     out
 }
 
 /// What runs in the open session's background now, as the machine sees it.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn work(host: &dyn SubagentsHost) -> Work {
+    work_core(host)
+}
+fn work_core(host: &dyn SubagentsHost) -> Work {
+    if !host.active_route_matches_server() { return Work::default(); }
     let Some(id) = host.active_session_id() else { return Work::default() };
     Work {
         enabled: host.background_activity_enabled(),
-        subagents: running_subagents(host, id).into_iter().map(|r| r.session).collect(),
-        scripts: jobs::scripts(host, id).into_iter().map(|s| s.id).collect(),
+        subagents: running_subagents_rc(host, id).iter().map(|r| r.session.clone()).collect(),
+        jobs: jobs::scripts(host, id).into_iter().map(|s| s.id).chain(jobs::media(host, id).into_iter().map(|m| m.id)).collect(),
         shells: running_for(host, id).into_iter().map(|sh| sh.id.clone()).collect(),
     }
 }
 
 /// Tells the list's machine `event` and runs what it asks for.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn dispatch(host: &mut dyn SubagentsHost, event: Event) {
-    let work = work(host);
+    dispatch_impl(host, event);
+}
+fn dispatch_impl(host: &mut dyn SubagentsHost, event: Event) {
+    let work = core_ops::work(host);
     dispatch_with_work(host, event, work);
 }
 
 fn dispatch_with_work(host: &mut dyn SubagentsHost, event: Event, work: Work) {
     let was_open = host.shells().activity.is_open();
-    let effects = {
-        let shells = host.shells_mut();
-        shells.work = work.clone();
-        let state = std::mem::take(&mut shells.activity);
-        let (next, effects) = activity::step(state, event, &work);
-        shells.activity = next;
-        effects
-    };
-    for e in effects {
-        run(host, e);
-    }
+    let scope = host.server_scope().to_owned();
+    let state = std::mem::take(&mut host.shells_mut().activity);
+    let (next, effects) = activity::step(state, event, &work, &scope, |a, b| host.same_server_scope(a, b));
+    { let shells = host.shells_mut(); shells.work = work; shells.activity = next; }
+    for e in effects { run(host, e); }
     let open = host.shells().activity.is_open();
-    // Closing the list from a detail panel (Panel::Shell/Panel::Script -> Panel::Closed)
-    // drops any held count now, instead of leaving the next poll to start a fresh ghost hold.
-    if was_open && !open {
-        capsule::release(host);
-    }
-    if was_open != open {
-        host.on_activity_open_changed(open);
-    }
+    // Closing from a detail panel drops any held count now instead of starting a fresh ghost hold.
+    if was_open && !open { capsule::release(host); }
+    if was_open != open { host.on_activity_open_changed(open); }
 }
 
 /// Opens or shuts the list. When the list ends closed (whether explicitly shut or refused because
 /// live work already finished), drops any held count at once so no dead ghost capsule remains.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn set_open(host: &mut dyn SubagentsHost, open: bool) {
-    dispatch(host, Event::Toggled(open));
+    set_open_impl(host, open);
+}
+fn set_open_impl(host: &mut dyn SubagentsHost, open: bool) {
+    dispatch_impl(host, Event::Toggled(open));
     if !host.shells().activity.is_open() {
         capsule::release(host);
     }
 }
 
 /// Reads the running shells of `directory`, once per location until the stream reconnects.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn list(host: &mut dyn SubagentsHost, directory: &str) {
-    if directory.is_empty() || !host.is_live() || host.shells().listed.contains(directory) {
-        return;
-    }
-    host.shells_mut().listed.insert(directory.to_owned());
+    list_impl(host, directory);
+}
+fn list_impl(host: &mut dyn SubagentsHost, directory: &str) {
+    if directory.is_empty() || !host.is_live() { return; }
+    let scope = host.server_scope().to_owned();
+    if host.shells().listed.iter().any(|(s, d)| d == directory && host.same_server_scope(s, &scope)) { return; }
+    host.shells_mut().listed.insert((scope.clone(), directory.to_owned()));
     host.spawn_shell_request(SubagentJob::Server {
-        request: SubagentRequest::ListShells { directory: directory.to_owned() },
+        request: SubagentRequest::ListShells { scope, directory: directory.to_owned() },
         sync_if_headless: true,
     });
 }
 
-/// After a reconnect every location is read again.
+/// After a reconnect every location on the active server is read again.
 pub fn forget_lists(host: &mut dyn SubagentsHost) {
-    if !host.shells().listed.is_empty() {
-        host.shells_mut().listed.clear();
+    let scope = host.server_scope().to_owned();
+    if host.shells().listed.iter().any(|(s, _)| host.same_server_scope(s, &scope)) {
+        let mut listed = std::mem::take(&mut host.shells_mut().listed);
+        listed.retain(|(s, _)| !host.same_server_scope(s, &scope));
+        host.shells_mut().listed = listed;
     }
+    #[cfg(target_arch = "wasm32")]
+    split_bridge::on_forget_lists(host, &scope);
 }
 
 /// `shell.created`, `shell.exited` and `shell.deleted`.
@@ -310,6 +350,9 @@ pub fn event(host: &mut dyn SubagentsHost, ty: &str, data: &Value) -> bool {
     match ty {
         "shell.created" => {
             let info = &data["info"];
+            if info["status"] != "running" {
+                return false;
+            }
             let session = info["metadata"]["sessionID"].as_str().unwrap_or("");
             // `event_line()` copies top-level `location` into `data["eventLocation"]`
             // (`crates/opencode-kit/src/client.rs`); fixtures may provide `data["location"]`.
@@ -320,10 +363,10 @@ pub fn event(host: &mut dyn SubagentsHost, ty: &str, data: &Value) -> bool {
                 .map(str::to_owned)
                 .or_else(|| host.session_info(session).map(|i| i.directory.clone()))
                 .unwrap_or_default();
-            let Some(sh) = parse(info, &directory).filter(|_| info["status"] == "running") else { return false };
-            let running = &mut host.shells_mut().running;
-            running.retain(|r| r.id != sh.id);
-            running.push(sh);
+            let Some(sh) = wire::parse(info, &directory) else { return false };
+            let scope = host.server_scope().to_owned();
+            retain_running_with(host, |h, s, r| !(r.id == sh.id && h.same_server_scope(s, &scope)));
+            host.shells_mut().push_running_scoped(scope, sh);
             true
         }
         "shell.exited" | "shell.deleted" => {
@@ -334,166 +377,104 @@ pub fn event(host: &mut dyn SubagentsHost, ty: &str, data: &Value) -> bool {
     }
 }
 
-/// Whether `err` means the shell itself is gone (`ShellNotFoundError` on `GET /api/shell/:id/output`,
-/// `packages/server/src/handlers/shell.ts`) rather than a retryable `LocationNotFoundError` or transport error.
-fn is_shell_missing(err: &opencode_kit::wire_error::WireError) -> bool {
-    matches!(
-        &err.kind,
-        opencode_kit::wire_error::WireKind::Status { status: 404, tag: Some(tag), .. }
-            if tag == "ShellNotFoundError"
-    )
-}
-
-/// Whether `err` means the session itself is already gone (`SessionNotFoundError`).
-fn is_session_missing(err: &opencode_kit::wire_error::WireError) -> bool {
-    matches!(
-        &err.kind,
-        opencode_kit::wire_error::WireKind::Status { status: 404, tag: Some(tag), .. }
-            if tag == "SessionNotFoundError"
-    )
-}
-
-/// Executes a [`SubagentRequest`] off the UI thread against the live [`Server`].
-pub fn execute_request(srv: &Server, request: SubagentRequest) -> SubagentReply {
-    match request {
-        SubagentRequest::ListShells { directory } => {
-            let path = format!("/api/shell?{}", location(&directory));
-            match srv.get(&path) {
-                Ok(v) => SubagentReply::Listed { shells: parse_list(&v, &directory), directory },
-                Err(_) => SubagentReply::None,
-            }
-        }
-        SubagentRequest::ReadPanelOutput { id, directory, attempt, cursor } => {
-            let path = format!("/api/shell/{}/output?{}&cursor={cursor}", encode_component(&id), location(&directory));
-            let page = srv.get(&path).map(|v| page_of(&v)).map_err(|e| is_shell_missing(&e));
-            SubagentReply::PanelOutput { id, attempt, page }
-        }
-        SubagentRequest::ReadFollowOutput { id, directory, generation, attempt, cursor } => {
-            let path = format!("/api/shell/{}/output?{}&cursor={cursor}", encode_component(&id), location(&directory));
-            let page = srv.get(&path).map(|v| page_of(&v)).map_err(|e| is_shell_missing(&e));
-            SubagentReply::FollowOutput { id, generation, attempt, page }
-        }
-        SubagentRequest::LoadEnded { id, directory, attempt } => {
-            let path = format!("/api/shell/{}?{}", encode_component(&id), location(&directory));
-            let info = srv.get(&path).ok().map(|v| {
-                let d = v.get("data").unwrap_or(&v);
-                // A shell still running when asked was removed by a Stop.
-                let status = match d["status"].as_str() {
-                    Some("exited") => EndStatus::Exited,
-                    Some("timeout") => EndStatus::Timeout,
-                    _ => EndStatus::Killed,
-                };
-                EndInfo { status, exit: d["exit"].as_i64(), completed: d["time"]["completed"].as_i64() }
-            });
-            SubagentReply::Ended { attempt, info }
-        }
-        SubagentRequest::Stop { attempt, target } => {
-            let cancel = |job: &str| matches!(srv.cancel_job(job), Ok(JobEndpoint::Supported(())));
-            let reconcile = matches!(target, StopTarget::Subagent { .. });
-            let ok = match target {
-                StopTarget::Shell { id, directory } => srv.write("DELETE", &format!("/api/shell/{}?{}", encode_component(&id), location(&directory)), None).is_ok(),
-                StopTarget::Subagent { sessions, jobs, fallback_jobs, shells } => {
-                    // Cancel background jobs before interrupting sessions so a finishing job
-                    // cannot wake the subagent back up mid-stop (`session/stop-tree.ts`).
-                    let mut ok = true;
-                    for job in &jobs {
-                        ok &= cancel(job);
-                    }
-                    for job in &fallback_jobs {
-                        // A subagent's durable job ID is its child session ID (`subagent-job.ts`);
-                        // older servers without `/api/experimental/job` return `Unsupported`.
-                        ok &= srv.cancel_job(job).is_ok();
-                    }
-                    for (id, directory) in &shells {
-                        let path = format!("/api/shell/{}?{}", encode_component(id), location(directory));
-                        ok &= match srv.write("DELETE", &path, None) {
-                            Ok(_) => true,
-                            Err(e) if is_shell_missing(&e) => true,
-                            Err(_) => false,
-                        };
-                    }
-                    for session in &sessions {
-                        ok &= match srv.interrupt(session) {
-                            Ok(_) => true,
-                            Err(e) if is_session_missing(&e) => true,
-                            Err(_) => false,
-                        };
-                    }
-                    ok
-                }
-                StopTarget::Script { job } => cancel(&job),
-            };
-            SubagentReply::Stopped { attempt, ok, reconcile }
-        }
-        SubagentRequest::ListJobs { attempt, session } => {
-            let result = match srv.list_jobs(&JobListQuery::running_tree(session)) {
-                Ok(JobEndpoint::Supported(jobs)) => JobListReply::Supported(jobs),
-                Ok(JobEndpoint::Unsupported) => JobListReply::Unsupported,
-                Err(_) => JobListReply::Failed,
-            };
-            SubagentReply::Jobs { attempt, result }
-        }
+/// Applies a completed [`SubagentReply`] back onto `host` on the UI thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn apply_reply(host: &mut dyn SubagentsHost, reply: SubagentReply) {
+    match reply {
+        SubagentReply::Jobs { attempt, result } => jobs::listed(host, attempt, result),
+        SubagentReply::None => {}
+        other => apply_reply_non_jobs(host, other),
     }
 }
-
-/// Applies a completed [`SubagentReply`] back onto `host` on the UI thread.
-pub fn apply_reply(host: &mut dyn SubagentsHost, reply: SubagentReply) {
+fn apply_reply_non_jobs(host: &mut dyn SubagentsHost, reply: SubagentReply) {
     let now = host.now_ms();
     match reply {
-        SubagentReply::Listed { directory, shells } => replace(host.shells_mut(), &directory, shells),
-        SubagentReply::PanelOutput { id, attempt, page } => {
-            if host.shells().activity.shown().is_some_and(|(sh, ..)| sh.id == id) {
-                let e = match page {
+        SubagentReply::Listed { scope, directory, shells } => core_ops::replace(host, &scope, &directory, shells),
+        SubagentReply::PanelOutput { scope, panel_attempt, id, attempt, page } => {
+            let matches = host.same_server_scope(&scope, host.server_scope())
+                && host.shells().activity.panel_attempt == panel_attempt
+                && host.same_server_scope(&host.shells().activity.panel_scope, &scope)
+                && host.shells().activity.shown().is_some_and(|(sh, ..)| sh.id == id);
+            if matches {
+                let event = match page {
                     Ok(page) => TailEvent::Read { attempt, page },
                     Err(true) => TailEvent::ReadMissing { attempt },
                     Err(false) => TailEvent::ReadFailed { attempt },
                 };
-                dispatch(host, Event::Tail(e));
+                dispatch_impl(host, Event::Tail { scope, panel_attempt, event });
             }
         }
-        SubagentReply::Ended { attempt, info } => dispatch(host, Event::EndedSettled { attempt, info, now }),
-        SubagentReply::FollowOutput { id, generation, attempt, page } => {
-            let effects = host.shells_mut().follow.landed(&id, generation, attempt, page);
+        SubagentReply::Ended { scope, attempt, info } => {
+            if host.shells().activity.shown().is_some() && host.same_server_scope(&host.shells().activity.panel_scope, &scope) {
+                dispatch_impl(host, Event::EndedSettled { scope, attempt, info, now });
+            }
+        }
+        SubagentReply::FollowOutput { scope, id, generation, attempt, page } => {
+            if !host.shells().follow.shows_any() || !host.same_server_scope(&scope, host.server_scope()) { return; }
+            let effects = host.shells_mut().follow.landed(&scope, &id, generation, attempt, page);
             run_follow(host, effects);
         }
-        SubagentReply::Stopped { attempt, ok, reconcile } => {
-            if ok {
-                capsule::stop_settled(host);
-            }
-            if !ok {
-                host.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), String::new());
-            }
-            dispatch(host, Event::StopSettled { attempt, stopped: ok, now });
-            if reconcile {
-                host.reconcile_subagent_stop();
-            }
+        SubagentReply::Stopped { scope, attempt, ok, reconcile } => {
+            let same_server = host.same_server_scope(&scope, host.server_scope());
+            let matches_stop = match host.shells().activity.stopping_entries.get(&attempt) {
+                Some((s, _)) => if !host.same_server_scope(s, &scope) { return; } else { true },
+                None => false,
+            };
+            // After `StopTimedOut` evicts an attempt, allow a late reply on the active server to
+            // toast failures and reconcile subagents while dropping cross-server replies.
+            if !matches_stop && !same_server { return; }
+            if same_server && host.active_route_matches_server() && ok { capsule::stop_settled(host); }
+            if same_server && !ok { host.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), String::new()); }
+            if matches_stop { dispatch_impl(host, Event::StopSettled { scope, attempt, stopped: ok, now }); }
+            if same_server && reconcile { host.reconcile_subagent_stop(); }
         }
-        SubagentReply::Jobs { attempt, result } => jobs::listed(host, attempt, result),
-        SubagentReply::None => {}
+        SubagentReply::Jobs { .. } | SubagentReply::None => {}
     }
 }
 
 /// Returns `true` iff the displayed capsule counts changed on the **same** active session since
 /// the last report, letting the host opt live count changes into `tx.animated()` without ever
 /// overriding `Commit::Settle` on session switches.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn sync_capsule(host: &dyn SubagentsHost, active_session: Option<&str>) -> bool {
-    let active = active_session.map(|id| (id, crate::counts(host, id)));
+    sync_capsule_impl(host, active_session)
+}
+fn sync_capsule_impl(host: &dyn SubagentsHost, active_session: Option<&str>) -> bool {
+    let active = active_session.map(|id| (id, core_ops::counts(host, id)));
     host.shells().capsule_track.borrow_mut().sync(host.server_scope(), active)
 }
 
 fn work_stamp_parts(host: &dyn SubagentsHost) -> Option<WorkStampVersions> {
     let (sv, rv, iv) = (host.shells_version()?, host.running_sessions_version()?, host.session_infos_version()?);
-    let active = host.active_session_id();
+    let host_id = host.host_cache_id();
+    let matches_route = host.active_route_matches_server();
+    let active = if matches_route { host.active_session_id() } else { None };
+    let scope = host.server_scope();
     let sh = host.shells();
-    let has_bg = sh.has_running_work() || active.is_some_and(|s| sh.running.iter().any(|r| r.session == s)) || jobs::running(host).next().is_some();
-    let tv = match (has_bg, active) { (true, Some(s)) => Some(host.transcript_tools_version(s)?), _ => None };
-    Some((host.host_cache_id(), host.background_activity_enabled(), sv, rv, iv, tv))
+    let tv = match active {
+        Some(id) => {
+            // `has_bg` depends on `sh.{work,running,jobs}` (`sv`), session lineage (`iv`),
+            // `scope`, and `id`; `same_server_scope` is pure equality on native, while on
+            // `wasm32` it reads mutable peer mappings/listings, so skip caching there.
+            let cached = cfg!(not(target_arch = "wasm32")).then(|| sh.work_stamp.borrow().as_ref().and_then(|s| (s.versions.0 == host_id && s.versions.2 && s.versions.3 == sv && s.versions.5 == iv && s.scope == scope && s.session.as_deref() == Some(id)).then_some(s.versions.6.is_some()))).flatten();
+            let has_bg = cached.unwrap_or_else(|| {
+                sh.has_running_work()
+                    || sh.running_scoped().any(|(s, r)| r.session == id && host.same_server_scope(s, scope))
+                    || core_ops::has_owned_job(host, id)
+            });
+            if has_bg { Some(host.transcript_tools_version(id)?) } else { None }
+        }
+        None => None,
+    };
+    Some((host_id, host.background_activity_enabled(), matches_route, sv, rv, iv, tv))
 }
 
 fn follow_stamp_parts(host: &dyn SubagentsHost) -> Option<FollowStampVersions> {
     let (sv, iv, ov) = (host.shells_version()?, host.session_infos_version()?, host.shell_console_open_version()?);
-    let tv = match host.active_session_id() { Some(s) => Some(host.transcript_tools_version(s)?), None => None };
-    Some((host.host_cache_id(), sv, host.running_sessions_version()?, iv, ov, tv))
+    let matches_route = host.active_route_matches_server();
+    let active = if matches_route { host.active_session_id() } else { None };
+    let tv = match active { Some(s) => Some(host.transcript_tools_version(s)?), None => None };
+    Some((host.host_cache_id(), matches_route, sv, host.running_sessions_version()?, iv, ov, tv))
 }
 
 fn stamp_matches<V: PartialEq>(host: &dyn SubagentsHost, slot: fn(&Shells) -> &RefCell<Option<CachedStamp<V>>>, versions: Option<V>) -> bool {
@@ -518,62 +499,77 @@ fn store_stamp<V>(host: &dyn SubagentsHost, slot: fn(&Shells) -> &RefCell<Option
 
 /// Fires due timers, tells the machine when the work changed, syncs timeline console followers,
 /// and ticks the run times each second while the list shows them.
-pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> bool {
-    let was_open = host.shells().activity.is_open();
-    let (mut changed, mut activity_changed) = (false, false);
-    let now = host.now_ms();
+#[cfg(not(target_arch = "wasm32"))]
+pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> PollChange {
+    poll_impl(host, tx)
+}
+fn poll_impl(host: &mut dyn SubagentsHost, tx: &mut Tx) -> PollChange {
+    let (shells_ver_before, was_open, mut activity_changed) = (host.shells_version(), host.shells().activity.is_open(), false);
+    let mut now = None;
+    let visible = tx.window_visible();
     // Every poll comes here: the shells are written only when a timer is due, the work changed,
     // a followed shell shows or one stops showing, or the clock passes a second.
-    if host.shells().timers.iter().any(|(at, _)| *at <= now) {
-        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut host.shells_mut().timers).into_iter().partition(|(at, _)| *at <= now);
-        host.shells_mut().timers = later;
-        for (_, d) in due {
-            let ev = match d {
-                Due::Machine { attempt, timer: Timer::Stopping } => Some(Event::StopTimedOut { attempt }),
-                Due::Machine { attempt, timer: Timer::Ending } => Some(Event::EndedTimedOut { attempt, now }),
-                Due::TailWait { attempt } => Some(Event::Tail(TailEvent::WaitElapsed { attempt })),
-                Due::FollowWait { id, generation, attempt } => {
-                    let effects = host.shells_mut().follow.elapsed(&id, generation, attempt);
-                    run_follow(host, effects);
-                    None
-                }
-            };
-            if let Some(ev) = ev {
-                let prev = host.shells().activity.clone();
-                dispatch(host, ev);
-                activity_changed |= host.shells().activity != prev;
+    if wake::has_active_timer(&host.shells().timers, visible) {
+        let t = host.now_ms();
+        now = Some(t);
+        if wake::has_due_timer(&host.shells().timers, t, visible) {
+            let due = wake::take_due_timers(&mut host.shells_mut().timers, t, visible);
+            for (_, d) in due {
+                let ev = match d {
+                    Due::Machine { attempt, timer: Timer::Stopping } => Some(Event::StopTimedOut { attempt }),
+                    Due::Machine { attempt, timer: Timer::Ending } => Some(Event::EndedTimedOut { attempt, now: t }),
+                    Due::TailWait { scope, panel_attempt, attempt } => {
+                        (host.same_server_scope(&scope, host.server_scope()) && host.shells().activity.panel_attempt == panel_attempt && host.same_server_scope(&host.shells().activity.panel_scope, &scope))
+                            .then(|| Event::Tail { scope, panel_attempt, event: TailEvent::WaitElapsed { attempt } })
+                    }
+                    Due::FollowWait { scope, id, generation, attempt } => {
+                        if host.same_server_scope(&scope, host.server_scope()) {
+                            let effects = host.shells_mut().follow.elapsed(&scope, &id, generation, attempt);
+                            run_follow(host, effects);
+                        }
+                        None
+                    }
+                };
+                if let Some(ev) = ev { let prev = host.shells().activity.clone(); dispatch_impl(host, ev); activity_changed |= host.shells().activity != prev; }
             }
         }
     }
-    let work_v = work_stamp_parts(host);
+    let mut work_v = work_stamp_parts(host);
     if !stamp_matches(host, |s| &s.work_stamp, work_v) {
-        let current_work = work(host);
-        if current_work != host.shells().work {
+        let current_work = core_ops::work(host);
+        let scope = host.server_scope().to_owned();
+        let scope_changed = host.shells().activity.is_open()
+            && !host.same_server_scope(&host.shells().activity.panel_scope, &scope);
+        if current_work != host.shells().work || scope_changed {
             let prev = host.shells().activity.clone();
-            dispatch_with_work(host, Event::WorkSynced { now }, current_work);
+            let t = *now.get_or_insert_with(|| host.now_ms());
+            dispatch_with_work(host, Event::WorkSynced { scope, now: t }, current_work);
             activity_changed |= host.shells().activity != prev;
+            work_v = work_stamp_parts(host);
         }
-        let work_v = work_stamp_parts(host);
         store_stamp(host, |s| &s.work_stamp, work_v);
     }
-    let follow_v = follow_stamp_parts(host);
+    let follow_v = core_ops::follow_stamp_parts(host);
     if !stamp_matches(host, |s| &s.follow_stamp, follow_v) {
         let shown = followed(host);
-        if !shown.is_empty() || host.shells().follow.shows_any() {
-            let same_follow = host.shells_version().is_some_and(|sv| {
-                host.shells().follow_synced.borrow().as_ref().is_some_and(|f| f.ver == sv && f.shown == shown)
-            });
+        let scope = host.server_scope().to_owned();
+        let scope_differs = host.shells().follow.has_entries() && host.shells().follow.active_scope() != scope.as_str();
+        if !shown.is_empty() || host.shells().follow.shows_any() || scope_differs {
+            let same_follow = !scope_differs
+                && host.shells_version().is_some_and(|sv| {
+                    host.shells().follow_synced.borrow().as_ref().is_some_and(|f| f.ver == sv && f.scope == scope && f.shown == shown)
+                });
             if !same_follow {
-                let effects = host.shells_mut().follow.sync(&shown);
+                let effects = host.shells_mut().follow.sync(&scope, &shown);
                 run_follow(host, effects);
-                let next = if shown.is_empty() { None } else { host.shells_version().map(|ver| FollowSynced { ver, shown }) };
+                let next = (!shown.is_empty()).then(|| host.shells_version().map(|ver| FollowSynced { ver, scope, shown })).flatten();
                 *host.shells().follow_synced.borrow_mut() = next;
             }
         } else {
             let mut synced = host.shells().follow_synced.borrow_mut();
             if synced.is_some() { *synced = None; }
         }
-        let follow_v = follow_stamp_parts(host);
+        let follow_v = core_ops::follow_stamp_parts(host);
         store_stamp(host, |s| &s.follow_stamp, follow_v);
     }
     // Settle the capsule's counts after the work and the panel moved: treat a list that
@@ -582,16 +578,14 @@ pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> bool {
     let (live, panel_open) = {
         let sh = host.shells();
         let w = &sh.work;
-        let live = if w.enabled {
-            (w.subagents.len(), w.scripts.len() + usize::from(activity::held_script(&sh.activity, w)), w.shells.len() + usize::from(activity::held(&sh.activity, w)))
-        } else {
-            (0, 0, 0)
-        };
+        let same_panel = host.same_server_scope(&sh.activity.panel_scope, host.server_scope());
+        let live = if w.enabled { (w.subagents.len(), w.jobs.len() + usize::from(same_panel && activity::held_script(&sh.activity, w)), w.shells.len() + usize::from(same_panel && activity::held(&sh.activity, w))) } else { (0, 0, 0) };
         (live, was_open || sh.activity.is_open())
     };
-    changed |= capsule::steady(host, live, panel_open, tx);
-    changed |= wake::sync_poll_wakes(host, now, tx);
-    changed || activity_changed
+    let other_shells_mut = shells_ver_before.is_none() || host.shells_version() != shells_ver_before;
+    let capsule_changed = capsule::steady(host, live, panel_open, tx);
+    let clock_changed = wake::sync_poll_wakes(host, now, tx);
+    if activity_changed || clock_changed || (capsule_changed && other_shells_mut) { PollChange::Full } else if capsule_changed { PollChange::CapsuleOnly } else { PollChange::None }
 }
 
 fn assistant_step(m: &Message) -> Option<&Assistant> {
@@ -601,6 +595,7 @@ fn assistant_step(m: &Message) -> Option<&Assistant> {
 /// The open shell consoles of the open session that read their shell, each
 /// `(shell, directory, running)` (`tools::shell_follow`).
 fn followed(host: &dyn SubagentsHost) -> Vec<(String, String, bool)> {
+    if !host.active_route_matches_server() { return Vec::new(); }
     let Some(id) = host.active_session_id() else { return Vec::new() };
     let Some(t) = host.transcript(id) else { return Vec::new() };
     let directory = host.session_info(id).map_or("", |i| i.directory.as_str());
@@ -621,7 +616,7 @@ fn followed(host: &dyn SubagentsHost) -> Vec<(String, String, bool)> {
             Part::Tool(tool) => {
                 let call = session_view::tools::Call::from_payload(&tool.id, &tool.name, &tool.status, &tool.payload);
                 let note = matches!(t.messages[mi], Message::Note { .. });
-                let (shell, live) = session_view::tools::shell_follow(&call, |sh| ownership::activity(host, id, &call, sh, note).live())?;
+                let (shell, live) = session_view::tools::shell_follow(&call, |sh| core_ops::shell_activity_live(host, id, &call, sh, note))?;
                 host.is_shell_console_open(&call).then(|| (shell.to_owned(), directory.to_owned(), live))
             }
             _ => None,
@@ -676,13 +671,16 @@ fn run_follow(host: &mut dyn SubagentsHost, effects: Vec<follow::Effect>) {
     let now = host.now_ms();
     for e in effects {
         match e.effect {
-            TailEffect::Wait { attempt, ms } => host.shells_mut().timers.push((now + ms, Due::FollowWait { id: e.id, generation: e.generation, attempt })),
+            TailEffect::Wait { attempt, ms } => {
+                host.shells_mut().timers.push((now + ms, Due::FollowWait { scope: e.scope, id: e.id, generation: e.generation, attempt }));
+            }
             TailEffect::Read { attempt, cursor } => {
-                host.shells_mut().timers.retain(|(_, d)| !matches!(d, Due::FollowWait { id, .. } if *id == e.id));
-                send_request(
-                    host,
-                    SubagentRequest::ReadFollowOutput { id: e.id, directory: e.directory, generation: e.generation, attempt, cursor },
-                );
+                let (scope, id) = (e.scope, e.id);
+                let cur_matches = host.same_server_scope(&scope, host.server_scope());
+                host.shells_mut().timers.retain(|(_, d)| {
+                    !matches!(d, Due::FollowWait { scope: ds, id: di, .. } if *di == id && *ds == scope)
+                });
+                if cur_matches { send_request(host, SubagentRequest::ReadFollowOutput { scope, id, directory: e.directory, generation: e.generation, attempt, cursor }); }
             }
         }
     }
@@ -695,27 +693,43 @@ fn run(host: &mut dyn SubagentsHost, effect: Effect) {
             let ms = if timer == Timer::Stopping { activity::STOP_TIMEOUT_MS } else { activity::END_TIMEOUT_MS };
             host.shells_mut().timers.push((now + ms, Due::Machine { attempt, timer }));
         }
-        Effect::TimerCancel(None) => host.shells_mut().timers.retain(|(_, d)| !matches!(d, Due::Machine { .. })),
-        Effect::TimerCancel(Some(a)) => host.shells_mut().timers.retain(|(_, d)| !matches!(d, Due::Machine { attempt, .. } if *attempt == a)),
-        Effect::Tail(TailEffect::Wait { attempt, ms }) => host.shells_mut().timers.push((now + ms, Due::TailWait { attempt })),
+        Effect::TimerCancel(None) => {
+            host.shells_mut().timers.retain(|(_, d)| !matches!(d, Due::Machine { .. } | Due::TailWait { .. }));
+        }
+        Effect::TimerCancel(Some(a)) => {
+            host.shells_mut().timers.retain(|(_, d)| match d {
+                Due::Machine { attempt, .. } => *attempt != a,
+                Due::TailWait { panel_attempt, .. } => *panel_attempt != a,
+                Due::FollowWait { .. } => true,
+            });
+        }
+        Effect::Tail(TailEffect::Wait { attempt, ms }) => {
+            let (scope, panel_attempt) = { let a = &host.shells().activity; (a.panel_scope.clone(), a.panel_attempt) };
+            host.shells_mut().timers.push((now + ms, Due::TailWait { scope, panel_attempt, attempt }));
+        }
         Effect::Tail(TailEffect::Read { attempt, cursor }) => {
-            let Some((id, directory)) = host.shells().activity.shown().map(|(sh, ..)| (sh.id.clone(), sh.directory.clone())) else { return };
-            send_request(host, SubagentRequest::ReadPanelOutput { id, directory, attempt, cursor });
+            let shown = { let a = &host.shells().activity; a.shown().map(|(sh, ..)| (a.panel_scope.clone(), a.panel_attempt, sh.id.clone(), sh.directory.clone())) };
+            let Some((scope, panel_attempt, id, directory)) = shown else { return };
+            if host.same_server_scope(&scope, host.server_scope()) { send_request(host, SubagentRequest::ReadPanelOutput { scope, panel_attempt, id, directory, attempt, cursor }); }
         }
         Effect::LoadEnded { attempt, id } => {
-            let directory = host.shells().activity.shown().map(|(sh, ..)| sh.directory.clone()).unwrap_or_default();
-            send_request(host, SubagentRequest::LoadEnded { id, directory, attempt });
+            let (scope, directory) = { let a = &host.shells().activity; (a.panel_scope.clone(), a.shown().map(|(sh, ..)| sh.directory.clone()).unwrap_or_default()) };
+            if host.same_server_scope(&scope, host.server_scope()) { send_request(host, SubagentRequest::LoadEnded { scope, id, directory, attempt }); }
         }
         Effect::RunStop { attempt, key, kind } => {
+            let scope = host.server_scope().to_owned();
             let target = match kind {
-                Kind::Shell => {
-                    let directory = host.shells().running.iter().find(|r| r.id == key).map(|r| r.directory.clone()).unwrap_or_default();
-                    StopTarget::Shell { id: key, directory }
+                Kind::Shell => StopTarget::Shell {
+                    directory: host.shells().running_scoped().find(|&(s, r)| r.id == key && host.same_server_scope(s, &scope)).map(|(_, r)| r.directory.clone()).unwrap_or_default(),
+                    id: key,
+                },
+                Kind::Subagent => {
+                    let Some(target) = core_ops::subagent_stop_target(host, key) else { return };
+                    target
                 }
-                Kind::Subagent => subagent_stop_target(host, key),
-                Kind::Script => StopTarget::Script { job: key },
+                Kind::Script | Kind::Image | Kind::Video => StopTarget::Job { job: key },
             };
-            send_request(host, SubagentRequest::Stop { attempt, target });
+            send_request(host, SubagentRequest::Stop { scope, attempt, target });
         }
     }
 }
@@ -726,71 +740,27 @@ fn run(host: &mut dyn SubagentsHost, effect: Effect) {
 /// children stop before their parent.
 fn subagent_stop_target(host: &dyn SubagentsHost, key: String) -> StopTarget {
     let jobs: Vec<String> = jobs::owned_by(host, &key).map(|j| j.id.clone()).collect();
-    let mut descendants: Vec<(usize, String)> = host
-        .running_sessions()
-        .iter()
-        .filter_map(|sid| {
-            let depth = crate::ancestors(host, sid).take(32).position(|a| a == key)?;
-            Some((depth, sid.clone()))
-        })
-        .collect();
+    let mut descendants: Vec<(usize, String)> = host.running_sessions().iter().filter_map(|sid| Some((crate::ancestors(host, sid).take(32).position(|a| a == key)?, sid.clone()))).collect();
     descendants.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let mut sessions: Vec<String> = descendants.into_iter().map(|(_, sid)| sid).collect();
-    if sessions.is_empty() && jobs.is_empty() {
-        sessions.push(key.clone());
-    }
+    if sessions.is_empty() && jobs.is_empty() { sessions.push(key.clone()); }
     let mut fallback_jobs: Vec<String> = Vec::new();
     for sid in sessions.iter().chain(std::iter::once(&key)) {
-        if !jobs.iter().any(|j| j == sid) && !fallback_jobs.iter().any(|j| j == sid) {
-            fallback_jobs.push(sid.clone());
-        }
+        if !jobs.iter().any(|j| j == sid) && !fallback_jobs.iter().any(|j| j == sid) { fallback_jobs.push(sid.clone()); }
     }
-    let shells: Vec<(String, String)> = host
-        .shells()
-        .running
-        .iter()
-        .filter(|sh| crate::descends(host, &sh.session, &key))
-        .map(|sh| (sh.id.clone(), sh.directory.clone()))
-        .collect();
+    let scope = host.server_scope();
+    let shells = host.shells().running_scoped().filter(|&(s, sh)| host.same_server_scope(s, scope) && crate::descends(host, &sh.session, &key)).map(|(_, sh)| (sh.id.clone(), sh.directory.clone())).collect();
     StopTarget::Subagent { sessions, jobs, fallback_jobs, shells }
 }
 
 fn send_request(host: &mut dyn SubagentsHost, request: SubagentRequest) {
-    if !host.is_live() {
-        return;
+    if host.is_live() {
+        host.spawn_shell_request(SubagentJob::Server { request, sync_if_headless: false });
     }
-    host.spawn_shell_request(SubagentJob::Server { request, sync_if_headless: false });
 }
 
-fn location(directory: &str) -> String { format!("location%5Bdirectory%5D={}", encode_component(directory)) }
-
-/// Percent-encodes a URL path segment or query parameter value.
-fn encode_component(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
-}
-
-fn page_of(v: &Value) -> Page {
-    let d = v.get("data").unwrap_or(v);
-    Page { output: d["output"].as_str().unwrap_or("").to_owned(), cursor: d["cursor"].as_u64().unwrap_or(0), size: d["size"].as_u64().unwrap_or(0) }
-}
-
-fn replace(shells: &mut Shells, directory: &str, list: Vec<Shell>) {
-    shells.running.retain(|r| r.directory != directory);
-    shells.running.extend(list);
-}
-
-fn parse_list(v: &Value, directory: &str) -> Vec<Shell> {
-    let dir = v["location"]["directory"].as_str().unwrap_or(directory);
-    v["data"].as_array().into_iter().flatten().filter(|i| i["status"] == "running").filter_map(|i| parse(i, dir)).collect()
-}
-
-fn parse(info: &Value, directory: &str) -> Option<Shell> {
-    Some(Shell {
-        id: info["id"].as_str()?.to_owned(),
-        session: info["metadata"]["sessionID"].as_str().unwrap_or("").to_owned(),
-        call: info["metadata"]["callID"].as_str().unwrap_or("").to_owned(),
-        command: info["command"].as_str().unwrap_or("").to_owned(),
-        started: info["time"]["started"].as_i64().unwrap_or(0),
-        directory: directory.to_owned(),
-    })
+fn replace(host: &mut dyn SubagentsHost, scope: &str, directory: &str, list: Vec<Shell>) {
+    with_running_vecs(host, |h, running, scopes| {
+        replace_scoped_vecs(running, scopes, scope, directory, list, |s, sc| h.same_server_scope(s, sc));
+    });
 }

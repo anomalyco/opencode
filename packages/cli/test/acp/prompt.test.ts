@@ -428,6 +428,35 @@ describe("acp prompt turns over the wire", () => {
 
   test.each<[string, (sessionID: string) => OpenCodeEventEncoded, object]>([
     [
+      "an execution quota failure",
+      (sessionID) =>
+        failed(sessionID, {
+          type: "provider.quota",
+          message: "Weekly limit reached",
+          status: 429,
+          retryAfterMs: 3_600_000,
+        }),
+      {
+        code: -32003,
+        message: "Weekly limit reached",
+        data: { service: "session", errorName: "provider.quota", status: 429, retryAfterMs: 3_600_000 },
+      },
+    ],
+    [
+      "a step quota failure",
+      (sessionID) =>
+        durableEvent("session.step.failed", {
+          sessionID,
+          assistantMessageID: "msg_quota",
+          error: { type: "provider.quota", message: "Monthly limit reached", status: 429 },
+        }),
+      {
+        code: -32003,
+        message: "Monthly limit reached",
+        data: { service: "session", errorName: "provider.quota", status: 429 },
+      },
+    ],
+    [
       "an execution auth failure",
       (sessionID) => failed(sessionID, { type: "provider.auth", message: "missing key" }),
       { code: -32000 },
@@ -610,6 +639,18 @@ describe("acp prompt turns over the wire", () => {
       { sessionUpdate: "compaction_summary_chunk", compactionId, content: { type: "text", text: "partial" } },
       { sessionUpdate: "compaction_update", compactionId, status: "cancelled", summary: null },
     ])
+  })
+
+  test("streams a later wake after cancelling a prompt without a tracked child or shell", async () => {
+    await using acp = await startSession(held)
+    const sessionID = acp.sessionId
+    const prompt = acp.prompt(sessionID, "hold")
+    await admitted(acp, sessionID)
+    await acp.notify("session/cancel", { sessionId: sessionID })
+    expect(await prompt).toMatchObject({ stopReason: "cancelled" })
+
+    acp.server.send(...turn(sessionID, "msg_notice", textDelta(sessionID, "msg_wake", "after cancel")))
+    await acp.waitForUpdate(({ update }) => update.sessionUpdate === "agent_message_chunk" && update.content.type === "text" && update.content.text === "after cancel")
   })
 
   test("$/cancel_request on the prompt request cancels the turn like session/cancel", async () => {

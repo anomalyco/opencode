@@ -51,6 +51,8 @@ pub struct Item {
     pub(super) note: Option<String>,
     /// Medium-weight (530) label, as the session location card's project title uses.
     pub(super) medium: bool,
+    /// Picking it leaves the menu open, its rows built again ([`open_drawn_live`](super::open_drawn_live)).
+    pub(super) keep_open: bool,
 }
 
 /// A row's icon, the same when it's the same icon.
@@ -117,6 +119,7 @@ impl Item {
             hint: None,
             note: None,
             medium: false,
+            keep_open: false,
         }
     }
 
@@ -153,16 +156,12 @@ impl Item {
     }
 
     /// A muted "· hint" after the title, as a server's "This computer".
-    pub fn hint(mut self, hint: impl Into<String>) -> Item {
-        self.hint = Some(hint.into());
-        self
-    }
+    #[inline] pub fn hint(self, hint: impl Into<String>) -> Item { self.hint_in(hint.into()) }
+    #[inline(never)] fn hint_in(mut self, hint: String) -> Item { self.hint = Some(hint); self }
 
     /// A faint word at the row's end, as a server's "Unreachable".
-    pub fn note(mut self, note: impl Into<String>) -> Item {
-        self.note = Some(note.into());
-        self
-    }
+    #[inline] pub fn note(self, note: impl Into<String>) -> Item { self.note_in(note.into()) }
+    #[inline(never)] fn note_in(mut self, note: String) -> Item { self.note = Some(note); self }
 
     pub fn enabled(mut self, on: bool) -> Item {
         self.enabled = on;
@@ -182,6 +181,13 @@ impl Item {
         self
     }
 
+    /// A toggle in a menu opened with [`open_drawn_live`](super::open_drawn_live): picking it
+    /// leaves the menu open, so several can be flipped in a row.
+    pub fn keep_open(mut self) -> Item {
+        self.keep_open = true;
+        self
+    }
+
     /// A destructive action, in Desktop's critical ink (drawn menus only).
     pub fn danger(mut self, on: bool) -> Item {
         self.danger = on;
@@ -189,16 +195,12 @@ impl Item {
     }
 
     /// The 16 pt project avatar for folder `dir` before the title, as a session row has it.
-    pub fn project(mut self, dir: impl Into<String>) -> Item {
-        self.project = Some(dir.into());
-        self
-    }
+    #[inline] pub fn project(self, dir: impl Into<String>) -> Item { self.project_in(dir.into()) }
+    #[inline(never)] fn project_in(mut self, dir: String) -> Item { self.project = Some(dir); self }
 
     /// A 14 pt icon before the title, as menu-v2's items lead with one (`menu.tsx`).
-    pub fn icon(mut self, glyph: impl Into<rune::IconSource>) -> Item {
-        self.glyph = Some(Glyph::Ink(glyph.into()));
-        self
-    }
+    #[inline] pub fn icon(self, glyph: impl Into<rune::IconSource>) -> Item { self.icon_in(glyph.into()) }
+    #[inline(never)] fn icon_in(mut self, glyph: rune::IconSource) -> Item { self.glyph = Some(Glyph::Ink(glyph)); self }
 
     /// A 14 pt icon in Desktop's weak icon ink, as Open in's Copy path has.
     pub fn weak_icon(mut self, glyph: &'static Icon) -> Item {
@@ -234,8 +236,9 @@ impl Item {
     }
 
     /// The keys that do the same, at the row's end ("Ctrl+Shift+N"); none when empty.
-    pub fn shortcut(mut self, keys: impl Into<String>) -> Item {
-        let keys = keys.into();
+    #[inline] pub fn shortcut(self, keys: impl Into<String>) -> Item { self.shortcut_in(keys.into()) }
+    #[inline(never)]
+    fn shortcut_in(mut self, keys: String) -> Item {
         if self.keycaps.is_empty() {
             self.keycaps = crate::keycap::split_label(&keys);
         }
@@ -358,6 +361,16 @@ pub struct Menu {
 impl Menu {
     /// `label` names the menu for assistive technology ("Session", "Theme").
     #[inline]
+    /// Whether item `id`, at any depth, leaves the menu open when picked.
+    pub(super) fn keeps_open(&self, id: &str) -> bool {
+        self.entries.iter().any(|e| match e {
+            Entry::Item(i) => i.id == id && i.keep_open,
+            Entry::Sub(sub) => sub.menu.keeps_open(id),
+            Entry::Separator | Entry::Group(_) => false,
+        })
+    }
+
+    #[inline]
     pub fn new(label: impl Into<String>) -> Menu {
         Self::new_inner(label.into())
     }
@@ -410,10 +423,8 @@ impl Menu {
     }
 
     /// Attaches an opaque host tag read by [`PopupHost::menu_footer`].
-    pub fn tag(mut self, tag: impl Into<String>) -> Menu {
-        self.tag = Some(tag.into());
-        self
-    }
+    #[inline] pub fn tag(self, tag: impl Into<String>) -> Menu { self.tag_in(tag.into()) }
+    #[inline(never)] fn tag_in(mut self, tag: String) -> Menu { self.tag = Some(tag); self }
 
     pub fn tag_str(&self) -> Option<&str> {
         self.tag.as_deref()
@@ -474,9 +485,11 @@ impl Menu {
         self
     }
 
-    pub fn items(mut self, items: impl IntoIterator<Item = Item>) -> Menu {
+    #[inline] pub fn items(self, items: impl IntoIterator<Item = Item>) -> Menu { self.items_in(&mut items.into_iter()) }
+    #[inline(never)]
+    fn items_in(mut self, items: &mut dyn Iterator<Item = Item>) -> Menu {
         self.hug_w.clear();
-        self.entries.extend(items.into_iter().map(Entry::Item));
+        self.entries.extend(items.map(Entry::Item));
         self
     }
 
@@ -487,9 +500,11 @@ impl Menu {
     }
 
     /// A group's title above the rows that follow.
-    pub fn group(mut self, title: impl Into<String>) -> Menu {
+    #[inline] pub fn group(self, title: impl Into<String>) -> Menu { self.group_in(title.into()) }
+    #[inline(never)]
+    fn group_in(mut self, title: String) -> Menu {
         self.hug_w.clear();
-        self.entries.push(Entry::Group(title.into()));
+        self.entries.push(Entry::Group(title));
         self
     }
 
@@ -506,40 +521,33 @@ impl Menu {
     }
 
     /// A row titled `title` that opens `menu` beside it; its items answer the same `pick`.
-    pub fn submenu(mut self, id: impl Into<String>, title: impl Into<String>, menu: Menu) -> Menu {
-        self.hug_w.clear();
-        self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title: title.into(), menu, glyph: None, enabled: true, split_at: None, note: None })));
-        self
-    }
+    #[inline] pub fn submenu(self, id: impl Into<String>, title: impl Into<String>, menu: Menu) -> Menu { self.push_sub(id.into(), title.into(), menu, None, true, None) }
 
     /// [`Menu::submenu`] with a muted trailing value label before the chevron (`Menu.SubTrigger shortcut`).
-    pub fn submenu_value(mut self, id: impl Into<String>, title: impl Into<String>, value: impl Into<String>, menu: Menu) -> Menu {
-        self.hug_w.clear();
-        self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title: title.into(), menu, glyph: None, enabled: true, split_at: None, note: Some(value.into()) })));
-        self
-    }
+    #[inline] pub fn submenu_value(self, id: impl Into<String>, title: impl Into<String>, value: impl Into<String>, menu: Menu) -> Menu { self.push_sub(id.into(), title.into(), menu, None, true, Some(value.into())) }
 
     /// [`Menu::submenu`] that may be disabled (stays visible at disabled opacity and never opens).
-    pub fn submenu_enabled(mut self, id: impl Into<String>, title: impl Into<String>, enabled: bool, menu: Menu) -> Menu {
-        self.hug_w.clear();
-        self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title: title.into(), menu, glyph: None, enabled, split_at: None, note: None })));
-        self
-    }
+    #[inline] pub fn submenu_enabled(self, id: impl Into<String>, title: impl Into<String>, enabled: bool, menu: Menu) -> Menu { self.push_sub(id.into(), title.into(), menu, None, enabled, None) }
 
     /// [`Menu::submenu`] led by `glyph`, as the location card's branch and folder rows are.
-    pub fn submenu_icon(mut self, id: impl Into<String>, title: impl Into<String>, glyph: &'static Icon, menu: Menu) -> Menu {
-        self.hug_w.clear();
-        self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title: title.into(), menu, glyph: Some(Glyph::Ink(glyph.into())), enabled: true, split_at: None, note: None })));
-        self
-    }
+    #[inline] pub fn submenu_icon(self, id: impl Into<String>, title: impl Into<String>, glyph: &'static Icon, menu: Menu) -> Menu { self.push_sub(id.into(), title.into(), menu, Some(Glyph::Ink(glyph.into())), true, None) }
 
     /// [`Menu::submenu_icon`] for a filesystem path that truncates parent folders while keeping
     /// the final separator + segment whole (`session-identity-header.tsx:404-407`).
-    pub fn submenu_path(mut self, id: impl Into<String>, path: impl Into<String>, glyph: &'static Icon, menu: Menu) -> Menu {
+    #[inline] pub fn submenu_path(self, id: impl Into<String>, path: impl Into<String>, glyph: &'static Icon, menu: Menu) -> Menu { let title = path.into(); self.push_sub_path(id.into(), title, glyph, menu) }
+
+    #[inline(never)]
+    fn push_sub(mut self, id: String, title: String, menu: Menu, glyph: Option<Glyph>, enabled: bool, note: Option<String>) -> Menu {
         self.hug_w.clear();
-        let title = path.into();
+        self.entries.push(Entry::Sub(Box::new(Sub { id, title, menu, glyph, enabled, split_at: None, note })));
+        self
+    }
+
+    #[inline(never)]
+    fn push_sub_path(mut self, id: String, title: String, glyph: &'static Icon, menu: Menu) -> Menu {
+        self.hug_w.clear();
         let split_at = title.rfind(['/', '\\']).filter(|&i| i > 0);
-        self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title, menu, glyph: Some(Glyph::Ink(glyph.into())), enabled: true, split_at, note: None })));
+        self.entries.push(Entry::Sub(Box::new(Sub { id, title, menu, glyph: Some(Glyph::Ink(glyph.into())), enabled: true, split_at, note: None })));
         self
     }
 
@@ -633,8 +641,10 @@ impl Menu {
     /// `App::on_field_menu` or a selection/link/pop-up menu delivered via `App::on_popup_menu`)
     /// into a drawn [`Menu`], preserving item enablement, checks, localized shortcut labels,
     /// separators, and nested submenus.
-    pub fn from_popup_menu(label: impl Into<String>, popup: &PopupMenu) -> Menu {
-        let mut menu = convert_popup_entries(Menu::new(label), popup.entries(), "");
+    #[inline] pub fn from_popup_menu(label: impl Into<String>, popup: &PopupMenu) -> Menu { Self::from_popup_menu_in(label.into(), popup) }
+    #[inline(never)]
+    fn from_popup_menu_in(label: String, popup: &PopupMenu) -> Menu {
+        let mut menu = convert_popup_entries(Menu::new_inner(label), popup.entries(), "");
         menu.selected = popup.selected_id().map(str::to_owned);
         menu
     }

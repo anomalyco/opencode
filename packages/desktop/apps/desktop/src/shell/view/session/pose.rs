@@ -53,10 +53,44 @@ pub(crate) fn layer_id(
     p: &Pal,
     session: &str,
 ) -> Option<rune::present::RetainedLayerId> {
-    if timeline_owns_pose(app) != Some(session) {
+    if !opencode_ui::scroller::use_legacy_retained_layer()
+        || timeline_owns_pose(app) != Some(session)
+    {
         return None;
     }
     let window_id = app.kernel.slots.untracked(&crate::panels::SIDE).window_id();
     let scale = opencode_ui::scroller::device_scale();
     Some(session_view::timeline::pose_layer_id(window_id, session, p, scale))
+}
+
+fn shown_session(app: &App) -> Option<&str> {
+    let Route::Session { id, .. } = rune::Tracked::untracked(&app.route) else {
+        return None;
+    };
+    app.displayed_session(id)
+}
+
+/// Syncs clamped-sticky header state after each drawn frame (`PoseOnly` included), waking `poll`
+/// strictly on a `false <-> true` crossing so steady scrolling stays on `PoseOnly`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn on_frame_drawn(app: &App) {
+    let Some(sid) = shown_session(app) else { return };
+    if rune::Tracked::untracked(&app.timeline_fx.ends).recall.sync_clamped_sticky(sid)
+        && let Some(w) = rune::Tracked::untracked(&app.waker).as_ref()
+    {
+        w();
+    }
+}
+
+/// Returns `true` when the displayed timeline's clamped-sticky state flipped since the last commit.
+pub(crate) fn poll_sticky_fade(app: &App) -> bool {
+    let Some(sid) = shown_session(app) else { return false };
+    rune::Tracked::untracked(&app.timeline_fx.ends).recall.poll_clamped_sticky(sid)
+}
+
+/// Runs post-scheduler timeline checks outside `SKIP_TIMELINE_QUIET`: interrupted smooth
+/// return-to-end glide detection and clamped-sticky header crossings.
+pub(crate) fn poll_timeline(app: &App, now: f64, tx: &mut rune::Tx) -> bool {
+    session_view::jump::poll_glide(app, now, tx);
+    poll_sticky_fade(app)
 }

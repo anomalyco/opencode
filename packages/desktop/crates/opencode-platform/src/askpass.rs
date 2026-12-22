@@ -16,11 +16,13 @@ pub fn run_if_asked() {
     let confirm = std::env::var_os("SSH_ASKPASS_PROMPT").is_some_and(|p| p == "confirm") || text.contains("(yes/no");
     let answer = ask(&port.to_string_lossy(), &token.to_string_lossy(), &text, confirm);
     match answer {
-        Some(value) if !value.is_empty() => {
-            println!("{value}");
+        Some(value) => {
+            let mut stdout = std::io::stdout();
+            Write::write_fmt(&mut stdout, format_args!("{value}\n")).ok();
+            Write::flush(&mut stdout).ok();
             std::process::exit(0);
         }
-        _ => std::process::exit(1),
+        None => std::process::exit(1),
     }
 }
 
