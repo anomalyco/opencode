@@ -44,6 +44,14 @@ thread_local! {
     /// Live per-store parsed JSON caches cleared and shrunk when the window rests.
     static PARSED_CACHES: RefCell<Vec<Weak<RefCell<ParsedCache>>>> = const { RefCell::new(Vec::new()) };
     static PARSED_REST_REGISTERED: Cell<bool> = const { Cell::new(false) };
+    /// What each `Store.<name>.Changed` fires with, by plugin then store name: the declared default
+    /// and, for a session value, the session id and key written last.
+    static CHANGED_SOURCES: RefCell<FxHashMap<String, FxHashMap<String, ChangedSource>>> = RefCell::default();
+}
+
+struct ChangedSource {
+    default: Data,
+    session: Option<(String, String)>,
 }
 
 const MAX_PARSED_ENTRIES: usize = 64;
@@ -240,6 +248,29 @@ pub fn memory_version(plugin: &str, name: &str) -> u64 {
     version_in(&MEMORY_VERSIONS, plugin, name)
 }
 
+/// The payload of `Store.<name>.Changed` of `plugin` for `watch.rs`: `[value]` for a global value,
+/// `[sessionId, value]` for the session value written last; the declared default while nothing is
+/// saved, as `Get` reads it.
+pub(super) fn store_changed_payload(plugin: &str, name: &str) -> Data {
+    let (default, session) = CHANGED_SOURCES.with_borrow(|m| {
+        m.get(plugin).and_then(|s| s.get(name)).map_or((Data::Nil, None), |c| (c.default.clone(), c.session.clone()))
+    });
+    let ns = opencode_storage::plugin_namespace(plugin);
+    let read = |key: &str| {
+        crate::plugin_host::stores::text(plugin, &ns, key)
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .map_or(default, |j| super::json_to_data(&j))
+    };
+    match session {
+        Some((session, key)) => Data::List(vec![Data::String(session), read(&key)]),
+        None => Data::List(vec![read(name)]),
+    }
+}
+
+fn changed_source(plugin: &str, name: &str, f: impl FnOnce(&mut ChangedSource)) {
+    CHANGED_SOURCES.with_borrow_mut(|m| f(m.entry(plugin.to_owned()).or_default().entry(name.to_owned()).or_insert_with(|| ChangedSource { default: Data::Nil, session: None })));
+}
+
 /// Reads the current value of an ephemeral `Store.Memory` entry for `watch.rs` signal payloads.
 pub(super) fn memory_value(plugin: &str, name: &str) -> Option<Data> {
     MEMORY.with_borrow(|m| m.get(plugin).and_then(|keys| keys.get(name)).cloned())
@@ -344,6 +375,7 @@ fn value(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, default: Val, per_s
     use crate::plugin_host::stores;
     let plugin = store_owner(vmx);
     let default = Data::from_val(ctx, default);
+    changed_source(&plugin, &name, |c| c.default = default.clone());
     let o = ctx.new_object(4);
     let name: Rc<str> = name.into();
     let ns: Rc<str> = opencode_storage::plugin_namespace(&plugin).into();
@@ -400,6 +432,7 @@ fn value(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: String, default: Val, per_s
             stores::set(&ns, &key, json);
             if per_session {
                 stores::touch(&plugin, &ns, &name, &key);
+                changed_source(&plugin, &name, |c| c.session = Some((session.to_owned(), key.clone())));
             }
             store_changed(&plugin, &key);
             Ok(Val::UNDEFINED)
