@@ -136,6 +136,8 @@ fn render_filtered_row(
         .hover(if on { pal.pressed } else { pal.hover })
         .role("option")
         .checked(highlighted)
+        .focus_selected(highlighted)
+        .position_in_set(i + 1, ctx.filtered.len())
         .child(icon(t.icon(), 16.0).color(if on { t.color(pal.dark) } else { pal.icon_muted }))
         .child(label);
     let r = attach_pick(r, Rc::clone(&id));

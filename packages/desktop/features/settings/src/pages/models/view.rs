@@ -571,6 +571,7 @@ fn provider_visibility_menu<H: ModelsHost>(p: &Pal, anchor: String, provider: &s
             },
         );
     })
+    .label(format!("{}: {provider}", t!("common.moreOptions")))
 }
 
 /// A direct provider's section: its header folds it and offers the bulk visibility menu; its models

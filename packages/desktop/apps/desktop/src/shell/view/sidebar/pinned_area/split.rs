@@ -563,7 +563,7 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
                 .child(marker)
                 .child(label_el)
                 .child(with_prefixed_key("pin-group-trigger-", &g.id, |k| super::group_chevron(p, open, k)));
-            let dots = super::super::super::home::projects::icon_button(p, menu_key.as_str(), t!("navigation.group.options"), &ic::OUTLINE_DOTS, Some(menu_open))
+            let dots = super::super::super::home::projects::icon_button(p, menu_key.as_str(), &format!("{}: {}", t!("navigation.group.options"), g.name), &ic::OUTLINE_DOTS, Some(menu_open))
                 .menu_button(menu_key.as_str(), move |s: &mut App, tx: &mut Tx| {
                     open_group_menu(s, &trigger_id, trigger_key.clone().into(), rune::Align::End, tx)
                 });
