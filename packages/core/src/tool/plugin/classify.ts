@@ -119,7 +119,7 @@ export const Plugin = {
       const model = models.find((model) => model.providerID === ref.providerID && model.id === ref.id)
       if (model === undefined)
         return yield* new ToolFailure({
-          message: `Model "${ref.providerID}/${ref.id}" is not an available decision model. Use the models tool with type: "decision" to see what is available.`,
+          message: `Model "${ref.providerID}/${ref.id}" is not an available decision model. Use a decision model from the available model list.`,
         })
       return model
     })
