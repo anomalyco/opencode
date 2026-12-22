@@ -133,8 +133,9 @@ impl InlineSwap {
         let content_w = self.lead + text_w + self.trail;
         let box_w = content_w + EDGE_X;
 
-        let (base, added, outgoing, outgoing_x, is_suffix_anim, in_op, out_op) = SLOTS.with(|cell| {
+        let (base, added, outgoing, outgoing_x, is_suffix_anim, just_activated, in_op, out_op) = SLOTS.with(|cell| {
             cell.borrow_mut().update(&self.key, |next| {
+                let was_stationary = next.seen && next.outgoing.is_empty() && next.added.is_empty();
                 let mut suffix_mode = false;
                 if !next.seen {
                     next.seen = true;
@@ -183,26 +184,23 @@ impl InlineSwap {
                 } else {
                     suffix_mode = !next.base.is_empty() && (!next.added.is_empty() || !next.outgoing.is_empty());
                 }
+                let just_activated = was_stationary && (!next.outgoing.is_empty() || !next.added.is_empty());
                 (
                     next.base.clone(),
                     next.added.clone(),
                     next.outgoing.clone(),
                     next.outgoing_x,
                     suffix_mode,
+                    just_activated,
                     next.in_op.clone(),
                     next.out_op.clone(),
                 )
             })
         });
 
-        let in_rest = if is_suffix_anim {
-            Anim::from(Curve::tween(SUFFIX_IN, Easing::EASE_OUT))
-        } else {
-            Anim::from(Curve::tween(SWAP_IN, Easing::EASE_OUT))
-        };
-        let out_rest = Anim::from(Curve::tween(SWAP_OUT, Easing::EXIT));
-
-        let base_w = measure(&base);
+        let stationary = outgoing.is_empty() && added.is_empty();
+        // While stationary, `base` was never split and equals `self.text`.
+        let base_w = if stationary { text_w } else { measure(&base) };
         let layer = |key: &'static str, x: f32, w: f32, body: String| {
             row()
                 .key(key)
@@ -214,25 +212,52 @@ impl InlineSwap {
                 .child(text(body).key("a").font(self.font).color(self.color))
         };
         let base_layer = layer("base", 0.0, base_w, base);
-        let out_layer = layer("out", outgoing_x, measure(&outgoing), outgoing)
-            .frame_motion(Anim::INSTANT)
-            .live_opacity(out_op.smooth_with(Anim::INSTANT).rest_with(out_rest))
-            .a11y_hidden();
-        let in_layer = layer("in", base_w, measure(&added), added)
-            .frame_motion(Anim::INSTANT)
-            .live_opacity(in_op.smooth_with(Anim::INSTANT).rest_with(in_rest));
-
-        let inner = el()
+        let mut inner = el()
             .key("slot")
             .w_full()
             .h(line)
             .transition(Transition::none())
-            .child(base_layer)
-            .child(out_layer)
-            .child(in_layer);
+            .child(base_layer);
+        if !stationary {
+            let in_rest = if is_suffix_anim {
+                Anim::from(Curve::tween(SUFFIX_IN, Easing::EASE_OUT))
+            } else {
+                Anim::from(Curve::tween(SWAP_IN, Easing::EASE_OUT))
+            };
+            let out_rest = Anim::from(Curve::tween(SWAP_OUT, Easing::EXIT));
+            let bind_opacity = |el: El, op: Live<f32>, rest: Anim| {
+                let mut el = el.live_opacity(op.smooth_with(Anim::INSTANT).rest_with(rest));
+                // A fresh `Bound::new` starts with `seen: None` and snaps straight to `rest`.
+                // Arm `seen` on first activation so the initial swap replays its `Live::pulse`
+                // while landing commits still clear `seen` in `carry_live_bindings`.
+                if just_activated {
+                    let mut bound = rune::live::Bound::new(
+                        op.smooth_with(Anim::INSTANT).rest_with(rest),
+                        rune::live::Property::Opacity,
+                    );
+                    bound.mark_pending_set();
+                    el.bind_live(bound);
+                }
+                el
+            };
+            let out_layer = bind_opacity(
+                layer("out", outgoing_x, measure(&outgoing), outgoing).frame_motion(Anim::INSTANT),
+                out_op,
+                out_rest,
+            )
+            .a11y_hidden();
+            let in_layer = bind_opacity(
+                layer("in", base_w, measure(&added), added).frame_motion(Anim::INSTANT),
+                in_op,
+                in_rest,
+            );
+            inner = inner.child(out_layer).child(in_layer);
+        }
 
-        // Keep `pr(EDGE_X).mr(-EDGE_X)` and the trailing linear fade on an inner overlay wrapper
-        // so the keyed outer box stays `content_w` across animating, reduced, and settled states.
+        // Keep `pr(EDGE_X).mr(-EDGE_X)` on an inner overlay wrapper so the keyed outer box stays
+        // `content_w` across animating, reduced, and settled states. While stationary, the text has
+        // never changed so all glyphs stay clear of the `EDGE_X` pad and hard `.clip_x()` matches
+        // `.clip_fade_x_linear(0.0, EDGE_X)` without propagating a soft-fade ramp.
         let clip = row()
             .key("clip")
             .w(box_w)
@@ -241,9 +266,8 @@ impl InlineSwap {
             .mr(-EDGE_X)
             .motion(SLIDE)
             .animated_changes()
-            .transition(Transition::none())
-            .clip_fade_x_linear(0.0, EDGE_X)
-            .child(inner);
+            .transition(Transition::none());
+        let clip = if stationary { clip.clip_x() } else { clip.clip_fade_x_linear(0.0, EDGE_X) }.child(inner);
 
         let clip = if cfg!(not(target_arch = "wasm32")) { clip.a11y_hidden() } else { clip };
         crate::drum::apply_a11y(row().key(self.key), self.text)

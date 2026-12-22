@@ -497,17 +497,19 @@ pub(super) fn build_actions_row(
     if inert { actions.inert() } else { actions }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(super) fn build_row_shell(
     p: &Pal,
     key: String,
     editing: bool,
+    active: bool,
     hover_entry: Rc<RefCell<RowRevealEntry>>,
     full_slot: El,
     left: El,
     actions: El,
 ) -> El {
-    row()
+    let shell = row()
         .key(key)
         .role("listitem")
         .w_full()
@@ -517,9 +519,17 @@ pub(super) fn build_row_shell(
         .pr(4.0)
         .gap(8.0)
         .center_y()
-        .radius(6.0)
-        .clip_soft(0.0)
-        .motion_intent(rune::MotionIntent::COMPOSITE | rune::MotionIntent::CUT)
+        .radius(6.0);
+    // Keep `MotionIntent::CUT` for instant mount/drop transitions; elide `.clip_soft(0.0)`
+    // and `MotionIntent::COMPOSITE` on stationary rows already bounded by `queue-scroll`.
+    let shell = if active {
+        shell
+            .clip_soft(0.0)
+            .motion_intent(rune::MotionIntent::COMPOSITE | rune::MotionIntent::CUT)
+    } else {
+        shell.motion_intent(rune::MotionIntent::CUT)
+    };
+    shell
         .fill(if editing {
             p.hover
         } else {
