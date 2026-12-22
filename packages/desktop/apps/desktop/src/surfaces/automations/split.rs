@@ -27,6 +27,9 @@ use session_view::palette::Pal;
 #[path = "edit_split.rs"]
 mod edit_split;
 #[cfg(target_arch = "wasm32")]
+#[path = "inspector_split.rs"]
+mod inspector_split;
+#[cfg(target_arch = "wasm32")]
 #[path = "once_split.rs"]
 mod once_split;
 
@@ -215,6 +218,7 @@ pub(crate) fn init_eager(s: &mut App) {
     {
         edit_split::install_eager();
         once_split::install_eager();
+        inspector_split::install_eager();
     }
     s.kernel
         .slots
@@ -496,7 +500,8 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
                     .or_else(|| rune::Tracked::untracked(&s.waker).clone())
                 {
                     edit_split::setup_waker(s, waker.clone());
-                    once_split::setup_waker(s, waker);
+                    once_split::setup_waker(s, waker.clone());
+                    inspector_split::setup_waker(s, waker);
                 }
             }
             let selected = if let Some(sel) = pending_select
@@ -525,6 +530,7 @@ pub(crate) fn poll_system(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         if let Some(m) = ready_module(s) {
             changed |= edit_split::poll_if_requested(s, tx);
             changed |= (m.poll_source)(s, now, tx);
+            changed |= inspector_split::poll_if_requested(s, tx);
             if edit::split_bridge::picker_needs_poll() {
                 let edit_open = (m.edit_modal_open)(s);
                 changed |= once_split::poll_if_requested(s, tx, edit_open);
@@ -585,6 +591,8 @@ pub(crate) fn dismiss_delete_overlay(s: &mut App, tx: &mut Tx) {
     if let Some(m) = ready_module(s) {
         (m.cancel_delete)(s, tx);
     }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    inspector_split::reset_if_needed(s, Some(tx));
 }
 
 pub(crate) fn dismiss_edit_overlay(s: &mut App, tx: &mut Tx) {
@@ -615,6 +623,7 @@ pub(crate) fn toggle(s: &mut App, tx: &mut Tx) {
         if *rune::Tracked::untracked(&s.route) != Route::Automations {
             edit_split::on_close(s, Some(tx));
             once_split::on_close(s, Some(tx));
+            inspector_split::on_close(s, Some(tx));
         }
     } else {
         s.close_settings();
@@ -663,7 +672,9 @@ pub(crate) fn forget_server(s: &mut App, server: &ServerKey, permanent: bool) {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = ready_module(s) {
         edit_split::cancel_for_server(s, server);
+        inspector_split::cancel_for_server(s, server);
         (m.forget_server)(s, server, permanent);
+        inspector_split::reset_if_needed(s, None);
         if !(m.edit_modal_open)(s) {
             once_split::on_close(s, None);
         }
