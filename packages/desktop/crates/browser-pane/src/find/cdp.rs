@@ -11,9 +11,9 @@ impl crate::BrowserHost {
             self.cdp_response_order.remove(pos);
         }
         if self.cancelled_cdp.len() >= 1_024 {
-            self.cancelled_cdp.remove(0);
+            self.cancelled_cdp.pop_front();
         }
-        self.cancelled_cdp.push(request_id);
+        self.cancelled_cdp.push_back(request_id);
     }
 
     pub fn has_cdp_events(&self) -> bool { !self.cdp_events.is_empty() }

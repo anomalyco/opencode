@@ -238,7 +238,7 @@ fn start_fill_form(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cm
     app.browser_mut().host.set_agent_driven(host_id, true);
     if steps.is_empty() {
         let tab = att.wire_tab(app, host_id).ok_or_else(|| op_fail("Tab unavailable."))?;
-        return Ok(StepOutcome::Done(Outcome::ok(tab.into_value(), Vec::new())));
+        return Ok(StepOutcome::Done(Outcome::ok(serde_json::to_value(tab).unwrap_or(Value::Null), Vec::new())));
     }
     Ok(launch_steps(att, app, host_id, steps))
 }
@@ -345,7 +345,7 @@ pub(super) fn step_input(att: &SessionAttachment, app: &mut dyn BrowserRpcHost, 
             let Some(tab) = att.wire_tab(app, st.host_id) else {
                 return Some(op_fail("Tab unavailable."));
             };
-            return Some(Outcome::ok(tab.into_value(), Vec::new()));
+            return Some(Outcome::ok(serde_json::to_value(tab).unwrap_or(Value::Null), Vec::new()));
         }
         if let Some(err) = dispatch_next_step(att, app, st, now) {
             st.cancel_cleanup(app);

@@ -302,7 +302,7 @@ impl BrowserHost {
             return false;
         }
         if let Ok(msg) = self.inbox_rx.try_recv() {
-            self.held.borrow_mut().push(msg);
+            self.held.borrow_mut().push_back(msg);
             return false;
         }
         self.shared_status_quiet()
@@ -319,7 +319,7 @@ impl BrowserHost {
     pub fn quiet_snapshot(&self, now: rune::time::Instant) -> (bool, bool, bool) {
         let mut has_mail = !self.held.borrow().is_empty() || !self.pending_opens.is_empty();
         if !has_mail && let Ok(msg) = self.inbox_rx.try_recv() {
-            self.held.borrow_mut().push(msg);
+            self.held.borrow_mut().push_back(msg);
             has_mail = true;
         }
         let snap = self.shared_probe.load();
@@ -399,7 +399,7 @@ impl BrowserHost {
     /// `RefCell::get_mut` access so bursts never drain unboundedly or pay `RefCell` borrow traffic.
     fn dequeue_one(&mut self) -> Option<(u64, EngineMsg)> {
         let held = self.held.get_mut();
-        let msg = if held.is_empty() { None } else { Some(held.remove(0)) };
+        let msg = held.pop_front();
         if held.is_empty() && held.capacity() > HELD_SHRINK_THRESHOLD {
             held.shrink_to(0);
         }
@@ -414,7 +414,7 @@ impl BrowserHost {
             return true;
         }
         if let Ok(msg) = self.inbox_rx.try_recv() {
-            held.push(msg);
+            held.push_back(msg);
             return true;
         }
         false

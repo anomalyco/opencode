@@ -8,7 +8,7 @@ mod step;
 
 use browser_pane::tools::frames::parse_frame_tree;
 use browser_pane::tools::snapshot::{DEFAULT_MAX_CHARS, SnapshotOptions};
-use opencode_kit::browser_rpc::{Command, Outcome, failure_code};
+use opencode_kit::browser_rpc::{Command, Outcome, Tab, failure_code};
 use serde_json::{Value, json};
 
 pub(super) use self::helpers::{
@@ -123,37 +123,24 @@ pub(super) fn step_frames(att: &mut SessionAttachment, app: &mut dyn BrowserRpcH
     let Some(tab) = att.wire_tab(app, st.host_id) else {
         return Some(op_fail("Tab unavailable."));
     };
+    #[derive(serde::Serialize)]
+    struct FramesOutcome<'a, F: serde::Serialize> {
+        tab: &'a Tab,
+        frames: F,
+    }
     let tracked = att
         .frames
         .get(&st.host_id)
         .map(|f| f.agent_frames(&tab.url))
         .filter(|v| !v.is_empty());
-    let frames = if let Some(frames) = tracked {
-        Value::Array(frames)
+    let payload = if let Some(frames) = tracked {
+        serde_json::to_value(FramesOutcome { tab: &tab, frames })
     } else {
-        let parsed =
+        let frames =
             st.top_tree.as_ref().map(|val| parse_frame_tree(val).frames).unwrap_or_default();
-        Value::Array(
-            parsed
-                .into_iter()
-                .map(|frame| {
-                    let mut entry =
-                        serde_json::Map::with_capacity(3 + usize::from(frame.parent_id.is_some()));
-                    entry.insert("id".to_owned(), Value::String(frame.id));
-                    if let Some(parent_id) = frame.parent_id {
-                        entry.insert("parentID".to_owned(), Value::String(parent_id));
-                    }
-                    entry.insert("url".to_owned(), Value::String(frame.url));
-                    entry.insert("name".to_owned(), Value::String(frame.name));
-                    Value::Object(entry)
-                })
-                .collect(),
-        )
+        serde_json::to_value(FramesOutcome { tab: &tab, frames })
     };
-    let mut payload = serde_json::Map::with_capacity(2);
-    payload.insert("tab".to_owned(), tab.into_value());
-    payload.insert("frames".to_owned(), frames);
-    Some(Outcome::ok(Value::Object(payload), Vec::new()))
+    Some(Outcome::ok(payload.unwrap_or(Value::Null), Vec::new()))
 }
 
 pub(super) fn quad_bounds(quad: &[Value]) -> Option<(f64, f64, f64, f64)> {
