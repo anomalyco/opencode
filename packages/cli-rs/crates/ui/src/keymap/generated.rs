@@ -241,6 +241,7 @@ pub const DEFINITIONS: &[Definition] = &[
     Definition { name: "prompt.autocomplete.select", default: "\"return\"", description: "Select autocomplete item" },
     Definition { name: "prompt.autocomplete.complete", default: "\"tab\"", description: "Complete autocomplete item" },
     Definition { name: "permission.prompt.fullscreen", default: "\"ctrl+f\"", description: "Toggle permission prompt fullscreen" },
+    Definition { name: "form.minimize", default: "\"ctrl+f\"", description: "Hide or show the form" },
     Definition { name: "plugins.toggle", default: "\"return\"", description: "Toggle plugin" },
     Definition { name: "dialog.mcp.toggle", default: "\"space\"", description: "Toggle MCP server" },
     Definition { name: "dialog.plugins.error", default: "\"space\"", description: "View plugin error" },

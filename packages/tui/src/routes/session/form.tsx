@@ -50,6 +50,7 @@ type FormDraft = {
   externalReady: Record<string, boolean>
   selected: number
   editing: boolean
+  minimized: boolean
   error: string
 }
 
@@ -66,7 +67,9 @@ export function FormPrompt(props: { form: FormWithLocation }) {
   const dialog = useDialog()
   const keymap = Keymap.use()
   const enabled = useInteractivity()
-  const active = () => enabled() && dialog.stack.length === 0 && keymap.mode.current() === FORM_MODE
+  const active = () =>
+    enabled() && !store.minimized && dialog.stack.length === 0 && keymap.mode.current() === FORM_MODE
+  const shortcuts = Keymap.useShortcuts()
   const cursorStyle = useCursorStyle()
   const clipboard = useClipboard()
   const toast = useToast()
@@ -85,6 +88,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
       externalReady: {},
       selected: formSelected(configuredFields[0], configuredFields[0]?.default),
       editing: false,
+      minimized: false,
       error: "",
     },
   )
@@ -473,6 +477,11 @@ export function FormPrompt(props: { form: FormWithLocation }) {
       .catch(showError)
   }
 
+  function toggleMinimized() {
+    if (renderer.getSelection()?.getSelectedText()) return
+    setStore("minimized", (value) => !value)
+  }
+
   function showError(error: unknown) {
     setStore("error", errorMessage(error))
   }
@@ -540,7 +549,30 @@ export function FormPrompt(props: { form: FormWithLocation }) {
 
   Keymap.createLayer(() => ({
     mode: FORM_MODE,
-    enabled: !confirm() && answerField() !== undefined,
+    priority: 1,
+    commands: [
+      {
+        id: "form.minimize",
+        title: store.minimized ? "Show form" : "Hide form",
+        group: "Form",
+        run: () => setStore("minimized", (value) => !value),
+      },
+    ],
+  }))
+
+  // Dismissing cancels the form for the agent, so while it is hidden the dismiss keys only bring it back.
+  Keymap.createLayer(() => ({
+    mode: FORM_MODE,
+    enabled: store.minimized,
+    commands: [
+      { id: "app.exit", title: "Show form", group: "Form", run: () => setStore("minimized", false) },
+      { bind: "escape,return", title: "Show form", group: "Form", run: () => setStore("minimized", false) },
+    ],
+  }))
+
+  Keymap.createLayer(() => ({
+    mode: FORM_MODE,
+    enabled: !store.minimized && !confirm() && answerField() !== undefined,
     commands: [
       {
         id: "prompt.paste",
@@ -558,7 +590,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
   Keymap.createLayer(() => ({
     mode: FORM_MODE,
     priority: 1,
-    enabled: (store.editing || textual()) && !confirm(),
+    enabled: !store.minimized && (store.editing || textual()) && !confirm(),
     commands: [
       {
         id: "prompt.clear",
@@ -649,7 +681,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
 
     return {
       mode: FORM_MODE,
-      enabled: !store.editing && !textual(),
+      enabled: !store.minimized && !store.editing && !textual(),
       commands: [
         {
           id: "app.exit",
@@ -774,10 +806,53 @@ export function FormPrompt(props: { form: FormWithLocation }) {
       borderColor={theme.background.action.primary.focused}
       customBorderChars={SplitBorder.customBorderChars}
     >
-      <box gap={1} paddingLeft={1} paddingRight={3} paddingTop={1} paddingBottom={1}>
-        <box paddingLeft={1}>
-          <text fg={theme.text.muted}>{props.form.title}</text>
-        </box>
+      <box
+        flexDirection="row"
+        flexWrap={store.minimized ? "no-wrap" : "wrap"}
+        flexShrink={0}
+        columnGap={2}
+        paddingLeft={2}
+        paddingRight={3}
+        paddingTop={store.minimized ? 0 : 1}
+        justifyContent="space-between"
+        onMouseUp={() => {
+          if (store.minimized) toggleMinimized()
+        }}
+      >
+        <text
+          flexGrow={store.minimized ? 1 : 0}
+          flexBasis={store.minimized ? 0 : "auto"}
+          minWidth={0}
+          wrapMode={store.minimized ? "none" : "word"}
+          truncate={store.minimized}
+          fg={store.minimized ? theme.text.base : theme.text.muted}
+        >
+          {props.form.title}
+          {store.minimized ? " · unanswered" : ""}
+        </text>
+        <Show when={shortcuts.get("form.minimize")}>
+          {(shortcut) => (
+            <text
+              flexShrink={0}
+              fg={theme.text.base}
+              onMouseUp={(event) => {
+                event.stopPropagation()
+                toggleMinimized()
+              }}
+            >
+              {shortcut()} <span style={{ fg: theme.text.muted }}>{store.minimized ? "show" : "hide"}</span>
+            </text>
+          )}
+        </Show>
+      </box>
+      <box
+        visible={!store.minimized}
+        gap={1}
+        paddingLeft={1}
+        paddingRight={3}
+        paddingTop={1}
+        paddingBottom={1}
+      >
         <Show when={message()}>
           <box paddingLeft={1}>
             <text fg={theme.text.base}>{message()}</text>
@@ -1126,6 +1201,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
         </Show>
       </box>
       <box
+        visible={!store.minimized}
         flexDirection="row"
         flexShrink={0}
         gap={1}
