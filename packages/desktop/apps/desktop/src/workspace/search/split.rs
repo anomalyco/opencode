@@ -1,7 +1,9 @@
 //! Lazy Wasm split boundary (`#[rune::split("switcher")]`) for `opencode-feature-switcher`
 //! (Search / Command Palette, session search index driver, and Project / Worktree switcher) and
-//! the cold overlay/management entrypoints of `opencode-feature-projects` (remote directory
-//! picker, project dialog, session import, hide/close/settings, and background project jobs).
+//! the cold management entrypoints of `opencode-feature-projects` (session import,
+//! hide/close/settings, and import jobs). The Remote Server Directory Picker
+//! (`Target::RemotePicker`, `open_project_dialog`, and `ProjectsJob::{Remote, Local}`) lives
+//! in its own `#[rune::split("remote_picker")]` chunk via `remote_split`.
 //!
 //! `SessionSearch` (invalidation/version), `encode`, `parse_session_id`, `snippet_line_parts`,
 //! overlay/command IDs, and mode/pick types stay in `main.wasm`. `SWITCHER`, `PROJECT_SWITCHER`,
@@ -24,6 +26,8 @@ mod origin;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod pending;
 mod projects;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod remote_split;
 
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use std::sync::OnceLock;
@@ -90,6 +94,8 @@ pub(crate) struct SwitcherSplit {
     waker: Option<Waker>,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     lazy: lazy::State,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    remote: remote_split::RemotePickerSplit,
     #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
     phase: LoadPhase,
 }
@@ -99,6 +105,7 @@ impl Default for SwitcherSplit {
         Self {
             slot: slot(load_switcher_module), waker: None, phase: LoadPhase::Idle,
             #[cfg(all(target_arch = "wasm32", rune_wasm_split))] lazy: lazy::State::default(),
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))] remote: remote_split::RemotePickerSplit::default(),
         }
     }
 }
@@ -142,22 +149,22 @@ fn build_module() -> SwitcherModule {
         close: |s, r, t| match t {
             Target::Switcher => opencode_feature_switcher::close(s, r),
             Target::Project => project::close(s, r),
-            Target::RemotePicker => opencode_feature_projects::remote_picker::close(s, &mut Tx::default()),
+            Target::RemotePicker => {}
         },
         close_with_tx: |s, r, tx, t| match t {
             Target::Switcher => opencode_feature_switcher::close_with_tx(s, r, tx),
             Target::Project => project::close_with_tx(s, r, tx),
-            Target::RemotePicker => opencode_feature_projects::remote_picker::close(s, tx),
+            Target::RemotePicker => {}
         },
         key: |s, ev, tx, t| match t {
             Target::Switcher => opencode_feature_switcher::key(s, ev, tx),
             Target::Project => project::key(s, ev, tx),
-            Target::RemotePicker => opencode_feature_projects::remote_picker::overlay_key(s, ev, tx),
+            Target::RemotePicker => false,
         },
         render: |s, p, cx, t| match t {
             Target::Switcher => opencode_feature_switcher::view(s, p, cx).into(),
             Target::Project => project::view(s, p, cx).into(),
-            Target::RemotePicker => opencode_feature_projects::remote_picker::view::view(s, p, cx),
+            Target::RemotePicker => Vec::new(),
         },
         project_action: project_action_impl,
         restore_replied: |s, id, ok, why, tx| opencode_feature_switcher::restore_replied(s, id, ok, why, tx),
@@ -214,7 +221,10 @@ pub(super) fn eager_module() -> SwitcherModule { static MOD: OnceLock<SwitcherMo
 pub(crate) fn setup_waker(s: &mut App, w: Waker) {
     rune::split::set_stale_build_waker(w.clone());
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    lazy::setup_waker(s, w);
+    {
+        remote_split::setup_waker(s, w.clone());
+        lazy::setup_waker(s, w);
+    }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     {
         let st = s.kernel.slots.get_or_default_mut_untracked(&SWITCHER_SPLIT);
@@ -236,7 +246,7 @@ pub(crate) fn ready_module(s: &App) -> Option<SwitcherModule> {
 #[inline]
 pub(crate) fn ready_module(_s: &App) -> Option<SwitcherModule> { Some(eager_module()) }
 
-fn direct_open(s: &App, target: Target) -> bool {
+pub(super) fn direct_open(s: &App, target: Target) -> bool {
     match target {
         Target::Switcher => s.kernel.slots.get(&SWITCHER).is_open(),
         Target::Project => s.kernel.slots.get(&PROJECT_SWITCHER).is_open(),
@@ -248,13 +258,25 @@ pub(crate) fn is_open(s: &App, target: Target) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { direct_open(s, target) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    {
+    if target == Target::RemotePicker {
+        remote_split::is_open(s)
+    } else {
         let split = s.kernel.slots.get(&SWITCHER_SPLIT);
         if split.phase == LoadPhase::Initialized { direct_open(s, target) } else { split.lazy.pending_target() == Some(target) }
     }
 }
 
 pub(crate) fn render(s: &App, cx: &mut Cx<App>, target: Target) -> Vec<El> {
+    if target == Target::RemotePicker {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        return remote_split::render(s, cx);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        return if direct_open(s, target) {
+            opencode_feature_projects::remote_picker::view::view::<App>(s, &crate::palette::pal(s.dark(cx)), cx)
+        } else {
+            Vec::new()
+        };
+    }
     if let Some(m) = ready_module(s) {
         return if direct_open(s, target) { (m.render)(s, &crate::palette::pal(s.dark(cx)), cx, target) } else { Vec::new() };
     }
@@ -266,6 +288,13 @@ pub(crate) fn render(s: &App, cx: &mut Cx<App>, target: Target) -> Vec<El> {
 
 pub(crate) fn dismiss(s: &mut App, tx: &mut Tx, target: Target) {
     tx.instant();
+    if target == Target::RemotePicker {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        remote_split::dismiss(s, tx);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        opencode_feature_projects::remote_picker::close(s, tx);
+        return;
+    }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     (eager_module().close_with_tx)(s, true, tx, target);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -273,6 +302,7 @@ pub(crate) fn dismiss(s: &mut App, tx: &mut Tx, target: Target) {
 }
 
 pub(crate) fn open_now(s: &mut App, target: Target) {
+    if target == Target::RemotePicker { return; }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     (eager_module().open_now)(s, target);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -287,6 +317,13 @@ pub(crate) fn open_mode(s: &mut App, mode: SwitcherMode, tx: &mut Tx) {
 }
 
 pub(crate) fn close(s: &mut App, restore: bool, target: Target) {
+    if target == Target::RemotePicker {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        remote_split::close(s, restore);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        opencode_feature_projects::remote_picker::close(s, &mut Tx::default());
+        return;
+    }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     (eager_module().close)(s, restore, target);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -294,6 +331,12 @@ pub(crate) fn close(s: &mut App, restore: bool, target: Target) {
 }
 
 pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx, target: Target) -> bool {
+    if target == Target::RemotePicker {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        return remote_split::key(s, ev, tx);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        return opencode_feature_projects::remote_picker::overlay_key(s, ev, tx);
+    }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (eager_module().key)(s, ev, tx, target) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -359,4 +402,7 @@ pub(crate) fn session_search_building(s: &App) -> bool {
 
 pub(crate) fn poll_project_switcher(s: &mut App) -> bool { ready_module(s).is_some_and(|m| (m.poll_project)(s)) }
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn blur(s: &mut App, target: Target) -> bool { ready_module(s).is_some_and(|m| (m.blur)(s, target)) }
+pub(crate) fn blur(s: &mut App, target: Target) -> bool {
+    if target == Target::RemotePicker { return false; }
+    ready_module(s).is_some_and(|m| (m.blur)(s, target))
+}

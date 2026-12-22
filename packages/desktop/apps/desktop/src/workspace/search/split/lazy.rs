@@ -5,8 +5,6 @@
 
 use std::cell::Cell;
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
-use opencode_feature_projects::REMOTE_PICKER_OVERLAY_ID;
-use opencode_feature_projects::remote_picker::OnCancel;
 use opencode_feature_switcher::{OVERLAY_ID, PROJECT_OVERLAY_ID, SwitcherMode, SwitcherPhase};
 use opencode_i18n::t;
 use opencode_kernel::{AppEnv, AppOverlays};
@@ -15,8 +13,8 @@ use rune::{Cx, El, Key, KeyEvent, Tracked, Tx, Waker};
 use session_view::dialog::DialogSize;
 use super::modal;
 use super::origin::UiOrigin;
-use super::pending::{self, PendingProjects, PendingRemotePicker};
-use super::{ProjectAction, SWITCHER, SWITCHER_SPLIT, SwitcherModule, Target, dismiss, open_mode, ready_module};
+use super::pending::{self, PendingProjects};
+use super::{ProjectAction, SWITCHER, SWITCHER_SPLIT, SwitcherModule, Target, dismiss, open_mode, ready_module, remote_split};
 use crate::surfaces::split::{LoadPhase, WakeGate, slot_failed_stale, toast_load_failure, wake_app};
 use crate::widgets::{self, DialogKind, Fit};
 use crate::{App, jobs::Apply, keymap::Bind};
@@ -35,18 +33,14 @@ pub(super) struct State {
 }
 
 impl State {
-    fn active_modal(&self) -> Option<(Target, &ModalOrigin, Option<&str>)> {
-        self.pending_open.as_ref().map(|p| (p.kind.target(), &*p.ctx, p.kind.title()))
-            .or_else(|| self.stale_modal.as_ref().map(|m| (m.target, &*m.ctx, m.title.as_deref())))
+    fn active_modal(&self) -> Option<(Target, &ModalOrigin)> {
+        self.pending_open.as_ref().map(|p| (p.kind.target(), &*p.ctx))
+            .or_else(|| self.stale_modal.as_ref().map(|m| (m.target, &*m.ctx)))
     }
-    pub(super) fn pending_target(&self) -> Option<Target> { self.active_modal().map(|(t, _, _)| t) }
+    pub(super) fn pending_target(&self) -> Option<Target> { self.active_modal().map(|(t, _)| t) }
     fn take_modal(&mut self) -> Option<TakenModal> {
-        let pending = self.pending_open.take().map(|p| TakenModal {
-            target: p.kind.target(), ctx: p.ctx, on_cancel: p.kind.take_cancel(),
-        });
-        let stale = self.stale_modal.take().map(|m| TakenModal {
-            target: m.target, ctx: m.ctx, on_cancel: m.on_cancel,
-        });
+        let pending = self.pending_open.take().map(|p| TakenModal { target: p.kind.target(), ctx: p.ctx });
+        let stale = self.stale_modal.take().map(|m| TakenModal { target: m.target, ctx: m.ctx });
         pending.or(stale)
     }
 }
@@ -58,7 +52,6 @@ pub(super) enum PendingKind {
     Worktrees(String),
     WorktreeDialog { project: String, omit: String },
     GitLocation(bool),
-    RemotePicker(Box<PendingRemotePicker>),
 }
 
 impl PendingKind {
@@ -67,36 +60,23 @@ impl PendingKind {
             Self::OpenNow(target) => *target,
             Self::Switcher(_) => Target::Switcher,
             Self::ToggleProject | Self::Worktrees(_) | Self::WorktreeDialog { .. } | Self::GitLocation(_) => Target::Project,
-            Self::RemotePicker(_) => Target::RemotePicker,
         }
     }
 
     const fn switcher_mode(&self) -> Option<SwitcherMode> {
         match self { Self::OpenNow(Target::Switcher) => Some(SwitcherMode::All), Self::Switcher(mode) => Some(*mode), _ => None }
     }
-
-    fn title(&self) -> Option<&str> {
-        match self { Self::RemotePicker(req) => req.title(), _ => None }
-    }
-
-    fn into_stale(self) -> (Option<String>, Option<OnCancel>) {
-        match self { Self::RemotePicker(req) => req.into_stale(), _ => (None, None) }
-    }
-
-    fn take_cancel(self) -> Option<OnCancel> {
-        match self { Self::RemotePicker(req) => req.take_cancel(), _ => None }
-    }
 }
 
 struct ModalOrigin { origin: UiOrigin, restore_composer: bool, restore_focus: Option<String> }
 struct PendingOpen { kind: PendingKind, ctx: Box<ModalOrigin> }
-struct StaleModal { target: Target, ctx: Box<ModalOrigin>, title: Option<String>, on_cancel: Option<OnCancel> }
-struct TakenModal { target: Target, ctx: Box<ModalOrigin>, on_cancel: Option<OnCancel> }
+struct StaleModal { target: Target, ctx: Box<ModalOrigin> }
+struct TakenModal { target: Target, ctx: Box<ModalOrigin> }
 
 enum Outcome {
     Pending { dropped: Option<TakenModal>, loading: bool },
     Failed { stale: bool, dropped: Option<TakenModal>, toast: Option<&'static str> },
-    Ready { became_ready: bool, pending: Option<PendingOpen>, dropped_stale: Option<(Target, Option<OnCancel>)> },
+    Ready { became_ready: bool, pending: Option<PendingOpen>, dropped_stale: Option<Target> },
 }
 
 // Keep `SwitcherModule` outside `Outcome` to avoid `clippy::large_enum_variant`.
@@ -109,16 +89,14 @@ struct PollStep {
 const fn overlay_id(target: Target) -> &'static str {
     match target {
         Target::Switcher => OVERLAY_ID,
-        Target::Project => PROJECT_OVERLAY_ID,
-        Target::RemotePicker => REMOTE_PICKER_OVERLAY_ID,
+        Target::Project | Target::RemotePicker => PROJECT_OVERLAY_ID,
     }
 }
 
 fn meta(target: Target) -> (&'static str, &'static str, &'static str, &'static str, &'static str) {
     match target {
         Target::Switcher => ("switcher", "switcher-split-dialog", "switcher-split-region", t!("command.session.search"), "Search"),
-        Target::Project => ("project-switcher", "project-switcher-split-dialog", "project-switcher-split-region", t!("session.new.project.search"), "Project switcher"),
-        Target::RemotePicker => ("directory-picker-modal", "remote-picker-split-dialog", "remote-picker-split-region", t!("command.project.open"), "Folder picker"),
+        Target::Project | Target::RemotePicker => ("project-switcher", "project-switcher-split-dialog", "project-switcher-split-region", t!("session.new.project.search"), "Project switcher"),
     }
 }
 
@@ -235,71 +213,78 @@ pub(super) fn ensure_loaded(s: &mut App, tx: &mut Tx) {
     request_load(s, false, false, Some(tx));
 }
 
-pub(super) fn request_open(s: &mut App, kind: PendingKind, tx: Option<&mut Tx>) {
+pub(super) fn cancel_pending_for_sibling(s: &mut App) -> Option<(bool, Option<String>)> {
+    let valid = s.kernel.slots.try_untracked(&SWITCHER_SPLIT)
+        .and_then(|st| st.lazy.active_modal()).is_some_and(|(_, c)| c.origin.is_valid(s, false));
+    let removed = {
+        let st = s.kernel.slots.try_get_mut_untracked(&SWITCHER_SPLIT)?;
+        let removed = st.lazy.take_modal()?;
+        if st.phase.is_failed() { let _cleared = st.lazy.projects.clear(); }
+        if !st.lazy.projects.has_pending() { st.lazy.explicit_request = false; }
+        if st.phase.is_requested() && !st.slot.is_loading() && !st.lazy.projects.has_pending() {
+            st.phase = LoadPhase::Idle;
+        }
+        removed
+    };
+    s.kernel.slots.touch(&SWITCHER_SPLIT);
+    AppOverlays::on_overlay_closed(s, overlay_id(removed.target));
+    valid.then_some((removed.ctx.restore_composer, removed.ctx.restore_focus))
+}
+
+pub(super) fn request_open(s: &mut App, kind: PendingKind, mut tx: Option<&mut Tx>) {
     let origin = UiOrigin::capture(s, true);
-    request_open_with(s, kind, origin, false, tx);
-}
-
-pub(super) fn request_remote_picker(s: &mut App, req: PendingRemotePicker, origin: UiOrigin, stay_in_settings: bool, tx: &mut Tx) {
-    request_open_with(s, PendingKind::RemotePicker(Box::new(req)), origin, stay_in_settings, Some(tx));
-}
-
-fn request_open_with(s: &mut App, kind: PendingKind, origin: UiOrigin, stay_in_settings: bool, mut tx: Option<&mut Tx>) {
     let target = kind.target();
     let return_focus = tx.as_deref().and_then(|t| t.focused()).map(str::to_owned).filter(|k| {
         !matches!(
             k.as_str(),
             "switcher-input" | "project-switcher-input" | "directory-picker-input"
                 | "switcher-split-retry" | "switcher-split-reload" | "switcher-split-close"
+                | "remote-picker-split-retry" | "remote-picker-split-reload" | "remote-picker-split-close"
         )
     });
     let (composer_focused, search_focused) = (Tracked::untracked(&s.composer).focused, Tracked::untracked(&s.search).focused);
-    let picker_open = (target == Target::Project || (target == Target::RemotePicker && !stay_in_settings))
-        && s.composer_ext.pickers.open().is_some();
-    let switcher_restore = target == Target::RemotePicker && !stay_in_settings
-        && s.kernel.slots.try_untracked(&SWITCHER).is_some_and(|sw| sw.restore_composer());
+    let picker_open = target == Target::Project && s.composer_ext.pickers.open().is_some();
     let prev_valid = s.kernel.slots.try_untracked(&SWITCHER_SPLIT)
-        .and_then(|st| st.lazy.active_modal()).is_some_and(|(_, c, _)| c.origin.is_valid(s, false));
-    let (stale, prev_target, prev_cancel, overlay_focus) = {
+        .and_then(|st| st.lazy.active_modal()).is_some_and(|(_, c)| c.origin.is_valid(s, false));
+    let mut sibling = remote_split::take_pending_for_sibling(s);
+    let sibling_focus = sibling.as_mut().and_then(|sib| sib.restore.take());
+    let (stale, prev_target, overlay_focus) = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&SWITCHER_SPLIT);
         let stale = st.phase == LoadPhase::Failed { stale: true } || slot_failed_stale(&st.slot) == Some(true);
-        let (prev_target, prev_cancel, prev_ctx) = match st.lazy.take_modal() {
-            Some(m) => (Some(m.target), m.on_cancel, prev_valid.then_some(*m.ctx)),
-            None => (None, None, None),
+        let (prev_target, prev_ctx) = match st.lazy.take_modal() {
+            Some(m) => (Some(m.target), prev_valid.then_some(*m.ctx)),
+            None => (None, None),
         };
-        let restore_composer = if target == Target::RemotePicker && stay_in_settings {
-            false
-        } else {
-            composer_focused || picker_open || switcher_restore || prev_ctx.as_ref().is_some_and(|c| c.restore_composer)
+        let (prev_restore_composer, prev_restore_focus) = match prev_ctx {
+            Some(c) => (c.restore_composer, c.restore_focus),
+            None => match sibling_focus {
+                Some((rc, rf)) => (rc, rf),
+                None => (false, None),
+            },
         };
-        let restore_focus = if target == Target::RemotePicker && stay_in_settings {
-            return_focus
-        } else {
-            prev_ctx.and_then(|c| c.restore_focus).or(return_focus)
-        };
+        let restore_composer = composer_focused || picker_open || prev_restore_composer;
+        let restore_focus = prev_restore_focus.or(return_focus);
         let overlay_focus = restore_focus.clone();
         let ctx = Box::new(ModalOrigin { origin, restore_composer, restore_focus });
         if stale {
-            let (title, on_cancel) = kind.into_stale();
             st.phase = LoadPhase::Failed { stale: true };
             st.lazy.explicit_request = false;
             st.lazy.wake_gate.disarm();
-            st.lazy.stale_modal = Some(StaleModal { target, ctx, title, on_cancel });
+            st.lazy.stale_modal = Some(StaleModal { target, ctx });
         } else {
             st.lazy.pending_open = Some(PendingOpen { kind, ctx });
         }
-        (stale, prev_target, prev_cancel, overlay_focus)
+        (stale, prev_target, overlay_focus)
     };
-    if composer_focused && !(target == Target::RemotePicker && stay_in_settings) { s.composer.focused = false; }
+    if composer_focused { s.composer.focused = false; }
     if search_focused { s.search.focused = false; }
-    if target == Target::RemotePicker { s.project_state.home_menu_open = false; }
     s.kernel.slots.touch(&SWITCHER_SPLIT);
     if let Some(prev) = prev_target && prev != target { AppOverlays::on_overlay_closed(s, overlay_id(prev)); }
     if prev_target != Some(target) {
         AppOverlays::on_overlay_opened(s, overlay_id(target), overlay_focus);
         if stale { toast_load_failure(s, meta(target).4, true); }
     }
-    pending::run_cancel(s, prev_cancel, tx.as_deref_mut());
+    if let Some(sib) = sibling { remote_split::finish_sibling_cancel(s, sib, tx.as_deref_mut()); }
     if !stale { request_load(s, true, true, tx); }
 }
 
@@ -311,7 +296,7 @@ fn restore_after_cancel(s: &mut App, target: Target, ctx: ModalOrigin, restore: 
     else if !ctx.restore_composer && let Some(key) = ctx.restore_focus && let Some(tx) = tx { tx.return_focus(key, tx.focus_visible()); }
 }
 
-pub(super) fn cancel_pending(s: &mut App, target: Target, restore: bool, mut tx: Option<&mut Tx>) {
+pub(super) fn cancel_pending(s: &mut App, target: Target, restore: bool, tx: Option<&mut Tx>) {
     let removed = {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&SWITCHER_SPLIT) else { return };
         if st.lazy.pending_target() != Some(target) { return; }
@@ -325,13 +310,12 @@ pub(super) fn cancel_pending(s: &mut App, target: Target, restore: bool, mut tx:
     s.kernel.slots.touch(&SWITCHER_SPLIT);
     AppOverlays::on_overlay_closed(s, overlay_id(target));
     if let Some(removed) = removed {
-        pending::run_cancel(s, removed.on_cancel, tx.as_deref_mut());
         restore_after_cancel(s, removed.target, *removed.ctx, restore, tx);
     }
 }
 
 pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx, target: Target) -> bool {
-    if matches!(target, Target::Project | Target::RemotePicker) {
+    if target == Target::Project {
         if pending_target(s) != Some(target) { return false; }
         if ev.key == Key::Escape { dismiss(s, tx, target); return true; }
         return modal::consumes_pending_key(ev, tx);
@@ -375,7 +359,6 @@ fn replay(s: &mut App, m: SwitcherModule, kind: PendingKind, tx: &mut Tx) {
         PendingKind::Worktrees(project) => (m.project_action)(s, ProjectAction::Worktrees(&project), tx),
         PendingKind::WorktreeDialog { project, omit } => (m.project_action)(s, ProjectAction::WorktreeDialog { project: &project, omit }, tx),
         PendingKind::GitLocation(base) => (m.project_action)(s, ProjectAction::GitLocation(base), tx),
-        PendingKind::RemotePicker(req) => req.replay(s, m.projects, tx),
     }
 }
 
@@ -386,16 +369,10 @@ pub(super) fn poll_if_pending(s: &mut App, tx: &mut Tx) -> bool {
     active && poll(s, tx)
 }
 
-fn active_modal_invalid(s: &mut App) -> bool {
-    let check = s.kernel.slots.try_untracked(&SWITCHER_SPLIT).and_then(|st| {
-        let (_, ctx, _) = st.lazy.active_modal()?;
-        Some((ctx.origin.is_valid(s, false), ctx.origin.cloned_target()))
-    });
-    match check {
-        None | Some((true, None)) => false,
-        Some((false, _)) => true,
-        Some((true, Some(srv))) => !srv.matches_server(s),
-    }
+fn active_modal_invalid(s: &App) -> bool {
+    s.kernel.slots.try_untracked(&SWITCHER_SPLIT)
+        .and_then(|st| st.lazy.active_modal())
+        .is_some_and(|(_, ctx)| !ctx.origin.is_valid(s, false))
 }
 
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
@@ -417,7 +394,6 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         }) {
             s.kernel.slots.touch(&SWITCHER_SPLIT);
             AppOverlays::on_overlay_closed(s, overlay_id(removed.target));
-            pending::run_cancel(s, removed.on_cancel, Some(tx));
             if let Some(stale) = toast { toast_load_failure(s, "Projects", stale); }
             changed = true;
         }
@@ -446,7 +422,7 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 st.lazy.queued_home_hash.set(None);
             }
             let pending = st.lazy.pending_open.take();
-            let dropped_stale = st.lazy.stale_modal.take().map(|m| (m.target, m.on_cancel));
+            let dropped_stale = st.lazy.stale_modal.take().map(|m| m.target);
             PollStep {
                 changed: changed || became_ready || pending.is_some() || dropped_stale.is_some(),
                 module: Some(module),
@@ -461,9 +437,7 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 if !dropped_explicit { st.lazy.explicit_request = false; }
                 (st.lazy.take_modal(), false)
             } else if stale && let Some(p) = st.lazy.pending_open.take() {
-                let target = p.kind.target();
-                let (title, on_cancel) = p.kind.into_stale();
-                st.lazy.stale_modal = Some(StaleModal { target, ctx: p.ctx, title, on_cancel });
+                st.lazy.stale_modal = Some(StaleModal { target: p.kind.target(), ctx: p.ctx });
                 (None, true)
             } else { (None, false) };
             let transitioned = st.phase != LoadPhase::Failed { stale };
@@ -494,50 +468,33 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if step.changed { s.kernel.slots.touch(&SWITCHER_SPLIT); }
     match step.outcome {
         Outcome::Pending { dropped, loading } => {
-            if let Some(d) = dropped {
-                AppOverlays::on_overlay_closed(s, overlay_id(d.target));
-                pending::run_cancel(s, d.on_cancel, Some(tx));
-            }
+            if let Some(d) = dropped { AppOverlays::on_overlay_closed(s, overlay_id(d.target)); }
             let pruned = pending::prune_only(s);
             if loading { modal::sync_wake_timer(s, tx.clock()); }
             step.changed || pruned
         }
         Outcome::Failed { stale, dropped, toast } => {
-            if let Some(d) = dropped {
-                AppOverlays::on_overlay_closed(s, overlay_id(d.target));
-                pending::run_cancel(s, d.on_cancel, Some(tx));
-            }
+            if let Some(d) = dropped { AppOverlays::on_overlay_closed(s, overlay_id(d.target)); }
             if let Some(surface) = toast { toast_load_failure(s, surface, stale); }
             step.changed
         }
         Outcome::Ready { became_ready, pending, dropped_stale } => {
             let Some(module) = step.module else { return step.changed };
             if became_ready { (module.init_state)(s); s.session_search.invalidate(); }
-            if let Some((t, on_cancel)) = dropped_stale {
-                AppOverlays::on_overlay_closed(s, overlay_id(t));
-                pending::run_cancel(s, on_cancel, Some(tx));
-            }
+            if let Some(t) = dropped_stale { AppOverlays::on_overlay_closed(s, overlay_id(t)); }
             let mut replayed = false;
             if let Some(p) = pending {
                 AppOverlays::on_overlay_closed(s, overlay_id(p.kind.target()));
                 let ctx = *p.ctx;
-                if ctx.origin.is_valid(s, false) && ctx.origin.matches_target(s) {
-                    let keep_settings = matches!(
-                        &p.kind,
-                        PendingKind::RemotePicker(req) if matches!(**req, PendingRemotePicker::OpenDialog { stay_in_settings: true })
-                    );
-                    if !keep_settings {
-                        s.kernel.slots.get_mut(&SWITCHER).phase = SwitcherPhase::Dispatching {
-                            restore_composer: ctx.restore_composer, restore_focus: ctx.restore_focus,
-                        };
-                    }
+                if ctx.origin.is_valid(s, false) {
+                    s.kernel.slots.get_mut(&SWITCHER).phase = SwitcherPhase::Dispatching {
+                        restore_composer: ctx.restore_composer, restore_focus: ctx.restore_focus,
+                    };
                     replay(s, module, p.kind, tx);
                     if matches!(s.kernel.slots.untracked(&SWITCHER).phase, SwitcherPhase::Dispatching { .. }) {
                         s.kernel.slots.get_mut(&SWITCHER).phase = SwitcherPhase::Closed;
                     }
                     replayed = true;
-                } else {
-                    pending::run_cancel(s, p.kind.take_cancel(), Some(tx));
                 }
             }
             if !replayed {
@@ -552,21 +509,19 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 
 pub(super) fn render_pending_modal(s: &App, cx: &Cx<App>, target: Target) -> Vec<El> {
     let split = s.kernel.slots.get(&SWITCHER_SPLIT);
-    let Some((_, ctx, custom_title)) = split.lazy.active_modal().filter(|(t, _, _)| *t == target) else { return Vec::new() };
+    let Some((_, ctx)) = split.lazy.active_modal().filter(|(t, _)| *t == target) else { return Vec::new() };
     if !ctx.origin.is_valid(s, true) { schedule_poll_now(s); return Vec::new(); }
     if split.slot.value().is_some() { schedule_poll_now(s); }
     let p = &crate::palette::pal(s.dark(cx));
-    let (modal_key, card_key, region_key, default_title, noun) = meta(target);
-    let title = custom_title.unwrap_or(default_title);
-    let heading = (target == Target::RemotePicker).then_some(title);
+    let (modal_key, card_key, region_key, title, noun) = meta(target);
     let win = widgets::dialog_window(cx, AppEnv::zoom(s));
     let body = if split.phase.is_requested() && split.slot.is_failed() {
-        modal::skeleton(p, heading)
+        modal::skeleton(p, None)
     } else {
         LazyView::new(&split.slot).region(region_key, title)
-            .placeholder(|| modal::skeleton(p, heading))
+            .placeholder(|| modal::skeleton(p, None))
             .failed(|err| modal::failed(p, target, noun, err))
-            .ready(|_| modal::skeleton(p, heading))
+            .ready(|_| modal::skeleton(p, None))
             .finish().w_full()
     };
     let card = widgets::dialog_card(p, DialogKind::List).key(card_key).child(body)
