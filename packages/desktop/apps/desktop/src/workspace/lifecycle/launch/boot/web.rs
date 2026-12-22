@@ -2,10 +2,10 @@
 //!
 //! Polls `/api/project`, `/api/session` (root index), and `/api/session/active` concurrently inside
 //! one `std::future::poll_fn` so each response decodes as soon as it arrives instead of blocking
-//! behind earlier reads. Because all three futures are polled on poll #1, `ureq-web` adopts any
-//! existing entry in its `STARTED` queue (or `window.opencodeStarted`) and directly launches any
-//! missing `fetch` (for example on retry or server switch) without a duplicate
-//! [`Server::start_gets`] call.
+//! behind earlier reads, while preserving strict `projects -> sessions -> active` fatal error
+//! precedence. Because all three futures are polled on poll #1, `ureq-web` adopts any existing
+//! entry in its `STARTED` queue (or `window.opencodeStarted`) and directly launches any missing
+//! `fetch` (for example on retry or server switch) without a duplicate [`Server::start_gets`] call.
 
 use std::collections::HashSet;
 use std::future::poll_fn;
@@ -41,9 +41,11 @@ enum SlotState<'a, F, T> {
     Active { fut: Pin<&'a mut F>, phase: PollPhase },
     /// Completed and decoded; its future is released and never polled again.
     Done(T),
-    /// Terminated with a fatal error; records whether the failure happened before a prior `Pending`
-    /// poll so first-poll errors (before `take_started`) still drop any `STARTED` entry.
-    Failed(PollPhase),
+    /// Terminated with a fatal error; retains `err` until earlier slots settle so
+    /// `projects -> sessions -> active` error precedence matches sequential reads, and records
+    /// whether the failure occurred before a prior `Pending` poll so first-poll errors (before
+    /// `take_started`) still drop any `STARTED` entry.
+    Failed { err: String, phase: PollPhase },
 }
 
 /// Completion event produced by polling an active slot once.
@@ -52,46 +54,40 @@ enum SlotEvent<T> {
     Ready(Result<T, String>),
 }
 
-/// Action returned by [`SlotState::step`] for [`fetch_tier0`] to execute.
-enum SlotEffect {
-    Continue,
-    Abort(String),
-}
-
 impl<F, T> SlotState<'_, F, T> {
+    fn is_active(&self) -> bool {
+        matches!(self, Self::Active { .. })
+    }
+
     fn is_done(&self) -> bool {
         matches!(self, Self::Done(_))
     }
 
-    fn may_hold_started(&self) -> bool {
-        matches!(self, Self::Active { phase: PollPhase::Unpolled, .. } | Self::Failed(PollPhase::Unpolled))
+    fn is_failed(&self) -> bool {
+        matches!(self, Self::Failed { .. })
     }
 
-    fn step(&mut self, event: SlotEvent<T>) -> SlotEffect {
-        match std::mem::replace(self, Self::Failed(PollPhase::Pending)) {
+    fn may_hold_started(&self) -> bool {
+        matches!(
+            self,
+            Self::Active { phase: PollPhase::Unpolled, .. } | Self::Failed { phase: PollPhase::Unpolled, .. }
+        )
+    }
+
+    fn step(&mut self, event: SlotEvent<T>) {
+        let placeholder = Self::Failed { err: String::new(), phase: PollPhase::Pending };
+        match std::mem::replace(self, placeholder) {
             Self::Active { fut, phase } => match event {
-                SlotEvent::Pending => {
-                    *self = Self::Active { fut, phase: PollPhase::Pending };
-                    SlotEffect::Continue
-                }
-                SlotEvent::Ready(Ok(value)) => {
-                    *self = Self::Done(value);
-                    SlotEffect::Continue
-                }
-                SlotEvent::Ready(Err(err)) => {
-                    *self = Self::Failed(phase);
-                    SlotEffect::Abort(err)
-                }
+                SlotEvent::Pending => *self = Self::Active { fut, phase: PollPhase::Pending },
+                SlotEvent::Ready(Ok(value)) => *self = Self::Done(value),
+                SlotEvent::Ready(Err(err)) => *self = Self::Failed { err, phase },
             },
-            other @ (Self::Done(_) | Self::Failed(_)) => {
-                *self = other;
-                SlotEffect::Continue
-            }
+            other @ (Self::Done(_) | Self::Failed { .. }) => *self = other,
         }
     }
 }
 
-fn poll_slot<F, R, T>(slot: &mut SlotState<'_, F, T>, cx: &mut Context<'_>, map: fn(R) -> Result<T, String>) -> SlotEffect
+fn poll_slot<F, R, T>(slot: &mut SlotState<'_, F, T>, cx: &mut Context<'_>, map: fn(R) -> Result<T, String>)
 where
     F: Future<Output = R>,
 {
@@ -100,22 +96,25 @@ where
             Poll::Pending => SlotEvent::Pending,
             Poll::Ready(raw) => SlotEvent::Ready(map(raw)),
         },
-        SlotState::Done(_) | SlotState::Failed(_) => return SlotEffect::Continue,
+        SlotState::Done(_) | SlotState::Failed { .. } => return,
     };
-    slot.step(event)
+    slot.step(event);
 }
 
 fn map_projects(result: Result<Vec<WireProject>, WireError>) -> Result<Vec<WireProject>, String> {
     result.map_err(|e| e.to_string())
 }
 
-/// Polls the three Tier-0 boot reads concurrently until all settle or any fatal error arrives.
+/// Polls the three Tier-0 boot reads concurrently and resolves with strict
+/// `projects -> sessions -> active` fatal error precedence.
 ///
 /// Any `projects` error is fatal, while `sessions` and `active` errors are fatal only when
 /// [`WireError::transient`] is true (non-transient errors yield `Ok(None)` via [`optional_index`]).
-/// On a fatal error, only unconsumed Tier-0 paths (never `?session=` `/message` prefetches) are
-/// dropped from `ureq-web`'s `STARTED` queue via [`Server::drop_started_gets`]; already-polled
-/// in-flight futures abort their `AbortController` when dropped.
+/// Short-circuits as soon as `projects` fails, or once `projects` succeeds and `sessions` fails
+/// (and skips polling `active` once `sessions` has failed, since `active` cannot change the
+/// outcome). On a fatal error, only unconsumed Tier-0 paths (never `?session=` `/message`
+/// prefetches) are dropped from `ureq-web`'s `STARTED` queue via [`Server::drop_started_gets`];
+/// already-polled in-flight futures abort their `AbortController` when dropped.
 pub(super) async fn fetch_tier0<Fp, Fs, Fa>(
     server: &Server,
     paths: [&'static str; 3],
@@ -135,45 +134,47 @@ where
     let mut sessions = SlotState::Active { fut: sessions_fut, phase: PollPhase::Unpolled };
     let mut active = SlotState::Active { fut: active_fut, phase: PollPhase::Unpolled };
 
-    let outcome = poll_fn(|cx| {
-        if let SlotEffect::Abort(err) = poll_slot(&mut projects, cx, map_projects) {
-            return Poll::Ready(Err(err));
+    poll_fn(|cx| {
+        poll_slot(&mut projects, cx, map_projects);
+        if projects.is_failed() {
+            return Poll::Ready(());
         }
-        if let SlotEffect::Abort(err) = poll_slot(&mut sessions, cx, optional_index) {
-            return Poll::Ready(Err(err));
+        poll_slot(&mut sessions, cx, optional_index);
+        if sessions.is_failed() {
+            return if projects.is_done() { Poll::Ready(()) } else { Poll::Pending };
         }
-        if let SlotEffect::Abort(err) = poll_slot(&mut active, cx, optional_index) {
-            return Poll::Ready(Err(err));
-        }
-        if projects.is_done() && sessions.is_done() && active.is_done() {
-            return Poll::Ready(Ok(()));
+        poll_slot(&mut active, cx, optional_index);
+        if projects.is_done() && sessions.is_done() && !active.is_active() {
+            return Poll::Ready(());
         }
         Poll::Pending
     })
     .await;
 
-    match outcome {
-        Ok(()) => match (projects, sessions, active) {
-            (SlotState::Done(p), SlotState::Done(s), SlotState::Done(a)) => Ok((p, s, a)),
-            _ => Err("Tier-0 boot read completed without all results".to_owned()),
-        },
-        Err(err) => {
-            let mut to_drop = [""; 3];
-            let mut count = 0usize;
-            for (path, unconsumed) in [
-                (paths[0], projects.may_hold_started()),
-                (paths[1], sessions.may_hold_started()),
-                (paths[2], active.may_hold_started()),
-            ] {
-                if unconsumed {
-                    to_drop[count] = path;
-                    count += 1;
-                }
+    let unconsumed_paths = [
+        (paths[0], projects.may_hold_started()),
+        (paths[1], sessions.may_hold_started()),
+        (paths[2], active.may_hold_started()),
+    ];
+    let result = match (projects, sessions, active) {
+        (SlotState::Failed { err, .. }, _, _) => Err(err),
+        (SlotState::Done(_), SlotState::Failed { err, .. }, _) => Err(err),
+        (SlotState::Done(_), SlotState::Done(_), SlotState::Failed { err, .. }) => Err(err),
+        (SlotState::Done(p), SlotState::Done(s), SlotState::Done(a)) => Ok((p, s, a)),
+        _ => Err("Tier-0 boot read completed without a resolved outcome".to_owned()),
+    };
+    if result.is_err() {
+        let mut to_drop = [""; 3];
+        let mut count = 0usize;
+        for (path, unconsumed) in unconsumed_paths {
+            if unconsumed {
+                to_drop[count] = path;
+                count += 1;
             }
-            if count > 0 {
-                server.drop_started_gets(&to_drop[..count]);
-            }
-            Err(err)
+        }
+        if count > 0 {
+            server.drop_started_gets(&to_drop[..count]);
         }
     }
+    result
 }
