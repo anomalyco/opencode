@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 
 use opencode_kit::model::{Compaction, CompactionStatus, Tokens};
 use rune::{AnimExt, Color, Curve, Cursor, Cycle, Easing, Effect, El, LoopSpec, Spring, SpringPair, Transition, Tx, col, el, row, text};
+use rune::text::segmenter::grapheme_indices;
 
 use crate::TimelineHost;
 use crate::focus::FocusExt;
@@ -546,15 +547,13 @@ fn light(p: &Pal, start: f64, poll_clock: f64, end: bool) -> El {
 /// label each time the lights land on it.
 #[inline(never)]
 fn quiet_label(p: &Pal, running: bool, open: bool, start: f64, [calm, software, sw_quiet]: [bool; 3]) -> El {
-    // Keep the shared start on a grapheme boundary (`splitEnding`, opencode#65644) without `unicode-segmentation`:
-    // marks stay with their base (Bengali/Divehi/Dzongkha); a split-point space moves to the endings (Hindi).
+    // The words' shared start stays while the rest rolls: "Compact" with "ing" and "ed". They part
+    // between whole characters as read (`splitEnding`, opencode#65644), so a vowel sign stays with
+    // its consonant (Bengali); a space where they part goes with the endings, so it is drawn
+    // whatever the text does with a run's trailing space (Hindi).
     let (running_w, done_w) = (opencode_i18n::t!("ui.messagePart.compaction.running"), opencode_i18n::t!("ui.messagePart.compaction.done"));
-    let ext = |u: u32| matches!(u, 0x0300..=0x036F | 0x0483..=0x0489 | 0x0591..=0x05BD | 0x05BF | 0x05C1..=0x05C2 | 0x05C4..=0x05C5 | 0x05C7 | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06DC | 0x06DF..=0x06E4 | 0x06E7..=0x06E8 | 0x06EA..=0x06ED | 0x07A6..=0x07B0 | 0x0A70..=0x0A71 | 0x0A75 | 0x0D81..=0x0D83 | 0x0DCA..=0x0DDF | 0x0DF2..=0x0DF3 | 0x0E31 | 0x0E33..=0x0E3A | 0x0E47..=0x0E4E | 0x0EB1 | 0x0EB3..=0x0EBC | 0x0EC8..=0x0ECE)
-        || matches!(u, 0x0F71..=0x0F84 | 0x0F86..=0x0F87 | 0x0F8D..=0x0FBC | 0x0FC6 | 0x102D..=0x1037 | 0x1039..=0x103E | 0x1160..=0x11FF | 0x135D..=0x135F | 0x17B4..=0x17D3 | 0x17DD | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x200C..=0x200D | 0x20D0..=0x20FF | 0x302A..=0x302F | 0x3099..=0x309A | 0xD7B0..=0xD7FF | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0xFF9E..=0xFF9F | 0x1F3FB..=0x1F3FF | 0xE0100..=0xE01EF) || (matches!(u, 0x0900..=0x0D7F) && matches!(u & 0x7F, 0x01..=0x03 | 0x3B..=0x3C | 0x3E..=0x4D | 0x51..=0x53 | 0x57 | 0x62..=0x63) && u != 0x0B83);
-    let link = |u: u32| matches!(u, 0x094D | 0x09CD | 0x0ACD | 0x0B4D | 0x0C4D | 0x0D4D | 0x1039 | 0x17D2); let lead = |u: u32| matches!(u, 0x1100..=0x115F | 0xA960..=0xA97C);
-    let joins = |p: &str, n: char| { let u = u32::from(n); ext(u) || (n == '\n' && p.ends_with('\r')) || (!n.is_ascii() && (p.ends_with('\u{200D}') || (n.is_alphabetic() && p.chars().rev().map(u32::from).find(|&c| !ext(c) || link(c) || c == 0x200C).is_some_and(link)))) || (matches!(u, 0x1F1E6..=0x1F1FF) && (p.chars().rev().take_while(|&c| matches!(u32::from(c), 0x1F1E6..=0x1F1FF)).count() & 1) == 1) || ((lead(u) || matches!(u, 0xAC00..=0xD7A3)) && p.chars().next_back().is_some_and(|c| lead(u32::from(c)))) };
-    let mut shared = running_w.char_indices().zip(done_w.chars()).take_while(|((_, a), b)| a == b).last().map_or(0, |((i, a), _)| i + a.len_utf8());
-    while shared > 0 && [running_w, done_w].into_iter().any(|s| s[shared..].chars().next().is_some_and(|n| joins(&running_w[..shared], n))) { shared = running_w[..shared].char_indices().next_back().map_or(0, |(i, _)| i); }
+    let shared = grapheme_indices(running_w).zip(grapheme_indices(done_w))
+        .take_while(|((_, a), (_, b))| a == b).last().map_or(0, |((at, g), _)| at + g.len());
     let shared = running_w[..shared].trim_end().len();
     let (stem, ing, ed) = (&running_w[..shared], &running_w[shared..], &done_w[shared..]);
     let width = |w: &str| rune::text::measure(w, &[], UI, None).0;
