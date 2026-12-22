@@ -115,7 +115,7 @@ pub(super) fn icon_button<H: ProjectHost>(s: &dyn SettingsHost, p: &Pal, x: &Pro
                 if custom {
                     set_icon(h, server, &id, &color, None);
                 } else {
-                    choose_icon::<H>(server, &id, color, tx);
+                    choose_icon::<H>(server, &id, color.into(), tx);
                 }
             });
         })
