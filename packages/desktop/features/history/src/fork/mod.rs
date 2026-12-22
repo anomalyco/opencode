@@ -163,7 +163,15 @@ impl ForkState {
     /// Visits older user message IDs retained by the open dialog so metadata sweeps keep them alive.
     pub fn visit_user_message_ids(&self, visit: &mut impl FnMut(&str)) {
         if let ForkModal::Open { history, .. } = &self.modal {
-            for p in &history.fetched { visit(&p.id); }
+            history.visit_user_message_ids(visit);
+        }
+    }
+
+    /// Weak handle to the open dialog's fetched older prompts, if any, for cross-window retention.
+    pub fn fetched_ref(&self) -> Option<history::FetchedRef> {
+        match &self.modal {
+            ForkModal::Open { history, .. } => history.fetched_ref(),
+            ForkModal::Closed => None,
         }
     }
 
@@ -441,7 +449,7 @@ pub fn open(host: &mut dyn ForkHost, tx: &mut Tx) -> bool {
     let should_load = !host.all_pages_loaded(&sid) && host.is_live();
     let allow_full = host.more_above(&sid);
     let server = should_load.then(|| host.active_server());
-    let request_gen = {
+    let (request_gen, cancel) = {
         let f = host.fork_mut();
         f.clear_cache();
         f.search = TextEdit::new("");
@@ -449,8 +457,9 @@ pub fn open(host: &mut dyn ForkHost, tx: &mut Tx) -> bool {
         f.history_seq = f.history_seq.wrapping_add(1);
         let next_gen = f.history_seq;
         let history = history::ForkHistory::new(server.clone(), sid.clone(), next_gen, should_load, allow_full);
+        let cancel = history.cancel_token();
         f.modal = ForkModal::Open { active: None, restore_composer, slow, history };
-        next_gen
+        (next_gen, cancel)
     };
     let first = cached_filtered(host).1.first().map(|m| m.id.clone());
     set_modal_active(host, first);
@@ -458,7 +467,7 @@ pub fn open(host: &mut dyn ForkHost, tx: &mut Tx) -> bool {
         host.on_overlay_opened(FORK_OVERLAY_ID, return_focus);
     }
     if let Some(server) = server {
-        history::start_load(host, server, sid, request_gen);
+        history::start_load(host, server, sid, request_gen, cancel);
     }
     if !host.fork().is_pending() { cancel_wake(host, tx); }
     true
@@ -493,7 +502,8 @@ pub fn messages(host: &dyn ForkHost) -> Vec<ForkableMessage> {
     let revert = host.session(session).and_then(SessionInfo::revert);
     let transcript = host.transcript(session);
     let shown = transcript.map_or(0, |t| t.visible_len(revert));
-    history::merged_messages(transcript, shown, revert, history::fetched_for(host.fork(), session), opencode_i18n::system_locale())
+    let (fetched, complete) = history::snapshot_for(host.fork(), session);
+    history::merged_messages(transcript, shown, revert, fetched, complete, opencode_i18n::system_locale())
 }
 
 /// `"Full session"` above the prompts, newest first, so a bare Enter forks the whole session
@@ -736,8 +746,7 @@ pub fn view<H: ForkHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
         (dlg::compact_results_col("fork-results").children(children), scroll_h, window.is_some())
     };
     let scroll = compact_listbox_scroll::<H>("fork-scroll", opencode_i18n::t!("command.session.fork"), p, scroll_h, list, windowed);
-    let note = if history::is_loading(host.fork(), &session) { opencode_i18n::t!("dialog.jump.loading") } else { opencode_i18n::t!("dialog.fork.description") };
-    let section = dlg::compact_section_bar(p, "fork-desc", note, None);
+    let section = dlg::compact_section_bar(p, "fork-desc", history::section_note(host.fork(), &session), None);
     let card = dlg::CompactCard { dialog: "fork-dialog", label: opencode_i18n::t!("command.session.fork"), search: "fork-search", divider: "fork-divider" };
     let dialog = dlg::compact_dialog_card(p, card, [w, dlg::COMPACT_HEAD_H + dlg::COMPACT_SECTION_H + scroll_h], search, Some(section), scroll)
         .modal_tx(true, |s: &mut H, tx: &mut Tx| close_tx(s, true, tx));

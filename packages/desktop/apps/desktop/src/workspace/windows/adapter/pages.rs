@@ -20,7 +20,8 @@ pub(super) fn remove_window(id: &str) {
 #[inline]
 pub fn sync_shown(_s: &App) {}
 
-/// Visits user message ids held by every OTHER open window's per-window `Pages` prefetch cache.
+/// Visits user message ids held by every OTHER open window's per-window `Pages` prefetch cache
+/// and open fork dialog history buffer (no-op on single-window `wasm32`).
 #[cfg(target_arch = "wasm32")]
 #[inline]
 pub fn visit_other_windows_cached_user_messages(_exclude_id: &str, _visit: &mut impl FnMut(&str)) {}
@@ -36,6 +37,7 @@ pub(crate) fn any_other_window_page_work_in_flight(_exclude_id: &str) -> bool {
 mod native {
     use std::cell::RefCell;
 
+    use opencode_feature_history::fork::history::FetchedRef;
     use opencode_feature_windows::host::ShownContent;
     use opencode_feature_windows::{registry, shown};
     use opencode_kit::servers::ServerKey;
@@ -48,10 +50,13 @@ mod native {
     thread_local! {
         /// Desktop-only `Pages` prefetch cache weak handles kept synchronized with `registry::OPEN`.
         static OPEN_PAGES: RefCell<Vec<(String, Vec<CacheRef>)>> = const { RefCell::new(Vec::new()) };
+        /// Desktop-only open fork dialog weak handles kept synchronized with `registry::OPEN`.
+        static OPEN_FORK: RefCell<Vec<(String, FetchedRef)>> = const { RefCell::new(Vec::new()) };
     }
 
     pub(super) fn remove_window(id: &str) {
         OPEN_PAGES.with(|p| p.borrow_mut().retain(|(k, _)| k != id));
+        OPEN_FORK.with(|f| f.borrow_mut().retain(|(k, _)| k != id));
     }
 
     /// Records the `(server, session_id)` entries and active servers this window holds in its open
@@ -69,6 +74,7 @@ mod native {
             checkout: (Tracked::id(s.checkout.tracked()), s.checkout.version()),
             swap_gen: runtime::swap_gen(),
             pages: (Tracked::id(&s.pages), Tracked::version(&s.pages)),
+            fork: s.kernel.slots.try_tracked(&crate::fork::FORK).map_or((0, 0), |f| (Tracked::id(f), Tracked::version(f))),
             // `windows::register` unconditionally calls `focused(id)`, bumping `FOCUSES` whenever an
             // `Open` entry is replaced with a fresh `reported: false, shown_stamp: 0` record.
             focus_gen: registry::focus_gen(),
@@ -87,6 +93,23 @@ mod native {
                 || p.checkout != stamp.checkout
                 || p.swap_gen != stamp.swap_gen
         });
+        let fork_changed = prev.is_none_or(|p| p.window != stamp.window || p.fork != stamp.fork);
+        if fresh || fork_changed {
+            let next = s.kernel.slots.try_untracked(&crate::fork::FORK).and_then(crate::fork::ForkState::fetched_ref);
+            OPEN_FORK.with(|f| {
+                let mut f = f.borrow_mut();
+                match next {
+                    Some(r) => {
+                        if let Some((_, entry)) = f.iter_mut().find(|(id, _)| id == &win.id) {
+                            *entry = r;
+                        } else {
+                            f.push((win.id.clone(), r));
+                        }
+                    }
+                    None => f.retain(|(id, _)| id != &win.id),
+                }
+            });
+        }
         let content_changed = prev.is_none_or(|p| {
             p.window != stamp.window
                 || p.tabs != stamp.tabs
@@ -150,7 +173,8 @@ mod native {
         }
     }
 
-    /// Visits user message ids held by every OTHER open window's per-window `Pages` prefetch cache.
+    /// Visits user message ids held by every OTHER open window's per-window `Pages` prefetch cache
+    /// and open fork dialog history buffer.
     pub fn visit_other_windows_cached_user_messages(exclude_id: &str, visit: &mut impl FnMut(&str)) {
         OPEN_PAGES.with(|p| {
             for (id, pages) in p.borrow().iter() {
@@ -158,6 +182,13 @@ mod native {
                     for cache in pages {
                         cache.visit_user_message_ids(visit);
                     }
+                }
+            }
+        });
+        OPEN_FORK.with(|f| {
+            for (id, fork_ref) in f.borrow().iter() {
+                if id != exclude_id {
+                    fork_ref.visit_user_message_ids(visit);
                 }
             }
         });

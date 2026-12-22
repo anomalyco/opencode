@@ -1,9 +1,16 @@
-//! Off-thread older-prompt loading, merging, and option caching for the `"Fork from message"`
-//! dialog, mirroring [`crate::message_nav::jump`]'s pagination contract.
+//! Off-thread older-prompt loading, durable-sequence merging, and option caching for the
+//! `"Fork from message"` dialog.
+//!
+//! Pagination mirrors `message_nav::jump`'s `type=user&limit=200` endpoint (`order=desc`, newest
+//! first by server `seq`, with invalid-cursor retry), adding repeated-cursor termination, a
+//! 50-page cap, a 32 MiB aggregate JSON estimate cap, between-page cancellation, and partial-result
+//! preservation on failure or truncation.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use opencode_kit::client::Server;
@@ -19,13 +26,23 @@ use super::{FULL_SESSION_KEY, ForkHost, ForkModal, ForkState, ForkableMessage, s
 
 const PAGE_LIMIT: usize = 200;
 const MAX_HISTORY_PAGES: usize = 50;
+const MAX_HISTORY_BYTES: usize = 32 * 1024 * 1024;
 
 /// Off-thread request to page through older user prompts for a session on `server`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct HistoryRequest {
     pub server: ServerKey,
     pub session: String,
     pub request_gen: u64,
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// Completion status of an off-thread older-prompt fetch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryOutcome {
+    Complete,
+    Partial { failed: bool },
+    Cancelled,
 }
 
 /// Raw wire result of [`fetch`], parsed on the UI thread inside [`apply_reply`] only when the
@@ -35,7 +52,8 @@ pub struct HistoryReply {
     pub server: ServerKey,
     pub session: String,
     pub request_gen: u64,
-    pub result: Result<Vec<Value>, String>,
+    pub raw: Vec<Value>,
+    pub outcome: HistoryOutcome,
 }
 
 /// Parsed older user prompt retained only while the `"Fork from message"` dialog stays open.
@@ -43,19 +61,102 @@ pub struct HistoryReply {
 pub(crate) struct FetchedPrompt {
     pub(crate) id: String,
     pub(crate) text: ProseText,
-    pub(crate) created: i64,
+}
+
+/// One entry in the server's ascending durable-sequence order of fetched user messages.
+/// Already-loaded messages keep only their ID anchor so `parse_message` is never re-run on them
+/// while preserving exact sequence ordering for splicing and staged-revert truncation.
+#[derive(Clone, Debug)]
+pub(crate) enum FetchedEntry {
+    Parsed(FetchedPrompt),
+    Loaded(Box<str>),
+}
+
+impl FetchedEntry {
+    fn id(&self) -> &str {
+        match self {
+            Self::Parsed(p) => &p.id,
+            Self::Loaded(id) => id,
+        }
+    }
+
+    fn text(&self) -> Option<&ProseText> {
+        match self {
+            Self::Parsed(p) => Some(&p.text),
+            Self::Loaded(_) => None,
+        }
+    }
+}
+
+/// Weak read-only handle to an open fork dialog's fetched older prompts so sibling-window
+/// retention sweeps preserve process-global user-message metadata without borrowing `App`.
+#[derive(Clone, Debug)]
+pub struct FetchedRef(Weak<[FetchedEntry]>);
+
+impl FetchedRef {
+    /// Visits every fetched older user message ID still held by the originating open dialog.
+    pub fn visit_user_message_ids(&self, visit: &mut impl FnMut(&str)) {
+        let Some(entries) = self.0.upgrade() else { return };
+        visit_entries(&entries, visit);
+    }
+}
+
+fn visit_entries(entries: &[FetchedEntry], visit: &mut impl FnMut(&str)) {
+    for entry in entries {
+        if let FetchedEntry::Parsed(p) = entry {
+            visit(&p.id);
+        }
+    }
+}
+
+/// Flips the shared cancellation flag when dropped so closing, replacing, or dropping an open fork
+/// modal stops between-page background fetching. Cloning creates a detached flag so dropping a
+/// cloned [`ForkModal`] never cancels the live dialog's in-flight request.
+#[derive(Debug, Default)]
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Clone for CancelOnDrop {
+    fn clone(&self) -> Self {
+        Self(Arc::new(AtomicBool::new(self.0.load(Ordering::Relaxed))))
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Transient older-prompt loading state carried inside [`ForkModal::Open`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ForkHistory {
     server: Option<ServerKey>,
     session: String,
     request_gen: u64,
     loading: bool,
+    complete: bool,
+    failed: bool,
     allow_full: bool,
     rev: u64,
-    pub(crate) fetched: Vec<FetchedPrompt>,
+    cancel: CancelOnDrop,
+    fetched: Arc<[FetchedEntry]>,
+}
+
+impl Default for ForkHistory {
+    fn default() -> Self {
+        Self {
+            server: None,
+            session: String::new(),
+            request_gen: 0,
+            loading: false,
+            complete: true,
+            failed: false,
+            allow_full: false,
+            rev: 0,
+            cancel: CancelOnDrop::default(),
+            fetched: Arc::default(),
+        }
+    }
 }
 
 impl ForkHistory {
@@ -66,22 +167,52 @@ impl ForkHistory {
         loading: bool,
         allow_full: bool,
     ) -> Self {
-        Self { server, session, request_gen, loading, allow_full, rev: 0, fetched: Vec::new() }
+        Self {
+            server,
+            session,
+            request_gen,
+            loading,
+            complete: !loading,
+            failed: false,
+            allow_full,
+            rev: 0,
+            cancel: CancelOnDrop::default(),
+            fetched: Arc::default(),
+        }
+    }
+
+    pub(super) fn cancel_token(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel.0)
+    }
+
+    pub(super) fn visit_user_message_ids(&self, visit: &mut impl FnMut(&str)) {
+        visit_entries(&self.fetched, visit);
+    }
+
+    pub(super) fn fetched_ref(&self) -> Option<FetchedRef> {
+        (!self.fetched.is_empty()).then(|| FetchedRef(Arc::downgrade(&self.fetched)))
     }
 
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
-        let mut total = self
-            .session
-            .capacity()
-            .saturating_add(self.fetched.capacity().saturating_mul(size_of::<FetchedPrompt>()));
+        let mut total = self.session.capacity();
         if let Some(server) = &self.server
             && !server.0.is_empty()
             && seen_bytes.insert(Arc::as_ptr(&server.0).cast::<()>().addr())
         {
             total = total.saturating_add(server.0.len());
         }
-        for p in &self.fetched {
-            total = total.saturating_add(p.id.capacity()).saturating_add(p.text.heap_bytes());
+        if !self.fetched.is_empty() && seen_bytes.insert(Arc::as_ptr(&self.fetched).cast::<()>().addr()) {
+            total = total.saturating_add(self.fetched.len().saturating_mul(size_of::<FetchedEntry>()));
+            for entry in self.fetched.iter() {
+                match entry {
+                    FetchedEntry::Parsed(p) => {
+                        total = total.saturating_add(p.id.capacity()).saturating_add(p.text.heap_bytes());
+                    }
+                    FetchedEntry::Loaded(id) => {
+                        total = total.saturating_add(id.len());
+                    }
+                }
+            }
         }
         total
     }
@@ -94,6 +225,7 @@ struct ForkCacheKey {
     history_gen: u64,
     history_rev: u64,
     history_len: usize,
+    complete: bool,
     allow_full: bool,
     locale_tag: &'static str,
     full_label: &'static str,
@@ -109,56 +241,123 @@ pub(super) struct ForkCache {
     filtered: Rc<[ForkableMessage]>,
 }
 
+/// Bounded iterative heap byte estimator for one parsed `serde_json::Value` message tree.
+fn value_bytes(root: &Value) -> usize {
+    let mut total = size_of::<Value>();
+    if matches!(root, Value::Null | Value::Bool(_) | Value::Number(_)) {
+        return total;
+    }
+    const MAX_NODES: usize = 16_384;
+    let mut visited = 0usize;
+    let mut stack = vec![root];
+    while let Some(v) = stack.pop() {
+        visited += 1;
+        if visited > MAX_NODES {
+            total = total.saturating_add(stack.len().saturating_mul(size_of::<Value>()));
+            break;
+        }
+        let room = MAX_NODES.saturating_sub(visited.saturating_add(stack.len()));
+        match v {
+            Value::String(s) => total = total.saturating_add(s.capacity()),
+            Value::Array(items) => {
+                total = total.saturating_add(items.capacity().saturating_mul(size_of::<Value>()));
+                stack.extend(items.iter().take(room));
+            }
+            Value::Object(map) => {
+                total = total.saturating_add(map.len().saturating_mul(size_of::<(String, Value)>()));
+                for (k, val) in map.iter().take(room) {
+                    total = total.saturating_add(k.capacity());
+                    stack.push(val);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+    total
+}
+
 /// Executes [`HistoryRequest`] off the UI thread against the live [`Server`].
 pub async fn fetch(server: &Server, request: &HistoryRequest) -> HistoryReply {
+    let (raw, outcome) = fetch_pages(server, &request.session, &request.cancel).await;
     HistoryReply {
         server: request.server.clone(),
         session: request.session.clone(),
         request_gen: request.request_gen,
-        result: fetch_pages(server, &request.session).await,
+        raw,
+        outcome,
     }
 }
 
-async fn fetch_pages(server: &Server, sid: &str) -> Result<Vec<Value>, String> {
+async fn fetch_pages(server: &Server, sid: &str, cancel: &AtomicBool) -> (Vec<Value>, HistoryOutcome) {
     let mut out = Vec::new();
     let mut cursor: Option<String> = None;
     let mut cursor_retried = false;
     let mut pages = 0usize;
+    let mut total_bytes = 0usize;
     while pages < MAX_HISTORY_PAGES {
+        if cancel.load(Ordering::Relaxed) {
+            return (Vec::new(), HistoryOutcome::Cancelled);
+        }
         let after = cursor.as_deref().map(|c| format!("&cursor={}", percent_encode(c))).unwrap_or_default();
         let path = format!("/api/session/{sid}/message?type=user&limit={PAGE_LIMIT}{after}");
         let mut page = match server.read_media_refs_within(&path, Duration::from_secs(30)).await {
             Ok(page) => page,
+            Err(_) if cancel.load(Ordering::Relaxed) => return (Vec::new(), HistoryOutcome::Cancelled),
             Err(e) if cursor.is_some() && !cursor_retried && e.is_invalid_cursor_error() => {
                 cursor = None;
                 cursor_retried = true;
                 out.clear();
                 pages = 0;
+                total_bytes = 0;
                 continue;
             }
-            Err(e) => return Err(e.to_string()),
+            Err(_) => return (out, HistoryOutcome::Partial { failed: true }),
         };
+        if cancel.load(Ordering::Relaxed) {
+            return (Vec::new(), HistoryOutcome::Cancelled);
+        }
         let next_cursor = page["cursor"]["next"].as_str().map(str::to_owned);
         let mut raw_len = 0usize;
+        let mut page_users = Vec::new();
+        let mut page_bytes = 0usize;
         if let Some(data) = page.get_mut("data").and_then(Value::as_array_mut) {
             raw_len = data.len();
             for m in data.drain(..) {
                 if m["type"].as_str() == Some("user") {
-                    out.push(m);
+                    page_bytes = page_bytes.saturating_add(value_bytes(&m));
+                    page_users.push(m);
                 }
             }
         }
+        let next_total = total_bytes.saturating_add(page_bytes);
+        if next_total > MAX_HISTORY_BYTES && !out.is_empty() {
+            return (out, HistoryOutcome::Partial { failed: false });
+        }
+        total_bytes = next_total;
+        out.extend(page_users);
         pages += 1;
-        if raw_len < PAGE_LIMIT || next_cursor.is_none() || next_cursor == cursor {
-            return Ok(out);
+        if raw_len < PAGE_LIMIT || next_cursor.is_none() {
+            return (out, HistoryOutcome::Complete);
+        }
+        if next_cursor == cursor {
+            return (out, HistoryOutcome::Partial { failed: true });
+        }
+        if total_bytes >= MAX_HISTORY_BYTES {
+            return (out, HistoryOutcome::Partial { failed: false });
         }
         cursor = next_cursor;
     }
-    Ok(out)
+    (out, HistoryOutcome::Partial { failed: false })
 }
 
-pub(super) fn start_load(host: &mut dyn ForkHost, server: ServerKey, session: String, request_gen: u64) {
-    if host.spawn_history_load(HistoryRequest { server, session, request_gen }) {
+pub(super) fn start_load(
+    host: &mut dyn ForkHost,
+    server: ServerKey,
+    session: String,
+    request_gen: u64,
+    cancel: Arc<AtomicBool>,
+) {
+    if host.spawn_history_load(HistoryRequest { server, session, request_gen, cancel }) {
         return;
     }
     let f = host.fork_mut();
@@ -166,14 +365,21 @@ pub(super) fn start_load(host: &mut dyn ForkHost, server: ServerKey, session: St
         && history.request_gen == request_gen
     {
         history.loading = false;
+        history.complete = false;
+        history.failed = true;
         history.rev = history.rev.wrapping_add(1);
     }
     f.clear_cache();
 }
 
-/// Applies a completed [`HistoryReply`] on the UI thread, parsing wire messages only after
-/// confirming the dialog is still open for the same `server`, `session`, and `request_gen`.
+/// Applies a completed or partial [`HistoryReply`] on the UI thread, parsing wire messages only
+/// after confirming the dialog is still open for the same `server`, `session`, and `request_gen`.
 pub fn apply_reply(host: &mut dyn ForkHost, reply: HistoryReply) {
+    let (complete, failed) = match reply.outcome {
+        HistoryOutcome::Complete => (true, false),
+        HistoryOutcome::Partial { failed } => (false, failed),
+        HistoryOutcome::Cancelled => return,
+    };
     let matches_open = matches!(
         &host.fork().modal,
         ForkModal::Open { history, .. }
@@ -184,27 +390,27 @@ pub fn apply_reply(host: &mut dyn ForkHost, reply: HistoryReply) {
     if !matches_open || host.active_session_id() != Some(reply.session.as_str()) {
         return;
     }
-    let parsed = match reply.result {
-        Ok(raw) => {
-            let transcript = host.transcript(&reply.session);
-            let mut seen = HashSet::with_capacity(raw.len());
-            let mut out = Vec::with_capacity(raw.len());
-            for m in &raw {
-                let Some(id) = m["id"].as_str().filter(|id| !id.is_empty()) else { continue };
-                if !seen.insert(id) || transcript.is_some_and(|t| t.contains_id(id)) {
-                    continue;
-                }
-                let wire_created = m["time"]["created"].as_i64().unwrap_or(0);
-                if let Some(Message::User { id, mut text }) = parse_message(m) {
-                    text.settle();
-                    let created = if wire_created > 0 { wire_created } else { created_ms(&id) };
-                    out.push(FetchedPrompt { id, text, created });
-                }
+    let parsed = {
+        let transcript = host.transcript(&reply.session);
+        let mut seen = HashSet::with_capacity(reply.raw.len());
+        let mut out = Vec::with_capacity(reply.raw.len());
+        // `GET /api/session/:id/message` defaults to `order=desc` (newest first by durable `seq`).
+        // Reversing preserves exact ascending server sequence order without sorting by time or ID.
+        for m in reply.raw.iter().rev() {
+            let Some(id) = m["id"].as_str().filter(|id| !id.is_empty()) else { continue };
+            if !seen.insert(id) {
+                continue;
             }
-            out.sort_by(|a, b| (a.created, a.id.as_str()).cmp(&(b.created, b.id.as_str())));
-            out
+            if transcript.is_some_and(|t| t.contains_id(id)) {
+                out.push(FetchedEntry::Loaded(id.into()));
+                continue;
+            }
+            if let Some(Message::User { id, mut text }) = parse_message(m) {
+                text.settle();
+                out.push(FetchedEntry::Parsed(FetchedPrompt { id, text }));
+            }
         }
-        Err(_) => Vec::new(),
+        Arc::<[FetchedEntry]>::from(out)
     };
     let needs_active = {
         let f = host.fork_mut();
@@ -213,6 +419,8 @@ pub fn apply_reply(host: &mut dyn ForkHost, reply: HistoryReply) {
             return;
         }
         history.loading = false;
+        history.complete = complete;
+        history.failed = failed;
         history.fetched = parsed;
         history.rev = history.rev.wrapping_add(1);
         let needs_active = active.is_none();
@@ -225,10 +433,10 @@ pub fn apply_reply(host: &mut dyn ForkHost, reply: HistoryReply) {
     }
 }
 
-pub(super) fn fetched_for<'a>(fork: &'a ForkState, session: &str) -> &'a [FetchedPrompt] {
+pub(super) fn snapshot_for<'a>(fork: &'a ForkState, session: &str) -> (&'a [FetchedEntry], bool) {
     match &fork.modal {
-        ForkModal::Open { history, .. } if history.session == session => &history.fetched,
-        ForkModal::Open { .. } | ForkModal::Closed => &[],
+        ForkModal::Open { history, .. } if history.session == session => (&history.fetched, history.complete),
+        ForkModal::Open { .. } | ForkModal::Closed => (&[], true),
     }
 }
 
@@ -236,20 +444,34 @@ pub(super) fn allow_full(fork: &ForkState, session: &str) -> bool {
     matches!(&fork.modal, ForkModal::Open { history, .. } if history.session == session && history.allow_full)
 }
 
-pub(super) fn is_loading(fork: &ForkState, session: &str) -> bool {
-    matches!(&fork.modal, ForkModal::Open { history, .. } if history.session == session && history.loading)
+pub(super) fn section_note(fork: &ForkState, session: &str) -> &'static str {
+    match &fork.modal {
+        ForkModal::Open { history, .. } if history.session == session => {
+            if history.loading {
+                opencode_i18n::t!("dialog.jump.loading")
+            } else if history.failed || !history.complete {
+                opencode_i18n::t!("dialog.jump.failed")
+            } else {
+                opencode_i18n::t!("dialog.fork.description")
+            }
+        }
+        ForkModal::Open { .. } | ForkModal::Closed => opencode_i18n::t!("dialog.fork.description"),
+    }
 }
 
 pub(super) fn find_body(fork: &ForkState, session: &str, message_id: &str) -> Option<String> {
-    fetched_for(fork, session).iter().find_map(|p| (p.id == message_id).then(|| p.text.as_cow().into_owned()))
+    snapshot_for(fork, session).0.iter().find_map(|entry| match entry {
+        FetchedEntry::Parsed(p) if p.id == message_id => Some(p.text.as_cow().into_owned()),
+        FetchedEntry::Parsed(_) | FetchedEntry::Loaded(_) => None,
+    })
 }
 
-fn stamp(fork: &ForkState, session: &str) -> (u64, u64, usize, bool) {
+fn stamp(fork: &ForkState, session: &str) -> (u64, u64, usize, bool, bool) {
     match &fork.modal {
         ForkModal::Open { history, .. } if history.session == session => {
-            (history.request_gen, history.rev, history.fetched.len(), history.allow_full)
+            (history.request_gen, history.rev, history.fetched.len(), history.complete, history.allow_full)
         }
-        ForkModal::Open { .. } | ForkModal::Closed => (0, 0, 0, false),
+        ForkModal::Open { .. } | ForkModal::Closed => (0, 0, 0, true, false),
     }
 }
 
@@ -260,10 +482,6 @@ fn created_opt(id: &str) -> Option<i64> {
             let hex = id.strip_prefix("msg_")?.get(..12)?;
             u64::from_str_radix(hex, 16).ok().map(|v| (v >> 12) as i64).filter(|&v| v > 1_500_000_000_000)
         })
-}
-
-fn created_ms(id: &str) -> i64 {
-    created_opt(id).unwrap_or(0)
 }
 
 /// When a prompt was sent, as `toLocaleTimeString(undefined, { timeStyle: "short" })` reads it:
@@ -287,11 +505,15 @@ pub(super) fn merged_messages(
     transcript: Option<&Transcript>,
     shown: usize,
     revert: Option<&str>,
-    fetched: &[FetchedPrompt],
+    fetched: &[FetchedEntry],
+    complete: bool,
     sys_locale: usize,
 ) -> Vec<ForkableMessage> {
     if fetched.is_empty() {
         let Some(t) = transcript else { return Vec::new() };
+        if !complete && revert.is_some_and(|r| !t.contains_id(r)) {
+            return Vec::new();
+        }
         let mut out: Vec<ForkableMessage> = t.messages[..shown]
             .iter()
             .filter_map(|m| match m {
@@ -302,43 +524,65 @@ pub(super) fn merged_messages(
         out.reverse();
         return out;
     }
-    let mut all: Vec<(&str, &ProseText, i64)> = Vec::with_capacity(fetched.len());
-    let mut index: HashMap<&str, usize> = HashMap::with_capacity(fetched.len());
-    for p in fetched {
-        if index.contains_key(p.id.as_str()) {
-            continue;
-        }
-        index.insert(p.id.as_str(), all.len());
-        all.push((p.id.as_str(), &p.text, p.created));
+    let mut fetched_ids: HashSet<&str> = HashSet::with_capacity(fetched.len());
+    for entry in fetched {
+        fetched_ids.insert(entry.id());
     }
-    if let Some(t) = transcript {
-        for m in &t.messages {
-            if let Message::User { id, text } = m {
-                let c = created_ms(id);
-                match index.get(id.as_str()).copied() {
-                    Some(slot) => all[slot] = (id.as_str(), text, if c > 0 { c } else { all[slot].2 }),
-                    None => {
-                        index.insert(id.as_str(), all.len());
-                        all.push((id.as_str(), text, c));
-                    }
-                }
+    let t_users: Vec<(&str, &ProseText)> = transcript.map_or_else(Vec::new, |t| {
+        t.messages
+            .iter()
+            .filter_map(|m| match m {
+                Message::User { id, text } => Some((id.as_str(), text)),
+                _ => None,
+            })
+            .collect()
+    });
+    let split_at = t_users.iter().position(|&(id, _)| fetched_ids.contains(id)).unwrap_or(0);
+    let (t_prefix, t_rest) = t_users.split_at(split_at);
+    let cap = fetched.len().saturating_add(t_users.len());
+    let mut all: Vec<(&str, Option<&ProseText>)> = Vec::with_capacity(cap);
+    let mut index: HashMap<&str, usize> = HashMap::with_capacity(cap);
+    for &(id, text) in t_prefix {
+        if let Entry::Vacant(v) = index.entry(id) {
+            v.insert(all.len());
+            all.push((id, Some(text)));
+        }
+    }
+    for entry in fetched {
+        let id = entry.id();
+        if let Entry::Vacant(v) = index.entry(id) {
+            v.insert(all.len());
+            all.push((id, entry.text()));
+        }
+    }
+    for &(id, text) in t_rest {
+        match index.get(id).copied() {
+            Some(slot) => all[slot].1 = Some(text),
+            None => {
+                index.insert(id, all.len());
+                all.push((id, Some(text)));
             }
         }
     }
-    all.sort_by(|a, b| (a.2, a.0).cmp(&(b.2, b.0)));
     if let Some(r) = revert {
-        if let Some(pos) = all.iter().position(|&(id, _, _)| id == r) {
+        if let Some(pos) = all.iter().position(|&(id, _)| id == r) {
             all.truncate(pos);
         } else if let Some(t) = transcript
             && t.contains_id(r)
         {
             let vis: HashSet<&str> = t.visible_user_message_ids(Some(r)).into_iter().collect();
-            all.retain(|&(id, _, _)| vis.contains(id) || !t.contains_id(id));
+            if let Some(pos) = all.iter().position(|&(id, _)| t.contains_id(id) && !vis.contains(id)) {
+                all.truncate(pos);
+            } else if let Some(last_t) = all.iter().rposition(|&(id, _)| t.contains_id(id)) {
+                all.truncate(last_t + 1);
+            }
         } else {
-            all.retain(|&(id, _, _)| id < r);
+            // `r` was not reached (or lies outside both fetched user messages and the loaded
+            // transcript); fail safe rather than guessing order from IDs or timestamps.
+            all.clear();
         }
     }
-    all.into_iter().rev().filter_map(|(id, text, _)| format_prompt(id, text, sys_locale)).collect()
+    all.into_iter().rev().filter_map(|(id, text)| format_prompt(id, text?, sys_locale)).collect()
 }
 
 pub(super) fn prepend_full(msgs: Vec<ForkableMessage>, full_label: &str, allow_full: bool) -> Vec<ForkableMessage> {
@@ -357,7 +601,7 @@ pub(super) fn cached_filtered(host: &dyn ForkHost) -> (bool, Rc<[ForkableMessage
     let Some(session) = host.active_session_id() else { return (false, Rc::from([])) };
     let revert = host.session(session).and_then(SessionInfo::revert);
     let transcript = host.transcript(session);
-    let (history_gen, history_rev, history_len, modal_full) = stamp(fork, session);
+    let (history_gen, history_rev, history_len, complete, modal_full) = stamp(fork, session);
     let allow_full = host.more_above(session) || modal_full;
     if transcript.is_none() && history_len == 0 && !allow_full {
         return (false, Rc::from([]));
@@ -370,7 +614,7 @@ pub(super) fn cached_filtered(host: &dyn ForkHost) -> (bool, Rc<[ForkableMessage
         None => Some(None),
     };
     let key = t_stamp.map(|transcript| ForkCacheKey {
-        transcript, shown, history_gen, history_rev, history_len, allow_full, locale_tag, full_label, sys_locale,
+        transcript, shown, history_gen, history_rev, history_len, complete, allow_full, locale_tag, full_label, sys_locale,
     });
     let mut reuse_options: Option<Rc<[ForkableMessage]>> = None;
     if let Some(key) = key
@@ -384,7 +628,8 @@ pub(super) fn cached_filtered(host: &dyn ForkHost) -> (bool, Rc<[ForkableMessage
         reuse_options = Some(Rc::clone(&c.options));
     }
     let options = reuse_options.unwrap_or_else(|| {
-        Rc::from(prepend_full(merged_messages(transcript, shown, revert, fetched_for(fork, session), sys_locale), full_label, allow_full))
+        let (fetched, complete) = snapshot_for(fork, session);
+        Rc::from(prepend_full(merged_messages(transcript, shown, revert, fetched, complete, sys_locale), full_label, allow_full))
     });
     let filtered = if query.is_empty() || options.is_empty() {
         Rc::clone(&options)
