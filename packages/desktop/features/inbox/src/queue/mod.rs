@@ -169,9 +169,9 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn set_parked_draft(&mut self, session: &str, draft: machine::Draft) {
         let _ = (session, draft);
     }
-    /// Merges text and attachments into the saved/parked draft of a non-shown `session`.
-    fn merge_parked_draft(&mut self, session: &str, text: String, files: Vec<Attachment>, paths: Vec<PathAttachment>) {
-        let _ = (session, text, files, paths);
+    /// Merges text, attachments, and quotes into the saved/parked draft of a non-shown `session`.
+    fn merge_parked_draft(&mut self, session: &str, text: String, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<opencode_kit::model::PromptComment>) {
+        let _ = (session, text, files, paths, quotes);
     }
     /// Encodes current composer mentions into wire fields for confirming an edited queued prompt.
     fn edit_wire(&self) -> EditWire;
@@ -407,8 +407,10 @@ pub fn undo_queued(host: &mut dyn QueueHost, session: &str, id: &str) {
     rewrite_bridge::cancel_for_session(host, session, Some(&item.id));
     let files = model::user_files(&item.id);
     let files = if files.is_empty() { item.files } else { files.to_vec() };
+    let paths = opencode_kit::mention::user_path_attachments(&item.id).to_vec();
+    let comments = model::user_comments(&item.id).to_vec();
     let (shell, now) = (host.composer_shell(), host.clock());
-    step_queue(host, session, Event::UndoRequested { id: item.id, text: item.text, files, shell, now });
+    step_queue(host, session, Event::UndoRequested { id: item.id, text: item.text, files, paths, quotes: comments, shell, now });
 }
 
 /// A row dropped in a new place: the queue is rewritten in `ids`' order (`reorder.requested`).
@@ -503,8 +505,10 @@ pub fn queue_settled(host: &mut dyn QueueHost, session: &str, attempt: u32, resu
                     if let (Some(item), false) = (item, matches!(active, Operation::Undo { .. })) {
                         let files = model::user_files(&item.id);
                         let files = if files.is_empty() { item.files } else { files.to_vec() };
+                        let paths = opencode_kit::mention::user_path_attachments(&item.id).to_vec();
+                        let comments = model::user_comments(&item.id).to_vec();
                         let payload = model::inbox_payload(&item.id);
-                        removed_for_undo = Some(Removed { text: item.text, files, delivery: item.delivery, payload, at });
+                        removed_for_undo = Some(Removed { text: item.text, files, paths, comments, delivery: item.delivery, payload, at });
                     }
                 }
             }
@@ -517,6 +521,9 @@ pub fn queue_settled(host: &mut dyn QueueHost, session: &str, attempt: u32, resu
                 send_failed::drop_cancelled(sf, session, id);
             }
             model::set_user_files(id, Vec::new());
+            model::set_user_comments(id, Vec::new());
+            opencode_kit::mention::set_user_path_attachments(id, Vec::new());
+            model::forget_inbox_payload(id);
         }
         if host.is_fixture() && let Operation::Steer { id } = &active { host.on_steered(session, id); }
         host.on_peer_touch();
