@@ -349,6 +349,8 @@ function applyInitialAppearance() {
   root.dataset.sidebar = sidebarOpen ? 'open' : 'closed';
   if (sidebarOpen && sidebarWidth !== null) root.style.setProperty('--sk-side-w', `${sidebarWidth}px`);
   root.dataset.mobileTitlebar = mobileTitlebar;
+  // iOS Home Screen apps can report navigator.standalone === true while display-mode is false.
+  if (typeof navigator !== 'undefined' && navigator.standalone === true) root.dataset.standalone = 'true';
   // Use `resizes-content` on Android to avoid Chromium/Brave's `visualViewport.height`
   // bottom-toolbar gap while keeping iOS Safari 27.3+ and desktop on `resizes-visual`.
   if (typeof document !== 'undefined' && typeof navigator !== 'undefined'
