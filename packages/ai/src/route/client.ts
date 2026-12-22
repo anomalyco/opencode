@@ -354,7 +354,8 @@ const prepareRequest = (request: LLMRequest): LLMRequest => {
   const resolved = applyCachePolicy(
     applyEffortUpdates(mapToolUpdates({ ...updated, tools: project(updated.tools) }, project)),
   )
-  const headers = httpApi(resolved.model)?.headers?.({ request: resolved })
+  const apiHeaders = httpApi(resolved.model)?.headers
+  const headers = typeof apiHeaders === "function" ? apiHeaders({ request: resolved }) : apiHeaders
   return headers === undefined
     ? resolved
     : { ...resolved, http: { ...resolved.http, headers: { ...headers, ...resolved.http?.headers } } }

@@ -31,7 +31,10 @@ export const jsonParts = <Body>(input: TransportPrepareInput<Body>) =>
       method: "POST",
       url,
       body: body.bodyText,
-      headers: Headers.fromInput({ ...input.headers?.({ request: input.request }), ...input.request.http?.headers }),
+      headers: Headers.fromInput({
+        ...(typeof input.headers === "function" ? input.headers({ request: input.request }) : input.headers),
+        ...input.request.http?.headers,
+      }),
     })
     return { url, jsonBody: body.jsonBody, bodyText: body.bodyText, headers }
   })
