@@ -196,6 +196,7 @@ thread_local! {
     static PICKER: LoadChannel = LoadChannel::new();
     static PICKER_DEMAND: Cell<bool> = const { Cell::new(false) };
     static PICKER_SEEN: Cell<bool> = const { Cell::new(false) };
+    static PICKER_RENDER_VISIBLE: Cell<bool> = const { Cell::new(false) };
 }
 
 fn wake_channel(ch: &'static LocalKey<LoadChannel>) {
@@ -498,6 +499,7 @@ pub fn picker_needs_poll() -> bool {
 fn cancel_picker_pending_inner(notify: bool) -> bool {
     let had = PICKER_DEMAND.replace(false);
     PICKER_SEEN.set(false);
+    PICKER_RENDER_VISIBLE.set(false);
     PICKER.with(|c| c.clear_and_maybe_reset(notify));
     had
 }
@@ -517,16 +519,19 @@ pub fn install_picker_for<H: AutomationsStateMut>() {
     }
     PICKER_DEMAND.set(false);
     PICKER_SEEN.set(false);
+    PICKER_RENDER_VISIBLE.set(false);
     PICKER.with(LoadChannel::mark_ready);
 }
 
 pub(super) fn begin_picker_render() {
     if !is_picker_ready() {
+        PICKER_RENDER_VISIBLE.set(true);
         PICKER_SEEN.set(false);
     }
 }
 
 pub(super) fn clear_picker_demand_silent() {
+    PICKER_RENDER_VISIBLE.set(false);
     if is_picker_ready() {
         return;
     }
@@ -537,6 +542,7 @@ pub(super) fn clear_picker_demand_silent() {
 }
 
 pub(super) fn end_picker_render() {
+    PICKER_RENDER_VISIBLE.set(false);
     if !PICKER_SEEN.get() {
         clear_picker_demand_silent();
     }
@@ -544,6 +550,9 @@ pub(super) fn end_picker_render() {
 
 fn note_picker_needed() {
     PICKER.with(LoadChannel::subscribe);
+    if !PICKER_RENDER_VISIBLE.get() {
+        return;
+    }
     PICKER_SEEN.set(true);
     PICKER_DEMAND.set(true);
     let should_wake = PICKER.with(|c| c.state.get() == LoadState::Idle && !c.load_req.replace(true));
@@ -664,10 +673,11 @@ mod cold {
     use std::any::Any;
 
     use opencode_ui::palette::Pal;
-    use rune::{Cx, El};
+    use rune::{Cx, El, Tx};
 
     use super::EditHooks;
-    use crate::edit::{close_impl, dialog, dispatch_impl, open_impl};
+    use crate::AutomationsHost;
+    use crate::edit::{Event, close_impl, dialog, dispatch_impl, open_impl};
 
     fn view_hook<H: 'static>(host: &dyn Any, p: &Pal, cx: &dyn Any) -> Vec<El> {
         let Some(cx) = cx.downcast_ref::<Cx<H>>() else {
@@ -676,8 +686,15 @@ mod cold {
         dialog::view_any::<H>(host, p, cx)
     }
 
+    fn dispatch_hook(s: &mut dyn AutomationsHost, event: Event, tx: &mut Tx) {
+        if matches!(event, Event::Submit(_)) && dialog::picker_blocks_submit(s) {
+            return;
+        }
+        dispatch_impl(s, event, tx);
+    }
+
     pub(super) fn build<H: 'static>() -> EditHooks {
-        EditHooks { view: view_hook::<H>, open: open_impl, dispatch: dispatch_impl, close: close_impl }
+        EditHooks { view: view_hook::<H>, open: open_impl, dispatch: dispatch_hook, close: close_impl }
     }
 }
 
