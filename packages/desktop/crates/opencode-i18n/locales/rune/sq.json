@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 kalon te paneli tjetër. Ctrl+F6 i dërgon F6 terminalit.",
   "rune.a11y.terminal.output": "{{count}} rreshta. I fundit: {{last}}",
   "rune.a11y.turn": "Kërkesa {{turn}} nga {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Kërkesa {{back}} nga fundi: {{text}}",
+  "rune.a11y.turnLoaded": "Kërkesa {{turn}} nga {{turns}} të ngarkuara: {{text}}",
   "rune.a11y.working": "Duke punuar",
   "rune.attach.failed": "Skedari nuk u bashkëngjit dot",
   "rune.attach.folder": "{{name}} është dosje. Mund të bashkëngjiten vetëm skedarë.",

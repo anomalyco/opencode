@@ -244,7 +244,7 @@ const TURN_WORDS: usize = 80;
 /// What a reader hears of a turn: "Prompt 3 of 12: " and the prompt's first line, cut to
 /// [`TURN_WORDS`] characters. Its heading's name, and what Previous and Next message say. While
 /// older messages aren't loaded (`more`), the count from the start isn't known, so the place is
-/// counted from the latest prompt instead ("Prompt 3 from the end: "), which stays true.
+/// among the loaded prompts and says so ("Prompt 3 of 12 loaded: ").
 pub fn turn_words((turn, turns): (usize, usize), more: bool, text: &str) -> String {
     let first: String = text
         .lines()
@@ -256,8 +256,9 @@ pub fn turn_words((turn, turns): (usize, usize), more: bool, text: &str) -> Stri
         .collect();
     if more {
         return opencode_i18n::t!(
-            "rune.a11y.turnFromEnd",
-            back = turns + 1 - turn,
+            "rune.a11y.turnLoaded",
+            turn = turn,
+            turns = turns,
             text = first
         );
     }

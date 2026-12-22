@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 преминува на следниот панел. Ctrl+F6 испраќа F6 до терминалот.",
   "rune.a11y.terminal.output": "{{count}} редови. Последен: {{last}}",
   "rune.a11y.turn": "Барање {{turn}} од {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Барање {{back}} од крајот: {{text}}",
+  "rune.a11y.turnLoaded": "Барање {{turn}} од {{turns}} (вчитани): {{text}}",
   "rune.a11y.working": "Работи",
   "rune.attach.failed": "Не може да се прикачи датотека",
   "rune.attach.folder": "{{name}} е папка. Може да се прикачуваат само датотеки.",

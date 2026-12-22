@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 дараагийн самбар руу шилжинэ. Ctrl+F6 нь F6-г терминал руу илгээнэ.",
   "rune.a11y.terminal.output": "{{count}} мөр. Сүүлийнх: {{last}}",
   "rune.a11y.turn": "Хүсэлт {{turn}} / {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Төгсгөлөөс {{back}} дахь хүсэлт: {{text}}",
+  "rune.a11y.turnLoaded": "Хүсэлт {{turn}} / {{turns}} (ачаалагдсан): {{text}}",
   "rune.a11y.working": "Ажиллаж байна",
   "rune.attach.failed": "Файл хавсаргаж чадсангүй",
   "rune.attach.folder": "{{name}} нь хавтас. Зөвхөн файл хавсаргах боломжтой.",

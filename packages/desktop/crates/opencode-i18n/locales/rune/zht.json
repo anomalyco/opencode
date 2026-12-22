@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 移到下一個窗格。Ctrl+F6 將 F6 傳送到終端機。",
   "rune.a11y.terminal.output": "共 {{count}} 行。最後一行：{{last}}",
   "rune.a11y.turn": "提示 {{turn}} / {{turns}}：{{text}}",
-  "rune.a11y.turnFromEnd": "倒數第 {{back}} 則提示：{{text}}",
+  "rune.a11y.turnLoaded": "提示 {{turn}} / {{turns}}（已載入）：{{text}}",
   "rune.a11y.working": "工作中",
   "rune.attach.failed": "無法附加檔案",
   "rune.attach.folder": "{{name}} 是資料夾。只能附加檔案。",

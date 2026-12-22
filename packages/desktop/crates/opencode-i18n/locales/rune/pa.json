@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 اگلے پین تے لے جاندا اے۔ Ctrl+F6 ٹرمینل نوں F6 بھیجدا اے۔",
   "rune.a11y.terminal.output": "{{count}} لائناں۔ آخری: {{last}}",
   "rune.a11y.turn": "{{turns}} وچوں پرامپٹ {{turn}}: {{text}}",
-  "rune.a11y.turnFromEnd": "اخیر توں پرامپٹ {{back}}: {{text}}",
+  "rune.a11y.turnLoaded": "{{turns}} لوڈ کیتے گئے وچوں پرامپٹ {{turn}}: {{text}}",
   "rune.a11y.working": "کم ہو رہیا اے",
   "rune.attach.failed": "فائل نتھی نئیں ہو سکی",
   "rune.attach.folder": "{{name}} اک فولڈر اے۔ صرف فائلاں نتھی ہو سکدیاں نیں۔",

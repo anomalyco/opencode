@@ -16,7 +16,7 @@
   "rune.a11y.terminal.leave": "F6 pasa al siguiente panel. Ctrl+F6 envía F6 al terminal.",
   "rune.a11y.terminal.output": "{{count}} líneas. Última: {{last}}",
   "rune.a11y.turn": "Mensaje {{turn}} de {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Mensaje {{back}} desde el final: {{text}}",
+  "rune.a11y.turnLoaded": "Mensaje {{turn}} de {{turns}} cargados: {{text}}",
   "rune.a11y.working": "Trabajando",
   "rune.attach.failed": "No se pudo adjuntar un archivo",
   "rune.attach.folder": "{{name}} es una carpeta. Solo se pueden adjuntar archivos.",

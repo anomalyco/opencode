@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "Az F6 a következő panelre lép. A Ctrl+F6 F6-ot küld a terminálnak.",
   "rune.a11y.terminal.output": "{{count}} sor. Utolsó: {{last}}",
   "rune.a11y.turn": "{{turn}} / {{turns}} utasítás: {{text}}",
-  "rune.a11y.turnFromEnd": "Utasítás hátulról {{back}}.: {{text}}",
+  "rune.a11y.turnLoaded": "{{turn}} / {{turns}} betöltött utasítás: {{text}}",
   "rune.a11y.working": "Dolgozik",
   "rune.attach.failed": "Nem sikerült fájlt csatolni",
   "rune.attach.folder": "A(z) {{name}} egy mappa. Csak fájlok csatolhatók.",

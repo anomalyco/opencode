@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 به قاب بعدی می‌رود. Ctrl+F6 کلید F6 را به ترمینال می‌فرستد.",
   "rune.a11y.terminal.output": "⁨{{count}}⁩ خط. آخرین: ⁨{{last}}⁩",
   "rune.a11y.turn": "اعلان ⁨{{turn}}⁩ از ⁨{{turns}}⁩: ⁨{{text}}⁩",
-  "rune.a11y.turnFromEnd": "اعلان ⁨{{back}}⁩ از انتها: ⁨{{text}}⁩",
+  "rune.a11y.turnLoaded": "اعلان ⁨{{turn}}⁩ از ⁨{{turns}}⁩ بارگذاری‌شده: ⁨{{text}}⁩",
   "rune.a11y.working": "در حال کار",
   "rune.attach.failed": "پیوست فایل ممکن نشد",
   "rune.attach.folder": "{{name}} یک پوشه است. فقط فایل‌ها را می‌توان پیوست کرد.",

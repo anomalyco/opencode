@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 flytir til næsta rútin. Ctrl+F6 sendir F6 til farstøðina.",
   "rune.a11y.terminal.output": "{{count}} reglur. Seinasta: {{last}}",
   "rune.a11y.turn": "Boð {{turn}} av {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Boð {{back}} frá endanum: {{text}}",
+  "rune.a11y.turnLoaded": "Boð {{turn}} av {{turns}} løddum: {{text}}",
   "rune.a11y.working": "Arbeiða",
   "rune.attach.failed": "Ikki møguligt at viðfesta fílu",
   "rune.attach.folder": "{{name}} er ein mappa. Bert fílur kunnu viðfestast.",

@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 अगले पेन पर ले जाता है। Ctrl+F6 टर्मिनल को F6 भेजता है।",
   "rune.a11y.terminal.output": "{{count}} पंक्तियाँ। अंतिम: {{last}}",
   "rune.a11y.turn": "प्रॉम्प्ट {{turn}} / {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "अंत से प्रॉम्प्ट {{back}}: {{text}}",
+  "rune.a11y.turnLoaded": "प्रॉम्प्ट {{turn}} / {{turns}} लोड किए गए: {{text}}",
   "rune.a11y.working": "कार्य जारी है",
   "rune.attach.failed": "फ़ाइल अटैच नहीं हो सकी",
   "rune.attach.folder": "{{name}} एक फ़ोल्डर है। सिर्फ़ फ़ाइलें अटैच की जा सकती हैं।",

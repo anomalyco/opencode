@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 flyttar till nästa ruta. Ctrl+F6 skickar F6 till terminalen.",
   "rune.a11y.terminal.output": "{{count}} rader. Sista: {{last}}",
   "rune.a11y.turn": "Prompt {{turn}} av {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Prompt {{back}} från slutet: {{text}}",
+  "rune.a11y.turnLoaded": "Prompt {{turn}} av {{turns}} laddade: {{text}}",
   "rune.a11y.working": "Arbetar",
   "rune.attach.failed": "Det gick inte att bifoga en fil",
   "rune.attach.folder": "{{name}} är en mapp. Bara filer kan bifogas.",

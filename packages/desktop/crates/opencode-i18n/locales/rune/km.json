@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 ផ្លាស់ទៅផ្ទាំងបន្ទាប់។ Ctrl+F6 ផ្ញើ F6 ទៅស្ថានីយ។",
   "rune.a11y.terminal.output": "{{count}} បន្ទាត់។ ចុងក្រោយ៖ {{last}}",
   "rune.a11y.turn": "សំណើ {{turn}} នៃ {{turns}}៖ {{text}}",
-  "rune.a11y.turnFromEnd": "សំណើទី {{back}} ពីចុងបញ្ចប់៖ {{text}}",
+  "rune.a11y.turnLoaded": "សំណើ {{turn}} នៃ {{turns}} (ដែលបានផ្ទុក)៖ {{text}}",
   "rune.a11y.working": "ធ្វើការ",
   "rune.attach.failed": "មិនអាចភ្ជាប់ឯកសារបានទេ",
   "rune.attach.folder": "{{name}} ជាថត។ អាចភ្ជាប់បានតែឯកសារប៉ុណ្ណោះ។",

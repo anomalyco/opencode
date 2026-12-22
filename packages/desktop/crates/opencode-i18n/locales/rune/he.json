@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 עובר לחלונית הבאה. Ctrl+F6 שולח F6 למסוף.",
   "rune.a11y.terminal.output": "⁨{{count}}⁩ שורות. אחרונה: ⁨{{last}}⁩",
   "rune.a11y.turn": "הנחיה ⁨{{turn}}⁩ מתוך ⁨{{turns}}⁩: ⁨{{text}}⁩",
-  "rune.a11y.turnFromEnd": "הנחיה ⁨{{back}}⁩ מהסוף: ⁨{{text}}⁩",
+  "rune.a11y.turnLoaded": "הנחיה ⁨{{turn}}⁩ מתוך ⁨{{turns}}⁩ טעונות: ⁨{{text}}⁩",
   "rune.a11y.working": "עובד",
   "rune.attach.failed": "לא ניתן היה לצרף קובץ",
   "rune.attach.folder": "{{name}} היא תיקייה. אפשר לצרף רק קבצים.",

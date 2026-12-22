@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 で次のペインに移動します。Ctrl+F6 でターミナルに F6 を送ります。",
   "rune.a11y.terminal.output": "{{count}} 行。最終行: {{last}}",
   "rune.a11y.turn": "プロンプト {{turn}} / {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "末尾から {{back}} 番目のプロンプト: {{text}}",
+  "rune.a11y.turnLoaded": "プロンプト {{turn}} / {{turns}}（読み込み済み）: {{text}}",
   "rune.a11y.working": "作業中",
   "rune.attach.failed": "ファイルを添付できませんでした",
   "rune.attach.folder": "{{name}} はフォルダーです。添付できるのはファイルだけです。",

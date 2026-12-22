@@ -9,7 +9,7 @@
   "rune.a11y.sidebar": "ལཱ་ཡུན་ཚུ།",
   "rune.a11y.terminal.output": "{{count}} lines. Last: {{last}}",
   "rune.a11y.turn": "Prompt {{turn}} of {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Prompt {{back}} from the end: {{text}}",
+  "rune.a11y.turnLoaded": "Prompt {{turn}} of {{turns}} loaded: {{text}}",
   "rune.a11y.working": "ལཱ་འབད་དོ།",
   "rune.branch.choose": "ཡལ་ག་གདམ།",
   "rune.browser.engine.download": "བརའུ་ཟར་ཕབ་ལེན་འབད།",

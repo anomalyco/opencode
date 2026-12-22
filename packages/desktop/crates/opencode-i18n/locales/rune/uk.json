@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 переходить до наступної панелі. Ctrl+F6 надсилає F6 у термінал.",
   "rune.a11y.terminal.output": "{{count}} рядків. Останній: {{last}}",
   "rune.a11y.turn": "Запит {{turn}} із {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Запит {{back}} з кінця: {{text}}",
+  "rune.a11y.turnLoaded": "Запит {{turn}} із {{turns}} завантажених: {{text}}",
   "rune.a11y.working": "Працює",
   "rune.attach.failed": "Не вдалося прикріпити файл",
   "rune.attach.folder": "{{name}} — це папка. Прикріплювати можна лише файли.",

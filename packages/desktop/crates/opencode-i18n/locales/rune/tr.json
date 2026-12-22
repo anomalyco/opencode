@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 sonraki bölmeye geçer. Ctrl+F6, F6 tuşunu terminale gönderir.",
   "rune.a11y.terminal.output": "{{count}} satır. Son: {{last}}",
   "rune.a11y.turn": "İstem {{turn}} / {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Sondan {{back}}. istem: {{text}}",
+  "rune.a11y.turnLoaded": "İstem {{turn}} / {{turns}} (yüklenen): {{text}}",
   "rune.a11y.working": "Çalışma",
   "rune.attach.failed": "Dosya eklenemedi",
   "rune.attach.folder": "{{name}} bir klasör. Yalnızca dosyalar eklenebilir.",

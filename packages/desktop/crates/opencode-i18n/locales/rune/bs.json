@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 prelazi na sljedeće okno. Ctrl+F6 šalje F6 terminalu.",
   "rune.a11y.terminal.output": "{{count}} redova. Posljednji: {{last}}",
   "rune.a11y.turn": "Upit {{turn}} od {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Upit {{back}} s kraja: {{text}}",
+  "rune.a11y.turnLoaded": "Upit {{turn}} od {{turns}} učitanih: {{text}}",
   "rune.a11y.working": "U tijeku",
   "rune.attach.failed": "Datoteku nije moguće priložiti",
   "rune.attach.folder": "{{name}} je folder. Mogu se priložiti samo datoteke.",

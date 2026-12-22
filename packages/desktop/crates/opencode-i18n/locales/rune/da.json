@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 flytter til næste rude. Ctrl+F6 sender F6 til terminalen.",
   "rune.a11y.terminal.output": "{{count}} linjer. Sidste: {{last}}",
   "rune.a11y.turn": "Prompt {{turn}} af {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Prompt {{back}} fra slutningen: {{text}}",
+  "rune.a11y.turnLoaded": "Prompt {{turn}} af {{turns}} indlæste: {{text}}",
   "rune.a11y.working": "Arbejder",
   "rune.attach.failed": "Kunne ikke vedhæfte en fil",
   "rune.attach.folder": "{{name}} er en mappe. Kun filer kan vedhæftes.",

@@ -7,7 +7,7 @@
   "rune.a11y.sidebar": "ސެޝަންތައް",
   "rune.a11y.terminal.output": "{{count}} lines. Last: {{last}}",
   "rune.a11y.turn": "Prompt {{turn}} of {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Prompt {{back}} from the end: {{text}}",
+  "rune.a11y.turnLoaded": "Prompt {{turn}} of {{turns}} loaded: {{text}}",
   "rune.a11y.working": "މަސައްކަތް ކުރަމުން",
   "rune.attach.failed": "ފައިލް ގުޅިނުގެންދެވުނު",
   "rune.attach.pickerTitle": "ފޮޓޯ އަދި ފައިލް ގުޅާ",
