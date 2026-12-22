@@ -51,12 +51,12 @@ pub(super) fn builtin_method(
     ctx: &mut HostCtx<'_>,
     obj: Val,
     name: &'static str,
+    what: &'static str,
     f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>, &str) -> JsResult<Val> + 'static,
 ) {
-    let what = ["Browser.", name].concat();
     method(ctx, obj, name, move |ctx, args| {
-        require_builtin_browser(ctx, &what)?;
-        f(ctx, args, &what)
+        require_builtin_browser(ctx, what)?;
+        f(ctx, args, what)
     });
 }
 
