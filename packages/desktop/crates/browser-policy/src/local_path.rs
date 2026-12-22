@@ -88,6 +88,11 @@ fn is_raw_unc_href_inner(href: &str) -> bool {
     if has_unc_or_device_prefix(trimmed) || is_unc_file_uri(trimmed) {
         return true;
     }
+    // An `http:`/`https:` URL is never a filesystem path: its percent-encoded query (a prefilled
+    // multiline `body=…%0A…`) is URL data that web link routing validates, not a path to decode.
+    if is_web_url(trimmed) {
+        return false;
+    }
     let decoded = percent_decode_ascii(trimmed);
     if decoded != trimmed {
         if has_control_or_bidi(&decoded) {
@@ -99,6 +104,12 @@ fn is_raw_unc_href_inner(href: &str) -> bool {
         }
     }
     false
+}
+
+fn is_web_url(href: &str) -> bool {
+    ["http://", "https://"]
+        .iter()
+        .any(|s| href.get(..s.len()).is_some_and(|p| p.eq_ignore_ascii_case(s)))
 }
 
 /// Validates that `raw` is a clean, absolute local filesystem path candidate safe to pass to

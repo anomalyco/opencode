@@ -9,7 +9,7 @@ mod review;
 
 use browser_policy::{
     AppSchemeAction, AppSchemeSource, classify_app_link, destination_origin, is_file_scheme,
-    is_http_with_credentials,
+    is_http_with_credentials, is_safe_os_external_url,
 };
 use opencode_kernel::AppFeedback;
 use rune::{PointerButton, Tx};
@@ -144,7 +144,13 @@ fn route_web_or_app_link_inner(
         if open_in_pane {
             app.open_web_link_in_pane(sid, trimmed, agent, tx);
         } else if !agent && app.is_live() {
-            if app.external_url_allowed_for_session(sid, trimmed) {
+            if !is_safe_os_external_url(trimmed) {
+                // The OS-open path would drop it silently: say which address can't open.
+                app.toast_fail(
+                    opencode_i18n::t!("rune.browser.menu.pageUnavailable").to_owned(),
+                    trimmed.to_owned(),
+                );
+            } else if app.external_url_allowed_for_session(sid, trimmed) {
                 app.open_external_url(tx, trimmed);
             } else {
                 app.toast_fail(
