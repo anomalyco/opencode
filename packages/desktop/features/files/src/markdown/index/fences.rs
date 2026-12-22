@@ -442,14 +442,12 @@ fn render_piece_inner(
                     w();
                 }
                 match spans {
-                    BandSpans::Empty => text(band_code.to_owned()),
-                    BandSpans::Color(cspans) => {
-                        text(band_code.to_owned()).color_spans_shared(cspans)
-                    }
-                    BandSpans::Full(full) => rich(band_code.to_owned(), full),
+                    BandSpans::Empty => text(band_code),
+                    BandSpans::Color(cspans) => text(band_code).color_spans_shared(cspans),
+                    BandSpans::Full(full) => rich(band_code, full),
                 }
             } else {
-                text(band_code.to_owned())
+                text(band_code)
             };
             col().w_full().px(12.0).child(
                 selectable_fence_text(code_el, p.selection)
@@ -504,7 +502,7 @@ fn render_piece_inner(
                     .py(1.0)
                     .radius(4.0)
                     .fill(p.code_bg)
-                    .child(text(lang.to_owned()).font(UI_SMALL).color(p.muted)),
+                    .child(text(lang).font(UI_SMALL).color(p.muted)),
             );
         }
         frame = frame.hover_group().child(actions.child(copy_btn));
@@ -611,7 +609,7 @@ fn render_diff_band(
             _ => (None, p.text),
         };
         let shown = if line.is_empty() { " " } else { line };
-        let line_el = selectable_fence_text(text(shown.to_owned()), p.selection)
+        let line_el = selectable_fence_text(text(shown), p.selection)
             .w_full()
             .font(CODE)
             .color(ink)

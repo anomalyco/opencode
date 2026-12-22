@@ -194,7 +194,7 @@ fn non_text_view(st: &CodeDocState, look: &CodeLook, p: &Pal, root_key: &str) ->
     match st.content() {
         Content::Loading => Some(
             col()
-                .key(root_key.to_owned())
+                .key(root_key)
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
@@ -205,7 +205,7 @@ fn non_text_view(st: &CodeDocState, look: &CodeLook, p: &Pal, root_key: &str) ->
         // A read that failed says so, and why, rather than "not found" (`files::FilePayload::Failed`).
         Content::Failed { what, why } => Some(
             col()
-                .key(root_key.to_owned())
+                .key(root_key)
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
@@ -213,14 +213,14 @@ fn non_text_view(st: &CodeDocState, look: &CodeLook, p: &Pal, root_key: &str) ->
                 .center()
                 .gap(4.0)
                 .px(24.0)
-                .child(text(what.clone()).key("file-read-failed").font(look.label).color(p.text))
-                .child(text(why.clone()).font(look.label).color(look.muted).wrap().max_w(448.0).align(rune::Align::Center)),
+                .child(text(what.as_str()).key("file-read-failed").font(look.label).color(p.text))
+                .child(text(why.as_str()).font(look.label).color(look.muted).wrap().max_w(448.0).align(rune::Align::Center)),
         ),
         Content::Missing => {
             let name = opencode_kit::path::basename(st.path());
             Some(
                 col()
-                    .key(root_key.to_owned())
+                    .key(root_key)
                     .w_full()
                     .grow(1.0)
                     .min_h(0.0)
@@ -231,7 +231,7 @@ fn non_text_view(st: &CodeDocState, look: &CodeLook, p: &Pal, root_key: &str) ->
         }
         Content::Binary { size } => Some(
             col()
-                .key(root_key.to_owned())
+                .key(root_key)
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
