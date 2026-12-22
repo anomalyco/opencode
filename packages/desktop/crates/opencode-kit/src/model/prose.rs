@@ -122,7 +122,7 @@ fn scan_fence_info(bytes: &[u8], start: usize, end: usize, flags: &mut u16) {
     }
 }
 
-fn update_fences(bytes: &[u8], prev_len: usize, mut check_tick: bool, flags: &mut u16, aux: &mut u8) {
+fn update_fences(bytes: &[u8], prev_len: usize, check_tick: bool, flags: &mut u16, aux: &mut u8) {
     if (*flags & FENCE_ALL) == FENCE_ALL { return; }
     let mut pos = if (*aux & AUX_IN_FENCE_INFO) != 0 {
         let Some(nl) = memchr::memchr(b'\n', &bytes[prev_len..]) else {
@@ -135,20 +135,24 @@ fn update_fences(bytes: &[u8], prev_len: usize, mut check_tick: bool, flags: &mu
     } else {
         prev_len.saturating_sub(2)
     };
-    let check_tilde = memchr::memchr(b'~', &bytes[prev_len..]).is_some();
-    while (check_tick || check_tilde) && (*flags & FENCE_ALL) != FENCE_ALL && pos < bytes.len() {
-        let tail = &bytes[pos..];
-        let tick = check_tick.then(|| memchr::memmem::find(tail, b"```")).flatten();
-        if tick.is_none() { check_tick = false; }
-        let tilde = check_tilde.then(|| memchr::memmem::find(tick.map_or(tail, |a| &tail[..a]), b"~~~")).flatten();
-        let Some(off) = tilde.or(tick) else { break };
+    let end = bytes.len();
+    // Cache each marker's next absolute offset (`Some(end)` once absent) so repeated fences stay O(N).
+    let mut next_tick = (!check_tick).then_some(end);
+    let mut next_tilde = memchr::memchr(b'~', &bytes[pos.max(prev_len)..]).is_none().then_some(end);
+    while (*flags & FENCE_ALL) != FENCE_ALL && pos < end {
+        let tick = *next_tick.get_or_insert_with(|| memchr::memmem::find(&bytes[pos..], b"```").map_or(end, |r| pos + r));
+        let tilde = *next_tilde.get_or_insert_with(|| memchr::memmem::find(&bytes[pos..], b"~~~").map_or(end, |r| pos + r));
+        let at = tick.min(tilde);
+        if at == end { break; }
         *flags |= FLAG_HAS_FENCE;
-        let info_start = pos + off + 3;
+        let info_start = at + 3;
         let nl = memchr::memchr(b'\n', &bytes[info_start..]);
-        let line_end = nl.map_or(bytes.len(), |r| info_start + r);
+        let line_end = nl.map_or(end, |r| info_start + r);
         scan_fence_info(bytes, info_start, line_end, flags);
         if nl.is_none() { *aux |= AUX_IN_FENCE_INFO; break; }
         pos = line_end + 1;
+        if tick < pos { next_tick = None; }
+        if tilde < pos { next_tilde = None; }
     }
 }
 
