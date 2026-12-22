@@ -101,10 +101,8 @@ pub(crate) const ANIM_STREAM_LIMITS: ImageLimits = ImageLimits::new()
 
 /// Maximum pixel count (width × height) for inline timeline animations kept animated via
 /// `load_scaled_with_limits`. Above this (e.g. a 4K animated WebP), thumbnails decode frame 0
-/// still via `load_scaled_with_limits` and full animation plays on demand in the lightbox viewer.
+/// still via `load_scaled` and full animation plays on demand in the lightbox viewer.
 const MAX_INLINE_ANIM_PIXELS: u64 = 2_000_000;
-/// Matches `rune_image`'s `LAZY_MIP_MAX_PIXELS` (`512 × 512`) in `scaled_weight` units (`16/3` B/px).
-const LAZY_MIP_MAX_WEIGHT: usize = 512 * 512 * 16 / 3;
 
 /// Current display scale factor for thumbnail sizing, clamped to a safe range.
 pub(crate) fn display_scale() -> f32 { crate::scroller::device_scale().clamp(1.0, 4.0) }
@@ -505,13 +503,10 @@ pub(crate) fn md_effective_pt(size: Option<[u32; 2]>, max_pt: f32) -> f32 {
     }
 }
 
-/// Only still display rasters may release their CPU pixels. Pre-sized still thumbnails above
-/// Rune's `512 × 512` lazy-mip threshold (including `> MAX_INLINE_ANIM_PIXELS` frame-0 fallbacks)
-/// skip eager sub-mip pyramids; smaller thumbnails keep lazy mips, and SVGs, streamed animations,
-/// and unscaled `load_full` decodes remain unchanged.
+/// Only still display rasters may release their CPU mips. Keep SVG badges at natural
+/// size and preserve both the streaming and frame-zero-only animation paths.
 pub(super) fn decode_thumb(cache: &ImageCache, bytes: &Arc<[u8]>, mime: &str, size: Option<[u32; 2]>, max_pt: f32, scale: f32, display: Retention) -> (Image, Thumb) {
     let max_px = target_px(max_pt, scale);
-    let estimate = scaled_weight(size, max_px);
     // A content hit returns the existing handle without adopting this allocation.
     // Sample immediately around the request, not across sniffing or later polling.
     let limited = |limits| {
@@ -519,23 +514,22 @@ pub(super) fn decode_thumb(cache: &ImageCache, bytes: &Arc<[u8]>, mime: &str, si
         let image = cache.load_scaled_with_limits(bytes.clone(), max_pt, scale, limits);
         (image, Arc::strong_count(bytes) > before)
     };
-    let still = ImageLimits::new().with_mips(estimate <= LAZY_MIP_MAX_WEIGHT);
     let (image, retention, retained_by_rune) = if mime == "image/svg+xml" || is_svg_bytes(bytes) {
         (cache.load(bytes.clone()), Retention::Fixed, false)
     } else if is_animated_bytes(bytes, mime) {
         let (image, retained) = if size.is_some_and(|[w, h]| u64::from(w) * u64::from(h) <= MAX_INLINE_ANIM_PIXELS) {
             limited(ANIM_STREAM_LIMITS)
         } else {
-            (cache.load_scaled_with_limits(bytes.clone(), max_pt, scale, still), false)
+            (cache.load_scaled(bytes.clone(), max_pt, scale), false)
         };
         (image, Retention::Fixed, retained)
     } else if display == Retention::Gpu {
-        let (image, retained) = limited(still.with_gpu_only(true));
+        let (image, retained) = limited(ImageLimits::new().with_gpu_only(true));
         (image, display, retained)
     } else {
-        (cache.load_scaled_with_limits(bytes.clone(), max_pt, scale, still), display, false)
+        (cache.load_scaled(bytes.clone(), max_pt, scale), display, false)
     };
-    let target = Decode { max_px, estimate, retention, retained_by_rune };
+    let target = Decode { max_px, estimate: scaled_weight(size, max_px), retention, retained_by_rune };
     (image, Thumb { target, resize: Resize::Direct })
 }
 

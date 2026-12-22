@@ -2,7 +2,7 @@
 //! a tall and a wide screenshot as `media:` refs, then three (a bento block). `--scene reply-image`.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use opencode_kit::model::{
     Assistant, Attachment, Message, Part, ToolPayload, ToolStatus, Transcript,
@@ -201,18 +201,6 @@ fn screenshot(w: u32, h: u32) -> Arc<[u8]> {
     arc
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn cached_screenshots() -> &'static [(&'static str, Arc<[u8]>); 3] {
-    static SHOTS: OnceLock<[(&'static str, Arc<[u8]>); 3]> = OnceLock::new();
-    SHOTS.get_or_init(|| {
-        [
-            (TALL, screenshot(1560, 1728)),
-            (WIDE, screenshot(1600, 1000)),
-            (PHONE, screenshot(1179, 2556)),
-        ]
-    })
-}
-
 /// Appends the `reply-image` scene's user/assistant turns to `transcript` and installs its
 /// synthetic screenshots in `media`.
 pub fn add_reply_image(transcript: &mut Transcript, media: &MediaStore) {
@@ -259,8 +247,10 @@ pub fn add_reply_image(transcript: &mut Transcript, media: &MediaStore) {
         ..Default::default()
     }));
     #[cfg(not(target_arch = "wasm32"))]
-    for (hash, bytes) in cached_screenshots() {
-        media.stage_fixture_media_arc(hash, Some(Arc::clone(bytes)));
+    {
+        media.stage_fixture_media_arc(TALL, Some(screenshot(1560, 1728)));
+        media.stage_fixture_media_arc(WIDE, Some(screenshot(1600, 1000)));
+        media.stage_fixture_media_arc(PHONE, Some(screenshot(1179, 2556)));
     }
     #[cfg(target_arch = "wasm32")]
     {
