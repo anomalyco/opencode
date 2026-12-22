@@ -179,6 +179,8 @@ const ORDER: &[&str] = &[
     "busy-deliver",
     "queue",
     "queue-3",
+    "queue-quotes",
+    "queue-quotes-more",
     "queue-5",
     "queue-25",
     "queue-50",

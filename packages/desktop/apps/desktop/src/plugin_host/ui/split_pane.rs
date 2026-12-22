@@ -20,6 +20,7 @@ use rune_kit::headless::split_drag::{
 use rune_psychoscript::{Data, NodeArgs};
 use rustc_hash::FxHashMap;
 
+use super::surface::press_if_present;
 use crate::App;
 use crate::palette::{Pal, pal};
 use crate::plugin_host::cx;
@@ -303,7 +304,7 @@ fn node_impl(a: &mut NodeArgs) -> Result<El, String> {
     let max_prop = finite_f32(a, "maxSize");
     let prop_size = finite_f32(a, "size");
     let prop_bits = prop_size.map(f32::to_bits);
-    let on_resize = a.press_later("onResize");
+    let on_resize = press_if_present(a, "onResize");
     let user_key = a.string("key").map(str::to_owned).unwrap_or_else(next_unkeyed_suffix);
     let plugin: Rc<str> = cx::rendering().unwrap_or_else(|| Rc::from("plugin"));
     let surface = super::tooltip::current_surface();

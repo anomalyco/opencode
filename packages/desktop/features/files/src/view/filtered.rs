@@ -6,7 +6,7 @@ use std::rc::Rc;
 use opencode_ui::palette::Pal;
 use opencode_ui::panel_chrome as chrome;
 use opencode_ui::style::{UI_MED, UI_SMALL};
-use rune::{Color, Direction, El, GrowthSpec, Span, Tx, col, icon, rich, row, text};
+use rune::{Color, ColorSpan, Direction, El, GrowthSpec, Tx, col, icon, row, text};
 use rune_theme_opencode::tree_icons;
 
 use super::{attach_open_in_context, kind_status};
@@ -107,13 +107,18 @@ fn render_filtered_row(
     // `#6f6f6f` / `#a0a0a0`, selected or not), both `.text-12-medium`.
     // Single head-elided rich text keeps the filename whole and flush against `dir/`
     // instead of crushing `name` beside an un-shrunk directory prefix.
-    let shown = opencode_ui::one_line::one_line(trimmed).into_owned();
+    let shown = opencode_ui::one_line::one_line(trimmed);
     let label = if !dir.is_empty() && !name.is_empty() {
         let dir_len = opencode_ui::one_line::one_line(dir).len();
-        rich(shown.clone(), vec![Span::new(dir_len, shown.len()).color(pal.v1_text_base)])
-            .font(LIST_LABEL)
-            .color(pal.muted)
-            .truncate_head()
+        let shown_len = shown.len();
+        let base = text(shown).font(LIST_LABEL).color(pal.muted).truncate_head();
+        if dir_len < shown_len
+            && let (Ok(start), Ok(end)) = (u32::try_from(dir_len), u32::try_from(shown_len))
+        {
+            base.color_spans_shared(Rc::from([ColorSpan::new(start, end, pal.v1_text_base)]))
+        } else {
+            base
+        }
     } else {
         text(shown)
             .font(LIST_LABEL)

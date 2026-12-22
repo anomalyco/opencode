@@ -1,13 +1,13 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("picker_manage")]`) for the Manage
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("pickers_overlay", symbol = "picker_manage")]`) for the Manage
 //! models modal (`opencode_pickers::manage::layer` and `manage_ui`).
 //!
 //! `opencode-pickers` has no `build.rs` check-cfg for `rune_wasm_split`, so its
 //! `manage::split_bridge` compiles strictly under `target_arch = "wasm32"`. Unsplit `wasm32`
 //! builds install both `ManageCoreOps` and the modal hooks synchronously via `install_eager` before
-//! Frame 0; split `wasm32` builds install `ManageCoreOps` from a secondary `pickers_overlay` split
-//! entrypoint once `pickers_overlay` is loaded (keeping `<App as PickerHost>` and
-//! `pickers_overlay`-only helpers out of `shared.wasm`) and drive `picker_manage` through
-//! `HookSplitSpec` (`HookMode::Retryable`, `StaleToast::Once`) with `0` new `App` fields.
+//! Frame 0; split `wasm32` builds drive the `picker_manage` entrypoint through `HookSplitSpec`
+//! (`HookMode::Retryable`, `StaleToast::Once`) with `0` new `App` fields, driving `split::poll`
+//! until `pickers_overlay` is loaded and then installing `ManageCoreOps` and the modal hooks
+//! together from `pickers_overlay` only on open.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -29,7 +29,6 @@ mod imp {
     use std::cell::{Cell, RefCell};
 
     use opencode_kernel::Slot;
-    use opencode_kit::async_task::try_block_on_ready;
     use opencode_pickers::manage::split_bridge::{self, LoadState};
     use rune::tracked::Paused;
     use rune::{Tx, WakeKey, Waker};
@@ -201,6 +200,9 @@ mod imp {
 
     #[inline(never)]
     fn install_hooks(s: &mut App, tx: &mut Tx) {
+        if !split_bridge::has_core_ops() {
+            split_bridge::install_core_ops(split_bridge::build_core_ops::<App>());
+        }
         split_bridge::install_for::<App>();
         let deferred = split_bridge::take_deferred();
         let valid = origin_still_valid(s);
@@ -216,23 +218,11 @@ mod imp {
         }
     }
 
-    #[allow(unused_braces)]
-    mod core_ops_loader {
-        use opencode_pickers::manage::split_bridge::{self, ManageCoreOps};
-
-        use crate::App;
-
-        #[rune::split("pickers_overlay", symbol = "picker_manage_core_ops")]
-        pub(super) async fn load_picker_manage_core_ops() -> ManageCoreOps {
-            split_bridge::build_core_ops::<App>()
-        }
-    }
-
     mod loader {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("picker_manage")]
+        #[rune::split("pickers_overlay", symbol = "picker_manage")]
         pub(super) async fn load_picker_manage_module() -> HookModule {
             HookModule(install_hooks)
         }
@@ -261,16 +251,8 @@ mod imp {
             return cancel_if_unsettled(s, tx);
         }
         ensure_origin(s);
-        if !split_bridge::has_core_ops() {
-            if !rune::split::is_chunk_loaded("pickers_overlay") {
-                return split::poll(s, tx);
-            }
-            if let Some(Ok(ops)) = try_block_on_ready(core_ops_loader::load_picker_manage_core_ops()) {
-                split_bridge::install_core_ops(ops);
-            }
-            if !split_bridge::has_core_ops() {
-                return false;
-            }
+        if !rune::split::is_chunk_loaded("pickers_overlay") {
+            return split::poll(s, tx);
         }
         SPEC.poll(s, tx)
     }

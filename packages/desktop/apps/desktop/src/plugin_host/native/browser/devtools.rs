@@ -7,7 +7,7 @@ use std::time::Duration;
 use browser_pane::EngineStatus;
 use opencode_plugin_runtime::js::{
     Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_opt_str, arg_str, arg_val,
-    json_to_data, map, method, val_to_data,
+    json_into_data, map, method,
 };
 use rune::Tx;
 use rune::time::Instant;
@@ -91,7 +91,7 @@ pub(super) fn poll_pending(app: &mut App, now: Instant, connected: bool) -> bool
     let requests: Vec<u64> = b.devtools.keys().copied().collect();
     for request in requests {
         let answer = match b.host.take_cdp_response(request) {
-            Some(Ok(v)) => map([("result", json_to_data(&v))]),
+            Some(Ok(v)) => map([("result", json_into_data(v))]),
             Some(Err(e)) => err(e["message"].as_str().map(str::to_owned).unwrap_or_else(|| e.to_string())),
             None if !connected => err(not_running(&b.host.status())),
             None if b.devtools.get(&request).is_some_and(|p| p.deadline <= now) => {
@@ -153,6 +153,74 @@ pub(super) fn run_devtools_tab_op(
     })
 }
 
+/// Deepest nesting converted by `obj_val_to_json`, matching `Data::from_val`.
+const MAX_JSON_DEPTH: usize = 64;
+/// Maximum values visited by `obj_val_to_json`, matching `Data::from_val`.
+const MAX_JSON_VALUES: usize = 65_536;
+
+/// Converts a live JS [`Val`] directly to a JSON object (or `{}` for non-objects), matching
+/// `Data::from_val(ctx, val).to_json()` without allocating an intermediate `Data` tree or
+/// `BTreeMap` nodes.
+fn obj_val_to_json(ctx: &HostCtx<'_>, val: Val) -> serde_json::Value {
+    if !ctx.is_plain_object(val) {
+        return serde_json::Value::Object(serde_json::Map::new());
+    }
+    let mut budget = MAX_JSON_VALUES;
+    val_to_json_inner(ctx, val, 0, &mut budget)
+}
+
+fn val_to_json_inner(ctx: &HostCtx<'_>, v: Val, depth: usize, budget: &mut usize) -> serde_json::Value {
+    use serde_json::Value as J;
+    if *budget == 0 {
+        return J::Null;
+    }
+    *budget -= 1;
+    if v.is_nullish() {
+        return J::Null;
+    }
+    if let Some(b) = v.as_bool() {
+        return J::Bool(b);
+    }
+    if let Some(i) = v.as_i64() {
+        return J::from(i);
+    }
+    if let Some(n) = v.as_f64() {
+        return serde_json::Number::from_f64(n).map_or(J::Null, J::Number);
+    }
+    if let Some(s) = ctx.as_str(v) {
+        return J::String(s);
+    }
+    if let Some(bytes) = ctx.as_bytes(v) {
+        return J::Array(bytes.into_iter().map(J::from).collect());
+    }
+    if depth >= MAX_JSON_DEPTH {
+        return J::Null;
+    }
+    if let Some(len) = ctx.array_len(v) {
+        let mut items = Vec::with_capacity(len.min(*budget).min(1024));
+        for i in 0..len {
+            if *budget == 0 {
+                break;
+            }
+            let elem = ctx.array_get(v, i).unwrap_or(Val::UNDEFINED);
+            items.push(val_to_json_inner(ctx, elem, depth + 1, budget));
+        }
+        return J::Array(items);
+    }
+    if ctx.is_object(v) {
+        let mut fields = serde_json::Map::new();
+        ctx.obj_for_each(v, |k, val| {
+            if *budget == 0 || val.is_undefined() || ctx.is_fn(val) {
+                return;
+            }
+            fields.insert(k.to_owned(), val_to_json_inner(ctx, val, depth + 1, budget));
+        });
+        fields.sort_keys();
+        return J::Object(fields);
+    }
+    J::Null
+}
+
 /// Sends the allow-listed DevTools command on the next poll; `poll` answers it with `{ result }`,
 /// or with `{ error }` when the policy or engine refused it, isn't running, or took too long.
 pub(super) fn devtools(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
@@ -160,10 +228,7 @@ pub(super) fn devtools(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Comple
     let cdp = arg_str(ctx, args, 1)?;
     let raw_params = arg_val(args, 2);
     let target = arg_opt_str(ctx, args, 3)?;
-    let params = match val_to_data(ctx, raw_params)?.to_json() {
-        serde_json::Value::Object(o) => serde_json::Value::Object(o),
-        _ => serde_json::json!({}),
-    };
+    let params = obj_val_to_json(ctx, raw_params);
     let is_dialog = cdp == "Page.handleJavaScriptDialog";
     run_devtools_tab_op(ctx, "BrowserTab.DevtoolsAsync", id, done, is_dialog, move |s, id, scope| {
         // Every `BrowserTab.DevtoolsAsync` caller (agent MCP tools and third-party JS plugins)

@@ -260,7 +260,7 @@ fn highlighted_chunk_row(pal: &Pal, text_rc: &str, ends: &[u32], spans: &CachedS
     let end = ends[i] as usize;
     let slice = &text_rc[begin..end];
     let shown = slice.strip_suffix('\n').unwrap_or(slice);
-    let base = text(shown.to_owned()).font(TOOL_CODE).color(pal.text);
+    let base = text(shown).font(TOOL_CODE).color(pal.text);
     let line = match spans {
         CachedSpans::Color(spans) => {
             let chunk_spans = slice_chunk_color_spans(spans, begin, begin + shown.len());
@@ -280,7 +280,7 @@ fn highlighted_code<S: TimelineHost>(p: &Pal, raw: &str, lang: &'static str, lim
     let prefix = &trimmed[..trimmed.floor_char_boundary(limit.min(trimmed.len()))];
     let spans = cached_highlight_spans(p, prefix, lang);
     if !exceeds_inline_console(trimmed) {
-        let base = text(trimmed.to_owned()).font(TOOL_CODE).color(p.text);
+        let base = text(trimmed).font(TOOL_CODE).color(p.text);
         let line = match spans {
             CachedSpans::Color(spans) => {
                 if spans.is_empty() { base } else { base.color_spans_shared(spans) }
@@ -313,7 +313,7 @@ fn command_words<S: TimelineHost>(f: CommandFold, p: &Pal, id: &str, cmd: &str, 
     let wrapped = || if virtualized {
         log::rows::<S>(p, cmd, TOOL_CODE, p.text, false, TOOL_CODE.line_px())
     } else {
-        text(cmd.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere()
+        text(cmd).font(TOOL_CODE).color(p.text).wrap_anywhere()
     };
     let ink = if f.display.mounted() { wrapped() } else { CommandFold::collapsed_ink(p, cmd, virtualized) };
     let measure_node = (!f.display.open() && f.display.shutting).then(wrapped);

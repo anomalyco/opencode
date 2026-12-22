@@ -14,6 +14,7 @@ pub(crate) use shell_notice::{
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, El, Tx, col, row, text};
 
 use super::log;
@@ -185,55 +186,56 @@ impl CommandFold {
         let end = if virtualized { cmd.floor_char_boundary(VIRTUAL_CHUNK_BYTES.min(cmd.len())) } else { cmd.len() };
         let line = cmd[..end].split('\n').next().unwrap_or_default();
         let head = line.get(..256).filter(|s| s.bytes().all(|b| b.is_ascii_graphic() || b == b' ')).unwrap_or(line);
-        let first = text(head.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere();
+        let first = text(head).font(TOOL_CODE).color(p.text).wrap_anywhere();
         // Keep the first log row's path without mounting a nested virtual list.
         if virtualized { col().child(first.key("0").w_full()) } else { first }
     }
 
     #[inline(never)]
     fn wrap_words(self, p: &Pal, id: &str, ink: El, measure_node: Option<El>, virtualized: bool, decorated: bool) -> El {
-        let mut ink = ink.key("ink").shrink_by(0.0).transition(rune::Transition::none());
-        let area_key = format!("command-area-{id}");
-        let mut area = col().w_full();
-        let mut clip = col().key("command-clip").clip_soft(0.0).reflow_motion(self.motion);
-        let mut dx = 0.0;
-        if self.display.open() {
-            clip = clip.w_full();
-            ink = ink.w_full();
-        } else {
-            clip = clip.h(TOOL_CODE.line_px());
-            // Ordinary folded rows must not subscribe to their own layout:
-            // that rebuilds each virtual row a second time on entry.
-            let shutting_virt = self.display.shutting && virtualized;
-            let layout = if decorated || shutting_virt { slot::measure(id, &area_key, shutting_virt) } else { None };
-            dx = match layout {
-                Some(slot::SlotLayout::Exact { offset, w, width }) => { clip = clip.w(w); ink = ink.w(width); offset }
-                Some(slot::SlotLayout::Flex { offset, trim }) => { clip = clip.self_stretch().mr(trim); ink = ink.self_stretch().mr(-trim); offset }
-                None => {
-                    // The trigger mirrors but the console and its offset are physical.
-                    // Give the ink back both end insets so it wraps at the open width.
-                    let title_gap = rune::text::measure(opencode_i18n::t!("ui.tool.shell"), &[], crate::style::UI, None).0 + 6.0;
-                    let arrow_gap = 16.0 + 6.0;
-                    let inset = PAD_X + crate::scroller::border_width(RING);
-                    let trim = (title_gap + arrow_gap - 2.0 * inset).max(0.0);
-                    clip = clip.self_stretch().mr(trim);
-                    ink = ink.self_stretch().mr(-trim);
-                    let start = if opencode_i18n::direction() == opencode_i18n::Direction::Rtl { arrow_gap } else { title_gap };
-                    start - inset
-                }
-            };
-            if let Some(m) = measure_node {
-                // Keep the result at its natural position while the clip closes.
-                area = area.child(m.key("measure").w_full().inert().a11y_hidden().opacity(0.0).transition(rune::Transition::none()));
-                clip = clip.pin(Some(0.0), Some(0.0), Some(0.0), None);
-                if virtualized {
-                    // The console is no longer scrollable. Resolve the log's
-                    // visible rows from the top, not from the outer timeline.
-                    clip = clip.scroll(rune::ScrollSpec { stick_bottom: false });
+        with_prefixed_key("command-area-", id, |area_key| {
+            let mut ink = ink.key("ink").shrink_by(0.0).transition(rune::Transition::none());
+            let mut area = col().w_full();
+            let mut clip = col().key("command-clip").clip_soft(0.0).reflow_motion(self.motion);
+            let mut dx = 0.0;
+            if self.display.open() {
+                clip = clip.w_full();
+                ink = ink.w_full();
+            } else {
+                clip = clip.h(TOOL_CODE.line_px());
+                // Ordinary folded rows must not subscribe to their own layout:
+                // that rebuilds each virtual row a second time on entry.
+                let shutting_virt = self.display.shutting && virtualized;
+                let layout = if decorated || shutting_virt { slot::measure(id, area_key, shutting_virt) } else { None };
+                dx = match layout {
+                    Some(slot::SlotLayout::Exact { offset, w, width }) => { clip = clip.w(w); ink = ink.w(width); offset }
+                    Some(slot::SlotLayout::Flex { offset, trim }) => { clip = clip.self_stretch().mr(trim); ink = ink.self_stretch().mr(-trim); offset }
+                    None => {
+                        // The trigger mirrors but the console and its offset are physical.
+                        // Give the ink back both end insets so it wraps at the open width.
+                        let title_gap = rune::text::measure(opencode_i18n::t!("ui.tool.shell"), &[], crate::style::UI, None).0 + 6.0;
+                        let arrow_gap = 16.0 + 6.0;
+                        let inset = PAD_X + crate::scroller::border_width(RING);
+                        let trim = (title_gap + arrow_gap - 2.0 * inset).max(0.0);
+                        clip = clip.self_stretch().mr(trim);
+                        ink = ink.self_stretch().mr(-trim);
+                        let start = if opencode_i18n::direction() == opencode_i18n::Direction::Rtl { arrow_gap } else { title_gap };
+                        start - inset
+                    }
+                };
+                if let Some(m) = measure_node {
+                    // Keep the result at its natural position while the clip closes.
+                    area = area.child(m.key("measure").w_full().inert().a11y_hidden().opacity(0.0).transition(rune::Transition::none()));
+                    clip = clip.pin(Some(0.0), Some(0.0), Some(0.0), None);
+                    if virtualized {
+                        // The console is no longer scrollable. Resolve the log's
+                        // visible rows from the top, not from the outer timeline.
+                        clip = clip.scroll(rune::ScrollSpec { stick_bottom: false });
+                    }
                 }
             }
-        }
-        area.key(area_key).child(self.shift(clip, dx, self.dy).child(readable(p, ink)))
+            area.key(area_key).child(self.shift(clip, dx, self.dy).child(readable(p, ink)))
+        })
     }
 
     fn shift(self, node: El, dx: f32, dy: f32) -> El {

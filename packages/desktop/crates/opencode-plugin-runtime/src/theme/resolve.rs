@@ -1,6 +1,7 @@
 //! Full v1 + v2 theme variant resolver matching `packages/ui/src/theme/{resolve,v2/resolve}.ts`
 //! and the token list emitted by `packages/desktop/apps/desktop/tools/themes.ts`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::color::{
@@ -15,7 +16,26 @@ use super::tokens::{
 use super::v1::insert_v1;
 
 const GREY_STEPS: [u16; 13] = [50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200];
+const GREY_TOKEN_KEYS: [&str; 13] = [
+    "v2-grey-50", "v2-grey-100", "v2-grey-200", "v2-grey-300", "v2-grey-400", "v2-grey-500",
+    "v2-grey-600", "v2-grey-700", "v2-grey-800", "v2-grey-900", "v2-grey-1000", "v2-grey-1100",
+    "v2-grey-1200",
+];
+const GREY_VAR_REFS: [&str; 13] = [
+    "var(--v2-grey-50)", "var(--v2-grey-100)", "var(--v2-grey-200)", "var(--v2-grey-300)",
+    "var(--v2-grey-400)", "var(--v2-grey-500)", "var(--v2-grey-600)", "var(--v2-grey-700)",
+    "var(--v2-grey-800)", "var(--v2-grey-900)", "var(--v2-grey-1000)", "var(--v2-grey-1100)",
+    "var(--v2-grey-1200)",
+];
 const HUE_STEPS: [u16; 12] = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200];
+
+#[derive(Clone)]
+pub(super) enum TokenVal<'a> {
+    Rgba(Rgba),
+    Css(Cow<'a, str>),
+}
+
+pub(super) type TokenMap<'a> = HashMap<Cow<'a, str>, TokenVal<'a>>;
 
 
 #[derive(Clone, Copy)]
@@ -289,15 +309,23 @@ fn resolve_faint_text(text_muted: Rgb, bg_base: Rgb, dark: bool) -> Rgb {
     oklch_to_rgb_exact(Oklch { l: fallback_l, c: muted.c * 0.75, h: muted.h })
 }
 
-fn put_rgb(map: &mut HashMap<String, String>, key: impl Into<String>, rgb: Rgb) {
-    map.insert(key.into(), format_rgba_hex([rgb[0], rgb[1], rgb[2], 255]));
+pub(super) fn put_rgb(map: &mut TokenMap<'_>, key: &'static str, rgb: Rgb) {
+    map.insert(Cow::Borrowed(key), TokenVal::Rgba([rgb[0], rgb[1], rgb[2], 255]));
 }
 
-fn insert_v2(
-    tokens: &mut HashMap<String, String>,
+pub(super) fn put_rgb_owned(map: &mut TokenMap<'_>, key: String, rgb: Rgb) {
+    map.insert(Cow::Owned(key), TokenVal::Rgba([rgb[0], rgb[1], rgb[2], 255]));
+}
+
+pub(super) fn put_rgba(map: &mut TokenMap<'_>, key: &'static str, rgba: Rgba) {
+    map.insert(Cow::Borrowed(key), TokenVal::Rgba(rgba));
+}
+
+fn insert_v2<'a>(
+    tokens: &mut TokenMap<'a>,
     colors: &PaletteColors,
     overrides: &BTreeMap<String, String>,
-    v2_overrides: &BTreeMap<String, String>,
+    v2_overrides: &'a BTreeMap<String, String>,
     dark: bool,
 ) {
     let ink = colors.ink.unwrap_or(colors.neutral);
@@ -307,8 +335,8 @@ fn insert_v2(
         text_contrast: grey[0],
         monochrome: rgb_to_oklch(colors.primary).c < 0.025 && rgb_to_oklch(colors.interactive).c < 0.025,
     };
-    for (step, rgb) in GREY_STEPS.into_iter().zip(grey) {
-        put_rgb(tokens, format!("v2-grey-{step}"), rgb);
+    for (key, rgb) in GREY_TOKEN_KEYS.into_iter().zip(grey) {
+        put_rgb(tokens, key, rgb);
     }
     let blue = generate_v2_hue_scale(colors.interactive, dark, anchors);
     let yellow = generate_v2_hue_scale(colors.warning, dark, anchors);
@@ -329,19 +357,19 @@ fn insert_v2(
     ];
     for (name, scale) in ramps {
         for (step, rgb) in HUE_STEPS.into_iter().zip(scale) {
-            put_rgb(tokens, format!("v2-{name}-{step}"), rgb);
+            put_rgb_owned(tokens, format!("v2-{name}-{step}"), rgb);
         }
     }
     for &(k, v) in if dark { V2_SEMANTICS_DARK } else { V2_SEMANTICS_LIGHT } {
-        tokens.insert(k.to_owned(), v.to_owned());
+        tokens.insert(Cow::Borrowed(k), TokenVal::Css(Cow::Borrowed(v)));
     }
     for &(k, v) in if dark { V2_AVATAR_DARK } else { V2_AVATAR_LIGHT } {
-        tokens.insert(k.to_owned(), v.to_owned());
+        tokens.insert(Cow::Borrowed(k), TokenVal::Css(Cow::Borrowed(v)));
     }
     // Dynamic v2 semantics (`themeDynamicSemantics` in `v2/resolve.ts`).
-    let mut put_alpha = |k: &str, rgb: Rgb, alpha: f64| {
+    let mut put_alpha = |k: &'static str, rgb: Rgb, alpha: f64| {
         let a = (clamp(alpha, 0.0, 1.0) * 255.0).round() as u8;
-        tokens.insert(k.to_owned(), format_rgba_hex([rgb[0], rgb[1], rgb[2], a]));
+        put_rgba(tokens, k, [rgb[0], rgb[1], rgb[2], a]);
     };
     put_alpha("v2-overlay-simple-tab-active-scrim", grey[if dark { 10 } else { 1 }], 0.0);
     put_alpha("v2-overlay-simple-tab-hover-scrim", grey[if dark { 8 } else { 3 }], 0.0);
@@ -379,18 +407,18 @@ fn insert_v2(
     put_rgb(tokens, "v2-text-text-base", text_base);
     put_rgb(tokens, "v2-text-text-muted", text_muted);
     put_rgb(tokens, "v2-text-text-faint", text_faint);
-    tokens.insert("v2-icon-icon-base".to_owned(), format!("var(--v2-grey-{})", GREY_STEPS[icon_base_i]));
-    tokens.insert("v2-icon-icon-muted".to_owned(), format!("var(--v2-grey-{})", GREY_STEPS[icon_muted_i]));
-    tokens.insert("v2-icon-icon-faint".to_owned(), format!("var(--v2-grey-{})", GREY_STEPS[icon_faint_i]));
-    tokens.insert("v2-icon-icon-inverse".to_owned(), format!("var(--v2-grey-{})", GREY_STEPS[icon_inv_i]));
-    tokens.insert("v2-icon-icon-contrast".to_owned(), format!("var(--v2-grey-{})", GREY_STEPS[icon_con_i]));
+    tokens.insert(Cow::Borrowed("v2-icon-icon-base"), TokenVal::Css(Cow::Borrowed(GREY_VAR_REFS[icon_base_i])));
+    tokens.insert(Cow::Borrowed("v2-icon-icon-muted"), TokenVal::Css(Cow::Borrowed(GREY_VAR_REFS[icon_muted_i])));
+    tokens.insert(Cow::Borrowed("v2-icon-icon-faint"), TokenVal::Css(Cow::Borrowed(GREY_VAR_REFS[icon_faint_i])));
+    tokens.insert(Cow::Borrowed("v2-icon-icon-inverse"), TokenVal::Css(Cow::Borrowed(GREY_VAR_REFS[icon_inv_i])));
+    tokens.insert(Cow::Borrowed("v2-icon-icon-contrast"), TokenVal::Css(Cow::Borrowed(GREY_VAR_REFS[icon_con_i])));
     tokens.insert(
-        "v2-icon-icon-accent".to_owned(),
-        if dark { "var(--v2-blue-400)" } else { "var(--v2-blue-600)" }.to_owned(),
+        Cow::Borrowed("v2-icon-icon-accent"),
+        TokenVal::Css(Cow::Borrowed(if dark { "var(--v2-blue-400)" } else { "var(--v2-blue-600)" })),
     );
     tokens.insert(
-        "v2-icon-icon-accent-hover".to_owned(),
-        if dark { "var(--v2-blue-300)" } else { "var(--v2-blue-700)" }.to_owned(),
+        Cow::Borrowed("v2-icon-icon-accent-hover"),
+        TokenVal::Css(Cow::Borrowed(if dark { "var(--v2-blue-300)" } else { "var(--v2-blue-700)" })),
     );
 
     // Legacy v1 code/diff/surface bridge (`v1CodeAndDiffBridge`).
@@ -399,7 +427,7 @@ fn insert_v2(
         let syntax = |seed: Rgb| ensure_contrast(seed, code_bg, 4.55, dir);
         for &(k, v) in V1_BRIDGE_REFS {
             if !overrides.contains_key(k) {
-                tokens.insert(k.to_owned(), v.to_owned());
+                tokens.insert(Cow::Borrowed(k), TokenVal::Css(Cow::Borrowed(v)));
             }
         }
         let syntax_colors = [
@@ -419,11 +447,11 @@ fn insert_v2(
     }
 
     for (k, v) in v2_overrides {
-        tokens.insert(k.clone(), v.clone());
+        tokens.insert(Cow::Borrowed(k.as_str()), TokenVal::Css(Cow::Borrowed(v.as_str())));
     }
 }
 
-fn resolve_token(tokens: &HashMap<String, String>, start: &str) -> Option<Rgba> {
+fn resolve_token(tokens: &TokenMap<'_>, start: &str) -> Option<Rgba> {
     let mut seen = [""; 32];
     let mut depth = 0usize;
     let mut cur = start;
@@ -431,10 +459,13 @@ fn resolve_token(tokens: &HashMap<String, String>, start: &str) -> Option<Rgba> 
         if seen[..depth].contains(&cur) {
             return None;
         }
-        let Some(raw) = tokens.get(cur) else {
+        let Some(val) = tokens.get(cur) else {
             return alpha_ramp_rgba(cur.strip_prefix("v2-").unwrap_or(cur));
         };
-        let trimmed = raw.trim();
+        let trimmed = match val {
+            TokenVal::Rgba(rgba) => return Some(*rgba),
+            TokenVal::Css(css) => css.trim(),
+        };
         let Some(target) = trimmed.strip_prefix("var(--").and_then(|s| s.strip_suffix(')')) else {
             return parse_css_color(trimmed)
                 .or_else(|| alpha_ramp_rgba(trimmed.strip_prefix("v2-").unwrap_or(trimmed)));
@@ -458,6 +489,20 @@ fn normalize_v2_key(raw: &str) -> String {
     if is_v2_base_key(stripped) { format!("v2-{stripped}") } else { stripped.to_owned() }
 }
 
+fn with_v2_prefix<R>(k: &str, f: impl FnOnce(&str) -> R) -> R {
+    let mut buf = [0u8; 96];
+    let len = 3 + k.len();
+    if len <= buf.len() {
+        buf[..3].copy_from_slice(b"v2-");
+        buf[3..len].copy_from_slice(k.as_bytes());
+        if let Ok(s) = core::str::from_utf8(&buf[..len]) {
+            return f(s);
+        }
+    }
+    let owned = format!("v2-{k}");
+    f(&owned)
+}
+
 /// Resolves normalized `palette` / `seeds`, `overrides`, and `v2Overrides` into `(token, "#rrggbbaa")` pairs.
 pub(super) fn resolve_pairs(
     colors: Option<PaletteColors>,
@@ -471,28 +516,28 @@ pub(super) fn resolve_pairs(
             overrides.insert(k.strip_prefix("--").unwrap_or(k).to_owned(), v.clone());
         }
     }
-    let mut tokens: HashMap<String, String> = HashMap::new();
-    let mut v2_overrides = BTreeMap::new();
     if let Some(colors) = colors {
-        insert_v1(&mut tokens, &colors, &overrides, dark);
+        let mut v2_overrides = BTreeMap::new();
         if let Some(map) = v2_overrides_raw {
             for (k, v) in map {
                 v2_overrides.insert(normalize_v2_key(k), v.clone());
             }
         }
+        let mut tokens: TokenMap<'_> = HashMap::new();
+        insert_v1(&mut tokens, &colors, &overrides, dark);
         insert_v2(&mut tokens, &colors, &overrides, &v2_overrides, dark);
         // Preserve legacy plugin `overrides` that wrote v2 keys (with or without `v2-`) directly.
         for (k, v) in &overrides {
             let key = k.as_str();
             let target = if key.starts_with("v2-") {
-                Some(key.to_owned())
+                Some(Cow::Borrowed(key))
             } else if is_v2_base_key(key) {
-                Some(format!("v2-{key}"))
+                Some(Cow::Owned(format!("v2-{key}")))
             } else {
                 None
             };
-            if let Some(target) = target && !v2_overrides.contains_key(&target) {
-                tokens.insert(target, v.clone());
+            if let Some(target) = target && !v2_overrides.contains_key::<str>(&target) {
+                tokens.insert(target, TokenVal::Css(Cow::Borrowed(v.as_str())));
             }
         }
         let mut extras = BTreeSet::new();
@@ -504,8 +549,7 @@ pub(super) fn resolve_pairs(
         }
         let mut out = Vec::with_capacity(V2_KEYS.len() + V1_KEYS.len() + extras.len());
         for &k in V2_KEYS {
-            let lookup = format!("v2-{k}");
-            if let Some(rgba) = resolve_token(&tokens, &lookup) {
+            if let Some(rgba) = with_v2_prefix(k, |lookup| resolve_token(&tokens, lookup)) {
                 out.push((k.to_owned(), format_rgba_hex(rgba)));
             }
         }
@@ -515,15 +559,16 @@ pub(super) fn resolve_pairs(
             }
         }
         for k in extras {
-            let v2_k = format!("v2-{k}");
-            let prefer_v2 = is_v2_base_key(&k)
-                || v2_overrides.contains_key(&v2_k)
-                || overrides.contains_key(&v2_k);
-            let rgba = if prefer_v2 {
-                resolve_token(&tokens, &v2_k).or_else(|| resolve_token(&tokens, &k))
-            } else {
-                resolve_token(&tokens, &k).or_else(|| resolve_token(&tokens, &v2_k))
-            };
+            let rgba = with_v2_prefix(&k, |v2_k| {
+                let prefer_v2 = is_v2_base_key(&k)
+                    || v2_overrides.contains_key(v2_k)
+                    || overrides.contains_key(v2_k);
+                if prefer_v2 {
+                    resolve_token(&tokens, v2_k).or_else(|| resolve_token(&tokens, &k))
+                } else {
+                    resolve_token(&tokens, &k).or_else(|| resolve_token(&tokens, v2_k))
+                }
+            });
             if let Some(rgba) = rgba {
                 out.push((k, format_rgba_hex(rgba)));
             }
@@ -532,16 +577,19 @@ pub(super) fn resolve_pairs(
     }
 
     // Overrides-only variant (no `palette` or `seeds`).
+    let mut tokens: TokenMap<'_> = HashMap::new();
     let mut keys = BTreeSet::new();
-    for (k, v) in overrides {
+    for (k, v) in &overrides {
         let out_key = k.strip_prefix("v2-").unwrap_or(k.as_str()).to_owned();
         if is_v2_base_key(k.as_str()) {
             let v2_k = format!("v2-{k}");
             if v.trim() != format!("var(--{v2_k})") {
-                tokens.entry(v2_k).or_insert_with(|| v.clone());
+                tokens
+                    .entry(Cow::Owned(v2_k))
+                    .or_insert_with(|| TokenVal::Css(Cow::Borrowed(v.as_str())));
             }
         }
-        tokens.insert(k, v);
+        tokens.insert(Cow::Borrowed(k.as_str()), TokenVal::Css(Cow::Borrowed(v.as_str())));
         keys.insert(out_key);
     }
     if let Some(map) = v2_overrides_raw {
@@ -550,16 +598,17 @@ pub(super) fn resolve_pairs(
             let out_key = raw.strip_prefix("v2-").unwrap_or(raw).to_owned();
             let canonical = format!("v2-{out_key}");
             if !raw.starts_with("v2-") && v.trim() != format!("var(--{raw})") {
-                tokens.insert(raw.to_owned(), v.clone());
+                tokens.insert(Cow::Borrowed(raw), TokenVal::Css(Cow::Borrowed(v.as_str())));
             }
-            tokens.insert(canonical, v.clone());
+            tokens.insert(Cow::Owned(canonical), TokenVal::Css(Cow::Borrowed(v.as_str())));
             keys.insert(out_key);
         }
     }
     let mut out = Vec::with_capacity(keys.len());
     for k in keys {
-        let v2_k = format!("v2-{k}");
-        let rgba = resolve_token(&tokens, &v2_k).or_else(|| resolve_token(&tokens, &k));
+        let rgba = with_v2_prefix(&k, |v2_k| {
+            resolve_token(&tokens, v2_k).or_else(|| resolve_token(&tokens, &k))
+        });
         if let Some(rgba) = rgba {
             out.push((k, format_rgba_hex(rgba)));
         }

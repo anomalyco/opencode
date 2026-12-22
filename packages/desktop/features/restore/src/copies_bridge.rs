@@ -15,7 +15,7 @@
 
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use opencode_kit::model::Message;
@@ -87,7 +87,41 @@ struct CopiesUndoHooks {
 }
 
 #[derive(Clone, Copy)]
-struct RetryEntry { attempts: u32, retry_after: Option<f64>, seq: u64 }
+struct RetryEntry { attempts: u32, retry_after: Option<f64> }
+#[derive(Clone, PartialEq, Eq)]
+enum RetryKey {
+    Copy { server: ServerKey, id: String },
+    Undo { window: String, tab_encoded: String },
+}
+#[derive(Clone, Copy)]
+enum RetryKeyRef<'a> {
+    Copy { server: &'a ServerKey, id: &'a str },
+    Undo { window: &'a str, tab_encoded: &'a str },
+}
+impl RetryKey {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            // Shared `ServerKey` `Arc<str>` payloads are excluded (matching `work_item_bytes` and `copies.rs`).
+            Self::Copy { id, .. } => id.capacity(),
+            Self::Undo { window, tab_encoded } => window.capacity().saturating_add(tab_encoded.capacity()),
+        }
+    }
+}
+impl RetryKeyRef<'_> {
+    fn matches(self, key: &RetryKey) -> bool {
+        match (self, key) {
+            (Self::Copy { server, id }, RetryKey::Copy { server: ks, id: ki }) => ks == server && ki.as_str() == id,
+            (Self::Undo { window, tab_encoded }, RetryKey::Undo { window: kw, tab_encoded: kt }) => kw.as_str() == window && kt.as_str() == tab_encoded,
+            _ => false,
+        }
+    }
+    fn to_owned_key(self) -> RetryKey {
+        match self {
+            Self::Copy { server, id } => RetryKey::Copy { server: server.clone(), id: id.to_owned() },
+            Self::Undo { window, tab_encoded } => RetryKey::Undo { window: window.to_owned(), tab_encoded: tab_encoded.to_owned() },
+        }
+    }
+}
 struct UnloadedUndoSettle { window: String, key: String, tab_encoded: String, version: u64, since: f64, touch_seq: u64 }
 struct EmptyUndoKey { window: String, key: String, tab_encoded: String }
 
@@ -100,11 +134,10 @@ thread_local! {
     static LOAD_REQ: Cell<bool> = const { Cell::new(false) };
     static PENDING_BYTES: Cell<usize> = const { Cell::new(0) };
     static RETRY_BYTES: Cell<usize> = const { Cell::new(0) };
-    static NEXT_RETRY_SEQ: Cell<u64> = const { Cell::new(0) };
     static NEXT_UNDO_SEQ: Cell<u64> = const { Cell::new(0) };
     static HOST_WAKE: Cell<Option<fn()>> = const { Cell::new(None) };
     static PENDING: RefCell<VecDeque<PendingCopiesWork>> = const { RefCell::new(VecDeque::new()) };
-    static RETRY_MAP: RefCell<HashMap<String, RetryEntry>> = RefCell::new(HashMap::new());
+    static RETRY_MAP: RefCell<Vec<(RetryKey, RetryEntry)>> = const { RefCell::new(Vec::new()) };
     static UNLOADED_UNDO: RefCell<Option<UnloadedUndoSettle>> = const { RefCell::new(None) };
     static LAST_EMPTY_UNDO: RefCell<Option<EmptyUndoKey>> = const { RefCell::new(None) };
 }
@@ -195,7 +228,7 @@ pub fn install_for<H: 'static>() {
 /// (included in `Restore::estimated_bytes{,_dedup}` under `app.restore` in `breakdown/stores.rs`).
 pub fn estimated_bytes() -> usize {
     let p_slack = PENDING.with(|c| c.try_borrow().map_or(0, |q| q.capacity().saturating_sub(q.len()).saturating_mul(size_of::<PendingCopiesWork>())));
-    let r_slot = size_of::<String>() + size_of::<RetryEntry>() + 1;
+    let r_slot = size_of::<(RetryKey, RetryEntry)>();
     let r_slack = RETRY_MAP.with(|c| c.try_borrow().map_or(0, |m| m.capacity().saturating_sub(m.len()).saturating_mul(r_slot)));
     let u_cache = UNLOADED_UNDO.with(|c| c.try_borrow().ok().and_then(|s| s.as_ref().map(|u| triple_cap(u.window.capacity(), u.key.capacity(), u.tab_encoded.capacity()))).unwrap_or(0));
     let e_cache = LAST_EMPTY_UNDO.with(|c| c.try_borrow().ok().and_then(|s| s.as_ref().map(|e| triple_cap(e.window.capacity(), e.key.capacity(), e.tab_encoded.capacity()))).unwrap_or(0));
@@ -222,13 +255,14 @@ pub fn set_failed(stale: bool, now: f64) {
     LOAD_REQ.set(false);
     let dropped = take_pending();
     if stale { drop(dropped); drop_retry_map(); clear_undo_caches(); return; }
-    let (mut seen, mut undo): (HashSet<String>, Vec<UnloadedUndoSettle>) = (HashSet::new(), Vec::new());
+    let (mut seen, mut undo): (Vec<RetryKey>, Vec<UnloadedUndoSettle>) = (Vec::new(), Vec::new());
     for item in dropped {
-        match &item {
-            PendingCopiesWork::AskCopy { server, id, .. } | PendingCopiesWork::CopyDue { server, id, .. } => { let _ins = seen.insert(copy_retry_key(server, id)); }
-            PendingCopiesWork::ArmUndoSettle { window, tab_encoded, trigger: true, .. } | PendingCopiesWork::PollUndo { window, tab_encoded, trigger: true, .. } => { let _ins = seen.insert(undo_retry_key(window, tab_encoded)); }
-            _ => {}
-        }
+        let rkey = match &item {
+            PendingCopiesWork::AskCopy { server, id, .. } | PendingCopiesWork::CopyDue { server, id, .. } => Some(RetryKeyRef::Copy { server, id }),
+            PendingCopiesWork::ArmUndoSettle { window, tab_encoded, trigger: true, .. } | PendingCopiesWork::PollUndo { window, tab_encoded, trigger: true, .. } => Some(RetryKeyRef::Undo { window, tab_encoded }),
+            _ => None,
+        };
+        if let Some(key) = rkey && !seen.iter().any(|k| key.matches(k)) { seen.push(key.to_owned_key()); }
         fold_undo_candidate(&mut undo, item);
     }
     commit_undo_candidates(undo);
@@ -274,9 +308,7 @@ pub fn shown_tab_matches(r: &Restore, server: &ServerKey, tab_encoded: &str) -> 
 #[inline] fn is_stale() -> bool { matches!(LOAD_STATE.get(), LoadState::Failed { stale: true }) }
 #[inline] fn wake_host() { if let Some(wake) = HOST_WAKE.get() { wake(); } }
 fn triple_cap(a: usize, b: usize, c: usize) -> usize { a.saturating_add(b).saturating_add(c) }
-fn copy_retry_key(server: &ServerKey, id: &str) -> String { format!("c:{}\n{id}", server.as_str()) }
-fn undo_retry_key(window: &str, tab_encoded: &str) -> String { format!("u:{window}\n{tab_encoded}") }
-fn retry_entry_bytes(cap: usize) -> usize { size_of::<String>() + size_of::<RetryEntry>() + cap + 1 }
+fn retry_entry_bytes(key: &RetryKey) -> usize { size_of::<(RetryKey, RetryEntry)>().saturating_add(key.heap_bytes()) }
 fn clear_undo_caches() { UNLOADED_UNDO.with(|c| *c.borrow_mut() = None); LAST_EMPTY_UNDO.with(|c| *c.borrow_mut() = None); }
 fn drop_retry_map() { RETRY_MAP.with(|c| drop(std::mem::take(&mut *c.borrow_mut()))); RETRY_BYTES.set(0); }
 
@@ -350,48 +382,48 @@ fn work_item_bytes(item: &PendingCopiesWork) -> usize {
     size_of::<PendingCopiesWork>().saturating_add(heap)
 }
 
-fn remove_retry_key(key: &str) {
+fn remove_retry_key(key: RetryKeyRef<'_>) {
     if RETRY_BYTES.get() == 0 { return; }
     RETRY_MAP.with(|c| {
         let mut m = c.borrow_mut();
-        if let Some((old_k, _)) = m.remove_entry(key) { RETRY_BYTES.set(RETRY_BYTES.get().saturating_sub(retry_entry_bytes(old_k.capacity()))); }
-        if m.is_empty() && m.capacity() > 0 { *m = HashMap::new(); }
+        if let Some(pos) = m.iter().position(|(k, _)| key.matches(k)) {
+            let (old_k, _) = m.remove(pos);
+            RETRY_BYTES.set(RETRY_BYTES.get().saturating_sub(retry_entry_bytes(&old_k)));
+        }
+        if m.is_empty() && m.capacity() > 0 { *m = Vec::new(); }
     });
 }
 
-fn record_retry_failure(key: String, now: f64) {
+fn record_retry_failure(key: RetryKey, now: f64) {
     RETRY_MAP.with(|c| {
         let mut m = c.borrow_mut();
-        if let Some(entry) = m.get_mut(key.as_str()) {
+        if let Some((_, entry)) = m.iter_mut().find(|(k, _)| *k == key) {
             let delay = (RETRY_BASE_SECS * f64::from(1u32 << entry.attempts.min(2))).min(RETRY_MAX_SECS);
             entry.attempts = entry.attempts.saturating_add(1).min(MAX_RETRY_ATTEMPTS);
             entry.retry_after = now.is_finite().then_some(now + delay).filter(|d| d.is_finite());
             return;
         }
-        let bytes = retry_entry_bytes(key.capacity());
+        let bytes = retry_entry_bytes(&key);
         if bytes > MAX_RETRY_BYTES { return; }
         while m.len() >= MAX_RETRY_KEYS || RETRY_BYTES.get().saturating_add(bytes) > MAX_RETRY_BYTES {
-            let Some(oldest) = m.iter().min_by_key(|(_, e)| e.seq).map(|(k, _)| k.clone()) else { break };
-            if let Some((old_k, _)) = m.remove_entry(oldest.as_str()) {
-                RETRY_BYTES.set(RETRY_BYTES.get().saturating_sub(retry_entry_bytes(old_k.capacity())));
-            }
+            if m.is_empty() { break; }
+            let (old_k, _) = m.remove(0);
+            RETRY_BYTES.set(RETRY_BYTES.get().saturating_sub(retry_entry_bytes(&old_k)));
         }
-        let seq = NEXT_RETRY_SEQ.get().wrapping_add(1);
-        NEXT_RETRY_SEQ.set(seq);
         let retry_after = now.is_finite().then_some(now + RETRY_BASE_SECS).filter(|d| d.is_finite());
-        let _prev = m.insert(key, RetryEntry { attempts: 1, retry_after, seq });
+        m.push((key, RetryEntry { attempts: 1, retry_after }));
         RETRY_BYTES.set(RETRY_BYTES.get().saturating_add(bytes));
     });
 }
 
-fn retry_blocked(now: f64, key: &str) -> bool {
+fn retry_blocked(now: f64, key: RetryKeyRef<'_>) -> bool {
     RETRY_BYTES.get() > 0 && RETRY_MAP.with(|c| {
-        c.borrow().get(key).is_some_and(|e| e.attempts >= MAX_RETRY_ATTEMPTS || e.retry_after.is_some_and(|d| now.is_finite() && now < d))
+        c.borrow().iter().find(|(k, _)| key.matches(k)).is_some_and(|(_, e)| e.attempts >= MAX_RETRY_ATTEMPTS || e.retry_after.is_some_and(|d| now.is_finite() && now < d))
     })
 }
 
 fn retry_blocked_undo(now: f64, window: &str, tab_encoded: &str) -> bool {
-    RETRY_BYTES.get() > 0 && retry_blocked(now, &undo_retry_key(window, tab_encoded))
+    retry_blocked(now, RetryKeyRef::Undo { window, tab_encoded })
 }
 
 fn shown_tab_encoded(r: &Restore, key: &str, server: &ServerKey) -> String {
@@ -517,11 +549,11 @@ fn enqueue_work(item: PendingCopiesWork, request_fetch: bool, now: f64) {
     if CLOSED.get() || SUPPRESSED.get() || is_ready() || is_stale() { return; }
     if request_fetch && RETRY_BYTES.get() > 0 {
         let rkey = match &item {
-            PendingCopiesWork::AskCopy { server, id, .. } | PendingCopiesWork::CopyDue { server, id, .. } => Some(copy_retry_key(server, id)),
-            PendingCopiesWork::ArmUndoSettle { window, tab_encoded, .. } | PendingCopiesWork::PollUndo { window, tab_encoded, .. } => Some(undo_retry_key(window, tab_encoded)),
+            PendingCopiesWork::AskCopy { server, id, .. } | PendingCopiesWork::CopyDue { server, id, .. } => Some(RetryKeyRef::Copy { server, id }),
+            PendingCopiesWork::ArmUndoSettle { window, tab_encoded, .. } | PendingCopiesWork::PollUndo { window, tab_encoded, .. } => Some(RetryKeyRef::Undo { window, tab_encoded }),
             PendingCopiesWork::ForgetUndo { .. } => None,
         };
-        if rkey.as_deref().is_some_and(|k| retry_blocked(now, k)) { return; }
+        if rkey.is_some_and(|k| retry_blocked(now, k)) { return; }
     }
     let (state, active_req) = (LOAD_STATE.get(), LOAD_REQ.get());
     let (cancel_req, has_fetch) = PENDING.with(|c| {
@@ -695,6 +727,6 @@ pub(crate) fn forget_undo(host: &mut dyn RestoreHost, tab: &TabKey) {
     if !window_id.is_empty() { host.storage_set_doc(&crate::undo::undo_document(&window_id, tab), None); }
     UNLOADED_UNDO.with(|c| { let mut s = c.borrow_mut(); if s.as_ref().is_some_and(|u| u.window == window_id && (u.tab_encoded == tab_encoded || u.key == tab_id)) { *s = None; } });
     LAST_EMPTY_UNDO.with(|c| { let mut s = c.borrow_mut(); if s.as_ref().is_some_and(|e| e.window == window_id && (e.tab_encoded == tab_encoded || e.key == tab_id)) { *s = None; } });
-    remove_retry_key(&undo_retry_key(&window_id, &tab_encoded));
+    remove_retry_key(RetryKeyRef::Undo { window: &window_id, tab_encoded: &tab_encoded });
     enqueue_work(PendingCopiesWork::ForgetUndo { window: window_id, tab: tab.clone(), tab_encoded }, false, 0.0);
 }

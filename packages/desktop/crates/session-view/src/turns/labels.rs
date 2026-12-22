@@ -92,7 +92,7 @@ fn render_clause(
             // prevents settled `RollingText` wheel slots from ghost-fading over the static digit.
             let num = if !animate {
                 with_stack_key_parts(&["odo-", group_key, "-", c.id.as_str()], |k| {
-                    text(num_str.to_owned()).key(k)
+                    text(num_str).key(k)
                 })
                 .font(UI.features("\"tnum\""))
                 .color(p.text)
@@ -125,7 +125,7 @@ fn render_clause(
     if !noun_text.is_empty() {
         let noun = if !animate {
             with_stack_key_parts(&["noun-", group_key, "-", c.id.as_str()], |k| {
-                text(noun_text.to_owned()).key(k)
+                text(noun_text).key(k)
             })
             .font(UI)
             .color(p.text)
@@ -478,7 +478,7 @@ pub fn label(steps: &[Step]) -> Label {
 #[inline(never)]
 fn build_used_words(p: &Pal, key: &str, l: &Label, animate: bool) -> El {
     let words = |key: &'static str, words: &str| {
-        (!words.is_empty()).then(|| text(words.to_owned()).key(key).font(UI).color(p.muted))
+        (!words.is_empty()).then(|| text(words).key(key).font(UI).color(p.muted))
     };
     let count = |n: usize| {
         if !animate {

@@ -1,10 +1,10 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("plugin_prompt")]`) for host
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("psychoscript", symbol = "plugin_prompt")]`) for host
 //! `Dialog:{Confirm,Alert,Prompt,Select}Async` modal dialogs.
 //!
 //! Under `all(target_arch = "wasm32", rune_wasm_split)`, the modal state machine, option filter,
-//! and view renderer live in the on-demand `plugin_prompt` chunk driven by the shared
-//! `HookSplitDriver` (`HookMode::Retryable`, `StaleToast::Once`), keeping `app_bg.wasm` and
-//! `psychoscript.wasm` free of static edges into the dialog body. Pre-load requests buffer in FIFO
+//! and view renderer live in the `psychoscript` chunk via `HookSplitDriver` (`HookMode::Retryable`,
+//! `StaleToast::Once`), requesting the `plugin_prompt` entrypoint only on open and keeping
+//! `app_bg.wasm` free of static edges into the dialog body. Pre-load requests buffer in FIFO
 //! order inside a lazy per-window slot and resolve to their exact cancelled defaults on plugin
 //! stop, dismiss, `Escape`, load failure, or slot drop. On native desktop and unsplit `wasm32`,
 //! every entrypoint dispatches synchronously in zero frames.
@@ -98,7 +98,7 @@ mod imp {
     #[derive(Clone, Copy, Default, PartialEq, Eq)]
     enum BridgeState { #[default] Idle, Requested { retry: bool }, Loading, Failed { stale: bool }, Ready }
 
-    /// `Copy` vtable of plain function pointers installed when `plugin_prompt` loads.
+    /// `Copy` vtable of plain function pointers installed when the `plugin_prompt` entrypoint loads.
     #[derive(Clone, Copy)]
     struct PromptModule {
         open: fn(&mut App, PromptDialogRequest, &mut Tx),
@@ -160,7 +160,7 @@ mod imp {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("plugin_prompt")]
+        #[rune::split("psychoscript", symbol = "plugin_prompt")]
         pub(super) async fn load_plugin_prompt_module() -> HookModule { HookModule(install_hooks) }
     }
 

@@ -2,6 +2,7 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 
 use icu_normalizer::ComposingNormalizerBorrowed;
+#[cfg(not(target_arch = "wasm32"))]
 use unicode_segmentation::UnicodeSegmentation;
 
 static NFKC: ComposingNormalizerBorrowed<'static> = ComposingNormalizerBorrowed::new_nfkc();
@@ -74,7 +75,7 @@ impl SearchFold {
         #[cfg(target_arch = "wasm32")]
         {
             match crate::unicode_ops() {
-                Some(ops) => (ops.fold_into)(self, s, out),
+                Some(ops) => (ops.fold_into)(self, s, out, ops.for_each_grapheme),
                 None => fold_unicode_into_fallback(s, out),
             }
         }
@@ -168,7 +169,7 @@ impl SearchFold {
         #[cfg(target_arch = "wasm32")]
         {
             match crate::unicode_ops() {
-                Some(ops) => (ops.fold_with_map)(self, s),
+                Some(ops) => (ops.fold_with_map)(self, s, ops.for_each_grapheme),
                 None => fold_with_map_unicode_fallback(s),
             }
         }
@@ -358,21 +359,36 @@ pub(crate) fn for_query_unicode_impl(s: &str) -> SearchFold {
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-pub(crate) fn fold_unicode_into_impl(fold: SearchFold, s: &str, out: &mut String) {
+pub(crate) fn fold_unicode_into_impl(
+    fold: SearchFold,
+    s: &str,
+    out: &mut String,
+    #[cfg(target_arch = "wasm32")] graphemes: crate::GraphemeVisitor,
+) {
     out.reserve(s.len());
     visit_unicode_runs(s, |range, is_ascii| {
         if is_ascii {
             append_ascii_lower(&s[range], out);
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         for cluster in s[range].graphemes(true) {
             fold.push(cluster, out);
         }
+        #[cfg(target_arch = "wasm32")]
+        crate::visit_graphemes(graphemes, &s[range], |_, cluster| {
+            fold.push(cluster, out);
+            true
+        });
     });
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-pub(crate) fn fold_with_map_unicode_impl(fold: SearchFold, s: &str) -> Folded {
+pub(crate) fn fold_with_map_unicode_impl(
+    fold: SearchFold,
+    s: &str,
+    #[cfg(target_arch = "wasm32")] graphemes: crate::GraphemeVisitor,
+) -> Folded {
     let mut text = String::with_capacity(s.len());
     let mut spans = Vec::new();
     visit_unicode_runs(s, |range, is_ascii| {
@@ -382,6 +398,7 @@ pub(crate) fn fold_with_map_unicode_impl(fold: SearchFold, s: &str) -> Folded {
             return;
         }
         let base = range.start;
+        #[cfg(not(target_arch = "wasm32"))]
         for (rel, g) in s[range].grapheme_indices(true) {
             let folded_start = text.len();
             fold.push(g, &mut text);
@@ -390,6 +407,16 @@ pub(crate) fn fold_with_map_unicode_impl(fold: SearchFold, s: &str) -> Folded {
                 spans.push(Span::cluster(folded_start, at, at + g.len()));
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        crate::visit_graphemes(graphemes, &s[range], |rel, g| {
+            let folded_start = text.len();
+            fold.push(g, &mut text);
+            if folded_start != text.len() {
+                let at = base + rel;
+                spans.push(Span::cluster(folded_start, at, at + g.len()));
+            }
+            true
+        });
     });
     Folded { text, spans }
 }

@@ -1,4 +1,4 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("automations_once")]`) for
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("automations_edit", symbol = "automations_once")]`) for
 //! `opencode-feature-automations`' `DateTimeField` (one-time schedule `Once` and optional `Ends`
 //! expiry, with calendar popover) and `TimeField` (`Daily` run time) controls.
 //!
@@ -6,8 +6,8 @@
 //! `edit::split_bridge` compiles under `target_arch = "wasm32"`. Unsplit `wasm32` builds install
 //! picker hooks synchronously via [`install_eager`] before Frame 0 (called from `split::init_eager`);
 //! split `wasm32` builds wire [`setup_waker`] once the `automations` chunk initializes and drive
-//! on-demand loads through `HookSplitSpec` (`HookMode::Retryable`, `StaleToast::Once`), fetching the
-//! chunk only when the edit dialog actually renders `Once`, `Daily`, or `ends_on`.
+//! on-demand loads through `HookSplitSpec` (`HookMode::Retryable`, `StaleToast::Once`), requesting
+//! `automations_edit` only when the edit dialog actually renders `Once`, `Daily`, or `ends_on`.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -96,7 +96,7 @@ mod imp {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("automations_once")]
+        #[rune::split("automations_edit", symbol = "automations_once")]
         pub(super) async fn load_automations_once_module() -> HookModule {
             HookModule(install_hooks)
         }

@@ -669,6 +669,7 @@ fn build_manage_row<S: ManageHost>(p: &Pal, m: &Model, shown: bool) -> El {
             tx.live_only();
         })
         .on_drag_handler(drag.clone())
+        .touch_drag_axis(true)
         .on_press(toggle.clone())
         .child(
             rune_kit::Switch::new(shown)
@@ -678,7 +679,8 @@ fn build_manage_row<S: ManageHost>(p: &Pal, m: &Model, shown: bool) -> El {
                 .on_toggle_tx(toggle)
                 .build(&opencode_ui::palette::kit(p))
                 .key("switch")
-                .on_drag_handler(drag),
+                .on_drag_handler(drag)
+                .touch_drag_axis(true),
         )
 }
 

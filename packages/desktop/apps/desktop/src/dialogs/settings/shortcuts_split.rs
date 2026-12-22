@@ -1,15 +1,15 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("settings_shortcuts")]`) for
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("settings", symbol = "settings_shortcuts")]`) for
 //! `opencode-feature-settings`' Shortcuts page (`pages::shortcuts` editor view, command rows,
 //! terminal leader card, conflict detection, key-capture dispatch, and binding updates).
 //!
 //! `opencode-feature-settings` has no `build.rs` check-cfg for `rune_wasm_split`, so its
 //! `pages::shortcuts::split_bridge` compiles under `target_arch = "wasm32"`. Unsplit `wasm32`
 //! builds install both `ShortcutsCoreOps` and hooks synchronously via [`install_eager`] before
-//! Frame 0; split `wasm32` builds install `ShortcutsCoreOps` synchronously from the
-//! already-loaded `settings` chunk (`settings_shortcuts_core_ops`), wire [`setup_waker`] and
-//! [`on_close`] through `HookSplitSpec` (`HookMode::Retryable`,
-//! `StaleToast::Once`) with `0` new `App` fields and only fetch the chunk when the user visits
-//! Settings › Shortcuts. `cache::cached_entries` and `run_bound` stay eager.
+//! Frame 0; split `wasm32` builds wire [`setup_waker`] and [`on_close`] through `HookSplitSpec`
+//! (`HookMode::Retryable`, `StaleToast::Once`) with `0` new `App` fields, wait until `settings`
+//! is loaded, and install `ShortcutsCoreOps` and hooks together from `settings`, requesting the
+//! `settings_shortcuts` entrypoint only when the user visits Settings › Shortcuts.
+//! `cache::cached_entries` and `run_bound` stay eager.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -54,36 +54,6 @@ mod imp {
 
     static DRIVER: Slot<HookSplitDriver> = Slot::new_untracked_mut();
     thread_local! { static LOCAL: HookSplitLocal = const { HookSplitLocal::new() }; }
-
-    mod core_ops_split {
-        use super::split_bridge;
-
-        #[allow(unused_braces)]
-        mod loader {
-            use opencode_feature_settings::pages::shortcuts::split_bridge::{
-                ShortcutsCoreOps, build_core_ops,
-            };
-
-            use crate::App;
-
-            #[rune::split("settings", symbol = "settings_shortcuts_core_ops")]
-            pub(super) async fn load_settings_shortcuts_core_ops() -> ShortcutsCoreOps {
-                build_core_ops::<App>()
-            }
-        }
-
-        /// Installs `settings`-resident shortcut helpers synchronously once `settings` is loaded.
-        pub(super) fn install_when_loaded() {
-            if !split_bridge::has_core_ops()
-                && rune::split::is_chunk_loaded("settings")
-                && let Some(Ok(ops)) = opencode_kit::async_task::try_block_on_ready(
-                    loader::load_settings_shortcuts_core_ops(),
-                )
-            {
-                split_bridge::install_core_ops(ops);
-            }
-        }
-    }
 
     static SPEC: HookSplitSpec = HookSplitSpec {
         slot: &DRIVER,
@@ -171,6 +141,9 @@ mod imp {
 
     #[inline(never)]
     fn install_hooks(s: &mut App, tx: &mut Tx) {
+        if !split_bridge::has_core_ops() {
+            split_bridge::install_core_ops(split_bridge::build_core_ops::<App>());
+        }
         split_bridge::install_for::<App>();
         let deferred = split_bridge::take_deferred();
         if deferred || shortcuts_visible(s) {
@@ -184,7 +157,7 @@ mod imp {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("settings_shortcuts")]
+        #[rune::split("settings", symbol = "settings_shortcuts")]
         pub(super) async fn load_settings_shortcuts_module() -> HookModule {
             HookModule(install_hooks)
         }
@@ -205,8 +178,7 @@ mod imp {
             cancel_if_unsettled(s, Some(tx));
             return false;
         }
-        core_ops_split::install_when_loaded();
-        if !split_bridge::has_core_ops() {
+        if !rune::split::is_chunk_loaded("settings") {
             return false;
         }
         SPEC.poll(s, tx)

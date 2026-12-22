@@ -1,4 +1,4 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("subagents_panel")]`) for
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("subagents", symbol = "subagents_panel")]`) for
 //! `opencode-feature-subagents`' activity popover list (`panel/mod.rs`). Unsplit `wasm32` calls
 //! [`install_eager`] before Frame 0; split `wasm32` drives loads via `HookSplitSpec`
 //! (`HookMode::Retryable`, `StaleToast::Once`, `0` new `App` fields, `0` new scheduled systems,
@@ -157,7 +157,7 @@ mod imp {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("subagents_panel")]
+        #[rune::split("subagents", symbol = "subagents_panel")]
         pub(super) async fn load_subagents_panel_module() -> HookModule { HookModule(install_hooks) }
     }
 
