@@ -628,6 +628,12 @@ impl WindowMcp {
     pub fn window_id(&self) -> u64 { self.window_id }
     pub fn force_enabled(&self) -> bool { self.force_enabled }
     pub fn set_force_enabled(&mut self, enabled: bool) { self.force_enabled = enabled; }
+    /// Whether `(endpoint, directory)` is actively attached (not in leave grace) and wanted by
+    /// this window, matching `dispatch_routed`'s pre-dispatch check.
+    pub fn is_folder_active(&self, endpoint: &(String, u64), directory: &str) -> bool {
+        let folder: FolderKey = (endpoint.clone(), folder_key(&clean_dir(directory)));
+        self.hub.is_folder_active_for_window(self.window_id, &folder)
+    }
     fn remove_from_hub(&self) {
         let mut retired = Vec::new();
         self.parents.borrow_mut().clear(&mut retired);
