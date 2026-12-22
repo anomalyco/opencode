@@ -113,6 +113,21 @@ pub(crate) fn request_paste_menu(s: &App, tx: &mut Tx) {
     request_paste(s, false, tx);
 }
 
+/// Reads the system clipboard as plain text for a focused composer `PastePlain` shortcut,
+/// bypassing media attachment and pill restoration (matching `PASTE_PLAIN_ID`).
+pub(crate) fn request_paste_plain_focused(s: &App, tx: &mut Tx) {
+    let draft = paste_target(s);
+    tx.read_clipboard(move |s: &mut App, content, tx| {
+        if can_paste_in(s, &draft, true) && !content.text().is_empty() {
+            let edit = s.composer_edit_mut();
+            edit.paste(content.text());
+            edit.mark_edited();
+            tx.animated();
+            s.composer_on_change(tx);
+        }
+    });
+}
+
 fn paste_target(s: &App) -> Option<String> {
     let (server, id) = match &*s.route {
         crate::Route::Session { server, id } => (server.as_str(), id.as_str()),

@@ -119,19 +119,30 @@ impl FallbackText {
 
     #[inline(never)]
     fn apply_inner(self, s: &mut dyn super::ops::ComposerOps, tx: &mut Tx) {
-        let edit = s.composer_edit_mut();
-        match self.html.as_deref().filter(|_| edit.is_rich() && !edit.is_secure()) {
-            Some(html) if self.own_pills => {
-                edit.paste_html_with_pills(html, &self.text);
+        if s.composer_shell_mode() {
+            let edit = s.composer_edit_mut();
+            edit.paste(&self.text);
+            edit.mark_edited();
+        } else if self.own_pills
+            && let Some(html) = self.html.as_deref()
+            && super::pills::paste_own_pills(s, html, &self.text)
+        {
+            s.composer_edit_mut().mark_edited();
+        } else {
+            let edit = s.composer_edit_mut();
+            match self.html.as_deref().filter(|_| edit.is_rich() && !edit.is_secure()) {
+                Some(html) if self.own_pills => {
+                    edit.paste_html_with_pills(html, &self.text);
+                }
+                Some(html) => {
+                    edit.paste_html(html, &self.text);
+                }
+                None => {
+                    edit.paste(&self.text);
+                }
             }
-            Some(html) => {
-                edit.paste_html(html, &self.text);
-            }
-            None => {
-                edit.paste(&self.text);
-            }
+            edit.mark_edited();
         }
-        edit.mark_edited();
         tx.animated();
         s.composer_on_change(tx);
     }
@@ -379,10 +390,31 @@ fn finish_clipboard_image(
     }
 }
 
-/// Pastes files or an image from the clipboard into the host's composer attachments.
+#[inline(never)]
+fn paste_own_pills(
+    s: &mut dyn super::ops::ComposerOps,
+    content: &ClipboardContent,
+    tx: &mut Tx,
+) -> bool {
+    if s.composer_shell_mode() || !content.has_own_pills() {
+        return false;
+    }
+    let Some(html) = content.html() else { return false };
+    let before_fp = s.composer_edit().text_fingerprint();
+    if !super::pills::paste_own_pills(s, html, content.text()) {
+        return false;
+    }
+    s.composer_edit_mut().mark_edited();
+    if s.composer_edit().text_fingerprint() == before_fp {
+        s.composer_on_change(tx);
+    }
+    true
+}
+
+/// Pastes files, images, or app-owned mention pills from the clipboard into the host's composer.
 pub fn paste<S: ComposerHost>(s: &mut S, content: &ClipboardContent, tx: &mut Tx) -> bool {
     if let Some(handled) = paste_sync(s, content, tx) {
-        return handled;
+        return handled || paste_own_pills(s, content, tx);
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some((raw_fmt, mime, ext)) = clipboard_image_format(content.offered_types()) {
@@ -392,7 +424,7 @@ pub fn paste<S: ComposerHost>(s: &mut S, content: &ClipboardContent, tx: &mut Tx
         });
         return true;
     }
-    false
+    paste_own_pills(s, content, tx)
 }
 
 /// Deduplicating push helper for a host's `Vec<Attachment>`; returns `true` if inserted.

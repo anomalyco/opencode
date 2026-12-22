@@ -4,6 +4,7 @@
 
 pub mod attachments;
 mod field_menu;
+mod pills;
 mod view;
 pub use opencode_runtime::composer_mode as mode;
 pub use opencode_ui::prompt_history as history;
