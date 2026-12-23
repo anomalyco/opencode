@@ -205,7 +205,7 @@ const layer = Layer.effect(
       yield* mcpTools.flush
       const agent = yield* selectAgent(session)
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
-      const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
+      const policy = Permission.Policy.forSession(session, agent.info.permissions)
       const [selected, hasWebSearch, fullCodeMode, replFlag, opencodeApi, agentsFlag, agentsImplementation] =
         yield* Effect.all(
           [

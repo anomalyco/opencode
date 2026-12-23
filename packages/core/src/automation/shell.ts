@@ -42,7 +42,7 @@ export const authorize = Effect.fnUntraced(function* (
     program,
     target,
     once: true,
-    policy: Effect.succeed(Permission.Policy.fromRules(agent.info?.permissions ?? [], owner.permissions ?? [])),
+    policy: Effect.succeed(Permission.Policy.forSession(owner, agent.info?.permissions ?? [])),
   }).pipe(Effect.mapError((error) => error.message))
   // No save patterns: approval applies only to the command stored in this automation.
   yield* Effect.forEach(

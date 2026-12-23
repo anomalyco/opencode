@@ -1,6 +1,7 @@
 export * as Session from "./session.js"
 export * from "./session/schema.js"
 
+import { CrossSession } from "./session/cross-session.js"
 import { AI } from "@opencode/ai/effect"
 import { DateTime, Effect, Layer, Context, Option, Stream } from "effect"
 import { ListAnchor, ListCursor, ListFilter } from "@opencode/schema/session"
@@ -347,7 +348,7 @@ const layer = Layer.effect(
               agent: input.agent,
               // Children inherit metadata and permissions the way they inherit
               // location, so host policies that read them treat the family uniformly.
-              metadata: input.metadata ?? parent?.metadata,
+              metadata: input.metadata ? CrossSession.preserve(input.metadata, parent?.metadata) : parent?.metadata,
               permissions: input.permissions ?? parent?.permissions,
               model: input.model,
             },

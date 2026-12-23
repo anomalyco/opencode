@@ -480,7 +480,7 @@ export const Plugin = {
         policy: Effect.gen(function* () {
           const session = yield* sessions.get(context.sessionID)
           const agent = yield* agents.resolve(context.agent)
-          return Permission.Policy.fromRules(agent?.permissions ?? [], session.permissions ?? [])
+          return Permission.Policy.forSession(session, agent?.permissions ?? [])
         }),
       })
       yield* Effect.forEach(

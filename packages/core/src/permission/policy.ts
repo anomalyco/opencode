@@ -2,8 +2,10 @@ export * as PermissionPolicy from "./policy.js"
 
 import { Machine } from "@opencode/schema/machine"
 import type { Permission } from "@opencode/schema/permission"
+import type { Session } from "@opencode/schema/session"
 import { Workspace } from "@opencode/schema/workspace"
 import { Schema } from "effect"
+import { CrossSession } from "../session/cross-session.js"
 import { Wildcard } from "../util/wildcard.js"
 
 /** Actions whose resources are file paths. */
@@ -67,13 +69,15 @@ function matchesAction(rule: Permission.Rule, action: string) {
 }
 
 /**
- * Composable permission policy separating two distinct semantics:
+ * Composable permission policy with distinct composition semantics:
  * - `override`: ordered last-match-wins layers (defaults -> agent -> session)
+ * - `intersection`: the stricter decision from the destination and its caller
  * - `fallback`: ask-settling layers (e.g. saved approvals), never overrides `deny` or `allow`
  */
 export type Policy =
   | { readonly _tag: "rules"; readonly rules: Permission.Ruleset }
   | { readonly _tag: "override"; readonly base: Policy; readonly next: Permission.Ruleset }
+  | { readonly _tag: "intersection"; readonly base: Policy; readonly ceiling: Policy }
   | { readonly _tag: "fallback"; readonly base: Policy; readonly secondary: Policy }
 
 export const empty: Policy = { _tag: "rules", rules: [] }
@@ -84,6 +88,19 @@ function isEmpty(policy: Policy): boolean {
 
 export function fromRules(...rulesets: Permission.Ruleset[]): Policy {
   return { _tag: "rules", rules: rulesets.flat() }
+}
+
+export function forSession(session: Pick<Session.Info, "metadata" | "permissions">, agent: Permission.Ruleset): Policy {
+  return (CrossSession.read(session.metadata)?.permissions ?? []).reduce<Policy>(
+    (base, rules) => ({ _tag: "intersection", base, ceiling: fromRules(rules) }),
+    fromRules(agent, session.permissions ?? []),
+  )
+}
+
+function stricter(a: Permission.Effect, b: Permission.Effect) {
+  if (a === "deny" || b === "deny") return "deny"
+  if (a === "ask" || b === "ask") return "ask"
+  return "allow"
 }
 
 /** Last-match-wins layer on top of `base`. */
@@ -122,6 +139,11 @@ function evaluateRule(
       return matchLast(policy.rules, action, resource, options)
     case "override":
       return matchLast(policy.next, action, resource, options) ?? evaluateRule(policy.base, action, resource, options)
+    case "intersection": {
+      const base = evaluate(policy.base, action, resource, options)
+      const ceiling = evaluate(policy.ceiling, action, resource, options)
+      return stricter(base.effect, ceiling.effect) === base.effect ? base : ceiling
+    }
     case "fallback": {
       const primary = evaluateRule(policy.base, action, resource, options)
       if (primary !== undefined && primary.effect !== "ask") return primary
@@ -175,6 +197,10 @@ export function reachableEffects(policy: Policy, action: string): ReadonlySet<Pe
       return foldReachable(new Set<Permission.Effect>(["ask"]), policy.rules, action)
     case "override":
       return foldReachable(reachableEffects(policy.base, action), policy.next, action)
+    case "intersection": {
+      const ceiling = [...reachableEffects(policy.ceiling, action)]
+      return new Set([...reachableEffects(policy.base, action)].flatMap((a) => ceiling.map((b) => stricter(a, b))))
+    }
     case "fallback": {
       const base = reachableEffects(policy.base, action)
       if (!base.has("ask")) return base
@@ -211,6 +237,8 @@ export function relevant(policy: Policy, action: string): Permission.Ruleset {
       return policy.rules.filter((rule) => matchesAction(rule, action))
     case "override":
       return [...relevant(policy.base, action), ...policy.next.filter((rule) => matchesAction(rule, action))]
+    case "intersection":
+      return [...relevant(policy.base, action), ...relevant(policy.ceiling, action)]
     case "fallback": {
       const base = relevant(policy.base, action)
       if (!reachableEffects(policy.base, action).has("ask")) return base
@@ -241,6 +269,11 @@ export function scopedRules(policy: Policy, action: string): Permission.Ruleset 
       return liveScoped([], policy.rules, action)
     case "override":
       return liveScoped(scopedRules(policy.base, action), policy.next, action)
+    case "intersection":
+      // A flat unattended ruleset cannot represent intersecting exceptions. Carry only the restrictions.
+      return [...scopedRules(policy.base, action), ...scopedRules(policy.ceiling, action)].filter(
+        (rule) => rule.effect !== "allow",
+      )
     case "fallback": {
       const base = scopedRules(policy.base, action)
       if (!reachableEffects(policy.base, action).has("ask")) return base

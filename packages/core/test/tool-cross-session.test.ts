@@ -1,14 +1,16 @@
 import { describe, expect } from "bun:test"
 import { Message } from "@opencode/ai/effect"
 import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
 import { Location } from "@opencode/core/location"
+import { Permission } from "@opencode/core/permission"
+import { PlanPlugin } from "@opencode/core/plugin/plan"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { Provider } from "@opencode/core/provider"
-import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -17,22 +19,13 @@ import { CrossSessionTools } from "@opencode/core/tool/plugin/cross-session"
 import { Document, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { Model } from "@opencode/schema/model"
-import { Effect } from "effect"
-import fs from "fs"
-import os from "os"
-import path from "path"
+import { Deferred, Effect, Fiber, Schema } from "effect"
+import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { executeTool, toolIdentity } from "./lib/tool"
 import { makePluginTestLayer } from "./plugin/fixture"
 
-// Prompts need the session's directory to exist.
-const ref = Location.Ref.make({
-  directory: AbsolutePath.make(fs.mkdtempSync(path.join(os.tmpdir(), "cross-session-"))),
-})
-
-const it = testEffect(
-  makePluginTestLayer(undefined, undefined, [SessionExecution.node.replace(SessionExecution.noopLayer)]),
-)
+const it = testEffect(makePluginTestLayer(null, undefined, [SessionExecution.node.replace(SessionExecution.noopLayer)]))
 
 const setup = Effect.gen(function* () {
   const agents = yield* Agent.Service
@@ -40,13 +33,16 @@ const setup = Effect.gen(function* () {
   const registry = yield* Tool.Service
   yield* CrossSessionTools.Plugin.effect(yield* PluginHost.make(yield* Plugin.Service, "test"))
   yield* agents.transform((editor) => editor.update(Agent.defaultID, (agent) => void (agent.mode = "primary")))
-  const root = () => sessions.create({ location: ref })
+  const location = yield* Location.Service
+  const root = (agent = Agent.defaultID) =>
+    sessions.create({ location: Location.Ref.make({ directory: location.directory }), agent })
   const child = (parentID: Session.ID) => sessions.create({ parentID })
   // Runs a Code Mode call from `sessionID` and returns its result, or the error message it threw.
-  const run = (sessionID: Session.ID, code: string) =>
+  const run = (sessionID: Session.ID, code: string, agent = Agent.defaultID) =>
     executeTool(registry, {
       sessionID,
       ...toolIdentity,
+      agent,
       call: {
         type: "tool-call",
         id: "call-cross-session",
@@ -70,11 +66,102 @@ describe("cross-session tools", () => {
       const { root, run } = yield* setup
       const db = (yield* Database.Service).db
       const caller = yield* root()
-      const created = JSON.parse(yield* run(caller.id, `tools.opencode.session.create({ prompt: "hi" })`))
-      expect(created.directory).toBe(ref.directory)
+      const directory = (yield* tmpdirScoped()).path
+      const created = JSON.parse(
+        yield* run(caller.id, `tools.opencode.session.create(${JSON.stringify({ directory, prompt: "hi" })})`),
+      )
+      const sessions = yield* Session.Service
+      expect(created.directory).toBe(directory)
+      expect((yield* sessions.get(created.sessionID)).parentID).toBeUndefined()
       expect(yield* SessionInbox.list(db, created.sessionID)).toMatchObject([
         { payload: { metadata: { [CrossSessionTools.originKey]: { sessionID: caller.id } } } },
       ])
+    }),
+  )
+
+  for (const action of ["external_directory", "opencode_session_create"]) {
+    it.effect(`create enforces managed ${action} policy before creating or prompting`, () =>
+      Effect.gen(function* () {
+        const { root, run } = yield* setup
+        const sessions = yield* Session.Service
+        const config = yield* Config.Test
+        const caller = yield* root()
+        yield* config.setEntries([
+          new Document({
+            type: "document",
+            info: Schema.decodeUnknownSync(Info)({
+              policies: [{ action: "tool.use", resource: action + ":*", effect: "deny" }],
+            }),
+          }),
+        ])
+        const count = (yield* sessions.list()).data.length
+        const input = { directory: (yield* tmpdirScoped()).path, prompt: "hi" }
+        expect(yield* run(caller.id, `tools.opencode.session.create(${JSON.stringify(input)})`)).toContain(
+          "Blocked by configuration policy",
+        )
+        expect((yield* sessions.list()).data).toHaveLength(count)
+        if (action === "external_directory") {
+          expect(JSON.parse(yield* run(caller.id, "tools.opencode.session.create({})")).directory).toBe(
+            caller.location.directory,
+          )
+        }
+      }),
+    )
+  }
+
+  it.effect("create waits for approval before admitting the initial prompt", () =>
+    Effect.gen(function* () {
+      const { root, run } = yield* setup
+      const agents = yield* Agent.Service
+      yield* agents.transform((editor) =>
+        editor.update(Agent.defaultID, (agent) => {
+          agent.permissions.push({ action: "opencode_session_create", resource: "*", effect: "ask" })
+        }),
+      )
+      const caller = yield* root()
+      const sessions = yield* Session.Service
+      const count = (yield* sessions.list()).data.length
+      const bus = yield* Bus.Service
+      const permission = yield* Permission.Service
+      const asked = yield* Deferred.make<Permission.Request>()
+      const unsubscribe = yield* bus.listen((event) =>
+        event.type === Permission.Event.Asked.type
+          ? Deferred.succeed(asked, event.data as Permission.Request).pipe(Effect.asVoid)
+          : Effect.void,
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const fiber = yield* run(caller.id, 'tools.opencode.session.create({ prompt: "hi" })').pipe(Effect.forkScoped)
+      const request = yield* Deferred.await(asked)
+      expect(request).toMatchObject({ sessionID: caller.id, action: "opencode_session_create" })
+      expect((yield* sessions.list()).data).toHaveLength(count)
+      yield* permission.reply({ requestID: request.id, reply: "once" })
+      expect(JSON.parse(yield* Fiber.join(fiber)).directory).toBe(caller.location.directory)
+    }),
+  )
+
+  it.effect("create keeps plan read-only whether plan is the requesting or selected agent", () =>
+    Effect.gen(function* () {
+      const { root, run } = yield* setup
+      const plugin = yield* Plugin.Service
+      yield* PlanPlugin.Plugin.effect(yield* PluginHost.make(plugin, "plan"))
+      const permission = yield* Permission.Service
+      const sessions = yield* Session.Service
+      const plan = Agent.ID.make("plan")
+      for (const [source, destination] of [
+        [plan, Agent.defaultID],
+        [Agent.defaultID, plan],
+      ] as const) {
+        const caller = yield* root(source)
+        const created = JSON.parse(
+          yield* run(caller.id, `tools.opencode.session.create({agent: "${destination}"})`, source),
+        )
+        yield* sessions.setMetadata({ sessionID: created.sessionID, metadata: { label: "review" } })
+        expect(
+          yield* permission
+            .assertNotDenied({ sessionID: created.sessionID, action: "edit", resources: ["source.ts"] })
+            .pipe(Effect.flip),
+        ).toBeInstanceOf(Permission.BlockedError)
+      }
     }),
   )
 
@@ -122,13 +209,17 @@ describe("cross-session tools", () => {
     Effect.gen(function* () {
       const { root, child, run } = yield* setup
       const config = yield* Config.Test
-      const subagent = yield* child((yield* root()).id)
-      const nested = yield* child(subagent.id)
+      const parent = yield* root()
+      const subagent = yield* child(parent.id)
       const create = (id: Session.ID) => run(id, `tools.opencode.session.create({})`)
-      expect(JSON.parse(yield* create(subagent.id))).toMatchObject({ directory: ref.directory })
-      expect(yield* create(nested.id)).toContain(
+      const nested = JSON.parse(yield* create(subagent.id))
+      expect(nested.directory).toBe(subagent.location.directory)
+      expect(yield* create(nested.sessionID)).toContain(
         "Subagent depth limit reached (2), so this session can't reach other sessions.",
       )
+      const independent = JSON.parse(yield* create(parent.id))
+      const grandchild = yield* child(independent.sessionID)
+      expect(yield* create(grandchild.id)).toContain("Subagent depth limit reached (2)")
       yield* config.setEntries([
         new Document({
           type: "document",
