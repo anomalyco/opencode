@@ -127,6 +127,8 @@ export interface Resolved {
   readonly model: LanguageModel
   /** Selected catalog identity. Durable records and displays must use this, never the API model id. */
   readonly ref: Ref
+  /** The provider serving the model, when the model overrides its own. */
+  readonly servedBy?: Provider.ID
   /** The stored credential the route authenticates with. Unset for an environment key or an identity token. */
   readonly credentialID?: Credential.ID
   /** Catalog capabilities used to shape requests before provider lowering. */
@@ -585,7 +587,11 @@ export const layer = Layer.effect(
       loadAISDK: (model) => aisdk.model(model),
     }
     const prepare = Effect.fn("ModelResolver.prepare")(function* (selected: Info, variant?: VariantID) {
-      const provider = yield* providers.get(selected.providerID)
+      const override = selected.experimental?.providerOverride
+      const providerID = override?.id ?? selected.providerID
+      const found = yield* providers.get(providerID)
+      const provider =
+        found && override?.settings ? { ...found, settings: { ...found.settings, ...override.settings } } : found
       // Read on every resolve, not when config loads, so each request carries the identity's current token.
       const authorized = <A>(effect: Effect.Effect<A, Identity.Error>) =>
         effect.pipe(Effect.mapError((cause) => new Integration.AuthorizationError({ cause })))
@@ -594,10 +600,11 @@ export const layer = Layer.effect(
       const token = named === undefined ? undefined : yield* authorized(identities.token(named))
       const connection =
         token === undefined
-          ? yield* integrations.connection.active(provider?.integrationID ?? Integration.ID.make(selected.providerID))
+          ? yield* integrations.connection.active(provider?.integrationID ?? Integration.ID.make(providerID))
           : undefined
       const credential = connection ? yield* integrations.connection.resolve(connection) : undefined
-      const selectedVariant = yield* withVariant(selected, variant)
+      // Packages, AI SDK hooks and provider-specific behavior follow the serving provider.
+      const selectedVariant = { ...(yield* withVariant(selected, variant)), providerID }
       const headers = yield* authorized(identities.headers(selectedVariant.headers))
       const defaults = inheritedSettings(provider, selectedVariant.package)
       const settings = Provider.mergeOverlay(defaults, Provider.modelSettings(selectedVariant.settings))
@@ -635,7 +642,7 @@ export const layer = Layer.effect(
         const resolved = yield* prepareProviderSettings(runtimeInfo, runtimeInfo.settings ?? {})
         if (!acceptsLiteLLMToken(credential, resolved.baseURL, providerScope))
           return yield* new Integration.AuthorizationError({
-            cause: new Error(`Sign in to ${selected.providerID} for its configured LiteLLM proxy.`),
+            cause: new Error(`Sign in to ${providerID} for its configured LiteLLM proxy.`),
           })
       }
       return {
@@ -660,6 +667,7 @@ export const layer = Layer.effect(
           providerID: selected.providerID,
           ...(variant === undefined ? {} : { variant }),
         }),
+        servedBy: runtimeInfo.providerID === selected.providerID ? undefined : runtimeInfo.providerID,
         credentialID,
         capabilities: selected.capabilities,
         cost: selected.cost,

@@ -3,6 +3,7 @@ import type { GenerationOptionsFields, SystemPart } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
 import type { PromptInput } from "@opencode/schema/prompt-input"
+import type { Provider } from "@opencode/schema/provider"
 import type { Session } from "@opencode/schema/session"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
 import type { SessionError } from "@opencode/schema/session-error"
@@ -29,6 +30,8 @@ export type SessionRequestMessage = Message & { readonly metadata?: Record<strin
 export interface SessionRequest {
   readonly sessionID: Session.ID
   readonly model: Model.Ref
+  /** The provider serving the request, when the model overrides its own. Hooks scoped to a provider follow it. */
+  readonly servedBy?: Provider.ID
   /**
    * The instructions part keeps each source's text in `metadata.experimental.instructions` as `{ key, text }`. It is
    * not updated when a hook edits `text`. Experimental.
@@ -86,6 +89,8 @@ export interface SessionModelRequest {
   readonly sessionID: Session.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
+  /** The provider serving the request, when the model overrides its own. Hooks scoped to a provider follow it. */
+  readonly servedBy?: Provider.ID
   readonly kind: SessionRequestKind
   baseURL?: string
   headers: Record<string, string>
@@ -95,6 +100,8 @@ export interface SessionHttpRequest {
   readonly sessionID: Session.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
+  /** The provider serving the request, when the model overrides its own. Hooks scoped to a provider follow it. */
+  readonly servedBy?: Provider.ID
   readonly kind: SessionRequestKind
   request: Request
   response?: Response
@@ -104,6 +111,8 @@ export interface SessionHttpResponse {
   readonly sessionID: Session.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
+  /** The provider serving the request, when the model overrides its own. Hooks scoped to a provider follow it. */
+  readonly servedBy?: Provider.ID
   readonly kind: SessionRequestKind
   readonly request: Request
   response: Response
@@ -117,6 +126,8 @@ export interface SessionWebSocketHandshake {
   readonly sessionID: Session.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
+  /** The provider serving the request, when the model overrides its own. Hooks scoped to a provider follow it. */
+  readonly servedBy?: Provider.ID
   readonly kind: SessionRequestKind
   url: string
   headers: Record<string, string>
@@ -131,6 +142,8 @@ export interface SessionWebSocketSend {
   readonly sessionID: Session.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
+  /** The provider serving the request, when the model overrides its own. Hooks scoped to a provider follow it. */
+  readonly servedBy?: Provider.ID
   readonly kind: SessionRequestKind
   frame: string
 }
@@ -143,6 +156,8 @@ export interface SessionWebSocketReceive {
   readonly sessionID: Session.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
+  /** The provider serving the request, when the model overrides its own. Hooks scoped to a provider follow it. */
+  readonly servedBy?: Provider.ID
   readonly kind: SessionRequestKind
   frame: string
 }
@@ -153,6 +168,8 @@ export interface SessionRetry {
   readonly sessionID: Session.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
+  /** The provider serving the request, when the model overrides its own. Hooks scoped to a provider follow it. */
+  readonly servedBy?: Provider.ID
   readonly error: SessionError.Error
   readonly attempt: number
   decision: SessionRetryDecision

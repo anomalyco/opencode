@@ -165,6 +165,21 @@ export const Promotion = Schema.Struct({
   until: Schema.String,
 }).annotate({ identifier: "Model.Promotion" })
 
+/**
+ * Set on a model that another provider serves, or that needs its own request settings. The model keeps its `providerID`
+ * and stays listed under it. A login, endpoint and headers belong together, so they only change together, through `id`.
+ * The model's own settings and headers still win over the serving provider's, including a `baseURL` or key.
+ */
+export interface ProviderOverride extends Schema.Schema.Type<typeof ProviderOverride> {}
+export const ProviderOverride = Schema.Struct({
+  /** The provider whose login, settings, headers and hooks serve this model. The model needs it to be available. */
+  id: Provider.ID.pipe(optional),
+  /** Replace the serving provider's settings of the same name. */
+  settings: Schema.Struct(
+    Struct.pick(Provider.Settings.schema.fields, ["timeout", "headerTimeout", "chunkTimeout", "transport"]),
+  ).pipe(optional),
+}).annotate({ identifier: "Model.ProviderOverride" })
+
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 export const Info = Schema.Struct({
   id: ID,
@@ -186,6 +201,7 @@ export const Info = Schema.Struct({
     promotion: Promotion.pipe(optional),
     /** The provider's default effort, when it names one of this model's variants. */
     defaultVariant: VariantID.pipe(optional),
+    providerOverride: ProviderOverride.pipe(optional),
   }).pipe(optional),
   time: Schema.Struct({
     released: Schema.Finite,

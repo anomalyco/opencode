@@ -839,7 +839,7 @@ export const Plugin = {
           // Providers need the parent ID for auth and routing. Keep it out of the stateless request headers.
           prepare: (request) =>
             context.request.provider(
-              { sessionID: parent.id, agent, model: selected.ref, kind: "generate" },
+              { sessionID: parent.id, agent, model: selected.ref, servedBy: selected.servedBy, kind: "generate" },
               parent.projectID,
               request,
             ),

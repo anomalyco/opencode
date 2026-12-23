@@ -175,8 +175,9 @@ const defaultMaxTokens = (
   // Stateless generation skips session hooks (#62096), so mirror the provider hooks in openai.ts and
   // claude-agent/session.ts: the ChatGPT backend rejects a requested output limit (and OpenAI counts one against rate
   // limits), and claude-agent leaves unconfigured models to its own default instead of pinning them to the 32k fallback.
-  if (model.ref.providerID === Provider.ID.openai) return undefined
-  if (model.ref.providerID === Provider.ID.claudeAgent && model.limit.output <= 0) return undefined
+  const providerID = model.servedBy ?? model.ref.providerID
+  if (providerID === Provider.ID.openai) return undefined
+  if (providerID === Provider.ID.claudeAgent && model.limit.output <= 0) return undefined
   const estimated =
     Token.estimate(input.prompt) +
     (input.system ? Token.estimate(input.system) : 0) +

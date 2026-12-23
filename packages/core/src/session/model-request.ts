@@ -124,7 +124,14 @@ export const replay = (input: History) => {
     metadataKey,
     // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
     messages: input.messages.flatMap((message) =>
-      toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
+      toLLMMessages(
+        [message],
+        input.model.ref,
+        metadataKey,
+        input.attachmentPaths,
+        input.model.credentialID,
+        input.model.servedBy,
+      ).map(
         (item): SessionHookMessage.RequestMessage =>
           message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata },
       ),
@@ -480,7 +487,7 @@ export const layer = Layer.effect(
     >(kind: SessionRequestKind, input: Input, shape: (draft: SessionRequest, tools: Definitions) => Effect.Effect<S>) {
       const session = input.session
       const model = input.model
-      const scope = { sessionID: session.id, agent: input.agent, model: model.ref, kind }
+      const scope = { sessionID: session.id, agent: input.agent, model: model.ref, servedBy: model.servedBy, kind }
       const tools = input.tools ?? {
         definitions: [],
         execute: () => new Tool.Error({ message: "Tools are not available for this request" }),
@@ -495,13 +502,18 @@ export const layer = Layer.effect(
         ),
       )
       // Hooks see messages in hook shape; with none to run, the history isn't converted at all.
-      const converted = yield* hooks.has("session", kind === "primary" ? "context" : kind, model.ref.providerID)
+      const converted = yield* hooks.has(
+        "session",
+        kind === "primary" ? "context" : kind,
+        model.servedBy ?? model.ref.providerID,
+      )
       // Hooks see the default output limit and may change or remove it. Titles keep the provider default, because their
       // reasoning is hard to budget.
       const shaped = yield* shape(
         {
           sessionID: session.id,
           model: model.ref,
+          servedBy: model.servedBy,
           system: input.system,
           messages: converted ? input.messages.map(SessionHookMessage.toHook) : input.messages,
           options:
@@ -652,9 +664,10 @@ export const layer = Layer.effect(
             : base.model,
         http: { ...base.http, headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers },
       }
+      const providerID = scope.servedBy ?? scope.model.providerID
       const hasHttpHooks =
-        (yield* hooks.has("session", "http.request", scope.model.providerID)) ||
-        (yield* hooks.has("session", "http.response", scope.model.providerID))
+        (yield* hooks.has("session", "http.request", providerID)) ||
+        (yield* hooks.has("session", "http.response", providerID))
       const http: StreamOptions["http"] = hasHttpHooks
         ? (req, handler) =>
             Effect.gen(function* () {

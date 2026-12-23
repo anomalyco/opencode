@@ -254,21 +254,32 @@ const layer = Layer.effect(
         if (current !== (yield* providers.snapshot())) continue
         const byProvider = new Map(
           Array.from(data.models, ([providerID, models]) => {
-            const provider = current.records.get(providerID)?.provider
+            const own = current.records.get(providerID)?.provider
             let byType: Map<Model.Type, { readonly package?: string; readonly baseURL?: string }> | undefined
             const typeDefault = (type: Model.Type) => {
               byType ??= new Map()
               const hit = byType.get(type)
               if (hit) return hit
-              const resolved = resolveTypeDefault(providerID, provider, models.values(), type)
+              const resolved = resolveTypeDefault(providerID, own, models.values(), type)
               byType.set(type, resolved)
               return resolved
             }
             return [
               providerID,
               new Map(
-                Array.from(models, ([id, model]) => {
-                  const defaults = model.package === undefined ? typeDefault(model.type ?? "chat") : undefined
+                Array.from(models).flatMap(([id, model]): Array<[ID, Info]> => {
+                  const servedBy = model.experimental?.providerOverride?.id ?? providerID
+                  // Only available providers have an entry. Without its serving provider, the model is unavailable too.
+                  const siblings = data.models.get(servedBy)
+                  if (!siblings) return []
+                  const provider = servedBy === providerID ? own : current.records.get(servedBy)?.provider
+                  const type = model.type ?? "chat"
+                  const defaults =
+                    model.package !== undefined
+                      ? undefined
+                      : servedBy === providerID
+                        ? typeDefault(type)
+                        : resolveTypeDefault(servedBy, provider, siblings.values(), type)
                   const effectivePackage = model.package ?? defaults?.package
                   const reusable = merged.get(model)
                   if (
@@ -277,7 +288,7 @@ const layer = Layer.effect(
                     reusable.package === effectivePackage &&
                     reusable.baseURL === defaults?.baseURL
                   )
-                    return [id, reusable.model]
+                    return [[id, reusable.model]]
                   const modelSettings =
                     defaults?.baseURL !== undefined && model.settings?.baseURL === undefined
                       ? { ...model.settings, baseURL: defaults.baseURL }
@@ -298,7 +309,7 @@ const layer = Layer.effect(
                     body: Provider.mergeOverlay(provider?.body, model.body),
                   } satisfies Info
                   merged.set(model, { provider, package: effectivePackage, baseURL: defaults?.baseURL, model: value })
-                  return [id, value]
+                  return [[id, value]]
                 }),
               ),
             ]

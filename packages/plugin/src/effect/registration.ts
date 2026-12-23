@@ -5,7 +5,7 @@ export interface Registration {
 }
 
 export interface ModelHookOptions {
-  /** Limits the hook to one provider. Unscoped hooks apply to every provider. */
+  /** Limits the hook to requests one provider serves. Unscoped hooks apply to every provider. */
   readonly providerID?: string
 }
 

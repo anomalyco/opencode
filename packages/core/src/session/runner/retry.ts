@@ -3,6 +3,7 @@ export * as SessionRunnerRetry from "./retry.js"
 import { AIError } from "@opencode/ai/effect"
 import { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
+import type { Provider } from "@opencode/schema/provider"
 import { SessionError } from "@opencode/schema/session-error"
 import { Clock, Duration, Effect } from "effect"
 import { Bus } from "../../bus.js"
@@ -17,6 +18,7 @@ interface Input {
   readonly error: SessionError.Error
   readonly agent: Agent.ID
   readonly model: Model.Ref
+  readonly servedBy?: Provider.ID
   readonly hook: (event: PluginHooks.Domains["session"]["retry"]) => Effect.Effect<void>
   readonly retry: boolean
 }
@@ -38,6 +40,7 @@ export const policy = (sessionID: SessionSchema.ID) =>
           sessionID,
           agent: input.agent,
           model: input.model,
+          servedBy: input.servedBy,
           error: input.error,
           attempt: next.attempt,
           decision: next.retry ? { retry: true, delay: next.delay } : { retry: false },

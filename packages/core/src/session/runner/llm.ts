@@ -418,6 +418,7 @@ const layer = Layer.effect(
                 error,
                 agent: loaded.agent.id,
                 model: loaded.model.ref,
+                servedBy: loaded.model.servedBy,
                 hook: prepared.retry,
                 retry: proposed,
               }),

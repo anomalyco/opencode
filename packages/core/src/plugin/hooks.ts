@@ -40,6 +40,7 @@ type Entry = { readonly callback: Function; readonly options?: ModelHookOptions 
 
 const eventProviderID = (event: unknown) => {
   if (typeof event !== "object" || event === null || !("model" in event)) return undefined
+  if ("servedBy" in event && typeof event.servedBy === "string") return event.servedBy
   const model = event.model
   if (typeof model !== "object" || model === null || !("providerID" in model)) return undefined
   return typeof model.providerID === "string" ? model.providerID : undefined

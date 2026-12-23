@@ -11,6 +11,7 @@ import {
 } from "@opencode/ai/effect"
 import type { Credential } from "@opencode/schema/credential"
 import type { Model } from "@opencode/schema/model"
+import type { Provider } from "@opencode/schema/provider"
 import { getFilename } from "@opencode/util/path"
 import { Option, Schema } from "effect"
 import { extension } from "mime-types"
@@ -258,6 +259,7 @@ const assistant = (
   model: Model.Ref,
   metadataKey: string,
   credentialID: Credential.ID | undefined,
+  servedBy: Provider.ID | undefined,
 ) => {
   const sameProvider = message.model.providerID === model.providerID
   const sameModel = sameProvider && message.model.id === model.id
@@ -325,8 +327,10 @@ const assistant = (
     if (item.executed !== true) return [call]
     // Hosted tools (e.g. google_search) run inside the provider, so their
     // native data is provider-format result data rather than model-scoped
-    // proof: it stays replayable across models of the same provider.
-    const result = toolResult(item, sameProvider ? nativeMetadata(metadataKey, toolNative) : undefined, hostedJson)
+    // proof: it stays replayable across models of the same provider. Models
+    // another provider serves may each have a different one behind them.
+    const replayResult = servedBy === undefined ? sameProvider : canReplay
+    const result = toolResult(item, replayResult ? nativeMetadata(metadataKey, toolNative) : undefined, hostedJson)
     return result ? [call, result] : [call]
   })
   const meaningful = content.filter((part) => {
@@ -368,6 +372,7 @@ function toLLMMessage(
   metadataKey: string,
   paths?: AttachmentPaths,
   credentialID?: Credential.ID,
+  servedBy?: Provider.ID,
 ): Message[] {
   switch (message.type) {
     case "agent-switched":
@@ -410,7 +415,7 @@ function toLLMMessage(
         }),
       ]
     case "assistant":
-      return assistant(message, model, metadataKey, credentialID)
+      return assistant(message, model, metadataKey, credentialID, servedBy)
     case "compaction": {
       if (message.status !== "completed") return []
       const lists = [
@@ -463,4 +468,6 @@ export const toLLMMessages = (
   paths?: AttachmentPaths,
   /** The stored credential serving the request; see {@link SessionHistory.sameCredential}. */
   credentialID?: Credential.ID,
-) => messages.flatMap((message) => toLLMMessage(message, model, metadataKey, paths, credentialID))
+  /** The provider serving the request, when it isn't the model's own. */
+  servedBy?: Provider.ID,
+) => messages.flatMap((message) => toLLMMessage(message, model, metadataKey, paths, credentialID, servedBy))

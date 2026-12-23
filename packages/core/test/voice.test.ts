@@ -674,3 +674,27 @@ it.effect("does not let a local OpenAI key shadow OpenCode Console realtime mode
     ])
   }),
 )
+
+it.effect("leaves out a voice model another provider serves", () =>
+  Effect.gen(function* () {
+    const [served, own] = onModels
+    if (!served || !own) throw new Error("Expected models")
+    const models = [{ ...served, experimental: { providerOverride: { id: Provider.ID.make("xai") } } }, own]
+    const listed = yield* Effect.flatMap(Voice.Service, (voice) => voice.models()).pipe(
+      Effect.provide(
+        Voice.layer.pipe(
+          Layer.provide([
+            modelsDev,
+            mockModels(models),
+            mockIntegration(() => [credential("active", "key")]),
+            Layer.succeed(
+              AIHttpClient,
+              HttpClient.make(() => Effect.die("unused")),
+            ),
+          ]),
+        ),
+      ),
+    )
+    expect(listed.models.map((item) => item.model)).toEqual(["gpt-live-1"])
+  }),
+)

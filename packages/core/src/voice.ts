@@ -89,7 +89,10 @@ export const layer = Layer.effect(
     // Console's hosted models.dev voices remain listed under `opencode/<id>` alongside OpenAI's.
     const offered = Effect.fnUntraced(function* () {
       const catalog = yield* modelsDev.get()
-      const realtime = yield* modelService.available(["realtime"])
+      // Voice connects with the login of the model's own provider, which must not reach another provider's endpoint.
+      const realtime = (yield* modelService.available(["realtime"])).filter(
+        (model) => (model.experimental?.providerOverride?.id ?? model.providerID) === model.providerID,
+      )
       const offeredModels = new Set<Model.Info>()
       const builtIns = yield* Effect.forEach(Realtime.engines, (engine) =>
         Effect.gen(function* () {
