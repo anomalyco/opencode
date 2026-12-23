@@ -2737,6 +2737,7 @@ declare module "opencode:plugin" {
       speed?: ModelSpeed
       promotion?: ModelPromotion
       defaultVariant?: string
+      providerOverride?: ModelProviderOverride
     }
     time: {
       released: number
@@ -2758,6 +2759,16 @@ declare module "opencode:plugin" {
   export type ModelPromotion = {
     factor: number
     until: string
+  }
+
+  export type ModelProviderOverride = {
+    id?: ProviderID
+    settings?: {
+      timeout?: number | false
+      headerTimeout?: number | false
+      chunkTimeout?: number | false
+      transport?: ProviderTransport
+    }
   }
 
   export type ModelRealtime = {
@@ -3129,6 +3140,8 @@ declare module "opencode:plugin" {
   }
 
   export type ProviderSettings = Record<string, unknown>
+
+  export type ProviderTransport = "http" | "websocket"
 
   export type ProviderUpdated = _Event1<"provider.updated", unknown>
 

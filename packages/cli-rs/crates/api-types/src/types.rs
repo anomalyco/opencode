@@ -5880,6 +5880,26 @@ pub struct ModelPromotion {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ModelProviderOverrideSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<ProviderSettingsTimeout>,
+    #[serde(rename = "headerTimeout", default, skip_serializing_if = "Option::is_none")]
+    pub header_timeout: Option<ProviderSettingsTimeout>,
+    #[serde(rename = "chunkTimeout", default, skip_serializing_if = "Option::is_none")]
+    pub chunk_timeout: Option<ProviderSettingsTimeout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<ProviderTransport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ModelProviderOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<ProviderID>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<ModelProviderOverrideSettings>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ModelInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<ModelSpeed>,
@@ -5887,6 +5907,8 @@ pub struct ModelInfoExperimental {
     pub promotion: Option<ModelPromotion>,
     #[serde(rename = "defaultVariant", default, skip_serializing_if = "Option::is_none")]
     pub default_variant: Option<String>,
+    #[serde(rename = "providerOverride", default, skip_serializing_if = "Option::is_none")]
+    pub provider_override: Option<ModelProviderOverride>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

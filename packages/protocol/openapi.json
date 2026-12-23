@@ -26786,6 +26786,9 @@
               },
               "defaultVariant": {
                 "type": "string"
+              },
+              "providerOverride": {
+                "$ref": "#/components/schemas/Model.ProviderOverride"
               }
             },
             "additionalProperties": false
@@ -26870,6 +26873,57 @@
           }
         },
         "required": ["factor", "until"],
+        "additionalProperties": false
+      },
+      "Model.ProviderOverride": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Provider.ID"
+          },
+          "settings": {
+            "type": "object",
+            "properties": {
+              "timeout": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean",
+                    "enum": [false]
+                  }
+                ]
+              },
+              "headerTimeout": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean",
+                    "enum": [false]
+                  }
+                ]
+              },
+              "chunkTimeout": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean",
+                    "enum": [false]
+                  }
+                ]
+              },
+              "transport": {
+                "$ref": "#/components/schemas/Provider.Transport"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
         "additionalProperties": false
       },
       "Model.Realtime": {

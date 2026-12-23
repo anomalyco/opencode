@@ -553,6 +553,16 @@ export type ModelRef = { id: string; providerID: ProviderID; variant?: string }
 
 export type ProviderCache = { ttl?: ProviderCacheTTL; warming?: ProviderCacheWarming }
 
+export type ModelProviderOverride = {
+  id?: ProviderID
+  settings?: {
+    timeout?: number | false
+    headerTimeout?: number | false
+    chunkTimeout?: number | false
+    transport?: ProviderTransport
+  }
+}
+
 export type ModelVariantSettings = { compaction?: ProviderCompaction; encoding?: ProviderEncoding } & {
   [x: string]: any
 }
@@ -2878,7 +2888,12 @@ export type ModelInfo = {
   body?: { [x: string]: any }
   capabilities: ModelCapabilities
   variants: Array<ModelVariant>
-  experimental?: { speed?: ModelSpeed; promotion?: ModelPromotion; defaultVariant?: string }
+  experimental?: {
+    speed?: ModelSpeed
+    promotion?: ModelPromotion
+    defaultVariant?: string
+    providerOverride?: ModelProviderOverride
+  }
   time: { released: number }
   cost: Array<ModelCost>
   status: "alpha" | "beta" | "deprecated" | "active"
