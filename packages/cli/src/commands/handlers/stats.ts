@@ -281,12 +281,62 @@ function tableHeader(label: string, second: string, third: string, fourth: strin
   return tableRow(label, second, third, fourth)
 }
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+
 function tableRow(label: string, second: string, third: string, fourth: string) {
-  return `${truncate(label, 34).padEnd(34)}${second.padStart(10)}${third.padStart(12)}${fourth.padStart(12)}`
+  return `${padEndWidth(truncate(label, 34), 34)}${second.padStart(10)}${third.padStart(12)}${fourth.padStart(12)}`
+}
+
+function padEndWidth(value: string, width: number) {
+  const padding = width - displayWidth(value)
+  return padding > 0 ? value + " ".repeat(padding) : value
 }
 
 function truncate(value: string, width: number) {
-  return value.length <= width ? value : value.slice(0, width - 1) + "…"
+  if (width <= 0) return ""
+  if (displayWidth(value) <= width) return value
+  if (width === 1) return "…"
+  let result = ""
+  let used = 0
+  for (const part of graphemes.segment(value)) {
+    const next = displayWidth(part.segment)
+    if (used + next > width - 1) break
+    result += part.segment
+    used += next
+  }
+  return result + "…"
+}
+
+function displayWidth(value: string) {
+  if (typeof Bun !== "undefined") return Bun.stringWidth(value)
+  let total = 0
+  for (const part of graphemes.segment(value)) {
+    const codePoint = part.segment.codePointAt(0)
+    if (codePoint === undefined) continue
+    if (/^\p{Mark}+$/u.test(part.segment) || /[\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFE00-\uFE0F]/u.test(part.segment)) {
+      if (!part.segment.includes("\u200D")) continue
+    }
+    total += isWideSegment(part.segment, codePoint) ? 2 : 1
+  }
+  return total
+}
+
+function isWideSegment(segment: string, codePoint: number) {
+  if (/\p{Emoji_Presentation}|\uFE0F|\u200D/u.test(segment)) return true
+  return (
+    codePoint >= 0x1100 &&
+    (codePoint <= 0x115f ||
+      codePoint === 0x2329 ||
+      codePoint === 0x232a ||
+      (codePoint >= 0x2e80 && codePoint <= 0xa4cf && codePoint !== 0x303f) ||
+      (codePoint >= 0xac00 && codePoint <= 0xd7a3) ||
+      (codePoint >= 0xf900 && codePoint <= 0xfaff) ||
+      (codePoint >= 0xfe10 && codePoint <= 0xfe19) ||
+      (codePoint >= 0xfe30 && codePoint <= 0xfe6f) ||
+      (codePoint >= 0xff00 && codePoint <= 0xff60) ||
+      (codePoint >= 0xffe0 && codePoint <= 0xffe6) ||
+      (codePoint >= 0x20000 && codePoint <= 0x3fffd))
+  )
 }
 
 function formatNumber(value: number) {
