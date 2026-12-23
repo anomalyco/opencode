@@ -126,8 +126,8 @@ export const layer = Layer.sync(Service, () => {
       const currentRoute = routeCounts.get(key)
       const currentSession = sessions.get(sessionID)?.get(key)?.counts
       const shareAcrossRoute = parsed.max !== undefined && !SCOPED_CAP_PATTERN.test(message)
-      let nextRoute: Partial<Record<MediaKind, Window>> | undefined = currentRoute
-      let nextSession: Partial<Record<MediaKind, Window>> | undefined = currentSession
+      let nextRoute: Partial<Record<MediaKind, Window>> | undefined
+      let nextSession: Partial<Record<MediaKind, Window>> | undefined
       let willShrink = false
 
       for (const kind of parsed.kinds) {
@@ -148,9 +148,8 @@ export const layer = Layer.sync(Service, () => {
       }
 
       if (!willShrink) return false
-      if (nextRoute !== currentRoute && nextRoute !== undefined) routeCounts.set(key, nextRoute)
-      if (nextSession !== currentSession && nextSession !== undefined)
-        setSession(sessionID, key, { counts: nextSession })
+      if (nextRoute !== undefined) routeCounts.set(key, nextRoute)
+      if (nextSession !== undefined) setSession(sessionID, key, { counts: nextSession })
       return true
     },
     recordPayloadFailure: (sessionID, resolved, sentBytes) => {
