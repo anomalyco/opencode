@@ -560,7 +560,7 @@ fn append_change_summary(out: &mut String, kind: Kind, (add, del): (u64, u64)) {
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32, bottom: f32, change: (Kind, (u64, u64)), has_actions: bool) -> El {
+fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32, bottom: f32, change: (Kind, (u64, u64)), action_slots: usize) -> El {
     let (name, words) = path_name_and_label(p, shown);
     let mut label = shown.to_owned();
     append_change_summary(&mut label, change.0, change.1);
@@ -579,11 +579,11 @@ fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32
         .child(icon(rune_theme_opencode::file_icons::file(name), 16.0).key("icon").color(p.text))
         .child(words)
         .children(change);
-    // Keep the menu and disclosure separate tab stops. Reserve the button's 24 pt and
-    // a 6 pt gap beside the grabber without changing the height of a sticky header.
+    // Keep the action buttons and disclosure separate tab stops. Reserve each 24 pt button and
+    // its 6 pt gap beside the grabber without changing the height of a sticky header.
     let marks = row()
         .key("marks")
-        .pl(if has_actions { 30.0 } else { 0.0 })
+        .pl(30.0 * action_slots as f32)
         .h_full()
         .center_y()
         .child(icon(&rune_theme_opencode::icons::CHEVRON_GRABBER_VERTICAL, 16.0).key("grabber").mr(-4.0).color(p.text));
@@ -615,11 +615,13 @@ fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn wrap_file_item(p: &Pal, shown: &str, sticky_key: &str, sticky: f32, show_body: bool, closing: bool, shape: RowShape, trigger: El, actions: Option<El>, views: Option<El>, errors: Option<El>, fold: rune::Spring) -> (El, Option<El>) {
+fn wrap_file_item(p: &Pal, shown: &str, sticky_key: &str, sticky: f32, show_body: bool, closing: bool, shape: RowShape, trigger: El, view: Option<El>, actions: Option<El>, views: Option<El>, errors: Option<El>, fold: rune::Spring) -> (El, Option<El>) {
     // Only attach `sticky_top` (and track it for `sticky_fade`) while open or closing; a
     // closed row stays short so `PoseOnly` scrolling is never blocked by a collapsed file card.
+    let view_right = if actions.is_some() { 61.0 } else { 31.0 };
     let mut header = row().key("head").w_full().fill(p.bg_base)
         .child(trigger)
+        .children(view.map(|button| button.pin(None, Some(4.0), Some(view_right), None)))
         .children(actions.map(|button| button.pin(None, Some(4.0), Some(31.0), None)));
     let mut head_anchor = None;
     if show_body {
