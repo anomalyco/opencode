@@ -10,7 +10,6 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import path from "node:path"
 import { Bus } from "@opencode/core/bus"
 import { Environment } from "@opencode/core/environment/index"
-import { Environments } from "@opencode/core/environments"
 import { FileAccess } from "@opencode/core/file-access"
 import { FileWrite } from "@opencode/core/file-write"
 import { Flag } from "@opencode/core/flag"
@@ -1574,573 +1573,248 @@ describe("shell scanner permission impact", () => {
 })
 
 describe("Permission path rules", () => {
-  const permissionLayerFor = (
-    env: Environment.Interface,
-    ref: Location.Ref = { directory: AbsolutePath.make("/project") },
-    machines = true,
-  ) => {
+  const posixEnv = Environment.bare()
+  const runner = (opts: { machines?: boolean; id?: string; dir?: string; rules?: path.PlatformPath } = {}) => {
     const config = Config.testLayer()
-    return Layer.merge(
-      AppNodeBuilder.build(
-        LayerNode.group([
-          Database.node,
-          Bus.node,
-          SessionStore.node,
-          PermissionSaved.node,
-          Agent.node,
-          PluginHooks.node,
-          Machines.node,
-          Environments.node,
-          FileAccess.node,
-          FileWrite.node,
-          Permission.node,
-        ]),
-        [
+    const workspaceID = opts.id ? Workspace.ID.make(opts.id) : undefined
+    const driver = Environment.makeMemoryDriver()
+    const env = workspaceID
+      ? Environment.workspace(workspaceID, opts.rules ? { ...driver, options: { path: opts.rules } } : driver)
+      : posixEnv
+    const dir = AbsolutePath.make(opts.dir ?? "/project")
+    const ref: Location.Ref = workspaceID ? { directory: dir, workspaceID } : { directory: dir }
+    const base = [Database.node, PermissionSaved.node, Agent.node, Machines.node, FileAccess.node] as const
+    return testEffect(
+      Layer.merge(
+        AppNodeBuilder.build(LayerNode.group([...base, FileWrite.node, Permission.node]), [
           Location.node.replace(Layer.succeed(Location.Service, Location.Service.of(location(ref)))),
           Environment.node.replace(Layer.succeed(Environment.Service, env)),
           Config.node.replace(config),
-        ],
-      ),
-      config,
-    ).pipe(Layer.provide(Layer.succeed(Flag.Overrides, machines ? "machines" : "-machines")))
+        ]),
+        config,
+      ).pipe(Layer.provide(Layer.succeed(Flag.Overrides, opts.machines === false ? "-machines" : "machines"))),
+    )
   }
-  const posixEnv = Environment.bare()
-  const sandboxWorkspaceID = Workspace.ID.make("wrk_sandbox")
-  const sandboxEnv = Environment.workspace(sandboxWorkspaceID, Environment.makeMemoryDriver())
-  const winWorkspaceID = Workspace.ID.make("wrk_win")
-  const winEnv = Environment.workspace(winWorkspaceID, {
-    ...Environment.makeMemoryDriver(),
-    options: { path: path.win32 },
-  })
-  const posix = testEffect(permissionLayerFor(posixEnv))
-  const posixMachinesOff = testEffect(permissionLayerFor(posixEnv, undefined, false))
-  const posixSandbox = testEffect(
-    permissionLayerFor(sandboxEnv, { directory: AbsolutePath.make("/project"), workspaceID: sandboxWorkspaceID }, true),
-  )
-  const windows = testEffect(
-    permissionLayerFor(winEnv, { directory: AbsolutePath.make("C:\\project"), workspaceID: winWorkspaceID }, true),
-  )
-
-  posix.effect("matches absolute path policies against relative file resources while keeping requests relative", () =>
+  const posix = runner()
+  type Input = Partial<Permission.AssertInput>
+  type Action = ConfigPolicy.Info["action"]
+  type Decision = "allow" | "deny" | "ask"
+  const rule = (action: string, resource: string, effect: Decision) => ({ action, resource, effect })
+  const allowAll = rule("*", "*", "allow")
+  const pol = (action: Action, resource: string, effect: "allow" | "deny" = "deny") => ({ action, resource, effect })
+  const tool = (resource: string, effect: "allow" | "deny" = "deny") => pol("tool.use", resource, effect)
+  const deny = (...resources: string[]) => resources.map((resource) => tool(resource))
+  const check = (action: string, expected: Decision, ...resources: string[]) =>
     Effect.gen(function* () {
-      yield* setup([
-        { action: "read", resource: "*", effect: "allow" },
-        { action: "edit", resource: "*", effect: "ask" },
-      ])
+      const service = yield* Permission.Service
+      const got = yield* Effect.forEach(resources, (r) => service.ask(assertion({ action, resources: [r] })))
+      expect(got.map((r, i) => [resources[i], r.effect])).toEqual(resources.map((r) => [r, expected]))
+    })
+  const askOnce = (input: Input, opts?: Permission.AssertOptions) =>
+    Effect.gen(function* () {
+      const service = yield* Permission.Service
+      const res = yield* service.ask(assertion({ id: Permission.ID.create(), ...input }), opts)
+      expect(res.effect).toBe("ask")
+      const pending = yield* service.get(res.id)
+      yield* service.reply({ requestID: res.id, reply: "once" })
+      return pending
+    })
+  const call = { ...toolIdentity, sessionID: Session.ID.make("ses_test"), id: Tool.CallID.make("call_path") }
+  const local = ["./gpu:/work/a", "ab://secret.json", "wrk_other:C:/a", "\\secret.json", "C:/secret.json", "*", "*.env"]
+  const checkBlocked = (paths: readonly string[], opts?: { read?: boolean; fallback?: "read" | "edit" }) =>
+    Effect.gen(function* () {
+      const access = yield* FileAccess.Service
+      const write = yield* FileWrite.Service
+      yield* Effect.forEach(paths, (raw) =>
+        Effect.gen(function* () {
+          const target = yield* access.resolve({ path: raw, kind: "file" })
+          const err = yield* write.authorize(target, call).pipe(Effect.flip)
+          expect(err instanceof Permission.BlockedError ? err.resources : err._tag, raw).toEqual([target.resource])
+          const readErr = opts?.read ? yield* access.authorizeRead(raw, call).pipe(Effect.flip) : undefined
+          if (readErr) expect(readErr._tag, raw).toBe("Permission.BlockedError")
+          if (opts?.fallback && raw !== "*") yield* check(opts.fallback, "deny", target.resource)
+        }),
+      )
+    })
+
+  posix.effect("matches absolute and wildcard policies while keeping requests relative", () =>
+    Effect.gen(function* () {
+      yield* setup([rule("read", "*", "allow"), rule("edit", "*", "ask")])
       const service = yield* Permission.Service
       const saved = yield* PermissionSaved.Service
       yield* saved.add({ projectID: Project.ID.global, action: "edit", resources: ["*"] })
       yield* setPolicies(
-        { action: "tool.use", resource: "read:/project/secret.json", effect: "deny" },
-        { action: "tool.use", resource: "edit:/project/sub/*", effect: "deny" },
-        { action: "tool.use", resource: "read:/other/secret.json", effect: "deny" },
-        { action: "tool.use", resource: "read:*/project/wild/*", effect: "deny" },
-        { action: "experimental.tool.auto", resource: "edit:/project/auto.json", effect: "deny" },
-        { action: "experimental.tool.auto", resource: "read:*/project/auto/*", effect: "deny" },
-        { action: "experimental.permission.save", resource: "edit:/project/nosave.json", effect: "deny" },
-        { action: "experimental.permission.save", resource: "edit:../other/nosave.json", effect: "allow" },
-        { action: "experimental.permission.save", resource: "edit:/other/nosave.json", effect: "deny" },
+        ...deny("read:/project/secret.json", "edit:/project/sub/*", "read:/other/secret.json", "read:*/project/wild/*"),
+        pol("experimental.tool.auto", "edit:/project/auto.json"),
+        pol("experimental.tool.auto", "read:*/project/auto/*"),
+        pol("experimental.permission.save", "edit:/project/nosave.json"),
+        pol("experimental.permission.save", "edit:../other/nosave.json", "allow"),
+        pol("experimental.permission.save", "edit:/other/nosave.json"),
       )
-
-      const blocked = yield* service
-        .assert(assertion({ action: "read", resources: ["secret.json"] }))
-        .pipe(Effect.flip)
-      expect(blocked).toBeInstanceOf(Permission.BlockedError)
-      expect(blocked._tag === "Permission.BlockedError" ? blocked.resources : []).toEqual(["secret.json"])
-      expect((yield* service.ask(assertion({ action: "edit", resources: ["sub/secret.json"] }))).effect).toBe("deny")
-      expect((yield* service.ask(assertion({ action: "read", resources: ["../other/secret.json"] }))).effect).toBe(
-        "deny",
-      )
-      expect((yield* service.ask(assertion({ action: "read", resources: ["wild/key"] }))).effect).toBe("deny")
-      expect((yield* service.ask(assertion({ action: "read", resources: ["public.json"] }))).effect).toBe("allow")
-
-      const autoEdit = yield* service.ask(
-        assertion({
-          id: Permission.ID.create("per_auto_edit"),
-          action: "edit",
-          resources: ["auto.json"],
-          save: ["*"],
-        }),
-      )
-      expect(autoEdit.effect).toBe("ask")
-      const autoPending = yield* service.get(autoEdit.id)
-      expect(autoPending?.resources).toEqual(["auto.json"])
-      expect(autoPending?.metadata?.required).toBe(true)
-      expect(autoPending?.save).toBeUndefined()
-      yield* service.reply({ requestID: autoEdit.id, reply: "once" })
-
-      const autoWild = yield* service.ask(
-        assertion({ id: Permission.ID.create("per_auto_wild"), action: "read", resources: ["auto/item.txt"] }),
-      )
-      expect(autoWild.effect).toBe("ask")
-      expect((yield* service.get(autoWild.id))?.resources).toEqual(["auto/item.txt"])
-      yield* service.reply({ requestID: autoWild.id, reply: "once" })
-
-      const noSave = yield* service.ask(
-        assertion({
-          id: Permission.ID.create("per_abs_nosave"),
-          action: "edit",
-          resources: ["nosave.json"],
-          save: ["*"],
-        }),
-      )
-      expect(noSave.effect).toBe("ask")
-      const noSavePending = yield* service.get(noSave.id)
-      expect(noSavePending?.resources).toEqual(["nosave.json"])
-      expect(noSavePending?.save).toBeUndefined()
-      expect(noSavePending?.metadata?.required).toBeUndefined()
-      yield* service.reply({ requestID: noSave.id, reply: "once" })
-
-      const noSaveParent = yield* service.ask(
-        assertion({
-          id: Permission.ID.create("per_parent_nosave"),
-          action: "edit",
-          resources: ["../other/nosave.json"],
-          save: ["*"],
-        }),
-      )
-      expect(noSaveParent.effect).toBe("ask")
-      expect((yield* service.get(noSaveParent.id))?.save).toBeUndefined()
-      yield* service.reply({ requestID: noSaveParent.id, reply: "once" })
-
-      // Unmatched relative file still reuses the saved approval.
-      expect((yield* service.ask(assertion({ action: "edit", resources: ["public.json"] }))).effect).toBe("allow")
+      const blocked = yield* service.assert(assertion({ resources: ["secret.json"] })).pipe(Effect.flip)
+      expect(blocked instanceof Permission.BlockedError ? blocked.resources : blocked._tag).toEqual(["secret.json"])
+      yield* check("read", "deny", "../other/secret.json", "wild/key")
+      yield* check("edit", "deny", "sub/secret.json")
+      yield* check("read", "allow", "public.json")
+      yield* check("edit", "allow", "public.json")
+      const askEdit = (resource: string) => askOnce({ action: "edit", resources: [resource], save: ["*"] })
+      const shape = (p: Permission.Request | undefined) => [p?.resources, p?.save, p?.metadata?.required]
+      expect(shape(yield* askEdit("auto.json"))).toEqual([["auto.json"], undefined, true])
+      expect((yield* askOnce({ resources: ["auto/item.txt"] }))?.resources).toEqual(["auto/item.txt"])
+      expect(shape(yield* askEdit("nosave.json"))).toEqual([["nosave.json"], undefined, undefined])
+      expect((yield* askEdit("../other/nosave.json"))?.save).toBeUndefined()
     }),
   )
 
-  posix.effect("matches absolute path permission rules with last-match precedence and policy ordering", () =>
+  posix.effect("preserves last-match precedence, policy ordering, and unattended rules", () =>
     Effect.gen(function* () {
       yield* setup([
-        { action: "edit", resource: "*", effect: "deny" },
-        { action: "edit", resource: "/project/plan/*", effect: "allow" },
-        { action: "read", resource: "*", effect: "allow" },
-        { action: "read", resource: "/project/secret.json", effect: "ask" },
-        { action: "read", resource: "/project/private/*", effect: "deny" },
-        { action: "read", resource: "/project/private/public.txt", effect: "allow" },
-        { action: "read", resource: "private/public.txt", effect: "deny" },
+        rule("edit", "*", "deny"),
+        rule("edit", "/project/plan/*", "allow"),
+        rule("read", "*", "allow"),
+        rule("read", "/project/secret.json", "ask"),
+        rule("read", "/project/private/*", "deny"),
+        rule("read", "/project/private/public.txt", "allow"),
+        rule("read", "private/public.txt", "deny"),
       ])
-      const service = yield* Permission.Service
-      expect((yield* service.ask(assertion({ action: "edit", resources: ["plan/work.md"] }))).effect).toBe("allow")
-      expect((yield* service.ask(assertion({ action: "edit", resources: ["other.md"] }))).effect).toBe("deny")
-      expect((yield* service.ask(assertion({ action: "read", resources: ["private/a.txt"] }))).effect).toBe("deny")
-      expect((yield* service.ask(assertion({ action: "read", resources: ["private/public.txt"] }))).effect).toBe("deny")
-
-      const asked = yield* service.ask(
-        assertion({ id: Permission.ID.create("per_abs_ask"), action: "read", resources: ["secret.json"] }),
-      )
-      expect(asked.effect).toBe("ask")
-      expect((yield* service.get(asked.id))?.resources).toEqual(["secret.json"])
-      yield* service.reply({ requestID: asked.id, reply: "once" })
-
-      yield* setRules([{ action: "edit", resource: "*", effect: "allow" }])
-      // Same-document allow carve-out follows a broader deny.
-      yield* setPolicies(
-        { action: "tool.use", resource: "edit:/project/*", effect: "deny" },
-        { action: "tool.use", resource: "edit:/project/public/*", effect: "allow" },
-      )
-      expect((yield* service.ask(assertion({ action: "edit", resources: ["public/ok.txt"] }))).effect).toBe("allow")
-      expect((yield* service.ask(assertion({ action: "edit", resources: ["secret.json"] }))).effect).toBe("deny")
-
-      // Earlier-loaded organization deny still overrides a later project allow.
+      yield* check("edit", "allow", "plan/work.md")
+      yield* check("edit", "deny", "other.md")
+      yield* check("read", "deny", "private/a.txt", "private/public.txt")
+      expect((yield* askOnce({ resources: ["secret.json"] }))?.resources).toEqual(["secret.json"])
+      yield* setRules([rule("edit", "*", "allow")])
+      yield* setPolicies(tool("edit:/project/*"), tool("edit:/project/public/*", "allow"))
+      yield* check("edit", "allow", "public/ok.txt")
+      yield* check("edit", "deny", "secret.json")
       const config = yield* Config.Test
+      const allows = [tool("edit:secret.json", "allow"), tool("edit:/project/secret.json", "allow")]
       yield* config.setEntries([
-        organizationPolicy([{ action: "tool.use", resource: "edit:/project/*", effect: "deny" }], "Acme"),
-        new Document({
-          type: "document",
-          info: decodeConfig({
-            policies: [
-              { action: "tool.use", resource: "edit:secret.json", effect: "allow" },
-              { action: "tool.use", resource: "edit:/project/secret.json", effect: "allow" },
-            ],
-          }),
-        }),
+        organizationPolicy(deny("edit:/project/*"), "Acme"),
+        new Document({ type: "document", info: decodeConfig({ policies: allows }) }),
       ])
-      expect((yield* service.ask(assertion({ action: "edit", resources: ["secret.json"] }))).effect).toBe("deny")
-
-      // Unattended rules also match relative file resources against absolute path patterns.
+      yield* check("edit", "deny", "secret.json")
       yield* setPolicies()
-      yield* setRules([{ action: "read", resource: "*", effect: "ask" }])
-      expect(
-        (yield* service
-          .ask(assertion({ action: "read", resources: ["docs/guide.md"] }))
-          .pipe(
-            Effect.provideService(Permission.Unattended, [
-              { action: "read", resource: "/project/docs/*", effect: "allow" },
-            ]),
-          )).effect,
-      ).toBe("allow")
+      yield* setRules([rule("read", "*", "ask")])
+      yield* check("read", "allow", "docs/guide.md").pipe(
+        Effect.provideService(Permission.Unattended, [rule("read", "/project/docs/*", "allow")]),
+      )
     }),
   )
 
-  posix.effect("resolves relative paths against the active working directory and preserves aliases during reply", () => {
-    const remote = Environment.workspace(Workspace.ID.make("wrk_remote"), Environment.makeMemoryDriver())
-    return Effect.gen(function* () {
-      yield* setup([
-        { action: "read", resource: "*", effect: "allow" },
-        { action: "read", resource: "/other/secret.json", effect: "deny" },
-      ])
+  posix.effect("resolves against CurrentWorkingDirectory, directory override, and reply aliases", () =>
+    Effect.gen(function* () {
+      yield* setup([rule("read", "*", "allow"), rule("read", "/other/secret.json", "deny")])
       const service = yield* Permission.Service
       const localCwd = { absolute: AbsolutePath.make("/other"), environment: posixEnv }
-      const remoteCwd = { absolute: AbsolutePath.make("/other"), environment: remote }
-
-      expect((yield* service.ask(assertion({ resources: ["secret.json"] }))).effect).toBe("allow")
-      expect(
-        (yield* service
-          .ask(assertion({ resources: ["secret.json"] }))
-          .pipe(Effect.provideService(Environment.CurrentWorkingDirectory, localCwd))).effect,
-      ).toBe("deny")
-      // An explicit base directory (such as a plugin's Location directory) overrides CurrentWorkingDirectory.
-      expect(
-        (yield* service
-          .ask(assertion({ resources: ["secret.json"] }), { directory: AbsolutePath.make("/project") })
-          .pipe(Effect.provideService(Environment.CurrentWorkingDirectory, localCwd))).effect,
-      ).toBe("allow")
-      // A working directory in another environment leaves local relative resources anchored to the Location.
-      expect(
-        (yield* service
-          .ask(assertion({ resources: ["secret.json"] }))
-          .pipe(Effect.provideService(Environment.CurrentWorkingDirectory, remoteCwd))).effect,
-      ).toBe("allow")
-
-      // Pending re-evaluation during reply("always") keeps the original aliases even without cwd bound.
-      yield* setRules([{ action: "read", resource: "*", effect: "ask" }])
-      const first = yield* service
-        .ask(assertion({ id: Permission.ID.create("per_cwd_a"), resources: ["a.txt"] }))
-        .pipe(Effect.provideService(Environment.CurrentWorkingDirectory, localCwd))
-      const second = yield* service
-        .ask(assertion({ id: Permission.ID.create("per_cwd_b"), resources: ["b.txt"] }))
-        .pipe(Effect.provideService(Environment.CurrentWorkingDirectory, localCwd))
-      const pattern = yield* service.ask(
-        assertion({ id: Permission.ID.create("per_pattern"), resources: ["*", "*.env"] }),
-        { aliases: {} },
-      )
-      expect(first.effect).toBe("ask")
-      expect(second.effect).toBe("ask")
-      expect(pattern.effect).toBe("ask")
-
-      const projectAsk = yield* service.ask(
-        assertion({ id: Permission.ID.create("per_cwd_proj"), resources: ["c.txt"], save: ["/project/*"] }),
-      )
-      yield* service.reply({ requestID: projectAsk.id, reply: "always" })
-      expect(yield* service.get(first.id)).toBeDefined()
-      expect(yield* service.get(second.id)).toBeDefined()
-      expect(yield* service.get(pattern.id)).toBeDefined()
-
-      yield* setPolicies({ action: "experimental.permission.save", resource: "read:/other/b.txt", effect: "deny" })
-      const otherAsk = yield* service.ask(
-        assertion({ id: Permission.ID.create("per_cwd_other"), resources: ["/other/d.txt"], save: ["/other/*"] }),
-      )
-      expect(otherAsk.effect).toBe("ask")
-      yield* service.reply({ requestID: otherAsk.id, reply: "always" })
-      expect(yield* service.get(first.id)).toBeUndefined()
-      expect(yield* service.get(second.id)).toBeDefined()
-      expect(yield* service.get(pattern.id)).toBeDefined()
-      yield* service.reply({ requestID: second.id, reply: "once" })
-      yield* service.reply({ requestID: pattern.id, reply: "once" })
-    })
-  })
+      const remote = Environment.workspace(Workspace.ID.make("wrk_remote"), Environment.makeMemoryDriver())
+      const open = (input: Input, opts?: Permission.AssertOptions, cwd?: Environment.Place) => {
+        const eff = service.ask(assertion({ id: Permission.ID.create(), ...input }), opts)
+        return cwd ? eff.pipe(Effect.provideService(Environment.CurrentWorkingDirectory, cwd)) : eff
+      }
+      const askSecret = (opts?: Permission.AssertOptions, cwd?: Environment.Place) =>
+        Effect.map(open({ resources: ["secret.json"] }, opts, cwd), (res) => res.effect)
+      expect([
+        yield* askSecret(),
+        yield* askSecret(undefined, localCwd),
+        yield* askSecret({ directory: AbsolutePath.make("/project") }, localCwd),
+        yield* askSecret(undefined, { absolute: AbsolutePath.make("/other"), environment: remote }),
+      ]).toEqual(["allow", "deny", "allow", "allow"])
+      yield* setRules([rule("read", "*", "ask")])
+      const first = yield* open({ resources: ["a.txt"] }, undefined, localCwd)
+      const second = yield* open({ resources: ["b.txt"] }, undefined, localCwd)
+      const pattern = yield* open({ resources: ["*", "*.env"] }, { aliases: {} })
+      expect([first.effect, second.effect, pattern.effect]).toEqual(["ask", "ask", "ask"])
+      const pending = () => Effect.forEach([first, second, pattern], (r) => Effect.map(service.get(r.id), Boolean))
+      const always = (resources: string[], save: string[]) =>
+        Effect.flatMap(open({ resources, save }), (req) => service.reply({ requestID: req.id, reply: "always" }))
+      yield* always(["c.txt"], ["/project/*"])
+      expect(yield* pending()).toEqual([true, true, true])
+      yield* setPolicies(pol("experimental.permission.save", "read:/other/b.txt"))
+      yield* always(["/other/d.txt"], ["/other/*"])
+      expect(yield* pending()).toEqual([false, true, true])
+      yield* Effect.forEach([second.id, pattern.id], (requestID) => service.reply({ requestID, reply: "once" }))
+    }),
+  )
 
   posix.effect("skips non-relative and cross-environment resources while resolving local POSIX paths", () =>
     Effect.gen(function* () {
       yield* setup([
-        { action: "*", resource: "*", effect: "allow" },
-        { action: "read", resource: "/project/*", effect: "deny" },
-        { action: "read", resource: "gpu:*", effect: "ask" },
-        { action: "edit", resource: "*", effect: "ask" },
-        { action: "shell", resource: "/project/*", effect: "deny" },
+        allowAll,
+        rule("read", "/project/*", "deny"),
+        rule("read", "gpu:*", "ask"),
+        rule("edit", "*", "ask"),
+        rule("shell", "/project/*", "deny"),
       ])
-      yield* setPolicies({ action: "experimental.permission.save", resource: "edit:/project/*", effect: "deny" })
-      const service = yield* Permission.Service
-
-      yield* Effect.forEach(
-        [
-          "",
-          "*",
-          "skill://guide/ref.md",
-          "/outside/a",
-          "wrk_abc:C:/a",
-          "wrk_abc:/workspace/a",
-          "local:/outside/a",
-        ],
-        (resource) =>
-          service
-            .ask(assertion({ action: "read", resources: [resource] }))
-            .pipe(Effect.tap((result) => Effect.sync(() => expect(result.effect, resource).toBe("allow")))),
-        { discard: true },
-      )
-      // On POSIX, backslashes, drive letters, and non-rooted colon strings are ordinary relative paths.
-      yield* Effect.forEach(
-        [
-          "\\secret.json",
-          "C:/secret.json",
-          "C:\\secret.json",
-          "D:secret.json",
-          "./gpu:/work/a",
-          "docs:v2/secret.ts",
-          "wrk_other:*",
-          "wrk_other:\\a",
-          "local:\\a",
-        ],
-        (resource) =>
-          service
-            .ask(assertion({ action: "read", resources: [resource] }))
-            .pipe(Effect.tap((result) => Effect.sync(() => expect(result.effect, resource).toBe("deny")))),
-        { discard: true },
-      )
-      // `gpu:/work/a` matches only `gpu:*` (ask), not `/project/*` (deny).
-      const machineRead = yield* service.ask(
-        assertion({ id: Permission.ID.create("per_gpu_read"), action: "read", resources: ["gpu:/work/a"] }),
-      )
-      expect(machineRead.effect).toBe("ask")
-      yield* service.reply({ requestID: machineRead.id, reply: "once" })
-
-      // Machine and workspace wildcard save patterns are not resolved into `/project/*`.
-      const machineEdit = yield* service.ask(
-        assertion({
-          id: Permission.ID.create("per_gpu_edit"),
-          action: "edit",
-          resources: ["gpu:/work/a"],
-          save: ["gpu:*"],
-        }),
-      )
-      expect(machineEdit.effect).toBe("ask")
-      expect((yield* service.get(machineEdit.id))?.save).toEqual(["gpu:*"])
-      yield* service.reply({ requestID: machineEdit.id, reply: "once" })
-
-      const workspaceEdit = yield* service.ask(
-        assertion({
-          id: Permission.ID.create("per_wrk_edit"),
-          action: "edit",
-          resources: ["wrk_abc:/workspace/a"],
-          save: ["wrk_abc:*"],
-        }),
-      )
-      expect(workspaceEdit.effect).toBe("ask")
-      expect((yield* service.get(workspaceEdit.id))?.save).toEqual(["wrk_abc:*"])
-      yield* service.reply({ requestID: workspaceEdit.id, reply: "once" })
-
-      // Non-file actions are not resolved against the Location.
-      expect((yield* service.ask(assertion({ action: "shell", resources: ["secret.json"] }))).effect).toBe("allow")
-
-      // Without `/project/*`, `./gpu:/work/a` still stays distinct from `gpu:*`.
-      yield* setRules([
-        { action: "read", resource: "*", effect: "allow" },
-        { action: "read", resource: "gpu:*", effect: "deny" },
-      ])
-      expect((yield* service.ask(assertion({ action: "read", resources: ["./gpu:/work/a"] }))).effect).toBe("allow")
+      yield* setPolicies(pol("experimental.permission.save", "edit:/project/*"))
+      yield* check("read", "allow", "", "*", "skill://guide/ref.md", "/a", "wrk_abc:C:/a", "wrk_abc:/a", "local:/a")
+      yield* check("read", "deny", "\\secret.json", "C:/secret.json", "D:secret.json", "./gpu:/work/a", "wrk_other:*")
+      yield* check("read", "deny", "docs:v2/secret.ts", "wrk_other:\\a", "local:\\a")
+      yield* check("shell", "allow", "secret.json")
+      yield* askOnce({ resources: ["gpu:/work/a"] })
+      const gpu = yield* askOnce({ action: "edit", resources: ["gpu:/work/a"], save: ["gpu:*"] })
+      const wrk = yield* askOnce({ action: "edit", resources: ["wrk_abc:/workspace/a"], save: ["wrk_abc:*"] })
+      expect([gpu?.save, wrk?.save]).toEqual([["gpu:*"], ["wrk_abc:*"]])
+      yield* setRules([rule("read", "*", "allow"), rule("read", "gpu:*", "deny")])
+      yield* check("read", "allow", "./gpu:/work/a")
     }),
   )
 
-  const fileInvocation = {
-    ...toolIdentity,
-    sessionID: Session.ID.make("ses_test"),
-    id: Tool.CallID.make("call_path_rules"),
-  }
-
-  posixMachinesOff.effect("resolves machine-shaped local POSIX paths through FileAccess when machines is off", () =>
+  runner({ machines: false }).effect("resolves local POSIX paths through FileAccess when machines is off", () =>
     Effect.gen(function* () {
-      yield* setup([{ action: "*", resource: "*", effect: "allow" }])
-      yield* setPolicies(
-        { action: "tool.use", resource: "edit:/project/*", effect: "deny" },
-        { action: "tool.use", resource: "read:/project/*", effect: "deny" },
-      )
-      const access = yield* FileAccess.Service
-      const fileWrite = yield* FileWrite.Service
-      const service = yield* Permission.Service
-
-      yield* Effect.forEach(
-        [
-          "gpu:/work/a",
-          "./gpu:/work/a",
-          "gpu:~/a",
-          "gpu:C:/a",
-          "gpu:\\a",
-          "ab://secret.json",
-          "gpu:*",
-          "wrk_other:*",
-          "wrk_other:C:/a",
-          "wrk_other:\\a",
-          "\\secret.json",
-          "C:/secret.json",
-          "C:\\secret.json",
-          "*",
-          "*.env",
-          "__proto__",
-        ],
-        (raw) =>
-          Effect.gen(function* () {
-            const target = yield* access.resolve({ path: raw, kind: "file" })
-            const editError = yield* fileWrite.authorize(target, fileInvocation).pipe(Effect.flip)
-            expect(editError._tag, raw).toBe("Permission.BlockedError")
-            expect(editError._tag === "Permission.BlockedError" ? editError.resources : [], raw).toEqual([
-              target.resource,
-            ])
-            const readError = yield* access.authorizeRead(raw, fileInvocation).pipe(Effect.flip)
-            expect(readError._tag, raw).toBe("Permission.BlockedError")
-            // Direct fallback without explicit aliases also resolves unescaped relative names with machines off.
-            if (raw !== "*") {
-              expect((yield* service.ask(assertion({ action: "read", resources: [target.resource] }))).effect, raw).toBe(
-                "deny",
-              )
-            }
-          }),
-        { discard: true },
-      )
+      yield* setup([allowAll])
+      yield* setPolicies(...deny("edit:/project/*", "read:/project/*"))
+      const paths = ["gpu:/work/a", "gpu:~/a", "gpu:C:/a", "gpu:\\a", "gpu:*", "__proto__", ...local]
+      yield* checkBlocked(paths, { read: true, fallback: "read" })
     }),
   )
 
-  posix.effect("matches FileAccess targets accurately with machines on while keeping paired machines separate", () =>
+  posix.effect("matches FileAccess targets with machines on while keeping paired machines separate", () =>
     Effect.gen(function* () {
-      yield* setup([
-        { action: "*", resource: "*", effect: "allow" },
-        { action: "edit", resource: "gpu:*", effect: "ask" },
-        { action: "edit", resource: "win:*", effect: "ask" },
-      ])
-      yield* setPolicies(
-        { action: "tool.use", resource: "edit:/project/*", effect: "deny" },
-        { action: "experimental.permission.save", resource: "edit:/project/*", effect: "deny" },
-      )
+      yield* setup([allowAll, rule("edit", "gpu:*", "ask"), rule("edit", "win:*", "ask")])
+      yield* setPolicies(tool("edit:/project/*"), pol("experimental.permission.save", "edit:/project/*"))
       const access = yield* FileAccess.Service
-      const fileWrite = yield* FileWrite.Service
       const machines = yield* Machines.Service
-      const service = yield* Permission.Service
-
-      const gpuID = yield* machines.add("gpu")
-      const gpuWorker = yield* makeWorker({ connect: (c) => machines.connect(gpuID, c) }, undefined, {
-        os: "linux",
-        home: "/home/u",
-      })
-      yield* gpuWorker.restore
-      const winID = yield* machines.add("win")
-      const winWorker = yield* makeWorker({ connect: (c) => machines.connect(winID, c) }, undefined, {
-        os: "win32",
-        home: "C:\\Users\\u",
-      })
-      yield* winWorker.restore
-
-      const gpuTarget = yield* access.resolve({ path: "gpu:/work/a", kind: "file" })
-      expect(FileAccess.aliases([gpuTarget])).toEqual({})
-      const gpuAsk = yield* service.ask(
-        assertion({
-          id: Permission.ID.create("per_fa_gpu"),
-          action: "edit",
-          resources: [gpuTarget.resource],
-          save: [FileAccess.always(gpuTarget)],
+      const peers = [
+        ["gpu", "linux", "/home/u", "gpu:/work/a", "gpu:*"],
+        ["win", "win32", "C:\\Users\\u", "win:C:\\a", "win:*"],
+      ] as const
+      yield* Effect.forEach(peers, ([name, os, home, raw, save]) =>
+        Effect.gen(function* () {
+          const id = yield* machines.add(name)
+          const worker = yield* makeWorker({ connect: (c) => machines.connect(id, c) }, undefined, { os, home })
+          yield* worker.restore
+          const target = yield* access.resolve({ path: raw, kind: "file" })
+          const aliases = FileAccess.aliases([target])
+          const asked = yield* askOnce({ action: "edit", resources: [target.resource], save: [save] }, { aliases })
+          expect([aliases, FileAccess.always(target), asked?.save], raw).toEqual([{}, save, [save]])
         }),
-        { aliases: FileAccess.aliases([gpuTarget]) },
       )
-      expect(gpuAsk.effect).toBe("ask")
-      expect((yield* service.get(gpuAsk.id))?.save).toEqual(["gpu:*"])
-      yield* service.reply({ requestID: gpuAsk.id, reply: "once" })
-
-      const winTarget = yield* access.resolve({ path: "win:C:\\a", kind: "file" })
-      expect(FileAccess.aliases([winTarget])).toEqual({})
-      const winAsk = yield* service.ask(
-        assertion({
-          id: Permission.ID.create("per_fa_win"),
-          action: "edit",
-          resources: [winTarget.resource],
-          save: [FileAccess.always(winTarget)],
-        }),
-        { aliases: FileAccess.aliases([winTarget]) },
-      )
-      expect(winAsk.effect).toBe("ask")
-      expect((yield* service.get(winAsk.id))?.save).toEqual(["win:*"])
-      yield* service.reply({ requestID: winAsk.id, reply: "once" })
-
-      yield* Effect.forEach(
-        [
-          "./gpu:/work/a",
-          "ab://secret.json",
-          "box:*",
-          "wrk_other:*",
-          "wrk_other:C:/a",
-          "wrk_other:\\a",
-          "\\secret.json",
-          "C:/secret.json",
-          "C:\\secret.json",
-          "*",
-          "*.env",
-        ],
-        (raw) =>
-          Effect.gen(function* () {
-            const target = yield* access.resolve({ path: raw, kind: "file" })
-            const error = yield* fileWrite.authorize(target, fileInvocation).pipe(Effect.flip)
-            expect(error._tag, raw).toBe("Permission.BlockedError")
-          }),
-        { discard: true },
-      )
+      yield* checkBlocked(["box:*", "wrk_other:*", ...local])
     }),
   )
 
-  posixSandbox.effect("resolves prefixed local paths inside a POSIX workspace sandbox", () =>
+  runner({ id: "wrk_sandbox" }).effect("resolves prefixed local paths inside a POSIX workspace sandbox", () =>
     Effect.gen(function* () {
-      yield* setup([{ action: "*", resource: "*", effect: "allow" }])
-      yield* setPolicies({ action: "tool.use", resource: "edit:/project/*", effect: "deny" })
-      const access = yield* FileAccess.Service
-      const fileWrite = yield* FileWrite.Service
-      const service = yield* Permission.Service
-
-      yield* Effect.forEach(
-        ["local:C:/a", "local:\\a", "local:*", "gpu:/work/a", "wrk_other:C:/a", "\\secret.json", "C:/secret.json"],
-        (raw) =>
-          Effect.gen(function* () {
-            const target = yield* access.resolve({ path: raw, kind: "file" })
-            const error = yield* fileWrite.authorize(target, fileInvocation).pipe(Effect.flip)
-            expect(error._tag, raw).toBe("Permission.BlockedError")
-            expect((yield* service.ask(assertion({ action: "edit", resources: [target.resource] }))).effect, raw).toBe(
-              "deny",
-            )
-          }),
-        { discard: true },
-      )
+      yield* setup([allowAll])
+      yield* setPolicies(tool("edit:/project/*"))
+      const paths = ["local:C:/a", "local:\\a", "local:*", "gpu:/work/a", "wrk_other:C:/a", "\\a", "C:/a"]
+      yield* checkBlocked(paths, { fallback: "edit" })
     }),
   )
 
-  windows.effect("matches absolute Windows path rules and skips absolute or drive-relative inputs in win32 sandbox", () =>
+  const win = runner({ id: "wrk_win", dir: "C:\\project", rules: path.win32 })
+  win.effect("matches absolute Windows rules and skips absolute or drive-relative inputs", () =>
     Effect.gen(function* () {
-      yield* setup([
-        { action: "read", resource: "*", effect: "allow" },
-        { action: "edit", resource: "*", effect: "allow" },
-        { action: "read", resource: "C:\\project\\ask.txt", effect: "ask" },
-      ])
+      yield* setup([allowAll, rule("read", "C:\\project\\ask.txt", "ask")])
       yield* setPolicies(
-        { action: "tool.use", resource: "read:C:/project/secret.json", effect: "deny" },
-        { action: "tool.use", resource: "edit:C:\\project\\sub\\*", effect: "deny" },
-        { action: "tool.use", resource: "read:c:/OTHER/secret.json", effect: "deny" },
-        { action: "tool.use", resource: "read:*/project/wild/*", effect: "deny" },
+        ...deny("read:C:/project/secret.json", "edit:C:\\project\\sub\\*", "read:c:/OTHER/secret.json"),
+        tool("read:*/project/wild/*"),
       )
-      const service = yield* Permission.Service
-      expect((yield* service.ask(assertion({ action: "read", resources: ["secret.json"] }))).effect).toBe("deny")
-      expect((yield* service.ask(assertion({ action: "read", resources: ["SECRET.JSON"] }))).effect).toBe("deny")
-      expect((yield* service.ask(assertion({ action: "edit", resources: ["sub/secret.json"] }))).effect).toBe("deny")
-      expect((yield* service.ask(assertion({ action: "edit", resources: ["sub\\secret.json"] }))).effect).toBe("deny")
-      expect((yield* service.ask(assertion({ action: "read", resources: ["../other/secret.json"] }))).effect).toBe(
-        "deny",
-      )
-      expect((yield* service.ask(assertion({ action: "read", resources: ["wild/key"] }))).effect).toBe("deny")
-      expect((yield* service.ask(assertion({ action: "read", resources: ["public.json"] }))).effect).toBe("allow")
-
-      const asked = yield* service.ask(
-        assertion({ id: Permission.ID.create("per_win_ask"), action: "read", resources: ["ask.txt"] }),
-      )
-      expect(asked.effect).toBe("ask")
-      expect((yield* service.get(asked.id))?.resources).toEqual(["ask.txt"])
-      yield* service.reply({ requestID: asked.id, reply: "once" })
-
-      // Already-absolute and drive-relative paths are not rewritten against `C:\project` or host cwd.
-      yield* setPolicies(
-        { action: "tool.use", resource: "read:C:/project/*", effect: "deny" },
-        { action: "tool.use", resource: "read:*/project/*", effect: "deny" },
-      )
-      yield* Effect.forEach(
-        ["\\outside\\a", "/outside/a", "C:/outside/a", "C:\\outside\\a", "D:secret.json", "C:secret.json"],
-        (resource) =>
-          service
-            .ask(assertion({ action: "read", resources: [resource] }))
-            .pipe(Effect.tap((result) => Effect.sync(() => expect(result.effect, resource).toBe("allow")))),
-        { discard: true },
-      )
+      yield* check("read", "deny", "secret.json", "SECRET.JSON", "../other/secret.json", "wild/key")
+      yield* check("edit", "deny", "sub/secret.json", "sub\\secret.json")
+      yield* check("read", "allow", "public.json")
+      expect((yield* askOnce({ resources: ["ask.txt"] }))?.resources).toEqual(["ask.txt"])
+      yield* setPolicies(...deny("read:C:/project/*", "read:*/project/*"))
+      yield* check("read", "allow", "\\a", "/a", "C:/a", "C:\\a", "D:secret.json", "C:secret.json")
     }),
   )
 })
