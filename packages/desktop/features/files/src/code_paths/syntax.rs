@@ -5,8 +5,9 @@
 /// spaces, URL scheme, code punctuation, or a network share; a folder separator or a dot beside a
 /// letter, a filesystem root (`/` or `<Drive>:/`), or a common file name that has none
 /// (`Makefile`). Spans with spaces must keep an explicit path separator and avoid prose/CLI
-/// patterns. Parentheses, brackets and `::` are always code, never a path, and a bare token must
-/// be a dotfile (`.gitignore`) or `name.ext` with an alphabetic extension.
+/// patterns. A bare token with parentheses/brackets (`tools.search(...)`, `foo.bar()`, `items[0]`)
+/// or `::` is code, while route segments with a separator (`app/[id]/page.tsx`) stay paths; a bare
+/// token must be a dotfile (`.gitignore`) or `name.ext` with an extension containing a letter.
 pub fn reads_as_path(text: &str) -> bool {
     const NAMES: &[&str] = &[
         "CHANGELOG",
@@ -29,10 +30,7 @@ pub fn reads_as_path(text: &str) -> bool {
     {
         return false;
     }
-    if text.contains([
-        '{', '}', '<', '>', '"', '\'', '`', ';', '=', '|', '&', '*', ',', '(', ')', '[', ']',
-    ]) || text.contains("::")
-    {
+    if text.contains(['{', '}', '<', '>', '"', '\'', '`', ';', '=', '|', '&', '*', ',']) || text.contains("::") {
         return false;
     }
     let has_space = text.contains(' ');
@@ -49,6 +47,9 @@ pub fn reads_as_path(text: &str) -> bool {
         return false;
     }
     let path = path_line_suffix(text).0;
+    if path.contains(['(', ')', '[', ']']) && !path.contains(['/', '\\']) {
+        return false;
+    }
     if has_space {
         return path.contains(['/', '\\']) && path.contains(|c: char| c.is_ascii_alphabetic());
     }
@@ -59,13 +60,13 @@ pub fn reads_as_path(text: &str) -> bool {
 }
 
 /// Whether a bare token with no folder separator names a file: a simple dotfile (`.gitignore`)
-/// or `name.ext` with an alphabetic extension (`codemode.ts`, `Cargo.toml`).
+/// or `name.ext` with an extension containing an ASCII letter (`codemode.ts`, `font.woff2`).
 fn bare_file_name(path: &str) -> bool {
     if path.starts_with('.') {
         return path.len() > 1 && path[1..].chars().any(|c| c.is_ascii_alphabetic());
     }
     let Some((stem, ext)) = path.rsplit_once('.') else { return false };
-    !stem.is_empty() && !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphabetic())
+    !stem.is_empty() && ext.chars().any(|c| c.is_ascii_alphabetic())
 }
 
 /// `/` or a Windows drive root (`C:/`, `C:\`).
