@@ -375,6 +375,11 @@ pub struct PreparedToolEvent {
     /// `"files"` (on header-only events, scanned only when `wire_name` does not already imply a
     /// potentially file-mutating tool).
     pub mutates_files_meta: bool,
+    /// Bounded list of workspace paths named by a file-mutating `session.tool.success` wire
+    /// `metadata` (`filediff.file`, `files[].file`/`filePath`/`movePath`/`path`), without patch
+    /// bodies. `None` when the change is unknown or incomplete, so consumers fall back to a
+    /// broad invalidation.
+    pub mutated_paths: Option<Box<[Box<str>]>>,
     /// Optional single lightweight `(key, value)` scalar extracted from `session.tool.called`
     /// `input` on header-only events so live subagent step labels stay populated without copying
     /// or compressing the full `input` payload.
@@ -427,8 +432,19 @@ impl PreparedToolEvent {
                 }
             }
             ToolEventKind::Success if self.mutates_files_meta => {
-                let mut meta = serde_json::Map::with_capacity(1);
+                let mut meta = serde_json::Map::with_capacity(2);
                 meta.insert("filediff".to_owned(), Value::Object(serde_json::Map::new()));
+                if let Some(paths) = &self.mutated_paths {
+                    let files = paths
+                        .iter()
+                        .map(|p| {
+                            let mut file = serde_json::Map::with_capacity(1);
+                            file.insert("file".to_owned(), Value::String(p.to_string()));
+                            Value::Object(file)
+                        })
+                        .collect();
+                    meta.insert("files".to_owned(), Value::Array(files));
+                }
                 map.insert("metadata".to_owned(), Value::Object(meta));
             }
             ToolEventKind::Success | ToolEventKind::Failed => {}
