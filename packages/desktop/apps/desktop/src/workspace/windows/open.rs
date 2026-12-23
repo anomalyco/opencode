@@ -307,7 +307,7 @@ pub fn open_rest(_s: &App) -> Option<std::time::Duration> {
         next
     };
     rune::marks::mark("window.rest.open");
-    let handle = rune::open_window(window(Window::new(id.clone(), false), frame));
+    let handle = rune::open_window(window(Window::new(id.clone(), false), frame, true));
     super::attach_opening_handle(&id, handle);
     (!REST.lock().unwrap_or_else(|e| e.into_inner()).is_empty()).then_some(std::time::Duration::ZERO)
 }
@@ -470,7 +470,7 @@ pub fn launch() {
             let frame = |id: &str| store::load_frame_for(id, displays).or_else(|| super::placement::first(displays));
             *REST.lock().unwrap_or_else(|e| e.into_inner()) = ids.iter().skip(1).map(|id| (id.clone(), frame(id))).collect();
             super::note_opening(&ids[0]);
-            vec![window_with_boot(Window::new(ids[0].clone(), fresh), frame(&ids[0]), BootHandoff::Loaded(boot)).boxed()]
+            vec![window_with_boot(Window::new(ids[0].clone(), fresh), frame(&ids[0]), BootHandoff::Loaded(boot), true).boxed()]
         },
     );
 }
@@ -532,7 +532,7 @@ pub(super) fn open(s: &App, w: Window, frame: Option<Frame>, inactive: bool) -> 
         super::note_opening(id);
         store::save_ids(&super::saved_ids());
     }
-    let spec = window(w, frame);
+    let spec = window(w, frame, !inactive);
     let handle = rune::open_window(if inactive { spec.inactive() } else { spec });
     if let Some(id) = saved_id.as_deref() {
         super::attach_opening_handle(id, handle.clone());
@@ -542,13 +542,15 @@ pub(super) fn open(s: &App, w: Window, frame: Option<Frame>, inactive: bool) -> 
 
 /// Window `w`'s spec: the app, at `frame` when it has one.
 #[cfg(not(target_arch = "wasm32"))]
-fn window(w: Window, frame: Option<Frame>) -> WindowSpec<App> {
-    window_with_boot(w, frame, BootHandoff::Unloaded)
+fn window(w: Window, frame: Option<Frame>, focused: bool) -> WindowSpec<App> {
+    window_with_boot(w, frame, BootHandoff::Unloaded, focused)
 }
 
 /// Window `w`'s spec with a [`BootHandoff`] from [`launch`] (or `Unloaded` for later windows).
 #[cfg(not(target_arch = "wasm32"))]
-fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> WindowSpec<App> {
+fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff, focused: bool) -> WindowSpec<App> {
+    // Rune maintains this after opening; seed it so preview gating needs no initial focus event.
+    w.focused = focused;
     w.placement.set(super::placement::Placement::opening(frame.as_ref()));
     w.scale = display_scale(frame.as_ref()).unwrap_or(0.0);
     let wayland = super::placement::is_wayland_displays(&DISPLAYS.lock().unwrap_or_else(|e| e.into_inner()));
