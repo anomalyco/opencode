@@ -1,4 +1,4 @@
-//! Together AI inference provider (`togetherai::provider()`).
+//! Together AI inference provider ([`TogetherAi`]).
 
 use std::sync::LazyLock;
 

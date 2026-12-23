@@ -584,7 +584,6 @@ const onStart = Effect.fnUntraced(function* (state: ParserState, index: number, 
       ...state,
       lifecycle,
       tools,
-      hasToolCalls: state.hasToolCalls || step.type === "function_call",
       steps: { ...state.steps, [index]: step },
     },
     events,
@@ -659,7 +658,10 @@ const onStop = Effect.fnUntraced(function* (state: ParserState, index: number) {
       events,
     ] satisfies StepResult
   const result = yield* ToolStream.finish(ADAPTER, state.tools, index)
-  return [{ ...state, tools: result.tools }, result.events ?? []] satisfies StepResult
+  return [
+    { ...state, tools: result.tools, hasToolCalls: state.hasToolCalls || result.events !== undefined },
+    result.events ?? [],
+  ] satisfies StepResult
 })
 
 const RECOVERABLE_CODES = new Set([
@@ -691,8 +693,7 @@ class NextRequest {}
 
 const step = Effect.fnUntraced(function* (state: ParserState, event: Event | NextRequest) {
   if (event instanceof NextRequest) {
-    const pending = yield* ToolStream.finishAll(ADAPTER, state.tools)
-    const events = [...pending.events]
+    const events: StreamEvent[] = []
     let lifecycle = state.lifecycle
     for (const [index, step] of Object.entries(state.steps)) {
       const id = blockID(state, Number(index))
@@ -761,8 +762,7 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: Event | Nex
           `Unexpected terminal Interactions status: ${interaction.status}`,
           encodeJson(event),
         )
-      const pending = yield* ToolStream.finishAll(ADAPTER, state.tools)
-      const events = [...pending.events]
+      const events: StreamEvent[] = []
       const lifecycle = Lifecycle.finish(state.lifecycle, events, {
         reason:
           interaction.status === "requires_action" || (interaction.status === "completed" && state.hasToolCalls)
@@ -774,7 +774,7 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: Event | Nex
         usage: mapUsage(interaction.usage ?? state.usage, state.metadataKey, state.continuedUsage),
         native: { [state.metadataKey]: { interactionId: interaction.id } },
       })
-      return [{ ...state, lifecycle, tools: pending.tools }, events] satisfies StepResult
+      return [{ ...state, lifecycle, tools: ToolStream.empty<number>() }, events] satisfies StepResult
     }
   }
 })
@@ -797,6 +797,7 @@ interface Resume {
 const sse = HttpTransport.sseJson.with<Body>()
 const WireEvent = Protocol.jsonEvent(Event)
 const decodeEvent = Schema.decodeUnknownEffect(WireEvent)
+const decodedEvents = new WeakSet<object>()
 
 export const transport: Transport<Body, Prepared, Event | NextRequest> = {
   id: sse.id,
@@ -825,6 +826,7 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
                 ),
                 Effect.map((event) => {
                   raw.set(event, frame)
+                  decodedEvents.add(event)
                   switch (event.event_type) {
                     case "interaction.created":
                       owner = event.interaction.id
@@ -959,7 +961,12 @@ export const protocol = Protocol.make({
   nativeKeys: Object.keys(Options.fields),
   toolUpdates,
   stream: {
-    event: Schema.Union([Schema.instanceOf(NextRequest), Schema.toType(Event), WireEvent]),
+    event: Schema.Union([
+      Schema.instanceOf(NextRequest),
+      Schema.declare((value): value is Event => typeof value === "object" && value !== null && decodedEvents.has(value)),
+      Schema.toType(Event),
+      WireEvent,
+    ]),
     initial: (request): ParserState => ({
       route: `${request.model.provider}/${request.model.api.name}`,
       metadataKey: request.model.api.metadataKey ?? request.model.provider,

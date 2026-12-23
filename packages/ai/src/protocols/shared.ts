@@ -9,6 +9,7 @@ import {
   SystemMessage,
   ToolMessage,
   type ContentPart,
+  type FinishReason,
   MediaPart,
   type OpenString,
   type ProviderID,
@@ -557,7 +558,7 @@ export const jsonPostEffect = (input: JsonPostInput) =>
 const fastGzipThreshold = 2 * 1024 * 1024
 const gzipOptions = (text: string) => (text.length > fastGzipThreshold ? { level: 1 } : {})
 
-function compressBodyAsync(
+export function compressBodyAsync(
   text: string,
   encoding: RequestEncoding | undefined,
 ): Effect.Effect<{ readonly encoding: RequestEncoding; readonly body: Uint8Array } | undefined> {
@@ -584,5 +585,8 @@ function compressBodyAsync(
     }
   })
 }
+
+/** Whether a finish reason confirms completed tool calls for finalization or dispatch. */
+export const canFinalizeTools = (reason: FinishReason | undefined) => reason === "stop" || reason === "tool-calls"
 
 export * as ProviderShared from "./shared.js"

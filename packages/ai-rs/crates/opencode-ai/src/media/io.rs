@@ -15,27 +15,53 @@ use crate::client::Client;
 use crate::error::{AiError, Result};
 use crate::schema::media::{MediaAsset, MediaSource, decode_base64_str, file_media_type};
 use crate::schema::options::TimeoutConfig;
-use crate::transport::{ExecutedResponse, HttpRequest, TimedBodyStream};
+use crate::transport::{ExecutedResponse, HttpRequest, RedirectMode, TimedBodyStream};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
+const MAX_DOWNLOAD_REDIRECTS: usize = 10;
+
+/// Download `url`, following credentialed redirects by hand so the asset's download headers and middleware only
+/// reach the origin they were issued for. Hops to any other origin go out without credentials.
 async fn download_url(client: &Client, url: &str, asset: &MediaAsset) -> Result<ExecutedResponse> {
-    let mut request = HttpRequest::new("GET", url);
-    let allow_creds = asset.credentials_match_url(url);
-    if allow_creds {
+    let executor = client.executor()?;
+    let mut current = url.to_owned();
+    for _ in 0..=MAX_DOWNLOAD_REDIRECTS {
+        let mut request = HttpRequest::new("GET", current.as_str());
+        if !asset.credentials_match_url(&current) {
+            return executor
+                .execute(request, TimeoutConfig::default(), &[])
+                .await;
+        }
         for (k, v) in asset.download_headers() {
             request.set_header(k.clone(), v.clone());
         }
+        request.redirect = RedirectMode::Manual;
+        let response = executor
+            .execute(
+                request,
+                TimeoutConfig::default(),
+                asset.download_middlewares(),
+            )
+            .await?;
+        let Some(location) = matches!(response.status, 301 | 302 | 303 | 307 | 308)
+            .then(|| response.header("location"))
+            .flatten()
+        else {
+            return Ok(response);
+        };
+        current = url::Url::parse(&current)
+            .and_then(|base| base.join(location))
+            .map_err(|err| {
+                AiError::invalid_request(format!(
+                    "Media download from {url} redirected to invalid location {location}: {err}"
+                ))
+            })?
+            .into();
     }
-    let middlewares = if allow_creds {
-        asset.download_middlewares()
-    } else {
-        &[]
-    };
-    client
-        .executor()?
-        .execute(request, TimeoutConfig::default(), middlewares)
-        .await
+    Err(AiError::invalid_request(format!(
+        "Media download from {url} exceeded {MAX_DOWNLOAD_REDIRECTS} redirects"
+    )))
 }
 
 /// Decoded payload bytes. Downloads `Url` sources through the client's transport and caches the result

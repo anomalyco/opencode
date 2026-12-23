@@ -139,15 +139,15 @@ it.live("Promise plugins can put, list, and remove session instruction entries s
         ])
         const missing = Session.ID.create()
         await expect(ctx.session.instructions.entry.list({ sessionID: missing })).rejects.toMatchObject({
-          _tag: "Session.NotFoundError",
+          _tag: "SessionNotFoundError",
           sessionID: missing,
         })
         await expect(
           ctx.session.instructions.entry.put({ sessionID: missing, key: "deploy-target", value: "production" }),
-        ).rejects.toMatchObject({ _tag: "Session.NotFoundError", sessionID: missing })
+        ).rejects.toMatchObject({ _tag: "SessionNotFoundError", sessionID: missing })
         await expect(
           ctx.session.instructions.entry.remove({ sessionID: missing, key: "deploy-target" }),
-        ).rejects.toMatchObject({ _tag: "Session.NotFoundError", sessionID: missing })
+        ).rejects.toMatchObject({ _tag: "SessionNotFoundError", sessionID: missing })
         await expect(
           ctx.session.instructions.entry.put({
             sessionID: created.id,

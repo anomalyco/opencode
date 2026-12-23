@@ -85,7 +85,9 @@ struct View {
 
 deref_harness!(View);
 
-fn open(width: u16, height: u16, id: &str, messages: Vec<Value>, info: Info) -> View {
+fn open(width: u16, height: u16, id: &str, messages: Vec<Value>, mut info: Info) -> View {
+    // Tests here expect classic Low (footers and folded groups visible) unless they set a verbosity.
+    info.session.get_or_insert_with(Session::default).verbosity.get_or_insert(Verbosity::Medium);
     let gate = Arc::new(Semaphore::new(0));
     let older = Arc::new(AtomicUsize::new(0));
     let fixture =
@@ -112,7 +114,7 @@ impl View {
 }
 
 fn medium() -> Session {
-    Session { verbosity: Some(Verbosity::Medium), ..Session::default() }
+    Session { verbosity: Some(Verbosity::High), ..Session::default() }
 }
 
 fn event(kind: &str, seq: u64, data: Value) -> Value {
@@ -157,7 +159,15 @@ fn user_markdown_reasoning_and_footer_render_as_the_typescript_rows() {
     assert!(screen.contains("+ Thought: Reading the parser · 1.5s"), "{screen}");
     assert!(!screen.contains("The loop stops early."), "{screen}");
     assert!(screen.contains("Build · provider/model · 3.0s · 33.3 tok/s"), "{screen}");
-    assert!(screen.contains("+ Tokens: 1 step · latest: 1,250 new · 3,000 cached · 4,250 total"), "{screen}");
+    assert!(screen.contains("+ Tokens: 1 step · latest: 1,250 new · 3,000 cached (71%) · 4,250 total"), "{screen}");
+    let tok_row = screen.lines().position(|line| line.contains("+ Tokens:")).unwrap();
+    h.app.click(8, tok_row as u16);
+    let tok_open = h.wait_for("Hit");
+    assert!(tok_open.contains("Cached  Hit  Total"), "{tok_open}");
+    assert!(tok_open.contains("3,000  71%  4,250"), "{tok_open}");
+    h.app.advance(Duration::from_secs(1));
+    h.app.click(8, tok_row as u16);
+    h.wait_for("+ Tokens:");
     let order = ["Why does the parser fail?", "Thought", "The parser drops", "Build ·", "Tokens"];
     let positions: Vec<_> = order.iter().map(|text| screen.find(text).unwrap()).collect();
     assert!(positions.is_sorted(), "{screen}");
@@ -541,7 +551,8 @@ fn a_resize_at_the_bottom_keeps_following() {
     }
 }
 
-/// A recorded sequence of multi-step timings spans a turn across the page boundary.
+/// A recorded sequence of multi-step timings spans a turn across the page boundary, also when the newest page starts at
+/// a steer and an idle marker ends the turn.
 #[test]
 fn the_footer_spans_a_turn_whose_prompt_is_on_an_older_page() {
     const PROMPT: u64 = 1_787_836_326_838;
@@ -569,7 +580,7 @@ fn the_footer_spans_a_turn_whose_prompt_is_on_an_older_page() {
         (1_787_837_771_391, 1_787_837_777_069, 1_787_837_777_107),
     ];
     let last = STEPS.len() - 1;
-    let messages: Vec<Value> = std::iter::once(user("msg_00", PROMPT, "Why are both speakers muted?"))
+    let mut messages: Vec<Value> = std::iter::once(user("msg_00", PROMPT, "Why are both speakers muted?"))
         .chain(STEPS.iter().enumerate().map(|(index, (created, streamed, completed))| {
             let content = if index == last {
                 json!([{ "type": "text", "text": "Both streams play again." }])
@@ -590,31 +601,63 @@ fn the_footer_spans_a_turn_whose_prompt_is_on_an_older_page() {
             })
         }))
         .collect();
-    let h = open(100, 30, "ses_t", messages, Info::default());
-    h.gate.add_permits(10);
-    // 1,450,269 ms from the prompt; the last step alone took 5.7s.
-    let screen = h.wait_for("Build · provider/model · 24m 10s");
-    assert!(!screen.contains("5.7s"), "{screen}");
-    assert_eq!(h.older.load(Ordering::SeqCst), 1);
+    for steered in [false, true] {
+        if steered {
+            messages.insert(4, user("msg_03s", STEPS[3].0 - 1000, "Check the mixer too."));
+            messages.push(
+                json!({ "id": "msg_22", "type": "idle", "outcome": "succeeded", "time": { "created": STEPS[last].2 } }),
+            );
+        }
+        let h = open(100, 30, "ses_t", messages.clone(), Info::default());
+        if steered {
+            // The reader reaches the loaded top while the boundary's page waits: it lands for them, hint and all.
+            h.wait_for("Both streams play again.");
+            h.app.press("pageup");
+            h.wait_for("Loading session history…");
+        }
+        h.gate.add_permits(10);
+        // 1,450,269 ms from the prompt; the last step alone took 5.7s.
+        let screen = h.wait_for("Build · provider/model · 24m 10s");
+        assert!(!screen.contains("5.7s"), "{screen}");
+        h.wait_gone("Loading session history…");
+        assert_eq!(h.older.load(Ordering::SeqCst), 1);
+    }
 }
 
 #[test]
 fn the_footer_measures_throughput_from_the_first_token() {
-    for (first, second, streamed, rate) in
-        [(Some(8_000), Some(25_000), 28_000, "13.0"), (None, Some(25_000), 28_000, "9.3"), (None, None, 30_000, "6.5")]
-    {
-        let mut step = assistant("msg_2", 6_000, json!([{ "type": "text", "text": "First step" }]), Some(20_000));
-        step["finish"] = json!("tool-calls");
-        step["time"]["firstToken"] = json!(first);
-        step["time"]["streamed"] = json!(10_000);
-        step["tokens"]["output"] = json!(20);
-        step["tokens"]["reasoning"] = json!(5);
-        let mut reply = assistant("msg_3", 24_000, json!([{ "type": "text", "text": "Final answer" }]), Some(31_000));
-        reply["time"]["firstToken"] = json!(second);
-        reply["time"]["streamed"] = json!(streamed);
-        reply["tokens"]["output"] = json!(30);
-        reply["tokens"]["reasoning"] = json!(10);
-        let messages = vec![user("msg_1", 1_000, "Current input"), step, reply];
+    // Each step: created, first token, streamed, output and reasoning tokens, streamed reasoning characters.
+    type Step = (u64, Option<u64>, u64, u64, u64, usize);
+    let cases: [(&[Step], &str); 6] = [
+        // 65 tokens over the 5s the provider streamed them, not the 10s that include the wait.
+        (&[(6_000, Some(8_000), 10_000, 20, 5, 20), (24_000, Some(25_000), 28_000, 30, 10, 20)], "13.0"),
+        // A step recorded without a first token counts from request dispatch.
+        (&[(6_000, None, 10_000, 20, 5, 20), (24_000, Some(25_000), 28_000, 30, 10, 20)], "9.3"),
+        (&[(6_000, None, 10_000, 20, 5, 20), (24_000, None, 30_000, 30, 10, 20)], "6.5"),
+        // 236 tokens in a 13ms burst after the first token: that step counts from request dispatch.
+        (&[(1_000, Some(4_600), 4_613, 36, 200, 800), (6_000, Some(7_000), 10_000, 300, 0, 0)], "81.1"),
+        // 4,000 reasoning tokens behind an 18-character summary: reasoned out of view.
+        (&[(1_000, Some(21_000), 24_000, 300, 4_000, 18)], "187.0"),
+        // The same reasoning streamed in full keeps the decode window.
+        (&[(1_000, Some(21_000), 24_000, 300, 4_000, 16_000)], "1433.3"),
+    ];
+    for (steps, rate) in cases {
+        let mut messages = vec![user("msg_1", 1_000, "Current input")];
+        for (index, &(created, first, streamed, output, reasoning, characters)) in steps.iter().enumerate() {
+            let content = json!([
+                { "type": "reasoning", "text": "x".repeat(characters) },
+                { "type": "text", "text": format!("Step {index}") },
+            ]);
+            let mut step = assistant(&format!("msg_{}", index + 2), created, content, Some(streamed + 500));
+            if index + 1 < steps.len() {
+                step["finish"] = json!("tool-calls");
+            }
+            step["time"]["firstToken"] = json!(first);
+            step["time"]["streamed"] = json!(streamed);
+            step["tokens"]["output"] = json!(output);
+            step["tokens"]["reasoning"] = json!(reasoning);
+            messages.push(step);
+        }
         let h = open(80, 20, "ses_f", messages, Info { session: Some(medium()), ..Info::default() });
         let screen = h.wait_for(&format!("{rate} tok/s"));
         assert!(!screen.contains("ttft"), "{screen}");
@@ -817,6 +860,28 @@ fn a_theme_switch_restyles_groups_in_place() {
 }
 
 #[test]
+fn turn_tokens_show_hit_column_and_dash_without_prompt_tokens() {
+    let mut step1 = assistant("msg_2", 1500, json!([{ "type": "text", "text": "one" }]), Some(2000));
+    step1["finish"] = json!("tool-calls");
+    step1["tokens"] = json!({ "input": 100, "output": 50, "reasoning": 0, "cache": { "read": 99_900, "write": 0 } });
+    let mut step2 = assistant("msg_3", 2500, json!([{ "type": "text", "text": "two" }]), Some(3000));
+    step2["tokens"] = json!({ "input": 0, "output": 50, "reasoning": 0, "cache": { "read": 0, "write": 0 } });
+    let info = Info {
+        debug: Some(Debug { turn_tokens: Some(TurnTokens::Enabled(true)), ..Debug::default() }),
+        ..support::still()
+    };
+    let h = open(100, 30, "ses_hit", vec![user("msg_1", 1000, "hi"), step1, step2], info);
+    // Latest step has no prompt tokens, so summary omits the hit parenthetical.
+    let screen = h.wait_for("+ Tokens: 2 steps · latest: 50 new · 0 cached · 50 total");
+    let row = screen.lines().position(|line| line.contains("+ Tokens:")).unwrap() as u16;
+    h.app.click(8, row);
+    let expanded = h.wait_for("99.9%");
+    assert!(expanded.contains("Cached    Hit    Total"), "{expanded}");
+    assert!(expanded.contains("99,900  99.9%  100,050"), "{expanded}");
+    assert!(expanded.contains("     0      —       50"), "{expanded}");
+}
+
+#[test]
 fn latex_fences_render_as_math() {
     let text = "The roots:\n\n```latex\nx = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}\n```";
     let messages = vec![
@@ -887,4 +952,31 @@ fn source_mode_keeps_inline_math_as_typed() {
     for shown in ["│ $T_0$ ", "│ $\\alpha$ ", "### Variables", "T₀"] {
         assert!(screen.contains(shown), "{shown:?}\n{screen}");
     }
+}
+
+/// The Timeline opens at once with the loaded prompts while the server lists the older ones, then takes them in,
+/// keeping the filter (TS #71385).
+#[test]
+fn the_timeline_opens_while_older_prompts_list() {
+    let messages: Vec<Value> = (0..150)
+        .map(|at| {
+            let text = if at < 20 { format!("Ancient {at:03}") } else { format!("Prompt {at:03}") };
+            user(&format!("msg_{at:03}"), 1000 + at, &text)
+        })
+        .collect();
+    let h = open(100, 30, "ses_t", messages, Info::default());
+    h.wait_for("Prompt 149");
+    let before = h.older.load(Ordering::SeqCst);
+    h.dispatch("session.timeline");
+    let screen = h.wait_for_all(&["Search timeline", "Loading session history…"]);
+    assert!(screen.contains("Prompt 148") && !screen.contains("Ancient"), "{screen}");
+    assert!(h.app.wait_until(WAIT, || h.older.load(Ordering::SeqCst) > before), "the listing never started");
+    h.app.type_text("Ancient 00");
+    let screen = h.wait_for("No matches yet…");
+    assert!(!screen.contains("No results found"), "{screen}");
+    h.gate.add_permits(10);
+    let screen = h.wait_for("Ancient 003");
+    assert!(!screen.contains("No matches yet…") && !screen.contains("Loading session history…"), "{screen}");
+    h.app.type_text("x");
+    h.wait_for("No results found");
 }

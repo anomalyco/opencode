@@ -2,7 +2,7 @@
 //! flashing during startup.
 
 use opencode_api::events::{State, Status};
-use opencode_ui::motion::Spinner;
+use opencode_tui_ui::motion::Spinner;
 
 use crate::prelude::*;
 
@@ -46,6 +46,7 @@ pub fn connection_changed(tui: &Tui, state: &State) {
             tui.app.set_timeout(MIGRATION_POLL, move |_| poll_migration(&weak));
         }
         crate::features::location::connected_again(tui);
+        crate::features::quick_switch::read_pins(tui);
     }
     if connected {
         if let Some(view) = overlays.reconnecting.take() {
@@ -66,7 +67,7 @@ pub fn connection_changed(tui: &Tui, state: &State) {
                 return;
             }
             let view = reconnecting(&tui);
-            opencode_ui::root::add(&tui.app, &view);
+            opencode_tui_ui::root::add(&tui.app, &view);
             *tui.overlays.reconnecting.borrow_mut() = Some(view);
             crate::frame::ring::layered(&tui);
             tui.app.request_redraw();
@@ -209,7 +210,7 @@ fn set_migration(tui: &Tui, progress: Option<String>) {
         .padding_x(2)
         .padding_y(1)
         .child(&spinner);
-    opencode_ui::root::add(&tui.app, &view);
+    opencode_tui_ui::root::add(&tui.app, &view);
     *tui.overlays.migration.borrow_mut() = Some(view);
     tui.app.request_redraw();
 }

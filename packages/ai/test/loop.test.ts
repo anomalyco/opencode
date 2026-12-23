@@ -224,6 +224,26 @@ describe("ai.loop", () => {
     }),
   )
 
+  ;(["content-filter", "unknown"] as const).forEach((reason) => {
+    it.effect(`stops at ${reason} without running the step's tool calls`, () =>
+      Effect.gen(function* () {
+        const client = yield* TestLLM.Test
+        yield* client.push(
+          TestLLM.complete(
+            { reason },
+            StreamEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
+          ),
+        )
+
+        const events = yield* collect()
+
+        expect(yield* client.requests()).toHaveLength(1)
+        expect(events.filter((event) => event.type === "tool-result")).toHaveLength(0)
+        expect(events.at(-1)).toEqual(expect.objectContaining({ type: "finish", reason }))
+      }),
+    )
+  })
+
   it.effect("forces the caller's toolChoice on the first step only", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test

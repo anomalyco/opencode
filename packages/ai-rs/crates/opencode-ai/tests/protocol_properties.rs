@@ -141,7 +141,7 @@ fn assert_rechunk_invariant(cassette_name: &str, request: Request) {
 #[cfg(feature = "cerebras")]
 #[tear_pbt::test(runs = 32)]
 fn openai_chat_decode_and_fold_is_rechunk_invariant() {
-    let model = opencode_ai::providers::cerebras::provider()
+    let model = opencode_ai::providers::cerebras::Cerebras::from_env()
         .api_key("fixture")
         .model("gpt-oss-120b");
     assert_rechunk_invariant(
@@ -153,7 +153,7 @@ fn openai_chat_decode_and_fold_is_rechunk_invariant() {
 #[cfg(feature = "openai")]
 #[tear_pbt::test(runs = 32)]
 fn openai_responses_decode_and_fold_is_rechunk_invariant() {
-    let model = opencode_ai::providers::openai::provider()
+    let model = opencode_ai::providers::openai::OpenAi::from_env()
         .api_key("fixture")
         .model("gpt-5.5");
     assert_rechunk_invariant(
@@ -165,7 +165,7 @@ fn openai_responses_decode_and_fold_is_rechunk_invariant() {
 #[cfg(feature = "openrouter")]
 #[tear_pbt::test(runs = 32)]
 fn open_responses_decode_and_fold_is_rechunk_invariant() {
-    let model = opencode_ai::providers::openrouter::provider()
+    let model = opencode_ai::providers::openrouter::OpenRouter::from_env()
         .api_key("fixture")
         .model_with(
             "openai/gpt-5.4-mini",
@@ -181,7 +181,7 @@ fn open_responses_decode_and_fold_is_rechunk_invariant() {
 #[cfg(feature = "xai")]
 #[tear_pbt::test(runs = 32)]
 fn xai_responses_decode_and_fold_is_rechunk_invariant() {
-    let model = opencode_ai::providers::xai::provider()
+    let model = opencode_ai::providers::xai::Xai::from_env()
         .api_key("fixture")
         .model_with("grok-4.5", opencode_ai::ModelDefinition::api("responses"))
         .expect("xai responses model");
@@ -191,7 +191,7 @@ fn xai_responses_decode_and_fold_is_rechunk_invariant() {
 #[cfg(feature = "alibaba")]
 #[tear_pbt::test(runs = 32)]
 fn alibaba_responses_decode_and_fold_is_rechunk_invariant() {
-    let model = opencode_ai::providers::alibaba::provider("ap-southeast-1")
+    let model = opencode_ai::providers::alibaba::Alibaba::region("ap-southeast-1")
         .expect("alibaba provider")
         .api_key("fixture")
         .model_with(
@@ -208,7 +208,7 @@ fn alibaba_responses_decode_and_fold_is_rechunk_invariant() {
 #[cfg(feature = "meta")]
 #[tear_pbt::test(runs = 32)]
 fn meta_responses_decode_and_fold_is_rechunk_invariant() {
-    let model = opencode_ai::providers::meta::provider()
+    let model = opencode_ai::providers::meta::Meta::from_env()
         .api_key("fixture")
         .model_with(
             "llama-4-maverick",
@@ -224,7 +224,7 @@ fn meta_responses_decode_and_fold_is_rechunk_invariant() {
 #[cfg(feature = "anthropic")]
 #[tear_pbt::test(runs = 32)]
 fn anthropic_messages_decode_and_fold_is_rechunk_invariant() {
-    let model = opencode_ai::providers::anthropic::provider()
+    let model = opencode_ai::providers::anthropic::Anthropic::from_env()
         .api_key("fixture")
         .model("claude-sonnet-4-6");
     assert_rechunk_invariant(
@@ -236,7 +236,7 @@ fn anthropic_messages_decode_and_fold_is_rechunk_invariant() {
 #[cfg(feature = "amazon-bedrock")]
 #[tear_pbt::test(runs = 32)]
 fn bedrock_converse_decode_and_fold_is_rechunk_invariant() {
-    let model = opencode_ai::providers::amazon_bedrock::builder()
+    let model = opencode_ai::providers::amazon_bedrock::AmazonBedrock::builder()
         .api_key("fixture")
         .region("us-east-1")
         .build()
@@ -251,7 +251,7 @@ fn bedrock_converse_decode_and_fold_is_rechunk_invariant() {
 #[cfg(feature = "google")]
 #[tear_pbt::test(runs = 32)]
 fn gemini_decode_and_fold_is_rechunk_invariant() {
-    let model = opencode_ai::providers::google::provider()
+    let model = opencode_ai::providers::google::Google::from_env()
         .api_key("fixture")
         .model("gemini-2.5-flash");
     assert_rechunk_invariant(
@@ -263,7 +263,7 @@ fn gemini_decode_and_fold_is_rechunk_invariant() {
 #[cfg(feature = "google")]
 #[tear_pbt::test(runs = 32)]
 fn google_interactions_decode_and_fold_is_rechunk_invariant() {
-    let model = opencode_ai::providers::google::provider()
+    let model = opencode_ai::providers::google::Google::from_env()
         .api_key("fixture")
         .model_with(
             "gemini-2.5-flash",
@@ -279,7 +279,7 @@ fn google_interactions_decode_and_fold_is_rechunk_invariant() {
 #[cfg(feature = "cohere")]
 #[tear_pbt::test(runs = 32)]
 fn cohere_chat_decode_and_fold_is_rechunk_invariant() {
-    let model = opencode_ai::providers::cohere::provider()
+    let model = opencode_ai::providers::cohere::Cohere::from_env()
         .api_key("fixture")
         .model("command-a-03-2025");
     assert_rechunk_invariant(
@@ -291,7 +291,7 @@ fn cohere_chat_decode_and_fold_is_rechunk_invariant() {
 #[cfg(feature = "mistral")]
 #[tear_pbt::test(runs = 32)]
 fn mistral_chat_decode_and_fold_is_rechunk_invariant() {
-    let model = opencode_ai::providers::mistral::provider()
+    let model = opencode_ai::providers::mistral::Mistral::from_env()
         .api_key("fixture")
         .model("mistral-large-latest");
     assert_rechunk_invariant(
@@ -303,7 +303,7 @@ fn mistral_chat_decode_and_fold_is_rechunk_invariant() {
 #[cfg(feature = "venice")]
 #[tear_pbt::test(runs = 32)]
 fn venice_chat_decode_and_fold_is_rechunk_invariant() {
-    let model = opencode_ai::providers::venice::provider()
+    let model = opencode_ai::providers::venice::Venice::from_env()
         .api_key("fixture")
         .model("deepseek-v4-flash");
     assert_rechunk_invariant(
@@ -315,7 +315,7 @@ fn venice_chat_decode_and_fold_is_rechunk_invariant() {
 #[cfg(feature = "vercel-ai-gateway")]
 #[tear_pbt::test(runs = 32)]
 fn gateway_decode_and_fold_is_rechunk_invariant() {
-    let model = opencode_ai::providers::vercel_ai_gateway::provider()
+    let model = opencode_ai::providers::vercel_ai_gateway::VercelAiGateway::from_env()
         .api_key("fixture")
         .model_with(
             "anthropic/claude-sonnet-4.6",

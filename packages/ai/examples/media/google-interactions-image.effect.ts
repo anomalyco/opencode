@@ -3,7 +3,7 @@ import { AI, ai } from "@opencode/ai/effect"
 import { google } from "@opencode/ai/providers"
 
 // #region google-interactions-image
-const model = google().image("gemini-nano-banana-3", { api: "google-interactions-images" })
+const model = google().image("gemini-nano-banana-3", { api: "interactions-images" })
 
 export const program = Effect.gen(function* () {
   const first = yield* ai.image.generate(

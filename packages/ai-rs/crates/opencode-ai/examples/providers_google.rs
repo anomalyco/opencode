@@ -17,7 +17,7 @@ pub async fn run_interactions(client: &Client) -> Result<String> {
 
     let req = Request::prompt(interactions, "Reply with exactly one word: hello")
         .max_tokens(2048)
-        .native_entry("thinkingLevel", "low");
+        .reasoning_effort(opencode_ai::ReasoningEffort::Low);
     client.text(req).await
     // #endregion
 }

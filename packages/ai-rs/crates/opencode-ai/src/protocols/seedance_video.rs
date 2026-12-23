@@ -53,36 +53,48 @@ const FAILURES: &[(&str, FailureKind)] = &[
 /// Typed native options for Seedance Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SeedanceVideoOptions {
+    /// Draft task.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft_task: Option<Value>,
+    /// Draft.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft: Option<bool>,
+    /// Frames.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frames: Option<u64>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
+    /// Camera fixed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub camera_fixed: Option<bool>,
+    /// Watermark.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watermark: Option<bool>,
+    /// Return last frame.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub return_last_frame: Option<bool>,
+    /// Omni reference task type.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub omni_reference_task_type: Option<String>,
+    /// Output format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_format: Option<String>,
+    /// Service tier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
+    /// Callback URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callback_url: Option<String>,
+    /// Execution expires after.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub execution_expires_after: Option<u64>,
+    /// Priority.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub priority: Option<i64>,
+    /// Safety identifier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub safety_identifier: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<SeedanceVideoOptions> for NativeOptions {
@@ -185,7 +197,7 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
         );
         body.insert("content".into(), Value::Array(content));
         if let Some(dur) = request.duration
-            && let Some(num) = json_number_f64(dur)
+            && let Some(num) = json_number_f64(dur.as_secs_f64())
         {
             body.insert("duration".into(), num);
         }
@@ -198,7 +210,7 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
             body.insert("ratio".into(), Value::String(ratio.to_owned()));
         }
         if let Some(res) = &request.resolution {
-            body.insert("resolution".into(), Value::String(res.clone()));
+            body.insert("resolution".into(), Value::String(res.as_str().to_owned()));
         }
         if let Some(sound) = request.sound {
             body.insert("generate_audio".into(), Value::Bool(sound));
@@ -214,7 +226,7 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))

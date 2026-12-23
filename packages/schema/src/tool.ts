@@ -178,6 +178,7 @@ export type Idempotent<
 /**
  * The phases of a durable tool call. `start` begins the work and returns JSON data holding everything `wait` and
  * `cancel` need, even in a fresh process; `wait` settles it; `cancel` stops it when the call is really aborted.
+ * That data is saved in Code Mode snapshots: any change must bump `RUN_STATE_FORMAT` (packages/core/src/codemode/tool.ts).
  */
 export interface DurableOptions<
   Input = any,

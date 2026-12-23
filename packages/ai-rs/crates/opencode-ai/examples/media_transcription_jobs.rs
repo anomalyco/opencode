@@ -16,7 +16,7 @@ mod example {
         // #region transcription-jobs
         // AssemblyAI is queued: `generate` and `stream` poll it for you, or manage the job yourself.
         let model = provider.transcription("universal-3-5-pro");
-        let audio = client.file(audio_path).await?;
+        let audio = client.media().file(audio_path).await?;
 
         let job = client
             .transcription()
@@ -36,6 +36,7 @@ mod example {
                 JobStatus::Failed { .. } => "failed".into(),
                 JobStatus::Cancelled => "cancelled".into(),
                 JobStatus::Expired => "expired".into(),
+                _ => "unknown".into(),
             });
         }
         let transcript = client.transcription().result(&model, &job.id).await?;

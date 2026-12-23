@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use opencode_ai::providers::{openai_compatible, opencode};
 use opencode_ai::{
-    AiErrorReason, Client, Compatibility, FinishReason, HttpOptions, MaxTokensField, Message,
-    Request, RunOptions, StreamEvent, ToolChoice, ToolDefinition, ToolResultPart, ToolResultValue,
-    middleware_fn,
+    AiErrorReason, AssistantContentPart, Client, Compatibility, FinishReason, HttpOptions,
+    MaxTokensField, Message, Request, RunOptions, StreamEvent, ToolCallPart, ToolChoice,
+    ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue, middleware_fn,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, json};
@@ -249,20 +249,19 @@ async fn passes_unknown_native_options_and_applies_http_body_overlay() {
         .api_key("fixture")
         .model("deepseek-v4.1-flash");
 
-    let mut overlay = Map::new();
-    overlay.insert("max_completion_tokens".into(), json!(9999));
-    overlay.insert("custom_overlay".into(), json!({ "flag": true }));
-
     let req = Request::prompt(model, "hi")
         .max_tokens(100)
-        .native_entry("reasoningEffort", "high")
-        .native_entry("future_native_param", json!({ "enabled": true }))
-        .http(HttpOptions::default().body(overlay));
+        .reasoning_effort(opencode_ai::ReasoningEffort::High)
+        .http(HttpOptions::default().body(json!({
+            "max_completion_tokens": 9999,
+            "custom_overlay": { "flag": true },
+            "future_wire_param": { "enabled": true }
+        })));
 
     let compiled = client.compile_request(&req).unwrap();
     assert_eq!(compiled.body["reasoning_effort"], "high");
     assert_eq!(
-        compiled.body["future_native_param"],
+        compiled.body["future_wire_param"],
         json!({ "enabled": true })
     );
     assert_eq!(compiled.body["max_completion_tokens"], 9999);
@@ -326,52 +325,54 @@ async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middl
 }
 
 #[tokio::test]
-async fn merges_model_native_defaults_before_protocol_encoding() {
-    let transport = CassetteTransport::load(
-        "opencode/answers-over-chat-completions",
-        ReplayOptions::default(),
-    )
-    .unwrap();
-    let client = Client::builder()
-        .transport(Arc::new(transport))
-        .build()
-        .unwrap();
-
-    let mut defaults = Map::new();
-    defaults.insert("reasoningEffort".into(), json!("medium"));
-    defaults.insert("serviceTier".into(), json!("priority"));
-    defaults.insert("provider_default_extra".into(), json!(42));
-
-    let def = opencode_ai::ModelDefinition {
-        native_defaults: defaults,
-        ..Default::default()
-    };
+async fn merges_typed_chat_options_and_rejects_mismatched_provider_options() {
+    let client = Client::builder().build().unwrap();
     let model = opencode::OpenCode::from_env()
         .api_key("fixture")
-        .model_with("deepseek-v4.1-flash", def)
-        .unwrap();
+        .model("deepseek-v4.1-flash");
 
-    // Model-level typed and unknown defaults both reach the encoded body.
-    let compiled_default = client
-        .compile_request(&Request::prompt(model.clone(), "hi"))
+    let compiled = client
+        .compile_request(
+            &Request::prompt(model.clone(), "hi")
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                .provider_options(
+                    opencode_ai::providers::openai::OpenAiChatOptions::new()
+                        .service_tier("priority"),
+                )
+                .http(HttpOptions::default().body(json!({ "provider_extra": 42 }))),
+        )
         .unwrap();
-    assert_eq!(compiled_default.body["reasoning_effort"], "medium");
-    assert_eq!(compiled_default.body["service_tier"], "priority");
-    assert_eq!(compiled_default.body["provider_default_extra"], 42);
-    assert!(compiled_default.body.get("reasoningEffort").is_none());
+    assert_eq!(compiled.body["reasoning_effort"], "low");
+    assert_eq!(compiled.body["service_tier"], "priority");
+    assert_eq!(compiled.body["provider_extra"], 42);
+    assert!(compiled.body.get("reasoningEffort").is_none());
 
-    // Request-level native options override matching defaults while keeping others intact.
-    let compiled_override = client
-        .compile_request(&Request::prompt(model, "hi").native_entry("reasoningEffort", "high"))
-        .unwrap();
-    assert_eq!(compiled_override.body["reasoning_effort"], "high");
-    assert_eq!(compiled_override.body["service_tier"], "priority");
-    assert_eq!(compiled_override.body["provider_default_extra"], 42);
+    // Passing Anthropic options to an OpenAI Chat model is rejected with InvalidRequest.
+    let mismatch = client
+        .compile_request(
+            &Request::prompt(model.clone(), "hi")
+                .provider_options(opencode_ai::providers::anthropic::AnthropicOptions::new()),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        mismatch.reason(),
+        opencode_ai::AiErrorReason::InvalidRequest { .. }
+    ));
+
+    // Non-object http.body is rejected with InvalidRequest.
+    let bad_body = client
+        .compile_request(
+            &Request::prompt(model, "hi").http(HttpOptions::default().body(json!([1, 2, 3]))),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        bad_body.reason(),
+        opencode_ai::AiErrorReason::InvalidRequest { .. }
+    ));
 }
 
 #[tokio::test]
 async fn stream_emits_raw_events_when_include_raw_is_enabled() {
-    use futures_util::StreamExt;
     let (client, transport) = client_for(
         "openai-compatible-chat/togetherai-streams-text",
         ReplayOptions::default(),
@@ -400,4 +401,240 @@ async fn stream_emits_raw_events_when_include_raw_is_enabled() {
     assert!(raw_count > 0);
     assert!(saw_finish);
     transport.assert_exhausted();
+}
+
+#[test]
+fn system_updates_capability_emits_standalone_system_message() {
+    let client = Client::default();
+    let model = opencode::OpenCode::from_env()
+        .api_key("test")
+        .model("deepseek-v4.1-flash");
+    let step1 = client
+        .compile_request(&Request::messages(
+            model.clone(),
+            vec![Message::user("Before.")],
+        ))
+        .unwrap();
+    let step2 = client
+        .compile_request(&Request::messages(
+            model,
+            vec![
+                Message::user("Before."),
+                Message::system("New instructions."),
+                Message::assistant_text("After."),
+            ],
+        ))
+        .unwrap();
+    assert_eq!(step2.body["messages"][0], step1.body["messages"][0]);
+    assert_eq!(
+        step2.body["messages"],
+        json!([
+            { "role": "user", "content": "Before." },
+            { "role": "system", "content": "New instructions." },
+            { "role": "assistant", "content": "After.", "reasoning_content": "" }
+        ])
+    );
+}
+
+fn devstral() -> opencode_ai::Model {
+    openai_compatible::OpenAiCompatible::with_id("llama", "http://127.0.0.1:8080/v1")
+        .api_key("test")
+        .model("devstral-small-2")
+}
+
+#[test]
+fn bridges_a_system_update_sent_as_a_user_message_after_a_tool_result() {
+    let prepared =
+        Client::default()
+            .compile_request(&Request::messages(
+                devstral(),
+                vec![
+                    Message::user("Edit AGENTS.md."),
+                    Message::assistant_parts(vec![AssistantContentPart::ToolCall(
+                        ToolCallPart::new("call_edit", "edit", json!({})),
+                    )]),
+                    Message::tool_results(vec![ToolResultPart::new(
+                        "call_edit",
+                        "edit",
+                        ToolResultValue::text("ok"),
+                    )]),
+                    Message::system("Instructions updated."),
+                ],
+            ))
+            .unwrap();
+    let roles: Vec<_> = prepared.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "tool", "assistant", "user"]);
+    assert_eq!(
+        prepared.body["messages"][3],
+        json!({ "role": "assistant", "content": "Done." })
+    );
+}
+
+#[test]
+fn merges_consecutive_user_messages_when_the_template_needs_alternating_roles() {
+    let prepared = Client::default()
+        .compile_request(&Request::messages(
+            devstral(),
+            vec![
+                Message::user("Before."),
+                Message::assistant_parts(vec![AssistantContentPart::Reasoning(
+                    opencode_ai::ReasoningPart::new("hidden"),
+                )]),
+                Message::user("Retry."),
+            ],
+        ))
+        .unwrap();
+    assert_eq!(
+        prepared.body["messages"],
+        json!([{ "role": "user", "content": "Before.\nRetry." }])
+    );
+}
+
+#[test]
+fn labels_named_hoisted_tool_media_and_skips_unnamed_empty_and_pdf_attachments() {
+    let client = Client::default();
+    let model = openai_compatible::OpenAiCompatible::with_id("openai", "https://api.openai.com/v1")
+        .api_key("test")
+        .model("gpt-4.1-mini");
+
+    let req = Request::messages(
+        model,
+        vec![
+            Message::assistant_parts(vec![
+                AssistantContentPart::ToolCall(ToolCallPart::new(
+                    "call_1",
+                    "read",
+                    json!({ "path": "first.png" }),
+                )),
+                AssistantContentPart::ToolCall(ToolCallPart::new(
+                    "call_2",
+                    "read",
+                    json!({ "path": "second.jpg" }),
+                )),
+                AssistantContentPart::ToolCall(ToolCallPart::new(
+                    "call_3",
+                    "read",
+                    json!({ "path": "clip.mp3" }),
+                )),
+                AssistantContentPart::ToolCall(ToolCallPart::new(
+                    "call_4",
+                    "read",
+                    json!({ "path": "clip.mp4" }),
+                )),
+                AssistantContentPart::ToolCall(ToolCallPart::new(
+                    "call_5",
+                    "read",
+                    json!({ "path": "report.pdf" }),
+                )),
+            ]),
+            Message::tool_results(vec![
+                ToolResultPart::new(
+                    "call_1",
+                    "read",
+                    ToolResultValue::content([
+                        ToolResultContentPart::Text {
+                            text: "Image read successfully: first.png [image/png]".into(),
+                        },
+                        ToolResultContentPart::File {
+                            uri: Some("data:image/png;base64,AAEC".into()),
+                            data: None,
+                            mime: "image/png".into(),
+                            filename: Some("first.png".into()),
+                        },
+                        ToolResultContentPart::File {
+                            uri: Some("data:image/png;base64,AQID".into()),
+                            data: None,
+                            mime: "image/png".into(),
+                            filename: Some(String::new()),
+                        },
+                    ]),
+                ),
+                ToolResultPart::new(
+                    "call_2",
+                    "read",
+                    ToolResultValue::content([
+                        ToolResultContentPart::Text {
+                            text: "Image read successfully: second.jpg [image/jpeg]".into(),
+                        },
+                        ToolResultContentPart::File {
+                            uri: Some("data:image/jpeg;base64,/9j/".into()),
+                            data: None,
+                            mime: "image/jpeg".into(),
+                            filename: Some("second.jpg".into()),
+                        },
+                        ToolResultContentPart::File {
+                            uri: Some("data:image/webp;base64,UklG".into()),
+                            data: None,
+                            mime: "image/webp".into(),
+                            filename: None,
+                        },
+                    ]),
+                ),
+                ToolResultPart::new(
+                    "call_3",
+                    "read",
+                    ToolResultValue::content([ToolResultContentPart::File {
+                        uri: Some("data:audio/mpeg;base64,SUQz".into()),
+                        data: None,
+                        mime: "audio/mpeg".into(),
+                        filename: Some("clip.mp3".into()),
+                    }]),
+                ),
+                ToolResultPart::new(
+                    "call_4",
+                    "read",
+                    ToolResultValue::content([ToolResultContentPart::File {
+                        uri: Some("https://example.com/clip.mp4".into()),
+                        data: None,
+                        mime: "video/mp4".into(),
+                        filename: Some("clip.mp4".into()),
+                    }]),
+                ),
+                ToolResultPart::new(
+                    "call_5",
+                    "read",
+                    ToolResultValue::content([ToolResultContentPart::File {
+                        uri: Some("data:application/pdf;base64,JVBERi0=".into()),
+                        data: None,
+                        mime: "application/pdf".into(),
+                        filename: Some("report.pdf".into()),
+                    }]),
+                ),
+            ]),
+        ],
+    );
+
+    let compiled = client.compile_request(&req).unwrap();
+    let messages = compiled.body["messages"].as_array().unwrap();
+    assert_eq!(
+        &messages[1..],
+        &[
+            json!({ "role": "tool", "tool_call_id": "call_1", "content": "Image read successfully: first.png [image/png]" }),
+            json!({ "role": "tool", "tool_call_id": "call_2", "content": "Image read successfully: second.jpg [image/jpeg]" }),
+            json!({ "role": "tool", "tool_call_id": "call_3", "content": "" }),
+            json!({ "role": "tool", "tool_call_id": "call_4", "content": "" }),
+            json!({ "role": "tool", "tool_call_id": "call_5", "content": "" }),
+            json!({
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "first.png" },
+                    { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAEC" } },
+                    { "type": "image_url", "image_url": { "url": "data:image/png;base64,AQID" } },
+                    { "type": "text", "text": "second.jpg" },
+                    { "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,/9j/" } },
+                    { "type": "image_url", "image_url": { "url": "data:image/webp;base64,UklG" } },
+                    { "type": "text", "text": "clip.mp3" },
+                    { "type": "input_audio", "input_audio": { "data": "SUQz", "format": "mp3" } },
+                    { "type": "text", "text": "clip.mp4" },
+                    { "type": "video_url", "video_url": { "url": "https://example.com/clip.mp4" } },
+                    { "type": "file", "file": { "filename": "report.pdf", "file_data": "data:application/pdf;base64,JVBERi0=" } }
+                ]
+            }),
+        ]
+    );
 }

@@ -3,7 +3,7 @@ export * as WebSocketPool from "./websocket-pool.js"
 import { Cause, Clock, Context, Duration, Effect, Fiber, Option, Queue, Scope, Semaphore, Stream, Tracer } from "effect"
 import { Headers } from "effect/http"
 import { Socket } from "effect/socket"
-import { AIError, withContext, decodeTimeout, timeoutConfig } from "../../schema/index.js"
+import { AIError, withContext, decodeTimeout, parseTimeouts, timeoutConfig } from "../../schema/index.js"
 import type { LLMRequest } from "../../schema/index.js"
 import type {
   ChannelCheckpoint,
@@ -12,7 +12,14 @@ import type {
   WebSocketChannelExecution,
   WebSocketChannelExecutor,
 } from "./websocket-channel.js"
-import { WebSocketTransport, type Channel, type Connector, type Handshake } from "./websocket.js"
+import {
+  annotateTransportError,
+  transportError,
+  WebSocketTransport,
+  type Channel,
+  type Connector,
+  type Handshake,
+} from "./websocket.js"
 
 export type { Channel, Connector, Handshake } from "./websocket.js"
 
@@ -123,7 +130,9 @@ interface State {
 export const executor = (source: Source, options: Options): WebSocketChannelExecutor =>
   executorKey in source
     ? source[executorKey](options)
-    : WebSocketTransport.makeDirect((handshake) => source.connect(options.session, handshake))
+    : WebSocketTransport.makeDirect((handshake) => source.connect(options.session, handshake), {
+        idleTimeout: options.idleTimeout,
+      })
 
 /** A pool of one socket per session, closed when the scope closes. */
 export const make = Effect.fn("WebSocketPool.make")(function* (settings: Settings = {}) {
@@ -224,7 +233,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
             return retire(
               owner,
               socket,
-              annotate(error, {
+              annotateTransportError(error, {
                 phase: transport?.phase === "close" ? "close" : "receive",
                 delivery:
                   socket.active && socket.active.delivery !== "send-attempted"
@@ -302,6 +311,16 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     const exchange: WebSocketChannelExchange = selected
       ? { ...input, connect: { ...input.connect, url: selected.url, headers: Headers.fromInput(selected.headers) } }
       : input
+    const requestTimeout = exchange.request?.http?.timeout
+    const parsedTimeouts = yield* Option.match(parseTimeouts(requestTimeout), {
+      onNone: () =>
+        Effect.fail(
+          new AIError({
+            reason: new AIError.InvalidRequest({ message: "http.timeout is not a valid timeout" }),
+          }),
+        ),
+      onSome: Effect.succeed,
+    })
     const handshake = { url: exchange.connect.url, headers: { ...exchange.connect.headers } }
     const affinity = `${handshake.url}:${JSON.stringify(Object.entries(handshake.headers).sort(([a], [b]) => a.localeCompare(b)))}`
     const current = owner.socket
@@ -332,7 +351,8 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
       (yield* open(owner, handshake, affinity).pipe(
         Effect.catch((error) => {
           if (error.reason._tag === "Network" && error.reason.code === "owner-closed") return Effect.fail(error)
-          if (fallbackMode === "never") return Effect.fail(annotate(error, { phase: "connect", delivery: "not-sent" }))
+          if (fallbackMode === "never")
+            return Effect.fail(annotateTransportError(error, { phase: "connect", delivery: "not-sent" }))
           // A sticky session stays on HTTP after any connect failure: a network that refuses the upgrade would
           // otherwise charge every step for a failed connect.
           if (fallbackMode === "sticky") owner.httpFallback = true
@@ -427,13 +447,14 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
       }
       yield* emit(owner, "ambiguous-delivery")
       yield* streamFailure(owner)
-      return yield* annotate(failure, { phase: "send", delivery: "ambiguous" })
+      return yield* annotateTransportError(failure, { phase: "send", delivery: "ambiguous" })
     }
     yield* Effect.addFinalizer(() => settle)
     yield* emit(owner, "send")
 
     // The request's chunk timeout; reasoning models can stream nothing for several minutes while still working.
-    const idleTimeout = idleLimit ?? decodeTimeout(timeoutConfig(exchange.request?.http?.timeout).chunk, IDLE_TIMEOUT)
+    const idleTimeout =
+      idleLimit ?? (timeoutConfig(requestTimeout).chunk === undefined ? IDLE_TIMEOUT : parsedTimeouts.chunk)
     const frames = Stream.fromQueue(active.queue).pipe(
       Stream.timeoutOrElse({
         duration: idleTimeout,
@@ -574,20 +595,8 @@ const fromConstructor = (constructor: Option.Option<Socket.WebSocketConstructor[
     ),
 })
 
-const transportError = (
-  message: string,
-  input: Pick<AIError.Network, "operation" | "url" | "code" | "phase" | "delivery">,
-) => new AIError({ reason: new AIError.Network({ message, transport: "websocket", ...input }) })
-
 const readError = (message: string, code: string, url: string, delivery?: AIError.Network["delivery"]) =>
   transportError(message, { url, operation: "read", code, phase: "receive", delivery })
 
 const ownerClosed = (message: string, phase: "connect" | "queue") =>
   transportError(message, { operation: "request", code: "owner-closed", phase, delivery: "not-sent" })
-
-const annotate = (error: AIError, input: Pick<AIError.Network, "phase" | "delivery">) =>
-  error.reason._tag !== "Network"
-    ? error
-    : new AIError({
-        reason: new AIError.Network({ ...error.reason, message: error.message, cause: error.reason.cause, ...input }),
-      })

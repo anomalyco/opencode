@@ -10,6 +10,7 @@ pub(crate) const DEFAULT_BASE_URL: &str = "https://api.z.ai/api/paas/v4";
 
 #[cfg(feature = "image")]
 pub use crate::protocols::zai_images::ZaiImageOptions;
+pub use crate::schema::provider_options::ZaiChatOptions;
 
 define_provider_handle! {
     /// Typed Z.AI standard provider handle serving Chat Completions and Z.AI images.

@@ -76,6 +76,30 @@ describe("RequestExecutor", () => {
           responseHeaders: { "Retry-After": "1e20" },
         }).reason,
       ).toMatchObject({ _tag: "RateLimit", retryAfterMs: Number.MAX_SAFE_INTEGER })
+      expect(
+        RequestExecutor.httpFailure({
+          message: "Empty retry-after-ms",
+          url: request.url,
+          status: 429,
+          responseHeaders: { "retry-after-ms": "", "retry-after": "5" },
+        }).reason,
+      ).toMatchObject({ _tag: "RateLimit", retryAfterMs: 5000 })
+      expect(
+        RequestExecutor.httpFailure({
+          message: "Whitespace retry-after-ms",
+          url: request.url,
+          status: 429,
+          responseHeaders: { "retry-after-ms": "   ", "retry-after": " 3 " },
+        }).reason,
+      ).toMatchObject({ _tag: "RateLimit", retryAfterMs: 3000 })
+      expect(
+        RequestExecutor.httpFailure({
+          message: "Whitespace retry-after",
+          url: request.url,
+          status: 429,
+          responseHeaders: { "retry-after": "   " },
+        }).reason,
+      ).toMatchObject({ _tag: "RateLimit", retryAfterMs: undefined })
     }),
   )
 

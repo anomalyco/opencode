@@ -11,7 +11,7 @@ async fn run(client: &Client, provider: openai::OpenAi) -> Result<(usize, String
             Message::user("I like seafood and old trams."),
         ],
     )
-    .native_entry("reasoningEffort", "low");
+    .reasoning_effort(opencode_ai::ReasoningEffort::Low);
 
     // One call to /responses/compact. `replacement` replaces the whole input window; don't append it.
     assert!(client.can_compact(&request, CompactionMechanism::Endpoint));

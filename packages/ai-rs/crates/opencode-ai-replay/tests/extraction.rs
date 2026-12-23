@@ -300,7 +300,7 @@ async fn sends_clairic_fields_and_decodes_typed_answers() {
                 ],
             )
             .reference_date("2026-01-01")
-            .native_entry("options", json!({ "include_quantiles": true })),
+            .http(HttpOptions::default().body(json!({ "options": { "include_quantiles": true } }))),
         )
         .await
         .unwrap();

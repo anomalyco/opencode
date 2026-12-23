@@ -167,7 +167,7 @@ async fn replays_google_embedding_image_and_text_into_one_vector_each() {
         cassette_client("google-embedding/embeds-an-image-and-text-into-one-vector-each");
     let image_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../ai/test/fixtures/images/edit-source.jpg");
-    let image = MediaAsset::from_file(&image_path).unwrap();
+    let image = MediaAsset::from_file_sync(&image_path).unwrap();
     assert_eq!(image.media_type, "image/jpeg");
 
     let model = google::Google::from_env()
@@ -322,7 +322,10 @@ async fn sends_text_values_to_openai_and_returns_vectors_in_value_order() {
             EmbeddingRequest::new(model, ["first", "second"])
                 .dimensions(2)
                 .input_type(EmbeddingInputType::Query)
-                .native_entry("user", "user-1"),
+                .provider_options(opencode_ai::providers::openai::OpenAiEmbeddingOptions {
+                    user: Some("user-1".into()),
+                    ..Default::default()
+                }),
         )
         .await
         .unwrap();
@@ -385,8 +388,11 @@ async fn sends_host_fields_through_openai_compatible_and_decodes_base64_vectors(
     let response = client
         .embed(
             EmbeddingRequest::new(model, ["a document"])
-                .native_entry("input_type", "passage")
-                .native_entry("encoding_format", "base64"),
+                .provider_options(opencode_ai::providers::openai::OpenAiEmbeddingOptions {
+                    encoding_format: Some("base64".into()),
+                    ..Default::default()
+                })
+                .http(HttpOptions::default().body(json!({ "input_type": "passage" }))),
         )
         .await
         .unwrap();
@@ -406,7 +412,7 @@ async fn rejects_media_values_before_sending_to_openai() {
             model,
             [
                 EmbeddingValue::Text("caption".into()),
-                EmbeddingValue::Media(MediaAsset::bytes(vec![1, 2, 3], "image/png")),
+                EmbeddingValue::Media(MediaAsset::from_bytes(vec![1, 2, 3], "image/png")),
             ],
         ))
         .await
@@ -494,12 +500,15 @@ async fn batches_google_values_as_one_content_each_and_maps_input_type_to_task_t
                 model,
                 [
                     EmbeddingValue::Text("a caption".into()),
-                    EmbeddingValue::Media(MediaAsset::base64("iVBORw0KGgo=", "image/png")),
+                    EmbeddingValue::Media(MediaAsset::from_base64("iVBORw0KGgo=", "image/png")),
                 ],
             )
             .dimensions(256)
             .input_type(EmbeddingInputType::Document)
-            .native_entry("title", "Restroom"),
+            .provider_options(opencode_ai::providers::google::GoogleEmbeddingOptions {
+                title: Some("Restroom".into()),
+                ..Default::default()
+            }),
         )
         .await
         .unwrap();
@@ -551,7 +560,10 @@ async fn lets_google_task_type_option_replace_input_type_mapping_and_sends_setti
         .embed(
             EmbeddingRequest::new(model, ["query"])
                 .input_type(EmbeddingInputType::Query)
-                .native_entry("taskType", "CODE_RETRIEVAL_QUERY"),
+                .provider_options(opencode_ai::providers::google::GoogleEmbeddingOptions {
+                    task_type: Some("CODE_RETRIEVAL_QUERY".into()),
+                    ..Default::default()
+                }),
         )
         .await
         .unwrap();
@@ -658,11 +670,16 @@ async fn sends_one_vertex_embed_content_request_per_value_with_embed_content_con
                 model,
                 [
                     EmbeddingValue::Text("first".into()),
-                    EmbeddingValue::Media(MediaAsset::base64("JVBERi0=", "application/pdf")),
+                    EmbeddingValue::Media(MediaAsset::from_base64("JVBERi0=", "application/pdf")),
                 ],
             )
             .dimensions(128)
-            .native_entry("documentOcr", true),
+            .provider_options(
+                opencode_ai::providers::google_vertex::GoogleVertexEmbeddingOptions {
+                    document_ocr: Some(true),
+                    ..Default::default()
+                },
+            ),
         )
         .await
         .unwrap();
@@ -753,8 +770,13 @@ async fn sends_vertex_text_embedding_models_through_predict_with_instances_and_p
             EmbeddingRequest::new(model, ["first", "second"])
                 .dimensions(256)
                 .input_type(EmbeddingInputType::Query)
-                .native_entry("title", "Docs")
-                .native_entry("autoTruncate", false),
+                .provider_options(
+                    opencode_ai::providers::google_vertex::GoogleVertexPredictEmbeddingOptions {
+                        title: Some("Docs".into()),
+                        auto_truncate: Some(false),
+                        ..Default::default()
+                    },
+                ),
         )
         .await
         .unwrap();
@@ -805,7 +827,14 @@ async fn sends_gemini_embedding_001_on_vertex_one_text_per_predict_request() {
         .embedding("gemini-embedding-001")
         .unwrap();
     let response = client
-        .embed(EmbeddingRequest::new(model, ["0", "1", "2"]).native_entry("taskType", "CLUSTERING"))
+        .embed(
+            EmbeddingRequest::new(model, ["0", "1", "2"]).provider_options(
+                opencode_ai::providers::google_vertex::GoogleVertexPredictEmbeddingOptions {
+                    task_type: Some("CLUSTERING".into()),
+                    ..Default::default()
+                },
+            ),
+        )
         .await
         .unwrap();
 
@@ -862,7 +891,7 @@ async fn rejects_media_values_before_sending_to_vertex_predict() {
     let err = offline_client()
         .embed(EmbeddingRequest::new(
             model,
-            [MediaAsset::bytes(vec![1, 2, 3], "image/png")],
+            [MediaAsset::from_bytes(vec![1, 2, 3], "image/png")],
         ))
         .await
         .unwrap_err();

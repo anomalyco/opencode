@@ -14,6 +14,8 @@ export interface EvaluateOptions {
   readonly caseInsensitive?: boolean
   /** Whether file paths on a paired machine ignore case by default, when known from its worker's hello. */
   readonly machineCaseInsensitive?: (machine: string) => boolean | undefined
+  /** Additional forms of a resource matched alongside it, such as an absolute path for a relative file resource. */
+  readonly aliases?: (resource: string) => readonly string[]
 }
 
 /** macOS and Windows volumes ignore case by default, so `.OPENCODE/x` opens `.opencode/x`; rules for file paths must match it too. */
@@ -23,16 +25,14 @@ export function ignoresCase(action: string, resource?: string, options?: Evaluat
     // Windows paths ignore case on any host: local server paths (`C:/…`, `//server/…`, `\\server\…`),
     // machine/local-prefixed paths (`win:C:/…`, `win:\\server\…`, `win://server/…`, `local:C:/…`), and `wrk_…:C:/…`.
     if (WINDOWS_REST.test(resource)) return true
-    const colon = resource.indexOf(":")
-    if (colon > 1) {
-      const prefix = resource.slice(0, colon)
-      const rest = resource.slice(colon + 1)
-      if ((prefix === "local" || isMachineName(prefix) || isWorkspaceID(prefix)) && WINDOWS_REST.test(rest)) return true
+    const prefixed = splitEnvironment(resource)
+    if (prefixed) {
+      if (WINDOWS_REST.test(prefixed.rest)) return true
       // POSIX workspace sandboxes (`wrk_…:/…`, after `WINDOWS_REST` handled `wrk_…:C:/…`) are case-sensitive on every host.
-      if (isWorkspaceID(prefix)) return false
-      if (isMachineName(prefix) && MACHINE_REST.test(rest))
+      if (isWorkspaceID(prefixed.prefix)) return false
+      if (isMachineName(prefixed.prefix) && MACHINE_REST.test(prefixed.rest))
         return (
-          options?.machineCaseInsensitive?.(prefix) ??
+          options?.machineCaseInsensitive?.(prefixed.prefix) ??
           options?.caseInsensitive ??
           (process.platform === "darwin" || process.platform === "win32")
         )
@@ -46,6 +46,28 @@ const isMachineName = Schema.is(Machine.Name)
 const isWorkspaceID = Schema.is(Workspace.ID)
 const WINDOWS_REST = /^(?:[A-Za-z]:[\\/]|\/\/|\\\\)/
 const MACHINE_REST = /^(?:\/(?!\/)|~|[A-Za-z]:[\\/]|\\|\*$)/
+
+function splitEnvironment(resource: string) {
+  const colon = resource.indexOf(":")
+  if (colon <= 1) return undefined
+  const prefix = resource.slice(0, colon)
+  if (prefix !== "local" && !isMachineName(prefix) && !isWorkspaceID(prefix)) return undefined
+  return { prefix, rest: resource.slice(colon + 1) }
+}
+
+/** True when `resource` has a `local:`, `wrk_…:`, or machine-name prefix followed by a rooted Windows or UNC path. */
+export function isWindowsEnvironmentResource(resource: string): boolean {
+  const prefixed = splitEnvironment(resource)
+  return prefixed !== undefined && WINDOWS_REST.test(prefixed.rest)
+}
+
+/** Resource and any configured aliases paired with each candidate's case-sensitivity setting. */
+export function candidates(action: string, resource: string, options?: EvaluateOptions) {
+  return [resource, ...(options?.aliases?.(resource) ?? [])].map((value) => ({
+    value,
+    ignoreCase: ignoresCase(action, value, options),
+  }))
+}
 
 /**
  * True when `pattern` matches every possible string under `Wildcard.match`:
@@ -107,8 +129,12 @@ function matchLast(
   resource: string,
   options?: EvaluateOptions,
 ): Permission.Rule | undefined {
-  const ignoreCase = ignoresCase(action, resource, options)
-  return rules.findLast((rule) => matchesAction(rule, action) && Wildcard.match(resource, rule.resource, ignoreCase))
+  const values = candidates(action, resource, options)
+  return rules.findLast(
+    (rule) =>
+      matchesAction(rule, action) &&
+      values.some((candidate) => Wildcard.match(candidate.value, rule.resource, candidate.ignoreCase)),
+  )
 }
 
 function evaluateRule(

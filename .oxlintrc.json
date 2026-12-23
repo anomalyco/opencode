@@ -58,14 +58,7 @@
       }
     },
     {
-      "files": [
-        "packages/app/**",
-        "packages/desktop/**",
-        "packages/gui-plugins/**",
-        "packages/plugin/src/gui/**",
-        "packages/ui/**",
-        "packages/session-ui/**"
-      ],
+      "files": ["packages/ui/**"],
       "rules": {
         "oxc/no-accumulating-spread": "warn",
         "anti-slop/no-array-filter-map": "warn",
@@ -89,22 +82,6 @@
       }
     },
     {
-      "files": [
-        "packages/app/**",
-        "packages/desktop/**",
-        "packages/gui-plugins/**",
-        "packages/plugin/src/gui/**",
-        "packages/session-ui/**"
-      ],
-      "rules": {
-        "anti-slop-effect/no-manual-effect-error-tag": "warn",
-        "anti-slop-effect/no-manual-tag-comparison": "warn",
-        "anti-slop-effect/no-manual-tagged-construction": "warn",
-        "anti-slop-effect/no-service-constructor-imports": "warn",
-        "anti-slop-effect/prefer-effect-match": "warn"
-      }
-    },
-    {
       "files": ["packages/tui/src/**"],
       "rules": {
         "no-restricted-imports": [
@@ -120,82 +97,6 @@
           }
         ]
       }
-    },
-    {
-      "files": ["packages/gui-plugins/src/*.ts", "packages/gui-plugins/src/*.tsx"],
-      "rules": {
-        "no-restricted-imports": [
-          "error",
-          {
-            "paths": [
-              {
-                "name": "solid-js",
-                "importNames": ["createEffect", "createRenderEffect", "createComputed"],
-                "message": "GUI plugin code runs side effects through the SDK: createKeyed(source, fn, { otherwise }) per provider generation or value, createMemo or a plain function for derived values, createLatest for async data, createVisitState for per-visit state, and the handler for logic a user action causes. An escape hatch needs an oxlint-disable comment with a reason."
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "files": ["packages/gui-plugins/src/*/**"],
-      "rules": {
-        "no-restricted-imports": [
-          "error",
-          {
-            "paths": [
-              {
-                "name": "solid-js",
-                "importNames": ["createEffect", "createRenderEffect", "createComputed"],
-                "message": "GUI plugin code runs side effects through the SDK: createKeyed(source, fn, { otherwise }) per provider generation or value, createMemo or a plain function for derived values, createLatest for async data, createVisitState for per-visit state, and the handler for logic a user action causes. An escape hatch needs an oxlint-disable comment with a reason."
-              }
-            ],
-            "patterns": [
-              {
-                "regex": "^@opencode/(app|desktop)(/|$)",
-                "message": "GUI plugins never import the app or desktop packages. Use the SDK."
-              },
-              {
-                "regex": "^@/",
-                "message": "GUI plugins never import app internals. Use the SDK."
-              },
-              {
-                "group": ["../*/*", "!../*/contract"],
-                "message": "Import another built-in plugin only through its contract.ts."
-              },
-              {
-                "regex": "\\.css$",
-                "message": "Import CSS with ?inline and contribute it with ctx.add(Style, css)."
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "files": ["packages/plugin/src/gui/**"],
-      "rules": {
-        "no-restricted-imports": [
-          "error",
-          {
-            "patterns": [
-              {
-                "regex": "^@opencode/(app|desktop)(/|$)",
-                "message": "The GUI SDK never imports the app or desktop packages; the hosts implement it."
-              },
-              {
-                "regex": "^@opencode/gui-plugins(/|$)",
-                "message": "The GUI SDK never imports the built-in plugins; they import the SDK."
-              },
-              {
-                "regex": "^@/",
-                "message": "The GUI SDK never imports app internals."
-              }
-            ]
-          }
-        ]
-      }
     }
   ],
   "ignorePatterns": [
@@ -205,7 +106,9 @@
     "**/.sst",
     "**/*.d.ts",
     "**/sdk.gen.ts",
+    "packages/core/src/provider-packages.generated.ts",
     "packages/cli-rs/**",
+    "packages/desktop/**",
     "packages/plugins/figma/skills/**",
     ".agent/**",
     ".agents/**",

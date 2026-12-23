@@ -10,7 +10,6 @@ use std::task::{Context, Poll};
 use futures_core::Stream;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::api::{ApiImpl, ApiKind};
 use crate::client::{Client, RunOptions};
@@ -26,26 +25,37 @@ use crate::media::protocol::{
 };
 use crate::provider::Model;
 use crate::schema::events::Usage;
-use crate::schema::media::{MediaAsset, MediaAssetInput};
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions};
+use crate::schema::media::MediaAsset;
+use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::provider_options::ImageProviderOptions;
 use crate::secret::Secret;
 
 /// Normalized image generation or editing request.
 #[derive(Debug, Clone)]
 pub struct ImageRequest {
+    /// Target model selected from a configured provider.
     pub model: Model,
+    /// Text prompt describing the requested generation.
     pub prompt: String,
     /// Edit sources or style/subject references, in order.
     pub images: Vec<MediaAsset>,
+    /// Number of outputs to generate.
     pub n: Option<NonZeroU32>,
-    pub aspect: Option<String>,
-    pub resolution: Option<String>,
-    pub native: NativeOptions,
+    /// Target output aspect ratio.
+    pub aspect: Option<crate::schema::options::AspectRatio>,
+    /// Target output resolution tier.
+    pub resolution: Option<crate::schema::options::Resolution>,
+    /// Typed, protocol-validated per-provider image options.
+    pub provider_options: Option<ImageProviderOptions>,
+    /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
+    /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
+    pub(crate) native: NativeOptions,
 }
 
 impl ImageRequest {
+    /// Create a new `ImageRequest`.
     pub fn new(model: Model, prompt: impl Into<String>) -> Self {
         Self {
             model,
@@ -54,31 +64,23 @@ impl ImageRequest {
             n: None,
             aspect: None,
             resolution: None,
-            native: NativeOptions::new(),
+            provider_options: None,
             http: HttpOptions::default(),
             api_key: None,
+            native: NativeOptions::new(),
         }
     }
 
+    /// Set image.
     pub fn image(mut self, asset: MediaAsset) -> Self {
         self.images.push(asset);
         self
     }
 
+    /// Set images.
     pub fn images(mut self, assets: impl IntoIterator<Item = MediaAsset>) -> Self {
         self.images.extend(assets);
         self
-    }
-
-    /// Normalize plain file inputs (bytes, data URLs, http(s) URLs, base64, or assets) into edit inputs.
-    pub fn try_images<I>(mut self, inputs: impl IntoIterator<Item = I>) -> Result<Self>
-    where
-        I: Into<MediaAssetInput>,
-    {
-        for input in inputs {
-            self.images.push(MediaAsset::make(input, None)?);
-        }
-        Ok(self)
     }
 
     /// Set the number of images to generate (positive integer guaranteed by `NonZeroU32`).
@@ -95,31 +97,31 @@ impl ImageRequest {
         Ok(self)
     }
 
-    pub fn aspect(mut self, aspect: impl Into<String>) -> Self {
+    /// Set the desired output aspect ratio.
+    pub fn aspect(mut self, aspect: impl Into<crate::schema::options::AspectRatio>) -> Self {
         self.aspect = Some(aspect.into());
         self
     }
 
-    pub fn resolution(mut self, resolution: impl Into<String>) -> Self {
+    /// Set the desired output resolution tier.
+    pub fn resolution(mut self, resolution: impl Into<crate::schema::options::Resolution>) -> Self {
         self.resolution = Some(resolution.into());
         self
     }
 
-    pub fn native(mut self, native: impl Into<NativeOptions>) -> Self {
-        self.native = native.into();
+    /// Attach typed, protocol-checked per-provider image options.
+    pub fn provider_options(mut self, options: impl Into<ImageProviderOptions>) -> Self {
+        self.provider_options = Some(options.into());
         self
     }
 
-    pub fn native_entry(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.native.insert(key.into(), value.into());
-        self
-    }
-
+    /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
-        self.http = http;
+        self.http = self.http.merge(&http);
         self
     }
 
+    /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         self.api_key = Some(key.into());
         self
@@ -129,11 +131,15 @@ impl ImageRequest {
 /// Completed image generation response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImageResponse {
+    /// Generated or input image assets.
     pub images: Vec<MediaAsset>,
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
+    /// Warnings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warnings: Option<Vec<String>>,
 }
@@ -141,10 +147,13 @@ pub struct ImageResponse {
 /// Terminal metadata carried by [`ImageEvent::Finish`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ImageFinishEvent {
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
+    /// Warnings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warnings: Option<Vec<String>>,
 }
@@ -152,14 +161,30 @@ pub struct ImageFinishEvent {
 /// Provider-neutral image stream event.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum ImageEvent {
+    /// Generation progress variant.
     GenerationProgress(ProgressEvent),
-    ImagePartial { index: usize, image: MediaAsset },
-    Image { index: usize, image: MediaAsset },
+    /// Image partial variant.
+    ImagePartial {
+        /// Zero-based index of the image being streamed.
+        index: usize,
+        /// Partial preview image asset.
+        image: MediaAsset,
+    },
+    /// Image variant.
+    Image {
+        /// Zero-based index of the completed image.
+        index: usize,
+        /// Completed image asset.
+        image: MediaAsset,
+    },
+    /// Finish variant.
     Finish(Box<ImageFinishEvent>),
 }
 
 impl ImageEvent {
+    /// Return event type.
     pub fn event_type(&self) -> &'static str {
         match self {
             Self::GenerationProgress(_) => "generation-progress",
@@ -176,10 +201,16 @@ pub struct ImageEventStream {
 }
 
 impl ImageEventStream {
+    /// Create a new `ImageEventStream`.
     pub fn new(stream: impl Stream<Item = Result<ImageEvent>> + Send + 'static) -> Self {
         Self {
             inner: Box::pin(stream),
         }
+    }
+
+    /// Pull the next [`ImageEvent`] from this stream without requiring `futures_util::StreamExt`.
+    pub async fn next(&mut self) -> Option<Result<ImageEvent>> {
+        self.inner.next().await
     }
 
     /// Consume the stream and fold its events into an [`ImageResponse`].
@@ -209,14 +240,13 @@ pub(crate) fn collect_image_response(events: &[ImageEvent]) -> Result<ImageRespo
         _ => None,
     });
     let Some((usage, native, warnings)) = finish else {
-        return Err(AiError::new(AiErrorReason::Provider {
-            message: "The image stream completed without a finish event".into(),
-            body: None,
-            http: None,
-            code: None,
-            problem: ProviderProblem::IncompleteStream,
-            retry_after_ms: None,
-        }));
+        return Err(AiError::new(
+            AiErrorReason::Provider {
+                problem: ProviderProblem::IncompleteStream,
+                retry_after: None,
+            },
+            "The image stream completed without a finish event",
+        ));
     };
     let images = events
         .iter()
@@ -317,6 +347,7 @@ impl<'a> ImageClient<'a> {
     ) -> Result<ImageResponse> {
         let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.image.generate else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -383,6 +414,7 @@ impl<'a> ImageClient<'a> {
     ) -> Result<ImageEventStream> {
         let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.image.stream else {
                 return Err(crate::testing::TestBackend::not_implemented("image.stream"));
@@ -442,6 +474,7 @@ impl<'a> ImageClient<'a> {
         run_options: RunOptions,
     ) -> Result<GenerationJob> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.image.start else {
                 return Err(crate::testing::TestBackend::not_implemented("image.start"));
@@ -474,6 +507,7 @@ impl<'a> ImageClient<'a> {
         job_options: JobOptions,
     ) -> Result<GenerationStatus> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.image.status else {
                 return Err(crate::testing::TestBackend::not_implemented("image.status"));
@@ -502,6 +536,7 @@ impl<'a> ImageClient<'a> {
         job_options: JobOptions,
     ) -> Result<ImageResponse> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.image.result else {
                 return Err(crate::testing::TestBackend::not_implemented("image.result"));
@@ -525,6 +560,7 @@ impl<'a> ImageClient<'a> {
 
     async fn run_cancel(&self, model: &Model, id: &str, job_options: JobOptions) -> Result<()> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.image.cancel else {
                 return Err(crate::testing::TestBackend::not_implemented("image.cancel"));
@@ -535,16 +571,18 @@ impl<'a> ImageClient<'a> {
         let route = self.attach(model, id, "cancel", job_options, run_options)?;
         match route.cancel() {
             Some(fut) => fut.await,
-            None => Err(AiError::new(AiErrorReason::Unsupported {
-                message: format!(
+            None => Err(AiError::new(
+                AiErrorReason::Unsupported {
+                    operation: "image.cancel".into(),
+                    provider: Some(model.provider().to_owned()),
+                    route: Some(model.api().name().to_owned()),
+                },
+                format!(
                     "{}/{} has no way to cancel an image generation",
                     model.provider(),
                     model.api().name()
                 ),
-                operation: "image.cancel".into(),
-                provider: Some(model.provider().to_owned()),
-                route: Some(model.api().name().to_owned()),
-            })),
+            )),
         }
     }
 
@@ -559,6 +597,10 @@ impl<'a> ImageClient<'a> {
         crate::media::protocol::MediaBody,
         crate::transport::ExecutedResponse,
     )> {
+        if let Some(opts) = &request.provider_options {
+            opts.validate_for(protocol.id())?;
+            deep_merge_json(&mut request.native, opts.to_wire_map());
+        }
         request.native = merge_native_defaults(&request.model, &request.native);
         let merged_http = request.model.http().merge(&request.http);
         request.http = merged_http;
@@ -582,6 +624,10 @@ impl<'a> ImageClient<'a> {
         protocol: &Arc<dyn ImageRouteProtocol>,
         run_options: &RunOptions,
     ) -> Result<StartedGeneration<ImageResponse>> {
+        if let Some(opts) = &request.provider_options {
+            opts.validate_for(protocol.id())?;
+            deep_merge_json(&mut request.native, opts.to_wire_map());
+        }
         request.native = merge_native_defaults(&request.model, &request.native);
         request.http = request.model.http().merge(&request.http);
         let exchange = Arc::new(resolve_exchange(
@@ -743,7 +789,7 @@ fn image_protocol(model: &Model) -> Result<Arc<dyn ImageRouteProtocol>> {
 
 fn validate_image_request(request: &ImageRequest) -> Result<()> {
     if let Some(aspect) = &request.aspect
-        && !is_valid_aspect_ratio(aspect)
+        && !is_valid_aspect_ratio(aspect.as_str())
     {
         return Err(AiError::invalid_request(format!(
             "Invalid image aspect ratio `{aspect}`; expected `WIDTH:HEIGHT`"

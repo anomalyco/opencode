@@ -2,9 +2,9 @@
 
 #[cfg(feature = "minimax")]
 mod example {
+    use opencode_ai::providers::anthropic::{AnthropicOptions, AnthropicThinking};
     use opencode_ai::providers::minimax;
     use opencode_ai::{Client, Request, Result, Secret};
-    use serde_json::json;
 
     pub async fn run(client: &Client) -> Result<String> {
         // #region minimax
@@ -21,7 +21,7 @@ mod example {
                     messages,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .native_entry("thinking", json!({ "type": "adaptive" }))
+                .provider_options(AnthropicOptions::new().thinking(AnthropicThinking::adaptive()))
                 .max_tokens(1536),
             )
             .await?;

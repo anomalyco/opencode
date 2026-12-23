@@ -3,6 +3,7 @@ import { Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { ai } from "../../src/effect.js"
 import { Azure } from "../../src/providers/azure.js"
+import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 
@@ -24,6 +25,33 @@ const send = (model: Parameters<typeof ai.request>[0]["model"], apiKey?: string)
   })
 
 describe("Azure Messages", () => {
+  it.effect("applies the cache policy to the last tool, system and message", () =>
+    Effect.gen(function* () {
+      const input = {
+        model: Azure.azure({ resourceName: "fixture", apiKey: "key" }).model("claude-haiku-4-5", { api: "messages" }),
+        tools: ["first", "last"].map((name) => ({
+          name,
+          description: name,
+          inputSchema: { type: "object", properties: {} },
+        })),
+        system: "Sys",
+        prompt: "Hi",
+      }
+      for (const cache of [undefined, { ttl: "1h" }] as const) {
+        const prepared = yield* compileRequest(ai.request({ ...input, cache }))
+        const marker = { type: "ephemeral", ...cache }
+        expect(prepared.body).toMatchObject({
+          tools: [{ name: "first" }, { name: "last", cache_control: marker }],
+          system: [{ cache_control: marker }],
+          messages: [{ content: [{ cache_control: marker }] }],
+        })
+        expect(prepared.body.tools?.[0]?.cache_control).toBeUndefined()
+      }
+      const disabled = yield* compileRequest(ai.request({ ...input, cache: "none" }))
+      expect(JSON.stringify(disabled.body)).not.toContain("cache_control")
+    }),
+  )
+
   it.effect("sends Anthropic Messages to the Foundry resource with x-api-key", () =>
     Effect.gen(function* () {
       const request = yield* send(

@@ -205,11 +205,14 @@ export const Plugin = {
             input: Schema.Struct({}),
             output: Schema.Struct({ worktrees: Worktree.List }),
             options: { namespace: "opencode", codemode: { pinned: true, idempotent: true } },
-            execute: () =>
-              ctx.worktree.list({ projectID: ctx.location.project.id }).pipe(
+            execute: () => {
+              const projectID = ctx.location.project.id
+              return ctx.worktree.refresh({ projectID }).pipe(
+                Effect.flatMap(() => ctx.worktree.list({ projectID })),
                 Effect.map((worktrees) => ({ output: { worktrees } })),
                 Effect.mapError((error) => new ToolFailure({ message: "Unable to list worktrees", error })),
-              ),
+              )
+            },
           })
           draft.add({
             name: "worktree_remove",
@@ -222,12 +225,15 @@ export const Plugin = {
               Effect.gen(function* () {
                 // Removing a worktree deletes files, so it requires the same approval as editing them.
                 const target = yield* access.resolve({ path: input.directory, kind: "directory" })
-                yield* permission.assert({
-                  action: "edit",
-                  resources: [target.resource],
-                  save: [FileAccess.always(target)],
-                  ...Permission.invocation(context),
-                })
+                yield* permission.assert(
+                  {
+                    action: "edit",
+                    resources: [target.resource],
+                    save: [FileAccess.always(target)],
+                    ...Permission.invocation(context),
+                  },
+                  { aliases: FileAccess.aliases([target]) },
+                )
                 yield* ctx.worktree
                   .remove({
                     projectID: ctx.location.project.id,

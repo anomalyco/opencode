@@ -1,4 +1,4 @@
-//! MiniMax provider (`minimax::provider()`).
+//! MiniMax provider ([`MiniMax`]).
 //!
 //! Port of `packages/ai/src/providers/minimax.ts`.
 
@@ -23,34 +23,14 @@ pub(crate) const DEFAULT_MESSAGES_BASE_URL: &str = "https://api.minimax.io/anthr
 pub use crate::protocols::minimax_images::MiniMaxImageOptions;
 #[cfg(feature = "video")]
 pub use crate::protocols::minimax_video::MiniMaxVideoOptions;
+pub use crate::schema::provider_options::MiniMaxChatOptions;
 
-const CHAT_NATIVE_KEYS: &[&str] = &[
-    // Inherited OpenAI Chat keys
-    "store",
-    "reasoningEffort",
-    "reasoningSummary",
-    "textVerbosity",
-    "serviceTier",
-    "parallelToolCalls",
-    "metadata",
-    "safetyIdentifier",
-    "include",
-    "previousResponseId",
-    "promptCacheRetention",
-    "contextManagement",
-    "reasoningMode",
-    "reasoningContext",
-    // MiniMax Chat keys
-    "thinking",
-    "reasoningSplit",
-];
-
-struct MiniMaxChatOptions<'a> {
+struct ParsedMiniMaxChatOptions<'a> {
     thinking_type: Option<&'a str>,
     reasoning_split: bool,
 }
 
-impl<'a> MiniMaxChatOptions<'a> {
+impl<'a> ParsedMiniMaxChatOptions<'a> {
     fn parse(native: &'a Map<String, Value>) -> Result<Self> {
         let thinking_type = parse_opt_obj(native, "thinking")?
             .map(|obj| {
@@ -79,12 +59,8 @@ impl LanguageProtocol for MiniMaxChatProtocol {
         "/chat/completions"
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        CHAT_NATIVE_KEYS
-    }
-
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let opts = MiniMaxChatOptions::parse(&request.native)?;
+        let opts = ParsedMiniMaxChatOptions::parse(&request.native)?;
         let mut body = openai_chat::encode_request(request)?;
         if let Some(ty) = opts.thinking_type {
             body.insert(

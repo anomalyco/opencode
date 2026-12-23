@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { AIError, HttpContext, isContextOverflow, isRetryable, ProviderID } from "../src/schema/index.js"
+import { AIError, HttpContext, isContextOverflow, isRetryable, ProviderID, withContext } from "../src/schema/index.js"
 import { classifyProviderFailure, isContextOverflowMessage, providerErrorMessage } from "../src/provider-error.js"
 
 describe("provider error classification", () => {
@@ -883,15 +883,73 @@ describe("provider error messages", () => {
     )
   })
 
-  test("ignores blank, non-string, and non-JSON messages", () => {
+  test("unwraps array-wrapped Google/Vertex error envelopes for message and code", () => {
+    const quotaMessage = "Quota exceeded for aiplatform.googleapis.com/global_online_prediction_requests_per_base_model"
+    const quotaBody = JSON.stringify([
+      {
+        error: {
+          code: 429,
+          message: quotaMessage,
+          status: "RESOURCE_EXHAUSTED",
+        },
+      },
+    ])
+
+    const extracted = providerErrorMessage(quotaBody)
+    expect(extracted).toBe(quotaMessage)
+
+    const quotaError = new AIError({
+      reason: classifyProviderFailure({
+        message: extracted ?? "",
+        status: 429,
+        rawBody: quotaBody,
+      }),
+    })
+    expect(quotaError.reason._tag).toBe("QuotaExceeded")
+    expect(quotaError.message).toBe(quotaMessage)
+    expect(quotaError.code).toBe("RESOURCE_EXHAUSTED")
+
+    const authBody = JSON.stringify([
+      {
+        error: {
+          code: 400,
+          message: "API key not valid.",
+          status: "INVALID_ARGUMENT",
+          details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "API_KEY_INVALID" }],
+        },
+      },
+    ])
+    const authError = new AIError({
+      reason: classifyProviderFailure({
+        message: providerErrorMessage(authBody) ?? "",
+        status: 400,
+        rawBody: authBody,
+      }),
+    })
+    expect(authError.reason._tag).toBe("Authentication")
+    expect(authError.message).toBe("API key not valid.")
+    expect(authError.code).toBe("INVALID_ARGUMENT")
+  })
+
+  test("ignores blank, non-string, non-JSON, and non-singleton-error array messages", () => {
+    const nonSingletonArrays = [
+      "[]",
+      '[{"message":"outer"}]',
+      '[{"error":"plain"}]',
+      '[{"error":{"message":"a"}},{"error":{"message":"b"}}]',
+    ]
     expect(
       [
         '{"error":{"message":"  "}}',
         '{"message":{"detail":[{"msg":"too high"}]}}',
         '{"errors":[]}',
         "invalid parameter",
+        ...nonSingletonArrays,
       ].map(providerErrorMessage),
-    ).toEqual([undefined, undefined, undefined, undefined])
+    ).toEqual(Array(8).fill(undefined))
+    for (const rawBody of nonSingletonArrays) {
+      expect(new AIError({ reason: classifyProviderFailure({ message: "failed", rawBody }) }).code).toBeUndefined()
+    }
   })
 })
 
@@ -1018,5 +1076,31 @@ describe("AIError reason", () => {
       undefined,
       undefined,
     ])
+  })
+
+  test("withContext extracts provider codes when code was omitted and ignores non-provider reasons", () => {
+    const body = JSON.stringify({ error: { code: "model_not_found", message: "bad" } })
+    const fromBody = withContext(new AIError.InvalidRequest({ message: "bad" }), { body })
+    expect(fromBody._tag === "InvalidRequest" && fromBody.code).toBe("model_not_found")
+
+    const http = new HttpContext({
+      url: "https://bedrock-runtime.us-east-1.amazonaws.com/model/claude/converse-stream",
+      status: 429,
+      headers: { "x-amzn-errortype": "ThrottlingException:http://internal.amazon.com/coral/com.amazon.bedrock/" },
+    })
+    const fromHeader = withContext(new AIError.RateLimit({ message: "throttled" }), { http })
+    expect(fromHeader._tag === "RateLimit" && fromHeader.code).toBe("ThrottlingException")
+
+    const preserved = withContext(new AIError.InvalidRequest({ message: "bad", code: "already_set" }), { body })
+    expect(preserved._tag === "InvalidRequest" && preserved.code).toBe("already_set")
+
+    const network = withContext(
+      new AIError.Network({ message: "reset", transport: "http", operation: "read" }),
+      { body, http },
+    )
+    expect(network._tag === "Network" && network.code).toBeUndefined()
+
+    const timeout = withContext(new AIError.Timeout({ message: "timed out" }), { body, http })
+    expect("code" in timeout).toBe(false)
   })
 })

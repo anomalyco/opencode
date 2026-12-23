@@ -4,6 +4,7 @@ import path from "path"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
+import { ImageAspect } from "@opencode/schema/generate"
 import { Identifier } from "@opencode/schema/identifier"
 import { Global } from "@opencode/util/global"
 import { Duration, Effect, Result, Schema, Scope, Stream } from "effect"
@@ -40,7 +41,18 @@ const EXTENSIONS: Record<string, string> = {
   "image/jpeg": ".jpg",
   "image/webp": ".webp",
   "image/gif": ".gif",
+  "image/svg+xml": ".svg",
+  "image/avif": ".avif",
+  "image/heic": ".heic",
+  "image/heif": ".heif",
+  "image/bmp": ".bmp",
+  "image/tiff": ".tiff",
 }
+
+const FORMAT_LIST = (() => {
+  const unique = [...new Set(Object.values(EXTENSIONS))]
+  return unique.length <= 1 ? (unique[0] ?? "") : `${unique.slice(0, -1).join(", ")} or ${unique[unique.length - 1]}`
+})()
 
 export const description = [
   "Generates a new image, or edits existing ones.",
@@ -57,10 +69,16 @@ export const Input = Schema.Struct({
       "What to create, or for edits, what to change. Be specific about subject, style, composition and any text that should appear in the image.",
   }),
   images: Schema.optionalKey(
-    Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
+    Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
   ).annotate({
     description:
-      "Images to edit, or to use as references for style and subject when creating a new image, in order. Local file paths (relative to the session directory or absolute) or http(s) URLs.",
+      "Images to edit, or to use as references for style and subject when creating a new image, in order (up to 16). Local file paths (relative to the session directory or absolute) or http(s) URLs.",
+  }),
+  aspect: Schema.optionalKey(Schema.String).annotate({
+    description: 'Aspect ratio as "width:height", such as "16:9" or "1:1".',
+  }),
+  resolution: Schema.optionalKey(Schema.String).annotate({
+    description: 'Output size tier, such as "1K", "2K", or "4K".',
   }),
   model: Schema.optionalKey(Schema.String).annotate({
     description:
@@ -262,7 +280,7 @@ export const Plugin = {
         if (!enabled || imageGenerate(loaded.entries) === false) return
         editor.add({
           name,
-          options: { codemode: true },
+          options: { codemode: { pinned: true } },
           description,
           input: Input,
           output: Output,
@@ -270,6 +288,12 @@ export const Plugin = {
             Effect.gen(function* () {
               const resolved = yield* resolveModel(input.model, context.sessionID, input.images !== undefined)
               const model = resolved.model
+              if (input.aspect !== undefined && !Schema.is(ImageAspect)(input.aspect))
+                return yield* new ToolFailure({
+                  message: `Invalid aspect "${input.aspect}". Use "width:height", such as "16:9" or "1:1".`,
+                })
+              const aspect = input.aspect
+              const resolution = input.resolution
               const variant = resolved.variant
               const ref = `${model.providerID}/${model.id}${variant ? `#${variant}` : ""}`
               const target = input.path ? yield* access.resolve({ path: input.path, kind: "file" }) : undefined
@@ -294,12 +318,15 @@ export const Plugin = {
               })
               if (target && stemProbe) {
                 yield* access.authorizeExternal([target, stemProbe], context)
-                yield* permission.assert({
-                  action: "edit",
-                  resources: [target.resource],
-                  save: [FileAccess.always(target)],
-                  ...Permission.invocation(context),
-                })
+                yield* permission.assert(
+                  {
+                    action: "edit",
+                    resources: [target.resource],
+                    save: [FileAccess.always(target)],
+                    ...Permission.invocation(context),
+                  },
+                  { aliases: FileAccess.aliases([target]) },
+                )
               }
               const images = input.images
                 ? yield* Effect.forEach(input.images, (image) => readImage(image, context))
@@ -317,6 +344,8 @@ export const Plugin = {
                     prompt: input.prompt,
                     n: 1,
                     ...(images ? { images } : {}),
+                    ...(aspect ? { aspect } : {}),
+                    ...(resolution ? { resolution } : {}),
                   })
                   .pipe(
                     Effect.timeoutOrElse({
@@ -327,10 +356,15 @@ export const Plugin = {
                 if (result.images.length === 0) return yield* Effect.fail(new Error(`${ref} returned no image.`))
                 const outputs = result.images.map((image, index) => {
                   const bytes = Buffer.from(image.data, "base64")
-                  const mime = Mime.detectMedia(bytes)
+                  const detected = Mime.detectMedia(bytes)
+                  const declared = image.mime ? Mime.essence(image.mime) : undefined
+                  const ext =
+                    (detected ? EXTENSIONS[detected] : undefined) ??
+                    (declared ? EXTENSIONS[declared] : undefined) ??
+                    ".png"
                   return {
                     bytes,
-                    file: VideoGeneration.videoPath(stem + (EXTENSIONS[mime ?? "image/png"] ?? ".png"), index),
+                    file: VideoGeneration.videoPath(stem + ext, index),
                   }
                 })
                 const save = Effect.fnUntraced(function* (file: string, bytes: Uint8Array) {
@@ -359,9 +393,10 @@ export const Plugin = {
                           resources: [actual.resource],
                           ...Permission.invocation(context),
                         }
+                        const aliasOptions = { aliases: FileAccess.aliases([actual]) }
                         yield* replaces
-                          ? permission.assert({ ...request, save: [FileAccess.always(actual)] })
-                          : permission.assertNotDenied(request)
+                          ? permission.assert({ ...request, save: [FileAccess.always(actual)] }, aliasOptions)
+                          : permission.assertNotDenied(request, aliasOptions)
                         return actual.absolute
                       })
                     : file
@@ -414,7 +449,7 @@ export const Plugin = {
               yield* notifyWhenDone({ sessionID: context.sessionID, id, notificationID, file: stem })
               return {
                 output: [
-                  `Image job ${id} started in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp or .gif); the notice gives the exact path.${resolved.note ?? ""}`,
+                  `Image job ${id} started in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (${FORMAT_LIST}); the notice gives the exact path.${resolved.note ?? ""}`,
                   "You will be notified automatically when it finishes or fails.",
                   "DO NOT sleep, poll, check whether the file exists, or request the same image again while it runs.",
                   "Work on other tasks, or briefly tell the user what you started and end your response.",

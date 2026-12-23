@@ -9,7 +9,7 @@ async fn run(client: &Client, provider: openai::OpenAi) -> Result<(String, Strin
         Message::user("I like seafood and old trams."),
     ];
     let request = Request::messages(provider.model("gpt-5.4-mini"), messages.clone())
-        .native_entry("reasoningEffort", "low");
+        .reasoning_effort(opencode_ai::ReasoningEffort::Low);
 
     assert!(client.can_compact(&request, CompactionMechanism::Trigger));
     // A streamed checkpoint: one encrypted CompactionPart, not a replacement window. You choose what history to keep.

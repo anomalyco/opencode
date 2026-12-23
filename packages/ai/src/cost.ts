@@ -54,7 +54,7 @@ const price = (
   }
   if (side === "output") {
     const reasoning = usage.reasoningTokens ?? 0
-    const visible = (usage.outputTokens ?? 0) - reasoning - pricedElsewhere
+    const visible = Math.max(0, (usage.outputTokens ?? 0) - reasoning - pricedElsewhere)
     const reasoningPrice = "reasoning" in prices ? prices.reasoning : undefined
     const usd =
       at(visible, prices.price, ["price"]) +
@@ -64,16 +64,23 @@ const price = (
   const cache = "cache" in prices ? prices.cache : undefined
   const read = usage.cacheReadInputTokens ?? 0
   const write = usage.cacheWriteInputTokens ?? 0
-  const fresh = (usage.nonCachedInputTokens ?? (usage.inputTokens ?? 0) - read - write) - pricedElsewhere
+  const fresh = Math.max(0, (usage.nonCachedInputTokens ?? (usage.inputTokens ?? 0) - read - write) - pricedElsewhere)
   const writePrice = cache?.write ?? cache?.explicit?.write
+  const ttl = typeof facts.cacheTTL === "string" ? facts.cacheTTL : undefined
+  const matchedTTL = typeof writePrice === "object" && ttl !== undefined && Object.hasOwn(writePrice, ttl)
   const usd =
     at(fresh, prices.price, ["price"]) +
     at(read, cache?.read ?? cache?.explicit?.read ?? prices.price, ["cache", "read"]) +
-    // One cache write price: the first lifetime listed.
-    at(write, typeof writePrice === "object" ? Object.values(writePrice)[0] : (writePrice ?? prices.price), [
-      "cache",
-      "write",
-    ])
+    // Match the request's cache lifetime when listed; otherwise fall back to the first listed lifetime.
+    at(
+      write,
+      typeof writePrice === "object"
+        ? matchedTTL
+          ? writePrice[ttl]
+          : Object.values(writePrice)[0]
+        : (writePrice ?? prices.price),
+      matchedTTL ? ["cache", "write", ttl] : ["cache", "write"],
+    )
   return { side, unit, quantity: fresh + read + write, usd }
 }
 
@@ -163,12 +170,13 @@ const factorAt = (factor: CostFactor, path: ReadonlyArray<string>): number => {
 }
 
 /** The facts a finished call ran with: its context size and date, and the service tier its body asked for. */
-export const costFacts = (usage: Usage, body: unknown, now = new Date()): Facts => {
+export const costFacts = (usage: Usage, body: unknown, now = new Date(), cacheTTL?: string): Facts => {
   const sent = isRecord(body) ? body : {}
   const tier = typeof sent.service_tier === "string" ? sent.service_tier : sent.speed === "fast" ? "fast" : undefined
   return {
     context: usage.contextTokens ?? usage.inputTokens,
     serviceTier: tier,
+    cacheTTL,
     batch: false,
     date: now.toISOString().slice(0, 10),
     utcDays: ["sun", "mon", "tue", "wed", "thu", "fri", "sat"][now.getUTCDay()],

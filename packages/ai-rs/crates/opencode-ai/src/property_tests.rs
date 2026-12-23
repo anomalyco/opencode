@@ -6,7 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{Map, Value};
+#[cfg(feature = "amazon-bedrock")]
+use serde_json::Map;
+use serde_json::Value;
 use tear_pbt::prelude::*;
 
 use crate::classify::{
@@ -14,7 +16,7 @@ use crate::classify::{
     parse_rate_limit_details, parse_retry_after_ms, provider_codes_from_str,
     provider_codes_from_value, provider_error_message, reported_code,
 };
-use crate::error::{AiError, HttpContext};
+use crate::error::HttpContext;
 use crate::partial_json::{allow, parse_partial_json, repair_json};
 use crate::schema::media::MediaAsset;
 use crate::transport::sse::{SseDecoder, SseEvent, SseOptions};
@@ -520,7 +522,6 @@ fn data_url_and_media_make_never_panic_on_arbitrary_strings() {
     property(r#gen::string().max_len(128), |_cx, input| {
         let _ = MediaAsset::parse_data_url(&input);
         let _ = MediaAsset::from_data_url(&input);
-        let _ = MediaAsset::make(input.as_str(), None);
     })
     .example("ééé".to_owned())
     .example("éééé".to_owned())
@@ -619,7 +620,7 @@ fn error_classification_never_panics_on_arbitrary_status_and_bodies() {
             });
             let _ = reported_code(raw_body.as_deref(), http.as_ref());
 
-            let reason = classify_provider_failure(ProviderFailureInput {
+            let err = classify_provider_failure(ProviderFailureInput {
                 message,
                 status,
                 raw_body,
@@ -628,7 +629,6 @@ fn error_classification_never_panics_on_arbitrary_status_and_bodies() {
                 retry_after_ms: retry_after_ms.or(parsed_retry),
                 rate_limit,
             });
-            let err = AiError::new(reason);
             cx.collect_in(
                 "retryable",
                 if err.is_retryable() {
@@ -638,7 +638,7 @@ fn error_classification_never_panics_on_arbitrary_status_and_bodies() {
                 },
             );
             let _ = err.is_context_overflow();
-            let _ = err.retry_after_ms();
+            let _ = err.retry_after();
             let _ = err.code();
             let _ = err.to_string();
         },

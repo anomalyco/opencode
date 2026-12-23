@@ -1,11 +1,12 @@
 //! Built-in AI providers, each behind its own Cargo feature flag and standalone file.
 //!
-//! Each built-in provider exposes a typed handle (for example [`OpenAi`], [`Anthropic`],
-//! [`Google`], [`ElevenLabs`]) with `from_env()` / `builder()` constructors and **only** the
+//! Each built-in provider exposes a typed handle (for example `OpenAi`, `Anthropic`,
+//! `Google`, `ElevenLabs`) with `from_env()` / `builder()` constructors and **only** the
 //! modality and wire-API model selectors that provider actually serves — calling an unsupported
 //! modality is a compile-time error rather than a runtime panic.
 
 /// Define a typed built-in provider handle wrapping a [`crate::provider::Provider`].
+#[cfg(any_provider)]
 macro_rules! define_provider_handle {
     (
         $(#[$meta:meta])*
@@ -22,6 +23,7 @@ macro_rules! define_provider_handle {
                 Self { inner }
             }
 
+            /// Return ID.
             pub fn id(&self) -> &crate::schema::ids::ProviderId {
                 self.inner.id()
             }
@@ -87,6 +89,7 @@ macro_rules! define_provider_handle {
 }
 
 /// Implement `Default` delegating to `Self::from_env()`.
+#[cfg(any_provider)]
 macro_rules! impl_provider_default_from_env {
     ($Name:ident) => {
         impl Default for $Name {
@@ -98,6 +101,7 @@ macro_rules! impl_provider_default_from_env {
 }
 
 /// Expose language model constructors (`model`, `model_with`) on a typed provider handle.
+#[cfg(any_provider)]
 macro_rules! impl_provider_language {
     ($Name:ident) => {
         impl $Name {
@@ -122,6 +126,7 @@ macro_rules! impl_provider_language {
 }
 
 /// Expose an infallible named-API model selector on a typed provider handle.
+#[cfg(any_provider)]
 macro_rules! impl_provider_named_api {
     ($Name:ident, $method:ident, $kind:expr, $api_name:literal, $doc:literal) => {
         impl $Name {
@@ -159,6 +164,7 @@ macro_rules! impl_provider_named_api {
 }
 
 /// Expose image model constructors on a typed provider handle.
+#[cfg(any_provider)]
 macro_rules! impl_provider_image {
     ($Name:ident) => {
         impl $Name {
@@ -190,6 +196,7 @@ macro_rules! impl_provider_image {
 }
 
 /// Expose video model constructors on a typed provider handle.
+#[cfg(any_provider)]
 macro_rules! impl_provider_video {
     ($Name:ident) => {
         impl $Name {
@@ -221,6 +228,7 @@ macro_rules! impl_provider_video {
 }
 
 /// Expose speech model constructors on a typed provider handle.
+#[cfg(any_provider)]
 macro_rules! impl_provider_speech {
     ($Name:ident) => {
         impl $Name {
@@ -252,6 +260,7 @@ macro_rules! impl_provider_speech {
 }
 
 /// Expose transcription model constructors on a typed provider handle.
+#[cfg(any_provider)]
 macro_rules! impl_provider_transcription {
     ($Name:ident) => {
         impl $Name {
@@ -283,6 +292,7 @@ macro_rules! impl_provider_transcription {
 }
 
 /// Expose embedding model constructors on a typed provider handle.
+#[cfg(any_provider)]
 macro_rules! impl_provider_embedding {
     ($Name:ident) => {
         impl $Name {
@@ -314,6 +324,7 @@ macro_rules! impl_provider_embedding {
 }
 
 /// Expose decision model constructors on a typed provider handle.
+#[cfg(any_provider)]
 macro_rules! impl_provider_decision {
     ($Name:ident) => {
         impl $Name {

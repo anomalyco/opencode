@@ -6,6 +6,7 @@
 //! and OpenCode Zen/Go Chat routes.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
@@ -22,9 +23,9 @@ use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
 use crate::protocols::prepare::apply_cache_policy;
 use crate::protocols::shared::{
-    CacheControlBudget, apply_openai_request_ttl, flatten_tools, join_text, json_number_f64,
-    prompt_cache_key, subtract_tokens, sum_tokens, tool_call_from_json_text, tool_result_text,
-    wrapped_system_update,
+    CacheControlBudget, apply_openai_request_ttl, can_finalize_tools, flatten_tools, join_text,
+    json_number_f64, prompt_cache_key, subtract_tokens, sum_tokens, tool_call_from_json_text,
+    tool_result_text, wrapped_system_update,
 };
 use crate::protocols::shared::{places_markers, request_ttl};
 use crate::schema::events::{
@@ -47,42 +48,17 @@ use crate::transport::sse::{SseOptions, SseStream};
 const ADAPTER: &str = "openai-chat";
 const RESERVED_REASONING_FIELDS: &[&str] = &["role", "content", "refusal", "tool_calls"];
 
-pub const NATIVE_KEYS: &[&str] = &[
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    "contextManagement",
-    "reasoningMode",
-    "reasoningContext",
-];
-
 /// Hook transforming a lowered assistant message JSON object for a Chat dialect.
 pub type AssistantTransform<'a> =
     &'a dyn Fn(&AssistantMessage, Map<String, Value>) -> Map<String, Value>;
-
-/// Optional protocol-level overrides when composing OpenAI Chat from dialect protocols.
-#[cfg(feature = "alibaba")]
-#[derive(Debug, Clone, Default)]
-pub(crate) struct EncodeOptions {
-    pub(crate) explicit_cache: Option<ExplicitCacheCapability>,
-}
 
 /// Optional per-dialect lowering hooks used by providers built on OpenAI Chat
 /// (OpenRouter, DigitalOcean, Venice, Groq).
 #[derive(Default)]
 pub struct LoweringHooks<'a> {
+    pub audio_data_url: bool,
     pub enable_cache_control: bool,
+    pub replay_reasoning_details: bool,
     pub explicit_cache: Option<ExplicitCacheCapability>,
     pub assistant_transform: Option<AssistantTransform<'a>>,
 }
@@ -99,21 +75,6 @@ pub fn api() -> Api {
 #[cfg(any(feature = "minimax", feature = "moonshot", feature = "zai"))]
 pub(crate) fn encode_request(request: &Request) -> Result<Map<String, Value>> {
     encode_request_with_hooks(request, &LoweringHooks::default())
-}
-
-/// Encode a canonical [`Request`] with dialect-specific [`EncodeOptions`].
-#[cfg(feature = "alibaba")]
-pub(crate) fn encode_request_with(
-    request: &Request,
-    options: EncodeOptions,
-) -> Result<Map<String, Value>> {
-    encode_request_with_hooks(
-        request,
-        &LoweringHooks {
-            explicit_cache: options.explicit_cache,
-            ..LoweringHooks::default()
-        },
-    )
 }
 
 /// Decode an OpenAI Chat SSE stream using the shared [`ParserState`].
@@ -198,7 +159,7 @@ pub fn encode_request_with_hooks(
         metadata_key,
         &custom_tools,
         cache_budget.as_mut(),
-        hooks.assistant_transform,
+        hooks,
     )?;
 
     let mut body = Map::new();
@@ -389,10 +350,6 @@ impl LanguageProtocol for OpenAiChatProtocol {
         "/chat/completions"
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
-    }
-
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
         encode_request_with_hooks(request, &LoweringHooks::default())
     }
@@ -512,10 +469,7 @@ fn lower_tool(
             "description".into(),
             Value::String(tool.description.clone()),
         );
-        function.insert(
-            "parameters".into(),
-            Value::Object(tool.input_schema.clone()),
-        );
+        function.insert("parameters".into(), tool.input_schema.clone());
         if supports_strict_mode {
             function.insert("strict".into(), Value::Bool(false));
         }
@@ -563,7 +517,7 @@ fn lower_native_options(
         body.insert("prompt_cache_key".into(), Value::String(key));
     }
     if !places_markers(request) {
-        apply_openai_request_ttl(request_ttl(request), body);
+        apply_openai_request_ttl(request_ttl(request).as_deref(), body);
     }
     if let Some(effort) = native.get("reasoningEffort").and_then(Value::as_str) {
         body.insert("reasoning_effort".into(), Value::String(effort.to_owned()));
@@ -582,7 +536,7 @@ fn lower_native_options(
                 request
                     .tool_choice
                     .as_ref()
-                    .and_then(|c| c.disable_parallel_tool_use().map(|d| !d))
+                    .and_then(|c| c.parallel_tool_use_disabled().map(|d| !d))
             });
         if let Some(p) = parallel {
             body.insert("parallel_tool_calls".into(), Value::Bool(p));
@@ -596,12 +550,36 @@ fn lower_native_options(
     }
 }
 
+/// Templates that need an assistant turn after a tool (Mistral's) also reject two user messages in a row, which a turn
+/// that failed before answering leaves behind, so with `strict` those merge.
+fn push_user(out: &mut Vec<Value>, content: Value, strict: bool) {
+    let previous = out
+        .last_mut()
+        .filter(|last| strict && last.get("role").and_then(Value::as_str) == Some("user"))
+        .and_then(|last| last.get_mut("content"));
+    let Some(previous) = previous else {
+        out.push(json!({ "role": "user", "content": content }));
+        return;
+    };
+    let as_parts = |value: Value| match value {
+        Value::String(text) => vec![json!({ "type": "text", "text": text })],
+        Value::Array(parts) => parts,
+        other => vec![other],
+    };
+    *previous = match (std::mem::take(previous), content) {
+        (Value::String(before), Value::String(after)) => {
+            Value::String(format!("{before}\n{after}"))
+        }
+        (before, after) => Value::Array([as_parts(before), as_parts(after)].concat()),
+    };
+}
+
 fn lower_messages(
     request: &Request,
     metadata_key: &str,
     custom_tools: &BTreeMap<String, CustomToolSpec>,
     mut cache_budget: Option<&mut CacheControlBudget>,
-    assistant_transform: Option<AssistantTransform<'_>>,
+    hooks: &LoweringHooks<'_>,
 ) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     if !request.system.is_empty() {
@@ -688,7 +666,11 @@ fn lower_messages(
         .require_assistant_after_tool
         .unwrap_or(is_mistral);
 
+    let native_mid_turn_system = request.model.capabilities().system_updates == Some(true);
+
     let mut pending_attachments: Vec<Value> = Vec::new();
+    let mut pending_tool_calls: HashSet<String> = HashSet::new();
+    let mut pending_system_updates: Vec<Value> = Vec::new();
     let bridge_tools = |msgs: &mut Vec<Value>| {
         if require_assistant_after_tool
             && msgs
@@ -708,14 +690,66 @@ fn lower_messages(
         let parts = std::mem::take(pending);
         msgs.push(json!({ "role": "user", "content": parts }));
     };
+    let flush_system_updates =
+        |msgs: &mut Vec<Value>, attachments: &mut Vec<Value>, sys_updates: &mut Vec<Value>| {
+            if sys_updates.is_empty() {
+                return;
+            }
+            flush_attachments(msgs, attachments);
+            bridge_tools(msgs);
+            msgs.append(sys_updates);
+        };
 
     for message in &request.messages {
+        if !matches!(message, Message::Tool(_) | Message::System(_)) {
+            pending_tool_calls.clear();
+            flush_system_updates(
+                &mut out,
+                &mut pending_attachments,
+                &mut pending_system_updates,
+            );
+        }
         if matches!(message, Message::User(_)) {
             bridge_tools(&mut out);
         }
         match message {
             Message::System(sys) => {
+                if native_mid_turn_system {
+                    let has_cache = sys.content.iter().any(|p| p.cache.is_some());
+                    let lowered = if has_cache && cache_budget.is_some() {
+                        let parts: Vec<Value> = sys
+                            .content
+                            .iter()
+                            .map(|p| {
+                                let mut obj = Map::new();
+                                obj.insert("type".into(), Value::String("text".into()));
+                                obj.insert("text".into(), Value::String(p.text.clone()));
+                                if let Some(cc) = cache_budget
+                                    .as_deref_mut()
+                                    .and_then(|b| b.take(p.cache.as_ref()))
+                                {
+                                    obj.insert("cache_control".into(), cc);
+                                }
+                                Value::Object(obj)
+                            })
+                            .collect();
+                        json!({ "role": "system", "content": parts })
+                    } else {
+                        let text = join_text(sys.content.iter().map(|p| p.text.as_str()));
+                        json!({ "role": "system", "content": text })
+                    };
+                    if !pending_tool_calls.is_empty() {
+                        pending_system_updates.push(lowered);
+                    } else {
+                        flush_attachments(&mut out, &mut pending_attachments);
+                        bridge_tools(&mut out);
+                        out.push(lowered);
+                    }
+                    continue;
+                }
                 let part = wrapped_system_update(sys);
+                // Sent as a user message, the update needs the same bridge after a tool result as a prompt.
+                bridge_tools(&mut out);
                 let cache_ctrl = cache_budget
                     .as_deref_mut()
                     .and_then(|b| b.take(part.cache.as_ref()));
@@ -803,15 +837,16 @@ fn lower_messages(
                         }
                         UserContentPart::Media(m) => {
                             all_plain_text = false;
-                            parts.push(lower_media_part(m)?);
+                            parts.push(lower_media_part(m, hooks)?);
                         }
                     }
                 }
-                if all_plain_text {
-                    out.push(json!({ "role": "user", "content": plain_buf }));
+                let content = if all_plain_text {
+                    Value::String(plain_buf)
                 } else {
-                    out.push(json!({ "role": "user", "content": parts }));
-                }
+                    Value::Array(parts)
+                };
+                push_user(&mut out, content, require_assistant_after_tool);
             }
             Message::Assistant(assistant) => {
                 // Skip reasoning-only / whitespace-only assistant messages without burning cache markers.
@@ -851,6 +886,7 @@ fn lower_messages(
                         }
                         AssistantContentPart::Reasoning(r) => reasoning_parts.push(r),
                         AssistantContentPart::ToolCall(call) => {
+                            pending_tool_calls.insert(call.id.clone());
                             tool_calls.push(lower_tool_call(
                                 call,
                                 metadata_key,
@@ -943,13 +979,13 @@ fn lower_messages(
                 if !tool_calls.is_empty() {
                     obj.insert("tool_calls".into(), Value::Array(tool_calls));
                 }
-                if replays_structured {
-                    if let Some(details_vec) = details {
-                        obj.insert("reasoning_details".into(), Value::Array(details_vec));
-                    }
-                    if let Some(op) = opaque {
-                        obj.insert("reasoning_opaque".into(), Value::String(op));
-                    }
+                if (replays_structured || hooks.replay_reasoning_details)
+                    && let Some(details_vec) = details
+                {
+                    obj.insert("reasoning_details".into(), Value::Array(details_vec));
+                }
+                if replays_structured && let Some(op) = opaque {
+                    obj.insert("reasoning_opaque".into(), Value::String(op));
                 }
                 if let (Some(f), Some(txt)) = (field, scalar_reasoning)
                     && f != "reasoning_details"
@@ -957,7 +993,7 @@ fn lower_messages(
                     obj.insert(f.to_owned(), Value::String(txt));
                 }
 
-                let final_obj = match assistant_transform {
+                let final_obj = match hooks.assistant_transform {
                     Some(transform) => transform(assistant, obj),
                     None => obj,
                 };
@@ -965,17 +1001,31 @@ fn lower_messages(
             }
             Message::Tool(tool_msg) => {
                 for part in &tool_msg.content {
+                    pending_tool_calls.remove(&part.id);
                     lower_tool_result(
                         part,
                         &normalize_id,
                         cache_budget.as_deref_mut(),
                         &mut out,
                         &mut pending_attachments,
+                        hooks,
                     )?;
+                }
+                if pending_tool_calls.is_empty() {
+                    flush_system_updates(
+                        &mut out,
+                        &mut pending_attachments,
+                        &mut pending_system_updates,
+                    );
                 }
             }
         }
     }
+    flush_system_updates(
+        &mut out,
+        &mut pending_attachments,
+        &mut pending_system_updates,
+    );
     flush_attachments(&mut out, &mut pending_attachments);
     Ok(out)
 }
@@ -1044,6 +1094,7 @@ fn lower_tool_result(
     cache_budget: Option<&mut CacheControlBudget>,
     out: &mut Vec<Value>,
     attachments: &mut Vec<Value>,
+    hooks: &LoweringHooks<'_>,
 ) -> Result<()> {
     let id = normalize_id(&part.id);
     let cache_ctrl = cache_budget.and_then(|b| b.take(part.cache.as_ref()));
@@ -1069,7 +1120,15 @@ fn lower_tool_result(
                         {
                             let mut mp = MediaPart::new(asset);
                             mp.filename = filename.clone();
-                            attachments.push(lower_media_part(&mp)?);
+                            let lowered = lower_media_part(&mp, hooks)?;
+                            // Image, video, and audio parts have no wire filename field, so label
+                            // hoisted attachments with their name; PDFs already carry file.filename.
+                            if let Some(name) = filename.as_deref().filter(|n| !n.is_empty())
+                                && lowered.get("type").and_then(Value::as_str) != Some("file")
+                            {
+                                attachments.push(json!({ "type": "text", "text": name }));
+                            }
+                            attachments.push(lowered);
                         }
                     }
                 }
@@ -1080,8 +1139,29 @@ fn lower_tool_result(
     Ok(())
 }
 
-fn lower_media_part(part: &MediaPart) -> Result<Value> {
+fn lower_media_part(part: &MediaPart, hooks: &LoweringHooks<'_>) -> Result<Value> {
     let mime = part.media.media_type.to_ascii_lowercase();
+    if let Some(subtype) = mime.strip_prefix("audio/") {
+        let media = part.media.inline().ok_or_else(|| {
+            AiError::invalid_request(
+                "OpenAI Chat requires inline media (bytes or base64); url/ref sources must be materialized first",
+            )
+        })?;
+        let subtype = subtype.split(';').next().unwrap_or_default().trim();
+        let format = match subtype.strip_prefix("x-").unwrap_or(subtype) {
+            "mpeg" => "mp3",
+            "wave" | "vnd.wave" => "wav",
+            other => other,
+        };
+        let data = if hooks.audio_data_url {
+            media.data_url
+        } else {
+            media.base64
+        };
+        return Ok(
+            json!({ "type": "input_audio", "input_audio": { "data": data, "format": format } }),
+        );
+    }
     if mime == "application/pdf" {
         let data_url = part.media.inline_base64().map(|b64| format!("data:{mime};base64,{b64}")).ok_or_else(|| {
             AiError::invalid_request(
@@ -2043,6 +2123,8 @@ pub struct ParserState {
     finished_tool_events: Vec<StreamEvent>,
     next_tool_index: usize,
     latest_tool_index: Option<usize>,
+    /// Where a wire `index` reused by a call with a new `id` now points, so its later chunks follow that call.
+    tool_index_aliases: BTreeMap<usize, usize>,
     usage: Option<Usage>,
     finish: Option<FinishDetails>,
     stream_phase: StreamPhase,
@@ -2070,12 +2152,14 @@ impl ParserState {
             finished_tool_events: Vec::new(),
             next_tool_index: 0,
             latest_tool_index: None,
+            tool_index_aliases: BTreeMap::new(),
             usage: None,
             finish: None,
             stream_phase: StreamPhase::Active,
         }
     }
 
+    #[cfg(feature = "venice")]
     pub fn latest_tool_index(&self) -> Option<usize> {
         self.latest_tool_index
     }
@@ -2168,17 +2252,15 @@ impl ParserState {
                 .and_then(|o| o.get("code"))
                 .and_then(Value::as_u64)
                 .and_then(|c| u16::try_from(c).ok());
-            return Err(AiError::new(classify_provider_failure(
-                ProviderFailureInput {
-                    message: msg.to_owned(),
-                    status,
-                    raw_body: Some(raw_str.to_owned()),
-                    data: None,
-                    http: None,
-                    retry_after_ms: None,
-                    rate_limit: None,
-                },
-            )));
+            return Err(classify_provider_failure(ProviderFailureInput {
+                message: msg.to_owned(),
+                status,
+                raw_body: Some(raw_str.to_owned()),
+                data: None,
+                http: None,
+                retry_after_ms: None,
+                rate_limit: None,
+            }));
         }
 
         let mut choice = chunk.first_choice;
@@ -2335,11 +2417,7 @@ impl ParserState {
         }
 
         if let Some(finish) = choice_finish {
-            let incomplete_tools = matches!(
-                finish.reason,
-                FinishReason::ContentFilter | FinishReason::Length
-            );
-            if !incomplete_tools && self.finish.is_none() {
+            if can_finalize_tools(finish.reason) && self.finish.is_none() {
                 if self
                     .tools
                     .values()
@@ -2379,7 +2457,24 @@ impl ParserState {
             self.latest_tool_index.unwrap_or(position)
         };
         let fallback_id = self.tool_id_at(fallback);
-        let index = tc.index.or(matched).unwrap_or_else(|| {
+        // Some (Ollama) send every parallel call at the same `index`, each with a new `id`: that `index` then names
+        // the newest call.
+        let wire = tc.index.map(|index| {
+            self.tool_index_aliases
+                .get(&index)
+                .copied()
+                .unwrap_or(index)
+        });
+        let reused = match (tc_id, wire.and_then(|index| self.tool_id_at(index))) {
+            (Some(id), Some(occupant)) => occupant != id,
+            _ => false,
+        };
+        let slot = if reused {
+            Some(matched.unwrap_or(self.next_tool_index))
+        } else {
+            wire
+        };
+        let index = slot.or(matched).unwrap_or_else(|| {
             if let (Some(id), Some(existing)) = (tc_id, fallback_id)
                 && existing != id
             {
@@ -2388,6 +2483,9 @@ impl ParserState {
                 fallback
             }
         });
+        if let (true, Some(raw)) = (reused, tc.index) {
+            self.tool_index_aliases.insert(raw, index);
+        }
 
         self.latest_tool_index = Some(index);
         self.next_tool_index = self.next_tool_index.max(index + 1);
@@ -2641,14 +2739,13 @@ impl ParserState {
         self.stream_phase = StreamPhase::Finalized;
 
         if self.finish.is_none() && self.require_finish_reason {
-            return Err(AiError::new(AiErrorReason::Provider {
-                message: "OpenAI Chat stream ended without finish_reason".into(),
-                body: None,
-                http: None,
-                code: None,
-                problem: ProviderProblem::IncompleteStream,
-                retry_after_ms: None,
-            }));
+            return Err(AiError::new(
+                AiErrorReason::Provider {
+                    problem: ProviderProblem::IncompleteStream,
+                    retry_after: None,
+                },
+                "OpenAI Chat stream ended without finish_reason",
+            ));
         }
 
         let mut events = Vec::new();
@@ -2719,22 +2816,24 @@ fn extract_reasoning_delta<'a, 'c>(
 
 fn map_finish_reason(raw: &str, body: &str) -> Result<FinishDetails> {
     match raw {
-        "error" => Err(AiError::new(AiErrorReason::Provider {
-            message: "Provider reported an error (finish_reason: error)".into(),
-            body: Some(body.to_owned()),
-            http: None,
-            code: reported_code(Some(body), None),
-            problem: ProviderProblem::Unknown,
-            retry_after_ms: None,
-        })),
-        "network_error" => Err(AiError::new(AiErrorReason::Provider {
-            message: "Provider reported a network error (finish_reason: network_error)".into(),
-            body: Some(body.to_owned()),
-            http: None,
-            code: reported_code(Some(body), None),
-            problem: ProviderProblem::Internal,
-            retry_after_ms: None,
-        })),
+        "error" => Err(AiError::new(
+            AiErrorReason::Provider {
+                problem: ProviderProblem::Unknown,
+                retry_after: None,
+            },
+            "Provider reported an error (finish_reason: error)",
+        )
+        .with_body(Some(body.to_owned()))
+        .with_code(reported_code(Some(body), None))),
+        "network_error" => Err(AiError::new(
+            AiErrorReason::Provider {
+                problem: ProviderProblem::Internal,
+                retry_after: None,
+            },
+            "Provider reported a network error (finish_reason: network_error)",
+        )
+        .with_body(Some(body.to_owned()))
+        .with_code(reported_code(Some(body), None))),
         "stop" | "end" => Ok(FinishDetails::new(FinishReason::Stop).with_raw(raw)),
         "length" | "model_context_window_exceeded" => {
             Ok(FinishDetails::new(FinishReason::Length).with_raw(raw))
@@ -2837,6 +2936,41 @@ mod tests {
     }
 
     #[test]
+    fn keeps_parallel_calls_apart_when_each_new_id_reuses_index_zero() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        for chunk in [
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_paris","function":{"name":"lookup","arguments":"{\"city\":\"Paris\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_london","function":{"name":"lookup","arguments":"{\"city\":\""}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"London\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ] {
+            state.step_str_into(chunk, &mut out).unwrap();
+        }
+        out.extend(state.finalize().unwrap());
+        let calls: Vec<_> = out
+            .iter()
+            .filter_map(|event| match event {
+                StreamEvent::ToolCall(call) => Some((call.id.clone(), call.input.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                (
+                    "call_paris".to_owned(),
+                    serde_json::json!({ "city": "Paris" })
+                ),
+                (
+                    "call_london".to_owned(),
+                    serde_json::json!({ "city": "London" })
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn step_str_distinguishes_non_object_json_from_malformed_json_and_handles_escapes() {
         let mut state = test_state();
         let mut out = VecDeque::new();
@@ -2868,5 +3002,58 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!(matches!(&out[1], StreamEvent::TextDelta(d) if d.text == "hi
 there"));
+    }
+
+    #[test]
+    fn unrecognized_finish_reason_does_not_finalize_pending_tool_calls() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{\"q\":\"a\"}"}}]}}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{},"finish_reason":"paused"}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        out.extend(state.finalize().unwrap());
+        assert!(
+            !out.iter().any(|e| matches!(e, StreamEvent::ToolCall(_))),
+            "unexpected tool call emitted on unknown finish_reason"
+        );
+        assert!(matches!(
+            out.back(),
+            Some(StreamEvent::Finish(f))
+                if f.finish.reason == FinishReason::Unknown && f.finish.raw.as_deref() == Some("paused")
+        ));
+
+        let mut missing_id = test_state();
+        let mut missing_out = VecDeque::new();
+        missing_id
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_2","function":{"arguments":"{}"}}]}}]}"#,
+                &mut missing_out,
+            )
+            .unwrap();
+        missing_id
+            .step_str_into(
+                r#"{"choices":[{"delta":{},"finish_reason":"paused"}]}"#,
+                &mut missing_out,
+            )
+            .unwrap();
+        missing_out.extend(missing_id.finalize().unwrap());
+        assert!(
+            !missing_out
+                .iter()
+                .any(|e| matches!(e, StreamEvent::ToolCall(_)))
+        );
+        assert!(matches!(
+            missing_out.back(),
+            Some(StreamEvent::Finish(f)) if f.finish.reason == FinishReason::Unknown
+        ));
     }
 }

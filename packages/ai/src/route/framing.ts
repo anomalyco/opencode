@@ -20,7 +20,6 @@ import { reportedCode } from "../utils/provider-codes.js"
  * each frame before its state machine handles it.
  */
 export interface Definition<Frame> {
-  readonly id: string
   readonly frame: (bytes: Stream.Stream<Uint8Array, AIError>) => Stream.Stream<Frame, AIError>
   /** Original wire representation when framing transforms the provider payload. */
   readonly body?: (frame: Frame) => string | undefined
@@ -82,22 +81,19 @@ export const sseFraming = (
   )
 
 /** Server-Sent Events framing. Used by every JSON-streaming HTTP provider. */
-export const sse: Definition<string> = { id: "sse", frame: sseFraming }
+export const sse: Definition<string> = { frame: sseFraming }
 
 /** Server-Sent Events framing that retains the conventional `[DONE]` sentinel. */
 export const sseWithDone: Definition<string> = {
-  id: "sse",
   frame: (bytes) => sseFraming(bytes, undefined, true),
 }
 
 /** SSE framing restricted to protocol-recognized event names. */
 export const sseEvents = (events: ReadonlySet<string>): Definition<string> => ({
-  id: "sse",
   frame: (bytes) => sseFraming(bytes, events),
 })
 
 export const lines: Definition<string> = {
-  id: "lines",
   frame: (bytes) =>
     bytes.pipe(
       Stream.decodeText(),
@@ -107,7 +103,6 @@ export const lines: Definition<string> = {
 }
 
 export const document: Definition<string> = {
-  id: "document",
   frame: (bytes) => Stream.fromEffect(Stream.mkString(bytes.pipe(Stream.decodeText()))),
 }
 

@@ -18,7 +18,6 @@ import { Agent } from "../agent.js"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
 import { aiClient } from "../effect/app-node-platform.js"
-import { Flag } from "../flag.js"
 import { Job } from "../job.js"
 import { Model } from "../model.js"
 import { State } from "../state.js"
@@ -213,10 +212,9 @@ const SUMMARY_RULES = `Rules:
 - Preserve consequential workflow state, including whether changes are uncommitted, committed, pushed, under review, or merged.
 - Do not mention the summary process or that context was compacted.`
 
-/** `jobs`: the `compaction_jobs` flag, under which the checkpoint lists the session's subagents and background jobs itself. */
-export const buildPrompt = (update: boolean, legacy = false, jobs = false) => {
+export const buildPrompt = (update: boolean, legacy = false) => {
   const shared = [
-    `Summarize only what the user and the assistant said and did. Leave out instructions and setup the assistant was given rather than told by the user: repository conventions, instruction files such as AGENTS.md, and environment details like ${jobs ? "this session's ID" : "the session ID"}. The next agent receives current versions of all of these separately.`,
+    "Summarize only what the user and the assistant said and did. Leave out instructions and setup the assistant was given rather than told by the user: repository conventions, instruction files such as AGENTS.md, and environment details like this session's ID. The next agent receives current versions of all of these separately.",
     SUMMARY_TEMPLATE,
     SUMMARY_RULES,
     "Do not continue the task or call tools.",
@@ -242,7 +240,7 @@ export const buildPrompt = (update: boolean, legacy = false, jobs = false) => {
       : []),
     "Newer history always takes precedence over the existing checkpoint. Preserve previous information unless newer history clearly contradicts, supersedes, resolves, or makes it stale. If something is no longer relevant to continuing the work, you may remove it.",
     "Incorporate newer requirements, decisions, progress, and context. Reconcile Work State and Next Move: move completed work out of Active, remove resolved blockers and answered questions, and preserve unresolved or pending work.",
-    `Return only the updated Markdown sections. Do not reproduce the ${jobs ? "`<conversation-checkpoint>`, `<summary>`, `<recent-context>`, `<subagents>`, or `<background-work>`" : "`<conversation-checkpoint>`, `<summary>`, or `<recent-context>`"} wrapper tags from the previous checkpoint.`,
+    "Return only the updated Markdown sections. Do not reproduce the `<conversation-checkpoint>`, `<summary>`, `<recent-context>`, `<subagents>`, or `<background-work>` wrapper tags from the previous checkpoint.",
     ...shared,
   ].join("\n\n")
 }
@@ -258,7 +256,6 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const agents = yield* Agent.Service
     const bus = yield* Bus.Service
-    const flags = yield* Flag.Service
     const jobs = yield* Job.Service
     const llm = yield* AI.Service
     const catalog = yield* Model.Service
@@ -371,7 +368,11 @@ export const layer = Layer.effect(
       const first = context.messages.find((message) => hasMeasuredPrompt(message, context.model.ref))
       const cycleStart = first?.type === "assistant" && first.tokens ? promptTokens(first.tokens) : 0
       if (total(estimate) < ceiling - Math.min(PRECOMPUTE_LEAD, (ceiling - cycleStart) / 2)) return
+      yield* startSummary(context)
+    })
 
+    const startSummary = Effect.fnUntraced(function* (context: SessionContext.Loaded) {
+      const settings = state.get()
       const anchorIndex = context.messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
       const anchor = context.messages[anchorIndex]
       if (anchorIndex <= 0 || anchor?.type !== "assistant" || !anchor.tokens) return
@@ -395,7 +396,12 @@ export const layer = Layer.effect(
         precomputed.delete(sessionID)
       }
       // After a model switch nothing is cached for the new model yet; wait until its first response has written it.
-      if (anchor.model.id !== context.model.ref.id || anchor.model.variant !== context.model.ref.variant) return
+      if (
+        anchor.model.providerID !== context.model.ref.providerID ||
+        anchor.model.id !== context.model.ref.id ||
+        anchor.model.variant !== context.model.ref.variant
+      )
+        return
       // The same once the latest response is older than the cache lifetime, as when the user comes back from a
       // break: the summary would write the whole prefix again, at the same time as the next request.
       const age = (yield* Clock.currentTimeMillis) - DateTime.toEpochMillis(anchor.time.created)
@@ -510,11 +516,7 @@ export const layer = Layer.effect(
       const keepID = background ? undefined : split.keepID
 
       const previous = previousCompaction(messages)
-      const prompt = buildPrompt(
-        previous !== undefined,
-        previous?.summary.includes(LEGACY_HEADING) ?? false,
-        yield* flags.enabled("compaction_jobs"),
-      )
+      const prompt = buildPrompt(previous !== undefined, previous?.summary.includes(LEGACY_HEADING) ?? false)
       const headings = SUMMARY_TEMPLATE.split("\n").filter((line) => line.startsWith("##"))
       const filled = (text: string) => text.split("\n").some((line) => headings.includes(line.trim()))
       const prepared = yield* prepare(context, messages, budget)
@@ -592,7 +594,7 @@ export const layer = Layer.effect(
      *   [U U][item][new messages…]
      *
      * window = the previous compaction and everything since. item = one encrypted compaction item, which only
-     * replays on the model that made it. U = a user message as typed.
+     * replays on the model that made it. U = a user message or automation task.
      */
     const compactNatively = Effect.fnUntraced(function* (
       trigger: Trigger,
@@ -965,12 +967,10 @@ export const layer = Layer.effect(
       }
 
       // Read when the compaction lands, not when its summary was written: a background summary may predate them.
-      const lists = (yield* flags.enabled("compaction_jobs"))
-        ? {
-            subagents: yield* SessionCompactionSubagents.collect(store, jobs, sessionID),
-            background: yield* SessionCompactionBackground.collect(jobs, sessionID),
-          }
-        : {}
+      const lists = {
+        subagents: yield* SessionCompactionSubagents.collect(store, jobs, sessionID),
+        background: yield* SessionCompactionBackground.collect(jobs, sessionID),
+      }
       const listed = Object.fromEntries(Object.entries(lists).filter(([, items]) => items.length > 0))
       const metadata = Object.keys(listed).length > 0 ? { ...listed, ...outcome.metadata } : outcome.metadata
 
@@ -1015,7 +1015,6 @@ export const node = makeLocationNode({
     Agent.node,
     Bus.node,
     Database.node,
-    Flag.node,
     Job.node,
     aiClient,
     Model.node,
@@ -1091,6 +1090,9 @@ const withoutTail = (request: LLMRequest, from: SessionMessage.ID | undefined) =
   return { ...request, messages: request.messages.slice(0, index) }
 }
 
+const isTaskInput = (message: SessionMessage.Info) =>
+  message.type === "user" || (message.type === "synthetic" && message.metadata?.source === "automation")
+
 const recentStart = (
   entries: ReadonlyArray<{ readonly message: SessionMessage.Info; readonly text: string }>,
   keep: number,
@@ -1103,8 +1105,8 @@ const recentStart = (
   if (start > 0) return start
 
   // Everything fits. Keep only the latest exchange rather than duplicating the whole conversation beside the summary.
-  const latestUser = entries.findLastIndex((entry) => entry.message.type === "user")
-  if (latestUser > 0) return latestUser
+  const latestInput = entries.findLastIndex((entry) => isTaskInput(entry.message))
+  if (latestInput > 0) return latestInput
 
   // One exchange, nothing older. Summarize it all and keep nothing, unless a previous summary already
   // kept recent text, in which case keep everything and summarize only the summary before it.
@@ -1165,15 +1167,13 @@ const clip = (value: string) => {
   return `${chars.slice(0, half).join("")}\n[… ${omitted} characters omitted …]\n${chars.slice(-half).join("")}`
 }
 
-/** The newest whole, real user messages within `keep` tokens: no synthetic guidance, no half of an attachment. */
+/** Keep whole user messages and automation tasks within the token budget, excluding other synthetic context. */
 export const recentUserMessages = (
   messages: ReadonlyArray<SessionMessage.Info>,
   model: Pick<SessionContext.Loaded["model"], "ref" | "capabilities" | "model">,
   keep: number,
 ) => {
-  const users = messages
-    .filter((message) => message.type === "user")
-    .map((message) => ({ ...message, skills: undefined }))
+  const users = messages.filter(isTaskInput).map((message) => ({ ...message, skills: undefined }))
   const sendable = SessionModelRequest.boundMedia(
     SessionModelRequest.unsupportedParts(
       toLLMMessages(users, model.ref),

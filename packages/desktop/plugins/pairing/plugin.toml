@@ -1,0 +1,16 @@
+#:schema ../plugin.schema.json
+id = "pairing"
+name = "Pairing"
+version = "0.2.0"
+contract = "1.0"
+description = "Settings > Pairing: pair another device with a QR code, remote access through the background service, and keep the screen active"
+entry = "init.js"
+app = "app.js"
+
+[[stores]]
+name = "keepScreenActive"
+scope = "global"
+
+[[stores]]
+name = "address"
+scope = "global"

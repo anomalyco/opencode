@@ -6,8 +6,8 @@ use std::sync::Arc;
 use opencode_api::generated::SessionID;
 use opencode_tui::Route;
 use opencode_tui::prompt::editor_context::{self, LabelState, Source, zed};
-use opencode_ui::path::Flavor;
-use opencode_ui::prompt_input::parse::file_url;
+use opencode_tui_ui::path::Flavor;
+use opencode_tui_ui::prompt_input::parse::file_url;
 use serde_json::{Value, json};
 
 use crate::support::ide;
@@ -17,6 +17,7 @@ use ide::Ide;
 fn fake() -> Fake {
     Fake::new(|seen| match (seen.method.as_str(), seen.path.as_str()) {
         ("GET", "/api/vcs") => (200, list(DIRECTORY, json!({}))),
+        ("GET", "/api/fs/find") => (200, list(DIRECTORY, json!([{ "path": "a^b.md", "type": "file" }]))),
         ("GET", "/api/session/ses_b") => (200, json!({ "data": support::test_session("ses_b", "Write docs") })),
         ("GET", "/api/session/ses_b/message") => (200, json!({ "data": [], "cursor": {} })),
         ("GET", path) if path.starts_with("/api/session/ses_b/") => (200, json!({ "data": [] })),
@@ -156,6 +157,29 @@ fn ide_mentions_insert_file_parts_with_their_lines() {
             { "uri": format!("{}?start=4&end=4", url("/elsewhere/a b.ts")), "name": elsewhere,
               "mention": { "start": 26, "end": 27 + elsewhere.len(), "text": format!("@{elsewhere}") } },
         ])
+    );
+}
+
+// The server's `/project` is a path on this machine only on POSIX.
+#[cfg(unix)]
+#[test]
+fn an_ide_mention_and_a_picked_file_with_the_same_lines_are_one_attachment() {
+    let ide = Ide::start();
+    let setup = Setup::new(Source { port: Some(ide.port), ..Source::default() });
+    setup.wait("the MCP handshake", || ide.methods().len() == 2);
+    ide.notify("at_mentioned", json!({ "filePath": "/project/a^b.md", "lineStart": 3, "lineEnd": 5 }));
+    setup.wait("the mention", || setup.textarea().text() == "@a^b.md#3-5 ");
+    setup.app.type_text("@a^b.md#3-5");
+    setup.wait_for("┃ a^b.md#3-5 ");
+    setup.app.press("return");
+    assert_eq!(setup.textarea().text(), "@a^b.md#3-5 @a^b.md#3-5 ");
+    setup.app.press("return");
+    setup.wait("the prompt", || setup.posts().iter().any(|(path, _)| path.ends_with("/prompt")));
+    let prompt = setup.posts().into_iter().find(|(path, _)| path.ends_with("/prompt")).unwrap().1;
+    assert_eq!(
+        prompt["files"],
+        json!([{ "uri": "file:///project/a%5Eb.md?start=3&end=5", "name": "a^b.md#3-5",
+                 "mention": { "start": 12, "end": 23, "text": "@a^b.md#3-5" } }])
     );
 }
 

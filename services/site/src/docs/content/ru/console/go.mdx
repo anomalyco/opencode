@@ -49,9 +49,8 @@ Go подключается в OpenCode так же, как и любой дру
 
 В **Settings › Privacy** владелец или администратор может включить:
 
-- **DeepSeek V4.1 Flash и V4 Pro:** выберите **Global** в разделе **Regions**.
+- **DeepSeek V4.1 Flash 1214 и V4 Pro:** выберите **Global** в разделе **Regions**.
 - **LongCat 2.5:** выберите **Global** в разделе **Regions**.
-- **Muse Spark 1.3 Contributor и Muse Spark 1.2 Contributor:** включите **Allow paid endpoints that train on request data**.
 - **Beam Contributor:** включите **Allow paid endpoints that train on request data**.
 
 Об условиях обучения и хранения для каждой модели см. [Конфиденциальность](#privacy).
@@ -308,9 +307,7 @@ curl https://opencode.ai/inference/go/v1/usage \
 | MiniMax M4                 | 0 дней           |
 | MiniMax M3.1 Flash         | 0 дней           |
 | MiniMax M3                 | 0 дней           |
-| Muse Spark 1.3 Contributor | ZDR не действует |
-| Muse Spark 1.2 Contributor | ZDR не действует |
-| DeepSeek V4.1 Flash        | 0 дней\*         |
+| DeepSeek V4.1 Flash 1214        | 0 дней\*         |
 | DeepSeek V4 Pro            | 0 дней\*         |
 | Hy4                        | 0 дней           |
 | Step 5                     | 0 дней           |
@@ -323,8 +320,6 @@ curl https://opencode.ai/inference/go/v1/usage \
 - **GPT 6 Luna / GPT 5.6 Luna:** использование всех функций API регистрируется в журналах для выявления злоупотреблений. Журналы хранятся до 30 дней. [Подробнее](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring).
 - **Claude Haiku 5.5:** запросы хранятся 30 дней в соответствии с [Anthropic's Data Policies](https://docs.anthropic.com/en/docs/claude-code/data-usage).
 - **Gemini 4 Argon:** запросы хранятся до 55 дней для мониторинга злоупотреблений в соответствии с [Google's Gemini API Terms](https://ai.google.dev/gemini-api/terms).
-- **Muse Spark 1.3 Contributor:** сильно сниженная цена за токены в обмен на разрешение использовать ваши промпты и ответы для обучения будущих моделей Meta. Доступность ограничена регионами, разрешёнными [Geographic Use Policy](https://ai.developer.meta.com/legal/geographic-use-policy) Meta. [Подробнее](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier).
-- **Muse Spark 1.2 Contributor:** сильно сниженная цена за токены в обмен на разрешение использовать ваши промпты и ответы для обучения будущих моделей Meta. Доступность ограничена регионами, разрешёнными [Geographic Use Policy](https://ai.developer.meta.com/legal/geographic-use-policy) Meta. [Подробнее](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier).
 - **Iceman Contributor Free:** бесплатно ограниченное время в обмен на разрешение использовать ваши промпты и ответы для улучшения модели.
 - **SubQ Savant 1.4 Free:** бесплатно ограниченное время. Данные не используются для обучения: ваши промпты и ответы не применяются для обучения моделей, но запросы сохраняются и могут проверяться провайдером для выявления злоупотреблений.
 - **Beam Contributor:** бесплатно в обмен на разрешение использовать ваши промпты и ответы для обучения моделей. Данные хранятся 30 дней в соответствии с [Reflection's Terms of Service](https://reflection.ai/legal/commercial-terms-of-service).

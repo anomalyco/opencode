@@ -121,7 +121,7 @@ pub fn header_plan_credits(value: Option<&str>) -> Option<Usage> {
         .trim()
         .parse::<f64>()
         .ok()
-        .filter(|v| v.is_finite())?;
+        .filter(|v| v.is_finite() && *v >= 0.0)?;
     Some(Usage {
         experimental: Some(ExperimentalUsage {
             plan_credits: Some(amount),
@@ -175,7 +175,7 @@ pub fn finish_audio(
             None,
         ));
     }
-    let audio = MediaAsset::bytes_sniffed(concat_chunks(chunks), output.media_type.as_deref())
+    let audio = MediaAsset::bytes_opt(concat_chunks(chunks), output.media_type.as_deref())
         .with_info(output.info);
     Ok(SpeechEvent::Finish(Box::new(SpeechFinishEvent {
         audio,

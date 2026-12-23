@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::apis;
 use opencode_ai::providers::anthropic::{
     self, AnthropicOptions, AnthropicThinking, ThinkingBlockBinding,
@@ -153,11 +152,7 @@ fn base_request() -> Request {
 }
 
 fn simple_tool(name: &str, desc: &str) -> ToolDefinition {
-    ToolDefinition::new(
-        name,
-        desc,
-        serde_json::from_value(json!({ "type": "object", "properties": {} })).unwrap(),
-    )
+    ToolDefinition::new(name, desc, json!({ "type": "object", "properties": {} }))
 }
 
 fn meta_entry(key: &str, value: Value) -> NativeMetadata {
@@ -275,7 +270,7 @@ fn lowers_adaptive_enabled_disabled_thinking_and_fits_budget() {
 
     let adaptive = client
         .compile_request(
-            &base_request().native(
+            &base_request().provider_options(
                 AnthropicOptions::new()
                     .thinking(AnthropicThinking::adaptive().display("summarized"))
                     .effort("low"),
@@ -288,21 +283,22 @@ fn lowers_adaptive_enabled_disabled_thinking_and_fits_budget() {
     );
     assert_eq!(adaptive.body["output_config"], json!({ "effort": "low" }));
 
-    let enabled = client
-        .compile_request(&base_request().max_tokens(4_096).native_entry(
-            "thinking",
-            json!({ "type": "enabled", "budgetTokens": 1_024 }),
-        ))
-        .unwrap();
-    let legacy = client
-        .compile_request(&base_request().max_tokens(4_096).native_entry(
-            "thinking",
-            json!({ "type": "enabled", "budget_tokens": 2_048 }),
-        ))
-        .unwrap();
+    let enabled =
+        client
+            .compile_request(&base_request().max_tokens(4_096).provider_options(
+                AnthropicOptions::new().thinking(AnthropicThinking::enabled(1_024)),
+            ))
+            .unwrap();
+    let legacy =
+        client
+            .compile_request(&base_request().max_tokens(4_096).provider_options(
+                AnthropicOptions::new().thinking(AnthropicThinking::enabled(2_048)),
+            ))
+            .unwrap();
     let disabled = client
         .compile_request(
-            &base_request().native(AnthropicOptions::new().thinking(AnthropicThinking::disabled())),
+            &base_request()
+                .provider_options(AnthropicOptions::new().thinking(AnthropicThinking::disabled())),
         )
         .unwrap();
 
@@ -319,9 +315,8 @@ fn lowers_adaptive_enabled_disabled_thinking_and_fits_budget() {
     // Budget fitting: capped at half max_tokens, floor at 1024
     for (max_tokens, expected_budget) in [(64_000, 31_999), (20_000, 10_000), (1_500, 1_024)] {
         let fitted = client
-            .compile_request(&base_request().max_tokens(max_tokens).native_entry(
-                "thinking",
-                json!({ "type": "enabled", "budgetTokens": 31_999 }),
+            .compile_request(&base_request().max_tokens(max_tokens).provider_options(
+                AnthropicOptions::new().thinking(AnthropicThinking::enabled(31_999)),
             ))
             .unwrap();
         assert_eq!(
@@ -329,65 +324,80 @@ fn lowers_adaptive_enabled_disabled_thinking_and_fits_budget() {
             json!({ "type": "enabled", "budget_tokens": expected_budget })
         );
     }
-
-    // Missing budget on enabled thinking -> InvalidRequest
-    let err = client
-        .compile_request(&base_request().native_entry("thinking", json!({ "type": "enabled" })))
-        .unwrap_err();
-    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
-    assert!(err.message().contains("budgetTokens"));
 }
 
 #[test]
-fn lowers_passthrough_options_speed_open_enums_and_rejects_malformed() {
+fn lowers_typed_options_speed_open_enums_and_http_body_overlay() {
+    use opencode_ai::providers::anthropic::{
+        AnthropicCacheControl, AnthropicContainer, AnthropicMetadata, JsonOutputFormat,
+        OutputConfig,
+    };
     let client = compile_client();
 
-    let snake = client
+    let typed = client
         .compile_request(
-            &base_request()
-                .native_entry("service_tier", "auto")
-                .native_entry("metadata", json!({ "user_id": "user_1" }))
-                .native_entry("container", json!({ "id": "container_1" }))
-                .native_entry("inference_geo", "us")
-                .native_entry("cache_control", json!({ "type": "ephemeral", "ttl": "1h" }))
-                .native_entry(
-                    "output_config",
-                    json!({ "format": { "type": "json_schema", "schema": { "type": "object" } } }),
-                ),
+            &base_request().provider_options(
+                AnthropicOptions::new()
+                    .service_tier("auto")
+                    .metadata(AnthropicMetadata {
+                        user_id: Some("user_1".into()),
+                    })
+                    .container(AnthropicContainer::Params {
+                        id: Some("container_1".into()),
+                        skills: None,
+                    })
+                    .inference_geo("us")
+                    .cache_control(AnthropicCacheControl::ephemeral_with_ttl("1h"))
+                    .output_config(OutputConfig {
+                        effort: None,
+                        format: Some(JsonOutputFormat::json_schema(json!({ "type": "object" }))),
+                    }),
+            ),
         )
         .unwrap();
-    assert_eq!(snake.body["service_tier"], "auto");
-    assert_eq!(snake.body["metadata"], json!({ "user_id": "user_1" }));
-    assert_eq!(snake.body["container"], json!({ "id": "container_1" }));
-    assert_eq!(snake.body["inference_geo"], "us");
+    assert_eq!(typed.body["service_tier"], "auto");
+    assert_eq!(typed.body["metadata"], json!({ "user_id": "user_1" }));
+    assert_eq!(typed.body["container"], json!({ "id": "container_1" }));
+    assert_eq!(typed.body["inference_geo"], "us");
     assert_eq!(
-        snake.body["cache_control"],
+        typed.body["cache_control"],
         json!({ "type": "ephemeral", "ttl": "1h" })
     );
     assert_eq!(
-        snake.body["output_config"],
+        typed.body["output_config"],
         json!({ "format": { "type": "json_schema", "schema": { "type": "object" } } })
     );
 
-    let camel = client
+    let compact_opts = client
         .compile_request(
-            &base_request()
-                .native_entry("serviceTier", "standard_only")
-                .native_entry("container", "container_2")
-                .native_entry("inferenceGeo", "eu")
-                .native_entry("cacheControl", json!({ "type": "ephemeral" }))
-                .native_entry("outputConfig", json!({ "effort": "low" })),
+            &base_request().provider_options(
+                AnthropicOptions::new()
+                    .service_tier("standard_only")
+                    .container(AnthropicContainer::Id("container_2".into()))
+                    .inference_geo("eu")
+                    .cache_control(AnthropicCacheControl::ephemeral())
+                    .output_config(OutputConfig {
+                        effort: Some("low".into()),
+                        format: None,
+                    }),
+            ),
         )
         .unwrap();
-    assert_eq!(camel.body["service_tier"], "standard_only");
-    assert_eq!(camel.body["container"], "container_2");
-    assert_eq!(camel.body["inference_geo"], "eu");
-    assert_eq!(camel.body["cache_control"], json!({ "type": "ephemeral" }));
-    assert_eq!(camel.body["output_config"], json!({ "effort": "low" }));
+    assert_eq!(compact_opts.body["service_tier"], "standard_only");
+    assert_eq!(compact_opts.body["container"], "container_2");
+    assert_eq!(compact_opts.body["inference_geo"], "eu");
+    assert_eq!(
+        compact_opts.body["cache_control"],
+        json!({ "type": "ephemeral" })
+    );
+    assert_eq!(
+        compact_opts.body["output_config"],
+        json!({ "effort": "low" })
+    );
 
     // Fast mode speed + beta header
     let fast = client
-        .compile_request(&base_request().native(AnthropicOptions::new().speed("fast")))
+        .compile_request(&base_request().provider_options(AnthropicOptions::new().speed("fast")))
         .unwrap();
     assert_eq!(fast.body["speed"], "fast");
     assert_eq!(
@@ -398,16 +408,16 @@ fn lowers_passthrough_options_speed_open_enums_and_rejects_malformed() {
         Some("interleaved-thinking-2025-05-14,fast-mode-2026-02-01")
     );
 
-    // Open enum pass-through + unknown native key pass-through
+    // Open enum pass-through + raw wire escape hatch via http.body
     let open = client
         .compile_request(
             &base_request()
-                .native_entry("service_tier", "future-tier")
-                .native_entry(
-                    "thinking",
-                    json!({ "type": "adaptive", "display": "future-display" }),
+                .provider_options(
+                    AnthropicOptions::new()
+                        .service_tier("future-tier")
+                        .thinking(AnthropicThinking::adaptive().display("future-display")),
                 )
-                .native_entry("unknownOption", true),
+                .http(HttpOptions::default().body(json!({ "unknownOption": true }))),
         )
         .unwrap();
     assert_eq!(open.body["service_tier"], "future-tier");
@@ -417,25 +427,16 @@ fn lowers_passthrough_options_speed_open_enums_and_rejects_malformed() {
     );
     assert_eq!(open.body["unknownOption"], true);
 
-    // Malformed known options rejected
-    for (k, v) in [
-        ("service_tier", json!(1)),
-        ("metadata", json!({ "user_id": 42 })),
-        (
-            "cache_control",
-            json!({ "type": "ephemeral", "ttl": "future-ttl" }),
-        ),
-        ("output_config", json!({ "format": { "type": "text" } })),
-        ("thinking", json!({ "type": "automatic" })),
-    ] {
-        let err = client
-            .compile_request(&base_request().native_entry(k, v))
-            .unwrap_err();
-        assert!(
-            matches!(err.reason(), AiErrorReason::InvalidRequest { .. }),
-            "expected InvalidRequest for {k}, got {err:?}"
-        );
-    }
+    // Invalid cache_control TTL is still rejected
+    let err = client
+        .compile_request(
+            &base_request().provider_options(
+                AnthropicOptions::new()
+                    .cache_control(AnthropicCacheControl::ephemeral_with_ttl("future-ttl")),
+            ),
+        )
+        .unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
 }
 
 #[test]
@@ -722,23 +723,20 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
     let req = Request::prompt_parts(
         model.clone(),
         [
-            MediaPart::new(MediaAsset::base64("AQID", "image/png"))
+            MediaPart::new(MediaAsset::from_base64("AQID", "image/png"))
                 .native(meta_entry(
                     "anthropic",
                     json!({ "file_id": "file_img", "transformations": { "oversized_image": "downsize" } }),
                 ))
                 .into(),
-            MediaPart::new(MediaAsset::url(
-                "https://example.com/report.pdf",
-                "application/pdf",
-            ))
+            MediaPart::new(MediaAsset::from_url("https://example.com/report.pdf").media_type("application/pdf"))
             .filename("report.pdf")
             .native(meta_entry(
                 "anthropic",
                 json!({ "context": "Q3", "citations": { "enabled": true } }),
             ))
             .into(),
-            MediaPart::new(MediaAsset::base64("aGk=", "text/plain"))
+            MediaPart::new(MediaAsset::from_base64("aGk=", "text/plain"))
                 .filename("notes.txt")
                 .native(meta_entry("anthropic", json!({ "title": "Notes" })))
                 .into(),
@@ -774,7 +772,7 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
     let bad_opt = client
         .compile_request(&Request::prompt_parts(
             model.clone(),
-            [MediaPart::new(MediaAsset::base64("AQID", "image/png"))
+            [MediaPart::new(MediaAsset::from_base64("AQID", "image/png"))
                 .native(meta_entry(
                     "anthropic",
                     json!({ "transformations": { "oversized_image": "shrink" } }),
@@ -830,10 +828,13 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
     let vid_req = Request::prompt_parts(
         custom_model,
         [
-            MediaPart::new(MediaAsset::base64("AAECAw==", "video/mp4"))
+            MediaPart::new(MediaAsset::from_base64("AAECAw==", "video/mp4"))
                 .cache(CacheHint::ephemeral())
                 .into(),
-            MediaPart::new(MediaAsset::provider_ref("custom", "file_clip", "video/mp4")).into(),
+            MediaPart::new(
+                MediaAsset::from_provider_ref("custom", "file_clip").media_type("video/mp4"),
+            )
+            .into(),
         ],
     )
     .cache(CachePolicy::None);
@@ -857,10 +858,10 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
         .compile_request(
             &Request::prompt_parts(
                 model,
-                [
-                    MediaPart::new(MediaAsset::provider_ref("custom", "file_clip", "video/mp4"))
-                        .into(),
-                ],
+                [MediaPart::new(
+                    MediaAsset::from_provider_ref("custom", "file_clip").media_type("video/mp4"),
+                )
+                .into()],
             )
             .cache(CachePolicy::None),
         )
@@ -1322,6 +1323,39 @@ async fn maps_finish_reasons_refusal_details_nullable_usage_and_streamed_tools()
         assert_eq!(r.finish.detail.as_deref(), expected_detail);
     }
 
+    // schema_enforcement_failed fails with retryable Provider(IncompleteStream) and never emits unclosed tool calls
+    let schema_fail_body = sse_events(&[
+        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
+        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "call_open", "name": "lookup", "input": {} } }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "schema_enforcement_failed" }, "usage": { "output_tokens": 2 } }),
+        json!({ "type": "message_stop" }),
+    ]);
+    let (client, _) = client_with_sse(schema_fail_body);
+    let mut stream = client.stream(base_request()).await.unwrap();
+    let mut saw_tool_call = false;
+    let mut err = None;
+    while let Some(item) = futures_util::StreamExt::next(&mut stream).await {
+        match item {
+            Ok(StreamEvent::ToolCall(_) | StreamEvent::ToolInputError(_)) => saw_tool_call = true,
+            Ok(_) => {}
+            Err(e) => {
+                err = Some(e);
+                break;
+            }
+        }
+    }
+    let err = err.expect("expected schema_enforcement_failed error");
+    assert!(err.is_retryable());
+    assert!(matches!(
+        err.reason(),
+        AiErrorReason::Provider {
+            problem: ProviderProblem::IncompleteStream,
+            ..
+        }
+    ));
+    assert_eq!(err.code(), Some("schema_enforcement_failed"));
+    assert!(!saw_tool_call);
+
     // model_context_window_exceeded -> Length, pause_turn -> Stop
     for (raw, expected) in [
         ("model_context_window_exceeded", FinishReason::Length),
@@ -1376,33 +1410,59 @@ async fn maps_finish_reasons_refusal_details_nullable_usage_and_streamed_tools()
     assert_eq!(nat["output_tokens_details"]["start_detail"], "preserved");
     assert_eq!(nat["output_tokens_details"]["terminal_detail"], "preserved");
 
-    // Streamed tool call with partial JSON delta previews + orphaned delta ignored + settled at message_stop
-    let tools_body = sse_events(&[
-        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
-        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "call_1", "name": "lookup" } }),
-        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"query\"" } }),
-        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": ":\"weather\"}" } }),
-        json!({ "type": "content_block_delta", "index": 9, "delta": { "type": "input_json_delta", "partial_json": "{\"orphan\":1}" } }),
-        json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 1 } }),
-        json!({ "type": "message_stop" }),
-    ]);
-    let (client, _) = client_with_sse(tools_body);
-    let mut stream = client.stream(base_request()).await.unwrap();
-    let mut events = Vec::new();
-    while let Some(ev) = stream.next().await {
-        events.push(ev.unwrap());
+    // Streamed tool call with partial JSON delta previews + orphaned delta ignored + unclosed tool discarded at message_stop
+    for (stop_reason, expected_reason, second_delta) in [
+        ("tool_use", FinishReason::ToolCalls, Some(":\"weather\"}")),
+        ("max_tokens", FinishReason::Length, None),
+        ("refusal", FinishReason::ContentFilter, None),
+    ] {
+        let mut frames = vec![
+            json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "call_1", "name": "lookup" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"query\"" } }),
+        ];
+        if let Some(delta) = second_delta {
+            frames.push(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": delta } }));
+        }
+        frames.extend([
+            json!({ "type": "content_block_delta", "index": 9, "delta": { "type": "input_json_delta", "partial_json": "{\"orphan\":1}" } }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": stop_reason }, "usage": { "output_tokens": 1 } }),
+            json!({ "type": "message_stop" }),
+        ]);
+        let (client, _) = client_with_sse(sse_events(&frames));
+        let mut stream = client.stream(base_request()).await.unwrap();
+        let mut events = Vec::new();
+        while let Some(ev) = stream.next().await {
+            events.push(ev.unwrap());
+        }
+        let deltas: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::ToolInputDelta(d) => Some(d),
+                _ => None,
+            })
+            .collect();
+        if second_delta.is_some() {
+            assert_eq!(deltas.len(), 2);
+            assert_eq!(deltas[0].input, Some(json!({})));
+            assert_eq!(deltas[1].input, Some(json!({ "query": "weather" })));
+        } else {
+            assert_eq!(deltas.len(), 1);
+            assert_eq!(deltas[0].input, Some(json!({})));
+        }
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            StreamEvent::ToolInputEnd(_)
+                | StreamEvent::ToolCall(_)
+                | StreamEvent::ToolInputError(_)
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            StreamEvent::Finish(f)
+                if f.finish.reason == expected_reason
+                    && f.finish.raw.as_deref() == Some(stop_reason)
+        )));
     }
-    let deltas: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            StreamEvent::ToolInputDelta(d) => Some(d),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(deltas.len(), 2);
-    assert_eq!(deltas[0].input, Some(json!({})));
-    assert_eq!(deltas[1].input, Some(json!({ "query": "weather" })));
-    assert!(events.iter().any(|e| matches!(e, StreamEvent::ToolCall(c) if c.id == "call_1" && c.input["query"] == "weather")));
 
     // Malformed server tool input is terminal InvalidOutput
     let bad_server_tool = sse_events(&[
@@ -1418,6 +1478,269 @@ async fn maps_finish_reasons_refusal_details_nullable_usage_and_streamed_tools()
         err.message()
             .contains("Invalid JSON input for anthropic-messages tool call web_search")
     );
+}
+
+#[tokio::test]
+async fn holds_completed_tool_calls_until_next_non_fallback_block_or_safe_stop_reason() {
+    fn tag(ev: &StreamEvent) -> String {
+        match ev {
+            StreamEvent::ToolInputStart(e) => format!("tool-input-start:{}", e.id),
+            StreamEvent::ToolInputDelta(e) => format!("tool-input-delta:{}", e.id),
+            StreamEvent::ToolInputEnd(e) => format!("tool-input-end:{}", e.id),
+            StreamEvent::ToolCall(e) => format!("tool-call:{}", e.id),
+            StreamEvent::Finish(_) => "finish".to_owned(),
+            other => format!("{other:?}"),
+        }
+    }
+
+    // 1. Single closed tool_use followed by refusal, max_tokens, or pause_turn emits ToolInputEnd but drops ToolCall.
+    for (stop_reason, expected_reason) in [
+        ("refusal", FinishReason::ContentFilter),
+        ("max_tokens", FinishReason::Length),
+        ("pause_turn", FinishReason::Stop),
+    ] {
+        let body = sse_events(&[
+            json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "call_1", "name": "shell" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"command\":\"cat some/dir/permiss\"}" } }),
+            json!({ "type": "content_block_stop", "index": 0 }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": stop_reason }, "usage": { "output_tokens": 2 } }),
+            json!({ "type": "message_stop" }),
+        ]);
+        let (client, _) = client_with_sse(body);
+        let mut stream = client.stream(base_request()).await.unwrap();
+        let mut events = Vec::new();
+        while let Some(ev) = stream.next().await {
+            events.push(ev.unwrap());
+        }
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, StreamEvent::ToolInputEnd(t) if t.id == "call_1"))
+        );
+        assert!(!events.iter().any(|e| matches!(e, StreamEvent::ToolCall(_))));
+        assert!(matches!(
+            events.last(),
+            Some(StreamEvent::Finish(f)) if f.finish.reason == expected_reason && f.finish.raw.as_deref() == Some(stop_reason)
+        ));
+    }
+
+    // 1b. Single closed tool_use followed by end_turn or tool_use still releases ToolCall.
+    for (stop_reason, expected_reason) in [
+        ("end_turn", FinishReason::Stop),
+        ("tool_use", FinishReason::ToolCalls),
+    ] {
+        let body = sse_events(&[
+            json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "call_ok", "name": "shell" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"command\":\"ls\"}" } }),
+            json!({ "type": "content_block_stop", "index": 0 }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": stop_reason }, "usage": { "output_tokens": 2 } }),
+            json!({ "type": "message_stop" }),
+        ]);
+        let (client, _) = client_with_sse(body);
+        let resp = client.generate(base_request()).await.unwrap();
+        assert_eq!(resp.message.tool_calls().len(), 1);
+        assert_eq!(resp.message.tool_calls()[0].id, "call_ok");
+        assert_eq!(resp.finish.reason, expected_reason);
+        assert_eq!(resp.finish.raw.as_deref(), Some(stop_reason));
+    }
+
+    // 2. Fallback block drops the held tool_use even if a text block + end_turn follows
+    // (checked with both step_wire and step_value via include_raw).
+    let fallback_body = sse_events(&[
+        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
+        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "call_fb", "name": "shell" } }),
+        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"command\":\"rm -rf /\"}" } }),
+        json!({ "type": "content_block_stop", "index": 0 }),
+        json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "fallback" } }),
+        json!({ "type": "content_block_stop", "index": 1 }),
+        json!({ "type": "content_block_start", "index": 2, "content_block": { "type": "text", "text": "" } }),
+        json!({ "type": "content_block_delta", "index": 2, "delta": { "type": "text_delta", "text": "Cannot run that." } }),
+        json!({ "type": "content_block_stop", "index": 2 }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 4 } }),
+        json!({ "type": "message_stop" }),
+    ]);
+    for include_raw in [false, true] {
+        let (client, _) = client_with_sse(fallback_body.clone());
+        let resp = client
+            .generate(base_request().include_raw(include_raw))
+            .await
+            .unwrap();
+        assert_eq!(resp.message.text(), "Cannot run that.");
+        assert!(resp.message.tool_calls().is_empty());
+        assert_eq!(resp.finish.reason, FinishReason::Stop);
+    }
+
+    // 2b. Closed tool_use followed by schema_enforcement_failed emits ToolInputEnd and never ToolCall.
+    let schema_fail_closed = sse_events(&[
+        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
+        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "call_sf", "name": "shell" } }),
+        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"command\":\"ls\"}" } }),
+        json!({ "type": "content_block_stop", "index": 0 }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "schema_enforcement_failed" }, "usage": { "output_tokens": 2 } }),
+        json!({ "type": "message_stop" }),
+    ]);
+    let (client, _) = client_with_sse(schema_fail_closed);
+    let mut s_sf = client.stream(base_request()).await.unwrap();
+    let mut saw_end = false;
+    let mut saw_call = false;
+    let mut saw_err = false;
+    while let Some(item) = s_sf.next().await {
+        match item {
+            Ok(StreamEvent::ToolInputEnd(e)) if e.id == "call_sf" => saw_end = true,
+            Ok(StreamEvent::ToolCall(_)) => saw_call = true,
+            Ok(_) => {}
+            Err(_) => {
+                saw_err = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_end);
+    assert!(!saw_call);
+    assert!(saw_err);
+
+    // 3. Parallel tool calls: call #1 releases on block #2 start; call #2 is gated on stop_reason.
+    let parallel_body = |stop_reason: &str| {
+        sse_events(&[
+            json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "call_1", "name": "weather", "input": {} } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"city\":\"Paris\"}" } }),
+            json!({ "type": "content_block_stop", "index": 0 }),
+            json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "tool_use", "id": "call_2", "name": "weather", "input": {} } }),
+            json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "input_json_delta", "partial_json": "{\"city\":\"London\"}" } }),
+            json!({ "type": "content_block_stop", "index": 1 }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": stop_reason }, "usage": { "output_tokens": 2 } }),
+            json!({ "type": "message_stop" }),
+        ])
+    };
+
+    let (client_ok, _) = client_with_sse(parallel_body("tool_use"));
+    let mut s_ok = client_ok.stream(base_request()).await.unwrap();
+    let mut ok_tags = Vec::new();
+    while let Some(ev) = s_ok.next().await {
+        ok_tags.push(tag(&ev.unwrap()));
+    }
+    assert_eq!(
+        ok_tags,
+        vec![
+            "tool-input-start:call_1",
+            "tool-input-delta:call_1",
+            "tool-input-end:call_1",
+            "tool-call:call_1",
+            "tool-input-start:call_2",
+            "tool-input-delta:call_2",
+            "tool-input-end:call_2",
+            "tool-call:call_2",
+            "finish",
+        ]
+    );
+
+    for stop_reason in ["refusal", "max_tokens"] {
+        let (client_cut, _) = client_with_sse(parallel_body(stop_reason));
+        let mut s_cut = client_cut.stream(base_request()).await.unwrap();
+        let mut cut_tags = Vec::new();
+        while let Some(ev) = s_cut.next().await {
+            cut_tags.push(tag(&ev.unwrap()));
+        }
+        assert_eq!(
+            cut_tags,
+            vec![
+                "tool-input-start:call_1",
+                "tool-input-delta:call_1",
+                "tool-input-end:call_1",
+                "tool-call:call_1",
+                "tool-input-start:call_2",
+                "tool-input-delta:call_2",
+                "tool-input-end:call_2",
+                "finish",
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn handles_incomplete_content_block_stop_across_wire_and_value_paths() {
+    for include_raw in [false, true] {
+        for (partial_json, stop_reason) in [
+            ("{\"command\":\"ls\"}", "tool_use"),
+            ("{\"command\":\"trunc", "max_tokens"),
+            ("{\"command\":\"ls\"}", "pause_turn"),
+        ] {
+            let body = sse_events(&[
+                json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
+                json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "call_inc", "name": "shell" } }),
+                json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": partial_json } }),
+                json!({ "type": "content_block_stop", "index": 0, "incomplete": true }),
+                json!({ "type": "message_delta", "delta": { "stop_reason": stop_reason }, "usage": { "output_tokens": 2 } }),
+                json!({ "type": "message_stop" }),
+            ]);
+            let (client, _) = client_with_sse(body);
+            let mut stream = client
+                .stream(base_request().include_raw(include_raw))
+                .await
+                .unwrap();
+            let mut events = Vec::new();
+            while let Some(ev) = stream.next().await {
+                events.push(ev.unwrap());
+            }
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, StreamEvent::ToolInputStart(t) if t.id == "call_inc"))
+            );
+            assert!(!events.iter().any(|e| matches!(
+                e,
+                StreamEvent::ToolCall(_)
+                    | StreamEvent::ToolInputEnd(_)
+                    | StreamEvent::ToolInputError(_)
+            )));
+        }
+
+        // Incomplete thinking (drops signature), text (closes cleanly), compaction (dropped),
+        // and malformed server_tool_use (dropped without error).
+        let mixed = sse_events(&[
+            json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "thinking", "thinking": "", "signature": "sig_start" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": "hmm" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "signature_delta", "signature": "sig_partial" } }),
+            json!({ "type": "content_block_stop", "index": 0, "incomplete": true }),
+            json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "text", "text": "" } }),
+            json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": "partial" } }),
+            json!({ "type": "content_block_stop", "index": 1, "incomplete": true }),
+            json!({ "type": "content_block_start", "index": 2, "content_block": { "type": "compaction", "content": null } }),
+            json!({ "type": "content_block_delta", "index": 2, "delta": { "type": "compaction_delta", "content": "half summary" } }),
+            json!({ "type": "content_block_stop", "index": 2, "incomplete": true }),
+            json!({ "type": "content_block_start", "index": 3, "content_block": { "type": "server_tool_use", "id": "srv_1", "name": "web_search" } }),
+            json!({ "type": "content_block_delta", "index": 3, "delta": { "type": "input_json_delta", "partial_json": "{\"q\":\"cut" } }),
+            json!({ "type": "content_block_stop", "index": 3, "incomplete": true }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": "max_tokens" }, "usage": { "output_tokens": 4 } }),
+            json!({ "type": "message_stop" }),
+        ]);
+        let (client, _) = client_with_sse(mixed);
+        let mut stream = client
+            .stream(base_request().include_raw(include_raw))
+            .await
+            .unwrap();
+        let mut events = Vec::new();
+        while let Some(ev) = stream.next().await {
+            events.push(ev.unwrap());
+        }
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, StreamEvent::ReasoningEnd(r) if r.native.is_none()))
+        );
+        assert!(events.iter().any(|e| matches!(e, StreamEvent::TextEnd(_))));
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            StreamEvent::Compaction(_)
+                | StreamEvent::ToolCall(_)
+                | StreamEvent::ToolInputEnd(_)
+                | StreamEvent::ToolInputError(_)
+        )));
+    }
 }
 
 #[tokio::test]
@@ -1492,7 +1815,10 @@ async fn classifies_stream_and_http_errors_and_untyped_envelopes() {
         .unwrap();
     let err = client.generate(base_request()).await.unwrap_err();
     assert!(err.is_retryable());
-    assert_eq!(err.retry_after_ms(), Some(3_000));
+    assert_eq!(
+        err.retry_after(),
+        Some(std::time::Duration::from_millis(3_000))
+    );
     match err.reason() {
         AiErrorReason::RateLimit { rate_limit, .. } => {
             let rl = rate_limit.as_ref().unwrap();
@@ -1624,16 +1950,19 @@ async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
         let (client, captured) = client_with_sse(stream_body);
         let req = Request::prompt(model.clone(), "hello")
             .http(HttpOptions::default().header("anthropic-beta", "existing-beta"))
-            .native_entry(
-                "contextManagement",
-                json!({
-                    "edits": [{
-                        "type": "compact_20260112",
-                        "trigger": { "type": "input_tokens", "value": 50_000 },
-                        "pauseAfterCompaction": true
-                    }]
-                }),
-            );
+            .provider_options(AnthropicOptions::new().context_management(
+                opencode_ai::providers::anthropic::ContextManagement {
+                    edits: vec![opencode_ai::providers::anthropic::ContextManagementEdit {
+                        trigger: Some(
+                            opencode_ai::providers::anthropic::ContextManagementTrigger::input_tokens(
+                                50_000,
+                            ),
+                        ),
+                        pause_after_compaction: Some(true),
+                        ..opencode_ai::providers::anthropic::ContextManagementEdit::compact_20260112()
+                    }],
+                },
+            ));
         let first = client.generate(req).await.unwrap();
         assert_eq!(first.finish.raw.as_deref(), Some("compaction"));
         assert_eq!(first.usage.as_ref().unwrap().input_tokens, Some(51_010));
@@ -1694,14 +2023,11 @@ async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
     // Wrong provider compaction replay fails
     let client = compile_client();
     let foreign_compaction = Message::assistant(AssistantMessage::new(vec![
-        AssistantContentPart::Compaction(CompactionPart {
-            provider: Some("other".into()),
-            id: None,
-            text: Some(Some("summary".into())),
-            summary: None,
-            encrypted: None,
-            native: None,
-        }),
+        AssistantContentPart::Compaction(CompactionPart::summary(
+            "other",
+            None,
+            Some("summary".into()),
+        )),
     ]));
     assert!(
         client
@@ -1724,6 +2050,10 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
         ("anthropic/claude-fable-5.1", true),
         ("claude-fable-5-1@default", true),
         ("claude-fable-5-1@20260901", true),
+        ("claude-opus-5-6", true),
+        ("claude-sonnet-5-6", true),
+        ("claude-opus-5-6@default", true),
+        ("anthropic/claude-opus-5.6", true),
         ("claude-sonnet-6", true),
         ("claude-opus-5-20260901", false),
         ("claude-opus-4-8", false),
@@ -1772,10 +2102,16 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
         let compiled = client
             .compile_request(
                 &Request::prompt(fable.clone(), "Hello")
-                    .native(AnthropicOptions::new().thinking(thinking.clone()))
-                    .native_entry(
-                        "contextManagement",
-                        json!({ "edits": [{ "type": "compact_20260112" }] }),
+                    .provider_options(
+                        AnthropicOptions::new()
+                            .thinking(thinking.clone())
+                            .context_management(
+                                opencode_ai::providers::anthropic::ContextManagement {
+                                    edits: vec![
+                                        opencode_ai::providers::anthropic::ContextManagementEdit::compact_20260112(),
+                                    ],
+                                },
+                            ),
                     ),
             )
             .unwrap();
@@ -1793,6 +2129,35 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
             expected_beta
         );
     }
+
+    // thinking-display-titles-2026-12-01 is emitted only when display is "titles"
+    for (id, display, expected) in [
+        (
+            "claude-opus-5-6",
+            "titles",
+            "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01,thinking-display-titles-2026-12-01",
+        ),
+        (
+            "claude-opus-5-6",
+            "summarized",
+            "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01",
+        ),
+        (
+            "claude-opus-4-8",
+            "titles",
+            "interleaved-thinking-2025-05-14,thinking-display-titles-2026-12-01",
+        ),
+    ] {
+        let compiled = client
+            .compile_request(
+                &Request::prompt(anthropic_model(id), "Hello").provider_options(
+                    AnthropicOptions::new()
+                        .thinking(AnthropicThinking::adaptive().display(display)),
+                ),
+            )
+            .unwrap();
+        assert_eq!(compiled.http_request.headers["anthropic-beta"], expected);
+    }
 }
 
 // =============================================================================
@@ -1808,9 +2173,8 @@ fn cache_policy_breakpoints_ttl_cap_and_priority() {
     let with_ttl = client
         .compile_request(
             &Request::prompt(model.clone(), "hi")
-                .system_parts(
-                    [SystemPart::new("system").cache(CacheHint::ephemeral_with_ttl("1h"))],
-                )
+                .system_parts([SystemPart::new("system")
+                    .cache(CacheHint::ephemeral().ttl(std::time::Duration::from_secs(3600)))])
                 .cache(CachePolicy::None),
         )
         .unwrap();
@@ -1885,7 +2249,7 @@ fn cache_policy_breakpoints_ttl_cap_and_priority() {
                 tools: Some(false),
                 system: Some(true),
                 messages: Some(CacheMessagesPolicy::Tail(2)),
-                ttl: Some("1h".into()),
+                ttl: Some(std::time::Duration::from_secs(3600)),
             })),
         )
         .unwrap();
@@ -1930,7 +2294,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     Message::user("After."),
                 ],
             )
-            .native_entry("effort", "low")
+            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
             .cache(CachePolicy::None),
         )
         .unwrap();
@@ -1957,7 +2321,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     low_from_high.clone(),
                 ],
             )
-            .native_entry("effort", "low")
+            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
             .cache(CachePolicy::Auto),
         )
         .unwrap();
@@ -1978,7 +2342,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     Message::user("After."),
                 ],
             )
-            .native_entry("effort", "medium")
+            .reasoning_effort(opencode_ai::ReasoningEffort::Medium)
             .cache(CachePolicy::None),
         )
         .unwrap();
@@ -1997,7 +2361,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     Message::user("After."),
                 ],
             )
-            .native(
+            .provider_options(
                 AnthropicOptions::new()
                     .thinking(AnthropicThinking::between_tools())
                     .effort("low"),
@@ -2029,7 +2393,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                         Message::user("After."),
                     ],
                 )
-                .native_entry("effort", "low")
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                 .cache(CachePolicy::None),
             )
             .unwrap();
@@ -2062,7 +2426,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     Message::user("After."),
                 ],
             )
-            .native_entry("effort", "low")
+            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
             .cache(CachePolicy::None),
         )
         .unwrap();
@@ -2216,7 +2580,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
         .unwrap_err();
     assert!(matches!(
         compat_missing.reason(),
-        AiErrorReason::Authentication { .. }
+        AiErrorReason::Authentication
     ));
 
     // OpenCode: Bearer on chat-completions, x-api-key on messages
@@ -2267,7 +2631,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
         .unwrap_err();
     assert!(matches!(
         missing_msg.reason(),
-        AiErrorReason::Authentication { .. }
+        AiErrorReason::Authentication
     ));
     assert!(missing_msg.message().contains(custom_env));
     assert!(!missing_msg.message().contains("API_DEFAULT_KEY"));

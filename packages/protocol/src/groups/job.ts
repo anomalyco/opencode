@@ -27,6 +27,13 @@ export const ListQuery = Schema.Struct({
 }).annotate({ identifier: "Job.ListQuery" })
 export type ListQuery = typeof ListQuery.Type
 
+export const CancelQuery = Schema.Struct({
+  quiet: Schema.optional(BooleanFromString).annotate({
+    description: "When true, cancel without queuing a cancellation notice because the caller reports it itself.",
+  }),
+}).annotate({ identifier: "Job.CancelQuery" })
+export type CancelQuery = typeof CancelQuery.Type
+
 /** Lives in the `server.experimental` group (see `groups/experimental.ts`). */
 export const JobEndpoints = [
   HttpApiEndpoint.get("job.list", "/api/experimental/job", {
@@ -44,13 +51,14 @@ export const JobEndpoints = [
   ),
   HttpApiEndpoint.post("job.cancel", "/api/experimental/job/:id/cancel", {
     params: { id: Schema.String },
+    query: CancelQuery,
     success: HttpApiSchema.NoContent,
   }).annotateMerge(
     OpenApi.annotations({
       identifier: "experimental.job.cancel",
       summary: "Cancel background job",
       description:
-        "Cancel a running background job, interrupting the work it started. Cancelling a job that already finished does nothing. Experimental: may change without compatibility guarantees.",
+        "Cancel a running background job, interrupting the work it started. Cancelling a job that already finished does nothing. With quiet=true, no cancellation notice is queued because the caller reports it itself. Experimental: may change without compatibility guarantees.",
       transform: (operation) => ({ ...operation, tags: ["experimental"] }),
     }),
   ),

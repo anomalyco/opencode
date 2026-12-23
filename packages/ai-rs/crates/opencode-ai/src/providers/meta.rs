@@ -1,4 +1,4 @@
-//! Meta direct Model API provider (`meta::provider()`).
+//! Meta direct Model API provider ([`Meta`]).
 //!
 //! Port of `packages/ai/src/providers/meta.ts`.
 
@@ -13,20 +13,28 @@ pub(crate) const DEFAULT_BASE_URL: &str = "https://api.meta.ai/v1";
 
 #[cfg(feature = "image")]
 pub use crate::protocols::meta_images::MetaImageOptions;
+#[cfg(feature = "video")]
+pub use crate::protocols::meta_video::MetaVideoOptions;
 
 /// Approximate user location for Meta's hosted `web_search` tool.
 #[derive(Debug, Clone, Default)]
 pub struct UserLocation {
+    /// City.
     pub city: Option<String>,
+    /// Region.
     pub region: Option<String>,
+    /// Country.
     pub country: Option<String>,
+    /// Timezone.
     pub timezone: Option<String>,
 }
 
 /// Options for Meta's hosted `web_search` tool.
 #[derive(Debug, Clone, Default)]
 pub struct WebSearchOptions {
+    /// Search context size.
     pub search_context_size: Option<String>,
+    /// User location.
     pub user_location: Option<UserLocation>,
 }
 
@@ -72,11 +80,17 @@ pub fn web_search(options: WebSearchOptions) -> ToolDefinition {
 /// Options for Meta's hosted `image_generation` tool (Muse Image over Responses).
 #[derive(Debug, Clone, Default)]
 pub struct ImageGenerationOptions {
+    /// Size.
     pub size: Option<String>,
+    /// Output format.
     pub output_format: Option<String>,
+    /// Reasoning strength.
     pub reasoning_strength: Option<String>,
+    /// Enable image search.
     pub enable_image_search: Option<bool>,
+    /// Enable web search.
     pub enable_web_search: Option<bool>,
+    /// Enable shell.
     pub enable_shell: Option<bool>,
 }
 
@@ -119,7 +133,7 @@ pub fn image_generation(options: ImageGenerationOptions) -> ToolDefinition {
 
 define_provider_handle! {
     /// Typed Meta Model API provider handle serving Responses (default), Chat Completions,
-    /// Messages, and images.
+    /// Messages, images, and video.
     pub struct Meta;
 }
 impl_provider_default_from_env!(Meta);
@@ -146,6 +160,7 @@ impl_provider_named_api!(
     "Build a Meta Messages model."
 );
 impl_provider_image!(Meta);
+impl_provider_video!(Meta);
 
 impl Meta {
     /// Build the Meta Model API provider reading `META_API_KEY` lazily on each request.
@@ -184,6 +199,12 @@ impl Meta {
         #[cfg(feature = "image")]
         {
             pb = pb.api(crate::protocols::meta_images::api().with(|o| {
+                o.base_url = Some(DEFAULT_BASE_URL.to_owned());
+            }));
+        }
+        #[cfg(feature = "video")]
+        {
+            pb = pb.api(crate::protocols::meta_video::api().with(|o| {
                 o.base_url = Some(DEFAULT_BASE_URL.to_owned());
             }));
         }

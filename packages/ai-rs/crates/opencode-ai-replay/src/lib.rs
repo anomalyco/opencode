@@ -140,7 +140,6 @@ pub fn load_cassette(name: &str) -> Result<LoadedCassette, String> {
 pub async fn collect_stream_events(
     mut stream: opencode_ai::EventStream,
 ) -> opencode_ai::Result<(opencode_ai::TextResponse, Vec<opencode_ai::StreamEvent>)> {
-    use futures_util::StreamExt;
     let mut events = Vec::new();
     let mut response = None;
     while let Some(ev) = stream.next().await {

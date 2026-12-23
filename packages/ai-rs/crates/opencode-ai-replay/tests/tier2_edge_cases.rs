@@ -7,14 +7,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
-use opencode_ai::providers::{alibaba, meta, minimax, moonshot, zai, zai_coding_plan};
+use opencode_ai::providers::{
+    alibaba, google_vertex, meta, minimax, mistral, moonshot, openai, opencode, openrouter, zai,
+    zai_coding_plan,
+};
 use opencode_ai::transport::BoxFuture;
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, AuthSource, Client, FinishReason,
-    HttpOptions, HttpRequest, HttpResponse, Message, ModelDefinition, Request, StreamEvent,
-    TextPart, Timeout, TimeoutConfig, ToolCallPart, ToolDefinition, ToolResultContentPart,
-    ToolResultPart, ToolResultValue, Transport, TransportError,
+    HttpOptions, HttpRequest, HttpResponse, MediaAsset, MediaPart, Message, ModelDefinition,
+    Request, StreamEvent, TextPart, Timeout, TimeoutConfig, ToolCallPart, ToolDefinition,
+    ToolResultContentPart, ToolResultPart, ToolResultValue, Transport, TransportError,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, Value, json};
@@ -385,21 +387,24 @@ fn unknown_native_options_pass_through_and_http_body_wins_across_tier2_providers
     ];
 
     for model in models {
-        let mut overlay = Map::new();
-        overlay.insert("future_flag".into(), json!("from_overlay"));
-        overlay.insert("overlay_only".into(), json!(123));
-
         let compiled = client
             .compile_request(
-                &Request::prompt(model.clone(), "hi")
-                    .native_entry("future_flag", "from_native")
-                    .native_entry("native_extra", json!({ "nested": true }))
-                    .http(HttpOptions::default().body(overlay)),
+                &Request::prompt(model.clone(), "hi").http(
+                    HttpOptions::default()
+                        .body(json!({
+                            "future_flag": "from_first",
+                            "nested_extra": { "nested": true }
+                        }))
+                        .body(json!({
+                            "future_flag": "from_overlay",
+                            "overlay_only": 123
+                        })),
+                ),
             )
             .unwrap();
 
         assert_eq!(
-            compiled.body["native_extra"],
+            compiled.body["nested_extra"],
             json!({ "nested": true }),
             "{}/{}",
             model.provider(),
@@ -411,8 +416,212 @@ fn unknown_native_options_pass_through_and_http_body_wins_across_tier2_providers
 }
 
 // =============================================================================
-// 4. Meta video lifting (Messages & Responses) & pending commentary phase strip
+// 4. Media inputs and tool results
 // =============================================================================
+
+#[test]
+fn chat_audio_uses_each_protocols_format_and_tool_placement() {
+    let client = offline_client();
+    let messages = [
+        Message::user_parts([MediaPart::new(MediaAsset::from_bytes(
+            Bytes::from_static(b"RIFF"),
+            "audio/x-wav",
+        ))
+        .into()]),
+        Message::assistant(AssistantMessage::new(vec![AssistantContentPart::ToolCall(
+            ToolCallPart::new("Ab12Cd34E", "read", json!({})),
+        )])),
+        Message::tool(ToolResultPart::new(
+            "Ab12Cd34E",
+            "read",
+            ToolResultValue::Content {
+                value: vec![ToolResultContentPart::File {
+                    uri: Some("data:audio/mpeg;base64,SUQz".into()),
+                    data: None,
+                    mime: "audio/mpeg".into(),
+                    filename: None,
+                }],
+            },
+        )),
+    ];
+    let compile = |model| {
+        client
+            .compile_request(&Request::messages(model, messages.clone()))
+            .unwrap()
+            .body
+    };
+    let openai = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .chat("gpt-audio");
+    let alibaba = alibaba::Alibaba::region(alibaba::REGION_AP_SOUTHEAST_1)
+        .unwrap()
+        .api_key("fixture")
+        .model("qwen-omni-turbo");
+    for (model, wav, mp3) in [
+        (openai, "UklGRg==", "SUQz"),
+        (
+            alibaba,
+            "data:audio/x-wav;base64,UklGRg==",
+            "data:audio/mpeg;base64,SUQz",
+        ),
+    ] {
+        let body = compile(model);
+        let parts = &body["messages"];
+        assert_eq!(
+            parts[0]["content"][0],
+            json!({"type":"input_audio","input_audio":{"format":"wav","data":wav}})
+        );
+        assert_eq!(parts[2]["role"], "tool");
+        assert_eq!(parts[3]["role"], "user");
+        assert_eq!(
+            parts[3]["content"][0],
+            json!({"type":"input_audio","input_audio":{"format":"mp3","data":mp3}})
+        );
+    }
+    let mistral = mistral::Mistral::from_env()
+        .api_key("fixture")
+        .model("voxtral-small-latest");
+    let vertex = google_vertex::GoogleVertex::builder()
+        .access_token("fixture")
+        .location("us-central1")
+        .project("test")
+        .build()
+        .model_with("voxtral-small-latest", ModelDefinition::api("mistral-chat"))
+        .unwrap();
+    for model in [mistral, vertex] {
+        let body = compile(model);
+        let parts = &body["messages"];
+        assert_eq!(
+            parts[0]["content"][0],
+            json!({"type":"input_audio","input_audio":"UklGRg=="})
+        );
+        assert_eq!(parts[2]["role"], "tool");
+        assert_eq!(
+            parts[2]["content"][0],
+            json!({"type":"input_audio","input_audio":"SUQz"})
+        );
+    }
+    let meta = compile(
+        meta::Meta::from_env()
+            .api_key("fixture")
+            .model("muse-spark-1.3"),
+    );
+    assert_eq!(
+        meta["input"][0]["content"][0],
+        json!({"type":"input_audio","audio_url":"data:audio/x-wav;base64,UklGRg=="})
+    );
+}
+
+#[test]
+fn meta_lifts_tool_result_audio_but_not_images_on_meta_and_gateways() {
+    let client = offline_client();
+    let file = |uri: &str, mime: &str| ToolResultContentPart::File {
+        uri: Some(uri.into()),
+        data: None,
+        mime: mime.into(),
+        filename: None,
+    };
+    let request = |model| {
+        Request::messages(
+            model,
+            [
+                Message::assistant(AssistantMessage::new(vec![
+                    AssistantContentPart::ToolCall(ToolCallPart::new("c1", "read", json!({}))),
+                    AssistantContentPart::ToolCall(ToolCallPart::new("c2", "read", json!({}))),
+                ])),
+                Message::tool(ToolResultPart::new(
+                    "c1",
+                    "read",
+                    ToolResultValue::Content {
+                        value: vec![
+                            ToolResultContentPart::Text {
+                                text: "clip.wav".into(),
+                            },
+                            file("data:audio/wav;base64,UklGRg==", "audio/wav"),
+                            file("data:image/png;base64,AAECAw==", "image/png"),
+                        ],
+                    },
+                )),
+                Message::tool(ToolResultPart::new(
+                    "c2",
+                    "read",
+                    ToolResultValue::Content {
+                        value: vec![file("data:audio/mpeg;base64,SUQz", "audio/mpeg")],
+                    },
+                )),
+            ],
+        )
+    };
+
+    // A gateway's Muse model (OpenCode Zen, on the OpenAI Responses protocol) gets the Meta workaround.
+    let zen = opencode::OpenCode::from_env()
+        .api_key("fixture")
+        .model("muse-wonder-1.0");
+    let input = client.compile_request(&request(zen)).unwrap().body["input"].clone();
+    let input = input.as_array().unwrap();
+    assert_eq!(
+        input[2]["output"],
+        json!([
+            { "type": "input_text", "text": "clip.wav" },
+            { "type": "input_image", "image_url": "data:image/png;base64,AAECAw==", "detail": "auto" }
+        ])
+    );
+    assert_eq!(
+        input[3]["output"],
+        json!("Audio attached in the following user message.")
+    );
+    assert_eq!(
+        input[4],
+        json!({
+            "type": "message",
+            "role": "user",
+            "content": [
+                { "type": "input_audio", "audio_url": "data:audio/wav;base64,UklGRg==" },
+                { "type": "input_audio", "audio_url": "data:audio/mpeg;base64,SUQz" }
+            ]
+        })
+    );
+
+    // Meta's own API moves native audio parts.
+    let meta_model = meta::Meta::from_env()
+        .api_key("fixture")
+        .model("muse-spark-1.3");
+    let input = client.compile_request(&request(meta_model)).unwrap().body["input"].clone();
+    let last = input.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["role"], "user");
+    assert_eq!(
+        last["content"],
+        json!([
+            { "type": "input_audio", "audio_url": "data:audio/wav;base64,UklGRg==" },
+            { "type": "input_audio", "audio_url": "data:audio/mpeg;base64,SUQz" }
+        ])
+    );
+
+    // A gateway on the generic Responses route moves it too.
+    let gateway = openrouter::OpenRouter::from_env()
+        .api_key("fixture")
+        .model_with("meta/muse-spark-1.3", ModelDefinition::api("responses"))
+        .unwrap();
+    let input = client.compile_request(&request(gateway)).unwrap().body["input"].clone();
+    let last = input.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["role"], "user");
+    assert_eq!(
+        last["content"][0]["file_data"],
+        "data:audio/wav;base64,UklGRg=="
+    );
+
+    // Other models keep audio in the tool output.
+    let gpt = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-6.3-astra");
+    let input = client.compile_request(&request(gpt)).unwrap().body["input"].clone();
+    let last = input.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["type"], "function_call_output");
+    assert_eq!(
+        last["output"],
+        json!([{ "type": "input_audio", "audio_url": "data:audio/mpeg;base64,SUQz" }])
+    );
+}
 
 #[test]
 fn meta_lifts_videos_from_tool_results_and_strips_pending_commentary_phase() {
@@ -600,10 +809,8 @@ fn missing_env_auth_reports_typed_authentication_error_and_per_request_key_overr
     let err = client
         .compile_request(&Request::prompt(model.clone(), "hi"))
         .unwrap_err();
-    assert!(matches!(
-        err.reason(),
-        AiErrorReason::Authentication { code: Some(code), .. } if code == "missing_moonshotai_api_key"
-    ));
+    assert!(matches!(err.reason(), AiErrorReason::Authentication));
+    assert_eq!(err.code(), Some("missing_moonshotai_api_key"));
 
     let compiled = client
         .compile_request(&Request::prompt(model, "hi").api_key("per-request-key"))
@@ -649,7 +856,7 @@ async fn small_sse_chunks_replay_cleanly_across_all_three_wire_protocols() {
                     provider.messages("qwen3.8-max"),
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .native_entry("effort", "low")
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(4096),
             )
             .await
@@ -678,7 +885,7 @@ async fn small_sse_chunks_replay_cleanly_across_all_three_wire_protocols() {
                     model,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .native_entry("reasoningEffort", "low")
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(1024),
             )
             .await
@@ -702,8 +909,10 @@ async fn small_sse_chunks_replay_cleanly_across_all_three_wire_protocols() {
             .api_key("fixture")
             .model_with(
                 "MiniMax-M3",
-                ModelDefinition::api("chat-completions")
-                    .native_default("thinking", json!({ "type": "disabled" })),
+                ModelDefinition::api("chat-completions").provider_options(
+                    opencode_ai::providers::minimax::MiniMaxChatOptions::new()
+                        .thinking(json!({ "type": "disabled" })),
+                ),
             )
             .unwrap();
         let res = client

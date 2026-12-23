@@ -24,7 +24,7 @@ mod app {
         photo_path: &Path,
     ) -> Result<Vec<DecisionAnswer>> {
         // #region decisions
-        let photo = MediaAsset::from_file(photo_path)?;
+        let photo = MediaAsset::from_file(photo_path).await?;
         let response = client
             .decide(DecisionRequest::new(
                 provider.decision("gpt-6-luna"),

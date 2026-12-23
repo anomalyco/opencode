@@ -12,7 +12,7 @@ use opencode_local::cli_config::{Sidebar, TabsLayout};
 use opencode_local::serial::Serial;
 use opencode_local::storage::Storage;
 use opencode_plugin::{SlotInput, SlotMount, slot};
-use opencode_ui::toast::{ToastOptions, Variant};
+use opencode_tui_ui::toast::{ToastOptions, Variant};
 
 use crate::panel::{Host, Presentation};
 use crate::prelude::*;
@@ -55,6 +55,8 @@ pub struct Frame {
     rail_command: RefCell<Option<Disposer>>,
     /// The context ring's images in the terminal.
     pub(crate) ring: ring::Images,
+    /// Shared Living 3×3 sprite atlas and lockstep ticker.
+    pub(crate) activity: Rc<opencode_tui_ui::motion::ActivitySprites>,
 }
 
 impl Frame {
@@ -119,6 +121,7 @@ impl Frame {
             markers: Cell::new(false),
             rail_command: RefCell::default(),
             ring: ring::Images::default(),
+            activity: Rc::new(opencode_tui_ui::motion::ActivitySprites::new(app)),
         }
     }
 
@@ -331,9 +334,13 @@ pub(crate) fn save_layout(tui: &Tui, key: &'static str, value: Value, commit: Op
     });
 }
 
-/// `tabsAvailable`: tabs are on, one is open, and the route is not a plugin's.
+/// `tabsAvailable`: tabs are on, one is open, the route is not a plugin's, and `--continue` or `--fork` is not still
+/// resolving.
 fn available(tui: &Tui) -> bool {
-    Tabs::enabled(tui) && !tui.tabs.tabs(tui).is_empty() && !matches!(&*tui.route(), Route::Plugin { .. })
+    Tabs::enabled(tui)
+        && !tui.startup.resolving()
+        && !tui.tabs.tabs(tui).is_empty()
+        && !matches!(&*tui.route(), Route::Plugin { .. })
 }
 
 pub(crate) fn fullscreen_panel(tui: &Tui) -> bool {

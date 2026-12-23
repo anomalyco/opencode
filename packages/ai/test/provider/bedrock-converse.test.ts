@@ -183,7 +183,7 @@ describe("Bedrock Converse route", () => {
     }),
   )
 
-  it.effect("omits empty system blocks while preserving order and cache hints", () =>
+  it.effect("omits empty and blank system blocks while preserving order and cache hints", () =>
     Effect.gen(function* () {
       const cache = new CacheHint({ type: "ephemeral" })
       const prepared = yield* compileRequest(
@@ -203,7 +203,6 @@ describe("Bedrock Converse route", () => {
 
       expect(prepared.body.system).toEqual([
         { text: "First." },
-        { text: " " },
         { text: "Second." },
         { cachePoint: { type: "default" } },
       ])
@@ -425,6 +424,41 @@ describe("Bedrock Converse route", () => {
                 toolResult: {
                   toolUseId: "tool_1",
                   content: [{ json: { forecast: "sunny" } }],
+                  status: "success",
+                },
+              },
+            ],
+          },
+        ],
+      })
+    }),
+  )
+
+  it.effect("lowers undefined json tool results without emitting an empty content block", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user("Run noop."),
+            Message.assistant([ToolCallPart.make({ id: "tool_1", name: "noop", input: {} })]),
+            Message.tool({ id: "tool_1", name: "noop", result: undefined }),
+          ],
+          cache: "none",
+        }),
+      )
+
+      expect(JSON.parse(JSON.stringify(prepared.body))).toMatchObject({
+        messages: [
+          { role: "user", content: [{ text: "Run noop." }] },
+          { role: "assistant", content: [{ toolUse: { toolUseId: "tool_1", name: "noop", input: {} } }] },
+          {
+            role: "user",
+            content: [
+              {
+                toolResult: {
+                  toolUseId: "tool_1",
+                  content: [{ text: "(no tool output)" }],
                   status: "success",
                 },
               },
@@ -1181,6 +1215,128 @@ describe("Bedrock Converse route", () => {
       })
       expect(response.finish).toEqual({ reason: "tool-calls", raw: "end_turn" })
     }),
+  )
+
+  it.effect(
+    "drops a closed toolUse call when messageStop is content_filtered, guardrail_intervened, or max_tokens",
+    () =>
+      Effect.gen(function* () {
+        for (const [stopReason, expectedReason] of [
+          ["content_filtered", "content-filter"],
+          ["guardrail_intervened", "content-filter"],
+          ["max_tokens", "length"],
+          ["model_context_window_exceeded", "length"],
+        ] as const) {
+          const body = eventStreamBody(
+            ["messageStart", { role: "assistant" }],
+            [
+              "contentBlockStart",
+              { contentBlockIndex: 0, start: { toolUse: { toolUseId: "tooluse_1", name: "shell" } } },
+            ],
+            [
+              "contentBlockDelta",
+              { contentBlockIndex: 0, delta: { toolUse: { input: '{"command":"touch ran-anyway.txt"}' } } },
+            ],
+            ["contentBlockStop", { contentBlockIndex: 0 }],
+            ["messageStop", { stopReason }],
+            ["metadata", { usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } }],
+          )
+          const response = yield* generateResponse(baseRequest).pipe(Effect.provide(fixedBytes(body)))
+
+          expect(response.toolCalls).toEqual([])
+          expect(response.events.some((event) => event.type === "tool-input-end" && event.id === "tooluse_1")).toBe(
+            true,
+          )
+          expect(response.events.some((event) => event.type === "tool-call")).toBe(false)
+          expect(response.finish).toEqual({ reason: expectedReason, raw: stopReason })
+        }
+      }),
+  )
+
+  it.effect(
+    "releases earlier parallel toolUse calls on the next block start and gates only the last on stopReason",
+    () =>
+      Effect.gen(function* () {
+        const parallelBody = (stopReason: "tool_use" | "content_filtered" | "max_tokens") =>
+          eventStreamBody(
+            ["messageStart", { role: "assistant" }],
+            [
+              "contentBlockStart",
+              { contentBlockIndex: 0, start: { toolUse: { toolUseId: "call_1", name: "weather" } } },
+            ],
+            ["contentBlockDelta", { contentBlockIndex: 0, delta: { toolUse: { input: '{"city":"Paris"}' } } }],
+            ["contentBlockStop", { contentBlockIndex: 0 }],
+            [
+              "contentBlockStart",
+              { contentBlockIndex: 1, start: { toolUse: { toolUseId: "call_2", name: "weather" } } },
+            ],
+            ["contentBlockDelta", { contentBlockIndex: 1, delta: { toolUse: { input: '{"city":"London"}' } } }],
+            ["contentBlockStop", { contentBlockIndex: 1 }],
+            ["messageStop", { stopReason }],
+          )
+
+        const ok = yield* generateResponse(baseRequest).pipe(Effect.provide(fixedBytes(parallelBody("tool_use"))))
+        expect(ok.events.map((event) => ("id" in event ? `${event.type}:${event.id}` : event.type))).toEqual([
+          "tool-input-start:call_1",
+          "tool-input-delta:call_1",
+          "tool-input-end:call_1",
+          "tool-call:call_1",
+          "tool-input-start:call_2",
+          "tool-input-delta:call_2",
+          "tool-input-end:call_2",
+          "tool-call:call_2",
+          "finish",
+        ])
+
+        for (const stopReason of ["content_filtered", "max_tokens"] as const) {
+          const cut = yield* generateResponse(baseRequest).pipe(Effect.provide(fixedBytes(parallelBody(stopReason))))
+          expect(cut.events.map((event) => ("id" in event ? `${event.type}:${event.id}` : event.type))).toEqual([
+            "tool-input-start:call_1",
+            "tool-input-delta:call_1",
+            "tool-input-end:call_1",
+            "tool-call:call_1",
+            "tool-input-start:call_2",
+            "tool-input-delta:call_2",
+            "tool-input-end:call_2",
+            "finish",
+          ])
+          expect(cut.toolCalls).toMatchObject([{ id: "call_1", name: "weather", input: { city: "Paris" } }])
+        }
+
+        // A valid toolUse followed by end_turn still releases and promotes finish.reason to tool-calls;
+        // a following text delta without contentBlockStart releases the held tool-call before text-start.
+        const textAfterTool = yield* generateResponse(baseRequest).pipe(
+          Effect.provide(
+            fixedBytes(
+              eventStreamBody(
+                ["messageStart", { role: "assistant" }],
+                [
+                  "contentBlockStart",
+                  { contentBlockIndex: 0, start: { toolUse: { toolUseId: "call_1", name: "lookup" } } },
+                ],
+                ["contentBlockDelta", { contentBlockIndex: 0, delta: { toolUse: { input: '{"q":"a"}' } } }],
+                ["contentBlockStop", { contentBlockIndex: 0 }],
+                ["contentBlockDelta", { contentBlockIndex: 1, delta: { text: "Checking..." } }],
+                ["contentBlockStop", { contentBlockIndex: 1 }],
+                ["messageStop", { stopReason: "end_turn" }],
+              ),
+            ),
+          ),
+        )
+        expect(textAfterTool.events.map((event) => ("id" in event ? `${event.type}:${event.id}` : event.type))).toEqual(
+          [
+            "tool-input-start:call_1",
+            "tool-input-delta:call_1",
+            "tool-input-end:call_1",
+            "tool-call:call_1",
+            "text-start:text-1",
+            "text-delta:text-1",
+            "text-end:text-1",
+            "finish",
+          ],
+        )
+        expect(textAfterTool.finish).toEqual({ reason: "tool-calls", raw: "end_turn" })
+      }),
   )
 
   it.effect("decodes reasoning deltas", () =>
@@ -1948,6 +2104,124 @@ describe("Bedrock Converse route", () => {
     }),
   )
 
+  it.effect("sends Voxtral audio in user messages and after parallel tool results", () =>
+    Effect.gen(function* () {
+      const uri = "s3://example-bucket/interview.wav"
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: AmazonBedrock.amazonBedrock({ region: "us-east-1", apiKey: "fixture" }).model(
+            "mistral.voxtral-small-24b-2507",
+          ),
+          cache: "none",
+          messages: [
+            Message.user([
+              { type: "media", media: Media.bytes(new Uint8Array([1, 2, 3]), "audio/x-wav") },
+              { type: "text", text: "Compare the recordings." },
+            ]),
+            Message.assistant([
+              ToolCallPart.make({ id: "readClip1", name: "read", input: {} }),
+              ToolCallPart.make({ id: "readClip2", name: "read", input: {} }),
+            ]),
+            Message.tool({
+              id: "readClip1",
+              name: "read",
+              resultType: "content",
+              result: [{ type: "file", mime: "audio/mpeg", uri: "data:audio/mpeg;base64,SUQz" }],
+            }),
+            Message.tool({
+              id: "readClip2",
+              name: "read",
+              resultType: "content",
+              result: [
+                { type: "text", text: "Interview" },
+                { type: "file", mime: "audio/wav", uri },
+              ],
+            }),
+          ],
+        }),
+      )
+      expect(prepared.body.messages[0].content).toEqual([
+        { audio: { format: "wav", source: { bytes: "AQID" } } },
+        { text: "Compare the recordings." },
+      ])
+      expect(prepared.body.messages[2].content).toEqual([
+        { toolResult: { toolUseId: "readClip1", status: "success", content: [{ text: "Audio retrieved." }] } },
+        { toolResult: { toolUseId: "readClip2", status: "success", content: [{ text: "Interview" }] } },
+        { audio: { format: "mp3", source: { bytes: "SUQz" } } },
+        { audio: { format: "wav", source: { s3Location: { uri } } } },
+      ])
+    }),
+  )
+
+  it.effect("sends inline and S3 video and places tool videos after all parallel results", () =>
+    Effect.gen(function* () {
+      const uri = "s3://example-bucket/clip.mov"
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: AmazonBedrock.amazonBedrock({ region: "us-east-1", apiKey: "fixture" }).model(
+            "us.amazon.nova-pro-v1:0",
+          ),
+          cache: "none",
+          messages: [
+            Message.user([
+              { type: "text", text: "Compare these clips." },
+              { type: "media", media: Media.bytes(new Uint8Array([1, 2, 3]), "video/mp4") },
+              { type: "media", media: Media.url(uri, { mediaType: "video/quicktime" }) },
+            ]),
+            Message.assistant([
+              ToolCallPart.make({ id: "clip", name: "read", input: {} }),
+              ToolCallPart.make({ id: "other", name: "read", input: {} }),
+            ]),
+            Message.tool({
+              id: "clip",
+              name: "read",
+              resultType: "content",
+              result: [
+                { type: "text", text: "Third clip" },
+                { type: "file", mime: "video/3gpp", uri: "data:video/3gpp;base64,BAUG" },
+              ],
+            }),
+            Message.tool({
+              id: "other",
+              name: "read",
+              resultType: "content",
+              result: [{ type: "file", mime: "video/quicktime", uri }],
+            }),
+          ],
+        }),
+      )
+      expect(prepared.body.messages[0].content).toEqual([
+        { text: "Compare these clips." },
+        { video: { format: "mp4", source: { bytes: "AQID" } } },
+        { video: { format: "mov", source: { s3Location: { uri } } } },
+      ])
+      expect(prepared.body.messages[2].content).toEqual([
+        { toolResult: { toolUseId: "clip", status: "success", content: [{ text: "Third clip" }] } },
+        { toolResult: { toolUseId: "other", status: "success", content: [{ text: "Video retrieved." }] } },
+        { video: { format: "three_gp", source: { bytes: "BAUG" } } },
+        { video: { format: "mov", source: { s3Location: { uri } } } },
+      ])
+    }),
+  )
+
+  it.effect("rejects unsupported audio and video formats, invalid base64 and non-S3 URLs", () =>
+    Effect.gen(function* () {
+      for (const media of [
+        Media.base64("AQID", "audio/aiff"),
+        Media.base64("not base64!", "audio/mpeg"),
+        Media.url("https://example.com/interview.wav", { mediaType: "audio/wav" }),
+        Media.base64("AQID", "video/x-msvideo"),
+        Media.base64("not base64!", "video/mp4"),
+        Media.url("https://example.com/clip.mp4", { mediaType: "video/mp4" }),
+      ]) {
+        const error = yield* compileRequest(
+          ai.request({ model, messages: [Message.user({ type: "media", media })] }),
+        ).pipe(Effect.flip)
+        expect(error.reason._tag).toBe("InvalidRequest")
+      }
+    }),
+  )
+
   it.effect("lowers image media into Bedrock image blocks", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
@@ -1989,6 +2263,7 @@ describe("Bedrock Converse route", () => {
       const prepared = yield* compileRequest(
         ai.request({
           model,
+          cache: "none",
           messages: [
             Message.user([{ type: "media", media: Media.bytes(new Uint8Array([1, 2, 3, 4, 5]), "image/png") }]),
           ],
@@ -2432,6 +2707,35 @@ describe("Bedrock Converse route", () => {
 
       const system = (prepared.body as { system: Array<{ cachePoint?: unknown }> }).system
       expect(system.filter((part) => "cachePoint" in part)).toHaveLength(4)
+    }),
+  )
+
+  it.effect("drops whitespace-only text blocks across system, user, and assistant messages", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: AmazonBedrock.amazonBedrock({ apiKey: "k" }).model("anthropic.claude-sonnet-4-5-20250929-v1:0"),
+          system: [
+            { type: "text", text: "   " },
+            { type: "text", text: "Follow instructions." },
+          ],
+          messages: [
+            Message.user([
+              { type: "text", text: "  " },
+              { type: "media", media: Media.base64("AAECAw==", "image/png") },
+            ]),
+            Message.assistant([
+              { type: "text", text: "\n\n" },
+              ToolCallPart.make({ id: "call_1", name: "lookup", input: {} }),
+            ]),
+            Message.tool({ id: "call_1", name: "lookup", result: "Result" }),
+          ],
+          tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }],
+        }),
+      )
+      const blankTexts = JSON.stringify(prepared.body).match(/"text":"(?:\s|\\n)*"/g) ?? []
+      expect(blankTexts).toEqual([])
+      expect(prepared.body.system).toEqual([{ text: "Follow instructions." }, { cachePoint: { type: "default" } }])
     }),
   )
 })

@@ -29,14 +29,17 @@ macro_rules! string_id {
         pub struct $name(String);
 
         impl $name {
+            /// Create a new instance.
             pub fn new(value: impl Into<String>) -> Self {
                 Self(value.into())
             }
 
+            /// Return the canonical string representation.
             pub fn as_str(&self) -> &str {
                 &self.0
             }
 
+            /// Into inner.
             pub fn into_inner(self) -> String {
                 self.0
             }

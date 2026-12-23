@@ -23,7 +23,6 @@ import {
   isIdempotent,
 } from "@opencode/schema/tool"
 import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Option, Ref, Schema, Scope, Semaphore } from "effect"
-import { App } from "../app.js"
 import type { SessionSchema } from "../session/schema.js"
 import { toSessionError } from "../session/to-session-error.js"
 import { definition, normalizedName } from "../tool/runtime.js"
@@ -176,6 +175,14 @@ export function prepare(
   return { ok: true, script: compiled.value, inputs: blocks.inputs }
 }
 
+function bindings(
+  sessionID: SessionSchema.ID,
+  inputs: Record<string, string> | undefined,
+  extra?: Readonly<Record<string, CodeMode.DataValue>>,
+) {
+  return { ...extra, sessionID, ...(inputs && { inputs }) }
+}
+
 /** The session's Location and file services, which a run with the experimental `path` and `Bun` globals acts through. */
 export type Services = Location.Service | CodeModeBun.Services
 
@@ -233,18 +240,19 @@ const description = (full: boolean, repl: boolean) =>
       ? "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose results."
       : "Run JavaScript in a confined Code Mode runtime to script tool calls and HTTP requests and compose their results.",
     "Send plain JavaScript exactly as written: no code fence, JSON or other wrapper.",
+    "The `sessionID` global is the calling session's ID.",
     repl
-      ? "Persistent REPL: top-level variables, functions and classes persist across calls (redeclarable, no `globalThis` needed); keep reused data in variables instead of re-reading files or re-running commands."
+      ? "Persistent REPL: top-level variables, functions and classes persist across calls (redeclarable, no `globalThis` needed).\nReturned values and logs enter conversation context; variables stay in the REPL. Keep intermediate results in variables, process them programmatically, and return only what you need for the next decision. Inspect stored results in subsequent calls instead of repeating work."
       : "Each call is a fresh program; nothing carries over from earlier calls.",
     full
-      ? "`fetch` does HTTP; `Bun.file`, `Bun.write` and `Bun.Glob` replace Node's `fs`. No imports or timers (no `setTimeout` or sleep). All other external access is via `tools`."
-      : "`fetch` does HTTP. No imports, direct filesystem access or timers (no `setTimeout` or sleep). All other external access is via `tools`.",
+      ? "Use `fetch` for HTTP requests, and `Bun.file`, `Bun.write`, and `Bun.Glob` instead of Node's `fs`. Imports and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
+      : "Use `fetch` for HTTP requests. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`.",
     'Inside `execute`, call only tools listed in the Code Mode catalog instructions or returned by `search`, via `tools` with their exact paths and signatures; ignore tools shown outside that catalog, which this runtime lacks. Don\'t infer or normalize names; keep bracket notation like `tools.<namespace>["tool-name"](input)`.',
     "Prefer an explicit `return`; if omitted, the final top-level expression becomes the result.",
     "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
     ...(full
       ? [
-          "If a script is still running after its timeout (2 minutes by default), it moves to the background and keeps going; `background: true` starts it there. Its result arrives later as a <background-result> message that wakes this session, even after your turn ends. Until then, do other work or end your turn. Don't poll, sleep, or run it again.",
+          "If a script is still running after its timeout (2 minutes by default), it moves to the background and keeps going; `background: true` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again.",
           // Only described with full Code Mode, where scripts can call write, edit and shell.
           "Put multi-line text in an input block and read it as `inputs.<name>`; nothing in it needs escaping. Pick a tag absent from the text and close with a line of just that tag, not a comment; for a trailing newline, leave an empty line before it.",
           "// @input: readme <<'END'",
@@ -349,13 +357,22 @@ const RunData = Schema.Struct({
 })
 type RunData = typeof RunData.Type
 
-/** A snapshot is resumed only by the exact build that saved it. */
-const fingerprint = Effect.map(Effect.serviceOption(App.Service), (app) =>
-  Option.isSome(app) ? app.value.version : "unknown",
-)
+/**
+ * The format of the run state saved beside a snapshot. Bump it on any change to the data a saved run holds: `RunState`
+ * and the calls it records, `agent()`'s `AgentData`, any durable tool's start data, what a durable wait or cancel
+ * expects to receive, or what the extensions expect on resume. psychoscript pins the program bytes to the engine build
+ * that wrote them and refuses another's with a `SnapshotError`, so no OpenCode version check is needed and a run saved
+ * before an update resumes after it. It does not pin OpenCode's host data: without a bump, old snapshots resume with
+ * stale data. On the update that bumps it, the new build still cancels the old run's in-flight durable work by passing
+ * the old saved data to the new cancel (when the old `RunState` still decodes), so cancel must accept the previous
+ * shape; its errors are ignored, so the work could be left running.
+ */
+const RUN_STATE_FORMAT = "run-state/1"
 
 const lost = (runID: string) =>
-  new ToolError({ message: `Script ${runID} was lost: its saved state is gone or from another OpenCode build.` })
+  new ToolError({
+    message: `Script ${runID} was lost: its saved state is gone or can't be resumed by this OpenCode build.`,
+  })
 
 /** A saved run this build can resume. */
 type Resumable = {
@@ -410,16 +427,15 @@ const read = (input: {
       })
       return Option.none<Resumable>()
     }
-    const version = yield* fingerprint
     const decoded = decodeRunState(header.state)
-    if (Option.isNone(decoded) || header.fingerprint !== version) {
+    if (Option.isNone(decoded) || header.fingerprint !== RUN_STATE_FORMAT) {
       yield* Effect.logDebug("Code Mode snapshot cannot be resumed by this server", {
         runID: input.runID,
         sessionID,
         snapshotRunID: header.runID,
         snapshotSessionID: header.sessionID,
-        snapshotVersion: header.fingerprint,
-        version,
+        snapshotFormat: header.fingerprint,
+        format: RUN_STATE_FORMAT,
       })
       // The state was decoded from the only read, so discarding it needs no second one.
       if (Option.isSome(decoded)) yield* input.cancel(decoded.value, input.context).pipe(Effect.ignoreCause)
@@ -466,8 +482,8 @@ export const discard = (input: {
     if (store === undefined) return
     const snapshot = yield* store.read(input.runID)
     if (Option.isNone(snapshot)) return
-    // Another run's or session's snapshot belongs to its own caller. The build fingerprint isn't checked, since
-    // another build may still know the tool: this is best effort.
+    // Another run's or session's snapshot belongs to its own caller. The run state format isn't checked, since
+    // another format may still name the tool: this is best effort.
     if (snapshot.value.header.runID !== input.runID || snapshot.value.header.sessionID !== input.context.sessionID)
       return
     if (repl !== undefined && snapshot.value.header.repl !== false) {
@@ -509,7 +525,6 @@ export const suspend: (
     if (sibling?.status === "live" && sibling.saving === undefined) group.push([id, sibling])
   }
   const store = yield* CodeModeSnapshots.Service
-  const version = yield* fingerprint
   const saving = yield* Deferred.make<void>()
   // Uninterruptible, so a waiter or cancel blocked on `saving` always learns how the save ended.
   const saved = yield* Effect.uninterruptible(
@@ -531,7 +546,7 @@ export const suspend: (
           store.write(
             id,
             {
-              fingerprint: version,
+              fingerprint: RUN_STATE_FORMAT,
               runID: id,
               sessionID: entry.sessionID,
               state: Schema.encodeSync(RunState)(entry.state()) as Schema.Json,
@@ -1031,7 +1046,7 @@ export const create = (options: {
               location,
               subagent: options.mode.subagent,
               code: blocks.code,
-              bindings: blocks.inputs && { inputs: blocks.inputs },
+              bindings: bindings(context.sessionID, blocks.inputs),
               onParseError: (error) => CodeModeInputBlocks.explain(blocks, error),
             }),
           )
@@ -1042,7 +1057,7 @@ export const create = (options: {
         yield* launch(
           runID,
           context,
-          runtime(options.inventory).program(program.script, program.inputs && { inputs: program.inputs }, {
+          runtime(options.inventory).program(program.script, bindings(context.sessionID, program.inputs), {
             extensions: runExtensions(options.mode),
             runId: runID,
           }),
@@ -1300,7 +1315,7 @@ export const check = (
     hooks: runHooks,
     limits: input.limits,
   })
-    .execute(program.script, program.inputs ? { ...input.bindings, inputs: program.inputs } : input.bindings, {
+    .execute(program.script, bindings(context.sessionID, program.inputs, input.bindings), {
       extensions: runExtensions(input.mode),
     })
     .pipe(
@@ -1541,7 +1556,10 @@ function ranCalls(calls: ReadonlyArray<ExecuteCall>) {
     ...(ran.length > RAN_CALLS_SHOWN ? [`- … ${ran.length - RAN_CALLS_SHOWN} earlier calls`] : []),
     ...ran
       .slice(-RAN_CALLS_SHOWN)
-      .map((call) => `- ${callLine(call, 150)}${call.status === "interrupted" ? " (interrupted; it may have partly run)" : ""}`),
+      .map(
+        (call) =>
+          `- ${callLine(call, 150)}${call.status === "interrupted" ? " (interrupted; it may have partly run)" : ""}`,
+      ),
   ]
 }
 

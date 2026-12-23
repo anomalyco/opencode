@@ -68,61 +68,76 @@ const OFFICE_DOCUMENT_MIME_TYPES: &[&str] = &[
 /// Per-image annotation on an Interactions `image` input item (e.g. binary mask editing).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleInteractionsImageAnnotation {
+    /// Annotation type.
     #[serde(rename = "type")]
     pub annotation_type: String,
+    /// Reference type.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_type: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 /// `response_format` entry for image output on the Interactions API.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleInteractionsImageResponseFormat {
+    /// Format type.
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub format_type: Option<String>,
+    /// MIME type.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
+    /// Background.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    /// Whether the request payload may have been delivered to the server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery: Option<String>,
+    /// Aspect ratio.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aspect_ratio: Option<String>,
+    /// Image size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_size: Option<String>,
+    /// Gcs uri.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gcs_uri: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
-/// Typed provider-native options for Google Interactions Images. Unknown keys pass through at
-/// the top level of the Interactions body.
+/// Typed provider-native options for Google Interactions Images. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleInteractionsImageOptions {
+    /// Mask.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mask: Option<MediaAsset>,
+    /// Image annotations.
     #[serde(rename = "imageAnnotations", skip_serializing_if = "Option::is_none")]
     pub image_annotations: Option<Vec<Option<Vec<GoogleInteractionsImageAnnotation>>>>,
+    /// Previous interaction ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_interaction_id: Option<String>,
+    /// Store.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub store: Option<bool>,
+    /// Background.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<bool>,
+    /// System instruction.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_instruction: Option<String>,
+    /// Response format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_format: Option<Value>,
+    /// Generation config.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation_config: Option<Value>,
+    /// Service tier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
+    /// Webhook config.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webhook_config: Option<Value>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
+    /// Optional hosted tool entries (e.g. `google_search`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<Value>>,
 }
 
 impl From<GoogleInteractionsImageOptions> for NativeOptions {
@@ -138,7 +153,7 @@ pub struct GoogleInteractionsImagesProtocol;
 
 pub fn api() -> Api {
     Api::image(
-        "google-interactions-images",
+        "interactions-images",
         Arc::new(GoogleInteractionsImagesProtocol),
     )
 }
@@ -196,10 +211,13 @@ fn build_response_format(request: &ImageRequest, native_format: Option<&Value>) 
     let mut base = Map::new();
     base.insert("type".into(), Value::String("image".into()));
     if let Some(aspect) = &request.aspect {
-        base.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+        base.insert(
+            "aspect_ratio".into(),
+            Value::String(aspect.as_str().to_owned()),
+        );
     }
     if let Some(res) = &request.resolution {
-        let upper = res.to_ascii_uppercase();
+        let upper = res.as_str().to_ascii_uppercase();
         let image_size = if upper == "0.5K" {
             "512".to_owned()
         } else {
@@ -477,7 +495,7 @@ impl ImageRouteProtocol for GoogleInteractionsImagesProtocol {
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))
@@ -543,40 +561,45 @@ impl ImageRouteProtocol for GoogleInteractionsImagesProtocol {
                 .flat_map(|step| step.content.as_deref().unwrap_or(&[]).iter())
                 .collect();
 
-            let images = contents
+            let mut images = Vec::new();
+            for (index, content) in contents
                 .iter()
                 .filter(|c| c.content_type == "image")
                 .enumerate()
-                .map(|(index, content)| {
-                    let mt = content.mime_type.as_deref();
-                    if let Some(data) = content.data.as_deref().filter(|d| !d.is_empty()) {
-                        return decoded_asset(
-                            |msg| output.invalid(msg),
-                            &format!("{} image {index}", ROUTE.name),
-                            data,
-                            mt,
-                            None,
-                            None,
-                        );
-                    }
-                    if let Some(uri) = content.uri.as_deref().filter(|u| !u.is_empty()) {
-                        if uri.starts_with("http://") || uri.starts_with("https://") {
-                            let creds = context.credentials(uri)?;
-                            return Ok(MediaAsset::url_opt(uri, mt, None)
-                                .with_download_headers(creds.headers)
-                                .with_download_middlewares(creds.middlewares));
+            {
+                let mt = content.mime_type.as_deref();
+                if let Some(data) = content.data.as_deref().filter(|d| !d.is_empty()) {
+                    images.push(decoded_asset(
+                        |msg| output.invalid(msg),
+                        &format!("{} image {index}", ROUTE.name),
+                        data,
+                        mt,
+                        None,
+                        None,
+                    )?);
+                    continue;
+                }
+                if let Some(uri) = content.uri.as_deref().filter(|u| !u.is_empty()) {
+                    let asset = if uri.starts_with("http://") || uri.starts_with("https://") {
+                        let creds = context.credentials(uri).await?;
+                        MediaAsset::url_opt(uri, mt, None)
+                            .with_download_headers(creds.headers)
+                            .with_download_middlewares(creds.middlewares)
+                    } else {
+                        match mt {
+                            Some(m) => MediaAsset::from_provider_ref(context.model.provider(), uri)
+                                .media_type(m),
+                            None => MediaAsset::from_provider_ref(context.model.provider(), uri),
                         }
-                        return Ok(match mt {
-                            Some(m) => MediaAsset::provider_ref(context.model.provider(), uri, m),
-                            None => MediaAsset::provider_ref_only(context.model.provider(), uri),
-                        });
-                    }
-                    Err(output.invalid(format!(
-                        "{} returned an image without data or a URI",
-                        ROUTE.name
-                    )))
-                })
-                .collect::<Result<Vec<_>>>()?;
+                    };
+                    images.push(asset);
+                    continue;
+                }
+                return Err(output.invalid(format!(
+                    "{} returned an image without data or a URI",
+                    ROUTE.name
+                )));
+            }
 
             let text_parts: Vec<&str> = contents
                 .iter()

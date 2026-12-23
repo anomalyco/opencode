@@ -10,7 +10,7 @@ use opencode_api::memory::{Memory, Route as MemoryRoute};
 use opencode_store::SessionStatus;
 use opencode_tui::Deps;
 use opencode_tui::dialogs::settings;
-use opencode_ui::motion::{SPINNER_FRAMES, SPINNER_INTERVAL};
+use opencode_tui_ui::motion::{SPINNER_FRAMES, SPINNER_INTERVAL};
 use opentui::prelude::Color;
 use serde_json::{Value, json};
 
@@ -70,7 +70,7 @@ fn mount_with(tabs: Value, animations: bool, running: &[&str]) -> support::Harne
     let config = json!({
         "animations": animations,
         "tabs": tabs,
-        "session": { "sidebar": "hide", "verbosity": "medium" },
+        "session": { "sidebar": "hide", "verbosity": "high" },
     });
     let deps = Deps {
         config: support::config(support::decode(&config.to_string())),

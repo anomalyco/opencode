@@ -9,6 +9,7 @@ use crate::protocols::{open_responses, openai_chat};
 use crate::provider::{AuthSource, Provider};
 #[cfg(feature = "image")]
 use crate::provider::{Model, ModelDefinition};
+pub use crate::schema::provider_options::OpenAiChatOptions;
 
 define_provider_handle! {
     /// Typed OpenAI-compatible provider handle serving Chat Completions, stateless Open Responses,
@@ -49,7 +50,7 @@ impl OpenAiCompatible {
         id: impl Into<crate::schema::ids::ProviderId>,
         base_url: impl Into<String>,
     ) -> Self {
-        let mut builder = Provider::builder(id)
+        let builder = Provider::builder(id)
             .base_url(base_url)
             .auth(AuthSource::None)
             .api(openai_chat::api())
@@ -58,27 +59,17 @@ impl OpenAiCompatible {
             }));
 
         #[cfg(feature = "embedding")]
-        {
-            builder = builder.api(crate::protocols::openai_embeddings::api());
-        }
+        let builder = builder.api(crate::protocols::openai_embeddings::api());
         #[cfg(feature = "decision")]
-        {
-            builder = builder.api(crate::protocols::system_one::api().with(|o| {
-                o.compatibility.media_input = Some(crate::schema::options::MediaInput::Root);
-            }));
-        }
+        let builder = builder.api(crate::protocols::system_one::api().with(|o| {
+            o.compatibility.media_input = Some(crate::schema::options::MediaInput::Root);
+        }));
         #[cfg(feature = "image")]
-        {
-            builder = builder.api(crate::protocols::openai_images::api());
-        }
+        let builder = builder.api(crate::protocols::openai_images::api());
         #[cfg(feature = "speech")]
-        {
-            builder = builder.api(crate::protocols::openai_speech::api());
-        }
+        let builder = builder.api(crate::protocols::openai_speech::api());
         #[cfg(feature = "transcription")]
-        {
-            builder = builder.api(crate::protocols::openai_transcription::api());
-        }
+        let builder = builder.api(crate::protocols::openai_transcription::api());
         Self::from_provider(builder.build_builtin())
     }
 

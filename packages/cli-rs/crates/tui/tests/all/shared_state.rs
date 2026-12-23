@@ -12,7 +12,7 @@ use opencode_local::model_pref::Model;
 use opencode_tui::dialogs::session_list::pins;
 use opencode_tui::prompt::history::{Cursor, History};
 use opencode_tui::{Deps, Route};
-use opencode_ui::path::Flavor;
+use opencode_tui_ui::path::Flavor;
 use opentui::testing::TestApp;
 use serde_json::{Value, json};
 

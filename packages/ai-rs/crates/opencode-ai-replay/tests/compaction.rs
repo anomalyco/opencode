@@ -7,17 +7,19 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use opencode_ai::providers::openai::{self, ContextManagementEntry, OpenAiResponsesOptions};
+use opencode_ai::providers::openai::{
+    self, ContextManagementEntry, OpenAiResponsesOptions, PersistentReasoning,
+};
 use opencode_ai::providers::openai_compatible;
 
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiErrorReason, Api, AssistantContentPart, Client, CompactionMechanism, CompactionPart,
-    CompactionResponse, HttpOptions, MediaAsset, MediaPart, Message, MessagePhase, ModelDefinition,
-    Request, RunOptions, StreamEvent, TextPart, ToolChoice, ToolDefinition, ToolResultPart,
-    ToolResultValue, UserContentPart, WebSocketChannel, WebSocketConnector, WebSocketFallback,
-    WebSocketFrame, WebSocketHandshake, WebSocketOptions, WebSocketPool, WebSocketPoolSettings,
-    middleware_fn,
+    AiErrorReason, Api, AssistantContentPart, AssistantMessage, Client, CompactionMechanism,
+    CompactionPart, CompactionResponse, HttpOptions, MediaAsset, MediaPart, Message, MessagePhase,
+    ModelDefinition, NativeMetadata, ReasoningEffort, Request, RunOptions, StreamEvent, TextPart,
+    ToolCallPart, ToolChoice, ToolDefinition, ToolResultPart, ToolResultValue, UserContentPart,
+    WebSocketChannel, WebSocketConnector, WebSocketFallback, WebSocketFrame, WebSocketHandshake,
+    WebSocketOptions, WebSocketPool, WebSocketPoolSettings, middleware_fn,
 };
 use serde_json::{Map, Value, json};
 
@@ -149,18 +151,27 @@ async fn runtime_capability_checks_and_unsupported_compaction() {
 #[tokio::test]
 async fn compaction_part_serialization_representation_and_fold_isolation() {
     let encrypted = CompactionPart::encrypted("openai", Some("cmp_1".into()), "opaque");
-    assert!(encrypted.has_valid_representation());
+    assert_eq!(encrypted.encrypted_data(), Some("opaque"));
     let summary = CompactionPart::summary("anthropic", None, Some("sum".into()));
-    assert!(summary.has_valid_representation());
-    let invalid = CompactionPart {
-        provider: Some("openai".into()),
-        id: None,
-        text: None,
-        summary: Some("both".into()),
-        encrypted: Some("both".into()),
-        native: None,
-    };
-    assert!(!invalid.has_valid_representation());
+    assert_eq!(summary.summary_text(), Some(Some("sum")));
+    assert!(
+        serde_json::from_value::<CompactionPart>(json!({
+            "provider": "openai",
+            "summary": "both",
+            "encrypted": "both"
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<CompactionPart>(json!({
+            "provider": "anthropic"
+        }))
+        .is_err()
+    );
+    let failed_summary = CompactionPart::summary("anthropic", None, None);
+    let roundtrip: CompactionPart =
+        serde_json::from_value(serde_json::to_value(&failed_summary).unwrap()).unwrap();
+    assert_eq!(roundtrip, failed_summary);
 
     let stream = opencode_ai::EventStream::new(Box::pin(futures_util::stream::iter([
         Ok(StreamEvent::Compaction(encrypted.clone())),
@@ -177,7 +188,7 @@ async fn compaction_part_serialization_representation_and_fold_isolation() {
     assert_eq!(res.message.content.len(), 1);
     assert!(matches!(
         &res.message.content[0],
-        AssistantContentPart::Compaction(c) if c.encrypted.as_deref() == Some("opaque")
+        AssistantContentPart::Compaction(c) if c.encrypted_data() == Some("opaque")
     ));
 
     // CompactionResponse serializes `replacement` without a `messages` alias.
@@ -231,7 +242,7 @@ async fn in_band_compaction_survives_generation_serialization_and_replay() {
         .context_management(vec![ContextManagementEntry::compaction(Some(100_000))]);
 
     let first = client
-        .generate(Request::prompt(model.clone(), "hello").native(opts.clone()))
+        .generate(Request::prompt(model.clone(), "hello").provider_options(opts.clone()))
         .await
         .unwrap();
     // Round-trip message through JSON serialization.
@@ -248,7 +259,7 @@ async fn in_band_compaction_survives_generation_serialization_and_replay() {
                     Message::user("continue"),
                 ],
             )
-            .native(opts),
+            .provider_options(opts),
         )
         .await
         .unwrap();
@@ -290,7 +301,7 @@ async fn recovers_terminal_compaction_mints_missing_id_and_rejects_late_or_incom
         .unwrap();
     match &res.message.content[0] {
         AssistantContentPart::Compaction(cp) => {
-            assert_eq!(cp.encrypted.as_deref(), Some("enc_1"));
+            assert_eq!(cp.encrypted_data(), Some("enc_1"));
             assert!(cp.id.as_deref().is_some_and(|id| id.starts_with("cmp_")));
         }
         other => panic!("expected compaction, got {other:?}"),
@@ -385,8 +396,8 @@ async fn explicit_compaction_shares_headers_query_auth_middleware_and_filters_bo
             // Generation-only keys from http.body must not leak into /compact.
             assert!(body.get("store").is_none());
             assert!(body.get("stream").is_none());
-            // Unknown native key passes through.
-            assert_eq!(body["custom_native_flag"], true);
+            // Unknown keys are also filtered out of /compact's strict contract.
+            assert!(body.get("custom_native_flag").is_none());
             json_response(
                 200,
                 json!({
@@ -415,21 +426,20 @@ async fn explicit_compaction_shares_headers_query_auth_middleware_and_filters_bo
         )
         .unwrap();
 
-    let mut overlay = Map::new();
-    overlay.insert("model".into(), json!("overlaid"));
-    overlay.insert("instructions".into(), json!("request instructions"));
-    overlay.insert("previous_response_id".into(), json!("resp_previous"));
-    overlay.insert("store".into(), json!(false));
-    overlay.insert("stream".into(), json!(true));
-
     let req = Request::prompt(model, "hello")
         .system("system instructions")
-        .native_entry("custom_native_flag", true)
         .http(
             HttpOptions::default()
                 .header("x-override", "request")
                 .query_param("trace", "request")
-                .body(overlay),
+                .body(json!({
+                    "model": "overlaid",
+                    "instructions": "request instructions",
+                    "previous_response_id": "resp_previous",
+                    "store": false,
+                    "stream": true,
+                    "custom_native_flag": true
+                })),
         );
 
     let opts = RunOptions::new().middleware(middleware_fn(move |req, next| {
@@ -612,14 +622,9 @@ async fn explicit_compaction_rejects_invalid_outputs_and_preserves_http_context(
             .await
             .unwrap_err();
         assert!(
-            matches!(
-                err.reason(),
-                AiErrorReason::InvalidOutput {
-                    http: Some(h),
-                    body: Some(_),
-                    ..
-                } if h.status == 200
-            ),
+            matches!(err.reason(), AiErrorReason::InvalidOutput { .. })
+                && err.status() == Some(200)
+                && err.body().is_some(),
             "expected InvalidOutput with HTTP context for {payload}, got {err:?}"
         );
     }
@@ -638,21 +643,14 @@ async fn explicit_compaction_rejects_invalid_outputs_and_preserves_http_context(
         .build()
         .unwrap();
 
-    let mut bad_native = Map::new();
-    bad_native.insert("unsupported".into(), json!({}));
-    let bad_tool = ToolDefinition::new("bad", "bad", Map::new()).with_native(bad_native);
+    let bad_tool = ToolDefinition::hosted("bad", "bad", "unsupported", json!({}));
     let err = client
         .compact(Request::prompt(model.clone(), "hi").tools([bad_tool]))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
 
-    // Unrelated invalid `contextManagement` fails generation, succeeds on `/compact`.
-    let req = Request::prompt(model, "hi").native_entry("contextManagement", "invalid");
-    assert!(matches!(
-        client.generate(req.clone()).await.unwrap_err().reason(),
-        AiErrorReason::InvalidRequest { .. }
-    ));
+    let req = Request::prompt(model, "hi");
     let ok = client.compact(req).await.unwrap();
     assert_eq!(ok.replacement.len(), 1);
 }
@@ -710,8 +708,11 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
         .max_tokens(20_000)
         .tools([ToolDefinition::new("lookup", "Lookup", schema)])
         .tool_choice(ToolChoice::tool("lookup"))
-        .native_entry("store", true)
-        .native_entry("textVerbosity", "low")
+        .provider_options(
+            OpenAiResponsesOptions::default()
+                .store(true)
+                .text_verbosity(opencode_ai::providers::openai::TextVerbosity::Low),
+        )
         .http(
             HttpOptions::default()
                 .header("x-beta-features", "remote_compaction_v2")
@@ -722,7 +723,7 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
     let res = client.compact_checkpoint(req).await.unwrap();
     assert_eq!(res.response_id, "resp_1");
     assert_eq!(res.checkpoint.id.as_deref(), Some("cmp_1"));
-    assert_eq!(res.checkpoint.encrypted.as_deref(), Some("opaque"));
+    assert_eq!(res.checkpoint.encrypted_data(), Some("opaque"));
     assert_eq!(
         res.usage.as_ref().and_then(|u| u.cache_read_input_tokens),
         Some(40)
@@ -774,7 +775,7 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
         .compact_checkpoint(Request::prompt(model.clone(), "hi"))
         .await
         .unwrap();
-    assert_eq!(res.checkpoint.encrypted.as_deref(), Some("opaque"));
+    assert_eq!(res.checkpoint.encrypted_data(), Some("opaque"));
     assert!(res.checkpoint.id.is_some());
 
     // Rejects bad terminal states: clean EOF, incomplete, missing response ID, mismatched response ID,
@@ -939,7 +940,7 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
         .context_management(vec![ContextManagementEntry::compaction(Some(100_000))]);
 
     let first = client
-        .generate(Request::prompt(model.clone(), "hello").native(opts.clone()))
+        .generate(Request::prompt(model.clone(), "hello").provider_options(opts.clone()))
         .run_options(ws.clone())
         .await
         .unwrap();
@@ -958,7 +959,7 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
                     Message::user("continue"),
                 ],
             )
-            .native(opts.clone()),
+            .provider_options(opts.clone()),
         )
         .run_options(ws.clone())
         .await
@@ -976,7 +977,7 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
                     Message::user("after"),
                 ],
             )
-            .native(opts),
+            .provider_options(opts),
         )
         .run_options(ws)
         .await
@@ -998,6 +999,141 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
     pool.close_all().await;
 }
 
+#[tokio::test]
+async fn endpoint_compaction_forwards_persistent_reasoning_and_drops_timing_items_when_off() {
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = seen.clone();
+    let transport = MockTransport::new(move |req| {
+        let body: Value = serde_json::from_slice(req.body.as_deref().unwrap_or(&[])).unwrap();
+        seen_clone.lock().unwrap().push(body);
+        json_response(
+            200,
+            json!({
+                "object": "response.compaction",
+                "output": [
+                    {
+                        "type": "message",
+                        "role": "user",
+                        "id": "msg_1",
+                        "status": "completed",
+                        "content": [{ "type": "input_text", "text": "retained" }]
+                    },
+                    { "type": "compaction", "id": "cmp_1", "encrypted_content": "opaque" }
+                ]
+            }),
+        )
+    });
+    let client = Client::builder().transport(transport).build().unwrap();
+    let model = openai::OpenAi::from_env()
+        .api_key("test")
+        .model("gpt-4.1-mini");
+    let rd = json!({ "type": "reasoning_deadline", "id": "rd_1", "deadline": "2026-12-12T23:46:17.96Z", "reason": "activated" });
+    let ctr = json!({ "type": "current_time_reminder", "id": "ctr_1", "current_time": "2026-12-11T23:46:18.10Z" });
+    let mut rd_native = NativeMetadata::new();
+    rd_native.insert(
+        "openai".into(),
+        Map::from_iter([("itemId".into(), json!("rd_1"))]),
+    );
+    let mut ctr_native = NativeMetadata::new();
+    ctr_native.insert(
+        "openai".into(),
+        Map::from_iter([("itemId".into(), json!("ctr_1"))]),
+    );
+
+    let history = [
+        Message::user("Plan the season."),
+        Message::assistant(AssistantMessage::new(vec![
+            AssistantContentPart::ToolCall(
+                ToolCallPart::new(
+                    "rd_1",
+                    "reasoning_deadline",
+                    json!({ "deadline": "2026-12-12T23:46:17.96Z", "reason": "activated" }),
+                )
+                .provider_executed(true)
+                .native(rd_native.clone()),
+            ),
+            AssistantContentPart::ToolResult(
+                ToolResultPart::new("rd_1", "reasoning_deadline", ToolResultValue::json(rd))
+                    .provider_executed(true)
+                    .native(rd_native),
+            ),
+            AssistantContentPart::ToolCall(
+                ToolCallPart::new(
+                    "ctr_1",
+                    "current_time_reminder",
+                    json!({ "current_time": "2026-12-11T23:46:18.10Z" }),
+                )
+                .provider_executed(true)
+                .native(ctr_native.clone()),
+            ),
+            AssistantContentPart::ToolResult(
+                ToolResultPart::new("ctr_1", "current_time_reminder", ToolResultValue::json(ctr))
+                    .provider_executed(true)
+                    .native(ctr_native),
+            ),
+            AssistantContentPart::Text(TextPart::new("Working on it.")),
+        ])),
+    ];
+
+    client
+        .compact(
+            Request::messages(model.clone(), history.clone()).provider_options(
+                OpenAiResponsesOptions::default()
+                    .reasoning_effort(ReasoningEffort::High)
+                    .reasoning_summary("auto")
+                    .persistent_reasoning(PersistentReasoning::new("24h")),
+            ),
+        )
+        .await
+        .unwrap();
+    client
+        .compact(
+            Request::messages(model, history).provider_options(
+                OpenAiResponsesOptions::default()
+                    .reasoning_effort(ReasoningEffort::High)
+                    .reasoning_summary("auto"),
+            ),
+        )
+        .await
+        .unwrap();
+
+    let sent = seen.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[0]["reasoning"],
+        json!({ "summary": "auto", "experimental": { "persistent": { "deadline": "24h" } } })
+    );
+    assert_eq!(sent[0]["tools"], json!([{ "type": "clock" }]));
+    let on_types: Vec<_> = sent[0]["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item.get("type").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        on_types,
+        vec![
+            "message",
+            "reasoning_deadline",
+            "current_time_reminder",
+            "message"
+        ]
+    );
+
+    assert_eq!(
+        sent[1]["reasoning"],
+        json!({ "effort": "high", "summary": "auto" })
+    );
+    assert!(sent[1].get("tools").is_none());
+    let off_types: Vec<_> = sent[1]["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item.get("type").and_then(Value::as_str))
+        .collect();
+    assert_eq!(off_types, vec!["message", "message"]);
+}
+
 // Unused imports check helper for media/phase symbols used above.
 #[test]
 fn message_phase_is_strict() {
@@ -1012,7 +1148,7 @@ fn message_phase_is_strict() {
     assert!(serde_json::from_str::<MessagePhase>("\"unknown\"").is_err());
 
     let _ = (
-        MediaPart::new(MediaAsset::url("https://example.com/a.png", "image/png")),
+        MediaPart::new(MediaAsset::from_url("https://example.com/a.png").media_type("image/png")),
         UserContentPart::Text(TextPart::new("x")),
         ToolResultPart::new("id", "name", ToolResultValue::text("ok")),
     );

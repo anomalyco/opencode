@@ -3,7 +3,7 @@ title: API d’inférence
 description: Appelez des modèles compatibles OpenAI, Anthropic et Gemini via l’inférence Console avec un seul en-tête d’authentification.
 ---
 
-La Console propose des API d’inférence compatibles OpenAI, Anthropic et Gemini à l’adresse `https://opencode.ai/inference`. Envoyez une requête `POST` JSON vers l’endpoint qui correspond à la famille d’API du modèle.
+La Console propose des API d’inférence compatibles OpenAI, Anthropic et Gemini à l’adresse `https://opencode.ai/inference`. Pour les modèles de texte, envoyez une requête `POST` JSON vers l’endpoint qui correspond à la famille d’API du modèle, ou utilisez le [AI SDK](/console/api/ai-sdk) comme fournisseur. Utilisez [Responses WebSocket](/console/api/responses-websocket) pour une connexion persistante, et les API [Images](/console/api/images) et [Vidéos](/console/api/videos) pour les médias.
 
 ```bash
 curl -X POST "https://opencode.ai/inference/openai/v1/chat/completions" \
@@ -25,17 +25,20 @@ Authorization: Bearer <token>
 
 ## Endpoints
 
-| API | Chemin |
-| --- | --- |
-| OpenAI Chat Completions | `/inference/openai/v1/chat/completions` |
-| OpenAI Responses | `/inference/openai/v1/responses` |
-| Anthropic Messages | `/inference/anthropic/v1/messages` |
-| Gemini | `/inference/google/v1beta/models/<model>:generateContent` |
-| System One (décisions) | `/inference/systemone/v1/systemone` |
-| OpenAI Decisions | `/inference/openai/v1/decisions` |
-| OpenAI Embeddings | `/inference/openai/v1/embeddings` |
+| API                           | Endpoints                                                                                                                      |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| OpenAI Chat Completions       | `/inference/openai/v1/chat/completions`                                                                                        |
+| OpenAI Responses              | `/inference/openai/v1/responses`                                                                                               |
+| Responses WebSocket           | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
+| Anthropic Messages            | `/inference/anthropic/v1/messages`                                                                                             |
+| Gemini                        | `/inference/google/v1beta/models/<model>:generateContent`                                                                      |
+| System One (décisions)        | `/inference/systemone/v1/systemone`                                                                                            |
+| OpenAI Decisions              | `/inference/openai/v1/decisions`                                                                                               |
+| OpenAI Embeddings             | `/inference/openai/v1/embeddings`                                                                                              |
+| [Images](/console/api/images) | API natives propres à chaque fournisseur                                                                                       |
+| [Vidéos](/console/api/videos) | API natives propres à chaque fournisseur                                                                                       |
 
-Chaque modèle est servi par une seule famille d’API. Consultez le tableau des [endpoints de modèles](/console/models#endpoints), ou récupérez la liste à jour :
+Chaque modèle de texte est servi par une seule famille d’API. Les images et les vidéos utilisent les API natives de leur fournisseur. Consultez le tableau des [endpoints de modèles](/console/models#endpoints), ou récupérez la liste à jour :
 
 ```bash
 curl https://opencode.ai/inference/v1/models
@@ -70,6 +73,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/responses" \
     "input": "Say hi"
   }'
 ```
+
+Pour garder une connexion ouverte sur plusieurs tours, utilisez [Responses WebSocket](/console/api/responses-websocket).
 
 ### Anthropic Messages
 
@@ -132,6 +137,9 @@ curl -X POST "https://opencode.ai/inference/openai/v1/embeddings" \
 
 [Go](/console/go#endpoints) propose les modèles de décision et d’embedding inclus dans l’abonnement sur les mêmes chemins, sous `/inference/go`.
 
+Pour envoyer de nombreuses requêtes Messages, Chat Completions, Responses, Embeddings ou de génération d’images avec une
+remise et lire les résultats plus tard, utilisez l’[API Batch](/console/api/batches).
+
 ## Coût
 
 Chaque réponse indique ce que la requête vous a coûté, en plus des données d’utilisation que l’API renvoie déjà : dans `usage` pour OpenAI et Anthropic, et dans `usageMetadata` pour Gemini. Dans un flux, le coût figure dans l’événement qui indique l’utilisation totale : le dernier fragment d’utilisation pour Chat Completions avec `stream_options.include_usage`, `response.completed` pour Responses, `message_delta` pour Messages, et le dernier fragment pour Gemini.
@@ -158,4 +166,4 @@ Chaque réponse indique ce que la requête vous a coûté, en plus des données 
 | `opencode.allowance` | Go uniquement : part imputée à vos [limites d’utilisation](/console/go#usage-limits), exprimée en dollars déduits de la limite mensuelle de l’offre. |
 | `opencode.tokens` | Les tokens qui vous ont été facturés. `input` exclut les lectures et écritures de cache ; `output` inclut `reasoning`. |
 
-La génération d’images indique les mêmes champs sur la réponse, et sur chaque image terminée d’un flux avec le coût cumulé. Le coût est connu à la fin de la réponse, avant la mise à jour de votre solde ou de votre utilisation Go. Si votre solde tombe à zéro ou si vous atteignez une limite Go en cours de requête, vous pouvez être facturé moins que le montant indiqué, jamais plus.
+L’[API d’images](/console/api/images) indique les mêmes champs sur la réponse, et sur chaque image terminée d’un flux avec le coût cumulé. Le coût est connu à la fin de la réponse, avant la mise à jour de votre solde ou de votre utilisation Go. Si votre solde tombe à zéro ou si vous atteignez une limite Go en cours de requête, vous pouvez être facturé moins que le montant indiqué, jamais plus.

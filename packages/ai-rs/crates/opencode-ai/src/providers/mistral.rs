@@ -1,9 +1,10 @@
-//! Mistral inference provider (`mistral::provider()`).
+//! Mistral inference provider ([`Mistral`]).
 
 use std::sync::LazyLock;
 
 use crate::protocols::mistral_chat;
 use crate::provider::{AuthSource, Provider};
+pub use crate::schema::provider_options::MistralOptions;
 
 pub(crate) const DEFAULT_BASE_URL: &str = mistral_chat::DEFAULT_BASE_URL;
 

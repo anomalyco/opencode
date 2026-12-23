@@ -178,15 +178,16 @@ impl Failure {
                 message,
             ),
             Self::ServiceFailure { safe_message, service, error_name, status, retry_after_ms } => {
-                RpcError::internal_error(
-                    json_object! {
-                        "service"?: service,
-                        "errorName"?: error_name,
-                        "status"?: status,
-                        "retryAfterMs"?: retry_after_ms,
-                    },
-                    safe_message,
-                )
+                let data = json_object! {
+                    "service"?: service,
+                    "errorName"?: error_name,
+                    "status"?: status,
+                    "retryAfterMs"?: retry_after_ms,
+                };
+                if service.as_deref() == Some("session") && error_name.as_deref() == Some("provider.quota") {
+                    return RpcError::new(-32003, safe_message.as_str(), Some(data));
+                }
+                RpcError::internal_error(data, safe_message)
             }
             Self::ServerUnavailable => {
                 RpcError::internal_error(json!({ "errorName": "ServerUnavailable" }), "OpenCode server is unavailable")

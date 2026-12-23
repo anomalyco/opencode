@@ -125,12 +125,13 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
       )
 
   // Forms live in the Location that owns their Session, like the HTTP routes resolve them.
-  const sessionForms = <A, E, R>(sessionID: string, use: (forms: Form.Interface) => Effect.Effect<A, E, R>) =>
+  const sessionForms = <A, E>(sessionID: string, use: (forms: Form.Interface) => Effect.Effect<A, E>) =>
     Schema.decodeUnknownEffect(Session.ID)(sessionID).pipe(
       Effect.flatMap(sessions.get),
       Effect.flatMap((session) =>
         isCurrentLocation(session.location)
-          ? use(forms)
+          ? // Plugin callbacks may run outside this Location; its form events must still carry it.
+            use(forms).pipe(Effect.provideService(Location.Service, location))
           : Effect.flatMap(Form.Service, use).pipe(Effect.provide(locations.get(session.location))),
       ),
     )
@@ -302,6 +303,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         text: generateText,
         image: generate.image,
         decisions: generate.decisions,
+        transcription: generate.transcription,
       },
       artifact: {
         reload: artifacts.reload,
@@ -497,8 +499,9 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
           ),
         ),
       // Plain rejections stay defects, as for built-in tools, so they end the step.
+      // Plugins only see `ctx.location.directory`, never a session's `CurrentWorkingDirectory`.
       assert: (input) =>
-        permission.assert(input).pipe(
+        permission.assert(input, { directory: location.directory }).pipe(
           Effect.catchTags({
             "Permission.BlockedError": (error) => Effect.fail(new Tool.Error({ message: error.message, error })),
             "Permission.CorrectedError": (error) => Effect.fail(new Tool.Error({ message: error.feedback, error })),

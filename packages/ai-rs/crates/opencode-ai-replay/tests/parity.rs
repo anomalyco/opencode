@@ -1,4 +1,4 @@
-//! Parity tests for `TestLLM`, `TestAI`, `Client::dispose` / `Drop`,
+//! Parity tests for `TestLlm`, `TestClient`, `Client::dispose` / `Drop`,
 //! `Client::loop_stream_with`, `providers::google_vertex_messages`, and unified multi-modality
 //! primary providers.
 
@@ -8,11 +8,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::{google_vertex, openai, xai};
 use opencode_ai::schema::events::{TextDeltaEvent, TextEndEvent, TextStartEvent};
 use opencode_ai::testing::{
-    TestAI, TestImageOps, TestLLM, TestLlmOptions, TestResponse, compile_request,
+    TestClient, TestImageOps, TestLlm, TestLlmOptions, TestResponse, compile_request,
 };
 use opencode_ai::transport::{
     BoxFuture, HttpRequest, HttpResponse, Transport, TransportError, WebSocketChannel,
@@ -38,22 +37,19 @@ fn fixture_request() -> Request {
 }
 
 // =============================================================================
-// 1. TestLLM (port of packages/ai/test/testing.test.ts)
+// 1. TestLlm (port of packages/ai/test/testing.test.ts)
 // =============================================================================
 
 #[tokio::test]
 async fn test_llm_queue_always_serve_and_transform_request() {
-    let llm = TestLLM::with_options(
+    let llm = TestLlm::with_options(
         TestLlmOptions::new().transform_request(|req| req.affinity("observed")),
     );
     let client = llm.client();
 
-    llm.always(TestLLM::text("old fallback", "old"));
-    llm.push_many([
-        TestLLM::text("first", "first"),
-        TestLLM::text("second", "second"),
-    ]);
-    llm.serve(|req| TestLLM::text(req.affinity.as_deref().unwrap_or("default"), "served"));
+    llm.always(TestLlm::text("old fallback"));
+    llm.push_many([TestLlm::text("first"), TestLlm::text("second")]);
+    llm.serve(|req| TestLlm::text(req.affinity.as_deref().unwrap_or("default")));
 
     assert_eq!(client.text(fixture_request()).await.unwrap(), "first");
     assert_eq!(client.text(fixture_request()).await.unwrap(), "second");
@@ -66,8 +62,8 @@ async fn test_llm_queue_always_serve_and_transform_request() {
     );
     assert_eq!(client.text(fixture_request()).await.unwrap(), "default");
 
-    llm.push(TestLLM::text("queued again", "q"));
-    llm.always(TestLLM::text_with_usage("constant", "c", 12));
+    llm.push(TestLlm::text("queued again"));
+    llm.always(TestLlm::text_with_usage("constant", "c", 12));
     assert_eq!(
         client.text(fixture_request()).await.unwrap(),
         "queued again"
@@ -87,7 +83,7 @@ async fn test_llm_queue_always_serve_and_transform_request() {
 
 #[tokio::test]
 async fn test_llm_compaction_and_wrong_operation_errors() {
-    let llm = TestLLM::new();
+    let llm = TestLlm::new();
     let client = llm.client();
     let checkpoint = CompactionCheckpointResponse {
         checkpoint: CompactionPart::encrypted("openai", None, "opaque"),
@@ -119,16 +115,16 @@ async fn test_llm_compaction_and_wrong_operation_errors() {
 
     // Unexpected request fails deterministically without hanging.
     let err3 = client.generate(fixture_request()).await.unwrap_err();
-    assert_eq!(err3.message(), "TestLLM has no response for request 5");
+    assert_eq!(err3.message(), "TestLlm has no response for request 5");
 }
 
 #[tokio::test]
 async fn test_llm_wait_and_scoped_gates() {
-    let llm = TestLLM::new();
+    let llm = TestLlm::new();
     llm.push_many([
-        TestLLM::text("first", "1"),
-        TestLLM::text("second", "2"),
-        TestLLM::text("third", "3"),
+        TestLlm::text_with_id("first", "1"),
+        TestLlm::text_with_id("second", "2"),
+        TestLlm::text_with_id("third", "3"),
     ]);
 
     let w1 = {
@@ -178,18 +174,17 @@ async fn test_llm_fail_after_hang_after_and_tool_loop() {
         city: String,
     }
 
-    let llm = TestLLM::new();
+    let llm = TestLlm::new();
     let client = llm.client();
 
-    let failure = AiError::new(AiErrorReason::Provider {
-        message: "Overloaded".into(),
-        body: None,
-        http: None,
-        code: None,
-        problem: ProviderProblem::Internal,
-        retry_after_ms: None,
-    });
-    llm.push(TestLLM::fail_after(
+    let failure = AiError::new(
+        AiErrorReason::Provider {
+            problem: ProviderProblem::Internal,
+            retry_after: None,
+        },
+        "Overloaded",
+    );
+    llm.push(TestLlm::fail_after(
         failure,
         [StreamEvent::TextDelta(TextDeltaEvent {
             id: "t1".into(),
@@ -202,7 +197,7 @@ async fn test_llm_fail_after_hang_after_and_tool_loop() {
     assert_eq!(err.partial().map(|p| p.text.as_str()), Some("Partial"));
 
     // hang_after yields initial events then pends indefinitely.
-    llm.push(TestLLM::hang_after([StreamEvent::TextDelta(
+    llm.push(TestLlm::hang_after([StreamEvent::TextDelta(
         TextDeltaEvent {
             id: "t2".into(),
             text: "Thinking".into(),
@@ -219,12 +214,11 @@ async fn test_llm_fail_after_hang_after_and_tool_loop() {
     );
 
     // Scripted tool call + real tool execution via loop_stream.
-    let weather = Tool::typed::<City, _, _, _>("weather", "Get weather", |input, _| async move {
-        Ok(format!("{}: 18C", input.city))
-    });
+    let weather = Tool::typed::<City>("weather", "Get weather")
+        .execute(|input, _| async move { Ok(format!("{}: 18C", input.city)) });
     llm.push_many([
-        TestLLM::tool_call("call-1", "weather", json!({ "city": "Paris" })),
-        TestLLM::complete(
+        TestLlm::tool_call("call-1", "weather", json!({ "city": "Paris" })),
+        TestLlm::complete(
             FinishDetails::new(FinishReason::Stop),
             None,
             None,
@@ -256,12 +250,12 @@ async fn test_llm_fail_after_hang_after_and_tool_loop() {
 }
 
 // =============================================================================
-// 2. TestAI & compile_request
+// 2. TestClient & compile_request
 // =============================================================================
 
 #[tokio::test]
 async fn test_ai_serves_stubbed_ops_and_rejects_unstubbed_as_unsupported() {
-    let client = TestAI::builder()
+    let client = TestClient::builder()
         .stream(|_req| async {
             Ok(opencode_ai::EventStream::new(Box::pin(
                 futures_util::stream::iter([
@@ -290,7 +284,7 @@ async fn test_ai_serves_stubbed_ops_and_rejects_unstubbed_as_unsupported() {
         })
         .image(TestImageOps::new().generate(|_req| async {
             Ok(ImageResponse {
-                images: vec![MediaAsset::bytes(vec![1, 2, 3], "image/png")],
+                images: vec![MediaAsset::from_bytes(vec![1, 2, 3], "image/png")],
                 warnings: None,
                 usage: None,
                 native: None,
@@ -435,8 +429,9 @@ async fn client_dispose_is_idempotent_rejects_future_calls_and_closes_owned_pool
     assert_eq!(stream_err.message(), "client is closed");
 
     let write_err = client_check
+        .media()
         .write(
-            &MediaAsset::bytes(vec![1, 2], "image/png"),
+            &MediaAsset::from_bytes(vec![1, 2], "image/png"),
             std::env::temp_dir().join("should-not-exist-ai-rs.png"),
         )
         .await

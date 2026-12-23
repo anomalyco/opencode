@@ -12,8 +12,8 @@ mod example {
             provider = provider.api_key(key);
         }
         // #region image-jobs
-        // Queued image routes take the same job calls as video. No shipped image route is queued yet,
-        // so each one fails with an `Unsupported` reason before sending anything.
+        // Queued image routes (such as Google Interactions images) take the same job calls as video.
+        // Inline and streamed image routes fail with an `Unsupported` reason before sending anything.
         let model = provider.image("gpt-image-2");
         let outcome = match client
             .image()

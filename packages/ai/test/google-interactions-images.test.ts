@@ -13,7 +13,7 @@ const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const model = Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" }).image("paper-volcano-eap", {
-  api: "google-interactions-images",
+  api: "interactions-images",
 })
 const id = "v1_img_1"
 const started = { id, status: "in_progress", object: "interaction", model: "paper-volcano-eap" }
@@ -465,9 +465,7 @@ describe("ai.image.status / result / cancel / generate / stream / Google Interac
         .cancel(model, id)
         .pipe(
           Effect.provide(
-            layer((input) =>
-              observe(calls, input).pipe(Effect.map(() => json(input, { id, status: "cancelled" }))),
-            ),
+            layer((input) => observe(calls, input).pipe(Effect.map(() => json(input, { id, status: "cancelled" })))),
           ),
         )
       expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
@@ -489,7 +487,7 @@ describe("Google Vertex Interactions Images & catalog selection", () => {
         accessToken: "vertex-token",
         project: "vertex-project",
         location: "global",
-      }).image("gemini-nano-banana-3", { api: "google-interactions-images" })
+      }).image("gemini-nano-banana-3", { api: "interactions-images" })
 
       const job = yield* ai.image
         .start({
@@ -500,7 +498,9 @@ describe("Google Vertex Interactions Images & catalog selection", () => {
         })
         .pipe(Effect.provide(layer((input) => observe(calls, input).pipe(Effect.map(() => json(input, started))))))
       expect(job).toEqual({ id })
-      expect(calls[0].url).toBe("https://aiplatform.googleapis.com/v1beta1/projects/vertex-project/locations/global/interactions")
+      expect(calls[0].url).toBe(
+        "https://aiplatform.googleapis.com/v1beta1/projects/vertex-project/locations/global/interactions",
+      )
       expect(calls[0].headers.get("authorization")).toBe("Bearer vertex-token")
       expect(JSON.parse(calls[0].body).input[0]).toEqual({
         type: "image",
@@ -522,14 +522,14 @@ describe("Google Vertex Interactions Images & catalog selection", () => {
       expect(result.usage?.native).toHaveProperty("vertex")
 
       const expressModel = GoogleVertex.googleVertex({ apiKey: "vertex-key" }).image("gemini-nano-banana-3", {
-        api: "google-interactions-images",
+        api: "interactions-images",
       })
       expect(expressModel.api.baseURL).toBe("https://aiplatform.googleapis.com/v1beta1/locations/global")
       const euModel = GoogleVertex.googleVertex({
         accessToken: "vertex-token",
         project: "vertex-project",
         location: "eu",
-      }).image("gemini-nano-banana-3", { api: "google-interactions-images" })
+      }).image("gemini-nano-banana-3", { api: "interactions-images" })
       expect(euModel.api.baseURL).toBe(
         "https://aiplatform.eu.rep.googleapis.com/v1beta1/projects/vertex-project/locations/eu",
       )
@@ -542,16 +542,14 @@ describe("Google Vertex Interactions Images & catalog selection", () => {
       baseURL: "https://google.test/v1beta",
       apis: { image: [GoogleImages.api, GoogleInteractionsImages.api] },
       catalog: {
-        "google-interactions-images": {
+        "interactions-images": {
           "paper-volcano-eap": {},
         },
       },
     })()
-    expect(provider.image("paper-volcano-eap").api.name).toBe("google-interactions-images")
+    expect(provider.image("paper-volcano-eap").api.name).toBe("interactions-images")
     expect(provider.image("gemini-3.1-flash-image").api.name).toBe("google-images")
     expect(provider.image("paper-volcano-eap", { api: "google-images" }).api.name).toBe("google-images")
-    expect(provider.image("gemini-nano-banana-3", { api: "google-interactions-images" }).api.name).toBe(
-      "google-interactions-images",
-    )
+    expect(provider.image("gemini-nano-banana-3", { api: "interactions-images" }).api.name).toBe("interactions-images")
   })
 })

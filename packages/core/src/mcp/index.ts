@@ -1,5 +1,6 @@
 export * as Mcp from "./index.js"
 
+import type { ConfigIdentity } from "@opencode/schema/config/identity"
 import { Mcp } from "@opencode/schema/mcp"
 import { McpEvent } from "@opencode/schema/mcp-event"
 import { ephemeral } from "@opencode/schema/event"
@@ -121,9 +122,14 @@ type ServerEntry = {
   integrationID?: Integration.ID
   // The identity whose token this server is sent instead of its own OAuth.
   readonly identity?: string
+  // That identity's definition when the server's sign-in was registered, to register it again when it changes.
+  definition?: ConfigIdentity.Info
   // The credential that authenticated this connection (null for anonymous, undefined before first selection).
   credentialID?: string | null
   registration?: State.Registration
+  // Set once the server connects: a remote server's 404 or 410 after that is a restart that forgot the session, not a
+  // server that's gone.
+  connected?: true
 }
 
 // Where a server's credentials live: its identity's for a server that uses one, otherwise its own integration's.
@@ -585,9 +591,10 @@ export const layer = (options?: Options) =>
       // Register every remote server as an OAuth integration so credentials live in the global store
       // rather than in committed config. Servers that connect anonymously simply never use the method.
       const register = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        const identity = entry.identity ? yield* identities.get(entry.identity) : undefined
+        entry.definition = identity
         const target = remoteTarget(entry)
         if (!target) return
-        const identity = entry.identity ? yield* identities.get(entry.identity) : undefined
         // A server that uses an identity signs in only through it: an `oidc` identity's shared sign-in, or none for a
         // command identity, which needs no sign-in.
         if (entry.identity && identity?.type !== "oidc") return
@@ -935,6 +942,7 @@ export const layer = (options?: Options) =>
             connected: Effect.gen(function* () {
               // Only skills the connection has yet to list still show the retained ones, until it lists them.
               const kept = McpLifecycle.retained(entry.phase)
+              entry.connected = true
               advance(entry, {
                 _tag: "Reset",
                 retained: kept && !entry.connection.skills ? { tools: [], skills: kept.skills } : undefined,
@@ -952,10 +960,12 @@ export const layer = (options?: Options) =>
                 const previous = McpLifecycle.retry(entry.phase)
                 const now = yield* Clock.currentTimeMillis
                 // A server that isn't there (a local command that doesn't exist, a URL that answers 404 or 410) is
-                // gone: it isn't retried, and its saved tools go with it. A first start that a remote server answered
-                // and refused would fail the same way again, as would one that needs auth or has an invalid config; a
-                // local process that exited, or a server that couldn't be reached for now, may come back.
-                const gone = refusal === "missing"
+                // gone: it isn't retried, and its saved tools go with it. Once a remote server has connected, a 404 is
+                // a restart: the new instance doesn't know the session, so it is retried and keeps its tools. A first
+                // start that a remote server answered and refused would fail the same way again, as would one that
+                // needs auth or has an invalid config; a local process that exited, or a server that couldn't be reached
+                // for now, may come back.
+                const gone = refusal === "missing" && !(entry.connected && remoteTarget(entry))
                 const kept = gone ? undefined : McpLifecycle.retained(entry.phase)
                 const nextRetry = gone
                   ? undefined
@@ -1095,6 +1105,19 @@ export const layer = (options?: Options) =>
         yield* entry.connection.stop
         if (toolsChanged) yield* retainedChanged(name)
         if (entry.registration) yield* entry.registration.dispose
+      })
+
+      // An identity's definition isn't part of the server's config. When it changes, the sign-in the server offers is
+      // registered again. A connection reads the identity's token as it goes, so it stays up; only a server waiting for
+      // sign-in tries again, as the changed identity may now give it a token.
+      const reregister = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        const previous = entry.integrationID
+        if (entry.registration) yield* entry.registration.dispose
+        entry.registration = undefined
+        entry.integrationID = undefined
+        yield* register(name, entry)
+        if (McpLifecycle.needsAuth(entry.phase)) return yield* restart(entry)
+        if (entry.integrationID !== previous) yield* bus.publish(McpEvent.StatusChanged, { server: name })
       })
 
       const replaceServer = Effect.fnUntraced(function* (name: ServerName, serverConfig: Mcp.ServerConfig) {
@@ -1264,7 +1287,11 @@ export const layer = (options?: Options) =>
 
         for (const [name, entry] of entries) {
           const updated = servers.get(name)
-          if (isDeepStrictEqual(entry.config, updated)) continue
+          if (isDeepStrictEqual(entry.config, updated)) {
+            if (entry.identity && !isDeepStrictEqual(entry.definition, yield* identities.get(entry.identity)))
+              yield* reregister(name, entry).pipe(locks.withLock(name))
+            continue
+          }
           yield* (updated ? replaceServer(name, updated) : removeServer(name, entry)).pipe(locks.withLock(name))
         }
         for (const [name, updated] of servers) {

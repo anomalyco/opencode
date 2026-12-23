@@ -29,20 +29,18 @@ use crate::error::{
 };
 use crate::schema::options::TimeoutConfig;
 
-#[cfg(test)]
-#[allow(unused_imports)]
+#[cfg(any(test, proto_anthropic_messages, feature = "openai-responses"))]
+pub(crate) use continuation::ChannelCheckpoint;
+pub(crate) use continuation::Continuation;
+#[cfg(any(test, proto_anthropic_messages))]
+pub(crate) use continuation::ContinuationAttempt;
+#[cfg(all(test, feature = "anthropic"))]
 pub(crate) use continuation::MemoryContinuation;
-#[allow(unused_imports)]
-pub(crate) use continuation::{ChannelCheckpoint, Continuation, ContinuationAttempt};
 #[cfg(feature = "reqwest-transport")]
 pub use reqwest_transport::ReqwestTransport;
 #[cfg(feature = "websocket")]
 pub use websocket::TungsteniteConnector;
-#[allow(unused_imports)]
-pub(crate) use websocket::{
-    ChannelCreate, ChannelMode, ChannelObservation, WebSocketChannelDriver,
-    WebSocketChannelExchange, WebSocketChannelExecution, to_websocket_url,
-};
+pub(crate) use websocket::{WebSocketChannelDriver, WebSocketChannelExecution};
 pub use websocket::{
     WebSocketEvent, WebSocketEventType, WebSocketFallback, WebSocketHookContext, WebSocketPool,
     WebSocketPoolSettings, WebSocketSource,
@@ -52,7 +50,9 @@ pub use ws_trait::{
     WebSocketHandshake, WebSocketOptions, WebSocketSink, WebSocketStream, WsBoxFuture,
 };
 
+/// Boxed `Send` future returned across async trait boundaries.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+/// Boxed asynchronous byte stream for HTTP response bodies.
 pub type BodyStream =
     Pin<Box<dyn Stream<Item = std::result::Result<Bytes, TransportError>> + Send>>;
 
@@ -60,12 +60,16 @@ pub type BodyStream =
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
 pub struct TransportError {
+    /// Human-readable message.
     pub message: String,
+    /// Provider or transport error code, when reported.
     pub code: Option<String>,
+    /// Is timeout.
     pub is_timeout: bool,
 }
 
 impl TransportError {
+    /// Create a new `TransportError`.
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -74,11 +78,13 @@ impl TransportError {
         }
     }
 
+    /// Return a copy with updated code.
     pub fn with_code(mut self, code: impl Into<String>) -> Self {
         self.code = Some(code.into());
         self
     }
 
+    /// Timeout.
     pub fn timeout(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -88,41 +94,75 @@ impl TransportError {
     }
 }
 
+/// How a [`Transport`] treats `3xx` responses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RedirectMode {
+    /// Follow redirects inside the transport.
+    #[default]
+    Follow,
+    /// Return `3xx` responses as they are, so the caller decides which headers reach the next hop. Custom
+    /// [`Transport`]s must honor it: one that follows redirects anyway sends the request's credentials to every hop.
+    Manual,
+}
+
 /// Prepared outbound HTTP request.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HttpRequest {
+    /// Method.
     pub method: String,
+    /// Target URL of the request or resource.
     pub url: String,
     /// Lowercase header names.
     pub headers: BTreeMap<String, String>,
+    /// Raw response or request body payload, when available.
     pub body: Option<Bytes>,
+    /// Whether the transport follows redirects or returns them to the caller.
+    pub redirect: RedirectMode,
 }
 
 impl HttpRequest {
+    /// Create a new `HttpRequest`.
     pub fn new(method: impl Into<String>, url: impl Into<String>) -> Self {
         Self {
             method: method.into(),
             url: url.into(),
             headers: BTreeMap::new(),
             body: None,
+            redirect: RedirectMode::Follow,
         }
     }
 
+    /// Set set header.
     pub fn set_header(&mut self, name: impl Into<String>, value: impl Into<String>) {
         self.headers
             .insert(name.into().to_ascii_lowercase(), value.into());
     }
 }
 
+impl std::fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &crate::secret::RedactedUrl(&self.url))
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
+            .field("body", &self.body)
+            .field("redirect", &self.redirect)
+            .finish()
+    }
+}
+
 /// Streaming HTTP response returned by a [`Transport`].
 pub struct HttpResponse {
+    /// HTTP status code or job state.
     pub status: u16,
     /// Lowercase header names.
     pub headers: BTreeMap<String, String>,
+    /// Raw response or request body payload, when available.
     pub body: BodyStream,
 }
 
 impl HttpResponse {
+    /// Return header.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .get(&name.to_ascii_lowercase())
@@ -149,13 +189,14 @@ impl std::fmt::Debug for HttpResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HttpResponse")
             .field("status", &self.status)
-            .field("headers", &self.headers)
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
             .finish_non_exhaustive()
     }
 }
 
 /// Pluggable HTTP transport seam. Production uses `ReqwestTransport`; tests use `opencode-ai-replay`.
 pub trait Transport: Send + Sync {
+    /// Return send.
     fn send(
         &self,
         request: HttpRequest,
@@ -164,6 +205,7 @@ pub trait Transport: Send + Sync {
 
 /// Composable HTTP middleware applied around every provider request.
 pub trait HttpMiddleware: Send + Sync + 'static {
+    /// Return handle.
     fn handle(
         &self,
         request: HttpRequest,
@@ -180,6 +222,7 @@ pub struct Next {
 }
 
 impl Next {
+    /// Run.
     pub fn run(
         self,
         request: HttpRequest,
@@ -239,6 +282,7 @@ impl ExecutedResponse {
             .map(String::as_str)
     }
 
+    #[cfg(any_media_modality)]
     pub fn http_context(&self) -> HttpContext {
         HttpContext {
             url: self.url.clone(),
@@ -257,6 +301,7 @@ impl ExecutedResponse {
     }
 
     /// Consume the response body into a UTF-8 string, enforcing chunk/total timeouts.
+    #[cfg(any(test, any_queued_media))]
     pub async fn text(self) -> Result<String> {
         let bytes = self.bytes().await?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
@@ -266,9 +311,9 @@ impl ExecutedResponse {
 impl std::fmt::Debug for ExecutedResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExecutedResponse")
-            .field("url", &self.url)
+            .field("url", &crate::secret::RedactedUrl(&self.url))
             .field("status", &self.status)
-            .field("headers", &self.headers)
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
             .finish_non_exhaustive()
     }
 }
@@ -301,7 +346,9 @@ impl RequestExecutor {
         chain.extend(self.middlewares.iter().cloned());
         chain.extend(call_middlewares.iter().cloned());
 
-        let total_deadline = timeouts.effective_total().map(|d| Instant::now() + d);
+        let total_deadline = timeouts
+            .effective_total()
+            .and_then(|d| Instant::now().checked_add(d));
         let headers_timeout = timeouts.effective_headers();
 
         let send_fut = Next {
@@ -362,7 +409,7 @@ async fn await_with_phase_timeout<T>(
         (None, None) => (None, phase_scope),
     };
 
-    let result = match limit {
+    let result = match limit.filter(|dur| Instant::now().checked_add(*dur).is_some()) {
         Some(dur) => match tokio::time::timeout(dur, fut).await {
             Ok(inner) => inner,
             Err(_) => {
@@ -373,15 +420,15 @@ async fn await_with_phase_timeout<T>(
                     TimeoutScope::Total => "Request timed out",
                     TimeoutScope::Poll => "Poll timed out",
                 };
-                return Err(AiError::new(AiErrorReason::Timeout {
-                    message: format!("{label} after {timeout_ms}ms"),
-                    body: None,
-                    http: None,
-                    scope: Some(scope),
-                    timeout_ms: Some(timeout_ms),
-                    operation: Some(operation),
-                    url: Some(url.to_owned()),
-                }));
+                return Err(AiError::new(
+                    AiErrorReason::Timeout {
+                        scope: Some(scope),
+                        timeout: Some(std::time::Duration::from_millis(timeout_ms)),
+                        operation: Some(operation),
+                        url: Some(url.to_owned()),
+                    },
+                    format!("{label} after {timeout_ms}ms"),
+                ));
             }
         },
         None => fut.await,
@@ -392,28 +439,28 @@ async fn await_with_phase_timeout<T>(
 
 fn map_transport_error(err: TransportError, operation: TransportOperation, url: &str) -> AiError {
     if err.is_timeout {
-        return AiError::new(AiErrorReason::Timeout {
-            message: err.message,
-            body: None,
-            http: None,
-            scope: None,
-            timeout_ms: None,
-            operation: Some(operation),
-            url: Some(url.to_owned()),
-        });
+        return AiError::new(
+            AiErrorReason::Timeout {
+                scope: None,
+                timeout: None,
+                operation: Some(operation),
+                url: Some(url.to_owned()),
+            },
+            err.message,
+        );
     }
-    AiError::new(AiErrorReason::Network {
-        message: err.message,
-        body: None,
-        http: None,
-        code: err.code,
-        transport: TransportType::Http,
-        operation,
-        url: Some(url.to_owned()),
-        phase: None,
-        delivery: None,
-        recovery: None,
-    })
+    AiError::new(
+        AiErrorReason::Network {
+            transport: TransportType::Http,
+            operation,
+            url: Some(url.to_owned()),
+            phase: None,
+            delivery: None,
+            recovery: None,
+        },
+        err.message,
+    )
+    .with_code(err.code)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -442,15 +489,15 @@ struct TimedBody {
 
 impl TimedBody {
     fn timeout_error(&self, scope: TimeoutScope, timeout_ms: u64) -> AiError {
-        AiError::new(AiErrorReason::Timeout {
-            message: format!("Stream timed out after {timeout_ms}ms"),
-            body: None,
-            http: None,
-            scope: Some(scope),
-            timeout_ms: Some(timeout_ms),
-            operation: Some(TransportOperation::Read),
-            url: Some(self.url.clone()),
-        })
+        AiError::new(
+            AiErrorReason::Timeout {
+                scope: Some(scope),
+                timeout: Some(std::time::Duration::from_millis(timeout_ms)),
+                operation: Some(TransportOperation::Read),
+                url: Some(self.url.clone()),
+            },
+            format!("Stream timed out after {timeout_ms}ms"),
+        )
     }
 
     fn next_deadline(&self) -> Option<(Instant, TimeoutScope, u64)> {
@@ -458,7 +505,9 @@ impl TimedBody {
         let total = self
             .total_deadline
             .map(|d| (d, d.saturating_duration_since(now)));
-        let chunk = self.chunk_timeout.map(|c| (now + c, c));
+        let chunk = self
+            .chunk_timeout
+            .and_then(|c| now.checked_add(c).map(|deadline| (deadline, c)));
         match (chunk, total) {
             (Some((_, cd)), Some((td, tr))) if tr <= cd => Some((
                 td,
@@ -584,7 +633,7 @@ async fn failed_response(
         headers,
     });
 
-    AiError::new(classify_provider_failure(ProviderFailureInput {
+    classify_provider_failure(ProviderFailureInput {
         message,
         status: Some(status),
         raw_body,
@@ -592,7 +641,7 @@ async fn failed_response(
         http,
         retry_after_ms,
         rate_limit,
-    }))
+    })
 }
 
 fn format_provider_message(method: &str, url: &str, status: u16, body: Option<&str>) -> String {
@@ -682,5 +731,72 @@ mod tests {
             }
         ));
         assert!(err.is_retryable());
+    }
+
+    #[tokio::test]
+    async fn audit_duration_max_total_timeout_does_not_panic() {
+        let exec = RequestExecutor::new(
+            Arc::new(SlowTransport {
+                delay: Duration::from_millis(1),
+            }),
+            vec![],
+        );
+        let timeouts = TimeoutConfig {
+            total: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
+            ..TimeoutConfig::default()
+        };
+        let resp = exec
+            .execute(
+                HttpRequest::new("GET", "https://example.test/v1"),
+                timeouts,
+                &[],
+            )
+            .await;
+        assert!(resp.is_ok());
+    }
+
+    #[tokio::test]
+    async fn duration_max_chunk_and_headers_timeout_do_not_panic() {
+        struct PendingOnceTransport;
+        impl Transport for PendingOnceTransport {
+            fn send(
+                &self,
+                _request: HttpRequest,
+            ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+                Box::pin(async {
+                    let body = futures_util::stream::unfold(0u8, |state| async move {
+                        match state {
+                            0 => {
+                                tokio::task::yield_now().await;
+                                Some((Ok(Bytes::from_static(b"ok")), 1))
+                            }
+                            _ => None,
+                        }
+                    });
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: Box::pin(body),
+                    })
+                })
+            }
+        }
+
+        let exec = RequestExecutor::new(Arc::new(PendingOnceTransport), vec![]);
+        let timeouts = TimeoutConfig {
+            headers: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
+            chunk: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
+            total: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
+        };
+        let resp = exec
+            .execute(
+                HttpRequest::new("GET", "https://example.test/v1"),
+                timeouts,
+                &[],
+            )
+            .await
+            .unwrap();
+        let body = resp.text().await.unwrap();
+        assert_eq!(body, "ok");
     }
 }

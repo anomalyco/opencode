@@ -113,8 +113,7 @@ const file = (handle: Handle, type: string, size: number, lastModified: number) 
       ),
     ),
     bytes,
-    // The runtime has no ArrayBuffer: one crosses to a program as a Uint8Array.
-    arrayBuffer: later(() => read(handle)),
+    arrayBuffer: later(() => read(handle).pipe(Effect.map(arrayBuffer))),
     exists: later(() => exists(handle)),
     stat: later(() => stat(handle)),
     slice: (...args: ReadonlyArray<number | string | undefined>): unknown => {
@@ -142,6 +141,12 @@ const read = (handle: Handle) =>
       (result) => new Uint8Array(result.bytes.buffer, result.bytes.byteOffset, result.bytes.byteLength),
     ),
   )
+
+// Psychoscript copies the buffer into the program. Only shared or partial views need a copy here.
+const arrayBuffer = (bytes: Uint8Array) =>
+  bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? bytes.buffer
+    : bytes.slice().buffer
 
 // As in Bun, only a file exists: a directory doesn't.
 const exists = (handle: Handle) =>
@@ -295,7 +300,9 @@ const contents = (data: unknown) => {
 }
 
 const unwritable = () =>
-  new TypeError("Bun.write expects a string, a Uint8Array, a BunFile, or a Response as the data to write.")
+  new TypeError(
+    "Bun.write expects a string, a Uint8Array, an ArrayBuffer, a BunFile, or a Response as the data to write.",
+  )
 
 // A value from a program is a plain copy, so its functions are among its own entries.
 const method = (value: unknown, key: string) => {
@@ -340,8 +347,11 @@ const writer = (handle: Handle, options?: { readonly highWaterMark?: number }) =
     })
   return {
     write: (chunk: unknown) => {
-      const bytes = typeof chunk === "string" || chunk instanceof Uint8Array ? toBytes(chunk) : undefined
-      if (!bytes) throw new TypeError("A file writer takes a string or a Uint8Array.")
+      const bytes =
+        typeof chunk === "string" || chunk instanceof Uint8Array || chunk instanceof ArrayBuffer
+          ? toBytes(chunk)
+          : undefined
+      if (!bytes) throw new TypeError("A file writer takes a string, a Uint8Array, or an ArrayBuffer.")
       chunks.push(bytes)
       buffered += bytes.byteLength
       return buffered < (options?.highWaterMark ?? Infinity) ? bytes.byteLength : Effect.as(flush(), bytes.byteLength)
@@ -417,13 +427,16 @@ const glob = (host: Host, given: string, cwd: string, dot: boolean) =>
       kind: "directory",
     })
     yield* host.access.authorizeExternal([target], host.context)
-    yield* host.permission.assert({
-      action: "read",
-      resources: [target.resource],
-      save: [FileAccess.always(target)],
-      metadata: { root: cwd },
-      ...Permission.invocation(host.context),
-    })
+    yield* host.permission.assert(
+      {
+        action: "read",
+        resources: [target.resource],
+        save: [FileAccess.always(target)],
+        metadata: { root: cwd },
+        ...Permission.invocation(host.context),
+      },
+      { aliases: FileAccess.aliases([target]) },
+    )
     const root = target.absolute
     // An absolute result must be addressable again: a file on another machine, or matched by an explicit environment
     // prefix, carries its environment name, as a tool path does.

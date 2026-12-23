@@ -302,6 +302,12 @@ describe("Cloudflare", () => {
           }),
         ).pipe(Effect.map((prepared) => (prepared.body.messages as Array<{ content: unknown }>)[1]?.content))
 
+      const packaged = CloudflareAIGateway.model("workers-ai/@cf/openai/gpt-oss-120b", {
+        accountId: "test-account",
+        apiKey: "test-token",
+      })
+      expect(packaged.compatibility?.requireAssistantContent).toBe(true)
+      expect(yield* content(packaged)).toBe("")
       expect(yield* content(workers.model("@cf/qwen/qwen3.8-27b"))).toBe("")
       expect(yield* content(gateway.model("workers-ai/@cf/openai/gpt-oss-120b"))).toBe("")
       expect(yield* content(gateway.model("xai/grok-4.6"))).toBeNull()

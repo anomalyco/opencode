@@ -22,35 +22,6 @@ use crate::transport::ExecutedResponse;
 
 const ADAPTER: &str = "alibaba-chat";
 
-pub const NATIVE_KEYS: &[&str] = &[
-    // Inherited OpenAI Chat keys
-    "store",
-    "reasoningEffort",
-    "reasoningSummary",
-    "textVerbosity",
-    "serviceTier",
-    "parallelToolCalls",
-    "metadata",
-    "safetyIdentifier",
-    "include",
-    "previousResponseId",
-    "promptCacheRetention",
-    "contextManagement",
-    "reasoningMode",
-    "reasoningContext",
-    // Alibaba Chat dialect keys
-    "enableThinking",
-    "thinkingBudget",
-    "preserveThinking",
-    "clearThinking",
-    "thinking",
-    "toolStream",
-    "repetitionPenalty",
-    "responseFormat",
-    "enableSearch",
-    "searchOptions",
-];
-
 struct AlibabaThinking<'a> {
     kind: &'a str,
 }
@@ -164,10 +135,6 @@ impl LanguageProtocol for AlibabaChatProtocol {
         "/chat/completions"
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
-    }
-
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
         let opts = AlibabaChatOptions::parse(&request.native)?;
         let explicit_cache = request
@@ -180,9 +147,13 @@ impl LanguageProtocol for AlibabaChatProtocol {
                 targets: Some(vec![CacheTarget::System, CacheTarget::Messages]),
             });
 
-        let mut body = openai_chat::encode_request_with(
+        let mut body = openai_chat::encode_request_with_hooks(
             request,
-            openai_chat::EncodeOptions { explicit_cache },
+            &openai_chat::LoweringHooks {
+                explicit_cache,
+                audio_data_url: true,
+                ..Default::default()
+            },
         )?;
 
         if let Some(v) = opts.enable_thinking {
@@ -214,7 +185,7 @@ impl LanguageProtocol for AlibabaChatProtocol {
             request
                 .tool_choice
                 .as_ref()
-                .and_then(|c| c.disable_parallel_tool_use().map(|d| !d))
+                .and_then(|c| c.parallel_tool_use_disabled().map(|d| !d))
         }) {
             body.insert("parallel_tool_calls".into(), Value::Bool(v));
         }

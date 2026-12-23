@@ -3,17 +3,20 @@
 //! Wraps any [`LanguageProtocol`] with a request `prepare` transform and extracts
 //! `provider_metadata.gateway` from streamed wire frames onto the terminal [`StreamEvent::Finish`].
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use serde_json::{Map, Value};
 
 use crate::api::LanguageProtocol;
 use crate::error::Result;
 use crate::schema::events::{EventStream, StreamEvent};
-use crate::schema::options::{NativeMetadata, deep_merge_json};
+use crate::schema::options::{
+    NativeMetadata, ToolSchemaSanitizer, ToolUpdateKind, deep_merge_json,
+};
 use crate::schema::request::Request;
+use crate::schema::tools::ToolEntry;
 use crate::transport::ExecutedResponse;
 
 /// Output of a gateway protocol's `prepare` hook.
@@ -29,7 +32,6 @@ pub type GatewayPrepareFn = Arc<dyn Fn(&Request) -> Result<PreparedGatewayReques
 pub struct GatewayProtocol {
     id: &'static str,
     inner: Arc<dyn LanguageProtocol>,
-    native_keys: &'static [&'static str],
     prepare: GatewayPrepareFn,
 }
 
@@ -37,13 +39,11 @@ impl GatewayProtocol {
     pub fn new(
         id: &'static str,
         inner: Arc<dyn LanguageProtocol>,
-        native_keys: &'static [&'static str],
         prepare: impl Fn(&Request) -> Result<PreparedGatewayRequest> + Send + Sync + 'static,
     ) -> Self {
         Self {
             id,
             inner,
-            native_keys,
             prepare: Arc::new(prepare),
         }
     }
@@ -58,12 +58,12 @@ impl LanguageProtocol for GatewayProtocol {
         self.inner.path()
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        self.native_keys
+    fn path_for(&self, request: &Request) -> Cow<'static, str> {
+        self.inner.path_for(request)
     }
 
-    fn native_field(&self) -> Option<&'static str> {
-        self.inner.native_field()
+    fn request_path(&self, request: &Request, body: &Map<String, Value>) -> String {
+        self.inner.request_path(request, body)
     }
 
     fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
@@ -77,6 +77,30 @@ impl LanguageProtocol for GatewayProtocol {
         existing_headers: &BTreeMap<String, String>,
     ) -> BTreeMap<String, String> {
         self.inner.extra_headers(request, body, existing_headers)
+    }
+
+    fn sanitizer(&self) -> Option<ToolSchemaSanitizer> {
+        self.inner.sanitizer()
+    }
+
+    fn supports_effort_updates(&self, request: &Request) -> bool {
+        self.inner.supports_effort_updates(request)
+    }
+
+    fn supports_async_tools(&self) -> bool {
+        self.inner.supports_async_tools()
+    }
+
+    fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
+        self.inner.tool_update_kinds()
+    }
+
+    fn tool_update_placeable(&self, request: &Request, index: usize) -> bool {
+        self.inner.tool_update_placeable(request, index)
+    }
+
+    fn tool_update_declarable(&self, tool: &ToolEntry) -> bool {
+        self.inner.tool_update_declarable(tool)
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
@@ -155,5 +179,78 @@ fn extract_gateway_metadata(frame: &Value, acc: &mut Option<Map<String, Value>>)
         for choice in choices {
             merge_gateway_holder(choice.get("delta"), acc);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::LanguageProtocol;
+    use crate::protocols::{anthropic_messages, open_responses};
+    use crate::provider::{ModelDefinition, Provider};
+    use crate::schema::options::Capabilities;
+    use crate::schema::request::Request;
+
+    fn model_with_updates(api: crate::api::Api, id: &str, updates: bool) -> Request {
+        let provider = Provider::builder("test")
+            .base_url("https://example.test/v1")
+            .api(api)
+            .build()
+            .unwrap();
+        let def = ModelDefinition::default().capabilities(Capabilities {
+            reasoning_updates: Some(updates),
+            ..Capabilities::default()
+        });
+        Request::prompt(provider.try_model_with(id, def).unwrap(), "hi")
+    }
+
+    #[test]
+    fn open_responses_and_gateway_forward_effort_updates_and_tool_updates() {
+        let req_enabled = model_with_updates(open_responses::api(), "model-1", true);
+        let req_disabled = model_with_updates(open_responses::api(), "model-1", false);
+        assert!(open_responses::OpenResponsesProtocol.supports_effort_updates(&req_enabled));
+        assert!(!open_responses::OpenResponsesProtocol.supports_effort_updates(&req_disabled));
+
+        let gw_resp = GatewayProtocol::new(
+            "gw-responses",
+            Arc::new(open_responses::OpenResponsesProtocol),
+            |req| {
+                Ok(PreparedGatewayRequest {
+                    request: req.clone(),
+                    body_overlay: Map::new(),
+                })
+            },
+        );
+        assert!(gw_resp.supports_effort_updates(&req_enabled));
+        assert!(!gw_resp.supports_effort_updates(&req_disabled));
+
+        let gw_anth = GatewayProtocol::new(
+            "gw-messages",
+            Arc::new(anthropic_messages::AnthropicMessagesProtocol),
+            |req| {
+                Ok(PreparedGatewayRequest {
+                    request: req.clone(),
+                    body_overlay: Map::new(),
+                })
+            },
+        );
+        let anth_req = model_with_updates(anthropic_messages::api(), "claude-opus-5-1", true);
+        assert!(gw_anth.supports_effort_updates(&anth_req));
+        assert_eq!(
+            gw_anth.tool_update_kinds(),
+            anthropic_messages::AnthropicMessagesProtocol.tool_update_kinds()
+        );
+        assert!(!gw_anth.supports_async_tools());
+        let gw_openai = GatewayProtocol::new(
+            "gw-openai-responses",
+            Arc::new(crate::protocols::openai_responses::OpenAiResponsesProtocol),
+            |req| {
+                Ok(PreparedGatewayRequest {
+                    request: req.clone(),
+                    body_overlay: Map::new(),
+                })
+            },
+        );
+        assert!(gw_openai.supports_async_tools());
     }
 }

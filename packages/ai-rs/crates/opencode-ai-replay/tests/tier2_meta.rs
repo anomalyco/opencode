@@ -188,16 +188,16 @@ async fn meta_responses_stays_on_http_with_custom_and_default_base_urls() {
 #[test]
 fn meta_selectors_preserve_overrides_and_chat_token_policy_on_custom_endpoints() {
     let client = offline_client();
-    let mut custom_body = Map::new();
-    custom_body.insert("custom".into(), json!("value"));
-
     let provider = meta::Meta::from_env()
         .api_key("fixture")
         .base_url("https://gateway.example/v1")
         .header("x-client", "test");
     let base_def = ModelDefinition::default()
-        .http(HttpOptions::default().body(custom_body))
-        .native_default("reasoningEffort", "future-effort");
+        .http(HttpOptions::default().body(json!({ "custom": "value" })))
+        .provider_options(
+            opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                .reasoning_effort(opencode_ai::ReasoningEffort::from("future-effort")),
+        );
 
     let responses = client
         .compile_request(
@@ -208,8 +208,11 @@ fn meta_selectors_preserve_overrides_and_chat_token_policy_on_custom_endpoints()
                 "Hello",
             )
             .max_tokens(64)
-            .native_entry("store", true)
-            .native_entry("include", json!([])),
+            .provider_options(
+                opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                    .store(true)
+                    .include(std::iter::empty::<&str>()),
+            ),
         )
         .unwrap();
     assert_eq!(responses.body["store"], true);
@@ -238,8 +241,7 @@ fn meta_selectors_preserve_overrides_and_chat_token_policy_on_custom_endpoints()
                 "Hello",
             )
             .max_tokens(64)
-            .native_entry("store", true)
-            .native_entry("include", json!([])),
+            .provider_options(opencode_ai::providers::openai::OpenAiChatOptions::new().store(true)),
         )
         .unwrap();
     assert_eq!(chat.body["max_completion_tokens"], 64);
@@ -287,11 +289,7 @@ fn meta_messages_lowers_native_search_alongside_ordinary_functions() {
         .api_key("fixture")
         .base_url("https://gateway.example/v1");
     let model = provider.messages("muse-spark-1.3");
-    let lookup = ToolDefinition::new(
-        "lookup",
-        "Lookup",
-        serde_json::from_value(json!({ "type": "object" })).unwrap(),
-    );
+    let lookup = ToolDefinition::new("lookup", "Lookup", json!({ "type": "object" }));
     let compiled = client
         .compile_request(
             &Request::prompt(model, "Search")
@@ -305,7 +303,7 @@ fn meta_messages_lowers_native_search_alongside_ordinary_functions() {
                     }),
                     lookup,
                 ])
-                .native_entry("effort", "low")
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(1024),
         )
         .unwrap();
@@ -343,10 +341,12 @@ fn meta_rejects_unsupported_native_tools() {
     let client = offline_client();
     let provider = meta::Meta::from_env().api_key("fixture");
 
-    let mut foreign = ToolDefinition::new("foreign", "Foreign tool", Map::new());
-    let mut foreign_native = Map::new();
-    foreign_native.insert("other".into(), json!({ "type": "web_search" }));
-    foreign.native = Some(foreign_native);
+    let foreign = ToolDefinition::hosted(
+        "foreign",
+        "Foreign tool",
+        "other",
+        json!({ "type": "web_search" }),
+    );
 
     let cases = [
         (provider.model("muse-spark-1.3"), foreign),
@@ -560,9 +560,12 @@ async fn replays_all_meta_responses_and_chat_reasoning_cassettes() {
             )
             .max_tokens(1024);
             if let Some(e) = effort {
-                req = req.native_entry("reasoningEffort", e);
+                req = req.reasoning_effort(e);
                 if api == "responses" && e == "high" {
-                    req = req.native_entry("reasoningSummary", "auto");
+                    req = req.provider_options(
+                        opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                            .reasoning_summary("auto"),
+                    );
                 }
             }
             let (res, events) = collect_events(&client, req).await;
@@ -630,7 +633,7 @@ async fn replays_meta_responses_and_chat_tool_loop_cassettes() {
             Request::messages(model.clone(), messages)
                 .tools([weather.clone()])
                 .tool_choice(ToolChoice::auto())
-                .native_entry("reasoningEffort", "low")
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(1024)
         };
 
@@ -671,14 +674,15 @@ async fn replays_all_meta_messages_cassettes() {
     let provider = meta::Meta::from_env().api_key("fixture");
     let model = provider.messages("muse-spark-1.3");
 
+    use opencode_ai::providers::anthropic::{AnthropicOptions, AnthropicThinking};
     for (slug, thinking) in [
         (
             "meta-messages/streams-text-with-adaptive-thinking",
-            json!({ "type": "adaptive", "display": "omitted" }),
+            AnthropicThinking::adaptive().display("omitted"),
         ),
         (
             "meta-messages/streams-text-with-enabled-thinking",
-            json!({ "type": "enabled", "budgetTokens": 1024, "display": "omitted" }),
+            AnthropicThinking::enabled(1024).display("omitted"),
         ),
     ] {
         let (client, transport) = client_for(slug);
@@ -687,8 +691,8 @@ async fn replays_all_meta_messages_cassettes() {
             "What is 173 multiplied by 219? Reply with only the final integer.",
         )
         .max_tokens(2048)
-        .native_entry("thinking", thinking)
-        .native_entry("effort", "low");
+        .provider_options(AnthropicOptions::new().thinking(thinking))
+        .reasoning_effort(opencode_ai::ReasoningEffort::Low);
 
         let (res, events) = collect_events(&client, req).await;
         assert_eq!(
@@ -741,7 +745,7 @@ async fn replays_all_meta_messages_cassettes() {
             .tools([weather.clone()])
             .tool_choice(ToolChoice::auto())
             .max_tokens(1024)
-            .native_entry("effort", "low");
+            .reasoning_effort(opencode_ai::ReasoningEffort::Low);
         let (first, first_events) = collect_events(&client, first_req).await;
         assert_eq!(first.finish.reason, FinishReason::ToolCalls);
         assert_eq!(first.message.tool_calls().len(), 1);
@@ -767,7 +771,7 @@ async fn replays_all_meta_messages_cassettes() {
             .tools([weather])
             .tool_choice(ToolChoice::None)
             .max_tokens(1024)
-            .native_entry("effort", "low");
+            .reasoning_effort(opencode_ai::ReasoningEffort::Low);
         let (second, _) = collect_events(&client, next_req).await;
         assert!(second.message.text().to_ascii_lowercase().contains("sunny"));
         assert!(second.message.tool_calls().is_empty());
@@ -801,12 +805,14 @@ async fn replays_meta_search_grounded_responses_and_messages_cassettes() {
                 r = r.tools([meta::web_search(WebSearchOptions::default())]);
             }
             if api == "responses" {
-                r = r.native_entry("reasoningEffort", "low").native_entry(
-                    "include",
-                    json!(["reasoning.encrypted_content", "web_search_call.results"]),
-                );
+                r = r
+                    .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                    .provider_options(
+                        opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                            .include(["reasoning.encrypted_content", "web_search_call.results"]),
+                    );
             } else {
-                r = r.native_entry("effort", "low");
+                r = r.reasoning_effort(opencode_ai::ReasoningEffort::Low);
             }
             r
         };

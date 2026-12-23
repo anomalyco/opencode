@@ -1,7 +1,9 @@
-use opencode_ai::providers::openai;
+// #region docs
+use opencode_ai::providers::openai::OpenAi;
 use opencode_ai::{Client, Request, Result};
+// #endregion
 
-async fn run(client: &Client, provider: openai::OpenAi) -> Result<String> {
+async fn run(client: &Client, provider: OpenAi) -> Result<String> {
     // #region text
     let model = provider.model("gpt-4.1-mini");
 
@@ -15,10 +17,26 @@ async fn run(client: &Client, provider: openai::OpenAi) -> Result<String> {
     Ok(answer)
 }
 
+#[expect(dead_code)]
+async fn docs_example() -> Result<()> {
+    // #region docs
+    let client = Client::default_http();
+    let model = OpenAi::from_env().model("gpt-4.1-mini");
+    let answer = client
+        .text(Request::prompt(
+            model,
+            "Name the largest planet in one word.",
+        ))
+        .await?;
+    println!("{answer}");
+    // #endregion
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let client = Client::default_http();
-    println!("{}", run(&client, openai::OpenAi::from_env()).await?);
+    println!("{}", run(&client, OpenAi::from_env()).await?);
     Ok(())
 }
 
@@ -27,7 +45,7 @@ mod tests {
     use std::sync::Arc;
 
     use opencode_ai::Client;
-    use opencode_ai::providers::openai;
+    use opencode_ai::providers::openai::OpenAi;
     use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 
     #[tokio::test]
@@ -38,7 +56,7 @@ mod tests {
             .transport(Arc::new(transport.clone()))
             .build()
             .unwrap();
-        let answer = super::run(&client, openai::OpenAi::from_env().api_key("fixture"))
+        let answer = super::run(&client, OpenAi::from_env().api_key("fixture"))
             .await
             .unwrap();
         assert!(

@@ -17,13 +17,13 @@ use serde_json::{Map, Value, json};
 use crate::api::{Api, CompiledRequest, LanguageProtocol};
 use crate::classify::{ProviderFailureInput, classify_provider_failure};
 use crate::client::RunOptions;
-use crate::error::{AiError, AiErrorReason, HttpContext, Result};
+use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
 use crate::protocols::anthropic_threads::{self, ThreadObserver};
 use crate::protocols::prepare::{
     adds_tools, effort_update, fit_thinking_budget, parse_partial_json, reported_billing,
     resolve_effort_updates, tools_update, wrap_system_update,
 };
-use crate::protocols::shared::{flatten_tools, json_number_f64, sum_tokens};
+use crate::protocols::shared::{can_finalize_tools, flatten_tools, json_number_f64, sum_tokens};
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
     ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent,
@@ -55,6 +55,7 @@ const MIN_THINKING_BUDGET: u64 = 1_024;
 const DEFAULT_EFFORT: &str = "high";
 const ANTHROPIC_BREAKPOINT_CAP: usize = 4;
 pub const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
+pub const THINKING_TITLES_BETA: &str = "thinking-display-titles-2026-12-01";
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 const SSE_EVENTS: &[&str] = &[
@@ -69,23 +70,6 @@ const SSE_EVENTS: &[&str] = &[
     "error",
 ];
 
-pub(crate) const NATIVE_KEYS: &[&str] = &[
-    "contextManagement",
-    "thinking",
-    "effort",
-    "service_tier",
-    "serviceTier",
-    "speed",
-    "metadata",
-    "container",
-    "inference_geo",
-    "inferenceGeo",
-    "cache_control",
-    "cacheControl",
-    "output_config",
-    "outputConfig",
-];
-
 const TOOL_UPDATE_KINDS: &[ToolUpdateKind] = &[
     ToolUpdateKind::Add,
     ToolUpdateKind::Remove,
@@ -96,41 +80,66 @@ const TOOL_UPDATE_KINDS: &[ToolUpdateKind] = &[
 // Typed Anthropic Provider Options (with open `extra` pass-through)
 // =============================================================================
 
+/// Thinking block binding.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ThinkingBlockBinding {
+    /// Prefix mismatch behavior.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prefix_mismatch_behavior: Option<String>,
 }
 
+/// Anthropic thinking.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AnthropicThinking {
+    /// Enabled variant.
     Enabled {
-        budget_tokens: u64,
+        /// Optional maximum reasoning token budget.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        budget_tokens: Option<u64>,
+        /// Display.
         #[serde(skip_serializing_if = "Option::is_none")]
         display: Option<String>,
+        /// Block binding.
         #[serde(skip_serializing_if = "Option::is_none")]
         block_binding: Option<ThinkingBlockBinding>,
     },
+    /// Adaptive variant.
     Adaptive {
+        /// Display.
         #[serde(skip_serializing_if = "Option::is_none")]
         display: Option<String>,
+        /// Block binding.
         #[serde(skip_serializing_if = "Option::is_none")]
         block_binding: Option<ThinkingBlockBinding>,
     },
+    /// Disabled variant.
     Disabled,
+    /// Between tools variant.
     BetweenTools,
 }
 
 impl AnthropicThinking {
+    /// Enabled.
     pub fn enabled(budget_tokens: u64) -> Self {
         Self::Enabled {
-            budget_tokens,
+            budget_tokens: Some(budget_tokens),
             display: None,
             block_binding: None,
         }
     }
 
+    /// Enable thinking without an explicit token budget (for compatible Messages hosts such as
+    /// Z.AI and Alibaba that accept `{"type": "enabled"}` directly).
+    pub fn enabled_without_budget() -> Self {
+        Self::Enabled {
+            budget_tokens: None,
+            display: None,
+            block_binding: None,
+        }
+    }
+
+    /// Adaptive.
     pub fn adaptive() -> Self {
         Self::Adaptive {
             display: None,
@@ -138,14 +147,17 @@ impl AnthropicThinking {
         }
     }
 
+    /// Disabled.
     pub fn disabled() -> Self {
         Self::Disabled
     }
 
+    /// Set between tools.
     pub fn between_tools() -> Self {
         Self::BetweenTools
     }
 
+    /// Set display.
     pub fn display(mut self, display: impl Into<String>) -> Self {
         match &mut self {
             Self::Enabled { display: d, .. } | Self::Adaptive { display: d, .. } => {
@@ -156,6 +168,7 @@ impl AnthropicThinking {
         self
     }
 
+    /// Set block binding.
     pub fn block_binding(mut self, binding: ThinkingBlockBinding) -> Self {
         match &mut self {
             Self::Enabled { block_binding, .. } | Self::Adaptive { block_binding, .. } => {
@@ -171,56 +184,74 @@ impl AnthropicThinking {
     }
 }
 
+/// JSON output format.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JsonOutputFormat {
+    /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
     pub kind: String,
-    pub schema: Map<String, Value>,
+    /// JSON Schema object describing the required structured output.
+    pub schema: Value,
 }
 
 impl JsonOutputFormat {
-    pub fn json_schema(schema: Map<String, Value>) -> Self {
+    /// Construct a `json_schema` output format from a JSON Schema value.
+    pub fn json_schema(schema: impl Into<Value>) -> Self {
         Self {
             kind: "json_schema".into(),
-            schema,
+            schema: schema.into(),
         }
     }
 }
 
+/// Output config.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OutputConfig {
+    /// Requested reasoning effort level.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Requested output audio or data format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<JsonOutputFormat>,
 }
 
+/// Anthropic metadata.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AnthropicMetadata {
+    /// User ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
 }
 
+/// Anthropic container.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum AnthropicContainer {
+    /// ID variant.
     Id(String),
+    /// Params variant.
     Params {
+        /// Unique identifier.
         #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// Skills.
         #[serde(skip_serializing_if = "Option::is_none")]
-        skills: Option<Vec<Map<String, Value>>>,
+        skills: Option<Vec<Value>>,
     },
 }
 
+/// Context management trigger.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContextManagementTrigger {
+    /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
     pub kind: String,
+    /// Extracted or configured value.
     pub value: u64,
 }
 
 impl ContextManagementTrigger {
+    /// Input tokens.
     pub fn input_tokens(value: u64) -> Self {
         Self {
             kind: "input_tokens".into(),
@@ -229,22 +260,28 @@ impl ContextManagementTrigger {
     }
 }
 
+/// Context management edit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContextManagementEdit {
+    /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
     pub kind: String,
+    /// Trigger.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger: Option<ContextManagementTrigger>,
     #[serde(
         rename = "pauseAfterCompaction",
         skip_serializing_if = "Option::is_none"
     )]
+    /// Pause after compaction.
     pub pause_after_compaction: Option<bool>,
+    /// Guidance or style instructions for the model.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
 }
 
 impl ContextManagementEdit {
+    /// Compact 20260112.
     pub fn compact_20260112() -> Self {
         Self {
             kind: "compact_20260112".into(),
@@ -255,20 +292,26 @@ impl ContextManagementEdit {
     }
 }
 
+/// Context management.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ContextManagement {
+    /// Edits.
     pub edits: Vec<ContextManagementEdit>,
 }
 
+/// Anthropic cache control.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnthropicCacheControl {
+    /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
     pub kind: String,
+    /// Requested cache lifetime (for example `5m` or `1h`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ttl: Option<String>,
 }
 
 impl AnthropicCacheControl {
+    /// Ephemeral.
     pub fn ephemeral() -> Self {
         Self {
             kind: "ephemeral".into(),
@@ -276,6 +319,7 @@ impl AnthropicCacheControl {
         }
     }
 
+    /// Ephemeral with TTL.
     pub fn ephemeral_with_ttl(ttl: impl Into<String>) -> Self {
         Self {
             kind: "ephemeral".into(),
@@ -284,91 +328,106 @@ impl AnthropicCacheControl {
     }
 }
 
-/// Typed provider-native options for Anthropic Messages with open `extra` pass-through.
+/// Typed per-provider options for Anthropic Messages.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AnthropicOptions {
+    /// Thinking.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<AnthropicThinking>,
+    /// Requested reasoning effort level.
+    /// Reasoning effort hint.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
+    pub effort: Option<crate::schema::options::ReasoningEffort>,
+    /// Service tier (`auto`, `standard_only`, etc.).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub service_tier: Option<String>,
+    pub service_tier: Option<crate::schema::options::ServiceTier>,
+    /// Inference speed mode (`standard`, `fast`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub speed: Option<String>,
+    pub speed: Option<crate::schema::options::AnthropicSpeed>,
+    /// Metadata.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<AnthropicMetadata>,
+    /// Container.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container: Option<AnthropicContainer>,
+    /// Inference geo.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inference_geo: Option<String>,
+    /// Cache control.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_control: Option<AnthropicCacheControl>,
+    /// Output config.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_config: Option<OutputConfig>,
+    /// Context management.
     #[serde(rename = "contextManagement", skip_serializing_if = "Option::is_none")]
     pub context_management: Option<ContextManagement>,
-    /// Unknown Anthropic-native options pass through unchanged to the wire body.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl AnthropicOptions {
+    /// Create a new `AnthropicOptions`.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Set thinking.
     pub fn thinking(mut self, thinking: AnthropicThinking) -> Self {
         self.thinking = Some(thinking);
         self
     }
 
-    pub fn effort(mut self, effort: impl Into<String>) -> Self {
+    /// Set reasoning effort.
+    pub fn effort(mut self, effort: impl Into<crate::schema::options::ReasoningEffort>) -> Self {
         self.effort = Some(effort.into());
         self
     }
 
-    pub fn service_tier(mut self, tier: impl Into<String>) -> Self {
+    /// Set service tier.
+    pub fn service_tier(mut self, tier: impl Into<crate::schema::options::ServiceTier>) -> Self {
         self.service_tier = Some(tier.into());
         self
     }
 
-    pub fn speed(mut self, speed: impl Into<String>) -> Self {
+    /// Set inference speed mode.
+    pub fn speed(mut self, speed: impl Into<crate::schema::options::AnthropicSpeed>) -> Self {
         self.speed = Some(speed.into());
         self
     }
 
+    /// Set metadata.
     pub fn metadata(mut self, metadata: AnthropicMetadata) -> Self {
         self.metadata = Some(metadata);
         self
     }
 
+    /// Set container.
     pub fn container(mut self, container: AnthropicContainer) -> Self {
         self.container = Some(container);
         self
     }
 
+    /// Set inference geo.
     pub fn inference_geo(mut self, geo: impl Into<String>) -> Self {
         self.inference_geo = Some(geo.into());
         self
     }
 
+    /// Set cache control.
     pub fn cache_control(mut self, cache_control: AnthropicCacheControl) -> Self {
         self.cache_control = Some(cache_control);
         self
     }
 
+    /// Set output config.
     pub fn output_config(mut self, output_config: OutputConfig) -> Self {
         self.output_config = Some(output_config);
         self
     }
 
+    /// Set context management.
     pub fn context_management(mut self, context_management: ContextManagement) -> Self {
         self.context_management = Some(context_management);
-        self
-    }
-
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
         self
     }
 }
@@ -505,12 +564,14 @@ pub fn api() -> Api {
 
 /// Plain HTTP/SSE Messages API without Anthropic-only beta headers or message threads,
 /// used by compatible hosts (Moonshot, MiniMax).
+#[cfg(any(feature = "minimax", feature = "moonshot"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VersionHeader {
     Send,
     Omit,
 }
 
+#[cfg(any(feature = "minimax", feature = "moonshot"))]
 pub(crate) fn api_plain(version_header: VersionHeader) -> Api {
     Api::language(
         "messages",
@@ -521,10 +582,12 @@ pub(crate) fn api_plain(version_header: VersionHeader) -> Api {
     })
 }
 
+#[cfg(any(feature = "minimax", feature = "moonshot"))]
 struct PlainAnthropicMessagesProtocol {
     version_header: VersionHeader,
 }
 
+#[cfg(any(feature = "minimax", feature = "moonshot"))]
 impl LanguageProtocol for PlainAnthropicMessagesProtocol {
     fn id(&self) -> &'static str {
         ADAPTER
@@ -534,15 +597,23 @@ impl LanguageProtocol for PlainAnthropicMessagesProtocol {
         PATH
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
-    }
-
     fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
         match self.version_header {
             VersionHeader::Send => &[("anthropic-version", ANTHROPIC_VERSION)],
             VersionHeader::Omit => &[],
         }
+    }
+
+    fn supports_effort_updates(&self, request: &Request) -> bool {
+        AnthropicMessagesProtocol.supports_effort_updates(request)
+    }
+
+    fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
+        AnthropicMessagesProtocol.tool_update_kinds()
+    }
+
+    fn tool_update_placeable(&self, request: &Request, index: usize) -> bool {
+        AnthropicMessagesProtocol.tool_update_placeable(request, index)
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
@@ -554,10 +625,12 @@ impl LanguageProtocol for PlainAnthropicMessagesProtocol {
     }
 }
 
+#[cfg(any(feature = "alibaba", feature = "meta", feature = "zai-coding-plan"))]
 pub(crate) fn encode_request(request: &Request) -> Result<Map<String, Value>> {
     encode_anthropic_request(request)
 }
 
+#[cfg(any(feature = "alibaba", feature = "meta", feature = "zai-coding-plan"))]
 pub(crate) fn decode_stream(request: &Request, response: ExecutedResponse) -> EventStream {
     decode_anthropic_stream(request, response, None)
 }
@@ -577,10 +650,6 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         } else {
             Cow::Borrowed(PATH)
         }
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
     }
 
     fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
@@ -751,8 +820,13 @@ fn required_beta_headers(body: &Map<String, Value>) -> Vec<&'static str> {
             .get("type")
             .and_then(Value::as_str)
             .is_some_and(|t| matches!(t, "disabled" | "between_tools"));
-        if !is_off && thinking.get("block_binding").is_some_and(|v| !v.is_null()) {
-            betas.push(THINKING_BINDING_BETA);
+        if !is_off {
+            if thinking.get("block_binding").is_some_and(|v| !v.is_null()) {
+                betas.push(THINKING_BINDING_BETA);
+            }
+            if thinking.get("display").and_then(Value::as_str) == Some("titles") {
+                betas.push(THINKING_TITLES_BETA);
+            }
         }
     }
 
@@ -893,7 +967,7 @@ fn decode_thinking(val: &Value) -> Result<AnthropicThinking> {
             let display = decode_opt_string(obj.get("display"), "thinking.display")?;
             let block_binding = decode_block_binding(obj.get("block_binding"))?;
             Ok(AnthropicThinking::Enabled {
-                budget_tokens: budget,
+                budget_tokens: Some(budget),
                 display,
                 block_binding,
             })
@@ -1121,8 +1195,8 @@ impl Breakpoints {
         self.remaining -= 1;
         let mut obj = Map::new();
         obj.insert("type".into(), Value::String("ephemeral".into()));
-        if let Some(ttl) = &hint.ttl {
-            obj.insert("ttl".into(), Value::String(ttl.clone()));
+        if let Some(ttl) = hint.ttl_wire() {
+            obj.insert("ttl".into(), Value::String(ttl));
         }
         Some(Value::Object(obj))
     }
@@ -1190,11 +1264,8 @@ fn encode_anthropic_request(request: &Request) -> Result<Map<String, Value>> {
             display,
             block_binding,
         } => AnthropicThinking::Enabled {
-            budget_tokens: fit_thinking_budget(
-                budget_tokens,
-                Some(max_tokens),
-                MIN_THINKING_BUDGET,
-            ),
+            budget_tokens: budget_tokens
+                .map(|b| fit_thinking_budget(b, Some(max_tokens), MIN_THINKING_BUDGET)),
             display,
             block_binding,
         },
@@ -1354,10 +1425,7 @@ fn lower_tool(breakpoints: &mut Breakpoints, tool: &ToolDefinition) -> Value {
         "description".into(),
         Value::String(tool.description.clone()),
     );
-    obj.insert(
-        "input_schema".into(),
-        Value::Object(tool.input_schema.clone()),
-    );
+    obj.insert("input_schema".into(), tool.input_schema.clone());
     if let Some(cc) = breakpoints.take(tool.cache.as_ref()) {
         obj.insert("cache_control".into(), cc);
     }
@@ -1412,13 +1480,26 @@ fn scrub_tool_call_id(id: &str) -> String {
         .collect()
 }
 
-fn lower_tool_call(part: &ToolCallPart, server: bool) -> Value {
-    json!({
-        "type": if server { "server_tool_use" } else { "tool_use" },
-        "id": scrub_tool_call_id(&part.id),
-        "name": part.name,
-        "input": part.input,
-    })
+fn lower_tool_call(part: &ToolCallPart, server: bool, cache_control: Option<Value>) -> Value {
+    let mut obj = Map::new();
+    obj.insert(
+        "type".into(),
+        Value::String(
+            if server {
+                "server_tool_use"
+            } else {
+                "tool_use"
+            }
+            .into(),
+        ),
+    );
+    obj.insert("id".into(), Value::String(scrub_tool_call_id(&part.id)));
+    obj.insert("name".into(), Value::String(part.name.clone()));
+    obj.insert("input".into(), part.input.clone());
+    if !server && let Some(cc) = cache_control {
+        obj.insert("cache_control".into(), cc);
+    }
+    Value::Object(obj)
 }
 
 fn server_tool_result_type(name: &str) -> Option<&'static str> {
@@ -1453,9 +1534,10 @@ fn lower_server_tool_result(part: &ToolResultPart, metadata_key: &str) -> Result
         .and_then(|m| m.get("result"))
         .cloned()
         .unwrap_or_else(|| match &part.result {
-            ToolResultValue::Json { value }
-            | ToolResultValue::Text { value }
-            | ToolResultValue::Error { value } => value.clone(),
+            ToolResultValue::Json { value } => value.clone(),
+            ToolResultValue::Text { value } | ToolResultValue::Error { value } => {
+                Value::String(value.clone())
+            }
             ToolResultValue::Content { value } => {
                 serde_json::to_value(value).unwrap_or(Value::Null)
             }
@@ -1469,14 +1551,7 @@ fn lower_server_tool_result(part: &ToolResultPart, metadata_key: &str) -> Result
 
 fn tool_result_text(part: &ToolResultPart) -> String {
     match &part.result {
-        ToolResultValue::Text { value } => match value {
-            Value::String(s) => s.clone(),
-            other => serde_json::to_string(other).unwrap_or_default(),
-        },
-        ToolResultValue::Error { value } => match value {
-            Value::String(s) => s.clone(),
-            other => serde_json::to_string(other).unwrap_or_default(),
-        },
+        ToolResultValue::Text { value } | ToolResultValue::Error { value } => value.clone(),
         ToolResultValue::Json { value } => {
             serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned())
         }
@@ -1518,10 +1593,10 @@ fn tool_file_to_media(uri: Option<&str>, data: Option<&str>, mime: &str) -> Resu
             parsed.media_type = mime.to_owned();
             return Ok(parsed);
         }
-        return Ok(MediaAsset::url(u, mime));
+        return Ok(MediaAsset::from_url(u).media_type(mime));
     }
     if let Some(b64) = data {
-        return Ok(MediaAsset::base64(b64, mime));
+        return Ok(MediaAsset::from_base64(b64, mime));
     }
     Err(AiError::invalid_request(
         "Tool result file item must specify either `uri` or `data`",
@@ -1989,11 +2064,7 @@ fn lower_messages(
                 for part in &assistant.content {
                     match part {
                         AssistantContentPart::Compaction(c) => {
-                            let text_opt = c
-                                .text
-                                .as_ref()
-                                .cloned()
-                                .or_else(|| c.summary.clone().map(Some));
+                            let text_opt = c.summary_text().map(|opt| opt.map(str::to_owned));
                             let Some(compaction_text) = text_opt.filter(|_| {
                                 c.provider.as_deref() == Some(request.model.provider())
                             }) else {
@@ -2070,11 +2141,16 @@ fn lower_messages(
                             }
                         }
                         AssistantContentPart::ToolCall(call) => {
-                            if call.provider_executed != Some(true) {
+                            let server = call.provider_executed == Some(true);
+                            if !server {
                                 pending_local_tools.insert(call.id.as_str());
                             }
-                            content
-                                .push(lower_tool_call(call, call.provider_executed == Some(true)));
+                            let cc = if server {
+                                None
+                            } else {
+                                breakpoints.take(call.cache.as_ref())
+                            };
+                            content.push(lower_tool_call(call, server, cc));
                         }
                         AssistantContentPart::ToolResult(res)
                             if res.provider_executed == Some(true) =>
@@ -2268,6 +2344,8 @@ struct WireAnthropicEvent<'a> {
     event_type: Option<Cow<'a, str>>,
     #[serde(default)]
     index: Option<usize>,
+    #[serde(default)]
+    incomplete: Option<bool>,
     #[serde(borrow, default)]
     content_block: Option<WireContentBlock<'a>>,
     #[serde(borrow, default)]
@@ -2415,6 +2493,11 @@ struct PendingFinish {
     native: Option<NativeMetadata>,
 }
 
+enum FinishedTool {
+    Call(ToolCallEvent),
+    Error(ToolInputErrorEvent),
+}
+
 struct ParserState {
     provider: crate::schema::ids::ProviderId,
     metadata_key: String,
@@ -2422,6 +2505,10 @@ struct ParserState {
     blocks: BTreeMap<usize, OpenBlock>,
     usage: Option<Usage>,
     pending_finish: Option<PendingFinish>,
+    // Hold the last completed tool-call until the next non-fallback block starts
+    // or a safe terminal stop_reason arrives, so refused/truncated replies never
+    // dispatch a cut-off tool call that happened to close as valid JSON.
+    pending_tool_call: Option<ToolCallEvent>,
     saw_message_stop: bool,
 }
 
@@ -2438,19 +2525,26 @@ impl ParserState {
             blocks: BTreeMap::new(),
             usage: None,
             pending_finish: None,
+            pending_tool_call: None,
             saw_message_stop: false,
         }
     }
 
+    fn take_pending_tool_call(&mut self) -> Option<StreamEvent> {
+        self.pending_tool_call.take().map(StreamEvent::ToolCall)
+    }
+
     fn invalid_event(&self, message: impl Into<String>, body: Option<String>) -> AiError {
         let code = crate::classify::reported_code(body.as_deref(), Some(&self.http_ctx));
-        AiError::new(AiErrorReason::InvalidOutput {
-            message: message.into(),
-            body,
-            http: Some(self.http_ctx.clone()),
-            code,
-            route: Some(ADAPTER.into()),
-        })
+        AiError::new(
+            AiErrorReason::InvalidOutput {
+                route: Some(ADAPTER.into()),
+            },
+            message.into(),
+        )
+        .with_body(body)
+        .with_http(Some(self.http_ctx.clone()))
+        .with_code(code)
     }
 
     fn invalid_event_raw(&self, raw: &str) -> AiError {
@@ -2525,7 +2619,9 @@ impl ParserState {
                 };
                 self.on_wire_block_delta(wire.index, delta)
             }
-            "content_block_stop" => self.on_content_block_stop(wire.index),
+            "content_block_stop" => {
+                self.on_content_block_stop(wire.index, wire.incomplete.unwrap_or(false))
+            }
             "message_delta" => {
                 let Some(delta) = wire.delta else {
                     return Err(self.invalid_event_raw(raw_str));
@@ -2546,8 +2642,8 @@ impl ParserState {
                             d.explanation.as_deref().filter(|s| !s.is_empty()),
                         )
                     }),
-                );
-                Ok(Vec::new())
+                    raw_str,
+                )
             }
             "message_stop" => {
                 self.saw_message_stop = true;
@@ -2575,6 +2671,10 @@ impl ParserState {
         raw_str: &str,
     ) -> Result<Vec<StreamEvent>> {
         let block_type = block.block_type.as_ref();
+        if block_type == "fallback" {
+            self.pending_tool_call = None;
+            return Ok(Vec::new());
+        }
         if block_type == "compaction" {
             let idx = index.ok_or_else(|| self.invalid_event_raw(raw_str))?;
             let content = match block.content {
@@ -2583,7 +2683,7 @@ impl ParserState {
                 _ => return Err(self.invalid_event_raw(raw_str)),
             };
             self.blocks.insert(idx, OpenBlock::Compaction { content });
-            return Ok(Vec::new());
+            return Ok(self.take_pending_tool_call().into_iter().collect());
         }
 
         let mut events = Vec::new();
@@ -2603,6 +2703,9 @@ impl ParserState {
                         )
                     })?
                     .to_owned();
+                if let Some(ev) = self.take_pending_tool_call() {
+                    events.push(ev);
+                }
                 let name = block.name.map(Cow::into_owned).unwrap_or_default();
                 let initial_input = match block.input {
                     Some(Value::Object(map)) if map.is_empty() => String::new(),
@@ -2628,6 +2731,9 @@ impl ParserState {
                 }));
             }
             "text" => {
+                if let Some(ev) = self.take_pending_tool_call() {
+                    events.push(ev);
+                }
                 if let Some(text) = block.text {
                     let idx = index.unwrap_or(0);
                     let id = match self.blocks.get(&idx) {
@@ -2652,6 +2758,9 @@ impl ParserState {
                 }
             }
             "thinking" => {
+                if let Some(ev) = self.take_pending_tool_call() {
+                    events.push(ev);
+                }
                 if let Some(thinking) = block.thinking {
                     let idx = index.unwrap_or(0);
                     let sig = block.signature.as_deref();
@@ -2700,6 +2809,9 @@ impl ParserState {
                 }
             }
             "redacted_thinking" => {
+                if let Some(ev) = self.take_pending_tool_call() {
+                    events.push(ev);
+                }
                 if let Some(data) = block.data {
                     let idx = index.unwrap_or(0);
                     let mut m = Map::new();
@@ -2722,6 +2834,9 @@ impl ParserState {
                 }
             }
             other => {
+                if let Some(ev) = self.take_pending_tool_call() {
+                    events.push(ev);
+                }
                 if let Some(tool_name) = server_tool_result_name(other) {
                     let content = block.content.unwrap_or(Value::Null);
                     let is_error = content
@@ -2733,7 +2848,7 @@ impl ParserState {
                     meta_inner.insert("blockType".into(), Value::String(other.to_owned()));
                     meta_inner.insert("result".into(), content.clone());
                     let result = if is_error {
-                        ToolResultValue::Error { value: content }
+                        ToolResultValue::error_from_value(content)
                     } else {
                         ToolResultValue::Json { value: content }
                     };
@@ -2860,10 +2975,14 @@ impl ParserState {
             return Ok(Vec::new());
         }
 
-        // Validate `index` if present.
+        // Validate `index` and `incomplete` if present.
         let index: Option<usize> = match obj.get("index") {
             None => None,
             Some(v) => Some(v.as_u64().ok_or_else(|| self.invalid_event_raw(raw_str))? as usize),
+        };
+        let incomplete = match obj.get("incomplete") {
+            None | Some(Value::Null) => false,
+            Some(v) => v.as_bool().ok_or_else(|| self.invalid_event_raw(raw_str))?,
         };
 
         // Validate unrelated payload shapes strictly (matches TS TypedAnthropicEvent).
@@ -2902,6 +3021,10 @@ impl ParserState {
                 let Some(block_type) = block.get("type").and_then(Value::as_str) else {
                     return Err(self.invalid_event_raw(raw_str));
                 };
+                if block_type == "fallback" {
+                    self.pending_tool_call = None;
+                    return Ok(Vec::new());
+                }
                 if block_type == "compaction" {
                     let idx = index.ok_or_else(|| self.invalid_event_raw(raw_str))?;
                     let content = match block.get("content") {
@@ -2910,14 +3033,14 @@ impl ParserState {
                         _ => return Err(self.invalid_event_raw(raw_str)),
                     };
                     self.blocks.insert(idx, OpenBlock::Compaction { content });
-                    return Ok(Vec::new());
+                    return Ok(self.take_pending_tool_call().into_iter().collect());
                 }
                 let recognized = matches!(
                     block_type,
                     "text" | "thinking" | "redacted_thinking" | "tool_use" | "server_tool_use"
                 ) || server_tool_result_name(block_type).is_some();
                 if !recognized {
-                    return Ok(Vec::new());
+                    return Ok(self.take_pending_tool_call().into_iter().collect());
                 }
                 if !is_valid_stream_block(cb_val) {
                     return Err(self.invalid_event_raw(raw_str));
@@ -2995,13 +3118,12 @@ impl ParserState {
                 };
                 self.on_wire_block_delta(index, wire_delta)
             }
-            "content_block_stop" => self.on_content_block_stop(index),
+            "content_block_stop" => self.on_content_block_stop(index, incomplete),
             "message_delta" => {
                 let Some(delta) = obj.get("delta").and_then(Value::as_object) else {
                     return Err(self.invalid_event_raw(raw_str));
                 };
-                self.on_message_delta(obj, delta, raw);
-                Ok(Vec::new())
+                self.on_message_delta(obj, delta, raw, raw_str)
             }
             "message_stop" => {
                 self.saw_message_stop = true;
@@ -3012,25 +3134,55 @@ impl ParserState {
         }
     }
 
-    fn on_content_block_stop(&mut self, index: Option<usize>) -> Result<Vec<StreamEvent>> {
+    fn on_content_block_stop(
+        &mut self,
+        index: Option<usize>,
+        incomplete: bool,
+    ) -> Result<Vec<StreamEvent>> {
         let Some(idx) = index else {
             return Ok(Vec::new());
         };
         let Some(block) = self.blocks.remove(&idx) else {
             return Ok(Vec::new());
         };
-        match block {
-            OpenBlock::Compaction { content } => {
-                Ok(vec![StreamEvent::Compaction(CompactionPart {
-                    provider: Some(self.provider.clone()),
-                    id: None,
-                    text: Some(content.clone()),
-                    summary: content,
-                    encrypted: None,
+        if incomplete {
+            return match block {
+                OpenBlock::Compaction { .. } | OpenBlock::Tool(_) => Ok(Vec::new()),
+                OpenBlock::Text { id } => Ok(vec![StreamEvent::TextEnd(TextEndEvent {
+                    id,
+                    text: None,
                     native: None,
-                })])
+                })]),
+                OpenBlock::Reasoning { id, .. } => {
+                    Ok(vec![StreamEvent::ReasoningEnd(ReasoningEndEvent {
+                        id,
+                        text: None,
+                        native: None,
+                    })])
+                }
+            };
+        }
+        match block {
+            OpenBlock::Compaction { content } => Ok(vec![StreamEvent::Compaction(
+                CompactionPart::summary(self.provider.clone(), None, content),
+            )]),
+            OpenBlock::Tool(tool) => {
+                let (end, outcome) = self.finish_tool(tool)?;
+                match outcome {
+                    FinishedTool::Call(call) => {
+                        let mut events = Vec::with_capacity(2);
+                        if let Some(prior) = self.pending_tool_call.replace(call) {
+                            events.push(StreamEvent::ToolCall(prior));
+                        }
+                        events.push(StreamEvent::ToolInputEnd(end));
+                        Ok(events)
+                    }
+                    FinishedTool::Error(err_ev) => Ok(vec![
+                        StreamEvent::ToolInputEnd(end),
+                        StreamEvent::ToolInputError(err_ev),
+                    ]),
+                }
             }
-            OpenBlock::Tool(tool) => self.finish_tool(tool),
             OpenBlock::Text { id } => Ok(vec![StreamEvent::TextEnd(TextEndEvent {
                 id,
                 text: None,
@@ -3051,20 +3203,20 @@ impl ParserState {
         }
     }
 
-    fn finish_tool(&self, tool: PendingTool) -> Result<Vec<StreamEvent>> {
-        let end = StreamEvent::ToolInputEnd(ToolInputEndEvent {
+    fn finish_tool(&self, tool: PendingTool) -> Result<(ToolInputEndEvent, FinishedTool)> {
+        let end = ToolInputEndEvent {
             id: tool.id.clone(),
             name: tool.name.clone(),
             namespace: None,
             native: None,
-        });
+        };
         let raw_text = if tool.input.is_empty() {
             "{}"
         } else {
             tool.input.as_str()
         };
-        let call_ev = match serde_json::from_str::<Value>(raw_text) {
-            Ok(input) => StreamEvent::ToolCall(ToolCallEvent {
+        let outcome = match serde_json::from_str::<Value>(raw_text) {
+            Ok(input) => FinishedTool::Call(ToolCallEvent {
                 id: tool.id,
                 name: tool.name,
                 namespace: None,
@@ -3078,14 +3230,14 @@ impl ParserState {
                     Some(tool.input),
                 ));
             }
-            Err(_) => StreamEvent::ToolInputError(ToolInputErrorEvent {
+            Err(_) => FinishedTool::Error(ToolInputErrorEvent {
                 id: tool.id,
                 name: tool.name,
                 namespace: None,
                 raw: tool.input,
             }),
         };
-        Ok(vec![end, call_ev])
+        Ok((end, outcome))
     }
 
     fn apply_message_delta_stop(
@@ -3093,10 +3245,24 @@ impl ParserState {
         stop_reason: Option<&str>,
         stop_sequence: Option<&str>,
         stop_details: Option<(Option<&str>, Option<&str>)>,
-    ) {
+        raw_str: &str,
+    ) -> Result<Vec<StreamEvent>> {
         let Some(stop_reason) = stop_reason else {
-            return;
+            return Ok(Vec::new());
         };
+        if stop_reason == "schema_enforcement_failed" {
+            self.pending_tool_call = None;
+            return Err(AiError::new(
+                AiErrorReason::Provider {
+                    problem: ProviderProblem::IncompleteStream,
+                    retry_after: None,
+                },
+                "Anthropic Messages stopped with schema_enforcement_failed",
+            )
+            .with_body(Some(raw_str.to_owned()))
+            .with_http(Some(self.http_ctx.clone()))
+            .with_code(Some("schema_enforcement_failed".to_owned())));
+        }
         let native = match stop_sequence {
             Some(seq) => {
                 let mut m = Map::new();
@@ -3118,7 +3284,14 @@ impl ParserState {
         if let Some(d) = detail {
             finish = finish.with_detail(d);
         }
+        let events = if allows_anthropic_tool_release(&finish) {
+            self.take_pending_tool_call().into_iter().collect()
+        } else {
+            self.pending_tool_call = None;
+            Vec::new()
+        };
         self.pending_finish = Some(PendingFinish { finish, native });
+        Ok(events)
     }
 
     fn on_message_delta(
@@ -3126,7 +3299,8 @@ impl ParserState {
         obj: &Map<String, Value>,
         delta: &Map<String, Value>,
         raw: &Value,
-    ) {
+        raw_str: &str,
+    ) -> Result<Vec<StreamEvent>> {
         if let Some(usage_val) = obj.get("usage")
             && let Some(mapped) = map_usage(usage_val, &self.metadata_key, Some(raw))
         {
@@ -3149,7 +3323,8 @@ impl ParserState {
             delta.get("stop_reason").and_then(Value::as_str),
             delta.get("stop_sequence").and_then(Value::as_str),
             stop_details,
-        );
+            raw_str,
+        )
     }
 
     fn on_message_stop(&mut self) -> Result<Vec<StreamEvent>> {
@@ -3163,14 +3338,23 @@ impl ParserState {
             );
         }
 
+        let (finish, native) = match self.pending_finish.take() {
+            Some(pf) => (pf.finish, pf.native),
+            None => (FinishDetails::new(FinishReason::Unknown), None),
+        };
+        let released_pending = if allows_anthropic_tool_release(&finish) {
+            self.take_pending_tool_call()
+        } else {
+            self.pending_tool_call = None;
+            None
+        };
+
         let remaining = std::mem::take(&mut self.blocks);
-        let mut tool_events = Vec::new();
         let mut reasoning_ends = Vec::new();
         let mut text_ends = Vec::new();
 
         for (_, block) in remaining {
             match block {
-                OpenBlock::Tool(tool) => tool_events.extend(self.finish_tool(tool)?),
                 OpenBlock::Reasoning { id, signature } => {
                     let native = signature.map(|sig| {
                         let mut m = Map::new();
@@ -3190,20 +3374,18 @@ impl ParserState {
                         native: None,
                     }));
                 }
-                OpenBlock::Compaction { .. } => {}
+                OpenBlock::Tool(_) | OpenBlock::Compaction { .. } => {}
             }
         }
 
-        let mut events =
-            Vec::with_capacity(tool_events.len() + reasoning_ends.len() + text_ends.len() + 1);
-        events.extend(tool_events);
+        let mut events = Vec::with_capacity(
+            usize::from(released_pending.is_some()) + reasoning_ends.len() + text_ends.len() + 1,
+        );
+        if let Some(ev) = released_pending {
+            events.push(ev);
+        }
         events.extend(reasoning_ends);
         events.extend(text_ends);
-
-        let (finish, native) = match self.pending_finish.take() {
-            Some(pf) => (pf.finish, pf.native),
-            None => (FinishDetails::new(FinishReason::Unknown), None),
-        };
         events.push(StreamEvent::Finish(FinishEvent {
             finish,
             usage: self.usage.take(),
@@ -3225,7 +3407,7 @@ impl ParserState {
             (Some(t), None) => t.to_owned(),
             (None, None) => "Anthropic Messages stream error".to_owned(),
         };
-        AiError::new(classify_provider_failure(ProviderFailureInput {
+        classify_provider_failure(ProviderFailureInput {
             message,
             status: None,
             raw_body: Some(raw_str.to_owned()),
@@ -3233,7 +3415,7 @@ impl ParserState {
             http: None,
             retry_after_ms: None,
             rate_limit: None,
-        }))
+        })
     }
 
     fn on_error(&self, obj: &Map<String, Value>, raw_str: &str) -> AiError {
@@ -3318,8 +3500,13 @@ fn map_finish_reason(reason: &str) -> FinishReason {
         "max_tokens" | "model_context_window_exceeded" => FinishReason::Length,
         "tool_use" => FinishReason::ToolCalls,
         "refusal" => FinishReason::ContentFilter,
+        "schema_enforcement_failed" => FinishReason::Error,
         _ => FinishReason::Unknown,
     }
+}
+
+fn allows_anthropic_tool_release(finish: &FinishDetails) -> bool {
+    can_finalize_tools(finish.reason) && finish.raw.as_deref() != Some("pause_turn")
 }
 
 fn sum_opt_slice(values: impl IntoIterator<Item = Option<u64>>) -> Option<u64> {

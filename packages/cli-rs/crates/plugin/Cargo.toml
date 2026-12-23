@@ -11,7 +11,7 @@ workspace = true
 
 [dependencies]
 opentui.workspace = true
-opencode-ui.workspace = true
+opencode-tui-ui.workspace = true
 log.workspace = true
 opencode-plugin-abi.workspace = true
 opencode-util.workspace = true

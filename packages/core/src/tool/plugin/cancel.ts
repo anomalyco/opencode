@@ -58,11 +58,23 @@ export const Plugin = {
       if (Automation.isRunSession(child.id) || CodeModeAgents.sessionMarker(child.id, child.metadata) !== undefined)
         return "missing" as const
       const active = yield* sessions.active
+      const join = flags.current().subagent_join.enabled
       const lookup = {
         get: (id: Session.ID) => sessions.get(id).pipe(Effect.option, Effect.map(Option.getOrUndefined)),
       }
       const busy =
-        active.has(child.id) || (yield* SessionBackground.outstanding(jobs, lookup, child.id, active)).length > 0
+        active.has(child.id) ||
+        (join && (yield* jobs.get(child.id))?.status === "running") ||
+        (join &&
+          (yield* SessionBackground.pendingInboxTree(child.id, {
+            inbox: (id) => sessions.inbox(id).pipe(Effect.orElseSucceed(() => [])),
+            children: (id) =>
+              sessions
+                .list({ parentID: id, limit: 1000 })
+                .pipe(Effect.orElseSucceed(() => ({ data: [] })))
+                .pipe(Effect.map((result) => result.data.map((item) => item.id))),
+          })).length > 0) ||
+        (yield* SessionBackground.outstanding(jobs, lookup, child.id, active)).length > 0
       // A report already admitted waits in the caller's inbox while this call runs, and is delivered after it.
       const reported = sessions.inbox(callerID).pipe(
         Effect.orElseSucceed(() => []),

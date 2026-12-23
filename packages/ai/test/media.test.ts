@@ -6,6 +6,7 @@ import { HttpClientRequest } from "effect/http"
 import { ai, AIError, Media, Message, ToolCallPart, MediaPart } from "../src/effect.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { compileRequest } from "../src/route/client.js"
+import { RequestExecutor } from "../src/route/executor.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, scriptedResponses } from "./lib/http.js"
 
@@ -264,6 +265,44 @@ describe("Media", () => {
       expect(restored.source).toEqual(source)
       expect(restored.expiresAt).toBe(42)
       expect(restored.headers).toBeUndefined()
+    }),
+  )
+
+  it.live("keeps url download headers off cross-origin redirects", () =>
+    Effect.gen(function* () {
+      const seen: Array<{ server: string; path: string; key: string | null }> = []
+      const serve = (name: string, respond: (path: string) => Response) =>
+        Effect.acquireRelease(
+          Effect.sync(() =>
+            Bun.serve({
+              hostname: "127.0.0.1",
+              port: 0,
+              fetch: (request) => {
+                const path = new URL(request.url).pathname
+                seen.push({ server: name, path, key: request.headers.get("x-goog-api-key") })
+                return respond(path)
+              },
+            }),
+          ),
+          (server) => Effect.promise(() => server.stop(true)),
+        )
+      const cdn = yield* serve("cdn", () => new Response(PNG, { headers: { "content-type": "image/png" } }))
+      const issuer = yield* serve(
+        "issuer",
+        (path) =>
+          new Response(null, {
+            status: path === "/file" ? 302 : 307,
+            headers: { location: path === "/file" ? "/moved" : `${cdn.url.origin}/video.mp4` },
+          }),
+      )
+      const asset = Media.url(new URL("/file", issuer.url).href, { headers: { "x-goog-api-key": "media-secret" } })
+
+      expect(yield* ai.bytes(asset).pipe(Effect.provide(RequestExecutor.fetchHttp))).toEqual(PNG)
+      expect(seen).toEqual([
+        { server: "issuer", path: "/file", key: "media-secret" },
+        { server: "issuer", path: "/moved", key: "media-secret" },
+        { server: "cdn", path: "/video.mp4", key: null },
+      ])
     }),
   )
 
