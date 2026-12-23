@@ -213,17 +213,21 @@ export function create<State, Editor>(options: Options<State, Editor>): Interfac
   let dirty = false
   let closed = false
   let version = 0
-  let staged: { readonly batch: Batch; readonly value: State; readonly revision: number } | undefined
+  let staged:
+    | { readonly batch: Batch; readonly snapshot: { readonly value: State; readonly revision: number } | undefined }
+    | undefined
 
-  const hidden = () => (staged?.batch.active && currentBatch() !== staged.batch ? staged : undefined)
+  const hidden = () => (staged?.batch.active && currentBatch() !== staged.batch ? staged.snapshot : undefined)
 
   const invalidate = () => {
     if (!closed && !staged) {
       const batch = currentBatch()
       if (batch?.active && batch.staged) {
-        // Capture without calling get() so invalidation never triggers eager rebuilds or reads
-        // updated external inputs (such as Model.snapshot() after replacing its provider input).
-        const entry = { batch, value: state, revision: version }
+        // Capture only a clean snapshot without calling get() so invalidation never triggers eager
+        // rebuilds (such as Model.snapshot() after replacing its provider input) or pairs a stale
+        // value with a newer version. Keep the staged sentinel when already dirty so a later
+        // in-batch read and invalidation cannot snapshot half-torn-down state either.
+        const entry = { batch, snapshot: dirty ? undefined : { value: state, revision: version } }
         staged = entry
         batch.staged.add(() => {
           if (staged === entry) staged = undefined
@@ -280,7 +284,7 @@ export function create<State, Editor>(options: Options<State, Editor>): Interfac
         if (batch.shutdown) {
           closed = true
           if (staged) {
-            state = staged.value
+            if (staged.snapshot) state = staged.snapshot.value
             staged = undefined
           }
           return
