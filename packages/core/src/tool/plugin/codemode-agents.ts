@@ -455,7 +455,9 @@ export const Plugin = {
       const output = input.output
       const retries = input.retries ?? 0
       const task = frame(input.prompt, output !== undefined)
-      const isTaskPrompt = (text: string) => text === task
+      const taskVariants = [task, frame(input.prompt, output !== undefined, true)]
+      // A pre-graduation durable call may resume with the legacy task prompt in its history.
+      const isTaskPrompt = (text: string) => taskVariants.some((variant) => variant === text)
 
       // Resuming joins the child's active run. When something else interrupts the child (e.g.
       // opencode.session.interrupt), that run ends interrupted, and re-raising it here would interrupt the whole Code
@@ -851,10 +853,15 @@ const title = (prompt: string) => {
 const followUpStructured = (message: string) =>
   `${message}\n\nWhen you are done, call the \`${OUTPUT_TOOL}\` tool once with your result. Its input schema is the shape the script needs; your turn ends as soon as it is accepted. Do not put the result in a text reply.`
 
-const frame = (prompt: string, structured: boolean) =>
+const frame = (prompt: string, structured: boolean, legacy = false) =>
   [
     "You are a subagent started by a Code Mode script. The script reads your response as data as soon as you stop; no person reads it.",
     "- Do the task below, and only that task.",
+    ...(legacy
+      ? [
+          "- If a background script or shell command is running and your answer depends on it, wait for it before finishing instead of ending your turn early. Anything still running when the worker closes is stopped.",
+        ]
+      : []),
     structured
       ? `- When you are done, call the \`${OUTPUT_TOOL}\` tool once with your result. Its input schema is the shape the script needs; your turn ends as soon as it is accepted. Do not put the result in a text reply.`
       : "- End with the result itself as your final message: no greetings, confirmations or summary of what you did. If asked for JSON, reply with only the JSON, with no code fence.",
