@@ -586,6 +586,7 @@ fn apply_table_look(md: MarkdownStyle, p: &Pal, k: &rune_kit::Kit) -> MarkdownSt
     let body_font = TextStyle { weight: 440.0, tracking: -0.04, ..k.ty.ui_compact }.lh(18.0);
     let hug = crate::readability::table_hug();
     let fade = crate::readability::table_fade().points();
+    let hang = crate::readability::table_hang();
     let shrink = match crate::readability::table_columns() {
         TableColumns::Proportional => rune_kit::TableShrink::Proportional,
         TableColumns::WidestFirst => rune_kit::TableShrink::WidestFirst,
@@ -593,7 +594,7 @@ fn apply_table_look(md: MarkdownStyle, p: &Pal, k: &rune_kit::Kit) -> MarkdownSt
     let shared = |md: MarkdownStyle, header_pad_y: f32| {
         md.table_rules(p.border_muted).table_header_text(p.muted).table_header_pad(12.0, header_pad_y)
             .table_cell_padding(12.0, 9.0).table_font(body_font).table_tabular_figures(true)
-            .table_shrink(shrink).table_margin(16.0, 16.0).table_fade(fade)
+            .table_shrink(shrink).table_margin(16.0, 16.0).table_fade(fade).table_hang_text(hang)
     };
     let editorial = |md: MarkdownStyle, header_pad_y: f32| {
         shared(md, header_pad_y).table_header_weight(520.0).table_full_width(!hug).table_column_align(true).table_row_hover(None)

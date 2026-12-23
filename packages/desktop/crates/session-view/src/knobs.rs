@@ -218,14 +218,22 @@ pub const TABLE_FADE: Knob = Knob::choice("Edge fade", &["16 pt", "36 pt", "56 p
         "Wide 56 pt horizontal scroll fade",
     ]);
 
+/// What a table narrower than the reading column lines up with the prose: its border or its text.
+pub const TABLE_ALIGN: Knob = Knob::choice("Narrow table align", &["Border", "Text"], 0)
+    .about("What a narrow table lines up with the prose")
+    .hints(&[
+        "The table's border starts at the prose edge",
+        "The first column's text starts at the prose edge",
+    ]);
+
 pub const TABLES: Group = Group::new(
     "Tables",
     "timeline",
-    &[TABLE_SURFACE, TABLE_COLUMNS, TABLE_WIDTH, TABLE_HUG, TABLE_FADE],
+    &[TABLE_SURFACE, TABLE_COLUMNS, TABLE_WIDTH, TABLE_HUG, TABLE_FADE, TABLE_ALIGN],
 )
 .under("Timeline");
 
-/// Pushes the 5 `Tables` knobs into [`opencode_ui::readability`] for this frame's Markdown builds
+/// Pushes the 6 `Tables` knobs into [`opencode_ui::readability`] for this frame's Markdown builds
 /// and row memo stamps.
 pub fn sync_tables(k: &Knobs) {
     use opencode_ui::readability::{
@@ -252,7 +260,8 @@ pub fn sync_tables(k: &Knobs) {
         1 => TableFade::Pt36,
         _ => TableFade::Pt56,
     };
-    sync_table_knobs(look, width, hug, fade, columns);
+    let hang = k.get(&TABLE_ALIGN) > 0.5;
+    sync_table_knobs(look, width, hug, fade, columns, hang);
     opencode_ui::readability::set_user_markdown(k.get(&USER_MARKDOWN) > 0.5);
 }
 
