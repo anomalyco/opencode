@@ -7,37 +7,7 @@ use opencode_ui::palette::Pal;
 use crate::host::NarrowHost;
 use crate::machine::{MoreEvent, Presence, TabsEvent};
 
-/// Corvu's bottom drawer has two snap points (closed/open). A drag is owned by a specific
-/// handle, not whichever drawer happens to exist when the finger comes up.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) enum Pull {
-    #[default]
-    Rest,
-    Held { key: &'static str, dy: f32, start: rune::time::Instant },
-}
-
-impl Pull {
-    pub(crate) fn clear(&mut self, key: &str) {
-        if matches!(self, Self::Held { key: owner, .. } if *owner == key) {
-            *self = Self::Rest;
-        }
-    }
-
-    fn step(&mut self, key: &'static str, d: &Drag, height: f32, zoom: f32) -> bool {
-        let offset = (d.dy / zoom).clamp(0.0, height.max(0.0));
-        match (*self, d.phase) {
-            (_, Phase::Down) => *self = Self::Held { key, dy: 0.0, start: rune::time::Instant::now() },
-            (Self::Held { key: owner, start, .. }, Phase::Move) if owner == key => *self = Self::Held { key, dy: offset, start },
-            (Self::Held { key: owner, start, .. }, Phase::Up) if owner == key => {
-                *self = Self::Rest;
-                let pixels_per_ms = offset / (start.elapsed().as_secs_f32() * 1000.0).max(1.0);
-                return !d.cancelled() && offset * pixels_per_ms.max(1.0) > height * 0.5;
-            }
-            _ => {}
-        }
-        false
-    }
-}
+pub(crate) use opencode_ui::sheet::Pull;
 
 fn dismiss_tabs_dyn(host: &mut dyn NarrowHost, tx: &mut Tx) {
     crate::tabs_drawer(host, TabsEvent::Changed { open: false }, tx);
@@ -100,10 +70,7 @@ pub fn layer<H: NarrowHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
             Presence::Leaving { .. } => true,
         };
         let travel = cx.layout_size(key).map_or(win_h, |[_, h]| h);
-        let dy = match pull {
-            Pull::Held { key: owner, dy, .. } if owner == key => Some(dy),
-            _ => None,
-        };
+        let dy = pull.offset(key);
         let mut handle = opencode_ui::sheet::handle(p);
         if cx.touch_controls() {
             handle = handle.on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| {
