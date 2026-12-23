@@ -50,6 +50,14 @@ pub(crate) fn follow(s: &mut App, doc: Doc) -> bool {
     true
 }
 
+/// Another app put the tabs in `order` (uids).
+pub(crate) fn follow_tabs(s: &mut App, order: &[String]) {
+    arrange_tabs(s, order, true);
+    if super::on(s) {
+        lay_tabs(s);
+    }
+}
+
 /// Another app put the project groups in `order`.
 pub(crate) fn follow_group_order(s: &mut App, order: Vec<String>) -> bool {
     if state(s).group_order == order {

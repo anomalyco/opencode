@@ -422,6 +422,19 @@ pub(super) fn contains_open(id: &str) -> bool {
     OPEN.with(|o| o.borrow().iter().any(|w| w.id == id))
 }
 
+/// Whether `id` is the main window that opened first of those open. A browser tab always is.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn is_first(_id: &str) -> bool {
+    true
+}
+
+/// Whether `id` is the main window that opened first of those open.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn is_first(id: &str) -> bool {
+    OPEN.with(|o| o.borrow().iter().find(|w| w.life.saved()).is_some_and(|w| w.id == id))
+}
+
 /// All window ids currently in `OPEN` (including `Life::Kept`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn open_ids() -> Vec<String> {

@@ -65,6 +65,8 @@ pub struct Fact {
 pub const PIN: Fact = Fact { kind: "session", name: "pin" };
 /// The section a session is in, and its place there.
 pub const SECTION: Fact = Fact { kind: "session", name: "section" };
+/// An open session, which Manual lists: `order`.
+pub const OPEN: Fact = Fact { kind: "session", name: "open" };
 /// Projects someone put in order. The others follow by name.
 pub const PROJECT_ORDER: Fact = Fact { kind: "project", name: "order" };
 /// Projects out of the list until they are used again.

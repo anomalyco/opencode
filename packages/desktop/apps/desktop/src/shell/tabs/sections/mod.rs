@@ -31,7 +31,7 @@ pub use ops::{
 pub(crate) use ops::{land, torn_out};
 pub(crate) use ops::{shown_items, viewport_bounds_from_items_y};
 pub use shared::adopt;
-pub(crate) use shared::{follow, follow_group_order, update};
+pub(crate) use shared::{follow, follow_group_order, follow_tabs, update};
 
 use crate::App;
 use crate::tabs::Tab;

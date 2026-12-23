@@ -1,7 +1,7 @@
 //! Experimental › Sync sidebar: every app connected to a server shows the same sidebar. The server
 //! keeps it in one space (`opencode_sidebar` has the format and the rules), and this follows that
-//! space on every listed server. Pinned sessions (`pins`), sections (`sections`), hidden
-//! sessions (`hides`), projects (`projects`) and the List options (`layout`) sync so far.
+//! space on every listed server. Pinned sessions (`pins`), sections (`sections`), open sessions
+//! (`open`), hidden ones (`hides`), projects (`projects`) and the List options (`layout`) sync.
 //!
 //! The first time a server is followed, what this app has and the shared sidebar lacks is added to
 //! it. From then on the shared one decides. Edits show at once, wait here until the server has
@@ -12,6 +12,7 @@
 mod hides;
 mod layout;
 mod lists;
+mod open;
 mod pins;
 mod projects;
 mod sections;
@@ -52,6 +53,9 @@ struct Joined {
     copy: SpaceCopy,
     /// Edits the server doesn't have yet, oldest first.
     waiting: Vec<Change>,
+    /// Whether the first window's tabs went in, which may be after the rest: another window may
+    /// be the one to follow the server first.
+    tabs: bool,
 }
 
 impl Joined {
@@ -98,6 +102,8 @@ struct Shared {
     /// The version `pass_on` last looked at.
     passed: u64,
     hides: hides::Known,
+    /// The window whose tabs were last compared.
+    window: Option<String>,
 }
 
 enum Sync {
@@ -132,6 +138,7 @@ impl Feature<App> for SidebarSyncFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&SHOWN);
         builder.register_slot(&SHOWN_LAYOUT);
+        builder.register_slot(&open::KNOWN);
         builder.schedule(crate::tick::stage::REACT_SHELL, "sidebar-sync.poll", |s, _, tx| poll(s, tx));
     }
 }
@@ -141,8 +148,8 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if !s.live() || !crate::storage::is_ready() {
         return false;
     }
-    switch(s);
     let now = *s.now_ms;
+    switch(s, now);
     if on() {
         crate::session_menu::hydrate(s);
         hides::collect(now);
@@ -162,13 +169,15 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         hides::join(&server, now);
         layout::join(s);
     }
+    open::collect(s);
     with_shared(|shared| {
         shared.pass_on();
         shared.send();
     });
     let lists = follow(s);
+    let tabs = open::follow(s, tx);
     let hides = hides::follow(s, now);
-    follow_layout(s, tx) || lists || hides
+    follow_layout(s, tx) || lists || tabs || hides
 }
 
 /// Shows the shared settings' newest version in the window. Whether anything changed.
@@ -189,12 +198,12 @@ pub fn settings_changed(s: &App, before: &Value) {
 }
 
 /// Turns syncing on or off with the setting.
-fn switch(s: &mut App) {
+fn switch(s: &mut App, now: i64) {
     let on = s.settings.sync_sidebar();
     SYNC.with_borrow_mut(|sync| match (std::mem::replace(sync, Sync::Off), on) {
         (Sync::Off, false) => {}
         (Sync::On(shared), true) => *sync = Sync::On(shared),
-        (Sync::Off, true) => *sync = Sync::On(Box::new(Shared::load())),
+        (Sync::Off, true) => *sync = Sync::On(Box::new(Shared::load(now))),
         (Sync::On(shared), false) => {
             for link in shared.links {
                 link.space.close();
@@ -221,7 +230,10 @@ fn follow(s: &mut App) -> bool {
     s.hydrate_deferred_launch();
     let pins = pins::follow(s);
     let sections = sections::follow(s);
-    projects::follow(s) || sections || pins
+    let projects = projects::follow(s);
+    // These lay the tabs out again, which nobody did by hand.
+    open::settle(s);
+    projects || sections || pins
 }
 
 /// A server's projects were read, with the closed ones as this app last stored them: `follow`
@@ -233,14 +245,15 @@ pub fn projects_loaded(s: &mut App) {
 }
 
 impl Shared {
-    fn load() -> Shared {
+    fn load(now: i64) -> Shared {
         let mut servers = BTreeMap::new();
         let row = crate::storage::json(GLOBAL, ROW).unwrap_or_default();
         for (key, saved) in row.as_object().into_iter().flatten() {
             servers.insert(ServerKey::new(key), from_json(saved));
         }
-        // Versions start above what a window that never followed shows.
-        Shared { servers, links: Vec::new(), linked: None, version: 1, saved: 1, passed: 0, hides: hides::Known::default() }
+        // The time, so versions start above any a window showed before this was last turned off.
+        let version = now.unsigned_abs();
+        Shared { servers, links: Vec::new(), linked: None, version, saved: version, passed: 0, hides: hides::Known::default(), window: None }
     }
 
     fn save(&mut self) {
@@ -332,7 +345,7 @@ impl Shared {
     /// Follows `server` from now on.
     fn add(&mut self, server: &ServerKey) {
         let Some(copy) = self.links.iter().find(|l| l.key == *server).and_then(|l| l.space.copy()) else { return };
-        self.servers.insert(server.clone(), Joined { copy: copy.clone(), waiting: Vec::new() });
+        self.servers.insert(server.clone(), Joined { copy: copy.clone(), ..Joined::default() });
         self.version += 1;
     }
 
@@ -383,11 +396,11 @@ impl Shared {
 
 fn to_json(joined: &Joined) -> Value {
     let waiting: Vec<Value> = joined.waiting.iter().map(|c| json!({ "key": c.key, "fields": c.fields, "at": c.at })).collect();
-    json!({ "cursor": joined.copy.cursor, "entries": joined.copy.entries, "waiting": waiting })
+    json!({ "cursor": joined.copy.cursor, "entries": joined.copy.entries, "waiting": waiting, "tabs": joined.tabs })
 }
 
 fn from_json(v: &Value) -> Joined {
-    let mut joined = Joined::default();
+    let mut joined = Joined { tabs: v["tabs"].as_bool().unwrap_or_default(), ..Joined::default() };
     joined.copy.cursor = v["cursor"].as_str().unwrap_or_default().to_owned();
     for (key, value) in v["entries"].as_object().into_iter().flatten() {
         if let Some(value) = value.as_str() {

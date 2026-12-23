@@ -6,6 +6,15 @@ use opencode_kit::servers::ServerKey;
 use opencode_sidebar::{Change, Fact, Item};
 
 use super::Shared;
+use crate::tabs::pins::PinRef;
+
+pub(super) fn refs(list: &[Item]) -> Vec<PinRef> {
+    list.iter().map(|item| PinRef::new(ServerKey::new(&item.server), item.id.as_str())).collect()
+}
+
+pub(super) fn pairs(sessions: &[PinRef]) -> Vec<(&str, &str)> {
+    sessions.iter().map(|session| (session.server.as_str(), session.session_id.as_str())).collect()
+}
 
 impl Shared {
     /// Every server's items of a list, in the sidebar's order.
@@ -31,6 +40,15 @@ impl Shared {
         for (server, changes) in changes {
             self.edit(&ServerKey::new(&server), changes);
         }
+    }
+
+    /// Takes a session off `list`, if it's on it.
+    pub(super) fn take_back(&mut self, fact: Fact, list: &mut Vec<Item>, session: &PinRef, now: i64) {
+        let Some(at) = list.iter().position(|item| item.server == session.server.as_str() && item.id == session.session_id) else { return };
+        let Some(joined) = self.servers.get(&session.server) else { return };
+        let change = fact.take_back(&joined.shown(), &session.session_id, now);
+        self.edit(&session.server, vec![change]);
+        list.remove(at);
     }
 
     /// Whether `server`'s shared sidebar has `fact` about `id`, even that it was taken back.

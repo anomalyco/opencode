@@ -2,23 +2,15 @@
 //! menus read; this carries its edits to the shared one, and the shared one's changes to it.
 
 use opencode_kit::servers::ServerKey;
-use opencode_sidebar::{Item, PIN};
+use opencode_sidebar::PIN;
 
-use super::lists::merge;
+use super::lists::{merge, pairs, refs};
 use super::with_shared;
 use crate::App;
 use crate::tabs::pins::{self, PinRef};
 
 fn pinned(s: &App) -> Vec<PinRef> {
     pins::state(s).doc.refs().cloned().collect()
-}
-
-fn refs(list: &[Item]) -> Vec<PinRef> {
-    list.iter().map(|item| PinRef::new(ServerKey::new(&item.server), item.id.as_str())).collect()
-}
-
-fn pairs(pins: &[PinRef]) -> Vec<(&str, &str)> {
-    pins.iter().map(|pin| (pin.server.as_str(), pin.session_id.as_str())).collect()
 }
 
 /// The window is about to change its pins: the ones it has now, up to date. None when they don't
@@ -36,13 +28,9 @@ pub fn changed(s: &App, before: &[PinRef]) {
     with_shared(|shared| {
         let mut list = shared.list(PIN);
         for pin in before {
-            if after.contains(pin) {
-                continue;
+            if !after.contains(pin) {
+                shared.take_back(PIN, &mut list, pin, now);
             }
-            let Some(joined) = shared.servers.get(&pin.server) else { continue };
-            let change = PIN.take_back(&joined.shown(), &pin.session_id, now);
-            shared.edit(&pin.server, vec![change]);
-            list.retain(|item| item.server != pin.server.as_str() || item.id != pin.session_id);
         }
         shared.arrange(PIN, &list, &pairs(&after), now);
     });
