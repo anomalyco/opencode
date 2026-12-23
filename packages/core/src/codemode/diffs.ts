@@ -116,20 +116,24 @@ const decodeFile = Schema.decodeUnknownOption(ChangedFile)
 const decodeWrite = Schema.decodeUnknownOption(Schema.Struct({ path: Schema.String, content: Schema.String }))
 
 /**
- * The changes an inner call made, from its own result. Edit and patch return each file's diff in `metadata.files`.
- * Write returns none, so its change comes from what it was asked to write: a created file's lines are its content;
- * an overwrite's counts aren't known without reading the file.
+ * The changes an inner call made, from its own result. Edit, patch and write return each file's diff in
+ * `metadata.files`. A write without that metadata falls back to what it was asked to write: a created file's lines
+ * are its content; an overwrite's counts aren't known without reading the file.
  */
 export const changes = (tool: string, input: unknown, result: Result): ReadonlyArray<File> => {
-  if (tool === "edit" || tool === "patch")
-    return Option.match(decodeFiles(result.metadata), {
-      onNone: () => [],
-      onSome: ({ files }) =>
-        files.flatMap((value) =>
-          Option.toArray(decodeFile(value)).map(({ status = "modified", ...file }) => ({ ...file, status })),
-        ),
-    })
+  const files = Option.match(decodeFiles(result.metadata), {
+    onNone: () => [],
+    onSome: ({ files }) =>
+      files.flatMap((value) =>
+        Option.toArray(decodeFile(value)).map(({ status = "modified", ...file }) => ({ ...file, status })),
+      ),
+  })
+  if (tool === "edit" || tool === "patch") return files
   if (tool !== "write") return []
+  if (files.length > 0)
+    return files.filter(
+      (file) => file.status !== "modified" || (file.additions ?? 0) + (file.deletions ?? 0) > 0,
+    )
   const args = Option.getOrUndefined(decodeWrite(input))
   const match =
     typeof result.output === "string" ? /^(Created|Wrote) file successfully: (.+)$/.exec(result.output) : null
