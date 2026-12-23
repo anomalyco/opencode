@@ -146,6 +146,16 @@ export const settings: Setting[] = [
     keywords: ["tokens per second", "throughput"],
   },
   {
+    title: "Timestamps",
+    category: "Session",
+    path: ["session", "timestamps"],
+    description: "Whether send and execution times are shown in the transcript",
+    default: false,
+    values: [false, true],
+    labels: ["off", "on"],
+    keywords: ["timestamp", "time", "clock", "duration"],
+  },
+  {
     title: "New session location",
     category: "Session",
     path: ["session", "new_location"],
