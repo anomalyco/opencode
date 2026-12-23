@@ -4,6 +4,7 @@ import { Runtime } from "../../framework/runtime"
 import { ServerConnection } from "../../services/server-connection"
 import { Config } from "../../config"
 import { resolve } from "@opencode/tui/config"
+import { reducedMotion } from "@opencode/tui/util/reduced-motion"
 import { Global } from "@opencode/util/global"
 
 export default Runtime.handler(Commands.commands.mini, (input) =>
@@ -15,7 +16,10 @@ export default Runtime.handler(Commands.commands.mini, (input) =>
     })
     const config = yield* Config.Service
     const global = yield* Global.Service
-    const resolved = resolve(yield* config.get(), { terminalSuspend: process.platform !== "win32" })
+    const resolved = resolve(yield* config.get(), {
+      terminalSuspend: process.platform !== "win32",
+      reducedMotion: yield* Effect.promise(() => reducedMotion()),
+    })
     const fileSystem = yield* FileSystem.FileSystem
     const runServicePromise = Effect.runPromiseWith(Context.make(FileSystem.FileSystem, fileSystem))
     const service = server.service

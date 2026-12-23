@@ -13,6 +13,7 @@ type Setting = {
   path: string[]
   /** Shown below the list while the setting is selected, under the "new-designs" experiment. */
   description: string
+  /** What an unset setting shows. Choosing `undefined` removes the setting. */
   default: unknown
   /** The default under the `rich_media` flag, when it differs. */
   richMediaDefault?: unknown
@@ -54,10 +55,10 @@ export const settings: Setting[] = [
     category: "Appearance",
     path: ["animations"],
     description: "Whether spinners and transitions animate",
-    default: false,
-    values: [false, true],
-    labels: ["off", "on"],
-    keywords: ["motion", "effects"],
+    default: undefined,
+    values: [undefined, false, true],
+    labels: ["system", "off", "on"],
+    keywords: ["reduced motion", "effects", "accessibility"],
   },
   {
     title: "Sidebar",
@@ -465,7 +466,8 @@ export function DialogConfig(props: { current?: string }) {
           if (!result[key] || typeof result[key] !== "object") result[key] = {}
           return result[key] as Record<string, unknown>
         }, draft)
-        parent[setting.path.at(-1)!] = next
+        if (next === undefined) delete parent[setting.path.at(-1)!]
+        if (next !== undefined) parent[setting.path.at(-1)!] = next
       })
       .catch(toast.error)
       .finally(() => setSaving(false))

@@ -109,6 +109,7 @@ import { COMMAND_PALETTE_COMMAND, Keymap, type KeymapCommand } from "./context/k
 import { DialogVariant } from "./component/dialog-variant"
 import { destroyRenderer, setTerminalTitle } from "./util/renderer"
 import { cliErrorMessage, errorFormat } from "./util/error"
+import { reducedMotion } from "./util/reduced-motion"
 import { AttentionProvider } from "./context/attention"
 import { StorageProvider, useStorage } from "./context/storage"
 import { SessionTerminalsProvider } from "./context/session-terminals"
@@ -220,9 +221,9 @@ export type TuiInput = {
 export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
   const log = input.log ?? (() => {})
   const global = yield* Global.Service
-  const config = Config.resolve(yield* Effect.tryPromise(() => input.config.get()), {
-    terminalSuspend: process.platform !== "win32",
-  })
+  const info = yield* Effect.tryPromise(() => input.config.get())
+  // Asks the system while the server answers below.
+  const reduced = reducedMotion()
   const headers = Service.headers(input.server.endpoint)
   const options = {
     baseUrl: input.server.endpoint.url,
@@ -234,6 +235,11 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
     Effect.map((response) => response.location),
     Effect.catch(() => Effect.tryPromise(() => api.location.get())),
   )
+  const configOptions = {
+    terminalSuspend: process.platform !== "win32",
+    reducedMotion: yield* Effect.promise(() => reduced),
+  }
+  const config = Config.resolve(info, configOptions)
   const directory = location.directory
   const pluginDirectories = yield* Effect.promise(() => localPluginDirectories(process.cwd(), global.config))
   const mediaDirectory = path.join(global.cache, "media")
@@ -398,7 +404,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                     <ConfigProvider
                                       config={config}
                                       service={input.config}
-                                      options={{ terminalSuspend: process.platform !== "win32" }}
+                                      options={configOptions}
                                     >
                                       <Keymap.Provider>
                                         <ToastProvider>
@@ -1282,13 +1288,13 @@ function App() {
       },
       {
         name: "app.toggle.animations",
-        title: (config.data.animations ?? true) ? "Disable animations" : "Enable animations",
+        title: config.data.motion ? "Disable animations" : "Enable animations",
         category: "System",
         palette: undefined,
         run: () => {
           void config
             .update((draft) => {
-              draft.animations = !(config.data.animations ?? true)
+              draft.animations = !config.data.motion
             })
             .catch(toast.error)
           dialog.clear()

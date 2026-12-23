@@ -82,13 +82,20 @@ Choose a theme, control interface motion, and override the terminal cursor:
 | ----------------- | --------------------------------------- | ------------------------------------------------------------------------ |
 | `theme.name`      | string                                  | Selects a built-in, custom, or terminal-derived theme.                   |
 | `theme.mode`      | `system`, `dark`, or `light`            | Follows the terminal appearance or locks the theme to one color mode.    |
-| `animations`      | boolean                                 | Enables interface animations.                                           |
+| `animations`      | boolean                                 | Enables interface animations. When unset, follows the system.           |
 | `cursor.style`    | `block`, `underline`, `line`, `default` | Sets the cursor shape. `default` preserves the terminal's cursor shape.  |
 | `cursor.blinking` | boolean                                 | Controls cursor blinking. It has no effect when the style is `default`. |
 
 </div>
 
 See [Theme](/cli/theme) for selecting and creating themes.
+
+Without an `animations` setting, OpenCode turns animations off when your system asks for reduced motion: **Reduce
+motion** on macOS, **Animation effects** on Windows, and the GNOME animations setting on Linux. It reads the system
+setting at startup.
+
+Set `OPENCODE_REDUCE_MOTION` to `1` or `0` to override the system setting, for example over SSH. An `animations` value
+in `cli.json` takes precedence over both.
 
 ## Input
 

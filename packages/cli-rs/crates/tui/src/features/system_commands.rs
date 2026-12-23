@@ -1,6 +1,7 @@
 //! System commands and settings toggles.
 
 use opencode_local::cli_config::{CursorStyle, DiffWrap, Info, PromptPaste, Resolved};
+use opencode_tui_ui::motion;
 use opentui::native::{Control, MouseTracking};
 
 use crate::dialogs::settings::{set_path, update};
@@ -41,8 +42,8 @@ pub fn install(tui: &Rc<Tui>) -> Vec<Disposer> {
             }
             write(tui, &["terminal", "title"], Value::Bool(next));
         }),
-        command("app.toggle.animations", &toggle_title(info.animations.unwrap_or(true), "animations"), |tui| {
-            let next = !tui.settings.info().animations.unwrap_or(true);
+        command("app.toggle.animations", &toggle_title(motion::enabled(info.animations), "animations"), |tui| {
+            let next = !motion::enabled(tui.settings.info().animations);
             write(tui, &["animations"], Value::Bool(next));
         }),
         command("app.toggle.file_context", &toggle_title(file_context(&info), "file context"), |tui| {

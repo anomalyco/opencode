@@ -11,6 +11,7 @@ pub mod memory;
 pub mod mime;
 pub mod page;
 pub mod path;
+pub mod reduced_motion;
 pub mod rng;
 pub mod temp;
 pub mod text_boundary;

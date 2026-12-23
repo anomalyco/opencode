@@ -33,11 +33,19 @@ use opentui::style::Color;
 use opentui::widget::{Painter, WeakWidget, Widget};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// Whether motion runs for a config `animations` value: on unless set to `false`.
+static REDUCED: AtomicBool = AtomicBool::new(false);
+
+/// Sets what an unset `animations` follows ([`opencode_util::reduced_motion`]), for the life of the process.
+pub fn set_reduced(reduced: bool) {
+    REDUCED.store(reduced, Ordering::Relaxed);
+}
+
+/// Whether motion runs for a config `animations` value: unset follows the reduced-motion preference.
 pub fn enabled(animations: Option<bool>) -> bool {
-    animations.unwrap_or(true)
+    animations.unwrap_or_else(|| !REDUCED.load(Ordering::Relaxed))
 }
 
 pub fn toggle_title(animations: Option<bool>) -> &'static str {

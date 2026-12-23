@@ -36,12 +36,10 @@ export function Sidebar(props: { sessionID: string }) {
               pending: data.session.title.pending(props.sessionID),
               title: withTimestampedFallback(session()),
             }}
-            enabled={config.animations ?? true}
+            enabled={config.motion}
             backdrop={theme.background.raised.base}
             attributes={
-              data.session.title.pending(props.sessionID) && config.animations === false
-                ? TextAttributes.DIM
-                : TextAttributes.BOLD
+              data.session.title.pending(props.sessionID) && !config.motion ? TextAttributes.DIM : TextAttributes.BOLD
             }
           >
             {withTimestampedFallback(session())}

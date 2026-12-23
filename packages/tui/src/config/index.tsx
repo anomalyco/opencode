@@ -264,7 +264,9 @@ export const Info = Schema.Struct({
   experimental: Schema.optional(Schema.Record(Schema.String, Schema.Boolean)).annotate({
     description: "Experimental features that may change or be removed at any time",
   }),
-  animations: Schema.optional(Schema.Boolean).annotate({ description: "Enable interface animations" }),
+  animations: Schema.optional(Schema.Boolean).annotate({
+    description: "Enable interface animations. Follows the system's reduced-motion setting when unset",
+  }),
   highlights: Schema.optional(Schema.Boolean).annotate({
     description: "Show the release highlights once after OpenCode updates",
   }),
@@ -284,6 +286,8 @@ export type Resolved = Omit<Info, "attention" | "cursor" | "keybinds" | "leader"
   keybinds: TuiKeybind.BindingLookupView
   leader: { timeout: number }
   mouse: boolean
+  /** Whether animations run: `animations` when it is set, otherwise the reduced-motion preference. */
+  motion: boolean
   cursor: {
     style: "block" | "underline" | "line" | "default"
     blinking: boolean
@@ -302,10 +306,14 @@ export type Resolved = Omit<Info, "attention" | "cursor" | "keybinds" | "leader"
   }
 }
 
-export function resolve(
-  input: Info,
-  options: { terminalSuspend: boolean; environment?: Readonly<Record<string, string | undefined>> },
-): Resolved {
+type ResolveOptions = {
+  terminalSuspend: boolean
+  environment?: Readonly<Record<string, string | undefined>>
+  /** What an unset `animations` follows. */
+  reducedMotion?: boolean
+}
+
+export function resolve(input: Info, options: ResolveOptions): Resolved {
   const tabsMode = input.tabs?.mode ?? (input.tabs?.enabled === undefined ? "auto" : input.tabs.enabled ? "on" : "off")
   const environment = options.environment ?? process.env
   const keybinds: TuiKeybind.KeybindOverrides = { ...input.keybinds }
@@ -333,6 +341,7 @@ export function resolve(
     }),
     leader: { timeout: input.leader?.timeout ?? 2000 },
     mouse: input.mouse ?? true,
+    motion: input.animations ?? !options.reducedMotion,
     cursor: {
       style: input.cursor?.style ?? "block",
       blinking: input.cursor?.blinking ?? true,
@@ -365,7 +374,7 @@ const ConfigContext = createContext<{
 export function ConfigProvider(props: {
   config: Resolved
   service?: Interface
-  options?: { terminalSuspend: boolean; environment?: Readonly<Record<string, string | undefined>> }
+  options?: ResolveOptions
   children: JSX.Element
 }) {
   const [config, setConfig] = createStore(props.config)

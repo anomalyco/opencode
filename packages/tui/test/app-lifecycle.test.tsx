@@ -1482,6 +1482,21 @@ test("configured app binding opens settings", async () => {
   expect(settings).toContain("Animations")
 })
 
+test("an unset animations setting shows and returns to the system preference", async () => {
+  await using setup = await createAppFixture({ config: { keybinds: { "opencode.settings": "f6" } } })
+  await setup.ready
+  await setup.waitForFrame((frame) => frame.includes("commands"))
+
+  setup.mockInput.pressKey("F6")
+  await setup.waitForFrame((frame) => /Animations +system/.test(frame))
+  setup.mockInput.pressArrow("down")
+  setup.mockInput.pressArrow("down")
+  for (const value of ["off", "on", "system"]) {
+    setup.mockInput.pressArrow("right")
+    await setup.waitForFrame((frame) => new RegExp(`Animations +${value}`).test(frame))
+  }
+})
+
 test("ctrl+c dismisses autocomplete and shell mode before exiting", async () => {
   await using setup = await createAppFixture()
   await setup.ready

@@ -251,7 +251,7 @@ export function Prompt(props: PromptProps) {
   const theme = useTheme()
   const newDesigns = useNewDesigns()
   const { currentSyntax: syntax } = useThemes()
-  const animationsEnabled = createMemo(() => config.animations ?? true)
+  const animationsEnabled = createMemo(() => config.motion)
   const list = createMemo(() => props.placeholders?.normal ?? [])
   const shell = createMemo(() => props.placeholders?.shell ?? [])
   const fileContextEnabled = createMemo(() => config.prompt?.editor ?? true)
@@ -2137,7 +2137,7 @@ export function Prompt(props: PromptProps) {
                   <Match when={status() === "running"}>
                     <box flexDirection="row" gap={1} flexGrow={1} justifyContent="flex-start">
                       <box marginLeft={1}>
-                        <Show when={config.animations ?? true} fallback={<text fg={theme.text.muted}>[⋯]</text>}>
+                        <Show when={config.motion} fallback={<text fg={theme.text.muted}>[⋯]</text>}>
                           <spinner color={spinnerDef().color} frames={spinnerDef().frames} interval={40} />
                         </Show>
                       </box>
