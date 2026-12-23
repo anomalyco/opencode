@@ -523,6 +523,23 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("rejects schedule times outside the DateTime range", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      for (const [input, reason] of [
+        [{ trigger: { type: "at", at: "in Infinity" } }, "Invalid time: in Infinity"],
+        [{ trigger: every("Infinity") }, "Invalid duration: Infinity"],
+        [{ trigger: every("1000000000000000 hours") }, "Invalid duration: 1000000000000000 hours"],
+        [{ trigger: every("1 minute"), expires: "in Infinity" }, "Invalid time: in Infinity"],
+      ] as const)
+        expect(
+          yield* Effect.flip(
+            automations.create({ sessionID, name: "out of range", action: prompt("out of range"), ...input }),
+          ),
+        ).toMatchObject({ _tag: "Automation.InvalidError", reason })
+    }),
+  )
+
   it.effect("creates, lists, pauses, resumes and deletes", () =>
     Effect.gen(function* () {
       const automations = yield* setup()
