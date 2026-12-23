@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use opencode_util::path::Flavor;
+use opencode_util::path::{Flavor, home_dir};
 
 /// The application directory name under each XDG root.
 pub const APP: &str = "opencode";
@@ -81,15 +81,6 @@ pub fn home() -> String {
 /// The system's temporary directory, Node's `os.tmpdir()`.
 pub fn temp() -> PathBuf {
     tmpdir(Flavor::NATIVE, &|name| std::env::var_os(name))
-}
-
-// Git Bash and MSYS set `HOME` on Windows, sometimes to another directory; libuv reads `USERPROFILE` first there.
-fn home_dir(flavor: Flavor, var: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let order = match flavor {
-        Flavor::Posix => ["HOME", "USERPROFILE"],
-        Flavor::Windows => ["USERPROFILE", "HOME"],
-    };
-    order.iter().find_map(|name| var(name).filter(|value| !value.is_empty())).map(PathBuf::from)
 }
 
 // Node's `os.tmpdir()`. POSIX: TMPDIR, TMP, TEMP, else /tmp, without a trailing slash. Windows: TEMP, TMP, else
