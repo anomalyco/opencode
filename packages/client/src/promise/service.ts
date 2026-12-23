@@ -9,10 +9,9 @@ import {
   fallback,
   headers,
   probeResult,
+  registrationAlive,
   silence,
-  silenceExpired,
   same,
-  type ServiceSilence,
 } from "../service-probe.js"
 
 export * from "../service.js"
@@ -38,7 +37,7 @@ export async function ensure(options: EnsureOptions = {}): Promise<Endpoint> {
   const timing = ensureTiming(options)
   const deadline = Date.now() + timing.promiseTimeout
   const pool = contenderPool(timing)
-  let serviceSilence: ServiceSilence | undefined
+  const unanswered = silence(timing)
   let announced = false
 
   const announce = (reason: "missing" | "version-mismatch", previousVersion?: string) => {
@@ -61,18 +60,14 @@ export async function ensure(options: EnsureOptions = {}): Promise<Endpoint> {
       if (Date.now() >= deadline)
         throw pool.failure() ?? new Error("Timed out waiting for the background service to start")
       const registration = await registered(options.file, timing.requestTimeout)
-      if (registration.timedOut && registration.info !== undefined) {
-        serviceSilence = silence(serviceSilence, registration.info)
-        if (stopped(registration.info.pid) || silenceExpired(serviceSilence, timing.unresponsiveAfter)) {
-          announce("missing")
-          console.warn("Background service is unresponsive; recovery cannot preserve persistent terminals")
-          await PtyHandoff.clear(options.file ?? fallback())
-          await terminate(registration.info, options, timing)
-          pool.evict(registration.info.pid)
-          pool.recruitNow()
-          serviceSilence = undefined
-        }
-      } else serviceSilence = undefined
+      if (unanswered.observe(registration.info, registration.timedOut) && registration.info !== undefined) {
+        announce("missing")
+        console.warn("Background service is unresponsive; recovery cannot preserve persistent terminals")
+        await PtyHandoff.clear(options.file ?? fallback())
+        await terminate(registration.info, options, timing)
+        pool.evict(registration.info.pid)
+        pool.recruitNow()
+      }
 
       if (registration.service !== undefined) {
         pool.serviceAnswered()
@@ -93,7 +88,7 @@ export async function ensure(options: EnsureOptions = {}): Promise<Endpoint> {
       } else {
         const failed = pool.reap()
         if (failed !== undefined) throw failed
-        if (pool.shouldRecruit(registration.info !== undefined)) {
+        if (!unanswered.waiting() && pool.shouldRecruit(registration.info !== undefined && registrationAlive(registration.info))) {
           announce("missing")
           pool.add(await spawnContender())
         }

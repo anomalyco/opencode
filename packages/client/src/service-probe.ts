@@ -1,7 +1,7 @@
 import { homedir } from "node:os"
 import { join } from "node:path"
 import type { DiscoverOptions, Endpoint, Info } from "./service.js"
-import { defaultEnsureTiming } from "./service-timing.js"
+import { defaultEnsureTiming, type EnsureTiming } from "./service-timing.js"
 import { matchesVersion } from "./service-version.js"
 
 // Shared by the Effect and Promise clients. Keep this module free of Effect so the
@@ -49,15 +49,42 @@ export function same(left: Info, right: Info) {
   return left.id === right.id && left.version === right.version && left.url === right.url && left.pid === right.pid
 }
 
-export type ServiceSilence = { readonly info: Info; readonly startedAt: number }
-
-export function silence(previous: ServiceSilence | undefined, info: Info, now = performance.now()) {
-  if (previous !== undefined && same(previous.info, info)) return previous
-  return { info, startedAt: now }
+/** Whether the registration still belongs to a running process. */
+export function registrationAlive(info: Info) {
+  try {
+    process.kill(info.pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH"
+  }
 }
 
-export function silenceExpired(previous: ServiceSilence | undefined, duration: number, now = performance.now()) {
-  return previous !== undefined && now - previous.startedAt >= duration
+/**
+ * Decides when a registered owner whose probes keep timing out may be replaced. Only a live process
+ * that stays silent for a continuous `unresponsiveAfter` is replaced: a dead one has nothing to stop,
+ * and a busy, booting or just-resumed one answers again. The window runs on the monotonic clock and
+ * restarts after a gap longer than one probe, since then this client was suspended, not the owner.
+ */
+export function silence(timing: EnsureTiming) {
+  let current: { readonly info: Info; readonly since: number; readonly last: number } | undefined
+  return {
+    /** A live owner is being given time to answer, so no attempt should compete for its port. */
+    waiting: () => current !== undefined,
+    /** Record one probe of the registered owner. Returns whether it has been silent for the whole window. */
+    observe(info: Info | undefined, timedOut: boolean, now = performance.now()) {
+      if (info === undefined || !timedOut || !registrationAlive(info)) {
+        current = undefined
+        return false
+      }
+      current =
+        current !== undefined && same(current.info, info) && now - current.last <= timing.requestTimeout + 1_000
+          ? { ...current, last: now }
+          : { info, since: now, last: now }
+      if (now - current.since < timing.unresponsiveAfter) return false
+      current = undefined
+      return true
+    },
+  }
 }
 
 /** Ask a registered owner for its health and classify the answer. */

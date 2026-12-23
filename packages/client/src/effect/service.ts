@@ -9,10 +9,9 @@ import {
   fallback,
   headers,
   probeResult,
+  registrationAlive,
   silence,
-  silenceExpired,
   same,
-  type ServiceSilence,
 } from "../service-probe.js"
 
 export * from "../service.js"
@@ -58,7 +57,7 @@ export const incumbent = Effect.fn("service.incumbent")(function* (
 export const ensure = Effect.fn("service.ensure")(function* (options: EnsureOptions = {}) {
   const timing = ensureTiming(options)
   const pool = contenderPool(timing)
-  let serviceSilence: ServiceSilence | undefined
+  const unanswered = silence(timing)
   let announced = false
   const announce = (reason: "missing" | "version-mismatch", previousVersion?: string) =>
     Effect.sync(() => {
@@ -81,19 +80,14 @@ export const ensure = Effect.fn("service.ensure")(function* (options: EnsureOpti
     const registration = yield* registered(options.file, timing.requestTimeout)
     const info = registration.info
     const service = registration.service
-    if (registration.timedOut && info !== undefined) {
-      serviceSilence = silence(serviceSilence, info)
-      const dead = yield* stopped(info.pid).pipe(Effect.as(true), Effect.catch(() => Effect.succeed(false)))
-      if (dead || silenceExpired(serviceSilence, timing.unresponsiveAfter)) {
-        yield* announce("missing")
-        yield* Effect.logWarning("Background service is unresponsive; recovery cannot preserve persistent terminals")
-        yield* Effect.tryPromise(() => PtyHandoff.clear(options.file ?? fallback()))
-        yield* terminate(info, options, timing)
-        pool.evict(info.pid)
-        pool.recruitNow()
-        serviceSilence = undefined
-      }
-    } else serviceSilence = undefined
+    if (unanswered.observe(info, registration.timedOut) && info !== undefined) {
+      yield* announce("missing")
+      yield* Effect.logWarning("Background service is unresponsive; recovery cannot preserve persistent terminals")
+      yield* Effect.tryPromise(() => PtyHandoff.clear(options.file ?? fallback()))
+      yield* terminate(info, options, timing)
+      pool.evict(info.pid)
+      pool.recruitNow()
+    }
     if (service !== undefined) {
       pool.serviceAnswered()
       const decision = decide(service, options)
@@ -114,7 +108,7 @@ export const ensure = Effect.fn("service.ensure")(function* (options: EnsureOpti
 
     const failed = pool.reap()
     if (failed !== undefined) return yield* Effect.fail(failed)
-    if (pool.shouldRecruit(info !== undefined)) {
+    if (!unanswered.waiting() && pool.shouldRecruit(info !== undefined && registrationAlive(info))) {
       yield* announce("missing")
       pool.add(yield* spawnContender)
     }

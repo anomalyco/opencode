@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { writeFile } from "node:fs/promises"
 import { Service, type EnsureReason } from "../src/promise/service"
 import {
   expectNotListening,
@@ -123,6 +124,25 @@ test("keeps a live registered service that answers after misses", async () => {
   expect(endpoint.url).toBe(original.url)
   expect(existing.exitCode).toBe(null)
   expect(await fixture.starts()).toHaveLength(0)
+})
+
+test("starts a service without waiting when the registered process no longer exists", async () => {
+  await using fixture = await serviceFixture()
+  const registration = fixture.registration
+  const stalePid = 2_147_483_647
+  await writeFile(
+    registration,
+    JSON.stringify({ id: "stale", version: "test", url: "http://127.0.0.1:1", pid: stalePid, password: "stale" }),
+  )
+  const endpoint = await ensure(
+    { file: registration, version: "test", command: fixture.command("environment") },
+    { spawnDelay: 60_000, promiseTimeout: 10_000 },
+  )
+  const info = await Bun.file(registration).json()
+  fixture.track(info.pid)
+
+  expect(endpoint.url).toBe(info.url)
+  expect(info.pid).not.toBe(stalePid)
 })
 
 test("retains a contender failure until the deadline while its survivor stalls", async () => {
