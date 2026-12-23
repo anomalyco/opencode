@@ -371,6 +371,32 @@ await ctx.model.transform((editor) => {
 await ctx.model.reload()
 ```
 
+Experimental. A model can be served by another provider while it stays listed under its own. Set
+`experimental.providerOverride` in a model transform:
+
+```ts
+await ctx.model.transform((editor) => {
+  editor.update("acme", "writer", (model) => {
+    model.modelID = "claude-sonnet-5-5"
+    model.experimental = {
+      ...model.experimental,
+      providerOverride: { id: "anthropic", settings: { headerTimeout: 60_000 } },
+    }
+  })
+})
+```
+
+- `id` picks the provider whose login, endpoint, settings, headers and hooks serve the model. The model is only available
+  while that provider is.
+- The model's own `settings` and `headers` still win. Remove a `baseURL`, key or auth header meant for its original
+  provider, or the serving provider's login goes to that URL and the key or header goes to the serving provider.
+- Set the override before the model is used. Changing `id` in the middle of a Session can replay one provider's data to
+  another.
+- `settings` replaces that provider's `timeout`, `headerTimeout`, `chunkTimeout` or `transport` for this model. It also
+  works without `id`.
+- Hooks scoped with `providerID` follow the serving provider. Their `model` is still the selected one, and `servedBy`
+  names the serving provider.
+
 #### Reference
 
 Schema: [`Model.Info`](/build/api#schema-Model.Info)
@@ -1706,6 +1732,7 @@ interface SessionWebSocketHandshakeHook {
   readonly sessionID: string
   readonly agent: string
   readonly model: { providerID: string; id: string; variant?: string }
+  readonly servedBy?: string
   readonly kind: "primary" | "compaction" | "title" | "generate"
   url: string
   headers: Record<string, string>
@@ -1715,6 +1742,7 @@ interface SessionWebSocketSendHook {
   readonly sessionID: string
   readonly agent: string
   readonly model: { providerID: string; id: string; variant?: string }
+  readonly servedBy?: string
   readonly kind: "primary" | "compaction" | "title" | "generate"
   frame: string
 }
@@ -1723,6 +1751,7 @@ interface SessionWebSocketReceiveHook {
   readonly sessionID: string
   readonly agent: string
   readonly model: { providerID: string; id: string; variant?: string }
+  readonly servedBy?: string
   readonly kind: "primary" | "compaction" | "title" | "generate"
   frame: string
 }
@@ -1733,6 +1762,7 @@ interface SessionRetryHook {
   readonly sessionID: string
   readonly agent: string
   readonly model: { providerID: string; id: string; variant?: string }
+  readonly servedBy?: string
   readonly error: { type: string; message: string; status?: number }
   readonly attempt: number
   decision: RetryDecision
@@ -1741,6 +1771,7 @@ interface SessionRetryHook {
 interface SessionRequestHook {
   readonly sessionID: string
   readonly model: { providerID: string; id: string; variant?: string }
+  readonly servedBy?: string
   system: SystemPart[]
   messages: Message[]
   options: {
