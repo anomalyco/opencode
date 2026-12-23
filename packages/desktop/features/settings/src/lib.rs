@@ -133,6 +133,18 @@ pub struct Settings {
     /// pass straight to the terminal and pressing the leader key first dispatches OpenCode
     /// shortcuts; pressing it twice sends the leader keystroke to the terminal.
     pub terminal_leader_key: Option<String>,
+    /// Windows: force every child of the background shell daemon to start with its window
+    /// hidden, GUI programs included. Off by default, which is not "nothing is hidden" but the
+    /// daemon's own PE-subsystem filter: a console program (the shells themselves) starts
+    /// windowless either way, while a GUI program it launches still appears. Turning this on
+    /// closes that last hole at the price of launching GUI programs invisibly.
+    /// Backs `OPENCODE_PTY_SHOW_WINDOWS=none` in the daemon's environment.
+    pub windows_hide_all_shell_windows: bool,
+    /// Windows: per-program exceptions to that filter, entered as a comma-separated list of
+    /// `+program` (always show) and `-program` (always hide) names, e.g.
+    /// `+cmd.exe,-winword`. Matching ignores case and the extension. Forwarded to the daemon as
+    /// `OPENCODE_PTY_SHOW_WINDOWS`; empty leaves the filter on its defaults.
+    pub windows_shell_window_filter: String,
     /// The display language Settings picked (Desktop's `language` store), an `opencode_i18n`
     /// locale id; `None` follows the system's languages.
     pub language: Option<String>,
@@ -229,6 +241,8 @@ impl Default for Settings {
             terminal_option_meta: false,
             terminal_marks: Vec::new(),
             terminal_leader_key: None,
+            windows_hide_all_shell_windows: false,
+            windows_shell_window_filter: String::new(),
             language: None,
             start_in: StartIn::default(),
             worktree: Worktree::default(),
@@ -315,6 +329,10 @@ impl Settings {
         m.insert("developer".into(), json!({ "rewind": self.record_glitches }));
         m.insert("sharedSidePanel".into(), json!(self.shared_side_panel));
         m.insert("terminal".into(), json!({ "optionAsMeta": self.terminal_option_meta, "marks": self.terminal_marks, "leaderKey": self.terminal_leader_key }));
+        m.insert(
+            "windowsShellWindows".into(),
+            json!({ "hideAll": self.windows_hide_all_shell_windows, "filter": self.windows_shell_window_filter }),
+        );
         m.insert("language".into(), json!(self.language));
         m.insert("workspaces".into(), json!({ "startIn": self.start_in.name(), "worktree": self.worktree.name(), "lastUsed": self.last_used }));
         m.insert("followUpBehavior".into(), json!(self.follow_up.name()));
@@ -385,6 +403,13 @@ impl Settings {
             terminal_option_meta: v["terminal"]["optionAsMeta"].as_bool().unwrap_or(false),
             terminal_marks: strings(&v["terminal"]["marks"]),
             terminal_leader_key: parse_leader_key(v["terminal"]["leaderKey"].as_str()),
+            windows_hide_all_shell_windows: v["windowsShellWindows"]["hideAll"]
+                .as_bool()
+                .unwrap_or(d.windows_hide_all_shell_windows),
+            windows_shell_window_filter: v["windowsShellWindows"]["filter"]
+                .as_str()
+                .map(|s| s.trim().to_owned())
+                .unwrap_or(d.windows_shell_window_filter),
             language: v["language"].as_str().filter(|l| opencode_i18n::locales().iter().any(|locale| locale.id() == *l)).map(str::to_owned),
             start_in: StartIn::parse(v["workspaces"]["startIn"].as_str()),
             worktree: match v["workspaces"]["worktree"].as_str() {

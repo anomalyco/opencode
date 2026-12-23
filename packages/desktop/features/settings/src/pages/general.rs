@@ -11,9 +11,9 @@ use opencode_ui::keymap::Bind;
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::PopupHost;
 use opencode_ui::style::UI;
-use rune::{Color, El, Tx, col, row, text};
+use rune::{Color, El, TextEdit, Tx, col, row, text};
 
-use super::{header_with, page_with};
+use super::{header_with, page_with, text_field_with_commit, BODY};
 use crate::host::SettingsHost;
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription};
 use crate::types::{DockPlacement, TerminalMarkShell};
@@ -61,6 +61,25 @@ fn toggle_terminal_mark(s: &mut dyn SettingsHost, id: &'static str) {
             x.terminal_marks.push(id.to_owned());
         }
     });
+}
+
+/// Windows: the shell-windows filter field, as typed (seeded from the saved value when
+/// Preferences opens, committed on submit/blur like Appearance's font fields).
+#[derive(Default)]
+pub struct ShellWindows {
+    pub filter: TextEdit,
+}
+
+/// Windows: commits the typed filter list. Nothing lands while typing, so the sidecar is
+/// never restarted on a half-entered `+cmd.e`; submit and blur write the trimmed value.
+/// Compiled everywhere (the row above it is gated by a runtime `cfg!(windows)`); the sidecar
+/// side ignores it off Windows.
+fn commit_shell_window_filter(s: &mut dyn SettingsHost, _: &mut Tx) {
+    let typed = s.settings_pages().windows_shell_windows.filter.text.trim().to_owned();
+    if typed == s.settings().windows_shell_window_filter {
+        return;
+    }
+    change_settings(s, |x| x.windows_shell_window_filter = typed);
 }
 
 fn pick_worktree(host: &mut dyn SettingsHost, id: &str, _: &mut Tx) {
@@ -243,6 +262,41 @@ fn build_general_section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) 
             let control = terminal_mark_switch_face(p, shell, on).on_press(move |s: &mut H| toggle_terminal_mark(s, id));
             rows.push(terminal_mark_row(p, shell, control));
         }
+        // Windows shell windows (the `OPENCODE_PTY_SHOW_WINDOWS` deployment setting, surfaced):
+        // the console children of the background shell daemon are windowless by construction;
+        // these two rows govern the show-state half and its per-program exceptions.
+        let hide_all = st.windows_hide_all_shell_windows;
+        rows.push((
+            "settings-windows-hide-shell-windows",
+            setting(
+                p,
+                "settings-windows-hide-shell-windows",
+                t!("rune.settings.general.row.windowsHideShellWindows.title"),
+                t!("rune.settings.general.row.windowsHideShellWindows.description"),
+                switch(p, "windows-hide-shell-windows-switch", hide_all)
+                    .on_press(move |s: &mut H| change_settings(s, |x| x.windows_hide_all_shell_windows = !hide_all)),
+            ),
+        ));
+        rows.push((
+            "settings-windows-shell-window-filter",
+            setting(
+                p,
+                "settings-windows-shell-window-filter",
+                t!("rune.settings.general.row.windowsShellWindowFilter.title"),
+                t!("rune.settings.general.row.windowsShellWindowFilter.description"),
+                text_field_with_commit::<H>(
+                    p,
+                    "windows-shell-window-filter-field",
+                    t!("rune.settings.general.row.windowsShellWindowFilter.title"),
+                    "+cmd.exe,-winword",
+                    &s.settings_pages().windows_shell_windows.filter,
+                    BODY,
+                    |st: &mut super::State| &mut st.windows_shell_windows.filter,
+                    |_, _| {},
+                    commit_shell_window_filter,
+                ),
+            ),
+        ));
     }
     general_section_frame(s, p, rows)
 }
