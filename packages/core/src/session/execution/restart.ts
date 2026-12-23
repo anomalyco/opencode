@@ -1221,8 +1221,6 @@ export const layer = (options?: Options) =>
             /** Execute calls whose job this boot refused, so the shell sweep stops the commands they started. */
             const settledCodeModeCalls = new Set<string>()
             const resumableScripts: ResumableCodeModeScript[] = []
-            /** The runs this process still executes, whether resumed by this sweep or already running before it. */
-            const liveCodeModeJobs = new Set<string>()
             // The exact runs this boot takes over, and the session each belongs to.
             const resumedRunSessions = new Map<string, SessionSchema.ID>()
 
@@ -1230,7 +1228,6 @@ export const layer = (options?: Options) =>
             // sweep can no longer tell from the part alone that the script is live.
             const collectScript = (script: ResumableCodeModeScript) => {
               resumedRunSessions.set(script.background.id, script.sessionID)
-              liveCodeModeJobs.add(script.background.id)
               resumableScripts.push(script)
               protectCodeModeCall(protectedCodeModeCalls, script.sessionID, script.callID)
             }
@@ -1251,7 +1248,6 @@ export const layer = (options?: Options) =>
                   if (!(yield* recoverable(background))) {
                     // This process already runs the job, so its watcher owns the notice, but the script still waits on
                     // the commands its call started. Its part is completed, so protect those shells by the call's ID.
-                    liveCodeModeJobs.add(background.id)
                     const call = yield* codeModeCallForRun(recovery.sessionID, background.id)
                     if (call !== undefined) protectCodeModeCall(protectedCodeModeCalls, recovery.sessionID, call.callID)
                     return
@@ -1429,7 +1425,6 @@ export const layer = (options?: Options) =>
                 const script = resumableScripts[index]!
                 if (!cancelledSubagents.has(script.sessionID)) continue
                 resumableScripts.splice(index, 1)
-                liveCodeModeJobs.delete(script.background.id)
                 resumedRunSessions.delete(script.background.id)
                 protectedCodeModeCalls.delete(script.sessionID)
               }
@@ -1497,14 +1492,12 @@ export const layer = (options?: Options) =>
               }),
               { discard: true },
             )
-            // Sessions whose script job did not resume but which may still own retained Code Mode shells.
-            const settledCodeModeSessions = new Set(codeModeSessions)
             // A session that is not suspended can still own retained Code Mode shells after its script job ended. A
             // session can also have both a settled job and a resumable one; only the resumable call's shells are spared.
             // Code Mode recovery ran first: a call it took over is protected now, and the shell sweep must see the final
             // status recovery left on its part.
             yield* Effect.forEach(
-              new Set([...suspended, ...settledCodeModeSessions]),
+              new Set([...suspended, ...codeModeSessions]),
               (sessionID) =>
                 Effect.suspend(() =>
                   suspended.has(sessionID) ? settleBackgroundedCalls(sessionID, notices, reattached) : Effect.void,
