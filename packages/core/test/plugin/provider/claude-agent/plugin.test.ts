@@ -692,7 +692,7 @@ describe("ClaudeAgentPlugin session hooks", () => {
       const hooks = yield* PluginHooks.Service
       const event = hookEvent((yield* newSession).id)
       event.system = [
-        SystemPart.make("OPENCODE-PROMPT"),
+        { ...SystemPart.make("OPENCODE-PROMPT"), metadata: { experimental: { key: "core/prompt" } } },
         {
           ...SystemPart.make("JOINED-INSTRUCTIONS"),
           metadata: {
@@ -711,6 +711,46 @@ describe("ClaudeAgentPlugin session hooks", () => {
       ]
       const context = yield* hooks.trigger("session", "context", event)
       expect(context.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION]).toBe("SKILLS\n\nTEMPORARY\n\nENTRY\n\nPLUGIN-PART")
+    }),
+  )
+
+  // Built-in providers register their hooks before user plugins, so these hooks run after the provider's own.
+  it.live("passes system text that later plugin hooks add, wherever they add it", () =>
+    Effect.gen(function* () {
+      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      yield* addAgents
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          event.system.unshift(SystemPart.make("FIRST-PLUGIN-PART"))
+          event.system.push(SystemPart.make("LAST-PLUGIN-PART"))
+        }),
+      )
+      const event = hookEvent((yield* newSession).id)
+      event.system = [
+        { ...SystemPart.make("OPENCODE-PROMPT"), metadata: { experimental: { key: "core/prompt" } } },
+        { ...SystemPart.make("IDENTITY"), metadata: { experimental: { key: "core/identity" } } },
+        SystemPart.make("RULES"),
+      ]
+      const context = yield* hooks.trigger("session", "context", event)
+      expect(context.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION]).toBe(
+        "FIRST-PLUGIN-PART\n\nRULES\n\nLAST-PLUGIN-PART",
+      )
+    }),
+  )
+
+  it.live("lets a later plugin hook replace the instructions", () =>
+    Effect.gen(function* () {
+      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      yield* addAgents
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          event.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION] = "PLUGIN-OVERRIDE"
+        }),
+      )
+      const context = yield* hooks.trigger("session", "context", hookEvent((yield* newSession).id))
+      expect(context.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION]).toBe("PLUGIN-OVERRIDE")
     }),
   )
 
