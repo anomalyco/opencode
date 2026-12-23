@@ -349,7 +349,7 @@ export const OpenAIPlugin = define({
       Effect.sync(() => {
         delete evt.options.maxTokens
       })
-    for (const name of ["context", "compaction"] as const)
+    for (const name of ["context", "compaction", "generate"] as const)
       yield* ctx.session.hook(name, omitOutputLimit, { providerID: Provider.ID.openai })
     yield* ProviderRefresh.onSwitch(
       "openai",
