@@ -99,6 +99,20 @@ export const loggedFetch = ({
           .then(() => send(url, init))
           .then(
             async (response) => {
+              const accept = new Headers(init?.headers).get("accept")?.toLowerCase() ?? ""
+              // Some servers use 406 for a GET that the SDK expected to answer with 405 when standalone SSE is unsupported.
+              if (
+                init?.method?.toUpperCase() === "GET" &&
+                accept.includes("text/event-stream") &&
+                response.status === 406
+              ) {
+                await response.body?.cancel()
+                return new Response(null, {
+                  status: 405,
+                  statusText: "Method Not Allowed",
+                  headers: response.headers,
+                })
+              }
               if (response.status === 401 || response.status === 403) {
                 await run(
                   Effect.logWarning("mcp http authentication rejected", {
