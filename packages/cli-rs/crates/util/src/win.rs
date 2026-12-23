@@ -703,10 +703,9 @@ impl IcuZone {
     }
 }
 
-/// The file index of `path`, a file or a directory, which stands in for the inode: it tells a directory from one
-/// made again at its path, where the creation time does not (NTFS gives a name made again within 15 s its old
-/// creation time).
-pub fn file_index(path: &Path) -> io::Result<u64> {
+/// The volume serial number and file index of `path`, matching a file across symlinks and hard links on the same
+/// volume without colliding across different volumes.
+pub fn file_id(path: &Path) -> io::Result<(u32, u64)> {
     let file = open_path(path, FILE_READ_ATTRIBUTES)?;
     // SAFETY: an all-zero `BY_HANDLE_FILE_INFORMATION` is valid plain data.
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
@@ -714,7 +713,14 @@ pub fn file_index(path: &Path) -> io::Result<u64> {
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok((u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow))
+    Ok((info.dwVolumeSerialNumber, (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
+}
+
+/// The file index of `path`, a file or a directory, which stands in for the inode: it tells a directory from one
+/// made again at its path, where the creation time does not (NTFS gives a name made again within 15 s its old
+/// creation time).
+pub fn file_index(path: &Path) -> io::Result<u64> {
+    file_id(path).map(|(_, index)| index)
 }
 
 /// Sets the modification time of `path`, a file or a directory. `File::set_modified` needs a handle with write
