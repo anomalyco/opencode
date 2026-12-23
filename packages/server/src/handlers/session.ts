@@ -1,5 +1,6 @@
 import { FileSystem } from "@opencode/core/filesystem"
 import { Instance } from "@opencode/core/instance/service"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { Session } from "@opencode/core/session"
 import { SessionAsset } from "@opencode/core/session/asset"
 import { Flag } from "@opencode/core/flag"
@@ -47,6 +48,12 @@ const promptErrors = {
 
 function missingForm(id: Form.ID) {
   return new FormNotFoundError({ id, message: `Form not found: ${id}` })
+}
+
+// The Code Mode marker is owned by the server, so a client can neither set nor remove it through session metadata.
+const clientMetadata = <A>(metadata: Readonly<Record<string, A>>) => {
+  const { [CodeModeAgents.METADATA_KEY]: _, ...rest } = metadata
+  return rest
 }
 
 export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handlers) =>
@@ -154,7 +161,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 title: ctx.payload.title,
                 agent: ctx.payload.agent,
                 model: ctx.payload.model,
-                metadata: ctx.payload.metadata,
+                metadata: ctx.payload.metadata && clientMetadata(ctx.payload.metadata),
                 permissions: ctx.payload.permissions,
                 ...(ctx.payload.parentID === undefined
                   ? { location: ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) } }
@@ -176,7 +183,13 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           return {
             data: yield* transfer
               .import({
-                data: { info: ctx.payload.info, messages: ctx.payload.messages },
+                data: {
+                  info: {
+                    ...ctx.payload.info,
+                    metadata: ctx.payload.info.metadata && clientMetadata(ctx.payload.info.metadata),
+                  },
+                  messages: ctx.payload.messages,
+                },
                 location: ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) },
               })
               .pipe(
@@ -308,10 +321,16 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               )
             }
           }
-          if (ctx.payload.metadata !== undefined)
+          if (ctx.payload.metadata !== undefined) {
+            const metadata = clientMetadata(ctx.payload.metadata)
+            const marker = info.metadata?.[CodeModeAgents.METADATA_KEY]
             yield* session
-              .setMetadata({ sessionID: ctx.params.sessionID, metadata: ctx.payload.metadata })
+              .setMetadata({
+                sessionID: ctx.params.sessionID,
+                metadata: marker === undefined ? metadata : { ...metadata, [CodeModeAgents.METADATA_KEY]: marker },
+              })
               .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+          }
           if (ctx.payload.permissions !== undefined)
             yield* session
               .setPermissions({ sessionID: ctx.params.sessionID, permissions: ctx.payload.permissions })
