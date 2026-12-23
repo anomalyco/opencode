@@ -608,10 +608,6 @@
   "rune.navigation.view.actions": "操作",
   "rune.navigation.view.row": "显示",
   "rune.rename.auto": "自动",
-  "rune.sections.addTo": "添加到分组",
-  "rune.sidebar.unsentDraft": "未发送的草稿",
-  "rune.settings.appearance.row.screenReader.title": "屏幕阅读器",
-  "rune.settings.appearance.row.screenReader.description": "播报聊天状态并启用屏幕阅读器支持，或自动检测",
   "rune.dialog.server.unauthorized": "身份验证失败。请检查密码或粘贴新的配对链接。",
   "rune.execute.calls": "调用",
   "rune.file.image": "图片文件",
@@ -818,5 +814,9 @@
   "rune.command.session.exportMarkdown.description": "将完整会话记录导出为 Markdown",
   "rune.file.view": "查看文件",
   "rune.session.exportJson": "JSON",
-  "rune.session.exportMarkdown": "Markdown"
+  "rune.session.exportMarkdown": "Markdown",
+  "rune.sections.addTo": "添加到分组",
+  "rune.sidebar.unsentDraft": "未发送的草稿",
+  "rune.settings.appearance.row.screenReader.title": "屏幕阅读器",
+  "rune.settings.appearance.row.screenReader.description": "播报聊天状态并启用屏幕阅读器支持，或自动检测"
 }
