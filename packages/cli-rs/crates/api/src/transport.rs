@@ -2,12 +2,14 @@
 
 use std::future::Future;
 use std::marker::PhantomData;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 use serde::de::DeserializeOwned;
@@ -267,8 +269,9 @@ pub async fn fetch(request: reqwest::RequestBuilder) -> Result<reqwest::Response
     }
 }
 
-/// The TLS configuration of every HTTPS request and `wss://` socket: rustls on ring, HTTP/1.1, and the platform's
-/// root store. The roots load on the first certificate check, so a plain `http://` server never reads them.
+/// The TLS configuration of every HTTPS request and `wss://` socket: rustls on ring, HTTP/1.1, the platform's root
+/// store, and any certificates in `NODE_EXTRA_CA_CERTS`. Roots load on the first certificate check, so a plain
+/// `http://` server never reads them.
 pub fn tls_config() -> Arc<rustls::ClientConfig> {
     static CONFIG: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -294,10 +297,44 @@ struct PlatformVerifier {
 impl PlatformVerifier {
     fn get(&self) -> Result<&rustls_platform_verifier::Verifier, rustls::Error> {
         self.verifier
-            .get_or_init(|| rustls_platform_verifier::Verifier::new(self.provider.clone()))
+            .get_or_init(|| {
+                let extra = std::env::var_os("NODE_EXTRA_CA_CERTS")
+                    .filter(|path| !path.is_empty())
+                    .map(|path| extra_ca_certs(Path::new(&path)))
+                    .unwrap_or_default();
+                if extra.is_empty() {
+                    return rustls_platform_verifier::Verifier::new(self.provider.clone());
+                }
+                rustls_platform_verifier::Verifier::new_with_extra_roots(extra, self.provider.clone()).or_else(
+                    |error| {
+                        log::warn!("ignoring NODE_EXTRA_CA_CERTS: {error}");
+                        rustls_platform_verifier::Verifier::new(self.provider.clone())
+                    },
+                )
+            })
             .as_ref()
             .map_err(Clone::clone)
     }
+}
+
+fn extra_ca_certs(path: &Path) -> Vec<CertificateDer<'static>> {
+    let iter = match CertificateDer::pem_file_iter(path) {
+        Ok(iter) => iter,
+        Err(error) => {
+            log::warn!("ignoring NODE_EXTRA_CA_CERTS {}: {error}", path.display());
+            return Vec::new();
+        }
+    };
+    let mut certs = Vec::new();
+    for item in iter {
+        match item {
+            Ok(cert) => certs.push(cert),
+            Err(error) => {
+                log::warn!("ignoring invalid certificate in NODE_EXTRA_CA_CERTS {}: {error}", path.display());
+            }
+        }
+    }
+    certs
 }
 
 impl ServerCertVerifier for PlatformVerifier {
@@ -591,5 +628,19 @@ mod tests {
         let error = Reqwest::new(client()).send(request).await.err().unwrap();
         assert!(error.starts_with("error sending request for url"), "{error}");
         assert!(error.contains("(os error"), "{error}");
+    }
+
+    #[test]
+    fn extra_ca_certs_loads_pem_certificates_and_ignores_other_input() {
+        let dir = opencode_util::temp::tempdir().unwrap();
+        let file = dir.path().join("extra.pem");
+        assert!(extra_ca_certs(&file).is_empty());
+        let pem = concat!(
+            "-----BEGIN PRIVATE KEY-----\nAQID\n-----END PRIVATE KEY-----\n",
+            "-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n",
+            "-----BEGIN CERTIFICATE-----\nAQIDBA==\n-----END CERTIFICATE-----\n",
+        );
+        std::fs::write(&file, pem).unwrap();
+        assert_eq!(extra_ca_certs(&file), vec![CertificateDer::from(vec![1, 2, 3, 4])]);
     }
 }
