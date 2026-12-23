@@ -2,6 +2,7 @@
 
 /// Every feature flag, in registry order.
 pub const FLAGS: &[&str] = &[
+    "openai_usage",
     "todo",
     "media_blob",
     "session_asset",

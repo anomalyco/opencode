@@ -1476,6 +1476,7 @@ declare module "opencode:plugin" {
       codemode_vm?: boolean
       session_tools?: boolean
       all_flags?: boolean
+      openai_usage?: boolean
       todo?: boolean
       media_blob?: boolean
       session_asset?: boolean
@@ -4473,6 +4474,14 @@ declare module "opencode:plugin" {
     duration?: number | null
   }>
 
+  export type UsageLimitsAllowance = {
+    providerID: ProviderID
+    name: string
+    usageURL?: string
+    plan?: string
+    windows: UsageLimitsWindow[]
+  }
+
   export type UsageLimitsBudget = {
     id: string
     limit: MoneyUSD
@@ -4502,16 +4511,27 @@ declare module "opencode:plugin" {
   }
 
   export type UsageLimitsInfo = {
-    workspace: {
+    workspace?: {
       id: string
       name?: string
       usageURL: string
     }
     go?: UsageLimitsGo
+    allowances: UsageLimitsAllowance[]
+    unavailable?: ProviderID[]
     budgets: UsageLimitsBudget[]
   }
 
   export type UsageLimitsMeter = {
+    percent: number
+    limited: boolean
+    resetsAt: number
+  }
+
+  export type UsageLimitsWindow = {
+    id: string
+    name?: string
+    windowSeconds?: number
     percent: number
     limited: boolean
     resetsAt: number

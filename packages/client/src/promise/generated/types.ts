@@ -516,6 +516,15 @@ export type WebSearchResult = { url: string; title?: string; content?: string; t
 
 export type UsageLimitsMeter = { percent: number; limited: boolean; resetsAt: number }
 
+export type UsageLimitsWindow = {
+  id: string
+  name?: string
+  windowSeconds?: number
+  percent: number
+  limited: boolean
+  resetsAt: number
+}
+
 export type ConfigModelShort = string
 
 export type McpProtocol = "legacy" | "auto" | "2026-07-28"
@@ -1351,6 +1360,14 @@ export type VcsInfo = { provider?: string; branch: VcsBranch }
 export type WebSearchProvider = { id: WebSearchID; name: string }
 
 export type UsageLimitsGo = { rolling: UsageLimitsMeter; weekly: UsageLimitsMeter; monthly: UsageLimitsMeter }
+
+export type UsageLimitsAllowance = {
+  providerID: ProviderID
+  name: string
+  usageURL?: string
+  plan?: string
+  windows: Array<UsageLimitsWindow>
+}
 
 export type ConfigModelCapabilities = {
   tools?: boolean
@@ -3150,6 +3167,7 @@ export type ConfigEntry =
           codemode_vm?: boolean
           session_tools?: boolean
           all_flags?: boolean
+          openai_usage?: boolean
           todo?: boolean
           media_blob?: boolean
           session_asset?: boolean
@@ -3208,8 +3226,10 @@ export type ConfigEntry =
 export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
 
 export type UsageLimitsInfo = {
-  workspace: { id: string; name?: string; usageURL: string }
+  workspace?: { id: string; name?: string; usageURL: string }
   go?: UsageLimitsGo
+  allowances: Array<UsageLimitsAllowance>
+  unavailable?: Array<ProviderID>
   budgets: Array<UsageLimitsBudget>
 }
 

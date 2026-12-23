@@ -234,7 +234,9 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
     let state = local.usage();
     // Reopen on a state change because signed-out, loading, and ready states use different layouts, and the header
     // reads differently with a Go allowance.
-    let layout = |local: &Local| local.usage().map(|info| info.map(|info| info.go.is_some()));
+    let layout = |local: &Local| {
+        local.usage().map(|info| info.map(|info| (info.workspace.clone(), info.unavailable.clone(), info.go.is_some())))
+    };
     let shown = layout(local);
     let weak = Rc::downgrade(local);
     let reopened = Rc::new(Cell::new(false));
@@ -269,9 +271,22 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
             true,
         );
     };
+    let Some(workspace) = info.workspace else {
+        let unavailable = info.unavailable.iter().flatten().any(|provider| provider.0 == "opencode");
+        return message(
+            cx,
+            "Usage",
+            if unavailable {
+                "OpenCode Console usage could not be loaded. Reopen /usage to retry."
+            } else {
+                "Sign in to OpenCode Console with /connect to see your workspace's usage limits."
+            },
+            true,
+        );
+    };
     let resets = listed.borrow().iter().map(|row| row.usage.resets_at).fold(f64::INFINITY, f64::min);
     let description = [
-        info.workspace.name.as_ref().map(|name| format!("Workspace: {name}")),
+        workspace.name.as_ref().map(|name| format!("Workspace: {name}")),
         (!listed.borrow().is_empty()).then(|| {
             let label = if info.go.is_some() { "Console limits reset" } else { "Resets" };
             format!("{label} {}", format_reset(resets))
