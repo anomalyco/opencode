@@ -114,13 +114,13 @@ Use configuration for other process options such as a working directory:
 | --- | --- | --- |
 | `type` | Yes | Must be `"local"`. |
 | `command` | Yes | Executable followed by its arguments. |
-| `cwd` | No | Process directory. Relative paths resolve from the workspace, which is also the default. |
+| `cwd` | No | Process directory. Shared user-global servers default to the host user home; private connections, including pooling fallbacks, default to the workspace directory. Relative paths resolve from the workspace. |
 | `environment` | No | String variables added to OpenCode's inherited process environment. |
 | `disabled` | No | Prevents connection when `true`. Defaults to `false`. |
 | `codemode` | No | Set to `false` to expose tools directly instead of through Code Mode. Defaults to `true`. |
 | `timeout` | No | Per-server timeout overrides. |
 | `protocol` | No | `auto` (default), `legacy`, or `2026-07-28`. See [Protocol version](#protocol-version). |
-| `pool` | No | Share one connection across directories. Defaults to `false`. See [Shared connections](#shared-connections). |
+| `pool` | No | Share one connection across directories. Defaults to `true` for user-global servers and for a fixed `cwd`, otherwise `false`. See [Shared connections](#shared-connections). |
 
 Use `{env:NAME}` for environment substitution. Shell expressions such as `$NAME` are not expanded in JSON strings:
 
@@ -366,7 +366,7 @@ Probing an older local server adds a short-lived extra process and can wait up t
 
 ## Shared connections
 
-One OpenCode server can have many directories open. Directories with the same settings for a remote server share one connection and one tool list. Set `pool` to `false` to give each directory its own:
+One OpenCode server can have many directories open. Directories with the same settings for a server share one connection and one tool list. Set `pool` to `false` to give each directory its own:
 
 ```jsonc title="opencode.jsonc"
 {
@@ -383,11 +383,11 @@ One OpenCode server can have many directories open. Directories with the same se
 }
 ```
 
-Local servers run once per directory unless you set `pool` to `true`.
+Local servers from the user-global config share by default, using the host user home as their working directory when `cwd` is omitted. A local server with a fixed `cwd` (an absolute path or one under `~`, such as `"~"`) also shares by default. Without a `cwd`, or with a relative one, a project-local server runs once per directory unless you set `pool` to `true`.
 
 - Only connections on the 2026-07-28 revision are shared. A server that answers with an older revision, or one set to `legacy`, keeps one connection per directory.
 - Directories share a connection only when everything that changes it matches: the URL, headers, OAuth settings and signed-in account for a remote server, and the command, working directory and environment for a local one. Timeouts and `protocol` must match too. The server's name doesn't need to, but sign-ins are stored per name, so an OAuth server is shared only under the same name.
-- A local server is shared only between directories on this machine, not ones in a workspace. Sharing it across projects needs a fixed `cwd`, such as `"~"`. Without one it runs in each project's folder, so each project gets its own and OpenCode logs a warning.
+- A local server is shared only between directories on this machine, not ones in a workspace. With `pool` set to `true` but no fixed `cwd`, it runs in each project's folder, so each project gets its own and OpenCode logs a warning.
 - A shared connection has no roots. When a tool asks for input, the request appears in the directory that called it.
 - The connection closes as soon as the last directory using it closes or disconnects the server.
 

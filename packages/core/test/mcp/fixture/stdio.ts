@@ -8,6 +8,7 @@ import { make, type State, type StdioSpec } from "./server"
 // MCP_PID_FILE, so a test can count and stop processes.
 const spec: StdioSpec = JSON.parse(process.env.MCP_FIXTURE ?? "{}")
 if (process.env.MCP_PID_FILE) appendFileSync(process.env.MCP_PID_FILE, `${process.pid}\n`)
+if (process.env.MCP_CWD_FILE) appendFileSync(process.env.MCP_CWD_FILE, `${process.cwd()}\n`)
 const state: State = { added: [] }
 
 switch (spec.era) {
