@@ -5,6 +5,7 @@ import { dirname, extname, isAbsolute, join, relative } from "path"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
+import { Global } from "@opencode/util/global"
 import { Flag } from "../../flag.js"
 import { FileAccess } from "../../file-access.js"
 import { InstructionDiscovery } from "../../instruction-discovery.js"
@@ -240,7 +241,7 @@ export const Plugin = {
         ...Permission.invocation(miss.context),
       })
       if (!readable) return []
-      return [isAbsolute(miss.input) || miss.input.startsWith("~/") ? target.absolute : target.resource]
+      return [isAbsolute(FSUtil.expandHome(miss.input, Global.Path.home)) ? target.absolute : target.resource]
     })
 
     const didYouMean = (suggestions: string[]) =>

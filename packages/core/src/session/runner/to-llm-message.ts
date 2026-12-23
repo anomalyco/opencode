@@ -11,11 +11,11 @@ import {
 } from "@opencode/ai/effect"
 import type { Credential } from "@opencode/schema/credential"
 import type { Model } from "@opencode/schema/model"
+import { FSUtil } from "@opencode/util/fs-util"
 import { getFilename } from "@opencode/util/path"
 import { Option, Schema } from "effect"
 import { extension } from "mime-types"
 import path from "path"
-import { fileURLToPath } from "url"
 import { Mime } from "../../mime.js"
 import { SessionMessage } from "../message.js"
 import { SessionCompactionBackground } from "../compaction-background.js"
@@ -50,7 +50,7 @@ const attachmentLocation = (file: FileAttachment) => {
   const url = URL.parse(file.source.uri)
   if (url?.protocol !== "file:") return undefined
   try {
-    return fileURLToPath(url)
+    return FSUtil.fileUrlPath(url)
   } catch {
     return undefined
   }

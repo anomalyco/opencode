@@ -28,6 +28,8 @@ import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { EventManifest } from "@opencode/schema/event-manifest"
 import { Workspace } from "@opencode/schema/workspace"
+import { Session } from "@opencode/schema/session"
+import { PersistentPty } from "@opencode/core/persistent-pty"
 import { host } from "./plugin/host"
 import { initRepo } from "./fixture/git"
 import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
@@ -61,7 +63,15 @@ function worktreeLayer(
   workspaceID?: Workspace.ID,
 ) {
   return AppNodeBuilder.build(
-    LayerNode.group([Worktree.node, WorktreeStrategies.node, Git.node, FSUtil.node, Location.node, Global.node]),
+    LayerNode.group([
+      Worktree.node,
+      WorktreeStrategies.node,
+      Git.node,
+      FSUtil.node,
+      Location.node,
+      Global.node,
+      PersistentPty.node,
+    ]),
     [
       Database.node.replace(Layer.succeed(Database.Service, database)),
       Bus.node.replace(Layer.succeed(Bus.Service, bus)),
@@ -433,6 +443,34 @@ describe.concurrent("Worktree", () => {
     }),
   )
 
+  it.live("ends the terminals started in a worktree before removing it", () =>
+    Effect.gen(function* () {
+      const input = yield* setup()
+      const worktree = yield* fixtureWorktree()
+      const pty = yield* PersistentPty.Service
+      yield* Effect.addFinalizer(() => pty.shutdown().pipe(Effect.ignore))
+      const created = yield* worktree.create({ name: "terminal" })
+      yield* Effect.promise(() => fs.mkdir(path.join(created.directory, "src")))
+      const terminal = (cwd: string) =>
+        pty.create(Session.ID.make("ses_worktree_terminal"), {
+          cwd,
+          args: [],
+          title: "shell",
+          env: Object.fromEntries(
+            Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+          ),
+        })
+      yield* terminal(path.join(created.directory, "src"))
+      const outside = yield* terminal(input.sourceDirectory)
+
+      // On Windows the terminal's working directory would fail the delete after git had unregistered the worktree.
+      yield* worktree.remove({ directory: created.directory, force: false })
+
+      expect(yield* Effect.promise(() => fs.stat(created.directory).then(() => true, () => false))).toBe(false)
+      expect((yield* pty.list()).map((item) => item.id)).toEqual([outside.id])
+    }),
+  )
+
   it.live("requires force to remove a dirty git worktree", () =>
     Effect.gen(function* () {
       const input = yield* setup()
@@ -726,6 +764,36 @@ describe.concurrent("Worktree", () => {
     }),
   )
 
+  it.live("ends a worktree's terminals only on forced removal when its project checkout is gone", () =>
+    Effect.gen(function* () {
+      const input = yield* setup()
+      const worktree = yield* fixtureWorktree()
+      const pty = yield* PersistentPty.Service
+      yield* Effect.addFinalizer(() => pty.shutdown().pipe(Effect.ignore))
+      const temp = yield* Effect.promise(() => fs.realpath(path.dirname(input.root.path)))
+      const parent = abs(path.join(temp, path.basename(input.root.path) + "-worktree-orphan-pty"))
+      yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(parent, { recursive: true, force: true })))
+      const created = yield* worktree.create({ from: input.sourceDirectory, directory: parent, name: "wt" })
+      const inside = yield* pty.create(Session.ID.make("ses_worktree_orphan_terminal"), {
+        cwd: created.directory,
+        args: [],
+        title: "shell",
+        env: Object.fromEntries(
+          Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+        ),
+      })
+      yield* Effect.promise(() => fs.rm(input.sourceDirectory, { recursive: true, force: true }))
+
+      const error = yield* worktree.remove({ directory: created.directory, force: false }).pipe(Effect.flip)
+      expect(error).toBeInstanceOf(Worktree.OperationError)
+      expect((yield* pty.list()).map((item) => item.id)).toContain(inside.id)
+
+      yield* worktree.remove({ directory: created.directory, force: true })
+      expect((yield* pty.list()).map((item) => item.id)).not.toContain(inside.id)
+      expect(yield* Effect.promise(() => fs.stat(created.directory).then(() => true, () => false))).toBe(false)
+    }),
+  )
+
   it.live("defaults to Git and configured directory without depending on Config", () =>
     Effect.gen(function* () {
       const input = yield* setup()
@@ -966,9 +1034,22 @@ describe.concurrent("Worktree", () => {
       expect(project.directory).toBe(linked)
       expect(project.canonical).toBe(input.sourceDirectory)
 
-      for (const mode of ["relative", "absolute", "home"] as const) {
+      // `~\` is a home path only on Windows; elsewhere it is an ordinary relative name.
+      const modes = ["relative", "absolute", "home", "bare-home"] as Array<
+        "relative" | "absolute" | "home" | "bare-home" | "backslash-home"
+      >
+      if (process.platform === "win32") modes.push("backslash-home")
+      for (const mode of modes) {
         const directory =
-          mode === "relative" ? ".lane/trees" : mode === "home" ? "~/copies" : path.join(home, "absolute")
+          mode === "relative"
+            ? ".lane/trees"
+            : mode === "absolute"
+              ? path.join(home, "absolute")
+              : mode === "bare-home"
+                ? "~"
+                : mode === "backslash-home"
+                  ? "~\\copies"
+                  : "~/copies"
         yield* config.setEntries([
           new Document({
             type: "document",
@@ -986,7 +1067,11 @@ describe.concurrent("Worktree", () => {
           abs(
             mode === "relative"
               ? path.join(input.sourceDirectory, ".lane/trees", name)
-              : path.join(home, mode === "home" ? "copies" : "absolute", name),
+              : mode === "absolute"
+                ? path.join(home, "absolute", name)
+                : mode === "bare-home"
+                  ? path.join(home, name)
+                  : path.join(home, "copies", name),
           ),
         )
       }
