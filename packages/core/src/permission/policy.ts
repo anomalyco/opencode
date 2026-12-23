@@ -3,7 +3,7 @@ export * as PermissionPolicy from "./policy.js"
 import { Machine } from "@opencode/schema/machine"
 import type { Permission } from "@opencode/schema/permission"
 import { Workspace } from "@opencode/schema/workspace"
-import { Schema } from "effect"
+import { Data, Schema } from "effect"
 import { Wildcard } from "../util/wildcard.js"
 
 /** Actions whose resources are file paths. */
@@ -81,7 +81,7 @@ export function isUniversalPattern(pattern: string): boolean {
  * Actions only an allow rule naming them grants, such as one saved by "Allow always". A blanket allow, like
  * `"permission": "allow"`, asks for them instead; a deny or ask by any pattern still applies.
  */
-export const explicitActions = ["artifact_publish"]
+const explicitActions = ["artifact_publish"]
 
 function matchesAction(rule: Permission.Rule, action: string) {
   if (rule.effect === "allow" && rule.action !== action && explicitActions.includes(action)) return false
@@ -93,34 +93,36 @@ function matchesAction(rule: Permission.Rule, action: string) {
  * - `override`: ordered last-match-wins layers (defaults -> agent -> session)
  * - `fallback`: ask-settling layers (e.g. saved approvals), never overrides `deny` or `allow`
  */
-export type Policy =
-  | { readonly _tag: "rules"; readonly rules: Permission.Ruleset }
-  | { readonly _tag: "override"; readonly base: Policy; readonly next: Permission.Ruleset }
-  | { readonly _tag: "fallback"; readonly base: Policy; readonly secondary: Policy }
+export type Policy = Data.TaggedEnum<{
+  rules: { readonly rules: Permission.Ruleset }
+  override: { readonly base: Policy; readonly next: Permission.Ruleset }
+  fallback: { readonly base: Policy; readonly secondary: Policy }
+}>
+const Policy = Data.taggedEnum<Policy>()
 
-export const empty: Policy = { _tag: "rules", rules: [] }
+export const empty: Policy = Policy.rules({ rules: [] })
 
 function isEmpty(policy: Policy): boolean {
   return policy._tag === "rules" && policy.rules.length === 0
 }
 
 export function fromRules(...rulesets: Permission.Ruleset[]): Policy {
-  return { _tag: "rules", rules: rulesets.flat() }
+  return Policy.rules({ rules: rulesets.flat() })
 }
 
 /** Last-match-wins layer on top of `base`. */
 export function override(base: Policy, ...rulesets: Permission.Ruleset[]): Policy {
   const next = rulesets.flat()
   if (next.length === 0) return base
-  if (base._tag === "rules") return { _tag: "rules", rules: [...base.rules, ...next] }
-  return { _tag: "override", base, next }
+  if (base._tag === "rules") return Policy.rules({ rules: [...base.rules, ...next] })
+  return Policy.override({ base, next })
 }
 
 /** Settles `ask` results using `secondary`; `deny` and `allow` from `base` are preserved unchanged. */
 export function fallback(base: Policy, secondary: Policy): Policy {
   if (isEmpty(base)) return secondary
   if (isEmpty(secondary)) return base
-  return { _tag: "fallback", base, secondary }
+  return Policy.fallback({ base, secondary })
 }
 
 function matchLast(
