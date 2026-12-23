@@ -27,6 +27,12 @@ describe("util.filetype", () => {
     ).toBe(true)
   })
 
+  test("ignores object prototype keys in filenames", () => {
+    expect(filetype("constructor")).toBeUndefined()
+    expect(filetype("__proto__")).toBeUndefined()
+    expect(filetype("src/toString")).toBeUndefined()
+  })
+
   test("uses none for missing filenames", () => {
     expect(filetype()).toBe("none")
     expect(filetype("")).toBe("none")
