@@ -563,6 +563,7 @@ export const connect = Effect.fn("Link.connect")(function* (carrier: Carrier, op
 export interface ConnectMuxOptions extends DialOptions {
   readonly hello: Hello & { readonly protocol: 4 }
   readonly budgets?: Mux.Budgets
+  readonly supportedChannels?: Mux.OpenOptions["supportedChannels"]
   readonly onOpen?: Mux.OpenOptions["onOpen"]
 }
 
@@ -589,6 +590,7 @@ export const connectMux = Effect.fn("Link.connectMux")(function* (carrier: Carri
     role: "worker",
     budgets: options.budgets,
     sendSettings: true,
+    supportedChannels: options.supportedChannels,
     onOpen: options.onOpen,
     initialState: {
       cs: firstFrame.settings.controlCredit,

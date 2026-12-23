@@ -339,11 +339,27 @@ describe("MachineTools", () => {
       for (const bad of [
         `return await tools.machine.forward({ from: { machine: "*", port: 3000 }, to: { machine: "gpu", port: 8000 } })`,
         `return await tools.machine.forward({ from: { machine: "pro", port: 3000 }, to: { machine: "*", port: 8000 } })`,
-        `return await tools.machine.forward({ from: { machine: "local", port: 3000 }, to: { machine: "gpu", port: 8000 } })`,
+        `return await tools.machine.forward({ from: { machine: "gpu", port: 3000 }, to: { machine: "local", port: 8000 } })`,
       ]) {
         expect(yield* run(registry, bad)).toContain("machine:")
       }
       expect(assertions).toEqual([])
+    }).pipe(Effect.provide(graph)),
+  )
+
+  on.effect("asks to forward a port on this server and refuses a worker without mux channels before listening", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup("machines")
+      const machines = yield* Machines.Service
+      yield* paired(machines, "gpu", makePeers())
+      assertions.length = 0
+
+      const output = yield* run(
+        registry,
+        `return await tools.machine.forward({ from: { machine: "local", port: 8080 }, to: { machine: "gpu", port: 5173 } })`,
+      )
+      expect(output).toContain("update opencode-worker on gpu")
+      expect(approvals()).toEqual(["machine_forward local:8080 gpu:5173"])
     }).pipe(Effect.provide(graph)),
   )
 

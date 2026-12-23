@@ -33,6 +33,8 @@ export const RELAYED_BULK_CREDIT = 256 * 1024
 export const RELAYED_PER_CHANNEL_BULK_CREDIT = 128 * 1024
 export const RELAYED_BULK_PAYLOAD = 16 * 1024
 export const MIN_CHANNEL_WINDOW = 64 * 1024
+/** Each `forward` channel's receive window, like the worker's: fixed per channel, never drawn from the bulk budget. */
+export const FORWARD_WINDOW = 256 * 1024
 export const MAX_CONCURRENT_CHANNELS = 256
 export const RESET_TOMBSTONE_CAP = 512
 export const MAX_WINDOW = 0xffff_ffff
@@ -92,7 +94,15 @@ export const BulkWriteOpen = Schema.Struct({
 })
 export type BulkWriteOpen = typeof BulkWriteOpen.Type
 
-export const OpenPayload = Schema.Union([BulkReadOpen, BulkWriteOpen])
+/** Opened only by the home: the worker connects `127.0.0.1:<port>` and pipes the connection both ways, FIN as half-close. */
+export const ForwardOpen = Schema.Struct({
+  kind: Schema.Literal("forward"),
+  port: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })),
+  initialCredit: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: MAX_WINDOW })),
+})
+export type ForwardOpen = typeof ForwardOpen.Type
+
+export const OpenPayload = Schema.Union([BulkReadOpen, BulkWriteOpen, ForwardOpen])
 export type OpenPayload = typeof OpenPayload.Type
 
 export const OpenAckPayload = Schema.Union([
@@ -217,6 +227,11 @@ export interface Session<In, Out> {
   readonly openChannels: () => number
   readonly onChannelsChange: (listener: (open: number) => void) => () => void
   readonly bulkBudget: () => number
+  /**
+   * The channel kinds the peer's first `SETTINGS` lists, once it arrives. Empty when the link ends first, or for a session
+   * resumed from a snapshot, which keeps none.
+   */
+  readonly peerChannels: Effect.Effect<ReadonlyArray<string>>
 }
 
 const textEncoder = new TextEncoder()
@@ -409,6 +424,8 @@ const classOfOpen = (open: OpenPayload): ChannelClass => {
     case "bulk-read":
     case "bulk-write":
       return "bulk"
+    case "forward":
+      return "forward"
   }
 }
 
@@ -471,25 +488,30 @@ export const open = <In, Out>(
     const relayed = options.relayed ?? false
     let peerMaxBulkPayload = initial?.mb ?? (relayed ? RELAYED_BULK_PAYLOAD : MAX_PAYLOAD)
     let peerSettingsReceived = initial?.ps ?? false
+    const peerChannels = Deferred.makeUnsafe<ReadonlyArray<string>>()
+    if (peerSettingsReceived) Deferred.doneUnsafe(peerChannels, Effect.succeed([]))
     let nextChannelID = initial?.nc ?? (isHome ? 3 : 2)
     let lastRemoteChannelID = initial?.lr ?? 0
     let peerGoAway: number | undefined
     let localGoAway = false
     let closed = false
 
+    // `forward` channels have no shared pool: idle forwarded connections would otherwise hold the bulk budget and stall
+    // every transfer. Each is bounded by `FORWARD_WINDOW` instead, and their number by `MAX_CONCURRENT_CHANNELS`.
     const availableBudget = {
       pty: budgets.pty,
       mcp: budgets.mcp,
       bulk: budgets.bulk,
+      forward: Number.POSITIVE_INFINITY,
     }
     const budgetWaiters: Record<keyof typeof availableBudget, Array<Deferred.Deferred<void, ChannelError>>> = {
       pty: [],
       mcp: [],
       bulk: [],
+      forward: [],
     }
 
-    const budgetKey = (channelClass: ChannelClass): keyof typeof availableBudget =>
-      channelClass === "forward" ? "bulk" : channelClass
+    const budgetKey = (channelClass: ChannelClass): keyof typeof availableBudget => channelClass
 
     const wakeBudgetWaiters = (key: keyof typeof availableBudget) => {
       for (const waiter of budgetWaiters[key].splice(0)) Deferred.doneUnsafe(waiter, Effect.void)
@@ -603,6 +625,7 @@ export const open = <In, Out>(
         for (const waiter of list.splice(0)) Deferred.doneUnsafe(waiter, Effect.fail(linkClosed))
       }
       Queue.endUnsafe(controlInbox)
+      Deferred.doneUnsafe(peerChannels, Effect.succeed([]))
       notifyState()
       return Effect.all([Queue.shutdown(controlPendingEncode), Queue.shutdown(wake)], { discard: true })
     })
@@ -815,14 +838,16 @@ export const open = <In, Out>(
     )
 
     const perChannelCapFor = (channelClass: ChannelClass, requested: number) =>
-      channelClass === "bulk" || channelClass === "forward"
-        ? Math.min(
-            requested,
-            relayed
-              ? RELAYED_PER_CHANNEL_BULK_CREDIT
-              : Math.min(PER_CHANNEL_BULK_CREDIT, Math.max(MIN_CHANNEL_WINDOW, Math.floor(budgets.bulk / 2))),
-          )
-        : requested
+      channelClass === "forward"
+        ? Math.min(requested, FORWARD_WINDOW)
+        : channelClass === "bulk"
+          ? Math.min(
+              requested,
+              relayed
+                ? RELAYED_PER_CHANNEL_BULK_CREDIT
+                : Math.min(PER_CHANNEL_BULK_CREDIT, Math.max(MIN_CHANNEL_WINDOW, Math.floor(budgets.bulk / 2))),
+            )
+          : requested
 
     const reserveBudget = (key: keyof typeof availableBudget, requested: number, minRequired: number) =>
       Effect.gen(function* () {
@@ -855,6 +880,7 @@ export const open = <In, Out>(
           if (frame.settings.maxBulkPayload !== undefined) peerMaxBulkPayload = frame.settings.maxBulkPayload
           if (!peerSettingsReceived) {
             peerSettingsReceived = true
+            Deferred.doneUnsafe(peerChannels, Effect.succeed(frame.settings.channels))
             const delta = frame.settings.controlCredit - INITIAL_CONTROL_CREDIT
             if (delta > 0) {
               if (ch1.sendCredit + delta > MAX_WINDOW) return Effect.fail("FlowControl")
@@ -1295,6 +1321,7 @@ export const open = <In, Out>(
         }
       },
       bulkBudget: () => budgets.bulk,
+      peerChannels: Deferred.await(peerChannels),
     }
 
     return session

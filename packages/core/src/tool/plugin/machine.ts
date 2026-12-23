@@ -26,12 +26,13 @@ const FileInput = Schema.Struct({
 })
 const FileOutput = Schema.Struct({ from: Schema.String, to: Schema.String })
 
-const Port = Schema.Struct({
-  machine: Machines.Name,
-  port: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })),
-})
+const PortNumber = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 }))
+const Port = Schema.Struct({ machine: Machines.Name, port: PortNumber })
 const ForwardInput = Schema.Struct({
-  from: Port.annotate({ description: "The machine and loopback port to listen on" }),
+  from: Schema.Struct({
+    machine: Schema.Union([Machines.Name, Schema.Literal(Environment.localID)]),
+    port: PortNumber,
+  }).annotate({ description: "The machine, or this server as `local`, and the loopback port to listen on" }),
   to: Port.annotate({ description: "The machine and loopback port each connection reaches" }),
 })
 const ForwardOutput = Schema.Struct({ id: Schema.String })
@@ -193,7 +194,7 @@ export const Plugin = {
         editor.namespace({
           name: "machine",
           description:
-            "The other computers this server can work on. See which machines exist and which are connected, to pick one or to run the same thing on several. Use a machine by naming it in a path, such as `gpu:~/project`, for the file tools or as the shell tool's workdir. Copy or move a file between two machines, or between a machine and this server (an unprefixed path, or `local:...`), or map a port on one to a port on another. Two machines connect to each other directly for a transfer; a transfer with this server streams through the server.",
+            "The other computers this server can work on. See which machines exist and which are connected, to pick one or to run the same thing on several. Use a machine by naming it in a path, such as `gpu:~/project`, for the file tools or as the shell tool's workdir. Copy or move a file between two machines, or between a machine and this server (an unprefixed path, or `local:...`), or map a port on one machine or this server to a port on another machine. Two machines connect to each other directly for a transfer; a transfer with this server streams through the server.",
         })
         editor.add({
           name: "list",
@@ -225,12 +226,16 @@ export const Plugin = {
         editor.add({
           name: "forward",
           description:
-            "Map a loopback port on one machine to a loopback port on another: each connection to `from` reaches `to`, directly between the two machines, until `machine.unforward` or either machine disconnects. Returns the forward's id.",
+            'Map a loopback port on one machine to a loopback port on another: each connection to `from` reaches `to`, directly between the two machines, until `machine.unforward` or either machine disconnects. `from` may also be this server (`{ machine: "local", port }`): it listens on loopback only (127.0.0.1 and ::1) and each connection goes through its link to `to`, until `machine.unforward` or `to` disconnects. Returns the forward\'s id.',
           input: ForwardInput,
           output: ForwardOutput,
           options: { namespace: "machine", codemode: true },
           execute: (input, context) =>
             Effect.gen(function* () {
+              if (input.from.machine === Environment.localID && !environment.local)
+                return yield* new ToolFailure({
+                  message: "This server cannot listen on ports; forward from a machine instead.",
+                })
               const from = `${input.from.machine}:${input.from.port}`
               const to = `${input.to.machine}:${input.to.port}`
               yield* permission.assert({
