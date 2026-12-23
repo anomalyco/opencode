@@ -121,49 +121,69 @@ const decode = Schema.decodeUnknownOption(JobRecord)
 const encode = Schema.encodeSync(JobRecord)
 const decodeID = Schema.decodeUnknownOption(VideoID)
 
-function formatVideoMessage(status: Extract<VideoStatus, { status: "running" }>): string | undefined {
-  if (status.queuePosition !== undefined && status.queuePosition > 0) {
-    const parts = [`Queued (#${Math.round(status.queuePosition)})`]
+type RunningStatus = Extract<VideoStatus, { status: "running" }>
+
+function videoState(status: RunningStatus) {
+  const queuePosition =
+    status.queuePosition !== undefined && status.queuePosition > 0 ? status.queuePosition : undefined
+  const refining = status.phase?.toLowerCase() === "refining"
+  return {
+    queued: queuePosition !== undefined,
+    queuePosition,
+    refining,
+    refine:
+      refining && status.refineStep !== undefined && status.refineTotal !== undefined
+        ? { step: status.refineStep, total: status.refineTotal }
+        : undefined,
+    window:
+      status.window !== undefined && status.totalWindows !== undefined
+        ? { step: status.window, total: status.totalWindows }
+        : undefined,
+    step:
+      status.step !== undefined && status.totalSteps !== undefined && status.totalSteps > 0
+        ? { step: status.step, total: status.totalSteps }
+        : undefined,
+  }
+}
+
+function formatVideoMessage(status: RunningStatus, state = videoState(status)): string | undefined {
+  if (state.queuePosition !== undefined) {
+    const parts = [`Queued (#${Math.round(state.queuePosition)})`]
     if (status.queueWaitSeconds !== undefined && status.queueWaitSeconds > 0)
       parts.push(`~${Math.round(status.queueWaitSeconds)}s wait`)
     return parts.join(" · ")
   }
-  const refining = status.phase?.toLowerCase() === "refining"
-  if (refining) {
-    if (status.refineStep !== undefined && status.refineTotal !== undefined)
-      return `Refining ${Math.round(status.refineStep)} of ${Math.round(status.refineTotal)}`
+  if (state.refining) {
+    if (state.refine) return `Refining ${Math.round(state.refine.step)} of ${Math.round(state.refine.total)}`
     return "Refining"
   }
   const parts: string[] = []
   if (status.renderedSeconds !== undefined) parts.push(`${Math.round(status.renderedSeconds)}s rendered`)
-  if (status.window !== undefined && status.totalWindows !== undefined)
-    parts.push(`Window ${Math.round(status.window)}/${Math.round(status.totalWindows)}`)
-  if (status.step !== undefined && status.totalSteps !== undefined && status.totalSteps > 0)
-    parts.push(`Step ${Math.round(status.step)}/${Math.round(status.totalSteps)}`)
+  if (state.window) parts.push(`Window ${Math.round(state.window.step)}/${Math.round(state.window.total)}`)
+  if (state.step) parts.push(`Step ${Math.round(state.step.step)}/${Math.round(state.step.total)}`)
   if (parts.length > 0) return parts.join(" · ")
   if (status.phase) return status.phase.charAt(0).toUpperCase() + status.phase.slice(1)
   return undefined
 }
 
-export function toJobProgress(status: Extract<VideoStatus, { status: "running" }>): Progress | undefined {
-  const queued = status.queuePosition !== undefined && status.queuePosition > 0
-  const refining = status.phase?.toLowerCase() === "refining"
+export function toJobProgress(status: RunningStatus): Progress | undefined {
+  const state = videoState(status)
   let progress = status.progress
   let total: number | undefined
   if (progress === undefined) {
-    if (refining && status.refineStep !== undefined && status.refineTotal !== undefined && status.refineTotal > 0) {
-      progress = status.refineStep
-      total = status.refineTotal
-    } else if (status.window !== undefined && status.totalWindows !== undefined && status.totalWindows > 0) {
-      progress = status.window
-      total = status.totalWindows
-    } else if (status.step !== undefined && status.totalSteps !== undefined && status.totalSteps > 0) {
-      progress = status.step
-      total = status.totalSteps
+    if (state.refine && state.refine.total > 0) {
+      progress = state.refine.step
+      total = state.refine.total
+    } else if (state.window && state.window.total > 0) {
+      progress = state.window.step
+      total = state.window.total
+    } else if (state.step) {
+      progress = state.step.step
+      total = state.step.total
     }
   }
-  const message = formatVideoMessage(status)
-  const phase = status.phase ?? (queued ? "queued" : undefined)
+  const message = formatVideoMessage(status, state)
+  const phase = status.phase ?? (state.queued ? "queued" : undefined)
   const previews = status.previewUrls && status.previewUrls.length > 0 ? status.previewUrls : undefined
   const out: Progress = {
     ...(progress === undefined ? {} : { progress }),
