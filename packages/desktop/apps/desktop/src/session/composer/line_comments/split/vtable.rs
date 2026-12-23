@@ -144,7 +144,7 @@ fn build_notes_vtable() -> NotesVtable {
         commented_lines: |n, s, path| LineNotes::commented_lines(n.inner.as_ref(), s, path),
         saved_version: |n, s, path| LineNotes::saved_comments_version(n.inner.as_ref(), s, path),
         annotations: |n, s, p, path, side, line| match ui_split::ready_module(s) {
-            Some(um) => (um.annotations)(s, p, n.inner.as_ref().spot_for(s, path), side, line, HostCast::<App>::of()),
+            Some(um) => (um.annotations)(s, p, &n.inner.as_ref().spot_for(s, path), side, line, HostCast::<App>::of()),
             None => {
                 if LineNotes::has_annotations(n.inner.as_ref(), s, p, path, side, line) {
                     let _slot = s.kernel.slots.get(&ANNOTATIONS_SPLIT);
