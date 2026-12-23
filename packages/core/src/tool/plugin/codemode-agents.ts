@@ -341,6 +341,13 @@ export const Plugin = {
       }
     })
 
+    const quiescenceOutcome = (sessionID: SessionSchema.ID, cursor?: QuiescenceCursor) =>
+      Effect.gen(function* () {
+        const background = yield* Effect.result(awaitQuiescence(sessionID, cursor))
+        const last = yield* lastAssistantAfter(sessionID, cursor?.afterID)
+        return { background, last }
+      })
+
     const closeAgent = (childID: SessionSchema.ID) =>
       Effect.gen(function* () {
         CodeModeAgents.releaseWorker(childID)
@@ -415,7 +422,7 @@ export const Plugin = {
       // Stored durably on the child so schema validation and restart handling never depend on process memory.
       // `kind: "agent"` marks a child whose script waits on it durably, and `runID` names the exact run whose wait
       // reconnects to it: a restart keeps it only when that run resumes.
-      const marker: Record<string, Schema.Json> = {
+      const marker = {
         childID: id,
         structured: output !== undefined,
         kind: "agent",
@@ -459,7 +466,10 @@ export const Plugin = {
       const retries = input.retries ?? 0
       const join = subagentJoin()
       const task = frame(input.prompt, output !== undefined, join)
-      const taskVariants = [frame(input.prompt, output !== undefined, false), frame(input.prompt, output !== undefined, true)]
+      const taskVariants = [
+        frame(input.prompt, output !== undefined, false),
+        frame(input.prompt, output !== undefined, true),
+      ]
       const isTaskPrompt = (text: string) => taskVariants.some((variant) => variant === text)
 
       // Resuming joins the child's active run. When something else interrupts the child (e.g.
@@ -577,12 +587,11 @@ export const Plugin = {
           const before = yield* lastAssistantAfter(childID, cursor.afterID)
           if (before?.error !== undefined) return yield* failedTurn(before.error)
           if (Result.isFailure(resumed)) return yield* Effect.fail(resumed.failure)
-          const background = yield* Effect.result(awaitQuiescence(childID, cursor))
           // Read the child's durable outcome even when quiescence returned undefined: a fast background-woken
           // failure may have settled before we observed it as active.
-          const after = yield* lastAssistantAfter(childID, cursor.afterID)
-          if (after?.error !== undefined) return yield* failedTurn(after.error)
-          if (Result.isFailure(background)) return yield* Effect.fail(background.failure)
+          const settled = yield* quiescenceOutcome(childID, cursor)
+          if (settled.last?.error !== undefined) return yield* failedTurn(settled.last.error)
+          if (Result.isFailure(settled.background)) return yield* Effect.fail(settled.background.failure)
           if (output === undefined) return yield* joinedText(childID, cursor)
           const recorded = yield* recordedOutput(childID, output, cursor.afterID)
           if (recorded !== undefined) return recorded.value
@@ -597,12 +606,12 @@ export const Plugin = {
           const reminderFailed = yield* lastAssistantAfter(childID, beforeReminder)
           if (reminderFailed?.error !== undefined) return yield* failedTurn(reminderFailed.error)
           if (Result.isFailure(reminder)) return yield* Effect.fail(reminder.failure)
-          const reminderJoin = yield* Effect.result(awaitQuiescence(childID, { afterID: beforeReminder }))
-          const afterReminder = yield* lastAssistantAfter(childID, beforeReminder)
-          if (afterReminder?.error !== undefined) return yield* failedTurn(afterReminder.error)
+          const reminderSettled = yield* quiescenceOutcome(childID, { afterID: beforeReminder })
+          if (reminderSettled.last?.error !== undefined) return yield* failedTurn(reminderSettled.last.error)
           const reminded = yield* recordedOutput(childID, output, cursor.afterID)
           if (reminded !== undefined) return reminded.value
-          if (Result.isFailure(reminderJoin)) return yield* Effect.fail(reminderJoin.failure)
+          if (Result.isFailure(reminderSettled.background))
+            return yield* Effect.fail(reminderSettled.background.failure)
           return yield* failed(schemaMissError(childID))
         })
       // Close and tear down the child on success or terminal failure, never when interrupted (e.g. program.suspend()).
@@ -628,7 +637,7 @@ export const Plugin = {
     ): Effect.fn.Return<CodeModeAgents.Worker, unknown> {
       const { parent, info, model } = yield* prepareChild(input, execution)
       const id = SessionSchema.ID.create()
-      const markerFor = (output?: CodeModeAgents.Output, closed?: boolean): Record<string, Schema.Json> => ({
+      const markerFor = (output?: CodeModeAgents.Output, closed?: boolean) => ({
         childID: id,
         structured: output !== undefined,
         kind: "worker",
@@ -692,7 +701,8 @@ export const Plugin = {
             Effect.gen(function* () {
               const output = askInput.output
               const join = subagentJoin()
-              const joinCursor = join && database && store ? yield* Bus.latestSequence(database.db, child.id) : undefined
+              const joinCursor =
+                join && database && store ? yield* Bus.latestSequence(database.db, child.id) : undefined
               const askAfterID = (yield* lastAssistant(child.id))?.id
               const firstTurn = (yield* sessions.messages({ sessionID: child.id, limit: 1, type: "user" })).length === 0
               const promptText = firstTurn
@@ -708,16 +718,12 @@ export const Plugin = {
                 })
               const joinQuiescence = (afterID?: SessionMessage.ID) =>
                 Effect.gen(function* () {
-                  const background = yield* Effect.result(
-                    awaitQuiescence(child.id, {
-                      ...(joinCursor === undefined ? {} : { afterSeq: joinCursor }),
-                      ...(afterID === undefined ? {} : { afterID }),
-                    }),
-                  )
-                  const failed = yield* lastAssistantAfter(child.id, afterID)
-                  if (failed?.error !== undefined) return yield* assistantCallError(child.id, failed.error)
-                  if (Result.isFailure(background)) yield* joinedFailure(background.failure)
-                  return undefined
+                  const settled = yield* quiescenceOutcome(child.id, {
+                    ...(joinCursor === undefined ? {} : { afterSeq: joinCursor }),
+                    ...(afterID === undefined ? {} : { afterID }),
+                  })
+                  if (settled.last?.error !== undefined) return yield* assistantCallError(child.id, settled.last.error)
+                  if (Result.isFailure(settled.background)) yield* joinedFailure(settled.background.failure)
                 })
               return yield* Effect.gen(function* () {
                 if (output === undefined) {
@@ -733,16 +739,14 @@ export const Plugin = {
                 }
                 if (isClosing()) return yield* fail(`Worker ${child.id} is closed.`)
                 yield* setMarker(output)
-                yield* drainTurn(promptText)
-                if (join) yield* joinQuiescence(askAfterID)
-                const first = yield* recordedOutput(child.id, output, askAfterID)
-                if (first !== undefined) return first.value
                 // One reminder: a model that answered in text usually calls the tool when told.
-                yield* drainTurn(REMINDER_PROMPT)
-                if (join) yield* joinQuiescence(askAfterID)
-                const second = yield* recordedOutput(child.id, output, askAfterID)
-                if (second === undefined) return yield* schemaMissError(child.id)
-                return second.value
+                for (const text of [promptText, REMINDER_PROMPT]) {
+                  yield* drainTurn(text)
+                  if (join) yield* joinQuiescence(askAfterID)
+                  const recorded = yield* recordedOutput(child.id, output, askAfterID)
+                  if (recorded !== undefined) return recorded.value
+                }
+                return yield* schemaMissError(child.id)
               }).pipe(
                 Effect.ensuring(
                   output === undefined
