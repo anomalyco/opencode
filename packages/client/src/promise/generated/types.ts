@@ -1675,16 +1675,6 @@ export type SessionMuteUpdated = {
   data: { sessionID: SessionID; mute: SessionMute | null }
 }
 
-export type SessionUnreadUpdated = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "session.unread.updated"
-  durable: { aggregateID: string; seq: EventSeq; version: 1 }
-  location?: LocationRef
-  data: { sessionID: SessionID; unread: boolean }
-}
-
 export type SessionDeleted = {
   id: EventID
   created: number
@@ -2925,7 +2915,6 @@ export type SessionInfo = {
   permissions?: PermissionRuleset
   revert?: SessionRevert
   mute?: SessionMute | null
-  unread?: boolean
   location: LocationPublicRef
 }
 
@@ -3523,7 +3512,6 @@ export type SessionEventDurable =
   | SessionArchived
   | SessionUnarchived
   | SessionMuteUpdated
-  | SessionUnreadUpdated
   | SessionDeleted
   | SessionForked
   | SessionInboxDelivered
@@ -3584,7 +3572,6 @@ export type V2Event =
   | SessionArchived
   | SessionUnarchived
   | SessionMuteUpdated
-  | SessionUnreadUpdated
   | SessionUsageUpdated
   | SessionDeleted
   | SessionForked
@@ -4147,7 +4134,6 @@ export type SessionUpdateInput = {
     | undefined
   readonly archived?: boolean | undefined
   readonly mute?: { readonly until?: number } | null | undefined
-  readonly unread?: boolean | undefined
 }
 
 export type SessionUpdateOutput = void
@@ -4640,7 +4626,6 @@ export type ExperimentalSessionImportInput = {
       }>
     }
     readonly mute?: { readonly until?: number } | null
-    readonly unread?: boolean
     readonly location: { readonly directory: string }
   }
   readonly messages: ReadonlyArray<JsonValue>
@@ -5258,7 +5243,6 @@ export type EventSubscribeInput = {
         | "session.archived"
         | "session.unarchived"
         | "session.mute.updated"
-        | "session.unread.updated"
         | "session.usage.updated"
         | "session.deleted"
         | "session.forked"

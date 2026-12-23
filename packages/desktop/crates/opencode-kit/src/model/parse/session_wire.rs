@@ -232,7 +232,6 @@ struct SessionFields {
     fork_source: OptParentId,
     browser: BrowserGrant,
     mute: Option<WireMute>,
-    unread: bool,
 }
 
 impl Default for SessionFields {
@@ -253,7 +252,6 @@ impl Default for SessionFields {
             fork_source: OptParentId::NONE,
             browser: BrowserGrant::Free,
             mute: None,
-            unread: false,
         }
     }
 }
@@ -317,9 +315,6 @@ impl SessionFields {
             "mute" => {
                 self.mute = Some(map.next_value::<WireMute>()?);
             }
-            "unread" => {
-                self.unread = matches!(map.next_value::<Atom<'de>>()?, Atom::Bool(true));
-            }
             _ => {
                 map.next_value::<IgnoredAny>()?;
             }
@@ -346,7 +341,6 @@ impl SessionFields {
             cold: SessionCold::pack(self.revert, self.custom_outcome, self.time.archived, self.fork_source),
             browser: self.browser,
             mute: SessionMute::Unknown,
-            marked_unread: self.unread,
         };
         info.set_workspace_id(self.location.1);
         if let Some(mute) = self.mute {

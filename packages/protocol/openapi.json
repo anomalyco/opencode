@@ -1781,17 +1781,6 @@
                       }
                     ],
                     "description": "Mute the session until `until`, or until it is cleared when `until` is absent. null clears the mute."
-                  },
-                  "unread": {
-                    "anyOf": [
-                      {
-                        "type": "boolean"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ],
-                    "description": "Mark the session unread with true, or clear the mark with false."
                   }
                 },
                 "additionalProperties": false
@@ -5269,7 +5258,7 @@
             }
           }
         },
-        "description": "Mark the idle transition observed by the viewer as viewed, and clear a mark set by hand with unread.",
+        "description": "Mark the idle transition observed by the viewer as viewed.",
         "summary": "View session",
         "requestBody": {
           "content": {
@@ -11530,7 +11519,6 @@
                     "session.archived",
                     "session.unarchived",
                     "session.mute.updated",
-                    "session.unread.updated",
                     "session.usage.updated",
                     "session.deleted",
                     "session.forked",
@@ -11649,7 +11637,6 @@
                           "session.archived",
                           "session.unarchived",
                           "session.mute.updated",
-                          "session.unread.updated",
                           "session.usage.updated",
                           "session.deleted",
                           "session.forked",
@@ -28884,9 +28871,6 @@
             "$ref": "#/components/schemas/session.mute.updated"
           },
           {
-            "$ref": "#/components/schemas/session.unread.updated"
-          },
-          {
             "$ref": "#/components/schemas/session.deleted"
           },
           {
@@ -29440,9 +29424,6 @@
                 "type": "null"
               }
             ]
-          },
-          "unread": {
-            "type": "boolean"
           },
           "location": {
             "$ref": "#/components/schemas/Location.PublicRef"
@@ -32288,9 +32269,6 @@
           },
           {
             "$ref": "#/components/schemas/session.mute.updated"
-          },
-          {
-            "$ref": "#/components/schemas/session.unread.updated"
           },
           {
             "$ref": "#/components/schemas/session.usage.updated"
@@ -37605,58 +37583,6 @@
               }
             },
             "required": ["sessionID"],
-            "additionalProperties": false
-          }
-        },
-        "required": ["id", "created", "type", "durable", "data"],
-        "additionalProperties": false
-      },
-      "session.unread.updated": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "$ref": "#/components/schemas/Event.ID"
-          },
-          "created": {
-            "type": "number"
-          },
-          "metadata": {
-            "type": "object"
-          },
-          "type": {
-            "type": "string",
-            "enum": ["session.unread.updated"]
-          },
-          "durable": {
-            "type": "object",
-            "properties": {
-              "aggregateID": {
-                "type": "string"
-              },
-              "seq": {
-                "$ref": "#/components/schemas/Event.Seq"
-              },
-              "version": {
-                "$ref": "#/components/schemas/Event.VersionEncoded_c77c5abcb68d"
-              }
-            },
-            "required": ["aggregateID", "seq", "version"],
-            "additionalProperties": false
-          },
-          "location": {
-            "$ref": "#/components/schemas/Location.Ref"
-          },
-          "data": {
-            "type": "object",
-            "properties": {
-              "sessionID": {
-                "$ref": "#/components/schemas/Session.ID"
-              },
-              "unread": {
-                "type": "boolean"
-              }
-            },
-            "required": ["sessionID", "unread"],
             "additionalProperties": false
           }
         },

@@ -73,7 +73,6 @@ export const SessionTable = sqliteTable(
     time_compacting: integer(),
     time_archived: integer(),
     mute: text({ mode: "json" }).$type<Session.Mute>(),
-    unread: integer({ mode: "boolean" }).notNull().default(false),
     /** The execution claim timestamp (historical column name; see SessionStore.claim). */
     time_suspended: integer(),
     resume_attempts: integer().notNull().default(0),

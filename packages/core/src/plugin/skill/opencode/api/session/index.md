@@ -49,7 +49,6 @@ Body:
 - `permissions?: Permission.Ruleset`
 - `archived?: boolean` Archive the session with true or restore it with false. Repeating the current state is a no-op.
 - `mute?: Session.Mute` Mute the session until `until`, or until it is cleared when `until` is absent. null clears the mute.
-- `unread?: boolean` Mark the session unread with true, or clear the mark with false.
 
 Returns: nothing
 
@@ -59,6 +58,6 @@ Returns: nothing
 - `Model.Ref`: `{ id: string; providerID: string; variant?: string }`
 - `Permission.Rule`: `{ action: string; resource: string; effect: "allow" | "deny" | "ask" }`
 - `Permission.Ruleset`: `Permission.Rule[]`
-- `Session.Info`: `{ id, parentID, fork, projectID, agent, model, cost, tokens, outcome, time, title, subpath, metadata, permissions, revert, mute, unread, location }`
+- `Session.Info`: `{ id, parentID, fork, projectID, agent, model, cost, tokens, outcome, time, title, subpath, metadata, permissions, revert, mute, location }`
 - `Session.Mute`: `{ until?: number }`
 - `SessionsResponse`: `{ data: Session.Info[]; cursor: { previous, next } }`

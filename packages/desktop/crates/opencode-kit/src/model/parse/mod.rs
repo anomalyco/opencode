@@ -49,7 +49,6 @@ pub fn parse_session(p: &Value) -> SessionInfo {
         cold: SessionCold::pack(revert, custom_outcome, archived, parse_fork_source(&p["fork"])),
         browser: BrowserGrant::of(&p["permissions"]),
         mute: SessionMute::Unknown,
-        marked_unread: p["unread"].as_bool() == Some(true),
     };
     info.set_workspace_id(p["location"]["workspaceID"].as_str().map(Box::from));
     if let Some(mute) = p.get("mute") {

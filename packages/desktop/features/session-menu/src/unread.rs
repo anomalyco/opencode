@@ -1,14 +1,11 @@
-//! "Mark as unread", scoped to the server and root session. The server's viewed watermark cannot
-//! go backwards (`shell/notifications/notification.tsx`), so it keeps the mark on its own
-//! (`unread`) and this is the app's copy: a mark set here goes to the server, and what
-//! the server says lands here (`session::meta::marks`). Windows share
+//! Manual unread is local to a client and scoped to the server and root session. The server's
+//! viewed watermark cannot go backwards (`shell/notifications/notification.tsx`). Windows share
 //! the set; SQLite saves it through the existing state writer and `opencode.global.dat` is part
 //! of the in-memory boot packet, so first-frame context menus hydrate without waiting on stage B.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use opencode_kit::client::Write;
 use opencode_kit::json::__serde::de::Deserialize;
 use opencode_kit::servers::ServerKey;
 
@@ -263,8 +260,6 @@ pub fn manual(host: &dyn SessionMenuHost, server: &ServerKey, id: &str) -> bool 
 /// Host side effects requested by [`set_with`] outside the `MANUAL` `RefCell` borrow.
 pub enum StoreOp<'a> {
     Poll,
-    /// Tells `server`.
-    Send { server: &'a ServerKey, root: &'a str, on: bool },
     Write { namespace: &'static str, key: &'static str, value: &'a serde_json::Value },
     TouchPeers,
 }
@@ -282,41 +277,22 @@ fn dispatch_host(host: &mut dyn SessionMenuHost, op: StoreOp<'_>) {
         }
         StoreOp::Write { namespace, key, value } => host.storage_write_json(namespace, key, value),
         StoreOp::TouchPeers => host.touch_peers(),
-        StoreOp::Send { server, root, on } => {
-            host.with_server(server, &mut |host| {
-                host.write_server_quiet(Write::MarkUnread { session: root.to_owned(), on });
-            });
-        }
     }
 }
 
-/// Keeps what `server` said of `root`'s mark without a [`SessionMenuHost`], invoking `on_op` only
-/// after releasing the `MANUAL` `RefCell` borrow; `true` when it changed.
-pub fn landed_with(server: &ServerKey, root: &str, on: bool, on_op: &mut dyn FnMut(StoreOp<'_>)) -> bool {
+/// Sets or clears the local manual-unread mark for `(server, root)` without a [`SessionMenuHost`],
+/// invoking `on_op` only after releasing the `MANUAL` `RefCell` borrow.
+pub fn set_with(server: &ServerKey, root: &str, on: bool, on_op: &mut dyn FnMut(StoreOp<'_>)) {
     on_op(StoreOp::Poll);
     let Some(value) = MANUAL.with_borrow_mut(|state| state.step(Event::Set(server.as_str(), root, on))) else {
-        return false;
+        return;
     };
     on_op(StoreOp::Write { namespace: NAMESPACE, key: KEY, value: &value });
     on_op(StoreOp::Poll);
     on_op(StoreOp::TouchPeers);
-    true
 }
 
-/// Keeps what `server` said of `root`'s mark; `true` when it changed.
-pub fn landed(host: &mut dyn SessionMenuHost, server: &ServerKey, root: &str, on: bool) -> bool {
-    landed_with(server, root, on, &mut |op| dispatch_host(host, op))
-}
-
-/// Sets or clears the manual-unread mark for `(server, root)` without a [`SessionMenuHost`],
-/// invoking `on_op` only after releasing the `MANUAL` `RefCell` borrow.
-pub fn set_with(server: &ServerKey, root: &str, on: bool, on_op: &mut dyn FnMut(StoreOp<'_>)) {
-    if landed_with(server, root, on, on_op) {
-        on_op(StoreOp::Send { server, root, on });
-    }
-}
-
-/// Sets or clears the manual-unread mark for `(server, root)`, here and on the server.
+/// Sets or clears the local manual-unread mark for `(server, root)`.
 pub fn set(host: &mut dyn SessionMenuHost, server: &ServerKey, root: &str, on: bool) {
     set_with(server, root, on, &mut |op| dispatch_host(host, op));
 }

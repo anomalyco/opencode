@@ -809,7 +809,6 @@ export function make(options: ClientOptions) {
               permissions: input["permissions"],
               archived: input["archived"],
               mute: input["mute"],
-              unread: input["unread"],
             },
             successStatus: 204,
             declaredStatuses: [400, 401, 404],

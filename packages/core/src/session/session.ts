@@ -73,9 +73,7 @@ export const make = Effect.fn("Session.make")(function* () {
     if (
       session.time.idle === undefined ||
       input.idle > DateTime.toEpochMillis(session.time.idle) ||
-      (!session.unread &&
-        session.time.viewed !== undefined &&
-        DateTime.toEpochMillis(session.time.viewed) >= input.idle)
+      (session.time.viewed !== undefined && DateTime.toEpochMillis(session.time.viewed) >= input.idle)
     )
       return
     yield* bus.publish(SessionEvent.Viewed, { sessionID, idle: input.idle })
@@ -114,11 +112,6 @@ export const make = Effect.fn("Session.make")(function* () {
   ) {
     yield* get(sessionID)
     yield* bus.publish(SessionEvent.MuteUpdated, { sessionID, mute: input.mute })
-  })
-  const setUnread = Effect.fn("Session.setUnread")(function* (sessionID: SessionSchema.ID, input: { unread: boolean }) {
-    const session = yield* get(sessionID)
-    if (session.unread === input.unread) return
-    yield* bus.publish(SessionEvent.UnreadUpdated, { sessionID, unread: input.unread })
   })
   const switchAgent = Effect.fn("Session.switchAgent")(function* (
     sessionID: SessionSchema.ID,
@@ -379,7 +372,6 @@ export const make = Effect.fn("Session.make")(function* () {
     setMetadata,
     setPermissions,
     setMute,
-    setUnread,
     switchAgent,
     switchModel,
     inbox,

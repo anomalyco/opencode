@@ -59,7 +59,6 @@ export function fromRow(row: typeof SessionTable.$inferSelect): SessionSchema.In
       archived: row.time_archived === null ? undefined : DateTime.makeUnsafe(row.time_archived),
     },
     mute: row.mute,
-    unread: row.unread,
   })
 }
 

@@ -65,21 +65,20 @@ it.live("archives and unarchives a session through PATCH", () =>
   }).pipe(Effect.scoped),
 )
 
-it.live("mutes a session and marks it unread through PATCH", () =>
+it.live("mutes and unmutes a session through PATCH", () =>
   Effect.gen(function* () {
     const request = yield* makeRequest()
     const created = Schema.decodeUnknownSync(SessionResponse)(yield* request("/api/session", "POST", {}))
-    const update = (input: { mute?: { until?: number } | null; unread?: boolean }) =>
+    const update = (mute: { until?: number } | null) =>
       Effect.gen(function* () {
-        yield* request(`/api/session/${created.data.id}`, "PATCH", input)
+        yield* request(`/api/session/${created.data.id}`, "PATCH", { mute })
         const body = yield* request(`/api/session/${created.data.id}`, "GET")
-        return Schema.decodeUnknownSync(SessionResponse)(body).data
+        return Schema.decodeUnknownSync(SessionResponse)(body).data.mute
       })
-    expect(created.data).toMatchObject({ mute: null, unread: false })
+    expect(created.data.mute).toBeNull()
 
-    expect(yield* update({ mute: { until: 5 } })).toMatchObject({ mute: { until: 5 }, unread: false })
-    expect(yield* update({ unread: true })).toMatchObject({ mute: { until: 5 }, unread: true })
-    expect((yield* update({ mute: {} })).mute).toEqual({})
-    expect(yield* update({ mute: null, unread: false })).toMatchObject({ mute: null, unread: false })
+    expect(yield* update({ until: 5 })).toEqual({ until: 5 })
+    expect(yield* update({})).toEqual({})
+    expect(yield* update(null)).toBeNull()
   }).pipe(Effect.scoped),
 )

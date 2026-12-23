@@ -31,11 +31,6 @@ pub mod unread {
                 crate::storage::set_json(namespace, key, value);
             }
             StoreOp::TouchPeers => crate::windows::peer::touch(s),
-            StoreOp::Send { server, root, on } => {
-                crate::servers::runtime::with_server(s, server, |s| {
-                    s.write_quiet(opencode_kit::client::Write::MarkUnread { session: root.to_owned(), on }).ok();
-                });
-            }
         }
     }
 
@@ -75,14 +70,6 @@ pub mod unread {
         { opencode_feature_session_menu::unread::manual(s, server, id) }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         { unloaded::manual_unread(s, server, id) }
-    }
-
-    /// Keeps what `server` said of `root`'s mark; `true` when it changed.
-    pub fn landed(s: &mut App, server: &ServerKey, root: &str, on: bool) -> bool {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        { opencode_feature_session_menu::unread::landed(s, server, root, on) }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { opencode_feature_session_menu::unread::landed_with(server, root, on, &mut |op| dispatch_store(s, op)) }
     }
 
     pub fn set(s: &mut App, server: &ServerKey, root: &str, on: bool) {
