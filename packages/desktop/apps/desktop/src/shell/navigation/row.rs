@@ -287,7 +287,7 @@ fn render_session_row(
             (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons)),
             (&*info.key, &*info.uid, info.server.as_str(), info.id.as_str(), info.parent_id.as_deref(), &*info.title),
             (&*info.directory, info.project_id.as_deref(), &*info.project_name, project_key),
-            (info.running_children, info.status, info.activity, info.archived, info.hidden),
+            (info.running_children, info.background_only, info.status, info.activity, info.archived, info.hidden),
             (sr.status, sr.depth, sr.subagents, sr.pinned, selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
             (drag_offset.to_bits(), drag_lifted),
             (pos, size, under_project, under_server, marked, muted, has_draft, multi_selected, heard),
@@ -319,6 +319,9 @@ fn render_session_row(
             // The actions take the status column's place, ending on it, and cover the time column
             // beside it; the title only gives way to whatever reaches past those.
             let mark = match sr.status {
+                Status::Working if info.background_only => {
+                    Some(icon(&opencode_pickers::presets::CLOCK, 14.0).color(p.icon_muted))
+                }
                 Status::Idle if muted => Some(crate::view::sidebar::pins::muted_mark(p)),
                 st => status_mark(p, st),
             };

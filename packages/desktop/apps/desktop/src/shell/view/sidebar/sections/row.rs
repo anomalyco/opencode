@@ -229,6 +229,7 @@ struct TabMeta<'a> {
     active: bool,
     picked: bool,
     raw_mark: Option<TabItemStatus>,
+    background_only: bool,
     muted: bool,
     has_draft: bool,
     heard: Option<u64>,
@@ -259,7 +260,7 @@ fn tab_meta<'a>(
     let target = crate::view::tab_strip::target(s, t);
     let marked = look == Look::Live && menu_on == Some(&target);
     let picked = st.selection.contains(uid);
-    let raw_mark = crate::view::tab_strip::status(s, t);
+    let (raw_mark, background_only) = super::manual_mark(s, t, active);
     let muted = !draft && crate::session_menu::preferences::muted(&t.server, &t.id) && raw_mark != Some(TabItemStatus::Busy);
     let has_draft = !draft && super::super::pins::session_has_draft(s, &t.server, &t.id, active);
     let heard = if draft { None } else { s.session_browser_heard(&t.server, &t.id) };
@@ -291,7 +292,7 @@ fn tab_meta<'a>(
         };
         (row, actions)
     });
-    TabMeta { uid, draft, face, target, marked, active, picked, raw_mark, muted, has_draft, heard, shortcut, line2, act }
+    TabMeta { uid, draft, face, target, marked, active, picked, raw_mark, background_only, muted, has_draft, heard, shortcut, line2, act }
 }
 
 fn lookup_facts<'a>(
@@ -394,7 +395,10 @@ fn build_pill(
         (true, None) => icon(&crate::view::tab_strip::DRAFT_PENCIL, 16.0).color(if m.active { p.icon } else { p.icon_muted }),
         (false, _) => crate::icons::tab_badge(s, p, m.face.project, project_label(m.face.project, m.face.dir), m.shortcut, show_hints),
     };
-    let status = row_status(m).map(|st| status_mark(p, st));
+    let status = row_status(m).map(|st| match m.background_only {
+        true => icon(&opencode_pickers::presets::CLOCK, 14.0).color(p.icon_muted),
+        false => status_mark(p, st),
+    });
     let has_status = status.is_some();
     let is_editing = editing.is_some();
     let has_close = !is_editing && look != Look::Still && drag_count.is_none();
@@ -778,7 +782,7 @@ pub(super) fn tab_row(
         (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.font_epoch, ctx.locale_id),
         (ctx.hover_none, ctx.reduced_motion, ctx.virtual_band, ctx.show_hints, ctx.sidebar_w.to_bits(), touch_fit_count),
         (uid, t.server.as_str(), t.id.as_str(), meta.draft, index, meta.heard, place.bare, place.moved),
-        (meta.active, meta.picked, meta.marked, meta.raw_mark, meta.muted, meta.has_draft, meta.shortcut, meta.face.title.as_str(), meta.face.dir, project_key),
+        (meta.active, meta.picked, meta.marked, meta.raw_mark, meta.background_only, meta.muted, meta.has_draft, meta.shortcut, meta.face.title.as_str(), meta.face.dir, project_key),
         (&meta.line2, meta.act.as_ref().map(|(row, actions)| (row.activity, row.hideable, *actions))),
     )
         .hash(&mut h);
