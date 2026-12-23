@@ -123,6 +123,7 @@ describe("SubagentReport settlement", () => {
       const reports = yield* SessionInbox.list(database.db, parent)
       expect(reports).toHaveLength(1)
       expect(text(reports[0])).toContain("Follow-up done")
+      expect(text(reports[0])).not.toContain("Triage done")
     }),
   )
 
@@ -169,6 +170,7 @@ describe("SubagentReport settlement", () => {
       const reports = yield* SessionInbox.list(database.db, parent)
       expect(reports).toHaveLength(1)
       expect(text(reports[0])).toContain("Follow-up done")
+      expect(text(reports[0])).not.toContain("Worker done")
     }),
   )
 
@@ -568,6 +570,60 @@ describe("SubagentReport settlement", () => {
       expect(marker).toMatchObject({ id: child, status: "running" })
       if (marker) yield* jobs.completeBackground(marker.notificationID)
     }),
+  )
+
+  it.effect(
+    "preserves earlier terminal replies across coalesced wakes in the same busy period while skipping client tool steps",
+    () =>
+      Effect.gen(function* () {
+        const database = yield* Database.Service
+        const parent = sessionID("ses_coalesced_parent")
+        const child = sessionID("ses_coalesced_child")
+        yield* seedSessions(database, [parent])
+        yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Coalesced audit" })
+
+        const scope = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+        let execution: SessionExecution.Interface | undefined
+        let drains = 0
+        const context = yield* buildExecution(scope, ({ sessionID: current }) =>
+          Effect.gen(function* () {
+            if (current !== child) return
+            drains += 1
+            if (drains === 1) {
+              yield* seedAssistant(database, child, 100, "Checking files...", [toolPart("call_1")])
+              yield* seedAssistant(database, child, 101, "Main report")
+              // Ring the doorbell before this drain exits so the coordinator coalesces another drain.
+              if (execution) yield* execution.wake(child)
+              return
+            }
+            yield* seedAssistant(database, child, 102, "Checking shell output...", [toolPart("call_2")])
+            yield* seedAssistant(database, child, 103, "Addendum: nothing changed.")
+          }),
+        )
+        execution = Context.get(context, SessionExecution.Service)
+
+        yield* execution.wake(child)
+        yield* execution.awaitIdle(child)
+        yield* execution.awaitIdle(parent)
+
+        expect(drains).toBe(2)
+        expect(yield* SessionInbox.list(database.db, parent)).toMatchObject([
+          {
+            type: "synthetic",
+            payload: {
+              text: [
+                `<background-result kind="subagent" sessionID="${child}" state="completed" description="Coalesced audit">`,
+                "Main report",
+                "",
+                "Addendum: nothing changed.",
+                "</background-result>",
+              ].join("\n"),
+              metadata: { source: "subagent", childID: child, agent: "explore", state: "completed" },
+            },
+          },
+        ])
+      }),
   )
 })
 
@@ -1664,6 +1720,68 @@ describe("SubagentReport outbox", () => {
       if (marker) yield* jobs.completeBackground(marker.notificationID)
     }),
   )
+
+  it.effect(
+    "keeps provider-executed tool replies, ignores empty trailing replies, and falls back when only tool steps exist",
+    () =>
+      Effect.gen(function* () {
+        const database = yield* Database.Service
+        const store = yield* SessionStore.Service
+        const jobs = yield* Job.Service
+        const inbox = yield* SessionInbox.Service
+        const parent = sessionID("ses_terminal_filter_parent")
+        const hostedChild = sessionID("ses_terminal_filter_hosted")
+        const toolOnlyChild = sessionID("ses_terminal_filter_tool_only")
+        const unboundChild = sessionID("ses_terminal_filter_unbound")
+        yield* seedSessions(database, [parent])
+        yield* seedSessions(database, [hostedChild, toolOnlyChild, unboundChild], {
+          parent_id: parent,
+          agent: "explore",
+          title: "Filter audit",
+        })
+
+        const report = SubagentReport.make({
+          store,
+          jobs,
+          inbox,
+          draining: Effect.succeed(new Set()),
+          isActive: () => Effect.succeed(false),
+          poke: () => Effect.void,
+        })
+
+        // Provider-executed tools stay terminal, and an empty trailing turn must not erase an earlier reply.
+        yield* seedAssistant(database, hostedChild, 100, "Hosted tool report", [toolPart("call_hosted", true)])
+        yield* seedAssistant(database, hostedChild, 101, "")
+        report.started(hostedChild, { startedSeq: 0 })
+        const hosted = yield* report.prepare(hostedChild, { type: "succeeded" })
+        yield* hosted.commit()
+        yield* hosted.deliver
+
+        // When every completed assistant in the period called a client tool, fall back to the newest one.
+        yield* seedAssistant(database, toolOnlyChild, 100, "First tool step", [toolPart("call_a")])
+        yield* seedAssistant(database, toolOnlyChild, 101, "Final tool step", [toolPart("call_b")])
+        report.started(toolOnlyChild, { startedSeq: 0 })
+        const toolOnly = yield* report.prepare(toolOnlyChild, { type: "succeeded" })
+        yield* toolOnly.commit()
+        yield* toolOnly.deliver
+
+        // Without a period boundary (startedSeq undefined), only the newest assistant is reported.
+        yield* seedAssistant(database, unboundChild, 100, "Earlier period reply")
+        yield* seedAssistant(database, unboundChild, 200, "Latest period reply")
+        const unbound = yield* report.prepare(unboundChild, { type: "succeeded" })
+        yield* unbound.commit()
+        yield* unbound.deliver
+
+        const items = yield* SessionInbox.list(database.db, parent)
+        expect(items).toHaveLength(3)
+        expect(text(items[0])).toContain("Hosted tool report")
+        expect(text(items[0])).not.toContain("Subagent completed without a text response.")
+        expect(text(items[1])).toContain("Final tool step")
+        expect(text(items[1])).not.toContain("First tool step")
+        expect(text(items[2])).toContain("Latest period reply")
+        expect(text(items[2])).not.toContain("Earlier period reply")
+      }),
+  )
 })
 
 function sessionID(value: string): SessionID {
@@ -1768,7 +1886,13 @@ function replies(database: Database.Service["Service"], child: SessionID, ...tex
     })
 }
 
-function seedAssistant(database: Database.Service["Service"], sessionID: SessionID, seq: number, text: string) {
+function seedAssistant(
+  database: Database.Service["Service"],
+  sessionID: SessionID,
+  seq: number,
+  text: string,
+  extra: ReadonlyArray<SessionMessage.AssistantContent> = [],
+) {
   const id = SessionMessage.ID.make(`msg_seed_${sessionID}_${seq}`)
   const {
     id: _,
@@ -1780,7 +1904,7 @@ function seedAssistant(database: Database.Service["Service"], sessionID: Session
       type: "assistant",
       agent: Agent.ID.make("build"),
       model: { id: Model.ID.make("model"), providerID: Provider.ID.make("provider") },
-      content: [SessionMessage.AssistantText.make({ type: "text", text })],
+      content: [SessionMessage.AssistantText.make({ type: "text", text }), ...extra],
       time: { created: DateTime.makeUnsafe(0), completed: DateTime.makeUnsafe(1) },
     }),
   )
@@ -1789,6 +1913,21 @@ function seedAssistant(database: Database.Service["Service"], sessionID: Session
     .values({ id, session_id: sessionID, type, seq, time_created: 0, data })
     .run()
     .pipe(Effect.orDie)
+}
+
+function toolPart(id: string, executed?: boolean) {
+  return SessionMessage.AssistantTool.make({
+    type: "tool",
+    id,
+    name: "shell",
+    ...(executed === undefined ? {} : { executed }),
+    state: {
+      status: "completed",
+      input: { command: "echo ok" },
+      content: [{ type: "text", text: "ok" }],
+    },
+    time: { created: DateTime.makeUnsafe(0), completed: DateTime.makeUnsafe(1) },
+  })
 }
 
 function claimValue(database: Database.Service["Service"], sessionID: SessionID) {

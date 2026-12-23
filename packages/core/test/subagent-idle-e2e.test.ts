@@ -205,7 +205,7 @@ const snapshotOnAck = (file: string) =>
     ),
   })
 
-type Response = ReturnType<typeof TestLLM.text>
+type Response = TestLLM.Response
 
 const script = (responses: Record<string, ReadonlyArray<Response>>) => {
   const queues = new Map(Object.entries(responses).map(([agent, queue]) => [agent, [...queue]]))
@@ -532,6 +532,72 @@ describe("subagent idle reports end to end", () => {
   )
 
   e2e.live(
+    "preserves the main report when a background shell finishes before the child settles",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness({ config: { experimental: { subagent_join: false } } })
+        const release = path.join(h.dir.path, "release")
+        const command =
+          process.platform === "win32"
+            ? `while (!(Test-Path -LiteralPath '${release}')) { Start-Sleep -Milliseconds 25 }; Write-Output done`
+            : `while [ ! -e '${release}' ]; do sleep 0.025; done; printf done`
+        const reportStarted = yield* Deferred.make<void>()
+        const reportRelease = yield* Deferred.make<void>()
+        yield* h.llm.serve(
+          script({
+            reviewer: [
+              TestLLM.toolCall("call-shell", "shell", { command, background: true }),
+              Stream.unwrap(
+                Deferred.succeed(reportStarted, undefined).pipe(
+                  Effect.andThen(Deferred.await(reportRelease)),
+                  Effect.as(Stream.fromIterable(TestLLM.text("Main report", "turn-1"))),
+                ),
+              ),
+              TestLLM.text("Addendum: shell changed nothing.", "turn-2"),
+            ],
+            build: [TestLLM.text("parent ack", "parent-1")],
+          }),
+        )
+
+        const launched = yield* h.call("call-launch")
+        expect(launched).toMatchObject({ status: "completed", metadata: { status: "running" } })
+        const childID = outputSessionID(launched.metadata)
+
+        const shellNotice = yield* Context.get(h.context, Bus.Service)
+          .subscribe(SessionEvent.InboxEnqueued)
+          .pipe(
+            Stream.filter((event) => event.data.sessionID === childID && event.data.item.type === "synthetic"),
+            Stream.runHead,
+            Effect.forkScoped({ startImmediately: true }),
+          )
+
+        // Finish the background shell while the child is still writing its main report.
+        yield* Deferred.await(reportStarted)
+        yield* Effect.promise(() => Bun.write(release, "go"))
+        yield* Fiber.join(shellNotice)
+        yield* Deferred.succeed(reportRelease, undefined)
+
+        yield* waitForReports(h, h.parent.id, 1)
+        yield* h.sessions.wait(childID)
+        yield* h.jobs.wait({ id: childID })
+
+        const reports = yield* deliveredReports(h, h.parent.id)
+        expect(reports).toHaveLength(1)
+        expect(reports[0]!.text).toBe(
+          [
+            `<background-result kind="subagent" sessionID="${childID}" state="completed" description="review">`,
+            "Main report",
+            "",
+            "Addendum: shell changed nothing.",
+            "</background-result>",
+          ].join("\n"),
+        )
+        expect(yield* h.jobs.pendingBackground).toEqual([])
+      }),
+    30_000,
+  )
+
+  e2e.live(
     "reports every directly prompted busy period on a finished background child",
     () =>
       Effect.gen(function* () {
@@ -580,6 +646,28 @@ describe("subagent idle reports end to end", () => {
         expect(yield* h.jobs.pendingBackground).toEqual([])
       }),
     30_000,
+  )
+
+  e2e.live("reports both answers once when a user steers a running child", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ config: { experimental: { subagent_join: false } } })
+      yield* h.llm.push(TestLLM.text("first answer", "first"), TestLLM.text("second answer", "second"))
+      const gate = yield* h.llm.gate()
+      const launched = yield* h.call("call-launch")
+      const childID = outputSessionID(launched.metadata)
+      yield* gate.started
+      yield* h.call("call-follow-up", { sessionID: childID, prompt: "follow up" })
+      expect(yield* h.sessions.inbox(childID)).toMatchObject([{ type: "user", delivery: "steer" }])
+      yield* gate.release
+
+      yield* h.sessions.wait(childID)
+      yield* waitForReports(h, h.parent.id, 1)
+      const reports = yield* deliveredReports(h, h.parent.id)
+      expect(reports).toHaveLength(1)
+      expect(reports[0]!.text).toBe(
+        `<background-result kind="subagent" sessionID="${childID}" state="completed" description="review">\nfirst answer\n\nsecond answer\n</background-result>`,
+      )
+    }),
   )
 
   e2e.live(

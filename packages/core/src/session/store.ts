@@ -72,6 +72,11 @@ export interface Interface {
     readonly sessionID: Session.ID
     readonly afterSeq?: number
   }) => Effect.Effect<SessionMessage.Assistant | undefined, MessageDecodeError>
+  /** Completed, error-free assistant messages above the sequence bound, oldest first. */
+  readonly completedAssistantsAfter: (input: {
+    readonly sessionID: Session.ID
+    readonly afterSeq: number
+  }) => Effect.Effect<ReadonlyArray<SessionMessage.Assistant>, MessageDecodeError>
   /**
    * The final completed, error-free assistant message of each turn (idle-delimited)
    * above the sequence bound, oldest first. Intermediate tool-calling narration in a
@@ -282,6 +287,25 @@ const layer = Layer.effect(
           if (rows.length < 20) return undefined
           cursorSeq = rows[rows.length - 1]!.seq
         }
+      }),
+      completedAssistantsAfter: Effect.fn("SessionStore.completedAssistantsAfter")(function* (input) {
+        const rows = yield* db
+          .select()
+          .from(SessionMessageTable)
+          .where(
+            and(
+              eq(SessionMessageTable.session_id, input.sessionID),
+              eq(SessionMessageTable.type, "assistant"),
+              gt(SessionMessageTable.seq, input.afterSeq),
+            ),
+          )
+          .orderBy(asc(SessionMessageTable.seq))
+          .all()
+          .pipe(Effect.orDie)
+        return (yield* SessionHistory.decodeMessageRows(db, rows)).filter(
+          (message): message is SessionMessage.Assistant =>
+            message.type === "assistant" && message.time.completed !== undefined && message.error === undefined,
+        )
       }),
       turnFinalAssistantsAfter: Effect.fn("SessionStore.turnFinalAssistantsAfter")(function* (input) {
         const rows = yield* db
