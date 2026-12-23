@@ -36,8 +36,8 @@ const POLL_RETRY_WEBSOCKET = Duration.minutes(10)
 export const SETTLE = Duration.seconds(15)
 export const MAX_SETTLE = Duration.seconds(30)
 /** Wakes in 10 minutes, and since the user's last prompt, before updates wait for a person, so agents can't loop. */
-export const WINDOW_LIMIT = 5
-export const PROMPT_LIMIT = 20
+const WINDOW_LIMIT = 5
+const PROMPT_LIMIT = 20
 /** What the agent reads with the last update that wakes it before the limits, and with each one held. */
 const PAUSED =
   "Further updates won't wake this session until the user's next prompt. If you're waiting on one, tell the user."
@@ -564,18 +564,18 @@ function stream(hub: Hub) {
         ),
       ),
       Effect.forever,
-      Effect.catch((error) => {
-        const code =
-          error instanceof Socket.SocketError && error.reason._tag === "SocketCloseError"
-            ? error.reason.code
-            : undefined
-        if (code === LEASE_CLOSE_CODE) return Effect.succeed("lease" as const)
-        if (code === OVERSIZED_CLOSE_CODE)
+      Effect.catch((error) =>
+        error instanceof Socket.SocketError ? Effect.fail(error) : Effect.succeed("closed" as const),
+      ),
+      Effect.catchReason("SocketError", "SocketCloseError", (reason) => {
+        if (reason.code === LEASE_CLOSE_CODE) return Effect.succeed("lease" as const)
+        if (reason.code === OVERSIZED_CLOSE_CODE)
           return Effect.logWarning("Console closed the event stream: a message this client sent was too long").pipe(
             Effect.as("closed" as const),
           )
         return Effect.succeed("closed" as const)
       }),
+      Effect.catch(() => Effect.succeed("closed" as const)),
     )
   }).pipe(Effect.scoped, Effect.provide(WebSocketConstructor.layer))
 }
