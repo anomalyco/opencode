@@ -827,61 +827,79 @@ export const layer = Layer.effect(
       return { ...request, tools: [], messages: [...lead, Message.user(note(omitted) + text)] }
     }
 
-    const stream = (
+    const stream = Effect.fnUntraced(function* (
       context: SessionContext.Loaded,
       request: LLMRequest,
       prepared: Pick<SessionModelRequest.Prepared, "options" | "context">,
       background?: Background,
-    ) => {
+    ): Effect.fn.Return<Streamed, AIError | Failure> {
       const sessionID = context.session.id
+      const metadataKey = request.model.api.metadataKey ?? request.model.provider
+      const blocks = new Map<string, string>()
+      const commentary = new Set<string>()
       const unusable = (error: SessionError.Error) => Effect.fail<Failure>({ error })
 
-      return llm.stream(request, prepared.options).pipe(
+      yield* llm.stream(request, prepared.options).pipe(
         Stream.provideContext(prepared.context ?? Context.empty()),
-        Stream.runFoldEffect(
-          (): Streamed => ({ text: "" }),
-          (streamed, event): Effect.Effect<Streamed, AIError | Failure> => {
-            if (event.type === "text-delta") {
-              const next = { ...streamed, text: streamed.text + event.text }
-              if (background) return Effect.succeed(next)
-              return bus.publish(SessionEvent.Compaction.Delta, { sessionID, text: event.text }).pipe(Effect.as(next))
-            }
+        Stream.runForEach((event): Effect.Effect<void, AIError | Failure> => {
+          // Responses can classify or finalize a text block only when it ends; filter after the stream completes.
+          if (event.type === "text-start" || event.type === "text-delta" || event.type === "text-end") {
+            const phase = event.native?.[metadataKey]?.phase
+            if (phase === "commentary") commentary.add(event.id)
+            if (phase === "final_answer" || phase === null) commentary.delete(event.id)
+          }
+          if (event.type === "text-start") {
+            if (!blocks.has(event.id)) blocks.set(event.id, "")
+            return Effect.void
+          }
+          if (event.type === "text-delta") {
+            blocks.set(event.id, (blocks.get(event.id) ?? "") + event.text)
+            if (background || commentary.has(event.id)) return Effect.void
+            return bus.publish(SessionEvent.Compaction.Delta, { sessionID, text: event.text })
+          }
+          if (event.type === "text-end") {
+            if (event.text !== undefined) blocks.set(event.id, event.text)
+            return Effect.void
+          }
 
-            if (event.type !== "finish") return Effect.succeed(streamed)
-            return spend(sessionID, SessionUsage.record(event.usage, context.model.cost), background?.usage).pipe(
-              Effect.andThen((): Effect.Effect<Streamed, AIError | Failure> => {
-                switch (event.reason) {
-                  case "unknown":
-                    return Effect.fail(
-                      new AIError({
-                        reason: new AIError.Provider({
-                          message: "The provider response ended with an unknown finish reason.",
-                          problem: "incomplete-stream",
-                        }),
+          if (event.type !== "finish") return Effect.void
+          return spend(sessionID, SessionUsage.record(event.usage, context.model.cost), background?.usage).pipe(
+            Effect.andThen((): Effect.Effect<void, AIError | Failure> => {
+              switch (event.reason) {
+                case "unknown":
+                  return Effect.fail(
+                    new AIError({
+                      reason: new AIError.Provider({
+                        message: "The provider response ended with an unknown finish reason.",
+                        problem: "incomplete-stream",
                       }),
-                    )
-                  case "error":
-                    return Effect.fail(
-                      new AIError({
-                        reason: new AIError.Provider({ message: "Compaction generation failed", problem: "unknown" }),
-                      }),
-                    )
-                  case "length":
-                    return unusable({
-                      type: "compaction.failed",
-                      message: "Compaction summary reached the output token limit",
-                    })
-                  case "content-filter":
-                    return unusable(contentFilterError("Compaction summary was blocked by the provider", event.detail))
-                  default:
-                    return Effect.succeed(streamed)
-                }
-              }),
-            )
-          },
-        ),
+                    }),
+                  )
+                case "error":
+                  return Effect.fail(
+                    new AIError({
+                      reason: new AIError.Provider({ message: "Compaction generation failed", problem: "unknown" }),
+                    }),
+                  )
+                case "length":
+                  return unusable({
+                    type: "compaction.failed",
+                    message: "Compaction summary reached the output token limit",
+                  })
+                case "content-filter":
+                  return unusable(contentFilterError("Compaction summary was blocked by the provider", event.detail))
+                default:
+                  return Effect.void
+              }
+            }),
+          )
+        }),
       )
-    }
+
+      return {
+        text: Array.from(blocks, ([id, text]) => (commentary.has(id) ? "" : text)).join(""),
+      }
+    })
 
     /**
      * The conversation as the runner would send it, after request hooks.
