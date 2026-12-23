@@ -10,7 +10,7 @@
 pub mod unread {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     use opencode_feature_session_menu::unread::{ReadOp, StoreOp};
-    pub use opencode_feature_session_menu::unread::{current_generation, marked};
+    pub use opencode_feature_session_menu::unread::current_generation;
     #[cfg(feature = "perf-monitor")]
     pub use opencode_feature_session_menu::unread::estimated_bytes;
     use opencode_kit::servers::ServerKey;
@@ -122,7 +122,7 @@ pub mod preferences {
     pub use opencode_feature_session_menu::preferences::estimated_bytes;
     pub use opencode_feature_session_menu::preferences::{
         Kind, current_generation, has_hidden, has_hidden_until_reply, hidden, hidden_at,
-        hidden_until, hides, muted, marks_shared, muted_ids, timed_hide_due,
+        hidden_until, hides, muted, timed_hide_due,
     };
     use opencode_kit::model::SessionMute;
     use opencode_kit::servers::ServerKey;
@@ -143,9 +143,14 @@ pub mod preferences {
             StoreOp::TouchPeers => crate::windows::peer::touch(s),
             StoreOp::SendMute { server, id, on } => {
                 let write = opencode_kit::client::Write::Mute { session: id.to_owned(), on };
-                if !marks_shared(server) {
-                    crate::servers::runtime::with_server(s, server, |s| s.write_quiet(write).ok());
-                } else if crate::servers::runtime::with_server(s, server, |s| s.write(write)) == Some(false) {
+                let refused = crate::servers::runtime::with_server(s, server, |s| {
+                    if s.session(id).is_some_and(|info| info.mute != SessionMute::Unknown) {
+                        return !s.write(write);
+                    }
+                    s.write_quiet(write).ok();
+                    false
+                });
+                if refused == Some(true) {
                     mute_failed(s, server, id, on);
                 }
             }
@@ -194,18 +199,7 @@ pub mod preferences {
     /// The server didn't take `id`'s mute (`on`) or unmute: it shows as it was.
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     pub fn mute_failed(s: &mut App, server: &ServerKey, id: &str, on: bool) {
-        if !marks_shared(server) {
-            return;
-        }
         mute_landed(s, server, id, if on { SessionMute::Off } else { SessionMute::On }, None);
-    }
-
-    /// Notes that `server` has the mutes and unread marks this app kept before it could.
-    pub fn set_marks_shared(s: &mut App, server: &ServerKey) {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        { opencode_feature_session_menu::preferences::set_marks_shared(s, server); }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { opencode_feature_session_menu::preferences::set_marks_shared_with(server, &mut |op| dispatch_store(s, op)); }
     }
 
     pub fn update(s: &mut App, kind: Kind, server: &ServerKey, id: &str, on: bool) {

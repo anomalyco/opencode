@@ -45,15 +45,13 @@ struct Prefs {
     hidden_until: BTreeMap<String, i64>,
     /// `sessionKey -> ms`: muted until that time. Only a server says so.
     muted_until: BTreeMap<String, i64>,
-    /// Servers that have been sent the mutes and unread marks this app kept before they could.
-    shared: Vec<String>,
 }
 
 impl Prefs {
     fn from_json(v: &Value) -> Prefs {
         let list = |k: &str| v[k].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
         let times = |k: &str| v[k].as_object().into_iter().flatten().filter_map(|(k, val)| Some((k.clone(), val.as_i64()?))).collect();
-        Prefs { hidden: list("hidden"), muted: list("muted"), hidden_until_reply: times("hiddenUntilReply"), hidden_until: times("hiddenUntil"), muted_until: times("mutedUntil"), shared: list("sharedServers") }
+        Prefs { hidden: list("hidden"), muted: list("muted"), hidden_until_reply: times("hiddenUntilReply"), hidden_until: times("hiddenUntil"), muted_until: times("mutedUntil") }
     }
 
     fn to_json(&self) -> Value {
@@ -63,7 +61,6 @@ impl Prefs {
             "hiddenUntilReply": self.hidden_until_reply,
             "hiddenUntil": self.hidden_until,
             "mutedUntil": self.muted_until,
-            "sharedServers": self.shared,
         })
     }
 
@@ -90,14 +87,6 @@ impl Prefs {
         }
         self.muted.retain(|x| x != k);
         self.muted_until.insert(k.to_owned(), until);
-        true
-    }
-
-    fn share(&mut self, server: &str) -> bool {
-        if self.shared.iter().any(|x| x == server) {
-            return false;
-        }
-        self.shared.push(server.to_owned());
         true
     }
 
@@ -180,7 +169,6 @@ enum Event<'a> {
     HydrateReady(Prefs),
     Set(Kind, &'a str, bool),
     MuteUntil(&'a str, i64),
-    Shared(&'a str),
     HideUntilReply(&'a str, i64),
     HideUntil(&'a str, i64),
     ShowAgain(&'a str),
@@ -207,7 +195,7 @@ impl State {
             }
             (
                 state @ (Self::Booted { .. } | Self::BootedDirty { .. } | Self::Ready { .. }),
-                ev @ (Event::Set(..) | Event::MuteUntil(..) | Event::Shared(_) | Event::HideUntilReply(..) | Event::HideUntil(..) | Event::ShowAgain(..) | Event::ShowExpired(..) | Event::Hides(..)),
+                ev @ (Event::Set(..) | Event::MuteUntil(..) | Event::HideUntilReply(..) | Event::HideUntil(..) | Event::ShowAgain(..) | Event::ShowExpired(..) | Event::Hides(..)),
             ) => {
                 let (mut prefs, mut generation, booted) = match state {
                     Self::Booted { prefs, generation } => (prefs, generation, Some(true)),
@@ -218,7 +206,6 @@ impl State {
                 let changed = match ev {
                     Event::Set(kind, k, on) => prefs.apply(kind, k, on),
                     Event::MuteUntil(k, until) => prefs.mute_until(k, until),
-                    Event::Shared(server) => prefs.share(server),
                     Event::HideUntilReply(k, at) => prefs.hide_until_reply(k, at),
                     Event::HideUntil(k, until) => prefs.hide_until(k, until),
                     Event::ShowAgain(k) => prefs.show_again(k),
@@ -344,9 +331,10 @@ fn dispatch_host(host: &mut dyn SessionMenuHost, op: StoreOp<'_>) {
             let mut refused = false;
             host.with_server(server, &mut |host| {
                 let write = Write::Mute { session: id.to_owned(), on };
-                if marks_shared(server) {
+                if host.session(id).is_some_and(|info| info.mute != SessionMute::Unknown) {
                     refused = !host.write_server(write);
                 } else {
+                    // A server from before mutes: this app's own is all there is.
                     host.write_server_quiet(write);
                 }
             });
@@ -436,39 +424,6 @@ pub fn muted(server: &ServerKey, id: &str) -> bool {
     })
 }
 
-/// The sessions on `server` muted until someone unmutes them.
-pub fn muted_ids(server: &ServerKey) -> Vec<String> {
-    PREFS.with_borrow(|state| match state {
-        State::Waiting => Vec::new(),
-        State::Booted { prefs, .. } | State::BootedDirty { prefs, .. } | State::Ready { prefs, .. } => prefs
-            .muted
-            .iter()
-            .filter_map(|k| k.strip_prefix(server.as_str())?.strip_prefix(SEP))
-            .map(str::to_owned)
-            .collect(),
-    })
-}
-
-/// Whether `server` has the mutes and unread marks this app kept before it could.
-pub fn marks_shared(server: &ServerKey) -> bool {
-    PREFS.with_borrow(|state| match state {
-        State::Waiting => false,
-        State::Booted { prefs, .. } | State::BootedDirty { prefs, .. } | State::Ready { prefs, .. } => {
-            prefs.shared.iter().any(|x| x == server.as_str())
-        }
-    })
-}
-
-/// Notes that `server` has them now, without a [`SessionMenuHost`].
-pub fn set_marks_shared_with(server: &ServerKey, on_op: &mut dyn FnMut(StoreOp<'_>)) {
-    mutate_with(Event::Shared(server.as_str()), on_op);
-}
-
-/// Notes that `server` has them now.
-pub fn set_marks_shared(host: &mut dyn SessionMenuHost, server: &ServerKey) {
-    set_marks_shared_with(server, &mut |op| dispatch_host(host, op));
-}
-
 /// Keeps what `server` said of session `id`'s mute without a [`SessionMenuHost`], invoking `on_op`
 /// only outside the `PREFS` `RefCell` borrow; `true` when it changed.
 pub fn mute_landed_with(
@@ -493,12 +448,8 @@ pub fn mute_landed(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str,
     mute_landed_with(server, id, mute, until, &mut |op| dispatch_host(host, op))
 }
 
-/// The server didn't take `id`'s mute (`on`) or unmute: it shows as it was. One from before mutes
-/// has nothing to say of them, and this app's own stays.
+/// The server didn't take `id`'s mute (`on`) or unmute: it shows as it was.
 pub fn mute_failed(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str, on: bool) {
-    if !marks_shared(server) {
-        return;
-    }
     mute_landed(host, server, id, if on { SessionMute::Off } else { SessionMute::On }, None);
 }
 

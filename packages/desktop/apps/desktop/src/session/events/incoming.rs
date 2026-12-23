@@ -232,7 +232,6 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             reconnect::back(s);
             reconnect::sync_current_retry_wakes(s, tx);
             crate::inbox_model::retry_failed_archived(s);
-            crate::session::meta::marks::share(s);
             let active_server = crate::servers::runtime::active(s).clone();
             reconnect::note_server_version(s, &active_server);
             crate::plugin_host::bridge::servers::on_stream_up(s, &active_server);
@@ -307,7 +306,6 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             s.session_search.invalidate();
             crate::session::meta::marks::landed(s, &list);
             s.sessions_listed(list);
-            crate::session::meta::marks::share(s);
             s.sort_projects();
             crate::rewind::read_sessions(s);
             for info in promoted {

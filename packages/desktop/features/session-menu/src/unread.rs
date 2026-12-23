@@ -249,16 +249,6 @@ pub fn ready(host: &dyn SessionMenuHost) -> bool {
     host.menus().unread_generation != 0
 }
 
-/// The sessions on `server` manually marked unread.
-pub fn marked(server: &ServerKey) -> Vec<String> {
-    MANUAL.with_borrow(|state| match state {
-        State::Waiting => Vec::new(),
-        State::Booted { marks, .. } | State::BootedDirty { marks, .. } | State::Ready { marks, .. } => {
-            marks.get(server.as_str()).into_iter().flatten().cloned().collect()
-        }
-    })
-}
-
 /// Whether `(server, id)` is manually marked unread in the thread-local cache, without checking a
 /// window's observed `unread_generation`.
 pub fn has_manual(server: &ServerKey, id: &str) -> bool {
