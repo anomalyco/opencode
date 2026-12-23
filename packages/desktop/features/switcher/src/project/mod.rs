@@ -369,10 +369,6 @@ pub(crate) fn is_top_action(kind: &RowKind) -> bool {
     matches!(kind, RowKind::Add | RowKind::NoProject)
 }
 
-pub(crate) fn leading_action_count(rows: &[SwitcherRow]) -> usize {
-    rows.iter().take_while(|r| is_top_action(&r.kind)).count()
-}
-
 /// The lit row. Top actions stay above the projects without taking the default highlight, so Enter
 /// still picks the first matching project (falling back to `No project`, then `Add project`).
 pub fn active(host: &dyn ProjectSwitcherHost, rows: &[SwitcherRow]) -> Option<String> {
@@ -679,20 +675,9 @@ pub fn key(host: &mut dyn ProjectSwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
         add_project(host, tx);
         return true;
     }
-    if !only && host.project_switcher().mode() == Some(&StepMode::Projects) && host.offers_scratch() {
-        if Bind::NoProject.matches_tx(ev, tx) {
-            host.choose_scratch(tx);
-            return true;
-        }
-        // Keep unused numbers in the picker rather than switching tabs behind it.
-        if let Some(index) = Bind::tab_at(ev, tx) {
-            let list_rows = rows_slice(host);
-            let first = leading_action_count(&list_rows);
-            if let Some(row) = list_rows.get(index + first) && matches!(row.kind, RowKind::Project { .. }) {
-                choose(host, &row.key, tx);
-            }
-            return true;
-        }
+    if !only && host.project_switcher().mode() == Some(&StepMode::Projects) && host.offers_scratch() && Bind::NoProject.matches_tx(ev, tx) {
+        host.choose_scratch(tx);
+        return true;
     }
     let (text_len, at_end, at_start) = {
         let search = &host.project_switcher().search;

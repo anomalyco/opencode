@@ -3,7 +3,6 @@
 
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
-use opencode_search::query::{Highlight, Lit};
 use opencode_ui::dialog as dlg;
 use opencode_ui::focus::FocusExt as _;
 use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
@@ -11,7 +10,7 @@ use opencode_ui::keymap::Bind;
 use opencode_ui::palette::Pal;
 use opencode_ui::popover::ViewportWindow;
 use opencode_ui::scroller::{Bar, scroller};
-use opencode_ui::style::{UI, hover_reveal};
+use opencode_ui::style::UI;
 use opencode_ui::widgets::DialogSize;
 use rune::{Cx, Direction, El, PointerEvent, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
@@ -33,7 +32,6 @@ struct ProjectRowSpec<'a> {
     active: bool,
     q: &'a str,
     w: f32,
-    reveal_on_hover: bool,
 }
 
 trait ProjectSwitcherOps {
@@ -151,8 +149,6 @@ fn view_inner(host: &dyn ProjectSwitcherHost, ops: &dyn ProjectSwitcherOps, p: &
         let waiting = matches!(open.mode, StepMode::Branches { list: branches::List::Loading(_), .. });
         list = list.child(dlg::compact_empty_box(p, "project-switcher-empty", (!waiting).then(|| t!("palette.empty"))));
     }
-    let numbered = host.offers_scratch();
-    let leading_actions = super::leading_action_count(&list_rows);
     let mut children = Vec::with_capacity(if window.is_some() { 32 } else { list_rows.len() });
     let mut skipped: Option<(usize, usize)> = None;
     for (idx, r) in list_rows.iter().enumerate() {
@@ -178,15 +174,12 @@ fn view_inner(host: &dyn ProjectSwitcherHost, ops: &dyn ProjectSwitcherOps, p: &
         flush_gap(&mut children, &mut skipped);
         let checked = current.is_some_and(|dir| matches!(&r.kind, RowKind::Worktree { directory, .. } if same_directory(directory, dir)));
         let shortcut = match r.kind {
-            RowKind::Project { .. } if numbered => idx.checked_sub(leading_actions).and_then(|slot| Bind::TABS.get(slot)).copied(),
             RowKind::NoProject => Some(Bind::NoProject),
             RowKind::Add => Some(Bind::OpenProject),
             _ => None,
         };
         let tone = if is_active { KeycapTone::Selected } else { KeycapTone::Row };
-        // The default first highlight isn't a keyboard choice.
-        let keyboard = matches!(&open.active, Highlight::Chosen { key, by: Lit::Keys } if key == &r.key);
-        let line = draw_row(host, ops, p, ProjectRowSpec { r, active: is_active, q, w, reveal_on_hover: numbered && !keyboard }).position_in_set(idx + 1, list_rows.len())
+        let line = draw_row(host, ops, p, ProjectRowSpec { r, active: is_active, q, w }).position_in_set(idx + 1, list_rows.len())
             .children(shortcut.map(|bind| keycap::chord(p, bind.keycaps(), KeycapSize::Md, tone)));
         children.push(line.children(checked.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted))));
     }
@@ -263,7 +256,7 @@ fn flush_gap(children: &mut Vec<El>, skipped: &mut Option<(usize, usize)>) {
 /// or description in faint, both cut with an ellipsis, and a chevron where it steps in.
 #[inline(never)]
 fn draw_row(host: &dyn ProjectSwitcherHost, ops: &dyn ProjectSwitcherOps, p: &Pal, spec: ProjectRowSpec<'_>) -> El {
-    let ProjectRowSpec { r, active, q, w, reveal_on_hover } = spec;
+    let ProjectRowSpec { r, active, q, w } = spec;
     let multi = !host.project_switcher().servers().is_empty();
     let main = row_main(host, p, r, q, w);
     // Only a moving pointer takes the row (`dialog.tsx:395-399`), so rows the keys scroll
@@ -275,13 +268,12 @@ fn draw_row(host: &dyn ProjectSwitcherHost, ops: &dyn ProjectSwitcherOps, p: &Pa
     match &r.kind {
         RowKind::Add => line.children(multi.then(|| ops.wire_choose(drill_shell(p, "psw-drill-servers", t!("session.new.location.servers")), "+add"))),
         RowKind::Project { id, drillable: true, server, .. } => {
-            let button = ops.wire_drill_worktrees(
+            line.child(ops.wire_drill_worktrees(
                 drill_shell(p, &format!("psw-drill-{id}"), t!("session.new.location.worktrees")),
                 server.clone(),
                 id.clone(),
                 r.key.clone(),
-            );
-            line.hover_group().child(if reveal_on_hover { hover_reveal(button) } else { button })
+            ))
         }
         _ => line,
     }
