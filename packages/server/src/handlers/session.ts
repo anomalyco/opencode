@@ -323,7 +323,9 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           }
           if (ctx.payload.metadata !== undefined) {
             const metadata = clientMetadata(ctx.payload.metadata)
-            const marker = info.metadata?.[CodeModeAgents.METADATA_KEY]
+            // Re-read: title generation above can run long enough for Code Mode to close this worker.
+            const current = yield* requireSession(ctx.params.sessionID)
+            const marker = current.metadata?.[CodeModeAgents.METADATA_KEY]
             yield* session
               .setMetadata({
                 sessionID: ctx.params.sessionID,
