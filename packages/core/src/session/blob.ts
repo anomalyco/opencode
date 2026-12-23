@@ -747,6 +747,14 @@ export function noteStored(stored: MessageRow["data"], message: SessionMessage.I
   }
 }
 
+/** The stored, read-only file of a `media:` ref, for the recent text of a summary; undefined when it is gone. */
+export const storedPath =
+  (store: BlobStore.Interface) =>
+  (ref: SessionStored.Ref): string | undefined => {
+    const file = store.path(SessionStored.refHash(ref))
+    return existsSync(file) ? file : undefined
+  }
+
 /**
  * The stored, read-only file of each pasted user attachment decoded from a blob ref, by attachment, for the request
  * builder to name. Inline attachments never stored as blobs are skipped without decoding or hashing their bytes.

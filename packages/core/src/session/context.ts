@@ -292,13 +292,19 @@ const layer = Layer.effect(
       return SessionBlob.attachmentPaths(blobs, messages)
     })
 
+    // The recent text of a summary drops attachment bytes, so it names the stored files the request would have.
+    const storedPath = Effect.fnUntraced(function* () {
+      if (!blobs.supported || !(yield* flags.enabled("media_blob"))) return undefined
+      return SessionBlob.storedPath(blobs)
+    })
+
     const primary = Effect.fnUntraced(function* (
       session: SessionSchema.Info,
       agent: Selection["agent"],
       instructions?: Instructions.List,
     ) {
       const model = yield* resolveModel(session, { kind: "primary", agent: agent.id })
-      const history = yield* SessionHistory.entriesForRunner(db, session.id, instructions, model)
+      const history = yield* SessionHistory.entriesForRunner(db, session.id, instructions, model, yield* storedPath())
       const messages = history.entries.map((entry) => entry.message)
       return { model, initial: history.initial, messages, attachmentPaths: yield* attachmentPaths(messages) }
     })
