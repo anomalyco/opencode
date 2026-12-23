@@ -179,7 +179,13 @@ export function normalize(input: unknown): Result {
   )
 
   const legacyProviders = migrateProviders(input.provider, diagnostics)
-  const nativeProviders = decodeMap(input.providers, ConfigProvider.Info, ["providers"], diagnostics, decodeEncoded)
+  const nativeProviders = decodeMap(
+    unwrapVariantOptions(input.providers),
+    ConfigProvider.Info,
+    ["providers"],
+    diagnostics,
+    decodeEncoded,
+  )
   mergeMap(
     encoded,
     "providers",
@@ -573,6 +579,29 @@ function migrateTools(value: unknown, diagnostics: Diagnostic[]) {
 }
 
 // Native rules may still name the media tools by their old experimental names.
+// A V2 variant's settings may wrap provider options in an `options` object (the V1 spelling); unwrap it
+// so it is not forwarded as a request body field. Explicit settings keys win over nested ones.
+function unwrapVariantOptions(providers: unknown) {
+  if (!isRecord(providers)) return providers
+  return mapValues(providers, (provider) => {
+    if (!isRecord(provider) || !isRecord(provider.models)) return provider
+    return {
+      ...provider,
+      models: mapValues(provider.models, (model) => {
+        if (!isRecord(model) || !Array.isArray(model.variants)) return model
+        return {
+          ...model,
+          variants: model.variants.map((variant) => {
+            if (!isRecord(variant) || !isRecord(variant.settings) || !("options" in variant.settings)) return variant
+            const { options, ...settings } = variant.settings
+            return { ...variant, settings: { ...(isRecord(options) ? options : {}), ...settings } }
+          }),
+        }
+      }),
+    }
+  })
+}
+
 function renameTools(rules: unknown) {
   if (!Array.isArray(rules)) return rules
   return rules.map((rule) =>

@@ -872,6 +872,61 @@ describe("ConfigNormalize", () => {
     expect(JSON.stringify(result.encoded.providers)).not.toContain("disabled")
   })
 
+  test("unwraps nested variant options instead of forwarding them as body fields", () => {
+    const result = normalized({
+      provider: {
+        echo: {
+          npm: "@ai-sdk/openai",
+          models: {
+            m: {
+              variants: {
+                high: { options: { reasoningEffort: "high" } },
+                copied: { settings: { reasoningEffort: "low" } },
+                explicit: { options: { reasoningEffort: "low", temperature: 0.2 }, reasoningEffort: "high" },
+              },
+            },
+          },
+        },
+      },
+      providers: {
+        native: {
+          models: {
+            m: {
+              variants: [
+                { id: "high", settings: { options: { reasoningEffort: "high" } } },
+                { id: "explicit", settings: { options: { reasoningEffort: "low" }, reasoningEffort: "high" } },
+              ],
+            },
+          },
+        },
+      },
+    })
+    expect(result.encoded.providers).toMatchObject({
+      echo: {
+        models: {
+          m: {
+            variants: [
+              { id: "high", settings: { reasoningEffort: "high" } },
+              { id: "copied", settings: { reasoningEffort: "low" } },
+              { id: "explicit", settings: { reasoningEffort: "high", temperature: 0.2 } },
+            ],
+          },
+        },
+      },
+      native: {
+        models: {
+          m: {
+            variants: [
+              { id: "high", settings: { reasoningEffort: "high" } },
+              { id: "explicit", settings: { reasoningEffort: "high" } },
+            ],
+          },
+        },
+      },
+    })
+    expect(JSON.stringify(result.encoded.providers)).not.toContain('"options"')
+  })
+
   test("invalid legacy provider overlays skip only that provider", () => {
     const result = normalized({
       provider: {

@@ -9,6 +9,7 @@ import { ConfigMCPV1 } from "./mcp.js"
 import { ConfigPermissionV1 } from "./permission.js"
 import { ConfigProviderV1 } from "./provider.js"
 import { ConfigProviderOptionsV1 } from "./provider-options.js"
+import { isRecord } from "@opencode/util/record"
 import { Provider } from "../../provider.js"
 import { Model } from "../../model.js"
 
@@ -196,6 +197,18 @@ export function providerID(input: string) {
   return input
 }
 
+// V1 variants spelled provider options either at the root or nested under `options` (and users copy the
+// V2 `settings` wrapper into V1 configs); unwrap both so neither is forwarded as a request body field.
+// Root keys win over nested ones.
+function unwrap(options: Record<string, unknown>) {
+  const { options: nested, settings, ...rest } = options
+  return {
+    ...(isRecord(nested) ? nested : {}),
+    ...(isRecord(settings) ? settings : {}),
+    ...rest,
+  }
+}
+
 function migrateModel(info: typeof ConfigProviderV1.Model.Type, npm: string | undefined) {
   const disableThinkingBlockBinding =
     info.options?.thinking?.blockBinding === false || info.options?.reasoningConfig?.blockBinding === false
@@ -259,7 +272,7 @@ function migrateModel(info: typeof ConfigProviderV1.Model.Type, npm: string | un
     // V1 `disabled` hid a variant from the picker; it is not a provider option.
     variants:
       info.variants &&
-      Object.entries(info.variants).map(([id, { disabled: _, ...options }]) => ({ id, ...split(options) })),
+      Object.entries(info.variants).map(([id, { disabled: _, ...options }]) => ({ id, ...split(unwrap(options)) })),
     cost: costs,
     disabled: info.status === "deprecated" ? true : undefined,
     limit: info.limit && {
