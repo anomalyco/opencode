@@ -5,7 +5,7 @@ import { ConfigIntegration } from "./config/integration.js"
 import { Wildcard } from "./util/wildcard.js"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
 import type { Credential } from "./credential.js"
-import { type EvaluateOptions, ignoresCase } from "./permission/policy.js"
+import { type EvaluateOptions, ignoresCase, isAbsolutePattern, resolveAbsoluteResource } from "./permission/policy.js"
 
 /** Every policy statement in config, earliest-loaded first so it wins, each with the message a denial shows. */
 export function statements(entries: readonly Entry[]) {
@@ -56,18 +56,12 @@ export function toolPolicy<Policy extends ConfigPolicy.Info>(
   options?: EvaluateOptions,
 ) {
   const denied = request.resources
-    .map((resource) =>
-      match(policies, "tool.use", `${request.action}:${resource}`, {
-        ignoreCase: ignoresCase(request.action, resource, options),
-      }),
-    )
+    .map((resource) => matchToolResource(policies, "tool.use", request.action, resource, options))
     .find((policy) => policy?.effect === "deny")
   if (denied) return denied
   const autoDenied = request.resources.some(
     (resource) =>
-      match(policies, "experimental.tool.auto", `${request.action}:${resource}`, {
-        ignoreCase: ignoresCase(request.action, resource, options),
-      })?.effect === "deny",
+      matchToolResource(policies, "experimental.tool.auto", request.action, resource, options)?.effect === "deny",
   )
   if (autoDenied) return { effect: "ask" as const, message: undefined }
   // A shell command the scanner could not analyze requires approval unless a later broad allow lifts earlier shell denies.
@@ -93,10 +87,27 @@ function opaqueShellDenied(policies: readonly ConfigPolicy.Info[], action: "tool
 export function saveDenied(policies: readonly ConfigPolicy.Info[], request: ToolRequest, options?: EvaluateOptions) {
   return [...request.resources, ...(request.save ?? [])].some(
     (resource) =>
-      match(policies, "experimental.permission.save", `${request.action}:${resource}`, {
-        ignoreCase: ignoresCase(request.action, resource, options),
-      })?.effect === "deny",
+      matchToolResource(policies, "experimental.permission.save", request.action, resource, options)?.effect === "deny",
   )
+}
+
+function matchToolResource<Policy extends ConfigPolicy.Info>(
+  policies: readonly Policy[],
+  action: ConfigPolicy.Action,
+  tool: string,
+  resource: string,
+  options?: EvaluateOptions,
+) {
+  const absolute = resolveAbsoluteResource(tool, resource, options)
+  const ignoreCase = ignoresCase(tool, resource, options)
+  const absoluteIgnoreCase = absolute !== undefined ? ignoresCase(tool, absolute, options) : ignoreCase
+  return policies.findLast((policy) => {
+    if (policy.action !== action) return false
+    const colon = policy.resource.indexOf(":")
+    if (absolute !== undefined && colon !== -1 && isAbsolutePattern(policy.resource.slice(colon + 1)))
+      return Wildcard.match(`${tool}:${absolute}`, policy.resource, absoluteIgnoreCase)
+    return Wildcard.match(`${tool}:${resource}`, policy.resource, ignoreCase)
+  })
 }
 
 /**

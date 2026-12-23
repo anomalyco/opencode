@@ -285,6 +285,202 @@ describe("Permission.isActionDenied", () => {
 })
 
 describe("Permission", () => {
+  test("matches mixed path rules in order across overrides and saved fallbacks", () => {
+    const options = { directory: "/project/docs/notes" }
+    const allow = { action: "edit", resource: "../../README.md", effect: "allow" } as const
+    const deny = { action: "edit", resource: "/project/README.md", effect: "deny" } as const
+    const relative = Permission.Policy.fromRules([allow])
+    const absolute = Permission.Policy.fromRules([deny])
+    const evaluate = (policy: Permission.Policy.Policy) =>
+      Permission.Policy.evaluate(policy, "edit", "../../README.md", options)
+
+    expect(evaluate(Permission.Policy.fromRules([allow, deny]))).toEqual(deny)
+    expect(evaluate(Permission.Policy.fromRules([deny, allow]))).toEqual(allow)
+    expect(evaluate(Permission.Policy.fallback(absolute, relative))).toEqual(deny)
+    const fallback = Permission.Policy.fallback(Permission.Policy.fromRules([{ ...allow, effect: "ask" }]), absolute)
+    expect(evaluate(fallback)).toEqual(deny)
+    expect(evaluate(Permission.Policy.override(fallback, [allow]))).toEqual(allow)
+  })
+
+  test("resolves only relative file resources and handles escaped environment names", () => {
+    const options = { directory: "/project" }
+    const resolve = Permission.Policy.resolveAbsoluteResource
+    for (const resource of [
+      "",
+      "*",
+      "** *",
+      "~",
+      "~/file",
+      "~\\file",
+      "skill://foo/bar",
+      "gpu:/work/file",
+      "gpu:*",
+      "wrk_abc:/work/file",
+      "wrk_abc:C:/work/file",
+      "local:/work/file",
+      "/work/file",
+      "C:\\work\\file",
+      "\\\\server\\share\\file",
+    ])
+      expect(resolve("read", resource, options), resource).toBeUndefined()
+    expect(resolve("shell", "pwd", options)).toBeUndefined()
+    expect(resolve("read", "file")).toBeUndefined()
+    expect(resolve("edit", "./local:/foo", options)).toBe("/project/local:/foo")
+  })
+
+  test.each([
+    ["C:\\PROJECT", "c:/project/src/*"],
+    ["C:/PROJECT", "?:\\project\\src\\*"],
+    ["\\\\SERVER\\Share", "//server/share/src/*"],
+  ])("matches absolute Windows rules from %s regardless of case", (directory, resource) => {
+    const policy = Permission.Policy.fromRules([{ action: "read", resource, effect: "deny" }])
+    const rule = Permission.Policy.evaluate(policy, "read", "SRC\\file.ts", { directory, caseInsensitive: false })
+    expect(rule.effect).toBe("deny")
+  })
+
+  test("respects caseInsensitive when matching POSIX absolute rules", () => {
+    const policy = Permission.Policy.fromRules([{ action: "read", resource: "/project/src/*", effect: "deny" }])
+    expect(
+      Permission.Policy.evaluate(policy, "read", "SRC/file.ts", { directory: "/project", caseInsensitive: false })
+        .effect,
+    ).toBe("ask")
+    expect(
+      Permission.Policy.evaluate(policy, "read", "SRC/file.ts", { directory: "/project", caseInsensitive: true })
+        .effect,
+    ).toBe("deny")
+  })
+
+  it.effect("honors the order of absolute managed tool.use denies and relative exceptions", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "edit", resource: "*", effect: "allow" }])
+      const service = yield* Permission.Service
+      const environment = Environment.bare()
+      for (const [pattern, resource, directory] of [
+        ["edit:/project/x.json", "x.json", "/project"],
+        ["edit:/*/project/x.json", "x.json", "/tmp/project"],
+        ["*:/project/secret/*", "secret/file.ts", "/project"],
+        ["edit:?:\\project\\x.json", "X.JSON", "C:/Project"],
+      ]) {
+        const deny = { action: "tool.use", resource: pattern, effect: "deny" } as const
+        const allow = { action: "tool.use", resource: `edit:${resource}`, effect: "allow" } as const
+        const input = assertion({ action: "edit", resources: [resource] })
+        const cwd = Effect.provideService(Environment.CurrentWorkingDirectory, {
+          absolute: AbsolutePath.make(directory),
+          environment,
+        })
+        yield* setPolicies(allow, deny)
+        const blocked = yield* service.assert(input).pipe(cwd, Effect.flip)
+        expect(blocked).toMatchObject({ reason: "Blocked by configuration policy", resources: [resource] })
+        yield* setPolicies(deny, allow)
+        expect(yield* service.allows(input).pipe(cwd)).toBe(true)
+      }
+    }),
+  )
+
+  it.effect("applies managed absolute auto and save denies with relative allow exceptions", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const saved = yield* PermissionSaved.Service
+      yield* saved.add({ projectID: Project.ID.global, action: "read", resources: ["*"] })
+      const input = assertion({ save: ["*"] })
+      for (const action of ["experimental.tool.auto", "experimental.permission.save"] as const) {
+        const deny = { action, resource: "read:/project/src/*", effect: "deny" } as const
+        const allow = { action, resource: "read:src/index.ts", effect: "allow" } as const
+        yield* setPolicies(allow, deny)
+        const asked = yield* service.ask(input)
+        expect(asked.effect, action).toBe("ask")
+        const pending = yield* service.get(asked.id)
+        expect(pending?.save).toBeUndefined()
+        expect(pending?.metadata?.required).toBe(action === "experimental.tool.auto" ? true : undefined)
+        yield* service.reply({ requestID: asked.id, reply: "once" })
+        yield* setPolicies(deny, allow)
+        expect(yield* service.allows(input)).toBe(true)
+      }
+      const saveOnly = yield* service.ask(assertion({ resources: ["README.md"], save: ["src/*"] }))
+      expect(saveOnly.effect).toBe("ask")
+      expect(yield* service.get(saveOnly.id)).toMatchObject({ save: undefined })
+    }),
+  )
+
+  it.effect("matches Plan and worktree rules from each request's working directory", () =>
+    Effect.gen(function* () {
+      const rules: Permission.Ruleset = [
+        { action: "edit", resource: "*", effect: "deny" },
+        { action: "edit", resource: "/project/.opencode/plan/*", effect: "allow" },
+        { action: "edit", resource: "/project/README.md", effect: "allow" },
+      ]
+      yield* setup(rules)
+      const service = yield* Permission.Service
+      const edit = (resource: string) => service.ask(assertion({ action: "edit", resources: [resource] }))
+      const local = Environment.bare()
+      const at = (directory: string, environment = local) =>
+        Effect.provideService(Environment.CurrentWorkingDirectory, {
+          absolute: AbsolutePath.make(directory),
+          environment,
+        })
+      const plan = edit(".opencode/plan/draft.md")
+      expect((yield* plan).effect).toBe("allow")
+      expect((yield* plan.pipe(at("/project/docs"))).effect).toBe("deny")
+      const remote = Environment.workspace(Workspace.ID.make("wrk_abc"), Environment.makeMemoryDriver())
+      expect((yield* plan.pipe(at("/elsewhere", remote))).effect).toBe("allow")
+      const parent = edit("../../README.md").pipe(at("/project/docs/notes"))
+      expect((yield* parent).effect).toBe("allow")
+      yield* setRules([...rules, { action: "edit", resource: "../../README.md", effect: "deny" }])
+      expect((yield* parent).effect).toBe("deny")
+
+      yield* setRules(Agent.Info.default(Agent.ID.make("test")).permissions)
+      const read = service.allows(assertion()).pipe(at("/tmp/app.env.prod"))
+      expect(yield* read).toBe(true)
+      expect(yield* service.allows(assertion({ resources: ["src/app.env.prod"] }))).toBe(false)
+      yield* setPolicies({ action: "tool.use", resource: "read:*.env.*", effect: "deny" })
+      expect(yield* read).toBe(true)
+    }),
+  )
+
+  it.effect("reevaluates pending approvals from their original working directories", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const first = yield* service.ask(assertion({ save: ["/project/sub/src/*"] }))
+      const sub = Effect.provideService(Environment.CurrentWorkingDirectory, {
+        absolute: AbsolutePath.make("/project/sub"),
+        environment: Environment.bare(),
+      })
+      const asked = yield* service.ask(assertion({ id: Permission.ID.create("per_asked") })).pipe(sub)
+      expect(asked.effect).toBe("ask")
+      const asserted = yield* waitForRequest({ id: Permission.ID.create("per_asserted") }).pipe(sub)
+      const root = yield* service.ask(assertion({ id: Permission.ID.create("per_root") }))
+      yield* service.reply({ requestID: first.id, reply: "always" })
+      expect((yield* service.list()).map((request) => request.id)).toEqual([root.id])
+      yield* Fiber.join(asserted.fiber)
+    }),
+  )
+
+  it.effect("keeps original save patterns when re-evaluating pending requests under save policies", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const saved = yield* PermissionSaved.Service
+      yield* saved.add({ projectID: Project.ID.global, action: "read", resources: ["*"] })
+      yield* setPolicies(
+        { action: "experimental.permission.save", resource: "read:*", effect: "deny" },
+        { action: "experimental.permission.save", resource: "read:/project/src/*", effect: "allow" },
+      )
+      const guarded = yield* service.ask(
+        assertion({ id: Permission.ID.create("per_guarded"), resources: ["src/index.ts"], save: ["*"] }),
+      )
+      expect(guarded.effect).toBe("ask")
+      expect((yield* service.get(guarded.id))?.save).toBeUndefined()
+      const other = yield* service.ask(
+        assertion({ id: Permission.ID.create("per_other"), action: "edit", resources: ["README.md"], save: ["*"] }),
+      )
+      yield* service.reply({ requestID: other.id, reply: "always" })
+      expect((yield* service.list()).map((request) => request.id)).toEqual([guarded.id])
+      yield* service.reply({ requestID: guarded.id, reply: "once" })
+    }),
+  )
+
   it.effect("returns the evaluated effect and only queues prompts", () =>
     Effect.gen(function* () {
       yield* setup([{ action: "read", resource: "*", effect: "allow" }])

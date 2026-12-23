@@ -4,12 +4,14 @@ import { Machine } from "@opencode/schema/machine"
 import type { Permission } from "@opencode/schema/permission"
 import { Workspace } from "@opencode/schema/workspace"
 import { Schema } from "effect"
+import path from "node:path"
 import { Wildcard } from "../util/wildcard.js"
 
 /** Actions whose resources are file paths. */
 export const pathActions = ["external_directory", "read", "edit"] as const
 
 export interface EvaluateOptions {
+  readonly directory?: string
   /** Whether unprefixed and `local:` file paths in the current Location ignore case by default. */
   readonly caseInsensitive?: boolean
   /** Whether file paths on a paired machine ignore case by default, when known from its worker's hello. */
@@ -53,6 +55,41 @@ const MACHINE_REST = /^(?:\/(?!\/)|~|[A-Za-z]:[\\/]|\\|\*$)/
  */
 export function isUniversalPattern(pattern: string): boolean {
   return /^\*+(?: \*)?$/.test(pattern)
+}
+
+export function isAbsolutePattern(pattern: string): boolean {
+  return pattern.startsWith("/") || WINDOWS_REST.test(pattern) || /^\?:[\\/]/.test(pattern)
+}
+
+export function resolveAbsoluteResource(
+  action: string,
+  resource: string,
+  options?: EvaluateOptions,
+): string | undefined {
+  const directory = options?.directory
+  if (!directory || !pathActions.some((item) => item === action)) return
+  if (
+    !resource ||
+    isUniversalPattern(resource) ||
+    resource.startsWith("/") ||
+    WINDOWS_REST.test(resource) ||
+    /^~(?:$|[\\/])/.test(resource) ||
+    /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(resource)
+  )
+    return
+  const colon = resource.indexOf(":")
+  if (colon > 1) {
+    const prefix = resource.slice(0, colon)
+    const rest = resource.slice(colon + 1)
+    if (
+      (prefix === "local" || isMachineName(prefix) || isWorkspaceID(prefix)) &&
+      (WINDOWS_REST.test(rest) || MACHINE_REST.test(rest))
+    )
+      return
+  }
+  return WINDOWS_REST.test(directory)
+    ? path.win32.resolve(directory, resource).replaceAll("\\", "/")
+    : path.posix.resolve(directory, resource)
 }
 
 /**
@@ -108,7 +145,14 @@ function matchLast(
   options?: EvaluateOptions,
 ): Permission.Rule | undefined {
   const ignoreCase = ignoresCase(action, resource, options)
-  return rules.findLast((rule) => matchesAction(rule, action) && Wildcard.match(resource, rule.resource, ignoreCase))
+  const absolute = resolveAbsoluteResource(action, resource, options)
+  const absoluteIgnoreCase = absolute !== undefined ? ignoresCase(action, absolute, options) : ignoreCase
+  return rules.findLast((rule) => {
+    if (!matchesAction(rule, action)) return false
+    if (absolute !== undefined && isAbsolutePattern(rule.resource))
+      return Wildcard.match(absolute, rule.resource, absoluteIgnoreCase)
+    return Wildcard.match(resource, rule.resource, ignoreCase)
+  })
 }
 
 function evaluateRule(

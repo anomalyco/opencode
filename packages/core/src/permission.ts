@@ -186,6 +186,8 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Pe
 
 interface Pending {
   readonly request: Request
+  readonly directory: string
+  readonly save?: readonly string[]
   readonly agent?: Agent.ID
   readonly deferred: Deferred.Deferred<void, DeclinedError | CancelledError | CorrectedError>
 }
@@ -196,11 +198,12 @@ const layer = Layer.effect(
     const bus = yield* Bus.Service
     const config = yield* Config.Service
     const location = yield* Location.Service
+    const environment = Option.getOrUndefined(yield* Effect.serviceOption(Environment.Service))
     const agents = yield* Agent.Service
     const sessions = yield* SessionStore.Service
     const saved = yield* PermissionSaved.Service
     const hooks = yield* PluginHooks.Service
-    const options = yield* evaluateOptions
+    const caseOptions = yield* evaluateOptions
     const pending = new Map<ID, Pending>()
     const parents = new Map<string, Tool.CallID>()
     let closed = false
@@ -251,7 +254,14 @@ const layer = Layer.effect(
       return parent ? { ...source, id: parent } : source
     }
 
-    const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
+    const environmentID = environment?.id ?? location.workspaceID ?? Environment.localID
+
+    const workingDirectory = Effect.map(Environment.CurrentWorkingDirectory, (current) =>
+      current && current.environment.id === environmentID ? current.absolute : location.directory,
+    )
+
+    const evaluateInput = Effect.fnUntraced(function* (input: AssertInput, directory?: string) {
+      const options = { ...caseOptions, directory: directory ?? (yield* workingDirectory) }
       const statements = ManagedPolicy.statements(yield* config.entries())
       const base = yield* configured(input.sessionID, input.agent)
       if (PermissionPolicy.evaluateAll(base, input.action, input.resources, options) === "deny")
@@ -328,11 +338,11 @@ const layer = Layer.effect(
       }
     }
 
-    const create = (request: Request, agent?: Agent.ID) =>
+    const create = (request: Request, directory: string, save?: readonly string[], agent?: Agent.ID) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           const deferred = yield* Deferred.make<void, DeclinedError | CancelledError | CorrectedError>()
-          const item = { request, agent, deferred }
+          const item = { request, directory, save, agent, deferred }
           if (closed) {
             yield* Deferred.fail(deferred, new CancelledError())
             return item
@@ -348,21 +358,23 @@ const layer = Layer.effect(
 
     const ask = Effect.fn("Permission.ask")(function* (input: AssertInput) {
       if (closed) return { id: input.id ?? ID.create(), effect: "deny" as const }
-      const result = yield* evaluateInput(input)
+      const directory = yield* workingDirectory
+      const result = yield* evaluateInput(input, directory)
       const value = request(input, result)
-      if (result.effect === "ask") yield* create(value, input.agent)
+      if (result.effect === "ask") yield* create(value, directory, input.save, input.agent)
       return { id: value.id, effect: result.effect }
     })
 
     const assert = Effect.fn("Permission.assert")((input: AssertInput) =>
       Effect.gen(function* () {
         // A running step still borrows this Location after reload. Only creating a prompt needs an open Location.
-        const result = yield* evaluateInput(input)
+        const directory = yield* workingDirectory
+        const result = yield* evaluateInput(input, directory)
         return yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
             if (result.effect === "deny") return yield* blocked(input, result)
             if (result.effect === "allow") return
-            const item = yield* create(request(input, result), input.agent).pipe(
+            const item = yield* create(request(input, result), directory, input.save, input.agent).pipe(
               // Internal callers never supply a request ID, so a duplicate is a defect here, not caller input.
               Effect.catchTag("Permission.AlreadyExistsError", (error) => Effect.die(error)),
             )
@@ -439,9 +451,10 @@ const layer = Layer.effect(
 
           for (const [id, item] of pending) {
             if (item.request.metadata?.required === true) continue
-            const result = yield* evaluateInput({ ...item.request, agent: item.agent }).pipe(
-              Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
-            )
+            const result = yield* evaluateInput(
+              { ...item.request, save: item.save, agent: item.agent },
+              item.directory,
+            ).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
             if (result?.effect !== "allow") continue
             yield* bus.publish(Permission.Event.Replied, {
               sessionID: item.request.sessionID,
