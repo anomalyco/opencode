@@ -535,6 +535,7 @@ impl App {
                 }
                 true
             }
+            "session.mute.updated" => crate::session::meta::marks::changed(self, data, sid),
             "session.viewed" => {
                 let Some(idx) = self.session_index(sid) else { return false };
                 let incoming = opencode_kit::model::OptTimestamp::from_option(data["idle"].as_i64());

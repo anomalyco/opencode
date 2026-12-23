@@ -320,6 +320,10 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
             yield* (ctx.payload.archived ? session.archive : session.unarchive)(ctx.params.sessionID).pipe(
               Effect.catchTag("Session.NotFoundError", missingSession),
             )
+          if (ctx.payload.mute !== undefined)
+            yield* session
+              .setMute({ sessionID: ctx.params.sessionID, mute: ctx.payload.mute })
+              .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
           return HttpApiSchema.NoContent.make()
         }),
       )

@@ -297,6 +297,8 @@ pub enum Write {
     Unarchive(String),
     /// Marks a session read up to its `idle` (`POST /api/session/:id/view`).
     View { session: String, idle: i64 },
+    /// Mutes or unmutes a session for every app on its server (`PATCH /api/session/:id`).
+    Mute { session: String, on: bool },
     /// Replaces a session's `metadata` (`PATCH /api/session/:id`).
     Metadata { session: String, metadata: Value },
     /// Moves the session's blocking shells and subagents to the background (`POST …/background`).
@@ -377,6 +379,7 @@ impl Write {
             | Self::StartAs { session, .. } | Self::Cancel { session, .. }
             | Self::Deliver { session, .. } | Self::Shell { session, .. }
             | Self::Rename { session, .. } | Self::View { session, .. }
+            | Self::Mute { session, .. }
             | Self::Metadata { session, .. } | Self::Background { session, .. }
             | Self::Compact { session, .. }
             | Self::RevertStage { session, .. } | Self::SendFromRevert { session, .. }

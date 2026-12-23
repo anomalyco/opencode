@@ -355,6 +355,10 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
             description:
               "Archive the session with true or restore it with false. Repeating the current state is a no-op.",
           }),
+          mute: Schema.NullOr(Session.Mute).pipe(Schema.optional).annotate({
+            description:
+              "Mute the session until `until`, or until it is cleared when `until` is absent. null clears the mute.",
+          }),
         }),
         success: HttpApiSchema.NoContent,
         error: [SessionNotFoundError, LocationNotFoundError],

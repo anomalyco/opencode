@@ -106,6 +106,13 @@ export const make = Effect.fn("Session.make")(function* () {
     yield* get(sessionID)
     yield* bus.publish(SessionEvent.Permissions, { sessionID, permissions: input.permissions })
   })
+  const setMute = Effect.fn("Session.setMute")(function* (
+    sessionID: SessionSchema.ID,
+    input: { mute: SessionSchema.Mute | null },
+  ) {
+    yield* get(sessionID)
+    yield* bus.publish(SessionEvent.MuteUpdated, { sessionID, mute: input.mute })
+  })
   const switchAgent = Effect.fn("Session.switchAgent")(function* (
     sessionID: SessionSchema.ID,
     input: { agent: Agent.ID },
@@ -364,6 +371,7 @@ export const make = Effect.fn("Session.make")(function* () {
     unarchive,
     setMetadata,
     setPermissions,
+    setMute,
     switchAgent,
     switchModel,
     inbox,

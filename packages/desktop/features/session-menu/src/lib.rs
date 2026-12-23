@@ -30,7 +30,7 @@ pub mod rename_dialog;
 pub mod unread;
 pub mod view;
 
-use opencode_kit::model::SessionInfo;
+use opencode_kit::model::{SessionInfo, SessionMute};
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use opencode_ui::keymap::{BROWSER_RELOAD_PAGE, Bind};
@@ -660,6 +660,10 @@ pub fn session_write_replied(host: &mut dyn SessionMenuHost, data: &serde_json::
         }
         Some("archive") => host.on_archive_replied(session, ok, tx),
         Some("unarchive") => host.on_unarchive_replied(session, ok, why, tx),
+        Some("mute") if !ok && host.session(&session).is_some_and(|info| info.mute != SessionMute::Unknown) => {
+            let server = host.active_server();
+            preferences::mute_failed(host, &server, &session, data["on"].as_bool() == Some(true));
+        }
         _ => {}
     }
     match (error, data["kind"].as_str()) {
@@ -667,7 +671,7 @@ pub fn session_write_replied(host: &mut dyn SessionMenuHost, data: &serde_json::
         // server's words under it (`shell/titlebar/tab-nav.tsx:354-357`, `project-session-row.tsx:
         // 276-279`, `session/timeline/controller.tsx:480-482`,
         // `session/commands/use-session-commands.tsx:367`, `:383`).
-        (Some(e), Some("rename" | "archive" | "unarchive")) => host.toast_wire_error_titled(opencode_i18n::t!("common.requestFailed"), e),
+        (Some(e), Some("rename" | "archive" | "unarchive" | "mute")) => host.toast_wire_error_titled(opencode_i18n::t!("common.requestFailed"), e),
         (Some(e), _) => host.toast_wire_error(e),
         (None, _) => {}
     }

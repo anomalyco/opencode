@@ -24,6 +24,7 @@ import { TokenUsage } from "./token-usage.js"
 import { SessionInbox } from "./session-inbox.js"
 import { Project } from "./project.js"
 import { SessionFork } from "./session-fork.js"
+import { SessionMute } from "./session-mute.js"
 import { Permission } from "./permission.js"
 
 const Base = {
@@ -143,6 +144,16 @@ export const Unarchived = Event.durable({
   schema: Base,
 })
 export type Unarchived = typeof Unarchived.Type
+
+export const MuteUpdated = Event.durable({
+  type: "session.mute.updated",
+  ...options,
+  schema: {
+    ...Base,
+    mute: Schema.NullOr(SessionMute.Mute),
+  },
+})
+export type MuteUpdated = typeof MuteUpdated.Type
 
 // Replay-only: older releases allowed replacing completed assistant content.
 export const MessageContentUpdated = Event.durable({
@@ -689,6 +700,7 @@ export const Definitions = Event.inventory(
   Viewed,
   Archived,
   Unarchived,
+  MuteUpdated,
   UsageUpdated,
   Deleted,
   Forked,

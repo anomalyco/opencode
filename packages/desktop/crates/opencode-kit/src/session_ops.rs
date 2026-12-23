@@ -75,6 +75,13 @@ impl Server {
         self.write("POST", &format!("/api/session/{session}/view"), Some(serde_json::json!({ "idle": idle }))).await.map(|_| ())
     }
 
+    /// Mutes `session` until someone unmutes it, or unmutes it. A server from before mutes accepts
+    /// this and does nothing.
+    pub async fn set_muted(&self, session: &str, on: bool) -> Result<(), WireError> {
+        let mute = if on { serde_json::json!({}) } else { Value::Null };
+        self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "mute": mute }))).await.map(|_| ())
+    }
+
     /// Replaces `session`'s metadata (`PATCH /api/session/:id` with `{ metadata }`).
     pub async fn set_metadata(&self, session: &str, metadata: Value) -> Result<(), WireError> {
         self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "metadata": metadata }))).await.map(|_| ())

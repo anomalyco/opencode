@@ -35,6 +35,7 @@ enum SessionWriteTag {
     Delete(String),
     Archive(String),
     Unarchive(String),
+    Mute { session: String, on: bool },
 }
 
 impl SessionWriteTag {
@@ -48,6 +49,7 @@ impl SessionWriteTag {
             Self::Delete(session) => serde_json::json!({ "kind": "delete", "sessionID": session, "ok": ok }),
             Self::Archive(session) => serde_json::json!({ "kind": "archive", "sessionID": session, "ok": ok }),
             Self::Unarchive(session) => serde_json::json!({ "kind": "unarchive", "sessionID": session, "ok": ok }),
+            Self::Mute { session, on } => serde_json::json!({ "kind": "mute", "sessionID": session, "on": on, "ok": ok }),
         }
     }
 }
@@ -475,6 +477,10 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
             return finish_session_write(SessionWriteTag::Unarchive(session), ticket, res, &inbox_tx, &wake);
         }
         Write::View { session, idle } => server.view(&session, idle).await,
+        Write::Mute { session, on } => {
+            let res = server.set_muted(&session, on).await;
+            return finish_session_write(SessionWriteTag::Mute { session, on }, ticket, res, &inbox_tx, &wake);
+        }
         Write::Metadata { session, metadata } => server.set_metadata(&session, metadata).await,
         Write::Background { session, quiet } => server.background(&session).await.or_else(|e| if quiet { Ok(()) } else { Err(e) }),
         Write::Compact { session, id, model } => server.compact(&session, &id, model.as_ref()).await,

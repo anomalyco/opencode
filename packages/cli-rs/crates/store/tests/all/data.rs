@@ -364,6 +364,25 @@ async fn revalidates_after_an_event_overtakes_an_active_session_read() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn updates_a_sessions_mute_from_live_events() {
+    let data = data(handler(|req: Req| async move { panic!("unexpected request: {}", req.path) }), Options::default());
+    data.remember(info(session(0)));
+    let muted = || data.read(|state| state.session(&id(SESSION)).unwrap().mute.clone());
+    let mute = |event: &str, created: u64, mute: Value| {
+        emit(&data, durable("session.mute.updated", event, created, json!({ "sessionID": SESSION, "mute": mute })));
+    };
+
+    mute("evt_timed", 1, json!({ "until": 5 }));
+    assert_eq!(muted(), Some(Some(SessionMute { until: Some(5) })));
+
+    mute("evt_muted", 2, json!({}));
+    assert_eq!(muted(), Some(Some(SessionMute { until: None })));
+
+    mute("evt_unmuted", 3, Value::Null);
+    assert_eq!(muted(), Some(None));
+}
+
+#[tokio::test(flavor = "local")]
 async fn preserves_a_live_session_rename_across_concurrent_session_and_family_reads() {
     let family = Slot::<()>::default();
     let renamed = Slot::<()>::default();

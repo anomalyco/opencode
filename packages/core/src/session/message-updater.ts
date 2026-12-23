@@ -487,6 +487,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
     case "session.viewed":
     case "session.archived":
     case "session.unarchived":
+    case "session.mute.updated":
     case "session.usage.recorded":
     case "session.renamed":
     case "session.metadata.updated":

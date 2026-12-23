@@ -1092,6 +1092,12 @@ function projectSession(
       return setSession(db, event.data.sessionID, { time_archived: event.created, time_updated: event.created })
     case SessionEvent.Unarchived.type:
       return setSession(db, event.data.sessionID, { time_archived: null, time_updated: event.created })
+    // Not activity in the session, so its place in lists sorted by update time stays.
+    case SessionEvent.MuteUpdated.type:
+      return setSession(db, event.data.sessionID, {
+        mute: event.data.mute,
+        time_updated: sql`${SessionTable.time_updated}`,
+      })
     case SessionEvent.UsageRecorded.type:
       return applyUsage(db, event.data.sessionID, event.data)
     case SessionEvent.Forked.type:

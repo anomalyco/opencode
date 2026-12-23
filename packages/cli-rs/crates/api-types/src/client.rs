@@ -233,6 +233,9 @@ pub fn session_update(input: &SessionUpdateInput) -> Call<()> {
     if let Some(value) = &input.archived {
         call.field("archived", value);
     }
+    if let Some(value) = &input.mute {
+        call.field("mute", value);
+    }
     call
 }
 
@@ -2667,6 +2670,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 metadata: field(input, "metadata")?,
                 permissions: field(input, "permissions")?,
                 archived: field(input, "archived")?,
+                mute: field(input, "mute")?,
             })
             .cast())
         })()),

@@ -1767,6 +1767,20 @@
                       }
                     ],
                     "description": "Archive the session with true or restore it with false. Repeating the current state is a no-op."
+                  },
+                  "mute": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Session.Mute"
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Mute the session until `until`, or until it is cleared when `until` is absent. null clears the mute."
                   }
                 },
                 "additionalProperties": false
@@ -11504,6 +11518,7 @@
                     "session.viewed",
                     "session.archived",
                     "session.unarchived",
+                    "session.mute.updated",
                     "session.usage.updated",
                     "session.deleted",
                     "session.forked",
@@ -11621,6 +11636,7 @@
                           "session.viewed",
                           "session.archived",
                           "session.unarchived",
+                          "session.mute.updated",
                           "session.usage.updated",
                           "session.deleted",
                           "session.forked",
@@ -28852,6 +28868,9 @@
             "$ref": "#/components/schemas/session.unarchived"
           },
           {
+            "$ref": "#/components/schemas/session.mute.updated"
+          },
+          {
             "$ref": "#/components/schemas/session.deleted"
           },
           {
@@ -29395,6 +29414,16 @@
           },
           "revert": {
             "$ref": "#/components/schemas/Session.Revert"
+          },
+          "mute": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Session.Mute"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "location": {
             "$ref": "#/components/schemas/Location.PublicRef"
@@ -30307,6 +30336,18 @@
       },
       "Session.Metadata": {
         "type": "object"
+      },
+      "Session.Mute": {
+        "type": "object",
+        "properties": {
+          "until": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "When the mute ends, in milliseconds since the Unix epoch. Absent when it lasts until it is cleared."
+          }
+        },
+        "additionalProperties": false
       },
       "Session.Revert": {
         "type": "object",
@@ -32225,6 +32266,9 @@
           },
           {
             "$ref": "#/components/schemas/session.unarchived"
+          },
+          {
+            "$ref": "#/components/schemas/session.mute.updated"
           },
           {
             "$ref": "#/components/schemas/session.usage.updated"
@@ -35726,6 +35770,65 @@
               }
             },
             "required": ["sessionID", "location", "projectID"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "durable", "data"],
+        "additionalProperties": false
+      },
+      "session.mute.updated": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.mute.updated"]
+          },
+          "durable": {
+            "type": "object",
+            "properties": {
+              "aggregateID": {
+                "type": "string"
+              },
+              "seq": {
+                "$ref": "#/components/schemas/Event.Seq"
+              },
+              "version": {
+                "$ref": "#/components/schemas/Event.VersionEncoded_c77c5abcb68d"
+              }
+            },
+            "required": ["aggregateID", "seq", "version"],
+            "additionalProperties": false
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "mute": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Session.Mute"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": ["sessionID", "mute"],
             "additionalProperties": false
           }
         },

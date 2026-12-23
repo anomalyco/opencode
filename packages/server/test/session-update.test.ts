@@ -64,3 +64,21 @@ it.live("archives and unarchives a session through PATCH", () =>
     expect(yield* listed(false)).toContain(created.data.id)
   }).pipe(Effect.scoped),
 )
+
+it.live("mutes and unmutes a session through PATCH", () =>
+  Effect.gen(function* () {
+    const request = yield* makeRequest()
+    const created = Schema.decodeUnknownSync(SessionResponse)(yield* request("/api/session", "POST", {}))
+    const update = (mute: { until?: number } | null) =>
+      Effect.gen(function* () {
+        yield* request(`/api/session/${created.data.id}`, "PATCH", { mute })
+        const body = yield* request(`/api/session/${created.data.id}`, "GET")
+        return Schema.decodeUnknownSync(SessionResponse)(body).data.mute
+      })
+    expect(created.data.mute).toBeNull()
+
+    expect(yield* update({ until: 5 })).toEqual({ until: 5 })
+    expect(yield* update({})).toEqual({})
+    expect(yield* update(null)).toBeNull()
+  }).pipe(Effect.scoped),
+)

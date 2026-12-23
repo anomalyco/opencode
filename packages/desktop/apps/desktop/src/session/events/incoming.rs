@@ -304,6 +304,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 list.iter().filter(|i| s.queue.starts.has(&i.id)).cloned().collect()
             };
             s.session_search.invalidate();
+            crate::session::meta::marks::landed(s, &list);
             s.sessions_listed(list);
             s.sort_projects();
             crate::rewind::read_sessions(s);
@@ -315,6 +316,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::Info(mut info) => {
             let sid = info.id.clone();
+            crate::session::meta::marks::landed(s, std::slice::from_ref(&info));
             let promoted = Tracked::untracked(&s.queue.starts).has(&sid) && s.promote_start(&sid, Some(info.clone()), tx);
             if !promoted && info.busy.is_some() && Tracked::untracked(&s.queue.starts).has_promoted_rollback(&sid) { s.confirm_start_turn(&sid); }
             // The interrupted run's Info read may land after its successor starts.
@@ -451,6 +453,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::Children { parent, sessions } => {
             let changed = crate::shell::navigation::subagents::note(s, &parent, !sessions.is_empty());
+            crate::session::meta::marks::landed(s, &sessions);
             let listed = s.children_listed(sessions);
             if listed {
                 s.reconcile_child_tabs(Some(tx));

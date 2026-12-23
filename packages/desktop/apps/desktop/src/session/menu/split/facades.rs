@@ -111,6 +111,7 @@ pub mod preferences {
         Kind, current_generation, has_hidden, has_hidden_until_reply, hidden, hidden_at,
         hidden_until, muted, timed_hide_due,
     };
+    use opencode_kit::model::SessionMute;
     use opencode_kit::servers::ServerKey;
 
     use crate::App;
@@ -127,6 +128,19 @@ pub mod preferences {
                 crate::storage::set_json(namespace, key, value);
             }
             StoreOp::TouchPeers => crate::windows::peer::touch(s),
+            StoreOp::SendMute { server, id, on } => {
+                let write = opencode_kit::client::Write::Mute { session: id.to_owned(), on };
+                let refused = crate::servers::runtime::with_server(s, server, |s| {
+                    if s.session(id).is_some_and(|info| info.mute != SessionMute::Unknown) {
+                        return !s.write(write);
+                    }
+                    s.write_quiet(write).ok();
+                    false
+                });
+                if refused == Some(true) {
+                    mute_failed(s, server, id, on);
+                }
+            }
         }
     }
 
@@ -159,6 +173,20 @@ pub mod preferences {
         { opencode_feature_session_menu::preferences::silenced(s, server, id) }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         { muted(server, id) || muted(server, App::root_of(s, id)) }
+    }
+
+    /// Keeps what `server` said of session `id`'s mute; `true` when it changed.
+    pub fn mute_landed(s: &mut App, server: &ServerKey, id: &str, mute: SessionMute, until: Option<i64>) -> bool {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { opencode_feature_session_menu::preferences::mute_landed(s, server, id, mute, until) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { opencode_feature_session_menu::preferences::mute_landed_with(server, id, mute, until, &mut |op| dispatch_store(s, op)) }
+    }
+
+    /// The server didn't take `id`'s mute (`on`) or unmute: it shows as it was.
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub fn mute_failed(s: &mut App, server: &ServerKey, id: &str, on: bool) {
+        mute_landed(s, server, id, if on { SessionMute::Off } else { SessionMute::On }, None);
     }
 
     pub fn update(s: &mut App, kind: Kind, server: &ServerKey, id: &str, on: bool) {

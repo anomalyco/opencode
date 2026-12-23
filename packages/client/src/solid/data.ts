@@ -1144,6 +1144,11 @@ export function createData(config: CreateDataInput) {
         if (store.session.info[event.data.sessionID])
           setStore("session", "info", event.data.sessionID, "time", "archived", undefined)
         return
+      case "session.mute.updated":
+        if (store.session.info[event.data.sessionID])
+          // Set through the record: a path to `mute` would merge into it and keep an old `until`.
+          setStore("session", "info", event.data.sessionID, { mute: event.data.mute })
+        return
       case "session.moved": {
         const move = {
           location: event.data.location,

@@ -687,6 +687,51 @@ test("revalidates after an event overtakes an active session read", async () => 
   }
 })
 
+test("updates a session's mute from live events", () => {
+  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async (input) => {
+      throw new Error(`Unexpected request: ${input instanceof Request ? input.url : input}`)
+    },
+  })
+  const setup = createRoot((dispose) => ({
+    data: createData({
+      api: () => api,
+      directory: "/project",
+      event: {
+        on: () => () => {},
+        listen(handler) {
+          listeners.add(handler)
+          return () => listeners.delete(handler)
+        },
+      },
+    }),
+    dispose,
+  }))
+  const emit = (event: OpenCodeEvent) => listeners.forEach((listener) => listener({ name: event.type, details: event }))
+  const mute = (seq: number, mute: { until?: number } | null) =>
+    emit({
+      id: `evt_mute_${seq}`,
+      created: seq,
+      type: "session.mute.updated",
+      durable: { aggregateID: "ses_refresh", seq, version: 1 },
+      data: { sessionID: "ses_refresh", mute },
+    })
+
+  try {
+    setup.data.session.remember(session(0))
+    mute(1, { until: 5 })
+    expect(setup.data.session.get("ses_refresh")?.mute).toEqual({ until: 5 })
+    mute(2, {})
+    expect(setup.data.session.get("ses_refresh")?.mute).toEqual({})
+    mute(3, null)
+    expect(setup.data.session.get("ses_refresh")?.mute).toBeNull()
+  } finally {
+    setup.dispose()
+  }
+})
+
 test("preserves a live session rename across concurrent session and family reads", async () => {
   const family = Promise.withResolvers<void>()
   const renamed = Promise.withResolvers<void>()

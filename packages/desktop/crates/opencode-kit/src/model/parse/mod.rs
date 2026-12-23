@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use super::{
     Assistant, AssistantCold, BrowserGrant, Compaction, Message, ModelRef, OptParentId, OptTimestamp,
-    PackedTokens, Part, Project, ProseText, ReasoningText, Retry, SessionCold, SessionInfo, SessionOutcome,
-    SharedStr, StepError, TextPhase, Tokens, ToolPayload, ToolStatus, i, inbox, intern_agent,
+    PackedTokens, Part, Project, ProseText, ReasoningText, Retry, SessionCold, SessionInfo, SessionMute,
+    SessionOutcome, SharedStr, StepError, TextPhase, Tokens, ToolPayload, ToolStatus, i, inbox, intern_agent,
     intern_agent_opt, intern_directory, intern_model_opt, intern_parent_opt, intern_project, model_of, notice,
     parse_attachments, s, set_user_comments, set_user_created, strings, tool,
 };
@@ -48,8 +48,13 @@ pub fn parse_session(p: &Value) -> SessionInfo {
         outcome,
         cold: SessionCold::pack(revert, custom_outcome, archived, parse_fork_source(&p["fork"])),
         browser: BrowserGrant::of(&p["permissions"]),
+        mute: SessionMute::Unknown,
     };
     info.set_workspace_id(p["location"]["workspaceID"].as_str().map(Box::from));
+    if let Some(mute) = p.get("mute") {
+        let state = if mute.is_object() { SessionMute::On } else { SessionMute::Off };
+        info.set_mute(state, OptTimestamp::from_option(mute["until"].as_i64()));
+    }
     info
 }
 

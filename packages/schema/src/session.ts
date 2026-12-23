@@ -15,6 +15,7 @@ import { Permission } from "./permission.js"
 import { TokenUsage } from "./token-usage.js"
 import { Revert } from "./session-revert.js"
 import { SessionFork } from "./session-fork.js"
+import { SessionMute } from "./session-mute.js"
 
 export const ID = SessionID
 export type ID = SessionID
@@ -27,6 +28,9 @@ export const Event = SessionEvent
 export { Revert }
 export const ForkBoundary = SessionFork.Boundary
 export type ForkBoundary = SessionFork.Boundary
+
+export const Mute = SessionMute.Mute
+export type Mute = SessionMute.Mute
 
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 export const Info = Schema.Struct({
@@ -60,6 +64,11 @@ export const Info = Schema.Struct({
   /** Evaluated after the agent's rules; the last matching rule wins. */
   permissions: Permission.Ruleset.pipe(optional),
   revert: Revert.pipe(optional),
+  /**
+   * Silences the session's notifications on every client; null when not muted. A mute whose `until` has passed counts
+   * as not muted, and nothing clears it. Absent only from servers that can't mute sessions.
+   */
+  mute: Schema.NullOr(Mute).pipe(optional),
 }).annotate({ identifier: "Session.Info" })
 
 export const ListAnchor = Schema.Struct({

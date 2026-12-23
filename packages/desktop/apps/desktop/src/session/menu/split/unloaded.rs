@@ -310,10 +310,14 @@ pub(super) fn session_write_replied(s: &mut App, data: &Value, error: Option<Wir
             s.archive_move_replied(&session, false, ok, tx);
             s.switcher_restore_replied(session, ok, &why, tx);
         }
+        Some("mute") if !ok && s.session(&session).is_some_and(|info| info.mute != opencode_kit::model::SessionMute::Unknown) => {
+            let server = crate::servers::runtime::active(s).clone();
+            super::super::preferences::mute_failed(s, &server, &session, data["on"].as_bool() == Some(true));
+        }
         _ => {}
     }
     match (error, kind) {
-        (Some(e), Some("rename" | "archive" | "unarchive")) => {
+        (Some(e), Some("rename" | "archive" | "unarchive" | "mute")) => {
             crate::status_toast::failed_wire(s, opencode_i18n::t!("common.requestFailed"), &e);
         }
         (Some(e), _) => crate::status_toast::from_wire(s, e),

@@ -128,6 +128,21 @@ it.live("a plugin's notification runs no hook when no phone is registered", () =
   }),
 )
 
+it.live("a plugin's notification for a muted session is not sent", () =>
+  Effect.gen(function* () {
+    const context = yield* PluginHost.make(yield* Plugin.Service, "test")
+    const session = yield* context.session.create()
+    const key = yield* phone()
+
+    yield* context.session.update({ sessionID: session.id, mute: {} })
+    yield* context.experimental.push.send({ id: "muted", sessionID: session.id, body: "Failed" })
+    yield* context.session.update({ sessionID: session.id, mute: null })
+    yield* context.experimental.push.send({ id: "unmuted", sessionID: session.id, body: "Failed" })
+    yield* waitUntil(Effect.sync(() => boxes.length === 1))
+    expect(open(key, boxes[0]!)).toMatchObject({ id: "unmuted" })
+  }),
+)
+
 it.live("a plugin's notification for an unknown session fails", () =>
   Effect.gen(function* () {
     const context = yield* PluginHost.make(yield* Plugin.Service, "test")
