@@ -295,6 +295,7 @@ test("/usage lists the Go allowance above the Console limits once the workspace 
   }
 
   const on = await open(true)
+  expect(on).toContain("Search limits")
   expect(on).toContain("OpenCode Go")
   expect(on).toMatch(/5-hour resets .+100% used/)
   expect(on).toMatch(/Weekly resets .+62% used/)
