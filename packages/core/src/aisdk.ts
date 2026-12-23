@@ -284,6 +284,7 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
   const settings = info.settings ?? {}
   const timeouts = Provider.timeouts(settings, info.family)
   const tls = Provider.tls(settings)
+  const proxy = Provider.proxy(settings)
   const api = Api.make({
     name: "ai-sdk",
     kind: "language",
@@ -304,6 +305,7 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
         body: projected.body === undefined ? undefined : { ...projected.body },
         timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
         tls,
+        proxy,
       },
       native: projected.settings,
     },
@@ -327,8 +329,10 @@ function invalid(cause: unknown): never {
 export function requestFetch(settings: Provider.Settings): typeof globalThis.fetch | undefined {
   const custom = settings.fetch
   if (Provider.tls(settings) !== undefined || !isFetch(custom)) return undefined
+  const proxy = Provider.proxy(settings)
   return Object.assign(
-    (input: Parameters<typeof fetch>[0], init?: BunFetchRequestInit) => custom(input, { ...init, timeout: false }),
+    (input: Parameters<typeof fetch>[0], init?: BunFetchRequestInit) =>
+      custom(input, { ...init, timeout: false, ...(proxy === undefined ? {} : { proxy }) }),
     { preconnect: custom.preconnect },
   )
 }

@@ -185,6 +185,32 @@ describe("GatewayDiscoveryPlugin", () => {
     }),
   )
 
+  it.effect("uses the provider's proxy for the gateway's model list", () =>
+    Effect.gen(function* () {
+      const origin = "https://gateway.test"
+      const proxies: Array<string | undefined> = []
+      const client = (id: string) =>
+        HttpClient.make((request) =>
+          Effect.gen(function* () {
+            proxies.push(yield* AI.CurrentProxy)
+            return HttpClientResponse.fromWeb(request, Response.json({ data: [{ id }] }))
+          }),
+        )
+      yield* configure({
+        providers: {
+          "acme-ai": acme(origin, { settings: { baseURL: `${origin}/v1`, proxy: "http://proxy.test:8080" } }),
+        },
+      })
+      yield* install().pipe(
+        Effect.provideService(HttpClient.HttpClient, client("public")),
+        Effect.provideService(AIHttpClient, client("company")),
+      )
+
+      expect(yield* eventually(modelIDs, (ids) => ids.length > 0)).toEqual(["company"])
+      expect(proxies).toEqual(["http://proxy.test:8080"])
+    }),
+  )
+
   it.live("lists an in-house gateway's models with the identity's token and models.dev's metadata", () =>
     Effect.gen(function* () {
       const acmeGateway = yield* gateway

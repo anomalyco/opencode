@@ -34,6 +34,14 @@ export const CurrentTls = Context.Reference<ClientTls | undefined>("@opencode/ai
 })
 
 /**
+ * The HTTP(S) proxy URL for the HTTP request being executed. Transports set it from `http.proxy`; the executor's HTTP
+ * client sends through it, since only the runtime's fetch can.
+ */
+export const CurrentProxy = Context.Reference<string | undefined>("@opencode/ai/RequestExecutor/CurrentProxy", {
+  defaultValue: () => undefined,
+})
+
+/**
  * Per-phase HTTP timeouts for requests executed while it is set. Transports set it from `request.http.timeout`
  * through `withTimeout`; by default it holds the defaults (`DEFAULT_HTTP_TIMEOUT_MS` for headers,
  * `DEFAULT_CHUNK_TIMEOUT_MS` between response chunks, no whole-request limit).

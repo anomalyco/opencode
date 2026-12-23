@@ -62,6 +62,7 @@ type Target = {
   readonly headers: Readonly<Record<string, string>>
   readonly apiKey: string | undefined
   readonly tls: Provider.Settings["tls"]
+  readonly proxy: string | undefined
 }
 
 type State = { readonly key: string; readonly models: readonly Listed[] }
@@ -211,6 +212,7 @@ export const GatewayDiscoveryPlugin = define({
             identity: provider?.experimental?.identity ?? folded.identity,
             headers: provider?.headers ?? folded.headers ?? {},
             tls: Provider.tls(folded.settings ?? provider?.settings ?? {}),
+            proxy: Provider.proxy(folded.settings ?? provider?.settings ?? {}),
             apiKey:
               folded.env.map((name) => process.env[name]).find(Boolean) ??
               configuredAPIKey(provider?.settings) ??
@@ -248,6 +250,7 @@ export const GatewayDiscoveryPlugin = define({
             auth.success.secret,
             fingerprint(JSON.stringify(target.headers)),
             fingerprint(JSON.stringify(target.tls)),
+            target.proxy ?? "",
             target.source.format,
             target.url,
           ].join(":")
@@ -274,11 +277,13 @@ export const GatewayDiscoveryPlugin = define({
           // refusal keeps the list, as any other failure does.
           const named = Boolean(item.target.identity)
           const tls = item.target.tls
+          const proxy = item.target.proxy
           const result = yield* cache
             .get({
               key: item.key,
-              load: fetchModels(tls ? ai : http, item.target, auth.headers, ctx.app).pipe(
+              load: fetchModels(tls || proxy ? ai : http, item.target, auth.headers, ctx.app).pipe(
                 Effect.provideService(AI.CurrentTls, tls),
+                Effect.provideService(AI.CurrentProxy, proxy),
               ),
               keep: (error) => named || !(error instanceof Rejected),
             })

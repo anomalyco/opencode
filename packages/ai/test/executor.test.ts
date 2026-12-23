@@ -372,6 +372,27 @@ describe("RequestExecutor", () => {
     }).pipe(Effect.provide(AI.layer.pipe(Layer.provide(http))))
   })
 
+  it.effect("shows the HttpClient a request's proxy through AI.CurrentProxy", () => {
+    const proxy = "http://proxy.test:8080"
+    const seen: Array<string | undefined> = []
+    const model = openai({ baseURL: "https://provider.test/v1", apiKey: "test" }).model("gpt-4o-mini", {
+      api: "chat-completions",
+    })
+    const http = handlerLayer((input) =>
+      Effect.gen(function* () {
+        seen.push(yield* AI.CurrentProxy)
+        return input.respond(sseEvents(deltaChunk({ content: "ok" }), finishChunk("stop")), {
+          headers: { "content-type": "text/event-stream" },
+        })
+      }),
+    )
+    return Effect.gen(function* () {
+      yield* ai.generate({ model, prompt: "Hello", http: { proxy } })
+      yield* ai.generate({ model, prompt: "Hello" })
+      expect(seen).toEqual([proxy, undefined])
+    }).pipe(Effect.provide(AI.layer.pipe(Layer.provide(http))))
+  })
+
   it.effect("applies scoped middleware to a stream and to requests sent through a per-request fetch", () => {
     const seen: Array<string> = []
     const scoped: HttpMiddleware = (input, next) =>

@@ -301,6 +301,7 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
             timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
             encoding: defaultEncoding(resolved, configured, built.api.baseURL),
             tls: Provider.tls(configured),
+            proxy: Provider.proxy(configured),
           },
         },
       }
@@ -447,6 +448,7 @@ const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <
         ...adapted.options?.http,
         timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
         tls: Provider.tls(configured),
+        proxy: Provider.proxy(configured),
       },
     },
   }
