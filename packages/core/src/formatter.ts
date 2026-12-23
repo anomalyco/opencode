@@ -64,7 +64,8 @@ const layer = Layer.effect(
       for (const formatter of matching) {
         const enabled = yield* command(formatter)
         if (enabled === false) continue
-        const cmd = enabled.map((argument) => argument.replace("$FILE", filepath))
+        // A replacement function, because a replacement string would expand `$$` and `$&` in the file name.
+        const cmd = enabled.map((argument) => argument.replaceAll("$FILE", () => filepath))
         yield* Effect.logInfo("formatting file", { file: filepath, command: cmd })
         const result = yield* processes
           .run(
