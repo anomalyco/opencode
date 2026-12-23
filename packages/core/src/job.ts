@@ -680,14 +680,19 @@ export const make = Effect.gen(function* () {
   // "caller" saves a cancelled outbox row for its notice, "quiet" leaves no row and no entry because the caller
   // reports the cancel itself, and "teardown" (cancelSession) only stops the work.
   // Uninterruptible: once the entry says cancelled, the rest must run, or waiters hang and the work keeps going.
-  const cancelInternal = Effect.fnUntraced(function* (id: string, mode: "caller" | "quiet" | "teardown") {
+  // With `generation`, only that generation is cancelled, so a reused ID's newer job is left alone.
+  const cancelInternal = Effect.fnUntraced(function* (
+    id: string,
+    mode: "caller" | "quiet" | "teardown",
+    generation?: Scope.Closeable,
+  ) {
     const quiet = mode === "quiet"
     const completed_at = yield* Clock.currentTimeMillis
     const result = yield* SynchronizedRef.modifyEffect(
       state.jobs,
       Effect.fnUntraced(function* (jobs): Effect.fn.Return<readonly [FinishResult, Map<string, Active>]> {
         const job = jobs.get(id)
-        if (!job) return [{}, jobs]
+        if (!job || (generation && job.scope !== generation)) return [{}, jobs]
         if (job.info.status !== "running") return [{ info: snapshot(job), generation: job.scope }, jobs]
         // Settling work is already reporting its outcome, so a quiet cancel can't keep it from notifying.
         if (quiet && job.settling) return [{ info: snapshot(job) }, jobs]
@@ -764,23 +769,37 @@ export const make = Effect.gen(function* () {
   )
 
   const cancelSession: Interface["cancelSession"] = Effect.fn("Job.cancelSession")(function* (sessionID, options) {
-    const ids = [...(yield* SynchronizedRef.get(state.jobs)).values()]
-      .filter((job) => job.info.status === "running" && matchesSession(job, sessionID))
-      .map((job) => job.info.id)
-    const cancelled = yield* Effect.forEach(ids, (id) => cancelInternal(id, options?.quiet ? "quiet" : "teardown"))
-    yield* db
-      .delete(JobTable)
-      .where(or(eq(JobTable.session_id, sessionID), eq(JobTable.child_session_id, sessionID)))
-      .run()
-      .pipe(Effect.orDie)
-    yield* SynchronizedRef.update(state.jobs, (jobs) => {
-      const next = new Map(jobs)
-      for (const [id, job] of jobs) {
-        if (matchesSession(job, sessionID)) next.delete(id)
+    const cancelled: Info[] = []
+    const attempted = new Set<Scope.Closeable>()
+    // Cancel hooks can yield while the session starts more work, so cancel until no unattempted running job matches,
+    // then drop the session's entries and rows in the same registry update that found none, so no start slips between.
+    while (true) {
+      const pending = yield* SynchronizedRef.modifyEffect(
+        state.jobs,
+        Effect.fnUntraced(function* (jobs): Effect.fn.Return<readonly [Active[], Map<string, Active>]> {
+          const running = [...jobs.values()].filter(
+            (job) => job.info.status === "running" && !attempted.has(job.scope) && matchesSession(job, sessionID),
+          )
+          if (running.length > 0) return [running, jobs]
+          yield* db
+            .delete(JobTable)
+            .where(or(eq(JobTable.session_id, sessionID), eq(JobTable.child_session_id, sessionID)))
+            .run()
+            .pipe(Effect.orDie)
+          const next = new Map(jobs)
+          for (const [id, job] of jobs) {
+            if (matchesSession(job, sessionID)) next.delete(id)
+          }
+          return [[], next]
+        }),
+      )
+      if (pending.length === 0) return cancelled
+      for (const job of pending) {
+        attempted.add(job.scope)
+        const info = yield* cancelInternal(job.info.id, options?.quiet ? "quiet" : "teardown", job.scope)
+        if (info) cancelled.push(info)
       }
-      return next
-    })
-    return cancelled.filter((info): info is Info => info !== undefined)
+    }
   })
 
   const pendingBackground: Interface["pendingBackground"] = Effect.gen(function* () {
