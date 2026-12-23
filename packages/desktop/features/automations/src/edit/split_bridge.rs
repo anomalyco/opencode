@@ -49,6 +49,7 @@ pub trait AutomationsStateMut: 'static {
 struct PendingOpen {
     server: ServerKey,
     id: String,
+    event: bool,
     fixture_mode: bool,
 }
 
@@ -323,6 +324,7 @@ pub(super) fn open(s: &mut dyn AutomationsHost, entry: &Entry) {
     let pending = PendingOpen {
         server: entry.server.clone(),
         id: entry.row.id.clone(),
+        event: matches!(entry.row.trigger, AutomationTrigger::Event { .. }),
         fixture_mode: s.automations_untracked().fixture_mode,
     };
     PENDING.with(|cell| *cell.borrow_mut() = Some(pending));
@@ -403,7 +405,7 @@ fn loading_status_row(p: &Pal, k: &Kit) -> El {
 }
 
 fn fallback_modal<H: AutomationsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>, state: LoadState) -> Vec<El> {
-    let title = t!("rune.automations.edit.title");
+    let title = super::title(PENDING.with(|cell| cell.borrow().as_ref().is_some_and(|pending| pending.event)));
     let k = &kit(p);
     let (body, footer) = match state {
         LoadState::Failed { stale } => {

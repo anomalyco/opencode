@@ -9,6 +9,7 @@ pub mod split_bridge;
 
 use std::rc::Rc;
 
+use opencode_i18n::t;
 use opencode_kit::model::{AutomationAction, AutomationExpiry, AutomationInfo, AutomationTarget, AutomationTrigger, AutomationUpdate};
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
@@ -185,6 +186,11 @@ impl Form {
             AutomationAction::Shell { .. } => AutomationAction::Shell { command: body },
         }
     }
+}
+
+/// The dialog's title, for an event watch or a timer.
+fn title(event: bool) -> &'static str {
+    if event { t!("rune.automations.edit.eventTitle") } else { t!("rune.automations.edit.title") }
 }
 
 /// The end as the server reads it, `None` for no end.
