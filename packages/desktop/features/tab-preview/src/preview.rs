@@ -358,14 +358,6 @@ pub fn preview_hover_at(
 
 /// Dismisses any pending or open tab hover card (e.g. on window blur).
 pub fn clear_preview(host: &mut dyn TabPreviewHost, tx: &mut Tx) {
-    let now = tx.clock();
-    // Only blur drops the warm streak; visibility and tab removal preserve the existing skip window.
-    if !host.allows_preview_untracked() {
-        if reset_preview(host, now, tx) {
-            tx.instant();
-        }
-        return;
-    }
     #[cfg(not(target_arch = "wasm32"))]
     host.preview_untracked().clear_measure_cache();
     let idle = {
@@ -385,8 +377,16 @@ pub fn clear_preview(host: &mut dyn TabPreviewHost, tx: &mut Tx) {
         floating::sync_previewed(host, None, tx);
         return;
     }
+    let now = tx.clock();
     *host.preview_untracked().card.borrow_mut() = Card::Away;
     if settle_preview(host, now, tx) {
+        tx.instant();
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn clear_preview_on_blur(host: &mut dyn TabPreviewHost, tx: &mut Tx) {
+    if reset_preview(host, tx.clock(), tx) {
         tx.instant();
     }
 }
