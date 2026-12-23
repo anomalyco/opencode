@@ -15,6 +15,7 @@ use crate::discover;
 use crate::ensure;
 use crate::probe::Endpoint;
 use crate::standalone;
+use crate::stop;
 use crate::ts_command::TsCommand;
 
 pub use crate::ensure::Reason;
@@ -251,6 +252,25 @@ pub async fn reconnect(transport: Arc<dyn Transport>, paths: &Paths, env: &Env) 
             ensure_missing(transport, paths, env, &config, file, None, missing).await
         }
     }
+}
+
+/// Stops the service registered in `file` with a PTY handoff and starts a replacement without a version check.
+pub async fn restart(
+    transport: Arc<dyn Transport>,
+    paths: &Paths,
+    env: &Env,
+    file: &std::path::Path,
+) -> Result<discover::Found, Error> {
+    let channel = Channels::from_vars(|name| match name {
+        "OPENCODE_CHANNEL" => env.channel.clone().map(Into::into),
+        _ => None,
+    })
+    .channel;
+    let config = ServiceConfig::new(paths, &channel).read().map_err(Error::config)?;
+    stop::stop(transport.clone(), file, stop::Pty::Handoff, stop::Poll::default())
+        .await
+        .map_err(|error| Error::new(error.to_string()))?;
+    run_ensure(transport, paths, env, &config, file.to_path_buf(), None, None).await
 }
 
 // Never start a second service beside one that is starting or unresponsive.
