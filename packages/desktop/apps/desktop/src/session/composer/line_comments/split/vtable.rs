@@ -275,22 +275,22 @@ pub(super) fn build_module() -> AnnotationsModule {
 /// the upstream `host::Notes` or pull `dyn LineCommentsHost` into the shared main module.
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub struct Notes {
-    inner: line_comments::host::Notes,
+    inner: Rc<line_comments::host::Notes>,
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 impl Notes {
     pub fn new(server: ServerKey, session: &str, surface: Surface) -> Rc<Self> {
-        Rc::new(Self { inner: line_comments::host::Notes { server, session: session.to_owned(), surface } })
+        Rc::new(Self { inner: line_comments::host::Notes::new(server, session, surface) })
+    }
+
+    pub fn mapped(server: ServerKey, session: &str, surface: Surface, key: Rc<dyn Fn(&str) -> String>) -> Rc<Self> {
+        Rc::new(Self { inner: line_comments::host::Notes::mapped(server, session, surface, key) })
     }
 
     pub(super) fn from_spot(spot: &Spot) -> Self {
         Self {
-            inner: line_comments::host::Notes {
-                server: spot.server.clone(),
-                session: spot.session.clone(),
-                surface: spot.surface,
-            },
+            inner: line_comments::host::Notes::new(spot.server.clone(), &spot.session, spot.surface),
         }
     }
 
