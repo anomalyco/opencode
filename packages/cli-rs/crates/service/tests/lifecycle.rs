@@ -429,6 +429,31 @@ async fn starts_a_service_when_the_registration_names_a_dead_process() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_registration_naming_a_gone_process_starts_a_service_without_the_spawn_delay() {
+    needs_bun!();
+    let mut fixture = Fixture::new();
+    let mut exited = std::process::Command::new("true").spawn().unwrap();
+    let gone = exited.id();
+    exited.wait().unwrap();
+    let stale = serde_json::json!({
+        "id": "stale",
+        "version": "test",
+        "url": "http://127.0.0.1:1",
+        "pid": gone,
+        "password": "stale"
+    });
+    std::fs::write(&fixture.registration, stale.to_string()).unwrap();
+    let mut options = fixture.options(fixture.command("environment", &[]));
+    options.timing.delays.spawn = Duration::from_secs(60);
+    options.timing.delays.max_spawn = Duration::from_secs(60);
+    let ensured = run(&options).await.unwrap();
+    let replacement = fixture.pid();
+    fixture.pids.push(replacement);
+    assert_ne!(replacement, gone);
+    assert_eq!(ensured.service.endpoint.url, fixture.info()["url"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn reports_a_failed_registered_service_without_spawning() {
     needs_bun!();
     let mut fixture = Fixture::new();
