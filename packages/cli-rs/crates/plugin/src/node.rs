@@ -262,11 +262,13 @@ pub(crate) fn take_input(input: &mut abi::SlotInput, slot: &SlotInput) {
 pub(crate) fn take_layout(layout: &mut abi::Layout) -> abi::Layout {
     let taken = *layout;
     layout.width = None;
+    layout.min_width = None;
+    layout.max_width = None;
     layout.grow = false;
     layout.margin = None;
     let (sized, capped) = (layout.height.is_some() || layout.min_height.is_some(), layout.max_height.is_some());
     (layout.height, layout.min_height, layout.max_height) = (None, None, None);
-    if sized {
+    if sized || taken.grow {
         layout.grow = true;
     }
     if capped {
@@ -281,6 +283,7 @@ pub(crate) fn root_layout(root: &View, layout: &abi::Layout) {
         .grow(0.0)
         .shrink(0.0)
         .min_width(Length::Undefined)
+        .max_width(Length::Undefined)
         .height(Length::Auto)
         .min_height(Length::Undefined)
         .max_height(Length::Undefined);
