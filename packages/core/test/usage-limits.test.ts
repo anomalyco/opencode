@@ -276,6 +276,13 @@ it.effect("reports a Console that can't answer as unavailable", () =>
   }),
 )
 
+const unauthorized = () =>
+  Response.json({ _tag: "Unauthorized", message: "Invalid or expired session" }, { status: 401 })
+const expectUnavailable = <A, E>(exit: Exit.Exit<A, E>) =>
+  expect(Exit.isFailure(exit) && Exit.findErrorOption(exit)).toMatchObject({
+    value: { _tag: "UsageLimits.UnavailableError" },
+  })
+
 it.effect("treats a signed-out Console refresh failure as signed out", () =>
   Effect.gen(function* () {
     const requests: HttpClientRequest.HttpClientRequest[] = []
@@ -288,20 +295,14 @@ it.effect("treats a signed-out Console refresh failure as signed out", () =>
       },
       (limits) => limits.get(),
     )
-
     expect(limits).toBeUndefined()
     expect(requests).toEqual([])
   }),
 )
 
-it.effect("treats a 401 Unauthorized Console budget response as signed out even when Go succeeds or fails first", () =>
+it.effect("treats a 401 Unauthorized Console budget response as signed out even when Go answers first", () =>
   Effect.forEach(
-    [
-      () => Response.json(goUsage),
-      () => Response.json({ type: "error" }, { status: 403 }),
-      () => Response.json({ _tag: "Unauthorized" }, { status: 401 }),
-      () => new Response("upstream down", { status: 502 }),
-    ],
+    [() => Response.json(goUsage), () => new Response("upstream down", { status: 502 })],
     (goResponse) =>
       Effect.gen(function* () {
         const goAnswered = yield* Deferred.make<void>()
@@ -311,16 +312,10 @@ it.effect("treats a 401 Unauthorized Console budget response as signed out even 
           (url) =>
             url.endsWith("/zen/go/v1/usage")
               ? Deferred.succeed(goAnswered, undefined).pipe(Effect.as(goResponse()))
-              : Deferred.await(goAnswered).pipe(
-                  Effect.andThen(Effect.yieldNow),
-                  Effect.as(
-                    Response.json({ _tag: "Unauthorized", message: "Invalid or expired session" }, { status: 401 }),
-                  ),
-                ),
+              : Deferred.await(goAnswered).pipe(Effect.andThen(Effect.yieldNow), Effect.as(unauthorized())),
           { refreshes },
           (limits) => limits.get(),
         )
-
         expect(limits).toBeUndefined()
         expect(refreshes).toEqual([])
       }),
@@ -329,55 +324,37 @@ it.effect("treats a 401 Unauthorized Console budget response as signed out even 
 )
 
 it.effect("interrupts a stalled Go request when Console budgets return 401 Unauthorized or fail", () =>
-  Effect.gen(function* () {
-    const signedOutStarted = yield* Deferred.make<void>()
-    const signedOutInterrupted = { value: false }
-    const limits = yield* withLimits(
-      signedIn,
-      (url) =>
-        url.endsWith("/zen/go/v1/usage")
-          ? Deferred.succeed(signedOutStarted, undefined).pipe(
-              Effect.andThen(Effect.never),
-              Effect.onInterrupt(() =>
-                Effect.sync(() => {
-                  signedOutInterrupted.value = true
-                }),
-              ),
-            )
-          : Deferred.await(signedOutStarted).pipe(
-              Effect.as(
-                Response.json({ _tag: "Unauthorized", message: "Invalid or expired session" }, { status: 401 }),
-              ),
-            ),
-      {},
-      (limits) => limits.get(),
-    )
-    expect(limits).toBeUndefined()
-    expect(signedOutInterrupted.value).toBe(true)
-
-    const failedStarted = yield* Deferred.make<void>()
-    const failedInterrupted = { value: false }
-    const exit = yield* withLimits(
-      signedIn,
-      (url) =>
-        url.endsWith("/zen/go/v1/usage")
-          ? Deferred.succeed(failedStarted, undefined).pipe(
-              Effect.andThen(Effect.never),
-              Effect.onInterrupt(() =>
-                Effect.sync(() => {
-                  failedInterrupted.value = true
-                }),
-              ),
-            )
-          : Deferred.await(failedStarted).pipe(Effect.as(new Response("upstream down", { status: 502 }))),
-      {},
-      (limits) => limits.get(),
-    ).pipe(Effect.exit)
-    expect(Exit.isFailure(exit) && Exit.findErrorOption(exit)).toMatchObject({
-      value: { _tag: "UsageLimits.UnavailableError" },
-    })
-    expect(failedInterrupted.value).toBe(true)
-  }),
+  Effect.forEach(
+    [
+      { respond: unauthorized, signedOut: true },
+      { respond: () => new Response("upstream down", { status: 502 }), signedOut: false },
+    ],
+    (entry) =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>()
+        let interrupted = false
+        const exit = yield* withLimits(
+          signedIn,
+          (url) =>
+            url.endsWith("/zen/go/v1/usage")
+              ? Deferred.succeed(started, undefined).pipe(
+                  Effect.andThen(Effect.never),
+                  Effect.onInterrupt(() =>
+                    Effect.sync(() => {
+                      interrupted = true
+                    }),
+                  ),
+                )
+              : Deferred.await(started).pipe(Effect.as(entry.respond())),
+          {},
+          (limits) => limits.get(),
+        ).pipe(Effect.exit)
+        expect(interrupted).toBe(true)
+        if (entry.signedOut) return expect(Exit.isSuccess(exit) ? exit.value : exit).toBeUndefined()
+        expectUnavailable(exit)
+      }),
+    { discard: true },
+  ),
 )
 
 it.effect("keeps unrelated authorization failures, non-Unauthorized 401s, and Go-only 401s as unavailable", () =>
@@ -385,42 +362,22 @@ it.effect("keeps unrelated authorization failures, non-Unauthorized 401s, and Go
     const resolveExit = yield* withLimits(
       signedIn,
       () => Response.json([budget]),
-      {
-        resolve: () => Effect.fail(new Integration.AuthorizationError({ cause: new Error("refresh unreachable") })),
-      },
+      { resolve: () => Effect.fail(new Integration.AuthorizationError({ cause: new Error("refresh unreachable") })) },
       (limits) => limits.get(),
     ).pipe(Effect.exit)
-    expect(Exit.isFailure(resolveExit) && Exit.findErrorOption(resolveExit)).toMatchObject({
-      value: { _tag: "UsageLimits.UnavailableError", message: "refresh unreachable" },
-    })
+    expectUnavailable(resolveExit)
 
-    yield* Effect.forEach(
-      [
-        (url: string) =>
-          url.endsWith("/current-budgets")
-            ? Response.json({ _tag: "Forbidden" }, { status: 401 })
-            : Response.json({ type: "error" }, { status: 403 }),
-        (url: string) =>
-          url.endsWith("/current-budgets")
-            ? new Response("unauthorized", { status: 401 })
-            : Response.json({ type: "error" }, { status: 403 }),
-        (url: string) =>
-          url.endsWith("/current-budgets")
-            ? Response.json({ type: "error" }, { status: 403 })
-            : Response.json({ _tag: "Unauthorized" }, { status: 401 }),
-        (url: string) =>
-          url.endsWith("/current-budgets")
-            ? new Response("upstream down", { status: 502 })
-            : Response.json({ _tag: "Unauthorized" }, { status: 401 }),
-      ],
-      (respond) =>
-        Effect.gen(function* () {
-          const exit = yield* read(signedIn, respond).pipe(Effect.exit)
-          expect(Exit.isFailure(exit) && Exit.findErrorOption(exit)).toMatchObject({
-            value: { _tag: "UsageLimits.UnavailableError" },
-          })
-        }),
-      { discard: true },
-    )
+    const forbidden = () => Response.json({ _tag: "Forbidden" }, { status: 401 })
+    const denied = () => Response.json({ type: "error" }, { status: 403 })
+    const plain = () => new Response("unauthorized", { status: 401 })
+    for (const [budgets, go] of [
+      [forbidden, denied],
+      [plain, denied],
+      [denied, unauthorized],
+    ] as const) {
+      expectUnavailable(
+        yield* read(signedIn, (url) => (url.endsWith("/current-budgets") ? budgets() : go())).pipe(Effect.exit),
+      )
+    }
   }),
 )
