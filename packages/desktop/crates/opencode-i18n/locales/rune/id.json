@@ -400,5 +400,6 @@
   "rune.sections.addTo": "Tambahkan ke bagian",
   "rune.sidebar.unsentDraft": "Draf belum terkirim",
   "rune.settings.appearance.row.screenReader.title": "Pembaca layar",
-  "rune.settings.appearance.row.screenReader.description": "Umumkan status obrolan dan aktifkan dukungan pembaca layar, atau deteksi secara otomatis"
+  "rune.settings.appearance.row.screenReader.description": "Umumkan status obrolan dan aktifkan dukungan pembaca layar, atau deteksi secara otomatis",
+  "rune.settings.timeline.row.width.fill": "Penuh"
 }

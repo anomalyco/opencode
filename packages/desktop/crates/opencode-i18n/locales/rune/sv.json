@@ -400,5 +400,6 @@
   "rune.sections.addTo": "Lägg till i sektion",
   "rune.sidebar.unsentDraft": "Ej skickat utkast",
   "rune.settings.appearance.row.screenReader.title": "Skärmläsare",
-  "rune.settings.appearance.row.screenReader.description": "Läs upp chattstatus och aktivera stöd för skärmläsare, eller identifiera automatiskt"
+  "rune.settings.appearance.row.screenReader.description": "Läs upp chattstatus och aktivera stöd för skärmläsare, eller identifiera automatiskt",
+  "rune.settings.timeline.row.width.fill": "Full"
 }

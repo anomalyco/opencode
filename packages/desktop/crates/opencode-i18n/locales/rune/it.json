@@ -400,5 +400,6 @@
   "rune.sections.addTo": "Aggiungi alla sezione",
   "rune.sidebar.unsentDraft": "Bozza non inviata",
   "rune.settings.appearance.row.screenReader.title": "Screen reader",
-  "rune.settings.appearance.row.screenReader.description": "Annuncia lo stato della chat e attiva il supporto per screen reader, oppure rileva automaticamente"
+  "rune.settings.appearance.row.screenReader.description": "Annuncia lo stato della chat e attiva il supporto per screen reader, oppure rileva automaticamente",
+  "rune.settings.timeline.row.width.fill": "Pieno"
 }

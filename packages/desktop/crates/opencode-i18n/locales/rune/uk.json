@@ -400,5 +400,6 @@
   "rune.sections.addTo": "Додати в розділ",
   "rune.sidebar.unsentDraft": "Ненадіслана чернетка",
   "rune.settings.appearance.row.screenReader.title": "Програма читання з екрана",
-  "rune.settings.appearance.row.screenReader.description": "Оголошувати стан чату та вмикати підтримку програми читання з екрана або визначати автоматично"
+  "rune.settings.appearance.row.screenReader.description": "Оголошувати стан чату та вмикати підтримку програми читання з екрана або визначати автоматично",
+  "rune.settings.timeline.row.width.fill": "На всю ширину"
 }

@@ -400,5 +400,6 @@
   "rune.sections.addTo": "Bölüme goş",
   "rune.sidebar.unsentDraft": "Iberilmedik garalama",
   "rune.settings.appearance.row.screenReader.title": "Ekran okyjysy",
-  "rune.settings.appearance.row.screenReader.description": "Söhbet ýagdaýyny habar beriň we ekran okyjysynyň goldawyny işjeňleşdiriň ýa-da awtomatiki anyklaň"
+  "rune.settings.appearance.row.screenReader.description": "Söhbet ýagdaýyny habar beriň we ekran okyjysynyň goldawyny işjeňleşdiriň ýa-da awtomatiki anyklaň",
+  "rune.settings.timeline.row.width.fill": "Fill"
 }

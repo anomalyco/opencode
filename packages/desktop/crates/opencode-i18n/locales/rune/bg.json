@@ -400,5 +400,6 @@
   "rune.sections.addTo": "Добавяне към секция",
   "rune.sidebar.unsentDraft": "Неизпратена чернова",
   "rune.settings.appearance.row.screenReader.title": "Екранен четец",
-  "rune.settings.appearance.row.screenReader.description": "Обявяване на състоянието на чата и включване на поддръжка за екранен четец или автоматично разпознаване"
+  "rune.settings.appearance.row.screenReader.description": "Обявяване на състоянието на чата и включване на поддръжка за екранен четец или автоматично разпознаване",
+  "rune.settings.timeline.row.width.fill": "Fill"
 }

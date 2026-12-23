@@ -400,5 +400,6 @@
   "rune.sections.addTo": "Lisää osioon",
   "rune.sidebar.unsentDraft": "Lähettämätön luonnos",
   "rune.settings.appearance.row.screenReader.title": "Näytönlukija",
-  "rune.settings.appearance.row.screenReader.description": "Ilmoita chatin tila ja ota näytönlukijan tuki käyttöön tai tunnista automaattisesti"
+  "rune.settings.appearance.row.screenReader.description": "Ilmoita chatin tila ja ota näytönlukijan tuki käyttöön tai tunnista automaattisesti",
+  "rune.settings.timeline.row.width.fill": "Täysi"
 }

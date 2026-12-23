@@ -400,5 +400,6 @@
   "rune.sections.addTo": "Додај у одељак",
   "rune.sidebar.unsentDraft": "Непослата скица",
   "rune.settings.appearance.row.screenReader.title": "Читач екрана",
-  "rune.settings.appearance.row.screenReader.description": "Објављуј статус ћаскања и укључи подршку за читач екрана или откриј аутоматски"
+  "rune.settings.appearance.row.screenReader.description": "Објављуј статус ћаскања и укључи подршку за читач екрана или откриј аутоматски",
+  "rune.settings.timeline.row.width.fill": "Fill"
 }

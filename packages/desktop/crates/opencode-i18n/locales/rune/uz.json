@@ -400,5 +400,6 @@
   "rune.sections.addTo": "Boʻlimga qoʻshish",
   "rune.sidebar.unsentDraft": "Yuborilmagan qoralama",
   "rune.settings.appearance.row.screenReader.title": "Ekran o‘quvchi",
-  "rune.settings.appearance.row.screenReader.description": "Chat holatini e’lon qilish va ekran o‘quvchi qo‘llab-quvvatlashini yoqish yoki avtomatik aniqlash"
+  "rune.settings.appearance.row.screenReader.description": "Chat holatini e’lon qilish va ekran o‘quvchi qo‘llab-quvvatlashini yoqish yoki avtomatik aniqlash",
+  "rune.settings.timeline.row.width.fill": "Fill"
 }

@@ -400,5 +400,6 @@
   "rune.sections.addTo": "新增至區段",
   "rune.sidebar.unsentDraft": "未傳送的草稿",
   "rune.settings.appearance.row.screenReader.title": "螢幕閱讀器",
-  "rune.settings.appearance.row.screenReader.description": "播報聊天狀態並啟用螢幕閱讀器支援，或自動偵測"
+  "rune.settings.appearance.row.screenReader.description": "播報聊天狀態並啟用螢幕閱讀器支援，或自動偵測",
+  "rune.settings.timeline.row.width.fill": "全寬"
 }

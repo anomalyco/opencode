@@ -400,5 +400,6 @@
   "rune.sections.addTo": "បន្ថែមទៅផ្នែក",
   "rune.sidebar.unsentDraft": "សេចក្តីព្រាងមិនបានផ្ញើ",
   "rune.settings.appearance.row.screenReader.title": "កម្មវិធីអានអេក្រង់",
-  "rune.settings.appearance.row.screenReader.description": "ប្រកាសស្ថានភាពជជែក និងបើកការគាំទ្រកម្មវិធីអានអេក្រង់ ឬរកឃើញដោយស្វ័យប្រវត្តិ"
+  "rune.settings.appearance.row.screenReader.description": "ប្រកាសស្ថានភាពជជែក និងបើកការគាំទ្រកម្មវិធីអានអេក្រង់ ឬរកឃើញដោយស្វ័យប្រវត្តិ",
+  "rune.settings.timeline.row.width.fill": "Fill"
 }

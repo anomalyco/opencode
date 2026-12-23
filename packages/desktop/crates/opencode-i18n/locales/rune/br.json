@@ -797,5 +797,6 @@
   "rune.sections.addTo": "Adicionar à seção",
   "rune.sidebar.unsentDraft": "Rascunho não enviado",
   "rune.settings.appearance.row.screenReader.title": "Leitor de tela",
-  "rune.settings.appearance.row.screenReader.description": "Anunciar o status do chat e ativar o suporte a leitor de tela, ou detectar automaticamente"
+  "rune.settings.appearance.row.screenReader.description": "Anunciar o status do chat e ativar o suporte a leitor de tela, ou detectar automaticamente",
+  "rune.settings.timeline.row.width.fill": "Fill"
 }

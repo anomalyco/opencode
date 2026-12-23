@@ -611,5 +611,6 @@
   "rune.sections.addTo": "添加到分组",
   "rune.sidebar.unsentDraft": "未发送的草稿",
   "rune.settings.appearance.row.screenReader.title": "屏幕阅读器",
-  "rune.settings.appearance.row.screenReader.description": "播报聊天状态并启用屏幕阅读器支持，或自动检测"
+  "rune.settings.appearance.row.screenReader.description": "播报聊天状态并启用屏幕阅读器支持，或自动检测",
+  "rune.settings.timeline.row.width.fill": "全宽"
 }
