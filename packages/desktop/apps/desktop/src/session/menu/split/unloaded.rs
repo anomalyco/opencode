@@ -310,13 +310,9 @@ pub(super) fn session_write_replied(s: &mut App, data: &Value, error: Option<Wir
             s.archive_move_replied(&session, false, ok, tx);
             s.switcher_restore_replied(session, ok, &why, tx);
         }
-        Some("mute") if !ok => {
+        Some("mute") if !ok && s.session(&session).is_some_and(|info| info.mute != opencode_kit::model::SessionMute::Unknown) => {
             let server = crate::servers::runtime::active(s).clone();
             super::super::preferences::mute_failed(s, &server, &session, data["on"].as_bool() == Some(true));
-        }
-        Some("share-marks") if ok => {
-            let server = crate::servers::runtime::active(s).clone();
-            super::super::preferences::set_marks_shared(s, &server);
         }
         _ => {}
     }

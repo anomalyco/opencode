@@ -30,7 +30,7 @@ pub mod rename_dialog;
 pub mod unread;
 pub mod view;
 
-use opencode_kit::model::SessionInfo;
+use opencode_kit::model::{SessionInfo, SessionMute};
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use opencode_ui::keymap::{BROWSER_RELOAD_PAGE, Bind};
@@ -660,13 +660,9 @@ pub fn session_write_replied(host: &mut dyn SessionMenuHost, data: &serde_json::
         }
         Some("archive") => host.on_archive_replied(session, ok, tx),
         Some("unarchive") => host.on_unarchive_replied(session, ok, why, tx),
-        Some("mute") if !ok => {
+        Some("mute") if !ok && host.session(&session).is_some_and(|info| info.mute != SessionMute::Unknown) => {
             let server = host.active_server();
             preferences::mute_failed(host, &server, &session, data["on"].as_bool() == Some(true));
-        }
-        Some("share-marks") if ok => {
-            let server = host.active_server();
-            preferences::set_marks_shared(host, &server);
         }
         _ => {}
     }

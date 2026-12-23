@@ -482,12 +482,6 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
             return finish_session_write(SessionWriteTag::Mute { session, on }, ticket, res, &inbox_tx, &wake);
         }
         Write::MarkUnread { session, on } => server.set_unread(&session, on).await.or(Ok(())),
-        // Says only whether it worked: one that failed goes again with the server's next list.
-        Write::ShareMarks { muted, unread } => {
-            let ok = server.share_marks(&muted, &unread).await.is_ok();
-            let data = serde_json::json!({ "kind": "share-marks", "ok": ok });
-            return finish_msg(&inbox_tx, &wake, Incoming::SessionWrite { data, error: None });
-        }
         Write::Metadata { session, metadata } => server.set_metadata(&session, metadata).await,
         Write::Background { session, quiet } => server.background(&session).await.or_else(|e| if quiet { Ok(()) } else { Err(e) }),
         Write::Compact { session, id, model } => server.compact(&session, &id, model.as_ref()).await,
