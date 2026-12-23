@@ -629,6 +629,17 @@ impl Bind {
             .unwrap_or_else(|| !types_plain_text_in_field(ev, tx) && self.keybind().matches_tx(ev, tx))
     }
 
+    /// Whether `ev` matched a secondary chord (`chords[1..]`) rather than the primary chord or a
+    /// fired multi-stroke sequence (e.g. `⇧⌘P` on `Bind::Palette` without checking `ev.mods.shift`).
+    pub fn matches_secondary_tx(self, ev: &KeyEvent, tx: &Tx) -> bool {
+        if sequence::fired_is(self.id()).is_some() || types_plain_text_in_field(ev, tx) {
+            return false;
+        }
+        let kb = self.keybind();
+        let Some((first, rest)) = kb.chords_on(tx.key_platform()).split_first() else { return false };
+        !first.matches_tx(ev, tx) && rest.iter().any(|c| c.matches_tx(ev, tx))
+    }
+
     /// The tab-number command `ev` is: 0 for the first tab, 8 for the last.
     pub fn tab_at(ev: &KeyEvent, tx: &Tx) -> Option<usize> {
         Self::TABS.iter().position(|b| b.matches_tx(ev, tx))

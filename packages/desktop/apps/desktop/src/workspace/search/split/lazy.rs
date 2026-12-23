@@ -283,7 +283,7 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if mode.is_some() && Bind::QuickOpen.matches_tx(ev, tx) { return toggle(s, tx, SwitcherMode::QuickOpen); }
     if Bind::Palette.matches_tx(ev, tx) {
         let want = if s.settings.unified_search() {
-            if ev.mods.shift { SwitcherMode::Commands } else { SwitcherMode::Sessions }
+            if Bind::Palette.matches_secondary_tx(ev, tx) { SwitcherMode::Commands } else { SwitcherMode::Sessions }
         } else {
             SwitcherMode::All
         };

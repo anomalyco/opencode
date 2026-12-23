@@ -341,7 +341,7 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
 /// over a session, "Search everything" again; while open, the list's keys.
 pub fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let unified = host.unified_search();
-    if Bind::CommandSearch.matches_tx(ev, tx) || (unified && Bind::Palette.matches_tx(ev, tx) && ev.mods.shift) {
+    if Bind::CommandSearch.matches_tx(ev, tx) || (unified && Bind::Palette.matches_secondary_tx(ev, tx)) {
         let sw = host.switcher();
         let already = sw.is_open() && sw.pick.is_none() && if unified { sw.is_command_mode(true) } else { sw.mode == SwitcherMode::Commands };
         if already {
