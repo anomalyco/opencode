@@ -183,8 +183,14 @@ const load = Effect.fnUntraced(function* (db: DatabaseService, hashes: ReadonlyS
   // Pre-blob-store media stay readable in the legacy SQLite table without migrating them at startup.
   if (blobs.size < hashes.size) {
     const missing = [...hashes].filter((hash) => !blobs.has(hash))
-    for (const [hash, blob] of yield* legacyBlobData(db, missing, false))
-      blobs.set(BlobStore.Hash.make(hash), Buffer.from(blob.data).toString("base64"))
+    for (const batch of DatabaseBatch.batches(missing, 1))
+      for (const row of yield* db
+        .select({ hash: LegacyBlobTable.hash, data: LegacyBlobTable.data })
+        .from(LegacyBlobTable)
+        .where(inArray(LegacyBlobTable.hash, batch))
+        .all()
+        .pipe(Effect.orDie))
+        blobs.set(BlobStore.Hash.make(row.hash), Buffer.from(row.data).toString("base64"))
   }
   return blobs
 })
