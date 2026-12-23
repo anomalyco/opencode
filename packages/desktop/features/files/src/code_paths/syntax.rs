@@ -2,11 +2,11 @@
 //! `..` collapsed.
 
 /// Inline code that reads as a path (`inlineCodeKind` `path`): no non-space whitespace or outer
-/// spaces, URL scheme, code or glob characters, nor a network share; a folder separator or a dot
-/// beside a letter, a filesystem root (`/` or `<Drive>:/`), or a common file name that has none
+/// spaces, URL scheme, code punctuation, or a network share; a folder separator or a dot beside a
+/// letter, a filesystem root (`/` or `<Drive>:/`), or a common file name that has none
 /// (`Makefile`). Spans with spaces must keep an explicit path separator and avoid prose/CLI
-/// patterns. Code expressions are rejected (`::`, bare calls and indexes) while parentheses and
-/// brackets remain accepted as route path segments (`app/[id]/page.tsx`, `(group)/layout.tsx`).
+/// patterns. Parentheses, brackets and `::` are always code, never a path, and a bare token must
+/// be a dotfile (`.gitignore`) or `name.ext` with an alphabetic extension.
 pub fn reads_as_path(text: &str) -> bool {
     const NAMES: &[&str] = &[
         "CHANGELOG",
@@ -29,7 +29,10 @@ pub fn reads_as_path(text: &str) -> bool {
     {
         return false;
     }
-    if text.contains(['{', '}', '<', '>', '"', '\'', '`', ';', '=', '|', '&', '*', ',']) || text.contains("::") {
+    if text.contains([
+        '{', '}', '<', '>', '"', '\'', '`', ';', '=', '|', '&', '*', ',', '(', ')', '[', ']',
+    ]) || text.contains("::")
+    {
         return false;
     }
     let has_space = text.contains(' ');
@@ -46,9 +49,6 @@ pub fn reads_as_path(text: &str) -> bool {
         return false;
     }
     let path = path_line_suffix(text).0;
-    if !route_expression_free(path) {
-        return false;
-    }
     if has_space {
         return path.contains(['/', '\\']) && path.contains(|c: char| c.is_ascii_alphabetic());
     }
@@ -58,73 +58,14 @@ pub fn reads_as_path(text: &str) -> bool {
             && (path.contains(['/', '\\']) || bare_file_name(path)))
 }
 
-/// Whether parentheses/brackets in `path` are route path segments rather than a code expression.
-/// A route segment starts with a balanced `(...)`, `[...]` or `[[...]]` group (optionally followed
-/// by an extension such as `[id].tsx`), and brackets are never accepted without a folder separator,
-/// so `tools.search(...)`, `foo.bar()`, `a.b(c)` and `items[0]` are rejected while
-/// `app/[id]/page.tsx` and `(group)/layout.tsx` stay paths.
-fn route_expression_free(path: &str) -> bool {
-    if !path.contains(['(', ')', '[', ']']) {
-        return true;
-    }
-    if !path.contains(['/', '\\']) {
-        return false;
-    }
-    path.split(['/', '\\']).all(route_segment)
-}
-
-fn route_segment(segment: &str) -> bool {
-    if !segment.contains(['(', ')', '[', ']']) {
-        return true;
-    }
-    let bytes = segment.as_bytes();
-    let mut stack = [0u8; 8];
-    let mut depth = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'(' | b'[' => {
-                if depth == stack.len() {
-                    return false;
-                }
-                stack[depth] = bytes[i];
-                depth += 1;
-            }
-            b')' => {
-                if depth == 0 || stack[depth - 1] != b'(' {
-                    return false;
-                }
-                depth -= 1;
-            }
-            b']' => {
-                if depth == 0 || stack[depth - 1] != b'[' {
-                    return false;
-                }
-                depth -= 1;
-            }
-            _ if depth == 0 => break,
-            _ => {}
-        }
-        i += 1;
-        if depth == 0 {
-            break;
-        }
-    }
-    if depth != 0 || i == 0 {
-        return false;
-    }
-    let rest = &segment[i..];
-    rest.is_empty() || (rest.starts_with('.') && rest.len() > 1 && !rest.contains(['(', ')', '[', ']']))
-}
-
-/// Whether a bare token (no folder separator) names a file: a dotfile (`.gitignore`), or any
-/// `name.ext` (`go.mod`, `next.config.mjs`, `codemode.ts`, `Cargo.toml`).
+/// Whether a bare token with no folder separator names a file: a simple dotfile (`.gitignore`)
+/// or `name.ext` with an alphabetic extension (`codemode.ts`, `Cargo.toml`).
 fn bare_file_name(path: &str) -> bool {
     if path.starts_with('.') {
         return path.len() > 1 && path[1..].chars().any(|c| c.is_ascii_alphabetic());
     }
     let Some((stem, ext)) = path.rsplit_once('.') else { return false };
-    !stem.is_empty() && ext.chars().any(|c| c.is_ascii_alphabetic())
+    !stem.is_empty() && !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphabetic())
 }
 
 /// `/` or a Windows drive root (`C:/`, `C:\`).
