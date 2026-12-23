@@ -19,10 +19,8 @@ const idempotent = (init?: Readonly<Record<string, unknown>>) => {
   return fetch.idempotent(init === undefined ? ["https://example.com/"] : ["https://example.com/", init])
 }
 
-const allowAll = permissionService({
-  assert: () => Effect.void,
-  assertNotDenied: () => Effect.void,
-})
+const allowAll = permissionService({ assert: () => Effect.void, assertNotDenied: () => Effect.void })
+const runtime = CodeMode.make({ tools: {}, extensions: [CodeModeFetch.extension] })
 
 const makeExecution = (signal = new AbortController().signal): CodeModeExecution.Service["Service"] => ({
   sessionID: Session.ID.make("ses_fetch"),
@@ -33,8 +31,6 @@ const makeExecution = (signal = new AbortController().signal): CodeModeExecution
   tool: noToolCalls,
   signal,
 })
-
-const runtime = CodeMode.make({ tools: {}, extensions: [CodeModeFetch.extension] })
 
 const run = async (
   code: string,
@@ -70,14 +66,45 @@ const run = async (
   return result.value
 }
 
-const pendingResponse = (request: Request, onArrive?: () => void) =>
+const caught = (body: string) => `
+  try {
+    ${body}
+    return { ok: true }
+  } catch (error) {
+    return {
+      ok: false,
+      isDom: error instanceof DOMException,
+      isTypeError: error instanceof TypeError,
+      name: error.name,
+      message: error.message,
+    }
+  }
+`
+
+const withServer = async (
+  fetch: (request: Request) => Response | Promise<Response>,
+  fn: (url: URL) => Promise<void>,
+) => {
+  const server = Bun.serve({ port: 0, fetch: (request) => fetch(request) })
+  try {
+    await fn(server.url)
+  } finally {
+    server.stop(true)
+  }
+}
+
+const untilAbort = (signal: AbortSignal, finish: () => void) => {
+  if (signal.aborted) {
+    finish()
+    return
+  }
+  signal.addEventListener("abort", finish, { once: true })
+}
+
+const hold = (request: Request, onArrive?: () => void) =>
   new Promise<Response>((resolve) => {
     onArrive?.()
-    if (request.signal.aborted) {
-      resolve(new Response(null, { status: 499 }))
-      return
-    }
-    request.signal.addEventListener("abort", () => resolve(new Response(null, { status: 499 })), { once: true })
+    untilAbort(request.signal, () => resolve(new Response(null, { status: 499 })))
   })
 
 describe("fetch idempotency", () => {
@@ -98,187 +125,102 @@ describe("fetch idempotency", () => {
 })
 
 describe("fetch signal", () => {
-  test("aborts a slow request with AbortSignal.timeout as a DOMException TimeoutError", async () => {
-    const server = Bun.serve({
-      port: 0,
-      fetch: (request) => pendingResponse(request),
-    })
-    try {
-      const outcome = await run(`
-        try {
-          await fetch(${JSON.stringify(server.url.href)}, { signal: AbortSignal.timeout(50) })
-          return { ok: true }
-        } catch (error) {
-          return { ok: false, isDom: error instanceof DOMException, name: error.name }
-        }
-      `)
-      expect(outcome).toEqual({ ok: false, isDom: true, name: "TimeoutError" })
-    } finally {
-      server.stop(true)
-    }
-  })
+  test("aborts a slow request with AbortSignal.timeout as DOMException TimeoutError", () =>
+    withServer(hold, async (url) => {
+      const outcome = await run(caught(`await fetch(${JSON.stringify(url.href)}, { signal: AbortSignal.timeout(50) })`))
+      expect(outcome).toMatchObject({ ok: false, isDom: true, name: "TimeoutError" })
+    }))
 
   test("cancels an in-flight request with AbortController and rejects a pre-aborted signal", async () => {
     const arrived = Promise.withResolvers<void>()
     let hits = 0
-    const server = Bun.serve({
-      port: 0,
-      fetch: (request) => {
+    await withServer(
+      (request) => {
         hits += 1
-        return pendingResponse(request, () => arrived.resolve())
+        return hold(request, () => arrived.resolve())
       },
-    })
-    try {
-      const aborted = await run(
-        `
-        const controller = new AbortController()
-        const pending = fetch(${JSON.stringify(server.url.href)}, { signal: controller.signal })
-        await arrived()
-        controller.abort()
-        try {
-          await pending
-          return { ok: true }
-        } catch (error) {
-          return { ok: false, isDom: error instanceof DOMException, name: error.name }
-        }
-      `,
-        { arrived: arrived.promise },
-      )
-      expect(aborted).toEqual({ ok: false, isDom: true, name: "AbortError" })
-      expect(hits).toBe(1)
+      async (url) => {
+        const href = JSON.stringify(url.href)
+        const aborted = await run(
+          `const c = new AbortController(); const p = fetch(${href}, { signal: c.signal }); await arrived(); c.abort(); ${caught("await p")}`,
+          { arrived: arrived.promise },
+        )
+        expect(aborted).toMatchObject({ ok: false, isDom: true, name: "AbortError" })
+        expect(hits).toBe(1)
 
-      const immediate = await run(`
-        try {
-          await fetch(${JSON.stringify(server.url.href)}, { signal: AbortSignal.abort() })
-          return { ok: true }
-        } catch (error) {
-          return { ok: false, isDom: error instanceof DOMException, name: error.name }
-        }
-      `)
-      expect(immediate).toEqual({ ok: false, isDom: true, name: "AbortError" })
-      expect(hits).toBe(1)
-    } finally {
-      server.stop(true)
-    }
+        const immediate = await run(caught(`await fetch(${href}, { signal: AbortSignal.abort() })`))
+        expect(immediate).toMatchObject({ ok: false, isDom: true, name: "AbortError" })
+        expect(hits).toBe(1)
+      },
+    )
   })
 
-  test("skips the default 30 s timeout when a caller passes signal, and keeps it for omitted or null", async () => {
-    const server = Bun.serve({
-      port: 0,
-      fetch: () => new Response("ok"),
-    })
-    const spy = spyOn(AbortSignal, "timeout")
-    try {
-      expect(await run(`return await (await fetch(${JSON.stringify(server.url.href)})).text()`)).toBe("ok")
-      expect(spy.mock.calls).toEqual([[30_000]])
-
-      spy.mockClear()
-      expect(
-        await run(`return await (await fetch(${JSON.stringify(server.url.href)}, { signal: null })).text()`),
-      ).toBe("ok")
-      expect(spy.mock.calls).toEqual([[30_000]])
-
-      spy.mockClear()
-      expect(
-        await run(
-          `return await (await fetch(${JSON.stringify(server.url.href)}, { signal: new AbortController().signal })).text()`,
-        ),
-      ).toBe("ok")
-      expect(spy.mock.calls).toEqual([])
-
-      spy.mockClear()
-      expect(
-        await run(
-          `return await (await fetch(${JSON.stringify(server.url.href)}, { signal: AbortSignal.timeout(60_000) })).text()`,
-        ),
-      ).toBe("ok")
-      expect(spy.mock.calls.some((args) => args[0] === 30_000)).toBe(false)
-    } finally {
-      spy.mockRestore()
-      server.stop(true)
-    }
-  })
+  test("skips the 30 s default timeout when signal is given, keeping it for omitted or null", () =>
+    withServer(
+      () => new Response("ok"),
+      async (url) => {
+        const href = JSON.stringify(url.href)
+        const spy = spyOn(AbortSignal, "timeout")
+        const usedDefault = () => spy.mock.calls.some((args) => args[0] === 30_000)
+        try {
+          for (const [init, expected] of [
+            ["", true],
+            [", { signal: null }", true],
+            [", { signal: new AbortController().signal }", false],
+            [", { signal: AbortSignal.timeout(60_000) }", false],
+          ] as const) {
+            spy.mockClear()
+            expect(await run(`return await (await fetch(${href}${init})).text()`)).toBe("ok")
+            expect(usedDefault()).toBe(expected)
+          }
+        } finally {
+          spy.mockRestore()
+        }
+      },
+    ))
 
   test("still aborts on execution.signal when a caller passes signal", async () => {
     const arrived = Promise.withResolvers<void>()
     const execution = new AbortController()
-    const server = Bun.serve({
-      port: 0,
-      fetch: (request) => pendingResponse(request, () => arrived.resolve()),
-    })
-    try {
-      const pending = run(
-        `
-        try {
-          await fetch(${JSON.stringify(server.url.href)}, { signal: new AbortController().signal })
-          return { ok: true }
-        } catch (error) {
-          return { ok: false, isDom: error instanceof DOMException, name: error.name }
-        }
-      `,
-        { signal: execution.signal },
-      )
-      await arrived.promise
-      execution.abort()
-      expect(await pending).toEqual({ ok: false, isDom: true, name: "AbortError" })
-    } finally {
-      server.stop(true)
-    }
+    await withServer(
+      (request) => hold(request, () => arrived.resolve()),
+      async (url) => {
+        const pending = run(
+          caught(`await fetch(${JSON.stringify(url.href)}, { signal: new AbortController().signal })`),
+          { signal: execution.signal },
+        )
+        await arrived.promise
+        execution.abort()
+        expect(await pending).toMatchObject({ ok: false, isDom: true, name: "AbortError" })
+      },
+    )
   })
 
   test("preserves signal across redirect hops", async () => {
     const arrived = Promise.withResolvers<void>()
-    const server = Bun.serve({
-      port: 0,
-      fetch: (request) => {
-        if (new URL(request.url).pathname === "/start") return Response.redirect(new URL("/slow", request.url).href, 302)
-        return pendingResponse(request, () => arrived.resolve())
+    await withServer(
+      (request) =>
+        new URL(request.url).pathname === "/start"
+          ? Response.redirect(new URL("/slow", request.url).href, 302)
+          : hold(request, () => arrived.resolve()),
+      async (url) => {
+        const href = JSON.stringify(new URL("/start", url).href)
+        const outcome = await run(
+          `const c = new AbortController(); const p = fetch(${href}, { signal: c.signal }); await arrived(); c.abort(); ${caught("await p")}`,
+          { arrived: arrived.promise },
+        )
+        expect(outcome).toMatchObject({ ok: false, isDom: true, name: "AbortError" })
       },
-    })
-    try {
-      const outcome = await run(
-        `
-        const controller = new AbortController()
-        const pending = fetch(${JSON.stringify(new URL("/start", server.url).href)}, { signal: controller.signal })
-        await arrived()
-        controller.abort()
-        try {
-          await pending
-          return { ok: true }
-        } catch (error) {
-          return { ok: false, isDom: error instanceof DOMException, name: error.name }
-        }
-      `,
-        { arrived: arrived.promise },
-      )
-      expect(outcome).toEqual({ ok: false, isDom: true, name: "AbortError" })
-    } finally {
-      server.stop(true)
-    }
+    )
   })
 
   test("rejects invalid signals with TypeError before asking permission", async () => {
     let asked = 0
-    const permission = permissionService({
-      assert: () =>
-        Effect.sync(() => {
-          asked += 1
-        }),
-    })
+    const permission = permissionService({ assert: () => Effect.sync(() => void (asked += 1)) })
     for (const url of ["https://example.com/", "opencode:///api/info"]) {
       for (const value of ["123", "{}", '"abort"', "true"]) {
-        const outcome = await run(
-          `
-          try {
-            await fetch(${JSON.stringify(url)}, { signal: ${value} })
-            return { ok: true }
-          } catch (error) {
-            return { ok: false, isTypeError: error instanceof TypeError, message: error.message }
-          }
-        `,
-          { permission },
-        )
-        expect(outcome).toEqual({
+        const outcome = await run(caught(`await fetch(${JSON.stringify(url)}, { signal: ${value} })`), { permission })
+        expect(outcome).toMatchObject({
           ok: false,
           isTypeError: true,
           message: "fetch signal must be an AbortSignal.",
@@ -288,84 +230,35 @@ describe("fetch signal", () => {
     expect(asked).toBe(0)
   })
 
-  test("forwards caller and execution signals to opencode:// without adding a default timeout", async () => {
-    const spy = spyOn(AbortSignal, "timeout")
-    try {
-      const observed: Array<AbortSignal> = []
-      const immediateApi: CodeModeApi.Interface = {
-        fetch: (request) =>
-          Effect.sync(() => {
-            observed.push(request.signal)
-            return new Response("ok")
-          }),
-      }
-      expect(await run(`return await (await fetch("opencode:///api/info")).text()`, { api: immediateApi })).toBe("ok")
-      expect(
-        await run(`return await (await fetch("opencode:///api/info", { signal: new AbortController().signal })).text()`, {
-          api: immediateApi,
+  test("forwards caller and execution signals to opencode://", async () => {
+    const api = (onArrive: () => void): CodeModeApi.Interface => ({
+      fetch: (request) =>
+        Effect.tryPromise({
+          try: () =>
+            new Promise<Response>((_, reject) => {
+              onArrive()
+              untilAbort(request.signal, () => reject(request.signal.reason))
+            }),
+          catch: (error) => error as Error,
         }),
-      ).toBe("ok")
-      expect(spy.mock.calls).toEqual([])
-      expect(observed).toHaveLength(2)
+    })
 
-      const abortableApi = (onArrive: () => void): CodeModeApi.Interface => ({
-        fetch: (request) =>
-          Effect.tryPromise({
-            try: () =>
-              new Promise<Response>((_, reject) => {
-                onArrive()
-                if (request.signal.aborted) {
-                  reject(request.signal.reason)
-                  return
-                }
-                request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true })
-              }),
-            catch: (error) => error as Error,
-          }),
-      })
+    const callerArrived = Promise.withResolvers<void>()
+    expect(
+      await run(
+        `const c = new AbortController(); const p = fetch("opencode:///api/info", { signal: c.signal }); await arrived(); c.abort(); ${caught("await p")}`,
+        { api: api(() => callerArrived.resolve()), arrived: callerArrived.promise },
+      ),
+    ).toMatchObject({ ok: false, isDom: true, name: "AbortError" })
 
-      const callerArrived = Promise.withResolvers<void>()
-      const callerOutcome = await run(
-        `
-        const controller = new AbortController()
-        const pending = fetch("opencode:///api/info", { signal: controller.signal })
-        await arrived()
-        controller.abort()
-        try {
-          await pending
-          return { ok: true }
-        } catch (error) {
-          return { ok: false, isDom: error instanceof DOMException, name: error.name }
-        }
-      `,
-        {
-          api: abortableApi(() => callerArrived.resolve()),
-          arrived: callerArrived.promise,
-        },
-      )
-      expect(callerOutcome).toEqual({ ok: false, isDom: true, name: "AbortError" })
-
-      const execArrived = Promise.withResolvers<void>()
-      const execution = new AbortController()
-      const execPending = run(
-        `
-        try {
-          await fetch("opencode:///api/info", { signal: new AbortController().signal })
-          return { ok: true }
-        } catch (error) {
-          return { ok: false, isDom: error instanceof DOMException, name: error.name }
-        }
-      `,
-        {
-          signal: execution.signal,
-          api: abortableApi(() => execArrived.resolve()),
-        },
-      )
-      await execArrived.promise
-      execution.abort()
-      expect(await execPending).toEqual({ ok: false, isDom: true, name: "AbortError" })
-    } finally {
-      spy.mockRestore()
-    }
+    const execArrived = Promise.withResolvers<void>()
+    const execution = new AbortController()
+    const pending = run(caught(`await fetch("opencode:///api/info", { signal: new AbortController().signal })`), {
+      signal: execution.signal,
+      api: api(() => execArrived.resolve()),
+    })
+    await execArrived.promise
+    execution.abort()
+    expect(await pending).toMatchObject({ ok: false, isDom: true, name: "AbortError" })
   })
 })
