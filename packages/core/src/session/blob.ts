@@ -268,34 +268,6 @@ const legacyBlobData = Effect.fnUntraced(function* (
   return blobs
 })
 
-const legacyBlobMeta = Effect.fnUntraced(function* (
-  db: DatabaseService,
-  hashes: ReadonlyArray<BlobStore.Hash>,
-  referencedOnly: boolean,
-) {
-  const meta = new Map<string, Meta>()
-  for (const batch of DatabaseBatch.batches(hashes, 1)) {
-    const found = yield* db
-      .select({
-        hash: LegacyBlobTable.hash,
-        mime: LegacyBlobTable.mime,
-        bytes: LegacyBlobTable.bytes,
-        width: LegacyBlobTable.width,
-        height: LegacyBlobTable.height,
-      })
-      .from(LegacyBlobTable)
-      .where(
-        referencedOnly
-          ? and(inArray(LegacyBlobTable.hash, batch), legacyReferenced)
-          : inArray(LegacyBlobTable.hash, batch),
-      )
-      .all()
-      .pipe(Effect.orDie)
-    for (const { hash, ...rest } of found) meta.set(hash, rest)
-  }
-  return meta
-})
-
 export const loadMeta = Effect.fnUntraced(function* (
   db: DatabaseService,
   hashes: ReadonlySet<BlobStore.Hash>,
@@ -320,7 +292,25 @@ export const loadMeta = Effect.fnUntraced(function* (
   }
   if (meta.size < hashes.size) {
     const missing = [...hashes].filter((hash) => !meta.has(hash))
-    for (const [hash, rest] of yield* legacyBlobMeta(db, missing, referencedOnly)) meta.set(hash, rest)
+    for (const batch of DatabaseBatch.batches(missing, 1)) {
+      const found = yield* db
+        .select({
+          hash: LegacyBlobTable.hash,
+          mime: LegacyBlobTable.mime,
+          bytes: LegacyBlobTable.bytes,
+          width: LegacyBlobTable.width,
+          height: LegacyBlobTable.height,
+        })
+        .from(LegacyBlobTable)
+        .where(
+          referencedOnly
+            ? and(inArray(LegacyBlobTable.hash, batch), legacyReferenced)
+            : inArray(LegacyBlobTable.hash, batch),
+        )
+        .all()
+        .pipe(Effect.orDie)
+      for (const { hash, ...rest } of found) meta.set(hash, rest)
+    }
   }
   return meta
 })
