@@ -1,11 +1,15 @@
 //! Printed performance and memory measures for the script carrier gates (G1–G6, `docs/script-gates.md`).
 //!
+//! G5 reports the idle activation's live heap in the size model its cap uses, and next to it the memory psychoscript
+//! allocates for a run of the plugin's modules (`AllocatedBytes`), which a run of the pump cannot report.
+//!
 //! Run on tux with:
 //! `cargo test --release -p opencode-plugin --lib script::measure:: -- --ignored --nocapture --test-threads=1`
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use super::tests::ECHO_PRELUDE;
 use super::vm::{Activation, Compiled, HostBindings, MEMORY};
 use super::{Sources, bind, idle_memory, read};
 use crate::abi;
@@ -49,7 +53,7 @@ fn each(rounds: u32, mut f: impl FnMut()) -> Duration {
 
 fn script_registered(init: &str) -> (abi::Registered, std::rc::Rc<bind::Plugin>) {
     let srcs = Sources::from_files([("plugin.toml", "id = \"test.measure\""), ("init.js", init)]);
-    let compiled = Compiled::new(&srcs, "test.measure", "init.js", bind::PRELUDE).unwrap();
+    let compiled = bind::compile(&srcs, "test.measure", "init.js").unwrap();
     let mut registered = abi::Registered::new("test.measure", None);
     let plugin = bind::setup(&compiled, &mut registered.setup(), Duration::from_millis(100), MEMORY, None).unwrap();
     (registered, plugin)
@@ -81,7 +85,7 @@ fn measure_calls_g1_to_g3() {
 
     // G1: quick start render + command, under monitor, and KEEP render.
     let hello_srcs = read(&script_example("hello")).unwrap();
-    let hello_compiled = Compiled::new(&hello_srcs, "example.script-hello", "init.js", bind::PRELUDE).unwrap();
+    let hello_compiled = bind::compile(&hello_srcs, "example.script-hello", "init.js").unwrap();
     let mut hello_reg = abi::Registered::new("example.script-hello", None);
     let _hello_plugin =
         bind::setup(&hello_compiled, &mut hello_reg.setup(), Duration::from_millis(100), MEMORY, None).unwrap();
@@ -171,13 +175,34 @@ fn measure_startup_memory_and_runaways_g4_to_g6() {
     );
     let medium_srcs = Sources::from_files([("plugin.toml", "id = \"test.medium\""), ("init.js", &medium_init)]);
 
-    // G5: idle heap.
-    println!("G5 idle heap hello: {} bytes", idle_memory(&hello_srcs).unwrap());
-    println!("G5 idle heap 1200-line ({} bytes): {} bytes", medium_init.len(), idle_memory(&medium_srcs).unwrap());
+    // G5: idle heap, and what a run of the plugin's modules allocates.
+    let allocated = |srcs: &Sources, id: &str| {
+        let bindings = bind::bindings(id);
+        let entry = "import \"opencode:plugin\"\nimport \"./init.js\"";
+        let loaded = Compiled::linking(srcs, id, entry, bind::PRELUDE, bindings).unwrap();
+        let bytes = loaded.allocated_bytes();
+        format!(
+            "{} bytes allocated (heap {}, code {})",
+            bytes.total(),
+            bytes.heap_chunks + bytes.heap_payload,
+            bytes.protos_owned + bytes.protos_shared
+        )
+    };
+    println!(
+        "G5 idle heap hello: {} bytes; {}",
+        idle_memory(&hello_srcs).unwrap(),
+        allocated(&hello_srcs, "example.script-hello")
+    );
+    println!(
+        "G5 idle heap 1200-line ({} bytes): {} bytes; {}",
+        medium_init.len(),
+        idle_memory(&medium_srcs).unwrap(),
+        allocated(&medium_srcs, "test.medium")
+    );
 
     // G4: activation startup + ~1 MiB single-file compile.
-    let hello_compiled = Compiled::new(&hello_srcs, "example.script-hello", "init.js", bind::PRELUDE).unwrap();
-    let medium_compiled = Compiled::new(&medium_srcs, "test.medium", "init.js", bind::PRELUDE).unwrap();
+    let hello_compiled = bind::compile(&hello_srcs, "example.script-hello", "init.js").unwrap();
+    let medium_compiled = bind::compile(&medium_srcs, "test.medium", "init.js").unwrap();
     let act_hello = each(200, || {
         let mut reg = abi::Registered::new("example.script-hello", None);
         drop(bind::setup(&hello_compiled, &mut reg.setup(), Duration::from_millis(100), MEMORY, None).unwrap());
@@ -197,28 +222,17 @@ fn measure_startup_memory_and_runaways_g4_to_g6() {
     );
     let big_srcs = Sources::from_files([("plugin.toml", "id = \"test.big\""), ("init.js", big_init.as_str())]);
     let t0 = Instant::now();
-    drop(Compiled::new(&big_srcs, "test.big", "init.js", bind::PRELUDE).unwrap());
+    drop(bind::compile(&big_srcs, "test.big", "init.js").unwrap());
     let big_cold = t0.elapsed();
-    let big_warm =
-        each(5, || drop(std::hint::black_box(Compiled::new(&big_srcs, "test.big", "init.js", bind::PRELUDE).unwrap())));
+    let big_warm = each(5, || drop(std::hint::black_box(bind::compile(&big_srcs, "test.big", "init.js").unwrap())));
     println!("G4 compile ~1 MiB ({} bytes): cold {big_cold:?}, warm {big_warm:?}", big_init.len());
 
-    // G6: runaway stops (spin, catastrophic regex, shared DAG).
-    const MINI_PRELUDE: &str = r#"
-import { done, fail } from "opencode:host"
-const handlers = []
-export function define(setup) { return { setup } }
-export function tasked() { return { handler(fn) { handlers.push(fn) } } }
-export function dispatch(call) {
-  try { done(call[0], handlers[call[1]]()) }
-  catch (e) { fail(call[0], e.name || "Error", e.message || String(e), e.stack || "") }
-}
-"#;
+    // G6: runaway stops (spin, shared DAG, a loop of one large built-in call); a catastrophic regex is refused at load.
     let runaway_src = r#"
 import { define } from "opencode:plugin"
 export default define((setup) => {
   setup.handler(() => { while (true) {} })
-  setup.handler(() => /(a|a)*b/.test("a".repeat(28)))
+  setup.handler(() => { let n = 0; while (true) n += "a".repeat(512 * 1024).length })
   setup.handler(() => {
     let a = [1]
     for (let i = 0; i < 22; i++) a = [a, a]
@@ -227,14 +241,15 @@ export default define((setup) => {
 })
 "#;
     let run_srcs = Sources::from_files([("init.js", runaway_src)]);
-    let run_compiled = Compiled::new(&run_srcs, "test.runaway", "init.js", MINI_PRELUDE).unwrap();
-    for (h, label) in [(0, "spin"), (1, "regex"), (2, "shared-dag")] {
-        let mut act = Activation::start(&run_compiled, MINI_PRELUDE, Duration::from_millis(100), MEMORY, |_| {
-            HostBindings::default()
-        })
-        .unwrap();
+    let run_compiled =
+        Compiled::new(&run_srcs, "test.runaway", "init.js", ECHO_PRELUDE, HostBindings::default()).unwrap();
+    let regex = Sources::from_files([("init.js", "export default () => /(a|a)*b/.test(\"a\".repeat(28))")]);
+    let refused = Compiled::new(&regex, "test.regex", "init.js", ECHO_PRELUDE, HostBindings::default()).err();
+    println!("G6 runaway regex: {}", refused.unwrap_or_default());
+    for (h, label) in [(0, "spin"), (1, "repeat-512k"), (2, "shared-dag")] {
+        let mut act = Activation::start(&run_compiled, Duration::from_millis(100), MEMORY).unwrap();
         let start = Instant::now();
-        let err = act.call(h, vec![]).unwrap_err();
+        let err = act.call(h, label, vec![]).unwrap_err();
         println!("G6 runaway {label}: stopped in {:?} ({})", start.elapsed(), err.lines().next().unwrap_or(""));
     }
 }

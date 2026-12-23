@@ -26,7 +26,7 @@ it.live("releases completed embedded requests while the host stays open", () =>
     }
 
     // Completed response cleanup crosses an event-loop turn in the embedded transport.
-    yield* Effect.promise(() => Bun.sleep(100))
+    yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)))
     fullGC()
     expect((heapStats().objectTypeCounts.Request ?? 0) - before).toBeLessThan(20)
   }),
@@ -55,7 +55,7 @@ it.live("releases failed embedded requests while the host and caller signal stay
       })
     }
 
-    await Bun.sleep(50)
+    await new Promise((resolve) => setImmediate(resolve))
     fullGC()
     expect(caller.signal.aborted).toBe(false)
     expect(requests.filter((ref) => ref.deref() !== undefined).length).toBeLessThanOrEqual(3)

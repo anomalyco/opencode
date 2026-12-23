@@ -24,7 +24,7 @@ const MAX_MATCHES_PER_SESSION = 3
 const VISIBLE_TYPES = ["user", "assistant", "compaction", "shell", "synthetic", "skill"] as const
 const VISIBLE_WITH_SYSTEM = [...VISIBLE_TYPES, "system"] as const
 
-export class IndexUnavailableError extends Schema.TaggedError<IndexUnavailableError>()(
+class IndexUnavailableError extends Schema.TaggedError<IndexUnavailableError>()(
   "SessionSearch.IndexUnavailableError",
   {
     reason: Schema.String,
@@ -35,7 +35,7 @@ export class IndexUnavailableError extends Schema.TaggedError<IndexUnavailableEr
   }
 }
 
-export class SessionNotFoundError extends Schema.TaggedError<SessionNotFoundError>()(
+class SessionNotFoundError extends Schema.TaggedError<SessionNotFoundError>()(
   "SessionSearch.SessionNotFoundError",
   {
     sessionID: Session.ID,
@@ -46,7 +46,7 @@ export class SessionNotFoundError extends Schema.TaggedError<SessionNotFoundErro
   }
 }
 
-export class MessageNotFoundError extends Schema.TaggedError<MessageNotFoundError>()(
+class MessageNotFoundError extends Schema.TaggedError<MessageNotFoundError>()(
   "SessionSearch.MessageNotFoundError",
   {
     sessionID: Session.ID,
@@ -58,9 +58,7 @@ export class MessageNotFoundError extends Schema.TaggedError<MessageNotFoundErro
   }
 }
 
-export type Error = IndexUnavailableError | SessionNotFoundError | MessageNotFoundError
-
-export const SessionSummary = Schema.Struct({
+const SessionSummary = Schema.Struct({
   sessionID: Session.ID,
   title: Schema.String,
   directory: Schema.String,
@@ -68,21 +66,21 @@ export const SessionSummary = Schema.Struct({
   updated: Schema.String,
   parentID: Session.ID.pipe(optional),
 })
-export type SessionSummary = typeof SessionSummary.Type
+type SessionSummary = typeof SessionSummary.Type
 
-export const Match = Schema.Struct({
+const Match = Schema.Struct({
   messageID: SessionMessage.ID.pipe(optional),
   type: Schema.String,
   time: Schema.String,
   snippet: Schema.String,
 })
-export type Match = typeof Match.Type
+type Match = typeof Match.Type
 
-export const SearchResult = Schema.Struct({
+const SearchResult = Schema.Struct({
   ...SessionSummary.fields,
   matches: Schema.Array(Match),
 })
-export type SearchResult = typeof SearchResult.Type
+type SearchResult = typeof SearchResult.Type
 
 export const SearchOutput = Schema.Struct({
   next: Schema.NullOr(Schema.Number).pipe(optional),
@@ -91,23 +89,23 @@ export const SearchOutput = Schema.Struct({
 })
 export type SearchOutput = typeof SearchOutput.Type
 
-export const CallDetail = Schema.Struct({
+const CallDetail = Schema.Struct({
   name: Schema.String,
   status: Schema.String,
   error: Schema.String.pipe(optional),
   input: Schema.String.pipe(optional),
   output: Schema.String.pipe(optional),
 })
-export type CallDetail = typeof CallDetail.Type
+type CallDetail = typeof CallDetail.Type
 
-export const ReadMessage = Schema.Struct({
+const ReadMessage = Schema.Struct({
   messageID: SessionMessage.ID,
   type: Schema.String,
   time: Schema.String,
   text: Schema.String.pipe(optional),
   calls: Schema.Array(Schema.Union([Schema.String, CallDetail])).pipe(optional),
 })
-export type ReadMessage = typeof ReadMessage.Type
+type ReadMessage = typeof ReadMessage.Type
 
 // The cursors come before messages, so they survive when a long page is cut at the tool output limit.
 export const ReadOutput = Schema.Struct({
@@ -118,7 +116,7 @@ export const ReadOutput = Schema.Struct({
 })
 export type ReadOutput = typeof ReadOutput.Type
 
-export interface SearchInput {
+interface SearchInput {
   readonly query?: string
   /** Only sessions in this project. Ignored when `sessionID` is set. */
   readonly projectID?: Project.ID
@@ -129,7 +127,7 @@ export interface SearchInput {
   readonly offset?: number
 }
 
-export interface ReadInput {
+interface ReadInput {
   readonly sessionID: Session.ID
   readonly messageID?: SessionMessage.ID
   readonly direction?: "around" | "before" | "after"
@@ -137,7 +135,7 @@ export interface ReadInput {
   readonly full?: boolean
 }
 
-export interface Interface {
+interface Interface {
   readonly search: (input?: SearchInput) => Effect.Effect<SearchOutput, IndexUnavailableError>
   readonly read: (input: ReadInput) => Effect.Effect<ReadOutput, SessionNotFoundError | MessageNotFoundError>
 }

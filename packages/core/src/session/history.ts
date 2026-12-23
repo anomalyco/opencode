@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, gte, inArray, lt, or, sql } from "drizzle-orm"
 import { Message } from "@opencode/ai/effect"
 import { Effect, Option, Schema, SchemaGetter } from "effect"
+import type { Credential } from "@opencode/schema/credential"
 import type { Model } from "@opencode/schema/model"
 import { SessionLegacy } from "@opencode/schema/session-legacy"
 import { isRecord } from "@opencode/util/record"
@@ -28,9 +29,17 @@ export const encodePart = Schema.encodeSync(SessionMessage.AssistantContent)
 /**
  * Which completed compactions bound a history read. Local summaries always do. Native
  * windows do for model-neutral readers (`latest`), never for the original transcript
- * (`local`), and only when the target model can replay them.
+ * (`local`), and only when the target model and its credential can replay them.
  */
-export type Boundary = "latest" | "local" | Model.Ref
+export type Boundary = "latest" | "local" | { readonly ref: Model.Ref; readonly credentialID?: Credential.ID }
+
+/**
+ * Provider state (item IDs, encrypted reasoning, signatures, native windows) belongs to the account that produced it,
+ * so it is withheld only when both credentials are known and differ. A record from before credentials were recorded,
+ * and a request served by an environment key or an identity token, replay as they always have.
+ */
+export const sameCredential = (recorded: Credential.ID | undefined, current: Credential.ID | undefined) =>
+  recorded === undefined || current === undefined || recorded === current
 
 /** A completed provider compaction, which replays `native.messages` instead of a summary. */
 export const isNativeCompaction = (
@@ -76,8 +85,9 @@ const replayable = (message: SessionMessage.Info, boundary: Boundary) =>
   !isNativeCompaction(message) ||
   boundary === "latest" ||
   (boundary !== "local" &&
-    message.model?.providerID === boundary.providerID &&
-    message.model.id === boundary.id &&
+    message.model?.providerID === boundary.ref.providerID &&
+    message.model.id === boundary.ref.id &&
+    sameCredential(message.credentialID, boundary.credentialID) &&
     decodesWindow(message.native.messages))
 
 const latestCompaction = Effect.fnUntraced(function* (
@@ -103,8 +113,8 @@ const latestCompaction = Effect.fnUntraced(function* (
               boundary === "local"
                 ? undefined
                 : and(
-                    sql`json_extract(${SessionMessageTable.data}, '$.model.providerID') = ${boundary.providerID}`,
-                    sql`json_extract(${SessionMessageTable.data}, '$.model.id') = ${boundary.id}`,
+                    sql`json_extract(${SessionMessageTable.data}, '$.model.providerID') = ${boundary.ref.providerID}`,
+                    sql`json_extract(${SessionMessageTable.data}, '$.model.id') = ${boundary.ref.id}`,
                   ),
             ),
       ),
@@ -183,9 +193,15 @@ export const decodeMessageRows = Effect.fnUntraced(function* (
   db: DatabaseService,
   rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>,
 ) {
-  return yield* Effect.forEach(yield* SessionBlob.hydrate(db, yield* withParts(db, rows)), decodeMessageRow, {
-    concurrency: 1,
-  })
+  const stored = yield* withParts(db, rows)
+  return yield* Effect.forEach(
+    yield* SessionBlob.hydrate(db, stored),
+    (row, index) =>
+      decodeMessageRow(row).pipe(
+        Effect.tap((message) => Effect.sync(() => SessionBlob.noteStored(stored[index]!.data, message))),
+      ),
+    { concurrency: 1 },
+  )
 })
 
 /** {@link decodeMessageRows} for one row. */
@@ -193,8 +209,11 @@ export const loadMessageRow = Effect.fnUntraced(function* (
   db: DatabaseService,
   row: typeof SessionMessageTable.$inferSelect,
 ) {
-  const [hydrated = row] = yield* SessionBlob.hydrate(db, yield* withParts(db, [row]))
-  return yield* decodeMessageRow(hydrated)
+  const [stored = row] = yield* withParts(db, [row])
+  const [hydrated = stored] = yield* SessionBlob.hydrate(db, [stored])
+  const message = yield* decodeMessageRow(hydrated)
+  SessionBlob.noteStored(stored.data, message)
+  return message
 })
 
 /** Decodes rows for clients that fetch media themselves, so files stored in `blob` stay `media:` refs. */
@@ -240,9 +259,16 @@ const messageEntries = Effect.fnUntraced(function* (
     .orderBy(asc(SessionMessageTable.seq))
     .all()
     .pipe(Effect.orDie)
+  const stored = yield* withParts(db, rows)
   const decoded = yield* Effect.forEach(
-    yield* SessionBlob.hydrate(db, yield* withParts(db, rows)),
-    (row) => decodeMessageRow(row).pipe(Effect.map((message) => ({ seq: row.seq, message }))),
+    yield* SessionBlob.hydrate(db, stored),
+    (row, index) =>
+      decodeMessageRow(row).pipe(
+        Effect.map((message) => {
+          SessionBlob.noteStored(stored[index]!.data, message)
+          return { seq: row.seq, message }
+        }),
+      ),
     { concurrency: 1 },
   )
   // A window that cannot replay leaves nothing to start from, so read from the compaction before it.
@@ -271,6 +297,41 @@ const messageEntries = Effect.fnUntraced(function* (
  * history rebuilds their text from the messages between that one and the compaction, in memory only (see
  * `SessionRecentText.kept`). Compactions written before the reference have none and keep the text they stored.
  */
+export const recentText = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  keepID: SessionMessage.ID,
+  beforeSeq: number,
+  decodeRows: (
+    db: DatabaseService,
+    rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>,
+  ) => Effect.Effect<ReadonlyArray<SessionMessage.MediaInfo>, MessageDecodeError>,
+) {
+  const start = yield* db
+    .select({ seq: SessionMessageTable.seq })
+    .from(SessionMessageTable)
+    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, keepID)))
+    .get()
+    .pipe(Effect.orDie)
+  if (!start) return undefined
+  const rows = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        gte(SessionMessageTable.seq, start.seq),
+        lt(SessionMessageTable.seq, beforeSeq),
+      ),
+    )
+    .orderBy(asc(SessionMessageTable.seq))
+    .all()
+    .pipe(Effect.orDie)
+  // The recent text names attachments by mime and name only, so their bytes are never read.
+  const kept = yield* decodeRows(db, rows)
+  return kept.map(SessionRecentText.messageToText).filter(Boolean).join("\n\n")
+})
+
 const withRecentText = Effect.fnUntraced(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
@@ -281,29 +342,10 @@ const withRecentText = Effect.fnUntraced(function* (
   if (compaction?.type !== "compaction" || compaction.status !== "completed") return entries
   const keepID = compaction.metadata?.keepID
   if (!Schema.is(SessionMessage.ID)(keepID)) return entries
-  const start = yield* db
-    .select({ seq: SessionMessageTable.seq })
-    .from(SessionMessageTable)
-    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, keepID)))
-    .get()
-    .pipe(Effect.orDie)
-  if (!start) return entries
-  const rows = yield* db
-    .select()
-    .from(SessionMessageTable)
-    .where(
-      and(
-        eq(SessionMessageTable.session_id, sessionID),
-        gte(SessionMessageTable.seq, start.seq),
-        lt(SessionMessageTable.seq, first.seq),
-      ),
-    )
-    .orderBy(asc(SessionMessageTable.seq))
-    .all()
-    .pipe(Effect.orDie)
-  // The recent text names attachments by mime and name only, so their bytes are never read.
-  const kept = yield* Effect.forEach(yield* withParts(db, rows), decodeStoredRow, { concurrency: 1 })
-  const recent = kept.map(SessionRecentText.messageToText).filter(Boolean).join("\n\n")
+  const recent = yield* recentText(db, sessionID, keepID, first.seq, (db, rows) =>
+    withParts(db, rows).pipe(Effect.flatMap((rows) => Effect.forEach(rows, decodeStoredRow, { concurrency: 1 }))),
+  )
+  if (recent === undefined) return entries
   return [{ ...first, message: { ...compaction, metadata: { ...compaction.metadata, recent } } }, ...entries.slice(1)]
 })
 
@@ -315,10 +357,11 @@ export const load = Effect.fn("SessionHistory.load")(function* (
   return (yield* messageEntries(db, sessionID, boundary)).map((entry) => entry.message)
 })
 
+/** Message-only replay skips loading and rendering the instruction baseline. */
 export const entriesForRunner = Effect.fn("SessionHistory.entriesForRunner")(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
-  instructions: Instructions.List,
+  instructions: Instructions.List | undefined,
   boundary: Boundary,
 ) {
   return yield* db
@@ -326,7 +369,7 @@ export const entriesForRunner = Effect.fn("SessionHistory.entriesForRunner")(fun
       Effect.gen(function* () {
         const messages = yield* messageEntries(db, sessionID, boundary)
         return {
-          initial: yield* InstructionState.initial(db, sessionID, instructions),
+          initial: instructions ? yield* InstructionState.initial(db, sessionID, instructions) : [],
           entries: messages,
         }
       }),
@@ -410,6 +453,33 @@ export const incompleteAssistants = Effect.fn("SessionHistory.incompleteAssistan
     .all()
     .pipe(Effect.orDie)
   return yield* decodeMessageRows(db, rows)
+})
+
+/** The latest completed compaction, only if no assistant message has followed it. */
+export const compactionBeforeStep = Effect.fn("SessionHistory.compactionBeforeStep")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+) {
+  const row = yield* db
+    .select({ id: SessionMessageTable.id, type: SessionMessageTable.type })
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        or(
+          eq(SessionMessageTable.type, "assistant"),
+          and(
+            eq(SessionMessageTable.type, "compaction"),
+            sql`json_extract(${SessionMessageTable.data}, '$.status') = 'completed'`,
+          ),
+        ),
+      ),
+    )
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
+  return row?.type === "compaction" ? row.id : undefined
 })
 
 /** The id and text of the session's first user message. */

@@ -2,14 +2,19 @@
 
 use crate::support::{self, DIRECTORY, Fake, Harness, Log, WAIT, deref_harness, list};
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use opencode_api::transport::{BoxFuture, Request, Response, Transport};
+use opencode_store::Location;
+use opencode_store::location::Catalog;
 use opencode_tui::Deps;
-use opencode_ui::path::Flavor;
-use opencode_ui::prompt_input::parse::file_url;
+use opencode_tui_ui::path::Flavor;
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
 
 fn fake() -> Fake {
     Fake::new(|seen| match (seen.method.as_str(), seen.path.as_str()) {
@@ -93,11 +98,44 @@ impl Setup {
     fn with_home(home: opencode_util::temp::TempDir) -> Self {
         let fake = fake();
         let seen = fake.log();
-        let deps =
-            Deps { roots: support::roots(support::paths(home.path()), "latest"), ..support::deps(Arc::new(fake)) };
+        Self::mount(Arc::new(fake), seen, home)
+    }
+
+    /// The prompt over `server`'s configured references.
+    fn over(server: &Held) -> Self {
+        Self::mount(Arc::new(server.clone()), server.fake.log(), opencode_util::temp::tempdir().unwrap())
+    }
+
+    fn mount(transport: Arc<dyn Transport>, seen: Log, home: opencode_util::temp::TempDir) -> Self {
+        let deps = Deps { roots: support::roots(support::paths(home.path()), "latest"), ..support::deps(transport) };
         let setup = Self { harness: support::mount(90, 30, deps), seen, home };
         setup.wait_for("Model M");
         setup
+    }
+
+    /// Each `/api/fs/list` path asked for, with the location directory it was listed in.
+    fn listings(&self) -> Vec<(String, String)> {
+        let seen = self.seen.lock().unwrap();
+        let listings = seen.iter().filter(|seen| seen.path == "/api/fs/list");
+        listings.map(|seen| (seen.param("path"), seen.param("location[directory]"))).collect()
+    }
+
+    fn listed(&self, path: &str) -> bool {
+        self.listings().iter().any(|(listed, _)| listed == path)
+    }
+
+    /// Each `/api/fs/find` query asked for.
+    fn finds(&self) -> Vec<String> {
+        let seen = self.seen.lock().unwrap();
+        seen.iter().filter(|seen| seen.path == "/api/fs/find").map(|seen| seen.param("query")).collect()
+    }
+
+    fn found(&self, query: &str) -> bool {
+        self.finds().iter().any(|found| found == query)
+    }
+
+    fn sent_files(&self) -> Value {
+        self.wait_request("POST", "/api/session/ses_a/prompt", 1)[0].1["files"].clone()
     }
 
     fn requests(&self, method: &str, suffix: &str) -> Vec<(String, Value)> {
@@ -139,8 +177,10 @@ fn slash_lists_commands_and_enter_runs_one_without_arguments() {
     for _ in 0..2 {
         setup.app.press("backspace");
     }
-    setup.app.type_text("sessions");
-    setup.wait_gone("/agents");
+    // One row per command, under the alias the search names.
+    setup.app.type_text("resu");
+    let screen = setup.wait_for("/resume");
+    assert_eq!((screen.matches("Switch session").count(), screen.contains("/sessions")), (1, false), "{screen}");
     setup.app.press("return");
     setup.wait_for("Fix the parser");
     assert_eq!(setup.text(), "");
@@ -177,7 +217,9 @@ fn slash_names_and_aliases_match_the_typescript_sources() {
         .filter(|entry| !actual.contains(entry))
         .filter(|entry| !SLASH_ELSEWHERE.iter().any(|name| entry.contains(&format!(" /{name} "))))
         .collect();
-    let extra: Vec<_> = actual.iter().filter(|entry| !expected.contains(entry)).collect();
+    // Rust's own (X03-automations-dialog).
+    let own = "automations.list /automations []";
+    let extra: Vec<_> = actual.iter().filter(|entry| !expected.contains(entry) && *entry != own).collect();
     assert!(missing.is_empty() && extra.is_empty(), "TypeScript only: {missing:#?}\nRust only: {extra:#?}");
 }
 
@@ -323,7 +365,7 @@ fn a_mention_keeps_its_part_through_a_theme_switch() {
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].range(), before.range());
     assert!(after[0].options.atomic);
-    let style = opencode_ui::code::syntax_theme(&setup.tui.page()).get("extmark.agent");
+    let style = opencode_tui_ui::code::syntax_theme(&setup.tui.page()).get("extmark.agent");
     assert_eq!(after[0].options.style, style);
     assert_ne!(after[0].options.style, before.options.style);
     setup.app.type_text("now");
@@ -378,7 +420,8 @@ fn file_mentions_search_record_frecency_and_carry_line_ranges() {
     assert!(searched, "{:?}", setup.requests("GET", "/api/fs/find"));
     setup.app.press("return");
     assert_eq!(setup.text(), "@src/main.rs ");
-    // `path.resolve(cwd, path)`: `D:\project\src\main.rs` on Windows, with the working directory's drive.
+    // Frecency resolves against the working directory: `D:\project\src\main.rs` on Windows, with its drive. The URI
+    // names the server's path, by the server's flavour.
     let main = Flavor::NATIVE.resolve(&[DIRECTORY, "src/main.rs"]);
     let frecency = setup.wait_file("frecency.jsonl", &serde_json::to_string(&main).unwrap());
     let line: Value = serde_json::from_str(frecency.lines().next().unwrap()).unwrap();
@@ -393,12 +436,16 @@ fn file_mentions_search_record_frecency_and_carry_line_ranges() {
     setup.app.press("return");
     let sent = setup.wait_request("POST", "/api/session/ses_a/prompt", 1);
     assert_eq!(sent[0].1["text"], "@src/main.rs @src/main.rs#3-5 fix");
+    // The range is no part of the search: `src/main.rs` was searched once, and the rows took each range from it.
+    let finds = setup.finds();
+    assert_eq!(finds.iter().filter(|query| *query == "src/main.rs").count(), 1, "{finds:?}");
+    assert!(finds.iter().all(|query| !query.contains('#')), "{finds:?}");
     assert_eq!(
         sent[0].1["files"],
         json!([
-            { "uri": file_url(Flavor::NATIVE, &main), "name": "src/main.rs",
+            { "uri": "file:///project/src/main.rs", "name": "src/main.rs",
               "mention": { "start": 0, "end": 12, "text": "@src/main.rs" } },
-            { "uri": format!("{}?start=3&end=5", file_url(Flavor::NATIVE, &main)), "name": "src/main.rs#3-5",
+            { "uri": "file:///project/src/main.rs?start=3&end=5", "name": "src/main.rs#3-5",
               "mention": { "start": 13, "end": 29, "text": "@src/main.rs#3-5" } },
         ])
     );
@@ -429,7 +476,7 @@ fn skills_and_references_are_listed_and_sent() {
     let sent = setup.wait_request("POST", "/api/session/ses_a/prompt", 1);
     assert_eq!(
         sent[0].1["files"],
-        json!([{ "uri": file_url(Flavor::NATIVE, "/refs/docs"), "name": "docs",
+        json!([{ "uri": "file:///refs/docs", "name": "docs",
                  "mention": { "start": 0, "end": 5, "text": "@docs" } }])
     );
     assert_eq!(
@@ -672,15 +719,17 @@ fn frecency_file_is_shared_with_typescript() {
     let rust = setup.wait_file("frecency.jsonl", "\"frequency\":2");
     assert_eq!(rust.lines().count(), 2, "{rust}");
     let state = setup.home.path().join("state");
+    let main = Flavor::NATIVE.resolve(&[DIRECTORY, "src/main.rs"]);
+    let readme = Flavor::NATIVE.resolve(&[DIRECTORY, "README.md"]);
 
     // The last frequency line for a path wins.
     let frequencies = support::solid_oracle(
         "E.3-frecency.ts",
         &root,
-        &[&state, Path::new("/project")],
+        &[&state, Path::new(DIRECTORY)],
         &json!(["src/main.rs", "README.md"]),
     );
-    assert_eq!(frequencies, json!({ "/project/src/main.rs": 3, "/project/README.md": 1 }));
+    assert_eq!(frequencies, json!({ (main.as_str()): 3, (readme): 1 }));
     let typescript = std::fs::read_to_string(state.join("frecency.jsonl")).unwrap();
     assert_eq!(typescript.lines().next(), rust.lines().nth(1));
     assert_eq!(typescript.lines().count(), 3, "{typescript}");
@@ -692,6 +741,350 @@ fn frecency_file_is_shared_with_typescript() {
     mention_main(&again);
     let written = again.wait_file("frecency.jsonl", "\"frequency\":4");
     let last: Value = serde_json::from_str(written.lines().last().unwrap()).unwrap();
-    assert_eq!((last["path"].clone(), last["frequency"].clone()), (json!("/project/src/main.rs"), json!(4)));
+    assert_eq!((last["path"].clone(), last["frequency"].clone()), (json!(main), json!(4)));
     assert_eq!(written.lines().count(), 3, "{written}");
+}
+
+/// The configured references of `prompt-reference-autocomplete.test.tsx` and their listings, in the location `/project`
+/// (`C:\proj` for the Windows reference). Without `home`, its root fails to list.
+fn references(home: bool) -> Fake {
+    Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
+        ("GET", "/api/reference") => (
+            200,
+            list(
+                &seen.param("location[directory]"),
+                json!([
+                    { "name": "home", "path": "/refs/home", "source": { "type": "local", "path": "/refs/home" } },
+                    { "name": "winref", "path": "C:\\Users\\dev\\docs",
+                      "source": { "type": "local", "path": "C:\\Users\\dev\\docs" } },
+                    { "name": "remote", "path": "/cache/github.com/owner/repo",
+                      "source": { "type": "git", "repository": "https://github.com/owner/repo" } },
+                    { "name": "secret", "path": "/refs/secret", "hidden": true,
+                      "source": { "type": "local", "path": "/refs/secret" } },
+                ]),
+            ),
+        ),
+        ("GET", "/api/fs/find") => (200, list(DIRECTORY, json!([{ "path": "src/homepage.tsx", "type": "file" }]))),
+        ("GET", "/api/fs/list") => {
+            let path = seen.param("path");
+            let (directory, data) = match path.as_str() {
+                "/refs/home" if seen.param("location[directory]") == "/project-b" => {
+                    ("/project-b", json!([{ "path": "../refs/home/b-only.md", "type": "file" }]))
+                }
+                "/refs/home" if home => (
+                    DIRECTORY,
+                    json!([
+                        { "path": "../refs/home/guides/", "type": "directory" },
+                        { "path": "../refs/home/notes/", "type": "directory" },
+                        { "path": "../refs/home/README.md", "type": "file" },
+                        { "path": "../refs/outside.txt", "type": "file" },
+                    ]),
+                ),
+                "/refs/home/guides" => (DIRECTORY, json!([{ "path": "../refs/home/guides/intro.md", "type": "file" }])),
+                "C:\\Users\\dev\\docs" => {
+                    ("C:\\proj", json!([{ "path": "..\\Users\\dev\\docs\\src\\", "type": "directory" }]))
+                }
+                "C:\\Users\\dev\\docs\\src" => {
+                    ("C:\\proj", json!([{ "path": "..\\Users\\dev\\docs\\src\\app.ts", "type": "file" }]))
+                }
+                "/cache/github.com/owner/repo" => {
+                    (DIRECTORY, json!([{ "path": "../cache/github.com/owner/repo/index.ts", "type": "file" }]))
+                }
+                _ => {
+                    return (
+                        404,
+                        json!({ "_tag": "FileNotFoundError", "path": path, "message": "Directory not found" }),
+                    );
+                }
+            };
+            (200, list(directory, data))
+        }
+        _ => support::base(seen, DIRECTORY),
+    })
+}
+
+/// A server that holds the responses it is told to, by `/api/fs/list` path or request path, until their gate opens.
+#[derive(Clone)]
+struct Held {
+    fake: Arc<Fake>,
+    gates: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
+    /// How many held responses went through their gate.
+    served: Arc<AtomicUsize>,
+}
+
+impl Held {
+    fn new(fake: Fake) -> Self {
+        Self { fake: Arc::new(fake), gates: Arc::default(), served: Arc::default() }
+    }
+
+    fn served(&self) -> usize {
+        self.served.load(Ordering::SeqCst)
+    }
+
+    /// Holds the responses for `key` asked for from now on, until the gate returned gets a permit.
+    fn hold(&self, key: &str) -> Arc<Semaphore> {
+        let gate = Arc::new(Semaphore::new(0));
+        self.gates.lock().unwrap().insert(key.to_owned(), gate.clone());
+        gate
+    }
+}
+
+impl Transport for Held {
+    fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, String>> {
+        let key = match request.url.path() {
+            "/api/fs/list" => {
+                request.url.query_pairs().find(|(name, _)| name == "path").unwrap_or_default().1.into_owned()
+            }
+            path => path.to_owned(),
+        };
+        let gate = self.gates.lock().unwrap().get(&key).cloned();
+        let response = self.fake.send(request);
+        Box::pin(async move {
+            // The permit goes back, so one opens the gate for good.
+            let Some(gate) = gate else { return response.await };
+            drop(gate.acquire().await.map_err(|error| error.to_string())?);
+            let response = response.await;
+            self.served.fetch_add(1, Ordering::SeqCst);
+            response
+        })
+    }
+}
+
+#[test]
+fn a_bare_reference_stays_selectable_and_tab_walks_it_in_the_active_location() {
+    let setup = Setup::over(&Held::new(references(true)));
+    setup.app.type_text("@home");
+    setup.wait_for_all(&["@home", "reference"]);
+    assert!(setup.listings().is_empty(), "{:?}", setup.listings());
+    setup.app.press("return");
+    assert_eq!(setup.text(), "@home ");
+
+    // Tab opens the reference as `@home/` and lists it in the active location, never the reference's own.
+    setup.app.type_text("@home");
+    setup.wait_for("reference");
+    setup.app.press("tab");
+    assert_eq!(setup.text(), "@home @home/");
+    let screen = setup.wait_for_all(&["home/guides/", "home/notes/", "home/README.md"]);
+    assert!(!screen.contains("outside.txt"), "{screen}");
+    assert!(setup.listed("/refs/home"));
+    assert!(setup.listings().iter().all(|(_, directory)| directory == DIRECTORY), "{:?}", setup.listings());
+
+    // A listed directory opens without doubling its `/`.
+    setup.app.press("tab");
+    assert_eq!(setup.text(), "@home @home/guides/");
+    setup.wait_for("home/guides/intro.md");
+    setup.app.press("return");
+    assert_eq!(setup.text(), "@home @home/guides/intro.md ");
+    setup.app.press("return");
+    assert_eq!(
+        setup.sent_files(),
+        json!([
+            { "uri": "file:///refs/home", "name": "home", "mention": { "start": 0, "end": 5, "text": "@home" } },
+            { "uri": "file:///refs/home/guides/intro.md", "name": "home/guides/intro.md",
+              "mention": { "start": 6, "end": 27, "text": "@home/guides/intro.md" } },
+        ])
+    );
+}
+
+#[test]
+fn reference_line_ranges_apply_without_listing_again_and_never_to_directories() {
+    let server = Held::new(references(true));
+    let setup = Setup::over(&server);
+    setup.app.type_text("@home/guides/in");
+    setup.wait_for("home/guides/intro.md");
+    // Every new listing starts at the reference's root; held, it would clear the rows for good.
+    let gate = server.hold("/refs/home");
+    let listings = setup.listings().len();
+    setup.app.type_text("#");
+    assert!(setup.app.text().contains("┃ home/guides/intro.md "), "{}", setup.app.text());
+    setup.app.type_text("10-20");
+    assert!(setup.app.text().contains("┃ home/guides/intro.md#10-20 "), "{}", setup.app.text());
+    assert_eq!(setup.listings().len(), listings);
+    gate.add_permits(1);
+    setup.app.press("return");
+    assert_eq!(setup.text(), "@home/guides/intro.md#10-20 ");
+
+    setup.app.type_text("@home/notes#5");
+    let screen = setup.wait_for("┃ home/notes/");
+    assert!(!screen.contains("home/notes/#5"), "{screen}");
+    setup.app.press("return");
+    assert_eq!(setup.text(), "@home/guides/intro.md#10-20 @home/notes/ ");
+
+    setup.app.type_text("@home/README#9-");
+    setup.wait_for("home/README.md#9-");
+    setup.app.press("return");
+    assert_eq!(setup.text(), "@home/guides/intro.md#10-20 @home/notes/ @home/README.md#9- ");
+    setup.app.press("return");
+    assert_eq!(
+        setup.sent_files(),
+        json!([
+            { "uri": "file:///refs/home/guides/intro.md?start=10&end=20", "name": "home/guides/intro.md#10-20",
+              "mention": { "start": 0, "end": 27, "text": "@home/guides/intro.md#10-20" } },
+            { "uri": "file:///refs/home/notes/", "name": "home/notes/",
+              "mention": { "start": 28, "end": 40, "text": "@home/notes/" } },
+            { "uri": "file:///refs/home/README.md?start=9", "name": "home/README.md#9-",
+              "mention": { "start": 41, "end": 59, "text": "@home/README.md#9-" } },
+        ])
+    );
+}
+
+#[test]
+fn windows_and_git_references_keep_their_alias_and_send_the_servers_uri() {
+    let setup = Setup::over(&Held::new(references(true)));
+    setup.app.type_text("@winref/src/app");
+    setup.wait_for("winref/src/app.ts");
+    assert!(setup.listed("C:\\Users\\dev\\docs\\src"), "{:?}", setup.listings());
+    setup.app.press("return");
+    assert_eq!(setup.text(), "@winref/src/app.ts ");
+
+    setup.app.type_text("@remote/");
+    setup.wait_for("remote/index.ts");
+    setup.app.press("return");
+    assert_eq!(setup.text(), "@winref/src/app.ts @remote/index.ts ");
+    assert!(setup.listings().iter().all(|(_, directory)| directory == DIRECTORY), "{:?}", setup.listings());
+    setup.app.press("return");
+    assert_eq!(
+        setup.sent_files(),
+        json!([
+            { "uri": "file:///C:/Users/dev/docs/src/app.ts", "name": "winref/src/app.ts",
+              "mention": { "start": 0, "end": 18, "text": "@winref/src/app.ts" } },
+            { "uri": "file:///cache/github.com/owner/repo/index.ts", "name": "remote/index.ts",
+              "mention": { "start": 19, "end": 35, "text": "@remote/index.ts" } },
+        ])
+    );
+}
+
+#[test]
+fn hidden_references_and_longer_names_search_the_workspace_and_a_failed_listing_shows_no_workspace_files() {
+    let setup = Setup::over(&Held::new(references(false)));
+    setup.app.type_text("@secret/");
+    setup.wait("the workspace search for secret/", || setup.found("secret/"));
+    assert!(!setup.listed("/refs/secret"), "{:?}", setup.listings());
+
+    (0..8).for_each(|_| setup.app.press("backspace"));
+    setup.app.type_text("@homepage");
+    setup.wait_for("src/homepage.tsx");
+    (0..4).for_each(|_| setup.app.press("backspace"));
+    setup.app.type_text("/");
+    let screen = setup.wait_for("Could not search files");
+    assert!(!screen.contains("src/homepage.tsx"), "{screen}");
+}
+
+#[test]
+fn leaving_a_failed_reference_listing_and_coming_back_lists_it_again() {
+    let setup = Setup::over(&Held::new(references(false)));
+    setup.app.type_text("@home/");
+    setup.wait_for("Could not search files");
+    setup.app.press("backspace");
+    setup.wait_for("reference");
+    setup.app.type_text("/");
+    let listed = || setup.listings().iter().filter(|(path, _)| path == "/refs/home").count();
+    setup.wait("a second listing of /refs/home", || listed() == 2);
+    setup.wait_for("Could not search files");
+}
+
+#[test]
+fn a_reference_listing_in_flight_shows_no_workspace_files() {
+    let server = Held::new(references(true));
+    let gate = server.hold("/refs/home");
+    let setup = Setup::over(&server);
+    setup.app.type_text("@hom");
+    setup.wait_for("src/homepage.tsx");
+    setup.app.type_text("e/");
+    setup.wait("the listing of /refs/home", || setup.listed("/refs/home"));
+    let screen = setup.wait_for("Searching…");
+    assert!(!screen.contains("src/homepage.tsx"), "{screen}");
+    gate.add_permits(1);
+    setup.wait_for("home/README.md");
+}
+
+#[test]
+fn opening_a_reference_directory_clears_the_parent_rows_while_it_lists() {
+    let server = Held::new(references(true));
+    let gate = server.hold("/refs/home/guides");
+    let setup = Setup::over(&server);
+    setup.app.type_text("@home/");
+    setup.wait_for_all(&["home/guides/", "home/README.md"]);
+    setup.app.press("tab");
+    assert_eq!(setup.text(), "@home/guides/");
+    setup.wait("the listing of /refs/home/guides", || setup.listed("/refs/home/guides"));
+    let screen = setup.wait_for("Searching…");
+    assert!(!screen.contains("home/README.md"), "{screen}");
+    // Enter has no parent row to pick.
+    setup.app.press("return");
+    assert_eq!(setup.text(), "@home/guides/");
+    gate.add_permits(1);
+    setup.wait_for("home/guides/intro.md");
+}
+
+#[test]
+fn another_references_rows_never_show_while_it_lists() {
+    let server = Held::new(references(true));
+    let setup = Setup::over(&server);
+    setup.app.type_text("@home/");
+    setup.wait_for("home/README.md");
+    // Held, the searches on the way leave `home`'s listing the last that landed, at the same subquery.
+    let _searches = server.hold("/api/fs/find");
+    let gate = server.hold("/cache/github.com/owner/repo");
+    (0..5).for_each(|_| setup.app.press("backspace"));
+    setup.app.type_text("remote/");
+    let screen = setup.wait_for("Searching…");
+    assert!(!screen.contains("home/README.md"), "{screen}");
+    gate.add_permits(1);
+    setup.wait_for("remote/index.ts");
+}
+
+#[test]
+fn a_listing_hidden_in_flight_never_shows_when_the_list_opens_again() {
+    let server = Held::new(references(true));
+    let first = server.hold("/refs/home");
+    let setup = Setup::over(&server);
+    setup.app.type_text("@home/");
+    setup.wait("the first listing", || setup.listed("/refs/home"));
+    setup.app.press("escape");
+    setup.wait_gone("Searching…");
+    // The dropped listing lands while the list is hidden.
+    let second = server.hold("/refs/home");
+    first.add_permits(1);
+    setup.wait("the dropped listing", || server.served() == 1);
+    setup.app.press("backspace");
+    setup.app.type_text("/");
+    setup.wait("the second listing", || setup.listings().len() == 2);
+    let screen = setup.wait_for("Searching…");
+    assert!(!screen.contains("home/README.md"), "{screen}");
+    second.add_permits(1);
+    setup.wait_for("home/README.md");
+}
+
+#[test]
+fn a_moved_session_lists_its_new_location_and_never_shows_the_old_rows() {
+    let server = Held::new(references(true));
+    let setup = Setup::over(&server);
+    // The new location's references are read already, as after a visit.
+    let moved = Location::new("/project-b");
+    setup.app.app().spawn(setup.tui.data.catalog_sync(Catalog::Reference, Some(&moved)), |_, _| {});
+    let read =
+        || setup.tui.data.read(|state| state.location(Some(&moved)).is_some_and(|data| data.reference.is_some()));
+    setup.wait("the references of /project-b", read);
+    setup.app.type_text("@home/");
+    setup.wait_for("home/README.md");
+    let gate = server.hold("/refs/home");
+    let data = json!({ "sessionID": "ses_a", "location": { "directory": "/project-b" }, "projectID": "project" });
+    setup.tui.data.apply(vec![support::event("ses_a", "session.moved", 1, data)]);
+    setup.wait("the listing in /project-b", || setup.listings().iter().any(|(_, directory)| directory == "/project-b"));
+    let screen = setup.wait_for("Searching…");
+    assert!(!screen.contains("home/README.md"), "{screen}");
+    gate.add_permits(1);
+    setup.wait_for("home/b-only.md");
+}
+
+#[test]
+fn references_that_load_late_route_a_query_typed_before() {
+    let server = Held::new(references(true));
+    let gate = server.hold("/api/reference");
+    let setup = Setup::over(&server);
+    setup.app.type_text("@home/");
+    setup.wait("the workspace search for home/", || setup.found("home/"));
+    gate.add_permits(1);
+    setup.wait_for("home/README.md");
 }

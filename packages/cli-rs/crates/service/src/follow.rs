@@ -1,6 +1,7 @@
 //! Follows a managed service across port and password changes. A failed connection or 401 triggers rediscovery for
 //! future requests; replaying the failed request could duplicate a write.
 
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use opencode_api::client::{Auth, Client};
@@ -9,6 +10,7 @@ use opencode_api::transport::{BoxFuture, Request, Response, Transport};
 use opencode_local::paths::Paths;
 
 use crate::connect::{self, Connection, Env, Source};
+use crate::discover;
 
 /// An API client for `connection`. For a managed service it follows the service when it restarts;
 /// otherwise it is `connection.endpoint.client(transport)`.
@@ -18,7 +20,7 @@ pub fn client(
     paths: &Paths,
     env: &Env,
 ) -> Result<Client, ApiError> {
-    let Source::Service { .. } = connection.source else { return connection.endpoint.client(transport) };
+    let Source::Service { file, .. } = &connection.source else { return connection.endpoint.client(transport) };
     let origin = opencode_api::js::parse_url(&connection.endpoint.url).map_err(|error| match error {
         opencode_api::js::UrlError::NonAsciiHost(_) => ApiError::Transport(error.to_string()),
         error => ApiError::Transport(format!("{}: {error}", connection.endpoint.url)),
@@ -26,7 +28,12 @@ pub fn client(
     let follow = Follow {
         inner: transport,
         origin: origin.origin(),
-        route: RwLock::new(Route { url: origin, auth: connection.endpoint.auth.clone(), generation: 0 }),
+        route: RwLock::new(Route {
+            url: origin,
+            auth: connection.endpoint.auth.clone(),
+            file: file.clone(),
+            generation: 0,
+        }),
         resolving: tokio::sync::Mutex::new(()),
         paths: paths.clone(),
         env: env.clone(),
@@ -48,6 +55,7 @@ struct Follow {
 struct Route {
     url: url::Url,
     auth: Option<Auth>,
+    file: PathBuf,
     /// Counts the times the service was found again.
     generation: u64,
 }
@@ -75,6 +83,20 @@ impl Transport for Follow {
         Box::pin(async move {
             let generation = self.route.read().expect("route lock").generation;
             self.resolve(generation).await
+        })
+    }
+
+    fn restart(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let _resolving = self.resolving.lock().await;
+            let (file, generation) = {
+                let route = self.route.read().expect("route lock");
+                (route.file.clone(), route.generation)
+            };
+            let found = connect::restart(self.inner.clone(), &self.paths, &self.env, &file)
+                .await
+                .map_err(|error| error.to_string())?;
+            self.apply(found, generation, "service.restart")
         })
     }
 
@@ -127,21 +149,23 @@ impl Follow {
         if self.route.read().expect("route lock").generation != generation {
             return true;
         }
-        let found = connect::reconnect(self.inner.clone(), &self.paths, &self.env).await;
-        let endpoint = match found {
-            Ok(found) => found.service.endpoint,
+        match connect::reconnect(self.inner.clone(), &self.paths, &self.env).await {
+            Ok(found) => self.apply(found, generation, "service.reconnect").inspect_err(|e| log::warn!("{e}")).is_ok(),
             Err(error) => {
                 log::warn!("service.reconnect failed: {error}");
-                return false;
+                false
             }
-        };
-        let Ok(url) = opencode_api::js::parse_url(&endpoint.url) else {
-            log::warn!("service.reconnect found an invalid url: {}", endpoint.url);
-            return false;
-        };
-        log::info!("service.reconnect url={url}");
-        *self.route.write().expect("route lock") = Route { url, auth: endpoint.auth, generation: generation + 1 };
-        true
+        }
+    }
+
+    fn apply(&self, found: discover::Found, generation: u64, label: &str) -> Result<(), String> {
+        let endpoint = found.service.endpoint;
+        let url = opencode_api::js::parse_url(&endpoint.url)
+            .map_err(|_| format!("{label} found an invalid url: {}", endpoint.url))?;
+        log::info!("{label} url={url}");
+        *self.route.write().expect("route lock") =
+            Route { url, auth: endpoint.auth, file: found.file, generation: generation + 1 };
+        Ok(())
     }
 }
 

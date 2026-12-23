@@ -1,7 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
-import { LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -20,10 +19,11 @@ import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { languageModel } from "../../ai/test/lib/model"
 
 // CORE-13: a move wakes the fork to apply the Location handoff, and that drain also promotes the
 // pending <fork-notice> steer, so a fresh fork burns a model turn with no user prompt.
-const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("Unexpected turn", "unexpected") })
+const llmLayer = TestLLM.layer({ fallback: TestLLM.text("Unexpected turn", "unexpected") })
 const it = testEffect(
   Layer.merge(
     llmLayer,
@@ -38,10 +38,10 @@ const it = testEffect(
           resolve: () =>
             Effect.succeed(
               SessionRunnerModel.resolved(
-                LanguageModel.make({
+                languageModel({
                   id: "test",
                   provider: "test",
-                  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+                  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
                 }),
                 {
                   capabilities: { tools: false, input: ["text"], output: ["text"] },

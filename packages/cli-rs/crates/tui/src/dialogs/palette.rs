@@ -2,9 +2,9 @@
 
 use opencode_api::generated::{SessionGetInput, SessionInfo};
 use opencode_store::Location;
-use opencode_ui::dialog::Dialogs;
-use opencode_ui::palette::{self, Lookup, Run};
-use opencode_ui::select::Select;
+use opencode_tui_ui::dialog::Dialogs;
+use opencode_tui_ui::palette::{self, Lookup, Run};
+use opencode_tui_ui::select::Select;
 
 use super::session_list::{session_label, title};
 use crate::features::session_links;

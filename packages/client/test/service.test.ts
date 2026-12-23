@@ -457,6 +457,14 @@ test("reports a contender terminated by a signal", async () => {
   ).rejects.toThrow(/Server process (terminated by|exited with code)/)
 })
 
+test.skipIf(process.platform === "win32")("points an illegal instruction at the CPU requirements", async () => {
+  await using fixture = await serviceFixture()
+  await expect(
+    // A shell, not the Bun fixture: Bun's crash handler intercepts SIGILL.
+    run(ensure({ file: fixture.registration, version: "test", command: ["sh", "-c", "kill -ILL $$"] })),
+  ).rejects.toThrow(/terminated by SIGILL\. .*#illegal-instruction-at-startup/)
+})
+
 test("reports a slow contender that eventually fails", async () => {
   await using fixture = await serviceFixture()
   const registration = fixture.registration

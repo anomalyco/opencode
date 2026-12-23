@@ -70,6 +70,7 @@ const it = testEffect(
       Generate.Service,
       Generate.Service.of({
         text: () => Effect.succeed(""),
+        speech: () => Effect.die("unused"),
         image: () => Effect.die("unused"),
         decisions: (input) =>
           Effect.sync(() => {
@@ -88,6 +89,7 @@ const it = testEffect(
               ),
             }
           }),
+        transcription: () => Effect.die("unused"),
         video: {
           start: (input) =>
             Effect.suspend(() => {
@@ -183,7 +185,14 @@ const configure = (video_generate: ConfigExperimental.Info["video_generate"], ma
   })
 
 const registered = Tool.Service.use((registry) => registry.list()).pipe(
-  Effect.map((tools) => tools.some((tool) => tool.name === VideoGenerateTool.name && tool.options?.codemode === true)),
+  Effect.map((tools) =>
+    tools.some(
+      (tool) =>
+        tool.name === VideoGenerateTool.name &&
+        typeof tool.options?.codemode === "object" &&
+        tool.options.codemode.pinned === true,
+    ),
+  ),
 )
 // Catalog and config changes reach the tool through events, so wait for them instead of a fixed delay.
 const until = (expected: boolean) =>
@@ -205,6 +214,38 @@ describe("generate_video", () => {
       expect(yield* until(false)).toBe(false)
       yield* configure({})
       expect(yield* until(true)).toBe(true)
+    }),
+  )
+
+  it.effect("sends experimental.video_generate.duration only with the configured model, unless the call sets one", () =>
+    Effect.gen(function* () {
+      yield* videoModel("test", "director")
+      yield* videoModel("test", "short")
+      const { run } = yield* setup()
+      const director = { providerID: Provider.ID.make("test"), model: Model.ID.make("director") }
+
+      yield* configure({ model: director })
+      yield* run({ prompt: "no default" })
+      expect(fixture.starts[0]?.duration).toBeUndefined()
+
+      yield* configure({ model: director, duration: 30 })
+      fixture.starts.length = 0
+      const defaulted = yield* run({ prompt: "ocean sunset" })
+      expect(defaulted.status).toBe("completed")
+      expect(fixture.starts[0]?.duration).toBe(30)
+
+      fixture.starts.length = 0
+      yield* run({ prompt: "short clip", duration: 8 })
+      expect(fixture.starts[0]?.duration).toBe(8)
+
+      fixture.starts.length = 0
+      yield* run({ prompt: "other model", model: "test/short" })
+      expect(fixture.starts[0]?.duration).toBeUndefined()
+
+      yield* configure({ duration: 30 })
+      fixture.starts.length = 0
+      yield* run({ prompt: "automatic pick" })
+      expect(fixture.starts[0]?.duration).toBeUndefined()
     }),
   )
 

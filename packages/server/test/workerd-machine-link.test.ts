@@ -125,12 +125,9 @@ const online = Effect.flatMap(Machines.Service, (machines) =>
   ),
 )
 
+// Checks again after each turn of the event loop; a condition that never holds hangs until the test timeout.
 const until = Effect.fnUntraced(function* <R>(condition: Effect.Effect<boolean, never, R>) {
-  const deadline = performance.now() + 30_000
-  while (!(yield* condition)) {
-    if (performance.now() > deadline) return yield* Effect.die(new Error("the home never got there"))
-    yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)))
-  }
+  while (!(yield* condition)) yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)))
 })
 
 it.live("joins a machine over workerd's socket, frees its place after the handshake, and ends with the socket", () =>
@@ -258,7 +255,7 @@ it.live("delivers hello-refused before closing with 1008 when a paired worker sp
         type: "hello-refused",
         reason: "protocol-mismatch",
         minProtocol: 3,
-        maxProtocol: 3,
+        maxProtocol: 4,
         recommendedVersion: "0.2.0",
       })
       expect(yield* pair.closed).toBe(1008)

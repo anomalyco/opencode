@@ -733,6 +733,12 @@ const { answers } = await ctx.experimental.generate.decisions({
   input: [{ type: "text", text: "I was charged twice, please refund one." }],
   questions: [{ type: "predicate", name: "refund", instructions: "Is this a refund request?" }],
 })
+
+const { text } = await ctx.experimental.generate.transcription({
+  model: { providerID: "opencode", id: "gpt-transcribe" },
+  audio: { data: Buffer.from(recording).toString("base64"), mime: "audio/wav" },
+  language: "en",
+})
 ```
 
 ### Permissions

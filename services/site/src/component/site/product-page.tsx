@@ -22,8 +22,11 @@ import { orderedProducts } from "./products-order"
 import { designCopy, designEditing } from "./design-copy"
 import { CardVideo, InstallTabs, ProductAction, useCardShrink } from "./products"
 import { Still, stillSizes } from "./media"
+import { GitHubLink } from "./github-link"
 import { LogoIcon } from "./marks"
+import { productDownloads } from "~/lib/download-content"
 import { ProductDownload } from "./download-sections"
+import { InstallBox } from "./install-box"
 import { ProductHero } from "./product-hero"
 import { siteSettings } from "./settings"
 import { featureClip, pageMedia } from "./videos"
@@ -130,35 +133,39 @@ export function ProductPage(props: { slug: PageSlug }) {
         ])}
       />
 
-      <nav data-component="breadcrumb" aria-label={i18n.t("site.breadcrumb")}>
-        <a href={language.route("/product")} link>
-          {i18n.t("site.nav.product")}
-        </a>
-        <span aria-hidden="true">|</span>
-        <span aria-current="page">{product().name}</span>
-      </nav>
+      <div data-component="product-header">
+        <nav data-component="breadcrumb" aria-label={i18n.t("site.breadcrumb")}>
+          <a href={language.route("/product")} link>
+            {i18n.t("site.nav.product")}
+          </a>
+          <span aria-hidden="true">|</span>
+          <span aria-current="page">{product().name}</span>
+        </nav>
 
-      {/* Fixed beside the GitHub mark in the top-right corner (product-page.css). */}
-      <nav data-component="product-cycle" aria-label={i18n.t("site.cycle.products")}>
-        <a
-          href={language.route(`/${neighbour(-1).slug}`)}
-          aria-label={i18n.t("site.cycle.previousProduct", { name: neighbour(-1).name })}
-          data-tip={i18n.t("site.cycle.previous", { name: neighbour(-1).name })}
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M10 4L6 8L10 12" stroke="currentColor" stroke-width="1" />
-          </svg>
-        </a>
-        <a
-          href={language.route(`/${neighbour(1).slug}`)}
-          aria-label={i18n.t("site.cycle.nextProduct", { name: neighbour(1).name })}
-          data-tip={i18n.t("site.cycle.next", { name: neighbour(1).name })}
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M6 4L10 8L6 12" stroke="currentColor" stroke-width="1" />
-          </svg>
-        </a>
-      </nav>
+        <div data-slot="controls">
+          <nav data-component="product-cycle" aria-label={i18n.t("site.cycle.products")}>
+            <a
+              href={language.route(`/${neighbour(-1).slug}`)}
+              aria-label={i18n.t("site.cycle.previousProduct", { name: neighbour(-1).name })}
+              data-tip={i18n.t("site.cycle.previous", { name: neighbour(-1).name })}
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M10 4L6 8L10 12" stroke="currentColor" stroke-width="1" />
+              </svg>
+            </a>
+            <a
+              href={language.route(`/${neighbour(1).slug}`)}
+              aria-label={i18n.t("site.cycle.nextProduct", { name: neighbour(1).name })}
+              data-tip={i18n.t("site.cycle.next", { name: neighbour(1).name })}
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M6 4L10 8L6 12" stroke="currentColor" stroke-width="1" />
+              </svg>
+            </a>
+          </nav>
+          <GitHubLink owner="bar" />
+        </div>
+      </div>
 
       <div data-slot="first-screen">
         <ProductHero
@@ -263,7 +270,9 @@ export function ProductPage(props: { slug: PageSlug }) {
         </ul>
       </Show>
 
-      <ProductDownload slug={props.slug} />
+      <Show when={productDetails[props.slug].installBox} fallback={<ProductDownload slug={props.slug} />}>
+        <InstallBox commands={productDownloads(props.slug, language.route).commands} copies={props.slug} />
+      </Show>
 
       <Companions />
 

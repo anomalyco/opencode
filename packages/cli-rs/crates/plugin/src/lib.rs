@@ -38,9 +38,10 @@ pub mod source;
 
 /// Generated TypeScript declarations for `opencode:plugin` (`script/gen/plugin-types-ts.ts`).
 pub const SCRIPT_TYPES: &str = include_str!("script/opencode-plugin.d.ts");
-/// Psychoscript's ambient global library, used with `noLib: true`.
+/// Psychoscript's ambient global library, used with `noLib: true`: the opencode-carrier-0.2 build's `GLOBALS_DTS`,
+/// vendored, which a test holds to `psychoscript::global_names()`.
 #[cfg(script)]
-pub const SCRIPT_GLOBALS: &str = psychoscript::GLOBALS_DTS;
+pub const SCRIPT_GLOBALS: &str = include_str!("script/psychoscript.d.ts");
 pub mod storage;
 pub mod surface;
 #[cfg(all(test, script))]
@@ -54,10 +55,10 @@ use std::sync::Arc;
 use activation::{Activation, Drawn};
 pub use opencode_plugin_abi as abi;
 use opencode_plugin_abi::types::kinds::EventKinds;
-use opencode_ui::dialog::DialogKeymap;
-use opencode_ui::keymap::{Bind, Slash, TuiCommand};
-use opencode_ui::markdown::{CodeBlockDraws, CodeBlockRenderers};
-use opencode_ui::theme::Theme;
+use opencode_tui_ui::dialog::DialogKeymap;
+use opencode_tui_ui::keymap::{Bind, Slash, TuiCommand};
+use opencode_tui_ui::markdown::{CodeBlockDraws, CodeBlockRenderers};
+use opencode_tui_ui::theme::Theme;
 use opentui::keymap::{Condition, Disposer};
 use opentui::prelude::*;
 use opentui::widget::CodeBlock;
@@ -87,6 +88,11 @@ pub trait Host: 'static {
     }
     /// The keymap plugin layers register on.
     fn keymap(&self) -> &DialogKeymap;
+
+    /// The frames `plugin`'s spinners turn through; `None` keeps the TUI's own.
+    fn spinner_frames(&self, _plugin: Option<&str>) -> Option<&'static [&'static str]> {
+        None
+    }
 
     /// The JSON text of storage key `key` (already `plugin.<id>.<key>`), if stored.
     fn storage_read(&self, _key: &str) -> Option<String> {
@@ -167,8 +173,12 @@ pub trait Host: 'static {
     fn navigate(&self, _id: &str, _route: &abi::Route) {}
     /// Sends `fetch` with the host's own client and current transport, and calls `reply` on the UI thread with the
     /// JSON body or the error. Called outside every plugin callback.
-    fn fetch(&self, _fetch: abi::Fetch, reply: Box<dyn FnOnce(Result<serde_json::Value, String>)>) {
+    fn fetch(&self, _fetch: abi::Fetch, reply: Reply) {
         reply(Err("this host has no server".to_owned()));
+    }
+    /// Like [`Host::fetch`], but keeps the HTTP error response when the host has it.
+    fn fetch_response(&self, fetch: abi::Fetch, reply: Reply<FetchError>) {
+        self.fetch(fetch, Box::new(move |result| reply(result.map_err(FetchError::from))));
     }
     /// Shows `dialog` of activation `generation` of plugin `id` ([`abi::Host::dialog`]). The dialog belongs to that
     /// activation: a host shows it only while [`Registry::live`] says so, runs its action only then, and ends it in
@@ -210,7 +220,7 @@ pub trait Host: 'static {
     /// Sets the terminal title ([`abi::Host::set_title`]). Called outside every plugin callback.
     fn set_title(&self, title: &str) {
         // A title OpenTUI refuses would end the app.
-        self.app().set_title(&opencode_ui::terminal_title(title));
+        self.app().set_title(&opencode_tui_ui::terminal_title(title));
     }
     /// Selects theme `name`, once [`Staged::theme_known`] allowed it ([`abi::Host::set_theme`]). Called outside every plugin
     /// callback.
@@ -227,9 +237,9 @@ pub trait Host: 'static {
     /// The widget of an [`abi::Node::Markdown`]. By default, Markdown in the page theme without plugin fences.
     fn markdown(&self, text: &str) -> opentui::widget::Markdown {
         let theme = self.theme();
-        let syntax = opencode_ui::code::syntax_theme(&theme);
+        let syntax = opencode_tui_ui::code::syntax_theme(&theme);
         let renderers = CodeBlockRenderers::default();
-        let markdown = opencode_ui::markdown::view(self.app(), &theme, &syntax, &renderers, true, false);
+        let markdown = opencode_tui_ui::markdown::view(self.app(), &theme, &syntax, &renderers, true, false);
         markdown.set_markdown(text)
     }
 
@@ -256,6 +266,11 @@ pub trait Host: 'static {
     /// How many changes of its own state the host has made that [`Host::watch`] tells of, when it counts them: a claim
     /// that drew at the count it has now has seen them all.
     fn local_revision(&self) -> Option<u64> {
+        None
+    }
+    /// Revisions of [`abi::Read::sessions`] and [`abi::Read::tabs`] when the host tracks them in sync with the current
+    /// read snapshot. Returning `None` skips caching and serves a fresh snapshot.
+    fn read_revisions(&self) -> Option<ReadRevisions> {
         None
     }
 
@@ -300,8 +315,28 @@ pub trait Host: 'static {
     }
 }
 
+/// O(1) change revisions for the heavy script reads `sessions` and `tabs`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReadRevisions {
+    pub sessions: u64,
+    pub tabs: (u64, u64, u64, bool),
+}
+
 /// What a host request of a plugin calls with its result on the UI thread: a fetch's or a program's.
-pub type Reply = Box<dyn FnOnce(Result<serde_json::Value, String>)>;
+pub type Reply<E = String> = Box<dyn FnOnce(Result<serde_json::Value, E>)>;
+
+/// The ABI's text plus the HTTP response, when available, for the generated TypeScript client.
+pub struct FetchError {
+    pub message: String,
+    pub response: Option<(u16, serde_json::Value)>,
+}
+
+impl From<String> for FetchError {
+    fn from(message: String) -> Self {
+        Self { message, response: None }
+    }
+}
+
 /// What [`Host::on_deltas`] calls with the deltas.
 pub type Deltas = Rc<dyn Fn(&[abi::types::V2Event])>;
 
@@ -438,12 +473,12 @@ impl From<abi::Plugin> for Definition {
 
 /// A plugin of the one API, run in process: its closures get Rust values, with no JSON step.
 fn in_process(plugin: abi::Plugin) -> Definition {
-    linked(plugin.id, Rc::new(move |setup, _| (plugin.setup)(setup)), false)
+    linked(plugin.id, Rc::new(move |setup, _, _| (plugin.setup)(setup)), false)
 }
 
-/// What a linked plugin's setup is given beside the registration: the limits of the budget, for a carrier that
-/// enforces them itself (the script VM's slice budget).
-pub(crate) type LinkedSetup = Rc<dyn Fn(&mut abi::Setup<'_>, contain::Limits) -> Result<(), String>>;
+/// What a linked plugin's setup is given beside the registration: the limits of the budget (for a carrier that enforces
+/// them itself) and a weak handle to the host (for O(1) read revision checks).
+pub(crate) type LinkedSetup = Rc<dyn Fn(&mut abi::Setup<'_>, contain::Limits, Weak<dyn Host>) -> Result<(), String>>;
 
 /// A plugin whose closures run in process on the built-ins' [`Scope`]: a built-in, or an `external` plugin whose
 /// carrier is in process too (script), which an overrun fails as it fails a library.
@@ -480,17 +515,20 @@ pub(crate) fn linked(id: impl Into<String>, run: LinkedSetup, external: bool) ->
             external,
         });
         let limits = setup.monitor.limits();
+        let host_ref = Rc::downgrade(setup.host());
         let mut api = abi::Registered::new(setup.id(), None);
         api.set_waker(activation.waker());
         api.set_link(mailbox);
         // Setup reaches the host as a command does: its effects wait on the one queue. A setup that panics runs its
         // dispose callbacks within the same call, so nothing either asked for happens.
         let (set_up, _) = scope.monitor.call(scope.slot, "setup", || {
-            scope.attempt(&**setup.host(), |host| match contain::catch(|| run(&mut api.setup_with(host), limits)) {
-                Ok(set_up) => set_up,
-                Err(panic) => {
-                    api.dispose(Some(host));
-                    std::panic::resume_unwind(panic)
+            scope.attempt(&**setup.host(), |host| {
+                match contain::catch(|| run(&mut api.setup_with(host), limits, host_ref)) {
+                    Ok(set_up) => set_up,
+                    Err(panic) => {
+                        api.dispose(Some(host));
+                        std::panic::resume_unwind(panic)
+                    }
                 }
             })
         });
@@ -1371,8 +1409,11 @@ impl abi::Read for Scoped<'_> {
         theme_mode() -> abi::ThemeMode;
         color(token: &str) -> Option<abi::Rgba>;
         session(id: &str) -> Option<abi::Session>;
+        sessions() -> Vec<abi::Session>;
         family(id: &str) -> abi::Family;
         messages(id: &str, visit: &mut dyn FnMut(&[abi::types::SessionMessageInfo]));
+        message(session: &str, message: &str, visit: &mut dyn FnMut(Option<&abi::types::SessionMessageInfo>));
+        at_tail(id: &str) -> bool;
         pending(id: &str) -> Vec<abi::types::SessionInboxInfo>;
         models(location: Option<&abi::LocationRef>) -> Option<std::sync::Arc<[abi::types::ModelInfo]>>;
         model() -> Option<abi::types::ModelRef>;
@@ -1730,7 +1771,7 @@ impl Staged {
     /// Whether [`abi::Host::install_theme`] installs `theme` as `name`: a name that is a plain file name, and a theme
     /// document (one the TUI's theme catalog would keep). One it installs is staged.
     pub(crate) fn install_theme(&mut self, name: &str, theme: &serde_json::Value) -> bool {
-        let valid = theme_file_name(name) && opencode_ui::theme::is_theme_source(theme);
+        let valid = theme_file_name(name) && opencode_tui_ui::theme::is_theme_source(theme);
         if !valid {
             log::warn!("a plugin installs a theme that is not one, or not as a plain file name: {name:?}");
         } else if !self.themes.iter().any(|known| known == name) {
@@ -1993,8 +2034,9 @@ thread_local! {
     static TICKING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Runs `f` as a timer's reply when `ticking`: what it calls closes its frame with no paint ([`close_idle`]).
-pub(crate) fn ticking<R>(ticking: bool, f: impl FnOnce() -> R) -> R {
+/// Runs `f` as a timer's reply when `ticking`: what it calls closes its frame with no paint ([`close_idle`]). The
+/// host runs a store batch so too: a batch that changes nothing on screen paints nothing.
+pub fn ticking<R>(ticking: bool, f: impl FnOnce() -> R) -> R {
     let outer = TICKING.replace(ticking || TICKING.get());
     let result = f();
     TICKING.set(outer);

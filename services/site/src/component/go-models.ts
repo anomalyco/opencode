@@ -14,6 +14,14 @@ type GoModel = {
 export const goModels: GoModel[] = [
   { id: "kimi-k3", name: "Kimi K3", requests: 110, allowance: 15 },
   {
+    id: "kimi-k3.2-flash",
+    name: "Kimi K3.2 Flash",
+    requests: 2650,
+    allowance: 15,
+    featured: true,
+    fresh: true,
+  },
+  {
     id: "kimi-k3.1-pro",
     name: "Kimi K3.1 Pro",
     requests: 147,
@@ -31,7 +39,6 @@ export const goModels: GoModel[] = [
     name: "Gemini 4 Argon",
     requests: 220,
     allowance: 15,
-    featured: true,
   },
   { id: "glm-5.2", name: "GLM-5.2", requests: 880, allowance: 60 },
   { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", requests: 1050, allowance: 15 },
@@ -63,17 +70,11 @@ export const goModels: GoModel[] = [
     featured: true,
   },
   {
-    id: "muse-spark-1.3-contributor",
-    name: "Muse Spark 1.3 Contributor",
-    requests: 45300,
+    id: "muse-ember-1.1",
+    name: "Muse Ember 1.1",
+    requests: 41200,
     allowance: 60,
-    regions: true,
-  },
-  {
-    id: "muse-spark-1.2-contributor",
-    name: "Muse Spark 1.2 Contributor",
-    requests: 45300,
-    allowance: 60,
+    fresh: true,
     regions: true,
   },
   {
@@ -105,6 +106,7 @@ export const goModels: GoModel[] = [
 // Go Plus and Go Teams limits are published per model in the Console (packages/shared/src/domain/go-published-limits.ts).
 const plusLimits: Record<string, [number, number]> = {
   "kimi-k3": [440, 60],
+  "kimi-k3.2-flash": [10600, 60],
   "kimi-k3.1-pro": [588, 60],
   "qwen3.8-max": [640, 60],
   "qwen4-max": [1840, 60],
@@ -130,8 +132,7 @@ const plusLimits: Record<string, [number, number]> = {
   "deepseek-v4.1-flash": [86670, 200],
   "longcat-2.5": [45600, 240],
   "mimo-v2.6-flash": [60200, 120],
-  "muse-spark-1.3-contributor": [90600, 120],
-  "muse-spark-1.2-contributor": [90600, 120],
+  "muse-ember-1.1": [164800, 240],
   "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
   "subq-savant-1.4-free": [Infinity, Infinity],
@@ -139,6 +140,7 @@ const plusLimits: Record<string, [number, number]> = {
 
 const teamsLimits: Record<string, [number, number]> = {
   "kimi-k3": [147, 20],
+  "kimi-k3.2-flash": [3533, 20],
   "kimi-k3.1-pro": [196, 20],
   "qwen3.8-max": [213, 20],
   "qwen4-max": [613, 20],
@@ -164,8 +166,7 @@ const teamsLimits: Record<string, [number, number]> = {
   "deepseek-v4.1-flash": [45500, 105],
   "longcat-2.5": [12350, 65],
   "mimo-v2.6-flash": [32608, 65],
-  "muse-spark-1.3-contributor": [49075, 65],
-  "muse-spark-1.2-contributor": [49075, 65],
+  "muse-ember-1.1": [44633, 65],
   "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
   "subq-savant-1.4-free": [Infinity, Infinity],

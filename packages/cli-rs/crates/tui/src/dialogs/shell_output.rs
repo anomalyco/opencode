@@ -7,7 +7,7 @@ use opencode_api::generated::{
     ShellOutputInput,
 };
 use opencode_store::Location;
-use opencode_ui::dialog::{DIALOG_INSET, DialogCx, FooterAction, FooterProps, footer, layout_view};
+use opencode_tui_ui::dialog::{DIALOG_INSET, DialogCx, FooterAction, FooterProps, footer, layout_view};
 use opentui::widget::ScrollEdge;
 
 use opencode_util::text_boundary;

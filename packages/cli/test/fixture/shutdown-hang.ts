@@ -14,7 +14,9 @@ const hung = LayerNode.make({
     Hung,
     Effect.gen(function* () {
       const child = yield* ChildProcess.make(process.execPath, ["-e", "setInterval(() => {}, 1000)"])
-      yield* Effect.addFinalizer(() => Effect.never)
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => console.log("SHUTDOWN_STARTED")).pipe(Effect.andThen(Effect.never)),
+      )
       console.log(`SHUTDOWN_READY ${child.pid}`)
       return Hung.of({})
     }),

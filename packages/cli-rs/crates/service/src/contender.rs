@@ -5,6 +5,11 @@ use std::time::{Duration, Instant};
 
 use crate::spawn::Contender;
 
+/// STATUS_ILLEGAL_INSTRUCTION: how Windows reports what Unix reports as SIGILL.
+const WINDOWS_ILLEGAL_INSTRUCTION: u32 = 0xC000_001D;
+/// An illegal instruction at startup almost always means the CPU lacks instructions the Bun runtime needs.
+const UNSUPPORTED_CPU_HINT: &str = ". If this happens on every start, this CPU may be too old for OpenCode: https://opencode.ai/docs/troubleshooting#illegal-instruction-at-startup";
+
 /// What the pool needs to know about one startup attempt.
 pub trait Attempt {
     fn pid(&self) -> u32;
@@ -34,7 +39,13 @@ impl Attempt for Contender {
         let status = self.status()?;
         let message = match (status.code(), signal(status)) {
             (Some(0), _) => return None,
+            (Some(code), _) if code as u32 == WINDOWS_ILLEGAL_INSTRUCTION => {
+                format!("Server process exited with code {}{UNSUPPORTED_CPU_HINT}", code as u32)
+            }
             (Some(code), _) => format!("Server process exited with code {code}"),
+            (None, Some(signal)) if signal == "SIGILL" => {
+                format!("Server process terminated by {signal}{UNSUPPORTED_CPU_HINT}")
+            }
             (None, Some(signal)) => format!("Server process terminated by {signal}"),
             (None, None) => return None,
         };
@@ -55,6 +66,7 @@ fn signal(status: std::process::ExitStatus) -> Option<String> {
             1 => "SIGHUP",
             2 => "SIGINT",
             3 => "SIGQUIT",
+            4 => "SIGILL",
             6 => "SIGABRT",
             9 => "SIGKILL",
             11 => "SIGSEGV",

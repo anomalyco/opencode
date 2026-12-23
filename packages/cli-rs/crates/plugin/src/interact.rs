@@ -9,8 +9,8 @@ use std::rc::{Rc, Weak};
 use opencode_plugin_abi::interact::{
     self as input, Anchor, Bind, Button, Event, Handled, Interact, Layer, LayerScope, Pointer, PointerKind,
 };
-use opencode_ui::dialog::MODAL_MODE;
-use opencode_ui::keymap::{BASE_MODE, KeymapLayer, TuiCommand};
+use opencode_tui_ui::dialog::MODAL_MODE;
+use opencode_tui_ui::keymap::{BASE_MODE, KeymapLayer, TuiCommand};
 use opentui::input::{Event as Input, KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseEventKind};
 use opentui::keymap::{Condition, Disposer, Stroke};
 use opentui::prelude::*;
@@ -510,7 +510,7 @@ impl Owner {
         let mut command = match (&declared.command, declared.key.is_empty()) {
             (Some(name), true) => TuiCommand::new(name.clone(), run),
             (Some(name), false) => {
-                TuiCommand::new(name.clone(), run).bind(opencode_ui::keymap::Bind::Key(declared.key.clone()))
+                TuiCommand::new(name.clone(), run).bind(opencode_tui_ui::keymap::Bind::Key(declared.key.clone()))
             }
             (None, _) => TuiCommand::inline(declared.key.clone(), run),
         };

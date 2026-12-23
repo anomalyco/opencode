@@ -36,7 +36,6 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
   messageID: SessionMessage.ID
   input: Input
 }) {
-  const fs = yield* FSUtil.Service
   yield* Plugin.awaitActivation
   const hooks = yield* PluginHooks.Service
   const event = yield* hooks.trigger("session", "prompt", {
@@ -51,11 +50,25 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
     metadata: structuredClone(request.input.metadata),
     delivery: request.input.delivery ?? "steer",
   })
-  const input = event.prompt
-  const files = input.files ? yield* Effect.forEach(input.files, materializeAttachment, { concurrency: 8 }) : undefined
+  const prompt = yield* materialize(event.prompt, { stage: true })
+  return {
+    type: "user",
+    payload: SessionInbox.UserPayload.make({ ...prompt, metadata: event.metadata }),
+    delivery: event.delivery,
+  } satisfies SessionInbox.Item
+})
+
+export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
+  input: PromptInput.Prompt,
+  options: { stage: boolean },
+) {
+  const files = input.files
+    ? yield* Effect.forEach(input.files, (file) => materializeAttachment(file, options.stage), { concurrency: 8 })
+    : undefined
   const requested = input.skills
   const selected = yield* Effect.gen(function* () {
     if (!requested?.length) return undefined
+    const fs = yield* FSUtil.Service
     const skillService = yield* Skill.Service
     const prepared = new Map<Skill.ID, Skill.Name>()
     return yield* Effect.forEach(requested, (attachment) =>
@@ -77,21 +90,12 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
       }),
     )
   })
-  return {
-    type: "user",
-    payload: SessionInbox.UserPayload.make({
-      text: input.text,
-      agents: input.agents,
-      files,
-      skills: selected?.length ? selected : undefined,
-      metadata: event.metadata,
-    }),
-    delivery: event.delivery,
-  } satisfies SessionInbox.Item
+  return { text: input.text, agents: input.agents, files, skills: selected?.length ? selected : undefined }
 })
 
 const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(function* (
   input: PromptInput.FileAttachment,
+  stage: boolean,
 ) {
   // Stored blob bytes were normalized when first admitted, so a `media:` ref re-admits them unchanged.
   const ref = Schema.decodeUnknownOption(SessionStored.Ref)(input.uri)
@@ -145,7 +149,7 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
       ? resolved.base64
       : Buffer.from(content).toString("base64")
   const normalized = yield* normalizeImageAttachment(input, base64, mime)
-  return FileAttachment.create({
+  const attachment = FileAttachment.create({
     data: normalized.data,
     mime: normalized.mime,
     source: resolved.source,
@@ -153,6 +157,8 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
     description: input.description,
     mention: input.mention,
   })
+  if (stage) yield* SessionBlob.stage(attachment)
+  return attachment
 })
 
 const normalizeImageAttachment = Effect.fn("SessionPrompt.normalizeImageAttachment")(function* (

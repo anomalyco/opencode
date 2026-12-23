@@ -41,8 +41,8 @@ fn settings_table_matches_the_typescript_table() {
         std::process::Command::new("bun").arg("oracle/E.18a-settings.ts").current_dir(&parity).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let expected: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    // Rust's own rows, recorded in parity/deviations/Q01-quiet-chrome.md, have no TypeScript counterpart.
-    let rust_only: &[&[&str]] = &[&["session", "footer_cost"], &["session", "context_ring"]];
+    // Rust's own rows, recorded in parity/deviations/Q01-quiet-chrome.md and X06-quiet-transcript.md, have no TypeScript counterpart.
+    let rust_only: &[&[&str]] = &[&["session", "footer_cost"], &["terminal", "spinner"]];
     let actual: Vec<serde_json::Value> = settings::SETTINGS
         .iter()
         .filter(|setting| !rust_only.contains(&setting.path))
@@ -216,7 +216,7 @@ fn left_and_right_cycle_values_and_numbers_step_within_bounds() {
     app.type_text("color mode");
     app.press("right");
     assert_eq!(footer(&app, "Color mode"), "light");
-    assert_eq!(tui.theme.borrow().mode(), opencode_ui::theme::ThemeMode::Light);
+    assert_eq!(tui.theme.borrow().mode(), opencode_tui_ui::theme::ThemeMode::Light);
 }
 
 #[test]
@@ -684,8 +684,8 @@ fn changing_the_color_mode_restyles_the_open_settings_dialog() {
     settings::show(&tui, Some("theme.mode"));
     app.type_text("color mode");
     app.press("right");
-    assert_eq!(tui.theme.borrow().mode(), opencode_ui::theme::ThemeMode::Light);
-    let theme = tui.page().surface(opencode_ui::theme::Surface::Dialog);
+    assert_eq!(tui.theme.borrow().mode(), opencode_tui_ui::theme::ThemeMode::Light);
+    let theme = tui.page().surface(opencode_tui_ui::theme::Surface::Dialog);
     let screen = app.render();
     let y = (0..screen.height).find(|&y| screen.row(y).contains("color mode")).expect("the filter stays");
     let x = column(&screen.row(y), "color mode") as u32;

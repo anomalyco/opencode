@@ -175,9 +175,8 @@ fn usage_errors_and_bare_plugin_never_start_the_binary() {
     assert!(!Path::new(&fake.dir.path().join("args")).exists());
 }
 
-// Expected (native-upgrade): `upgrade` runs nothing and exits 1. Beside a bundled `opencode` it says to run that
-// `opencode upgrade`; with only an `opencode` on `PATH` or in `OPENCODE_TS_BIN`, this source build says to rebuild. In
-// none of them does any `opencode` run, and its flags keep their errors.
+// Expected (D01-upgrade): `upgrade` runs no `opencode`, beside it, on `PATH` or in `OPENCODE_TS_BIN`, and exits 1
+// here: it refuses `--method`, and this source build says to rebuild it. Its flags keep their errors.
 #[test]
 fn upgrade_runs_no_opencode() {
     let separate = Fake::new();
@@ -205,17 +204,13 @@ fn upgrade_runs_no_opencode() {
         assert_eq!(ran, [false, false], "an opencode ran for {args:?}");
         output
     };
-    let bundled = std::fs::canonicalize(install.path().join("opencode")).unwrap();
-    let beside = format!(
-        "This opencode-native is updated with the opencode installed beside it ({}): run `opencode upgrade`.\n",
-        bundled.display()
-    );
-    let source = "This opencode-native is a source build; rebuild it to update it.\n\
-                  `opencode upgrade` updates a separate TypeScript install, not this one.\n";
+    let method = "Error: opencode-native updates from its own releases and takes no --method; `opencode upgrade \
+                  --method` updates a separate TypeScript install\n";
+    let source = "Error: This opencode-native is a development build (local); rebuild it to update it\n";
     let rows: [(&Path, &[&str], bool, bool, &str); 4] = [
         // Bundled, with a separate install in both lookups too.
-        (&client, &["upgrade", "v1.2.3", "-m", "npm"], true, true, &beside),
-        (&client, &["update", "--method=brew"], true, true, &beside),
+        (&client, &["upgrade", "v1.2.3", "-m", "npm"], true, true, method),
+        (&client, &["update", "--method=brew"], true, true, method),
         // `PATH` alone and `OPENCODE_TS_BIN` alone, with nothing beside the binary.
         (Path::new(env!("CARGO_BIN_EXE_opencode-native")), &["upgrade"], false, true, source),
         (Path::new(env!("CARGO_BIN_EXE_opencode-native")), &["upgrade"], true, false, source),
@@ -237,12 +232,71 @@ fn upgrade_runs_no_opencode() {
     assert!(stderr.contains("apt") && !stderr.contains("opencode-native is"), "{stderr}");
 }
 
+#[test]
+fn unified_upgrade_delegates_to_sibling_only_without_version_marker() {
+    let decoy = Fake::new();
+    let install = Install::new();
+    let client = install.path().join("opencode");
+    std::fs::hard_link(env!("CARGO_BIN_EXE_opencode-native"), &client)
+        .or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_opencode-native"), &client).map(drop))
+        .unwrap();
+    write_script(
+        &install.path().join("opencode-server"),
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$DELEGATE_DIR/sibling\"\nexit 7\n",
+    );
+    let run = |args: &[&str]| {
+        for name in ["sibling", "args"] {
+            let _ = std::fs::remove_file(install.path().join(name));
+        }
+        Command::new(&client)
+            .args(args)
+            .env("HOME", install.path())
+            .env("XDG_DATA_HOME", decoy.dir.path())
+            .env("DELEGATE_DIR", install.path())
+            .env("OPENCODE_TS_BIN", decoy.dir.path().join("opencode"))
+            .env("PATH", decoy.dir.path())
+            .output()
+            .unwrap()
+    };
+    let output = run(&["upgrade", "v1.2.3", "--method", "npm"]);
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    assert_eq!(
+        std::fs::read_to_string(install.path().join("sibling")).unwrap().lines().collect::<Vec<_>>(),
+        ["upgrade", "v1.2.3", "--method", "npm"]
+    );
+    assert!(!install.path().join("args").exists());
+    let check = run(&["upgrade", "--check"]);
+    assert!(
+        check.status.success() && !install.path().join("sibling").exists() && !install.path().join("args").exists(),
+        "{check:?}"
+    );
+    assert!(String::from_utf8_lossy(&check.stdout).contains("source checkout"), "{check:?}");
+    let uninstall = run(&["uninstall", "--dry-run"]);
+    assert_eq!(uninstall.status.code(), Some(7), "{uninstall:?}");
+    assert_eq!(
+        std::fs::read_to_string(install.path().join("sibling")).unwrap().lines().collect::<Vec<_>>(),
+        ["uninstall", "--dry-run"]
+    );
+    assert!(!install.path().join("args").exists());
+    std::fs::write(install.path().join("opencode.version"), "1.0.0\n").unwrap();
+    let preview = run(&["upgrade", "v1.2.3", "--method", "npm"]);
+    assert_eq!(preview.status.code(), Some(1), "{preview:?}");
+    assert!(!install.path().join("sibling").exists() && !install.path().join("args").exists());
+    assert!(String::from_utf8_lossy(&preview.stderr).contains("takes no --method"), "{preview:?}");
+}
+
 /// A new directory in cargo's target directory, on the file system of the test binaries, so they hard-link there.
 struct Install(std::path::PathBuf);
 
 impl Install {
     fn new() -> Self {
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("upgrade-{}", std::process::id()));
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "upgrade-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Self(dir)

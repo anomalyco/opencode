@@ -998,7 +998,28 @@ describe("Shell worker-owned remote output files", () => {
         }
         const res = yield* Fiber.join(reading)
         expect(res.capture?.output).toContain(
-          `[output file ${info.file} stopped early: gpu is offline, command not sent]`,
+          `[output file ${info.file} stopped early: worker went offline before its output could be read]`,
+        )
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
+  it.effect("reports a refused worker reconnect after the command ran without saying it was not sent", () =>
+    Effect.gen(function* () {
+      const { machine, worker } = yield* connectWorker()
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const info = yield* shell.create({ command: "make", cwd: "/work", environment: machine.environment })
+        yield* worker.runs[0]!.print("unreachable\n")
+        yield* worker.runs[0]!.exit(0)
+        yield* shell.wait(info.id)
+        yield* worker.cut
+        machine.refuse({ type: "protocol-error" })
+
+        const res = yield* shell.result(info)
+        expect(res.capture?.output).toContain(
+          `[output file ${info.file} stopped early: worker went offline before its output could be read: worker sent a first message this server can't read; update opencode-worker on that machine]`,
         )
       }).pipe(Effect.provide(shellLayer()))
     }),
@@ -1083,13 +1104,13 @@ describe("Shell worker-owned remote output files", () => {
         const offlineWithOutput = yield* shell.result(withOutput, { wait: 0 })
         expect(offlineWithOutput.info.status).toBe("running")
         expect(offlineWithOutput.capture?.output).toContain(
-          `[output file ${withOutput.file} stopped early: gpu is offline, command not sent]`,
+          `[output file ${withOutput.file} stopped early: worker went offline before its output could be read]`,
         )
 
         const offlineSilent = yield* shell.result(silent, { wait: 0 })
         expect(offlineSilent.info.status).toBe("running")
         expect(offlineSilent.capture?.output).toContain(
-          `[output file ${silent.file} stopped early: gpu is offline, command not sent]`,
+          `[output file ${silent.file} stopped early: worker went offline before its output could be read]`,
         )
 
         yield* worker.restore
@@ -1216,6 +1237,48 @@ describe("Shell worker-owned remote output files", () => {
 
       yield* capture.removeFile()
       expect((yield* Environment.localFiles.stat(storagePath).pipe(Effect.flip))._tag).toBe("Environment.NotFound")
+    }),
+  )
+
+  it.live("waits for local capture writes to drain before accepting more output", () =>
+    Effect.gen(function* () {
+      if (process.platform === "win32") return
+      const tmp = yield* tmpdirScoped()
+      const fifo = path.join(tmp.path, "sh_fifo.out")
+      Bun.spawnSync(["mkfifo", fifo])
+      // Holds the read end open without reading until stdin is closed, then counts the bytes it receives.
+      const reader = Bun.spawn(["sh", "-c", 'exec 3<"$1"; cat >/dev/null; cat <&3 | wc -c', "sh", fifo], {
+        stdin: "pipe",
+        stdout: "pipe",
+      })
+      const capture = yield* ShellCapture.createLocalCapture(fifo)
+      // Runs before the capture closes, so a failed assertion cannot leave the close waiting on the paused reader.
+      yield* Effect.addFinalizer(() => Effect.sync(() => reader.kill()))
+      const chunk = new Uint8Array(1024 * 1024).fill(97)
+      const started = yield* Deferred.make<void>()
+      let pulled = 0
+      const pump = yield* Effect.forEach(
+        Array.from({ length: 4 }),
+        () =>
+          Effect.sync(() => pulled++).pipe(
+            Effect.andThen(Deferred.succeed(started, undefined)),
+            Effect.andThen(capture.write(chunk)),
+          ),
+        { discard: true },
+      ).pipe(Effect.forkChild)
+
+      // The reader is paused, so the first 1 MiB write cannot drain and must hold back the rest.
+      yield* Deferred.await(started)
+      yield* Effect.yieldNow
+      expect(pulled).toBe(1)
+      expect(pump.pollUnsafe()).toBeUndefined()
+
+      reader.stdin.end()
+      yield* Fiber.join(pump)
+      yield* capture.dispose()
+      const received = yield* Effect.promise(() => new Response(reader.stdout).text())
+      expect(Number(received.trim())).toBe(4 * chunk.length)
+      expect(pulled).toBe(4)
     }),
   )
 })

@@ -79,7 +79,7 @@ describe("prompt history", () => {
     expect(parsePromptHistory(JSON.stringify(value))).toEqual([value])
   })
 
-  test("keeps a video as its file and every other file as it was, and loads back what it saved", async () => {
+  test("keeps an image or a video as its file and every other file as it was, and loads back what it saved", async () => {
     await using tmp = await tmpdir()
     // A file where the kept videos' directory belongs fails every write, so a video keeps its bytes.
     await Bun.write(promptMediaDirectory(path.join(tmp.path, "blocked")), "")
@@ -101,7 +101,7 @@ describe("prompt history", () => {
         }).toEqual({
           files: files.map((file, index) => {
             if (isServerFile(file)) return { ...file, server: file.server ?? server }
-            if (!file.uri.startsWith("data:video/") || !(writable || file.path)) return file
+            if (!/^data:(video|image)\//.test(file.uri) || !(writable || file.path)) return file
             const local = file.path ?? path.join(promptMediaDirectory(state), path.basename(saved.files![index]!.path!))
             return { ...file, uri: pathToFileURL(local).href, path: local }
           }),
@@ -209,6 +209,7 @@ const file = FastCheck.tuple(
     { uri: "", path: "/tmp/my clip.mp4" },
     { uri: pathToFileURL("/tmp/clip.mov").href, path: "/tmp/clip.mov" },
     { uri: "data:image/png;base64,AAAA", path: "/tmp/shot.png", name: "shot.png" },
+    { uri: "data:image/png;base64,AAAA", name: "clipboard", mention: { start: 0, end: 9, text: "[Image 1]" } },
     { uri: "file:///srv/shot.png", mention: { start: 0, end: 9, text: "[Image 1]" } },
     ...["", SERVER, "https://other.example"].map((server) => ({ uri: "file:///srv/shot.png", server })),
     { uri: "file:///srv/a.ts", mention: { start: 0, end: 5, text: "@a.ts" } },
@@ -220,4 +221,4 @@ const promptFiles = FastCheck.array(file, { maxLength: 6 })
 const reference = (file: string) => ({ uri: pathToFileURL(file).href, path: file })
 const kept = (list: string[]) => entry("clips", list.map(reference))
 const isServerFile = (file: PromptFile) => /^file:/.test(file.uri) && !file.path && !file.mention?.text.startsWith("@")
-const isRestored = (file: PromptFile) => file.uri.startsWith("data:video/") && !file.path
+const isRestored = (file: PromptFile) => /^data:(video|image)\//.test(file.uri) && !file.path

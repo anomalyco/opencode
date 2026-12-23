@@ -44,7 +44,8 @@ export default migration
  */
 export function adoptLegacyBlobs(tx: Parameters<DatabaseMigration.Imperative["up"]>[0], directory: string) {
   return Effect.gen(function* () {
-    const names = yield* Effect.promise(() => readdir(directory).catch(() => [] as string[]))
+    // Some runtimes without a filesystem (celld) throw from readdir instead of rejecting.
+    const names = yield* Effect.tryPromise(() => readdir(directory)).pipe(Effect.orElseSucceed(() => [] as string[]))
     yield* Effect.forEach(names.filter(isID), (id) =>
       Effect.acquireUseRelease(
         Effect.promise(() => open(path.join(directory, id))),

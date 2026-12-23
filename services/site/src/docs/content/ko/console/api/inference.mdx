@@ -3,8 +3,7 @@ title: "추론 API"
 description: "인증 헤더 하나로 Console 추론에서 OpenAI, Anthropic, Gemini 호환 모델을 호출하세요."
 ---
 
-Console 추론은 `https://opencode.ai/inference`에서 OpenAI, Anthropic, Gemini 호환 API를 제공합니다. 모델의 API
-계열에 맞는 엔드포인트로 JSON `POST` 요청을 보내세요.
+Console 추론은 `https://opencode.ai/inference`에서 OpenAI, Anthropic, Gemini 호환 API를 제공합니다. 텍스트 모델은 모델의 API 계열에 맞는 엔드포인트로 JSON `POST` 요청을 보내거나 [AI SDK](/console/api/ai-sdk) 제공자를 사용하세요. 지속 연결에는 [Responses WebSocket](/console/api/responses-websocket)을, 미디어에는 [이미지 API](/console/api/images)와 [동영상 API](/console/api/videos)를 사용하세요.
 
 ```bash
 curl -X POST "https://opencode.ai/inference/openai/v1/chat/completions" \
@@ -28,18 +27,20 @@ Authorization: Bearer <token>
 
 ## 엔드포인트
 
-| API                     | 경로                                                      |
+| API                     | 엔드포인트                                                |
 | ----------------------- | --------------------------------------------------------- |
 | OpenAI Chat Completions | `/inference/openai/v1/chat/completions`                   |
 | OpenAI Responses        | `/inference/openai/v1/responses`                          |
+| Responses WebSocket     | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
 | Anthropic Messages      | `/inference/anthropic/v1/messages`                        |
 | Gemini                  | `/inference/google/v1beta/models/<model>:generateContent` |
 | System One (decisions)  | `/inference/systemone/v1/systemone`                       |
 | OpenAI Decisions        | `/inference/openai/v1/decisions`                          |
 | OpenAI Embeddings       | `/inference/openai/v1/embeddings`                         |
+| [이미지 API](/console/api/images) | 제공자별 네이티브 API                           |
+| [동영상 API](/console/api/videos) | 제공자별 네이티브 API                           |
 
-각 모델은 하나의 API 계열로 제공됩니다. [모델 엔드포인트](/console/models#endpoints) 표를 보거나 실시간 목록을
-가져오세요.
+각 텍스트 모델은 하나의 API 계열로 제공됩니다. 이미지와 동영상은 제공자의 네이티브 API를 사용합니다. [모델 엔드포인트](/console/models#endpoints) 표를 보거나 실시간 목록을 가져오세요.
 
 ```bash
 curl https://opencode.ai/inference/v1/models
@@ -74,6 +75,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/responses" \
     "input": "Say hi"
   }'
 ```
+
+턴에 걸쳐 연결 하나를 열어 두려면 [Responses WebSocket](/console/api/responses-websocket)을 사용하세요.
 
 ### Anthropic Messages
 
@@ -139,6 +142,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/embeddings" \
 
 [Go](/console/go#endpoints)는 포함된 결정 및 임베딩 모델을 `/inference/go` 아래 같은 경로로 제공합니다.
 
+Messages, Chat Completions, Responses, Embeddings, 이미지 생성 요청을 많이 보내 할인된 가격으로 처리하고 결과를 나중에 확인하려면 [Batch API](/console/api/batches)를 사용하세요.
+
 ## 비용
 
 모든 응답은 해당 API가 이미 반환하는 사용량과 함께 요청 비용을 알려 줍니다. OpenAI와 Anthropic은 `usage`에,
@@ -168,6 +173,6 @@ Gemini는 `usageMetadata`에 표시합니다. 스트림은 최종 사용량을 �
 | `opencode.allowance`      | Go 전용. 이 요청으로 [사용 한도](/console/go#usage-limits)에서 차감된 금액을 요금제의 월 한도 기준으로 달러로 표시합니다. |
 | `opencode.tokens`         | 청구된 토큰입니다. `input`은 캐시 읽기와 쓰기를 제외하고, `output`은 `reasoning`을 포함합니다.                             |
 
-이미지 생성은 응답과 스트림에서 완료된 각 이미지에 같은 필드를 보고하며, 지금까지의 비용을 함께 표시합니다. 비용은
+[이미지 API](/console/api/images)는 응답과, 스트림에서 완료된 각 이미지에 지금까지의 비용과 함께 같은 필드를 보고합니다. 비용은
 잔액이나 Go 사용량이 갱신되기 전에, 응답이 끝날 때 확정됩니다. 요청 도중 잔액이나 Go 한도가 소진되면 보고된 금액보다
 적게 청구될 수 있으며, 더 많이 청구되지는 않습니다.

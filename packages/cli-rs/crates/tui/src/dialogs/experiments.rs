@@ -1,7 +1,7 @@
 //! Opt-in feature settings.
 
 use opencode_local::flag::Source;
-use opencode_ui::select::select;
+use opencode_tui_ui::select::select;
 
 use super::settings::{self, set_path};
 
@@ -31,35 +31,16 @@ pub const EXPERIMENTS: &[Experiment] = &[
         flag: None,
     },
     Experiment {
+        id: "terminal-results",
+        title: "Terminal result badges",
+        description: "Report unread completions and errors to terminals that support OSC 7501",
+        flag: None,
+    },
+    Experiment {
         id: "rich_media",
         title: "Rich media",
         description: "Inline video, a fullscreen media viewer and picture-in-picture",
         flag: Some("rich_media"),
-    },
-    Experiment {
-        id: "model-picker",
-        title: "Model picker",
-        description: "Try the model picker changes in progress, such as search by model ID and provider/model",
-        flag: None,
-    },
-    Experiment {
-        id: "model-picker-collapse",
-        title: "Model picker: older versions",
-        description: "Collapse older model versions in the model picker; needs Model picker on too",
-        flag: None,
-    },
-    Experiment {
-        id: "automations",
-        title: "Automations",
-        description: "List the server's automations with /automations",
-        flag: None,
-    },
-    Experiment { id: "quiet-chrome", title: "Quiet chrome", description: "Show less around the prompt", flag: None },
-    Experiment {
-        id: "drawer-slide",
-        title: "Sliding drawers",
-        description: "Slide floating side panels in from their edge (with Quiet chrome)",
-        flag: None,
     },
 ];
 

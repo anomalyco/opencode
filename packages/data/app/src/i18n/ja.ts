@@ -138,7 +138,7 @@ export const dict = {
   "home.noRetentionTitle": "継続率データがありません",
   "home.noRetentionDescription": "翌週分のデータが揃うと、継続率が表示されます。",
   "home.comparisonsTitle": "モデル比較",
-  "home.comparisonsDescription": "ランキングで人気のモデルの組み合わせ。",
+  "home.comparisonsDescription": "すべてのOpenCode製品での利用状況に基づく比較。",
   "table.rank": "順位",
   "newModels.releasedBy": "{{author}}、{{date}}リリース",
   "newModels.released": "{{date}}リリース",
@@ -153,7 +153,7 @@ export const dict = {
   "retention.aria": "{{model}}、週次継続率{{rate}}、対象ユーザー週数{{users}}",
   "compare.detail.topTwo": "最近の使用量の上位2モデル",
   "compare.detail.leaderChallenger": "首位 対 挑戦者",
-  "compare.detail.adjacent": "ランキングで隣接するモデル",
+  "compare.detail.adjacent": "2位と3位の比較",
   "compare.detail.topAlternative": "トップモデルの代替候補",
   "lab.title": "{{lab}} AIモデル使用量とランキング | OpenCodeデータ",
   "lab.description":

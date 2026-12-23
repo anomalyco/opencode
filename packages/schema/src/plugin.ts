@@ -25,20 +25,35 @@ export const Features = Schema.Struct({
   server: Schema.Literal(true).pipe(optional),
   tui: Schema.Literal(true).pipe(optional),
   rpc: Schema.Literal(true).pipe(optional),
-  /** The package exports `./gui-experimental`, the GUI bundle the desktop app loads. */
+  /** The package exports `./gui-experimental`, the GUI entrypoint the desktop app inspects. */
   gui: Schema.Literal(true).pipe(optional),
 }).annotate({ identifier: "Plugin.Features" })
 export type Features = typeof Features.Type
 
-/** A plugin's prebuilt CommonJS `./gui-experimental` bundle. */
+/** One UTF-8 source or asset file inside a Psychoscript `./gui-experimental` plugin folder. */
+export interface GuiFile extends Schema.Schema.Type<typeof GuiFile> {}
+export const GuiFile = Schema.Struct({
+  /** Forward-slash path relative to the plugin directory (for example `plugin.toml` or `init.js`). */
+  path: Schema.String,
+  /** UTF-8 file contents. */
+  content: Schema.String,
+}).annotate({ identifier: "Plugin.GuiFile" })
+
+/** A plugin's Psychoscript `./gui-experimental` manifest descriptor. */
 export interface GuiBundle extends Schema.Schema.Type<typeof GuiBundle> {}
 export const GuiBundle = Schema.Struct({
-  /** The bundle's CommonJS code. */
-  code: Schema.String,
-  /** An opaque value that changes whenever the plugin, its options or its bundle change. */
+  /** Absolute path to the Psychoscript plugin directory containing `plugin.toml`. */
+  directory: Schema.String,
+  /** Absolute path to the Psychoscript `plugin.toml` manifest. */
+  manifest: Schema.String,
+  /** An opaque value that changes whenever the plugin, its options or its manifest change. */
   revision: Schema.String,
   /** The plugin's options from its `opencode.json` entry, as its server entry receives them. */
   options: Schema.Record(Schema.String, Schema.Json),
+  /** Optional inline plugin folder files, populated only when requested with `include=files`. */
+  files: Schema.Array(GuiFile).pipe(optional),
+  /** Error message when `include=files` could not include the folder (for example exceeding file or byte caps). */
+  filesError: Schema.String.pipe(optional),
 }).annotate({ identifier: "Plugin.GuiBundle" })
 
 export const State = Schema.Union([

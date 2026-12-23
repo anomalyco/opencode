@@ -432,7 +432,7 @@ describe("machine driver", () => {
     }),
   )
 
-  it.effect("ignores a refused kill of a process that already exited", () =>
+  it.effect("attaches again when a kill is refused for a process whose exit was lost", () =>
     Effect.gen(function* () {
       const { worker, environment } = yield* connected
       const handle = yield* environment.spawner.spawn(command)
@@ -441,6 +441,9 @@ describe("machine driver", () => {
       const killing = yield* Effect.forkChild(handle.kill(), { startImmediately: true })
       yield* Effect.yieldNow
       expect(count(worker.received, "kill")).toBe(1)
+      // The exit arrives on the same connection, without waiting for a reconnect.
+      expect(yield* handle.exitCode).toBe(ChildProcessSpawner.ExitCode(3))
+      expect(count(worker.received, "attach")).toBe(1)
       yield* worker.cut
       yield* worker.restore
       yield* Fiber.join(killing)

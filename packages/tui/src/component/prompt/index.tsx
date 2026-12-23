@@ -27,7 +27,7 @@ import { useEvent } from "../../context/event"
 import { editorSelectionKey, useEditorContext, type EditorSelection } from "../../context/editor"
 import { normalizePromptContent, openEditor } from "../../editor"
 import { useExit } from "../../context/exit"
-import { expandPromptInputPastedText, realignPromptInputMentions } from "../../prompt/mention"
+import { expandPromptInputPastedText, realignPromptInputMentions, typedSkillMentions } from "../../prompt/mention"
 import { parseSlashHead } from "../../prompt/parse"
 import { createStore, produce, unwrap } from "solid-js/store"
 import {
@@ -55,7 +55,8 @@ import { expandPastedTextPlaceholders, expandTrackedPastedText } from "../../pro
 import { usePromptStash } from "../../prompt/stash"
 import { DialogStash } from "../dialog-stash"
 import { type AutocompleteOption, type AutocompleteRef, Autocomplete } from "./autocomplete"
-import { useRenderer, useTerminalDimensions } from "@opentui/solid"
+import { useRenderer } from "@opentui/solid"
+import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { Locale } from "../../util/locale"
 import { errorMessage } from "../../util/error"
 import { createColors, createFrames } from "../../ui/spinner"
@@ -907,6 +908,25 @@ export function Prompt(props: PromptProps) {
     })
     localizeVideos(prompt)
     keepPromptMedia(prompt, paths.state)
+    readKeptImages(prompt)
+  }
+
+  // A kept image goes back to its bytes, as pasted, so its preview and deduplication see it again. Its path names its
+  // content, so the bytes go to the files of that path in whatever prompt the composer holds once they are read.
+  function readKeptImages(prompt: PromptInfo) {
+    const images = (prompt.files ?? []).filter(
+      (file) => file.uri.startsWith("file:") && file.path && Bun.file(file.path).type.startsWith("image/"),
+    )
+    if (images.length === 0) return
+    void readKeptAttachments(images, true, undefined).then((read) => {
+      const bytes = new Map(read.files.map((file) => [file.path, file.uri]))
+      setStore("prompt", "files", (files) =>
+        files?.map((file) => {
+          const uri = file.uri.startsWith("file:") ? bytes.get(file.path) : undefined
+          return uri ? { ...file, uri } : file
+        }),
+      )
+    })
   }
 
   // A local server's unmentioned `file://` video, such as one an undo restored, gets its path at once, so history and the
@@ -1029,10 +1049,13 @@ export function Prompt(props: PromptProps) {
         enabled: !!store.prompt.text,
         run: () => {
           if (!store.prompt.text) return
-          stash.push({ prompt: { ...store.prompt, mode: store.mode } })
-          resetComposer()
-          setStore("mode", "normal")
-          dialog.clear()
+          return enqueuePaste(async (changed) => {
+            await stash.push({ prompt: { ...store.prompt, mode: store.mode } })
+            if (changed()) return
+            resetComposer()
+            setStore("mode", "normal")
+            dialog.clear()
+          })
         },
       },
       {
@@ -1040,11 +1063,13 @@ export function Prompt(props: PromptProps) {
         name: "prompt.stash.pop",
         category: "Prompt",
         enabled: stash.list().length > 0,
-        run: () => {
-          const entry = stash.pop()
-          if (entry) restoreStash(entry.prompt)
-          dialog.clear()
-        },
+        run: () =>
+          enqueuePaste(async (changed) => {
+            const entry = await stash.pop()
+            if (entry && changed()) return stash.push(entry)
+            if (entry) restoreStash(entry.prompt)
+            dialog.clear()
+          }),
       },
       {
         title: "Stash list",
@@ -1107,6 +1132,9 @@ export function Prompt(props: PromptProps) {
           bind: "!",
           title: "Shell mode",
           group: "Prompt",
+          // The layer's enabled state can lag behind a burst of typed keys, so check the live input at dispatch:
+          // only a `!` typed into an empty prompt enters shell mode.
+          enabled: () => input?.plainText === "" && input.visualCursor.offset === 0,
           run: () => {
             setStore("placeholder", randomIndex(shell().length))
             setStore("mode", "shell")
@@ -1311,7 +1339,11 @@ export function Prompt(props: PromptProps) {
       return false
     }
     const usesModel = !props.sessionID || store.mode !== "shell"
-    if (usesModel && !local.model.available(selection)) {
+    // A provider that uses an identity has no models while signed out; the server's answer asks for the sign-in.
+    const identity = (data.location.provider.list(currentLocation.ref) ?? []).find(
+      (provider) => provider.id === selection.providerID,
+    )?.experimental?.identity
+    if (usesModel && !identity && !local.model.available(selection)) {
       toast.show({
         title: "Model unavailable",
         message: `${selection.providerID}/${selection.modelID} is not available in this session's location`,
@@ -1327,7 +1359,20 @@ export function Prompt(props: PromptProps) {
     // (which may have absorbed mid-flight typing). Failure paths restore the
     // snapshot unless the user has started typing something new.
     const currentMode = store.mode
-    const entry = { ...store.prompt, mode: currentMode }
+    // A skill typed as `@skill-id` instead of picked from the popup still attaches, as the skills docs describe.
+    const typedSkills =
+      currentMode === "shell"
+        ? []
+        : typedSkillMentions(
+            store.prompt,
+            (data.location.skill.list(currentLocation.ref) ?? []).map((skill) => skill.id),
+            renderer.widthMethod,
+          ).map((skill) => ({ id: Skill.ID.make(skill.id), mention: skill.mention }))
+    const entry = {
+      ...store.prompt,
+      skills: typedSkills.length ? [...(store.prompt.skills ?? []), ...typedSkills] : store.prompt.skills,
+      mode: currentMode,
+    }
     if (trimmed) {
       resetComposer()
       props.onSubmit?.()

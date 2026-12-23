@@ -6,7 +6,8 @@ import {
   type Renderable,
   type ScrollBoxRenderable,
 } from "@opentui/core"
-import { useRenderer, useTerminalDimensions } from "@opentui/solid"
+import { useRenderer } from "@opentui/solid"
+import { useTerminalDimensions } from "../util/terminal-dimensions"
 import { batch, createEffect, createMemo, createResource, createSignal, on, onCleanup, Show } from "solid-js"
 import { useConfig } from "../config"
 import { useData } from "../context/data"
@@ -25,6 +26,7 @@ import { PaneResizeHandle } from "../ui/pane-resize-handle"
 import { useToast } from "../ui/toast"
 import { TerminalPane } from "./terminal-pane"
 import { PanelHost } from "./panel-host"
+import { useMedia } from "../context/media"
 
 export function SessionFrame(props: { sessionID: string; verticalTabsWidth: number }) {
   const sessions = useSessionTerminals()
@@ -37,6 +39,7 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
   const dimensions = useTerminalDimensions()
   const panels = usePanel()
   const dialog = useDialog()
+  const media = useMedia()
   const availableWidth = () => Math.max(0, dimensions().width - props.verticalTabsWidth)
   const defaultPaneWidth = () => Math.max(1, Math.floor(panels.width() / 2))
   const [layout, updateLayout] = useStorage().store<{ paneWidth?: number; terminalWidth?: number }>("layout", {
@@ -163,7 +166,8 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
   })
   Keymap.createLayer(() => ({
     mode: "global",
-    enabled: () => (rightPane() === "terminal" || activePanel() !== undefined) && dialog.stack.length === 0,
+    enabled: () =>
+      (rightPane() === "terminal" || activePanel() !== undefined) && dialog.stack.length === 0 && !media.viewer(),
     commands: [
       {
         id: "pane.focus.left",
@@ -188,6 +192,7 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
         title: rightPane() === "sidebar" ? "Hide sidebar" : "Show sidebar",
         group: "Session",
         palette: true,
+        bind: false,
         run: () => {
           toggleSidebar()
           dialog.clear()
@@ -200,6 +205,7 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
               title: rightPane() === "terminal" ? "Hide terminal pane" : "Show terminal pane",
               group: "Session",
               palette: true as const,
+              bind: false as const,
               run: () => {
                 dialog.clear()
                 if (rightPane() === "terminal") {
@@ -222,6 +228,7 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
               title: "Select terminal",
               group: "Session",
               palette: true as const,
+              bind: false as const,
               run: () => {
                 dialog.clear()
                 if (fullscreen()) panels.close()
@@ -235,6 +242,7 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
               title: "Close terminal pane",
               group: "Session",
               palette: true as const,
+              bind: false as const,
               enabled: rightPane() === "terminal",
               run: () => {
                 dialog.clear()
@@ -247,6 +255,7 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
               title: "New terminal",
               group: "Session",
               palette: true as const,
+              bind: false as const,
               slash: { name: "terminal" },
               run: async () => {
                 dialog.clear()
@@ -255,6 +264,16 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
             },
           ]
         : []),
+    ],
+  }))
+
+  // The keys stay off while the media viewer covers the panes they would change.
+  Keymap.createLayer(() => ({
+    mode: "global",
+    enabled: () => !media.viewer(),
+    bindings: [
+      "session.sidebar.toggle",
+      ...(sessions.available() ? ["terminal.toggle", "terminal.select", "terminal.close", "session.terminal"] : []),
     ],
   }))
 
