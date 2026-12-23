@@ -519,6 +519,12 @@ test("spells GitLab Duo variants for gitlab-ai-provider routes", () => {
     { id: "low", settings: { reasoningEffort: "low" } },
   ])
 
+  expect(resolve(gitlab("duo-chat-gemini-4-neon"), [{ type: "effort" }])).toEqual([
+    { id: "low", settings: { reasoningEffort: "low" } },
+    { id: "medium", settings: { reasoningEffort: "medium" } },
+    { id: "high", settings: { reasoningEffort: "high" } },
+  ])
+
   expect(resolve(gitlab("duo-chat-gpt-5-4"), [])).toEqual([])
   expect(resolve(gitlab("duo-workflow-opus-5-5"), [{ type: "effort" }])).toEqual([])
 })

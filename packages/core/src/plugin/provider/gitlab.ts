@@ -6,11 +6,13 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Form } from "@opencode/schema/form"
 import type { DiscoveredWorkflowModel } from "gitlab-ai-provider"
 import { Credential } from "../../credential.js"
+import { Flag } from "../../flag.js"
 import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
 import { Model } from "../../model.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
 import { Provider } from "../../provider.js"
+import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
 import { credentialSettings, metadataSettings } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
@@ -43,6 +45,8 @@ const decodeError = Schema.decodeUnknownOption(
   ),
 )
 const discoveryTimeout = "10 seconds"
+type ChatModel = { readonly id: string; readonly name: string; readonly limit?: Model.Info["limit"] }
+
 export const GitLabPlugin = define({
   id: "opencode.provider.gitlab",
   effect: Effect.fn(function* (ctx) {
@@ -51,31 +55,86 @@ export const GitLabPlugin = define({
     const loading = Semaphore.makeUnsafe(1)
     const loaded: {
       models?: DiscoveredWorkflowModel[]
+      // Set while models.yml is the source of the duo-chat models; unset, models.dev lists them.
+      chatModels?: readonly ChatModel[]
       connection?: Effect.Success<ReturnType<typeof ctx.integration.connection.active>>
     } = {}
 
+    // models.yml describes the gitlab.com AI Gateway. A self-managed or Dedicated gateway may serve
+    // other models, so those instances get no duo-chat models, only workflow and configured ones.
+    const discoverChat = Effect.fn("GitLabPlugin.discoverChat")(function* (instanceUrl: string, refs?: string[]) {
+      if (!(yield* Flag.enabled("gitlab_models_yml"))) return undefined
+      if (URL.parse(instanceUrl)?.host !== gitlabComHost) return []
+      const models = yield* Effect.tryPromise({
+        try: async () => {
+          const { discoverProxyModels } = await import("gitlab-ai-provider")
+          // The workflow refs are the models the user may select. Without them the SDK returns every model.
+          return discoverProxyModels({ availableRefs: refs })
+        },
+        catch: (cause) => cause,
+      }).pipe(
+        Effect.timeout(discoveryTimeout),
+        Effect.catch((cause) =>
+          Effect.logWarning("failed to discover GitLab models from models.yml", { cause }).pipe(Effect.as([])),
+        ),
+      )
+      if (models.length > 0)
+        return models.map(
+          (model): ChatModel => ({
+            id: model.id,
+            name: model.name,
+            limit: { context: model.context, output: model.output },
+          }),
+        )
+      // The SDK returns nothing when models.yml can't be fetched and isn't cached. Its built-in IDs
+      // keep the provider usable until the next load.
+      const { MODEL_MAPPINGS } = yield* Effect.promise(() => import("gitlab-ai-provider"))
+      return Object.entries(MODEL_MAPPINGS)
+        .filter(([id]) => id.startsWith("duo-chat-"))
+        .map(([id, mapping]): ChatModel => ({ id, name: mapping.model }))
+    })
+
+    // Drops results for a connection the user switched away from while discovery ran.
+    const commit = Effect.fn("GitLabPlugin.commit")(function* (
+      connection: typeof loaded.connection,
+      next: typeof loaded,
+    ) {
+      if (
+        IntegrationConnection.key(connection) !==
+        IntegrationConnection.key(yield* ctx.integration.connection.active(integrationID))
+      )
+        return false
+      const changed =
+        !Equal.equals(next.models, loaded.models) ||
+        !Equal.equals(next.chatModels, loaded.chatModels) ||
+        !Equal.equals(next.connection, loaded.connection)
+      loaded.models = next.models
+      loaded.chatModels = next.chatModels
+      loaded.connection = next.connection
+      return changed
+    })
+
     const load = Effect.fn("GitLabPlugin.load")(function* () {
       const connection = yield* ctx.integration.connection.active(integrationID)
-      // Like v1, only stored logins drive discovery; ambient GITLAB_TOKEN users are not probed.
+      // Like v1, only stored logins drive workflow discovery; ambient GITLAB_TOKEN users are not probed.
       const stored = connection?.type === "credential" ? connection : undefined
       const credential = stored
         ? yield* ctx.integration.connection.resolve(stored).pipe(Effect.orElseSucceed(() => undefined))
         : undefined
-      if (!stored || !credential || credential.type === "external") {
-        const changed = loaded.models !== undefined || loaded.connection !== undefined
-        loaded.models = undefined
-        loaded.connection = undefined
-        return changed
-      }
+      // models.yml is public, so a GITLAB_TOKEN user still gets every chat model, just not filtered.
+      if (!stored || !credential || credential.type === "external")
+        return yield* commit(connection, {
+          chatModels: connection
+            ? yield* discoverChat(providerInstanceUrl(yield* providers.get(providerID)))
+            : undefined,
+        })
 
       const provider = yield* providers.get(providerID)
       // An OAuth login pins the instance it was issued against; prefer it over ambient defaults.
       const instanceUrl =
         credential.type === "oauth" && typeof credential.metadata?.instanceUrl === "string"
           ? credential.metadata.instanceUrl
-          : typeof provider?.settings?.instanceUrl === "string"
-            ? provider.settings.instanceUrl
-            : resolveDefaultInstanceUrl()
+          : providerInstanceUrl(provider)
       const headers: Record<string, string> =
         credential.type === "oauth"
           ? { Authorization: `Bearer ${credential.access}` }
@@ -106,15 +165,14 @@ export const GitLabPlugin = define({
           Effect.logWarning("failed to discover GitLab workflow models", { cause }).pipe(Effect.as(undefined)),
         ),
       )
-      if (
-        IntegrationConnection.key(connection) !==
-        IntegrationConnection.key(yield* ctx.integration.connection.active(integrationID))
-      )
-        return false
-      const changed = !Equal.equals(remote?.models, loaded.models) || !Equal.equals(connection, loaded.connection)
-      loaded.models = remote?.models
-      loaded.connection = connection
-      return changed
+      return yield* commit(connection, {
+        models: remote?.models,
+        chatModels: yield* discoverChat(
+          instanceUrl,
+          remote?.models.map((model) => model.ref),
+        ),
+        connection,
+      })
     })
 
     yield* ctx.integration.transform((editor) => {
@@ -239,14 +297,28 @@ export const GitLabPlugin = define({
           provider.settings = { ...provider.settings, ...login.settings }
         })
       const item = editor.get(providerID)
-      if (!item || !loaded.models?.length) return
+      const chat = loaded.chatModels
+      if (!item || (!chat && !loaded.models?.length)) return
+      // models.yml replaces every models.dev entry. Configured models still apply, after this transform.
+      const base = chat ? [] : [...item.models.values()]
       editor.add({
         info: item.provider,
-        sourceConnection: loaded.connection,
+        sourceConnection: loaded.connection ?? item.sourceConnection,
         models: [
-          ...item.models.values(),
-          ...loaded.models
-            .filter((model) => !item.models.has(model.id))
+          ...base,
+          ...(chat ?? []).map((model) => {
+            const info: Model.Info = {
+              ...Model.Info.default(providerID, Model.ID.make(model.id)),
+              name: model.name,
+              package: Provider.aisdk("gitlab-ai-provider"),
+              capabilities: { tools: true, input: ["text", "image", "pdf"], output: ["text"], temperature: false },
+              ...(model.limit ? { limit: model.limit } : {}),
+            }
+            // models.yml has no reasoning metadata, so the effort levels come from the model family.
+            return { ...info, variants: Variant.resolve(info) }
+          }),
+          ...(loaded.models ?? [])
+            .filter((model) => chat || !item.models.has(model.id))
             .map((model) => ({
               ...Model.Info.default(providerID, Model.ID.make(model.id)),
               name: `Agent Platform (${model.name})`,
@@ -304,6 +376,8 @@ export const GitLabPlugin = define({
           const language = evt.sdk.workflowChat(gitlab.isWorkflowModel(id) ? id : "duo-workflow", {
             featureFlags,
             workflowDefinition,
+            // The server's own cwd isn't the session's repository, and the provider detects the GitLab project from it.
+            workingDirectory: ctx.location.directory,
           })
           if (workflowRef) language.selectedModelRef = workflowRef
           evt.language = language
@@ -321,6 +395,12 @@ export const GitLabPlugin = define({
 
 function resolveDefaultInstanceUrl() {
   return process.env.GITLAB_INSTANCE_URL ?? "https://gitlab.com"
+}
+
+function providerInstanceUrl(provider: Provider.Info | undefined) {
+  return typeof provider?.settings?.instanceUrl === "string"
+    ? provider.settings.instanceUrl
+    : resolveDefaultInstanceUrl()
 }
 
 function credentialInstanceUrl(metadata: Readonly<Record<string, unknown>> | undefined) {

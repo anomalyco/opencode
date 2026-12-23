@@ -591,7 +591,8 @@ const gitlab: Protocol = (model, support) => {
   const id = modelID(model).toLowerCase()
   if (id.startsWith("duo-workflow")) return []
   if (claudeInfo(model).family) return gitlabAnthropic(model, support)
-  if (id.includes("gpt") || id.includes("codex")) return openaiChat(model, support)
+  // Gemini reads the same `reasoningEffort` and maps it to a thinking level.
+  if (id.includes("gpt") || id.includes("codex") || id.includes("gemini")) return openaiChat(model, support)
   return []
 }
 

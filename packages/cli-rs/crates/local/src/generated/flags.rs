@@ -21,6 +21,7 @@ pub const FLAGS: &[&str] = &[
     "sqlite_fts",
     "portkey",
     "bifrost",
+    "gitlab_models_yml",
     "browser_stream_tunnel",
     "rich_media",
     "mcp_apps",

@@ -21738,6 +21738,9 @@
               "bifrost": {
                 "type": "boolean"
               },
+              "gitlab_models_yml": {
+                "type": "boolean"
+              },
               "browser_stream_tunnel": {
                 "type": "boolean"
               },
