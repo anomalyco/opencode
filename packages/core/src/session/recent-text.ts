@@ -28,7 +28,12 @@ export const messageToText = (message: SessionMessage.Info | SessionStored.User)
       const files =
         message.files?.map((file) => {
           const name = file.name ?? (file.source.type === "uri" ? file.source.uri : "inline attachment")
-          return `[Attached ${file.mime}: ${name}]`
+          const label = `[Attached ${file.mime}: ${name}]`
+          // These two are inlined as text in the request, and stay inline in storage for that reason, so the
+          // kept text carries them too. Media stays a label: its bytes live in a blob this read never opens.
+          if ((file.mime !== "text/plain" && file.mime !== "application/x-directory") || !("data" in file)) return label
+          const content = Buffer.from(file.data, "base64").toString("utf8")
+          return content === "" ? label : `${label}\n${content}`
         }) ?? []
       return [...skills, `[User]: ${message.text}`, ...files].join("\n")
     }
