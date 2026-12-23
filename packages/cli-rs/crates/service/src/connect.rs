@@ -78,7 +78,7 @@ impl Env {
         }
     }
 
-    fn ts(&self) -> TsCommand {
+    fn ts(&self) -> Result<TsCommand, crate::ts_command::Error> {
         self.ts_with(|name| std::env::var_os(name), cfg!(windows), opencode_util::bundle::server())
     }
 
@@ -89,11 +89,12 @@ impl Env {
         var: impl Fn(&str) -> Option<std::ffi::OsString>,
         windows: bool,
         bundled: Option<PathBuf>,
-    ) -> TsCommand {
+    ) -> Result<TsCommand, crate::ts_command::Error> {
         TsCommand::resolve(
             |name| if name == TsCommand::VAR { self.ts_bin.clone().map(Into::into) } else { var(name) },
             windows,
             bundled,
+            opencode_util::bundle::executable(),
         )
     }
 }
@@ -192,7 +193,7 @@ pub async fn resolve(
         transport.as_ref(),
         paths,
         env.channel.as_deref(),
-        &discover::Owner::new(env.ts()),
+        &discover::Owner::optional(env.ts().ok()),
     )
     .await
     {
@@ -236,8 +237,13 @@ pub async fn resolve(
 
 /// Rediscovers the registered service after disconnecting, starting one quietly if necessary.
 pub async fn reconnect(transport: Arc<dyn Transport>, paths: &Paths, env: &Env) -> Result<discover::Found, Error> {
-    match discover::discover_with(transport.as_ref(), paths, env.channel.as_deref(), &discover::Owner::new(env.ts()))
-        .await
+    match discover::discover_with(
+        transport.as_ref(),
+        paths,
+        env.channel.as_deref(),
+        &discover::Owner::optional(env.ts().ok()),
+    )
+    .await
     {
         Ok(found) => Ok(found),
         Err(missing) => {
@@ -276,7 +282,7 @@ async fn ensure_missing(
 // version is the user's own install, and a newer one may have moved the database past what this binary knows, so both
 // are used as they are, as is any service when either version is unknown.
 async fn newer_binary(env: &Env, found: &discover::Found) -> Option<String> {
-    let ts = env.ts();
+    let ts = env.ts().ok()?;
     let running = found.service.version.as_deref()?;
     if discover::runs(&ts, found.service.registration.pid) {
         return None;
@@ -299,7 +305,8 @@ async fn run_ensure(
     version: Option<String>,
     on_start: Option<fn(&ensure::Reason)>,
 ) -> Result<discover::Found, Error> {
-    let mut ensure_options = ensure::Options::new(file, paths.state.clone(), &env.ts());
+    let ts = env.ts().map_err(|error| Error::new(error.to_string()))?;
+    let mut ensure_options = ensure::Options::new(file, paths.state.clone(), &ts);
     ensure_options.env = service_config::process_env(config.env.as_ref()).unwrap_or_default().into_iter().collect();
     ensure_options.version = version;
     let ensured = ensure::ensure(transport, &ensure_options, &mut |reason| {
@@ -314,7 +321,7 @@ async fn run_ensure(
 
 // A release knows the server it ships with, and warns of an older one. Any other build has the server's own version.
 fn mismatch(env: &Env, endpoint: &Endpoint, version: &str, options: &Options) -> Option<String> {
-    if let Some(shipped) = discover::shipped_version(&env.ts()) {
+    if let Some(shipped) = env.ts().ok().as_ref().and_then(discover::shipped_version) {
         return discover::older(version, &shipped).then(|| {
             format!(
                 "Warning: Server at {} has version {version}; this client comes with {shipped}. Continuing anyway.",
@@ -357,9 +364,9 @@ fn connect_error(endpoint: &Endpoint, error: &ApiError) -> Error {
 async fn start_standalone(env: &Env) -> Result<Connection, Error> {
     let directory = std::env::current_dir()
         .map_err(|error| Error::new(format!("Failed to read the working directory: {error}")))?;
-    let server = standalone::start(&env.ts().standalone(), &directory, env.print_logs)
-        .await
-        .map_err(|error| Error::new(error.0))?;
+    let ts = env.ts().map_err(|error| Error::new(error.to_string()))?;
+    let server =
+        standalone::start(&ts.standalone(), &directory, env.print_logs).await.map_err(|error| Error::new(error.0))?;
     Ok(Connection {
         endpoint: server.endpoint.clone(),
         // The child is the TS binary this client runs; its version is not asked for.
@@ -541,16 +548,16 @@ mod tests {
             "PATHEXT" => Some(".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC;.CPL".into()),
             _ => None,
         };
-        let ts = |env: &Env| env.ts_with(var, true, None).program;
+        let ts = |env: &Env| env.ts_with(var, true, None).unwrap().program;
         assert_eq!(ts(&Env::default()), exe.as_os_str());
         std::fs::remove_file(&exe).unwrap();
         assert_eq!(ts(&Env::default()), prefix.join("opencode.cmd").as_os_str());
         assert_eq!(ts(&missing_ts()), "/nonexistent/opencode-ts");
-        assert_eq!(Env::default().ts_with(var, false, None).program, "opencode");
+        assert_eq!(Env::default().ts_with(var, false, None).unwrap_err(), crate::ts_command::Error::NotFound);
         // Expected (the bundled layout): the binary beside the client wins over the shim on `PATH`, not over the variable.
         let bundled = || Some(PathBuf::from("C:\\oc\\opencode.exe"));
-        assert_eq!(Env::default().ts_with(var, true, bundled()).program, "C:\\oc\\opencode.exe");
-        assert_eq!(missing_ts().ts_with(var, true, bundled()).program, "/nonexistent/opencode-ts");
+        assert_eq!(Env::default().ts_with(var, true, bundled()).unwrap().program, "C:\\oc\\opencode.exe");
+        assert_eq!(missing_ts().ts_with(var, true, bundled()).unwrap().program, "/nonexistent/opencode-ts");
     }
 
     const OTHER: &str = "http://127.0.0.1:4097/api/info";

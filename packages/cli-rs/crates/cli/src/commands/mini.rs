@@ -6,6 +6,7 @@ use opencode_local::cli_config::CliConfig;
 use opencode_local::paths::{self, Paths};
 use opencode_mini::stdin::{self, INTERACTIVE_INPUT_ERROR};
 use opencode_mini::{Input, InputError, signals::Trace};
+use opencode_service::delegate;
 use opencode_store::target::{self, TargetInput};
 use opencode_util::{bail, error};
 
@@ -15,6 +16,10 @@ use crate::args::MiniArgs;
 use crate::output::Exit;
 
 pub fn run(context: &Context, args: &MiniArgs) -> error::Result<()> {
+    if crate::env::use_ts_tui() {
+        crate::telemetry::flush();
+        return Err(delegate::forward().into());
+    }
     let start = Instant::now();
     if !std::io::stdout().is_terminal() {
         return fail("opencode mini requires a TTY stdout");
