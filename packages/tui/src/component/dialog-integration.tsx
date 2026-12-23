@@ -2,8 +2,10 @@ import { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "../util/terminal-dimensions"
 import {
   isIntegrationNotFoundError,
+  type ConnectionCredentialInfo,
   type ConnectionInfo,
   type IntegrationCommandConnectOutput,
+  type IntegrationExternalMethod,
   type IntegrationInfo,
   type IntegrationOauthConnectOutput,
   type IntegrationOAuthMethod,
@@ -13,6 +15,7 @@ import {
   type FormValue,
   type LocationRef,
 } from "@opencode/client"
+import { loginCommand } from "@opencode/core/plugin/provider/claude-agent/claude/login"
 import { openUrl } from "@opencode/util/open"
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -33,6 +36,7 @@ import {
   DialogLayout,
   useDialog,
 } from "../ui/dialog"
+import { DialogAlert } from "../ui/dialog-alert"
 import { DialogPrompt } from "../ui/dialog-prompt"
 import { DialogSelect } from "../ui/dialog-select"
 import { Link } from "../ui/link"
@@ -49,20 +53,21 @@ import {
   type FormAnswerField,
 } from "../util/form"
 
+const CLAUDE = "claude-agent"
 const INTEGRATION_PRIORITY: Record<string, number> = {
   opencode: 0,
   "opencode-go": 1,
   "google-ai-plan": 2,
   openai: 3,
   anthropic: 4,
-  "claude-agent": 5,
+  [CLAUDE]: 5,
   "github-copilot": 6,
   google: 7,
 }
 
 // Claude Agent is its own integration and provider. Anthropic's row offers its sign-in and lists its account, since
 // that is where people look for a Claude subscription.
-const LISTED_UNDER: Record<string, string> = { "claude-agent": "anthropic" }
+const LISTED_UNDER: Record<string, string> = { [CLAUDE]: "anthropic" }
 
 type ConnectMethod = Exclude<IntegrationInfo["methods"][number], { type: "env" }>
 type ConnectChoice = { integration: IntegrationInfo; method: ConnectMethod }
@@ -284,6 +289,10 @@ function manageConnections(
                 bg: confirming ? theme.background.action.destructive.focused : undefined,
                 fg: confirming ? theme.text.action.destructive.focused : undefined,
                 onSelect: () => {
+                  if (connection.status && member.id === CLAUDE) {
+                    const method = member.methods.find((method) => method.type === "external")
+                    if (method) return void beginExternal(member, method, location, dialog, onConnected, connection)
+                  }
                   if (connection.status?.url) return void openUrl(connection.status.url).catch(toast.error)
                   if (connection.status)
                     return selectMethod(
@@ -300,6 +309,15 @@ function manageConnections(
             }),
         ]}
         actions={[
+          {
+            command: "dialog.integration.retry",
+            title: "sign in",
+            bind: "right",
+            hidden: !credentials().some(
+              ({ member, connection }) => member.id === CLAUDE && connection.id === selected() && connection.status,
+            ),
+            onTrigger: (option) => option.onSelect?.(dialog),
+          },
           {
             command: "dialog.integration.rename",
             title: "rename",
@@ -405,10 +423,11 @@ function openMethod(
 
 async function beginExternal(
   integration: IntegrationInfo,
-  method: Extract<ConnectMethod, { type: "external" }>,
+  method: IntegrationExternalMethod,
   location: LocationRef,
   dialog: ReturnType<typeof useDialog>,
   onConnected?: OnIntegrationConnected,
+  account?: ConnectionCredentialInfo,
 ) {
   const answer = method.form ? await formAnswer(dialog, method.label, method.form) : undefined
   if (answer === null) return
@@ -419,37 +438,175 @@ async function beginExternal(
       location={location}
       answer={answer}
       onConnected={onConnected}
+      account={account}
     />
   ))
 }
 
 function ExternalStarting(props: {
   integration: IntegrationInfo
-  method: Extract<ConnectMethod, { type: "external" }>
+  method: IntegrationExternalMethod
   location: LocationRef
   answer?: FormAnswer
   onConnected?: OnIntegrationConnected
+  account?: ConnectionCredentialInfo
 }) {
   const data = useData()
   const dialog = useDialog()
   const client = useClient()
   const toast = useToast()
+  let credentialID = props.account?.id
+  let pending: Set<string> | undefined
+  const confirm = (updated?: IntegrationInfo) => {
+    // The POST returns no ID. Don't let a later account change resolve an ambiguous first read.
+    const before = pending
+    if (before && credentialID === undefined && updated) {
+      const added = credentialConnections(updated).filter((item) => item.method === "external" && !before.has(item.id))
+      if (added.length !== 1) return
+      credentialID = added[0].id
+    }
+    const active = updated?.connections[0]
+    if (active?.type !== "credential" || active.method !== "external" || active.id !== credentialID) {
+      if (updated && !credentialConnections(updated).some((item) => item.id === credentialID)) return
+      throw new Error("Could not confirm the Claude Code login.")
+    }
+    if (active.status) {
+      pending = undefined
+      throw new Error(active.status.message)
+    }
+    return active
+  }
+  const connect = async (signal?: AbortSignal) => {
+    if (!pending) {
+      let before: Set<string> | undefined
+      if (signal && !credentialID) {
+        const current = data.location.integration.list(props.location)?.find((item) => item.id === CLAUDE)
+        if (!current) throw new Error("Could not confirm the Claude Code login.")
+        before = new Set(credentialConnections(current).map((item) => item.id))
+      }
+      const answer = credentialID ? { ...props.answer, credentialID } : props.answer
+      await client.api.integration.connect.external(
+        {
+          integrationID: props.integration.id,
+          location: locationQuery(props.location),
+          methodID: props.method.id,
+          ...(answer ? { answer } : {}),
+        },
+        { signal },
+      )
+      pending = before
+    }
+    if (signal?.aborted) return
+    await connected(
+      props.integration,
+      props.location,
+      data,
+      dialog,
+      toast,
+      props.onConnected,
+      signal && { signal, confirm },
+    )
+  }
+  if (props.integration.id === CLAUDE)
+    return (
+      <ClaudeSetup
+        method={props.method}
+        metadata={props.integration.metadata}
+        problem={props.account?.status}
+        connect={connect}
+      />
+    )
 
   onMount(() => {
-    void client.api.integration.connect
-      .external({
-        integrationID: props.integration.id,
-        location: locationQuery(props.location),
-        methodID: props.method.id,
-        ...(props.answer ? { answer: props.answer } : {}),
-      })
-      .then(() => connected(props.integration, props.location, data, dialog, toast, props.onConnected))
-      .catch((cause) => {
-        toast.show({ variant: "error", message: errorMessage(cause) })
-        dialog.clear()
-      })
+    void connect().catch((cause) => {
+      toast.show({ variant: "error", message: errorMessage(cause) })
+      dialog.clear()
+    })
   })
   return <OAuthView title={props.method.label} message="Connecting…" />
+}
+
+function ClaudeSetup(props: {
+  method: IntegrationExternalMethod
+  metadata?: IntegrationInfo["metadata"]
+  problem?: ConnectionInfo["status"]
+  connect: (signal: AbortSignal) => Promise<void>
+}) {
+  const theme = useTheme().surface("dialog")
+  const dialog = useDialog()
+  onMount(() => dialog.setFit(true))
+  const clipboard = useClipboard()
+  const toast = useToast()
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  const dir = props.metadata?.configDir
+  const command = loginCommand(typeof dir === "string" ? dir : undefined, props.metadata?.shell === "powershell")
+  // Older servers save immediately, before checking Claude Code.
+  const supported = props.method.form?.some(
+    (field) => field.type === "string" && field.hidden && field.key === "credentialID",
+  )
+  const [message, setMessage] = createSignal(props.problem?.message)
+  const [checking, setChecking] = createSignal(false)
+  const check = () => {
+    if (!supported || checking()) return
+    setChecking(true)
+    void props.connect(controller.signal).catch((cause) => {
+      if (controller.signal.aborted) return
+      setMessage(errorMessage(cause))
+      setChecking(false)
+    })
+  }
+  const copy = () => {
+    clipboard
+      .write(command)
+      .then(() => toast.show({ message: "Copied to clipboard", variant: "info" }))
+      .catch(toast.error)
+  }
+
+  Keymap.createLayer(() => ({
+    mode: "modal",
+    commands: [
+      { bind: "return", title: "Check Claude Code", group: "Dialog", run: check },
+      { bind: "right", title: "Check Claude Code", group: "Dialog", run: check },
+      { bind: "c", title: "Copy login command", group: "Dialog", run: copy },
+    ],
+  }))
+  return (
+    <DialogLayout
+      header={<DialogHeader title={props.method.label} />}
+      footer={{
+        actions: {
+          secondary: [{ key: "c", title: "copy command", onTrigger: copy }],
+          primary:
+            supported && !checking()
+              ? [{ key: "enter", title: message() ? "Check again" : "Connect", onTrigger: check }]
+              : [],
+        },
+      }}
+    >
+      <box gap={1}>
+        <text fg={theme.text.muted}>
+          Claude Agent uses your Claude Code login. Sign in from a terminal on the machine running OpenCode.
+        </text>
+        <Link href={props.problem?.url ?? "https://code.claude.com/docs/en/setup"} fg={theme.markdown.link}>
+          Install Claude Code
+        </Link>
+        <text fg={theme.text.base} onMouseUp={copy}>
+          {command}
+        </text>
+        <Show when={checking() || message()}>
+          <text fg={checking() ? theme.text.muted : theme.text.feedback.warning.base}>
+            {checking() ? "Checking Claude Code…" : message()}
+          </text>
+        </Show>
+        <Show when={!supported}>
+          <text fg={theme.text.feedback.warning.base}>
+            Update the OpenCode server to verify your Claude Code login.
+          </text>
+        </Show>
+      </box>
+    </DialogLayout>
+  )
 }
 
 async function beginKey(
@@ -1433,6 +1590,7 @@ async function connected(
   dialog: ReturnType<typeof useDialog>,
   toast: ReturnType<typeof useToast>,
   onConnected?: OnIntegrationConnected,
+  claude?: { signal: AbortSignal; confirm: (updated?: IntegrationInfo) => ConnectionCredentialInfo | undefined },
 ) {
   data.location.integration.invalidate(location)
   data.location.model.invalidate(location)
@@ -1442,11 +1600,23 @@ async function connected(
     data.location.model.sync(location),
     data.location.provider.sync(location),
   ])
+  if (claude?.signal.aborted) return
+  const updated = data.location.integration.list(location)?.find((item) => item.id === integration.id)
   // Says who signed in. A connection nothing named is labeled after the integration, which the message already says.
   const before = new Set(credentialConnections(integration).map((connection) => connection.id))
-  const updated = data.location.integration.list(location)?.find((item) => item.id === integration.id)
-  const added = updated && credentialConnections(updated).find((connection) => !before.has(connection.id))
-  const who = added && !added.label.startsWith(integration.name) ? ` as ${added.label}` : ""
+  const account = claude
+    ? claude.confirm(updated)
+    : updated && credentialConnections(updated).find((connection) => !before.has(connection.id))
+  if (claude && !account) {
+    dialog.replace(() => (
+      <DialogAlert
+        title={integration.name}
+        message={"Could not confirm the Claude Code login.\nReopen /connect to try again."}
+      />
+    ))
+    return
+  }
+  const who = account && !account.label.startsWith(integration.name) ? ` as ${account.label}` : ""
   toast.show({ variant: "success", message: `Connected ${integration.name}${who}` })
   if (onConnected) {
     // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so the

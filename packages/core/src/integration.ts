@@ -107,6 +107,8 @@ export interface KeyImplementation {
 export interface ExternalImplementation {
   readonly integrationID: ID
   readonly method: ExternalMethod
+  /** Check the external login before saving or reactivating its reference. */
+  readonly check?: (id: Credential.ID) => Effect.Effect<void, unknown>
 }
 
 export interface CommandImplementation {
@@ -168,6 +170,7 @@ type Entry = {
   ref: Types.DeepMutable<Ref>
   methods: Method[]
   implementations: Map<MethodID, OAuthImplementation>
+  checks?: Map<MethodID, NonNullable<ExternalImplementation["check"]>>
 }
 
 type Data = {
@@ -363,6 +366,10 @@ const layer = Layer.effect(
               if ("authorize" in implementation) {
                 current.implementations.set(implementation.method.id, implementation)
               }
+              if ("check" in implementation && implementation.check) {
+                current.checks ??= new Map()
+                current.checks.set(implementation.method.id, implementation.check)
+              } else if (implementation.method.type === "external") current.checks?.delete(implementation.method.id)
             },
             remove: (integrationID, method) => {
               const current = editor.integrations.get(integrationID)
@@ -370,6 +377,7 @@ const layer = Layer.effect(
               const index = current.methods.findIndex((candidate) => sameMethod(candidate, method))
               if (index !== -1) current.methods.splice(index, 1)
               if (method.type === "oauth") current.implementations.delete(method.id)
+              if (method.type === "external") current.checks?.delete(method.id)
             },
           },
         }
@@ -810,7 +818,7 @@ const layer = Layer.effect(
         })
       })
 
-    const service = Service.of({
+    const service: Interface = Service.of({
       transform: state.transform,
       reload: state.reload,
       revision: state.revision,
@@ -860,16 +868,35 @@ const layer = Layer.effect(
           })
         }),
         external: Effect.fn("Integration.connection.external")(function* (input) {
-          const method = state
-            .get()
-            .integrations.get(input.integrationID)
-            ?.methods.find((method) => method.type === "external" && method.id === input.methodID)
+          const entry = state.get().integrations.get(input.integrationID)
+          const method = entry?.methods.find((method) => method.type === "external" && method.id === input.methodID)
           if (method?.type !== "external")
             return yield* new AuthorizationError({ cause: new Error(`External method not found: ${input.methodID}`) })
           const answer = input.answer ?? {}
           const invalid = answerError(method.form, answer, "External")
           if (invalid) return yield* new AuthorizationError({ cause: new Error(invalid) })
+          const check = entry?.checks?.get(method.id)
+          if (check && typeof answer.credentialID === "string") {
+            const id = Credential.ID.make(answer.credentialID)
+            const saved = yield* credentials.get(id)
+            if (
+              saved?.integrationID !== input.integrationID ||
+              saved.value.type !== "external" ||
+              saved.value.methodID !== method.id
+            )
+              return yield* new AuthorizationError({ cause: new Error("Credential not found for this login method") })
+            yield* authorize(check(id))
+            yield* credentials.activate(id)
+            return yield* service.connection.status({
+              integrationID: input.integrationID,
+              connection: { type: "credential", id, method: "external", label: saved.label },
+              status: undefined,
+            })
+          }
+          const id = Credential.ID.create()
+          if (check) yield* authorize(check(id))
           yield* createCredential({
+            id,
             integrationID: input.integrationID,
             label: input.label,
             value: Credential.External.make({

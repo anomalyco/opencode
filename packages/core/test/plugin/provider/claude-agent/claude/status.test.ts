@@ -18,8 +18,8 @@ describe("login status", () => {
       expect(yield* SubscriptionRef.get(status.state)).toEqual({ type: "missing" })
 
       executable = FakeIO.EXECUTABLE
-      yield* status.refresh()
-      expect((yield* SubscriptionRef.get(status.state)).type).toBe("ready")
+      yield* status.check("cred_work")
+      expect(yield* SubscriptionRef.get(status.state)).toMatchObject({ type: "ready", credentialID: "cred_work" })
       claude.check()
     }),
   )

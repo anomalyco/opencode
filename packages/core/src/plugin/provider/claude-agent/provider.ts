@@ -65,6 +65,10 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
     })
   })
 
+  const refresh = Effect.gen(function* () {
+    const active = yield* ctx.integration.connection.active(ID)
+    if (active) yield* status.refresh(active.type === "credential" ? active.id : undefined).pipe(Effect.forkScoped)
+  })
   const checked = new Set<string>()
   yield* status.updates.pipe(
     Stream.runForEach((state) =>
@@ -94,7 +98,7 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
         )
         if (state.type === "ready" && state.fromChat && unknown.length > 0) {
           for (const model of unknown) checked.add(model.id)
-          yield* status.refresh().pipe(Effect.forkScoped)
+          yield* refresh
         }
         if (JSON.stringify(next) === JSON.stringify(current.catalog)) return
         current.catalog = next
@@ -106,9 +110,7 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
   )
 
   // Without a saved list there is no model to pick, so the first message that would fill it can never be sent.
-  if (current.catalog.models.length === 0 && (yield* ctx.integration.connection.active(ID))) {
-    yield* status.refresh().pipe(Effect.forkScoped)
-  }
+  if (current.catalog.models.length === 0) yield* refresh
 })
 
 export const connection = Effect.fn("ClaudeProvider.connection")(function* (ctx: Context) {
