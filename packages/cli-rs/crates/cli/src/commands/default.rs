@@ -8,6 +8,7 @@ use opencode_local::cli_config::{CliConfig, Resolved};
 use opencode_local::paths::{self, Paths};
 use opencode_local::registration;
 use opencode_service::connect::{self, Env, Options, Source};
+use opencode_service::delegate;
 use opencode_tui::plugins::host::External;
 use opencode_tui::{Args, Deps, Launch, Route, app::Roots};
 use opencode_util::{err, error};
@@ -18,6 +19,10 @@ use crate::help;
 use crate::output::Exit;
 
 pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
+    if crate::env::use_ts_tui() {
+        crate::telemetry::flush();
+        return Err(delegate::forward().into());
+    }
     // TS changes directory only for an explicit one.
     let directory = match &args.directory {
         // `opencode login` reads as a mistyped command more often than a directory, so answer with help, not ENOENT.

@@ -7,8 +7,9 @@
 assets=$(mktemp -d)
 for dir in "$@"; do cp "$dir"/*.tar.gz "$assets/"; done
 cd "$assets"
-expected=$(printf "opencode-native-$OPENCODE_VERSION-%s.tar.gz\n" aarch64-apple-darwin aarch64-unknown-linux-gnu \
-  x86_64-apple-darwin x86_64-pc-windows-msvc x86_64-unknown-linux-gnu)
+expected=$(printf "opencode-native-$OPENCODE_VERSION-%s.tar.gz\n" aarch64-apple-darwin aarch64-pc-windows-msvc \
+  aarch64-unknown-linux-gnu aarch64-unknown-linux-musl x86_64-apple-darwin x86_64-pc-windows-msvc \
+  x86_64-unknown-linux-gnu x86_64-unknown-linux-musl)
 [ "$(LC_ALL=C ls)" = "$expected" ] || die "Unexpected archives: $(ls)"
 sha256 -- *.tar.gz > SHA256SUMS
 cat SHA256SUMS
