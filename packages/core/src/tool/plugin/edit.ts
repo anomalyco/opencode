@@ -62,19 +62,20 @@ const findLineOccurrences = (content: string, search: string) => {
   const trailingNewline = search.endsWith("\n")
   const expected = search.split("\n")
   if (trailingNewline) expected.pop()
-  const lines = [...content.matchAll(/[^\n]*(?:\n|$)/g)]
-    .filter((match) => match[0] !== "")
-    .map((match) => {
-      const newline = match[0].endsWith("\n")
-      const text = newline ? match[0].slice(0, -1) : match[0]
-      return {
+  const lines = [...content.matchAll(/[^\n]*(?:\n|$)/g)].flatMap((match) => {
+    if (match[0] === "") return []
+    const newline = match[0].endsWith("\n")
+    const text = newline ? match[0].slice(0, -1) : match[0]
+    return [
+      {
         start: match.index,
         end: match.index + match[0].length,
         text,
         contentEnd: match.index + text.length - (text.endsWith("\r") ? 1 : 0),
         newline,
-      }
-    })
+      },
+    ]
+  })
   const candidates = lines.flatMap((line, index) => {
     const actual = lines.slice(index, index + expected.length)
     if (actual.length !== expected.length) return []
@@ -129,7 +130,11 @@ const withRegionEndings = (region: string, replacement: string, fallback: string
   const key = (line: string) => normalizeForMatch(line.trimEnd())
   const source = alignLines(before.map(key), after.map(key))
   return after
-    .map((line, index) => (index === after.length - 1 ? line : line + (endings[source[index]!] ?? fallback)))
+    .map((line, index) => {
+      if (index === after.length - 1) return line
+      const sourceIndex = source[index]
+      return line + (sourceIndex === undefined ? fallback : (endings[sourceIndex] ?? fallback))
+    })
     .join("")
 }
 

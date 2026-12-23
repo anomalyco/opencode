@@ -250,7 +250,7 @@ export const Plugin = define({
         }
         return true
       },
-      (effect, ..._args: [file?: string]) => sources.serialized(effect),
+      (effect, _file?: string) => sources.serialized(effect),
     )
 
     // Editor saves arrive as bursts of watcher events; settle before rescanning once.

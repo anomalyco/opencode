@@ -85,6 +85,18 @@ const protectCodeModeCall = (
   protectedCalls.set(sessionID, calls)
 }
 
+/** Running shell tool calls in `messages`, paired with the assistant message that holds each. */
+const runningShellCalls = (messages: ReadonlyArray<SessionMessage.Info>) =>
+  messages.flatMap((message) =>
+    message.type === "assistant"
+      ? message.content.flatMap((part) =>
+          part.type === "tool" && part.name === ShellTool.name && part.state.status === "running"
+            ? [{ assistantMessageID: message.id, part }]
+            : [],
+        )
+      : [],
+  )
+
 export interface Interface {
   /**
    * Resumes Sessions whose execution claim was never released — turns orphaned
@@ -636,9 +648,6 @@ export const layer = (options?: Options) =>
         settled: Set<string>,
         notices: Notices,
       ): Effect.fn.Return<ResumableCodeModeScript | undefined> {
-        // This process already resumed the job; its watcher owns the notice. A settled in-memory entry whose notice
-        // failed on an earlier sweep is still replayed.
-        if ((yield* jobs.get(background.id))?.status === "running") return
         const session = yield* store.get(recovery.sessionID)
         if (!session) {
           yield* failJob(background, recovery, undefined, undefined, settled, notices)
@@ -900,15 +909,7 @@ export const layer = (options?: Options) =>
         notices: Notices,
         reattached: ReadonlySet<string>,
       ) {
-        const calls = (yield* SessionHistory.incompleteAssistants(db, sessionID)).flatMap((message) =>
-          message.type === "assistant"
-            ? message.content.flatMap((part) =>
-                part.type === "tool" && part.name === ShellTool.name && part.state.status === "running"
-                  ? [{ assistantMessageID: message.id, part }]
-                  : [],
-              )
-            : [],
-        )
+        const calls = runningShellCalls(yield* SessionHistory.incompleteAssistants(db, sessionID))
         if (calls.length === 0) return
         const shell = yield* shellOf(sessionID)
         if (!shell) return
@@ -952,15 +953,7 @@ export const layer = (options?: Options) =>
         const messages = yield* SessionHistory.incompleteAssistants(db, sessionID).pipe(
           Effect.orElseSucceed(() => [] as ReadonlyArray<SessionMessage.Info>),
         )
-        const calls = messages.flatMap((message) =>
-          message.type === "assistant"
-            ? message.content.flatMap((part) =>
-                part.type === "tool" && part.name === ShellTool.name && part.state.status === "running"
-                  ? [{ assistantMessageID: message.id, part }]
-                  : [],
-              )
-            : [],
-        )
+        const calls = runningShellCalls(messages)
         const session = yield* store.get(sessionID)
         // A call whose script this boot cannot resume is discarded through the execute cancel, which stops the work
         // its calls had running, and its part fails without a notice: the session stays asleep.

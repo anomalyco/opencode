@@ -63,18 +63,10 @@ import {
   RequestInterruptedError,
   SessionExpiredError,
   SkillMismatchError,
+  toError,
 } from "./errors.js"
 
-export {
-  ConnectError,
-  EventStreamRejectedError,
-  EventStreamTerminatedError,
-  NeedsAuthError,
-  ReplyLostError,
-  RequestInterruptedError,
-  SessionExpiredError,
-  SkillMismatchError,
-}
+export { ConnectError, EventStreamTerminatedError, NeedsAuthError, SkillMismatchError }
 
 const DEFAULT_STARTUP_TIMEOUT = 30_000
 const DEFAULT_CATALOG_TIMEOUT = 30_000
@@ -87,20 +79,20 @@ export const ProbeTimeout = Context.Reference<number>("@opencode/McpClient/Probe
 })
 // SEP-2243 HeaderMismatch; the SDK does not export the constant.
 const HEADER_MISMATCH = -32020
-const toError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
 
-// JSON object members and required are unordered, but arrays such as enum and anyOf retain their rendered order.
-const canonicalize = (value: unknown): unknown => {
-  if (Array.isArray(value)) return value.map(canonicalize)
+// JSON object members and schema required arrays are unordered, but literal values and other arrays retain order.
+const LITERAL_KEYS = new Set(["const", "default", "example", "examples", "enum"])
+const canonicalize = (value: unknown, inLiteral = false): unknown => {
+  if (Array.isArray(value)) return value.map((entry) => canonicalize(entry, inLiteral))
   if (!isRecord(value)) return value
   return Object.fromEntries(
     Object.entries(value)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([key, entry]) => [
         key,
-        key === "required" && Array.isArray(entry) && entry.every((item) => typeof item === "string")
+        !inLiteral && key === "required" && Array.isArray(entry) && entry.every((item) => typeof item === "string")
           ? [...entry].sort()
-          : canonicalize(entry),
+          : canonicalize(entry, inLiteral || LITERAL_KEYS.has(key)),
       ]),
   )
 }
