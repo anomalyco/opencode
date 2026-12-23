@@ -458,7 +458,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
             remove: (id) => editor.remove(Integration.ID.make(id)),
             method: {
               list: (id) => editor.method.list(Integration.ID.make(id)),
-              update: (input, options) => editor.method.update(methodImplementation(input), options),
+              update: (input) => editor.method.update(methodImplementation(input)),
               remove: (id, method) =>
                 editor.method.remove(Integration.ID.make(id), Schema.decodeUnknownSync(Integration.Method)(method)),
             },

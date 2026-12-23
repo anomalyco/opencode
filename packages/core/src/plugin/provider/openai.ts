@@ -264,9 +264,8 @@ export const OpenAIPlugin = define({
     })
 
     yield* ctx.integration.transform((editor) => {
-      // Temporary: the Codex sign-ins are listed ahead of Sign in with ChatGPT, browser first.
-      editor.method.update(headless(ctx.app), { first: true })
-      editor.method.update(browser(ctx.app), { first: true })
+      editor.method.update(browser(ctx.app))
+      editor.method.update(headless(ctx.app))
     })
     yield* load()
     // Temporary: the Codex list from models.dev, see openai-subscription-models.ts.

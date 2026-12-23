@@ -279,8 +279,8 @@ describe("ChatGPTPlugin", () => {
 
   it.effect("lists the Codex browser and headless methods ahead of token sharing", () =>
     Effect.gen(function* () {
-      yield* addPlugin()
       yield* addLegacyPlugin()
+      yield* addPlugin()
       const integrations = yield* Integration.Service
       expect(
         (yield* integrations.get(Integration.ID.make("openai")))?.methods.map(
@@ -1024,8 +1024,8 @@ describe("ChatGPTPlugin", () => {
           expires: 1,
         }),
       })
-      yield* addPlugin()
       yield* addLegacyPlugin()
+      yield* addPlugin()
 
       const provider = required(yield* catalog.get(Provider.ID.openai))
       expect(provider.settings?.transport).toBe("http")

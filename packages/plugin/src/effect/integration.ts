@@ -103,8 +103,7 @@ export interface IntegrationEditor {
   remove(id: string): void
   readonly method: {
     list(integrationID: string): readonly IntegrationMethod[]
-    /** Adds or replaces a method; `first` puts a new one ahead of the integration's other methods. */
-    update(input: IntegrationMethodRegistration, options?: { readonly first?: boolean }): void
+    update(input: IntegrationMethodRegistration): void
     remove(integrationID: string, method: IntegrationMethod): void
   }
 }
