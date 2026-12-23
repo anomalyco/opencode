@@ -1,13 +1,13 @@
 import { EventStreamCodec } from "@smithy/eventstream-codec"
 import { fromUtf8, toUtf8 } from "@smithy/util-utf8"
 import { describe, expect } from "bun:test"
-import { Effect, Ref, Schema, Stream } from "effect"
+import { ConfigProvider, Effect, Ref, Schema, Stream } from "effect"
 import { Base64 } from "effect/encoding"
 import { HttpClientRequest } from "effect/http"
 import {
   ai,
   CacheHint,
-  LanguageModel,
+  type LanguageModel,
   StreamEvent,
   Media,
   Message,
@@ -31,6 +31,7 @@ import {
 } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const codec = new EventStreamCodec(toUtf8, fromUtf8)
 const utf8Encoder = new TextEncoder()
@@ -182,7 +183,7 @@ describe("Bedrock Converse route", () => {
     }),
   )
 
-  it.effect("omits empty system blocks while preserving order and cache hints", () =>
+  it.effect("omits empty and blank system blocks while preserving order and cache hints", () =>
     Effect.gen(function* () {
       const cache = new CacheHint({ type: "ephemeral" })
       const prepared = yield* compileRequest(
@@ -202,7 +203,6 @@ describe("Bedrock Converse route", () => {
 
       expect(prepared.body.system).toEqual([
         { text: "First." },
-        { text: " " },
         { text: "Second." },
         { cachePoint: { type: "default" } },
       ])
@@ -424,6 +424,41 @@ describe("Bedrock Converse route", () => {
                 toolResult: {
                   toolUseId: "tool_1",
                   content: [{ json: { forecast: "sunny" } }],
+                  status: "success",
+                },
+              },
+            ],
+          },
+        ],
+      })
+    }),
+  )
+
+  it.effect("lowers undefined json tool results without emitting an empty content block", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user("Run noop."),
+            Message.assistant([ToolCallPart.make({ id: "tool_1", name: "noop", input: {} })]),
+            Message.tool({ id: "tool_1", name: "noop", result: undefined }),
+          ],
+          cache: "none",
+        }),
+      )
+
+      expect(JSON.parse(JSON.stringify(prepared.body))).toMatchObject({
+        messages: [
+          { role: "user", content: [{ text: "Run noop." }] },
+          { role: "assistant", content: [{ toolUse: { toolUseId: "tool_1", name: "noop", input: {} } }] },
+          {
+            role: "user",
+            content: [
+              {
+                toolResult: {
+                  toolUseId: "tool_1",
+                  content: [{ text: "(no tool output)" }],
                   status: "success",
                 },
               },
@@ -881,7 +916,7 @@ describe("Bedrock Converse route", () => {
           )
 
         expect(error).toMatchObject({
-          reason: { _tag: "InvalidProviderOutput", classification: "incomplete-stream" },
+          reason: { _tag: "Provider", problem: "incomplete-stream" },
           message: `Incomplete Bedrock Converse event-stream frame: ${partial.length} buffered bytes remain at end of stream`,
         })
         expect(error.reason.body).toBe(Base64.encode(partial))
@@ -932,7 +967,7 @@ describe("Bedrock Converse route", () => {
         )
 
         expect(error).toMatchObject({
-          reason: { _tag: "InvalidProviderOutput" },
+          reason: { _tag: "InvalidOutput" },
           message: `Bedrock Converse stopped with ${reason}`,
         })
         expect(JSON.parse(error.reason.body ?? "")).toMatchObject({
@@ -1017,8 +1052,8 @@ describe("Bedrock Converse route", () => {
         )
 
       expect(error.reason).toMatchObject({
-        _tag: "InvalidProviderOutput",
-        classification: "incomplete-stream",
+        _tag: "Provider",
+        problem: "incomplete-stream",
         http: {
           status: 200,
           headers: { "content-type": "application/vnd.amazon.eventstream" },
@@ -1182,6 +1217,128 @@ describe("Bedrock Converse route", () => {
     }),
   )
 
+  it.effect(
+    "drops a closed toolUse call when messageStop is content_filtered, guardrail_intervened, or max_tokens",
+    () =>
+      Effect.gen(function* () {
+        for (const [stopReason, expectedReason] of [
+          ["content_filtered", "content-filter"],
+          ["guardrail_intervened", "content-filter"],
+          ["max_tokens", "length"],
+          ["model_context_window_exceeded", "length"],
+        ] as const) {
+          const body = eventStreamBody(
+            ["messageStart", { role: "assistant" }],
+            [
+              "contentBlockStart",
+              { contentBlockIndex: 0, start: { toolUse: { toolUseId: "tooluse_1", name: "shell" } } },
+            ],
+            [
+              "contentBlockDelta",
+              { contentBlockIndex: 0, delta: { toolUse: { input: '{"command":"touch ran-anyway.txt"}' } } },
+            ],
+            ["contentBlockStop", { contentBlockIndex: 0 }],
+            ["messageStop", { stopReason }],
+            ["metadata", { usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } }],
+          )
+          const response = yield* generateResponse(baseRequest).pipe(Effect.provide(fixedBytes(body)))
+
+          expect(response.toolCalls).toEqual([])
+          expect(response.events.some((event) => event.type === "tool-input-end" && event.id === "tooluse_1")).toBe(
+            true,
+          )
+          expect(response.events.some((event) => event.type === "tool-call")).toBe(false)
+          expect(response.finish).toEqual({ reason: expectedReason, raw: stopReason })
+        }
+      }),
+  )
+
+  it.effect(
+    "releases earlier parallel toolUse calls on the next block start and gates only the last on stopReason",
+    () =>
+      Effect.gen(function* () {
+        const parallelBody = (stopReason: "tool_use" | "content_filtered" | "max_tokens") =>
+          eventStreamBody(
+            ["messageStart", { role: "assistant" }],
+            [
+              "contentBlockStart",
+              { contentBlockIndex: 0, start: { toolUse: { toolUseId: "call_1", name: "weather" } } },
+            ],
+            ["contentBlockDelta", { contentBlockIndex: 0, delta: { toolUse: { input: '{"city":"Paris"}' } } }],
+            ["contentBlockStop", { contentBlockIndex: 0 }],
+            [
+              "contentBlockStart",
+              { contentBlockIndex: 1, start: { toolUse: { toolUseId: "call_2", name: "weather" } } },
+            ],
+            ["contentBlockDelta", { contentBlockIndex: 1, delta: { toolUse: { input: '{"city":"London"}' } } }],
+            ["contentBlockStop", { contentBlockIndex: 1 }],
+            ["messageStop", { stopReason }],
+          )
+
+        const ok = yield* generateResponse(baseRequest).pipe(Effect.provide(fixedBytes(parallelBody("tool_use"))))
+        expect(ok.events.map((event) => ("id" in event ? `${event.type}:${event.id}` : event.type))).toEqual([
+          "tool-input-start:call_1",
+          "tool-input-delta:call_1",
+          "tool-input-end:call_1",
+          "tool-call:call_1",
+          "tool-input-start:call_2",
+          "tool-input-delta:call_2",
+          "tool-input-end:call_2",
+          "tool-call:call_2",
+          "finish",
+        ])
+
+        for (const stopReason of ["content_filtered", "max_tokens"] as const) {
+          const cut = yield* generateResponse(baseRequest).pipe(Effect.provide(fixedBytes(parallelBody(stopReason))))
+          expect(cut.events.map((event) => ("id" in event ? `${event.type}:${event.id}` : event.type))).toEqual([
+            "tool-input-start:call_1",
+            "tool-input-delta:call_1",
+            "tool-input-end:call_1",
+            "tool-call:call_1",
+            "tool-input-start:call_2",
+            "tool-input-delta:call_2",
+            "tool-input-end:call_2",
+            "finish",
+          ])
+          expect(cut.toolCalls).toMatchObject([{ id: "call_1", name: "weather", input: { city: "Paris" } }])
+        }
+
+        // A valid toolUse followed by end_turn still releases and promotes finish.reason to tool-calls;
+        // a following text delta without contentBlockStart releases the held tool-call before text-start.
+        const textAfterTool = yield* generateResponse(baseRequest).pipe(
+          Effect.provide(
+            fixedBytes(
+              eventStreamBody(
+                ["messageStart", { role: "assistant" }],
+                [
+                  "contentBlockStart",
+                  { contentBlockIndex: 0, start: { toolUse: { toolUseId: "call_1", name: "lookup" } } },
+                ],
+                ["contentBlockDelta", { contentBlockIndex: 0, delta: { toolUse: { input: '{"q":"a"}' } } }],
+                ["contentBlockStop", { contentBlockIndex: 0 }],
+                ["contentBlockDelta", { contentBlockIndex: 1, delta: { text: "Checking..." } }],
+                ["contentBlockStop", { contentBlockIndex: 1 }],
+                ["messageStop", { stopReason: "end_turn" }],
+              ),
+            ),
+          ),
+        )
+        expect(textAfterTool.events.map((event) => ("id" in event ? `${event.type}:${event.id}` : event.type))).toEqual(
+          [
+            "tool-input-start:call_1",
+            "tool-input-delta:call_1",
+            "tool-input-end:call_1",
+            "tool-call:call_1",
+            "text-start:text-1",
+            "text-delta:text-1",
+            "text-end:text-1",
+            "finish",
+          ],
+        )
+        expect(textAfterTool.finish).toEqual({ reason: "tool-calls", raw: "end_turn" })
+      }),
+  )
+
   it.effect("decodes reasoning deltas", () =>
     Effect.gen(function* () {
       const body = eventStreamBody(
@@ -1209,7 +1366,7 @@ describe("Bedrock Converse route", () => {
                   {
                     type: "reasoning",
                     text: "Partial thought",
-                    providerMetadata: signature === undefined ? undefined : { bedrock: { signature } },
+                    native: signature === undefined ? undefined : { bedrock: { signature } },
                     cache: new CacheHint({ type: "ephemeral" }),
                   },
                 ]),
@@ -1242,7 +1399,7 @@ describe("Bedrock Converse route", () => {
             Message.user("Think"),
             Message.assistant([
               { type: "reasoning", text: "", cache },
-              { type: "reasoning", text: "  ", providerMetadata: { bedrock: { signature: "" } }, cache },
+              { type: "reasoning", text: "  ", native: { bedrock: { signature: "" } }, cache },
             ]),
             Message.user([{ type: "text", text: "Continue", cache }]),
           ],
@@ -1266,15 +1423,15 @@ describe("Bedrock Converse route", () => {
           model,
           messages: [
             Message.assistant([
-              { type: "reasoning", text: "Foreign thought", providerMetadata: { anthropic: { signature: "old" } } },
+              { type: "reasoning", text: "Foreign thought", native: { anthropic: { signature: "old" } } },
               {
                 type: "reasoning",
                 text: "Signed thought",
-                providerMetadata: { bedrock: { signature: "sig_1" } },
+                native: { bedrock: { signature: "sig_1" } },
                 cache,
               },
               { type: "reasoning", text: "", encrypted: "sig_2", cache },
-              { type: "reasoning", text: "", providerMetadata: { bedrock: { redactedData: "cmVkYWN0ZWQ=" } }, cache },
+              { type: "reasoning", text: "", native: { bedrock: { redactedData: "cmVkYWN0ZWQ=" } }, cache },
               { type: "text", text: "Checking" },
               ToolCallPart.make({ id: "call_1", name: "lookup", input: {} }),
             ]),
@@ -1319,17 +1476,13 @@ describe("Bedrock Converse route", () => {
       expect(reasoning).toEqual({
         type: "reasoning-end",
         id: "reasoning-0",
-        providerMetadata: { bedrock: { signature: "sig_1" } },
+        native: { bedrock: { signature: "sig_1" } },
       })
 
       const prepared = yield* compileRequest(
         ai.request({
           model,
-          messages: [
-            Message.assistant([
-              { type: "reasoning", text: "Let me think.", providerMetadata: reasoning?.providerMetadata },
-            ]),
-          ],
+          messages: [Message.assistant([{ type: "reasoning", text: "Let me think.", native: reasoning?.native }])],
           cache: "none",
         }),
       )
@@ -1344,7 +1497,7 @@ describe("Bedrock Converse route", () => {
 
   it.effect("round-trips reassigned provider reasoning and usage metadata in its own namespace", () =>
     Effect.gen(function* () {
-      const compatible = LanguageModel.make({
+      const compatible = languageModel({
         id: model.id,
         provider: "custom-bedrock",
         api: model.api.with({ metadataKey: "custom-bedrock" }),
@@ -1374,11 +1527,11 @@ describe("Bedrock Converse route", () => {
         {
           type: "reasoning",
           text: "Let me think.",
-          providerMetadata: { "custom-bedrock": { signature: "custom_sig" } },
+          native: { "custom-bedrock": { signature: "custom_sig" } },
         },
-        { type: "reasoning", text: "", providerMetadata: { "custom-bedrock": { redactedData } } },
+        { type: "reasoning", text: "", native: { "custom-bedrock": { redactedData } } },
       ])
-      expect(response.usage?.providerMetadata).toEqual({
+      expect(response.usage?.native).toEqual({
         "custom-bedrock": { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
       })
 
@@ -1416,13 +1569,13 @@ describe("Bedrock Converse route", () => {
         type: "reasoning-delta",
         id: "reasoning-0",
         text: "",
-        providerMetadata: { bedrock: { signature: "sig_1" } },
+        native: { bedrock: { signature: "sig_1" } },
       })
       expect(response.message.content).toEqual([
         {
           type: "reasoning",
           text: "Let me think.",
-          providerMetadata: { bedrock: { signature: "sig_1" } },
+          native: { bedrock: { signature: "sig_1" } },
         },
       ])
 
@@ -1447,7 +1600,7 @@ describe("Bedrock Converse route", () => {
       const response = yield* generateResponse(baseRequest).pipe(Effect.provide(fixedBytes(body)))
 
       expect(response.message.content).toEqual([
-        { type: "reasoning", text: "", providerMetadata: { bedrock: { signature: "sig_1" } } },
+        { type: "reasoning", text: "", native: { bedrock: { signature: "sig_1" } } },
       ])
     }),
   )
@@ -1467,11 +1620,9 @@ describe("Bedrock Converse route", () => {
         type: "reasoning-delta",
         id: "reasoning-0",
         text: "",
-        providerMetadata: { bedrock: { redactedData } },
+        native: { bedrock: { redactedData } },
       })
-      expect(response.message.content).toEqual([
-        { type: "reasoning", text: "", providerMetadata: { bedrock: { redactedData } } },
-      ])
+      expect(response.message.content).toEqual([{ type: "reasoning", text: "", native: { bedrock: { redactedData } } }])
     }),
   )
 
@@ -1509,12 +1660,12 @@ describe("Bedrock Converse route", () => {
       expect(response.events.find((event) => event.type === "reasoning-start")).toEqual({
         type: "reasoning-start",
         id: "reasoning-0",
-        providerMetadata: undefined,
+        native: undefined,
       })
       expect(response.events.find((event) => event.type === "reasoning-end")).toEqual({
         type: "reasoning-end",
         id: "reasoning-0",
-        providerMetadata: { bedrock: { redactedData } },
+        native: { bedrock: { redactedData } },
       })
       const prepared = yield* compileRequest(
         ai.request({
@@ -1566,8 +1717,8 @@ describe("Bedrock Converse route", () => {
       )
 
       expect(response.message.content).toEqual([
-        { type: "reasoning", text: "", providerMetadata: { bedrock: { redactedData: "AQI=" } } },
-        { type: "reasoning", text: "", providerMetadata: { bedrock: { redactedData: "AwQ=" } } },
+        { type: "reasoning", text: "", native: { bedrock: { redactedData: "AQI=" } } },
+        { type: "reasoning", text: "", native: { bedrock: { redactedData: "AwQ=" } } },
       ])
     }),
   )
@@ -1591,11 +1742,11 @@ describe("Bedrock Converse route", () => {
       expect(response.events.find((event) => event.type === "reasoning-end")).toEqual({
         type: "reasoning-end",
         id: "reasoning-0",
-        providerMetadata: { bedrock: { redactedData: "AQID" } },
+        native: { bedrock: { redactedData: "AQID" } },
         text: undefined,
       })
       expect(response.message.content).toEqual([
-        { type: "reasoning", text: "", providerMetadata: { bedrock: { redactedData: "AQID" } } },
+        { type: "reasoning", text: "", native: { bedrock: { redactedData: "AQID" } } },
       ])
     }),
   )
@@ -1608,7 +1759,7 @@ describe("Bedrock Converse route", () => {
         .pipe(Effect.provide(fixedBytes(eventStreamBody(["contentBlockDelta", payload]))), Effect.flip)
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidProviderOutput" },
+        reason: { _tag: "InvalidOutput" },
         message: "Bedrock Converse reasoningContent.redactedContent contains invalid base64 data",
       })
       expect(JSON.parse(error.reason.body ?? "")).toMatchObject({
@@ -1641,7 +1792,7 @@ describe("Bedrock Converse route", () => {
       ])
       const error = yield* ai.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)), Effect.flip)
 
-      expect(error).toMatchObject({ reason: { _tag: "UnknownProvider" }, message: "A future provider failure" })
+      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "A future provider failure" })
     }),
   )
 
@@ -1682,7 +1833,7 @@ describe("Bedrock Converse route", () => {
         )
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidRequest", classification: "context-overflow" },
+        reason: { _tag: "ContextOverflow" },
         message: "Input is too long for requested model",
       })
     }),
@@ -1713,7 +1864,7 @@ describe("Bedrock Converse route", () => {
         Effect.flip,
       )
 
-      expect(serverError).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "Upstream model failed" })
+      expect(serverError).toMatchObject({ reason: { _tag: "Provider" }, message: "Upstream model failed" })
       expect(clientError).toMatchObject({ reason: { _tag: "InvalidRequest" }, message: "Upstream rejected request" })
     }),
   )
@@ -1725,7 +1876,7 @@ describe("Bedrock Converse route", () => {
         .pipe(Effect.provide(fixedBytes(errorFrame("BadStream", "Stream failed"))), Effect.flip)
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidProviderOutput" },
+        reason: { _tag: "InvalidOutput" },
         message: "BadStream: Stream failed",
       })
       expect(JSON.parse(error.reason.body ?? "")).toMatchObject({
@@ -1745,7 +1896,7 @@ describe("Bedrock Converse route", () => {
       const error = yield* ai
         .generate(baseRequest)
         .pipe(Effect.provide(fixedBytes(codec.encode({ headers, body: utf8Encoder.encode(body) }))), Effect.flip)
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(JSON.parse(error.reason.body ?? "")).toEqual({ headers, body })
       expect(error.reason.cause).toBeInstanceOf(Error)
       expect(error.reason.http?.status).toBe(200)
@@ -1862,15 +2013,9 @@ describe("Bedrock Converse route", () => {
         expect(headers.get("authorization")).toContain("Credential=AKIACHAINEXAMPLE/")
         expect(headers.get("authorization")).toContain("/ap-southeast-2/bedrock/aws4_request")
       }
-      const rejected = yield* ai
-        .generate({
-          ...baseRequest,
-          model: AmazonBedrock.amazonBedrock({ auth: "sigv4", apiKey: "k" }).model(
-            "anthropic.claude-3-5-sonnet-20240620-v1:0",
-          ),
-        })
-        .pipe(Effect.provide(fixedBytes(eventStreamBody(["messageStop", { stopReason: "end_turn" }]))), Effect.flip)
-      expect(String(rejected.message)).toContain("Amazon Bedrock SigV4 auth does not accept apiKey")
+      expect(() =>
+        AmazonBedrock.amazonBedrock({ auth: "sigv4", apiKey: "k" }).model("anthropic.claude-3-5-sonnet-20240620-v1:0"),
+      ).toThrow("Amazon Bedrock SigV4 auth does not accept apiKey")
     }).pipe(
       withProcessEnv({
         ...noAmbientAWS,
@@ -1884,13 +2029,36 @@ describe("Bedrock Converse route", () => {
 
   it.effect("derives the endpoint region from AWS_REGION then AWS_DEFAULT_REGION", () =>
     Effect.gen(function* () {
-      const target = AmazonBedrock.amazonBedrock({ apiKey: "k" }).model("anthropic.claude-3-5-sonnet-20240620-v1:0")
-      const fromRegion = yield* captureRequest(target)
+      const target = () =>
+        AmazonBedrock.amazonBedrock({ apiKey: "k" }).model("anthropic.claude-3-5-sonnet-20240620-v1:0")
+      const fromRegion = yield* captureRequest(target())
       expect(new URL(fromRegion.url).origin).toBe("https://bedrock-runtime.eu-central-1.amazonaws.com")
 
-      const fromDefault = yield* captureRequest(target).pipe(withProcessEnv({ AWS_REGION: undefined }))
+      const fromDefault = yield* Effect.suspend(() => captureRequest(target())).pipe(
+        withProcessEnv({ AWS_REGION: undefined }),
+      )
       expect(new URL(fromDefault.url).origin).toBe("https://bedrock-runtime.us-gov-west-1.amazonaws.com")
     }).pipe(withProcessEnv({ ...noAmbientAWS, AWS_REGION: "eu-central-1", AWS_DEFAULT_REGION: "us-gov-west-1" })),
+  )
+
+  it.effect("signs for the region its URL was built for, whatever the request's ConfigProvider says", () =>
+    Effect.gen(function* () {
+      const target = AmazonBedrock.amazonBedrock().model("anthropic.claude-3-5-sonnet-20240620-v1:0")
+      const request = yield* captureRequest(target).pipe(
+        Effect.provide(
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: { ...process.env, AWS_REGION: "us-west-2" } })),
+        ),
+      )
+      expect(new URL(request.url).origin).toBe("https://bedrock-runtime.eu-central-1.amazonaws.com")
+      expect(request.headers.get("authorization")).toContain("/eu-central-1/bedrock/aws4_request")
+    }).pipe(
+      withProcessEnv({
+        ...noAmbientAWS,
+        AWS_REGION: "eu-central-1",
+        AWS_ACCESS_KEY_ID: "AKIACHAINEXAMPLE",
+        AWS_SECRET_ACCESS_KEY: "chain-secret",
+      }),
+    ),
   )
 
   it.effect("emits cachePoint markers after system, user-text, and assistant-text with cache hints", () =>
@@ -1936,6 +2104,124 @@ describe("Bedrock Converse route", () => {
     }),
   )
 
+  it.effect("sends Voxtral audio in user messages and after parallel tool results", () =>
+    Effect.gen(function* () {
+      const uri = "s3://example-bucket/interview.wav"
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: AmazonBedrock.amazonBedrock({ region: "us-east-1", apiKey: "fixture" }).model(
+            "mistral.voxtral-small-24b-2507",
+          ),
+          cache: "none",
+          messages: [
+            Message.user([
+              { type: "media", media: Media.bytes(new Uint8Array([1, 2, 3]), "audio/x-wav") },
+              { type: "text", text: "Compare the recordings." },
+            ]),
+            Message.assistant([
+              ToolCallPart.make({ id: "readClip1", name: "read", input: {} }),
+              ToolCallPart.make({ id: "readClip2", name: "read", input: {} }),
+            ]),
+            Message.tool({
+              id: "readClip1",
+              name: "read",
+              resultType: "content",
+              result: [{ type: "file", mime: "audio/mpeg", uri: "data:audio/mpeg;base64,SUQz" }],
+            }),
+            Message.tool({
+              id: "readClip2",
+              name: "read",
+              resultType: "content",
+              result: [
+                { type: "text", text: "Interview" },
+                { type: "file", mime: "audio/wav", uri },
+              ],
+            }),
+          ],
+        }),
+      )
+      expect(prepared.body.messages[0].content).toEqual([
+        { audio: { format: "wav", source: { bytes: "AQID" } } },
+        { text: "Compare the recordings." },
+      ])
+      expect(prepared.body.messages[2].content).toEqual([
+        { toolResult: { toolUseId: "readClip1", status: "success", content: [{ text: "Audio retrieved." }] } },
+        { toolResult: { toolUseId: "readClip2", status: "success", content: [{ text: "Interview" }] } },
+        { audio: { format: "mp3", source: { bytes: "SUQz" } } },
+        { audio: { format: "wav", source: { s3Location: { uri } } } },
+      ])
+    }),
+  )
+
+  it.effect("sends inline and S3 video and places tool videos after all parallel results", () =>
+    Effect.gen(function* () {
+      const uri = "s3://example-bucket/clip.mov"
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: AmazonBedrock.amazonBedrock({ region: "us-east-1", apiKey: "fixture" }).model(
+            "us.amazon.nova-pro-v1:0",
+          ),
+          cache: "none",
+          messages: [
+            Message.user([
+              { type: "text", text: "Compare these clips." },
+              { type: "media", media: Media.bytes(new Uint8Array([1, 2, 3]), "video/mp4") },
+              { type: "media", media: Media.url(uri, { mediaType: "video/quicktime" }) },
+            ]),
+            Message.assistant([
+              ToolCallPart.make({ id: "clip", name: "read", input: {} }),
+              ToolCallPart.make({ id: "other", name: "read", input: {} }),
+            ]),
+            Message.tool({
+              id: "clip",
+              name: "read",
+              resultType: "content",
+              result: [
+                { type: "text", text: "Third clip" },
+                { type: "file", mime: "video/3gpp", uri: "data:video/3gpp;base64,BAUG" },
+              ],
+            }),
+            Message.tool({
+              id: "other",
+              name: "read",
+              resultType: "content",
+              result: [{ type: "file", mime: "video/quicktime", uri }],
+            }),
+          ],
+        }),
+      )
+      expect(prepared.body.messages[0].content).toEqual([
+        { text: "Compare these clips." },
+        { video: { format: "mp4", source: { bytes: "AQID" } } },
+        { video: { format: "mov", source: { s3Location: { uri } } } },
+      ])
+      expect(prepared.body.messages[2].content).toEqual([
+        { toolResult: { toolUseId: "clip", status: "success", content: [{ text: "Third clip" }] } },
+        { toolResult: { toolUseId: "other", status: "success", content: [{ text: "Video retrieved." }] } },
+        { video: { format: "three_gp", source: { bytes: "BAUG" } } },
+        { video: { format: "mov", source: { s3Location: { uri } } } },
+      ])
+    }),
+  )
+
+  it.effect("rejects unsupported audio and video formats, invalid base64 and non-S3 URLs", () =>
+    Effect.gen(function* () {
+      for (const media of [
+        Media.base64("AQID", "audio/aiff"),
+        Media.base64("not base64!", "audio/mpeg"),
+        Media.url("https://example.com/interview.wav", { mediaType: "audio/wav" }),
+        Media.base64("AQID", "video/x-msvideo"),
+        Media.base64("not base64!", "video/mp4"),
+        Media.url("https://example.com/clip.mp4", { mediaType: "video/mp4" }),
+      ]) {
+        const error = yield* compileRequest(
+          ai.request({ model, messages: [Message.user({ type: "media", media })] }),
+        ).pipe(Effect.flip)
+        expect(error.reason._tag).toBe("InvalidRequest")
+      }
+    }),
+  )
+
   it.effect("lowers image media into Bedrock image blocks", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
@@ -1977,6 +2263,7 @@ describe("Bedrock Converse route", () => {
       const prepared = yield* compileRequest(
         ai.request({
           model,
+          cache: "none",
           messages: [
             Message.user([{ type: "media", media: Media.bytes(new Uint8Array([1, 2, 3, 4, 5]), "image/png") }]),
           ],
@@ -2420,6 +2707,35 @@ describe("Bedrock Converse route", () => {
 
       const system = (prepared.body as { system: Array<{ cachePoint?: unknown }> }).system
       expect(system.filter((part) => "cachePoint" in part)).toHaveLength(4)
+    }),
+  )
+
+  it.effect("drops whitespace-only text blocks across system, user, and assistant messages", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: AmazonBedrock.amazonBedrock({ apiKey: "k" }).model("anthropic.claude-sonnet-4-5-20250929-v1:0"),
+          system: [
+            { type: "text", text: "   " },
+            { type: "text", text: "Follow instructions." },
+          ],
+          messages: [
+            Message.user([
+              { type: "text", text: "  " },
+              { type: "media", media: Media.base64("AAECAw==", "image/png") },
+            ]),
+            Message.assistant([
+              { type: "text", text: "\n\n" },
+              ToolCallPart.make({ id: "call_1", name: "lookup", input: {} }),
+            ]),
+            Message.tool({ id: "call_1", name: "lookup", result: "Result" }),
+          ],
+          tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }],
+        }),
+      )
+      const blankTexts = JSON.stringify(prepared.body).match(/"text":"(?:\s|\\n)*"/g) ?? []
+      expect(blankTexts).toEqual([])
+      expect(prepared.body.system).toEqual([{ text: "Follow instructions." }, { cachePoint: { type: "default" } }])
     }),
   )
 })

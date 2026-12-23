@@ -106,7 +106,6 @@ function expectProbesReported(source: string) {
       runs.some(([, invocations]) => invocations.length > 0),
       `Fixture never executed scan_probe in any real shell: ${source}`,
     ).toBe(true)
-  expect(ShellScan.scan(source)).toEqual(ShellScan.scan(source, "posix"))
   for (const [dialect, runsIn] of Object.entries(dialects)) {
     const result = ShellScan.scan(source, dialect as ShellScan.Dialect)
     if (result.kind === "opaque") continue

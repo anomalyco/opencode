@@ -100,16 +100,10 @@ impl Transport for Paged {
         if request.method != "GET" || request.url.path() != "/api/session/ses_a/message" {
             return self.memory.send(request);
         }
-        let cursor = request.url.query_pairs().find(|(k, _)| k == "cursor").map(|(_, v)| v.into_owned());
+        let param = |key: &str| request.url.query_pairs().find(|(k, _)| k == key).map(|(_, v)| v.into_owned());
+        let (order, cursor) = (param("order").unwrap_or_default(), param("cursor").unwrap_or_default());
         let messages = self.messages.lock().unwrap();
-        let end = match cursor {
-            None => messages.len(),
-            Some(cursor) => messages.iter().position(|item| item["id"].as_str() == Some(&cursor)).unwrap_or(0),
-        };
-        let start = end.saturating_sub(self.limit);
-        let page: Vec<_> = messages[start..end].iter().rev().cloned().collect();
-        let next = (start > 0).then(|| messages[start]["id"].clone());
-        let body = json!({ "data": page, "cursor": next.map_or_else(|| json!({}), |id| json!({ "next": id })) });
+        let body = support::message_page(&messages, &self.limit.to_string(), &order, &cursor);
         Box::pin(async move { Ok(support::respond(200, &body)) })
     }
 }
@@ -131,7 +125,9 @@ fn a_reconnect_keeps_prepended_history_alongside_new_messages() {
         ]),
         limit: 2,
     });
-    let h = support::mount(100, 30, Deps { events: true, ..support::deps(server.clone()) });
+    let info = support::decode(r#"{"session":{"verbosity":"medium"}}"#);
+    let h =
+        support::mount(100, 30, Deps { config: support::config(info), events: true, ..support::deps(server.clone()) });
     h.tui.navigate(support::session_route("ses_a"));
     h.wait_for("ORIGINAL REPLY");
     assert!(!h.app.text().contains("PREPENDED OLDER"));

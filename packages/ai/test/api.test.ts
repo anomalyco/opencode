@@ -1,9 +1,10 @@
 import { describe, expect } from "bun:test"
-import { Effect, Stream } from "effect"
-import { HttpClientRequest } from "effect/http"
+import { ConfigProvider, Effect, Stream } from "effect"
+import { Headers, HttpClient, HttpClientRequest } from "effect/http"
 import { Api } from "../src/api.js"
-import { ai, LanguageModel, StreamEvent } from "../src/effect.js"
+import { ai, Provider, Secret, StreamEvent } from "../src/effect.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
+import { BedrockAuth } from "../src/protocols/utils/bedrock-auth.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
 import { it } from "./lib/effect.js"
@@ -11,6 +12,7 @@ import { dynamicResponse, observe, type Call } from "./lib/http.js"
 import { deltaChunk, usageChunk } from "./lib/openai-chunks.js"
 import { protocolStream } from "./lib/response.js"
 import { sseEvents } from "./lib/sse.js"
+import { languageModel } from "./lib/model.js"
 
 const ChatCompletions = OpenAIChat.api
 
@@ -46,7 +48,7 @@ const send = (request: ReturnType<typeof ai.request>) =>
     }))
   })
 
-const model = (api: Api.Language) => LanguageModel.make({ id: "deepseek-chat", provider: "deepseek", api })
+const model = (api: Api.Language) => languageModel({ id: "deepseek-chat", provider: "deepseek", api })
 
 describe("Api.with", () => {
   it.effect("returns a copy that sends to the host it names", () =>
@@ -69,7 +71,7 @@ describe("Api.with", () => {
         .with({ options: (modelID) => ({ native: { b: modelID } }) })
       expect(api.capabilities).toEqual({ store: false, tools: { strict: true, choice: ["auto"] } })
       expect(api.compatibility).toEqual({ maxTokensField: "max_tokens", reasoningField: "reasoning" })
-      expect(LanguageModel.make({ id: "m", provider: "p", api }).options).toEqual({ native: { a: 1, b: "m" } })
+      expect(languageModel({ id: "m", provider: "p", api }).options).toEqual({ native: { a: 1, b: "m" } })
     }),
   )
 
@@ -79,6 +81,17 @@ describe("Api.with", () => {
       const calls = yield* send(ai.request({ model: model(api), prompt: "hi" }))
       expect(calls[0]?.url).toBe("https://api.deepseek.com/v1/chat/completions?v=2")
       expect(calls[0]?.headers).toMatchObject({ "x-version": "1" })
+    }),
+  )
+
+  it.effect("merges query params and ignores explicit undefined fields across chained with calls", () =>
+    Effect.gen(function* () {
+      const base = ChatCompletions.with({ ...host, query: { "api-version": "2025-01-01" } })
+      const chained = base.with({ query: { trace: "1" } }).with({ baseURL: undefined, metadataKey: "custom" })
+      const calls = yield* send(ai.request({ model: model(chained), prompt: "hi" }))
+      expect(calls[0]?.url).toBe("https://api.deepseek.com/v1/chat/completions?api-version=2025-01-01&trace=1")
+      expect(chained.baseURL).toBe(host.baseURL)
+      expect(chained.metadataKey).toBe("custom")
     }),
   )
 
@@ -136,16 +149,16 @@ describe("Api.make", () => {
   const echo = Api.make({
     name: "echo",
     kind: "language",
-    stream: (request, model) =>
+    stream: (request) =>
       Stream.make(
         StreamEvent.textDelta({
           id: "text-0",
-          text: `${model.id}:${request.messages.length}`,
+          text: `${request.model.id}:${request.messages.length}`,
         }),
         StreamEvent.finish({ reason: "stop" }),
       ),
   })
-  const model = LanguageModel.make({ id: "echo-1", provider: "local", api: echo })
+  const model = languageModel({ id: "echo-1", provider: "local", api: echo })
 
   it.effect("streams the function's events", () =>
     Effect.gen(function* () {
@@ -160,24 +173,27 @@ describe("Api.make", () => {
     }),
   )
 
-  it.effect("sends the function's HTTP through the executor with the caller's middleware", () =>
+  it.effect("sends the function's HttpClient requests through the executor with the caller's middleware", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
-      const fetching = LanguageModel.make({
+      const fetching = languageModel({
         id: "m",
         provider: "local",
         api: Api.make({
           name: "fetching",
           kind: "language",
-          stream: (_request, _model, options) =>
-            Stream.unwrap(
-              options.execute(HttpClientRequest.get("https://custom.test/v1/answer")).pipe(
-                Effect.flatMap((response) => response.text),
-                Effect.orDie,
-                Effect.map((text) =>
-                  Stream.make(StreamEvent.textDelta({ id: "text-0", text }), StreamEvent.finish({ reason: "stop" })),
-                ),
+          // The README's example.
+          stream: (request) =>
+            HttpClient.execute(
+              HttpClientRequest.post("https://echo.example/v1/answer").pipe(
+                HttpClientRequest.bodyJsonUnsafe({ model: request.model.id, messages: request.messages.length }),
               ),
+            ).pipe(
+              Effect.flatMap((response) => response.text),
+              Effect.map((text) =>
+                Stream.make(StreamEvent.textDelta({ id: "text-0", text }), StreamEvent.finish({ reason: "stop" })),
+              ),
+              Stream.unwrap,
             ),
         }),
       })
@@ -190,29 +206,65 @@ describe("Api.make", () => {
           Effect.provide(
             dynamicResponse((input) =>
               observe(calls, input).pipe(
-                Effect.map(({ call }) => input.respond(call.headers.get("x-middleware") ?? "missing")),
+                Effect.map(({ call }) => input.respond(`${call.headers.get("x-middleware")} ${call.body}`)),
               ),
             ),
           ),
         )
-      expect(calls.map((call) => call.url)).toEqual(["https://custom.test/v1/answer"])
-      expect(Array.from(events)[0]).toMatchObject({ text: "applied" })
+      expect(calls.map((call) => call.url)).toEqual(["https://echo.example/v1/answer"])
+      expect(Array.from(events)[0]).toMatchObject({ text: 'applied {"model":"m","messages":1}' })
     }),
   )
 
+  it.effect("fails a failed status with the classified AIError the HttpClientError carries", () =>
+    Effect.gen(function* () {
+      const causes: Array<unknown> = []
+      const limited = languageModel({
+        id: "m",
+        provider: "local",
+        api: Api.make({
+          name: "limited",
+          kind: "language",
+          stream: () =>
+            Stream.fromEffect(
+              HttpClient.get("https://custom.test/v1/answer").pipe(
+                Effect.tapError((error) => Effect.sync(() => causes.push(error.reason.cause))),
+              ),
+            ).pipe(Stream.flatMap(() => Stream.make(StreamEvent.finish({ reason: "stop" })))),
+        }),
+      })
+      const error = yield* ai.stream(ai.request({ model: limited, prompt: "hi" })).pipe(
+        Stream.runCollect,
+        Effect.flip,
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.succeed(
+              input.respond(JSON.stringify({ error: { message: "Slow down" } }), {
+                status: 429,
+                headers: { "retry-after": "2" },
+              }),
+            ),
+          ),
+        ),
+      )
+      expect(error.reason).toMatchObject({ _tag: "RateLimit", message: "Slow down", retryAfterMs: 2000 })
+      expect(causes).toEqual([error])
+    }),
+  )
   it.effect("compiles with the API's name and the whole request as body", () =>
     Effect.gen(function* () {
       const compiled = yield* compileRequest(ai.request({ model, prompt: "hi" }))
       expect(compiled.api).toBe("echo")
       expect(compiled.protocol).toBe("echo")
-      expect(compiled.model.api.metadataKey).toBeUndefined()
+      // A provider names the API's metadata key after itself when the API sets none.
+      expect(compiled.model.api.metadataKey).toBe("local")
       expect(compiled.body).toMatchObject({ messages: [{ role: "user" }] })
     }),
   )
 
   it.effect("fails when the function's stream ends without finishing", () =>
     Effect.gen(function* () {
-      const unfinished = LanguageModel.make({
+      const unfinished = languageModel({
         id: "m",
         provider: "local",
         api: Api.make({
@@ -228,7 +280,134 @@ describe("Api.make", () => {
           Effect.flip,
           Effect.provide(dynamicResponse(() => Effect.die("custom APIs send no HTTP"))),
         )
-      expect(error.reason).toMatchObject({ classification: "incomplete-stream" })
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
     }),
   )
+
+  describe("context.apiKey", () => {
+    const capture = Api.make({
+      name: "capture",
+      kind: "language",
+      stream: (_request, context) =>
+        Stream.make(
+          ...(context.apiKey === undefined ? [] : [StreamEvent.textDelta({ id: "t", text: context.apiKey })]),
+          StreamEvent.finish({ reason: "stop" }),
+        ),
+    })
+    const bare = Provider.make({ id: "bare", apis: { language: capture } })
+    const keyed = Provider.make({
+      id: "keyed",
+      auth: Provider.apiKey(["CUSTOM_PRIMARY_KEY", "CUSTOM_FALLBACK_KEY"], { authToken: true }),
+      apis: { language: capture },
+    })
+    const readKey = (request: ReturnType<typeof ai.request>, env: Record<string, string> = {}) =>
+      ai.generate(request).pipe(
+        Effect.map((response) => {
+          const first = response.message.content[0]
+          return first?.type === "text" ? first.text : undefined
+        }),
+        Effect.provide(dynamicResponse(() => Effect.die("custom APIs send no HTTP"))),
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+      )
+
+    it.effect("passes provider-level keys, Secret values, and per-request overrides", () =>
+      Effect.gen(function* () {
+        expect(yield* readKey(ai.request({ model: bare({ apiKey: "sk-bare" }).model("m"), prompt: "hi" }))).toBe(
+          "sk-bare",
+        )
+        expect(yield* readKey(ai.request({ model: keyed({ apiKey: "sk-keyed" }).model("m"), prompt: "hi" }))).toBe(
+          "sk-keyed",
+        )
+        expect(
+          yield* readKey(ai.request({ model: keyed({ apiKey: Secret.make("sk-secret") }).model("m"), prompt: "hi" })),
+        ).toBe("sk-secret")
+        expect(
+          yield* readKey(
+            ai.request({ model: keyed({ apiKey: "sk-provider" }).model("m"), prompt: "hi", apiKey: "sk-request" }),
+          ),
+        ).toBe("sk-request")
+        expect(
+          yield* readKey(
+            ai.request({
+              model: keyed({ apiKey: "sk-provider" }).model("m"),
+              prompt: "hi",
+              apiKey: Secret.make("sk-request-secret"),
+            }),
+          ),
+        ).toBe("sk-request-secret")
+      }),
+    )
+
+    it.effect("reads env defaults and passes undefined when unset", () =>
+      Effect.gen(function* () {
+        expect(
+          yield* readKey(ai.request({ model: keyed().model("m"), prompt: "hi" }), { CUSTOM_FALLBACK_KEY: "sk-env" }),
+        ).toBe("sk-env")
+        expect(yield* readKey(ai.request({ model: keyed().model("m"), prompt: "hi" }))).toBeUndefined()
+      }),
+    )
+
+    it.effect("fails with Authentication on an empty or redacted explicit key", () =>
+      Effect.gen(function* () {
+        const emptyModel = { ...bare().model("m"), auth: { type: "key" as const, key: Secret.make("") } }
+        const emptyExplicit = yield* readKey(ai.request({ model: emptyModel, prompt: "hi" })).pipe(Effect.flip)
+        expect(emptyExplicit.reason._tag).toBe("Authentication")
+
+        const redactedExplicit = yield* readKey(
+          ai.request({ model: keyed({ apiKey: "<redacted>" }).model("m"), prompt: "hi" }),
+        ).pipe(Effect.flip)
+        expect(redactedExplicit.reason._tag).toBe("Authentication")
+
+        const emptyRequest = yield* readKey(
+          ai.request({ model: keyed({ apiKey: "sk-provider" }).model("m"), prompt: "hi", apiKey: "" }),
+        ).pipe(Effect.flip)
+        expect(emptyRequest.reason._tag).toBe("Authentication")
+
+        const redactedRequest = yield* readKey(
+          ai.request({ model: keyed({ apiKey: "sk-provider" }).model("m"), prompt: "hi", apiKey: "<redacted>" }),
+        ).pipe(Effect.flip)
+        expect(redactedRequest.reason._tag).toBe("Authentication")
+      }),
+    )
+
+    it.effect("leaves keyless and non-key auth undefined", () =>
+      Effect.gen(function* () {
+        const sigv4 = Provider.make({
+          id: "sigv4",
+          apis: {
+            language: capture.with({
+              auth: BedrockAuth.auth(
+                { credentials: { accessKeyId: "AKIA", secretAccessKey: "secret" }, region: "us-east-1" },
+                { mode: "sigv4" },
+              ),
+            }),
+          },
+        })
+        const oauth = Provider.make({
+          id: "oauth",
+          apis: {
+            language: capture.with({
+              auth: Auth.custom((input) => Effect.succeed(Headers.set(input.headers, "authorization", "Bearer tok"))),
+            }),
+          },
+        })
+        expect(yield* readKey(ai.request({ model: bare().model("m"), prompt: "hi" }))).toBeUndefined()
+        expect(yield* readKey(ai.request({ model: keyed({ apiKey: false }).model("m"), prompt: "hi" }))).toBeUndefined()
+        expect(
+          yield* readKey(
+            ai.request({
+              model: keyed({ authToken: "bearer-token" } as Provider.Settings & Provider.AuthTokenSettings).model("m"),
+              prompt: "hi",
+            }),
+          ),
+        ).toBeUndefined()
+        expect(
+          yield* readKey(ai.request({ model: sigv4({ apiKey: "sk-ignored" }).model("m"), prompt: "hi" })),
+        ).toBeUndefined()
+        expect(
+          yield* readKey(ai.request({ model: oauth({ apiKey: "sk-ignored" }).model("m"), prompt: "hi" })),
+        ).toBeUndefined()
+      }),
+    )
+  })
 })

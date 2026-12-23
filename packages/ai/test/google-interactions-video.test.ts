@@ -8,7 +8,7 @@ import { dynamicResponse, json, observe, type Call } from "./lib/http.js"
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
-const model = Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" }).model("gemini-omni-1.2-flash", {
+const model = Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" }).video("gemini-omni-1.2-flash", {
   api: "google-interactions-video",
 })
 const id = "v1_abc"
@@ -83,6 +83,18 @@ describe("ai.video.start / Google Interactions", () => {
         response_format: { type: "video", aspect_ratio: "9:16", resolution: "4k", duration: "3s", delivery: "uri" },
         service_tier: "flex",
       })
+    }),
+  )
+
+  // A flex job can start queued for off-peak capacity; any status a start reports keeps the job Google already began.
+  it.effect("returns the job for a queued or unknown start status", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Effect.forEach(["queued", "provisioning"], (status) =>
+        ai.video
+          .start({ model, prompt: "x" })
+          .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { ...started, status }))))),
+      )
+      expect(jobs).toEqual([{ id: "v1_abc" }, { id: "v1_abc" }])
     }),
   )
 
@@ -169,7 +181,7 @@ describe("ai.video.start / Google Interactions", () => {
     it.effect(`rejects ${rejected.name}, which Omni has no way to send, before sending`, () =>
       Effect.gen(function* () {
         const error = yield* ai.video.start({ model, prompt: "x", ...rejected.input }).pipe(Effect.flip)
-        expect(error.reason._tag).toBe("UnsupportedOperation")
+        expect(error.reason._tag).toBe("Unsupported")
         expect(error.reason).toMatchObject({ operation: `video.${rejected.operation}` })
       }).pipe(Effect.provide(layer(() => Effect.die("an unsupported request reached the network")))),
     )
@@ -207,10 +219,20 @@ describe("ai.video.status / result / cancel / Google Interactions", () => {
     }),
   )
 
-  it.effect("maps documented statuses and keeps unknown ones running", () =>
+  it.effect("maps documented statuses", () =>
     Effect.gen(function* () {
       const statuses = yield* Effect.forEach(
-        ["in_progress", "completed", "incomplete", "failed", "cancelled", "requires_action", "constructor"],
+        [
+          "in_progress",
+          "completed",
+          "incomplete",
+          "failed",
+          "cancelled",
+          "requires_action",
+          "queued",
+          "idle",
+          "budget_exceeded",
+        ],
         (status) =>
           ai.video
             .status(model, id)
@@ -220,10 +242,12 @@ describe("ai.video.status / result / cancel / Google Interactions", () => {
         { status: "running" },
         { status: "completed" },
         { status: "completed" },
-        { status: "error", reason: "failed" },
-        { status: "error", reason: "cancelled" },
+        expect.objectContaining({ status: "failed" }),
+        { status: "cancelled" },
+        { status: "completed" },
         { status: "running" },
-        { status: "running" },
+        { status: "completed" },
+        { status: "completed" },
       ])
     }),
   )
@@ -243,51 +267,46 @@ describe("ai.video.status / result / cancel / Google Interactions", () => {
         totalTokens: 6171,
         video: { output: { tokens: 5793 } },
       })
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         google: { interactionId: "v1_abc", model: "gemini-omni-1.2-flash", status: "completed" },
       })
     }).pipe(Effect.provide(layer((input) => Effect.succeed(json(input, completed))))),
   )
 
-  it.effect("keeps a Files API video URI as a Google reference", () =>
-    Effect.gen(function* () {
+  it.effect("downloads a Files API video URI with the API key and sends it back as a uri", () => {
+    const calls: Array<Call> = []
+    const uri = "https://google.test/v1beta/files/out:download?alt=media"
+    return Effect.gen(function* () {
       const response = yield* ai.video.result(model, id)
-      expect(response.videos[0].source).toEqual({
-        type: "ref",
-        provider: "google",
-        id: "https://generativelanguage.googleapis.com/v1beta/files/out:download?alt=media",
-        mediaType: "video/mp4",
-      })
+      expect(response.videos[0].source).toEqual({ type: "url", url: uri, mediaType: "video/mp4" })
+      expect([...(yield* ai.bytes(response.videos[0]))]).toEqual([1, 2, 3])
+      expect(calls.map((call) => call.url)).toEqual(["https://google.test/v1beta/interactions/v1_abc", uri])
+      expect(calls[1].headers.get("x-goog-api-key")).toBe("test")
+      yield* ai.video.start({ model, prompt: "x", references: [response.videos[0]] })
+      expect(JSON.parse(calls[2].body).input[0]).toEqual({ type: "video", uri, mime_type: "video/mp4" })
     }).pipe(
       Effect.provide(
         layer((input) =>
-          Effect.succeed(
-            json(input, {
-              id: "v1_abc",
-              status: "completed",
-              steps: [
-                {
-                  type: "model_output",
-                  content: [
-                    {
-                      type: "video",
-                      mime_type: "video/mp4",
-                      uri: "https://generativelanguage.googleapis.com/v1beta/files/out:download?alt=media",
-                    },
-                  ],
-                },
-              ],
-            }),
+          observe(calls, input).pipe(
+            Effect.map(() =>
+              input.request.url === uri
+                ? input.respond(Uint8Array.from([1, 2, 3]), { headers: { "content-type": "video/mp4" } })
+                : json(input, {
+                    id: "v1_abc",
+                    status: "completed",
+                    steps: [{ type: "model_output", content: [{ type: "video", mime_type: "video/mp4", uri }] }],
+                  }),
+            ),
           ),
         ),
       ),
-    ),
-  )
+    )
+  })
 
   it.effect("fails a result read before the interaction finishes", () =>
     Effect.gen(function* () {
       const error = yield* ai.video.result(model, id).pipe(Effect.flip)
-      expect(error.reason._tag).toBe("InvalidRequest")
+      expect(error.reason._tag).toBe("JobIncomplete")
       expect(error.message).toBe(
         "Google Interactions Video generation v1_abc has not finished; await it before reading the result",
       )
@@ -311,27 +330,27 @@ describe("ai.video.status / result / cancel / Google Interactions", () => {
     },
     {
       body: { id: "v1_abc", status: "failed", errors: [{ code: "SAFETY", message: "Blocked." }] },
-      tag: "ContentPolicy",
+      tag: "ContentFilter",
       message: "Google Interactions Video generation failed (SAFETY): Blocked.",
     },
     {
       body: { id: "v1_abc", status: "failed" },
-      tag: "ProviderInternal",
+      tag: "Provider",
       message: "Google Interactions Video generation failed",
     },
     {
       body: { id: "v1_abc", status: "cancelled" },
-      tag: "InvalidRequest",
-      message: "Google Interactions Video interaction v1_abc was cancelled",
+      tag: "JobIncomplete",
+      message: "Google Interactions Video generation v1_abc was cancelled",
     },
     {
       body: { id: "v1_abc", status: "completed", steps: [], errors: [{ code: "PROHIBITED_CONTENT", message: "No." }] },
-      tag: "ContentPolicy",
+      tag: "ContentFilter",
       message: "Google Interactions Video withheld the video: No.",
     },
     {
       body: { id: "v1_abc", status: "incomplete", steps: [] },
-      tag: "InvalidProviderOutput",
+      tag: "InvalidOutput",
       message: "Google Interactions Video incomplete without a video",
     },
   ])

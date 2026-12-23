@@ -59,6 +59,22 @@ export const ask = Effect.fnUntraced(function* (input: Input) {
     Effect.orElseSucceed((): Preview[] => []),
   )
   const title = permissionTitle(toolName, toolInput, previews)
+  // A plugin's permission hook can explain why it asks; show that reason above any previews.
+  const content = [
+    ...(input.event.data.message
+      ? [{ type: "content" as const, content: { type: "text" as const, text: input.event.data.message } }]
+      : []),
+    ...previews,
+  ]
+  if (previews.length === 0 && nested) {
+    content.push({
+      type: "content",
+      content: {
+        type: "text",
+        text: `${input.event.data.action}\n${JSON.stringify(nested, null, 2)}`,
+      },
+    })
+  }
   const toolCall = pendingToolCall({
     toolCallId: ACPChild.toolCallID(input.child, input.tool?.id ?? input.event.data.id),
     toolName,
@@ -72,21 +88,7 @@ export const ask = Effect.fnUntraced(function* (input: Input) {
       name: input.tool?.name,
       rawInput: input.tool ? toolCall.rawInput : undefined,
       locations: permissionLocations(toolName, toolInput, input.event.data, input.cwd),
-      ...(previews.length > 0
-        ? { content: previews }
-        : nested
-          ? {
-              content: [
-                {
-                  type: "content" as const,
-                  content: {
-                    type: "text" as const,
-                    text: `${input.event.data.action}\n${JSON.stringify(nested, null, 2)}`,
-                  },
-                },
-              ],
-            }
-          : {}),
+      ...(content.length > 0 ? { content } : {}),
       ...(input.child || nested
         ? {
             _meta: {

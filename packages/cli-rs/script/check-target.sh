@@ -1,6 +1,6 @@
 #!/bin/sh
 # Compile-checks the workspace for another target on Linux: clippy with every target and -D warnings. Nothing is
-# linked or run; only the preview repository's runners do that.
+# linked or run; only the runners of release-cli-rs.yml do that.
 #
 # This is OpenTUI's packages/rust/scripts/check-targets.sh recipe for one target, with no installs: the standard
 # library builds from rust-src (RUSTC_BOOTSTRAP stays in this local script and is never used in CI), Zig compiles

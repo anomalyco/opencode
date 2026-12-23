@@ -17,11 +17,13 @@ import type { SessionSchema } from "../../session/schema.js"
 export const View = Schema.Struct({
   id: Automation.ID,
   name: Schema.String,
+  sessionID: Automation.Info.fields.sessionID.annotate({ description: "The Session that created it, if any." }),
   trigger: Automation.Trigger,
   tz: Schema.String,
   status: Automation.Status,
   nextDueAt: Schema.String.pipe(optional),
   expires: Schema.String.pipe(optional),
+  timeout: Schema.String.pipe(optional),
   runCount: Schema.Number,
   lastRunAt: Schema.String.pipe(optional),
   lastOutcome: Automation.Outcome.pipe(optional),
@@ -39,6 +41,8 @@ const ListOutput = Schema.Struct({
 export const IDInput = Schema.Struct({
   id: Automation.ID.annotate({ description: "Automation id from automation.list." }),
 })
+
+const UpdateInput = Schema.Struct({ ...IDInput.fields, ...Automation.Update.fields })
 
 const RemoveOutput = Schema.Struct({ id: Automation.ID, removed: Schema.Boolean })
 
@@ -102,8 +106,30 @@ export const Plugin = {
               .pipe(Effect.map(changed("Created")), Effect.mapError(failure)),
         })
         editor.add({
+          name: "update",
+          description: "Update an automation in place; omitted fields stay unchanged.",
+          input: UpdateInput,
+          output: View,
+          options: { namespace: "automation", codemode: true },
+          execute: ({ id, ...changes }, context) =>
+            owned(id, context.sessionID).pipe(
+              // Decoding drops unknown keys, so a call like `{ id, prompt }` would otherwise save nothing and report success.
+              Effect.andThen(
+                Object.values(changes).some((value) => value !== undefined)
+                  ? automations.update({ id, ...changes }, Permission.invocation(context))
+                  : Effect.fail(
+                      new Automation.InvalidError({
+                        reason: `No changes given. Pass at least one of ${Object.keys(Automation.Update.fields).join(", ")}; a prompt goes under action, like { type: "prompt", prompt }.`,
+                      }),
+                    ),
+              ),
+              Effect.map(changed("Updated")),
+              Effect.mapError(failure),
+            ),
+        })
+        editor.add({
           name: "list",
-          description: "List this project's automations with their status and next run, and the current time.",
+          description: "List this project's automations.",
           input: Schema.Struct({}),
           output: ListOutput,
           options: { namespace: "automation", codemode: { idempotent: true } },
@@ -165,7 +191,7 @@ export const Plugin = {
       if (!enabled()) return
       editor.add({
         name: "automation",
-        description: "create an automation, or list, pause, resume and delete this project's automations",
+        description: "create an automation, or list, update, pause, resume and delete this project's automations",
         execute: (input) =>
           ctx.session
             .prompt({
@@ -197,7 +223,9 @@ function summary(view: View) {
     view.status,
     view.nextDueAt && `next ${view.nextDueAt}`,
     view.expires && `expires ${view.expires}`,
+    view.timeout && `timeout ${view.timeout}`,
     action,
+    view.sessionID && `created by ${view.sessionID}`,
     view.lastOutput && `output: ${JSON.stringify(clip(view.lastOutput))}`,
   ]
     .filter(Boolean)
@@ -221,8 +249,12 @@ function triggerSummary(trigger: Automation.Trigger) {
 
 function actionSummary(action: Automation.Action) {
   switch (action.type) {
-    case "prompt":
-      return `prompt ${action.to.session ?? `subagent ${action.to.subagent}`}: ${JSON.stringify(clip(action.prompt))}`
+    case "prompt": {
+      const target =
+        action.to.session ??
+        `subagent ${action.to.subagent}${action.to.model === undefined ? "" : ` on ${action.to.model}`}`
+      return `prompt ${target}: ${JSON.stringify(clip(action.prompt))}`
+    }
     case "shell":
       return `shell: ${JSON.stringify(clip(action.command))}`
     case "code":
@@ -254,12 +286,14 @@ function toView(info: Automation.Info): View {
   return {
     id: info.id,
     name: info.name,
+    sessionID: info.sessionID,
     trigger: info.trigger,
     tz: info.tz,
     action: info.action,
     status: info.status,
     nextDueAt: local(info.nextDueAt),
     expires: local(info.expires),
+    timeout: info.timeout,
     runCount: info.runCount,
     lastRunAt: local(info.lastRunAt),
     lastOutcome: info.lastOutcome,

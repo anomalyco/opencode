@@ -143,7 +143,7 @@ function stored(projectID: Project.ID) {
   )
 }
 
-describe("Worktree", () => {
+describe.concurrent("Worktree", () => {
   projectIt.live("tracks canonical and linked worktrees when a project resolves", () =>
     Effect.gen(function* () {
       const root = yield* tmpdirScoped()
@@ -948,22 +948,25 @@ describe("Worktree", () => {
       expect(third.directory).toBe(abs(path.join(input.root.path, "worktree", input.projectID.slice(0, 6), "three")))
     }),
   )
-  ;["relative", "absolute", "home"].forEach((mode) => {
-    it.live(`resolves ${mode} global directory config from a linked checkout's subdirectory`, () =>
-      Effect.gen(function* () {
-        const input = yield* setup()
-        const config = yield* Config.Test
-        const projects = yield* Project.Service
-        const global = yield* Global.Service
-        const worktrees = yield* fixtureWorktree()
-        const linked = abs(path.join(input.root.path, "linked"))
-        const nested = abs(path.join(linked, "src"))
-        const home = abs(path.join(input.root.path, "home"))
-        yield* Effect.promise(async () => {
-          await $`git worktree add ${linked} -b linked`.cwd(input.sourceDirectory).quiet()
-          await fs.mkdir(nested)
-        })
-        const project = yield* projects.resolve(nested)
+  it.live("resolves relative, absolute, and home global directory config from a linked checkout's subdirectory", () =>
+    Effect.gen(function* () {
+      const input = yield* setup()
+      const config = yield* Config.Test
+      const projects = yield* Project.Service
+      const global = yield* Global.Service
+      const worktrees = yield* fixtureWorktree()
+      const linked = abs(path.join(input.root.path, "linked"))
+      const nested = abs(path.join(linked, "src"))
+      const home = abs(path.join(input.root.path, "home"))
+      yield* Effect.promise(async () => {
+        await $`git worktree add ${linked} -b linked`.cwd(input.sourceDirectory).quiet()
+        await fs.mkdir(nested)
+      })
+      const project = yield* projects.resolve(nested)
+      expect(project.directory).toBe(linked)
+      expect(project.canonical).toBe(input.sourceDirectory)
+
+      for (const mode of ["relative", "absolute", "home"] as const) {
         const directory =
           mode === "relative" ? ".lane/trees" : mode === "home" ? "~/copies" : path.join(home, "absolute")
         yield* config.setEntries([
@@ -977,21 +980,18 @@ describe("Worktree", () => {
           Effect.provideService(Location.Service, { directory: nested, project }),
           Effect.provideService(Global.Service, { ...global, home }),
         )
-
-        const created = yield* worktrees.create({ name: "task" })
-
-        expect(project.directory).toBe(linked)
-        expect(project.canonical).toBe(input.sourceDirectory)
+        const name = `task-${mode}`
+        const created = yield* worktrees.create({ name })
         expect(created.directory).toBe(
           abs(
             mode === "relative"
-              ? path.join(input.sourceDirectory, ".lane/trees/task")
-              : path.join(home, mode === "home" ? "copies/task" : "absolute/task"),
+              ? path.join(input.sourceDirectory, ".lane/trees", name)
+              : path.join(home, mode === "home" ? "copies" : "absolute", name),
           ),
         )
-      }),
-    )
-  })
+      }
+    }),
+  )
 
   it.effect("normalization retains worktree directory and rejects invalid configuration", () =>
     Effect.sync(() => {

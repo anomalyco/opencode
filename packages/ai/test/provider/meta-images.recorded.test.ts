@@ -26,14 +26,14 @@ recorded.effect.with(
   () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: meta.model(modelID, { api: "meta-images" }),
+        model: meta.image(modelID, { api: "meta-images" }),
         prompt: "A flat black square centered on a plain white background. No text.",
         n: 1,
         native: { ...controls, size: "256x256" },
       })
       expect(response.images).toHaveLength(1)
       expect(response.images[0].mediaType).toBe("image/webp")
-      const bytes = yield* response.images[0].bytes()
+      const bytes = yield* ai.bytes(response.images[0])
       expect(new TextDecoder().decode(bytes.slice(0, 4))).toBe("RIFF")
       expect(new TextDecoder().decode(bytes.slice(8, 12))).toBe("WEBP")
       expect(response.usage?.outputTokens).toBeGreaterThan(0)
@@ -47,7 +47,7 @@ recorded.effect.with(
   () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: meta.model(modelID, { api: "meta-images" }),
+        model: meta.image(modelID, { api: "meta-images" }),
         prompt: "Change the shape to bright purple. Keep the plain white background.",
         images: [
           Media.bytes(
@@ -59,7 +59,7 @@ recorded.effect.with(
         native: { ...controls, size: "256x256", outputFormat: "png" },
       })
       expect(response.images[0].mediaType).toBe("image/png")
-      expect(Array.from((yield* response.images[0].bytes()).slice(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10])
+      expect(Array.from((yield* ai.bytes(response.images[0])).slice(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10])
     }),
   180_000,
 )

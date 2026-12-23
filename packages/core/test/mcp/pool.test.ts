@@ -6,7 +6,7 @@ import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { Integration } from "@opencode/core/integration"
 import { McpPool } from "@opencode/core/mcp/pool"
 import { isRecord } from "@opencode/util/record"
-import { Effect, Layer, Schema } from "effect"
+import { Duration, Effect, Layer, Schema } from "effect"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { serve } from "./fixture/http"
@@ -251,8 +251,8 @@ describe("MCP pool", () => {
   const sharedEvents = Effect.fnUntraced(function* () {
     const first = yield* serve({ era: "modern", events: true })
     const places = yield* world
-    const a = yield* places.open({ directory: DIRECTORIES[0], servers: { fixture: remote(first.url, { pool: true }) } })
-    const b = yield* places.open({ directory: DIRECTORIES[1], servers: { fixture: remote(first.url, { pool: true }) } })
+    const a = yield* places.open({ directory: DIRECTORIES[0], servers: { fixture: remote(first.url, { pool: true }) }, reopen: Duration.millis(10) })
+    const b = yield* places.open({ directory: DIRECTORIES[1], servers: { fixture: remote(first.url, { pool: true }) }, reopen: Duration.millis(10) })
     yield* a.settled("fixture")
     yield* b.settled("fixture")
     expect(first.seen.lists).toBe(1)

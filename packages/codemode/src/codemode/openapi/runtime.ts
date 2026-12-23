@@ -1,7 +1,7 @@
 import { Effect, Option, Schema, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse, type HttpMethod } from "effect/http"
 import { ToolError, toolError } from "../tool-error.js"
-import { isRecord, own } from "./spec.js"
+import { isJsonMediaType, isRecord, own } from "./spec.js"
 import type { AppliedAuth, Credential, Plan, SecurityScheme } from "./types.js"
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
@@ -29,8 +29,8 @@ export const invoke = (plan: Plan, input: unknown): Effect.Effect<unknown, unkno
         ),
       )
     const text = yield* readResponseBody(response, plan)
-    const mediaType = response.headers["content-type"]?.split(";")[0]?.trim().toLowerCase()
-    const json = mediaType === "application/json" || mediaType?.endsWith("+json") === true
+    const contentType = response.headers["content-type"]
+    const json = contentType !== undefined && isJsonMediaType(contentType)
     const decoded = text === "" ? Option.some(null) : json ? decodeJson(text) : Option.none()
     const parsed = json ? Option.getOrElse(decoded, () => text) : text === "" ? null : text
     if (response.status < 200 || response.status >= 300) {

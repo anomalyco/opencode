@@ -5,7 +5,7 @@ use std::rc::Rc;
 use opencode_plugin::abi::interact::Interact;
 use opencode_plugin::abi::v2::{self, ContentRef, DiffView, Edge, Fit, Geometry, LayoutReply, ListItem, Node, Source};
 use opencode_plugin::abi::{Click, Edges, Justify, Layout, Rgba, Span, Width, Wrap};
-use opencode_ui::theme::tint;
+use opencode_tui_ui::theme::tint;
 use opentui::style::Color;
 
 use super::tree;
@@ -436,9 +436,6 @@ fn footer(viewer: &Viewer, cx: &v2::View<'_>, docked: bool, help: Option<String>
             .padding_sides(Edges { left: 2, right: 1, ..Edges::default() })
             .layout(Layout::default().height(Width::Cells(1)).shrink(false)),
     );
-    if docked {
-        children.push(Node::column(Vec::new()).layout(Layout::default().height(Width::Cells(1)).shrink(false)));
-    }
     Node::column(children).bg("background.base").layout(Layout::default().shrink(false))
 }
 

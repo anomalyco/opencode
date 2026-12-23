@@ -17,7 +17,10 @@ test("prices the tokens from the catalog when the endpoint reports no cost", () 
 })
 
 test("keeps a reported zero cost, as for a request a subscription covered", () => {
-  const recorded = SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000_000, cost: 0 }), costs)
+  const recorded = SessionUsage.record(
+    new Usage({ nonCachedInputTokens: 1_000_000, cost: { usd: 0, source: "provider" } }),
+    costs,
+  )
   expect(recorded).toEqual({
     tokens: { input: 1_000_000, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
     cost: Money.USD.zero,

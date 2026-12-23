@@ -1,0 +1,457 @@
+[workspace]
+resolver = "3"
+members = [
+    "apps/desktop",
+    "apps/desktop-library",
+    "apps/desktop-thin",
+    "apps/installer",
+    "apps/web",
+    "features/annotations",
+    "features/automations",
+    "features/browser",
+    "features/cold-pack",
+    "features/composer-input",
+    "features/connect",
+    "features/diag",
+    "features/dictation",
+    "features/egg",
+    "features/export-logs",
+    "features/files",
+    "features/find",
+    "features/history",
+    "features/inbox",
+    "features/mcp",
+    "features/mcp-apps",
+    "features/mentions",
+    "features/narrow",
+    "features/notifications",
+    "features/office",
+    "features/open-in",
+    "features/panels",
+    "features/plugin-boot",
+    "features/plugin-dormancy",
+    "features/projects",
+    "features/restore",
+    "features/review",
+    "features/session-menu",
+    "features/settings",
+    "features/subagents",
+    "features/switcher",
+    "features/tab-preview",
+    "features/terminal-surface",
+    "features/tick-cadence",
+    "features/timeline-extras",
+    "features/tips",
+    "features/updater",
+    "features/windows",
+    "features/workspace-tools",
+    "crates/authenticode",
+    "crates/browser-extensions",
+    "crates/browser-pane",
+    "crates/browser-policy",
+    "crates/harness-log",
+    "crates/hex-client",
+    "crates/leveldb-ro",
+    "crates/net-trust",
+    "crates/office-protocol",
+    "crates/opencode-code-view",
+    "crates/opencode-i18n",
+    "crates/opencode-kernel",
+    "crates/opencode-kit",
+    "crates/opencode-pickers",
+    "crates/opencode-platform",
+    "crates/opencode-plugin-runtime",
+    "crates/opencode-plugin-spec",
+    "crates/opencode-runtime",
+    "crates/opencode-search",
+    "crates/opencode-servers",
+    "crates/opencode-storage",
+    "crates/opencode-ui",
+    "crates/otlp-lite",
+    "crates/project-icon",
+    "crates/rune-drive",
+    "crates/rune-parts",
+    "crates/session-view",
+    "crates/tar-zst",
+    "crates/terminal",
+    "crates/update-delta",
+    "crates/ureq-web",
+    "crates/win-install",
+]
+exclude = ["apps/browser-engine", "apps/office-engine", "crates/office-preview", "tools/terminal-wasm"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+# Explicit cross-target Rune features (omitting `embedded-fonts` since the app registers its own faces;
+# `cpu-boot` keeps CPU-first startup, GPU-less/VM fallback, `RUNE_CPU_FIRST=only` / `--renderer cpu`,
+# Windows CPU overlays, and `opencode-web`'s 2D CPU canvas fallback intact across all targets after
+# anomalyco/rune#7217; `devtools` keeps `rune::playground`, `rune::rewind`, and `rune::motion_gate`
+# compiled across targets (including `opencode-web` release builds that omit `tooling`) and enables
+# macOS Apple Silicon stack-sample demangling (`rustc-demangle`); `json` explicitly keeps
+# `Theme::from_json` and `TextEdit::{history_json,restore_history_json}`
+# enabled after anomalyco/rune#7238 (and anomalyco/rune#8887); `text-edit` keeps `rune-edit` (`TextEdit` / `EDIT_HOOK`)
+# enabled for standalone crates without `rune-kit` after anomalyco/rune#8330 (`spellcheck` is
+# implied by `hunspell`, `headless` by `devtools` after #8335, and `a11y-tree` by `accessibility`
+# and `rune-psychoscript/serde` after #8331); `desktop-shell` keeps `rune::credentials` and other
+# OS shell modules exported (including `opencode-plugin-runtime::secrets` on `wasm32` and
+# standalone builds without `native-file-dialog`) after anomalyco/rune#8340; `partial-damage` keeps
+# cross-frame partial-damage diffing and scroll-blit planning (`window::surface::damage`, Wayland
+# `VK_KHR_incremental_present` overlay tracking, and DX12 preserving copy-ring targeting) enabled
+# after anomalyco/rune#8537 (and forwards `rune-render/partial-damage` after anomalyco/rune#8933);
+# `retained-paint` keeps cross-frame `PaintKeep` subtree reuse,
+# `PaintKeep::shift`, `loop_step` patching, Core Animation `DotCycle` offload, and `upload_prefix`
+# tracking enabled after anomalyco/rune#8526; `uber-shaders` keeps the full uber, image/SVG,
+# Windfoil outline, dual-source LCD, and pinned per-kind built-in shaders enabled (instead of
+# falling back to `Uber::FlatCore`, notably on `opencode-web` `wasm32` which omits `metal-backend`)
+# after anomalyco/rune#8716; `layer-effects` keeps offscreen layer compositing, backdrop/layer blur,
+# effect shaders, and `rune-present/retained-layers` enabled after anomalyco/rune#8812 and #8933;
+# `animated` forwards `rune-image/animated` for animated GIF/WebP/APNG decoding and playback after
+# anomalyco/rune#8928 and #8948; `virtual-list` keeps virtualized list/column/grid/item windowing
+# (`El::virtualize`, `El::virtual_rows*`, `El::virtual_cols*`, `El::virtual_grid*`,
+# `El::virtual_items`, and `VIRTUAL_HOOK`) enabled for standalone crates without `rune-kit` after
+# anomalyco/rune#8983 (`full-runtime` is implied by the enabled runtime features after #8960, and
+# `text-selection` by `text-edit` after #8990); `text-full` keeps `rune-text/text-full` and early
+# dictionary word-segmenter hook registration enabled for standalone crates without `rune-kit`
+# after anomalyco/rune#9007 decoupled `rune-edit` from `rune-text`;
+# `rune-text` sets
+# `text-full` (matching upstream after anomalyco/rune#8189) so standalone `opencode-kit` builds
+# retain `rune_text::compare_names`;
+# desktop-only features `accessibility`, `dbus`, `metal-backend`, `metal-wgsl-compiler` (keeps
+# `rune-gpu/wgsl-compiler` enabled for runtime custom WGSL shaders in `office`/`egg` after
+# anomalyco/rune#8182), `svg`, `x11`, Linux `gles`, macOS `ogg-audio`/`wgpu-metal-fallback`, and
+# Windows `windows-media`
+# are enabled in `apps/desktop/Cargo.toml`, while browser wasm32 features `web-browser` and
+# `web-video` are enabled in `apps/web/Cargo.toml` so `opencode-web` uses browser-native SVG/Canvas 2D
+# rasterization (with `rune-text-raster`'s `web-color-icons` feature driving Canvas 2D color SVG
+# icons via `rune-svg/svg` after anomalyco/rune#9879, without enabling `rune-image`'s native CPU `svg` rasterizer).
+rune = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba", default-features = false, features = ["animated", "cpu-boot", "desktop-shell", "devtools", "hunspell", "json", "layer-effects", "media", "partial-damage", "retained-paint", "text-edit", "text-full", "uber-shaders", "virtual-list"] }
+rune-codecs = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba", default-features = false }
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba", default-features = false }
+rune-dbus = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba" }
+rune-deflate = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba", default-features = false }
+rune-jpeg = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba", default-features = false }
+rune-json = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba" }
+rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba" }
+rune-text = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba", default-features = false, features = ["text-full"] }
+rune-text-raster = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba", default-features = false }
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba" }
+rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba" }
+procwatch = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba" }
+rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba" }
+rune-mac = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba" }
+rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba", features = ["ui"] }
+rune-register = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba" }
+rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba" }
+rune-sha = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba" }
+rune-toml = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba" }
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "d2a013388cea7e5d9e11986ecf7d385a30f89bba", default-features = false }
+base64 = "0.23"
+polling = "3.11"
+rustc-hash = "2"
+# Objects keep their keys in the order they arrive, as JavaScript's do: a tool's arguments list as
+# Desktop lists them.
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+ureq = { version = "3.4", default-features = false }
+url = "2"
+
+[patch.crates-io]
+# mimalloc with small pages committed on demand too and Linux THP disabled per-VMA via MADV_NOHUGEPAGE
+# (`vendor/libmimalloc-sys.patch`): ~11 MB less on Windows Home, ~46 MB less anon RSS on Linux THP=always
+# distros (Fedora, Debian) without inheriting PR_SET_THP_DISABLE into child shells. Keep the version equal
+# to what `mimalloc` asks for.
+libmimalloc-sys = { path = "vendor/libmimalloc-sys" }
+
+# Keep workspace dev debuginfo to line tables: preserves file:line backtraces while cutting
+# DWARF/CodeView size and linker RAM across all workspace crates.
+[profile.dev]
+debug = "line-tables-only"
+
+# Keep workspace build scripts and workspace host build-deps (opencode-desktop, terminal,
+# opencode-i18n, opencode-ui, opencode-plugin-spec) at -O0 without debuginfo: -O0 still avoids
+# rustc 1.99.1's AArch64 `-O1` miscompilation, and compile+run is net -3.22 s on Apple M4 across
+# the 4 measured build scripts (opencode-desktop 5.17 -> 3.09 s, terminal 2.69 -> 0.88 s,
+# opencode-ui 0.45 -> 0.43 s, opencode-i18n 1.30 -> 1.99 s). Cargo applies `package."*"` after
+# `build-override`, so external host crates stay at `-O2` (see `docs/fast-builds.md`).
+[profile.dev.build-override]
+opt-level = 0
+debug = false
+
+# Keep dependencies lean in dev with opt-level = 2, not 1: rustc 1.99.1 on aarch64 miscompiles
+# a safe `#[derive(PartialEq)]` comparison at opt-level 1 (rune-media's `video::phases::tests`
+# fail on identical values; 0 and 2 pass; matches upstream anomalyco/rune). Full -O3 stays on
+# the small set of CPU-hot crates that draw glyphs, shade icons, or decode images/streams every
+# frame. Re-evaluate once rust-toolchain.toml moves past 1.99.1.
+# Cargo disables incremental compilation for non-workspace dependencies. In `dev`, leaving
+# `codegen-units` unset falls back to the non-incremental default of 16, so 32 widens intra-crate
+# parallelism on high-core machines. In `dev-fast`, `[profile.dev-fast]` sets 64 while
+# `build-override` leaves it unset (16), splitting feature-identical host+target crates into
+# duplicate units (513 vs 449). Setting 32 here both lowers `dev-fast` target deps from 64 to 32
+# (cutting redundant cross-CGU monomorphization) and unifies host and target at 32.
+[profile.dev.package."*"]
+debug = false
+opt-level = 2
+codegen-units = 32
+
+# `psychoscript` already builds at `-O2` via `package."*"`, but Cargo keeps `debug-assertions`
+# on in `dev`, inflating `COMPILE_STACK_PER_LEVEL` 16x (16 KiB vs 1 KiB) so `wasm32` dev builds
+# (which cannot spawn a larger-stack thread) reject ordinary plugins as nested too deeply.
+[profile.dev.package.psychoscript]
+debug-assertions = false
+
+# `rune` itself is now a thin (~6.3 s) re-export facade after the workspace split and inherits
+# opt-level = 2 from `package."*"` in both `dev` and `dev-fast`.
+[profile.dev.package.project-icon]
+opt-level = 3
+[profile.dev.package.rune-cpu-boot]
+opt-level = 3
+[profile.dev.package.rune-paint]
+opt-level = 3
+[profile.dev.package.rune-text]
+opt-level = 3
+[profile.dev.package.rune-image]
+opt-level = 3
+[profile.dev.package.opencode-search]
+opt-level = 3
+[profile.dev.package.memchr]
+opt-level = 3
+
+# Outside normal windowed app frames (`rune-devtools` still holds optional `--desktop` compositing
+# in `tooling/virtual_desktop/composite.rs`, `inspect_socket` recording in
+# `tooling/inspect_socket/recording.rs`, and debug-only `tooling/perf_warn.rs` meters): skip -O2
+# LLVM codegen in dev (109.40 s / 100.07 s CG and 43.98 s / 39.01 s CG on Apple M4); -O0 avoids
+# rustc 1.99.1's AArch64 -O1 bug.
+[profile.dev.package.rune-devtools]
+opt-level = 0
+[profile.dev.package.rune-shell]
+opt-level = 0
+
+# External proc-macro and build-script crates: Cargo applies `package."*"` after `build-override`,
+# so list them explicitly at -O0 (`debug = false` via `package."*"`/`build-override`; -O0 avoids
+# rustc 1.99.1's AArch64 -O1 bug). Host-only on native targets; on wasm32 `wasm-bindgen`
+# links `wasm-bindgen-shared` (ABI metadata, not hot-path). `oxc_ast_macros` is strictly
+# `proc-macro = true`; runtime `psychoscript` and `oxc_*` stay at -O2.
+[profile.dev.package.syn]
+opt-level = 0
+[profile.dev.package.proc-macro2]
+opt-level = 0
+[profile.dev.package.quote]
+opt-level = 0
+[profile.dev.package.unicode-ident]
+opt-level = 0
+[profile.dev.package.serde_derive]
+opt-level = 0
+[profile.dev.package.thiserror-impl]
+opt-level = 0
+[profile.dev.package.phf_macros]
+opt-level = 0
+[profile.dev.package.phf_generator]
+opt-level = 0
+[profile.dev.package.oxc_ast_macros]
+opt-level = 0
+[profile.dev.package.seq-macro]
+opt-level = 0
+[profile.dev.package.displaydoc]
+opt-level = 0
+[profile.dev.package.synstructure]
+opt-level = 0
+[profile.dev.package.yoke-derive]
+opt-level = 0
+[profile.dev.package.zerofrom-derive]
+opt-level = 0
+[profile.dev.package.zerovec-derive]
+opt-level = 0
+[profile.dev.package.zerocopy-derive]
+opt-level = 0
+[profile.dev.package.rune-split-macro]
+opt-level = 0
+[profile.dev.package.windows-implement]
+opt-level = 0
+[profile.dev.package.windows-interface]
+opt-level = 0
+[profile.dev.package.wasm-bindgen-macro]
+opt-level = 0
+[profile.dev.package.wasm-bindgen-macro-support]
+opt-level = 0
+[profile.dev.package.wasm-bindgen-shared]
+opt-level = 0
+[profile.dev.package.bumpalo]
+opt-level = 0
+[profile.dev.package.g2gen]
+opt-level = 0
+[profile.dev.package.cc]
+opt-level = 0
+[profile.dev.package.jobserver]
+opt-level = 0
+[profile.dev.package.pkg-config]
+opt-level = 0
+[profile.dev.package.autocfg]
+opt-level = 0
+[profile.dev.package.find-msvc-tools]
+opt-level = 0
+[profile.dev.package.rustversion]
+opt-level = 0
+[profile.dev.package.shlex]
+opt-level = 0
+[profile.dev.package.vcpkg]
+opt-level = 0
+[profile.dev.package.version_check]
+opt-level = 0
+
+# Cold and non-streaming target crates in dev (no per-frame layout/paint/scroll inner loops or JS
+# runtime execution; `psychoscript`, runtime `oxc_*`, and `rune-mermaid` — which can run during
+# live streaming Markdown — intentionally stay at -O2). `rune-update` runs only a lightweight
+# `INGEST_LOCAL` scheduled poll (focus flag + non-blocking `try_recv` / revision check) plus
+# background updater/installer/channel-check/unpack orchestration, while underlying compression,
+# hashing, and delta crates stay at -O2.
+[profile.dev.package.rune-headless]
+opt-level = 0
+[profile.dev.package.rune-wgsl]
+opt-level = 0
+[profile.dev.package.rune-update]
+opt-level = 0
+
+# Event-only, OS-glue, accessibility, media-wrapper, and WGSL-GPU `rune-*` crates (no UI-frame
+# layout or paint inner loops; -O0 avoids rustc 1.99.1's AArch64 -O1 bug). `rune-media-av` delegates
+# decoding to OS backends or `rune-audio` (its CPU pixel loops only run on Linux non-dmabuf fallback
+# frames, video thumbnails/stills, and Windows YUY2 camera capture), `rune-media-surface` wraps native surface planes while
+# GPU upload stays in `rune-gpu`/`rune-render-core`, `rune-preview` serves `rune-devtools`, and
+# `rune-runtime-a11y` builds the tree only on assistive-client queries. Hot `rune-host`,
+# `rune-gpu`, `rune-objc`, `rune-render-*`, `rune-present`, `rune-audio`, `rune-highlights`,
+# `rune-perf-monitor`, `rune-knobs`, and `rune-i18n` stay at -O2/-O3.
+[profile.dev.package.rune-media-av]
+opt-level = 0
+[profile.dev.package.rune-window]
+opt-level = 0
+[profile.dev.package.rune-runtime-a11y]
+opt-level = 0
+[profile.dev.package.rune-a11y]
+opt-level = 0
+[profile.dev.package.rune-media-surface]
+opt-level = 0
+[profile.dev.package.rune-transfer]
+opt-level = 0
+[profile.dev.package.rune-notify]
+opt-level = 0
+[profile.dev.package.rune-wayland]
+opt-level = 0
+[profile.dev.package.rune-preview]
+opt-level = 0
+[profile.dev.package.rune-x11]
+opt-level = 0
+[profile.dev.package.rune-win32]
+opt-level = 0
+[profile.dev.package.rune-dbus]
+opt-level = 0
+[profile.dev.package.rune-xkb]
+opt-level = 0
+[profile.dev.package.rune-win-com]
+opt-level = 0
+[profile.dev.package.rune-fs-watch]
+opt-level = 0
+[profile.dev.package.rune-mac]
+opt-level = 0
+[profile.dev.package.rune-wgsl-gpu]
+opt-level = 0
+
+# Cold `crates.io` root-cert/OS-trust, Windows API binding, and filesystem-watcher crates (TLS
+# crypto, HTTP, DB, JSON, and compression crates `rustls`, `ring`, `ureq`, `rusqlite`,
+# `serde_json`, and `zstd*` stay at -O2).
+[profile.dev.package.webpki-roots]
+opt-level = 0
+[profile.dev.package.rustls-native-certs]
+opt-level = 0
+[profile.dev.package.security-framework]
+opt-level = 0
+[profile.dev.package.schannel]
+opt-level = 0
+[profile.dev.package.windows]
+opt-level = 0
+[profile.dev.package.notify]
+opt-level = 0
+[profile.dev.package.notify-types]
+opt-level = 0
+[profile.dev.package.objc2-core-foundation]
+opt-level = 0
+[profile.dev.package.objc2-core-services]
+opt-level = 0
+
+# Sandboxed background-worker LaTeX math interpreter (`rune-kit-core/math`, 7 exclusive crates):
+# lazy off-UI-thread worker only (zero startup or frame cost); skip -O2 codegen in dev.
+[profile.dev.package.wasmi]
+opt-level = 0
+[profile.dev.package.wasmi_core]
+opt-level = 0
+[profile.dev.package.wasmi_ir]
+opt-level = 0
+[profile.dev.package.wasmi_collections]
+opt-level = 0
+[profile.dev.package.wasmparser]
+opt-level = 0
+[profile.dev.package.libm]
+opt-level = 0
+[profile.dev.package.spin]
+opt-level = 0
+
+# What ships, and what timing measures (build it with apps/desktop/scripts/release.ps1, which adds the
+# profile-guided optimisation profile): the whole program optimised as one (fat LTO, one codegen unit),
+# 25 to 60 minutes and about 10 GB for one rustc, so only on a machine that can spare them. No debug info:
+# with it the one LTO module outgrew 28 GB. Native stacks with names come from `perf` builds.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+incremental = false
+
+
+# A release build in minutes, for iterating on something you then time with `release`: 16 codegen units,
+# no cross-crate LTO. Not incremental: an optimised build's incremental state outlived a Rune bump and
+# linked against `anon.*.llvm.*` symbols the new units no longer had (LNK2019), and CI builds without it.
+[profile.release-quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+
+# Fastest edit-compile-run loop for local dev: sets debug = 0 and codegen-units = 64 on workspace
+# crates (note Windows MSVC still emits a PDB for std/CRT), while inheriting codegen-units = 32 and
+# the external-dep opt-level overrides from `dev`.
+[profile.dev-fast]
+inherits = "dev"
+debug = 0
+codegen-units = 64
+
+# Near-release runtime speed at a fraction of fat-LTO's ~10 GB RAM and 25-60 min build time.
+[profile.release-thin]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+
+[profile.perf]
+inherits = "release-quick"
+incremental = false
+debug = 1
+
+[workspace.lints.rust]
+# shared-lints begin
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+# shared-lints end
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+# shared-lints begin
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+dbg_macro = "deny"
+disallowed_types = "deny"
+expect_used = "warn"
+todo = "warn"
+unwrap_used = "warn"
+# shared-lints end
+let_underscore_must_use = "warn"
+disallowed_methods = "warn"
+undocumented_unsafe_blocks = "warn"
+

@@ -327,6 +327,11 @@ impl Viewer {
         self.files().iter().position(|file| file.file == path)
     }
 
+    /// Whether `file`'s card previews its working-tree image.
+    pub fn previewed(&self, file: &File) -> bool {
+        self.mode != Mode::Committed && is_image(&file.file) && file.status != tree::Status::Deleted
+    }
+
     pub fn patch_files(&self) -> Vec<usize> {
         tree::ordered_files(&tree::flatten(&self.tree, None))
     }

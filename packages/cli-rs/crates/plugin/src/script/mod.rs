@@ -1,6 +1,8 @@
 //! Runs each script plugin activation in its own confined psychoscript VM on the UI thread.
 
+mod asi;
 pub(crate) mod bind;
+mod regex;
 pub(crate) mod value;
 pub(crate) mod vm;
 
@@ -45,13 +47,12 @@ pub fn enabled() -> bool {
     !crate::turned_off(std::env::var_os("OPENCODE_PLUGIN_SCRIPT").as_deref())
 }
 
-/// Reads `plugin.toml` and every `.js` file in `dir`, and any `.ts` left so [`parse_manifest`] can refuse it.
+/// Reads `plugin.toml` and every `.js` and `.ts` file in `dir`.
 pub fn read(dir: &Path) -> Result<Sources, String> {
     Sources::read(dir)
 }
 
-/// Parses `plugin.toml`, defaulting `entry` to `init.js`. Script plugins are JavaScript: an `init.ts` entry is
-/// refused, naming the `init.js` to rename it to.
+/// Parses `plugin.toml`, defaulting `entry` to `init.js`, or to `init.ts` when only it is there.
 pub fn parse_manifest(sources: &Sources) -> Result<Manifest, String> {
     Manifest::parse(sources)
 }
@@ -65,7 +66,7 @@ pub struct Built {
 impl Built {
     pub fn new(sources: &Sources) -> Result<Self, String> {
         let manifest = parse_manifest(sources)?;
-        let compiled = vm::Compiled::new(sources, &manifest.id, &manifest.entry, bind::PRELUDE)?;
+        let compiled = bind::compile(sources, &manifest.id, &manifest.entry)?;
         Ok(Self { manifest, compiled })
     }
 

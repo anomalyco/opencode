@@ -7,7 +7,7 @@ use opencode_api::client::Client;
 use opencode_local::service_config::Info;
 use opencode_service::delegate;
 use opencode_service::ts_command::TsCommand;
-use opencode_ui::qr;
+use opencode_tui_ui::qr;
 use opencode_util::{bail, err, error};
 
 use super::Context;
@@ -32,6 +32,7 @@ pub fn run(_context: &Context, args: &PairArgs) -> error::Result<()> {
         bail!("--remote cannot be combined with --url");
     }
     if args.remote && config.remote.is_none() {
+        block_on(local.assert_remote_allowed(None))??;
         if !consent(&local, &config, args.yes)? {
             return Ok(());
         }
@@ -49,6 +50,10 @@ async fn pair(local: &Local, args: &PairArgs) -> error::Result<()> {
     let found = local.ensure().await?;
     let endpoint = found.service.endpoint;
     let client = endpoint.client(local.transport())?;
+    // Before the wait for the tunnel, which such a policy keeps from starting.
+    if args.remote {
+        local.assert_remote_allowed(Some(&client)).await?;
+    }
     let urls = match args.remote {
         true => vec![remote_url(local, &client).await?],
         false => server_urls(&client, args.url.as_deref()).await?,

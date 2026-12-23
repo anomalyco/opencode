@@ -157,77 +157,106 @@ describe("SessionSearch", () => {
     }),
   )
 
-  it.effect("ranks OR matches across titles and messages, caps 3 hits per session, and handles FTS syntax fallback", () =>
-    Effect.gen(function* () {
-      const { search, addSession, addMessages, buildIndex } = yield* setup
-      yield* addSession({ id: "a", title: "Walrus migration plan" })
-      yield* addSession({ id: "b", title: "General notes" })
-      yield* addMessages("a", [
-        user("a1", "first walrus note"),
-        user("a2", "second walrus note"),
-        user("a3", "third walrus note"),
-        user("a4", "fourth walrus note"),
-      ])
-      yield* addMessages("b", [
-        user("b1", "mentions GLM-5.3 and decodeMessageRow rows once"),
-        assistant("b2", [textPart("only walrus here")]),
-      ])
-      yield* buildIndex
+  it.effect(
+    "ranks OR matches across titles and messages, caps 3 hits per session, and handles FTS syntax fallback",
+    () =>
+      Effect.gen(function* () {
+        const { search, addSession, addMessages, buildIndex } = yield* setup
+        yield* addSession({ id: "a", title: "Walrus migration plan" })
+        yield* addSession({ id: "b", title: "General notes" })
+        yield* addMessages("a", [
+          user("a1", "first walrus note"),
+          user("a2", "second walrus note"),
+          user("a3", "third walrus note"),
+          user("a4", "fourth walrus note"),
+        ])
+        yield* addMessages("b", [
+          user("b1", "mentions GLM-5.3 and decodeMessageRow rows once"),
+          assistant("b2", [textPart("only walrus here")]),
+        ])
+        yield* buildIndex
 
-      const ranked = yield* search.search({ query: "walrus migration" })
-      expect(ranked.results?.map((r) => r.sessionID)).toEqual([ses("a"), ses("b")])
-      expect(ranked.results?.[0]?.matches.length).toBe(3)
-      expect(ranked.results?.[0]?.matches[0]).toMatchObject({ type: "title" })
-      expect(ranked.results?.[0]?.matches[0]?.messageID).toBeUndefined()
+        const ranked = yield* search.search({ query: "walrus migration" })
+        expect(ranked.results?.map((r) => r.sessionID)).toEqual([ses("a"), ses("b")])
+        expect(ranked.results?.[0]?.matches.length).toBe(3)
+        expect(ranked.results?.[0]?.matches[0]).toMatchObject({ type: "title" })
+        expect(ranked.results?.[0]?.matches[0]?.messageID).toBeUndefined()
 
-      // Explicit phrase & prefix syntax work.
-      const phrase = yield* search.search({ query: '"walrus migration"' })
-      expect(phrase.results?.map((r) => r.sessionID)).toEqual([ses("a")])
-      const prefix = yield* search.search({ query: "migrat*" })
-      expect(prefix.results?.map((r) => r.sessionID)).toEqual([ses("a")])
+        // Explicit phrase & prefix syntax work.
+        const phrase = yield* search.search({ query: '"walrus migration"' })
+        expect(phrase.results?.map((r) => r.sessionID)).toEqual([ses("a")])
+        const prefix = yield* search.search({ query: "migrat*" })
+        expect(prefix.results?.map((r) => r.sessionID)).toEqual([ses("a")])
 
-      // Broken FTS syntax falls back cleanly to plain OR instead of erroring.
-      const fallback = yield* search.search({ query: 'GLM-5.3 OR "rows" NEAR(' })
-      expect(fallback.results?.map((r) => r.sessionID)).toEqual([ses("b")])
+        // Broken FTS syntax falls back cleanly to plain OR instead of erroring.
+        const fallback = yield* search.search({ query: 'GLM-5.3 OR "rows" NEAR(' })
+        expect(fallback.results?.map((r) => r.sessionID)).toEqual([ses("b")])
 
-      // Punctuation-only query returns empty without error.
-      expect(yield* search.search({ query: "  --  " })).toEqual({ results: [] })
-    }),
+        // Punctuation-only query returns empty without error.
+        expect(yield* search.search({ query: "  --  " })).toEqual({ results: [] })
+      }),
   )
 
-  it.effect("folds accents on query and centers snippets on accented and stemmed matches while preserving original text", () =>
-    Effect.gen(function* () {
-      const { search, addSession, addMessages, buildIndex } = yield* setup
-      const padding = "filler word ".repeat(60)
-      yield* addSession({ id: "a", title: "Hóa đơn tháng này" })
-      yield* addMessages("a", [
-        user("a1", `${padding}Check Łódź Straße and hóa đơn details here.`),
-        user("a2", `${padding}The worker runs every evening automatically.`),
-      ])
-      yield* buildIndex
+  it.effect(
+    "folds accents on query and centers snippets on accented and stemmed matches while preserving original text",
+    () =>
+      Effect.gen(function* () {
+        const { search, addSession, addMessages, buildIndex } = yield* setup
+        const padding = "filler word ".repeat(60)
+        yield* addSession({ id: "a", title: "Hóa đơn tháng này" })
+        yield* addMessages("a", [
+          user("a1", `${padding}Check Łódź Straße and hóa đơn details here.`),
+          user("a2", `${padding}The worker runs every evening automatically.`),
+        ])
+        yield* buildIndex
 
-      const viet = yield* search.search({ query: "hoa don" })
-      const msgMatch = viet.results?.[0]?.matches.find((m) => m.messageID === msg("a1"))
-      expect(msgMatch?.snippet).toContain("hóa đơn")
-      expect(msgMatch?.snippet.startsWith("…")).toBe(true)
+        const viet = yield* search.search({ query: "hoa don" })
+        const msgMatch = viet.results?.[0]?.matches.find((m) => m.messageID === msg("a1"))
+        expect(msgMatch?.snippet).toContain("hóa đơn")
+        expect(msgMatch?.snippet.startsWith("…")).toBe(true)
 
-      const german = yield* search.search({ query: "strasse" })
-      expect(german.results?.[0]?.matches[0]?.snippet).toContain("Straße")
+        const german = yield* search.search({ query: "strasse" })
+        expect(german.results?.[0]?.matches[0]?.snippet).toContain("Straße")
 
-      // Query "running" matches "runs" via Porter stemmer and snippet centers on "runs".
-      const stemmed = yield* search.search({ query: "running" })
-      expect(stemmed.results?.[0]?.matches[0]?.messageID).toBe(msg("a2"))
-      expect(stemmed.results?.[0]?.matches[0]?.snippet).toContain("runs every evening")
-    }),
+        // Query "running" matches "runs" via Porter stemmer and snippet centers on "runs".
+        const stemmed = yield* search.search({ query: "running" })
+        expect(stemmed.results?.[0]?.matches[0]?.messageID).toBe(msg("a2"))
+        expect(stemmed.results?.[0]?.matches[0]?.snippet).toContain("runs every evening")
+      }),
   )
 
   it.effect("filters by directory prefix, sessionID and subagents, and pages listings", () =>
     Effect.gen(function* () {
       const { search, addSession, addMessages, buildIndex } = yield* setup
-      yield* addSession({ id: "old", title: "Old narwhal", directory: "/work/app", created: NOW - 20 * DAY, updated: NOW - 15 * DAY })
-      yield* addSession({ id: "sub", title: "Sub narwhal", directory: "/work/app/pkg", created: NOW - 3 * DAY, updated: NOW - 2 * DAY })
-      yield* addSession({ id: "other", title: "Other narwhal", directory: "/work/app_2", created: NOW - DAY, updated: NOW - DAY })
-      yield* addSession({ id: "child", title: "Child narwhal", directory: "/work/app", parentID: "sub", created: NOW - DAY, updated: NOW })
+      yield* addSession({
+        id: "old",
+        title: "Old narwhal",
+        directory: "/work/app",
+        created: NOW - 20 * DAY,
+        updated: NOW - 15 * DAY,
+      })
+      yield* addSession({
+        id: "sub",
+        title: "Sub narwhal",
+        directory: "/work/app/pkg",
+        created: NOW - 3 * DAY,
+        updated: NOW - 2 * DAY,
+      })
+      yield* addSession({
+        id: "other",
+        title: "Other narwhal",
+        directory: "/work/app_2",
+        created: NOW - DAY,
+        updated: NOW - DAY,
+      })
+      yield* addSession({
+        id: "child",
+        title: "Child narwhal",
+        directory: "/work/app",
+        parentID: "sub",
+        created: NOW - DAY,
+        updated: NOW,
+      })
       yield* addMessages("sub", [user("s1", "narwhal body", NOW - 2 * DAY)])
       yield* buildIndex
 
@@ -266,7 +295,12 @@ describe("SessionSearch", () => {
         .pipe(Effect.orDie)
       yield* addSession({ id: "here", title: "Narwhal here" })
       yield* addSession({ id: "there", title: "Narwhal there", directory: "/other" })
-      yield* db.update(SessionTable).set({ project_id: other }).where(eq(SessionTable.id, ses("there"))).run().pipe(Effect.orDie)
+      yield* db
+        .update(SessionTable)
+        .set({ project_id: other })
+        .where(eq(SessionTable.id, ses("there")))
+        .run()
+        .pipe(Effect.orDie)
       yield* buildIndex
 
       const scoped = yield* search.search({ query: "narwhal", projectID: Project.ID.global })
@@ -280,96 +314,137 @@ describe("SessionSearch", () => {
     }),
   )
 
-  it.effect("reads windows around messageID, from start/end, across compactions, with cursors and tool detail toggle", () =>
-    Effect.gen(function* () {
-      const { search, addSession, addMessages, addParts } = yield* setup
-      yield* addSession({ id: "a", title: "Deep session" })
-      const compaction = SessionMessage.CompactionCompleted.make({
-        id: msg("03"),
-        type: "compaction",
-        status: "completed",
-        reason: "auto",
-        summary: "Earlier summary before compaction",
-        time: { created: DateTime.makeUnsafe(NOW - 4_000) },
-      })
-      const sys = SessionMessage.System.make({
-        id: msg("04"),
-        type: "system",
-        text: "Internal system update",
-        time: { created: DateTime.makeUnsafe(NOW - 3_000) },
-      })
-      const idle = SessionMessage.Idle.make({
-        id: msg("05"),
-        type: "idle",
-        outcome: "succeeded",
-        time: { created: DateTime.makeUnsafe(NOW - 2_000) },
-      })
-      yield* addMessages("a", [
-        user("01", "before compaction prompt", NOW - 6_000),
-        assistant("02", [textPart("before compaction answer")], NOW - 5_000),
-        compaction,
-        sys,
-        idle,
-        user("06", "after compaction prompt", NOW - 1_000),
-        assistant("07", [], NOW),
-      ])
-      yield* addParts("a", "07", [
-        toolPart("call_1", "read", { path: "src/foo.ts" }, "file body here"),
-        toolPart("call_2", "shell", { command: "false" }, "exit code 1", true),
-        textPart("answer from part row"),
-      ])
+  it.effect(
+    "reads windows around messageID, from start/end, across compactions, with cursors and tool detail toggle",
+    () =>
+      Effect.gen(function* () {
+        const { search, addSession, addMessages, addParts } = yield* setup
+        yield* addSession({ id: "a", title: "Deep session" })
+        const compaction = SessionMessage.CompactionCompleted.make({
+          id: msg("03"),
+          type: "compaction",
+          status: "completed",
+          reason: "auto",
+          summary: "Earlier summary before compaction",
+          time: { created: DateTime.makeUnsafe(NOW - 4_000) },
+        })
+        const sys = SessionMessage.System.make({
+          id: msg("04"),
+          type: "system",
+          text: "Internal system update",
+          time: { created: DateTime.makeUnsafe(NOW - 3_000) },
+        })
+        const idle = SessionMessage.Idle.make({
+          id: msg("05"),
+          type: "idle",
+          outcome: "succeeded",
+          time: { created: DateTime.makeUnsafe(NOW - 2_000) },
+        })
+        yield* addMessages("a", [
+          user("01", "before compaction prompt", NOW - 6_000),
+          assistant("02", [textPart("before compaction answer")], NOW - 5_000),
+          compaction,
+          sys,
+          idle,
+          user("06", "after compaction prompt", NOW - 1_000),
+          assistant("07", [], NOW),
+        ])
+        yield* addParts("a", "07", [
+          toolPart("call_1", "read", { path: "src/foo.ts" }, "file body here"),
+          toolPart("call_2", "shell", { command: "false" }, "exit code 1", true),
+          textPart("answer from part row"),
+        ])
 
-      // Reading forward from the start includes pre-compaction messages and skips idle + system by default.
-      const startPage = yield* search.read({ sessionID: ses("a"), direction: "after", limit: 2 })
-      expect(startPage.session.title).toBe("Deep session")
-      expect(startPage.messages.map((m) => m.messageID)).toEqual([msg("01"), msg("02")])
-      expect(startPage.older).toBeUndefined()
-      expect(startPage.newer).toBe(msg("02"))
-      expect(Object.keys(startPage)).toEqual(["session", "newer", "messages"])
+        // Reading forward from the start includes pre-compaction messages and skips idle + system by default.
+        const startPage = yield* search.read({ sessionID: ses("a"), direction: "after", limit: 2 })
+        expect(startPage.session.title).toBe("Deep session")
+        expect(startPage.messages.map((m) => m.messageID)).toEqual([msg("01"), msg("02")])
+        expect(startPage.older).toBeUndefined()
+        expect(startPage.newer).toBe(msg("02"))
+        expect(Object.keys(startPage)).toEqual(["session", "newer", "messages"])
 
-      // Passing a cursor back in the same direction never repeats a message.
-      const nextPage = yield* search.read({ sessionID: ses("a"), messageID: msg("02"), direction: "after", limit: 2 })
-      expect(nextPage.messages.map((m) => m.messageID)).toEqual([msg("03"), msg("06")])
-      expect(nextPage.newer).toBe(msg("06"))
+        // Passing a cursor back in the same direction never repeats a message.
+        const nextPage = yield* search.read({ sessionID: ses("a"), messageID: msg("02"), direction: "after", limit: 2 })
+        expect(nextPage.messages.map((m) => m.messageID)).toEqual([msg("03"), msg("06")])
+        expect(nextPage.newer).toBe(msg("06"))
 
-      // Around the compaction message, split evenly.
-      const middle = yield* search.read({ sessionID: ses("a"), messageID: msg("03"), limit: 3 })
-      expect(middle.messages.map((m) => m.messageID)).toEqual([msg("02"), msg("03"), msg("06")])
-      expect(middle.older).toBe(msg("02"))
-      expect(middle.newer).toBe(msg("06"))
-      const earlier = yield* search.read({ sessionID: ses("a"), messageID: msg("02"), direction: "before" })
-      expect(earlier.messages.map((m) => m.messageID)).toEqual([msg("01")])
-      expect(earlier.older).toBeUndefined()
+        // Around the compaction message, split evenly.
+        const middle = yield* search.read({ sessionID: ses("a"), messageID: msg("03"), limit: 3 })
+        expect(middle.messages.map((m) => m.messageID)).toEqual([msg("02"), msg("03"), msg("06")])
+        expect(middle.older).toBe(msg("02"))
+        expect(middle.newer).toBe(msg("06"))
+        const earlier = yield* search.read({ sessionID: ses("a"), messageID: msg("02"), direction: "before" })
+        expect(earlier.messages.map((m) => m.messageID)).toEqual([msg("01")])
+        expect(earlier.older).toBeUndefined()
 
-      // Default read (newest) shows compact one-line tool summaries and part text.
-      const latest = yield* search.read({ sessionID: ses("a"), limit: 1 })
-      expect(latest.messages).toHaveLength(1)
-      expect(latest.messages[0]).toMatchObject({
-        messageID: msg("07"),
-        type: "assistant",
-        text: "answer from part row",
-        calls: ['read({"path":"src/foo.ts"})', 'shell({"command":"false"}) → error'],
-      })
-      expect(latest.older).toBe(msg("07"))
-      expect(latest.newer).toBeUndefined()
+        // Default read (newest) shows compact one-line tool summaries and part text.
+        const latest = yield* search.read({ sessionID: ses("a"), limit: 1 })
+        expect(latest.messages).toHaveLength(1)
+        expect(latest.messages[0]).toMatchObject({
+          messageID: msg("07"),
+          type: "assistant",
+          text: "answer from part row",
+          calls: ['read({"path":"src/foo.ts"})', 'shell({"command":"false"}) → error'],
+        })
+        expect(latest.older).toBe(msg("07"))
+        expect(latest.newer).toBeUndefined()
 
-      // Text comes back whole, and a limit over 50 is clamped instead of rejected.
-      expect((yield* search.read({ sessionID: ses("a"), limit: 500 })).messages).toHaveLength(5)
+        // Text comes back whole, and a limit over 50 is clamped instead of rejected.
+        expect((yield* search.read({ sessionID: ses("a"), limit: 500 })).messages).toHaveLength(5)
 
-      // full: true expands each tool call's input, output and error, and includes system messages.
-      const detailed = yield* search.read({ sessionID: ses("a"), messageID: msg("07"), limit: 5, full: true })
-      expect(detailed.messages.map((m) => m.messageID)).toEqual([msg("04"), msg("06"), msg("07")])
-      expect(detailed.messages[2]?.calls).toEqual([
-        { name: "read", status: "completed", input: '{"path":"src/foo.ts"}', output: "file body here" },
-        { name: "shell", status: "error", input: '{"command":"false"}', error: "exit code 1" },
-      ])
+        // full: true expands each tool call's input, output and error, and includes system messages.
+        const detailed = yield* search.read({ sessionID: ses("a"), messageID: msg("07"), limit: 5, full: true })
+        expect(detailed.messages.map((m) => m.messageID)).toEqual([msg("04"), msg("06"), msg("07")])
+        expect(detailed.messages[2]?.calls).toEqual([
+          { name: "read", status: "completed", input: '{"path":"src/foo.ts"}', output: "file body here" },
+          { name: "shell", status: "error", input: '{"command":"false"}', error: "exit code 1" },
+        ])
 
-      // Missing session or message produces typed errors.
-      const missingSession = yield* search.read({ sessionID: ses("missing") }).pipe(Effect.flip)
-      expect(missingSession._tag).toBe("SessionSearch.SessionNotFoundError")
-      const missingMessage = yield* search.read({ sessionID: ses("a"), messageID: msg("missing") }).pipe(Effect.flip)
-      expect(missingMessage._tag).toBe("SessionSearch.MessageNotFoundError")
-    }),
+        // Missing session or message produces typed errors.
+        const missingSession = yield* search.read({ sessionID: ses("missing") }).pipe(Effect.flip)
+        expect(missingSession._tag).toBe("SessionSearch.SessionNotFoundError")
+        const missingMessage = yield* search.read({ sessionID: ses("a"), messageID: msg("missing") }).pipe(Effect.flip)
+        expect(missingMessage._tag).toBe("SessionSearch.MessageNotFoundError")
+      }),
   )
 
+  it.effect(
+    "preserves snippet offsets across backticks, carets, ligatures, and emoji, and handles title-only hits",
+    () =>
+      Effect.gen(function* () {
+        const { search, addSession, addMessages, buildIndex } = yield* setup
+        const prefix = "log `code` ^2 😀 ß æ œ ".repeat(25)
+        yield* addSession({ id: "title-only", title: "Zeppelin roadmap" })
+        yield* addSession({ id: "mixed", title: "Mixed notes" })
+        yield* addMessages("mixed", [user("m1", `${prefix}targetneedle after unicode prefix`)])
+        yield* buildIndex
+
+        const titleHit = yield* search.search({ query: "zeppelin" })
+        expect(titleHit.results?.[0]?.matches).toHaveLength(1)
+        expect(titleHit.results?.[0]?.matches[0]).toMatchObject({ type: "title", snippet: "Zeppelin roadmap" })
+
+        const mixedHit = yield* search.search({ query: "targetneedle" })
+        expect(mixedHit.results?.[0]?.matches[0]?.snippet).toContain("targetneedle after unicode prefix")
+
+        expect(SessionSearchIndex.foldText("plain ASCII 123")).toBe("plain ASCII 123")
+        expect(SessionSearchIndex.foldText("Łódź Straße æon œil þorn đĐ")).toBe("Lódź Strasse aeon oeil thorn dD")
+      }),
+  )
+
+  it.effect("skips corrupt message rows when batch window decode falls back to per-row decoding", () =>
+    Effect.gen(function* () {
+      const { db, search, addSession, addMessages } = yield* setup
+      yield* addSession({ id: "a", title: "Partial corrupt" })
+      yield* addMessages("a", [user("01", "first valid"), user("02", "will corrupt"), user("03", "last valid")])
+      yield* db
+        .update(SessionMessageTable)
+        .set({ data: { broken: true } as unknown as (typeof SessionMessageTable.$inferInsert)["data"] })
+        .where(eq(SessionMessageTable.id, msg("02")))
+        .run()
+        .pipe(Effect.orDie)
+
+      const page = yield* search.read({ sessionID: ses("a"), direction: "after", limit: 5 })
+      expect(page.messages.map((m) => m.messageID)).toEqual([msg("01"), msg("03")])
+    }),
+  )
 })

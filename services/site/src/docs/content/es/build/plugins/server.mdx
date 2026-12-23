@@ -227,7 +227,7 @@ await ctx.agent.reload()
 
 #### Referencia
 
-Esquema: [`Agent.Info`](/api#schema-Agent.Info)
+Esquema: [`Agent.Info`](/build/api#schema-Agent.Info)
 
 ```ts
 interface AgentContext {
@@ -301,7 +301,7 @@ await ctx.provider.transform((editor) => {
 
 #### Referencia
 
-Esquemas: [`Provider.Info`](/api#schema-Provider.Info), [`Model.Info`](/api#schema-Model.Info)
+Esquemas: [`Provider.Info`](/build/api#schema-Provider.Info), [`Model.Info`](/build/api#schema-Model.Info)
 
 ```ts
 interface ProviderDomain extends ProviderApi {
@@ -371,7 +371,7 @@ await ctx.model.reload()
 
 #### Referencia
 
-Esquema: [`Model.Info`](/api#schema-Model.Info)
+Esquema: [`Model.Info`](/build/api#schema-Model.Info)
 
 ```ts
 interface ModelDomain extends ModelApi {
@@ -430,8 +430,8 @@ await ctx.command.reload()
 
 #### Referencia
 
-Esquemas: [`Command.Info`](/api#schema-Command.Info),
-[`Session.Inbox.Delivery`](/api#schema-Session.Inbox.Delivery)
+Esquemas: [`Command.Info`](/build/api#schema-Command.Info),
+[`Session.Inbox.Delivery`](/build/api#schema-Session.Inbox.Delivery)
 
 ```ts
 interface CommandContext {
@@ -524,8 +524,8 @@ await ctx.integration.reload()
 
 #### Referencia
 
-Esquemas: [`Integration.Info`](/api#schema-Integration.Info), [`Integration.Method`](/api#schema-Integration.Method),
-[`Connection.Info`](/api#schema-Connection.Info), [`Form.Answer`](/api#schema-Form.Answer)
+Esquemas: [`Integration.Info`](/build/api#schema-Integration.Info), [`Integration.Method`](/build/api#schema-Integration.Method),
+[`Connection.Info`](/build/api#schema-Connection.Info), [`Form.Answer`](/build/api#schema-Form.Answer)
 
 ```ts
 interface IntegrationContext {
@@ -625,8 +625,8 @@ await ctx.mcp.reload()
 
 #### Referencia
 
-Esquemas: [`Mcp.Server`](/api#schema-Mcp.Server), [`Mcp.LocalConfigEncoded`](/api#schema-Mcp.LocalConfigEncoded),
-[`Mcp.RemoteConfigEncoded`](/api#schema-Mcp.RemoteConfigEncoded)
+Esquemas: [`Mcp.Server`](/build/api#schema-Mcp.Server), [`Mcp.LocalConfigEncoded`](/build/api#schema-Mcp.LocalConfigEncoded),
+[`Mcp.RemoteConfigEncoded`](/build/api#schema-Mcp.RemoteConfigEncoded)
 
 ```ts
 interface MCPContext {
@@ -654,7 +654,7 @@ const plugins = await ctx.plugin.list()
 
 #### Referencia
 
-Esquemas: [`Plugin.Info`](/api#schema-Plugin.Info), [`Plugin.Source`](/api#schema-Plugin.Source)
+Esquemas: [`Plugin.Info`](/build/api#schema-Plugin.Info), [`Plugin.Source`](/build/api#schema-Plugin.Source)
 
 ```ts
 interface PluginContext {
@@ -691,8 +691,8 @@ await ctx.reference.reload()
 
 #### Referencia
 
-Esquemas: [`Reference.Info`](/api#schema-Reference.Info), [`Reference.LocalSource`](/api#schema-Reference.LocalSource),
-[`Reference.GitSource`](/api#schema-Reference.GitSource)
+Esquemas: [`Reference.Info`](/build/api#schema-Reference.Info), [`Reference.LocalSource`](/build/api#schema-Reference.LocalSource),
+[`Reference.GitSource`](/build/api#schema-Reference.GitSource)
 
 ```ts
 interface ReferenceContext {
@@ -846,9 +846,9 @@ await ctx.session.instructions.entry.remove({ sessionID, key: "deploy-target" })
 
 #### Referencia
 
-Esquemas: [`Session.Info`](/api#schema-Session.Info), [`Model.Ref`](/api#schema-Model.Ref),
-[`Session.Inbox.User`](/api#schema-Session.Inbox.User), [`Session.Inbox.Synthetic`](/api#schema-Session.Inbox.Synthetic),
-[`InstructionEntry.Info`](/api#schema-InstructionEntry.Info)
+Esquemas: [`Session.Info`](/build/api#schema-Session.Info), [`Model.Ref`](/build/api#schema-Model.Ref),
+[`Session.Inbox.User`](/build/api#schema-Session.Inbox.User), [`Session.Inbox.Synthetic`](/build/api#schema-Session.Inbox.Synthetic),
+[`InstructionEntry.Info`](/build/api#schema-InstructionEntry.Info)
 
 ```ts
 interface SessionContext {
@@ -919,7 +919,7 @@ await ctx.skill.reload()
 
 #### Referencia
 
-Esquema: [`Skill.Info`](/api#schema-Skill.Info)
+Esquema: [`Skill.Info`](/build/api#schema-Skill.Info)
 
 ```ts
 interface SkillContext {
@@ -1083,8 +1083,8 @@ esa definición.
 
 #### Referencia
 
-Esquemas: [`Tool.Content`](/api#schema-Tool.Content), [`Tool.TextContent`](/api#schema-Tool.TextContent),
-[`Tool.FileContent`](/api#schema-Tool.FileContent)
+Esquemas: [`Tool.Content`](/build/api#schema-Tool.Content), [`Tool.TextContent`](/build/api#schema-Tool.TextContent),
+[`Tool.FileContent`](/build/api#schema-Tool.FileContent)
 
 ```ts
 interface ToolContext {
@@ -1142,8 +1142,8 @@ y luego vuelve a descubrir el proyecto. Los formatos de repositorio nuevos aún 
 
 #### Referencia
 
-Esquemas: [`Vcs.Info`](/api#schema-Vcs.Info), [`Vcs.FileStatus`](/api#schema-Vcs.FileStatus),
-[`FileDiff.Info`](/api#schema-FileDiff.Info)
+Esquemas: [`Vcs.Info`](/build/api#schema-Vcs.Info), [`Vcs.FileStatus`](/build/api#schema-Vcs.FileStatus),
+[`FileDiff.Info`](/build/api#schema-FileDiff.Info)
 
 ```ts
 interface VcsContext {
@@ -1327,7 +1327,7 @@ await ctx.websearch.reload()
 
 #### Referencia
 
-Esquemas: [`WebSearch.Provider`](/api#schema-WebSearch.Provider), [`WebSearch.Result`](/api#schema-WebSearch.Result)
+Esquemas: [`WebSearch.Provider`](/build/api#schema-WebSearch.Provider), [`WebSearch.Result`](/build/api#schema-WebSearch.Result)
 
 ```ts
 interface WebSearchContext {
@@ -1362,7 +1362,7 @@ return () => controller.abort()
 
 #### Referencia
 
-Esquema: [`V2EventEncoded`](/api#schema-V2EventEncoded)
+Esquema: [`V2EventEncoded`](/build/api#schema-V2EventEncoded)
 
 ```ts
 type EventType = Exclude<OpenCodeEvent["type"], "server.connected">

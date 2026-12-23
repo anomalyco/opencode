@@ -3,8 +3,7 @@ title: "API de inferencia"
 description: "Llama a modelos compatibles con OpenAI, Anthropic y Gemini a través de la inferencia de Console con un solo encabezado de autenticación."
 ---
 
-Console ofrece API de inferencia compatibles con OpenAI, Anthropic y Gemini en `https://opencode.ai/inference`. Envía una
-solicitud `POST` con un cuerpo JSON al endpoint que corresponda a la familia de API del modelo.
+La inferencia de Console ofrece API compatibles con OpenAI, Anthropic y Gemini desde `https://opencode.ai/inference`. Para los modelos de texto, envía una solicitud `POST` con un cuerpo JSON al endpoint que corresponda a la familia de API del modelo, o usa el [AI SDK](/console/api/ai-sdk) como proveedor. Usa [Responses WebSocket](/console/api/responses-websocket) para una conexión persistente, y las API de [Imágenes](/console/api/images) y [Videos](/console/api/videos) para contenido multimedia.
 
 ```bash
 curl -X POST "https://opencode.ai/inference/openai/v1/chat/completions" \
@@ -28,17 +27,20 @@ Authorization: Bearer <token>
 
 ## Endpoints
 
-| API                     | Ruta                                                      |
+| API                     | Endpoints                                                 |
 | ----------------------- | --------------------------------------------------------- |
 | OpenAI Chat Completions | `/inference/openai/v1/chat/completions`                   |
 | OpenAI Responses        | `/inference/openai/v1/responses`                          |
+| Responses WebSocket     | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
 | Anthropic Messages      | `/inference/anthropic/v1/messages`                        |
 | Gemini                  | `/inference/google/v1beta/models/<model>:generateContent` |
 | System One (decisions)  | `/inference/systemone/v1/systemone`                       |
 | OpenAI Decisions        | `/inference/openai/v1/decisions`                          |
 | OpenAI Embeddings       | `/inference/openai/v1/embeddings`                         |
+| [Imágenes](/console/api/images) | API nativas de cada proveedor                     |
+| [Videos](/console/api/videos)   | API nativas de cada proveedor                     |
 
-Cada modelo está disponible a través de una familia de API. Consulta la tabla de [endpoints de modelos](/console/models#endpoints) u obtén la lista
+Cada modelo de texto se sirve a través de una única familia de API. Las imágenes y los videos usan las API nativas de su proveedor. Consulta la tabla de [endpoints de modelos](/console/models#endpoints) u obtén la lista
 actualizada:
 
 ```bash
@@ -75,6 +77,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/responses" \
     "input": "Say hi"
   }'
 ```
+
+Para mantener una sola conexión abierta entre turnos, usa [Responses WebSocket](/console/api/responses-websocket).
 
 ### Anthropic Messages
 
@@ -141,6 +145,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/embeddings" \
 [Go](/console/go#endpoints) ofrece los modelos de decisión y de embedding de su catálogo en las mismas rutas bajo
 `/inference/go`.
 
+Para enviar muchas solicitudes de Messages, Chat Completions, Responses, Embeddings o de generación de imágenes con descuento y leer los resultados más tarde, usa la [Batch API](/console/api/batches).
+
 ## Costo
 
 Cada respuesta indica cuánto te ha costado la solicitud junto a los datos de uso que ya devuelve la API: en `usage` para OpenAI y
@@ -170,6 +176,6 @@ el fragmento final de uso de Chat Completions con `stream_options.include_usage`
 | `opencode.allowance`      | Solo para Go: cuánto consumió la solicitud de tus [límites de uso](/console/go#usage-limits), expresado en dólares del límite mensual del plan. |
 | `opencode.tokens`         | Los tokens que se te facturaron. `input` excluye las lecturas y escrituras de caché; `output` incluye `reasoning`.                |
 
-La generación de imágenes indica los mismos campos en la respuesta, y en cada imagen completada de un stream con el costo hasta ese momento.
+La [API de imágenes](/console/api/images) indica los mismos campos en la respuesta, y en cada imagen completada de un stream con el costo hasta ese momento.
 El costo se conoce cuando termina la respuesta, antes de que se actualicen tu saldo o tu uso de Go. Si tu saldo o tus límites de Go se
 agotan durante una solicitud, se te puede cobrar menos de lo indicado, nunca más.

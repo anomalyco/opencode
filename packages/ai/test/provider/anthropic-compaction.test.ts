@@ -264,7 +264,7 @@ for (const events of [
             ai.request({ model: Anthropic.anthropic({ apiKey: "test" }).model("claude-opus-4-6"), prompt: "hello" }),
           )
           .pipe(Effect.flip)
-        expect(error.reason._tag).toBe("InvalidProviderOutput")
+        expect(error.reason._tag).toBe("InvalidOutput")
         expect(error.reason.http?.status).toBe(200)
       }),
   )

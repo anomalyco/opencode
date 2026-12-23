@@ -5,8 +5,11 @@ import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenResponses } from "../protocols/open-responses.js"
 import { BedrockAuth, type Credentials } from "../protocols/utils/bedrock-auth.js"
 import { claudeVersion } from "../protocols/utils/claude-model.js"
+import { readNow } from "../api-internal.js"
 import { Provider } from "../provider.js"
-import { ProviderConfigurationError, ProviderID, mergeRequestOptions, type RequestOptions } from "../schema/index.js"
+import { Auth } from "../route/auth.js"
+import type { ApiKeyInput } from "../secret.js"
+import { ProviderID, mergeRequestOptions, type RequestOptions, AIError } from "../schema/index.js"
 import { statelessResponses } from "./open-responses-options.js"
 import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
 
@@ -16,7 +19,6 @@ export type MessagesOptionsInput = AnthropicMessages.NativeOptionsInput
 
 const mantleMessages = {
   ...AnthropicMessages.api,
-  path: AnthropicMessages.PATH,
   protocol: {
     ...AnthropicMessages.protocol,
     // Mantle rejects mid-conversation `output_config` on Opus 5.0; support starts at 5.1+.
@@ -33,12 +35,16 @@ const mantleMessages = {
 
 /**
  * Amazon Bedrock: Converse on `bedrock-runtime`, and Responses, Chat Completions and Anthropic Messages on Bedrock
- * Mantle. The region and `AWS_BEARER_TOKEN_BEDROCK` are read when a request is sent.
+ * Mantle. The region is read when the provider is made, and both the URL and SigV4 signing use it;
+ * `AWS_BEARER_TOKEN_BEDROCK` is read when a request is sent.
  */
 export const amazonBedrock = (
   input: Provider.Settings<BedrockConverse.OptionsInput> & {
-    /** Bedrock API key. Falls back to `AWS_BEARER_TOKEN_BEDROCK`; bearer auth takes precedence over SigV4. */
-    readonly apiKey?: string
+    /**
+     * Bedrock API key. Falls back to `AWS_BEARER_TOKEN_BEDROCK`; bearer auth takes precedence over SigV4. `false`
+     * sends no credential, leaving `authorization` to the caller's headers (for example a gateway's bearer token).
+     */
+    readonly apiKey?: ApiKeyInput | false
     /** `sigv4` ignores `apiKey` fallbacks from the environment; `bearer` requires a token. */
     readonly auth?: "bearer" | "sigv4"
     /**
@@ -58,33 +64,43 @@ export const amazonBedrock = (
     readonly topP?: number
   } = {},
 ) => {
-  const { apiKey, auth, baseURL, credentials, profile, region, topP, ...settings } = input
+  const { apiKey: rawApiKey, auth, baseURL, credentials, profile, region: _, topP, ...settings } = input
+  const keyless = rawApiKey === false
+  const apiKey = keyless ? undefined : (rawApiKey ?? undefined)
   const mode = auth === "bearer" || auth === "sigv4" ? auth : undefined
+  // One region for the host and the signature, so a request is never signed for another region than it is sent to.
+  const configured = BedrockAuth.region({ region: input.region, credentials })
+  const region = Effect.isEffect(configured) ? readNow(configured) : configured
   const host = (name: string, url: (region: string) => string) =>
     Effect.gen(function* () {
       const fail = (message: string) =>
-        Effect.fail(new ProviderConfigurationError({ provider: ProviderID.make("amazon-bedrock"), message }))
+        Effect.fail(
+          new AIError({
+            reason: new AIError.ProviderConfiguration({ provider: ProviderID.make("amazon-bedrock"), message }),
+          }),
+        )
+      if (keyless) return yield* fail(`${name} auth cannot be combined with apiKey: false`)
       if (mode === "sigv4" && apiKey !== undefined) return yield* fail(`${name} SigV4 auth does not accept apiKey`)
       // Only an omitted key needs the environment's token.
       if (
         mode === "bearer" &&
         apiKey === undefined &&
-        (yield* BedrockAuth.bearerToken({}, mode).pipe(Effect.orDie)) === undefined
+        (yield* BedrockAuth.bearerToken({}, mode).pipe(Effect.catch((error) => fail(error.message)))) === undefined
       )
         return yield* fail(`${name} bearer auth requires apiKey`)
       if (baseURL !== undefined && baseURL !== null) return baseURL
-      const scope = BedrockAuth.region({ region, credentials })
-      return url(Effect.isEffect(scope) ? yield* scope.pipe(Effect.orDie) : scope)
+      return url(region)
     })
-  // Settings that need no check and name their region keep a plain URL.
-  const plain = mode === undefined && (region ?? credentials?.region) !== undefined
+  // Settings that need no check keep a plain URL.
   const at = (name: string, url: (region: string) => string) =>
-    plain ? (baseURL ?? url(region ?? credentials!.region)) : host(name, url)
-  const converse = BedrockAuth.auth({ apiKey, credentials, profile, region }, { mode })
-  const mantle = BedrockAuth.auth(
-    { apiKey, credentials, profile, region },
-    { service: "bedrock-mantle", name: "Bedrock Mantle", mode },
-  )
+    mode === undefined ? (baseURL ?? url(region)) : host(name, url)
+  const converse = keyless ? Auth.none : BedrockAuth.auth({ apiKey, credentials, profile, region }, { mode })
+  const mantle = keyless
+    ? Auth.none
+    : BedrockAuth.auth(
+        { apiKey, credentials, profile, region },
+        { service: "bedrock-mantle", name: "Bedrock Mantle", mode },
+      )
   const sampling: RequestOptions | undefined = topP === undefined ? undefined : { topP }
   const openai = (modelID: string) => mergeRequestOptions(sampling, { native: openAIDefaultOptions(modelID) })
   const mantleURL = (path: string) =>

@@ -20,7 +20,8 @@ const it = testEffect(Layer.empty)
 type Path = {
   readonly transport: "Http" | "Stdio"
   readonly era: Era
-  readonly pool: boolean
+  /** Unset leaves the config's default. */
+  readonly pool: boolean | undefined
   /** One connection serves both Locations. */
   readonly shared: boolean
   readonly events: boolean
@@ -28,11 +29,16 @@ type Path = {
 const paths: ReadonlyArray<Path> = [
   { transport: "Http", era: "modern", pool: false, shared: false, events: true },
   { transport: "Http", era: "modern", pool: true, shared: true, events: true },
+  // Remote servers share by default.
+  { transport: "Http", era: "modern", pool: undefined, shared: true, events: true },
   { transport: "Http", era: "legacy", pool: false, shared: false, events: false },
   // A legacy server is never shared: each Location falls back to its own connection.
   { transport: "Http", era: "legacy", pool: true, shared: false, events: false },
+  { transport: "Http", era: "legacy", pool: undefined, shared: false, events: false },
   { transport: "Stdio", era: "modern", pool: false, shared: false, events: false },
   { transport: "Stdio", era: "modern", pool: true, shared: true, events: false },
+  // Local servers share only when they opt in.
+  { transport: "Stdio", era: "modern", pool: undefined, shared: false, events: false },
   { transport: "Stdio", era: "legacy", pool: false, shared: false, events: false },
 ]
 
@@ -40,7 +46,7 @@ const SESSION = Session.ID.make("ses_contract")
 
 describe("MCP capability contract", () => {
   for (const row of paths)
-    it.live(`${row.transport} ${row.era} ${row.pool ? "pooled" : "direct"}`, () =>
+    it.live(`${row.transport} ${row.era} ${row.pool === undefined ? "default" : row.pool ? "pooled" : "direct"}`, () =>
       Effect.gen(function* () {
         const server = yield* fixture(row)
         const places = yield* world
@@ -54,7 +60,10 @@ describe("MCP capability contract", () => {
 
         yield* tools(a, b)
 
-        expect((yield* a.mcp.prompts()).map((prompt) => prompt.name)).toEqual(["greet"])
+        // Prompts are listed after the connection reports connected, so they can still read empty here.
+        expect(
+          (yield* until("the prompts", a.mcp.prompts(), (list) => list.length > 0)).map((prompt) => prompt.name),
+        ).toEqual(["greet"])
         expect((yield* b.mcp.prompt({ server: "fixture", name: "greet", args: { name: "bob" } }))?.messages).toEqual([
           { role: "user", content: { type: "text", text: "hi bob" } },
         ])
@@ -77,7 +86,9 @@ describe("MCP capability contract", () => {
         for (const place of [a, b])
           yield* until("the skill", place.skills.list(), (list) => list.some((skill) => skill.id === deploy))
         expect(yield* b.skills.content(deploy)).toBe("# Deploy\n\nRun scripts/run.sh.\n")
-        expect(yield* a.mcp.instructions()).toEqual([{ server: Mcp.ServerName.make("fixture"), instructions: INSTRUCTIONS }])
+        expect(yield* a.mcp.instructions()).toEqual([
+          { server: Mcp.ServerName.make("fixture"), instructions: INSTRUCTIONS },
+        ])
 
         yield* elicitations(a, b)
 
@@ -189,12 +200,14 @@ const tools = (a: Place, b: Place) =>
       "roots",
       "typed",
     ])
-    expect(
-      yield* b.mcp.callTool({ server: "fixture", name: "echo", args: { text: "hi" }, sessionID: SESSION }),
-    ).toEqual({
+    const echoed = yield* b.mcp.callTool({ server: "fixture", name: "echo", args: { text: "hi" }, sessionID: SESSION })
+    // Modern servers name themselves in every result's `_meta`, which the result keeps for MCP Apps.
+    expect({ ...echoed, meta: undefined }).toEqual({
       isError: false,
       content: [{ type: "text", text: "hi" }],
+      blocks: [{ type: "text", text: "hi" }],
       structured: { args: { text: "hi" }, sessionID: SESSION, progress: true },
+      meta: undefined,
     })
   })
 

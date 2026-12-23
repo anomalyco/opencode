@@ -427,15 +427,15 @@ fn the_managers_own_commands_open_nothing() {
 }
 
 #[test]
-fn the_slow_manager_cannot_be_disabled_from_its_toast() {
+fn a_slow_built_in_gets_no_toast_and_an_added_plugin_does() {
     let (harness, _) = open(&[]);
+    opencode_tui::plugins::host::add(&harness.tui, slowly().into());
     while harness.tui.toasts.current().is_some() {
         harness.tui.toasts.dismiss();
     }
-    opencode_plugin::Host::slow(&*harness.tui, ID, "2.0 ms a frame");
-    assert!(harness.tui.toasts.current().is_some_and(|toast| toast.action.is_none()));
-    harness.tui.toasts.dismiss();
     opencode_plugin::Host::slow(&*harness.tui, "opencode.stats", "2.0 ms a frame");
+    assert!(harness.tui.toasts.current().is_none());
+    opencode_plugin::Host::slow(&*harness.tui, "test.slowly", "2.0 ms a frame");
     assert!(harness.tui.toasts.current().is_some_and(|toast| toast.action.is_some()));
 }
 
@@ -752,11 +752,11 @@ fn a_dialog_takes_its_size_and_centering() {
     assert!(row("beta").is_some() && row("alpha").is_none(), "the filter went:\n{}", harness.app.text());
     tui.keymap.dispatch("presented.alert", None);
     harness.wait_for("Told");
-    assert_eq!((tui.dialogs.size(), tui.dialogs.centered()), (opencode_ui::dialog::DialogSize::XLarge, true));
+    assert_eq!((tui.dialogs.size(), tui.dialogs.centered()), (opencode_tui_ui::dialog::DialogSize::XLarge, true));
     tui.keymap.dispatch("presented.confirm", None);
     harness.wait_for("Asked");
-    assert_eq!((tui.dialogs.size(), tui.dialogs.centered()), (opencode_ui::dialog::DialogSize::Large, true));
+    assert_eq!((tui.dialogs.size(), tui.dialogs.centered()), (opencode_tui_ui::dialog::DialogSize::Large, true));
     tui.keymap.dispatch("presented.select", Some("off"));
     harness.wait_for("Presented");
-    assert_eq!((tui.dialogs.size(), tui.dialogs.centered()), (opencode_ui::dialog::DialogSize::Medium, false));
+    assert_eq!((tui.dialogs.size(), tui.dialogs.centered()), (opencode_tui_ui::dialog::DialogSize::Medium, false));
 }

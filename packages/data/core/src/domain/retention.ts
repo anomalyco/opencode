@@ -20,7 +20,7 @@ export declare namespace RetentionStatRepo {
     readonly available: () => Effect.Effect<boolean, DatabaseError>
     readonly replace: (
       rows: RetentionStatRow[],
-      scope: { cohortDates: string[]; dataset: string; tier: string },
+      scope: { cohortDates: string[]; dataset: string; tiers: string[] },
     ) => Effect.Effect<void, DatabaseError>
   }
 }
@@ -50,7 +50,7 @@ export class RetentionStatRepo extends Context.Service<RetentionStatRepo, Retent
 
       const replace = Effect.fn("RetentionStatRepo.replace")(function* (
         rows: RetentionStatRow[],
-        scope: { cohortDates: string[]; dataset: string; tier: string },
+        scope: { cohortDates: string[]; dataset: string; tiers: string[] },
       ) {
         if (scope.cohortDates.length === 0) return
 
@@ -64,7 +64,7 @@ export class RetentionStatRepo extends Context.Service<RetentionStatRepo, Retent
                   and(
                     inArray(modelRetention.cohort_date, scope.cohortDates),
                     eq(modelRetention.dataset, scope.dataset),
-                    eq(modelRetention.tier, scope.tier),
+                    inArray(modelRetention.tier, scope.tiers),
                   ),
                 )
               for (const chunk of chunks(rows, UPSERT_CHUNK_SIZE)) await tx.insert(modelRetention).values(chunk)
