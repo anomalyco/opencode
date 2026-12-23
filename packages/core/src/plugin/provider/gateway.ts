@@ -113,7 +113,7 @@ export function watch<A extends object>(
 
 /**
  * What a chat request to a provider authenticates with, for the gateway's other requests such as its model list. A
- * provider that names an identity sends what `Identity.requestHeaders` gives chat, and never a key. Otherwise the active connection's key or sign-in, else `apiKey`, goes in `Authorization: Bearer` unless `bearer` is false.
+ * provider that names an identity sends what `Identity.requestHeaders` gives chat, and never a key. Otherwise the active connection's key or sign-in (unless `allowOAuth` is false), else `apiKey`, goes in `Authorization: Bearer` unless `bearer` is false.
  * `{identity:<id>}` in header values is filled in either way. `secret` stands for the credential in cache keys: an
  * identity's token changes on every renewal, but the person it names stays the same.
  */
@@ -127,6 +127,7 @@ export const chatAuth = Effect.fnUntraced(function* (
     readonly apiKey: string | undefined
     readonly connection?: Effect.Success<ReturnType<Context["integration"]["connection"]["active"]>>
     readonly bearer?: boolean
+    readonly allowOAuth?: boolean
   },
 ): Effect.fn.Return<
   {
@@ -153,15 +154,15 @@ export const chatAuth = Effect.fnUntraced(function* (
   const credential = connection
     ? yield* ctx.integration.connection.resolve(connection).pipe(Effect.orElseSucceed(() => undefined))
     : undefined
-  const key =
-    credential?.type === "key" ? credential.key : credential?.type === "oauth" ? credential.access : input.apiKey
+  const oauth = credential?.type === "oauth" && input.allowOAuth !== false
+  const key = credential?.type === "key" ? credential.key : oauth ? credential.access : input.apiKey
   const headers = (yield* identities.headers(input.headers)) ?? {}
   return {
     connection,
     credential,
     headers: key && input.bearer !== false ? Identity.bearer(headers, key) : headers,
     // A sign-in's token changes on every renewal too.
-    secret: credential?.type === "oauth" ? "sign-in" : fingerprint(key),
+    secret: oauth ? "sign-in" : fingerprint(key),
   }
 })
 

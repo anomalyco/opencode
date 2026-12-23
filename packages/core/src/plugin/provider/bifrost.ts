@@ -164,6 +164,7 @@ export const BifrostPlugin = define({
           apiKey: request.apiKey,
           connection,
           bearer: false,
+          allowOAuth: false,
         }).pipe(Effect.result)
         // Without a sign-in for the identity, chat asks for one, so the discovered models go until it signs in again.
         // Any other failure fails chat too, so the list stays as it was.

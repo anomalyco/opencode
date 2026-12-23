@@ -114,7 +114,8 @@ const layer = Layer.effect(
     const access = yield* FileAccess.Service
     const transactionLocks = yield* TransactionLocks
     // File tools call write operations inside withLock. Keep operation locks separate so those nested calls cannot
-    // deadlock, while using the same canonical file key in both maps.
+    // deadlock. Only transaction locks resolve paths: resolving here would split locks at dangling symlinks and throw
+    // before the filesystem can return a typed error for cyclic ones.
     const operationLocks = KeyedMutex.makeUnsafe<string>()
     const withLock: Interface["withLock"] = (targets) => (effect) =>
       Effect.gen(function* () {
@@ -128,7 +129,7 @@ const layer = Layer.effect(
     const withTargetLock =
       (target: Target) =>
       <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        operationLocks.withLock(lockKey(target))(Effect.uninterruptible(effect))
+        operationLocks.withLock(FileAccess.key(target))(Effect.uninterruptible(effect))
 
     const writeResult = (target: Target, existed: boolean): WriteResult => ({
       operation: "write",
