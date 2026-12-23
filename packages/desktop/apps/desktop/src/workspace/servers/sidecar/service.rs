@@ -52,6 +52,7 @@ const FORCE_STOP_POLL_ATTEMPTS: u32 = FORCE_STOP_TIMEOUT_MS.div_ceil(STOP_POLL_I
 pub(super) struct EnsureTiming {
     pub(super) poll_interval: Duration,
     pub(super) request_timeout: Duration,
+    pub(super) unresponsive_after: Duration,
     pub(super) spawn_delay: Duration,
     pub(super) max_spawn_delay: Duration,
     pub(super) promise_timeout: Duration,
@@ -62,6 +63,7 @@ pub(super) struct EnsureTiming {
 pub(super) const DEFAULT_TIMING: EnsureTiming = EnsureTiming {
     poll_interval: Duration::from_millis(25),
     request_timeout: Duration::from_secs(2),
+    unresponsive_after: Duration::from_secs(30),
     spawn_delay: Duration::from_secs(5),
     max_spawn_delay: Duration::from_secs(30),
     promise_timeout: Duration::from_secs(120),
@@ -71,7 +73,8 @@ pub(super) const DEFAULT_TIMING: EnsureTiming = EnsureTiming {
 };
 
 const _: () = assert!(
-    DEFAULT_TIMING.stop_poll_attempts == 230
+    DEFAULT_TIMING.unresponsive_after == Duration::from_secs(30)
+        && DEFAULT_TIMING.stop_poll_attempts == 230
         && DEFAULT_TIMING.stop_poll_interval.as_millis() * (DEFAULT_TIMING.stop_poll_attempts as u128)
             >= (SHUTDOWN_DEADLINE_MS + SHUTDOWN_LOG_FLUSH_MS) as u128
 );
@@ -502,10 +505,10 @@ enum RetryReport {
     Reported,
 }
 
-/// Consecutive abnormal probe responses observed for the same `service.json` registration.
+/// Abnormal probe responses observed for the same `service.json` registration.
 enum ProbeStreak {
     None,
-    TimedOut { info: Box<Info>, count: u32 },
+    TimedOut { info: Box<Info>, since: Instant, last: Instant },
     NonOpenCode { info: Box<Info>, count: u32 },
     Rejected { info: Box<Info>, last_probe: Instant },
 }
@@ -578,22 +581,40 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
         let mut dangling = false;
         match (&outcome, &info) {
             (ProbeOutcome::TimedOut, Some(current)) => {
-                let count = match &streak {
-                    ProbeStreak::TimedOut { info: prev, count } if same_info(prev, current) => count + 1,
-                    _ => 1,
-                };
-                if count >= 3 {
-                    eprintln!("opencode-rune: background service (pid {}) is unresponsive; replacing it", current.pid);
-                    pty_handoff::clear(opts.file);
-                    // Evict first so if `current.pid` is a contender of ours, its reaper reaps it immediately
-                    // on exit instead of `wait_until_stopped` stalling on a Unix zombie.
-                    pool.evict(current.pid);
-                    terminate(opts.file, current, opts.timing)?;
-                    pool.recruit_now();
-                    backoff.reset();
+                if !process::is_alive(current.pid) {
                     streak = ProbeStreak::None;
                 } else {
-                    streak = ProbeStreak::TimedOut { info: Box::new(current.clone()), count };
+                    let now = Instant::now();
+                    let same = matches!(&streak, ProbeStreak::TimedOut { info: prev, .. } if same_info(prev, current));
+                    if same {
+                        match &mut streak {
+                            ProbeStreak::TimedOut { info: prev, since, last } if same_info(prev, current) => {
+                                if last.elapsed() > opts.timing.request_timeout + Duration::from_secs(1) {
+                                    *since = now;
+                                }
+                                *last = now;
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        streak = ProbeStreak::TimedOut {
+                            info: Box::new(current.clone()),
+                            since: now,
+                            last: now,
+                        };
+                    }
+                    let replace = matches!(&streak, ProbeStreak::TimedOut { info: prev, since, .. } if same_info(prev, current) && since.elapsed() >= opts.timing.unresponsive_after);
+                    if replace {
+                        eprintln!("opencode-rune: background service (pid {}) is unresponsive; replacing it", current.pid);
+                        pty_handoff::clear(opts.file);
+                        // Evict first so if `current.pid` is a contender of ours, its reaper reaps it immediately
+                        // on exit instead of `wait_until_stopped` stalling on a Unix zombie.
+                        pool.evict(current.pid);
+                        terminate(opts.file, current, opts.timing)?;
+                        pool.recruit_now();
+                        backoff.reset();
+                        streak = ProbeStreak::None;
+                    }
                 }
             }
             (ProbeOutcome::AuthRejected, Some(current)) => {
