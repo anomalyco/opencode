@@ -363,6 +363,41 @@ describe("ConfigSkillPlugin.Plugin", () => {
     ),
   )
 
+  for (const dir of [".agents", ".claude"]) {
+    it.live(`reloads external skills linked from ${dir} and removes them on unlink`, () =>
+      Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+        Effect.flatMap((tmp) =>
+          Effect.gen(function* () {
+            const root = AbsolutePath.make(path.join(tmp.path, dir))
+            const source = path.join(root, "skills")
+            const link = path.join(source, "bro")
+            const target = path.join(tmp.path, "shared")
+            const file = path.join(target, "bro", "SKILL.md")
+            yield* Effect.promise(async () => {
+              await fs.mkdir(source, { recursive: true })
+              await fs.mkdir(path.dirname(file), { recursive: true })
+              await write(target, "bro", "Initial")
+              await fs.symlink(path.dirname(file), link, process.platform === "win32" ? "junction" : undefined)
+            })
+
+            const skill = yield* startEntries([], tmp.path, tmp.path, emptyDiscovery, {
+              agents: dir === ".agents" ? [root] : [],
+              claude: dir === ".claude" ? [root] : [],
+            })
+            expect((yield* skill.list()).find((item) => item.id === "bro")?.description).toBe("Initial")
+            yield* Effect.promise(() => write(target, "bro", "Updated"))
+            yield* emitAndWait({ type: "update", path: file })
+            expect((yield* skill.list()).find((item) => item.id === "bro")?.description).toBe("Updated")
+
+            yield* Effect.promise(() => fs.unlink(link))
+            yield* emitAndWait({ type: "delete", path: link })
+            expect((yield* skill.list()).some((item) => item.id === "bro")).toBe(false)
+          }),
+        ),
+      ),
+    )
+  }
+
   it.live("reloads symlinked sources when their target changes", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) =>
