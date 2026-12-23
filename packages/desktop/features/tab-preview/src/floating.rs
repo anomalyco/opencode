@@ -84,7 +84,7 @@ mod imp {
     use super::super::host::TabPreviewHost;
     use super::super::machine::{
         DeferredParentReaction, DesiredNativePopup, PopupCardState, RetryWake, RetryWakeEffect,
-        StagedState, build_placement, measure_card_view_size, step_retry_wake,
+        StagedState, build_placement, step_retry_wake,
     };
     use super::super::popup_host::{ParentRelease, PopupInner};
     use super::super::preview::clear_preview;
@@ -177,7 +177,8 @@ mod imp {
     #[cfg(feature = "perf-monitor")]
     #[inline]
     pub fn estimated_bytes(host: &dyn TabPreviewHost) -> usize {
-        host.try_popup_untracked()
+        let popup = host
+            .try_popup_untracked()
             .and_then(|slot| {
                 slot.bridge
                     .inner
@@ -185,27 +186,36 @@ mod imp {
                     .ok()
                     .map(|i| i.estimated_bytes())
             })
-            .unwrap_or(0)
+            .unwrap_or(0);
+        popup.saturating_add(host.preview_untracked().measure_cache_bytes())
     }
 
     pub fn trim_idle(host: &dyn TabPreviewHost) {
-        let Some(slot) = host.try_popup_untracked() else {
-            return;
+        let clear_cache = match host.try_popup_untracked() {
+            None => true,
+            Some(slot) => {
+                let Ok(mut guard) = slot.bridge.inner.try_borrow_mut() else {
+                    return;
+                };
+                let inner = &mut *guard;
+                if inner.flush_pending_release() {
+                    inner.host = None;
+                    true
+                } else if inner.state.is_closed()
+                    && matches!(inner.staged, StagedState::Idle)
+                    && !inner.deferred_parent.is_pending()
+                {
+                    if inner.host.as_ref().is_some_and(|h| !h.has_live_popups()) {
+                        inner.host = None;
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
         };
-        let Ok(mut guard) = slot.bridge.inner.try_borrow_mut() else {
-            return;
-        };
-        let inner = &mut *guard;
-        if inner.flush_pending_release() {
-            inner.host = None;
-            return;
-        }
-        if inner.state.is_closed()
-            && matches!(inner.staged, StagedState::Idle)
-            && !inner.deferred_parent.is_pending()
-            && inner.host.as_ref().is_some_and(|h| !h.has_live_popups())
-        {
-            inner.host = None;
+        if clear_cache {
+            host.preview_untracked().clear_measure_cache();
         }
     }
 
@@ -321,6 +331,7 @@ mod imp {
     }
 
     pub fn on_close(host: &dyn TabPreviewHost) {
+        host.preview_untracked().clear_measure_cache();
         let Some(slot) = host.try_popup_untracked() else {
             return;
         };
@@ -364,10 +375,12 @@ mod imp {
     #[inline(never)]
     fn try_stage_native_in(host: &dyn TabPreviewHost, req: StageReq<'_>, cx: &StageCx<'_>) -> bool {
         if !host.wants_native_popup() {
+            host.preview_untracked().clear_measure_cache();
             stage_none(host);
             return false;
         }
         let Some(slot) = host.try_popup_untracked() else {
+            host.preview_untracked().clear_measure_cache();
             return false;
         };
         let zoom = host
@@ -387,6 +400,7 @@ mod imp {
                     .is_none_or(PopupHost::is_native_supported)
         };
         if !eligible {
+            host.preview_untracked().clear_measure_cache();
             stage_none(host);
             return false;
         }
@@ -395,7 +409,7 @@ mod imp {
             return true;
         };
         let dir = host.ui_direction();
-        let card_view_size = measure_card_view_size(req.content, dir);
+        let card_view_size = host.preview_untracked().measure_card(req.content, dir);
         let win_view_size = (cx.window_size)();
         let Some(placement) = build_placement(
             anchor_view,

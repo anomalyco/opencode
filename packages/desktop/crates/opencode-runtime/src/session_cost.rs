@@ -6,13 +6,12 @@
 //! currently holds.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::{SessionInfo, SharedStr};
 use rune::Tracked;
-use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::catalog::{Catalog, CatalogEpochs, CostDelta, THRESHOLD};
+use crate::catalog::{Catalog, CatalogEpochs, CostDelta, RowPush, THRESHOLD};
 use crate::recent_page::{Page, reserve_sessions_for_push, shrink_sessions_vec};
 
 /// Bounded per-cell capacity for UI-thread-shared bump counters across active windows and servers.
@@ -20,11 +19,11 @@ const MAX_TRACKED_CELLS: usize = 128;
 
 /// Per-`Tracked::id(&sessions)` counter of ignored mutation deltas so narrow epochs advance
 /// only on relevant writes and conservatively advance on any un-instrumented write.
-pub struct BumpCounter(RefCell<VecDeque<(u64, u64, u64)>>);
+pub struct BumpCounter(RefCell<Vec<(u64, u64, u64)>>);
 
 impl BumpCounter {
     pub const fn new() -> Self {
-        Self(RefCell::new(VecDeque::new()))
+        Self(RefCell::new(Vec::new()))
     }
 
     pub fn record(&self, id: u64, before: u64, after: u64) {
@@ -36,16 +35,16 @@ impl BumpCounter {
         if let Some(pos) = entries.iter().position(|(cid, _, _)| *cid == id) {
             let (_, last_ver, bumps) = &mut entries[pos];
             if before < *last_ver {
-                entries.swap_remove_back(pos);
+                entries.swap_remove(pos);
             } else {
                 *last_ver = after;
                 *bumps = bumps.wrapping_add(delta);
             }
         } else {
             if entries.len() >= MAX_TRACKED_CELLS {
-                entries.pop_front();
+                entries.remove(0);
             }
-            entries.push_back((id, after, delta));
+            entries.push((id, after, delta));
         }
     }
 
@@ -61,7 +60,7 @@ impl BumpCounter {
             }
             pos
         };
-        self.0.borrow_mut().swap_remove_back(stale_pos);
+        self.0.borrow_mut().swap_remove(stale_pos);
         (id, ver)
     }
 }
@@ -158,7 +157,7 @@ pub fn family_cost_linear(sessions: &[SessionInfo], id: &str) -> f64 {
     // family walk allocates each buffer once instead of once per level.
     let mut level: Vec<&str> = vec![id];
     let mut next: Vec<&SessionInfo> = Vec::new();
-    let mut wide: FxHashSet<&str> = FxHashSet::default();
+    let mut wide: HashSet<&str> = HashSet::new();
     // A parent cycle can't reach a root, which has no parent; the bound is for depth alone.
     for _ in 0..32 {
         wide.clear();
@@ -225,18 +224,23 @@ pub fn apply_children_listed(
         .collect();
     let cell_id = Tracked::id(sessions);
     let before = Tracked::version(sessions);
+    let before_lineage = bumps.lineage_version(cell_id, before);
+    let old_len = Tracked::untracked(sessions).len();
     let missing =
         usize::from(first_idx.is_none()) + rest.iter().filter(|(_, idx)| idx.is_none()).count();
     let mut lineage_changed = first_idx.is_none();
+    let mut parent_changed = false;
     let mut cost_changed = first_idx.is_none();
-    let mut pushed: FxHashMap<SharedStr, usize> = FxHashMap::default();
+    let mut pushed: HashMap<SharedStr, usize> = HashMap::new();
     let track_pushed = !rest.is_empty();
     let rows = &mut **sessions;
     reserve_sessions_for_push(rows, missing);
     match first_idx {
         Some(idx) => {
             let old = &rows[idx];
-            lineage_changed |= old.parent != first_info.parent
+            let reparented = old.parent != first_info.parent;
+            parent_changed |= reparented;
+            lineage_changed |= reparented
                 || old.directory != first_info.directory
                 || old.project != first_info.project;
             cost_changed |= old.cost.to_bits() != first_info.cost.to_bits();
@@ -259,7 +263,9 @@ pub fn apply_children_listed(
                 let old = &rows[idx];
                 info.viewed = info.viewed.max(old.viewed);
                 if !session_info_eq(old, &info) {
-                    lineage_changed |= old.parent != info.parent
+                    let reparented = old.parent != info.parent;
+                    parent_changed |= reparented && idx < old_len;
+                    lineage_changed |= reparented
                         || old.directory != info.directory
                         || old.project != info.project;
                     cost_changed |= old.cost.to_bits() != info.cost.to_bits();
@@ -276,6 +282,7 @@ pub fn apply_children_listed(
         }
     }
     shrink_sessions_vec(rows, false);
+    let new_len = rows.len();
     let after = Tracked::version(sessions);
     if !lineage_changed {
         if !cost_changed {
@@ -283,6 +290,19 @@ pub fn apply_children_listed(
         } else {
             bumps.record_non_lineage(cell_id, before, after);
         }
+    } else if !parent_changed
+        && new_len > old_len
+        && let Some(catalog) = catalog
+    {
+        catalog.note_push(
+            sessions,
+            RowPush {
+                start_idx: old_len,
+                before_ver: before,
+                before_lineage_epoch: before_lineage,
+                after_epochs: bumps.catalog_epochs(cell_id, after),
+            },
+        );
     }
     true
 }

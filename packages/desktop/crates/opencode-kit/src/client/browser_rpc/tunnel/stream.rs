@@ -32,20 +32,18 @@ use super::diag::{
 use crate::client::Server;
 
 const GRANT_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
-const MODE_WAIT_SLICE: Duration = Duration::from_millis(100);
 const MAX_PREWARM_ATTEMPTS: u32 = 6;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn wait_slice<'a, T>(cv: &Condvar, guard: std::sync::MutexGuard<'a, T>, until: Instant) -> Option<std::sync::MutexGuard<'a, T>> {
+fn wait_until<'a, T>(cv: &Condvar, guard: std::sync::MutexGuard<'a, T>, until: Instant) -> Option<std::sync::MutexGuard<'a, T>> {
     let now = Instant::now();
     if now >= until {
         return None;
     }
-    let wait = until.saturating_duration_since(now).min(MODE_WAIT_SLICE);
-    Some(cv.wait_timeout(guard, wait).unwrap_or_else(PoisonError::into_inner).0)
+    Some(cv.wait_timeout(guard, until.saturating_duration_since(now)).unwrap_or_else(PoisonError::into_inner).0)
 }
 
 /// Shared remote attachment RPC endpoint coordinates (`server`, `location`, `session_id`, `connection_id`).
@@ -422,7 +420,7 @@ impl TransportController {
     fn wait_until_retry_or_disposed(&self) -> bool {
         let mut g = lock(&self.state);
         while let TransportState::Retrying { next_at, .. } = *g {
-            let Some(next) = wait_slice(&self.cv, g, next_at) else { return true };
+            let Some(next) = wait_until(&self.cv, g, next_at) else { return true };
             g = next;
         }
         false
@@ -528,20 +526,34 @@ impl TransportController {
         let gate = lock(&self.grants).get(&key).cloned();
         let Some(gate) = gate else { return };
         let deadline = Instant::now() + GRANT_WAIT_TIMEOUT;
+        let mut abort_lease = None;
         let (done_lock, cv) = &*gate;
         let mut done = lock(done_lock);
         while !*done && !abort.is_aborted() {
-            let Some(next) = wait_slice(cv, done, deadline) else { break };
+            if abort_lease.is_none() {
+                let weak = Arc::downgrade(&gate);
+                let Some(lease) = abort.register_waiter(move || {
+                    if let Some(gate) = weak.upgrade() {
+                        drop(lock(&gate.0));
+                        gate.1.notify_all();
+                    }
+                }) else {
+                    break;
+                };
+                abort_lease = Some(lease);
+            }
+            let Some(next) = wait_until(cv, done, deadline) else { break };
             done = next;
         }
     }
 
     /// Opens one upstream stream via the negotiated transport (waiting up to 15 s while
     /// `Pending`, `Prewarming`, or `Retrying`).
-    pub fn open_stream(&self, target: &TunnelTarget, abort: &AbortHandle) -> Result<UpstreamStream, String> {
+    pub fn open_stream(self: &Arc<Self>, target: &TunnelTarget, abort: &AbortHandle) -> Result<UpstreamStream, String> {
         self.wait_pending_grant(target, abort);
         let deadline = Instant::now() + PREWARM_WAIT_TIMEOUT;
         let chosen = {
+            let mut abort_lease = None;
             let mut g = lock(&self.state);
             loop {
                 if abort.is_aborted() {
@@ -553,7 +565,19 @@ impl TransportController {
                     TransportState::Legacy { .. } => break Ok(None),
                     TransportState::Failed(err) => break Err(err.message.clone()),
                     TransportState::Pending | TransportState::Prewarming { .. } | TransportState::Retrying { .. } => {
-                        let Some(next) = wait_slice(&self.cv, g, deadline) else {
+                        if abort_lease.is_none() {
+                            let weak = Arc::downgrade(self);
+                            let Some(lease) = abort.register_waiter(move || {
+                                if let Some(ctrl) = weak.upgrade() {
+                                    drop(lock(&ctrl.state));
+                                    ctrl.cv.notify_all();
+                                }
+                            }) else {
+                                return Err("Browser tunnel open was cancelled.".into());
+                            };
+                            abort_lease = Some(lease);
+                        }
+                        let Some(next) = wait_until(&self.cv, g, deadline) else {
                             return Err("Browser stream tunnel timed out while connecting.".into());
                         };
                         g = next;

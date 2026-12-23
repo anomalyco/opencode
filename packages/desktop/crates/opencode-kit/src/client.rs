@@ -42,7 +42,6 @@ mod preview;
 #[cfg(not(target_arch = "wasm32"))]
 pub use preview::{PreviewAbort, PreviewHttpHead};
 pub mod rewrite;
-mod secrets;
 mod sse;
 #[cfg(not(target_arch = "wasm32"))]
 mod sse_reactor;
@@ -57,9 +56,9 @@ mod wire;
 mod worker;
 
 pub use automations::{AutomationEndpoint, is_automation_endpoint_unsupported};
-pub use downloads::{DownloadError, MAX_DOWNLOAD_BYTES, export_filename, save_download, save_download_bytes, set_download_dir};
+pub use downloads::{DownloadError, MAX_DOWNLOAD_BYTES, export_filename, export_filename_with_ext, save_download, save_download_bytes, save_download_text, set_download_dir};
 #[cfg(not(target_arch = "wasm32"))] pub use downloads::save_download_file;
-pub use hub::{CoalesceOutcome, EventHub, EventReceiver, EventTryIter, HUB_AT, connect_workers, heard_at, heard_at_us, try_coalesce_delta, try_coalesce_stream_event};
+pub use hub::{CoalesceOutcome, EventHub, EventReceiver, EventTryIter, HUB_AT, SseStreamFilter, connect_workers, heard_at, heard_at_us, try_coalesce_delta, try_coalesce_stream_event};
 pub use ids::{message_id, session_id};
 pub use jobs::{JobEndpoint, is_job_endpoint_unsupported};
 pub use machine_files::{MachineFileTicket, machine_file_route};
@@ -79,8 +78,10 @@ pub use voice::{
     VoiceModelInfo, VoiceModels, VoiceSessionRequest, VoiceTransport, VoiceTransportInput,
     VoiceTransportType, parse_voice_models, parse_voice_transport, voice_video_frame_event,
 };
-pub use wire::{DeltaKind, EventLocation, FlagsOutcome, Incoming, PartLifecycleKind, PreparedToolEvent, Request, StreamDelta, StreamPartLifecycle, StreamStep, StreamUsageUpdated, Ticket, TicketKind, Write};
+pub use wire::{DeltaKind, EventLocation, FlagsOutcome, Incoming, PartLifecycleKind, PreparedToolEvent, Request, StreamDelta, StreamPartLifecycle, StreamStep, StreamUsageUpdated, Ticket, TicketKind, ToolEventKind, Write};
 pub use worker::{SESSION_INDEX_LIMIT, SESSION_INDEX_PATH, connect, connect_with_idle};
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)] pub use worker::{install_rewind_write_hook, install_session_menu_write_hook};
 
 pub const DEFAULT_SERVER: &str = "http://127.0.0.1:4096";
 
@@ -429,7 +430,9 @@ impl Server {
     /// the server's plugins and refuses with `ServiceUnavailableError` until they've loaded. It
     /// tries again after 0.25, 0.5, 1, 2 and 4 s, so off the app's thread only.
     pub async fn get_ready(&self, path: &str) -> Result<Value, WireError> {
-        self.ready(|| async { self.get_json(path, None, Duration::from_secs(15)).await.map(|(v, _)| v) }).await
+        #[cfg(not(target_arch = "wasm32"))] let answer = self.get_ready_answer_sync(path, Duration::from_secs(15))?;
+        #[cfg(target_arch = "wasm32")] let answer = self.get_ready_answer_boxed(path, Duration::from_secs(15)).await?;
+        answer.json("GET", path).map(|(v, _, _)| v)
     }
 
     /// `f`, again while it's refused with 503.
@@ -456,11 +459,8 @@ impl Server {
     /// `GET path`'s unparsed JSON (its keys in the server's order), waiting out a server that
     /// answers 503 while it starts, as [`Self::get_ready`] does: off the app's thread only.
     pub async fn get_text_ready(&self, path: &str) -> Result<String, WireError> {
-        self.ready(|| self.json_text(path)).await
-    }
-
-    async fn json_text(&self, path: &str) -> Result<String, WireError> {
-        let answer = self.exchange("GET", path, None, Some(Duration::from_secs(15)), &[]).await?;
+        #[cfg(not(target_arch = "wasm32"))] let answer = self.get_ready_answer_sync(path, Duration::from_secs(15))?;
+        #[cfg(target_arch = "wasm32")] let answer = self.get_ready_answer_boxed(path, Duration::from_secs(15)).await?;
         // Checked as JSON for whom it came from; handed back as the text it was.
         let text = String::from_utf8_lossy(&answer.body).into_owned();
         answer.json("GET", path).map(|_| text)
@@ -468,18 +468,8 @@ impl Server {
 
     /// A GET of OpenCode's JSON within `timeout`.
     pub(crate) async fn get_json(&self, path: &str, capabilities: Option<&str>, timeout: Duration) -> Result<(Value, ReadTiming), WireError> {
-        let caps;
-        let headers: &[(&str, &str)] = match capabilities {
-            Some(c) => {
-                caps = [("X-OpenCode-Capabilities", c)];
-                &caps
-            }
-            None => &[],
-        };
-        let answer = self.exchange("GET", path, None, Some(timeout), headers).await?;
-        let first_byte = answer.first_byte;
-        let (value, bytes, parsing) = answer.json("GET", path)?;
-        Ok((value, ReadTiming { first_byte, bytes, parsing }))
+        #[cfg(not(target_arch = "wasm32"))] { self.get_json_sync(path, capabilities, timeout) }
+        #[cfg(target_arch = "wasm32")] { self.get_json_boxed(path, capabilities, timeout).await }
     }
 
     /// The bytes behind a `media:<hash>` ref (`GET /api/experimental/media/:hash`). They never
@@ -490,7 +480,8 @@ impl Server {
 
     /// Raw bytes from `path` (such as `/api/fs/read/<path>?location[directory]=…`).
     pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, WireError> {
-        self.exchange("GET", path, None, Some(Duration::from_secs(60)), &[]).await?.bytes("GET", path)
+        #[cfg(not(target_arch = "wasm32"))] { self.get_bytes_sync(path, Duration::from_secs(60), None) }
+        #[cfg(target_arch = "wasm32")] { self.get_bytes_boxed(path, Duration::from_secs(60), None).await }
     }
 
     /// A write: `method` with an optional JSON body; OpenCode's empty (204) reply is `Value::Null`.
@@ -501,7 +492,8 @@ impl Server {
     /// A prompt's or command's POST (`body` already made, `Prompt::body_bytes`), taken only on an
     /// answer that proves OpenCode took it: OpenCode's JSON (`http::Answer::json`) of the shape
     /// `expect` names. Anything else is an error, so the prompt's outbox row stays.
-    pub(crate) async fn write_bytes(&self, path: &str, body: Vec<u8>, expect: Expect<'_>) -> Result<Value, WireError> {
+    pub(crate) async fn write_bytes(&self, path: &str, body: Vec<u8>, expect: Expect<'_>) -> Result<Value, WireError> { self.write_bytes_boxed(path, body, expect).await }
+    #[inline(never)] fn write_bytes_boxed<'a>(&'a self, path: &'a str, body: Vec<u8>, expect: Expect<'a>) -> crate::async_task::BoxFuture<'a, Result<Value, WireError>> { Box::pin(async move {
         rune_core::marks::mark("net.sending");
         // `POST /api/session/:id/command` runs until completion (`packages/app/src/composer/submit.ts`);
         // only prompt admission carries a cap.
@@ -516,18 +508,19 @@ impl Server {
             (Expect::Prompt(_), None) => "JSON without the message's id (data.id)".into(),
         };
         Err(crate::wire_error::WireError::new("POST", path, crate::wire_error::WireKind::NotOpenCode { status, what }))
-    }
+    }) }
 
     /// `write`, waiting up to `timeout` for the reply.
     pub(crate) async fn write_within(&self, method: &'static str, path: &str, body: Option<Value>, timeout: Duration) -> Result<Value, WireError> {
-        self.write_raw(method, path, body.map(|b| b.to_string().into_bytes()), Some(timeout)).await
+        #[cfg(not(target_arch = "wasm32"))] { self.write_json_sync(method, path, body, timeout) }
+        #[cfg(target_arch = "wasm32")] { self.write_json_boxed(method, path, body, timeout).await }
     }
 
     /// A write that counts only when OpenCode answers it: never a redirect followed to a sign-in
     /// page, never a 200 that isn't OpenCode's JSON (`http::Answer::json`).
     pub(crate) async fn write_raw(&self, method: &'static str, path: &str, body: Option<Vec<u8>>, timeout: Option<Duration>) -> Result<Value, WireError> {
-        let answer = self.exchange(method, path, body.as_deref(), timeout, &[]).await?;
-        Ok(answer.json(method, path)?.0)
+        #[cfg(not(target_arch = "wasm32"))] { self.write_raw_sync(method, path, body.as_deref(), timeout) }
+        #[cfg(target_arch = "wasm32")] { self.write_raw_boxed(method, path, body, timeout).await }
     }
 
     /// `POST /session/:id/prompt`. Tests point this at a local mock, never the live server.
@@ -667,9 +660,12 @@ impl Server {
         let info = self.create_session_as(id, directory, prompt.agent.as_deref(), prompt.model.as_ref()).await?;
         // The create already chose the agent and model, so no switches before the prompt.
         after_create(&info);
+        self.admit_first_prompt_boxed(id, directory, prompt).await.map(|()| info)
+    }
+    #[inline(never)] fn admit_first_prompt_boxed<'a>(&'a self, id: &'a str, directory: &'a str, prompt: &'a Prompt) -> crate::async_task::BoxFuture<'a, Result<(), WireError>> { Box::pin(async move {
         let prompt = self.with_mentions(Some(directory), id, prompt).await;
         match self.write_bytes(&format!("/api/session/{id}/prompt"), prompt.body_bytes(), Expect::Prompt(prompt.id.as_deref())).await {
-            Ok(_) => Ok(info),
+            Ok(_) => Ok(()),
             Err(e) => {
                 // A lost reply may be the only missing part of a successful first turn.
                 // Deleting the session then destroys both the message and its receipt.
@@ -679,7 +675,7 @@ impl Server {
                 Err(e)
             }
         }
-    }
+    }) }
 
     /// `worktree.create`: a new worktree of `project` from the checkout `from`, on `branch` or
     /// the checkout's current one; returns its directory. The server runs the project's setup

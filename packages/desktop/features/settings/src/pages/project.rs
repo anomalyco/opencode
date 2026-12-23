@@ -7,23 +7,72 @@
 
 mod avatar;
 mod menu;
+#[cfg(target_arch = "wasm32")]
+pub mod split_bridge;
+
+#[cfg(target_arch = "wasm32")]
+use std::any::Any;
 
 use opencode_i18n::t;
 use opencode_kit::model::{Project, project_meta};
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popup::PopupHost;
-use rune::{Color, Cursor, Drag, El, Icon, Phase, Span, TextEdit, TextStyle, Tx, col, el, icon, rich, row, text};
+use rune::{Color, Cursor, Drag, El, Icon, Phase, Shadow, Span, TextEdit, TextStyle, Tx, col, el, icon, rich, row, text};
 use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
 use opencode_ui::palette::{Elevate as _, Pal, kit};
 
-use super::{Page, header, page, select};
+#[cfg(not(target_arch = "wasm32"))]
+use super::select;
+use super::{Page, header, page};
 use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::{input_lift, list, setting};
 
 pub use menu::{options, options_with};
+
+/// Reads an uploaded project icon handle into a JSON `data:` URL patch.
+pub(crate) async fn read_icon_patch(color: &str, mime: &'static str, handle: &rune::FileHandle) -> Option<Value> {
+    #[cfg(target_arch = "wasm32")]
+    { split_bridge::read_icon_patch(color, mime, handle).await }
+    #[cfg(not(target_arch = "wasm32"))]
+    { avatar::read_icon_patch_impl(color, mime, handle).await }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(super) fn options_with_any(host: &dyn Any, p: &Pal, x: &Project, key: &str, size: f32, row_menu: bool) -> El {
+    menu::options_with_any(host, p, x, key, size, row_menu)
+}
+
+#[cfg(not(target_arch = "wasm32"))] fn is_rows_wrap() -> bool { crate::rows_wrap() }
+#[cfg(target_arch = "wasm32")] fn is_rows_wrap() -> bool { split_bridge::rows_wrap() }
+#[cfg(not(target_arch = "wasm32"))] fn setting_op(p: &Pal, key: &str, title: &str, description: &str, control: El) -> El { setting(p, key, title, description, control) }
+#[cfg(target_arch = "wasm32")] fn setting_op(p: &Pal, key: &str, title: &str, description: &str, control: El) -> El { split_bridge::setting(p, key, title, description, control) }
+#[cfg(not(target_arch = "wasm32"))] fn list_op(p: &Pal, key: &str, items: Vec<El>) -> El { list(p, key, items) }
+#[cfg(target_arch = "wasm32")] fn list_op(p: &Pal, key: &str, items: Vec<El>) -> El { split_bridge::list(p, key, items) }
+#[cfg(not(target_arch = "wasm32"))] fn input_lift_op(p: &Pal) -> [Shadow; 4] { input_lift(p) }
+#[cfg(target_arch = "wasm32")] fn input_lift_op(p: &Pal) -> [Shadow; 4] { split_bridge::input_lift(p) }
+#[cfg(not(target_arch = "wasm32"))] fn page_op(p: &Pal, key: &str, head: El, body: El) -> El { page(p, key, head, body) }
+#[cfg(target_arch = "wasm32")] fn page_op(p: &Pal, key: &str, head: El, body: El) -> El { split_bridge::page_with_ops(p, key, head, body, false) }
+#[cfg(not(target_arch = "wasm32"))] fn rows_op(s: &dyn SettingsHost, p: &Pal, inset: f32, items: Vec<(&str, El)>) -> Vec<El> { super::rows(s, p, inset, items) }
+#[cfg(target_arch = "wasm32")] fn rows_op(s: &dyn SettingsHost, p: &Pal, inset: f32, items: Vec<(&str, El)>) -> Vec<El> { split_bridge::rows(s, p, inset, items) }
+#[cfg(not(target_arch = "wasm32"))] fn folder_missing_op(p: &Pal, dir: &str) -> El { folder_missing(p, dir) }
+#[cfg(target_arch = "wasm32")] fn folder_missing_op(p: &Pal, dir: &str) -> El { split_bridge::folder_missing(p, dir) }
+#[cfg(not(target_arch = "wasm32"))] fn project_name_op(x: &Project) -> String { super::projects::name(x) }
+#[cfg(target_arch = "wasm32")] fn project_name_op(x: &Project) -> String { split_bridge::project_name(x) }
+#[cfg(not(target_arch = "wasm32"))] fn folder_name_op(dir: &str) -> String { super::projects::folder_name(dir) }
+#[cfg(target_arch = "wasm32")] fn folder_name_op(dir: &str) -> String { split_bridge::folder_name(dir) }
+#[cfg(not(target_arch = "wasm32"))] fn multi_server_name_op(s: &dyn SettingsHost) -> Option<String> { (super::servers::inventory::list(s).len() > 1).then(|| super::servers::inventory::selected(s).name) }
+#[cfg(target_arch = "wasm32")] fn multi_server_name_op(s: &dyn SettingsHost) -> Option<String> { split_bridge::multi_server_name(s) }
+#[cfg(not(target_arch = "wasm32"))] fn open_page_op(s: &mut dyn SettingsHost, pg: Page, tx: &mut Tx) { super::open_page(s, pg, tx); }
+#[cfg(target_arch = "wasm32")] fn open_page_op(s: &mut dyn SettingsHost, pg: Page, tx: &mut Tx) { split_bridge::open_page(s, pg, tx); }
+#[cfg(not(target_arch = "wasm32"))] fn flush_dirty_dispatch(s: &mut dyn SettingsHost, force: bool) { flush_dirty_impl(s, force); }
+#[cfg(target_arch = "wasm32")] fn flush_dirty_dispatch(s: &mut dyn SettingsHost, force: bool) { split_bridge::project_flush_dirty(s, force); }
+#[cfg(not(target_arch = "wasm32"))] fn resolve_project_id_dispatch(s: &mut dyn SettingsHost) -> bool { resolve_project_id_impl(s) }
+#[cfg(target_arch = "wasm32")] fn resolve_project_id_dispatch(s: &mut dyn SettingsHost) -> bool { split_bridge::project_resolve_project_id(s) }
 
 /// A project page's tab (`SettingsProjectTab`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -96,7 +145,7 @@ fn project_by_id<'a>(s: &'a dyn SettingsHost, id: &str) -> Option<&'a Project> {
 
 fn active_project_id(s: &dyn SettingsHost) -> Option<String> {
     let dir = s.settings_pages().project.dir.as_str();
-    project(s, dir).map(|x| x.id.clone())
+    s.project_at(dir).map(|x| x.id.clone())
 }
 
 /// Fills the fields for `dir`'s project on the active server, as it opens.
@@ -107,7 +156,7 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
         st.server.as_ref() != Some(&server) || st.dir != dir
     };
     if changed {
-        flush_dirty(s, true);
+        flush_dirty_dispatch(s, true);
         let found = project(s, dir);
         let project_id = found.map(|p| p.id.clone()).unwrap_or_default();
         let folder_name = super::projects::folder_name(found.map_or(dir, |p| p.directory.as_str()));
@@ -125,7 +174,7 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
         st.failed.clear();
         st.missing = false;
     } else {
-        resolve_project_id(s);
+        resolve_project_id_dispatch(s);
     }
     if !dir.is_empty() {
         s.spawn_job(SettingsJob::ForServer {
@@ -150,7 +199,12 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, dir: &str, ta
         return page(p, "settings-project-page", header(p, t!("rune.settings.project.menu"), ""), el());
     };
     match tab {
-        Tab::General => general(s, p, &x),
+        Tab::General => {
+            #[cfg(target_arch = "wasm32")]
+            { split_bridge::project_general_view(s, p, &x) }
+            #[cfg(not(target_arch = "wasm32"))]
+            { general(s, p, &x) }
+        }
         Tab::Worktrees => super::worktrees::view_for(s, p, Some(&x.id)),
         Tab::Extensions => super::project_extensions::view(s, p, &x),
     }
@@ -219,45 +273,88 @@ struct ProjectPageSlots {
 #[inline(never)]
 fn build_project_page(s: &dyn SettingsHost, p: &Pal, x: &Project, slots: ProjectPageSlots) -> El {
     let title_block = col().grow(1.0).shrink().min_w(0.0).gap(4.0)
-        .child(text(super::projects::name(x)).font(super::TITLE).color(p.text).truncate())
+        .child(text(project_name_op(x)).font(super::TITLE).color(p.text).truncate())
         .children(slots.server_link);
     let head = row().key("settings-tab-header").w_full().min_h(32.0).gap(16.0).center_y()
         .child(row().grow(1.0).shrink().min_w(0.0).gap(12.0).center_y().child(slots.avatar).child(title_block))
         .child(slots.options);
     let mut rows = vec![
-        ("settings-project-name", setting(p, "settings-project-name", t!("project.settings.name.title"), t!("project.settings.name.description"), slots.name_field)),
-        ("settings-project-icon", setting(p, "settings-project-icon", t!("dialog.project.edit.icon"), t!("project.settings.icon.description"), slots.icon_btn)),
+        ("settings-project-name", setting_op(p, "settings-project-name", t!("project.settings.name.title"), t!("project.settings.name.description"), slots.name_field)),
+        ("settings-project-icon", setting_op(p, "settings-project-icon", t!("dialog.project.edit.icon"), t!("project.settings.icon.description"), slots.icon_btn)),
     ];
     if let Some(colors) = slots.color_picker {
-        rows.push(("settings-project-color", setting(p, "settings-project-color", t!("dialog.project.edit.color"), t!("project.settings.color.description"), colors)));
+        rows.push(("settings-project-color", setting_op(p, "settings-project-color", t!("dialog.project.edit.color"), t!("project.settings.color.description"), colors)));
     }
-    rows.push(("settings-project-auto-accept-permissions", setting(p, "settings-project-auto-accept-permissions", t!("command.permissions.autoaccept.enable"), t!("project.settings.autoAccept.description"), slots.auto_accept)));
+    rows.push(("settings-project-auto-accept-permissions", setting_op(p, "settings-project-auto-accept-permissions", t!("command.permissions.autoaccept.enable"), t!("project.settings.autoAccept.description"), slots.auto_accept)));
     rows.push(("settings-project-startup", slots.startup));
-    let card = list(p, "settings-project-list", super::rows(s, p, 20.0, rows));
-    let body = col().w_full().gap(16.0).children(s.settings_pages().project.missing.then(|| folder_missing(p, &x.directory))).child(card);
-    page(p, "settings-project-page", head, body)
+    let card = list_op(p, "settings-project-list", rows_op(s, p, 20.0, rows));
+    let body = col().w_full().gap(16.0).children(s.settings_pages().project.missing.then(|| folder_missing_op(p, &x.directory))).child(card);
+    page_op(p, "settings-project-page", head, body)
 }
 
-fn general<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
-    let st = &s.settings_pages().project;
-    let folder = super::projects::folder_name(&x.directory);
+// Associated functions only (no `self` receiver): the `wasm32` blanket impl covers every
+// `H: 'static`, so explicit UFCS `<H as ProjectHost>::...` avoids E0521 on autoref.
+trait ProjectHost: 'static + Sized {
+    fn as_host(host: &Self) -> Option<&dyn SettingsHost>;
+    fn with_host_mut(host: &mut Self, f: impl FnOnce(&mut dyn SettingsHost));
+    fn name_edit(host: &mut Self) -> Option<&mut TextEdit>;
+    fn startup_edit(host: &mut Self) -> Option<&mut TextEdit>;
+    fn options_btn(host: &Self, p: &Pal, x: &Project, key: &str, size: f32) -> El;
+    fn select_opt(host: &Self, p: &Pal, key: &str, label: &str, options: Vec<(String, String)>, current: &str, pick: fn(&mut dyn SettingsHost, &str, &mut Tx)) -> El;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<H: SettingsHost + PopupHost + 'static> ProjectHost for H {
+    fn as_host(host: &Self) -> Option<&dyn SettingsHost> { Some(host) }
+    fn with_host_mut(host: &mut Self, f: impl FnOnce(&mut dyn SettingsHost)) { f(host); }
+    fn name_edit(host: &mut Self) -> Option<&mut TextEdit> { Some(&mut host.settings_pages_mut().project.name) }
+    fn startup_edit(host: &mut Self) -> Option<&mut TextEdit> { Some(&mut host.settings_pages_mut().project.startup) }
+    fn options_btn(host: &Self, p: &Pal, x: &Project, key: &str, size: f32) -> El { options(host, p, x, key, size) }
+    fn select_opt(host: &Self, p: &Pal, key: &str, label: &str, options: Vec<(String, String)>, current: &str, pick: fn(&mut dyn SettingsHost, &str, &mut Tx)) -> El {
+        select(host, p, key, label, options, current, pick)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<H: 'static> ProjectHost for H {
+    fn as_host(host: &Self) -> Option<&dyn SettingsHost> { split_bridge::as_settings_host(host) }
+    fn with_host_mut(host: &mut Self, f: impl FnOnce(&mut dyn SettingsHost)) { split_bridge::with_settings_host_mut(host, f); }
+    fn name_edit(host: &mut Self) -> Option<&mut TextEdit> { split_bridge::project_name_field_mut(host) }
+    fn startup_edit(host: &mut Self) -> Option<&mut TextEdit> { split_bridge::project_startup_field_mut(host) }
+    fn options_btn(host: &Self, p: &Pal, x: &Project, key: &str, size: f32) -> El { menu::options_with_any(host, p, x, key, size, false) }
+    fn select_opt(host: &Self, p: &Pal, key: &str, label: &str, options: Vec<(String, String)>, current: &str, pick: fn(&mut dyn SettingsHost, &str, &mut Tx)) -> El {
+        split_bridge::select(host, p, key, label, options, current, pick)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+fn general_any<H: 'static>(host: &dyn Any, p: &Pal, x: &Project) -> El {
+    let Some(s) = host.downcast_ref::<H>() else { return el() };
+    general::<H>(s, p, x)
+}
+
+fn general<H: ProjectHost>(s: &H, p: &Pal, x: &Project) -> El {
+    let Some(host) = <H as ProjectHost>::as_host(s) else { return el() };
+    let st = &host.settings_pages().project;
+    let folder = folder_name_op(&x.directory);
     let name_failed = st.failed.contains(&Field::Name);
-    let server_link = (super::servers::inventory::list(s).len() > 1).then(|| {
-        server_link_face(p, super::servers::inventory::selected(s).name)
-            .on_press(|s: &mut H, tx: &mut Tx| super::open_page(s, Page::Servers, tx))
+    let server_link = multi_server_name_op(host).map(|name| {
+        server_link_face(p, name)
+            .on_press(|s: &mut H, tx: &mut Tx| <H as ProjectHost>::with_host_mut(s, |h| open_page_op(h, Page::Servers, tx)))
     });
     let mut name_builder = rune_kit::TextInput::new(&st.name)
         .placeholder(folder)
         .label(t!("project.settings.name.title"))
         // `.project-settings-name { width: min(280px, 100%); }` inside `width: auto`
         // `[data-slot="settings-row-control"]` resolves to the `<input>`'s intrinsic width (195 px at 1x).
-        .width(if crate::rows_wrap() { None } else { Some(195.0) })
-        .spellcheck(s.settings().spellcheck)
+        .width(if is_rows_wrap() { None } else { Some(195.0) })
+        .spellcheck(host.settings().spellcheck)
         .text_style(super::NAME_REGULAR)
         .height(28.0)
         .selection_style(p.field_selection)
         .invalid(name_failed)
-        .on_edit(|s: &mut H| &mut s.settings_pages_mut().project.name);
+        .on_edit_opt(|s: &mut H| <H as ProjectHost>::name_edit(s));
     if name_failed {
         name_builder = name_builder.description(t!("common.requestFailed"));
     }
@@ -269,18 +366,18 @@ fn general<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project) -
     }
     let name_field = col().items_end().gap(6.0).child(name_input).children(name_failed.then(|| save_failed::<H>(p, Field::Name)));
     build_project_page(
-        s,
+        host,
         p,
         x,
         ProjectPageSlots {
-            avatar: avatar::view(s, p, x),
+            avatar: avatar::view(host, p, x),
             server_link,
-            options: options(s, p, x, "settings-project-options", 28.0),
+            options: <H as ProjectHost>::options_btn(s, p, x, "settings-project-options", 28.0),
             name_field,
-            icon_btn: avatar::icon_button(s, p, x),
+            icon_btn: avatar::icon_button::<H>(host, p, x),
             color_picker: x.icon.override_url.is_empty().then(|| avatar::colors::<H>(p, x)),
-            auto_accept: auto_accept(s, p, x),
-            startup: startup(s, p),
+            auto_accept: auto_accept(s, host, p, x),
+            startup: startup::<H>(host, p),
         },
     )
 }
@@ -300,10 +397,10 @@ fn auto_accept_options(default_on: bool) -> Vec<(String, String)> {
     ]
 }
 
-fn auto_accept<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
-    let options = auto_accept_options(s.settings().auto_accept);
-    let current = match s.project_auto_accept(&x.id) { Some(true) => "on", Some(false) => "off", None => "default" };
-    select(s, p, "settings-project-auto-accept-permissions-select", t!("command.permissions.autoaccept.enable"), options, current, pick_project_auto_accept)
+fn auto_accept<H: ProjectHost>(s: &H, host: &dyn SettingsHost, p: &Pal, x: &Project) -> El {
+    let options = auto_accept_options(host.settings().auto_accept);
+    let current = match host.project_auto_accept(&x.id) { Some(true) => "on", Some(false) => "off", None => "default" };
+    <H as ProjectHost>::select_opt(s, p, "settings-project-auto-accept-permissions-select", t!("command.permissions.autoaccept.enable"), options, current, pick_project_auto_accept)
 }
 
 const STARTUP_MIN_H: f32 = 80.0 - 16.0;
@@ -331,8 +428,8 @@ fn resize_grip_face() -> El {
     el().key("settings-project-startup-resize").size(15.0, 15.0).pin(None, None, Some(0.0), Some(0.0)).cursor(rune::Cursor::ResizeRow).child(glyph)
 }
 
-fn resize_grip<H: SettingsHost + 'static>() -> El {
-    resize_grip_face().on_drag(|s: &mut H, d: &mut Drag, tx: &mut Tx| drag_startup_resize(s, d, tx))
+fn resize_grip<H: ProjectHost>() -> El {
+    resize_grip_face().on_drag(|s: &mut H, d: &mut Drag, tx: &mut Tx| <H as ProjectHost>::with_host_mut(s, |h| drag_startup_resize(h, d, tx)))
 }
 
 #[inline(never)]
@@ -380,7 +477,7 @@ fn startup_hint(p: &Pal, pad_sz: f32, sentence: &'static str) -> El {
 #[inline(never)]
 fn startup_frame(p: &Pal, input: El, grip: El, failed_el: Option<El>) -> El {
     let field = col().key("settings-project-startup-field").w_full().pt(8.0).pl(8.0).pr(10.0).pb(10.0).radius(6.0)
-        .fill(p.bg_base).elevate(input_lift(p)).child(input).child(grip);
+        .fill(p.bg_base).elevate(input_lift_op(p)).child(input).child(grip);
     let field = if failed_el.is_some() { field.box_shadow(Pal::ring_out(p.danger)) } else { field };
     // `workspaces/project.tsx:189-192,262-265` + `project.css:373-389` + `tokens/theme.css:143`:
     // `13px / 20px` muted copy containing an inline `12px` mono `<code>` span (`padding-inline: 4px`,
@@ -395,10 +492,10 @@ fn startup_frame(p: &Pal, input: El, grip: El, failed_el: Option<El>) -> El {
         .child(col().w_full().child(startup_hint(p, pad_sz, t!("project.settings.worktree.startup.hint.base"))).child(startup_hint(p, pad_sz, t!("project.settings.worktree.startup.hint.new"))))
 }
 
-fn startup<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
+fn startup<H: ProjectHost>(s: &dyn SettingsHost, p: &Pal) -> El {
     let st = &s.settings_pages().project;
     let failed = st.failed.contains(&Field::Startup);
-    let input = startup_input_face(p, &st.startup, st.startup_h).on_edit(|s: &mut H| &mut s.settings_pages_mut().project.startup);
+    let input = startup_input_face(p, &st.startup, st.startup_h).on_edit_opt(|s: &mut H| <H as ProjectHost>::startup_edit(s));
     startup_frame(p, input, resize_grip::<H>(), failed.then(|| save_failed::<H>(p, Field::Startup)))
 }
 
@@ -415,8 +512,8 @@ fn save_failed_row(p: &Pal, retry: El) -> El {
         .child(text(t!("common.requestFailed")).font(FAILED).color(p.danger)).child(retry)
 }
 
-fn save_failed<H: SettingsHost + 'static>(p: &Pal, field: Field) -> El {
-    save_failed_row(p, save_failed_retry_face(p).on_press(move |s: &mut H, tx: &mut Tx| save(s, field, tx)))
+fn save_failed<H: ProjectHost>(p: &Pal, field: Field) -> El {
+    save_failed_row(p, save_failed_retry_face(p).on_press(move |s: &mut H, tx: &mut Tx| <H as ProjectHost>::with_host_mut(s, |h| save(h, field, tx))))
 }
 
 fn dirty_fields(st: &State, force: bool) -> (Option<String>, Option<String>) {
@@ -433,7 +530,7 @@ fn has_dirty_fields(st: &State, force: bool) -> bool {
 
 /// Backfills `project_id` and `folder_name` once metadata arrives for `(st.server, st.dir)`
 /// on the currently active server; never reads another server's project list.
-fn resolve_project_id(s: &mut dyn SettingsHost) -> bool {
+fn resolve_project_id_impl(s: &mut dyn SettingsHost) -> bool {
     {
         let st = &s.settings_pages().project;
         if st.server.is_none() {
@@ -454,12 +551,12 @@ fn resolve_project_id(s: &mut dyn SettingsHost) -> bool {
         }
         st.dir.clone()
     };
-    let Some(found) = project(s, &dir) else { return false };
+    let Some(found) = s.project_at(&dir) else { return false };
     if found.id.is_empty() {
         return false;
     }
     let id = found.id.clone();
-    let folder_name = super::projects::folder_name(&found.directory);
+    let folder_name = folder_name_op(&found.directory);
     let st = &mut s.settings_pages_mut().project;
     st.project_id = id;
     if !folder_name.is_empty() {
@@ -468,8 +565,8 @@ fn resolve_project_id(s: &mut dyn SettingsHost) -> bool {
     true
 }
 
-fn flush_dirty(s: &mut dyn SettingsHost, force: bool) {
-    if !resolve_project_id(s) {
+fn flush_dirty_impl(s: &mut dyn SettingsHost, force: bool) {
+    if !resolve_project_id_impl(s) {
         return;
     }
     let (name, start) = dirty_fields(&s.settings_pages().project, force);
@@ -497,7 +594,14 @@ fn flush_dirty(s: &mut dyn SettingsHost, force: bool) {
 }
 
 /// A field left with a change saves it (Desktop saves on `blur`); leaving General flushes immediately.
-pub fn poll(s: &mut dyn SettingsHost, _tx: &mut Tx) -> bool {
+pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    { split_bridge::project_poll(s, tx) }
+    #[cfg(not(target_arch = "wasm32"))]
+    { poll_impl(s, tx) }
+}
+
+fn poll_impl(s: &mut dyn SettingsHost, _tx: &mut Tx) -> bool {
     let open = s.settings_open();
     let force = {
         let pages = s.settings_pages();
@@ -511,7 +615,7 @@ pub fn poll(s: &mut dyn SettingsHost, _tx: &mut Tx) -> bool {
         }
         force
     };
-    flush_dirty(s, force);
+    flush_dirty_impl(s, force);
     false
 }
 
@@ -524,12 +628,12 @@ fn save(s: &mut dyn SettingsHost, field: Field, _tx: &mut Tx) {
     if s.active_server_key() != server {
         return;
     }
-    let Some(x) = project(s, &dir).cloned() else { return };
+    let Some(x) = s.project_at(&dir).cloned() else { return };
     let st = &s.settings_pages().project;
     let body = match field {
         Field::Name => {
             let typed = st.name.text.trim();
-            json!({ "name": if typed == super::projects::folder_name(&x.directory) { "" } else { typed } })
+            json!({ "name": if typed == folder_name_op(&x.directory) { "" } else { typed } })
         }
         Field::Startup => json!({ "commands": { "start": st.startup.text } }),
         Field::Icon => avatar::icon_patch(&x.icon.color, &x.icon.override_url),
@@ -537,7 +641,7 @@ fn save(s: &mut dyn SettingsHost, field: Field, _tx: &mut Tx) {
     patch(s, server, &x.id, field, body);
 }
 
-fn patch(s: &mut dyn SettingsHost, server: ServerKey, id: &str, field: Field, body: Value) {
+fn patch_request(s: &mut dyn SettingsHost, server: ServerKey, id: &str, field: Field, request: SettingsRequest) {
     let clear_failed = {
         let st = &s.settings_pages().project;
         st.server.as_ref() == Some(&server) && st.project_id == id && st.failed.contains(&field)
@@ -545,10 +649,12 @@ fn patch(s: &mut dyn SettingsHost, server: ServerKey, id: &str, field: Field, bo
     if clear_failed {
         s.settings_pages_mut().project.failed.retain(|f| *f != field);
     }
-    s.spawn_job(SettingsJob::ForServer {
-        server: server.clone(),
-        request: SettingsRequest::PatchProject { server, id: id.to_owned(), field, body },
-    });
+    s.spawn_job(SettingsJob::ForServer { server, request });
+}
+
+fn patch(s: &mut dyn SettingsHost, server: ServerKey, id: &str, field: Field, body: Value) {
+    let request = SettingsRequest::PatchProject { server: server.clone(), id: id.to_owned(), field, body };
+    patch_request(s, server, id, field, request);
 }
 
 /// Opens Settings on project `dir`'s own General page (Edit project).
@@ -558,18 +664,25 @@ pub fn edit_project(s: &mut dyn SettingsHost, dir: &str, tx: &mut Tx) {
 }
 
 /// Renames project `dir` as a Projects row's field has it (`createInlineRename`).
-pub fn commit_project_rename(s: &mut dyn SettingsHost, _tx: &mut Tx) {
+pub fn commit_project_rename(s: &mut dyn SettingsHost, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    { split_bridge::project_commit_rename(s, tx); }
+    #[cfg(not(target_arch = "wasm32"))]
+    { commit_project_rename_impl(s, tx); }
+}
+
+pub(super) fn commit_project_rename_impl(s: &mut dyn SettingsHost, _tx: &mut Tx) {
     let (dir, typed) = {
         let st = &mut s.settings_pages_mut().project;
         let Some(dir) = st.renaming.take() else { return };
         (dir, st.rename.text.trim().to_owned())
     };
     let server = s.active_server_key();
-    let Some(x) = project(s, &dir).cloned() else { return };
-    if typed.is_empty() || typed == super::projects::name(&x) {
+    let Some(x) = s.project_at(&dir).cloned() else { return };
+    if typed.is_empty() || typed == project_name_op(&x) {
         return;
     }
-    let name = if typed == super::projects::folder_name(&dir) { String::new() } else { typed };
+    let name = if typed == folder_name_op(&dir) { String::new() } else { typed };
     s.spawn_job(SettingsJob::ForServer {
         server: server.clone(),
         request: SettingsRequest::RenameProject { server, id: x.id, name },

@@ -56,6 +56,8 @@ pub(super) struct Caller<'a> {
     pub(super) id: &'a Rc<str>,
     pub(super) tier: Tier,
     pub(super) capabilities: CapabilitySet,
+    /// Originating server key for remote package plugins (None for local or built-in plugins).
+    pub(super) server: Option<&'a str>,
 }
 
 impl Caller<'_> {
@@ -106,6 +108,7 @@ pub(super) struct PluginFsNetEnv {
     pub(super) downloads_dir: fn() -> Option<PathBuf>,
     pub(super) relative_path: fn(&str, &str) -> Option<String>,
     pub(super) own_server: fn() -> Option<Server>,
+    pub(super) resolve_own_server: fn(Option<Server>) -> Result<Server, String>,
 }
 
 /// Non-generic, object-safe per-window host boundary for plugin `Workspace`, `Http`, and `Server`
@@ -125,6 +128,7 @@ pub(super) trait PluginFsNetHost {
     fn live(&self) -> bool;
     fn live_server_cloned(&self) -> Option<Server>;
     fn live_server_for_target(&self, target: &str) -> Option<Server>;
+    fn active_is_own_server(&self) -> bool;
     fn active_server_id(&self) -> String;
     fn active_session_id(&self) -> Option<&str>;
 

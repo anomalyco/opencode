@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use opencode_kit::client::{Mention, PathAttachment};
 use opencode_kit::model::{Attachment, PromptComment};
-use opencode_kit::servers::{ServerKey, TabKey};
+use opencode_kit::servers::ServerKey;
 use opencode_runtime::SavedDraft;
 use opencode_runtime::composer_mode::Mode;
 use rune::{Mark, MarkRange, TextEdit};
@@ -26,8 +26,8 @@ mod staging;
 pub use staging::{DraftPromotion, promote_draft_state, prune_promoted_sessions, resolve_promoted_draft};
 
 pub(crate) use staging::{
-    all_parked_inlines, has_staged_attachments, merged_inactive_parked, parked_attachment_keys,
-    parked_attachments_only,
+    all_parked_inlines, has_any_staged, has_staged_attachments, merged_inactive_parked,
+    parked_attachment_keys, parked_attachments_only,
 };
 use staging::{
     clone_parked_inlines, clone_parked_uploads, has_staged_any_server, push_parked_inline,
@@ -38,10 +38,7 @@ use crate::state::{DraftText, shrink_vec_2x, vec_has_slack};
 use crate::{RestoreHost, RestoreRoute};
 
 pub(crate) fn owner_server_for_draft(host: &dyn RestoreHost, key: &str) -> ServerKey {
-    if let Some(TabKey::Session { server, .. }) = host.tab_key_by_id(key) {
-        return server;
-    }
-    if let Some(server) = host.tabs().into_iter().find(|t| t.id == key).map(|t| t.server) {
+    if let Some(server) = host.tab_server_by_id(key) {
         return server;
     }
     let is_draft = key.starts_with("draft_");
@@ -518,6 +515,28 @@ pub(crate) fn park_draft_for(
 /// active unsent drafts, and currently open tabs (session or draft) are always retained, while
 /// undo-only editors for closed empty tabs are pruned past this threshold.
 const MAX_KEPT_EDITS: usize = 32;
+
+/// Whether `composer` matches a fresh `TextEdit::new("")` (ignoring `focused`, `model_id`, and
+/// `content_revision`) so an empty-to-empty switch can reuse it without bumping `Tracked` state.
+pub(crate) fn composer_is_clean_empty(c: &TextEdit) -> bool {
+    c.text.is_empty()
+        && c.anchor == 0
+        && c.focus == 0
+        && c.affinity == rune::edit::Affinity::Downstream
+        && !c.has_extra_carets()
+        && !c.is_composing()
+        && c.is_plain()
+        && c.soft_breaks().is_empty()
+        && c.concealed().is_empty()
+        && c.replacements().is_empty()
+        && c.forced_dir().is_none()
+        && c.history_len() == (0, 0)
+        && !c.is_secure()
+        && !c.is_revealed()
+        && !c.is_rich()
+        && !c.is_single_line()
+        && !c.is_byte_order()
+}
 
 /// Clones `composer` only when it holds text or undo history worth preserving across switches.
 pub(crate) fn snapshot_edit(composer: &TextEdit) -> Option<TextEdit> {

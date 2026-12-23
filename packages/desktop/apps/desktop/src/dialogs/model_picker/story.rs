@@ -112,7 +112,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
         s.composer_ext.pickers.open_manage();
     }
     if variant >= 6 {
-        s.composer_ext.pickers.search = rune::TextEdit::new("nimbus");
+        *s.composer_ext.pickers.search = rune::TextEdit::new("nimbus");
         s.composer_ext.pickers.search.focused = true;
         s.composer_ext.pickers.query_changed();
     }

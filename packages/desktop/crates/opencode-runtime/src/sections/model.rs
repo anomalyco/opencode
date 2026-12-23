@@ -8,21 +8,44 @@
 //! shows it (`items`, then `split`), so a section's tabs stay together and ⌘1–9, Ctrl+Tab and top
 //! tabs keep the order a person sees.
 
+use std::collections::{HashMap, HashSet};
+
 use rustc_hash::FxHashMap;
 use serde_json::{Value, json};
+
+/// Minimum size on both sides before building a transient SipHash index.
+pub(super) const INDEX_THRESHOLD: usize = 8;
+
+enum StrLookup<'a> { Slice(&'a [String]), Set(HashSet<&'a str>) }
+impl<'a> StrLookup<'a> {
+    fn for_len(items: &'a [String], probes: usize) -> Self {
+        if items.len() > INDEX_THRESHOLD && probes > INDEX_THRESHOLD { Self::Set(items.iter().map(String::as_str).collect()) } else { Self::Slice(items) }
+    }
+    fn contains(&self, value: &str) -> bool {
+        match self { Self::Slice(items) => items.iter().any(|s| s.as_str() == value), Self::Set(set) => set.contains(value) }
+    }
+}
+
+enum StrSeen<'a> { Vec(Vec<&'a str>), Set(HashSet<&'a str>) }
+impl<'a> StrSeen<'a> {
+    fn new(cap: usize) -> Self { if cap > INDEX_THRESHOLD { Self::Set(HashSet::new()) } else { Self::Vec(Vec::new()) } }
+    fn insert(&mut self, value: &'a str) -> bool {
+        match self { Self::Vec(seen) => if seen.contains(&value) { false } else { seen.push(value); true }, Self::Set(set) => set.insert(value) }
+    }
+}
 
 /// Shared vertical geometry of the sections list (matching `TabStrip`'s 28 pt rows and 3 pt gap).
 pub const ROW_H: f32 = 28.0;
 pub const REACH: f32 = 1.5;
 pub const SLOT_H: f32 = ROW_H + REACH * 2.0;
 /// A header's height: matches `view::sidebar::section_head::H` (asserted in `opencode-desktop`).
-pub const HEAD_H: f32 = 24.0;
+pub const HEAD_H: f32 = 28.0;
 /// Two-line session row pill height: matches `shell::navigation::row::TWO_LINE_H` (asserted in `opencode-desktop`).
 pub const TWO_LINE_H: f32 = 47.0;
-pub const SECTION_GAP: f32 = 12.0;
+pub const SECTION_GAP: f32 = 18.0;
 
 /// Settled section framing, shared by the view, overlay drag preview, and hit-testing
-/// (`measure`): 12 pt clear spacing around Whisper headers (#2707), nothing drawn, and how many
+/// (`measure`): 18 pt clear spacing around section headers, nothing drawn, and how many
 /// lines a session's row takes (Show on row adds a second; drafts keep one).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SectionStyle {
@@ -128,20 +151,29 @@ impl Doc {
 
     /// Takes `uids` out of every section; a section left empty goes.
     pub fn pull(&mut self, uids: &[String]) {
-        for s in &mut self.sections {
-            s.members.retain(|m| !uids.contains(m));
+        if !uids.is_empty() {
+            let remove = StrLookup::for_len(uids, doc_members(self));
+            for s in &mut self.sections { s.members.retain(|m| !remove.contains(m.as_str())); }
         }
         self.sections.retain(|s| !s.members.is_empty());
     }
 
     /// Keeps the sessions and the drafts still open; whether anything went.
     pub fn retain_open(&mut self, open: &[String]) -> bool {
-        let before = self.clone();
-        for s in &mut self.sections {
-            s.members.retain(|m| lasting(m) || open.contains(m));
+        let drafts = self.sections.iter().flat_map(|s| &s.members).filter(|m| !lasting(m.as_str())).count();
+        if drafts == 0 && !self.sections.iter().any(|s| s.members.is_empty()) { return false; }
+        let mut changed = false;
+        if drafts > 0 {
+            let open = StrLookup::for_len(open, drafts);
+            for s in &mut self.sections {
+                let before_len = s.members.len();
+                s.members.retain(|m| lasting(m.as_str()) || open.contains(m.as_str()));
+                changed |= s.members.len() != before_len;
+            }
         }
+        let before_sections = self.sections.len();
         self.sections.retain(|s| !s.members.is_empty());
-        *self != before
+        changed || self.sections.len() != before_sections
     }
 
     /// `name`, or with " 2", " 3"… after it while another section has it (case aside).
@@ -172,24 +204,60 @@ pub fn lasting(uid: &str) -> bool {
     !uid.starts_with("draft_")
 }
 
+fn doc_members(doc: &Doc) -> usize { doc.sections.iter().map(|s| s.members.len()).sum() }
+pub(super) fn section_members(items: &[Item]) -> usize { items.iter().map(|it| match it { Item::Tab(_) => 0, Item::Section(s) => s.members.len() }).sum() }
+fn item_members(items: &[Item]) -> usize { items.iter().map(|it| match it { Item::Tab(_) => 1, Item::Section(s) => s.members.len() }).sum() }
+
+fn member_index(doc: &Doc, total: usize, probes: usize) -> Option<HashMap<&str, &Section>> {
+    (total > INDEX_THRESHOLD && probes > INDEX_THRESHOLD).then(|| {
+        let mut map = HashMap::with_capacity(total);
+        for sec in &doc.sections { for m in &sec.members { map.entry(m.as_str()).or_insert(sec); } }
+        map
+    })
+}
+
+fn shown_index(shown: &[(usize, String)], probes: usize) -> Option<HashMap<&str, usize>> {
+    (shown.len() > INDEX_THRESHOLD && probes > INDEX_THRESHOLD).then(|| {
+        let mut map = HashMap::with_capacity(shown.len());
+        for (i, u) in shown { map.entry(u.as_str()).or_insert(*i); }
+        map
+    })
+}
+
+fn section_pos(doc: &Doc, index: Option<&HashMap<String, usize>>, id: &str) -> Option<usize> {
+    index.map_or_else(|| doc.sections.iter().position(|s| s.id == id), |m| m.get(id).copied())
+}
+
 /// Puts back into `doc` (from `split`, which only saw the `listed` tabs) every member of
 /// `before` that wasn't listed, a closed session's tab say. A section only they hold stays where
 /// it stood among the sections, unless it's `dropped`.
 pub fn keep_unlisted(doc: &mut Doc, before: &Doc, listed: &[String], dropped: Option<&str>) {
+    let before_total = doc_members(before);
+    let listed = StrLookup::for_len(listed, before_total);
+    let mut in_doc: Option<HashSet<String>> = (before_total > INDEX_THRESHOLD && (doc_members(doc) > INDEX_THRESHOLD || before.sections.len() > 1))
+        .then(|| doc.sections.iter().flat_map(|s| s.members.iter().cloned()).collect());
+    let mut sec_pos: Option<HashMap<String, usize>> = (before.sections.len() > INDEX_THRESHOLD).then(|| {
+        let mut map = HashMap::with_capacity(doc.sections.len());
+        for (i, s) in doc.sections.iter().enumerate() { map.entry(s.id.clone()).or_insert(i); }
+        map
+    });
     for (n, sec) in before.sections.iter().enumerate() {
-        if dropped == Some(sec.id.as_str()) {
+        if dropped == Some(sec.id.as_str()) { continue; }
+        let unlisted: Vec<String> = sec.members.iter().filter(|m| {
+            !listed.contains(m.as_str()) && in_doc.as_ref().map_or_else(|| doc.section_of(m.as_str()).is_none(), |s| !s.contains(m.as_str()))
+        }).cloned().collect();
+        if unlisted.is_empty() { continue; }
+        if let Some(set) = &mut in_doc { set.extend(unlisted.iter().cloned()); }
+        if let Some(idx) = section_pos(doc, sec_pos.as_ref(), &sec.id) {
+            doc.sections[idx].members.extend(unlisted);
             continue;
         }
-        let unlisted: Vec<String> = sec.members.iter().filter(|m| !listed.contains(m) && doc.section_of(m).is_none()).cloned().collect();
-        if unlisted.is_empty() {
-            continue;
-        }
-        if let Some(kept) = doc.get_mut(&sec.id) {
-            kept.members.extend(unlisted);
-            continue;
-        }
-        let at = before.sections[..n].iter().rev().find_map(|prev| doc.sections.iter().position(|s| s.id == prev.id)).map_or(0, |i| i + 1);
+        let at = before.sections[..n].iter().rev().find_map(|p| section_pos(doc, sec_pos.as_ref(), &p.id)).map_or(0, |i| i + 1);
         doc.sections.insert(at, Section { members: unlisted, ..sec.clone() });
+        if let Some(map) = &mut sec_pos {
+            for idx in map.values_mut() { if *idx >= at { *idx += 1; } }
+            map.insert(sec.id.clone(), at);
+        }
     }
 }
 
@@ -231,14 +299,16 @@ impl Item {
 /// The list's top level from `order` (every shown tab's uid in tab order): a section where its
 /// first tab is, its tabs in its own order.
 pub fn items(doc: &Doc, order: &[String]) -> Vec<Item> {
+    let total = doc_members(doc);
+    let by_member = member_index(doc, total, order.len());
+    let in_order = StrLookup::for_len(order, total);
     let mut out = Vec::new();
-    let mut placed: Vec<&str> = Vec::new();
+    let mut placed = StrSeen::new(doc.sections.len().min(order.len()));
     for u in order {
-        match doc.section_of(u) {
-            Some(sec) if !placed.contains(&sec.id.as_str()) => {
-                placed.push(&sec.id);
+        match by_member.as_ref().map_or_else(|| doc.section_of(u), |m| m.get(u.as_str()).copied()) {
+            Some(sec) if placed.insert(sec.id.as_str()) => {
                 let mut sec = sec.clone();
-                sec.members.retain(|m| order.contains(m));
+                sec.members.retain(|m| in_order.contains(m.as_str()));
                 out.push(Item::Section(sec));
             }
             Some(_) => {}
@@ -278,7 +348,8 @@ pub fn land(items: &mut Vec<Item>, uids: &[String], drop: &Drop) {
         Top(usize),
         In(String, usize),
     }
-    let carried = |it: &Item| matches!(it, Item::Tab(u) if uids.contains(u));
+    let carried_set = StrLookup::for_len(uids, item_members(items));
+    let carried = |it: &Item| matches!(it, Item::Tab(u) if carried_set.contains(u.as_str()));
     // A place among what stays: the carried bare tabs before it no longer count.
     let top = |items: &[Item], i: usize| At::Top(i - items[..i].iter().filter(|it| carried(it)).count());
     let after = usize::from(matches!(drop, Drop::After(_)));
@@ -288,7 +359,7 @@ pub fn land(items: &mut Vec<Item>, uids: &[String], drop: &Drop) {
             Item::Tab(t) if t == u => Some(top(items, i + after)),
             Item::Section(s) => s.members.iter().position(|m| m == u).map(|k| {
                 let k = k + after;
-                At::In(s.id.clone(), k - s.members[..k].iter().filter(|m| uids.contains(m)).count())
+                At::In(s.id.clone(), k - s.members[..k].iter().filter(|m| carried_set.contains(m.as_str())).count())
             }),
             Item::Tab(_) => None,
         }),
@@ -298,7 +369,7 @@ pub fn land(items: &mut Vec<Item>, uids: &[String], drop: &Drop) {
     items.retain(|it| !carried(it));
     for it in items.iter_mut() {
         if let Item::Section(s) = it {
-            s.members.retain(|m| !uids.contains(m));
+            s.members.retain(|m| !carried_set.contains(m.as_str()));
         }
     }
     match at {
@@ -321,12 +392,13 @@ pub fn land(items: &mut Vec<Item>, uids: &[String], drop: &Drop) {
 /// just after the section that held it.
 pub fn gather(items: &mut Vec<Item>, uids: &[String], sec: Section) {
     let Some(first) = uids.first() else { return };
+    let carried = StrLookup::for_len(uids, item_members(items));
     let at = items.iter().position(|it| it.holds(first)).map_or(items.len(), |i| if matches!(items[i], Item::Section(_)) { i + 1 } else { i });
-    let at = at - items[..at].iter().filter(|it| matches!(it, Item::Tab(u) if uids.contains(u))).count();
-    items.retain(|it| !matches!(it, Item::Tab(u) if uids.contains(u)));
+    let at = at - items[..at].iter().filter(|it| matches!(it, Item::Tab(u) if carried.contains(u.as_str()))).count();
+    items.retain(|it| !matches!(it, Item::Tab(u) if carried.contains(u.as_str())));
     for it in items.iter_mut() {
         if let Item::Section(s) = it {
-            s.members.retain(|m| !uids.contains(m));
+            s.members.retain(|m| !carried.contains(m.as_str()));
         }
     }
     items.insert(at.min(items.len()), Item::Section(Section { members: uids.to_vec(), ..sec }));
@@ -344,11 +416,12 @@ pub fn dissolve(items: &mut Vec<Item>, id: &str) {
 
 /// `uids` out of their sections, each just below the section it left.
 pub fn ungroup(items: &mut Vec<Item>, uids: &[String]) {
+    let target = StrLookup::for_len(uids, section_members(items));
     let mut out = Vec::with_capacity(items.len());
     for it in std::mem::take(items) {
         match it {
             Item::Section(mut s) => {
-                let (out_of, keep): (Vec<String>, Vec<String>) = s.members.into_iter().partition(|m| uids.contains(m));
+                let (out_of, keep): (Vec<String>, Vec<String>) = s.members.into_iter().partition(|m| target.contains(m.as_str()));
                 s.members = keep;
                 if !s.members.is_empty() {
                     out.push(Item::Section(s));
@@ -412,10 +485,23 @@ pub fn regroup(items: &mut Vec<Item>, g: &Grouping) {
             sec => kept.push(sec),
         }
     }
+    if loose.is_empty() { *items = kept; return; }
+    let folded = StrLookup::for_len(&g.folded, g.groups.len());
+    let buckets: Option<HashMap<&str, Vec<&str>>> = (g.groups.len() > INDEX_THRESHOLD && loose.len() > INDEX_THRESHOLD).then(|| {
+        let mut map: HashMap<&str, Vec<&str>> = HashMap::with_capacity(g.groups.len().min(loose.len()));
+        for u in &loose { map.entry(g.group_of(u)).or_default().push(u.as_str()); }
+        map
+    });
     for (id, name) in &g.groups {
-        let members: Vec<String> = loose.iter().filter(|u| g.group_of(u) == id).cloned().collect();
+        let members: Vec<String> = match &buckets {
+            Some(map) => {
+                let Some(list) = map.get(id.as_str()) else { continue };
+                list.iter().copied().map(str::to_owned).collect()
+            }
+            None => loose.iter().filter(|u| g.group_of(u) == id).cloned().collect(),
+        };
         if !members.is_empty() {
-            kept.push(Item::Section(Section { id: id.clone(), name: name.clone(), collapsed: g.folded.contains(id), members }));
+            kept.push(Item::Section(Section { id: id.clone(), name: name.clone(), collapsed: folded.contains(id.as_str()), members }));
         }
     }
     *items = kept;
@@ -586,7 +672,8 @@ impl Laid {
 
 /// Lays `items` (from `shown`'s uids) out as `shown`'s indices.
 pub fn lay_items(items: Vec<Item>, shown: &[(usize, String)]) -> Laid {
-    let at = |uid: &str| shown.iter().find(|(_, u)| u == uid).map(|(i, _)| *i);
+    let index = shown_index(shown, item_members(&items));
+    let at = |uid: &str| index.as_ref().map_or_else(|| shown.iter().find(|(_, u)| u == uid).map(|(i, _)| *i), |m| m.get(uid).copied());
     let entries = items
         .into_iter()
         .filter_map(|it| match it {
@@ -602,13 +689,15 @@ pub fn lay_items(items: Vec<Item>, shown: &[(usize, String)]) -> Laid {
 
 /// Lays `shown` (the tabs the sidebar lists: their index and uid, in tab order) out by `doc`.
 pub fn lay(doc: &Doc, shown: &[(usize, String)]) -> Laid {
-    let at = |uid: &str| shown.iter().find(|(_, u)| u == uid).map(|(i, _)| *i);
+    let total = doc_members(doc);
+    let by_member = member_index(doc, total, shown.len());
+    let index = shown_index(shown, total);
+    let at = |uid: &str| index.as_ref().map_or_else(|| shown.iter().find(|(_, u)| u == uid).map(|(i, _)| *i), |m| m.get(uid).copied());
     let mut entries = Vec::new();
-    let mut placed: Vec<&str> = Vec::new();
+    let mut placed = StrSeen::new(doc.sections.len().min(shown.len()));
     for (i, u) in shown {
-        match doc.section_of(u) {
-            Some(sec) if !placed.contains(&sec.id.as_str()) => {
-                placed.push(&sec.id);
+        match by_member.as_ref().map_or_else(|| doc.section_of(u), |m| m.get(u.as_str()).copied()) {
+            Some(sec) if placed.insert(sec.id.as_str()) => {
                 entries.push(Entry::Section(sec.clone(), sec.members.iter().filter_map(|m| at(m)).collect()));
             }
             Some(_) => {}
@@ -616,4 +705,26 @@ pub fn lay(doc: &Doc, shown: &[(usize, String)]) -> Laid {
         }
     }
     Laid { entries }
+}
+
+/// `shown`, each id of `saved` it lacks just above the shown id that came next in `saved`
+/// (last when none did).
+pub fn merged_order(saved: &[String], shown: &[String]) -> Vec<String> {
+    let in_shown = StrLookup::for_len(shown, saved.len());
+    let mut above: HashMap<&str, Vec<&String>> = HashMap::new();
+    let mut pending = Vec::new();
+    for id in saved {
+        if in_shown.contains(id.as_str()) {
+            above.insert(id.as_str(), std::mem::take(&mut pending));
+        } else {
+            pending.push(id);
+        }
+    }
+    let mut out = Vec::with_capacity(saved.len() + shown.len());
+    for id in shown {
+        out.extend(above.remove(id.as_str()).into_iter().flatten().cloned());
+        out.push(id.clone());
+    }
+    out.extend(pending.into_iter().cloned());
+    out
 }

@@ -1,6 +1,7 @@
 //! Non-generic cache lookup, incremental range hashing, width selection, and auxiliary stamp
 //! helpers outlined from [`super`].
 
+use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
@@ -17,6 +18,7 @@ use super::{
 use crate::TimelineHost;
 use crate::activity::events::SubagentTarget;
 use crate::detail::{Category, Detail, Placement};
+use crate::disclosure::Disclosures;
 use crate::images::MediaStore;
 use crate::subagent_card;
 use crate::turns::{self, Step};
@@ -25,7 +27,7 @@ use crate::turns::{self, Step};
 pub(super) trait Host {
     fn transcript_source_id(&self) -> u64;
     fn transcript_version(&self, session: &str) -> Option<u64>;
-    fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize>;
+    fn transcript_change_since(&self, session: &str, since: u64) -> Option<(usize, usize)>;
     fn record_cache_lookup(&self, hit: bool);
     fn timeline_tiles(&self) -> bool;
     fn is_session_executing(&self, session: &str) -> bool;
@@ -51,6 +53,9 @@ pub(super) trait Host {
     fn subagent_model_ref(&self, child: &str) -> Option<&ModelRef>;
     fn subagent_waiting(&self, child: &str) -> bool;
     fn knobs(&self) -> &Knobs;
+    fn expanded(&self) -> &Disclosures;
+    fn copied_stamp(&self) -> u64;
+    fn finished_shell_stamp(&self, session: &str, shell: &str) -> Option<crate::tools::FinishedShellStamp>;
 }
 
 impl<S: TimelineHost> Host for S {
@@ -60,8 +65,8 @@ impl<S: TimelineHost> Host for S {
     fn transcript_version(&self, session: &str) -> Option<u64> {
         <S as TimelineHost>::transcript_version(self, session)
     }
-    fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize> {
-        <S as TimelineHost>::transcript_changed_from(self, session, since)
+    fn transcript_change_since(&self, session: &str, since: u64) -> Option<(usize, usize)> {
+        <S as TimelineHost>::transcript_change_since(self, session, since)
     }
     fn record_cache_lookup(&self, hit: bool) {
         <S as TimelineHost>::record_cache_lookup(self, hit);
@@ -126,6 +131,15 @@ impl<S: TimelineHost> Host for S {
     fn knobs(&self) -> &Knobs {
         <S as TimelineHost>::knobs(self)
     }
+    fn expanded(&self) -> &Disclosures {
+        <S as TimelineHost>::expanded(self)
+    }
+    fn copied_stamp(&self) -> u64 {
+        crate::copied::stamp(self)
+    }
+    fn finished_shell_stamp(&self, session: &str, shell: &str) -> Option<crate::tools::FinishedShellStamp> {
+        crate::tools::finished_shell_stamp(self, session, shell)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -142,19 +156,31 @@ fn sync_entry(
     entry: &mut SessionCache,
     t: &Transcript,
     key: CacheKey,
-    changed_from: &dyn Fn(u64) -> Option<usize>,
+    change_since: &dyn Fn(u64) -> Option<(usize, usize)>,
 ) {
     let same_flags = entry.edits == key.edits
         && entry.script_diffs == key.script_diffs
         && entry.flatten_cm == key.flatten_cm;
     if !(same_flags && entry.version == key.version && entry.same_shape(t)) {
         if same_flags {
-            match changed_from(entry.version) {
-                Some(usize::MAX) if entry.same_shape(t) => entry.version = key.version,
-                Some(usize::MAX) => {
+            match change_since(entry.version) {
+                Some((0, usize::MAX)) if entry.same_shape(t) => entry.version = key.version,
+                Some((0, usize::MAX)) => {
                     entry.reset(key.version, key.edits, key.script_diffs, key.flatten_cm, t);
                 }
-                Some(at)
+                Some((by, dirty))
+                    if super::super::lru::prepend_matches(
+                        t,
+                        entry.len,
+                        entry.first_id.as_deref(),
+                        entry.last_id.as_deref(),
+                        by,
+                        dirty,
+                    ) =>
+                {
+                    entry.prepend_and_invalidate(by, dirty, key.version, t);
+                }
+                Some((0, at))
                     if at == 0
                         || entry.first_id.as_deref() == t.messages.first().map(Message::id) =>
                 {
@@ -172,12 +198,12 @@ pub(super) fn with_entry<R>(
     cache: &mut SessionLru<OwnedSessionKey, SessionCache, KEPT>,
     t: &Transcript,
     key: CacheKey,
-    changed_from: &dyn Fn(u64) -> Option<usize>,
+    change_since: &dyn Fn(u64) -> Option<(usize, usize)>,
     f: impl FnOnce(&mut SessionCache) -> R,
 ) -> R {
     let lookup = (key.source_id, t.session.as_str());
     if let Some(entry) = cache.get_mut(&lookup as &dyn SessionKey) {
-        sync_entry(entry, t, key, changed_from);
+        sync_entry(entry, t, key, change_since);
         return f(entry);
     }
     super::super::lru::ensure_rest_hook();
@@ -220,7 +246,7 @@ pub(super) fn of(
             cache,
             t,
             key,
-            &|since| s.transcript_changed_from(&t.session, since),
+            &|since| s.transcript_change_since(&t.session, since),
             |entry| {
                 if let Some(v) = entry.get_range(&range, group) {
                     s.record_cache_lookup(true);
@@ -287,7 +313,7 @@ pub(super) fn detail_of(
             cache,
             t,
             key,
-            &|since| s.transcript_changed_from(&t.session, since),
+            &|since| s.transcript_change_since(&t.session, since),
             |entry| {
                 if let Some(&v) = entry.detail_ranges.get(&(range.start, range.end)) {
                     s.record_cache_lookup(true);
@@ -439,7 +465,7 @@ pub(super) fn markdown_width_for(s: &dyn Host, session: Option<&str>, body: &str
 }
 
 #[inline(never)]
-pub(super) fn calls_aux_stamp(s: &dyn Host, steps: &[Step<'_>]) -> u64 {
+pub(super) fn calls_aux_stamp(s: &dyn Host, session: &str, steps: &[Step<'_>]) -> u64 {
     let mut h = DefaultHasher::new();
     let mut has_images = false;
     for st in steps {
@@ -454,6 +480,7 @@ pub(super) fn calls_aux_stamp(s: &dyn Host, steps: &[Step<'_>]) -> u64 {
                         true,
                         s.shell_output_version(),
                         s.shell_output(id).map(str::len),
+                        s.finished_shell_stamp(session, id),
                     )
                         .hash(&mut h);
                 } else {
@@ -483,35 +510,101 @@ pub(super) fn calls_aux_stamp(s: &dyn Host, steps: &[Step<'_>]) -> u64 {
 }
 
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn events_tile_stamp(
     s: &dyn Host,
+    session: &str,
+    row_key: &str,
+    open: bool,
     locs: &[turns::Loc],
     messages: &[Message],
     script_diffs: bool,
 ) -> Option<u64> {
-    if !s.timeline_tiles() {
-        return None;
-    }
     let mut h = DefaultHasher::new();
+    let expanded = s.expanded();
+    let sub_stamp = expanded.stamp_parts(row_key, ":", "");
+    let any_sub = sub_stamp != 0
+        || expanded.any_shutting_parts(row_key, ":item-", "")
+        || expanded.any_shutting_parts(row_key, ":solo:", "");
+    (sub_stamp, any_sub).hash(&mut h);
+    if open || any_sub {
+        s.copied_stamp().hash(&mut h);
+    }
     if let Some(steps) = steps_from_locs(locs, messages, script_diffs) {
+        let is_solo =
+            s.timeline_tiles() && crate::timeline::steps_render_solo(&steps, row_key.contains(":events:"));
+        let sub_prefix = if is_solo { ":solo:" } else { ":item-" };
+        let mut open_shells: Option<HashSet<&str>> = None;
+        let mut shell_probes = 0usize;
         for st in &steps {
             if let Some(e) = crate::activity::label::step_event(st)
-                && e.verb == crate::activity::events::Verb::Started
+                && e.kind == crate::activity::events::Kind::Shell
                 && let Some(id) = e.shell.as_deref()
             {
-                (s.shell_running(id), s.shell_job_running(id)).hash(&mut h);
+                if e.verb == crate::activity::events::Verb::Started {
+                    let fin = s.finished_shell_stamp(session, id);
+                    let running = fin.is_none() && s.shell_running(id);
+                    let job_running = fin.is_none() && s.shell_job_running(id);
+                    let item_open = if fin.is_some() || !any_sub || expanded.is_empty() {
+                        false
+                    } else if let Some(set) = &open_shells {
+                        set.contains(id)
+                    } else if shell_probes >= 2 || (shell_probes >= 1 && expanded.len() > 8) {
+                        open_shells.insert(collect_open_shell_ids(expanded, row_key, sub_prefix)).contains(id)
+                    } else {
+                        shell_probes += 1;
+                        expanded.iter().any(|k| {
+                            k.strip_prefix(row_key).is_some_and(|r| r.starts_with(sub_prefix))
+                                && k.strip_suffix(id).is_some_and(|head| head.ends_with(":sh:"))
+                                && crate::tools::shell_event_key_visible(expanded, k)
+                        })
+                    };
+                    let live = if !item_open {
+                        None
+                    } else if running || job_running {
+                        Some((Some(s.shell_output_version()), s.shell_output(id).map(str::len)))
+                    } else {
+                        Some((None, s.shell_output(id).map(str::len)))
+                    };
+                    (1u8, fin, running, job_running, live).hash(&mut h);
+                } else if e.shell_result.is_none() && (open || any_sub) {
+                    let fin = s.finished_shell_stamp(session, id);
+                    let live = fin.is_none().then(|| s.shell_output(id).map(str::len));
+                    (2u8, fin, live).hash(&mut h);
+                }
             }
         }
     }
     Some(h.finish())
 }
 
-fn subagent_detail(error: Option<&str>, model: Option<&ModelRef>) -> u64 {
-    if error.is_none() && model.is_none() {
+fn collect_open_shell_ids<'a>(expanded: &'a Disclosures, row_key: &str, sub_prefix: &str) -> HashSet<&'a str> {
+    let mut out = HashSet::new();
+    for k in expanded.iter() {
+        let k = k.as_str();
+        if k.strip_prefix(row_key).is_some_and(|r| r.starts_with(sub_prefix))
+            && let Some(first) = k.find(":sh:")
+            && crate::tools::shell_event_key_visible(expanded, k)
+        {
+            let mut start = first;
+            loop {
+                out.insert(&k[start + 4..]);
+                // Step past `:sh` so overlapping `:sh:sh:` segments share their middle `:`.
+                let next = start + 3;
+                let Some(pos) = k[next..].find(":sh:") else { break };
+                start = next + pos;
+            }
+        }
+    }
+    out
+}
+
+fn subagent_detail(error: Option<&str>, model: Option<&ModelRef>, live_id: u64) -> u64 {
+    if error.is_none() && model.is_none() && live_id == 0 {
         return 0;
     }
     let mut h = DefaultHasher::new();
-    (error, model.map(|m| (&m.provider, &m.id))).hash(&mut h);
+    (error, model.map(|m| (&m.provider, &m.id)), live_id).hash(&mut h);
     h.finish()
 }
 
@@ -535,7 +628,7 @@ pub(super) fn subagent_row_stamp(s: &dyn Host, session: &str, step: &Step<'_>) -
         return (
             can_open.then_some(resolved).flatten(),
             can_open,
-            subagent_detail(err.as_deref(), None),
+            subagent_detail(err.as_deref(), None, 0),
             None,
         );
     }
@@ -555,11 +648,16 @@ pub(super) fn subagent_row_stamp(s: &dyn Host, session: &str, step: &Step<'_>) -
         let live = event.as_ref().is_some_and(|e| {
             crate::activity::event_row::subagent_timer_live(e, run.state, waiting)
         });
-        let ms = crate::activity::tiles::stamp_ms(s.knobs(), run.ms, live);
+        let (live_id, ms) = if live && run.live_time.is_some() {
+            // Negative sentinel distinguishes LiveText width tiers (0..=3) from non-negative stamp_ms.
+            (run.live_time_id, run.ms.filter(|&ms| ms >= 0).map(|ms| -1 - i64::from(crate::activity::tiles::time_slot_tier(ms))))
+        } else {
+            (0, crate::activity::tiles::stamp_ms(s.knobs(), run.ms, live))
+        };
         (
             resolved,
             can_open,
-            subagent_detail(run.error.as_deref(), model),
+            subagent_detail(run.error.as_deref(), model, live_id),
             Some((tag, ms, waiting)),
         )
     } else {
@@ -571,7 +669,7 @@ pub(super) fn subagent_row_stamp(s: &dyn Host, session: &str, step: &Step<'_>) -
         (
             resolved,
             can_open,
-            subagent_detail(None, model),
+            subagent_detail(None, model, 0),
             Some((0, ms, false)),
         )
     }

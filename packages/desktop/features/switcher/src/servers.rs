@@ -8,6 +8,7 @@
 //! other one is a [`Remote`]: the root sessions it had loaded when the search opened, and what its
 //! server finds for the query.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,10 +21,38 @@ use opencode_kit::model::{OptTimestamp, Project, SessionInfo, SharedStr};
 use opencode_kit::servers::ServerKey;
 use opencode_search::case_fold::LowerQuery;
 use opencode_search::query::upsert_latest;
-use rune::Tx;
+use rune::{Tx, WakeKey};
 
 use crate::entries::{Action, Entry, Listed, MATCHES, RECENT_SESSIONS, asks_sessions};
 use crate::{Reply, SwitcherHost, SwitcherMode, clean_dir, encode, is_automation, project_or_dir, search, title_of};
+
+/// Newest matching root sessions fetched per parked server on an empty-query open, keeping the
+/// opening frame off full cross-server cloning and recency-map construction.
+const RECENT_REMOTE_SEEDS: usize = 16;
+const _: () = assert!(RECENT_REMOTE_SEEDS >= RECENT_SESSIONS);
+/// Delay (s) after opening before upgrading empty-query remote snapshots to their full lists so
+/// the upgrade lands after both Frame 0 and the deferred local `session_snapshot` frame.
+const REMOTE_SEEDS_UPGRADE_DELAY: f64 = 0.05;
+/// Upper bound (s) past `due` to wait for `view_runs()` to advance before upgrading anyway,
+/// guarding occluded or viewless hosts against stalling indefinitely.
+const REMOTE_SEEDS_UPGRADE_MAX_WAIT: f64 = 0.25;
+/// Replaceable, cancellable per-window wake key (`b"sw_rseed"`, LSB `0`) for deferred full
+/// remote-seed warmup and remote search debounce/timeout wakes (merged by earliest deadline).
+pub(crate) const REMOTE_SEEDS_WAKE_KEY: WakeKey = WakeKey::new(0x7377_5f72_7365_6564);
+
+/// Loading phase of [`crate::Switcher::remotes`] snapshots across parked servers.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum RemoteSeeds {
+    /// Closed, or every open remote already carries its full root-session snapshot (including
+    /// `stage_remotes` stories and modes without cross-server search).
+    #[default]
+    Ready,
+    /// Opened on `open_frame` with only the newest [`RECENT_REMOTE_SEEDS`] roots per parked
+    /// server; awaiting the first poll to arm [`REMOTE_SEEDS_WAKE_KEY`].
+    RecentUnarmed { open_frame: u64 },
+    /// Upgrade wake armed via [`REMOTE_SEEDS_WAKE_KEY`] for `due` (`tx.clock()` seconds).
+    RecentArmed { open_frame: u64, due: f64 },
+}
 
 static NEXT_REMOTE_REV: AtomicU64 = AtomicU64::new(1);
 
@@ -107,6 +136,8 @@ pub(crate) struct Remote {
     asked: Listed,
     source: search::Source<()>,
     fetch: AsyncLatest<Reply<SessionInfo>>,
+    /// Earliest deadline armed under [`REMOTE_SEEDS_WAKE_KEY`] (tracked on `remotes[0]`).
+    wake_armed: Cell<Option<f64>>,
     /// Monotonic revision bumped on construction, live answers, and `set_archived` updates.
     pub(crate) rev: u64,
 }
@@ -203,6 +234,12 @@ impl Remote {
         }
     }
 
+    /// The search was narrowed to another project: its next query is asked from the start.
+    pub(crate) fn reset_query(&mut self) {
+        self.fetch.cancel();
+        self.source = search::Source::default();
+    }
+
     pub fn loading(&self, q: &str) -> bool {
         self.source.query() != Some(q) || self.source.loading()
     }
@@ -227,18 +264,71 @@ pub fn tag(host: &dyn SwitcherHost, key: &ServerKey, servers: usize) -> Option<S
 
 /// The servers the search reads besides the window's own: the visible ones that aren't down and
 /// that the window has a half of.
-pub(crate) fn open(host: &mut dyn SwitcherHost) -> Vec<Remote> {
+pub(crate) fn open(host: &mut dyn SwitcherHost, open_frame: u64) -> (Vec<Remote>, RemoteSeeds) {
     let mode = host.switcher().mode;
     if !matches!(mode, SwitcherMode::All | SwitcherMode::Sessions | SwitcherMode::Archived | SwitcherMode::QuickOpen) || host.live_server().is_none() {
-        return Vec::new();
+        return (Vec::new(), RemoteSeeds::Ready);
     }
     let asked = Listed::asked(mode);
     let waker = host.waker();
-    let include_used = mode == SwitcherMode::QuickOpen;
-    host.shared_remote_server_seeds(mode == SwitcherMode::Archived, include_used)
+    let include_used = mode == SwitcherMode::QuickOpen || (host.unified_search() && mode != SwitcherMode::Commands);
+    let remotes: Vec<Remote> = host
+        .recent_remote_server_seeds(mode == SwitcherMode::Archived, include_used, RECENT_REMOTE_SEEDS)
         .into_iter()
         .map(|seed| remote(seed, asked, waker.clone()))
-        .collect()
+        .collect();
+    let phase = if remotes.is_empty() { RemoteSeeds::Ready } else { RemoteSeeds::RecentUnarmed { open_frame } };
+    (remotes, phase)
+}
+
+/// Upgrades any recent-only remote snapshots to their full cached root-session slices while
+/// preserving each remote's in-flight search source, fetch handle, and delta overrides.
+/// Returns `true` when any remote's shared slice pointer or tag changed.
+pub(crate) fn ensure_full(host: &mut dyn SwitcherHost, tx: &mut Tx) -> bool {
+    let was = host.switcher().remote_seeds;
+    if matches!(was, RemoteSeeds::Ready) {
+        return false;
+    }
+    let was_armed = matches!(was, RemoteSeeds::RecentArmed { .. });
+    let mode = host.switcher().mode;
+    let include_used = mode == SwitcherMode::QuickOpen || (host.unified_search() && mode != SwitcherMode::Commands);
+    let seeds = host.shared_remote_server_seeds(mode == SwitcherMode::Archived, include_used);
+    let sw = host.switcher_mut();
+    sw.remote_seeds = RemoteSeeds::Ready;
+    fn same_slice<T>(a: &Arc<[T]>, b: &Arc<[T]>) -> bool {
+        (a.is_empty() && b.is_empty()) || Arc::ptr_eq(a, b)
+    }
+    let mut rev_changed = false;
+    for seed in seeds {
+        if let Some(r) = sw.remotes.iter_mut().find(|r| r.server == seed.server) {
+            let same = same_slice(&r.base_known, &seed.known)
+                && Arc::ptr_eq(&r.base_indexed, &seed.indexed)
+                && same_slice(&r.projects, &seed.projects)
+                && same_slice(&r.used, &seed.used)
+                && same_slice(&r.other, &seed.other)
+                && r.tag == seed.tag;
+            r.tag = seed.tag;
+            r.conn = seed.conn;
+            r.base_known = seed.known;
+            r.base_indexed = seed.indexed;
+            r.projects = seed.projects;
+            r.used = seed.used;
+            r.other = seed.other;
+            if !same {
+                r.rev = next_remote_rev();
+                rev_changed = true;
+            }
+        }
+    }
+    sync_remote_wake(&sw.remotes, None, was_armed, tx);
+    rev_changed
+}
+
+/// Ensures full remote snapshots are loaded before navigating or picking a non-empty query.
+pub(crate) fn ensure_full_if_queried(host: &mut dyn SwitcherHost, tx: &mut Tx) {
+    if !host.switcher().query().is_empty() && !matches!(host.switcher().remote_seeds, RemoteSeeds::Ready) {
+        ensure_full(host, tx);
+    }
 }
 
 fn remote(seed: SharedRemoteSeed, asked: Listed, waker: Option<rune::Waker>) -> Remote {
@@ -256,6 +346,7 @@ fn remote(seed: SharedRemoteSeed, asked: Listed, waker: Option<rune::Waker>) -> 
         asked,
         source: search::Source::default(),
         fetch: waker.map_or_else(AsyncLatest::default, AsyncLatest::new),
+        wake_armed: Cell::new(None),
         rev: next_remote_rev(),
     }
 }
@@ -263,10 +354,12 @@ fn remote(seed: SharedRemoteSeed, asked: Listed, waker: Option<rune::Waker>) -> 
 /// Stories: an open search reads `seeds` as its other servers, without asking them anything.
 pub fn stage_remotes(host: &mut dyn SwitcherHost, seeds: Vec<RemoteSeed>) {
     let asked = Listed::asked(host.switcher().mode);
-    host.switcher_mut().remotes = seeds
+    let sw = host.switcher_mut();
+    sw.remotes = seeds
         .into_iter()
         .map(|seed| remote(SharedRemoteSeed::from(seed), asked, None))
         .collect();
+    sw.remote_seeds = RemoteSeeds::Ready;
 }
 
 /// What the window's own server's rows add: its name, once two servers or more are searched.
@@ -294,10 +387,11 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
     let query = LowerQuery::new(trimmed);
     let exact_id = crate::parse_session_id(q);
     let untitled = if trimmed.is_empty() { "" } else { opencode_i18n::t!("rune.session.untitled") };
-    let limit = (if trimmed.is_empty() { RECENT_SESSIONS } else { MATCHES }).saturating_mul(remotes.len());
+    let recent = crate::entries::recent_limit(host);
+    let limit = (if trimmed.is_empty() { recent } else { MATCHES }).saturating_mul(remotes.len());
     // Match only title or session ID (`shell/commands/palette.ts:412-416`, `opencode#67779`),
     // borrowing `single_line_title` so non-matching rows never allocate titles or look up projects.
-    let keep = |s: &SessionInfo| {
+    let matched = |s: &SessionInfo| {
         let exact = exact_id == Some(s.id.as_str());
         if !(listed.has(s.is_archived()) || exact) {
             return false;
@@ -311,33 +405,65 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
     };
     let cmp = |a: &(i64, &SessionInfo), b: &(i64, &SessionInfo)| b.0.cmp(&a.0).then_with(|| a.1.id.as_str().cmp(b.1.id.as_str()));
     let mut out = Vec::new();
+    // A search narrowed to a project reads that project's server alone.
+    let filter = crate::scope::active(host);
     for r in remotes {
-        let mut rows: Vec<(i64, &SessionInfo)> = if r.extra_known.is_empty() {
-            r.base_known.iter().filter(|s| keep(s)).map(|s| (r.active_ms(s), s)).collect()
-        } else {
-            let extra_ids: HashSet<&str> = r.extra_known.iter().map(|e| e.id.as_str()).collect();
-            let mut merged: Vec<(i64, &SessionInfo)> = r.extra_known.iter().filter(|s| keep(s)).map(|s| (r.active_ms(s), s)).collect();
-            for s in r.base_known.iter() {
-                if keep(s) && !extra_ids.contains(s.id.as_str()) {
-                    merged.push((r.active_ms(s), s));
-                }
-            }
-            merged
-        };
-        if rows.is_empty() {
+        if filter.is_some_and(|f| f.server != r.server) {
             continue;
         }
-        // Match the original break-after-push limit so a full prior remote still yields its top row.
-        let take = limit.saturating_sub(out.len()).max(1);
-        if rows.len() > take {
-            rows.select_nth_unstable_by(take, cmp);
-            rows.truncate(take);
-        }
-        rows.sort_unstable_by(cmp);
         let mut by_dir: HashMap<&str, &Project> = HashMap::with_capacity(r.projects.len());
         for p in r.projects.iter() {
             // Preserve `Iterator::find`'s first-match semantics on duplicate directories.
             by_dir.entry(opencode_kit::path::trim(p.directory.trim())).or_insert(p);
+        }
+        let keep = |s: &SessionInfo| matched(s) && filter.is_none_or(|f| in_project(&by_dir, s, &f.id));
+        let rows: Vec<(i64, &SessionInfo)> = if trimmed.is_empty() {
+            let cap = recent.min(r.base_known.len().saturating_add(r.extra_known.len()));
+            let mut top = Vec::with_capacity(cap);
+            if r.extra_known.is_empty() {
+                for s in r.base_known.iter() {
+                    if keep(s) {
+                        crate::insert_top_k(&mut top, recent, (r.active_ms(s), s), cmp);
+                    }
+                }
+            } else {
+                let extra_ids: HashSet<&str> = r.extra_known.iter().map(|e| e.id.as_str()).collect();
+                for s in r.extra_known.iter() {
+                    if keep(s) {
+                        crate::insert_top_k(&mut top, recent, (r.active_ms(s), s), cmp);
+                    }
+                }
+                for s in r.base_known.iter() {
+                    if keep(s) && !extra_ids.contains(s.id.as_str()) {
+                        crate::insert_top_k(&mut top, recent, (r.active_ms(s), s), cmp);
+                    }
+                }
+            }
+            top
+        } else {
+            let mut rows: Vec<(i64, &SessionInfo)> = if r.extra_known.is_empty() {
+                r.base_known.iter().filter(|s| keep(s)).map(|s| (r.active_ms(s), s)).collect()
+            } else {
+                let extra_ids: HashSet<&str> = r.extra_known.iter().map(|e| e.id.as_str()).collect();
+                let mut merged: Vec<(i64, &SessionInfo)> = r.extra_known.iter().filter(|s| keep(s)).map(|s| (r.active_ms(s), s)).collect();
+                for s in r.base_known.iter() {
+                    if keep(s) && !extra_ids.contains(s.id.as_str()) {
+                        merged.push((r.active_ms(s), s));
+                    }
+                }
+                merged
+            };
+            // Match the original break-after-push limit so a full prior remote still yields its top row.
+            let take = limit.saturating_sub(out.len()).max(1);
+            if rows.len() > take {
+                rows.select_nth_unstable_by(take, cmp);
+                rows.truncate(take);
+            }
+            rows.sort_unstable_by(cmp);
+            rows
+        };
+        if rows.is_empty() {
+            continue;
         }
         let mut by_id: Option<HashMap<&str, &Project>> = None;
         out.reserve(rows.len());
@@ -366,12 +492,70 @@ pub(crate) fn remotes_searching(host: &dyn SwitcherHost, q: &str) -> bool {
     asks_sessions(host, q) && host.switcher().remotes.iter().any(|r| r.loading(q))
 }
 
+/// Arms [`REMOTE_SEEDS_WAKE_KEY`] at the earliest finite deadline across `seeds_due` and all
+/// `remotes` (cancelling when none remain). Closing after `remote_seeds` reaches `Ready` leaves
+/// at most one deadline to drain once or be replaced on reopen (`actions.rs` cancels `RecentArmed`).
+fn sync_remote_wake(remotes: &[Remote], seeds_due: Option<f64>, force_cancel: bool, tx: &mut Tx) {
+    let mut earliest = seeds_due.filter(|d| d.is_finite());
+    for r in remotes {
+        if let Some(due) = r.source.next_due().filter(|d| d.is_finite()) {
+            earliest = Some(earliest.map_or(due, |cur| cur.min(due)));
+        }
+    }
+    let slot = remotes.first().map(|r| &r.wake_armed);
+    if let Some(at) = earliest {
+        let clock = tx.clock();
+        if slot.is_some_and(|s| s.get().is_some_and(|prev| prev > clock && prev.to_bits() == at.to_bits())) {
+            return;
+        }
+        if let Some(s) = slot {
+            s.set(Some(at));
+        }
+        tx.wake_at_key(REMOTE_SEEDS_WAKE_KEY, at);
+        return;
+    }
+    if slot.is_some_and(|s| s.take().is_some()) || force_cancel {
+        tx.cancel_wake(REMOTE_SEEDS_WAKE_KEY);
+    }
+}
+
 /// Each poll: their answers land, a due debounce or timeout steps, and a new query goes out.
 pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
     if host.switcher().remotes.is_empty() {
         return false;
     }
+    let mut upgraded_visible = false;
+    let mut seeds_due = None;
+    let phase = host.switcher().remote_seeds;
+    if !matches!(phase, RemoteSeeds::Ready) {
+        let typed = !host.switcher().query().is_empty();
+        match phase {
+            RemoteSeeds::Ready => {}
+            RemoteSeeds::RecentUnarmed { open_frame } if !typed && now.is_finite() => {
+                let due = now + REMOTE_SEEDS_UPGRADE_DELAY;
+                host.switcher_mut().remote_seeds = RemoteSeeds::RecentArmed { open_frame, due };
+                seeds_due = Some(due);
+            }
+            RemoteSeeds::RecentArmed { open_frame, due } if !typed && now.is_finite() && due.is_finite() => {
+                if now + 1e-9 >= due {
+                    let painted = host.view_runs() != open_frame;
+                    let expired = now + 1e-9 >= due + REMOTE_SEEDS_UPGRADE_MAX_WAIT;
+                    if painted || expired {
+                        ensure_full(host, tx);
+                    } else {
+                        seeds_due = Some(now + REMOTE_SEEDS_UPGRADE_DELAY);
+                    }
+                } else {
+                    seeds_due = Some(due);
+                }
+            }
+            RemoteSeeds::RecentUnarmed { .. } | RemoteSeeds::RecentArmed { .. } => {
+                upgraded_visible = ensure_full(host, tx) && typed;
+            }
+        }
+    }
     let h: &dyn SwitcherHost = host;
+    let picking = crate::scope::picking(h);
     let q = h.switcher().query();
     let mut landed: Vec<(usize, Reply<SessionInfo>)> = Vec::new();
     let mut needs_mut = false;
@@ -380,24 +564,30 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
             landed.push((idx, reply));
             needs_mut = true;
         }
-        if let Some(due) = r.source.next_due() {
-            if now + 1e-9 >= due {
-                needs_mut = true;
-            } else {
-                tx.wake_at(due);
-            }
+        if !needs_mut && r.source.next_due().is_some_and(|due| now + 1e-9 >= due) {
+            needs_mut = true;
         }
-        if !needs_mut && r.source.query() != Some(q) {
+        if !needs_mut && !picking && r.source.query() != Some(q) {
             needs_mut = true;
         }
     }
     if !needs_mut {
-        return false;
+        sync_remote_wake(&h.switcher().remotes, seeds_due, false, tx);
+        return upgraded_visible;
     }
-    let mut changed = false;
+    let mut changed = upgraded_visible;
     let q = q.to_owned();
+    if (host.switcher().mode == SwitcherMode::Archived || (host.switcher().mode == SwitcherMode::Sessions && host.unified_search()))
+        && !matches!(host.switcher().remote_seeds, RemoteSeeds::Ready)
+        && landed.iter().any(|(_, r)| matches!(&r.items, Ok(items) if !items.is_empty()))
+    {
+        ensure_full(host, tx);
+        seeds_due = None;
+    }
     let ask_base = asks_sessions(host, &q);
     let healthy: Vec<bool> = host.switcher().remotes.iter().map(|r| !host.server_health_failed(&r.server)).collect();
+    let filter = crate::scope::active(host).cloned();
+    let project = filter.as_ref().map(|f| f.id.as_str());
     let sw = host.switcher_mut();
     let mut seq = std::mem::take(&mut sw.seq);
     let mut landed = landed.into_iter().peekable();
@@ -448,33 +638,35 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
                 Err(()) => search::Event::Failed { attempt: reply.attempt },
             };
             let fx = search::step(&mut seq, &mut r.source, event);
-            run(r, fx, tx);
+            run(r, fx, project);
             changed = true;
         }
         let fx = search::step(&mut seq, &mut r.source, search::Event::Tick { now });
-        run(r, fx, tx);
+        run(r, fx, project);
         // `search::step` ignores same-query `Event::Query` even when `!ask`.
-        if r.source.query() != Some(q.as_str()) {
-            let ask = ask_base && ok;
+        if !picking && r.source.query() != Some(q.as_str()) {
+            let ask = ask_base && ok && filter.as_ref().is_none_or(|f| f.server == r.server);
             let wait = !q.is_empty() && crate::parse_session_id(&q).is_none();
             let fx = search::step(&mut seq, &mut r.source, search::Event::Query { query: q.clone(), ask, wait, now });
-            run(r, fx, tx);
+            run(r, fx, project);
         }
         changed |= before != r.source.status();
     }
     sw.seq = seq;
+    sync_remote_wake(&sw.remotes, seeds_due, false, tx);
     changed
 }
 
-fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, tx: &mut Tx) {
+fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, project: Option<&str>) {
     for effect in fx {
         match effect {
-            search::Effect::WakeAt(due) => tx.wake_at(due),
+            search::Effect::WakeAt(_) => {}
             search::Effect::Cancel => r.fetch.cancel(),
             search::Effect::Fetch { attempt, query } => {
                 let server = r.conn.clone();
                 let asked = r.asked;
-                r.fetch.request(query, move |q| async move { Reply { attempt, items: found(&server, &q, asked).await } });
+                let project = project.map(str::to_owned);
+                r.fetch.request(query, move |q| async move { Reply { attempt, items: found(&server, &q, asked, project.as_deref()).await } });
             }
         }
     }
@@ -487,9 +679,10 @@ fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, tx: &mut Tx) 
 /// others out of its 50; and that page failing drops only the archived rows
 /// (`session-search.tsx:34-42`). Err when the list failed and no id was found
 /// (`palette.ts:344-347`).
-async fn fetch_page(server: &Server, q: &str, archived: bool) -> Result<Vec<SessionInfo>, ()> {
+async fn fetch_page(server: &Server, q: &str, archived: bool, project: Option<&str>) -> Result<Vec<SessionInfo>, ()> {
+    let scope = project.map(|id| format!("&project={}", encode(id))).unwrap_or_default();
     server
-        .fetch_sessions(&format!("/api/session?parentID=null&archived={archived}&limit=50&search={}", encode(q)))
+        .fetch_sessions(&format!("/api/session?parentID=null&archived={archived}&limit=50&search={}{scope}", encode(q)))
         .await
         .map_err(|_| ())
 }
@@ -499,16 +692,17 @@ async fn fetch_exact(server: &Server, q: &str) -> Option<SessionInfo> {
     server.fetch_session(id).await.ok()
 }
 
-pub(crate) async fn found(server: &Server, q: &str, asked: Listed) -> Result<Vec<SessionInfo>, ()> {
+/// Narrowed to `project`, each page holds that project's sessions alone (`scope.rs`).
+pub(crate) async fn found(server: &Server, q: &str, asked: Listed, project: Option<&str>) -> Result<Vec<SessionInfo>, ()> {
     let (listed, exact) = match asked {
-        Listed::Active => (fetch_page(server, q, false).await, fetch_exact(server, q).await),
-        Listed::Archived => (fetch_page(server, q, true).await, fetch_exact(server, q).await),
+        Listed::Active => (fetch_page(server, q, false, project).await, fetch_exact(server, q).await),
+        Listed::Archived => (fetch_page(server, q, true, project).await, fetch_exact(server, q).await),
         // A page has no threads: one request after another.
         #[cfg(target_arch = "wasm32")]
         Listed::Both => {
-            let listed = match fetch_page(server, q, false).await {
+            let listed = match fetch_page(server, q, false, project).await {
                 Ok(mut active) => {
-                    active.extend(fetch_page(server, q, true).await.unwrap_or_default());
+                    active.extend(fetch_page(server, q, true, project).await.unwrap_or_default());
                     Ok(active)
                 }
                 Err(()) => Err(()),
@@ -518,9 +712,9 @@ pub(crate) async fn found(server: &Server, q: &str, asked: Listed) -> Result<Vec
         // Both pages and the id at once, as official's `Promise.all`.
         #[cfg(not(target_arch = "wasm32"))]
         Listed::Both => std::thread::scope(|scope| {
-            let archived = scope.spawn(|| block_on_fast(fetch_page(server, q, true)));
+            let archived = scope.spawn(|| block_on_fast(fetch_page(server, q, true, project)));
             let named = scope.spawn(|| block_on_fast(fetch_exact(server, q)));
-            let active = block_on_fast(fetch_page(server, q, false));
+            let active = block_on_fast(fetch_page(server, q, false, project));
             let archived = archived.join().unwrap_or(Err(())).unwrap_or_default();
             (active.map(|mut active| {
                 active.extend(archived);
@@ -534,6 +728,14 @@ pub(crate) async fn found(server: &Server, q: &str, asked: Listed) -> Result<Vec
     let mut sessions: Vec<SessionInfo> = exact.into_iter().collect();
     sessions.extend(listed.unwrap_or_default());
     Ok(sessions)
+}
+
+/// Whether `ses` is project `id`'s, as [`project_of`] names its project.
+fn in_project(by_dir: &HashMap<&str, &Project>, ses: &SessionInfo, id: &str) -> bool {
+    match by_dir.get(opencode_kit::path::trim(ses.directory.trim())) {
+        Some(p) => p.id == id,
+        None => ses.project != "global" && ses.project.as_str() == id,
+    }
 }
 
 /// The project a row names: one rooted at the session's folder, else the session's own project,

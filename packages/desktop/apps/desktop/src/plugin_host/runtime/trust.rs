@@ -7,7 +7,6 @@
 use opencode_plugin_runtime::capabilities::{self, CapabilitySet};
 use opencode_plugin_spec::Capability;
 use opencode_ui::palette::{Pal, kit};
-use opencode_ui::scroller;
 use opencode_ui::style::{UI, UI_SMALL};
 use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets::{self, DialogKind, DialogSize, Fit, button};
@@ -47,12 +46,51 @@ fn capability_label(cap: Capability) -> &'static str {
     }
 }
 
-pub(super) fn dialog_host<H: PluginSourcesHost + 'static>(
-    host: &H,
+mod dialog_ops {
+    use opencode_ui::palette::Pal;
+    use opencode_ui::scroller;
+    use rune::{El, Tx};
+    use rune_kit::Button;
+
+    use super::super::sources_host::PluginSourcesHost;
+    use super::answer;
+    use crate::plugin_host::TrustEvent;
+
+    pub(super) trait TrustDialogOps: 'static {
+        fn build_scroller(&self, p: &Pal, vp: El, content: El) -> El;
+        fn wire_modal(&self, card: El, id: String) -> El;
+        fn wire_button(&self, btn: Button, id: String, accept: bool) -> Button;
+    }
+
+    const _: Option<&dyn TrustDialogOps> = None;
+
+    impl<H: PluginSourcesHost + 'static> TrustDialogOps for H {
+        fn build_scroller(&self, p: &Pal, vp: El, content: El) -> El {
+            scroller::scroller("plugin-trust-body-scroll").build::<H>(p, vp, content)
+        }
+
+        fn wire_modal(&self, card: El, id: String) -> El {
+            card.modal_tx(false, move |s: &mut H, tx: &mut Tx| {
+                answer(s, &id, TrustEvent::Later, tx)
+            })
+        }
+
+        fn wire_button(&self, btn: Button, id: String, accept: bool) -> Button {
+            btn.on_press(move |s: &mut H, tx: &mut Tx| {
+                let event = if accept { TrustEvent::Accept } else { TrustEvent::Later };
+                answer(s, &id, event, tx)
+            })
+        }
+    }
+}
+
+#[inline(never)]
+fn dialog_inner(
+    ops: &dyn dialog_ops::TrustDialogOps,
     p: &Pal,
-    cx: &rune::Cx<H>,
+    prompt: sources_host::TrustPrompt<'_>,
+    window: [f32; 2],
 ) -> Vec<El> {
-    let Some(prompt) = host.pending_trust_prompt() else { return Vec::new() };
     let (id, name) = (prompt.manifest.id.clone(), prompt.manifest.name.clone());
     let is_override = prompt.tier == Tier::Override;
     let declared = CapabilitySet::declared(prompt.manifest);
@@ -65,18 +103,16 @@ pub(super) fn dialog_host<H: PluginSourcesHost + 'static>(
             name = &name,
             version = &prompt.manifest.version
         )
+    } else if let Some(ref server) = prompt.remote_server {
+        if declared.is_empty() {
+            opencode_i18n::t!("rune.plugins.trust.descriptionRemoteReadOnly", name = &name, version = &prompt.manifest.version, server = server)
+        } else {
+            opencode_i18n::t!("rune.plugins.trust.descriptionRemoteScoped", name = &name, version = &prompt.manifest.version, server = server)
+        }
     } else if declared.is_empty() {
-        opencode_i18n::t!(
-            "rune.plugins.trust.descriptionReadOnly",
-            name = &name,
-            version = &prompt.manifest.version
-        )
+        opencode_i18n::t!("rune.plugins.trust.descriptionReadOnly", name = &name, version = &prompt.manifest.version)
     } else {
-        opencode_i18n::t!(
-            "rune.plugins.trust.descriptionScoped",
-            name = &name,
-            version = &prompt.manifest.version
-        )
+        opencode_i18n::t!("rune.plugins.trust.descriptionScoped", name = &name, version = &prompt.manifest.version)
     };
 
     let header = row()
@@ -109,6 +145,23 @@ pub(super) fn dialog_host<H: PluginSourcesHost + 'static>(
         Some(ref prov) if !prov.is_empty() => format!("{} · {prov}", prompt.tier.label()),
         _ => format!("{} · v{}", prompt.tier.label(), prompt.manifest.version),
     };
+    let origin_text = {
+        let raw = prompt.origin.describe();
+        match prompt.remote_server.as_deref() {
+            Some(srv) => match raw.strip_prefix(srv.trim_end_matches('/')) {
+                Some(rest) if rest.starts_with('/') => {
+                    let b = rest.as_bytes();
+                    if b.get(1).is_some_and(u8::is_ascii_alphabetic) && b.get(2) == Some(&b':') {
+                        rest[1..].to_owned()
+                    } else {
+                        rest.to_owned()
+                    }
+                }
+                _ => raw,
+            },
+            None => raw,
+        }
+    };
     let source_box = col()
         .key("plugin-trust-source")
         .w_full()
@@ -120,20 +173,18 @@ pub(super) fn dialog_host<H: PluginSourcesHost + 'static>(
         .fill(p.layer1)
         .border(0.5, p.border)
         .child(
-            row()
+            col()
                 .w_full()
-                .gap(8.0)
-                .center_y()
+                .gap(2.0)
                 .child(
                     text(opencode_i18n::t!("rune.plugins.trust.source"))
                         .font(SECTION_TITLE)
                         .color(p.text),
                 )
-                .child(spacer())
-                .child(text(source_meta).font(UI_SMALL).color(p.muted)),
+                .child(text(source_meta).font(UI_SMALL).color(p.muted).wrap()),
         )
         .child(
-            text(prompt.origin.describe())
+            text(origin_text)
                 .font(PATH_STYLE)
                 .color(p.faint)
                 .wrap()
@@ -253,20 +304,23 @@ pub(super) fn dialog_host<H: PluginSourcesHost + 'static>(
 
     // Keep the header and action buttons pinned while allowing the description, source path, and
     // capability list to scroll cleanly on short windows, high zoom, or 12-capability manifests.
-    let body = scroller::scroller("plugin-trust-body-scroll").build::<H>(
+    let body = ops.build_scroller(
         p,
         col().key("plugin-trust-body-vp").w_full().shrink().min_h(0.0),
         body_content,
     );
 
     let (later, ok, esc) = (id.clone(), id.clone(), id);
-    let card = widgets::dialog_card(p, DialogKind::Form)
-        .key("plugin-trust-card")
-        .padding(20.0)
-        .gap(12.0)
-        .role("dialog")
-        .label(title)
-        .modal_tx(false, move |s: &mut H, tx: &mut Tx| answer(s, &esc, TrustEvent::Later, tx))
+    let card = ops
+        .wire_modal(
+            widgets::dialog_card(p, DialogKind::Form)
+                .key("plugin-trust-card")
+                .padding(20.0)
+                .gap(12.0)
+                .role("dialog")
+                .label(title),
+            esc,
+        )
         .child(header)
         .child(body)
         .child(
@@ -276,32 +330,37 @@ pub(super) fn dialog_host<H: PluginSourcesHost + 'static>(
                 .gap(8.0)
                 .child(spacer())
                 .child(
-                    button(opencode_i18n::t!("rune.plugins.trust.later"), ButtonVariant::Ghost)
-                        .on_press(move |s: &mut H, tx: &mut Tx| {
-                            answer(s, &later, TrustEvent::Later, tx)
-                        })
-                        .build(&kit(p))
-                        .key("plugin-trust-later")
-                        .autofocus(),
+                    ops.wire_button(
+                        button(opencode_i18n::t!("rune.plugins.trust.later"), ButtonVariant::Ghost),
+                        later,
+                        false,
+                    )
+                    .build(&kit(p))
+                    .key("plugin-trust-later")
+                    .autofocus(),
                 )
                 .child(
-                    button(opencode_i18n::t!("rune.plugins.trust.enable"), ButtonVariant::Contrast)
-                        .on_press(move |s: &mut H, tx: &mut Tx| {
-                            answer(s, &ok, TrustEvent::Accept, tx)
-                        })
-                        .build(&kit(p))
-                        .key("plugin-trust-enable"),
+                    ops.wire_button(
+                        button(opencode_i18n::t!("rune.plugins.trust.enable"), ButtonVariant::Contrast),
+                        ok,
+                        true,
+                    )
+                    .build(&kit(p))
+                    .key("plugin-trust-enable"),
                 ),
         );
     let size = if declared.len() > 6 { DialogSize::Large } else { DialogSize::Normal };
-    widgets::sized_modal(
-        "plugin-trust",
-        p,
-        size,
-        Fit::Content,
-        widgets::dialog_window(cx, host.effective_zoom()),
-        card,
-    )
+    widgets::sized_modal("plugin-trust", p, size, Fit::Content, window, card)
+}
+
+#[inline]
+pub(super) fn dialog_host<H: PluginSourcesHost + 'static>(
+    host: &H,
+    p: &Pal,
+    cx: &rune::Cx<H>,
+) -> Vec<El> {
+    let Some(prompt) = host.pending_trust_prompt() else { return Vec::new() };
+    dialog_inner(host, p, prompt, widgets::dialog_window(cx, host.effective_zoom()))
 }
 
 fn answer(host: &mut dyn PluginSourcesHost, id: &str, event: TrustEvent, tx: &mut Tx) {

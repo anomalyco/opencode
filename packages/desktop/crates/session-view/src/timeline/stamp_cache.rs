@@ -66,6 +66,8 @@ pub(super) const TAG_TURN_DIVIDER: u8 = 14;
 pub(super) const TAG_COMPACTION: u8 = 15;
 pub(super) const TAG_NOTICE: u8 = 16;
 pub(super) const TAG_FORK_ORIGIN: u8 = 17;
+pub(super) const TAG_USER_IMAGES: u8 = 18;
+pub(super) const TAG_TOOL_IMAGES: u8 = 19;
 
 /// Snapshot of table and user-markdown thread-local knob settings captured once per `timeline()`
 /// call and re-applied before deferred row builds so concurrent timelines cannot cross-contaminate.
@@ -226,8 +228,15 @@ impl TimelineRowCtx {
         session: &'a str,
         find_ver: u64,
         streaming: bool,
+        reply_head: bool,
     ) -> BaseStamp<'a> {
-        (session, self.look, find_ver, self.geom, streaming)
+        (
+            session,
+            self.look,
+            find_ver,
+            self.geom,
+            [streaming, self.assistive && reply_head],
+        )
     }
 
     #[inline]
@@ -373,15 +382,21 @@ pub(super) fn collect_action_ids(steps: &[Step<'_>]) -> Box<[Box<str>]> {
     ids.into_boxed_slice()
 }
 
+#[inline(never)]
+fn action_stamp_inner(ids: &[Box<str>], version: &dyn Fn(&str) -> u64) -> u64 {
+    let mut h = DefaultHasher::new();
+    for id in ids {
+        version(id).hash(&mut h);
+    }
+    h.finish()
+}
+
+#[inline]
 pub(super) fn action_stamp<S: TimelineHost>(s: &S, ids: &[Box<str>]) -> u64 {
     if ids.is_empty() {
         return 0;
     }
-    let mut h = DefaultHasher::new();
-    for id in ids {
-        s.tool_row_action_version(id).hash(&mut h);
-    }
-    h.finish()
+    action_stamp_inner(ids, &|id| s.tool_row_action_version(id))
 }
 
 /// Check the row signature and its referenced host state without resolving transcript steps.
@@ -395,7 +410,7 @@ pub(super) fn lookup<S: TimelineHost>(
 ) -> Option<CacheHit> {
     let version = s.transcript_version(&t.session)?;
     let sig = spec_sig(s, t, r, proj, ctx)?;
-    let changed_from = |since: u64| s.transcript_changed_from(&t.session, since);
+    let change_since = |since: u64| s.transcript_change_since(&t.session, since);
     let shell_ver = || s.shell_output_version();
     let script_file_ver = || s.script_file_version(&t.session);
     let group_stamp = |deps: &Dependencies| deps.stamp(s, &t.session, &r.key);
@@ -407,7 +422,7 @@ pub(super) fn lookup<S: TimelineHost>(
         sig,
         find_ver,
         expanded: s.expanded(),
-        changed_from: &changed_from,
+        change_since: &change_since,
         shell_ver: &shell_ver,
         script_file_ver: &script_file_ver,
         group_stamp: &group_stamp,
@@ -459,7 +474,7 @@ macro_rules! store_host {
             expanded: $s.expanded(),
             sig: &|| spec_sig($s, $t, $r, $proj, $ctx),
             action_stamp: &|ids: &[Box<str>]| action_stamp($s, ids),
-            changed_from: &|since: u64| $s.transcript_changed_from(&$t.session, since),
+            change_since: &|since: u64| $s.transcript_change_since(&$t.session, since),
         }
     };
 }

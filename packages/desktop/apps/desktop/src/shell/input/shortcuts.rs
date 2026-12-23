@@ -19,8 +19,8 @@ use crate::keymap::Bind;
 /// Dispatch phase determining where in the key chain a shortcut entry is checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
-    /// Native menu accelerators (`Ctrl+Shift+N` / `Ctrl+Shift+W` off macOS): dispatched in
-    /// `keys::on_key` right before `App::shortcut`.
+    /// Native menu accelerators (`Ctrl+Shift+N` / `Ctrl+Shift+W` / `F11` off macOS, `Ctrl+Q` on
+    /// Linux): dispatched in `keys::on_key` right before `App::shortcut`.
     WindowAccelerator,
     /// Built-in commands dispatched inside `App::shortcut` ahead of plugin shortcuts and default
     /// `.keybind(...)` commands (formerly `commands::KEY_BINDS`). First matching bind decides
@@ -68,7 +68,7 @@ const fn direct(
 }
 
 /// Every static built-in shortcut in one table, ordered by match priority within each [`Phase`].
-const TABLE: &[Entry] = &[
+const TABLE_INIT: &[Entry] = &[
     // ── Window accelerators (non-macOS menu accelerators without a palette command) ──────────────
     direct(Bind::WindowNew, Phase::WindowAccelerator, false, |s, _| {
         crate::windows::new_window(s);
@@ -80,6 +80,11 @@ const TABLE: &[Entry] = &[
     }),
     direct(Bind::WindowFullScreen, Phase::WindowAccelerator, false, |_, tx| {
         tx.toggle_full_screen();
+        true
+    }),
+    #[cfg(not(target_arch = "wasm32"))]
+    direct(Bind::AppQuit, Phase::WindowAccelerator, true, |s, tx| {
+        s.quit(tx);
         true
     }),
     // ── BeforePlugins (dispatched inside `App::shortcut` before plugin shortcuts) ────────────────
@@ -183,14 +188,15 @@ const TABLE: &[Entry] = &[
     }),
     direct(Bind::Knobs, Phase::Global, cfg!(feature = "knobs"), crate::knobs::toggle),
 ];
+static TABLE: &[Entry] = TABLE_INIT;
 
 // Compile-time check: a `Bind` can appear at most once in `TABLE`.
 const _: () = {
     let mut i = 0;
-    while i < TABLE.len() {
+    while i < TABLE_INIT.len() {
         let mut j = i + 1;
-        while j < TABLE.len() {
-            assert!(TABLE[i].bind as usize != TABLE[j].bind as usize, "shortcuts::TABLE contains a duplicate Bind");
+        while j < TABLE_INIT.len() {
+            assert!(TABLE_INIT[i].bind as usize != TABLE_INIT[j].bind as usize, "shortcuts::TABLE contains a duplicate Bind");
             j += 1;
         }
         i += 1;
@@ -252,7 +258,11 @@ pub(crate) fn dispatch_shortcut(
         return true;
     }
     if tx.focused().is_some() && Bind::PastePlain.matches_tx(ev, tx) {
-        tx.request_paste();
+        if tx.focused() == Some("prompt") {
+            crate::type_to_compose::request_paste_plain_focused(s, tx);
+        } else {
+            tx.request_paste();
+        }
         return true;
     }
     if let Some(forward) = crate::history::bracket(ev, tx) {
@@ -317,8 +327,8 @@ pub(crate) fn run_global(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// Whether `ev` is a window-wide shortcut that a focused browser page yields to the shell
-/// (every `Phase::AfterPlugins` entry in [`TABLE`] except in-page zoom, and `Phase::Global`
-/// entries marked `claims_from_browser`).
+/// (every `Phase::AfterPlugins` entry in [`TABLE`] except in-page zoom, and
+/// `Phase::WindowAccelerator` / `Phase::Global` entries marked `claims_from_browser`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn claims_from_browser(ev: &KeyEvent, tx: &Tx) -> bool {
     if crate::keys::is_bare_escape(ev, tx) {
@@ -328,9 +338,11 @@ pub fn claims_from_browser(ev: &KeyEvent, tx: &Tx) -> bool {
         .iter()
         .find(|e| e.phase == Phase::AfterPlugins && e.bind.matches_tx(ev, tx))
         .is_some_and(|e| e.claims_from_browser)
-        || TABLE
-            .iter()
-            .any(|e| e.phase == Phase::Global && e.claims_from_browser && e.bind.matches_tx(ev, tx))
+        || TABLE.iter().any(|e| {
+            matches!(e.phase, Phase::WindowAccelerator | Phase::Global)
+                && e.claims_from_browser
+                && e.bind.matches_tx(ev, tx)
+        })
 }
 
 /// The nearest other tab in `offset`'s direction, wrapping, that `include` accepts

@@ -19,7 +19,8 @@ test = false
 [features]
 default = ["embed-plugins", "knobs", "office", "perf-monitor", "stories"]
 # Precompiles built-in plugin JS/TS modules and wasm32 host chunks to `.psbc` in `build.rs`.
-# Local native debug builds omit it via `--no-default-features` so Cargo skips the host-side
+# Local native debug builds (and local non-packaged release/perf builds with
+# `OPENCODE_RUNE_DISK_BUILTINS=1`) omit it via `--no-default-features` so Cargo skips the host-side
 # `rune-psychoscript` / `oxc_*` / `serde_json` build and loads plugins directly from `plugins/` on disk.
 embed-plugins = ["dep:opencode-plugin-spec", "dep:rune-psychoscript", "dep:rune-toml", "dep:serde_json"]
 # Word, Excel and PowerPoint previews (`office`): lazy-downloaded standalone `opencode-office-engine`
@@ -100,9 +101,11 @@ project-icon = { path = "../../crates/project-icon" }
 rune-knobs.workspace = true
 rune-notify.workspace = true
 rune-parts = { path = "../../crates/rune-parts", features = ["view"] }
-# The plugins (`plugin_host`), run on PsychoScript (JS). Precompiled-bytecode runtime only on
-# wasm32 (drops all 15 oxc_* crates from app_bg.wasm); native desktop re-enables `compiler` below.
-rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "serde"] }
+# The plugins (`plugin_host`) run on PsychoScript (JS). `compiler` stays on for wasm32 so web
+# can compile `./gui-experimental` packages fetched via `?include=files`; `engine.rs` splits
+# `Script`/`Compiled` behind `#[rune::split("psychoscript")]` (note: `rune split` keeps shared
+# `oxc_*` helpers exported from `main` when reachable across the boundary).
+rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }
 rune-register.workspace = true
 rune = { workspace = true, features = ["split"] }
 rune-kit = { workspace = true, features = ["markdown", "mermaid", "math", "chart"] }
@@ -132,12 +135,15 @@ opencode-feature-export-logs = { path = "../../features/export-logs" }
 opencode-feature-open-in = { path = "../../features/open-in" }
 opencode-feature-updater = { path = "../../features/updater" }
 procwatch.workspace = true
-rune = { workspace = true, features = ["accessibility", "avif", "bmp", "dbus", "gif", "icc", "ico", "jpeg", "keys-overlay", "metal-backend", "metal-wgsl-compiler", "native-file-dialog", "png", "svg", "svg-raster", "tooling", "webp", "x11"] }
+# `wgsl-compiler` stays on across all native desktop targets for runtime custom WGSL shaders
+# (`office` `blit.wgsl`, `egg` `egg.wgsl`/`pins.wgsl`, and desktop plugin `Shaders`);
+# `metal-backend`/`metal-wgsl-compiler` (macOS), `dbus` (Linux), and `x11` (Linux/BSD) live in
+# their target-OS sections below.
+rune = { workspace = true, features = ["aat", "accessibility", "autohint", "avif", "bmp", "gif", "icc", "ico", "jpeg", "keys-overlay", "native-file-dialog", "png", "svg", "svg-raster", "svg-text", "tooling", "tt-hinting", "webp", "wgsl-compiler"] }
 rune-codecs.workspace = true
 rune-deflate.workspace = true
 rune-jpeg.workspace = true
 rune-mac.workspace = true
-rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }
 ureq = { workspace = true, features = ["rustls"] }
 # The build's identity everywhere; its install, uninstall and update registration on Windows.
 win-install = { path = "../../crates/win-install", default-features = false }
@@ -148,6 +154,8 @@ win-install = { path = "../../crates/win-install", default-features = false }
 # 16 KiB-scavenging heap with AppKit/CoreText/Metal instead of pinning 64 KiB–4 MiB mimalloc slices.
 [target.'cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))'.dependencies]
 mimalloc = { version = "0.1", default-features = false }
+# X11 windowing, clipboard, and XWayland overlay support on Linux and the BSDs.
+rune = { workspace = true, features = ["x11"] }
 
 # Browser (`wasm32`) equivalents used by desktop's own cross-target modules (ureq-web, audio
 # playback, page sign-out, and wasm_js getrandom). `apps/desktop/src/lib.rs` embeds Inter and
@@ -163,15 +171,17 @@ web-sys = { version = "0.3", features = ["EventTarget", "HtmlAudioElement", "Htm
 
 [target.'cfg(target_os = "macos")'.dependencies]
 browser-pane = { path = "../../crates/browser-pane", features = ["engine"] }
-# Ogg and Opus audio tracks in videos, which AVPlayer can't play (Rune decodes them), and
-# `wgpu-metal-fallback` so `RUNE_GPU_BACKEND=wgpu` stays available without a rebuild.
-rune = { workspace = true, features = ["ogg-audio", "wgpu-metal-fallback"] }
+# Direct native Metal backend and runtime WGSL->MSL compiler, Ogg and Opus audio tracks in videos
+# (which AVPlayer can't play; Rune decodes them), and `wgpu-metal-fallback` so
+# `RUNE_GPU_BACKEND=wgpu` stays available without a rebuild.
+rune = { workspace = true, features = ["metal-backend", "metal-wgsl-compiler", "ogg-audio", "wgpu-metal-fallback"] }
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 browser-pane = { path = "../../crates/browser-pane", features = ["engine"] }
-# OpenGL/GLES fallback and `RUNE_GPU_BACKEND=gl`/`gles` on Linux machines without hardware Vulkan.
-rune = { workspace = true, features = ["gles"] }
+# D-Bus desktop services (portals, tray, global shortcuts, Secret Service) plus OpenGL/GLES
+# fallback and `RUNE_GPU_BACKEND=gl`/`gles` on Linux machines without hardware Vulkan.
+rune = { workspace = true, features = ["dbus", "gles"] }
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]

@@ -74,13 +74,21 @@ pub struct RestoreTask {
 
 /// Undo on a removed prompt's toast.
 pub fn unwithdraw(host: &mut dyn QueueHost, session: &str, removed: Removed) {
+    #[cfg(target_arch = "wasm32")]
+    super::rewrite_bridge::unwithdraw(host, session, removed);
+    #[cfg(not(target_arch = "wasm32"))]
+    unwithdraw_impl(host, session, removed);
+}
+
+#[inline(never)]
+pub(super) fn unwithdraw_impl(host: &mut dyn QueueHost, session: &str, removed: Removed) {
     if !host.queue_can_wait(session) {
         return to_composer(host, session, removed, opencode_i18n::t!("rune.queue.restoredToComposer"), "");
     }
     let id = message_id();
     let item = InboxItem { id: id.clone(), text: removed.text.clone(), delivery: removed.delivery, files: removed.files.clone() };
     model::set_user_files(&id, removed.files.clone());
-    put_back(host, session, item, removed.at);
+    super::core_ops::put_back(host, session, item, removed.at);
     host.on_peer_touch();
     if host.is_fixture() {
         return;
@@ -89,7 +97,10 @@ pub fn unwithdraw(host: &mut dyn QueueHost, session: &str, removed: Removed) {
         apply_restored(host, session, &id, Err(None), removed);
         return;
     }
-    let read = host.inboxes_mut().entry(session.to_owned()).or_default().begin_background_read();
+    let Some(read) = super::core_ops::begin_background_read(host, session) else {
+        apply_restored(host, session, &id, Err(None), removed);
+        return;
+    };
     let fence = Arc::new(RestoreFence { session: session.to_owned(), finished: OnceLock::new() });
     if let Some(sf) = host.send_failed_mut() {
         sf.unsent_mut().restores.push(Arc::clone(&fence));
@@ -153,7 +164,7 @@ pub(super) fn apply_restored(
 }
 
 /// `item` back at index `at` among `session`'s queued prompts (after its steers otherwise).
-fn put_back(host: &mut dyn QueueHost, session: &str, item: InboxItem, at: usize) {
+pub(super) fn put_back(host: &mut dyn QueueHost, session: &str, item: InboxItem, at: usize) {
     let inbox = host.inboxes_mut().entry(session.to_owned()).or_default();
     let queued: Vec<usize> = inbox.items.iter().enumerate().filter(|(_, i)| i.delivery == Delivery::Queue).map(|(k, _)| k).collect();
     let index = match (item.delivery, queued.get(at)) {
@@ -165,7 +176,7 @@ fn put_back(host: &mut dyn QueueHost, session: &str, item: InboxItem, at: usize)
 
 /// The words and files go back into `session`'s composer.
 fn to_composer(host: &mut dyn QueueHost, session: &str, removed: Removed, title: &str, description: &str) {
-    let _ = super::edit::apply_draft_effect(host, session, Effect::Merge { text: removed.text, files: removed.files, paths: Vec::new() });
+    let _rest = super::core_ops::apply_draft_effect(host, session, Effect::Merge { text: removed.text, files: removed.files, paths: Vec::new() });
     if !title.is_empty() {
         host.toast_say(title.into(), description.into());
     }

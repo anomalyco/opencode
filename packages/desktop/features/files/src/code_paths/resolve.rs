@@ -1,8 +1,11 @@
 //! What a path in inline code names on the server: a workspace file or directory, an absolute file
 //! or directory, or a machine's file.
 
+use std::borrow::Cow;
+use std::collections::HashSet;
+
+use opencode_kit::async_task::BoxFuture;
 use opencode_kit::client::Server;
-use rustc_hash::FxHashSet;
 
 use super::syntax::{file_link, is_absolute_link, path_line_suffix, strip_parent_prefix};
 use super::{Link, ReplyMatch, classify};
@@ -25,12 +28,12 @@ pub(super) enum ResolveOutcome {
 /// the session's workspace, seeded from [`super::replies::Replies`]'s cached misses.
 #[derive(Default)]
 pub(super) struct MissingParents {
-    known: FxHashSet<String>,
+    known: HashSet<String>,
     added: Vec<String>,
 }
 
 impl MissingParents {
-    pub(super) fn seeded(known: FxHashSet<String>) -> Self {
+    pub(super) fn seeded(known: HashSet<String>) -> Self {
         Self { known, added: Vec::new() }
     }
 
@@ -54,10 +57,11 @@ impl MissingParents {
         false
     }
 
-    fn insert(&mut self, key: String) {
+    fn insert(&mut self, key: Cow<'_, str>) {
         if key.is_empty() || self.known.len() >= MAX_MISSING_PARENTS {
             return;
         }
+        let key = key.into_owned();
         if self.known.insert(key.clone()) {
             self.added.push(key);
         }
@@ -68,15 +72,19 @@ impl MissingParents {
     }
 }
 
-fn parent_cache_key(parent: &str, fold: bool) -> String {
-    let mut out = parent.replace('\\', "/");
-    while out.ends_with('/') {
-        out.pop();
+fn parent_cache_key(parent: &str, fold: bool) -> Cow<'_, str> {
+    let trimmed = parent.trim_end_matches(['/', '\\']);
+    if trimmed.as_bytes().contains(&b'\\') {
+        let mut out = trimmed.replace('\\', "/");
+        if fold {
+            out.make_ascii_lowercase();
+        }
+        return Cow::Owned(out);
     }
-    if fold {
-        out.make_ascii_lowercase();
+    if fold && trimmed.as_bytes().iter().any(u8::is_ascii_uppercase) {
+        return Cow::Owned(trimmed.to_ascii_lowercase());
     }
-    out
+    Cow::Borrowed(trimmed)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,60 +102,70 @@ impl PathKind {
     }
 }
 
-async fn absolute_path_kind_status(srv: &Server, dir: &str, path: &str) -> FsFetch<Option<PathKind>> {
-    let drive = path.as_bytes().get(1) == Some(&b':');
-    if browser_policy::is_unc_or_device_path_for(path, drive) {
-        return FsFetch::Ok(None);
-    }
-    // On a local server, verify fixed-drive/MNT_LOCAL and zero reparse points BEFORE asking the
-    // server to list an absolute parent directory (prevents zero-click SMB/autofs probes on
-    // mapped drives, `subst`-to-UNC, junctions, or `/net/`).
-    #[cfg(not(target_arch = "wasm32"))]
-    if srv.is_local() {
-        return FsFetch::Ok(browser_policy::verify_local_path(path).ok().and_then(|v| {
-            if v.is_file {
-                Some(PathKind::File)
-            } else if v.is_dir {
-                Some(PathKind::Directory)
-            } else {
-                None
-            }
-        }));
-    }
-    // Lists the folder instead of reading the file, so a check moves no content.
-    let trimmed = opencode_kit::path::trim(path);
-    let parent = opencode_kit::path::parent(trimmed);
-    let name = opencode_kit::path::basename(trimmed);
-    let has_session_loc = !dir.is_empty();
-    let loc = if has_session_loc {
-        dir
-    } else if parent.is_empty() {
-        trimmed
-    } else {
-        parent
-    };
-    // Roots have no parent; `dir` itself and its ancestors report `.` / `..` relative to `dir`.
-    if parent.is_empty() || name.is_empty() || (has_session_loc && opencode_kit::path::contains(trimmed, dir)) {
-        return match crate::data::fetch_live_dir_status(srv, loc, trimmed).await {
-            FsFetch::Ok(_) => FsFetch::Ok(Some(PathKind::Directory)),
+// Multi-caller private async helpers below are outlined behind `BoxFuture` (`+ Send` on native,
+// `!Send`-compatible on `wasm32`) so caller futures do not duplicate their HTTP state machines.
+#[cold]
+#[inline(never)]
+fn absolute_path_kind_status<'a>(
+    srv: &'a Server,
+    dir: &'a str,
+    path: &'a str,
+) -> BoxFuture<'a, FsFetch<Option<PathKind>>> {
+    Box::pin(async move {
+        let drive = path.as_bytes().get(1) == Some(&b':');
+        if browser_policy::is_unc_or_device_path_for(path, drive) {
+            return FsFetch::Ok(None);
+        }
+        // On a local server, verify fixed-drive/MNT_LOCAL and zero reparse points BEFORE asking the
+        // server to list an absolute parent directory (prevents zero-click SMB/autofs probes on
+        // mapped drives, `subst`-to-UNC, junctions, or `/net/`).
+        #[cfg(not(target_arch = "wasm32"))]
+        if srv.is_local() {
+            return FsFetch::Ok(browser_policy::verify_local_path(path).ok().and_then(|v| {
+                if v.is_file {
+                    Some(PathKind::File)
+                } else if v.is_dir {
+                    Some(PathKind::Directory)
+                } else {
+                    None
+                }
+            }));
+        }
+        // Lists the folder instead of reading the file, so a check moves no content.
+        let trimmed = opencode_kit::path::trim(path);
+        let parent = opencode_kit::path::parent(trimmed);
+        let name = opencode_kit::path::basename(trimmed);
+        let has_session_loc = !dir.is_empty();
+        let loc = if has_session_loc {
+            dir
+        } else if parent.is_empty() {
+            trimmed
+        } else {
+            parent
+        };
+        // Roots have no parent; `dir` itself and its ancestors report `.` / `..` relative to `dir`.
+        if parent.is_empty() || name.is_empty() || (has_session_loc && opencode_kit::path::contains(trimmed, dir)) {
+            return match crate::data::fetch_live_dir_status(srv, loc, trimmed).await {
+                FsFetch::Ok(_) => FsFetch::Ok(Some(PathKind::Directory)),
+                FsFetch::MissingPath => FsFetch::Ok(None),
+                FsFetch::MissingLocation if has_session_loc => FsFetch::MissingLocation,
+                FsFetch::MissingLocation => FsFetch::Ok(None),
+                FsFetch::Failed => FsFetch::Failed,
+            };
+        }
+        let fold = opencode_kit::path::windows(trimmed);
+        match crate::data::fetch_live_dir_status(srv, loc, parent).await {
+            FsFetch::Ok(entries) => FsFetch::Ok(entries.into_iter().find_map(|(p, is_dir)| {
+                let base = opencode_kit::path::basename(&p);
+                (base == name || (fold && base.eq_ignore_ascii_case(name)))
+                    .then_some(if is_dir { PathKind::Directory } else { PathKind::File })
+            })),
             FsFetch::MissingPath => FsFetch::Ok(None),
             FsFetch::MissingLocation if has_session_loc => FsFetch::MissingLocation,
             FsFetch::MissingLocation => FsFetch::Ok(None),
             FsFetch::Failed => FsFetch::Failed,
-        };
-    }
-    let fold = opencode_kit::path::windows(trimmed);
-    match crate::data::fetch_live_dir_status(srv, loc, parent).await {
-        FsFetch::Ok(entries) => FsFetch::Ok(entries.into_iter().find_map(|(p, is_dir)| {
-            let base = opencode_kit::path::basename(&p);
-            (base == name || (fold && base.eq_ignore_ascii_case(name)))
-                .then_some(if is_dir { PathKind::Directory } else { PathKind::File })
-        })),
-        FsFetch::MissingPath => FsFetch::Ok(None),
-        FsFetch::MissingLocation if has_session_loc => FsFetch::MissingLocation,
-        FsFetch::MissingLocation => FsFetch::Ok(None),
-        FsFetch::Failed => FsFetch::Failed,
-    }
+        }
+    })
 }
 
 pub(crate) async fn absolute_path_is_dir(srv: &Server, dir: &str, path: &str) -> bool {
@@ -166,56 +184,60 @@ pub(crate) async fn execute_resolve_code_link(srv: &Server, dir: &str, path: &st
     }
 }
 
-async fn resolve_code_link_status(
-    srv: &Server,
-    dir: &str,
-    path: &str,
-    missing: &mut MissingParents,
-) -> FsFetch<Option<ResolvedCodeLink>> {
-    if (path.starts_with("../") || path == "..")
-        && !dir.is_empty()
-        && let Link::Outside { path: abs, .. } = classify(path, "", dir, "")
-        && is_absolute_link(&abs)
-    {
-        match absolute_path_kind_status(srv, dir, &abs).await {
-            FsFetch::Ok(Some(kind)) => return FsFetch::Ok(Some(kind.into_link(abs))),
-            FsFetch::Ok(None) | FsFetch::MissingPath => {}
+#[cold]
+#[inline(never)]
+fn resolve_code_link_status<'a>(
+    srv: &'a Server,
+    dir: &'a str,
+    path: &'a str,
+    missing: &'a mut MissingParents,
+) -> BoxFuture<'a, FsFetch<Option<ResolvedCodeLink>>> {
+    Box::pin(async move {
+        if (path.starts_with("../") || path == "..")
+            && !dir.is_empty()
+            && let Link::Outside { path: abs, .. } = classify(path, "", dir, "")
+            && is_absolute_link(&abs)
+        {
+            match absolute_path_kind_status(srv, dir, &abs).await {
+                FsFetch::Ok(Some(kind)) => return FsFetch::Ok(Some(kind.into_link(abs))),
+                FsFetch::Ok(None) | FsFetch::MissingPath => {}
+                FsFetch::MissingLocation => return FsFetch::MissingLocation,
+                FsFetch::Failed => return FsFetch::Failed,
+            }
+        }
+        let query = strip_parent_prefix(path);
+        if query.is_empty() || query == ".." {
+            return FsFetch::Ok(None);
+        }
+        let tail = format!("/{query}");
+        let mut find_failed = false;
+        let matches: Vec<String> = match crate::data::fetch_live_find_status(srv, dir, query, 200).await {
+            FsFetch::Ok(raw) => raw.into_iter().filter(|f| f == query || f.ends_with(&tail)).collect(),
             FsFetch::MissingLocation => return FsFetch::MissingLocation,
-            FsFetch::Failed => return FsFetch::Failed,
+            FsFetch::MissingPath => Vec::new(),
+            FsFetch::Failed => {
+                find_failed = true;
+                Vec::new()
+            }
+        };
+        if matches.iter().any(|f| f == query) {
+            return FsFetch::Ok(Some(ResolvedCodeLink::File(query.to_owned())));
         }
-    }
-    let query = strip_parent_prefix(path);
-    if query.is_empty() || query == ".." {
-        return FsFetch::Ok(None);
-    }
-    let tail = format!("/{query}");
-    let mut find_failed = false;
-    let matches: Vec<String> = match crate::data::fetch_live_find_status(srv, dir, query, 200).await {
-        FsFetch::Ok(raw) => raw.into_iter().filter(|f| f == query || f.ends_with(&tail)).collect(),
-        FsFetch::MissingLocation => return FsFetch::MissingLocation,
-        FsFetch::MissingPath => Vec::new(),
-        FsFetch::Failed => {
-            find_failed = true;
-            Vec::new()
+        if !dir.is_empty() && !path.starts_with("../") && path != ".." {
+            match exact_workspace_entry(srv, dir, query, missing).await {
+                FsFetch::Ok(Some((entry, kind))) => return FsFetch::Ok(Some(kind.into_link(entry))),
+                FsFetch::Ok(None) | FsFetch::MissingPath => {}
+                FsFetch::MissingLocation => return FsFetch::MissingLocation,
+                FsFetch::Failed => find_failed = true,
+            }
         }
-    };
-    if matches.iter().any(|f| f == query) {
-        return FsFetch::Ok(Some(ResolvedCodeLink::File(query.to_owned())));
-    }
-    if !dir.is_empty() && !path.starts_with("../") && path != ".." {
-        match exact_workspace_entry(srv, dir, query, missing).await {
-            FsFetch::Ok(Some((entry, kind))) => return FsFetch::Ok(Some(kind.into_link(entry))),
-            FsFetch::Ok(None) | FsFetch::MissingPath => {}
-            FsFetch::MissingLocation => return FsFetch::MissingLocation,
-            FsFetch::Failed => find_failed = true,
+        match matches.len() {
+            0 if find_failed => FsFetch::Failed,
+            0 => FsFetch::Ok(None),
+            1 => FsFetch::Ok(matches.into_iter().next().map(ResolvedCodeLink::File)),
+            _ => FsFetch::Ok(Some(ResolvedCodeLink::Picker(query.to_owned()))),
         }
-    }
-    match matches.len() {
-        0 if find_failed => FsFetch::Failed,
-        0 => FsFetch::Ok(None),
-        1 => FsFetch::Ok(matches.into_iter().next().map(ResolvedCodeLink::File)),
-        _ => FsFetch::Ok(Some(ResolvedCodeLink::Picker(query.to_owned()))),
-    }
+    })
 }
 
 /// Returns the matching workspace-relative entry and kind for `target` inside `dir` by listing its
@@ -270,43 +292,51 @@ pub(super) async fn check_code_file_status(
     check_code_path_status(srv, dir, target, false, missing).await
 }
 
-async fn check_code_path_status(
-    srv: &Server,
-    dir: &str,
-    target: &str,
+#[cold]
+#[inline(never)]
+fn check_code_path_status<'a>(
+    srv: &'a Server,
+    dir: &'a str,
+    target: &'a str,
     allow_dirs: bool,
-    missing: &mut MissingParents,
-) -> FsFetch<bool> {
-    if crate::data::is_machine_file(target) {
-        return FsFetch::Ok(machine_file_exists(srv, target).await);
-    }
-    let parent = opencode_kit::path::parent(target);
-    let fold = opencode_kit::path::windows(dir);
-    let key = parent_cache_key(parent, fold);
-    if missing.contains(&key) {
-        return FsFetch::MissingPath;
-    }
-    match crate::data::fetch_live_dir_status(srv, dir, parent).await {
-        FsFetch::Ok(entries) => FsFetch::Ok(entries.iter().any(|(p, is_dir)| {
-            (allow_dirs || !is_dir) && (p == target || (fold && p.eq_ignore_ascii_case(target)))
-        })),
-        FsFetch::MissingPath => {
-            missing.insert(key);
-            FsFetch::MissingPath
+    missing: &'a mut MissingParents,
+) -> BoxFuture<'a, FsFetch<bool>> {
+    Box::pin(async move {
+        if crate::data::is_machine_file(target) {
+            return FsFetch::Ok(machine_file_exists(srv, target).await);
         }
-        FsFetch::MissingLocation => FsFetch::MissingLocation,
-        FsFetch::Failed => FsFetch::Failed,
-    }
+        let parent = opencode_kit::path::parent(target);
+        let fold = opencode_kit::path::windows(dir);
+        let key = parent_cache_key(parent, fold);
+        if missing.contains(&key) {
+            return FsFetch::MissingPath;
+        }
+        match crate::data::fetch_live_dir_status(srv, dir, parent).await {
+            FsFetch::Ok(entries) => FsFetch::Ok(entries.iter().any(|(p, is_dir)| {
+                (allow_dirs || !is_dir) && (p == target || (fold && p.eq_ignore_ascii_case(target)))
+            })),
+            FsFetch::MissingPath => {
+                missing.insert(key);
+                FsFetch::MissingPath
+            }
+            FsFetch::MissingLocation => FsFetch::MissingLocation,
+            FsFetch::Failed => FsFetch::Failed,
+        }
+    })
 }
 
 /// Whether machine file `path` exists, by listing its folder on its machine (a check moves no
 /// content, as for a local one). Uses `split_file` / `matches_entry` so POSIX literal backslashes
 /// stay intact and Windows filenames match case-insensitively (`opencode#68381`).
-async fn machine_file_exists(srv: &Server, path: &str) -> bool {
-    let Some(target) = opencode_kit::machine_path::split_file(path) else { return false };
-    srv.machine_files(&target.directory)
-        .await
-        .is_ok_and(|entries| entries.iter().any(|(e, is_dir)| !is_dir && target.matches_entry(e)))
+#[cold]
+#[inline(never)]
+fn machine_file_exists<'a>(srv: &'a Server, path: &'a str) -> BoxFuture<'a, bool> {
+    Box::pin(async move {
+        let Some(target) = opencode_kit::machine_path::split_file(path) else { return false };
+        srv.machine_files(&target.directory)
+            .await
+            .is_ok_and(|entries| entries.iter().any(|(e, is_dir)| !is_dir && target.matches_entry(e)))
+    })
 }
 
 /// `checkFileLinkExists` with no base: `~` names the server's `home` (no until it is known,

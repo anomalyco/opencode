@@ -12,7 +12,6 @@ import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
-import { Flag } from "../../flag.js"
 import { BlobStore } from "../../blob-store.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
@@ -22,7 +21,6 @@ import { BackgroundResult } from "../../session/background-result.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { VideoGeneration } from "../../video-generation.js"
-import { startedHint, waitOffered } from "../wait-guidance.js"
 
 export const name = "generate_video"
 export const MAX_INPUT_BYTES = 100 * 1024 * 1024
@@ -154,9 +152,10 @@ export const track = Effect.fnUntraced(function* (input: {
                 resources: [actual.resource],
                 ...Permission.invocation(auth.context),
               }
+              const aliasOptions = { aliases: FileAccess.aliases([actual]) }
               yield* replaces
-                ? auth.permission.assert({ ...request, save: [FileAccess.always(actual)] })
-                : auth.permission.assertNotDenied(request)
+                ? auth.permission.assert({ ...request, save: [FileAccess.always(actual)] }, aliasOptions)
+                : auth.permission.assertNotDenied(request, aliasOptions)
               return actual.absolute
             })
           : file
@@ -204,11 +203,6 @@ export const track = Effect.fnUntraced(function* (input: {
   yield* Effect.gen(function* () {
     const info = (yield* input.jobs.wait({ id: input.videoID })).info
     if (!info || info.status === "running") return
-    // `wait` already returned this result inline, so its notice is skipped rather than sent again.
-    if (!(yield* input.jobs.deliver(input.videoID))) {
-      yield* input.jobs.completeBackground(input.notificationID)
-      return
-    }
     yield* input.sessions.synthetic({
       id: input.notificationID,
       sessionID: input.sessionID,
@@ -238,7 +232,6 @@ export const Plugin = {
     const blobs = yield* BlobStore.Service
     const global = yield* Global.Service
     const jobs = yield* Job.Service
-    const flags = yield* Flag.Service
     const scope = yield* Scope.Scope
     const sessions = yield* Session.Service
     const models = yield* Model.Service
@@ -394,12 +387,15 @@ export const Plugin = {
               })
               if (target && sibling) {
                 yield* access.authorizeExternal([target, sibling], context)
-                yield* permission.assert({
-                  action: "edit",
-                  resources: [target.resource],
-                  save: [FileAccess.always(target)],
-                  ...Permission.invocation(context),
-                })
+                yield* permission.assert(
+                  {
+                    action: "edit",
+                    resources: [target.resource],
+                    save: [FileAccess.always(target)],
+                    ...Permission.invocation(context),
+                  },
+                  { aliases: FileAccess.aliases([target]) },
+                )
               }
               const start = input.start ? yield* readFrame(input.start, context) : undefined
               const end = input.end ? yield* readFrame(input.end, context) : undefined
@@ -464,7 +460,7 @@ export const Plugin = {
                   `Video job ${id} started in the background${input.model ? "" : ` with ${ref}`}. It will be saved to ${file}; if the model returns more than one video, the others are saved next to it with -1, -2, … added to the name.`,
                   "You will be notified automatically when it finishes or fails. Videos usually take a few minutes.",
                   "DO NOT sleep, poll, check whether the file exists, or request the same video again while it runs.",
-                  startedHint(waitOffered(flags)),
+                  "Work on other tasks, or briefly tell the user what you started and end your response.",
                 ].join("\n"),
                 metadata: { path: file, model: ref, jobID: id },
               }

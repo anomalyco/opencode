@@ -15,27 +15,38 @@ use std::marker::PhantomData;
 use opencode_plugin_spec as spec;
 use rune_psychoscript::bridge::{DirectArgs, HostCtx, Val};
 use rune_psychoscript::{Completer, Data, JsError, JsResult, JsVal};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::js::{arg_opt_str, arg_str, decode_err, decode_val_as, snapshot_hit, snapshot_store};
+use crate::js::{decode_data, decode_err, decode_opt_arg_as, decode_val_as, non_string_arg_err};
 
 pub use crate::generated::{records, services};
 
 // ---- Half availability checks -----------------------------------------------------------------
 
+#[cold]
+#[inline(never)]
+fn service_half_err(service: &str, half: spec::Half) -> JsError {
+    JsError::runtime(spec::service_half_error(service, half))
+}
+
+#[cold]
+#[inline(never)]
+fn method_half_err(service: &str, method: &str, half: spec::Half) -> JsError {
+    JsError::runtime(spec::method_half_error(service, method, half))
+}
+
 /// Rejects registering `service` in a disallowed plugin `half` with the canonical contract error.
-#[inline]
+#[inline(never)]
 pub fn check_service_half(service: &str, halves: &[spec::Half], half: spec::Half) -> JsResult<()> {
     if halves.contains(&half) {
         Ok(())
     } else {
-        Err(JsError::runtime(spec::service_half_error(service, half)))
+        Err(service_half_err(service, half))
     }
 }
 
 /// Rejects invoking `service.method` in a disallowed plugin `half` with the canonical contract error.
-#[inline]
+#[inline(never)]
 pub fn check_method_half(
     service: &str,
     method: &str,
@@ -47,7 +58,7 @@ pub fn check_method_half(
     if allowed.contains(&half) {
         Ok(())
     } else {
-        Err(JsError::runtime(spec::method_half_error(service, method, half)))
+        Err(method_half_err(service, method, half))
     }
 }
 
@@ -81,10 +92,10 @@ pub fn arg_opt_str_vec(
 }
 
 #[inline(never)]
-fn record_vec_json(ctx: &HostCtx<'_>, val: Val) -> Option<serde_json::Value> {
+fn record_vec_data(ctx: &HostCtx<'_>, val: Val) -> Option<Data> {
     match Data::from_val(ctx, val) {
         Data::Map(m) if m.is_empty() => None,
-        other => Some(other.to_json()),
+        other => Some(other),
     }
 }
 
@@ -96,10 +107,10 @@ pub fn arg_record_vec<T: DeserializeOwned>(
     index: usize,
     label: &str,
 ) -> JsResult<Vec<T>> {
-    let Some(json) = record_vec_json(ctx, args.get(index)) else {
+    let Some(data) = record_vec_data(ctx, args.get(index)) else {
         return Ok(Vec::new());
     };
-    Vec::<T>::deserialize(&json).map_err(|e| decode_err(label, e))
+    decode_data(&data).map_err(|e| decode_err(label, e))
 }
 
 /// Decoded contract record paired with its original JS object [`Val`] so hosts can inspect
@@ -111,6 +122,7 @@ pub struct RecordWithRaw<T> {
 }
 
 /// Reads a required contract record paired with its raw JS [`Val`] at `index`.
+#[inline]
 pub fn arg_record_with_raw<T: DeserializeOwned>(
     ctx: &HostCtx<'_>,
     args: DirectArgs<'_>,
@@ -138,14 +150,14 @@ pub fn arg_opt_record_with_raw<T: DeserializeOwned>(
 
 /// Reads an optional contract record at `index`, returning `None` for `null`, `undefined`, or
 /// omitted arguments (distinguishing absent/null from `{}` while preserving `"{label}: {err}"`).
+#[inline]
 pub fn arg_opt_record<T: DeserializeOwned>(
     ctx: &HostCtx<'_>,
     args: DirectArgs<'_>,
     index: usize,
     label: &str,
 ) -> JsResult<Option<T>> {
-    let v = args.get(index);
-    if v.is_nullish() { Ok(None) } else { decode_val_as(ctx, v, label).map(Some) }
+    decode_opt_arg_as(ctx, args, index, label)
 }
 
 #[cold]
@@ -154,11 +166,29 @@ fn unknown_enum_err(name: &'static str, raw: &str) -> JsError {
     JsError::runtime(format!("unknown {name} {raw:?}"))
 }
 
-fn parse_enum<E>(raw: &str, name: &'static str, parse: fn(&str) -> Option<E>) -> JsResult<E> {
-    parse(raw).ok_or_else(|| unknown_enum_err(name, raw))
+#[inline(never)]
+fn arg_enum_dyn(
+    ctx: &HostCtx<'_>,
+    args: DirectArgs<'_>,
+    index: usize,
+    name: &'static str,
+    optional: bool,
+    try_parse: &mut dyn FnMut(&str) -> bool,
+) -> JsResult<()> {
+    let v = args.get(index);
+    if optional && v.is_nullish() {
+        return Ok(());
+    }
+    let Some(res) = ctx.with_str(v, |raw| {
+        if try_parse(raw) { Ok(()) } else { Err(unknown_enum_err(name, raw)) }
+    }) else {
+        return Err(non_string_arg_err(ctx, v, index));
+    };
+    res
 }
 
 /// Reads a required contract string enum at `index`, preserving `"unknown {name} {raw:?}"`.
+#[inline]
 pub fn arg_enum<E>(
     ctx: &HostCtx<'_>,
     args: DirectArgs<'_>,
@@ -166,10 +196,16 @@ pub fn arg_enum<E>(
     name: &'static str,
     parse: fn(&str) -> Option<E>,
 ) -> JsResult<E> {
-    parse_enum(&arg_str(ctx, args, index)?, name, parse)
+    let mut out = None;
+    arg_enum_dyn(ctx, args, index, name, false, &mut |raw| {
+        out = parse(raw);
+        out.is_some()
+    })?;
+    out.ok_or_else(|| unknown_enum_err(name, ""))
 }
 
 /// Reads an optional contract string enum at `index`, preserving `"unknown {name} {raw:?}"`.
+#[inline]
 pub fn arg_opt_enum<E>(
     ctx: &HostCtx<'_>,
     args: DirectArgs<'_>,
@@ -177,7 +213,12 @@ pub fn arg_opt_enum<E>(
     name: &'static str,
     parse: fn(&str) -> Option<E>,
 ) -> JsResult<Option<E>> {
-    arg_opt_str(ctx, args, index)?.map(|raw| parse_enum(&raw, name, parse)).transpose()
+    let mut out = None;
+    arg_enum_dyn(ctx, args, index, name, true, &mut |raw| {
+        out = parse(raw);
+        out.is_some()
+    })?;
+    Ok(out)
 }
 
 // ---- Structured result encoders ---------------------------------------------------------------
@@ -231,7 +272,7 @@ impl_encode!(String, |v, ctx| ctx.new_str(&v), Data::String(v));
 impl_encode!(
     serde_json::Value,
     |v, ctx| crate::js::json_to_val(ctx, &v),
-    crate::js::json_to_data(&v)
+    crate::js::json_into_data(v)
 );
 
 impl EncodeVal for Val {
@@ -294,33 +335,82 @@ impl<T: EncodeData> EncodeData for Option<T> {
     }
 }
 
+#[inline(never)]
+fn encode_val_vec(
+    ctx: &mut HostCtx<'_>,
+    len: usize,
+    next: &mut dyn FnMut(&mut HostCtx<'_>) -> Option<Val>,
+) -> Val {
+    let mut vals = Vec::with_capacity(len);
+    while let Some(val) = next(ctx) {
+        vals.push(val);
+    }
+    ctx.new_array_from(&vals)
+}
+
+#[inline(never)]
+fn encode_data_vec(len: usize, next: &mut dyn FnMut() -> Option<Data>) -> Data {
+    let mut vals = Vec::with_capacity(len);
+    while let Some(val) = next() {
+        vals.push(val);
+    }
+    Data::List(vals)
+}
+
+#[inline(never)]
+fn encode_val_map(
+    ctx: &mut HostCtx<'_>,
+    len: usize,
+    next: &mut dyn FnMut(&mut HostCtx<'_>) -> Option<(String, Val)>,
+) -> Val {
+    let out = ctx.new_object(len);
+    while let Some((k, val)) = next(ctx) {
+        ctx.obj_set_str(out, &k, val);
+    }
+    out
+}
+
+#[inline(never)]
+fn encode_data_map(next: &mut dyn FnMut() -> Option<(String, Data)>) -> Data {
+    let mut out = BTreeMap::new();
+    while let Some((k, val)) = next() {
+        out.insert(k, val);
+    }
+    Data::Map(out)
+}
+
 impl<T: EncodeVal> EncodeVal for Vec<T> {
+    #[inline]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let vals: Vec<Val> = self.into_iter().map(|item| item.encode_val(ctx)).collect();
-        ctx.new_array_from(&vals)
+        let len = self.len();
+        let mut iter = self.into_iter();
+        encode_val_vec(ctx, len, &mut |ctx| iter.next().map(|item| item.encode_val(ctx)))
     }
 }
 
 impl<T: EncodeData> EncodeData for Vec<T> {
+    #[inline]
     fn encode_data(self) -> Data {
-        Data::List(self.into_iter().map(EncodeData::encode_data).collect())
+        let len = self.len();
+        let mut iter = self.into_iter();
+        encode_data_vec(len, &mut || iter.next().map(EncodeData::encode_data))
     }
 }
 
 impl<T: EncodeVal> EncodeVal for BTreeMap<String, T> {
+    #[inline]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let out = ctx.new_object(self.len());
-        for (k, v) in self {
-            let val = v.encode_val(ctx);
-            ctx.obj_set_str(out, &k, val);
-        }
-        out
+        let len = self.len();
+        let mut iter = self.into_iter();
+        encode_val_map(ctx, len, &mut |ctx| iter.next().map(|(k, v)| (k, v.encode_val(ctx))))
     }
 }
 
 impl<T: EncodeData> EncodeData for BTreeMap<String, T> {
+    #[inline]
     fn encode_data(self) -> Data {
-        Data::Map(self.into_iter().map(|(k, v)| (k, v.encode_data())).collect())
+        let mut iter = self.into_iter();
+        encode_data_map(&mut || iter.next().map(|(k, v)| (k, v.encode_data())))
     }
 }
 
@@ -361,12 +451,7 @@ impl<T> TypedVal<T> {
     where
         T: EncodeVal,
     {
-        let val = if let Some(hit) = snapshot_hit(ctx, slot, stamp) {
-            hit
-        } else {
-            let built = build()?.encode_val(ctx);
-            snapshot_store(ctx, slot, stamp, built)
-        };
+        let val = crate::js::snapshot(ctx, slot, stamp, |ctx| Ok(build()?.encode_val(ctx)))?;
         Ok(Self { val, _ty: PhantomData })
     }
 
@@ -518,6 +603,12 @@ impl<T: EncodeVal> Encoded<T> {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn reject_completer(inner: Completer, message: String) {
+    inner.reject(message);
+}
+
 /// Compile-time typed wrapper around [`Completer`] enforcing the contract's Promise return `T`.
 pub struct TypedCompleter<T> {
     inner: Completer,
@@ -542,7 +633,7 @@ impl<T> TypedCompleter<T> {
     /// Rejects the JS Promise with `Error(message)`.
     #[inline]
     pub fn reject(self, message: impl Into<String>) {
-        self.inner.reject(message);
+        reject_completer(self.inner, message.into());
     }
 
     /// Extracts the underlying untyped [`Completer`] when forwarding into an existing host queue.

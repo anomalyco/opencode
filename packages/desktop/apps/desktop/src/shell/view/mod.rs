@@ -138,10 +138,10 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     crate::appearance::note_reduced_motion(reduced);
     let p = &sync_window_palette(s, cx);
     session_view::knobs::sync_tables(&s.diag.knobs);
-    // Pages draw in the app's scheme and negotiate software OSR when the window settled on CPU/software.
+    // Pages draw in the app's scheme; use `Pixels` on unsettled CPU frames and software OSR when settled.
     let browser_host = &rune::Tracked::untracked(&s.workspace_panes.browser).host;
     browser_host.set_color_scheme(s.dark(cx));
-    browser_host.set_render_tier(cx.render_tier());
+    browser_host.set_render_tier(cx.render_tier(), cx.renderer_kind().is_cpu());
     // Sync pointer state before measuring narrow mode so touch detection reflects this frame.
     let touch = cx.touch_controls();
     session_view::style::set_pointer(cx.hover_none(), touch);
@@ -165,6 +165,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     };
     let narrow = measured && s.fixture_run.stage.is_none();
     if was_narrow != narrow {
+        composer::note_editor_scroll_narrow_flip(s);
         let reading = narrow.then(|| s.active_session_id()).flatten()
             .filter(|id| !s.timeline_fx.ends.due(id) && s.displayed_session(id) == Some(*id) && !s.settings_open())
             .and_then(|id| s.timeline_fx.ends.recall.place(id).map(|(key, y)| (id.to_owned(), key, y)));
@@ -243,7 +244,15 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         }
         None if s.window.is_settings() => { clear_rendered_dock(s); settings_window::shell(s, cx) }
         None if crate::servers::connect_screen::should_show(s) => { clear_rendered_dock(s); crate::servers::connect_screen::view(s, p, cx) }
-        None => shell(s, cx, zoom),
+        None => {
+            let perf_spans = crate::shell::perf::active_span_handle(s);
+            crate::shell::perf::spans::record_opt(
+                perf_spans.as_ref(),
+                crate::shell::perf::spans::VIEW_SHELL,
+                None,
+                || shell(s, p, cx, zoom),
+            )
+        }
     };
     inner = inner
         .children(s.kernel.overlay_dispatcher.render_all(s, cx))
@@ -275,12 +284,19 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         .on_any_press(|s: &mut App, _, at, tx| {
             crate::tabs::navigation::cancel(s);
             let changed = crate::panels::on_window_press(s, [at.window_x, at.window_y])
-                | crate::key_sequence::disarm_leader(s, tx);
+                | crate::key_sequence::disarm_leader(s, tx)
+                | crate::background::cancel_row_handoff(s, tx);
             *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
             s.preview_pointer_pressed(tx);
             if !changed { tx.live_only(); }
         })
         .on_key_up(|s: &mut App, ev, tx| crate::dictation::key_up(s, ev, tx))
+        .on_paste_content(|s: &mut App, content, tx| {
+            if crate::terminal::paste_focused_terminal(s, content, tx) {
+                return;
+            }
+            crate::type_to_compose::paste_content(s, content, tx);
+        })
         .on_window_focus(|s: &mut App, focused, tx| {
             let epoch_before = rune::tracked::current_mutation_epoch();
             let plugin_before = crate::plugin_host::epoch();
@@ -293,6 +309,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
                 crate::dictation::window_left(s, false, tx);
                 changed |= crate::key_sequence::disarm_on_blur(s, tx) | crate::panels::disarm_close_guard(s);
                 crate::tabs::navigation::cancel(s);
+                crate::terminal::split::clear_held_keys(s);
                 *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
                 #[cfg(not(target_arch = "wasm32"))]
                 if {
@@ -348,59 +365,37 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         });
     // Only attach root magnify when pinch-to-zoom is enabled so Ctrl + scroll (e.g. a Ctrl+Opt
     // push-to-talk hotkey) is not routed into pinch_wheel and swallowed before scrolling.
-    let root = if s.settings.pinch_zoom {
-        root.on_magnify(|s: &mut App, ev, tx| s.pinch(ev, tx))
-    } else {
-        root
-    };
+    let root = if s.settings.pinch_zoom { root.on_magnify(|s: &mut App, ev, tx| s.pinch(ev, tx)) } else { root };
+    let zoomed = if root_document_active(s) {
+        let doc = if crate::servers::connect_screen::should_show(s) { el().key("app-document").w_full().h_full().child(inner) } else { inner }.role("root_web_area").label_static(opencode_i18n::t!("desktop.menu.app"));
+        el().key("zoomed").role("pane").w_full().h_full().child(doc)
+    } else { el().key("zoomed").w_full().h_full().child(inner) };
     root
-        // A text field's menu shows and flips Settings › General › Spellcheck, as Desktop's
-        // context menu does (`spellcheck.ts`).
+        // A text field's menu shows and flips Settings › General › Spellcheck (`spellcheck.ts`), and picks dictionaries off macOS.
         .on_spellcheck(s.settings.spellcheck, |s: &mut App, on, _| s.change_settings(|x| x.spellcheck = on))
-        // Off macOS it also picks the dictionaries (Spellcheck Languages).
         .on_spellcheck_languages(|s: &mut App, tags, _| s.change_settings(|x| x.spellcheck_languages = tags))
-        .w_full()
-        .h_full()
-        .center()
+        .w_full().h_full().center()
         // Hovers land and leave at once, like Desktop.
         .hover_motion_within(INSTANT, INSTANT)
-        .child(crate::glitch::wrap(s, el().key("zoomed").w_full().h_full().child(inner)))
+        .child(crate::glitch::wrap(s, zoomed))
         // Stays outside `OverlayDispatcher` and `glitch::wrap(zoomed(inner))`: the developer knobs
         // panel must draw above the paused glitch scrubber and outside the zoomed shell subtree.
         .child(crate::knobs::layer(s, p.dark))
 }
 
-/// Skips `DerefMut` on `Tracked<BrowserPane>` when the root window size is invalid or unchanged.
-/// Keyed by `(Tracked::id, host_ptr)` so concurrent windows on the same thread and replaced panes never collide.
+/// Updates the host window size via `Tracked::untracked` (`Cell`), taking `DerefMut` on
+/// `Tracked<BrowserPane>` only when the resize must close an open extension popup.
 #[cfg(not(target_arch = "wasm32"))]
 fn observe_browser_window_size(s: &mut App, w: f32, h: f32) -> bool {
-    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+    if !rune::Tracked::untracked(&s.workspace_panes.browser).host.record_window_size(w, h) {
         return false;
     }
-    const CAP: usize = 32;
-    thread_local! {
-        static LAST: std::cell::RefCell<Vec<((u64, usize), (u32, u32))>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-    let key = {
-        let b = rune::Tracked::untracked(&s.workspace_panes.browser);
-        (rune::Tracked::id(&s.workspace_panes.browser), std::ptr::from_ref(&b.host) as usize)
-    };
-    let bits = (w.to_bits(), h.to_bits());
-    if LAST.with_borrow(|entries| entries.iter().any(|(k, v)| *k == key && *v == bits)) {
-        return false;
-    }
-    let closed = s.workspace_panes.browser.host.observe_window_size(w, h);
-    LAST.with_borrow_mut(|entries| {
-        if let Some((_, v)) = entries.iter_mut().find(|(k, _)| *k == key) {
-            *v = bits;
-        } else {
-            if entries.len() >= CAP {
-                entries.remove(0);
-            }
-            entries.push((key, bits));
-        }
-    });
-    closed
+    s.workspace_panes.browser.host.observe_window_size(w, h)
+}
+
+/// Whether this native window wraps app content in `pane` -> `root_web_area` for assistive tech.
+pub(crate) fn root_document_active(s: &App) -> bool {
+    cfg!(not(target_arch = "wasm32")) && rune::Tracked::untracked(&s.fixture_run.stage).is_none() && crate::speech::listening(s)
 }
 
 /// Whether the routed session's conversation timeline is currently drawn in [`shell`] (not
@@ -420,11 +415,11 @@ pub(crate) fn session_timeline_visible(s: &App) -> bool {
 }
 
 fn clear_rendered_dock(s: &App) {
+    composer::note_editor_scroll_commit(s);
     if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.clear_rendered(); }
 }
 
-fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
-    let p = &pal(s.dark(cx));
+fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     cx.time_scale(crate::knobs::time_scale(s));
     let w = sidebar::effective_w(s);
     let sidebar_drag = *s.gestures.sidebar_drag;
@@ -445,17 +440,31 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // at h = 0. `bottom_dock_active` covers open, open/close spring flight, and active resize drag.
     // Keep `narrow` in `app()` on `zoom` so opening `window.right` near the breakpoint never oscillates.
     let bottom_needs_w = bottom_candidate && (crate::panels::view::bottom_dock_active(s) || sidebar::docked_flight(s));
-    let measured_w = if s.side_mounted() || bottom_needs_w || covered || sidebar_dragging || window_slots::has_right_edge(s) {
-        cx.layout_with("window-main", |r| r[2])
+    let side_mounted = s.side_mounted();
+    // Reuse the cached `window-main` width during a pure chat-divider drag (no sidebar drag,
+    // server cover, or right-edge slot) to avoid registering an unquantized `window-main` layout read.
+    let chat_drag_cached = (side_mounted
+        && !sidebar_dragging
+        && !covered
+        && s.kernel.slots.get(&crate::panels::SIDE).chat_resize.dragging()
+        && !window_slots::has_right_edge(s))
+    .then(|| s.kernel.slots.untracked(&crate::panels::SIDE).laid_w.get())
+    .filter(|cached| cached.is_finite() && *cached > 0.0);
+    let measured_w = if let Some(cached) = chat_drag_cached {
+        cached
+    } else if side_mounted || bottom_needs_w || covered || sidebar_dragging || window_slots::has_right_edge(s) {
+        let measured = cx
+            .layout_with("window-main", |r| r[2])
             .or_else(|| cx.layout_with("zoom", |r| r[2]))
-            .unwrap_or(0.0)
+            .unwrap_or(0.0);
+        if measured.is_finite() && measured > 0.0 {
+            s.kernel.slots.untracked(&crate::panels::SIDE).laid_w.set(measured);
+        }
+        measured
     } else {
         0.0
     };
-    if measured_w.is_finite() && measured_w > 0.0 {
-        s.kernel.slots.get(&crate::panels::SIDE).laid_w.set(measured_w);
-    }
-    let win_w = if s.side_mounted() { measured_w } else { 0.0 };
+    let win_w = if side_mounted { measured_w } else { 0.0 };
     let home_needs_panel = s.home_shown();
     let need_panel_sz = home_needs_panel
         || (!s.settings_open() && matches!(*s.route, Route::Draft(_) | Route::Automations))
@@ -588,7 +597,7 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // full-width `titlebar-band` and `drag-inset` pinned on `window-body` stay visible above both
     // `window-main` and `plugin-window-right` (keeping native caption buttons on the true top-right
     // edge without reserving dead space mid-window).
-    let root = row().key("window").role("window").w_full().h_full();
+    let root = if root_document_active(s) { row().key("window") } else { row().key("window").role("window") }.w_full().h_full();
     let mut root = root
         // The hover peek's zones only listen for the pointer, which reaches them under anything:
         // under the sidebar and the page, a right-click lands on the row under the pointer
@@ -785,6 +794,6 @@ fn active_main_tab_key(s: &App) -> Option<String> {
     if side {
         crate::tabs::sections::is_tab_visible(s, uid).then(|| format!("sec-tab-{uid}"))
     } else {
-        Some(format!("t-{uid}"))
+        Some(format!("t-{uid}/pill"))
     }
 }

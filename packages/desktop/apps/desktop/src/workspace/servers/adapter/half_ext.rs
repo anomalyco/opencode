@@ -77,24 +77,60 @@ pub(super) fn desktop_mut(data: &mut dyn HalfWindowData) -> &mut DesktopHalfFiel
     fields
 }
 
+type BrowserRpcVisit<'a> = dyn FnMut(
+        bool,
+        &HashSet<String>,
+        &HashMap<String, Inbox>,
+        &[Pending],
+        &HashSet<(String, String)>,
+    ) + 'a;
+
+type ParkedNavVisit<'a> = dyn FnMut(
+        &peer::Link,
+        &[String],
+        &crate::inbox_model::Branches,
+        &crate::new_worktree::NewWorktree,
+        (u64, u64),
+    ) + 'a;
+
+type ParkedVisit<'a> = dyn FnMut(
+        &peer::Link,
+        &crate::session_pages::State,
+        &PickerCatalog,
+        &crate::inbox_model::Branches,
+    ) + 'a;
+
 /// Reads a parked server's `sessions` and `running` without swapping checkouts or subscribing.
+#[inline]
 pub(crate) fn with_parked_session_data<R>(
     host: &dyn ServerRuntimeHost,
     key: &ServerKey,
     f: impl FnOnce(&[SessionInfo], &HashSet<String>) -> R,
 ) -> Option<R> {
-    host.checkout()
-        .slot
-        .parked
-        .iter()
-        .find(|(k, ..)| k == key)
-        .and_then(|(_, _, half)| {
-            Tracked::untracked(&desktop(half.data.as_ref()).store).with_server_data(f)
-        })
+    let mut f = Some(f);
+    let mut out = None;
+    with_parked_session_data_dyn(host, key, &mut |sessions, running| {
+        if let Some(cb) = f.take() {
+            out = Some(cb(sessions, running));
+        }
+    });
+    out
+}
+
+#[inline(never)]
+fn with_parked_session_data_dyn(
+    host: &dyn ServerRuntimeHost,
+    key: &ServerKey,
+    f: &mut dyn FnMut(&[SessionInfo], &HashSet<String>),
+) {
+    if let Some((_, _, half)) = host.checkout().slot.parked.iter().find(|(k, ..)| k == key) {
+        Tracked::untracked(&desktop(half.data.as_ref()).store).with_server_data(f);
+    }
 }
 
 /// Reads a parked server's browser-RPC activity cells (`synced`, `running`, `inboxes`, `pending`,
 /// `requests`) without swapping checkouts or subscribing.
+#[inline]
 pub(crate) fn with_parked_browser_rpc_data<R>(
     host: &dyn ServerRuntimeHost,
     key: &ServerKey,
@@ -106,14 +142,29 @@ pub(crate) fn with_parked_browser_rpc_data<R>(
         &HashSet<(String, String)>,
     ) -> R,
 ) -> Option<R> {
-    host.checkout()
-        .slot
-        .parked
-        .iter()
-        .find(|(k, ..)| k == key)
-        .and_then(|(_, _, half)| {
-            Tracked::untracked(&desktop(half.data.as_ref()).store).with_browser_rpc_data(f)
-        })
+    let mut f = Some(f);
+    let mut out = None;
+    with_parked_browser_rpc_data_dyn(
+        host,
+        key,
+        &mut |synced, running, inboxes, pending, requests| {
+            if let Some(cb) = f.take() {
+                out = Some(cb(synced, running, inboxes, pending, requests));
+            }
+        },
+    );
+    out
+}
+
+#[inline(never)]
+fn with_parked_browser_rpc_data_dyn(
+    host: &dyn ServerRuntimeHost,
+    key: &ServerKey,
+    f: &mut BrowserRpcVisit<'_>,
+) {
+    if let Some((_, _, half)) = host.checkout().slot.parked.iter().find(|(k, ..)| k == key) {
+        Tracked::untracked(&desktop(half.data.as_ref()).store).with_browser_rpc_data(f);
+    }
 }
 
 impl Checkout {
@@ -128,6 +179,7 @@ impl Checkout {
     }
 
     /// Visits project `id` on a parked `server` by reference without cloning or swapping checkouts.
+    #[inline]
     pub(crate) fn with_parked_project<R>(
         &self,
         server: &ServerKey,
@@ -136,17 +188,34 @@ impl Checkout {
     ) -> R {
         let _ = &*self.state;
         let mut f = Some(f);
-        if let Some((_, _, half)) = self.slot.parked.iter().find(|(k, ..)| k == server)
-            && let Some(Some(out)) = Tracked::untracked(&desktop(half.data.as_ref()).store)
-                .with_home_data(|projects, _, _, _, _| {
-                    f.take().map(|cb| cb(projects.iter().find(|p| p.id == id)))
-                })
-        {
+        let mut out = None;
+        self.with_parked_project_dyn(server, id, &mut |project| {
+            if let Some(cb) = f.take() {
+                out = Some(cb(project));
+            }
+        });
+        if let Some(out) = out {
             return out;
         }
         match f {
             Some(cb) => cb(None),
             None => unreachable!("with_home_data dropped closure result after invoking it"),
+        }
+    }
+
+    #[inline(never)]
+    fn with_parked_project_dyn(
+        &self,
+        server: &ServerKey,
+        id: &str,
+        f: &mut dyn FnMut(Option<&Project>),
+    ) {
+        if let Some((_, _, half)) = self.slot.parked.iter().find(|(k, ..)| k == server) {
+            Tracked::untracked(&desktop(half.data.as_ref()).store).with_home_data(
+                |projects, _, _, _, _| {
+                    f(projects.iter().find(|p| p.id == id));
+                },
+            );
         }
     }
 
@@ -172,9 +241,9 @@ impl Checkout {
         Tracked::untracked(&data.store)
             .with_home_data(|projects, _, _, _, _| {
                 if !dir.is_empty() {
-                    let at = |p: &&Project| {
-                        opencode_kit::path::same(opencode_kit::path::trim(&p.directory), dir)
-                            || nw.has_listed_worktree(&p.id, dir)
+                    let exact = |p: &&Project| opencode_kit::path::same(opencode_kit::path::trim(&p.directory), dir);
+                    let worktree = |p: &&Project| {
+                        nw.has_listed_worktree(&p.id, dir)
                             || opencode_kit::project::with_project_scope(server.as_str(), || {
                                 opencode_kit::project::project_has_sandbox(&p.id, dir)
                             })
@@ -182,8 +251,9 @@ impl Checkout {
                     if let Some(p) = (!pid.is_empty())
                         .then(|| projects.iter().find(|p| p.id == pid))
                         .flatten()
-                        .filter(&at)
-                        .or_else(|| projects.iter().find(&at))
+                        .filter(|p| exact(p) || worktree(p))
+                        .or_else(|| projects.iter().find(exact))
+                        .or_else(|| projects.iter().find(worktree))
                     {
                         return Some(p.clone());
                     }
@@ -204,6 +274,7 @@ impl Checkout {
     }
 
     /// Visits parked server `key`'s navigation data inputs without swapping or subscribing.
+    #[inline]
     pub(crate) fn with_parked_nav<R>(
         &self,
         key: &ServerKey,
@@ -215,9 +286,23 @@ impl Checkout {
             (u64, u64),
         ) -> R,
     ) -> Option<R> {
-        let (_, _, half) = self.slot.parked.iter().find(|(k, ..)| k == key)?;
+        let mut f = Some(f);
+        let mut out = None;
+        self.with_parked_nav_dyn(key, &mut |link, closed, branches, new_worktree, nw_ver| {
+            if let Some(cb) = f.take() {
+                out = Some(cb(link, closed, branches, new_worktree, nw_ver));
+            }
+        });
+        out
+    }
+
+    #[inline(never)]
+    fn with_parked_nav_dyn(&self, key: &ServerKey, f: &mut ParkedNavVisit<'_>) {
+        let Some((_, _, half)) = self.slot.parked.iter().find(|(k, ..)| k == key) else {
+            return;
+        };
         let data = desktop(half.data.as_ref());
-        Some(f(
+        f(
             Tracked::untracked(&data.store).as_ref(),
             Tracked::untracked(&half.closed),
             Tracked::untracked(&half.branches),
@@ -226,7 +311,7 @@ impl Checkout {
                 Tracked::id(&data.new_worktree),
                 Tracked::version(&data.new_worktree),
             ),
-        ))
+        );
     }
 
     /// Order-independent untracked stamp of every parked server's navigation-visible inputs
@@ -322,6 +407,7 @@ impl Checkout {
     }
 
     /// Visits every parked server's `(store, pages, pickers, branches)` without swapping or subscribing.
+    #[inline]
     pub(crate) fn for_each_parked(
         &self,
         mut f: impl FnMut(
@@ -331,6 +417,11 @@ impl Checkout {
             &crate::inbox_model::Branches,
         ),
     ) {
+        self.for_each_parked_dyn(&mut f);
+    }
+
+    #[inline(never)]
+    fn for_each_parked_dyn(&self, f: &mut ParkedVisit<'_>) {
         for (_, _, half) in &self.slot.parked {
             let data = desktop(half.data.as_ref());
             f(
@@ -417,29 +508,46 @@ impl Checkout {
     }
 
     /// Whether any parked server currently has running sessions, queued steering/compaction inbox
-    /// work, or in-flight requests (untracked, zero checkout swaps).
+    /// work, or pending human permission/form prompts in `requests` (untracked, zero checkout
+    /// swaps). Browser RPC dormancy keeps counting pending prompts for safety.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn has_parked_active_work(&self) -> bool {
-        self.has_parked_active_work_where(|_, _| true)
+        self.has_parked_work_where(|_, _| true, true)
     }
 
-    /// Whether any parked server matching `include` currently has running sessions, queued
-    /// steering/compaction inbox work, or in-flight requests (untracked, zero checkout swaps).
+    /// Whether any parked server matching `include` currently has unblocked running sessions or
+    /// queued steering/compaction inbox work for keep-awake (untracked, zero checkout swaps).
+    /// Excludes pending human permission/form prompts in `requests` and sessions blocked on them.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn has_parked_active_work_where(
+    pub(crate) fn has_parked_keep_awake_work_where(
+        &self,
+        include: impl FnMut(&ServerKey, &Source) -> bool,
+    ) -> bool {
+        self.has_parked_work_where(include, false)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_parked_work_where(
         &self,
         mut include: impl FnMut(&ServerKey, &Source) -> bool,
+        include_requests: bool,
     ) -> bool {
         self.slot.parked.iter().any(|(key, _, half)| {
             let data = desktop(half.data.as_ref());
             include(key, Tracked::untracked(&data.source))
                 && Tracked::untracked(&data.store)
                     .with_browser_rpc_data(|_, running, inboxes, _, requests| {
-                        !running.is_empty()
-                            || !requests.is_empty()
-                            || inboxes
-                                .values()
-                                .any(|i| i.steering().next().is_some() || i.compaction.is_some())
+                        if include_requests {
+                            !running.is_empty()
+                                || !requests.is_empty()
+                                || inboxes
+                                    .values()
+                                    .any(|i| i.steering().next().is_some() || i.compaction.is_some())
+                        } else {
+                            crate::keep_awake::has_unblocked_session_work(
+                                running, inboxes, requests,
+                            )
+                        }
                     })
                     .unwrap_or(false)
         })

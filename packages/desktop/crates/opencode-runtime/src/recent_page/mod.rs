@@ -16,7 +16,7 @@ use std::time::Duration;
 use opencode_kit::model::{OptTimestamp, SessionInfo, SharedStr};
 use rune::Tracked;
 use rune::time::Instant;
-use rustc_hash::{FxHashSet, FxHasher};
+use rustc_hash::FxHasher;
 use serde_json::Value;
 
 pub use page::{CleanReclaimStamp, Page};
@@ -195,12 +195,15 @@ pub struct PreparedList {
     pub verify: Vec<String>,
     pub evicted: HashSet<SharedStr>,
     pub track_evicted: bool,
+    /// Replaced or vanished-and-closed rows moved out of `sessions` (reusing its allocation) so
+    /// hosts can defer proportional deallocation off the UI thread.
+    pub discarded: Vec<SessionInfo>,
 }
 
 /// Replaces `recent_page` from `list`, preserving existing `SharedStr` ID allocations and max
-/// `viewed` timestamps, drains `sessions` into `list`, drops active roots that vanished from the
-/// page unless `is_open` returns `true` (queueing those IDs in `verify`), and steps `recent_reload`
-/// with [`Event::Listed`].
+/// `viewed` timestamps, moves retained rows from `sessions` into `list` while collecting replaced
+/// and vanished-and-closed rows in [`PreparedList::discarded`] (queueing still-open vanished root
+/// IDs in `verify`), and steps `recent_reload` with [`Event::Listed`].
 pub fn prepare_listed(
     sessions: &mut Vec<SessionInfo>,
     recent_page: &mut Page,
@@ -209,15 +212,30 @@ pub fn prepare_listed(
     now: Instant,
     mut is_open: impl FnMut(&str) -> bool,
 ) -> PreparedList {
-    let prev_listed: FxHashSet<SharedStr> = recent_page.entries.keys().cloned().collect();
     let incoming_len = list.len();
     let complete = incoming_len < opencode_kit::client::SESSION_INDEX_LIMIT;
-    let viewed: HashMap<SharedStr, OptTimestamp> =
-        sessions.iter().map(|s| (s.id.clone(), s.viewed)).collect();
-    for info in &mut *list {
-        if let Some((existing_id, &old)) = viewed.get_key_value(info.id.as_str()) {
-            info.id = existing_id.clone();
-            info.viewed = info.viewed.max(old);
+    let mut discarded = std::mem::take(sessions);
+    let prev_listed: HashSet<SharedStr> = if discarded.is_empty() {
+        HashSet::new()
+    } else {
+        recent_page.entries.keys().cloned().collect()
+    };
+    if !discarded.is_empty() && !list.is_empty() {
+        // Borrow IDs from `discarded` (matching `Page::entries` on SipHash) so the map stays
+        // trivially droppable with zero `SharedStr` clones.
+        let mut viewed: HashMap<&str, (&SharedStr, OptTimestamp)> =
+            HashMap::with_capacity(discarded.len());
+        for s in &discarded {
+            viewed
+                .entry(s.id.as_str())
+                .and_modify(|(_, v)| *v = s.viewed)
+                .or_insert((&s.id, s.viewed));
+        }
+        for info in &mut *list {
+            if let Some(&(existing_id, old)) = viewed.get(info.id.as_str()) {
+                info.id = existing_id.clone();
+                info.viewed = info.viewed.max(old);
+            }
         }
     }
     recent_page.listed(list);
@@ -226,45 +244,52 @@ pub fn prepare_listed(
     let track_evicted = recent_page.has_sends_or_receipts();
     let mut evicted: HashSet<SharedStr> = HashSet::new();
     let mut verify = Vec::new();
-    for old in sessions.drain(..) {
+    discarded.retain_mut(|old| {
         if recent_page.entries.contains_key(old.id.as_str()) {
-            continue;
+            return true;
         }
         let vanished = old.parent.is_none()
             && !old.is_archived()
             && prev_listed.contains(old.id.as_str())
-            && (complete || new_oldest.is_some_and(|oldest| server_ms(&old) >= oldest));
+            && (complete || new_oldest.is_some_and(|oldest| server_ms(old) >= oldest));
         if vanished {
             if !is_open(old.id.as_str()) {
                 if track_evicted {
                     evicted.insert(old.id.clone());
                 }
-                continue;
+                return true;
             }
             verify.push(old.id.to_string());
         }
-        list.push(old);
-    }
-    PreparedList { incoming_len, verify, evicted, track_evicted }
+        list.push(std::mem::take(old));
+        false
+    });
+    PreparedList { incoming_len, verify, evicted, track_evicted, discarded }
 }
 
 /// Retains elements of `list` whose entry in `keep` is `true`, recording dropped IDs into
-/// `evicted` when `track_evicted` is `true`. Returns `true` if any unarchived root was dropped.
+/// `evicted` when `track_evicted` is `true` and appending removed rows to `discarded` when
+/// provided so hosts can defer freeing them off the UI thread. Returns `true` if any unarchived
+/// root was dropped.
 pub fn apply_keep_mask(
     list: &mut Vec<SessionInfo>,
     keep: &[bool],
     evicted: &mut HashSet<SharedStr>,
     track_evicted: bool,
+    mut discarded: Option<&mut Vec<SessionInfo>>,
 ) -> bool {
     let mut evicted_root = false;
     let mut i = 0usize;
-    list.retain(|s| {
+    list.retain_mut(|s| {
         let k = keep[i];
         i += 1;
         if !k {
             evicted_root |= s.parent.is_none() && !s.is_archived();
             if track_evicted {
                 evicted.insert(s.id.clone());
+            }
+            if let Some(out) = discarded.as_deref_mut() {
+                out.push(std::mem::take(s));
             }
         }
         k
@@ -283,7 +308,7 @@ pub fn prune_recent_page_entries(
     let (prune_entries, prune_sends, prune_receipts) = {
         let page = Tracked::untracked(recent_page);
         let prune_entries = !page.entries.is_empty() && {
-            let live: FxHashSet<&str> =
+            let live: HashSet<&str> =
                 Tracked::untracked(sessions).iter().map(|s| s.id.as_str()).collect();
             page.entries.keys().any(|id| !live.contains(id.as_str()))
         };
@@ -293,10 +318,10 @@ pub fn prune_recent_page_entries(
     if !prune_entries && !prune_sends && !prune_receipts {
         return false;
     }
-    let live: FxHashSet<SharedStr> = if prune_entries {
+    let live: HashSet<SharedStr> = if prune_entries {
         Tracked::untracked(sessions).iter().map(|s| s.id.clone()).collect()
     } else {
-        FxHashSet::default()
+        HashSet::new()
     };
     let page = &mut **recent_page;
     if prune_entries {
@@ -346,7 +371,7 @@ pub fn commit_reclaim_prune(
     let mut evicted: HashSet<SharedStr> = HashSet::new();
     // Keep retain and shrink as two separate `DerefMut`s to match the exact `Tracked::version`
     // bump count of `sessions.retain(...)` followed by `shrink_sessions_vec(&mut sessions, ...)`.
-    let evicted_root = apply_keep_mask(&mut **sessions, keep, &mut evicted, track_evicted);
+    let evicted_root = apply_keep_mask(&mut **sessions, keep, &mut evicted, track_evicted, None);
     shrink_sessions_vec(&mut **sessions, parked_zero_tab);
     let dropped_recent = prune_recent_page_entries(recent_page, sessions, &evicted);
     if parked_zero_tab && (evicted_root || dropped_recent) {
@@ -434,6 +459,7 @@ impl<'a> KeepMaskBuilder<'a> {
     /// family closure, newest `max_roots` unarchived roots, bounded unread roots (manual first),
     /// and remaining `max_sessions` capacity filled with archived roots, expanded children, and
     /// (when `!prune_orphan_subagents`) completed subagents.
+    #[inline]
     pub fn finish<'b>(
         self,
         recent_page: &Page,
@@ -441,6 +467,25 @@ impl<'a> KeepMaskBuilder<'a> {
         archived_limit: usize,
         is_manual_unread: impl Fn(&str) -> bool,
         expanded_parents: impl FnOnce() -> HashSet<&'b str>,
+    ) -> Vec<bool> {
+        let mut expanded_parents = Some(expanded_parents);
+        self.finish_inner(
+            recent_page,
+            policy,
+            archived_limit,
+            &is_manual_unread,
+            &mut || expanded_parents.take().map_or_else(HashSet::new, |f| f()),
+        )
+    }
+
+    #[inline(never)]
+    fn finish_inner<'b>(
+        self,
+        recent_page: &Page,
+        policy: PrunePolicy,
+        archived_limit: usize,
+        is_manual_unread: &dyn Fn(&str) -> bool,
+        expanded_parents: &mut dyn FnMut() -> HashSet<&'b str>,
     ) -> Vec<bool> {
         let Self { list, id_to_idx, mut protected, family_seeds, mut family_seed_ids } = self;
         let len = list.len();

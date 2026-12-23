@@ -602,7 +602,7 @@ pub fn set_browser_window_minimized(app: &mut dyn BrowserSurfaceHost, minimized:
 /// The engine's messages and the page the engine paints: the
 /// routed session's selected one. True when what the pane shows changed.
 pub fn poll_browser(app: &mut dyn BrowserRpcHost) -> bool {
-    let changed = poll_browser_at(app, Instant::now()).0;
+    let changed = poll_browser_inner(app, Instant::now(), None).0;
     if app.has_pending_cursor_update() {
         app.wake_untracked();
     }
@@ -610,7 +610,13 @@ pub fn poll_browser(app: &mut dyn BrowserRpcHost) -> bool {
 }
 
 /// Single-clock, single-lock poll returning `(changed, engine_connected, engine_ready)`.
-pub fn poll_browser_at(app: &mut dyn BrowserRpcHost, now: Instant) -> (bool, bool, bool) {
+/// Shares one `BrowserHost` message slice budget across same-frame re-polls keyed by
+/// `now_clock.to_bits()`.
+pub fn poll_browser_at(app: &mut dyn BrowserRpcHost, now: Instant, now_clock: f64) -> (bool, bool, bool) {
+    poll_browser_inner(app, now, Some(now_clock.to_bits()))
+}
+
+fn poll_browser_inner(app: &mut dyn BrowserRpcHost, now: Instant, frame_clock_bits: Option<u64>) -> (bool, bool, bool) {
     super::poll_fast::reconcile_drawn_viewports(app, now);
     super::audio::sync_browser_audio_prefs(app);
     // Every poll comes here: the pane is written only when the engine has something.
@@ -619,9 +625,12 @@ pub fn poll_browser_at(app: &mut dyn BrowserRpcHost, now: Instant) -> (bool, boo
         .quiet_snapshot(now);
     let mut changed = if !quiet {
         let pre_ver = app.browser_cell().1;
-        let flags = app.browser_mut().host.poll_slice();
+        let flags = match frame_clock_bits {
+            Some(bits) => app.browser_mut().host.poll_slice_for_frame(bits),
+            None => app.browser_mut().host.poll_slice(),
+        };
         if (flags & browser_pane::BrowserHost::POLL_HOST_MUTATED) == 0 {
-            super::poll_fast::absorb_cdp_only_bump(&*app, pre_ver, app.browser_cell().1);
+            super::poll_fast::absorb_non_semantic_bump(&*app, pre_ver, app.browser_cell().1);
         }
         let b = app.browser_untracked();
         (connected, ready) = b.host.engine_state_flags();

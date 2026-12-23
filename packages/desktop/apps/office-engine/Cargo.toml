@@ -14,7 +14,7 @@ test = false
 [dependencies]
 anyhow = "1"
 office-preview = { path = "../../crates/office-preview" }
-office-protocol = { path = "../../crates/office-protocol" }
+office-protocol = { path = "../../crates/office-protocol", default-features = false, features = ["engine"] }
 pollster = "0.4"
 vello = { version = "0.11", default-features = false, features = ["wgpu", "wgpu_default"] }
 

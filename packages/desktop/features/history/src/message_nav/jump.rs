@@ -226,7 +226,7 @@ fn step_jump(host: &mut dyn MessageNavHost, event: Event<OpenDialog>, tx: &mut T
             Effect::HistoryLoad { attempt } => load_history(host, attempt, tx),
             Effect::OpenLoad { .. } => {
                 let sid = host.jump().session().to_owned();
-                host.read_toward_place(&sid, tx);
+                if projection_partial(host, &sid) { tx.wake_after(Duration::ZERO); } else { host.read_toward_place(&sid, tx); }
             }
             Effect::Jump { id, open } => {
                 leave(host, false, open.restore_composer);
@@ -464,9 +464,9 @@ fn choose(host: &mut dyn MessageNavHost, id: &str, tx: &mut Tx) {
     }
     tx.instant();
     let sid = host.jump().session().to_owned();
-    let loaded = host
-        .transcript(&sid)
-        .is_some_and(|t| t.messages.iter().any(|m| matches!(m, Message::User { id: x, .. } if x == id)));
+    let partial = projection_partial(host, &sid);
+    let loaded = if partial { super::has_prompt(host, &sid, id) } else { host.transcript(&sid).is_some_and(|t| t.messages.iter().any(|m| matches!(m, Message::User { id: x, .. } if x == id))) };
+    if partial && !loaded { tx.wake_after(Duration::ZERO); }
     let now = host.clock();
     step_jump(host, Event::Selected { id: id.to_owned(), loaded, now }, tx);
 }
@@ -606,6 +606,7 @@ fn words(m: &Value, attachment: &str) -> String {
     out
 }
 
+fn projection_partial(host: &dyn MessageNavHost, sid: &str) -> bool { host.timeline_rows(sid).is_some_and(|r| r.is_partial()) }
 /// Each frame: a dialog whose session isn't open any more closes, and a prompt being opened
 /// lands once the timeline holds it, or fails when there's nothing older left or its time is up.
 pub fn poll(host: &mut dyn MessageNavHost, tx: &mut Tx) -> bool {
@@ -627,15 +628,15 @@ pub fn poll(host: &mut dyn MessageNavHost, tx: &mut Tx) -> bool {
         _ => return false,
     };
     let shown = super::has_prompt(host, &sid, &target);
-    let held = !shown && host.transcript(&sid).is_some_and(|t| super::is_hot_user(t, &target));
+    let partial = !shown && projection_partial(host, &sid);
+    let held = !shown && !partial && host.transcript(&sid).is_some_and(|t| super::is_hot_user(t, &target));
     let event = if shown {
         Event::Opened { attempt }
-    } else if held || host.clock() >= due || host.all_pages_loaded(&sid) {
+    } else if host.clock() >= due || held || (!partial && host.all_pages_loaded(&sid)) {
         // Loaded but not a prompt the timeline shows (a steer still waiting), or nothing older.
         Event::OpenFailed { attempt }
     } else {
-        host.read_toward_place(&sid, tx);
-        tx.wake_after(Duration::from_millis(100));
+        if partial { tx.wake_after(Duration::ZERO); } else { host.read_toward_place(&sid, tx); tx.wake_after(Duration::from_millis(100)); }
         return false;
     };
     step_jump(host, event, tx);
@@ -739,7 +740,7 @@ pub fn view<H: MessageNavHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] 
     let typed = !host.jump().search.text.is_empty();
     let now_ms = host.now_ms();
 
-    let search_input = dlg::compact_search_field(&host.jump().search, p, "jump-input", opencode_i18n::t!("common.search.placeholder"))
+    let search_input = dlg::combobox_field(dlg::compact_search_field(&host.jump().search, p, "jump-input", opencode_i18n::t!("common.search.placeholder")), active.map(|id| format!("jump-row-{id}")))
         .label_static(opencode_i18n::t!("dialog.jump.title"))
         .spellcheck(host.spellcheck())
         .on_edit(|s: &mut H| &mut s.jump_mut().search)
@@ -767,7 +768,7 @@ pub fn view<H: MessageNavHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] 
             }
             flush_compact_gap(&mut children, &mut skipped, "jump-gap");
             let (pick, hover_id) = (r.prompt.id.clone(), r.prompt.id.clone());
-            let item = row_shell(p, r, &fold, &query, is_active, now_ms)
+            let item = row_shell(p, r, &fold, &query, is_active, now_ms).position_in_set(idx + 1, list_rows.len())
                 .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_row_hover(s, &hover_id, inside, tx))
                 .on_press(move |s: &mut H, tx: &mut Tx| choose(s, &pick, tx));
             children.push(item);

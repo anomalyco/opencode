@@ -84,6 +84,7 @@ struct TabGridCache {
     vis: TabVis,
     style_sig: Option<RowStyleSig>,
     last_gen: u64,
+    last_row_offset: usize,
     last_snap: Weak<TerminalSnapshot>,
     /// Viewport-indexed rows from the previous build (`len <= slot_rows`).
     slots: Vec<SlotRow>,
@@ -331,6 +332,7 @@ pub(super) fn build_rows(
     cell_h: f32,
     scale: f32,
     slot_rows: usize,
+    row_offset: usize,
     shown: bool,
     narrow: bool,
 ) -> Vec<Rc<GridRow>> {
@@ -349,6 +351,7 @@ pub(super) fn build_rows(
                 },
                 style_sig: None,
                 last_gen: u64::MAX,
+                last_row_offset: 0,
                 last_snap: Weak::new(),
                 slots: Vec::with_capacity(slot_rows),
                 scratch: Vec::with_capacity(slot_rows),
@@ -362,9 +365,10 @@ pub(super) fn build_rows(
             tab_cache.vis = TabVis::Hidden { since: now };
         }
 
-        // Tier 0: identical live snapshot Arc (via Weak to prevent ABA reuse) + generation + style + row count.
+        // Tier 0: identical live snapshot Arc (via Weak to prevent ABA reuse) + generation + offset + style + row count.
         if tab_cache.style_sig == Some(style_sig)
             && tab_cache.last_gen == snap_gen
+            && tab_cache.last_row_offset == row_offset
             && tab_cache.last_snap.upgrade().is_some_and(|prev| Arc::ptr_eq(&prev, snap))
             && tab_cache.slots.len() == slot_rows
         {
@@ -388,7 +392,7 @@ pub(super) fn build_rows(
         let mut rows = Vec::with_capacity(slot_rows);
 
         for idx in 0..slot_rows {
-            let Some(row_data) = snap.screen_rows.get(idx) else {
+            let Some(row_data) = snap.screen_rows.get(row_offset.saturating_add(idx)) else {
                 let blank = empty_row.get_or_insert_with(|| CachedGridRow {
                     row: Rc::new(GridRow::new(String::new(), Vec::new(), style)),
                     est_bytes: std::mem::size_of::<GridRow>(),
@@ -451,6 +455,7 @@ pub(super) fn build_rows(
             lookup.shrink_to(0);
         }
         tab_cache.last_gen = snap_gen;
+        tab_cache.last_row_offset = row_offset;
         tab_cache.last_snap = Arc::downgrade(snap);
         rows
     })
@@ -499,7 +504,7 @@ fn grid_row(
             let x0 = f32::from(col_idx) * cell_w;
             let x1 = x0 + f32::from(cell.width.max(1)) * cell_w;
             let ym = (cell_h * 0.52).round();
-            shape = shape.line([x0, ym], [x1, ym], 1.0, LineCap::Butt, fg);
+            shape = shape.segment([x0, ym], [x1, ym], 1.0, LineCap::Butt, fg);
             shape_ops += 1;
         }
         if !matches!(cell.underline, UnderlineKind::None | UnderlineKind::Single) {

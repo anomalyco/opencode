@@ -5,7 +5,7 @@ of its own build channel, so it always finds the route it just wrote.
 
 Rust: `opencode-native pair --remote` turns remote access on by running the TS `opencode service set remote true`
 (`opencode_service::delegate::enable_remote`). The TS binary writes the route into its own build channel's
-config. The Rust client then reads the config of its own channel (`OPENCODE_CHANNEL`, else `latest`). When the
+config. The Rust client then reads the config of its own channel (runtime `OPENCODE_CHANNEL`, else the compile-time `OPENCODE_CHANNEL`, else `latest`). When the
 two channels differ, that config has no route, and the command polls until it fails after 3 minutes:
 
 ```

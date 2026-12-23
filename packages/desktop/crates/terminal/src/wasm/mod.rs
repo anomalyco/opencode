@@ -16,6 +16,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use opencode_kit::async_task::spawn_async;
 use rune_core::Waker;
 use rune_core::time::Instant;
 
@@ -34,7 +35,7 @@ use crate::types::{
     KeyInput, MouseInput, ScrollOp, SelectionOp, TerminalRow, TerminalSnapshot, VtEvent,
 };
 
-pub(crate) use self::host::{ensure_loaded, status, subscribe};
+pub(crate) use self::host::{ensure_loaded, status, subscribe, total_guest_scratch_bytes};
 pub(crate) use self::state::{FrameCap, LoadStatus};
 
 const KEEP_SCRATCH_CAP: usize = 64 * 1024;
@@ -109,6 +110,11 @@ impl WasmVtCore {
     /// run out of memory, or emitted malformed wire bytes.
     pub(crate) fn failed_error(&self) -> Option<&'static str> {
         self.inst.is_poisoned().then_some(ENGINE_FAILED)
+    }
+
+    /// Bytes currently held by this instance's reusable 64 KiB guest staging slab (off host heap).
+    pub fn guest_scratch_bytes(&self) -> usize {
+        self.inst.scratch_bytes()
     }
 
     fn read_required_out(&self, len: Option<i32>) -> Vec<u8> {
@@ -239,6 +245,7 @@ impl WasmVtCore {
 
     pub(crate) fn has_cached_rows(&self) -> bool {
         self.guest_cache_warm
+            || self.inst.has_scratch()
             || !self.row_cache.is_empty()
             || self.in_buf.capacity() > KEEP_SCRATCH_CAP
             || self.out_buf.capacity() > KEEP_SCRATCH_CAP
@@ -246,6 +253,7 @@ impl WasmVtCore {
 
     pub(crate) fn trim_row_cache(&mut self) {
         self.inst.call_void0(&self.inst.term_trim_cache);
+        self.inst.release_scratch();
         self.row_cache.clear();
         if self.in_buf.capacity() > 0 {
             self.in_buf = Vec::new();
@@ -467,7 +475,7 @@ pub(crate) fn start_stream(
     shared: Arc<SharedState>,
     waker: Waker,
 ) {
-    wasm_bindgen_futures::spawn_local(async move {
+    drop(spawn_async("terminal-stream", async move {
         let fail = |msg: String| {
             shared.set_status(SessionStatus::Failed(msg));
             waker();
@@ -576,5 +584,5 @@ pub(crate) fn start_stream(
                 .or_else(|| screen.deadline().map(|at| at.saturating_duration_since(Instant::now())));
             wait.wait(delay).await;
         }
-    });
+    }));
 }

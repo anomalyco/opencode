@@ -2,7 +2,7 @@
 
 export * as CodeModeAgentsPlugin from "./codemode-agents.js"
 
-import { ToolFailure } from "@opencode/ai/effect"
+import { AI, ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Cause, Deferred, Effect, Exit, Option, Result, type Schema, Scope } from "effect"
@@ -16,12 +16,15 @@ import { CodeModeTool } from "../../codemode/tool.js"
 import { Config } from "../../config.js"
 import { Database } from "../../database/database.js"
 import { Flag } from "../../flag.js"
+import { Generate } from "../../generate.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { AbsolutePath } from "../../schema.js"
 import { Session } from "../../session.js"
 import { SessionBackground } from "../../session/background.js"
+import { SessionContext } from "../../session/context.js"
+import { SessionEvent } from "../../session/event.js"
 import type { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SessionMessageTable } from "../../session/sql.js"
@@ -29,6 +32,7 @@ import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SessionStore } from "../../session/store.js"
 import { SessionStopTree } from "../../session/stop-tree.js"
+import { SessionUsage } from "../../session/usage.js"
 import { toSessionError } from "../../session/to-session-error.js"
 import { Skill } from "../../skill.js"
 import { CodeModeWorker } from "./codemode-worker.js"
@@ -55,7 +59,7 @@ const assistantCallError = (sessionID: SessionSchema.ID, error: { readonly messa
   new CodeModeAgents.CallError({ message: `${error.message} (session ${sessionID})`, limit: isLimit(error.type) })
 
 const SkillDescription =
-  "Read before writing a Code Mode script that calls agent(), agent.start() or llm(): the full API, schemas, and patterns for fanning work out, verifying it and combining the results."
+  "Optional advanced patterns for Code Mode scripts that call agent(), agent.start() or llm(): fan-out, verification, schemas, retries and worker lifetimes."
 
 export const Plugin = {
   id: "opencode.tool.codemode-agents",
@@ -64,6 +68,9 @@ export const Plugin = {
     // Only full Code Mode resumes a script as a background job that outlives its session's turn.
     const fullCodemode = yield* Flag.enabled("full_codemode")
     const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const ai = yield* AI.Service
+    const bus = yield* Bus.Service
     const database = Option.getOrUndefined(yield* Effect.serviceOption(Database.Service))
     const store = Option.getOrUndefined(yield* Effect.serviceOption(SessionStore.Service))
     const flags = yield* Flag.Service
@@ -818,25 +825,41 @@ export const Plugin = {
         models,
         input.model === undefined ? parent.model : yield* resolveModelRef(models, input.model),
       )
-      const request = {
-        sessionID: execution.sessionID,
-        history: false,
-        ...(input.system === undefined ? {} : { system: input.system }),
-        ...(model === undefined ? {} : { model }),
-      }
+      const agent = parent.agent ?? Agent.defaultID
+      const selected = yield* context.resolveModel(model === undefined ? parent : { ...parent, model }, {
+        kind: "generate",
+        agent,
+      })
       const output = input.output
-      if (output === undefined) return (yield* sessions.generate({ ...request, prompt: input.prompt })).text
+      const run = Effect.fnUntraced(function* (prompt: string) {
+        const result = yield* Generate.text(ai, selected, {
+          prompt,
+          system: input.system,
+          output: output?.json,
+          // Providers need the parent ID for auth and routing. Keep it out of the stateless request headers.
+          prepare: (request) =>
+            context.request.provider(
+              { sessionID: parent.id, agent, model: selected.ref, kind: "generate" },
+              parent.projectID,
+              request,
+            ),
+        })
+        yield* bus.publish(SessionEvent.UsageRecorded, {
+          sessionID: parent.id,
+          source: "generate",
+          ...SessionUsage.record(result.usage, selected.cost),
+        })
+        return result
+      })
+      if (output === undefined) return (yield* run(input.prompt)).text
       // Each attempt tells the model what was wrong with the last answer.
       const attempt = (issues: string | undefined, remaining: number): Effect.Effect<unknown, unknown> =>
         Effect.gen(function* () {
-          const result = yield* sessions.generate({
-            ...request,
-            output: output.json,
-            prompt:
-              issues === undefined
-                ? input.prompt
-                : `${input.prompt}\n\nYour previous answer did not match the required schema:\n${issues}\nAnswer again, fixing these.`,
-          })
+          const result = yield* run(
+            issues === undefined
+              ? input.prompt
+              : `${input.prompt}\n\nYour previous answer did not match the required schema:\n${issues}\nAnswer again, fixing these.`,
+          )
           const checked =
             result.output === undefined
               ? Result.fail("- the answer did not use the required output tool")

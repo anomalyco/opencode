@@ -24,8 +24,8 @@
 //! This module never allocates a `Rewind` ring buffer or continuous `CaptureRecorder`, spawns no
 //! worker threads, and arms no timers while idle. When invoked, it snapshots whatever `Rewind`
 //! handle is already attached to the runtime (Settings › Developer › Rewind, `crate::glitch`,
-//! which defaults to on with a 60 s / 24 MB ring), or captures a strict semantic snapshot alone
-//! (`0` timeline frames) when Rewind is turned off.
+//! off by default with a 60 s / 24 MB ring when enabled), or captures a strict semantic snapshot
+//! alone (`0` timeline frames) when Rewind is turned off.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod io;

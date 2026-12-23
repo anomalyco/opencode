@@ -14,10 +14,11 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
+use opencode_search::SearchArena;
 pub use opencode_search::path_index::{LivePaths, PackedPaths, PathIndex};
 use rune::Waker;
 
-pub(crate) use batch::{apply_dir_batch, prepare_root_load};
+pub(crate) use batch::{apply_dir_batch, on_location_event, prepare_root_load};
 use crate::{FilesPane, SessionFiles, TreeLoadEvent, TreeRefresh};
 
 /// Shared empty set so [`SessionFiles::default`] does zero heap allocation for path sets.
@@ -257,6 +258,7 @@ impl FilesPane {
     pub(crate) fn clear_session_binding(&mut self, sid: &str, clear_expanded: bool) -> bool {
         self.reads.forget_session(sid);
         self.forget_video_auth_session(sid);
+        self.clear_deferred_search(sid);
         if let Some(prev) = self.find_fetches.remove(sid) {
             prev.cancel();
             crate::shrink_if_empty(&mut self.find_fetches);
@@ -336,6 +338,7 @@ impl FilesPane {
     fn prune_unbound_for_live(&mut self, sid: &str) {
         self.reads.forget_session(sid);
         self.forget_video_auth_session(sid);
+        self.clear_deferred_search(sid);
         if let Some(prev) = self.find_fetches.remove(sid) {
             prev.cancel();
             crate::shrink_if_empty(&mut self.find_fetches);
@@ -532,4 +535,25 @@ impl FilesPane {
         }
         changed
     }
+}
+
+/// Case-insensitive fuzzy/substring scorer reusing [`SearchArena`] (the scorer backing
+/// [`PathIndex`] and `SessionFiles::local_files`) so merged sidebar file search matches local
+/// ranking without pulling `rank_file_query_with` into `workspace_code`. Strips `:line` and
+/// `#Lline` suffixes via `parse_path_and_line`, returns all matches (or `paths` verbatim when the
+/// stripped query is empty), and breaks score ties by input order.
+pub fn rank_file_query(paths: &[String], query: &str) -> Vec<String> {
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let (clean, _) = crate::data::parse_path_and_line(query);
+    let q = clean.trim();
+    if q.is_empty() {
+        return paths.to_vec();
+    }
+    let mut arena = SearchArena::default();
+    for path in paths {
+        arena.push(path);
+    }
+    arena.query(q, paths.len()).into_iter().map(|i| paths[i].clone()).collect()
 }

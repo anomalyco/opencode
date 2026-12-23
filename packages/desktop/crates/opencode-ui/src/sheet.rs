@@ -48,8 +48,20 @@ pub fn handle(p: &Pal) -> El {
 
 /// A hand moving the handle owns the offset until release; the opening/closing transaction
 /// otherwise owns it. The panel's children (especially lists) retain their own touch gestures.
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub fn draggable_sheet<S: 'static>(p: &Pal, key: &str, leaving: bool, travel: f32, win_h: f32, content: El, dismiss: fn(&mut S, &mut Tx), drag: Option<f32>, handle: El) -> Vec<El> {
+    let (scrim, panel) = draggable_sheet_parts(p, key, leaving, travel, win_h, content, drag, handle);
+    vec![
+        scrim.on_press(move |s: &mut S, tx: &mut Tx| dismiss(s, tx)),
+        // Presses inside stay inside.
+        panel.on_press(|_: &mut S| {}),
+    ]
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn draggable_sheet_parts(p: &Pal, key: &str, leaving: bool, travel: f32, win_h: f32, content: El, drag: Option<f32>, handle: El) -> (El, El) {
     // On a phone the scrim covers the whole screen and the sheet runs under the side and bottom
     // insets to the screen's edge, its content clear of them (the layer sits inside the safe area).
     // While an on-screen keyboard is open, lift the sheet above it and keep its top clear of the
@@ -61,10 +73,9 @@ pub fn draggable_sheet<S: 'static>(p: &Pal, key: &str, leaving: bool, travel: f3
         .fill(p.scrim)
         .opacity(if leaving { 0.0 } else { 1.0 - drag.unwrap_or(0.0) / travel.max(1.0) })
         .opacity_motion(fade)
-        .transition(Transition::asymmetric(Transition::opacity().springs(SpringPair::new(Spring::new(SLIDE_IN, 0.0), Spring::NONE)), Transition::none()))
-        .on_press(move |s: &mut S, tx: &mut Tx| dismiss(s, tx));
+        .transition(Transition::asymmetric(Transition::opacity().springs(SpringPair::new(Spring::new(SLIDE_IN, 0.0), Spring::NONE)), Transition::none()));
     let mut panel = col()
-        .key(key.to_owned())
+        .key(key)
         .role("dialog")
         .pin(Some(-left), None, Some(-right), Some(kb - bottom))
         .max_h(max_h)
@@ -81,13 +92,11 @@ pub fn draggable_sheet<S: 'static>(p: &Pal, key: &str, leaving: bool, travel: f3
             Transition::move_edge(rune::Edge::Bottom).springs(SpringPair::new(Spring::new(SLIDE_IN, 0.0), Spring::NONE)),
             Transition::none(),
         ))
-        // Presses inside stay inside.
-        .on_press(|_: &mut S| {})
         .child(handle)
         .child(content);
     if leaving {
         scrim = scrim.inert();
         panel = panel.inert();
     }
-    vec![scrim, panel]
+    (scrim, panel)
 }

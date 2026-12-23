@@ -26,8 +26,47 @@ fn authority_host(authority: &str) -> &str {
     }
 }
 
+/// Matches `http` 1.5.0 `MAX_LEN` (`u16::MAX` is reserved for an absent query).
+const MAX_URI_LEN: usize = (u16::MAX - 1) as usize;
+
+/// Scans the non-empty authority prefix after `://` using `http` 1.5.0's `URI_CHARS` and
+/// bracket, colon, `@`, and `%` rules (caller already rejected `#` and whitespace).
+fn parse_authority(bytes: &[u8]) -> Option<usize> {
+    let mut colons = 0u8;
+    let mut open = false;
+    let mut close = false;
+    let mut percent = false;
+    let mut end = bytes.len();
+    let mut at = bytes.len();
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'/' | b'?' => { end = i; break; }
+            b'%' => percent = true,
+            b':' if colons >= 8 => return None,
+            b':' => colons += 1,
+            b'[' if percent || open => return None,
+            b'[' => open = true,
+            b']' if !open || close => return None,
+            b']' => { close = true; colons = 0; percent = false; }
+            b'@' => { at = i; colons = 0; percent = false; }
+            _ if !b.is_ascii_graphic() || matches!(b, b'"' | b'<' | b'>' | b'\\' | b'^' | b'`' | b'{' | b'|' | b'}') => return None,
+            _ => {}
+        }
+    }
+    (end > 0 && open == close && colons <= 1 && at != end - 1 && !percent).then_some(end)
+}
+
+/// Parses a trailing `:port` (ASCII digits only; RFC 3986 rejects a leading `+`).
+fn authority_port(authority: &str) -> Option<u16> {
+    let (_, port) = authority.rsplit_once(':')?;
+    if port.is_empty() || !port.as_bytes().iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    port.parse().ok()
+}
+
 fn parse(value: &str) -> Option<Parsed<'_>> {
-    if value.contains('#') || value.chars().any(char::is_whitespace) {
+    if value.len() > MAX_URI_LEN || value.contains('#') || value.chars().any(char::is_whitespace) {
         return None;
     }
     let (raw_scheme, rest) = value.split_once("://")?;
@@ -38,18 +77,22 @@ fn parse(value: &str) -> Option<Parsed<'_>> {
     } else {
         return None;
     };
-    let uri: http::Uri = value.parse().ok()?;
-    let authority_uri = uri.authority()?;
-    let (authority, path_and_query) = rest.split_at_checked(authority_uri.as_str().len())?;
-    let raw_path = path_and_query.split_once('?').map_or(path_and_query, |(p, _)| p);
+    let (authority, path_and_query) = rest.split_at_checked(parse_authority(rest.as_bytes())?)?;
+    let (raw_path, query) = path_and_query.split_once('?').map_or((path_and_query, None), |(p, q)| (p, Some(q)));
+    // Matches `http` 1.5.0 `PATH_MAP` / `QUERY_MAP` (valid UTF-8 plus ASCII graphic minus disallowed bytes).
+    if raw_path.bytes().any(|b| b.is_ascii() && (!b.is_ascii_graphic() || matches!(b, b'<' | b'>' | b'`')))
+        || query.is_some_and(|q| q.bytes().any(|b| b.is_ascii() && (!b.is_ascii_graphic() || matches!(b, b'"' | b'<' | b'>'))))
+    {
+        return None;
+    }
     let path = if raw_path.is_empty() { "/" } else { raw_path };
     Some(Parsed {
         scheme,
         authority,
         host: authority_host(authority),
-        port: authority_uri.port_u16(),
+        port: authority_port(authority),
         path,
-        query: uri.query().is_some(),
+        query: query.is_some(),
     })
 }
 

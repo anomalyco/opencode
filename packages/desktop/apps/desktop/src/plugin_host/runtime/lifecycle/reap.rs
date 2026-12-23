@@ -3,13 +3,10 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(not(target_arch = "wasm32"))]
 use opencode_plugin_runtime::machines::LifeEvent;
 use rune::Tx;
 
-#[cfg(not(target_arch = "wasm32"))]
 use super::drive_host;
-#[cfg(not(target_arch = "wasm32"))]
 use super::host::{FindPlugin, PluginLifeKind, PluginLifecycleHost};
 use super::host::{
     HostAction as A, PluginLifecycleVmHost, RoAction as R, VmAction as VA, VmOptU64, VmQuery as VQ,
@@ -118,7 +115,6 @@ pub(super) fn adopt_card_reload_at(
 ///
 /// Cross-window `app_half::stop` and `server_sources::forget` are coordinated separately through
 /// `sync::broadcast_package_teardown`.
-#[cfg(not(target_arch = "wasm32"))]
 pub(in crate::plugin_host::runtime) fn remove_package_plugin(
     host: &mut dyn PluginLifecycleHost,
     id: &str,

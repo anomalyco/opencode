@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use opencode_kit::servers::ServerKey;
 use serde_json::{Value, json};
 
+use crate::Menus;
 use crate::host::SessionMenuHost;
 
 pub const NAMESPACE: &str = "opencode.global.dat";
@@ -217,45 +218,124 @@ thread_local! {
     static PREFS: RefCell<State> = const { RefCell::new(State::Waiting) };
 }
 
-fn read_prefs(host: &dyn SessionMenuHost) -> Prefs {
-    host.storage_read_json(NAMESPACE, KEY).map(|v| Prefs::from_json(&v)).unwrap_or_default()
+/// Host side effects requested by the host-free mutation helpers outside the `PREFS` borrow.
+pub enum StoreOp<'a> {
+    Poll,
+    Write { namespace: &'static str, key: &'static str, value: &'a Value },
+    TouchPeers,
+}
+
+fn ready_generation() -> Option<u64> {
+    PREFS.with_borrow(|state| match state {
+        State::Ready { generation, .. } => Some(*generation),
+        _ => None,
+    })
+}
+
+fn parse_prefs(value: Option<Value>) -> Prefs {
+    value.map(|v| Prefs::from_json(&v)).unwrap_or_default()
+}
+
+enum Hydrate {
+    None(Option<u64>),
+    PromoteDirty,
+    ReadBoot,
+    ReadReady,
+}
+
+fn apply_hydrate(event: Event<'_>) -> Option<u64> {
+    PREFS.with_borrow_mut(|state| {
+        state.step(event);
+        state.generation()
+    })
+}
+
+fn mutate_with(event: Event<'_>, on_op: &mut dyn FnMut(StoreOp<'_>)) -> bool {
+    on_op(StoreOp::Poll);
+    let Some(value) = PREFS.with_borrow_mut(|state| state.step(event)) else {
+        return false;
+    };
+    on_op(StoreOp::Write { namespace: NAMESPACE, key: KEY, value: &value });
+    on_op(StoreOp::Poll);
+    on_op(StoreOp::TouchPeers);
+    true
+}
+
+fn dispatch_host(host: &mut dyn SessionMenuHost, op: StoreOp<'_>) {
+    match op {
+        StoreOp::Poll => {
+            poll(host);
+        }
+        StoreOp::Write { namespace, key, value } => host.storage_write_json(namespace, key, value),
+        StoreOp::TouchPeers => host.touch_peers(),
+    }
+}
+
+/// Writes `generation` as the observed preferences hydration generation on `menus`.
+pub fn set_generation(menus: &mut Menus, generation: u64) {
+    menus.preferences_generation = generation;
+}
+
+/// Host-free preferences hydration that loads from the boot packet immediately and reconciles
+/// once full storage is ready; advances `*generation` and returns `true` when it changes.
+pub fn poll_with(
+    generation: &mut u64,
+    storage_ready: bool,
+    boot_readable: bool,
+    read_json: &mut dyn FnMut(&str, &str) -> Option<Value>,
+) -> bool {
+    let action = PREFS.with_borrow(|state| match state {
+        State::BootedDirty { .. } if storage_ready => Hydrate::PromoteDirty,
+        State::Waiting | State::Booted { .. } if storage_ready => Hydrate::ReadReady,
+        State::Waiting if boot_readable => Hydrate::ReadBoot,
+        _ => Hydrate::None(state.generation()),
+    });
+    // Drop the `PREFS` borrow before invoking `read_json` so re-entrant readers (such as `muted`,
+    // `hidden`, or `current_generation`) never hit a `RefCell` borrow panic; `State::step`
+    // preserves any re-entrant transition to `BootedDirty` or `Ready`.
+    let next = match action {
+        Hydrate::None(next) => next,
+        Hydrate::PromoteDirty => apply_hydrate(Event::HydrateReady(Prefs::default())),
+        Hydrate::ReadBoot => {
+            apply_hydrate(Event::HydrateBoot(parse_prefs(read_json(NAMESPACE, KEY))))
+        }
+        Hydrate::ReadReady => {
+            apply_hydrate(Event::HydrateReady(parse_prefs(read_json(NAMESPACE, KEY))))
+        }
+    };
+    let Some(next) = next else {
+        return false;
+    };
+    if *generation == next {
+        return false;
+    }
+    *generation = next;
+    true
 }
 
 /// Hydrates per-session preferences from the boot packet immediately and reconciles once full
 /// storage is ready; `true` when this window has a change to draw.
 pub fn poll(host: &mut dyn SessionMenuHost) -> bool {
-    if let Some(generation) = PREFS.with_borrow(|state| match state {
-        State::Ready { generation, .. } => Some(*generation),
-        _ => None,
-    }) {
+    if let Some(generation) = ready_generation() {
         if host.menus().preferences_generation == generation {
             return false;
         }
-        host.menus_mut().preferences_generation = generation;
+        set_generation(host.menus_mut(), generation);
         return true;
     }
     let storage_ready = host.storage_ready();
     let boot_readable = storage_ready || host.storage_boot_readable();
-    let next = PREFS.with_borrow_mut(|state| {
-        if storage_ready && !matches!(state, State::Ready { .. }) {
-            let prefs = if matches!(state, State::BootedDirty { .. }) {
-                Prefs::default()
-            } else {
-                read_prefs(host)
-            };
-            state.step(Event::HydrateReady(prefs));
-        } else if boot_readable && matches!(state, State::Waiting) {
-            state.step(Event::HydrateBoot(read_prefs(host)));
-        }
-        state.generation()
-    });
-    let Some(generation) = next else {
-        return false;
-    };
-    if host.menus().preferences_generation == generation {
+    let mut generation = host.menus().preferences_generation;
+    let changed = poll_with(
+        &mut generation,
+        storage_ready,
+        boot_readable,
+        &mut |namespace: &str, key: &str| host.storage_read_json(namespace, key),
+    );
+    if !changed {
         return false;
     }
-    host.menus_mut().preferences_generation = generation;
+    set_generation(host.menus_mut(), generation);
     true
 }
 
@@ -273,14 +353,21 @@ pub fn silenced(host: &dyn SessionMenuHost, server: &ServerKey, id: &str) -> boo
     muted(server, id) || muted(server, host.root_of(id))
 }
 
-pub fn update(host: &mut dyn SessionMenuHost, kind: Kind, server: &ServerKey, id: &str, on: bool) {
-    poll(host);
+/// Sets or clears a preference mark for `(server, id)` without a [`SessionMenuHost`], invoking
+/// `on_op` only outside the `PREFS` `RefCell` borrow.
+pub fn update_with(
+    kind: Kind,
+    server: &ServerKey,
+    id: &str,
+    on: bool,
+    on_op: &mut dyn FnMut(StoreOp<'_>),
+) {
     let k = session_key(server.as_str(), id);
-    if let Some(value) = PREFS.with_borrow_mut(|state| state.step(Event::Set(kind, &k, on))) {
-        host.storage_write_json(NAMESPACE, KEY, &value);
-        poll(host);
-        host.touch_peers();
-    }
+    mutate_with(Event::Set(kind, &k, on), on_op);
+}
+
+pub fn update(host: &mut dyn SessionMenuHost, kind: Kind, server: &ServerKey, id: &str, on: bool) {
+    update_with(kind, server, id, on, &mut |op| dispatch_host(host, op));
 }
 
 /// Approximate heap bytes retained by the UI-thread per-session preferences cache.
@@ -324,6 +411,16 @@ pub fn current_generation() -> u64 {
     PREFS.with_borrow(|state| state.generation().unwrap_or(0))
 }
 
+/// Fast O(1) check whether any session currently carries any hide mark (forever, timed, or until reply).
+pub fn has_hidden() -> bool {
+    PREFS.with_borrow(|state| match state {
+        State::Waiting => false,
+        State::Booted { prefs, .. } | State::BootedDirty { prefs, .. } | State::Ready { prefs, .. } => {
+            !prefs.hidden.is_empty() || !prefs.hidden_until.is_empty() || !prefs.hidden_until_reply.is_empty()
+        }
+    })
+}
+
 /// Fast O(1) check whether any session currently carries a `hiddenUntilReply` mark.
 pub fn has_hidden_until_reply() -> bool {
     PREFS.with_borrow(|state| match state {
@@ -339,15 +436,21 @@ pub fn hidden_at(server: &ServerKey, id: &str) -> Option<i64> {
     PREFS.with_borrow(|state| state.hidden_at(server.as_str(), id))
 }
 
+/// Hides `(server, id)` until its next reply after `active_ms` without a [`SessionMenuHost`],
+/// invoking `on_op` only outside the `PREFS` `RefCell` borrow.
+pub fn hide_until_reply_with(
+    server: &ServerKey,
+    id: &str,
+    active_ms: i64,
+    on_op: &mut dyn FnMut(StoreOp<'_>),
+) {
+    let k = session_key(server.as_str(), id);
+    mutate_with(Event::HideUntilReply(&k, active_ms), on_op);
+}
+
 /// Hides `(server, id)` until its next reply after `active_ms` (`hideUntilReply`, `opencode#67795`).
 pub fn hide_until_reply(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str, active_ms: i64) {
-    poll(host);
-    let k = session_key(server.as_str(), id);
-    if let Some(value) = PREFS.with_borrow_mut(|state| state.step(Event::HideUntilReply(&k, active_ms))) {
-        host.storage_write_json(NAMESPACE, KEY, &value);
-        poll(host);
-        host.touch_peers();
-    }
+    hide_until_reply_with(server, id, active_ms, &mut |op| dispatch_host(host, op));
 }
 
 /// The time (ms) `(server, id)` is hidden until, if it was hidden for a while.
@@ -355,26 +458,33 @@ pub fn hidden_until(server: &ServerKey, id: &str) -> Option<i64> {
     PREFS.with_borrow(|state| state.time_mark(server.as_str(), id, |p| &p.hidden_until))
 }
 
+/// Hides `(server, id)` until `until_ms` without a [`SessionMenuHost`], invoking `on_op` only
+/// outside the `PREFS` `RefCell` borrow.
+pub fn hide_until_with(
+    server: &ServerKey,
+    id: &str,
+    until_ms: i64,
+    on_op: &mut dyn FnMut(StoreOp<'_>),
+) {
+    let k = session_key(server.as_str(), id);
+    mutate_with(Event::HideUntil(&k, until_ms), on_op);
+}
+
 /// Hides `(server, id)` until `until_ms`.
 pub fn hide_until(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str, until_ms: i64) {
-    poll(host);
+    hide_until_with(server, id, until_ms, &mut |op| dispatch_host(host, op));
+}
+
+/// Clears any Hide-until-reply or timed hide mark on `(server, id)` without a [`SessionMenuHost`],
+/// invoking `on_op` only outside the `PREFS` `RefCell` borrow.
+pub fn show_again_with(server: &ServerKey, id: &str, on_op: &mut dyn FnMut(StoreOp<'_>)) {
     let k = session_key(server.as_str(), id);
-    if let Some(value) = PREFS.with_borrow_mut(|state| state.step(Event::HideUntil(&k, until_ms))) {
-        host.storage_write_json(NAMESPACE, KEY, &value);
-        poll(host);
-        host.touch_peers();
-    }
+    mutate_with(Event::ShowAgain(&k), on_op);
 }
 
 /// Clears any Hide-until-reply or timed hide mark on `(server, id)` (`showAgain`, `opencode#67795`).
 pub fn show_again(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str) {
-    poll(host);
-    let k = session_key(server.as_str(), id);
-    if let Some(value) = PREFS.with_borrow_mut(|state| state.step(Event::ShowAgain(&k))) {
-        host.storage_write_json(NAMESPACE, KEY, &value);
-        poll(host);
-        host.touch_peers();
-    }
+    show_again_with(server, id, &mut |op| dispatch_host(host, op));
 }
 
 /// Whether a timed hide has run out by `now_ms`, its session not yet shown again.
@@ -387,20 +497,27 @@ pub fn timed_hide_due(now_ms: i64) -> bool {
     })
 }
 
+/// Clears every timed hide that has run out by `now_ms` without a [`SessionMenuHost`], invoking
+/// `on_op` only outside the `PREFS` `RefCell` borrow; returns `true` when any expired.
+pub fn show_expired_with(now_ms: i64, on_op: &mut dyn FnMut(StoreOp<'_>)) -> bool {
+    mutate_with(Event::ShowExpired(now_ms), on_op)
+}
+
 /// Clears every timed hide that has run out by `now_ms`, so its session shows again; `true` when
 /// one had.
 pub fn show_expired(host: &mut dyn SessionMenuHost, now_ms: i64) -> bool {
-    poll(host);
-    let Some(value) = PREFS.with_borrow_mut(|state| state.step(Event::ShowExpired(now_ms))) else { return false };
-    host.storage_write_json(NAMESPACE, KEY, &value);
-    poll(host);
-    host.touch_peers();
-    true
+    show_expired_with(now_ms, &mut |op| dispatch_host(host, op))
+}
+
+/// Clears a deleted session's preferences without a [`SessionMenuHost`], invoking `on_op` only
+/// outside the `PREFS` `RefCell` borrow.
+pub fn forget_with(server: &ServerKey, id: &str, on_op: &mut dyn FnMut(StoreOp<'_>)) {
+    update_with(Kind::Hidden, server, id, false, on_op);
+    update_with(Kind::Muted, server, id, false, on_op);
+    show_again_with(server, id, on_op);
 }
 
 /// A deleted session's preferences go (`forget`).
 pub fn forget(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str) {
-    update(host, Kind::Hidden, server, id, false);
-    update(host, Kind::Muted, server, id, false);
-    show_again(host, server, id);
+    forget_with(server, id, &mut |op| dispatch_host(host, op));
 }

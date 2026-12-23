@@ -172,6 +172,37 @@ pub(super) fn set_open(s: &mut dyn DisclosureOps, key: &str, open: bool) {
 }
 
 #[inline(never)]
+pub(super) fn settle_open(s: &mut dyn DisclosureOps, tx: &mut Tx, key: &str) {
+    if !s.expanded().has_timed()
+        || !matches!(s.expanded().0.get(key), Some(Disclosure::Opening { .. }))
+    {
+        return;
+    }
+    let now = s.clock();
+    let effects = s.expanded_mut().step(key, Event::SettleOpen);
+    apply_effects(s, Some(tx), Some(now), effects);
+    s.expanded().sync_wake(Some(now), tx);
+}
+
+#[inline(never)]
+pub(super) fn settle_shut(s: &mut dyn DisclosureOps, tx: &mut Tx, key: &str) -> bool {
+    if !s.expanded().has_timed() {
+        return false;
+    }
+    let Some(&Disclosure::Shutting { default_open, .. }) = s.expanded().0.get(key) else {
+        return false;
+    };
+    let now = s.clock();
+    let sid = s.active_session_id().map(str::to_owned);
+    let effects = s
+        .expanded_mut()
+        .step_for(sid.as_deref(), key, Event::Shut { default_open });
+    apply_effects(s, Some(tx), Some(now), effects);
+    s.expanded().sync_wake(Some(now), tx);
+    true
+}
+
+#[inline(never)]
 fn shut_or_open(s: &mut dyn DisclosureOps, key: &str, open: bool, default_open: bool) {
     let sid = s.active_session_id().map(str::to_owned);
     let fx = s.expanded_mut().step_for(
@@ -296,20 +327,6 @@ pub(super) fn tail_skip_by(
 }
 
 #[inline(never)]
-pub(super) fn row_key(key: &str) -> Option<String> {
-    let fit = |head: &str, next: &str| key.strip_prefix(head).map(|rest| format!("{next}{rest}"));
-    fit("r-", "th-")
-        .or_else(|| fit("question-", "q-"))
-        .or_else(|| fit("tool:", "p-"))
-        .or_else(|| fit("ev-", "n-"))
-}
-
-#[inline(never)]
-pub(super) fn measured_row(key: &str, hold: &str) -> String {
-    row_key(key).unwrap_or_else(|| hold.to_owned())
-}
-
-#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn apply_press_in_row(
     s: &mut dyn DisclosureOps,
@@ -360,20 +377,6 @@ pub(super) fn collapse_in_row(
         return;
     }
     apply_press_in_row(s, tx, key, false, default_open, row, hold, hint);
-}
-
-#[inline(never)]
-pub(super) fn set_instant(
-    s: &mut dyn DisclosureOps,
-    tx: &mut Tx,
-    key: &str,
-    default_open: bool,
-    hold: &str,
-) {
-    let opening = !is_open(s, key, default_open);
-    tx.instant();
-    shut_or_open(s, key, opening, default_open);
-    anchor(s, tx, opening, hold, hold);
 }
 
 #[inline(never)]
@@ -455,11 +458,40 @@ pub(super) fn is_shutting(s: &dyn DisclosureOps, key: &str) -> bool {
     matches!(s.expanded().get(key), Some(Disclosure::Shutting { .. }))
 }
 
+/// Safety-net fallback deadline for `Disclosure::Opening` if the row unmounts or the tab hides
+/// before `El::on_growth_settled` fires. Steep `Lift::Easing` slopes clamp Rune's `stage_eps`
+/// down to `1/128`, so a very tall staged open can take just over `2.2×` the stretched
+/// `Stage::RideTo` spring duration to land; `4.0×` (`~2.22 s` at 900 pt) stays safely past
+/// settle while normal opens still hand off on the exact landing frame. Returns `0.0` when motion
+/// is reduced or `FOLD_SPEED` is zero so opening settles immediately.
+fn open_fold_secs(s: &dyn DisclosureOps) -> f64 {
+    let fold_speed = crate::knobs::secs(s.knobs(), &FOLD_SPEED);
+    if s.reduced_motion()
+        || s.software_decorative_reduced()
+        || !fold_speed.is_finite()
+        || fold_speed <= 0.0
+    {
+        return 0.0;
+    }
+    let vh = s
+        .active_session_id()
+        .and_then(|id| s.ends().recall.get(id))
+        .and_then(|m| m.viewport_height())
+        .filter(|vh| vh.is_finite() && *vh > 0.0)
+        .map_or(900.0_f64, f64::from);
+    4.0 * fold_speed.max(0.32 * (vh.max(900.0) / 300.0).sqrt())
+}
+
 #[inline(never)]
 fn fold_to(s: &mut dyn DisclosureOps, key: &str, opening: bool, default_open: bool) -> bool {
     let event = if opening && key.starts_with("r-") {
-        Event::OpenFold {
-            until: s.clock() + crate::knobs::secs(s.knobs(), &FOLD_SPEED),
+        let secs = open_fold_secs(s);
+        if secs <= 0.0 {
+            Event::Open
+        } else {
+            Event::OpenFold {
+                until: s.clock() + secs,
+            }
         }
     } else if opening {
         Event::Open

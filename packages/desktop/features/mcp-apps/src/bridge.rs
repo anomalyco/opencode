@@ -1,12 +1,12 @@
 //! JSON-RPC 2.0 request and notification dispatch between loopback MCP App wrapper pages and the
 //! OpenCode server (`POST /api/experimental/mcp/:server/app/{resource,call}`).
 
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
-use rustc_hash::FxHashSet;
 use serde_json::{Map, Value, json};
 
 use super::host::McpAppsHost;
@@ -23,7 +23,7 @@ pub(super) fn handle_inbound(
     pkt: InboundPacket,
     dark: bool,
     locale: &'static str,
-    touched_sessions: &mut FxHashSet<(ServerKey, String)>,
+    touched_sessions: &mut HashSet<(ServerKey, String)>,
     tx: &mut Tx,
 ) -> bool {
     let Some(msg) = decode_rpc(&pkt.message) else {
@@ -66,7 +66,7 @@ fn handle_notification(
     token: &str,
     msg: &RpcMessage,
     srv: &McpAppHttpServer,
-    touched_sessions: &mut FxHashSet<(ServerKey, String)>,
+    touched_sessions: &mut HashSet<(ServerKey, String)>,
 ) -> bool {
     match msg.method.as_str() {
         "ui/notifications/initialized" => {

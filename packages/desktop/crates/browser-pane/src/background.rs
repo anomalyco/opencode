@@ -258,8 +258,8 @@ mod imp {
     #[cfg(target_os = "macos")]
     mod mac {
         use std::ffi::{c_char, c_int, c_void};
-        use std::sync::Once;
         use std::sync::atomic::{AtomicU8, Ordering};
+        use std::sync::{Condvar, Mutex, Once};
         use std::time::Duration;
 
         /// The path monitor told of a path; it is expensive; it is constrained.
@@ -268,6 +268,8 @@ mod imp {
         const CONSTRAINED: u8 = 4;
         /// The current path, as the monitor last told it.
         static PATH: AtomicU8 = AtomicU8::new(0);
+        static READY: Mutex<bool> = Mutex::new(false);
+        static READY_CV: Condvar = Condvar::new();
         static WATCH: Once = Once::new();
         /// How long the first ask waits for the monitor's first answer (it comes within a few ms).
         const FIRST_ANSWER: Duration = Duration::from_millis(250);
@@ -322,7 +324,12 @@ mod imp {
             if unsafe { nw_path_is_constrained(path) } {
                 bits |= CONSTRAINED;
             }
-            PATH.store(bits, Ordering::Release);
+            if PATH.swap(bits, Ordering::AcqRel) & SEEN == 0 {
+                let mut ready = READY.lock().unwrap_or_else(|e| e.into_inner());
+                *ready = true;
+                drop(ready);
+                READY_CV.notify_all();
+            }
         }
 
         /// Whether the connection costs per byte (cellular, a personal hotspot) or the user asked
@@ -351,10 +358,8 @@ mod imp {
                     nw_path_monitor_set_update_handler(monitor, block);
                     nw_path_monitor_start(monitor);
                 }
-                let asked = rune::time::Instant::now();
-                while PATH.load(Ordering::Acquire) & SEEN == 0 && asked.elapsed() < FIRST_ANSWER {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                let ready = READY.lock().unwrap_or_else(|e| e.into_inner());
+                READY_CV.wait_timeout_while(ready, FIRST_ANSWER, |seen| !*seen).ok();
             });
             PATH.load(Ordering::Acquire) & (EXPENSIVE | CONSTRAINED) != 0
         }

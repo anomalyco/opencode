@@ -190,7 +190,9 @@ fn feed_plain(
         if sink.socket_state.step(SseSocketEvent::Tick { now: Instant::now() }) == SseSocketEffect::TimedOut {
             return Err(down(WireKind::TimedOut));
         }
-        Ok(accumulator.step_borrowed(line, |frame| sink.push_frame(frame))?.unwrap_or(true))
+        let stream = sink.stream;
+        let filter = matches!(sink.stream_state, StreamState::Open { .. }).then_some(stream.filter.as_ref());
+        Ok(accumulator.step_borrowed(line, filter, |frame| sink.push_frame(frame))?.unwrap_or(true))
     })
 }
 

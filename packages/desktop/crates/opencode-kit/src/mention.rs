@@ -3,11 +3,11 @@
 //! Session mentions are `@session:<id>` in the text itself ([`session_tokens`]).
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
-use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 use crate::prompt::PathAttachment;
@@ -57,14 +57,14 @@ pub struct UserMention {
     pub kind: MentionKind,
 }
 
-static MENTION_STORE: OnceLock<RwLock<FxHashMap<String, Arc<[UserMention]>>>> = OnceLock::new();
+static MENTION_STORE: OnceLock<RwLock<HashMap<String, Arc<[UserMention]>>>> = OnceLock::new();
 static MENTION_COUNT: AtomicUsize = AtomicUsize::new(0);
 static EMPTY_MENTIONS: OnceLock<Arc<[UserMention]>> = OnceLock::new();
-static PATH_STORE: OnceLock<RwLock<FxHashMap<String, Arc<[PathAttachment]>>>> = OnceLock::new();
+static PATH_STORE: OnceLock<RwLock<HashMap<String, Arc<[PathAttachment]>>>> = OnceLock::new();
 static PATH_COUNT: AtomicUsize = AtomicUsize::new(0);
 static EMPTY_PATHS: OnceLock<Arc<[PathAttachment]>> = OnceLock::new();
 
-fn store() -> &'static RwLock<FxHashMap<String, Arc<[UserMention]>>> {
+fn store() -> &'static RwLock<HashMap<String, Arc<[UserMention]>>> {
     MENTION_STORE.get_or_init(Default::default)
 }
 
@@ -262,7 +262,7 @@ pub fn set_user_created(id: &str, created: i64) {
     crate::model::set_user_created_pair(id, None, Some(created));
 }
 
-fn path_store() -> &'static RwLock<FxHashMap<String, Arc<[PathAttachment]>>> {
+fn path_store() -> &'static RwLock<HashMap<String, Arc<[PathAttachment]>>> {
     PATH_STORE.get_or_init(Default::default)
 }
 
@@ -480,22 +480,32 @@ pub fn short_session_label(title: &str) -> Cow<'_, str> {
 /// How many letters follow `ses_` in a full session id: 26 from a server, fewer in fixtures.
 const ID_BODY: std::ops::RangeInclusive<usize> = 20..=32;
 
+/// Prefix of an explicit session mention token (`@session:ses_…`).
+const SESSION_PREFIX: &str = "@session:";
+
 /// Whether `c` may sit right before an id: anything but a word, a path, a URL or a mention.
 fn opens_session_id(c: Option<char>) -> bool {
     c.is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '/' | ':' | '@' | '-' | '.' | '=' | '#' | '\\')))
 }
 
-/// The full session id starting at byte `at` of `s`, when one does and nothing joins it on.
-fn session_id_at(s: &str, at: usize) -> Option<Range<usize>> {
+/// End byte of a full `ses_…` id starting at `at` in `s`, without checking what precedes `at`.
+fn session_id_end(s: &str, at: usize) -> Option<usize> {
     let rest = s.get(at..)?.strip_prefix("ses_")?;
     let body = rest.bytes().take_while(u8::is_ascii_alphanumeric).count();
     let after = rest[body..].chars().next();
-    (ID_BODY.contains(&body) && after.is_none_or(|c| c != '_' && c != '-' && c != '/') && opens_session_id(s[..at].chars().next_back())).then(|| at..at + 4 + body)
+    (ID_BODY.contains(&body) && after.is_none_or(|c| c != '_' && c != '-' && c != '/')).then_some(at + 4 + body)
 }
 
-/// Every session id in Markdown `src` that becomes a chip: `(bytes to replace, id)`. A bare id
-/// replaces itself; an inline code span holding only an id replaces the span, backticks and all.
-/// Ids in fenced code, in a link's words or address, or joined to a path or a word stay.
+/// `(full range, id range)` of a bare `ses_…` or `@session:ses_…` at byte `at` of `s`.
+fn session_mention_at(s: &str, at: usize) -> Option<(Range<usize>, Range<usize>)> {
+    let id_start = if s.get(at..)?.starts_with(SESSION_PREFIX) { at + SESSION_PREFIX.len() } else { at };
+    let end = session_id_end(s, id_start)?;
+    opens_session_id(s[..at].chars().next_back()).then_some((at..end, id_start..end))
+}
+
+/// Every session id in Markdown `src` that becomes a chip: `(bytes to replace, id)`. Bare `ses_…`
+/// and `@session:ses_…` tokens replace themselves; an inline code span holding only one replaces
+/// the span, backticks and all. Ids in fenced code, links, or joined to a path or a word stay.
 pub fn find_session_ids(src: &str) -> Vec<(Range<usize>, &str)> {
     let mut out = Vec::new();
     if !src.contains("ses_") {
@@ -541,9 +551,13 @@ fn inline_session_ids<'a>(src: &'a str, from: usize, to: usize, out: &mut Vec<(R
                 };
                 let inner = &src[i + n..close];
                 let lone = inner.trim();
-                if brackets == 0 && session_id_at(lone, 0).is_some_and(|r| r.end == lone.len()) && opens_session_id(src[..i].chars().next_back()) {
+                if brackets == 0
+                    && let Some((full, id)) = session_mention_at(lone, 0)
+                    && full.end == lone.len()
+                    && opens_session_id(src[..i].chars().next_back())
+                {
                     let lead = i + n + inner.len() - inner.trim_start().len();
-                    out.push((i..close + n, &src[lead..lead + lone.len()]));
+                    out.push((i..close + n, &src[lead + id.start..lead + id.end]));
                 }
                 i = close + n;
             }
@@ -560,10 +574,10 @@ fn inline_session_ids<'a>(src: &'a str, from: usize, to: usize, out: &mut Vec<(R
                 }
             }
             b'<' if src[i..to].starts_with("<http") => i = src[i..to].find('>').map_or(to, |c| i + c + 1),
-            b's' if brackets == 0 => match session_id_at(src, i).filter(|r| r.end <= to) {
-                Some(r) => {
-                    out.push((r.clone(), &src[r.clone()]));
+            b's' | b'@' if brackets == 0 => match session_mention_at(src, i).filter(|(r, _)| r.end <= to) {
+                Some((r, id)) => {
                     i = r.end;
+                    out.push((r, &src[id]));
                 }
                 None => i += 1,
             },
@@ -572,22 +586,31 @@ fn inline_session_ids<'a>(src: &'a str, from: usize, to: usize, out: &mut Vec<(R
     }
 }
 
-/// Every full session id in plain text `src` (a prompt), by [`find_session_ids`]'s rules for a bare id.
-pub fn plain_session_ids(src: &str) -> Vec<(Range<usize>, &str)> {
+fn scan_plain_sessions(src: &str, with_prefix: bool) -> Vec<(Range<usize>, &str)> {
     let mut out = Vec::new();
     let mut from = 0;
     while let Some(i) = src[from..].find("ses_") {
         let at = from + i;
-        match session_id_at(src, at) {
-            Some(r) => {
-                from = r.end;
-                out.push((r.clone(), &src[r]));
+        let start = with_prefix
+            .then(|| at.checked_sub(SESSION_PREFIX.len()).filter(|&s| src.get(s..at) == Some(SESSION_PREFIX)))
+            .flatten()
+            .unwrap_or(at);
+        match session_id_end(src, at).filter(|_| opens_session_id(src[..start].chars().next_back())) {
+            Some(end) => {
+                from = end;
+                out.push((start..end, &src[at..end]));
             }
             None => from = at + 4,
         }
     }
     out
 }
+
+/// Every full session id in plain text `src` (a prompt), by [`find_session_ids`]'s rules for a bare id.
+pub fn plain_session_ids(src: &str) -> Vec<(Range<usize>, &str)> { scan_plain_sessions(src, false) }
+
+/// Every bare `ses_…` or `@session:ses_…` id in plain text `src`, ignoring Markdown fences and spans.
+pub fn plain_session_mentions(src: &str) -> Vec<(Range<usize>, &str)> { scan_plain_sessions(src, true) }
 
 /// The recorded mentions still on an `@` in `body`, minus any over an `@session:` token, and
 /// recorded session mentions once the text has tokens. Those come from a local echo of the

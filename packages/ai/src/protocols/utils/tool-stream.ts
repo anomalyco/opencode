@@ -205,6 +205,13 @@ export const appendExisting = <K extends StreamKey>(
 ): AppendOutcome<K> | AIError => append(tools, key, text) ?? eventError(route, missingToolMessage)
 
 /**
+ * Remove one pending tool call without parsing its input or emitting end/call
+ * events (for example when Anthropic marks `content_block_stop` as `incomplete`).
+ */
+export const discard = <K extends StreamKey>(tools: State<K>, key: K): State<K> =>
+  tools[key] === undefined ? tools : withoutTool(tools, key)
+
+/**
  * Finalize one pending tool call: parse the accumulated raw JSON, remove it
  * from state, and reject malformed local arguments without repairing them.
  * Missing keys are a no-op because some providers emit stop events for

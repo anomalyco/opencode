@@ -21,7 +21,7 @@ static DRAFT_PENCIL: Icon = Icon {
 use rune_theme_opencode::icons as ic;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
-use opencode_ui::style::{INSTANT, activity_ring, tab_busy_glyph};
+use opencode_ui::style::{activity_ring, tab_busy_glyph};
 use opencode_ui::tab::TabExt;
 
 use crate::host::{NarrowHost, NarrowTab, NarrowTabStatus};
@@ -148,7 +148,61 @@ pub fn drawer<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
     drawer_for_height(s, p, if h > 0.0 { h } else { 800.0 / s.zoom().max(0.5) })
 }
 
+#[derive(Clone, Copy)]
+enum DrawerAction {
+    NewSession,
+    Home,
+    Search,
+    Settings,
+    Help,
+}
+
+fn run_drawer_action(host: &mut dyn NarrowHost, action: DrawerAction, tx: &mut Tx) {
+    match action {
+        DrawerAction::NewSession => press_new_session(host, tx),
+        DrawerAction::Home => press_home(host, tx),
+        DrawerAction::Search => press_search(host, tx),
+        DrawerAction::Settings => press_settings(host, tx),
+        DrawerAction::Help => press_help(host, tx),
+    }
+}
+
+trait TabsOps {
+    fn wire_drawer_action(&self, el: El, action: DrawerAction) -> El;
+    fn wire_tab_row(&self, el: El, uid: String) -> El;
+    fn wire_tab_close(&self, el: El, uid: String) -> El;
+    fn wire_tab_menu(&self, el: El, uid: String) -> El;
+}
+
+const _: Option<&dyn TabsOps> = None;
+
+impl<H: NarrowHost + 'static> TabsOps for H {
+    fn wire_drawer_action(&self, el: El, action: DrawerAction) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| run_drawer_action(s, action, tx))
+    }
+
+    fn wire_tab_row(&self, el: El, uid: String) -> El {
+        let middle = uid.clone();
+        // A middle click closes it, as the titlebar's tabs do (`TabNavItem`'s `auxclick`).
+        el.closable_tab(move |s: &mut H, tx: &mut Tx| close_tab(s, &middle, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| pick_tab(s, &uid, tx))
+    }
+
+    fn wire_tab_close(&self, el: El, uid: String) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| close_tab(s, &uid, tx))
+    }
+
+    fn wire_tab_menu(&self, el: El, uid: String) -> El {
+        el.on_secondary_press(move |s: &mut H, press: PointerPress, tx: &mut Tx| open_tab_menu(s, &uid, press, tx))
+    }
+}
+
 pub(crate) fn drawer_for_height<H: NarrowHost + 'static>(s: &H, p: &Pal, win_h: f32) -> El {
+    drawer_for_height_inner(s, p, win_h, s)
+}
+
+#[inline(never)]
+fn drawer_for_height_inner(s: &dyn NarrowHost, p: &Pal, win_h: f32, ops: &dyn TabsOps) -> El {
     let home = s.home_shown();
     let current = s.current_tab_uid();
     let all_tabs = s.narrow_tabs();
@@ -167,44 +221,54 @@ pub(crate) fn drawer_for_height<H: NarrowHost + 'static>(s: &H, p: &Pal, win_h: 
                     .a11y_hidden(),
             );
         }
-        tabs = tabs.child(tab_row(s, p, t, current.as_deref()));
+        tabs = tabs.child(tab_row(s, p, t, current.as_deref(), ops));
     }
-    let new = button("narrow-tabs-new", None, &ic::PLUS, 16.0, t!("command.session.new"), p.text, p.icon)
+    let new = ops.wire_drawer_action(
+        button("narrow-tabs-new", None, &ic::PLUS, 16.0, t!("command.session.new"), p.text, p.icon)
+            .focus_inset(p)
+            .hover(p.layer2),
+        DrawerAction::NewSession,
+    );
+    let mut home_row = ops.wire_drawer_action(
+        button(
+            "narrow-tabs-home",
+            home.then_some(p.pressed),
+            &SESSIONS_STACK,
+            16.0,
+            t!("home.title"),
+            if home { p.text } else { p.faint },
+            if home { p.icon } else { p.icon_faint },
+        )
+        .w_full()
         .focus_inset(p)
-        .hover(p.layer2)
-        .on_press(|s: &mut H, tx: &mut Tx| press_new_session(s, tx));
-    let mut home_row = button(
-        "narrow-tabs-home",
-        home.then_some(p.pressed),
-        &SESSIONS_STACK,
-        16.0,
-        t!("home.title"),
-        if home { p.text } else { p.faint },
-        if home { p.icon } else { p.icon_faint },
-    )
-    .w_full()
-    .focus_inset(p)
-    .hover(if home { rune::Color::TRANSPARENT } else { p.layer2 })
-    .on_press(|s: &mut H, tx: &mut Tx| press_home(s, tx));
+        .hover(if home { rune::Color::TRANSPARENT } else { p.layer2 }),
+        DrawerAction::Home,
+    );
     if home {
         home_row = home_row.fill(p.layer2);
     }
-    let search = button("narrow-tabs-search", None, &ic::MAGNIFYING_GLASS, 16.0, t!("command.session.search"), p.faint, p.icon_faint)
-        .w_full()
-        .focus_inset(p)
-        .hover(p.layer2)
-        .on_press(|s: &mut H, tx: &mut Tx| press_search(s, tx));
-    let settings = button("narrow-tabs-settings", None, &ic::SETTINGS_GEAR, 14.0, t!("sidebar.settings"), p.faint, p.icon_faint)
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .focus_inset(p)
-        .hover(p.layer2)
-        .on_press(|s: &mut H, tx: &mut Tx| press_settings(s, tx));
-    let help = button("narrow-tabs-help", None, &ic::HELP, 14.0, t!("sidebar.help"), p.faint, p.icon_faint)
-        .focus_inset(p)
-        .hover(p.layer2)
-        .on_press(|s: &mut H, tx: &mut Tx| press_help(s, tx));
+    let search = ops.wire_drawer_action(
+        button("narrow-tabs-search", None, &ic::MAGNIFYING_GLASS, 16.0, s.search_label(), p.faint, p.icon_faint)
+            .w_full()
+            .focus_inset(p)
+            .hover(p.layer2),
+        DrawerAction::Search,
+    );
+    let settings = ops.wire_drawer_action(
+        button("narrow-tabs-settings", None, &ic::SETTINGS_GEAR, 14.0, t!("sidebar.settings"), p.faint, p.icon_faint)
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .focus_inset(p)
+            .hover(p.layer2),
+        DrawerAction::Settings,
+    );
+    let help = ops.wire_drawer_action(
+        button("narrow-tabs-help", None, &ic::HELP, 14.0, t!("sidebar.help"), p.faint, p.icon_faint)
+            .focus_inset(p)
+            .hover(p.layer2),
+        DrawerAction::Help,
+    );
     let foot = col()
         .key("narrow-tabs-foot")
         .w_full()
@@ -257,7 +321,6 @@ fn button(key: &str, washed: Option<rune::Color>, glyph: &'static rune::Icon, si
         .gap(8.0)
         .center_y()
         .radius(6.0)
-        .hover_motion(INSTANT, INSTANT)
         .children(washed.map(|c| wash(c, 6.0)))
         .child(row().size(16.0, 16.0).center().child(icon(glyph, size).color(glyph_ink)))
         .child(text(label.to_owned()).font(ROW).color(ink).truncate().shrink().min_w(0.0))
@@ -266,7 +329,8 @@ fn button(key: &str, washed: Option<rune::Color>, glyph: &'static rune::Icon, si
 /// One tab in the drawer (`TitlebarTabStrip` vertical in `mobile-tabs-drawer`): 44 tall, `px-1.5
 /// gap-1.5`, its avatar and title at 530, the 44 pt close button always showing at its end, the
 /// open tab on the pressed wash.
-fn tab_row<H: NarrowHost + 'static>(s: &H, p: &Pal, t: &NarrowTab, current: Option<&str>) -> El {
+#[inline(never)]
+fn tab_row(s: &dyn NarrowHost, p: &Pal, t: &NarrowTab, current: Option<&str>, ops: &dyn TabsOps) -> El {
     let uid = t.uid.clone();
     let active = current == Some(uid.as_str());
     let lead = if t.is_draft { icon(&ic::EDIT, 16.0).color(p.icon) } else { s.tab_avatar(p, &uid) };
@@ -289,22 +353,22 @@ fn tab_row<H: NarrowHost + 'static>(s: &H, p: &Pal, t: &NarrowTab, current: Opti
         badge_end += 20.0;
     }
     let title_mr = 32.0 + (badge_end - 44.0);
-    let (select, close, middle, menu_uid) = (uid.clone(), uid.clone(), uid.clone(), uid.clone());
-    let mut r = row()
-        .key(format!("narrow-tab-{uid}"))
-        .role("button")
-        .label(title.clone())
-        .w_full()
-        .min_h(44.0)
-        .h(44.0)
-        .px(6.0)
-        .gap(6.0)
-        .center_y()
-        .radius(6.0)
-        .focus_inset(p)
-        // A middle click closes it, as the titlebar's tabs do (`TabNavItem`'s `auxclick`).
-        .closable_tab(move |s: &mut H, tx: &mut Tx| close_tab(s, &middle, tx))
-        .on_press(move |s: &mut H, tx: &mut Tx| pick_tab(s, &select, tx))
+    let (row_uid, close_uid) = (uid.clone(), uid.clone());
+    let mut r = ops.wire_tab_row(
+        row()
+            .key(format!("narrow-tab-{uid}"))
+            .role("button")
+            .label(title.clone())
+            .w_full()
+            .min_h(44.0)
+            .h(44.0)
+            .px(6.0)
+            .gap(6.0)
+            .center_y()
+            .radius(6.0)
+            .focus_inset(p),
+        row_uid,
+    )
         .children(active.then(|| wash(p.pressed, 6.0)))
         .child(row().size(16.0, 16.0).center().child(lead))
         .child(
@@ -342,17 +406,19 @@ fn tab_row<H: NarrowHost + 'static>(s: &H, p: &Pal, t: &NarrowTab, current: Opti
         }))
         .children(status.map(|st| status_mark(p, st).pin(None, Some(12.0), Some(44.0), None)))
         .child(
-            row()
-                .key("close")
-                .role("button")
-                .label_static(t!("common.close"))
-                .size(44.0, 44.0)
-                .radius(4.0)
-                .focus_inset(p)
-                .center()
-                .pin(None, Some(0.0), Some(0.0), None)
-                .on_press(move |s: &mut H, tx: &mut Tx| close_tab(s, &close, tx))
-                .child(icon(&ic::XMARK_SMALL, 16.0).color(p.icon_faint)),
+            ops.wire_tab_close(
+                row()
+                    .key("close")
+                    .role("button")
+                    .label_static(t!("common.close"))
+                    .size(44.0, 44.0)
+                    .radius(4.0)
+                    .focus_inset(p)
+                    .center()
+                    .pin(None, Some(0.0), Some(0.0), None),
+                close_uid,
+            )
+            .child(icon(&ic::XMARK_SMALL, 16.0).color(p.icon_faint)),
         );
     match (t.pinned, show_draft) {
         (true, true) => {
@@ -369,7 +435,7 @@ fn tab_row<H: NarrowHost + 'static>(s: &H, p: &Pal, t: &NarrowTab, current: Opti
     if active {
         r = r.fill(p.bg_deep);
     }
-    r.on_secondary_press(move |s: &mut H, press: PointerPress, tx: &mut Tx| open_tab_menu(s, &menu_uid, press, tx))
+    ops.wire_tab_menu(r, uid)
 }
 
 /// `background: linear-gradient(over, over), base`'s overlay: the first child of an element

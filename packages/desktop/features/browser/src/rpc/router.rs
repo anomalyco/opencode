@@ -289,7 +289,7 @@ fn pop_cdp_event_absorbed(app: &mut dyn BrowserRpcHost) -> Option<browser_pane::
     let pre_ver = app.browser_cell().1;
     let ev = app.browser_mut().host.pop_cdp_event();
     let post_ver = app.browser_cell().1;
-    app.absorb_cdp_only_bump(pre_ver, post_ver);
+    app.absorb_non_semantic_bump(pre_ver, post_ver);
     ev
 }
 
@@ -363,7 +363,7 @@ pub(super) fn dispatch_cdp_events(app: &mut dyn BrowserRpcHost, started: Instant
         let pre_ver = app.browser_cell().1;
         app.browser_mut().host.clear_cdp_events();
         let post_ver = app.browser_cell().1;
-        app.absorb_cdp_only_bump(pre_ver, post_ver);
+        app.absorb_non_semantic_bump(pre_ver, post_ver);
         return CdpDispatchOutcome {
             yielded: false,
             unblocked_ui_cdp: has_unblocked_ui_cdp_waiters(app),

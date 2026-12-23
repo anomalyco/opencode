@@ -22,6 +22,47 @@ use rune::time::Instant;
 
 use crate::{App, Source};
 
+/// Minimum discarded session count before offloading drops to the shared `bg-drop` worker so tiny
+/// list refreshes avoid queuing overhead.
+const DROP_OFF_UI_MIN_SESSIONS: usize = 64;
+/// Backing-buffer capacity floor (`512 * 144 B = 72 KiB`) for offloading an empty-after-merge old
+/// `sessions` vector whose rows were all retained into the replacement list.
+const DROP_OFF_UI_MIN_CAPACITY: usize = 512;
+/// Unique even ASCII `WakeKey` (`b"rec_rld0"`, LSB `0`) for per-window trailing-edge recent-page
+/// reload wakes across active and parked servers.
+const RECENT_RELOAD_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7265_635f_726c_6430);
+
+/// Per-window earliest-deadline tracker so polling one server never overwrites or cancels
+/// another server's earlier `Reload::Scheduled` wake under `RECENT_RELOAD_WAKE_KEY`.
+#[derive(Default)]
+struct RecentReloadWake {
+    pending: Vec<(ServerKey, Instant)>,
+    armed: Option<Instant>,
+}
+
+static RECENT_RELOAD_WAKE: opencode_kernel::Slot<RecentReloadWake> =
+    opencode_kernel::Slot::new_untracked_mut();
+
+fn reconcile_recent_reload_wake(
+    state: &mut RecentReloadWake,
+    now: Instant,
+    force_arm: bool,
+    tx: &mut rune::Tx,
+) {
+    match state.pending.iter().map(|(_, at)| *at).min() {
+        Some(at) if force_arm || state.armed != Some(at) => {
+            state.armed = Some(at);
+            tx.wake_after_key(RECENT_RELOAD_WAKE_KEY, at.saturating_duration_since(now));
+        }
+        Some(_) => {}
+        None => {
+            if state.armed.take().is_some() {
+                tx.cancel_wake(RECENT_RELOAD_WAKE_KEY);
+            }
+        }
+    }
+}
+
 impl App {
     /// Replace the page, dropping active roots that vanished from it (archived or deleted while
     /// disconnected) unless open in a tab or active route, which are re-verified via `Lookup`,
@@ -61,9 +102,17 @@ impl App {
                 &list,
             )
             .is_some_and(|keep| {
-                apply_keep_mask(&mut list, &keep, &mut prep.evicted, prep.track_evicted)
+                apply_keep_mask(
+                    &mut list,
+                    &keep,
+                    &mut prep.evicted,
+                    prep.track_evicted,
+                    Some(&mut prep.discarded),
+                )
             });
         shrink_sessions_vec(&mut list, parked_zero_tab);
+        // `prepare_listed` already moved the old backing buffer out via `std::mem::take`, so this
+        // replaces an empty `Vec::new()` without freeing on the UI thread.
         *self.sessions = list;
         finish_listed_page(
             &mut self.recent_page,
@@ -73,6 +122,11 @@ impl App {
             parked_zero_tab.then_some(evicted_root),
             now,
         );
+        if prep.discarded.len() >= DROP_OFF_UI_MIN_SESSIONS
+            || prep.discarded.capacity() >= DROP_OFF_UI_MIN_CAPACITY
+        {
+            opencode_ui::drop_off_ui((prep.discarded, prep.evicted));
+        }
         if let Source::Live { requests: Some(r), .. } = &*self.source {
             for id in prep.verify {
                 r.send(Request::Lookup(id)).ok();
@@ -410,16 +464,60 @@ impl App {
         let clock = *self.clock;
         let win = self.window.id.as_str();
         let reload = &mut self.recent_reload;
-        match ARMED_RELOAD
-            .with(|v| v.borrow_mut().poll(reload, (win, token), foreground, now, clock))
+        let effect = ARMED_RELOAD
+            .with(|v| v.borrow_mut().poll(reload, (win, token), foreground, now, clock));
+        let due = match *reload {
+            Reload::Scheduled(at) if now < at => Some(at),
+            _ => None,
+        };
+        let force_arm = matches!(effect, Effect::Wake(_));
+        if matches!(effect, Effect::Fetch)
+            && let Source::Live { requests: Some(r), .. } = &*self.source
         {
-            Effect::Wake(delay) => tx.wake_after(delay),
-            Effect::Fetch => {
-                if let Source::Live { requests: Some(r), .. } = &*self.source {
-                    r.send(Request::Sessions { epoch: 0 }).ok();
-                }
-            }
-            Effect::None => {}
+            r.send(Request::Sessions { epoch: 0 }).ok();
         }
+        if due.is_none()
+            && self
+                .kernel
+                .slots
+                .try_untracked(&RECENT_RELOAD_WAKE)
+                .is_none_or(|s| s.pending.is_empty() && s.armed.is_none())
+        {
+            return;
+        }
+        let server = self.checkout.active_untracked().clone();
+        let checkout = &self.checkout;
+        let state = self.kernel.slots.get_or_default_mut_untracked(&RECENT_RELOAD_WAKE);
+        state.pending.retain(|(k, at)| {
+            *k != server && *at > now && checkout.keys_untracked_ref().any(|known| known == k)
+        });
+        if let Some(at) = due {
+            state.pending.push((server, at));
+        }
+        reconcile_recent_reload_wake(state, now, force_arm, tx);
+    }
+
+    /// Drops removed, elapsed, or settled active-server entries when an idle stream poll skips
+    /// [`Self::poll_recent_reload`], cancelling `RECENT_RELOAD_WAKE_KEY` once none remain.
+    pub(crate) fn prune_recent_reload_wake(&mut self, tx: &mut rune::Tx) {
+        if self
+            .kernel
+            .slots
+            .try_untracked(&RECENT_RELOAD_WAKE)
+            .is_none_or(|s| s.pending.is_empty() && s.armed.is_none())
+        {
+            return;
+        }
+        let now = Instant::now();
+        let active_idle = !matches!(self.recent_reload, Reload::Scheduled(_));
+        let checkout = &self.checkout;
+        let active = checkout.active_untracked();
+        let state = self.kernel.slots.get_or_default_mut_untracked(&RECENT_RELOAD_WAKE);
+        state.pending.retain(|(k, at)| {
+            !(active_idle && k == active)
+                && *at > now
+                && checkout.keys_untracked_ref().any(|known| known == k)
+        });
+        reconcile_recent_reload_wake(state, now, false, tx);
     }
 }

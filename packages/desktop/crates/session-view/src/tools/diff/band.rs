@@ -24,7 +24,7 @@ use rustc_hash::{FxHashMap, FxHasher};
 use super::super::diff_cache::{DiffLineHighlights, Item, PreparedDiff};
 use super::keys::fmt_line_no;
 use super::{Look, ROW, TAB, TabStops, expand_tabs};
-use crate::style::{INSTANT, readable};
+use crate::style::readable;
 
 /// Maximum logical lines coalesced into one unwrapped inline diff band (matches
 /// `tools/console.rs` and `opencode-code-view/src/prepared.rs`).
@@ -724,8 +724,7 @@ pub(super) fn band_el(
                 .absolute(0.0, run_start as f32 * ROW)
                 .w_full()
                 .h(ROW)
-                .hover(p.diff.hover)
-                .hover_motion(INSTANT, INSTANT);
+                .hover(p.diff.hover);
             if run_start + 1 == len && bottom_r > 0.0 {
                 hov = hov.corners([0.0, 0.0, bottom_r, bottom_r]);
             }

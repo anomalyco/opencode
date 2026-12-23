@@ -1,11 +1,12 @@
 import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
 import { describe, expect } from "bun:test"
 import path from "path"
-import { AI, AIError, StreamEvent } from "@opencode/ai/effect"
+import { AI, AIError, StreamEvent, SystemPart } from "@opencode/ai/effect"
 import type { LLMRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
+import { App } from "@opencode/core/app"
 import { Bus } from "@opencode/core/bus"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeRepl } from "@opencode/core/codemode/repl"
@@ -29,6 +30,7 @@ import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { NotFoundError as SessionNotFoundError } from "@opencode/core/session/error"
+import { SessionContext } from "@opencode/core/session/context"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
@@ -83,6 +85,8 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
       Permission.node,
       PluginHooks.node,
       Session.node,
+      SessionContext.node,
+      LayerNodePlatform.aiClient,
       Skill.node,
       Bus.node,
       SessionStore.node,
@@ -723,11 +727,51 @@ describe("agent()", () => {
 })
 
 describe("llm()", () => {
+  e2e.live("keeps provider routing and usage without running session prompt hooks", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const hooks = yield* PluginHooks.Service.pipe(Effect.provide(h.locations.get(h.location)))
+      yield* hooks.register("session", "generate", (event) =>
+        Effect.sync(() => {
+          event.system.push(SystemPart.make("Session instructions"))
+        }),
+      )
+      yield* hooks.register("session", "model.request", (event) =>
+        Effect.sync(() => {
+          if (event.kind === "generate") event.headers["x-test-provider"] = "routed"
+        }),
+      )
+      const result = yield* h.run(
+        `return [await llm("Save crashes.", { system: "Classify the issue." }), await llm("Say ok")]`,
+        { build: [TestLLM.textWithUsage("bug", "classification", 42), TestLLM.text("ok", "plain")] },
+      )
+      expect(JSON.parse(result)).toEqual(["bug", "ok"])
+      const calls = (yield* h.llm.requests()).filter((req) => req.http?.headers?.["x-test-provider"] === "routed")
+      expect(calls).toHaveLength(2)
+      expect(calls[0]?.system.map((part) => part.text)).toEqual(["Classify the issue."])
+      expect(calls[1]?.system).toEqual([])
+      const ids = calls.map((call) => call.http?.headers?.["x-opencode-session"])
+      expect(ids).not.toContain(h.parent.id)
+      expect(ids[0]).not.toBe(ids[1])
+      for (const call of calls) {
+        expect(call.messages).toHaveLength(1)
+        expect(call.tools).toEqual([])
+        expect(call.affinity).toBeUndefined()
+        expect(call.http?.headers?.["User-Agent"]).toBe(App.useragent(App.make()))
+        expect(call.http?.headers?.["x-opencode-project"]).toBe(h.parent.projectID)
+        expect(call.http?.headers?.["x-opencode-client"]).toBe("opencode")
+        expect(call.http?.headers?.["x-opencode-session-id"]).toBeUndefined()
+        expect(call.http?.headers?.["x-opencode-session"]).toStartWith("ses_")
+      }
+      expect((yield* h.sessions.get(h.parent.id)).tokens.input).toBe(42)
+    }),
+  )
+
   e2e.live("asks again with the schema problems until the answer fits, with no session history", () =>
     Effect.gen(function* () {
       const h = yield* harness()
       const result = yield* h.run(
-        `return await llm("Classify: the app crashes on save", { schema: { type: "object", properties: { kind: { enum: ["bug", "feature"] } }, required: ["kind"], additionalProperties: false } })`,
+        `return await llm("Classify: the app crashes on save", { system: "Classify the issue.", schema: { type: "object", properties: { kind: { enum: ["bug", "feature"] } }, required: ["kind"], additionalProperties: false } })`,
         {
           build: [
             TestLLM.toolCall("call-1", "respond", { kind: "crash" }),
@@ -738,6 +782,7 @@ describe("llm()", () => {
       expect(JSON.parse(result)).toEqual({ kind: "bug" })
       const calls = (yield* h.llm.requests()).filter((request) => toolNames(request).includes("respond"))
       expect(calls).toHaveLength(2)
+      for (const call of calls) expect(call.system.map((part) => part.text)).toEqual(["Classify the issue."])
       expect(calls[0]?.messages).toHaveLength(1)
       expect(text(calls[0]!)).not.toContain("Run the script")
       expect(text(calls[1]!)).toContain("did not match the required schema")

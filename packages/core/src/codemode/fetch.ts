@@ -16,6 +16,7 @@ type Init = {
   readonly headers?: Record<string, string> | Array<[string, string]>
   readonly body?: string | Uint8Array<ArrayBuffer> | ArrayBuffer | URLSearchParams | Blob
   readonly redirect?: "follow" | "manual" | "error"
+  readonly signal?: AbortSignal | null
 }
 
 const fetch = (input: string | URL, given: Init = {}) =>
@@ -36,6 +37,8 @@ const fetch = (input: string | URL, given: Init = {}) =>
           "A fetch body must be a string, a Uint8Array, an ArrayBuffer, URLSearchParams, or a file from Bun.file().",
         ),
       )
+    if (init.signal !== undefined && init.signal !== null && !(init.signal instanceof AbortSignal))
+      return yield* Effect.fail(new TypeError("fetch signal must be an AbortSignal."))
     // Rules match the URL as written. The fragment is never sent, and would keep a rule for the exact URL from
     // matching.
     const url = String(input).split("#")[0]
@@ -65,7 +68,7 @@ const fetch = (input: string | URL, given: Init = {}) =>
         metadata: { ...display([next, init]), redirectedFrom: url },
         ...Permission.invocation(execution),
       })
-    const signal = AbortSignal.any([execution.signal, AbortSignal.timeout(TIMEOUT_MS)])
+    const signal = AbortSignal.any([execution.signal, init.signal ?? AbortSignal.timeout(TIMEOUT_MS)])
     let target = url
     let request = init
     for (let redirects = 0; ; redirects++) {
@@ -133,7 +136,7 @@ const fetchOpencode = (url: string, init: Init) =>
         method,
         headers,
         body: method === "GET" || method === "HEAD" ? undefined : init.body,
-        signal: execution.signal,
+        signal: init.signal ? AbortSignal.any([execution.signal, init.signal]) : execution.signal,
       }),
     )
     return streamingResponse(response, false)

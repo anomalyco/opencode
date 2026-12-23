@@ -244,13 +244,14 @@ fn probe_cached_layout(
 /// `dev` while skipping redundant mutable borrows when already synced. Syncing calls
 /// `record_synced_viewport`, clearing any pending `DrawnSettle::Settling` fallback entry for the tab.
 #[inline]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn on_surface_layout<S>(
     s: &mut S,
     host_key: usize,
     probe: Option<&EngineProbe>,
     read: Option<fn(&S) -> &BrowserHost>,
     access: fn(&mut S) -> &mut BrowserHost,
+    sync_layout: Option<fn(&mut S, &mut dyn FnMut(&mut BrowserHost))>,
     target: (u64, f32, f32, bool),
     rect: [f32; 4],
     tx: &mut Tx,
@@ -259,7 +260,13 @@ pub(super) fn on_surface_layout<S>(
     if let Some(l) = validate_surface_layout(scale, z, rect) {
         let host = read.map(|r| r(s));
         if !surface_layout_synced(host_key, probe, host, tab_id, check_last, l) {
-            access(s).sync_tab_viewport(tab_id, l.origin_zoom, l.width_pt, l.height_pt, l.sc);
+            if let Some(with_host) = sync_layout {
+                with_host(s, &mut |host: &mut BrowserHost| {
+                    host.sync_tab_viewport(tab_id, l.origin_zoom, l.width_pt, l.height_pt, l.sc);
+                });
+            } else {
+                access(s).sync_tab_viewport(tab_id, l.origin_zoom, l.width_pt, l.height_pt, l.sc);
+            }
         }
     }
     tx.live_only();
@@ -458,6 +465,10 @@ impl BrowserHost {
         Some(UnsyncedDrawn { tab_id, x, y, width_pt, height_pt, sc, z, debounce })
     }
 
+    /// Updates only non-semantic viewport bookkeeping (`last_viewport`, `surface_origin`,
+    /// `view_zoom`, `viewport_pt`, `scale`, `sent_resize`), sends `HostMsg::{Resize, Emulate}`,
+    /// and updates TLS `SURFACE_VIEWPORTS`. Must never mutate tab lifecycle, popup, or prompt
+    /// state because desktop callers absorb its `Tracked` bump.
     pub(super) fn sync_tab_viewport(
         &mut self,
         tab_id: u64,

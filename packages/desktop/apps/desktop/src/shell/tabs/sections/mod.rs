@@ -22,10 +22,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub use model::{Doc, Drop, Entry, Laid, Section};
 pub use opencode_runtime::sections::{drag, model, naming, select};
 pub use ops::{
-    clear_selection, close_tabs, closed_membership, delete, header_drag, header_press, hide,
+    clear_selection, close_tabs, closed_membership, delete, header_drag, header_press,
     move_to, on_tab_closed, press, put_back, remove_section, reopen_tab_index,
     reorder_section, restore_closed, run_undo, session_count, tab_drag, toggle, undo_at, ungroup,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use ops::{land, torn_out};
 pub(crate) use ops::{shown_items, viewport_bounds_from_items_y};
 
 use crate::App;
@@ -143,10 +145,11 @@ impl Feature<App> for SidebarSectionsFeature {
         builder.register_escape_layer(EscapeLayer::<App>::new(
             "escape.sidebar_sections_drag",
             crate::overlays::escape_band::CHROME,
-            |s| state(s).drag.is_gesture(),
+            |s| state(s).drag.is_gesture() || ops::torn_out(s),
             |s, _, tx| {
                 let now = tx.clock();
                 let reduced_motion = *s.appearance_state.reduced_motion;
+                ops::cancel_tab_tear(s);
                 s.kernel.slots.untracked(&LIVE).last_auto_scroll_at.set(None);
                 if drag::step(&mut state_mut(s).drag, drag::Event::Cancel { now, reduced_motion }) == drag::Effect::Redraw {
                     tx.animated();
@@ -421,6 +424,14 @@ fn lay_in(s: &App, shown: &[(usize, String)]) -> Laid {
     model::lay_items(items, shown)
 }
 
+/// Group-by-Project `(id, name)` for `tab` in `s`.
+pub(crate) fn project_group(s: &App, tab: &Tab) -> (String, String) {
+    match crate::view::tab_strip::project_of(s, tab) {
+        Some(pr) => (format!("{}{}\0{}", model::GROUP, tab.server.as_str(), pr.id), pr.name.clone()),
+        None => (model::GROUP.to_owned(), opencode_i18n::t!("navigation.section.noProject").to_owned()),
+    }
+}
+
 /// The Sidebar sorted by Manual's Group by Project, from each open tab's project; empty when off.
 pub(crate) fn grouping(s: &App) -> model::Grouping {
     use crate::settings::new_navigation::ManualGroupBy;
@@ -429,10 +440,7 @@ pub(crate) fn grouping(s: &App) -> model::Grouping {
     }
     let mut g = model::Grouping { folded: state(s).folded.clone(), ..model::Grouping::default() };
     for t in s.tabs.iter() {
-        let (id, name) = match crate::view::tab_strip::project_of(s, t) {
-            Some(pr) => (format!("{}{}\0{}", model::GROUP, t.server.as_str(), pr.id), pr.name.clone()),
-            None => (model::GROUP.to_owned(), opencode_i18n::t!("navigation.section.noProject").to_owned()),
-        };
+        let (id, name) = project_group(s, t);
         if !g.groups.iter().any(|(known, _)| *known == id) {
             g.groups.push((id.clone(), name));
         }
@@ -448,6 +456,16 @@ pub(crate) fn grouping(s: &App) -> model::Grouping {
             .then_with(|| a.0.cmp(&b.0))
     });
     g
+}
+
+/// Group by Project's groups in `shown`'s order, in either sort: the groups not shown stay
+/// just above the shown group they were above in `group_order`. Saved.
+pub(crate) fn order_groups(s: &mut App, shown: &[String]) {
+    let order = model::merged_order(&state(s).group_order, shown);
+    if order != state(s).group_order {
+        state_mut(s).group_order = order;
+        save(s);
+    }
 }
 
 /// The tabs as listed, a folded section's hidden (⌘1–9 and ⇧-click run through these).
@@ -631,6 +649,7 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             naming_step(s, naming::Event::Commit, tx);
             changed = true;
         }
+        ops::cancel_tab_tear(s);
         if has_drag {
             state_mut(s).drag = drag::DragState::Idle;
             changed = true;

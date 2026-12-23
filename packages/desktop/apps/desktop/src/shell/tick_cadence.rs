@@ -12,8 +12,9 @@
 mod adapter;
 
 pub(crate) use adapter::{
-    NOW_MINUTE, NOW_SECOND, capture_bg_ui_stamp, ensure_wrapped_inbox_wake, run_preamble,
-    should_skip_system,
+    FastExitState, NOW_MINUTE, NOW_SECOND, capture_bg_ui_stamp, ensure_wrapped_inbox_wake,
+    run_preamble, should_skip_system, sync_preamble, try_certify_fast_exit, try_fast_exit,
+    wakers_current,
 };
 pub(crate) use opencode_feature_tick_cadence::background::{
     BgServerCadence, BgServerEvent, ParkedReadiness, step_bg_server_cadence,
@@ -30,5 +31,5 @@ pub(crate) use opencode_feature_tick_cadence::perf::{
     PerfPollClock, PerfPollEffect, PerfPollEvent, step_perf_poll_clock,
 };
 pub(crate) use opencode_feature_tick_cadence::skip_flags::{
-    QUIET_DYNAMIC_CLEAR_MASK, system_skip_flags,
+    QUIET_DYNAMIC_CLEAR_MASK, is_fast_exit_covered_system, system_skip_flags,
 };

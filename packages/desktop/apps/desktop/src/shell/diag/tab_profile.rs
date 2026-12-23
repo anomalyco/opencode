@@ -41,6 +41,8 @@ pub(crate) fn run() {
     rune::text::register_lazy_pua_fonts(crate::lazy_pua_fonts());
     let text = rune::text::TextSystem::for_window(spec.fonts, spec.families);
     let mut rt = Runtime::with_text((spec.init)(), spec.view, (1280.0, 820.0), Env::new(true, 2.0), text);
+    #[cfg(not(target_arch = "wasm32"))]
+    rt.set_virtual_row_cold_budget(crate::NATIVE_VIRTUAL_ROW_COLD_BUDGET.0, crate::NATIVE_VIRTUAL_ROW_COLD_BUDGET.1);
     assert_eq!(rt.state.tabs.len(), 3, "expected the generated three-tab workload");
     assert!(rt.state.tabs.iter().all(|tab| rt.state.transcripts.get(&tab.id).is_some_and(|t| !t.messages.is_empty())), "expected a transcript in every tab");
     rt.poll = spec.poll;

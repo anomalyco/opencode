@@ -5,8 +5,13 @@
 
 pub(crate) mod cache;
 mod slot;
+mod stamp;
 
 use std::borrow::Cow;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+use rustc_hash::FxHasher;
 
 use rune_kit::shell::{
     TabDragPhase, TabDragState, TabGroupDragPhase, TabItemStatus, TabOrientation, TabSlot,
@@ -54,79 +59,11 @@ pub(crate) struct Sections {
     pub labels: Vec<Option<String>>,
 }
 
-/// Narrow stamp of untracked `SessionInfo` display metadata for open tabs (and optionally pinned
-/// sessions) on the active server, paired with `sessions_lineage_version(s)`. Keeps `titlebar`
-/// and tab-based `sidebar` regions warm across unrelated background session metadata ticks.
+/// Cached narrow stamp of untracked `SessionInfo` display metadata for open tabs (and optionally
+/// pinned sessions) on the active server, paired with `sessions_lineage_version(s)`. Keeps
+/// `titlebar` and tab-based `sidebar` regions warm across unrelated background session updates.
 pub(super) fn open_tabs_sessions_stamp(s: &App, include_pins: bool) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::hash::DefaultHasher::new();
-    crate::session_cost::sessions_lineage_version(s).hash(&mut h);
-    let here = s.checkout.active_untracked();
-    here.as_str().hash(&mut h);
-    let hash_session = |sid: &str, h: &mut std::hash::DefaultHasher| {
-        if let Some(i) = s.session_untracked(sid) {
-            (
-                true,
-                &*i.title,
-                i.parent.as_deref(),
-                i.directory.as_str(),
-                i.project.as_str(),
-                i.unread(),
-                i.outcome_str(),
-            )
-                .hash(h);
-        } else {
-            false.hash(h);
-        }
-    };
-    for t in rune::Tracked::untracked(&s.tabs) {
-        if !t.is_draft() && t.server == *here {
-            t.id.hash(&mut h);
-            hash_session(&t.id, &mut h);
-        }
-    }
-    if include_pins {
-        let pins = s.kernel.slots.untracked(&crate::tabs::pins::PINS);
-        for item in &pins.doc.items {
-            match item {
-                crate::tabs::pins::PinItem::Session(r) if r.server == *here => {
-                    r.session_id.hash(&mut h);
-                    hash_session(&r.session_id, &mut h);
-                }
-                crate::tabs::pins::PinItem::Group(g) => {
-                    for r in &g.sessions {
-                        if r.server == *here {
-                            r.session_id.hash(&mut h);
-                            hash_session(&r.session_id, &mut h);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    // Requesting child sessions' `project` feeds `auto_accepts(session)` inside `family_requests`,
-    // which controls parent-tab attention marks. Zero-cost when no requests are active.
-    let requests = rune::Tracked::untracked(&s.requests);
-    let pending = rune::Tracked::untracked(&s.pending);
-    if !requests.is_empty() {
-        let mut req_sum = 0u64;
-        for (sid, _) in requests {
-            let mut rh = std::hash::DefaultHasher::new();
-            let proj = s.session_untracked(sid).map(|i| i.project.as_str());
-            (sid.as_str(), proj).hash(&mut rh);
-            req_sum = req_sum.wrapping_add(rh.finish());
-        }
-        req_sum.hash(&mut h);
-    }
-    if !pending.is_empty() {
-        for p in pending {
-            let sid = p.session();
-            let proj = s.session_untracked(sid).map(|i| i.project.as_str());
-            (sid, proj).hash(&mut h);
-        }
-    }
-    h.finish()
+    stamp::open_tabs_sessions_stamp(s, include_pins)
 }
 
 /// Strip-wide state hoisted once out of `TabStrip::lazy_tabs` so per-tab builds avoid redundant
@@ -148,6 +85,7 @@ pub(super) struct StripCtx<'a> {
     pub dragging_idx: Option<usize>,
     pub drag_active: bool,
     pub drag_pressed: bool,
+    pub renaming_any: bool,
     pub switching: bool,
     pub spring: Option<Spring>,
     pub routed_session: Option<(&'a opencode_kit::servers::ServerKey, &'a str)>,
@@ -185,17 +123,20 @@ pub(crate) fn tab_strip_filtered(
     strip(s, p, key, orientation, viewport, trailing, indices, false, sections, true)
 }
 
-/// Precomputed per-tab display face, status, menu target, and routing flags shared between
-/// `strip_memo_ver` and `slot::item` so a memo miss never double-computes `face` or `status`.
+/// Per-tab display face, status, and routing flags resolved from `CachedStripData` or computed
+/// lazily when strip memoization is bypassed (dragging, renaming, or grouped breaks).
 pub(super) struct TabMeta<'a> {
     pub face: TabFace<'a>,
-    pub target: Target,
     pub mark: Option<TabItemStatus>,
     pub muted: bool,
     pub has_draft: bool,
     pub marked: bool,
-    pub menu_open: bool,
     pub routed: bool,
+}
+
+#[inline]
+pub(super) fn menu_matches_tab(menu_on: Option<&Target>, t: &crate::tabs::Tab) -> bool {
+    menu_on.is_some_and(|on| on.spot == Spot::Tab && on.id == t.id && on.server == t.server)
 }
 
 fn compute_tab_meta<'a>(
@@ -208,10 +149,9 @@ fn compute_tab_meta<'a>(
 ) -> TabMeta<'a> {
     let draft = t.is_draft();
     let face = tab_face(s, t);
-    let tgt = target(s, t);
     let multi = ctx.sel_on
         && with_prefixed_key("tab:", uid, |sel_key| super::sidebar::selection::is_selected(s, sel_key));
-    let menu_open = ctx.menu_on == Some(&tgt);
+    let menu_open = menu_matches_tab(ctx.menu_on, t);
     let marked = menu_open || multi;
     let mark = match marks_snap {
         Some(snap) => status_with(s, t, snap),
@@ -223,7 +163,7 @@ fn compute_tab_meta<'a>(
     let has_draft = !draft && super::sidebar::pins::session_has_draft(s, &t.server, &t.id, is_active);
     let routed =
         !draft && ctx.routed_session.is_some_and(|(server, root)| *server == t.server && root == t.id);
-    TabMeta { face, target: tgt, mark, muted, has_draft, marked, menu_open, routed }
+    TabMeta { face, mark, muted, has_draft, marked, routed }
 }
 
 /// Checks whether a cross-window drag is hovering over `tab_drag` without cloning an idle
@@ -237,82 +177,60 @@ fn tab_drag_incoming_active(s: &App, tab_drag: &TabDragState) -> bool {
     }
     const CAP: usize = 4;
     thread_local! {
-        static CACHE: std::cell::RefCell<std::collections::VecDeque<(u64, u64, bool)>> =
-            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+        static CACHE: std::cell::Cell<([(u64, u64, bool); CAP], u8)> =
+            const { std::cell::Cell::new(([(0, 0, false); CAP], 0)) };
     }
     let id = rune::Tracked::id(&s.gestures.tab_drag);
     let ver = rune::Tracked::version(&s.gestures.tab_drag);
-    CACHE.with_borrow_mut(|entries| {
-        if let Some((_, _, active)) = entries.iter().find(|(cid, v, _)| *cid == id && *v == ver) {
-            return *active;
-        }
-        let mut clean = tab_drag.clone();
-        clean.set_incoming(None);
-        let active = *tab_drag != clean;
-        if let Some(pos) = entries.iter().position(|(cid, _, _)| *cid == id) {
-            entries[pos] = (id, ver, active);
-        } else {
-            if entries.len() >= CAP { entries.pop_front(); }
-            entries.push_back((id, ver, active));
-        }
-        active
-    })
+    let (mut entries, mut len) = CACHE.get();
+    let count = usize::from(len);
+    if let Some((_, _, active)) = entries[..count].iter().find(|(cid, v, _)| *cid == id && *v == ver) {
+        return *active;
+    }
+    let mut clean = tab_drag.clone();
+    clean.set_incoming(None);
+    let active = *tab_drag != clean;
+    if let Some(pos) = entries[..count].iter().position(|(cid, _, _)| *cid == id) {
+        entries[pos] = (id, ver, active);
+    } else if count >= CAP {
+        entries.copy_within(1..CAP, 0);
+        entries[CAP - 1] = (id, ver, active);
+    } else {
+        entries[count] = (id, ver, active);
+        len += 1;
+    }
+    CACHE.set((entries, len));
+    active
 }
 
 #[allow(clippy::too_many_arguments)]
-fn strip_memo_ver(
-    key: &str,
-    vertical: bool,
-    track_layout: bool,
-    viewport: Option<f32>,
-    has_trailing: bool,
-    keymap_ver: Option<u64>,
-    sidebar_w_bits: Option<u32>,
+fn resolve_overlay(
+    tabs_ref: &[crate::tabs::Tab],
     indices: &[usize],
-    tabs: &[&crate::tabs::Tab],
-    metas: &[TabMeta<'_>],
-    shortcuts: Option<&[Option<usize>]>,
-    bare: &[bool],
-    labels: &[Option<String>],
-    hide_avatars: bool,
-    sel_active: bool,
-    previewed: Option<&str>,
-    ctx: StripCtx<'_>,
-) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::hash::DefaultHasher::new();
-    (
-        (key, vertical, track_layout, viewport.map(f32::to_bits), has_trailing, keymap_ver, tabs.len()),
-        (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.locale_id),
-        (ctx.active_index, ctx.switching, ctx.spring.map(|sp| (sp.duration.to_bits(), sp.bounce.to_bits()))),
-        (ctx.show_hints, ctx.sel_on, ctx.sel_mod, sel_active, hide_avatars),
-        (ctx.can_tear, ctx.touch_controls, ctx.hover_none, ctx.width_lock_bits, previewed, sidebar_w_bits),
-        ctx.heard,
-    )
-        .hash(&mut h);
-    for (idx, ((&tab_i, t), m)) in indices.iter().zip(tabs.iter()).zip(metas.iter()).enumerate() {
-        let hide_av = hide_avatars || bare.get(idx).copied().unwrap_or(false);
-        let lbl = vertical.then(|| labels.get(idx).and_then(Option::as_deref).filter(|l| !l.is_empty())).flatten();
-        let project_key = m.face.project.map(|pr| {
-            (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())
-        });
-        let shortcut = shortcuts.and_then(|v| v[idx]);
-        (
-            tab_i,
-            t.uid_str(),
-            t.is_draft(),
-            t.server.as_str(),
-            shortcut,
-            hide_av,
-            lbl,
-            m.face.title.as_ref(),
-            m.face.dir,
-            project_key,
-            (m.mark, m.muted, m.has_draft, m.marked, m.menu_open, m.routed),
-        )
-            .hash(&mut h);
-    }
-    h.finish()
+    all_in_bounds: bool,
+    here: &opencode_kit::servers::ServerKey,
+    active_index: Option<usize>,
+    open_session_id: Option<&str>,
+    routed_session: Option<(&opencode_kit::servers::ServerKey, &str)>,
+    menu_owner_idx: Option<usize>,
+) -> cache::StripOverlay {
+    let at_fast = |pos: Option<usize>| {
+        pos.filter(|_| all_in_bounds).and_then(|p| indices.get(p)).and_then(|&i| tabs_ref.get(i))
+    };
+    let open_idx = open_session_id.and_then(|oid| {
+        let matches = |t: &crate::tabs::Tab| t.id == oid && (t.is_draft() || t.server == *here);
+        active_index
+            .filter(|_| at_fast(active_index).is_some_and(matches))
+            .or_else(|| indices.iter().filter_map(|&i| tabs_ref.get(i)).position(matches))
+    });
+    let routed_idx = routed_session.and_then(|(rsrv, rroot)| {
+        let matches = |t: &crate::tabs::Tab| !t.is_draft() && t.server == *rsrv && t.id == rroot;
+        active_index
+            .filter(|_| at_fast(active_index).is_some_and(matches))
+            .or_else(|| open_idx.filter(|_| at_fast(open_idx).is_some_and(matches)))
+            .or_else(|| indices.iter().filter_map(|&i| tabs_ref.get(i)).position(matches))
+    });
+    cache::StripOverlay { active_index, open_idx, routed_idx, menu_owner_idx }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -335,7 +253,9 @@ fn strip(
     let tabs_ref: &[crate::tabs::Tab] = &*s.tabs;
     let tabs_cell = rune::Tracked::id(&s.tabs);
     let tabs_ver = rune::Tracked::version(&s.tabs);
-    let tabs_len = if indices.iter().all(|&i| i < tabs_ref.len()) {
+    let here = s.checkout.active_untracked();
+    let all_in_bounds = indices.iter().all(|&i| i < tabs_ref.len());
+    let tabs_len = if all_in_bounds {
         indices.len()
     } else {
         indices.iter().filter(|&&i| i < tabs_ref.len()).count()
@@ -365,9 +285,11 @@ fn strip(
     let sel_on = vertical && super::sidebar::selection::enabled(s);
     let sel_mod = vertical && super::sidebar::selection::mod_held(s);
     let sel_active = vertical && super::sidebar::selection::is_active(s);
-    let routed_session = match &*s.route {
-        Route::Session { id: r, server } => Some((server, s.root_of(r))),
-        _ => None,
+    let (routed_session, open_session_id) = match &*s.route {
+        Route::Session { id: r, server } => {
+            (Some((server, s.root_of(r))), (server == here).then_some(r.as_str()))
+        }
+        _ => (None, None),
     };
     let tab_drag = &*s.gestures.tab_drag;
     let incoming_active = tab_drag_incoming_active(s, tab_drag);
@@ -410,30 +332,35 @@ fn strip(
     let menu_owner_idx = menus.on.as_ref().filter(|m| m.spot == Spot::Tab).and_then(|on| {
         indices.iter().filter_map(|&i| tabs_ref.get(i)).position(|t| t.id == on.id && t.server == on.server)
     });
-    let gate = can_memo_strip.then(|| {
-        cache::gate_key(
-            s, tabs_ver, menu_owner_idx, settings_open, vertical, track_layout,
-            viewport_bits, has_trailing, keymap_ver, width_lock_bits, sidebar_w_bits, pal_key,
-            icons_ver, scale_bits, locale_id, active_index, switching, spring, show_hints, sel_on,
-            sel_mod, sel_active, hide_avatars, can_tear, touch_controls, hover_none,
+    let heard = s.browser_heard_stamp();
+    let data_gate = can_memo_strip.then(|| {
+        cache::data_gate_key(s, tabs_ver, settings_open, vertical, sel_on, hide_avatars, locale_id)
+    });
+    let view_gate = can_memo_strip.then(|| {
+        cache::view_gate_key(
+            s, active_index, menu_owner_idx, track_layout, viewport_bits, has_trailing, keymap_ver,
+            width_lock_bits, sidebar_w_bits, pal_key, icons_ver, scale_bits, switching, spring,
+            show_hints, sel_on, sel_mod, sel_active, can_tear, touch_controls, hover_none, heard,
         )
     });
     let cached = cache::lookup(
-        tabs_cell, key, tabs_ver, indices, gate, &sections.bare, &sections.labels, previewed, shortcuts.as_deref(),
+        tabs_cell, key, tabs_ver, here, indices, data_gate, view_gate,
+        &sections.bare, &sections.labels, previewed, shortcuts.as_deref(),
     );
-    let mut tabs_opt: Option<Vec<&crate::tabs::Tab>> = None;
-    let (nav_ids, nav_ids_ver, order_ver, cached_strip_ver, ids_from_cache) = match cached {
-        Some(hit) => (hit.nav_ids, hit.nav_ids_ver, hit.order_ver, hit.strip_ver, true),
+    let (order, nav_ids, nav_ids_ver, order_ver, cached_data, cached_strip_ver, ids_from_cache) = match cached {
+        Some(hit) => (hit.order, hit.nav_ids, hit.nav_ids_ver, hit.order_ver, hit.data, hit.strip_ver, true),
         None => {
-            use std::hash::{Hash, Hasher};
-            let tabs: Vec<&crate::tabs::Tab> = indices.iter().filter_map(|&i| tabs_ref.get(i)).collect();
-            let ids: std::rc::Rc<[String]> = tabs.iter().map(|t| t.uid()).collect();
-            let mut h_ids = std::hash::DefaultHasher::new();
+            let ids: Rc<[String]> = if all_in_bounds {
+                indices.iter().map(|&i| tabs_ref[i].uid()).collect()
+            } else {
+                indices.iter().filter_map(|&i| tabs_ref.get(i)).map(crate::tabs::Tab::uid).collect()
+            };
+            let mut h_ids = FxHasher::default();
             ids.hash(&mut h_ids);
-            let mut h_ord = std::hash::DefaultHasher::new();
+            let mut h_ord = FxHasher::default();
             indices.hash(&mut h_ord);
-            tabs_opt = Some(tabs);
-            (ids, h_ids.finish(), h_ord.finish(), None, false)
+            let order: Rc<[usize]> = Rc::from(indices);
+            (order, ids, h_ids.finish(), h_ord.finish(), None, None, false)
         }
     };
     let break_plan = sections.breaks.take_meta().map(|meta| slot::BreakPlan::new(tabs_len, vertical, meta));
@@ -444,86 +371,102 @@ fn strip(
         // Treat `drag_active` as true only once dragging actually moves (`Dragging`/`Dropping` or
         // incoming cross-window drag), while passing `drag_pressed` separately so `slot_ver`
         // invalidates when Rune's `tab_strip` switches motion springs between `REFLOW` and `SNAP`.
-        drag_active: drag_moving, drag_pressed, switching, spring, routed_session, show_hints,
-        sel_on, sel_mod, sel_active, can_tear, touch_controls, hover_none, heard: s.browser_heard_stamp(),
+        drag_active: drag_moving, drag_pressed, renaming_any, switching, spring, routed_session, show_hints,
+        sel_on, sel_mod, sel_active, can_tear, touch_controls, hover_none, heard,
     };
-    let (metas, strip_ver) = if let Some(ver) = cached_strip_ver {
+    let (data, strip_ver) = if let Some(ver) = cached_strip_ver {
         cache::subscribe_hit(s, tabs_len);
         (None, Some(ver))
+    } else if let Some(dg) = data_gate {
+        let data_from_cache = cached_data.is_some();
+        let data = match cached_data {
+            Some(d) => {
+                cache::subscribe_hit(s, tabs_len);
+                d
+            }
+            None => Rc::new(cache::build_cached_strip_data(
+                s, here, tabs_ref, indices, tabs_len, vertical, hide_avatars, sel_on,
+                &sections.bare, &sections.labels, dg,
+            )),
+        };
+        let overlay = resolve_overlay(
+            tabs_ref, indices, all_in_bounds, here, active_index,
+            open_session_id, routed_session, menu_owner_idx,
+        );
+        let ver = cache::compute_strip_ver(
+            key, vertical, track_layout, viewport_bits, has_trailing, keymap_ver, sidebar_w_bits,
+            tabs_len, data.base_hash, overlay, &data.tabs, shortcuts.as_deref(),
+            hide_avatars, sel_active, previewed, ctx,
+        );
+        cache::store(
+            tabs_cell, key, tabs_ver, here, &order, &nav_ids, nav_ids_ver, order_ver,
+            ids_from_cache, data_from_cache, (!data_from_cache).then_some(&data),
+            view_gate, Some(ver), previewed, shortcuts.as_deref(),
+        );
+        (Some(data), Some(ver))
     } else {
-        // Only precompute `TabMeta` across all tabs when strip memoization runs (where
-        // `strip_memo_ver` already visits every tab); when dragging, renaming, or grouped, keep
-        // offscreen metadata lazy per visible tab inside `lazy_tabs`.
-        let metas = can_memo_strip.then(|| {
-            let tabs = tabs_opt.get_or_insert_with(|| indices.iter().filter_map(|&i| tabs_ref.get(i)).collect());
-            let marks_snap = s.marks_snapshot();
-            tabs.iter().enumerate().map(|(i, &t)| compute_tab_meta(s, t, t.uid_str(), ctx.active_index == Some(i), ctx, Some(&marks_snap))).collect::<Vec<_>>()
-        });
-        let ver = metas.as_deref().map(|all| {
-            let tabs = tabs_opt.as_deref().expect("tabs populated with metas");
-            strip_memo_ver(
-                key, vertical, track_layout, viewport, has_trailing, keymap_ver, sidebar_w_bits,
-                indices, tabs, all, shortcuts.as_deref(), &sections.bare, &sections.labels,
-                hide_avatars, sel_active, previewed, ctx,
-            )
-        });
-        if !ids_from_cache || ver.is_some() {
+        if !ids_from_cache {
             cache::store(
-                tabs_cell, key, tabs_ver, indices, &nav_ids, nav_ids_ver, order_ver,
-                ids_from_cache, gate, ver, &sections.bare, &sections.labels, previewed, shortcuts.as_deref(),
+                tabs_cell, key, tabs_ver, here, &order, &nav_ids, nav_ids_ver, order_ver,
+                false, false, None, None, None, previewed, shortcuts.as_deref(),
             );
         }
-        (metas, ver)
+        (None, None)
     };
     let build = move || {
-        let tabs = tabs_opt.unwrap_or_else(|| indices.iter().filter_map(|&i| tabs_ref.get(i)).collect());
-        let slots = tabs
-            .iter()
-            .enumerate()
-            .map(|(idx, t)| {
-                let uid = t.uid_str();
-                let keep = banded && match metas.as_deref() {
-                    Some(all) => all[idx].menu_open || previewed == Some(uid),
-                    None => {
-                        let on = menus.on.as_ref().is_some_and(|m| m.spot == Spot::Tab && m.id == t.id && m.server == t.server);
-                        on || (renaming_any && menus.renames(&target(s, t))) || previewed == Some(uid)
-                    }
+        let tabs_vec: Option<Vec<&crate::tabs::Tab>> = (!all_in_bounds)
+            .then(|| indices.iter().filter_map(|&i| tabs_ref.get(i)).collect());
+        let slots = (0..tabs_len)
+            .map(|idx| {
+                let t = match tabs_vec.as_deref() {
+                    Some(v) => v[idx],
+                    None => &tabs_ref[order[idx]],
                 };
+                let uid = t.uid_str();
+                let keep = banded
+                    && (menu_matches_tab(menus.on.as_ref(), t)
+                        || (renaming_any && menus.renames(&target(s, t)))
+                        || previewed == Some(uid));
                 TabSlot::new(uid).keep(keep)
             })
             .collect();
-        let order: std::rc::Rc<[usize]> = indices.into();
-        let order_for_tabs = std::rc::Rc::clone(&order);
-        let break_plan = break_plan.map(std::rc::Rc::new);
-        let break_plan_for_tabs = break_plan.as_ref().map(std::rc::Rc::clone);
+        let order_for_tabs = Rc::clone(&order);
+        let break_plan = break_plan.map(Rc::new);
+        let break_plan_for_tabs = break_plan.as_ref().map(Rc::clone);
         let bare = sections.bare;
         let labels = sections.labels;
-        let nav_ids_for_tabs = std::rc::Rc::clone(&nav_ids);
-        let lazy_marks = metas.is_none().then(|| s.marks_snapshot());
+        let nav_ids_for_tabs = Rc::clone(&nav_ids);
+        let sessions_ref: &[SessionInfo] = rune::Tracked::untracked(&s.sessions);
+        let projects_ref: &[model::Project] = rune::Tracked::untracked(&s.projects);
+        let lazy_marks = data.is_none().then(|| s.marks_snapshot());
         let mut strip = TabStrip::new(key, orientation)
             .words(tab_words())
             .lazy_tabs(slots, move |index| {
+                let t = match tabs_vec.as_deref() {
+                    Some(v) => v[index],
+                    None => &tabs_ref[order_for_tabs[index]],
+                };
                 let label = vertical
                     .then(|| labels.get(index).and_then(Option::as_deref).filter(|l| !l.is_empty()).map(str::to_owned))
                     .flatten();
-                let computed;
-                let meta = match metas.as_deref() {
-                    Some(all) => &all[index],
-                    None => {
-                        computed = compute_tab_meta(s, tabs[index], &nav_ids_for_tabs[index], ctx.active_index == Some(index), ctx, lazy_marks.as_ref());
-                        &computed
-                    }
+                let uid = t.uid_str();
+                let meta = match data.as_deref() {
+                    Some(cached) => cache::resolve_tab_meta(
+                        s, sessions_ref, projects_ref, here, open_session_id,
+                        t, &cached.tabs[index], ctx.active_index == Some(index), ctx,
+                    ),
+                    None => compute_tab_meta(s, t, uid, ctx.active_index == Some(index), ctx, lazy_marks.as_ref()),
                 };
                 slot::item(
                     s,
                     p,
                     key,
-                    tabs[index],
-                    meta,
-                    nav_ids_for_tabs[index].clone(),
+                    t,
+                    &meta,
+                    uid,
                     index,
                     order_for_tabs[index],
-                    std::rc::Rc::clone(&nav_ids_for_tabs),
+                    Rc::clone(&nav_ids_for_tabs),
                     hide_avatars || bare.get(index).copied().unwrap_or(false),
                     label,
                     shortcuts.as_deref().and_then(|v| v[index]),
@@ -552,7 +495,7 @@ fn strip(
                 if vertical && super::sidebar::selection::handle_press(s, &format!("tab:{id}"), tx) {
                     return;
                 }
-                s.select_tab(id, tx);
+                s.select_tab_from_tablist(id, tx);
             })
             .on_close(|s: &mut App, id, tx| s.close_tab_animated(id, tx))
             .on_double_click(|s: &mut App, id, tx| {
@@ -627,9 +570,8 @@ pub(crate) fn target(_: &App, t: &crate::tabs::Tab) -> Target {
     Target::on(&t.server, &t.id, Spot::Tab)
 }
 
-/// Zero-allocation counterpart to [`crate::tabs::tab_title`] returning `Cow::Borrowed` when no
-/// whitespace collapsing is needed.
-fn tab_title_cow<'a>(title: &'a str) -> Cow<'a, str> {
+/// Normalizes a tab title and reports whether it fell back to the localized default label.
+pub(super) fn classify_tab_title(title: &str) -> (Cow<'_, str>, bool) {
     let trimmed = title.trim();
     let is_iso_stamp = |s: &str| {
         let b = s.as_bytes();
@@ -647,10 +589,16 @@ fn tab_title_cow<'a>(title: &'a str) -> Cow<'a, str> {
         .iter()
         .any(|p| trimmed.strip_prefix(p).is_some_and(is_iso_stamp));
     if trimmed.is_empty() || fallback {
-        Cow::Borrowed(opencode_i18n::t!("session.tab.session"))
+        (Cow::Borrowed(opencode_i18n::t!("session.tab.session")), true)
     } else {
-        opencode_ui::style::single_line_title(trimmed, opencode_i18n::t!("session.tab.session"))
+        (opencode_ui::style::single_line_title(trimmed, opencode_i18n::t!("session.tab.session")), false)
     }
+}
+
+/// Zero-allocation counterpart to [`crate::tabs::tab_title`] returning `Cow::Borrowed` when no
+/// whitespace collapsing is needed.
+pub(super) fn tab_title_cow(title: &str) -> Cow<'_, str> {
+    classify_tab_title(title).0
 }
 
 /// Borrowed tab display face used internally by `strip` and `slot::item` to avoid per-tab
@@ -662,7 +610,7 @@ pub(super) struct TabFace<'a> {
     pub project: Option<&'a model::Project>,
 }
 
-fn active_project<'a>(
+pub(super) fn active_project<'a>(
     s: &'a App,
     info: Option<&model::SessionInfo>,
     dir: &str,
@@ -671,10 +619,10 @@ fn active_project<'a>(
 }
 
 /// A draft has no session yet, so its project is its folder's. `projects` lists the active
-/// server's only, so a draft on another server has none.
-fn draft_project<'a>(s: &'a App, t: &crate::tabs::Tab) -> Option<&'a model::Project> {
+/// server's only, so a draft on another server has the one it had when last checked out there.
+pub(super) fn draft_project<'a>(s: &'a App, t: &crate::tabs::Tab) -> Option<&'a model::Project> {
     if t.server != *s.checkout.active_untracked() {
-        return None;
+        return s.checkout.project(&t.server, &t.id);
     }
     s.project_at(&t.directory)
 }
@@ -754,6 +702,46 @@ fn map_tab_status(mark: TabStatus) -> TabItemStatus {
         TabStatus::Unread => TabItemStatus::Unread,
         TabStatus::Failed => TabItemStatus::Failed,
     }
+}
+
+fn status_pair_for_session(
+    s: &App,
+    here: &opencode_kit::servers::ServerKey,
+    t: &crate::tabs::Tab,
+    snap: &crate::session::meta::status::MarksSnapshot<'_>,
+) -> (Option<TabItemStatus>, Option<TabItemStatus>) {
+    if t.server != *here {
+        let m = s.checkout.snap(&t.server, &t.id).map(map_tab_status);
+        return (m, m);
+    }
+    let marks = snap.marks_for_root(&t.id);
+    (
+        s.status_from_marks_as(&t.id, marks, false).map(map_tab_status),
+        s.status_from_marks_as(&t.id, marks, true).map(map_tab_status),
+    )
+}
+
+/// Computes `(mark_when_closed, mark_when_open)` once so cached tab rows switch status across
+/// route changes without rebuilding `MarksSnapshot`.
+pub(super) fn status_pair_with(
+    s: &App,
+    here: &opencode_kit::servers::ServerKey,
+    t: &crate::tabs::Tab,
+    snap: &crate::session::meta::status::MarksSnapshot<'_>,
+) -> (Option<TabItemStatus>, Option<TabItemStatus>) {
+    if t.is_draft() {
+        return match s.tab(&t.id) {
+            Some(other) if !other.is_draft() => status_pair_for_session(s, here, other, snap),
+            _ => {
+                let marks = snap.marks_for_root(&t.id);
+                (
+                    s.status_from_marks_as(&t.id, marks, false).map(map_tab_status),
+                    s.status_from_marks_as(&t.id, marks, true).map(map_tab_status),
+                )
+            }
+        };
+    }
+    status_pair_for_session(s, here, t, snap)
 }
 
 fn status_with(

@@ -119,6 +119,31 @@ pub(crate) fn record_non_cost_lineage_bump(_app: &App, id: u64, before: u64, aft
 }
 
 impl App {
+    /// Appends `info` to `self.sessions` with bounded headroom and incrementally notifies a warm
+    /// `CATALOG` snapshot so the next lookup or descendant walk avoids an O(N) rebuild.
+    pub(crate) fn push_session(&mut self, info: SessionInfo) {
+        let start_idx = Tracked::untracked(&self.sessions).len();
+        let before = (start_idx >= crate::session_catalog::THRESHOLD)
+            .then(|| (Tracked::version(&self.sessions), sessions_lineage_version(self)));
+        let rows = &mut *self.sessions;
+        opencode_runtime::recent_page::reserve_sessions_for_push(rows, 1);
+        rows.push(info);
+        if let Some((before_ver, before_lineage_epoch)) = before
+            && let Some(catalog) = self.kernel.slots.try_untracked(&crate::session_catalog::CATALOG)
+        {
+            let after_epochs = sessions_catalog_epochs(self);
+            catalog.note_push(
+                &self.sessions,
+                crate::session_catalog::RowPush {
+                    start_idx,
+                    before_ver,
+                    before_lineage_epoch,
+                    after_epochs,
+                },
+            );
+        }
+    }
+
     /// Updates `self.sessions[idx]` in place for a metadata-only field (neither `id`, `parent`,
     /// `directory`, `project`, nor `.cost`), keeping lineage and cost epochs stable.
     pub(crate) fn write_session_meta_at(&mut self, idx: usize, f: impl FnOnce(&mut SessionInfo)) {

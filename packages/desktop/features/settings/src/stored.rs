@@ -16,9 +16,11 @@ pub(crate) const GLOBAL: &str = "opencode.global.dat";
 const V3: &str = "settings.v3";
 const RUNE: &str = "rune.settings";
 const LANGUAGE: &str = "language";
+/// One-time marker in `rune.settings` recording that the `foldUserMessages` default flip has run.
+const FOLD_USER_DEFAULT_ON: &str = "foldUserMessagesDefaultOn";
 
 /// The flat keys kept in `settings.v3`, and where: (flat key, v3 section, v3 key).
-const SHARED: [(&str, &str, &str); 25] = [
+static SHARED: [(&str, &str, &str); 25] = [
     ("showAgentPicker", "general", "showCustomAgents"),
     ("modelRoles", "general", "modelRoles"),
     ("foldUserMessages", "general", "foldUserMessages"),
@@ -59,12 +61,35 @@ pub fn load() -> Settings {
         .and_then(|v| v.get("appearance"))
         .and_then(|a| a.get("navigation"))
         .is_some_and(Value::is_object);
+    // Earlier builds defaulted `foldUserMessages` to `false` and persisted that default whenever any
+    // setting was saved; flip existing profiles to the new default (`true`) once without overriding
+    // a deliberate opt-out recorded after this migration.
+    let legacy_fold_default = v3
+        .as_ref()
+        .and_then(|v| v.get("general"))
+        .and_then(|g| g.get("foldUserMessages"))
+        .and_then(Value::as_bool)
+        == Some(false)
+        || rune
+            .as_ref()
+            .and_then(|r| r.get("foldUserMessages"))
+            .and_then(Value::as_bool)
+            == Some(false);
+    let migrate_fold_default = legacy_fold_default
+        && rune
+            .as_ref()
+            .and_then(|r| r.get(FOLD_USER_DEFAULT_ON))
+            .and_then(Value::as_bool)
+            != Some(true);
     let flat = match (before_split, rune, v3) {
         (true, Some(rune), _) => rune,
-        (_, rune, v3) => flat(rune.unwrap_or_else(|| json!({})), v3.as_ref(), language.as_ref()),
+        (_, rune, v3) => flat(rune.unwrap_or_else(|| json!({})), v3, language),
     };
-    let settings = Settings::from_json(&flat);
-    if before_split || corrupted_nav {
+    let mut settings = Settings::from_json(&flat);
+    if migrate_fold_default {
+        settings.fold_user = true;
+    }
+    if before_split || corrupted_nav || migrate_fold_default {
         save(&settings);
     }
     settings
@@ -72,8 +97,10 @@ pub fn load() -> Settings {
 
 /// Written behind; an unchanged set writes nothing.
 pub fn save(settings: &Settings) {
-    let all = settings.to_json();
-    let mut rune = all.as_object().cloned().unwrap_or_default();
+    let mut rune = match settings.to_json() {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    };
     storage::update_json(GLOBAL, V3, |v3| {
         for (flat, section, key) in SHARED {
             let value = take(&mut rune, flat);
@@ -91,25 +118,32 @@ pub fn save(settings: &Settings) {
         Some(Value::String(locale)) => storage::write_json(GLOBAL, LANGUAGE, &json!({ "locale": locale })),
         _ => storage::delete(GLOBAL, LANGUAGE),
     }
+    rune.insert(FOLD_USER_DEFAULT_ON.into(), json!(true));
     storage::write_json(GLOBAL, RUNE, &Value::Object(rune));
 }
 
 /// The flat form from the split rows.
-fn flat(mut rune: Value, v3: Option<&Value>, language: Option<&Value>) -> Value {
+fn flat(mut rune: Value, mut v3: Option<Value>, mut language: Option<Value>) -> Value {
     let Some(map) = rune.as_object_mut() else { return rune };
-    if let Some(v3) = v3 {
+    if let Some(v3) = v3.as_mut().and_then(Value::as_object_mut) {
+        // `SHARED` `(section, key)` pairs are unique and disjoint from `legacy_navigation`'s keys;
+        // `v3` is dropped on return, so moving each slot out via `Value::take` avoids cloning.
         for (flat, section, key) in SHARED {
-            let from = if section.is_empty() { v3.get(key) } else { v3.get(section).and_then(|s| s.get(key)) };
+            let from = if section.is_empty() {
+                v3.get_mut(key)
+            } else {
+                v3.get_mut(section).and_then(Value::as_object_mut).and_then(|s| s.get_mut(key))
+            };
             let Some(value) = from.filter(|v| !v.is_null()) else { continue };
             match flat.split_once('.') {
                 Some((outer, inner)) => {
-                    object(map, outer).insert(inner.to_owned(), value.clone());
+                    object(map, outer).insert(inner.to_owned(), value.take());
                 }
                 // Desktop's "" is its default font: the flat form's default is no name.
                 None if matches!(flat, "uiFont" | "codeFont") && value.as_str() == Some("") => {}
                 None if flat == "newNavigation" && !value.is_object() => {}
                 None => {
-                    map.insert(flat.to_owned(), value.clone());
+                    map.insert(flat.to_owned(), value.take());
                 }
             }
         }
@@ -119,13 +153,13 @@ fn flat(mut rune: Value, v3: Option<&Value>, language: Option<&Value>) -> Value 
         .and_then(Value::as_object)
         .is_none_or(|n| n.get("enabled").and_then(Value::as_bool) == Some(false));
     if needs_nav_seed
-        && let Some(v3) = v3
+        && let Some(v3) = v3.as_ref()
         && let Some(nav) = legacy_navigation(v3)
     {
         map.insert("newNavigation".to_owned(), nav);
     }
-    if let Some(locale) = language.and_then(|l| l["locale"].as_str()) {
-        map.insert("language".to_owned(), json!(locale));
+    if let Some(locale) = language.as_mut().and_then(|l| l.get_mut("locale")).filter(|v| v.is_string()) {
+        map.insert("language".to_owned(), locale.take());
     }
     rune
 }
@@ -187,10 +221,9 @@ fn shared_value(flat: &str, value: Value) -> Value {
 
 /// `map[key]` as an object, made one when it isn't.
 fn object<'a>(map: &'a mut Map<String, Value>, key: &str) -> &'a mut Map<String, Value> {
-    let slot = map.entry(key.to_owned()).or_insert_with(|| json!({}));
-    if !slot.is_object() {
-        *slot = Value::Object(Map::new());
+    if !map.get(key).is_some_and(Value::is_object) {
+        map.insert(key.to_owned(), Value::Object(Map::new()));
     }
-    let Value::Object(m) = slot else { unreachable!("made an object above") };
+    let Some(Value::Object(m)) = map.get_mut(key) else { unreachable!("made an object above") };
     m
 }

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use browser_pane::{ContextKind, DownloadState, PermissionKind, SiteSetting, TabResidency};
+use browser_pane::{ContextKind, DownloadState, PermissionKind, PreviewSpec, SiteSetting, TabResidency};
 use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
 
@@ -285,6 +285,37 @@ pub fn wake_browser_tab(app: &mut dyn BrowserSurfaceHost, tab_id: u64, focused: 
     }
     let woke = app.browser_mut().host.wake_tab(tab_id, focused);
     if !woke && is_preview {
+        revoke_preview_binding(app, tab_id);
+    }
+    woke
+}
+
+/// Wakes a hibernated preview tab at `display_url` and `spec`, preserving the
+/// server-readiness gate and `PreviewTabBinding` lifecycle of [`wake_browser_tab`].
+pub fn wake_browser_tab_to_preview(
+    app: &mut dyn BrowserSurfaceHost,
+    tab_id: u64,
+    display_url: &str,
+    spec: PreviewSpec,
+    focused: bool,
+) -> bool {
+    let can_wake = app.browser().host.tab(tab_id).is_some_and(|t| {
+        t.residency().is_hibernated()
+            && !t.has_engine_tab()
+            && t.preview_spec.as_ref().is_some_and(|cur| cur.tag() == spec.tag())
+    });
+    if !can_wake || !preview_server_ready_for_wake(app, tab_id) {
+        return false;
+    }
+    let owner = browser_tab_owner(app, tab_id).map(|(k, s)| (k.clone(), s.to_owned()));
+    bind_preview_tab_for(
+        app,
+        tab_id,
+        owner.as_ref().map(|(k, _)| k),
+        owner.as_ref().map(|(_, s)| s.as_str()),
+    );
+    let woke = app.browser_mut().host.wake_tab_to_preview(tab_id, display_url, spec, focused);
+    if !woke {
         revoke_preview_binding(app, tab_id);
     }
     woke

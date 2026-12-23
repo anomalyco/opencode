@@ -118,9 +118,23 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool, always_only: bool) -> Vec<
         };
         out.push(titlebar_pill::view(app, p, vertical, pill, Some(crate::updater::web_update_pill_pressed)));
     }
+    if let Some(eng) = engine::ready(app) {
+        (eng.live_titlebar_pills)(app, p, vertical, always_only, &mut out);
+    } else {
+        for (_, pl) in rune::Tracked::untracked(&app.plugins).listed() {
+            let has_items = !pl.half.contribs.borrow().titlebar_items.is_empty();
+            if has_items && (pl.manifest.id != "updater" || crate::updater::pending_version_untracked(app).is_some()) {
+                dormant::want(app, &pl.manifest.id);
+            }
+        }
+    }
+    out
+}
+
+pub(in crate::plugin_host) fn live_titlebar_pills_impl(app: &App, p: &Pal, vertical: bool, always_only: bool, out: &mut Vec<El>) {
     let plugins = rune::Tracked::untracked(&app.plugins);
     if !sync_answer_vms!(app, plugins, titlebar_items, titlebar_vms, titlebar_answers, k, k) {
-        return out;
+        return;
     }
     let open_pill = titlebar_pill::overlay_owner(plugins);
     for (i, pl) in plugins.listed() {
@@ -190,7 +204,6 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool, always_only: bool) -> Vec<
             out.push(titlebar_pill::view(app, p, vertical, pill, press));
         }
     }
-    out
 }
 
 /// True when any running plugin contributes `titlebar.end` or a `TitlebarItem` with `alwaysInTitlebar`.
@@ -227,8 +240,17 @@ pub fn sidebar_items(app: &App, p: &Pal) -> Option<El> {
     (!items.is_empty()).then(|| col().key("vertical-tabs-footer").mt(8.0).w_full().items_start().children(items))
 }
 
+/// Borrowed lookup key passed across `PsychoscriptEngine::with_cached_composer_pill`.
+#[derive(Clone, Copy)]
+pub(crate) struct ComposerPillKey<'a> {
+    key: &'static str,
+    session: &'a str,
+    directory: &'a str,
+    capture_runs: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
-fn with_cached_composer_pill<R>(
+pub(in crate::plugin_host::ui) fn with_cached_composer_pill<R>(
     app: &App,
     pl: &Plugin,
     script: &dyn LiveVm,
@@ -239,6 +261,38 @@ fn with_cached_composer_pill<R>(
     get_show: impl FnOnce() -> Option<JsFn>,
     map_val: impl FnOnce(u64, &super::CachedPillView) -> R,
 ) -> Option<R> {
+    let eng = engine::ready(app)?;
+    let mut get_fn = Some(get_show);
+    let mut map_fn = Some(map_val);
+    let mut out = None;
+    let lookup = ComposerPillKey { key, session, directory, capture_runs };
+    (eng.with_cached_composer_pill)(
+        app,
+        pl,
+        script,
+        lookup,
+        &mut || get_fn.take().and_then(|f| f()),
+        &mut |ver: u64, view: &super::CachedPillView| {
+            if let Some(f) = map_fn.take() {
+                out = Some(f(ver, view));
+            }
+        },
+    );
+    out
+}
+
+pub(in crate::plugin_host) fn with_cached_composer_pill_impl(
+    app: &App,
+    pl: &Plugin,
+    script: &dyn LiveVm,
+    lookup: ComposerPillKey<'_>,
+    get_show: &mut dyn FnMut() -> Option<JsFn>,
+    map_val: &mut dyn FnMut(u64, &super::CachedPillView),
+) {
+    let key = lookup.key;
+    let session = lookup.session;
+    let directory = lookup.directory;
+    let capture_runs = lookup.capture_runs;
     let plugins = rune::Tracked::untracked(&app.plugins);
     let vm = script.vm_id();
     let dir_h = hash_of(&(app.checkout.active_untracked().as_str(), directory));
@@ -247,21 +301,27 @@ fn with_cached_composer_pill<R>(
         if let Some((_, e)) = cache.iter().find(|((k, sid), e)| {
             *k == key && sid == session && e.vm == vm && e.version == view_stamp(app, &pl.half, script, scope_epoch(SurfaceScope::Composer), dir_h, &e.deps)
         }) {
-            let out = e.value.as_ref().map(|v| map_val(e.version, v));
+            if let Some(v) = e.value.as_ref() {
+                map_val(e.version, v);
+            }
             drop(cache);
             dep_stamps::lookup(true);
-            return out;
+            return;
         }
     }
     dep_stamps::lookup(false);
-    let show = get_show()?;
+    let Some(show) = get_show() else {
+        return;
+    };
     let public_sid = if session.starts_with("draft:") { "" } else { session };
     let (raw, deps) = cx::recording(|| {
         cx::enter(app, || engine::ready(app).and_then(|e| (e.eval_composer_pill)(script, &show, public_sid, directory, capture_runs)))
     });
     let value = raw.map(|(view, row_runs)| super::CachedPillView { view, row_runs });
     let ver = view_stamp(app, &pl.half, script, scope_epoch(SurfaceScope::Composer), dir_h, &deps);
-    let out = value.as_ref().map(|v| map_val(ver, v));
+    if let Some(v) = value.as_ref() {
+        map_val(ver, v);
+    }
     let entry = CachedView { vm, version: ver, deps, value };
     crate::plugin_host::services::timeline::invalidate_reader_cache();
     let mut cache = plugins.pill_answers.borrow_mut();
@@ -279,7 +339,6 @@ fn with_cached_composer_pill<R>(
     }
     drop(cache);
     crate::plugin_host::services::composer_state::refresh_composer_text_observers(app);
-    out
 }
 
 /// Returns `(version, has_rows)` for composer pill `key` without cloning `CachedPillView`.
@@ -372,6 +431,10 @@ fn pill_menu_is_stale(app: &App) -> bool {
 /// Closes `Overlay::PillMenu` when its owning plugin stopped, its pill disappeared, `show()`
 /// returned nothing, or (without `renderMenu`) `rows` is missing or empty.
 pub(in crate::plugin_host) fn reconcile_pill_menu(app: &mut App, tx: &mut Tx) -> bool {
+    engine::ready(app).is_some_and(|e| (e.reconcile_pill_menu)(app, tx))
+}
+
+pub(in crate::plugin_host) fn reconcile_pill_menu_impl(app: &mut App, tx: &mut Tx) -> bool {
     if !pill_menu_is_stale(app) {
         return false;
     }
@@ -458,6 +521,22 @@ pub fn draft_pill_views(app: &App, p: &Pal, draft_id: &str) -> Vec<El> {
 /// non-empty `rows`) opens it as a popover above, one without runs `run`. Unchanged frames enter
 /// zero JS VMs.
 pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
+    let Some(eng) = engine::ready(app) else {
+        for (_, pl) in rune::Tracked::untracked(&app.plugins).listed() {
+            let has_pills = !pl.half.contribs.borrow().composer_pills.is_empty();
+            if has_pills
+                && (pl.tier != crate::plugin_host::Tier::Bundled
+                    || dormant::composer_pill_needs_wake(app, &pl.manifest.id, session, true))
+            {
+                dormant::want_now(app, &pl.manifest.id);
+            }
+        }
+        return Vec::new();
+    };
+    (eng.live_composer_pills)(app, p, session)
+}
+
+pub(in crate::plugin_host) fn live_composer_pills_impl(app: &App, p: &Pal, session: &str) -> Vec<El> {
     let plugins = rune::Tracked::untracked(&app.plugins);
     if !sync_answer_vms!(app, plugins, composer_pills, pill_vms, pill_answers, (k, _), k) {
         return Vec::new();
@@ -500,7 +579,7 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
                         if *pl_id == pl.half.id && pill_id == &cp.spec.id && a.as_str() == anchor
                 );
                 drop(c);
-                let inputs = ((p.theme, p.generation, p.dark), session_view::style::hover_none(), session, i, open, ver);
+                let inputs = ((p.theme, p.generation, p.dark), session_view::style::hover_none(), session, i, open, render_menu, menu, ver);
                 Some(rune::region_with(anchor, inputs, || {
                     let (label, title, icon, tone) = {
                         let cache = plugins.pill_answers.borrow();
@@ -523,7 +602,28 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
                     let anchor = anchor.to_owned();
                     let name = title.unwrap_or_else(|| label.clone());
                     let ink = pill_tone_ink(p, tone);
-                    let mut pill = crate::subagents::chip(app, p, &anchor, name, open).shrink().min_w(0.0);
+                    let mut pill = opencode_feature_subagents::chip_with_knobs_expanded(
+                        &app.diag.knobs,
+                        p,
+                        &anchor,
+                        name,
+                        menu.then_some(open),
+                    )
+                    .shrink()
+                    .min_w(0.0);
+                    let popover_key = menu.then(|| {
+                        if session.is_empty() {
+                            ["plugin-pill-popover-", key].concat()
+                        } else {
+                            ["plugin-pill-popover-", session, "-", key].concat()
+                        }
+                    });
+                    if let Some(popover_key) = &popover_key {
+                        pill = pill.has_popup(if render_menu { rune::HasPopup::Dialog } else { rune::HasPopup::Menu });
+                        if open {
+                            pill = pill.controls(popover_key.as_str());
+                        }
+                    }
                     // A leading icon sits 8 pt from the edge and 6 pt from its label, in a 16 pt box
                     // (`composer-lane.css:62-66`, `plugin-pills.tsx`'s `PillIcon`).
                     if let Some(icon) = &icon {
@@ -546,7 +646,11 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
                                 ) {
                                     return requests::close_popover(s, tx);
                                 }
+                                crate::pill_menu::dismiss(s);
                                 s.plugins.overlay = Overlay::PillMenu { plugin: plugin.clone(), id: id.clone(), anchor: anchor.clone(), scope: sid.clone(), data: props };
+                                if let Some(popover_key) = &popover_key {
+                                    tx.focus(popover_key.as_str(), tx.focus_visible() || tx.by_keys());
+                                }
                                 crate::popover::motion::opening(&s.diag.knobs, tx);
                             } else if let Some(run) = &run {
                                 commands::spawn(s, i, run, std::slice::from_ref(&props), tx);

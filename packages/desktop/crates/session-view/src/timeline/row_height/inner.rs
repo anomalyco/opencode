@@ -9,8 +9,7 @@ use super::super::group_hash;
 use super::super::stamp_cache;
 use super::super::{Projection, RowContent, RowSpec, TurnRowKind};
 use super::{
-    FLAG_FENCE, FLAG_MATH, FLAG_MERMAID, LayoutInfo, MIN_ESTIMATE_COL_W, finalize_estimate,
-    math_version, record_math_read, summary, text_scan_prose,
+    LayoutInfo, MIN_ESTIMATE_COL_W, finalize_estimate, math_version, record_math_read, summary,
 };
 use crate::TimelineHost;
 use crate::detail::{Category, Detail};
@@ -31,6 +30,7 @@ pub(super) trait Host {
     fn transcript_source_id(&self) -> u64;
     fn timeline_detail(&self) -> Detail;
     fn wrap_code_blocks(&self) -> bool;
+    fn code_blocks_version(&self) -> u64;
     fn timeline_tiles(&self) -> bool;
     fn content_width(&self) -> f32;
     fn media_store(&self) -> &MediaStore;
@@ -69,6 +69,9 @@ impl<S: TimelineHost> Host for S {
     }
     fn wrap_code_blocks(&self) -> bool {
         <S as TimelineHost>::wrap_code_blocks(self)
+    }
+    fn code_blocks_version(&self) -> u64 {
+        <S as TimelineHost>::code_blocks_version(self)
     }
     fn timeline_tiles(&self) -> bool {
         <S as TimelineHost>::timeline_tiles(self)
@@ -281,8 +284,8 @@ pub(super) fn heights_version(
         (
             s.expanded().session_stamp(session),
             stable_len,
-            has_stable && s.working_state().settling_activity(session).is_some(),
-            if has_stable { s.line_hold().session_stamp(session) } else { 0 },
+            if has_stable { s.working_state().settling_row_keys_stamp(session) } else { 0 },
+            if has_stable { s.line_hold().paced_keys_stamp(session) } else { 0 },
             s.code_wrap_session_stamp(session),
         ),
         s.transcript_media().then(|| s.reply_media_version(session)),
@@ -340,7 +343,7 @@ pub(super) fn shape(
         if s.user_glow_at(id).is_some()
             || !opencode_kit::model::user_comments(id).is_empty()
             || !opencode_kit::mention::user_mentions(id).is_empty()
-            || text.may_have_session_id()
+            || (text.len() <= crate::user_markdown::MAX_USER_MARKDOWN_BYTES && text.may_have_session_id())
         {
             return None;
         }
@@ -372,6 +375,7 @@ pub(super) fn shape(
                     .flatten();
                 (
                     s.code_wrap_row_info(&r.key).0,
+                    scan.has_code_block().then(|| s.code_blocks_version()),
                     hidden,
                     scan.has_mermaid()
                         .then(rune_kit::mermaid::web_ready_generation),
@@ -472,7 +476,7 @@ pub(super) fn shape(
                 rune::text::font_epoch(),
                 &t.session,
                 &r.key,
-                *start,
+                slice.first().map(|m| if m.id().is_empty() { Err(*start) } else { Ok(m.id()) }),
                 pt.to_bits(),
             ),
             (
@@ -507,6 +511,7 @@ pub(super) fn shape(
         part,
         live: false,
         pt,
+        ..
     } = &r.content
     else {
         return None;
@@ -529,19 +534,15 @@ pub(super) fn shape(
     let Part::Text { text: body } = a.parts.get(*part)? else {
         return None;
     };
-    let scan = text_scan_prose(
-        a.part_gen(*part),
-        t.text_append_proof(*message, *part),
-        body,
-        false,
-    );
+    // Read precomputed `SettledProse` flags and seeded XXH3 hash directly (invariant across
+    // `Live -> Settled`, matching `RowContent::User`) so recalled height checks skip decompression
+    // and never touch or evict `TEXT_SCANS`.
     let mut h = DefaultHasher::new();
-    let hidden_diagram = scan
-        .has(FLAG_FENCE)
+    let hidden_diagram = (body.may_have_fence() && s.diagrams().is_open())
         .then(|| body.with_str(|b| s.diagrams().hidden_in(b)))
         .flatten();
-    let mermaid_gen = scan
-        .has(FLAG_MERMAID)
+    let mermaid_gen = body
+        .may_have_mermaid()
         .then(rune_kit::mermaid::web_ready_generation);
     (
         layout.hash,
@@ -549,18 +550,17 @@ pub(super) fn shape(
         &r.key,
         &a.id,
         part,
-        scan.hash,
+        body.content_hash(),
         body.len(),
         pt.to_bits(),
-        hidden_diagram,
-        mermaid_gen,
+        (hidden_diagram, mermaid_gen, body.may_have_fence().then(|| s.code_blocks_version())),
         s.expanded().stamp(&r.key),
     )
         .hash(&mut h);
     // Same row-local keys as the Markdown element memo, without sorting/copying strings.
     s.code_wrap_row_info(&r.key).0.hash(&mut h);
     // Async media/math can resize text without a transcript edit.
-    let math_ver = if scan.has(FLAG_MATH) {
+    let math_ver = if body.may_have_math() {
         record_math_read();
         rune_kit::math::version(&r.key)
     } else {

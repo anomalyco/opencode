@@ -4,11 +4,11 @@
 use opencode_kit::servers::ServerKey;
 use opencode_search::file_rank::parse_path_and_line;
 use opencode_ui::keymap::Bind;
-use rune::{Key, KeyEvent, Phase, PointerEvent, TextEdit, Tx};
+use rune::{Key, KeyEvent, Mods, Phase, PointerEvent, TextEdit, Tx};
 
 use crate::{
-    Action, OVERLAY_ID, RESTORE_TIMEOUT, Restore, SwitcherHost, SwitcherMode, SwitcherPhase, active, entries, move_for, order, quick_open, restore_replied_on, servers, shown,
-    step_list_nav, title_of,
+    Action, OVERLAY_ID, OpenFrame, RESTORE_TIMEOUT, Restore, SwitcherHost, SwitcherMode, SwitcherPhase, active, entries, move_for, order, quick_open, restore_replied_on, servers,
+    shown, step_list_nav, title_of,
 };
 
 /// Opens the switcher in [`SwitcherMode::All`] without an explicit transaction.
@@ -18,7 +18,8 @@ pub fn open(host: &mut dyn SwitcherHost) {
 
 /// Opens the switcher in `mode`, capturing the currently focused element from `tx` for overlay return focus.
 pub fn open_with_tx(host: &mut dyn SwitcherHost, mode: SwitcherMode, tx: &mut Tx) {
-    open_mode(host, mode, tx.focused().map(str::to_owned));
+    let return_focus = tx.focused().map(str::to_owned);
+    open_mode_inner(host, mode, return_focus, Some(tx));
 }
 
 pub fn open_session_search(host: &mut dyn SwitcherHost, tx: &mut Tx) {
@@ -47,11 +48,32 @@ pub fn open_archived_search(host: &mut dyn SwitcherHost, tx: &mut Tx) {
     open_with_tx(host, SwitcherMode::Archived, tx);
 }
 
+fn cancel_defer_wakes(tx: Option<&mut Tx>, remote: bool, open: bool) {
+    let Some(tx) = tx else {
+        return;
+    };
+    if remote {
+        tx.cancel_wake(servers::REMOTE_SEEDS_WAKE_KEY);
+    }
+    if open {
+        tx.cancel_wake(crate::search_index::OPEN_DEFER_WAKE_KEY);
+    }
+}
+
 /// Opens or switches the palette to `mode`, notifying `OverlayStack` when opening from closed.
 pub fn open_mode(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus: Option<String>) {
+    open_mode_inner(host, mode, return_focus, None);
+}
+
+fn open_mode_inner(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus: Option<String>, tx: Option<&mut Tx>) {
+    let unified = host.unified_search();
     let (was_open, carried) = match &host.switcher().phase {
         SwitcherPhase::Open { restore_composer, restore_focus, .. } => {
-            if host.switcher().mode == mode {
+            if unified && mode == SwitcherMode::QuickOpen {
+                crate::scope::open_pick(host, tx);
+                return;
+            }
+            if host.switcher().mode == mode && host.switcher().pick.is_none() {
                 return;
             }
             (true, Some((*restore_composer, restore_focus.clone())))
@@ -66,24 +88,52 @@ pub fn open_mode(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus: 
     let (restore_composer, restore_focus) = carried.unwrap_or(shell_origin);
     let restore_focus = restore_focus.filter(|k| !crate::is_switcher_input(k));
     let now = host.clock();
+    let open_frame = host.view_runs();
+    let (actual_mode, initial_pick) = if unified && mode == SwitcherMode::QuickOpen {
+        (SwitcherMode::Sessions, Some(crate::scope::Pick { return_to: None, target: SwitcherMode::Sessions, saved: String::new() }))
+    } else {
+        (mode, None)
+    };
     {
         let sw = host.switcher_mut();
+        let prev_pick = sw.pick.take();
         sw.phase = SwitcherPhase::Open { restore_composer, restore_focus: restore_focus.clone(), pointer: None };
-        sw.mode = mode;
+        sw.mode = actual_mode;
+        sw.pick = initial_pick;
         *sw.order.get_mut() = Default::default();
-        sw.search = TextEdit::new("");
+        // Another tab searches what's typed, in the project it was narrowed to (`tabs.rs`); a
+        // search that opens starts empty, over every project.
+        if !was_open || !unified {
+            sw.search = TextEdit::new("");
+        } else if let Some(pick) = prev_pick {
+            let len = pick.saved.len();
+            crate::scope::set_input(sw, &pick.saved, len);
+        }
+        if !was_open {
+            sw.filter = None;
+        }
         sw.search.focused = true;
         sw.active.clear();
         sw.loaded.clear();
         sw.reset_searches();
         *sw.prefetched.get_mut() = None;
     }
-    let remotes = servers::open(host);
-    {
+    let (remotes, remote_seeds) = servers::open(host, open_frame);
+    let (cancel_remote_wake, cancel_open_wake) = {
         let sw = host.switcher_mut();
+        let prev_remote_armed = matches!(sw.remote_seeds, servers::RemoteSeeds::RecentArmed { .. });
+        let prev_open_armed = matches!(sw.open_frame, OpenFrame::PendingArmed { .. });
         sw.remotes = remotes;
+        sw.remote_seeds = remote_seeds;
+        sw.open_frame = if actual_mode == SwitcherMode::Commands {
+            OpenFrame::Ready
+        } else {
+            OpenFrame::PendingUnarmed { view_run: open_frame }
+        };
         sw.shown.step(shown::Event::Opened { now });
-    }
+        (prev_remote_armed, prev_open_armed)
+    };
+    cancel_defer_wakes(tx, cancel_remote_wake, cancel_open_wake);
     if !was_open {
         host.on_overlay_opened(OVERLAY_ID, restore_focus);
     }
@@ -100,17 +150,19 @@ pub fn close_with_tx(host: &mut dyn SwitcherHost, restore: bool, tx: &mut Tx) {
     close_inner(host, restore, Some(tx));
 }
 
-fn close_inner(host: &mut dyn SwitcherHost, restore: bool, tx: Option<&mut Tx>) {
+fn close_inner(host: &mut dyn SwitcherHost, restore: bool, mut tx: Option<&mut Tx>) {
     if !host.switcher().is_open() {
         return;
     }
-    let (restore_composer, restore_focus) = {
+    let (restore_composer, restore_focus, cancel_remote_wake, cancel_open_wake) = {
         let sw = host.switcher_mut();
         let SwitcherPhase::Open { restore_composer, restore_focus, .. } = std::mem::take(&mut sw.phase) else {
             return;
         };
         sw.search.focused = false;
         sw.search.cancel_composition();
+        sw.filter = None;
+        sw.pick = None;
         sw.active.clear();
         sw.loaded.clear();
         sw.loaded.shrink_to_fit();
@@ -120,8 +172,13 @@ fn close_inner(host: &mut dyn SwitcherHost, restore: bool, tx: Option<&mut Tx>) 
         sw.reset_searches();
         sw.remotes.clear();
         sw.remotes.shrink_to_fit();
-        (restore_composer, restore_focus)
+        let cancel_remote_wake = matches!(sw.remote_seeds, servers::RemoteSeeds::RecentArmed { .. });
+        sw.remote_seeds = servers::RemoteSeeds::Ready;
+        let cancel_open_wake = matches!(sw.open_frame, OpenFrame::PendingArmed { .. });
+        sw.open_frame = OpenFrame::Ready;
+        (restore_composer, restore_focus, cancel_remote_wake, cancel_open_wake)
     };
+    cancel_defer_wakes(tx.as_deref_mut(), cancel_remote_wake, cancel_open_wake);
     host.after_switcher_close(restore && restore_composer);
     host.on_overlay_closed(OVERLAY_ID);
     if restore
@@ -142,6 +199,16 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
     // One pick at a time: Enter or a click while a session restores does nothing.
     if matches!(host.switcher().restore, Restore::Restoring { .. }) {
         return;
+    }
+    // A picked project (or All projects) updates the filter and returns to the dialog.
+    if host.unified_search() {
+        match action {
+            Action::Project { server, id, .. } => {
+                return crate::scope::choose(host, Some(crate::scope::ProjectFilter { server, id }), tx);
+            }
+            Action::AllProjects => return crate::scope::choose(host, None, tx),
+            _ => {}
+        }
     }
     let restore = host.switcher().mode == SwitcherMode::Archived;
     // An archived session is restored on its own server first, and opens once that server has
@@ -199,7 +266,7 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
     } else {
         None
     };
-    close(host, false);
+    close_with_tx(host, false, tx);
     if let Some(s) = pending_session {
         host.push_session(s);
     }
@@ -209,7 +276,10 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
             host.open_session(&id, find.as_deref().map(|m| (q.as_str(), m)), tx);
         }
         Action::RemoteSession { .. } => {}
-        Action::Project { server, directory } => host.open_project(&server, &directory, tx),
+        Action::NewSession { server, directory } => host.open_project(&server, &directory, tx),
+        // Without the unified dialog a project starts a new session there, as Quick Open did.
+        Action::Project { server, directory, .. } => host.open_project(&server, &directory, tx),
+        Action::AllProjects => {}
         Action::Command(id) => {
             host.switcher_mut().phase = SwitcherPhase::Dispatching { restore_composer: back, restore_focus: back_focus.clone() };
             host.run_command(id, tx);
@@ -242,7 +312,7 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
 /// over a session, "Search everything" again; while open, the list's keys.
 pub fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if Bind::CommandSearch.matches_tx(ev, tx) {
-        if host.switcher().is_open() && host.switcher().mode == SwitcherMode::Commands {
+        if host.switcher().is_open() && host.switcher().mode == SwitcherMode::Commands && host.switcher().pick.is_none() {
             close_with_tx(host, true, tx);
         } else {
             open_command_search(host, tx);
@@ -250,7 +320,7 @@ pub fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if Bind::FileOpen.matches_tx(ev, tx) && host.active_session_id().is_some() && !host.settings_open() {
-        if host.switcher().is_open() && host.switcher().mode == SwitcherMode::All {
+        if host.switcher().is_open() && host.switcher().mode == SwitcherMode::All && host.switcher().pick.is_none() {
             tx.instant();
             close_with_tx(host, true, tx);
         } else {
@@ -265,7 +335,7 @@ pub fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if !bind.matches_tx(ev, tx) {
             continue;
         }
-        if host.switcher().is_open() && host.switcher().mode == mode {
+        if host.switcher().is_open() && host.switcher().mode == mode && host.switcher().pick.is_none() {
             close_with_tx(host, true, tx);
         } else if mode == SwitcherMode::All {
             open_file_search(host, tx);
@@ -283,7 +353,17 @@ pub fn nav(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if host.switcher().search.is_composing() {
         return false;
     }
+    if ev.key == Key::Tab && !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo) && crate::scope::picking(host) {
+        if !ev.mods.shift {
+            run_active(host, tx);
+        }
+        return true;
+    }
+    if crate::tabs::key(host, ev, tx) {
+        return true;
+    }
     if let Some(mv) = move_for(ev, tx) {
+        servers::ensure_full_if_queried(host, tx);
         let rows = entries(host);
         let lit = active(host, &rows);
         if let Some((i, key)) = step_list_nav(&rows, lit.as_deref(), mv, "switcher-scroll", "sw-", |e| &e.key, |e| e.group, tx) {
@@ -296,16 +376,25 @@ pub fn nav(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match ev.key {
         Key::Enter if !ev.mods.shift => {
-            let rows = entries(host);
-            if let Some(key) = active(host, &rows)
-                && let Some(entry) = rows.into_iter().find(|e| e.key == key)
-            {
-                run_action(host, entry.action, tx);
-            }
+            run_active(host, tx);
+            true
+        }
+        // Backspace in an empty field searches every project again.
+        Key::Backspace if ev.mods == Mods::NONE && host.switcher().search.text.is_empty() && !crate::scope::picking(host) && crate::scope::active(host).is_some() => {
+            crate::scope::set(host, None, tx);
             true
         }
         Key::Escape => {
             tx.instant();
+            if host.unified_search() {
+                if host.switcher().pick.is_some() {
+                    crate::scope::cancel_pick(host, tx);
+                    return true;
+                }
+                if crate::scope::dismiss_inline(host, tx) {
+                    return true;
+                }
+            }
             close_with_tx(host, true, tx);
             true
         }
@@ -324,6 +413,23 @@ fn found_message(host: &dyn SwitcherHost, id: &str, query: &str) -> Option<Strin
 }
 
 // --- Thin non-generic callback helpers invoked by `view.rs` ---
+
+fn run_active(host: &mut dyn SwitcherHost, tx: &mut Tx) {
+    servers::ensure_full_if_queried(host, tx);
+    let rows = entries(host);
+    if let Some(key) = active(host, &rows)
+        && let Some(entry) = rows.into_iter().find(|e| e.key == key)
+    {
+        run_action(host, entry.action, tx);
+    }
+}
+
+pub(crate) fn clear_query(host: &mut dyn SwitcherHost, tx: &mut Tx) {
+    crate::scope::set_input(host.switcher_mut(), "", 0);
+    tx.instant();
+    tx.scroll_to_y("switcher-scroll", 0.0);
+    tx.focus("switcher-input", false);
+}
 
 pub(crate) fn nav_or_shortcut(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // ⌘O first: the window's `quick.open` would only open the palette it's already in.

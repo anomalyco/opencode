@@ -220,6 +220,68 @@ impl crate::App {
         }
     }
 
+    /// O(1) non-destructive check for delivered page-pool results.
+    #[inline]
+    pub(crate) fn has_pending_page_results(&self) -> bool {
+        Tracked::untracked(&self.pages)
+            .pool
+            .as_ref()
+            .is_some_and(Pages::has_pending_results)
+    }
+
+    /// Earliest clock deadline before [`Self::poll_pages`] can have work (assuming `tracked_epoch`
+    /// and `checkout.version()` stay unchanged), or `None` when not idle/certified.
+    pub(crate) fn pages_fast_exit_due(&self, now: f64) -> Option<f64> {
+        if crate::launch::trace::held().is_some() {
+            return None;
+        }
+        let pages_ver = Tracked::version(&self.pages);
+        let pages = Tracked::untracked(&self.pages);
+        let sync_key = (
+            Tracked::version(&self.route),
+            Tracked::version(&self.tabs),
+            self.checkout.version(),
+            pages_ver,
+        );
+        if pages.sync_stamp.get() != Some(sync_key)
+            || pages.pool.as_ref().is_some_and(Pages::has_pending_results)
+            || Tracked::untracked(&self.opening).is_some()
+            || pages.has_timed()
+            || pages.stall != Stall::Quiet
+            || pages.pool.as_ref().is_some_and(Pages::is_stalled)
+        {
+            return None;
+        }
+        let active_srv = crate::servers::runtime::active(self);
+        let launch = Tracked::untracked(&self.launch);
+        let shown_idle = matches!(launch.page_tab, crate::launch::saved::page_tab::PageTab::Unsaid)
+            && launch.shown_read.is_none()
+            && match Tracked::untracked(&self.route) {
+                crate::Route::Session { id, server } if server == active_srv => {
+                    Tracked::untracked(&self.transcripts).contains_key(id)
+                }
+                _ => true,
+            };
+        if !shown_idle || !self.near_top_idle_far() {
+            return None;
+        }
+        let cur_epoch = (rune::tracked::current_mutation_epoch(), self.checkout.version());
+        match pages.cold_pack_probe.get() {
+            ColdPackProbe::Settled { certified_tracked_epoch, .. }
+                if certified_tracked_epoch == Some(cur_epoch) =>
+            {
+                Some(f64::INFINITY)
+            }
+            ColdPackProbe::Armed { due_clock, certified_tracked_epoch, .. }
+                if certified_tracked_epoch == Some(cur_epoch) =>
+            {
+                let due = due_clock - COLD_PACK_CLOCK_SLACK_SECS;
+                (due.is_finite() && due > now + 1e-4).then_some(due)
+            }
+            _ => None,
+        }
+    }
+
     pub fn poll_pages(&mut self, tx: &mut rune::Tx) -> bool {
         let route_ver = Tracked::version(&self.route);
         let tabs_ver = Tracked::version(&self.tabs);

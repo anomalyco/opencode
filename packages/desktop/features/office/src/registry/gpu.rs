@@ -455,6 +455,73 @@ fn invalidate_target_if(doc_id: u64, target: Target, matches: impl Fn(&Bitmap) -
     }
 }
 
+/// Ensures a visible mark whose cached bitmap is GPU-backed (`GpuPending` or `GpuImported`) is
+/// re-requested once over the active RGBA8 byte lane so CPU consumers do not stay stuck blank when
+/// `asked_size` already matches `want`.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(crate) fn request_rgba_for_mark(mark: u32, want: [u32; 2]) {
+    REGISTRY.with_borrow_mut(|r| {
+        let Some((doc_id, target)) = r.marks.get(&mark).copied() else { return };
+        let Some(doc) = r.docs.get_mut(&doc_id) else { return };
+        let State::Open(open) = &mut doc.state else { return };
+        let can_send = engine::status() == crate::engine::EngineStatus::Ready;
+        match target {
+            Target::Page(page) => {
+                let Some(slot) = open.bitmaps.get_mut(&page) else { return };
+                let Some(bmp) = slot.bitmap.as_deref() else { return };
+                if matches!(bmp.pixels, BitmapPixels::Rgba(_)) {
+                    return;
+                }
+                let seq = bmp.seq;
+                if let BitmapPixels::GpuPending(lease) = &bmp.pixels
+                    && !crate::gpu_lane::is_epoch_active(lease.epoch)
+                {
+                    lease.mark_abandoned();
+                    slot.bitmap = None;
+                    slot.asked_size = None;
+                    slot.cpu_retry_seq = 0;
+                    if can_send {
+                        open.request_page(doc_id, page, want);
+                    }
+                    return;
+                }
+                if !can_send || slot.cpu_retry_seq == seq {
+                    return;
+                }
+                slot.cpu_retry_seq = seq;
+                open.request_page(doc_id, page, want);
+            }
+            Target::Sheet => {
+                let Some(prev) = open.sheet.frame.as_deref() else { return };
+                if matches!(prev.bitmap.pixels, BitmapPixels::Rgba(_)) {
+                    return;
+                }
+                let vp = open.sheet.asked.unwrap_or(prev.viewport);
+                let (pw, ph) = if open.sheet.asked.is_some() {
+                    clamped_sheet_dims(open, vp)
+                } else {
+                    (prev.bitmap.pixel_width.max(1), prev.bitmap.pixel_height.max(1))
+                };
+                if let BitmapPixels::GpuPending(lease) = &prev.bitmap.pixels
+                    && !crate::gpu_lane::is_epoch_active(lease.epoch)
+                {
+                    lease.mark_abandoned();
+                    open.sheet.frame = None;
+                    open.sheet.asked = None;
+                    if can_send {
+                        resend_sheet(doc_id, open, vp, pw, ph);
+                    }
+                    return;
+                }
+                if !can_send || open.sheet.ticket > open.sheet.shown_ticket {
+                    return;
+                }
+                resend_sheet(doc_id, open, vp, pw, ph);
+            }
+        }
+    });
+}
+
 /// Clears a `GpuPending` frame after import failure and immediately re-requests it over the active
 /// (fallback RGBA8 byte) lane.
 #[cfg(any(target_os = "windows", target_os = "macos"))]

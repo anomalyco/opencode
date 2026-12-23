@@ -1,6 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "version": "2.6.4",
+  "version": "2.6.7",
   "name": "@opencode/core",
   "type": "module",
   "license": "MIT",
@@ -30,6 +30,7 @@
     "typecheck:tsc": "tsc -b tsconfig.json tsconfig.tests.json"
   },
   "exports": {
+    "./integration/access": null,
     "./*": "./src/*.ts"
   },
   "imports": {

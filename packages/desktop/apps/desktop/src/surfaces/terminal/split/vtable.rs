@@ -56,6 +56,7 @@ pub(crate) struct TerminalSurfaceModule {
     pub(crate) is_dirty: fn(&App) -> bool,
     pub(crate) bump_connections: fn(&mut App, u32),
     pub(crate) set_a11y_active: fn(&App, bool),
+    pub(crate) clear_held_keys: fn(&App),
     #[cfg(target_arch = "wasm32")]
     pub(crate) blur_find: fn(&mut App) -> bool,
     pub(crate) speech_generation: fn(&App, &str, &str) -> Option<u64>,
@@ -63,6 +64,8 @@ pub(crate) struct TerminalSurfaceModule {
     pub(crate) speech_cursor_row: fn(&App, &str, &str) -> Option<u128>,
     #[cfg(feature = "perf-monitor")]
     pub(crate) estimated_bytes: fn(&App) -> usize,
+    #[cfg(all(target_arch = "wasm32", feature = "perf-monitor"))]
+    pub(crate) guest_scratch_bytes: fn() -> usize,
 }
 
 
@@ -105,11 +108,12 @@ pub(super) fn build() -> TerminalSurfaceModule {
         terminal_title: crate::plugin_host::native::terminal::title_impl,
         terminal_running: crate::plugin_host::native::terminal::running_impl,
         version: crate::plugin_host::native::terminal::version_impl,
-        screen_version: crate::plugin_host::native::terminal::screen_version_impl,
+        screen_version: screen_version_impl,
         is_quiet: is_quiet_impl,
         is_dirty: |s| s.kernel.slots.try_untracked(&TERMINAL).is_some_and(|t| t.dirty_flag.load(std::sync::atomic::Ordering::Acquire)),
         bump_connections: |s, d| if let Some(t) = s.kernel.slots.try_get_mut(&TERMINAL) { t.connections = t.connections.saturating_add(d); },
         set_a11y_active: |s, a| if let Some(t) = s.kernel.slots.try_untracked(&TERMINAL) { t.a11y_active.set(a); },
+        clear_held_keys: |s| if let Some(t) = s.kernel.slots.try_untracked(&TERMINAL) { t.clear_held_keys(); },
         #[cfg(target_arch = "wasm32")]
         blur_find: blur_find_impl,
         speech_generation: speech_generation_impl,
@@ -117,6 +121,8 @@ pub(super) fn build() -> TerminalSurfaceModule {
         speech_cursor_row: speech_cursor_row_impl,
         #[cfg(feature = "perf-monitor")]
         estimated_bytes: |s| s.kernel.slots.try_untracked(&TERMINAL).map_or(0, TerminalPane::estimated_bytes),
+        #[cfg(all(target_arch = "wasm32", feature = "perf-monitor"))]
+        guest_scratch_bytes: terminal::guest_scratch_bytes,
     }
 }
 
@@ -186,6 +192,16 @@ fn blur_find_impl(s: &mut App) -> bool {
         return true;
     }
     false
+}
+
+fn screen_version_impl(s: &App, session: &str) -> u64 {
+    let base = crate::plugin_host::native::terminal::screen_version_impl(s, session);
+    #[cfg(target_arch = "wasm32")]
+    {
+        base ^ feat::split_bridge::version().wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    base
 }
 
 fn speech_generation_impl(s: &App, wk: &str, id: &str) -> Option<u64> {

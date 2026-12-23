@@ -19,7 +19,7 @@ mod imp {
 
     use rune_core::time::Instant;
 
-    use super::super::http::Answer;
+    use super::super::http::{Answer, AnswerBody};
 
     const SHRINK_CAPACITY: usize = 64;
 
@@ -156,6 +156,7 @@ mod imp {
     enum SlotState {
         #[default]
         Pending,
+        /// `Answer::body` is always promoted to `AnswerBody::Shared` before publication.
         Ready(Answer),
         Retry,
     }
@@ -180,11 +181,20 @@ mod imp {
         /// Must be called only after the slot is removed from `InFlight::entries` (with the map
         /// lock already dropped) so `waiters` is monotonically non-increasing and no two locks
         /// are ever held at once.
-        fn resolve(&self, answer: Option<&Answer>) {
+        fn resolve(&self, answer: Option<&mut Answer>) {
             let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let has_waiters = self.waiters.load(Ordering::Acquire) > 0;
             *guard = match answer {
-                Some(a) if has_waiters => SlotState::Ready(a.clone()),
+                Some(a) if has_waiters => {
+                    let body = a.body.share();
+                    SlotState::Ready(Answer {
+                        status: a.status,
+                        content_type: a.content_type.clone(),
+                        location: a.location.clone(),
+                        body: AnswerBody::Shared(body),
+                        first_byte: a.first_byte,
+                    })
+                }
                 _ => SlotState::Retry,
             };
             drop(guard);
@@ -268,7 +278,7 @@ mod imp {
     }
 
     impl FlightGuard<'_> {
-        pub(crate) fn finish(mut self, answer: Option<&Answer>) {
+        pub(crate) fn finish(mut self, answer: Option<&mut Answer>) {
             self.done = true;
             self.remove_entry();
             self.slot.resolve(answer);

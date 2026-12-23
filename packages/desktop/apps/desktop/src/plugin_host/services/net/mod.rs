@@ -6,6 +6,7 @@ mod http;
 mod response;
 
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use opencode_plugin_runtime::bindings::{TypedCompleter, services::{http as http_binding, server as server_binding}};
@@ -54,6 +55,44 @@ pub(super) fn relative_path(path: String, directory: String) -> JsResult<Option<
     Ok(verified.then_some(rel))
 }
 
+/// Constrains server/RPC requests from a remote package plugin to its originating server so
+/// neither an explicit `options.server` nor the `local:` prefix (or `app_half`'s default) can
+/// reach the local sidecar or a different remote server.
+pub(super) fn validate_server_path(path: &str) -> Result<(), String> {
+    let clean = path.strip_prefix("local:").unwrap_or(path);
+    if !clean.starts_with('/')
+        || clean.starts_with("//")
+        || clean.contains('\\')
+        || clean.bytes().any(|b| b.is_ascii_control())
+    {
+        return Err(format!("Server request path must start with '/': {path:?}"));
+    }
+    Ok(())
+}
+
+pub(super) fn enforce_server_scope(
+    origin_server: Option<&str>,
+    explicit_server: Option<String>,
+    path: &str,
+) -> Result<Option<String>, String> {
+    validate_server_path(path)?;
+    let Some(origin) = origin_server else {
+        return Ok(explicit_server);
+    };
+    let norm = origin.trim_end_matches('/');
+    let is_own = (fs_net_env().own_server)().is_some_and(|s| s.base.trim_end_matches('/') == norm);
+    if path.starts_with("local:") && !is_own {
+        return Err("Remote plugin cannot target the local server".to_owned());
+    }
+    if let Some(ref target) = explicit_server {
+        let local_alias = is_own && is_local_alias(target);
+        if !local_alias && target.trim_end_matches('/') != norm {
+            return Err(format!("Remote plugin cannot target server {target:?}"));
+        }
+    }
+    Ok(Some(norm.to_owned()))
+}
+
 /// Attaches handwritten `RequestAsync` onto the `Server` service object (lenient method-case
 /// normalization and unknown-method fallback to `POST`).
 pub(super) fn attach_server_asyncs_host(
@@ -61,10 +100,11 @@ pub(super) fn attach_server_asyncs_host(
     obj: Val,
     app_half: bool,
     is_builtin_goal: bool,
+    origin_server: Option<Arc<str>>,
     require_cap: RequireCap,
 ) -> JsResult<()> {
     async_method(ctx, obj, server_binding::KEY_REQUEST_ASYNC.as_str(), move |ctx, args, done| {
-        request(ctx, args, done, &require_cap, app_half, is_builtin_goal)
+        request(ctx, args, done, &require_cap, app_half, is_builtin_goal, origin_server.as_deref())
     })
 }
 
@@ -103,13 +143,28 @@ fn decode_server_opts(
     Ok(server_opts_from_spec(opts))
 }
 
+pub(super) fn is_local_alias(target: &str) -> bool {
+    matches!(
+        target,
+        opencode_kit::servers::ServerScope::LOCAL | opencode_kit::servers::ServerKey::SIDECAR
+    )
+}
+
 fn dispatch_server(
     app_half: bool,
+    origin_server: Option<&str>,
     explicit_server: Option<String>,
     path: String,
     work: impl FnOnce(opencode_kit::client::Server, String) -> opencode_kit::async_task::BoxFuture<'static, ()> + Send + 'static,
-    on_unavailable: impl FnOnce(String),
+    on_unavailable: impl FnOnce(String) + Send + 'static,
 ) -> JsResult<()> {
+    let explicit_server = match enforce_server_scope(origin_server, explicit_server, &path) {
+        Ok(target) => target,
+        Err(msg) => {
+            on_unavailable(msg);
+            return Ok(());
+        }
+    };
     let path = if explicit_server.is_none() && app_half && !path.starts_with("local:") {
         format!("local:{path}")
     } else {
@@ -121,46 +176,56 @@ fn dispatch_server(
         let (Some(work), Some(on_unavailable)) = (work.take(), on_unavailable.take()) else {
             return;
         };
-        if let Some(target) = explicit_server {
+        let (srv, clean, resolve_local) = if let Some(target) = explicit_server {
             let stripped = path.strip_prefix("local:").map(str::to_owned);
             let clean = stripped.unwrap_or(path);
-            match host.live_server_for_target(&target) {
-                Some(srv) => opencode_plugin_runtime::tasks::run_async(async move { work(srv, clean).await }),
-                None => on_unavailable(format!("Server {target:?} is not connected")),
+            let Some(srv) = host.live_server_for_target(&target) else {
+                on_unavailable(format!("Server {target:?} is not connected"));
+                return;
+            };
+            (srv, clean, is_local_alias(&target))
+        } else {
+            let local = path.starts_with("local:");
+            let own_server = fs_net_env().own_server;
+            if !host.live() && (!local || own_server().is_none()) {
+                let error = if local { "This app has no local server" } else { "This window has no server" };
+                on_unavailable(error.into());
+                return;
             }
-            return;
-        }
-        let local = path.starts_with("local:");
-        let own_server = fs_net_env().own_server;
-        if !host.live() && (!local || own_server().is_none()) {
-            let error = if local { "This app has no local server" } else { "This window has no server" };
-            on_unavailable(error.into());
-            return;
-        }
-        let own = own_server();
-        let stripped = path.strip_prefix("local:").map(str::to_owned);
-        match (stripped, own) {
-            (Some(local), Some(own)) => {
-                opencode_plugin_runtime::tasks::run_async(async move { work(own, local).await });
-            }
-            (local, _) => {
-                let is_local = local.is_some();
-                let path = local.unwrap_or(path);
-                match host.live_server_cloned() {
-                    Some(srv) => {
-                        opencode_plugin_runtime::tasks::run_async(async move { work(srv, path).await });
-                    }
-                    None => {
+            let own = own_server();
+            let stripped = path.strip_prefix("local:").map(str::to_owned);
+            match (stripped, own) {
+                (Some(local), Some(own)) => (own, local, true),
+                (local, _) => {
+                    let is_local = local.is_some();
+                    let path = local.unwrap_or(path);
+                    let Some(srv) = host.live_server_cloned() else {
                         let error = if is_local {
                             "This app has no local server"
                         } else {
                             "This window has no server"
                         };
                         on_unavailable(error.into());
-                    }
+                        return;
+                    };
+                    (srv, path, is_local || host.active_is_own_server())
                 }
             }
-        }
+        };
+        let resolve_own = resolve_local.then_some(fs_net_env().resolve_own_server);
+        opencode_plugin_runtime::tasks::run_async(async move {
+            let srv = match resolve_own {
+                Some(resolve) => match resolve(Some(srv)) {
+                    Ok(srv) => srv,
+                    Err(err) => {
+                        on_unavailable(err);
+                        return;
+                    }
+                },
+                None => srv,
+            };
+            work(srv, clean).await;
+        });
     })
     .ok_or_else(|| JsError::runtime("Server request needs a window"))?;
     Ok(())
@@ -174,6 +239,7 @@ fn request(
     require_cap: &RequireCap,
     app_half: bool,
     is_builtin_goal: bool,
+    origin_server: Option<&str>,
 ) -> JsResult<()> {
     let method = arg_str(ctx, args, 0)?;
     if !matches!(method.trim().to_ascii_uppercase().as_str(), "GET" | "HEAD") {
@@ -188,7 +254,7 @@ fn request(
     } else {
         Some(Data::from_val(ctx, body_val).to_json())
     };
-    dispatch_server_response(app_half, is_builtin_goal, explicit_server, method, path, body, params, done)
+    dispatch_server_response(app_half, is_builtin_goal, origin_server, explicit_server, method, path, body, params, done)
 }
 
 /// `Server.PairAsync(options?)`: calls `POST /api/pair` on the target server.
@@ -204,6 +270,7 @@ pub(super) fn pair_spec_host(
     let done_err = done.clone();
     dispatch_server(
         app_half,
+        caller.server,
         explicit_server,
         "/api/pair".to_owned(),
         move |srv, clean| Box::pin(async move {
@@ -287,6 +354,7 @@ pub(super) fn rpc_spec_host(
     dispatch_server_response(
         app_half,
         false,
+        caller.server,
         explicit_server,
         "POST".to_owned(),
         path,

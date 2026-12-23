@@ -139,7 +139,7 @@ fn cycle_focus(order: &[&'static str], tx: &mut Tx, tab_id: u64, reverse: bool) 
 /// `.on_key(...)` before Rune's `focus_key`, `TextEdit`, and window `on_key`, and also as the
 /// `MODAL`-band fallback while the browser pane holds focus).
 pub(super) fn handle_modal_key(s: &mut dyn BrowserSurfaceHost, tab_id: u64, ev: &KeyEvent, tx: &mut Tx, from_card: bool) -> bool {
-    if is_window_chord(ev) || is_escape_hatch(ev) {
+    if is_window_chord(ev) || is_escape_hatch(ev) || opencode_ui::keymap::Bind::AppQuit.matches_tx(ev, tx) {
         return false;
     }
     let plain = !ev.mods.ctrl && !ev.mods.alt && !ev.mods.cmd;

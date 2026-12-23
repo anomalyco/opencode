@@ -272,6 +272,10 @@ pub struct SideState {
     /// Side/bottom region keyboard focus and composer-shortcut quiet state machine.
     pub focus: SideFocus,
     pub active_pane_focus: SessionPane,
+    /// `(session_id, focus_key)` captured when opening the side region to restore on close.
+    pub(crate) side_return_focus: Option<(String, String)>,
+    /// `(session_id, focus_key)` captured when opening the bottom dock to restore on close.
+    pub(crate) bottom_return_focus: Option<(String, String)>,
     /// A tab is opening for someone other than the user ([`keeping_keyboard`]), carrying the
     /// saved keyboard focus snapshot until completion.
     pub background_open: BackgroundOpen,
@@ -293,6 +297,9 @@ pub struct SideState {
     /// Last idle `side-column` height plus `bottom_reserve`, so bottom-dock drags compute the
     /// exact proportional split height live without registering a raw `layout_with` read.
     pub(crate) col_base_h: Cell<Option<f32>>,
+    /// Available vertical budget (`cx.window_height() - top - col_bottom`) recorded when
+    /// `col_drag_h` was last measured, so horizontal drags reuse it without reading `layout_with`.
+    pub(crate) col_drag_win_h: Cell<Option<f32>>,
     pub(crate) side_handle_anchor_x: Cell<Option<f32>>,
     pub(crate) split_handle_anchor_h: Cell<Option<f32>>,
     pub bottom_drag_w: Cell<Option<f32>>,
@@ -454,12 +461,14 @@ impl Default for SideState {
             pane_drag: Default::default(),
             focus: SideFocus::default(),
             active_pane_focus: SessionPane::Side,
+            side_return_focus: None,
+            bottom_return_focus: None,
             background_open: BackgroundOpen::Idle,
             close_guard: CloseTabGuard::Disarmed,
             closing: Default::default(),
             menu: SideMenu::Closed,
             strips: Rc::default(),
-            width_holds: Default::default(), tabbar_drag_w: Default::default(), body_drag_w: Cell::new(None), split_drag_h: Cell::new(None), col_drag_h: Cell::new(None), col_base_h: Cell::new(None), side_handle_anchor_x: Cell::new(None), split_handle_anchor_h: Cell::new(None), bottom_drag_w: Cell::new(None), bottom_drag_h: Cell::new(None),
+            width_holds: Default::default(), tabbar_drag_w: Default::default(), body_drag_w: Cell::new(None), split_drag_h: Cell::new(None), col_drag_h: Cell::new(None), col_base_h: Cell::new(None), col_drag_win_h: Cell::new(None), side_handle_anchor_x: Cell::new(None), split_handle_anchor_h: Cell::new(None), bottom_drag_w: Cell::new(None), bottom_drag_h: Cell::new(None),
             resolved: Default::default(),
             resolved_gen: Cell::new(0),
             tabs_stamp: Cell::new(None),

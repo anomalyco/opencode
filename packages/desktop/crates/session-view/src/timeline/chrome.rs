@@ -7,37 +7,17 @@ use opencode_kit::model::{self, Inbox, Message, Part, Transcript};
 use rune::{El, KeyboardDismissMode, ScrollSpec, col, el, row, text};
 
 use super::{
-    FULLY_PROJECTED, Projection, RowContent, TAIL, attachments, echoes_user_shell_in, interrupted,
-    lru, projection, span,
+    Projection, RowContent, TAIL, attachments, echoes_user_shell_in, interrupted, span,
 };
 use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::UI;
 use crate::turns;
 
-#[inline(never)]
-pub(super) fn is_fully_projected_cached(source_id: u64, session: &str) -> bool {
-    let lookup = (source_id, session);
-    FULLY_PROJECTED.with_borrow(|m| m.get(&lookup as &dyn lru::SessionKey).is_some())
-}
-
-#[inline(never)]
-pub(super) fn record_fully_projected(source_id: u64, session: &str) {
-    let lookup = (source_id, session);
-    FULLY_PROJECTED.with_borrow_mut(|m| {
-        if projection::is_climbing() {
-            m.remove(&lookup as &dyn lru::SessionKey);
-        } else {
-            m.insert_or_evict(lru::OwnedSessionKey(source_id, session.to_owned()), ());
-        }
-    });
-}
-
 pub(super) struct ScrollFactsInput {
     pub(super) sticky: f32,
     pub(super) top: f32,
     pub(super) has_inline_header: bool,
-    pub(super) sticky_fade: bool,
     pub(super) t_eager: Option<bool>,
     pub(super) nested: bool,
     pub(super) more_above: bool,
@@ -49,14 +29,11 @@ pub(super) fn record_scroll_facts(marks: &crate::recall::Marks, input: ScrollFac
     marks.set_header(input.sticky);
     let mut facts = crate::recall::ScrollFacts::timeline(
         input.top > 0.0 || input.has_inline_header,
-        input.has_inline_header || input.sticky_fade,
+        input.has_inline_header,
         input.t_eager,
         input.nested,
         input.more_above,
     );
-    if input.sticky_fade {
-        facts.0 |= crate::recall::ScrollFacts::FADE;
-    }
     if input.lane > 0.0 {
         facts.0 |= crate::recall::ScrollFacts::ACTIVITY_LANE;
     }
@@ -68,6 +45,7 @@ pub(super) fn timeline_stack_base(
     p: &Pal,
     fade_floor: f32,
     assistive: bool,
+    inside_root_document: bool,
     title: Option<&str>,
     busy: bool,
 ) -> El {
@@ -95,23 +73,29 @@ pub(super) fn timeline_stack_base(
         .selection_group(true);
     if assistive {
         // `caret_browsing(true)` marks this `selection_group` focusable during commit flatten;
-        // `role("document")` enables UIA `TextPattern` / `TextPattern2` over descendant text runs,
-        // and `landmark_entry()` lets F6 / Shift+F6 land here from the enclosing `main` landmark
+        // expose `role("feed")` when enclosed in a root `root_web_area` document so off-screen
+        // mounted rows stay exposed without nesting a second document (otherwise `role("document")`
+        // enables UIA `TextPattern` / `TextPattern2` over descendant text runs).
+        // `landmark_entry()` lets F6 / Shift+F6 land here from the enclosing `main` landmark
         // when `scope_memory` has no prior remembered focus in the region.
         // On `wasm32` keep `tab_index(-1)` so Tab skips it for pointer users while F6 and browse
         // mode still reach it; `focus_inset` paints only under keyboard focus modality.
         let fallback = opencode_i18n::t!("settings.timeline.title");
         let untitled = opencode_i18n::t!("rune.session.untitled");
-        let base = match title.map(str::trim).filter(|t| !t.is_empty() && *t != untitled) {
-            Some(title) => base.label(format!("{title} \u{2014} {fallback}")),
-            None => base.label_static(fallback),
+        let base = if inside_root_document {
+            base.label_static(fallback)
+        } else {
+            match title.map(str::trim).filter(|t| !t.is_empty() && *t != untitled) {
+                Some(title) => base.label(format!("{title} \u{2014} {fallback}")),
+                None => base.label_static(fallback),
+            }
         };
-        base.caret_browsing(true)
-            .role("document")
+        let base = base.caret_browsing(true)
+            .role(if inside_root_document { "feed" } else { "document" })
             .busy(busy)
-            .landmark_entry()
             .focus_inset(p)
-            .tab_index(if cfg!(not(target_arch = "wasm32")) { 0 } else { -1 })
+            .tab_index(if cfg!(not(target_arch = "wasm32")) && !inside_root_document { 0 } else { -1 });
+        if inside_root_document { base } else { base.landmark_entry() }
     } else {
         base.no_focus_ring().tab_index(-1)
     }
@@ -153,20 +137,21 @@ pub(super) fn empty_fallback_row(
 }
 
 #[inline(never)]
-pub(super) fn copy_preview_button_face(p: &Pal, copy_label: &str) -> El {
+pub(super) fn copy_preview_button_face(p: &Pal, copy_label: String) -> El {
+    let caption = text(copy_label.as_str()).font(UI).color(p.text);
     row()
         .key("copy-preview")
         .self_start()
         .role("button")
         .focusable(true)
-        .label(copy_label.to_owned())
+        .label(copy_label)
         .px(8.0)
         .min_h(28.0)
         .center()
         .radius(6.0)
         .hover(p.hover)
         .fill(p.layer2)
-        .child(text(copy_label.to_owned()).font(UI).color(p.text))
+        .child(caption)
 }
 
 #[inline(never)]
@@ -220,7 +205,7 @@ pub(super) fn loading_error_row(p: &Pal, why: &str, retry_btn: El) -> El {
         .h(40.0)
         .gap(8.0)
         .center()
-        .child(text(why.to_owned()).font(UI).color(p.faint))
+        .child(text(why).font(UI).color(p.faint))
         .child(retry_btn)
 }
 
@@ -230,25 +215,21 @@ pub(super) fn timeline_viewport_shell(
     scroll_key: std::rc::Rc<str>,
     top: f32,
     header: Option<El>,
-    sticky_fade: bool,
     more_above: bool,
+    assistive: bool,
     stack: El,
 ) -> El {
     let top_slot = header.or_else(|| {
         (top > 0.0).then(|| {
-            let spacer = el()
-                .key("header-spacer")
+            el().key("header-spacer")
                 .w_full()
                 .h(crate::style::HEADER_H)
                 .shrink_by(0.0)
                 .inert()
-                .a11y_hidden();
-            // Pinning the spacer as the scrollport's first child anchors `ScrollFade::below_sticky`
-            // at the bottom of the stationary identity header (`HEADER_H`) with zero layout shift.
-            if sticky_fade { spacer.sticky_top(0.0) } else { spacer } // motion-check: spacer
+                .a11y_hidden()
         })
     });
-    let scroll = marks
+    let view = marks
         .view(col())
         .key(scroll_key)
         .grow(1.0)
@@ -264,10 +245,15 @@ pub(super) fn timeline_viewport_shell(
         })
         // It scrolls with the keys once a click focuses it but is no Tab stop, as Desktop's
         // `ScrollView` (`tabIndex={-1}` and its own `onKeyDown`, `scroll-view.tsx`,
-        // opencode#65758), with no ring: the rows inside show focus (opencode#65690).
-        .focusable(true)
+        // opencode#65758), with no ring: the rows inside show focus (opencode#65690). Under
+        // assistive tech, keep the viewport out of keyboard focus so UIA does not expose a
+        // focusable pane directly above the focusable `Document:timeline` child (rune#11121);
+        // wheel, programmatic scrolling, and bubbled `on_key` stay active.
+        .focusable(!assistive)
         .tab_index(-1)
-        .no_focus_ring()
+        .no_focus_ring();
+    let view = if assistive { view } else { view.label_static(opencode_i18n::t!("settings.timeline.title")) };
+    view
         // Either a legacy inline header or the non-sticky `HEADER_H` spacer preserving scroll
         // coordinates while the stationary overlay header sits outside `scroll-{id}` (`rune#6503`).
         .children(top_slot)
@@ -276,19 +262,8 @@ pub(super) fn timeline_viewport_shell(
         // newest page of short messages): where they stay once the rest is above them. Without
         // this they started at the top and moved down by what the viewport had left (70 pt in a
         // 1200 px window) when the server's page landed. A whole short session starts at the top.
-        .children(more_above.then(|| el().key("above").grow(1.0)))
-        .child(stack);
-    if sticky_fade {
-        scroll.scroll_fade(
-            rune::ScrollFade::strength(crate::jump::TOP_FADE_HEIGHT)
-                .linear()
-                .full_at(0.01)
-                .below_sticky()
-                .with_end(rune::ScrollFade::strength(0.0)),
-        )
-    } else {
-        scroll
-    }
+        .children(more_above.then(|| el().key("above").grow(1.0).inert().a11y_hidden()))
+        .child(stack)
 }
 
 #[inline(never)]
@@ -564,4 +539,210 @@ pub(super) fn build_virtual_row_in_transcript(
     }
     let shape = (hooks.shape)();
     (hooks.build_with)(Some(make_shell(shape)), None)
+}
+
+pub(super) struct TimelinePrepHooks<'a> {
+    pub(super) knobs: &'a dyn Fn() -> &'a rune_knobs::Knobs,
+    pub(super) software_decorative_reduced: &'a dyn Fn() -> bool,
+    pub(super) build_specs: &'a dyn Fn() -> std::rc::Rc<Projection>,
+    pub(super) assistive: &'a dyn Fn() -> bool,
+    pub(super) inside_root_document: &'a dyn Fn() -> bool,
+    pub(super) ends: &'a dyn Fn() -> &'a crate::jump::Ends,
+    pub(super) more_above: &'a dyn Fn() -> bool,
+    pub(super) has_partial_output: &'a dyn Fn() -> bool,
+    pub(super) fade_floor: &'a dyn Fn() -> f32,
+    pub(super) session_title: &'a dyn Fn() -> Option<String>,
+    pub(super) is_running: &'a dyn Fn() -> bool,
+}
+
+pub(super) struct TimelinePrep {
+    pub(super) sticky: f32,
+    pub(super) word_fade: f32,
+    pub(super) growth_spec: rune::GrowthSpec,
+    pub(super) specs: std::rc::Rc<Projection>,
+    pub(super) eager: bool,
+    pub(super) assistive: bool,
+    pub(super) native_assistive: bool,
+    pub(super) marks: std::rc::Rc<crate::recall::Marks>,
+    pub(super) more_above: bool,
+    pub(super) session_id: std::rc::Rc<str>,
+    pub(super) scroll_key: std::rc::Rc<str>,
+}
+
+#[inline(never)]
+pub(super) fn prepare_timeline(
+    p: &Pal,
+    id: &str,
+    (has_t, lane, top, has_inline_header): (bool, f32, f32, bool),
+    h: &TimelinePrepHooks<'_>,
+) -> (TimelinePrep, El) {
+    let sticky = if top > 0.0 || has_inline_header { crate::style::HEADER_H } else { 0.0 };
+    crate::style::set_sticky_top(sticky);
+    crate::knobs::sync_tables((h.knobs)());
+    let (word_fade, growth_spec) = stream_growth_spec((h.knobs)(), (h.software_decorative_reduced)());
+    let specs = (h.build_specs)();
+    let eager = super::EAGER_ROWS.get();
+    let assistive = (h.assistive)();
+    let native_assistive = assistive && cfg!(not(target_arch = "wasm32"));
+    let marks = (h.ends)().recall.marks(id);
+    marks.refresh_projection(&specs);
+    let more_above = (h.more_above)();
+    let nested = !has_t && (h.has_partial_output)();
+    let _ = marks.take_clamped_dirty();
+    record_scroll_facts(&marks, ScrollFactsInput {
+        sticky, top, has_inline_header, t_eager: has_t.then_some(eager), nested, more_above, lane,
+    });
+    let fade_floor = (h.fade_floor)();
+    let (session_id, scroll_key) = marks.session_and_scroll_keys(id);
+    let session_title = assistive.then(h.session_title).flatten();
+    let busy = assistive && (h.is_running)();
+    let inside_root_document = assistive && (h.inside_root_document)();
+    let stack_base = timeline_stack_base(p, fade_floor, assistive, inside_root_document, session_title.as_deref(), busy);
+    (TimelinePrep { sticky, word_fade, growth_spec, specs, eager, assistive, native_assistive, marks, more_above, session_id, scroll_key }, stack_base)
+}
+
+#[inline(never)]
+pub(super) fn append_eager_rows(
+    stack: El,
+    marks: &std::rc::Rc<crate::recall::Marks>,
+    specs: &Projection,
+    build: &dyn Fn(&super::RowSpec) -> El,
+) -> El {
+    let _marks = crate::recall::enter(std::rc::Rc::clone(marks));
+    stack.virtualize(80.0).children(
+        specs.iter().map(|r| {
+            let built = build(r).key(r.key.clone());
+            if matches!(r.content, RowContent::Gap { .. }) { built } else { marks.row(&r.key, built) }
+        }),
+    )
+}
+
+pub(super) struct VirtualEnvHooks<'a> {
+    pub(super) layout: &'a dyn Fn(&str) -> super::row_height::LayoutInfo,
+    pub(super) row_ctx: &'a dyn Fn(u64) -> super::stamp_cache::TimelineRowCtx,
+    pub(super) settling_row: &'a dyn Fn() -> Option<Box<str>>,
+    pub(super) has_transcript_version: &'a dyn Fn() -> bool,
+    pub(super) heights_version: &'a dyn Fn(&Projection, &crate::recall::Marks, u64) -> u64,
+    pub(super) estimates_version: &'a dyn Fn(&Projection, u64, Option<&str>) -> u64,
+}
+
+pub(super) struct VirtualEnvPrep {
+    pub(super) n: usize,
+    pub(super) version: u64,
+    pub(super) has_stable: bool,
+    pub(super) has_est: bool,
+    pub(super) heights_ver: Option<u64>,
+    pub(super) estimates_ver: Option<u64>,
+    pub(super) env: std::rc::Rc<super::TimelineVirtualEnv>,
+}
+
+#[inline(never)]
+pub(super) fn prepare_virtual_env(p: &Pal, prep: &TimelinePrep, h: &VirtualEnvHooks<'_>) -> VirtualEnvPrep {
+    let layout_info = (h.layout)(&prep.scroll_key);
+    let layout = layout_info.hash;
+    let row_ctx = (h.row_ctx)(layout);
+    let n = prep.specs.len();
+    let has_stable = n > 0 && prep.specs.stable_rows > 0;
+    let est = has_stable.then(|| layout_info.col_w.map(|col_w| (col_w, (h.settling_row)()))).flatten();
+    let settling_est = est.as_ref().and_then(|(_, sr)| sr.as_deref());
+    let version = prep.specs.generation;
+    let has_version = has_stable && (h.has_transcript_version)();
+    let heights_ver = has_version.then(|| (h.heights_version)(&prep.specs, &prep.marks, layout));
+    let has_est = est.is_some();
+    let estimates_ver = (has_version && has_est).then(|| (h.estimates_version)(&prep.specs, layout, settling_est));
+    let env = std::rc::Rc::new(super::TimelineVirtualEnv {
+        id: std::rc::Rc::clone(&prep.session_id),
+        focus_key: if prep.assistive {
+            std::rc::Rc::from("timeline")
+        } else {
+            std::rc::Rc::clone(&prep.scroll_key)
+        },
+        specs: std::rc::Rc::clone(&prep.specs),
+        marks: std::rc::Rc::clone(&prep.marks),
+        row_ctx,
+        pal: *p,
+        sticky: prep.sticky,
+        layout: layout_info,
+        est,
+    });
+    VirtualEnvPrep { n, version, has_stable, has_est, heights_ver, estimates_ver, env }
+}
+
+#[inline(never)]
+pub(super) fn configure_virtual_stack(stack: El, version: u64, native_assistive: bool) -> El {
+    stack
+        .virtual_rows_version(version)
+        .virtual_rows_append_only()
+        .virtual_overscan(if native_assistive { super::NATIVE_AT_OVERSCAN } else { super::BOTTOM_OVERSCAN }, 0.25)
+        .virtual_fill(if native_assistive { rune::VirtualFill::Budgeted } else { rune::VirtualFill::Lazy })
+        .virtual_keep_mounted_up_to(if native_assistive { super::NATIVE_AT_MOUNT_CAP } else { 0 })
+}
+
+#[inline(never)]
+pub(super) fn build_virtual_slot(
+    env: &super::TimelineVirtualEnv,
+    i: usize,
+    build_gap: &dyn Fn(&super::RowSpec) -> Option<El>,
+    build_row: &dyn Fn(&super::RowSpec) -> Option<El>,
+) -> El {
+    crate::style::set_sticky_top(env.sticky);
+    let _marks = crate::recall::enter(std::rc::Rc::clone(&env.marks));
+    let _viewable_pass = crate::tools::enter_viewable_pass();
+    let _render_tier = env.row_ctx.table_knobs.apply();
+    let Some(r) = env.specs.get(i) else { return col() };
+    if matches!(r.content, RowContent::Gap { .. }) {
+        return build_gap(r).unwrap_or_else(el);
+    }
+    let highlighted = env.row_ctx.highlighted_row.as_deref() == Some(r.key.as_str());
+    build_row(r).unwrap_or_else(|| empty_fallback_row(&env.marks, &env.pal, &r.key, &env.focus_key, highlighted))
+}
+
+#[inline(never)]
+pub(super) fn measure_virtual_height(
+    env: &super::TimelineVirtualEnv,
+    i: usize,
+    gap_height: &dyn Fn(f32, Option<crate::compaction::Beside>) -> f32,
+    row_height: &dyn Fn(&super::RowSpec, bool) -> Option<f32>,
+) -> Option<f32> {
+    if i >= env.specs.stable_rows { return None; }
+    let r = env.specs.get(i)?;
+    if let RowContent::Gap { height, divider } = &r.content {
+        return Some(gap_height(*height, *divider));
+    }
+    row_height(r, env.specs.stable_rows >= env.specs.len())
+}
+
+#[inline(never)]
+pub(super) fn estimate_virtual_height(
+    env: &super::TimelineVirtualEnv,
+    i: usize,
+    estimate: &dyn Fn(&super::RowSpec, f32, Option<&str>) -> Option<f32>,
+) -> Option<f32> {
+    let (col_w, settling_row) = env.est.as_ref()?;
+    if i >= env.specs.stable_rows { return None; }
+    let r = env.specs.get(i)?;
+    let _paused = rune::tracked::Paused::new();
+    estimate(r, *col_w, settling_row.as_deref())
+}
+
+pub(super) struct LoadingHooks<'a> {
+    pub(super) partial_output: &'a dyn Fn() -> Option<&'a str>,
+    pub(super) loading_error: &'a dyn Fn() -> Option<&'a str>,
+    pub(super) attach_copy: &'a dyn Fn(El) -> El,
+    pub(super) preview_words: &'a dyn Fn(&str) -> El,
+    pub(super) attach_retry: &'a dyn Fn(El) -> El,
+}
+
+#[inline(never)]
+pub(super) fn append_loading_state(p: &Pal, mut stack: El, h: &LoadingHooks<'_>) -> El {
+    if let Some(head) = (h.partial_output)() {
+        let copy_label = [opencode_i18n::t!("ui.message.copy"), " · ", opencode_i18n::t!("plugin.file.view.preview")].concat();
+        let copy_btn = (h.attach_copy)(copy_preview_button_face(p, copy_label));
+        stack = stack.child(partial_output_card(p, (h.preview_words)(head), copy_btn));
+    }
+    if let Some(why) = (h.loading_error)() {
+        let retry_btn = (h.attach_retry)(loading_retry_face(p));
+        stack = stack.child(loading_error_row(p, why, retry_btn));
+    }
+    stack
 }

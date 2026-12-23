@@ -78,11 +78,11 @@ impl EngineManager {
     }
 
     pub fn poll_extensions(&mut self) -> bool {
-        let effects = match &mut self.extensions {
+        let (effects, hit_cap) = match &mut self.extensions {
             Some(ext) => ext.drain_inbound(),
             None => return false,
         };
-        let had = !effects.is_empty();
+        let had = !effects.is_empty() || hit_cap;
         self.run_ext_effects(effects);
         had
     }

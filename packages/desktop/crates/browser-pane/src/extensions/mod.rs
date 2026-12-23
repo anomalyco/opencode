@@ -19,6 +19,7 @@ pub use popup::{
 };
 use popup::PopupFocus;
 
+use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::time::Duration;
 
@@ -193,8 +194,8 @@ pub(crate) struct BrowserExtensionsState {
     pub actions: Vec<ExtensionActionSnapshot>,
     pub popup: PopupState,
     pub popup_focus: PopupFocus,
-    pub pane_size: Option<(f32, f32)>,
-    pub window_size: Option<(f32, f32)>,
+    pub pane_size: Cell<Option<(f32, f32)>>,
+    pub window_size: Cell<Option<(f32, f32)>>,
     pub filter_gate: FilterGateState,
     pub open_requests: VecDeque<ExtensionOpenRequest>,
     pub focus_requests: VecDeque<u64>,

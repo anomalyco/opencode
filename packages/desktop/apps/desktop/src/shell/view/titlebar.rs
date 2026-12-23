@@ -87,7 +87,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     }
     let insets = cx.chrome_insets();
     let top = chrome.layout == TabLayout::Horizontal;
-    let mut bar = WindowTitlebar::from_insets(insets)
+    let bar = WindowTitlebar::from_insets(insets)
         .key("titlebar")
         .height(chrome.row_h)
         .top_padding(chrome.row_pad)
@@ -97,9 +97,8 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         // (`titlebar.tsx:192`), as the traffic lights stay on the left.
         .direction(ui_direction());
     // Desktop's app menu is Windows' and Linux's (`windows-menu.tsx`); a browser has none.
-    if !cfg!(any(target_os = "macos", target_arch = "wasm32")) {
-        bar = bar.leading(crate::app_menu::button(s, p).motion(GLIDE));
-    }
+    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+    let bar = bar.leading(crate::app_menu::button(s, p).motion(GLIDE));
     // A narrow window's row holds one trigger for the tabs' drawer, `px-2` (`titlebar.tsx:755`),
     // and the titlebar items' row 6 after it (`gap-1.5`).
     if chrome.narrow {
@@ -119,7 +118,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
                 .window_drag_thresholded();
             return Some(col().key("titlebar").w_full().h(chrome.row_h).child(row));
         }
-        return Some(built.build(&crate::palette::kit(p)).window_drag_thresholded());
+        return Some(built.build(&crate::palette::kit(p)).role("group").window_drag_thresholded());
     }
     if !top {
         // Stationary titlebar toggle swaps immediately (`packages/app/src/shell/titlebar/titlebar.tsx:810`).
@@ -145,7 +144,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
             };
             built = built.trailing(items);
         }
-        return Some(built.build(&crate::palette::kit(p)).window_drag_thresholded());
+        return Some(built.build(&crate::palette::kit(p)).role("group").window_drag_thresholded());
     }
     // `-me-0.5`: the first tab's avatar 10 from Search, past the row's gap and the tab's own inset (#63108).
     let settings_open = s.settings_open();
@@ -158,6 +157,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         crate::keymap::overrides::version(),
         home_open,
         auto_open,
+        s.search_label(),
     );
     let nav = rune::memo("titlebar-nav", nav_ver, || {
         row()
@@ -166,7 +166,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
             .center_y()
             .no_window_drag()
             .child(home_button(p, home_open))
-            .child(search_button(p))
+            .child(search_button(p, s.search_label()))
             .child(automations_button(p, auto_open))
     });
     let pinned_bar = super::sidebar::pinned_area::horizontal(s, p);
@@ -193,7 +193,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         };
         bar = bar.trailing(items);
     }
-    Some(bar.tabs(strip).build(&crate::palette::kit(p)).window_drag_thresholded())
+    Some(bar.tabs(strip).build(&crate::palette::kit(p)).role("group").window_drag_thresholded())
 }
 
 /// Points before the row's first control: `ps-3.5` on Windows, `ps-[sidebar-inset - 2]` beside
@@ -226,7 +226,6 @@ fn nav_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon, pressed: bo
         // `ghost-muted`'s `:active` brightens the icon to `icon-base`; its pressed wash loses to the
         // hover rule, whose `:not([data-expanded])` makes it the more specific, so the hover wash stays.
         .press_color(p.icon)
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(glyph, 16.0).color(if pressed { p.icon } else { p.icon_muted }));
     if pressed { b.fill(p.pressed) } else { b }
 }
@@ -248,9 +247,9 @@ fn home_button(p: &Pal, open: bool) -> El {
         })
 }
 
-fn search_button(p: &Pal) -> El {
-    nav_button(p, "search", t!("command.session.search"), &ic::MAGNIFYING_GLASS, false)
-        .help(t!("command.session.search")).help_keys(crate::keymap::Bind::SessionSearch.keycaps())
+fn search_button(p: &Pal, label: &'static str) -> El {
+    nav_button(p, "search", label, &ic::MAGNIFYING_GLASS, false)
+        .help(label).help_keys(crate::keymap::Bind::SessionSearch.keycaps())
         .matched(NAV_SEARCH).matched_crop().motion(GLIDE)
         .on_press(|s: &mut App, tx: &mut Tx| {
             s.close_settings();
@@ -272,7 +271,6 @@ fn new_button(p: &Pal) -> El {
         .hover(p.hover)
         // As `nav_button`: pressed, the icon brightens and the hover wash stays.
         .press_color(p.icon)
-        .hover_motion(INSTANT, INSTANT)
         .help(t!("command.session.new")).help_keys(crate::keymap::Bind::TabNew.keycaps())
         .matched(NAV_NEW).matched_crop().motion(GLIDE)
         .preserve_focus_on_press(true)

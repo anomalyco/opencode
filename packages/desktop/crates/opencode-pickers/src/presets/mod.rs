@@ -2,6 +2,8 @@
 //! `speed.ts`, `preset-store.ts`, `preset-menu.tsx`, `opencode#69456`).
 
 pub mod actions;
+pub mod details;
+mod free;
 pub mod keys;
 pub mod list;
 mod reorder;
@@ -382,11 +384,11 @@ pub fn account_of(provider_id: &str, integration_id: Option<&str>, free: bool) -
 }
 
 /// Console workspace providers are named `"Workspace / Provider"`; return the trailing provider name.
-pub fn provider_display_name(group: &str, integration_id: Option<&str>) -> String {
+pub fn provider_display_name<'a>(group: &'a str, integration_id: Option<&str>) -> &'a str {
     if integration_id == Some("opencode") {
-        group.rsplit(" / ").next().unwrap_or(group).to_owned()
+        group.rsplit(" / ").next().unwrap_or(group)
     } else {
-        group.to_owned()
+        group
     }
 }
 
@@ -395,7 +397,7 @@ pub fn account_name(provider_id: &str, group: &str, integration_id: Option<&str>
     match account_of_str(provider_id, integration_id, free) {
         "console" => opencode_i18n::t!("model.presets.account.console").to_owned(),
         "free" => opencode_i18n::t!("model.presets.account.free").to_owned(),
-        _ => provider_display_name(group, integration_id),
+        _ => provider_display_name(group, integration_id).to_owned(),
     }
 }
 

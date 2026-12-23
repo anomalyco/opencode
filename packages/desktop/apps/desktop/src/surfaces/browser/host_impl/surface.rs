@@ -169,7 +169,7 @@ impl BrowserSurfaceHost for App {
     fn touch_browser(&self) { Tracked::touch(&self.workspace_panes.browser); }
     fn browser_cell(&self) -> CellStamp { helpers::cell(&self.workspace_panes.browser) }
     fn effective_browser_cell(&self) -> CellStamp { super::super::poll_fast::effective_browser_cell(self) }
-    fn absorb_cdp_only_bump(&self, pre_ver: u64, post_ver: u64) { super::super::poll_fast::absorb_cdp_only_bump(self, pre_ver, post_ver); }
+    fn absorb_non_semantic_bump(&self, pre_ver: u64, post_ver: u64) { super::super::poll_fast::absorb_non_semantic_bump(self, pre_ver, post_ver); }
     fn prompts_cell(&self) -> CellStamp { self.kernel.slots.try_tracked(&BROWSER_PROMPTS).map_or((0, 0), helpers::cell) }
     fn heard_stamp(&self) -> u64 { *self.kernel.slots.get(&crate::view::sidebar::pins::HEARD) }
     fn heard_stamp_untracked(&self) -> u64 { *self.kernel.slots.untracked(&crate::view::sidebar::pins::HEARD) }
@@ -218,6 +218,7 @@ impl BrowserSurfaceHost for App {
     fn all_embeds_empty(&self) -> bool {
         self.kernel.slots.untracked(&EMBEDS).entries.is_empty()
             && crate::surfaces::files::pdf::is_empty(self)
+            && crate::surfaces::files::html_preview::is_empty(self)
             && crate::surfaces::mcp_apps::is_empty(self)
     }
     fn active_mounted_embed_tab_ids(&self) -> Vec<u64> { crate::plugin_host::native::embeds::active_mounted_tab_ids(self).into_iter().collect() }

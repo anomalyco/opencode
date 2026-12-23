@@ -1,5 +1,6 @@
 import { AI } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
+import type { ProviderEditor } from "@opencode/plugin/effect/provider"
 import type { ConfigProvider } from "@opencode/schema/config/provider"
 import { Money } from "@opencode/schema/money"
 import { Effect, FiberHandle, Option, Result, Schema, Stream } from "effect"
@@ -20,6 +21,8 @@ import type { PluginInternal } from "../internal.js"
 import { configuredAPIKey, foldProvider } from "./configured.js"
 import { catalogModel, chatAuth, fingerprint } from "./gateway.js"
 
+export { catalogModel }
+
 // These discover their models in their own plugins.
 const owned = new Set(["bifrost", "kong", "litellm", "portkey"])
 const openaiCompatible = "@opencode/ai/providers/openai-compatible"
@@ -32,6 +35,8 @@ export interface Listed {
   readonly id: string
   /** The model the gateway sends it to, when the gateway says. */
   readonly upstream?: string
+  /** Other model names the gateway says its target goes by, for finding it on models.dev. */
+  readonly targets?: readonly string[]
   /** From a plain list that reports no capabilities, such as LiteLLM's `/v1/models` fallback. */
   readonly plain?: boolean
   readonly chat?: boolean
@@ -42,6 +47,7 @@ export interface Listed {
   readonly tools?: boolean
   readonly reasoning?: boolean
   readonly efforts?: readonly string[]
+  readonly defaultEffort?: string
   readonly cost?: Model.Info["cost"][number]
 }
 
@@ -116,12 +122,20 @@ const decodeOpenRouter = Schema.decodeUnknownOption(OpenRouterModel)
 const LiteLLMList = Schema.Struct({ data: Schema.Array(Schema.Unknown) })
 const Deployment = Schema.Struct({
   model_name: Schema.NonEmptyString,
+  model: Schema.optional(Schema.NullOr(Schema.String)),
+  base_model: Schema.optional(Schema.NullOr(Schema.String)),
   litellm_params: Schema.optional(
-    Schema.NullOr(Schema.Struct({ model: Schema.optional(Schema.NullOr(Schema.String)) })),
+    Schema.NullOr(
+      Schema.Struct({
+        model: Schema.optional(Schema.NullOr(Schema.String)),
+        base_model: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+    ),
   ),
   model_info: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
+        base_model: Schema.optional(Schema.NullOr(Schema.String)),
         mode: Schema.optional(Schema.NullOr(Schema.String)),
         max_input_tokens: Count,
         max_output_tokens: Count,
@@ -129,6 +143,8 @@ const Deployment = Schema.Struct({
         supports_vision: Supports,
         supports_pdf_input: Supports,
         supports_reasoning: Supports,
+        reasoning_effort_levels: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+        default_reasoning_effort: Schema.optional(Schema.NullOr(Schema.String)),
         input_cost_per_token: Count,
         output_cost_per_token: Count,
         cache_read_input_token_cost: Count,
@@ -141,6 +157,8 @@ const decodeDeployment = Schema.decodeUnknownOption(Deployment)
 const decodeLiteLLMListed = Schema.decodeUnknownOption(
   Schema.Struct({
     id: Schema.NonEmptyString,
+    model: Schema.optional(Schema.NullOr(Schema.String)),
+    base_model: Schema.optional(Schema.NullOr(Schema.String)),
     mode: Schema.optional(Schema.NullOr(Schema.String)),
     max_input_tokens: Count,
     max_output_tokens: Count,
@@ -172,10 +190,13 @@ export const GatewayDiscoveryPlugin = define({
         ),
       )
       const found = yield* Effect.forEach(
-        Array.from(sources).filter(([id]) => !owned.has(id)),
+        Array.from(sources),
         Effect.fnUntraced(function* ([id, source]): Effect.fn.Return<Target | undefined> {
+          if (owned.has(id)) return undefined
           const folded = foldProvider(entries, id)
           const provider = yield* providers.get(Provider.ID.make(id))
+          // Named LiteLLM gateways discover their models in LiteLLM's plugin, like the built-in provider.
+          if ((folded.canonical ?? provider?.canonical) === "litellm") return undefined
           const configured = folded.settings?.baseURL ?? provider?.settings?.baseURL
           const baseURL = typeof configured === "string" ? URL.parse(configured.trim()) : null
           if (!baseURL || (baseURL.protocol !== "http:" && baseURL.protocol !== "https:")) return undefined
@@ -337,65 +358,66 @@ export const GatewayDiscoveryPlugin = define({
     )
 
     yield* ctx.provider.transform((editor) => {
-      for (const [providerID, state] of states.current) {
-        const record = editor.get(providerID)
-        if (!record) continue
-        const providerPackage = record.provider.package
-        for (const item of state.models) {
-          const known = catalogModel(editor, item.id, providerID)
-          if (item.chat === false || (known?.type !== undefined && known.type !== "chat")) continue
-          editor.models.update(providerID, item.id, (model) => {
-            model.modelID = Model.ID.make(item.id)
-            model.name = known?.name ?? item.id
-            const reported = item.modalities?.filter((input) => input !== "text") ?? []
-            // models.dev knows the model's inputs, but an OpenAI-compatible gateway carries text and images, and PDFs
-            // only when it says so.
-            const inputs = known
-              ? known.capabilities.input.filter(
-                  (input) =>
-                    !(model.package ?? providerPackage ?? openaiCompatible).endsWith("openai-compatible") ||
-                    input === "text" ||
-                    input === "image" ||
-                    (input === "pdf" && reported.includes("pdf")),
-                )
-              : ["text" as const]
-            // Without anyone's word on a model, tools stay on so it can run an agent, and images stay off so a text-only
-            // model never receives one. Config can say otherwise.
-            model.capabilities = {
-              tools: item.tools ?? known?.capabilities.tools ?? true,
-              input: item.modalities ? ["text", ...reported] : inputs,
-              output: ["text"],
-              ...(known?.capabilities.temperature === undefined ? {} : { temperature: known.capabilities.temperature }),
-            }
-            if (known) {
-              if (known.family) model.family = known.family
-              model.limit = { ...known.limit }
-              model.time = { ...known.time }
-              model.status = known.status
-            }
-            if (item.context) model.limit.context = item.context
-            if (item.input) model.limit.input = item.input
-            if (item.output) model.limit.output = item.output
-            // Only the gateway's own prices: it may charge more or less than the model's maker.
-            model.cost = item.cost ? [item.cost] : []
-            const spelled = { ...model, package: model.package ?? providerPackage }
-            const effort =
-              item.efforts ?? (known?.variants.length ? known.variants.map((variant) => variant.id) : undefined)
-            const reasoning = item.reasoning ?? effort !== undefined
-            model.variants = reasoning
-              ? [...Variant.resolve(spelled, effort ? Variant.supports({ supported: true, effort }) : undefined)]
-              : []
-          })
-        }
-      }
+      for (const [providerID, state] of states.current) applyDiscoveredModels(editor, providerID, state.models)
     })
   }),
 } satisfies PluginInternal.InternalPlugin)
 
+export function applyDiscoveredModels(editor: ProviderEditor, providerID: string, models: readonly Listed[]) {
+  const record = editor.get(providerID)
+  if (!record) return
+  const providerPackage = record.provider.package || openaiCompatible
+  for (const item of models) {
+    const known = catalogModel(editor, item.id, providerID)
+    if (item.chat === false || (known?.type !== undefined && known.type !== "chat")) continue
+    editor.models.update(providerID, item.id, (model) => {
+      model.modelID = Model.ID.make(item.id)
+      model.name = known?.name ?? item.id
+      const reported = item.modalities?.filter((input) => input !== "text") ?? []
+      // models.dev knows the model's inputs, but an OpenAI-compatible gateway carries text and images, and PDFs
+      // only when it says so.
+      const inputs = known
+        ? known.capabilities.input.filter(
+            (input) =>
+              !(model.package ?? providerPackage ?? openaiCompatible).endsWith("openai-compatible") ||
+              input === "text" ||
+              input === "image" ||
+              (input === "pdf" && reported.includes("pdf")),
+          )
+        : ["text" as const]
+      // Without anyone's word on a model, tools stay on so it can run an agent, and images stay off so a text-only
+      // model never receives one. Config can say otherwise.
+      model.capabilities = {
+        tools: item.tools ?? known?.capabilities.tools ?? true,
+        input: item.modalities ? ["text", ...reported] : inputs,
+        output: ["text"],
+        ...(known?.capabilities.temperature === undefined ? {} : { temperature: known.capabilities.temperature }),
+      }
+      if (known) {
+        if (known.family) model.family = known.family
+        model.limit = { ...known.limit }
+        model.time = { ...known.time }
+        model.status = known.status
+      }
+      if (item.context) model.limit.context = item.context
+      if (item.input) model.limit.input = item.input
+      if (item.output) model.limit.output = item.output
+      // Only the gateway's own prices: it may charge more or less than the model's maker.
+      model.cost = item.cost ? [item.cost] : []
+      const spelled = { ...model, package: model.package ?? providerPackage }
+      const effort = item.efforts ?? (known?.variants.length ? known.variants.map((variant) => variant.id) : undefined)
+      const reasoning = item.reasoning ?? effort !== undefined
+      model.variants = reasoning
+        ? [...Variant.resolve(spelled, effort ? Variant.supports({ supported: true, effort }) : undefined)]
+        : []
+    })
+  }
+}
+
 // `path` names the list on the base URL's host; without one, the format's usual place next to the base URL.
 // A path that would leave the host, such as `/\\other.example`, which URL parsing reads as `//other.example`, names no
 // list: discovery sends the provider's credential, so it never goes anywhere chat doesn't.
-function listURL(source: ConfigProvider.Discovery, baseURL: URL) {
+export function listURL(source: ConfigProvider.Discovery, baseURL: URL) {
   const base = baseURL.pathname.replace(/\/+$/, "")
   const path =
     source.path ?? (source.format === "litellm" ? `${base.replace(/\/v1$/, "")}/v1/model/info` : `${base}/models`)
@@ -460,22 +482,42 @@ export function fetchModels(
     Effect.map((response) =>
       response.data
         .flatMap((raw) => Option.toArray(decodeLiteLLMListed(raw)))
-        .map(
-          (item): Listed => ({
+        .map((item): Listed => {
+          const targets = [item.model, item.base_model].filter(
+            (target): target is string => typeof target === "string" && target.length > 0,
+          )
+          return {
             id: item.id,
             plain: true,
+            ...(targets.length > 0 ? { targets } : {}),
             ...(item.mode ? { chat: chatModes.has(item.mode) } : {}),
             ...positive("context", item.max_input_tokens),
             ...positive("output", item.max_output_tokens),
-          }),
-        ),
+          }
+        }),
     ),
   )
   return get(url, LiteLLMList).pipe(
     Effect.flatMap((response) => {
       const deployments = response.data.flatMap((raw) => Option.toArray(decodeDeployment(raw)))
       // A gateway in front of the proxy may answer every path with a plain list.
-      return deployments.length === 0 && response.data.length > 0 ? listed : Effect.succeed(litellm(deployments))
+      if (deployments.length === 0 && response.data.length > 0) return listed
+      const grouped = litellm(deployments)
+      return Effect.tap(Effect.succeed(grouped), (kept) => {
+        const known = new Set(kept.filter((item) => item.chat !== false).map((item) => item.id))
+        const partial = [...Map.groupBy(deployments, (deployment) => deployment.model_name)]
+          .filter(([id, items]) => {
+            if (!known.has(id)) return false
+            const declared = items.map((item) => item.model_info?.reasoning_effort_levels)
+            return declared.some(Array.isArray) && declared.some((levels) => !Array.isArray(levels))
+          })
+          .map(([id]) => id)
+        return partial.length === 0
+          ? Effect.void
+          : Effect.logDebug("LiteLLM declares reasoning efforts for only some deployments of these models", {
+              models: partial,
+            })
+      })
     }),
     Effect.catchIf(
       (error) => !SharedCache.transient(error),
@@ -551,12 +593,45 @@ function litellm(deployments: readonly (typeof Deployment.Type)[]) {
     const pdf = all((info) => info.supports_pdf_input)
     const tools = all((info) => info.supports_function_calling)
     const reasoning = all((info) => info.supports_reasoning)
+    const levels = infos.map((info) => info.reasoning_effort_levels)
+    const declared = levels.filter((levels): levels is string[] => Array.isArray(levels))
+    const efforts =
+      declared.length === 0
+        ? undefined
+        : declared.length === infos.length
+          ? [
+              ...new Set(
+                declared[0].filter((effort) => effort !== "default" && declared.every((list) => list.includes(effort))),
+              ),
+            ]
+          : []
+    const defaults = infos.map((info) => info.default_reasoning_effort)
+    const defaultEffort =
+      new Set(defaults).size === 1 &&
+      typeof defaults[0] === "string" &&
+      (efforts === undefined || efforts.includes(defaults[0]))
+        ? defaults[0]
+        : undefined
     const input = typeof first?.input_cost_per_token === "number" ? perToken(first.input_cost_per_token) : undefined
     const output = typeof first?.output_cost_per_token === "number" ? perToken(first.output_cost_per_token) : undefined
     const upstream = items[0]?.litellm_params?.model
+    const targets = Array.from(
+      new Set(
+        items.flatMap((item) =>
+          [
+            item.model,
+            item.base_model,
+            item.litellm_params?.model,
+            item.litellm_params?.base_model,
+            item.model_info?.base_model,
+          ].filter((target): target is string => typeof target === "string" && target.length > 0),
+        ),
+      ),
+    )
     return {
       id,
       ...(typeof upstream === "string" ? { upstream } : {}),
+      ...(targets.length > 0 ? { targets } : {}),
       chat: infos.every((info) => !info.mode || chatModes.has(info.mode)),
       ...positive("context", least(infos.map((info) => info.max_input_tokens))),
       ...positive("output", least(infos.map((info) => info.max_output_tokens))),
@@ -565,6 +640,8 @@ function litellm(deployments: readonly (typeof Deployment.Type)[]) {
         : { modalities: ["text" as const, ...(vision ? ["image" as const] : []), ...(pdf ? ["pdf" as const] : [])] }),
       ...(tools === undefined ? {} : { tools }),
       ...(reasoning === undefined ? {} : { reasoning }),
+      ...(efforts !== undefined ? { efforts } : {}),
+      ...(defaultEffort !== undefined ? { defaultEffort } : {}),
       ...(input !== undefined && output !== undefined
         ? {
             cost: {

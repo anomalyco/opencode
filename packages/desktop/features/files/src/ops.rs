@@ -6,7 +6,7 @@ use opencode_kit::{async_task::spawn_async, client::Server, servers::fs};
 use rune::Tx;
 use rune::time::Instant;
 
-use crate::data::{fetch_live_dir, file_tab_key, load_fixture_workspace};
+use crate::data::{FsFetch, fetch_live_dir_status, file_tab_key, load_fixture_workspace};
 use crate::{
     DirBatch, FilesHost, FilesJob, FilesReply, TreeLoadEvent, TreeRefreshEffect,
     TreeRefreshEvent, code_paths, delimited, html, narrow, path_index, video, watch,
@@ -72,19 +72,19 @@ pub(crate) fn spawn_dir_batch(
     let (sender, waker) = (files.dir_results.0.clone(), files.waker.clone());
     files.pending_dir_batches.set(files.pending_dir_batches.get().saturating_add(1));
     let fallback = dirs.iter().map(|rel| (rel.clone(), None)).collect();
-    let mut guard = DirBatchGuard {
-        sender,
-        waker,
-        pending: Some(DirBatch { session_id, dir_key, generation, is_refresh, results: fallback }),
-    };
+    let pending = Some(DirBatch { session_id, dir_key, generation, is_refresh, missing_location: false, results: fallback });
+    let mut guard = DirBatchGuard { sender, waker, pending };
     drop(spawn_async("file-dir-list", async move {
-        let mut results = Vec::with_capacity(dirs.len());
-        for rel in dirs {
-            let entries = fetch_live_dir(&server, &directory, &rel).await;
-            results.push((rel, entries));
-        }
+        let mut missing = false;
         if let Some(batch) = guard.pending.as_mut() {
-            batch.results = results;
+            for (rel, slot) in &mut batch.results {
+                match fetch_live_dir_status(&server, &directory, rel).await {
+                    FsFetch::Ok(entries) => *slot = Some(entries),
+                    FsFetch::MissingLocation => { missing = true; break; }
+                    FsFetch::MissingPath | FsFetch::Failed => {}
+                }
+            }
+            batch.missing_location = missing;
         }
         drop(guard);
     }));
@@ -229,9 +229,7 @@ pub fn ensure_workspace_files(host: &mut dyn FilesHost, session_id: &str) {
                 if let Some(table) = delimited::Table::parse(path, &text) {
                     ws.tables.insert(path.to_owned(), table.into());
                 }
-                if let Some(page) = html::Page::parse(path, &text) {
-                    ws.html.insert(path.to_owned(), page);
-                }
+                html::cache_or_defer_preview(&mut ws.html, &mut ws.evicted_previews, path, &text);
                 let doc = wrap.doc(path, &text);
                 v.insert(doc);
                 loaded_any = true;
@@ -286,26 +284,28 @@ pub fn refresh_workspace_tree(host: &mut dyn FilesHost, session_id: &str, force:
 /// Called when the Files tree becomes visible for `session_id`: retries an unloaded/failed root
 /// immediately, or triggers a throttled refresh of root + expanded folders when already ready.
 pub fn on_tree_shown(host: &mut dyn FilesHost, session_id: &str) {
-    if host.files().sessions.get(session_id).is_some_and(|w| w.tree_load.is_ready()) {
-        refresh_workspace_tree(host, session_id, false);
-    } else {
-        retry_workspace_files(host, session_id);
-    }
+    let live = host.live_server().zip(host.session_directory(session_id).filter(|d| !d.is_empty()));
+    let ready = host.files().sessions.get(session_id)
+        .is_some_and(|w| w.tree_load.is_ready() && live.is_none_or(|(s, d)| w.matches_live_dir(&s.base, d)));
+    if ready { refresh_workspace_tree(host, session_id, false); } else { retry_workspace_files(host, session_id); }
 }
 
 pub fn toggle_workspace_dir(host: &mut dyn FilesHost, dir_path: &str) {
-    let Some(sid) = host.active_session_id().map(str::to_owned) else { return };
+    if let Some(sid) = host.active_session_id().map(str::to_owned) { toggle_workspace_dir_in(host, &sid, dir_path); }
+}
+
+pub fn toggle_workspace_dir_in(host: &mut dyn FilesHost, sid: &str, dir_path: &str) {
     let is_live = host.is_live();
     let need_fetch = {
-        let ws = host.files_mut().sessions.entry(sid.clone()).or_default();
+        let ws = host.files_mut().sessions.entry(sid.to_owned()).or_default();
         let added = !ws.expanded_dirs.remove(dir_path);
         if added { ws.expanded_dirs.insert(dir_path.to_owned()); }
         // `known_files`/`known_dirs` (and `build_workspace_tree` placeholders) are unchanged here.
         if ws.tree_load.is_ready() { ws.set_dir_expanded(dir_path, added); } else { ws.rebuild_tree(); }
         added && is_live && !ws.listed_dirs.contains(dir_path)
     };
-    if need_fetch && let Some((srv, directory)) = live_server_and_dir(host, &sid) {
-        spawn_dir_batch(host, srv, sid, directory, vec![dir_path.to_owned()], false, 0);
+    if need_fetch && let Some((srv, directory)) = live_server_and_dir(host, sid) {
+        spawn_dir_batch(host, srv, sid.to_owned(), directory, vec![dir_path.to_owned()], false, 0);
     }
 }
 
@@ -464,6 +464,8 @@ pub fn read_file(host: &mut dyn FilesHost, sid: &str, path: &str, force: bool) {
     let Some(base) = host.live_server().map(|s| s.base.clone()) else { return };
     let Some(directory) = crate::data::read_directory(host, sid, path) else { return };
     if !bind_live_session_dir(host, sid, &base, &directory) { return; }
+    #[cfg(target_arch = "wasm32")]
+    if force && host.files().sessions.get(sid).is_none_or(|w| !w.is_forced_source(path)) { html::retry_if_failed(path); }
     let loaded = host.files().sessions.get(sid).and_then(|w| w.docs.get(path)).is_some_and(is_doc_loaded);
     if let Some(attempt) = host.files_mut().reads.ask(sid, path, force, loaded) {
         start_read(host, sid, path, attempt);
@@ -506,13 +508,13 @@ pub fn start_read(host: &mut dyn FilesHost, sid: &str, path: &str, attempt: u64)
 }
 
 /// Opens workspace-relative `path` (local or remote) as an isolated `oc-preview://` tab.
+/// Only an explicit action (the viewer's Open in browser button/menu or a browser tool) should
+/// call this; opening a file from the tree, launcher, switcher, or a document link previews local
+/// HTML inline in the Files viewer instead of replacing the panel with the browser pane.
 pub fn open_html_in_browser(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) {
     host.open_workspace_preview(sid, path, tx);
 }
 
-/// Opens `path` from the Files sidebar tree/filter: routes workspace HTML files to the browser
-/// pane when [`FilesHost::opens_as_page`] is true (`packages/gui-plugins/src/file/renderer.tsx`),
-/// otherwise opens the file in the Files viewer.
 /// Where a file was opened from, which decides whether the tree beside it stays shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenOrigin {
@@ -524,12 +526,12 @@ pub enum OpenOrigin {
 
 /// Opens `path` picked in the Files sidebar (its tree or its filter's results).
 pub fn open_workspace_file_or_page(host: &mut dyn FilesHost, path: &str, preview: bool, tx: &mut Tx) {
-    let Some(sid) = host.active_session_id().map(str::to_owned) else { return };
-    if host.opens_as_page(path) {
-        open_html_in_browser(host, &sid, path, tx);
-    } else {
-        open_workspace_file_from(host, &sid, path, preview, None, true, OpenOrigin::Sidebar, tx);
-    }
+    if let Some(sid) = host.active_session_id().map(str::to_owned) { open_workspace_file_or_page_in(host, &sid, path, preview, tx); }
+}
+
+/// Opens `path` picked in `sid`'s workspace tree inline in the Files viewer.
+pub fn open_workspace_file_or_page_in(host: &mut dyn FilesHost, sid: &str, path: &str, preview: bool, tx: &mut Tx) {
+    open_workspace_file_from(host, sid, path, preview, None, true, OpenOrigin::Sidebar, tx);
 }
 
 pub fn open_workspace_file(host: &mut dyn FilesHost, path: &str, preview: bool, line: Option<u32>, tx: &mut Tx) {
@@ -552,17 +554,13 @@ pub fn open_workspace_file_for_session(
 fn open_workspace_file_from(
     host: &mut dyn FilesHost, sid: &str, path: &str, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool, origin: OpenOrigin, tx: &mut Tx,
 ) {
-    // A skill's or a machine's file is no file of the folder the browser pane can show.
-    if lines.is_none() && !crate::data::is_virtual(path) && host.opens_as_page(path) {
-        host.open_workspace_preview(sid, path, tx);
-        return;
-    }
+    // Local HTML opens the Files viewer's inert inline preview, not a browser pane tab. The
+    // viewer keeps an explicit Open in browser action for a live page.
     open_workspace_file_in_viewer(host, sid, path, preview, lines, steal_focus, false, origin, tx);
 }
 
-/// Opens `path` directly in the Files viewer (preserving Markdown/image/SVG/video/CSV/Office
-/// previews, while never bouncing to an isolated browser `oc-preview://` tab). Used for agent
-/// non-HTML `preview` requests so a normalized path can never mint a user-driven HTML preview.
+/// Opens `path` directly in the Files viewer (preserving Markdown/image/SVG/HTML/video/CSV/Office
+/// previews, without bouncing to an isolated browser `oc-preview://` tab).
 pub fn open_workspace_file_viewer(
     host: &mut dyn FilesHost, sid: &str, path: &str, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool, tx: &mut Tx,
 ) {
@@ -657,6 +655,8 @@ fn open_workspace_file_in_viewer(
     // Absolute paths and virtual files have no row in the session's tree.
     let outside = crate::data::is_outside(path);
     let ws = host.files_mut().sessions.entry(sid.to_owned()).or_default();
+    #[cfg(target_arch = "wasm32")]
+    if !force_source { html::on_open_preview(ws, path); }
     ws.narrow = ws.narrow.step(narrow::NarrowFilesEvent::Opened);
     ws.push_recent(path);
     // Ensure parent folders in the tree are expanded so the active file highlights in context.
@@ -781,18 +781,11 @@ pub fn request_sidebar_file_search(host: &mut dyn FilesHost) {
 
 /// Asks the server for `session_id`'s files that match `query`, once per query.
 pub fn request_file_search(host: &mut dyn FilesHost, session_id: &str, query: &str) {
-    let (sid, q) = (session_id.to_owned(), query.trim().to_owned());
-    if q.is_empty() { return; }
-    let Some((srv, directory)) = live_server_and_dir(host, &sid) else { return };
-    let server_base = watch::normalize_server_base(&srv.base).to_owned();
-    if server_base.is_empty() { return; }
-    let pane = host.files_mut();
-    let seq = {
-        let ws = pane.sessions.entry(sid.clone()).or_default();
-        if !ws.ask_search(&q) { return; }
-        pane.find_seq = pane.find_seq.wrapping_add(1).max(1);
-        ws.search_seq = pane.find_seq;
-        pane.find_seq
-    };
-    crate::data::submit_file_search(pane, sid, server_base, srv, directory, seq, q);
+    crate::data::request_file_search(host, session_id, query, false);
+}
+
+/// Route-driven active-session file search used by the workspace tree view: defers while route
+/// side effects are armed and cancels stale route-driven fetches for other sessions.
+pub fn request_tree_file_search(host: &mut dyn FilesHost, session_id: &str, query: &str) {
+    crate::data::request_file_search(host, session_id, query, true);
 }

@@ -116,6 +116,76 @@ pub(super) fn has_same_tick_browser_events(s: &App) -> bool {
     crate::surfaces::browser::rpc::has_same_tick_browser_events(s)
 }
 
+/// Certifies a connected-but-idle or background-tab browser for pre-`SpanBatch` fast exit when
+/// zero browser tabs are visible and zero `ui.browserSurface` mounts exist, returning
+/// `(console_ver, parked_rpc, next_due_clock)`. Visible browser tabs stay excluded so live video,
+/// scrolling, hover cursors, and `reconcile_drawn_viewports` keep running `browser.poll`.
+pub(super) fn idle_background_fast_exit(s: &App, now_clock: f64) -> Option<(u64, u64, f64)> {
+    let b = Tracked::untracked(&s.workspace_panes.browser);
+    if !b.host.visible_tabs().is_empty()
+        || !b.panel_surfaces.try_borrow().is_ok_and(|p| p.is_empty())
+        || crate::plugin_host::native::browser::has_pending_cursor_update(s)
+    {
+        return None;
+    }
+    let sl = &s.kernel.slots;
+    let slots_ready = sl
+        .try_untracked(&crate::surfaces::browser::extensions::BROWSER_EXTENSIONS)
+        .is_some()
+        && sl.try_untracked(&crate::panels::SIDE).is_some()
+        && sl
+            .try_untracked(&crate::plugin_host::native::embeds::EMBEDS)
+            .is_some()
+        && sl
+            .try_untracked(&crate::surfaces::browser::prompts::BROWSER_PROMPTS)
+            .is_some()
+        && sl
+            .try_untracked(&crate::surfaces::browser::rpc::BROWSER_RPC)
+            .is_some()
+        && sl.try_untracked(&crate::settings::SETTINGS_SCREEN).is_some()
+        && sl
+            .try_untracked(&crate::view::sidebar::pins::HEARD)
+            .is_some();
+    if !slots_ready {
+        return None;
+    }
+    let now = rune::time::Instant::now();
+    if !crate::surfaces::browser::poll_fast::is_browser_poll_quiet(s, now, now_clock) {
+        return None;
+    }
+    let due = match b.visibility.poll_wake.get() {
+        crate::surfaces::browser::poll::BrowserPollWake::Idle => f64::INFINITY,
+        crate::surfaces::browser::poll::BrowserPollWake::Armed { due_clock, want } => {
+            let want_due = now_clock + want.saturating_duration_since(now).as_secs_f64();
+            let due = due_clock.min(want_due) - 1e-3;
+            if !due.is_finite() || due <= now_clock + 1e-4 {
+                return None;
+            }
+            due
+        }
+    };
+    Some((
+        crate::plugin_host::console::version(),
+        s.checkout.parked_browser_rpc_stamp(),
+        due,
+    ))
+}
+
+/// O(1) per-frame validation (no `Instant::now()`) paired with [`idle_background_fast_exit`];
+/// engine IPC, surface frame wakes, status/icon/notification changes, and off-thread worker
+/// completions are already guarded by `parked_wake_seq`, `host_inbox_mail_seq`,
+/// `tracked_mutation_epoch`, and `dormancy_sig`.
+#[inline]
+pub(super) fn is_idle_background_still_valid(s: &App, console_ver: u64, parked_rpc: u64) -> bool {
+    let b = Tracked::untracked(&s.workspace_panes.browser);
+    b.host.visible_tabs().is_empty()
+        && b.panel_surfaces.try_borrow().is_ok_and(|p| p.is_empty())
+        && b.active_app_reviews.try_borrow().is_ok_and(|r| r.is_empty())
+        && crate::plugin_host::console::version() == console_ver
+        && s.checkout.parked_browser_rpc_stamp() == parked_rpc
+        && !crate::plugin_host::native::browser::has_pending_cursor_update(s)
+}
+
 fn is_active_slow(
     s: &App,
     b: &crate::surfaces::browser::BrowserPane,
@@ -129,6 +199,7 @@ fn is_active_slow(
         .try_untracked(&crate::plugin_host::native::embeds::EMBEDS)
         .is_some_and(|e| !e.entries.is_empty() || !e.pending_cdp.is_empty())
         || !crate::surfaces::files::pdf::is_empty(s)
+        || !crate::surfaces::files::html_preview::is_empty(s)
         || !crate::surfaces::mcp_apps::is_empty(s)
     {
         return true;

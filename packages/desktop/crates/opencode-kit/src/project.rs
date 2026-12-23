@@ -6,12 +6,12 @@
 //! the same Git repository never overwrite each other.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 mod wire;
 
-use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 use crate::model::{Project, ProjectIcon};
@@ -72,7 +72,7 @@ fn opt_int_of(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f as i64))
 }
 
-type ScopedMap<V> = FxHashMap<String, FxHashMap<String, V>>;
+type ScopedMap<V> = HashMap<String, HashMap<String, V>>;
 
 thread_local! {
     static PROJECT_SCOPE: RefCell<String> = const { RefCell::new(String::new()) };
@@ -88,17 +88,19 @@ pub fn set_project_scope(scope: &str) {
     });
 }
 
-/// Runs `f` with `scope` bound as this thread's active server scope, restoring the previous scope
-/// on exit or unwind.
-pub fn with_project_scope<R>(scope: &str, f: impl FnOnce() -> R) -> R {
-    struct Guard(Option<String>);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            if let Some(prev) = self.0.take() {
-                PROJECT_SCOPE.with_borrow_mut(|s| *s = prev);
-            }
+struct ProjectScopeGuard(Option<String>);
+
+impl Drop for ProjectScopeGuard {
+    #[inline(never)]
+    fn drop(&mut self) {
+        if let Some(prev) = self.0.take() {
+            PROJECT_SCOPE.with_borrow_mut(|s| *s = prev);
         }
     }
+}
+
+#[inline(never)]
+fn enter_project_scope(scope: &str) -> ProjectScopeGuard {
     let prev = PROJECT_SCOPE.with_borrow_mut(|s| {
         if s.as_str() == scope {
             None
@@ -106,7 +108,14 @@ pub fn with_project_scope<R>(scope: &str, f: impl FnOnce() -> R) -> R {
             Some(std::mem::replace(s, scope.to_owned()))
         }
     });
-    let _guard = Guard(prev);
+    ProjectScopeGuard(prev)
+}
+
+/// Runs `f` with `scope` bound as this thread's active server scope, restoring the previous scope
+/// on exit or unwind.
+#[inline]
+pub fn with_project_scope<R>(scope: &str, f: impl FnOnce() -> R) -> R {
+    let _guard = enter_project_scope(scope);
     f()
 }
 
@@ -114,7 +123,7 @@ fn with_scope<R>(f: impl FnOnce(&str) -> R) -> R {
     PROJECT_SCOPE.with_borrow(|s| f(if s.is_empty() { ServerKey::SIDECAR } else { s.as_str() }))
 }
 
-fn scoped_entry<'a, V>(outer: &'a mut ScopedMap<V>, scope: &str) -> &'a mut FxHashMap<String, V> {
+fn scoped_entry<'a, V>(outer: &'a mut ScopedMap<V>, scope: &str) -> &'a mut HashMap<String, V> {
     if outer.contains_key(scope) {
         let Some(map) = outer.get_mut(scope) else {
             unreachable!();
@@ -138,15 +147,24 @@ fn sandbox_store() -> &'static Mutex<ScopedMap<crate::path::Directories>> {
     SANDBOX_STORE.get_or_init(Default::default)
 }
 
+#[inline]
 fn scoped_map_bytes<V>(
     cell: &OnceLock<Mutex<ScopedMap<V>>>,
     val_bytes: impl Fn(&V) -> usize,
+) -> usize {
+    scoped_map_bytes_inner(cell, &val_bytes)
+}
+
+#[inline(never)]
+fn scoped_map_bytes_inner<V>(
+    cell: &OnceLock<Mutex<ScopedMap<V>>>,
+    val_bytes: &dyn Fn(&V) -> usize,
 ) -> usize {
     let Some(lock) = cell.get() else { return 0 };
     let outer = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let mut total = outer
         .capacity()
-        .saturating_mul(size_of::<String>() + size_of::<FxHashMap<String, V>>() + 1);
+        .saturating_mul(size_of::<String>() + size_of::<HashMap<String, V>>() + 1);
     for (scope, map) in outer.iter() {
         total = total
             .saturating_add(scope.capacity())
@@ -333,16 +351,14 @@ pub fn project_git(id: &str) -> bool {
 pub fn parse_worktrees(v: &Value, root: &str) -> Vec<String> {
     let items = v.get("data").unwrap_or(v).as_array().map_or(&[][..], Vec::as_slice);
     let root_trimmed = crate::path::trim(root);
-    let mut dirs: Vec<String> = Vec::new();
+    let mut dirs = crate::path::directories::PathDedup::default();
     for d in items.iter().filter_map(|i| i["directory"].as_str()) {
         let dt = crate::path::trim(d);
-        if !crate::path::same(dt, root_trimmed)
-            && !dirs.iter().any(|x| crate::path::same(crate::path::trim(x), dt))
-        {
-            dirs.push(d.to_owned());
+        if !crate::path::same(dt, root_trimmed) {
+            dirs.insert_with(dt, || d.to_owned());
         }
     }
-    dirs
+    dirs.into_vec()
 }
 
 /// The worktrees of a `GET /api/worktree` reply that OpenCode made (those with a `strategy`), the
@@ -351,20 +367,18 @@ pub fn parse_worktrees(v: &Value, root: &str) -> Vec<String> {
 pub fn parse_managed_worktrees(v: &Value, root: &str) -> Vec<String> {
     let items = v.get("data").unwrap_or(v).as_array().map_or(&[][..], Vec::as_slice);
     let root_trimmed = crate::path::trim(root);
-    let mut dirs: Vec<String> = Vec::new();
+    let mut dirs = crate::path::directories::PathDedup::default();
     for d in items
         .iter()
         .filter(|i| i["strategy"].is_string())
         .filter_map(|i| i["directory"].as_str())
     {
         let dt = crate::path::trim(d);
-        if !crate::path::same(dt, root_trimmed)
-            && !dirs.iter().any(|x| crate::path::same(crate::path::trim(x), dt))
-        {
-            dirs.push(d.to_owned());
+        if !crate::path::same(dt, root_trimmed) {
+            dirs.insert_with(dt, || d.to_owned());
         }
     }
-    dirs
+    dirs.into_vec()
 }
 
 /// Parses one `Location.PublicInfo` reply from `GET /api/location`.
@@ -469,7 +483,12 @@ pub fn directory_vcs(directory: &str) -> Option<bool> {
                             crate::path::same(crate::path::trim(root), crate::path::trim(directory))
                         }
                     })
-                    .max_by_key(|(root, _)| crate::path::trim(root).len())
+                    .max_by(|(ra, _), (rb, _)| {
+                        crate::path::trim(ra)
+                            .len()
+                            .cmp(&crate::path::trim(rb).len())
+                            .then_with(|| ra.as_str().cmp(rb.as_str()))
+                    })
                     .map(|(root, vcs)| (crate::path::trim(root).len(), *vcs))
             })
     });
@@ -482,7 +501,13 @@ pub fn directory_vcs(directory: &str) -> Option<bool> {
                 map.iter()
                     .flat_map(|(id, dirs)| dirs.as_slice().iter().map(move |d| (id, d)))
                     .filter(|(_, root)| crate::path::contains(root, directory))
-                    .max_by_key(|(_, root)| crate::path::trim(root).len())
+                    .max_by(|(id_a, ra), (id_b, rb)| {
+                        crate::path::trim(ra)
+                            .len()
+                            .cmp(&crate::path::trim(rb).len())
+                            .then_with(|| ra.as_str().cmp(rb.as_str()))
+                            .then_with(|| id_a.as_str().cmp(id_b.as_str()))
+                    })
                     .map(|(id, root)| (crate::path::trim(root).len(), id.clone()))
             })
     });
@@ -532,15 +557,14 @@ pub fn parse_project(p: &Value) -> Option<Project> {
     let name = p["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(fallback).to_owned();
     if let Some(items) = p["sandboxes"].as_array() {
         let dir_trimmed = crate::path::trim(&dir);
-        let mut sandboxes: Vec<String> = Vec::new();
+        let mut sandboxes = crate::path::directories::PathDedup::default();
         for s in items.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()) {
             let st = crate::path::trim(s);
-            if !crate::path::same(st, dir_trimmed)
-                && !sandboxes.iter().any(|x| crate::path::same(crate::path::trim(x), st))
-            {
-                sandboxes.push(s.to_owned());
+            if !crate::path::same(st, dir_trimmed) {
+                sandboxes.insert_with(st, || s.to_owned());
             }
         }
+        let sandboxes = sandboxes.into_vec();
         // Official `sync.tsx:130-134`: wire project payloads carry empty `sandboxes: []` and
         // supply worktrees via `/api/worktree`, so an empty array must not erase a loaded list.
         if !sandboxes.is_empty() {

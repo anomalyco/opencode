@@ -117,6 +117,30 @@ fn for_text_part_in(
     Some(StreamSourceKey::new(id, proof.epoch.get(), displayed_len))
 }
 
+/// How Adaptive Drip pacing applies to a live reasoning part during this row build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::timeline) enum ReasoningPace {
+    /// Show the full body without drip pacing (for example while `Disclosure::Opening`).
+    Off,
+    /// Show the actively dripping prefix with its live ink reveal fade.
+    Live,
+    /// Hold the last dripped prefix with `reveal = 0.0` while `Disclosure::Shutting`.
+    Frozen,
+}
+
+impl ReasoningPace {
+    #[inline]
+    pub(in crate::timeline) const fn from_disclosure(settled_open: bool, shutting: bool) -> Self {
+        if shutting {
+            Self::Frozen
+        } else if settled_open {
+            Self::Live
+        } else {
+            Self::Off
+        }
+    }
+}
+
 /// Computes incremental `TextScan` and `(StreamSourceKey, MarkdownHints)` for one `Part::Reasoning`
 /// slot so expanded live thinking parses appended chunks in `O(delta)`.
 #[inline]
@@ -131,10 +155,10 @@ pub(in crate::timeline) fn reasoning_scan_and_meta<S: TimelineHost>(
     body: &str,
     streaming: bool,
     fade: f32,
-    paced_allowed: bool,
+    pace: ReasoningPace,
 ) -> (TextScan, ThoughtStreamMeta) {
     reasoning_scan_and_meta_in(
-        ReasoningScan { t, mi, pi, body, streaming, fade, paced_allowed },
+        ReasoningScan { t, mi, pi, body, streaming, fade, pace },
         &|| s.line_hold().presentation(&t.session, msg_id, pi, fade),
         &|| source_id(s, &t.session, msg_id, pi, row_key),
     )
@@ -147,7 +171,7 @@ struct ReasoningScan<'a> {
     body: &'a str,
     streaming: bool,
     fade: f32,
-    paced_allowed: bool,
+    pace: ReasoningPace,
 }
 
 #[inline(never)]
@@ -156,21 +180,33 @@ fn reasoning_scan_and_meta_in(
     presentation: &dyn Fn() -> (Option<usize>, f32),
     read_source_id: &dyn Fn() -> u64,
 ) -> (TextScan, ThoughtStreamMeta) {
-    let ReasoningScan { t, mi, pi, body, streaming, fade, paced_allowed } = req;
+    let ReasoningScan { t, mi, pi, body, streaming, fade, pace } = req;
     let part_gen = match t.messages.get(mi) {
         Some(Message::Assistant(a)) => a.part_gen(pi),
         Some(Message::Note { step, .. }) => step.part_gen(pi),
         _ => None,
     };
-    let (raw_paced, raw_reveal) = if streaming && paced_allowed {
-        presentation()
+    let (raw_paced, raw_reveal) = if streaming {
+        match pace {
+            ReasoningPace::Off => (None, 0.0),
+            ReasoningPace::Live => presentation(),
+            ReasoningPace::Frozen => (presentation().0, 0.0),
+        }
     } else {
         (None, 0.0)
     };
     let full_len = body.len();
     let paced = raw_paced.filter(|&n| body.is_char_boundary(n));
     let shown_body = paced.map_or(body, |n| &body[..n]);
-    let reveal = if paced.is_some() { raw_reveal } else if streaming { fade } else { 0.0 };
+    let reveal = if pace == ReasoningPace::Frozen {
+        0.0
+    } else if paced.is_some() {
+        raw_reveal
+    } else if streaming {
+        fade
+    } else {
+        0.0
+    };
     let proof = t.reasoning_append_proof(mi, pi);
     let scan = if shown_body.len() < full_len {
         text_scan_prefix(None, proof, shown_body, full_len)
@@ -179,7 +215,7 @@ fn reasoning_scan_and_meta_in(
         text_scan(part_gen, proof, shown_body, streaming)
     };
     let stream_key = for_text_part_in(shown_body.len(), full_len, streaming, proof, read_source_id);
-    let facts = (streaming && paced_allowed)
+    let facts = (streaming && pace != ReasoningPace::Off)
         .then(|| thought_facts(shown_body, stream_key.map(|k| k.epoch)));
     let (release_floor, trim) = facts.map_or((false, None), |f| (f.release_floor, Some(f.trim)));
     (

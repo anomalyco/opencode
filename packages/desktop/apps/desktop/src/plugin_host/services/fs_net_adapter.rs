@@ -24,6 +24,56 @@ use crate::plugin_host::cx;
 use crate::plugin_host::plugin::{Half, Kind};
 use crate::plugin_host::vm::Vmx;
 
+const NO_LOCAL_SERVER: &str = "This app has no local server";
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn resolve_local_sidecar_blocking(fallback: Option<Server>) -> Result<Server, String> {
+    use crate::servers::sidecar;
+    use opencode_kit::servers::ServerKey;
+
+    if crate::servers::local_server_disabled() {
+        return Err(NO_LOCAL_SERVER.into());
+    }
+    if sidecar::managed() {
+        let starting = sidecar::is_starting();
+        if !starting && let Some(published) = sidecar::current() {
+            return Ok(published.with_scope(ServerKey::SIDECAR));
+        }
+        if starting {
+            let pub_ver = sidecar::published_version();
+            match sidecar::connection() {
+                Ok(actual) => return Ok(actual.with_scope(ServerKey::SIDECAR)),
+                Err(err) => {
+                    if !crate::servers::local_server_disabled() {
+                        if sidecar::published_version() != pub_ver
+                            && !sidecar::is_starting()
+                            && let Some(published) = sidecar::current()
+                        {
+                            return Ok(published.with_scope(ServerKey::SIDECAR));
+                        }
+                        if sidecar::bundled_probe_version().is_none() {
+                            let plain = crate::servers::dev_fallback_server();
+                            if plain.reachable() {
+                                return Ok(plain.with_scope(ServerKey::SIDECAR));
+                            }
+                        }
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        if !crate::servers::local_server_disabled() && let Some(published) = sidecar::current() {
+            return Ok(published.with_scope(ServerKey::SIDECAR));
+        }
+    }
+    fallback.ok_or_else(|| NO_LOCAL_SERVER.into())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn resolve_local_sidecar_blocking(fallback: Option<Server>) -> Result<Server, String> {
+    fallback.ok_or_else(|| NO_LOCAL_SERVER.into())
+}
+
 #[inline]
 pub(super) fn fs_net_env() -> PluginFsNetEnv {
     PluginFsNetEnv {
@@ -31,6 +81,7 @@ pub(super) fn fs_net_env() -> PluginFsNetEnv {
         downloads_dir: crate::dirs::downloads,
         relative_path: crate::tool_open::relative,
         own_server: crate::servers::runtime::own_server,
+        resolve_own_server: resolve_local_sidecar_blocking,
     }
 }
 
@@ -51,6 +102,7 @@ fn caller(half: &Half) -> Caller<'_> {
         id: &half.id,
         tier: half.tier,
         capabilities: half.capabilities.get(),
+        server: half.server.as_deref(),
     }
 }
 
@@ -117,6 +169,10 @@ impl PluginFsNetHost for App {
     fn live_server_for_target(&self, target: &str) -> Option<Server> {
         let key = super::session::resolve_server_key(target);
         super::session::live_server(self, &key)
+    }
+
+    fn active_is_own_server(&self) -> bool {
+        crate::servers::runtime::active(self).is_sidecar()
     }
 
     fn active_server_id(&self) -> String {
@@ -187,6 +243,10 @@ impl WorkspaceHost {
     fn is_window(&self) -> bool {
         self.vmx.half.kind == Kind::Window
     }
+
+    fn check_server_scope(&self, api: &str) -> JsResult<()> {
+        super::require_active_server(self.vmx.half.server.as_deref(), api)
+    }
 }
 
 impl binding::Service for WorkspaceHost {
@@ -196,6 +256,7 @@ impl binding::Service for WorkspaceHost {
         path: String,
         done: TypedCompleter<spec::ReadResult>,
     ) -> JsResult<()> {
+        self.check_server_scope("Workspace.ReadFileAsync")?;
         super::workspace_fs::read_file_spec(path, done);
         Ok(())
     }
@@ -207,6 +268,7 @@ impl binding::Service for WorkspaceHost {
         content: String,
         done: TypedCompleter<spec::SaveResult>,
     ) -> JsResult<()> {
+        self.check_server_scope("Workspace.SaveDownloadAsync")?;
         self.vmx.half.require(
             spec::Capability::WorkspaceWrite,
             "Workspace.SaveDownloadAsync",
@@ -220,6 +282,7 @@ impl binding::Service for WorkspaceHost {
         ctx: &mut HostCtx<'_>,
         path: String,
     ) -> JsResult<HostHandle<spec::CodeDocument>> {
+        self.check_server_scope("Workspace.OpenDocument")?;
         super::super::native::files::open_document_spec(ctx, path).map(HostHandle::new)
     }
 
@@ -228,6 +291,7 @@ impl binding::Service for WorkspaceHost {
         ctx: &mut HostCtx<'_>,
         directory: String,
     ) -> JsResult<HostHandle<spec::FileTreeModel>> {
+        self.check_server_scope("Workspace.OpenTree")?;
         super::super::native::files::open_tree_spec(ctx, directory).map(HostHandle::new)
     }
 
@@ -236,6 +300,7 @@ impl binding::Service for WorkspaceHost {
     }
 
     fn open_in(&self, _ctx: &mut HostCtx<'_>, app_id: String, path: String) -> JsResult<()> {
+        self.check_server_scope("Workspace.OpenIn")?;
         self.vmx
             .half
             .require(spec::Capability::WorkspaceWrite, "Workspace.OpenIn")?;
@@ -249,6 +314,7 @@ impl binding::Service for WorkspaceHost {
         path: String,
         directory: String,
     ) -> JsResult<Option<String>> {
+        self.check_server_scope("Workspace.Relative")?;
         super::net::relative_path(path, directory)
     }
 
@@ -259,6 +325,7 @@ impl binding::Service for WorkspaceHost {
         path: String,
         options: Option<spec::OpenFileOptions>,
     ) -> JsResult<()> {
+        self.check_server_scope("Workspace.OpenFile")?;
         super::super::native::files::open_file_spec(ctx, session_id, path, options)
     }
 
@@ -268,6 +335,7 @@ impl binding::Service for WorkspaceHost {
         path: Option<String>,
         done: TypedCompleter<Vec<spec::DirEntry>>,
     ) -> JsResult<()> {
+        self.check_server_scope("Workspace.ListDirAsync")?;
         super::workspace::list_dir(path.unwrap_or_default(), done);
         Ok(())
     }
@@ -278,6 +346,7 @@ impl binding::Service for WorkspaceHost {
         path: String,
         done: TypedCompleter<spec::StatResult>,
     ) -> JsResult<()> {
+        self.check_server_scope("Workspace.StatAsync")?;
         super::workspace::stat_path(path, done);
         Ok(())
     }
@@ -289,6 +358,7 @@ impl binding::Service for WorkspaceHost {
         opts: Option<spec::SearchFilesOptions>,
         done: TypedCompleter<Vec<String>>,
     ) -> JsResult<()> {
+        self.check_server_scope("Workspace.SearchFilesAsync")?;
         super::workspace::search_files(query, opts.unwrap_or_default(), done);
         Ok(())
     }
@@ -299,6 +369,7 @@ impl binding::Service for WorkspaceHost {
         opts: Option<spec::PickFileOptions>,
         done: TypedCompleter<Option<Vec<String>>>,
     ) -> JsResult<()> {
+        self.check_server_scope("Workspace.PickFileAsync")?;
         super::workspace::pick_file(
             opts.unwrap_or_default(),
             done,
@@ -316,6 +387,7 @@ impl binding::Service for WorkspaceHost {
         opts: Option<spec::WriteFileOptions>,
         done: TypedCompleter<spec::WriteFileResult>,
     ) -> JsResult<()> {
+        self.check_server_scope("Workspace.WriteFileAsync")?;
         self.vmx
             .half
             .require(spec::Capability::WorkspaceWrite, "Workspace.WriteFileAsync")?;
@@ -329,6 +401,7 @@ impl binding::Service for WorkspaceHost {
         opts: Option<spec::PickDirectoryOptions>,
         done: TypedCompleter<Option<String>>,
     ) -> JsResult<()> {
+        self.check_server_scope("Workspace.PickDirectoryAsync")?;
         super::workspace::pick_directory(
             opts.unwrap_or_default(),
             done,
@@ -343,6 +416,7 @@ impl binding::Service for WorkspaceHost {
         ctx: &mut HostCtx<'_>,
         path: String,
     ) -> JsResult<HostHandle<spec::WatchHandle>> {
+        self.check_server_scope("Workspace.WatchPath")?;
         super::workspace::watch_path(
             ctx,
             &self.vmx.half.watchers,
@@ -362,6 +436,7 @@ impl binding::Service for WorkspaceHost {
         self.vmx
             .half
             .require(spec::Capability::WorkspaceWrite, "Workspace.CreateDirAsync")?;
+        self.check_server_scope("Workspace.CreateDirAsync")?;
         super::workspace_fs::create_dir_spec(
             caller(&self.vmx.half),
             path,
@@ -382,6 +457,7 @@ impl binding::Service for WorkspaceHost {
             spec::Capability::WorkspaceWrite,
             "Workspace.DeleteFileAsync",
         )?;
+        self.check_server_scope("Workspace.DeleteFileAsync")?;
         super::workspace_fs::delete_file_spec(
             caller(&self.vmx.half),
             path,
@@ -403,6 +479,7 @@ impl binding::Service for WorkspaceHost {
             spec::Capability::WorkspaceWrite,
             "Workspace.RenameFileAsync",
         )?;
+        self.check_server_scope("Workspace.RenameFileAsync")?;
         super::workspace_fs::rename_file_spec(
             caller(&self.vmx.half),
             from,
@@ -419,6 +496,7 @@ impl binding::Service for WorkspaceHost {
         path: String,
         done: TypedCompleter<Option<Bytes>>,
     ) -> JsResult<()> {
+        self.check_server_scope("Workspace.ReadBytesAsync")?;
         super::workspace_fs::read_bytes_spec(path, done);
         Ok(())
     }
@@ -430,6 +508,7 @@ impl binding::Service for WorkspaceHost {
         content: Vec<u8>,
         done: TypedCompleter<bool>,
     ) -> JsResult<()> {
+        self.check_server_scope("Workspace.SaveFileAsAsync")?;
         self.vmx.half.require(
             spec::Capability::WorkspaceWrite,
             "Workspace.SaveFileAsAsync",
@@ -475,11 +554,13 @@ pub(super) fn attach_server_asyncs(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Va
     let half = vmx.half.clone();
     let app_half = half.kind == Kind::App;
     let is_builtin_goal = !app_half && half.is_builtin_or_override("goal");
+    let origin_server = half.server.clone();
     super::net::attach_server_asyncs_host(
         ctx,
         obj,
         app_half,
         is_builtin_goal,
+        origin_server,
         Box::new(move |cap, api| half.require(cap, api)),
     )
 }

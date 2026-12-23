@@ -85,6 +85,20 @@ impl Tail {
             && self.flags == other.flags
     }
 
+    #[inline]
+    pub(super) fn matches_shifted(&self, other: &TailRef<'_>, by: usize, ignore_older: bool) -> bool {
+        let mask = if ignore_older { !Self::OLDER } else { u16::MAX };
+        let actions_ok = match self.actions.map(|a| a.get().checked_add(by).and_then(MsgIx::new)) {
+            None => other.actions.is_none(),
+            Some(Some(shifted)) => other.actions == Some(shifted),
+            Some(None) => false,
+        };
+        self.queued.as_deref() == other.queued
+            && self.inbox == other.inbox
+            && actions_ok
+            && (self.flags & mask) == (other.flags & mask)
+    }
+
     pub(super) fn sync_from(&mut self, other: TailRef<'_>) {
         super::super::lru::sync_opt_str(&mut self.queued, other.queued);
         self.inbox = other.inbox;

@@ -33,16 +33,6 @@ pub(crate) fn draft_stamp(s: &App) -> (u64, bool) {
     (r.parked_drafts_version(), shown_under_settings)
 }
 
-/// Whether any inactive existing session tab in `indices` has unsent composer draft text.
-pub(crate) fn any_hidden_tab_draft(s: &App, indices: &[usize]) -> bool {
-    let current = if s.settings_open() { None } else { s.current_tab_str() };
-    indices.iter().any(|&i| {
-        s.tabs.get(i).is_some_and(|t| {
-            !t.is_draft() && current != Some(t.uid_str()) && session_has_draft(s, &t.server, &t.id, false)
-        })
-    })
-}
-
 /// Compact corner pencil badge for icon-only, compressed horizontal, and horizontal pinned tabs.
 /// Inert and a11y-hidden so it never steals clicks, drags, or close targets.
 pub(crate) fn corner_draft_badge(p: &Pal) -> El {

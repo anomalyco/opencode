@@ -2,10 +2,9 @@
 //! collapse `transcript_changed_from` to `None` (`from = 0`) or rebuild an unrelated timeline.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::Transcript;
-use rustc_hash::FxHashMap;
 use rune::time::Instant;
 use serde_json::Value;
 
@@ -16,7 +15,7 @@ mod ring;
 use child_summary::{ChildStampCache, EventPreCheck, SummaryImpact};
 
 use classify::{is_intra_step_delta_event, is_pack_boundary_event};
-use ring::{EPOCH_MASK, EditRing, LOCAL_BITS, LOCAL_MASK, SessionEditLog, next_epoch, pack_version};
+use ring::{EPOCH_MASK, EditKind, EditRing, LOCAL_BITS, LOCAL_MASK, SessionEditLog, next_epoch, pack_version};
 
 const MAP_RING_CAP: usize = 32;
 
@@ -40,8 +39,8 @@ pub struct TranscriptEdits {
     unaccounted: Cell<(u64, u64, u64, u64)>,
     map_covered_from: u64,
     last_write_ver: u64,
-    sessions: FxHashMap<String, SessionEditLog>,
-    map_ring: VecDeque<MapEditSpan>,
+    sessions: HashMap<String, SessionEditLog>,
+    map_ring: Vec<MapEditSpan>,
     pub stamp_cache: RefCell<ChildStampCache>,
     /// Monotonic counter bumped whenever any accounted write unpacks cold transcript chunks.
     unpack_seq: u64,
@@ -57,11 +56,11 @@ pub struct TranscriptEdits {
     session_signal_seq: u64,
     /// Shared per-server unpack timestamps (retained for `UNPACK_GRACE` so sibling windows sharing
     /// `ServerData` all observe the full post-unpack grace period).
-    unpacked_at: FxHashMap<String, Instant>,
+    unpacked_at: HashMap<String, Instant>,
     /// Per-server assistant steps left open when the event stream dropped (`Transcript::apply_caught_from`).
-    stream_gaps: FxHashMap<String, HashSet<String>>,
+    stream_gaps: HashMap<String, HashSet<String>>,
     /// Per-server pre-gap last message ID per resident transcript, scoping `is_apart` across drops.
-    gap_anchors: FxHashMap<String, String>,
+    gap_anchors: HashMap<String, String>,
     /// Sessions with a new execution, prompt, or inbox delivery awaiting their next step's reload.
     step_reloads: HashSet<String>,
 }
@@ -110,14 +109,14 @@ impl TranscriptEdits {
 
     fn record_map_edit(&mut self, id: &str) {
         let ver = self.last_write_ver;
-        if let Some(back) = self.map_ring.back_mut() && back.session == id {
+        if let Some(back) = self.map_ring.last_mut() && back.session == id {
             back.to_ver = ver;
             return;
         }
-        if self.map_ring.len() >= MAP_RING_CAP && let Some(evicted) = self.map_ring.pop_front() {
-            self.map_covered_from = evicted.to_ver;
+        if self.map_ring.len() >= MAP_RING_CAP {
+            self.map_covered_from = self.map_ring.remove(0).to_ver;
         }
-        self.map_ring.push_back(MapEditSpan { to_ver: ver, session: id.to_owned() });
+        self.map_ring.push(MapEditSpan { to_ver: ver, session: id.to_owned() });
     }
 
     /// Mutates an existing loaded transcript `id`, atomically recording its earliest modified
@@ -364,15 +363,27 @@ impl TranscriptEdits {
         removed
     }
 
+    /// Records that the immediately preceding accounted write purely prepended `by` older
+    /// messages ahead of `id`'s existing slice without mutating any prior message.
+    pub fn record_prepend(&mut self, id: &str, by: usize) {
+        if by > 0 {
+            self.touched_kind(id, EditKind::Prepend(by), SummaryImpact::From(0));
+        }
+    }
+
     /// Records that the preceding accounted write mutated `id` starting at message `at` with the
     /// given parent-visible child-card summary impact.
     fn touched_with(&mut self, id: &str, at: usize, impact: SummaryImpact) {
+        self.touched_kind(id, EditKind::From(at), impact);
+    }
+
+    fn touched_kind(&mut self, id: &str, kind: EditKind, impact: SummaryImpact) {
         let base_ver = pack_version(self.base_epoch, 0);
         let ok = match self.sessions.get_mut(id) {
-            Some(log) => log.note(at, impact),
+            Some(log) => log.note_kind(kind, impact),
             None => {
                 let mut log = SessionEditLog::new(Some(base_ver));
-                let ok = log.note(at, impact);
+                let ok = log.note_kind(kind, impact);
                 self.sessions.insert(id.to_owned(), log);
                 ok
             }
@@ -451,6 +462,23 @@ impl TranscriptEdits {
     pub fn changed_from(&self, cell: u64, now: u64, session: &str, present: bool, since: u64) -> Option<usize> {
         let current = self.own_version(cell, now, session, present);
         self.ring_changed_from((cell, now), session, present, since, current, |log| &log.all)
+    }
+
+    /// Returns `(prepended, dirty_from)` in current message indices since `since`, preserving
+    /// verified pure-prepend prefixes so timeline caches can shift instead of wiping at index 0.
+    pub fn change_since(&self, cell: u64, now: u64, session: &str, present: bool, since: u64) -> Option<(usize, usize)> {
+        let current = self.own_version(cell, now, session, present);
+        if since == current { return Some((0, usize::MAX)); }
+        if !present || !self.is_synced(cell, now) { return None; }
+        let log = self.sessions.get(session)?;
+        let (since_epoch, since_local) = ((since >> LOCAL_BITS) & EPOCH_MASK, since & LOCAL_MASK);
+        if since_epoch == log.epoch {
+            log.all.change_since(since_local)
+        } else if log.prev_base == Some(since) {
+            log.all.change_since(0)
+        } else {
+            None
+        }
     }
 
     pub fn summary_changed_from(&self, cell: u64, now: u64, session: &str, present: bool, since: u64) -> Option<usize> {
@@ -639,6 +667,7 @@ impl TranscriptEdits {
         if self.unpacked_at.capacity() > self.unpacked_at.len().saturating_mul(4).saturating_add(16) {
             self.unpacked_at.shrink_to(self.unpacked_at.len().saturating_add(4));
         }
+        active.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         active
     }
 

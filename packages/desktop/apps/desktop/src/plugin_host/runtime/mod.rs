@@ -12,6 +12,8 @@ pub(crate) mod lifecycle;
 pub(crate) mod memory;
 pub(crate) mod plugin;
 pub(crate) mod poll_state;
+#[cfg(all(not(target_arch = "wasm32"), not(disk_builtins)))]
+mod prebaked;
 pub(crate) mod precompile;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod psbc_web;

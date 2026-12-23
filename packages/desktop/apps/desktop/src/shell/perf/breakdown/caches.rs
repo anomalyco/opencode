@@ -6,7 +6,7 @@
 //! rows disjoint from off-allocator rows (`native.storage.sqlite`, `app.office.shared_surfaces`)
 //! and `memory.residency`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 
@@ -18,7 +18,8 @@ use crate::App;
 
 /// Appends disjoint, non-zero byte rows for remaining plugin, annotation, Files TLS, and
 /// prompt-history static caches.
-pub(super) fn collect(app: &App, (custom_diff_bytes, tree_tls_bytes): (usize, usize), push: &mut impl FnMut(&'static str, usize)) {
+#[inline(never)]
+pub(super) fn collect(app: &App, (custom_diff_bytes, tree_tls_bytes): (usize, usize), push: &mut dyn FnMut(&'static str, usize)) {
     let slots = &app.kernel.slots;
     push("app.session.reply_media", slots.try_untracked(&crate::session::media::INDEX).map_or(0, |s| s.estimated_bytes()));
     push(
@@ -29,6 +30,11 @@ pub(super) fn collect(app: &App, (custom_diff_bytes, tree_tls_bytes): (usize, us
         "app.plugins.code_field_gutter",
         crate::plugin_host::ui::code_field::estimated_bytes(),
     );
+    push(
+        "app.plugins.timeline_turns",
+        crate::plugin_host::services::timeline::estimated_bytes(app),
+    );
+    push("app.plugins.sidecar_staged", crate::plugin_host::runtime::sidecar::staged_bundle_bytes());
     push(
         "app.annotations.line_comments",
         slots
@@ -52,6 +58,13 @@ pub(super) fn collect(app: &App, (custom_diff_bytes, tree_tls_bytes): (usize, us
     );
     #[cfg(not(target_arch = "wasm32"))]
     push(
+        "app.files.html_previews",
+        slots
+            .try_untracked(&crate::surfaces::files::html_preview::HTML_PREVIEWS)
+            .map_or(0, |p| p.estimated_bytes()),
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    push(
         "app.mcp_apps",
         slots
             .try_untracked(&crate::surfaces::mcp_apps::MCP_APPS)
@@ -63,6 +76,8 @@ pub(super) fn collect(app: &App, (custom_diff_bytes, tree_tls_bytes): (usize, us
         .saturating_add(crate::view::stamps::estimated_bytes());
     push("app.shell.view_tls", view_tls);
     push("app.platform.web_fetch", opencode_platform::web_fetch::estimated_bytes());
+    #[cfg(target_os = "windows")]
+    push("app.sounds.decoded", crate::sounds::estimated_decoded_bytes());
     push(
         "app.prompts.history",
         slots
@@ -192,6 +207,22 @@ pub(super) fn half_tables_bytes(
             }
         }
     }
+    if let Ok(defaults) = half.store_defaults.try_borrow() {
+        tables = tables.saturating_add(table_bytes::<
+            u64,
+            HashMap<String, rune_psychoscript::Data>,
+        >(defaults.capacity()));
+        for vm_defaults in defaults.values() {
+            tables = tables.saturating_add(table_bytes::<String, rune_psychoscript::Data>(
+                vm_defaults.capacity(),
+            ));
+            for (name, val) in vm_defaults {
+                tables = tables
+                    .saturating_add(name.capacity())
+                    .saturating_add(data_bytes(val));
+            }
+        }
+    }
     if let Ok(fire) = half.fire.try_borrow() {
         tables = tables.saturating_add(table_bytes::<u64, rune_psychoscript::JsFn>(fire.capacity()));
     }
@@ -277,7 +308,7 @@ pub(super) fn plugin_editors_and_events_bytes(plugins: &crate::plugin_host::Plug
 }
 
 fn pending_heap_bytes(p: &opencode_kit::model::Pending) -> usize {
-    use opencode_kit::model::Pending;
+    use opencode_kit::model::{Pending, PermissionInput};
     match p {
         Pending::Permission { id, session, action, resources, message, input, .. } => id
             .capacity()
@@ -286,9 +317,15 @@ fn pending_heap_bytes(p: &opencode_kit::model::Pending) -> usize {
             .saturating_add(vec_bytes(resources))
             .saturating_add(sat_sum(resources.iter().map(String::capacity)))
             .saturating_add(message.capacity())
-            .saturating_add(vec_bytes(input))
-            .saturating_add(sat_sum(input.iter().map(String::capacity))),
-        Pending::Form { id, session, directory, title, fields, secret, kind } => {
+            .saturating_add(input.as_deref().map_or(0, |input| {
+                std::mem::size_of_val(input) + match input {
+                    PermissionInput::Arguments(args) => vec_bytes(args)
+                        + sat_sum(args.iter().map(|(key, val)| key.capacity() + val.capacity())),
+                    PermissionInput::Publish { title, provider, destination, visibility } =>
+                        title.capacity() + provider.capacity() + destination.capacity() + visibility.capacity(),
+                }
+            })),
+        Pending::Form { id, session, directory, title, fields, kind } => {
             let mut total = id
                 .capacity()
                 .saturating_add(session.capacity())
@@ -308,13 +345,6 @@ fn pending_heap_bytes(p: &opencode_kit::model::Pending) -> usize {
                         .saturating_add(o.label.capacity())
                         .saturating_add(o.description.capacity());
                 }
-            }
-            if let Some(s) = secret {
-                total = total
-                    .saturating_add(s.name.capacity())
-                    .saturating_add(s.reason.as_ref().map_or(0, String::capacity))
-                    .saturating_add(s.project_id.as_ref().map_or(0, String::capacity))
-                    .saturating_add(s.call_id.as_ref().map_or(0, String::capacity));
             }
             total
         }
@@ -454,7 +484,7 @@ fn status_toast_bytes(
 
 /// Estimates heap bytes owned by session menus/preferences/unread (`MENUS`), status toasts
 /// (`app.toast`), navigation/message history (`app.nav`, `MESSAGE_NAV`, `JUMP`), fork/rewind
-/// draft stashes (`FORK`, `REWIND`), and the question/permission/secret dock (`QUESTION`).
+/// draft stashes (`FORK`, `REWIND`), and the question/permission dock (`QUESTION`).
 /// (`turn_errors` retry countdown state lives in `app.timeline_fx.working`, already counted under
 /// `app.timeline.fx`.)
 pub(super) fn menus_and_toasts_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usize {

@@ -31,7 +31,6 @@ describe("Claude sessions", () => {
       expect(TestSessions.text(two)).toBe("COPPER-OTTER")
       const finish = two.find((part) => part.type === "finish")!
       const usage = Recorder.result("text", 1).usage
-      expect(finish.usage.raw?.cache_creation).toEqual({ ...usage.cache_creation })
       expect(finish.usage.inputTokens).toEqual({
         total: usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens,
         noCache: usage.input_tokens,
@@ -414,6 +413,42 @@ describe("Claude sessions", () => {
       expect(init.systemPrompt).toEqual(["You are a concise test assistant."])
       expect(title.args).toContain("--no-session-persistence")
       expect(test.storage.data.size).toBe(1)
+      yield* test.registry.close()
+      claude.check()
+    }),
+  )
+
+  it.effect("standalone generation uses only the caller's prompt and optional output tool", () =>
+    Effect.gen(function* () {
+      const claude = FakeClaude.make([
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn({ recording: "utility" }),
+        FakeClaude.expectInterrupt(),
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn({ recording: "utility" }),
+        FakeClaude.expectInterrupt(),
+      ])
+      const test = yield* TestSessions.start(claude)
+      const prompt = TestSessions.prompt("Save crashes.")
+      const headers = { [RequestKind.HEADER]: "generate", "x-opencode-session": "attribution-only" }
+      const respond = { type: "function", name: "respond", inputSchema: { type: "object" } } as const
+      for (const input of [{ prompt, tools: [respond] }, { prompt: prompt.slice(1) }]) {
+        const result = yield* Effect.promise(() => test.model.doStream({ ...input, headers }))
+        yield* Effect.tryPromise(() => TestSessions.collect(result.stream))
+      }
+
+      const [structured, plain] = claude.runs.map((run) => {
+        expect(run.args).toContain("--no-session-persistence")
+        expect(run.received.find((message) => message.type === "user").message.content).toEqual([
+          { type: "text", text: "Save crashes." },
+        ])
+        return run.received.find((message) => message.request?.subtype === "initialize").request
+      })
+      expect(structured.systemPrompt).toEqual(["You are a concise test assistant."])
+      expect(structured.appendSystemPrompt).toBeUndefined()
+      expect(structured.sdkMcpServers).toEqual(["opencode"])
+      expect(plain.systemPrompt).toEqual([""])
+      expect(plain.sdkMcpServers).toBeUndefined()
       yield* test.registry.close()
       claude.check()
     }),

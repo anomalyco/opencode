@@ -1,10 +1,10 @@
-//! Explicit pacing and phase state machine slicing 5-minute maintenance passes across quiet polls.
+//! Explicit pacing and phase state machine slicing active and maintenance reclaim passes across quiet polls.
 
 /// Gentle inter-slice spacing on quiet polls (`50 ms`) so slices never stack on back-to-back
 /// 60/120 Hz frames while completing well under the 10-second `App::on_rest` window.
 pub const SLICE_GAP_SECS: f64 = 0.050;
-/// Quiet-settle retry delay (`120 ms`) when a slice pauses for `is_persist_frame_busy()` or
-/// `tx.input_waiting()`.
+/// Quiet-settle retry delay (`120 ms`) when a slice pauses for `is_persist_frame_busy()`,
+/// `is_scroll_or_drag_active()`, or `tx.input_waiting()`.
 const PAUSE_RETRY_SECS: f64 = 0.120;
 /// Hard cap (`5 s`) while `!input_waiting` so continuous streaming or spinner frames cannot starve
 /// an incremental maintenance pass indefinitely.
@@ -16,7 +16,7 @@ const DUE_EPS_SECS: f64 = 1e-4;
 pub enum SlicePace {
     /// Ready to advance on the next quiet poll at or after `due`.
     Scheduled { due: f64, wake_armed: f64 },
-    /// Deferred by `is_persist_frame_busy()` or `tx.input_waiting()`; preserves `earliest_due` so
+    /// Deferred by `is_persist_frame_busy()`, `is_scroll_or_drag_active()`, or `tx.input_waiting()`; preserves `earliest_due` so
     /// the 50 ms inter-slice gap is never bypassed if the window settles early, retries at
     /// `wake_armed`, and forces one bounded slice (while `!input_waiting`) once `MAX_DEFER_SECS`
     /// elapses past `first_paused`.
@@ -27,8 +27,9 @@ pub enum SlicePace {
     },
 }
 
-/// Explicit state machine stepping a 5-minute `SweepMode::Maintenance` sweep one bounded slice per
-/// quiet poll. The accumulator `A` is boxed so `Idle` keeps the host slot compact (`<= 64 B`).
+/// Explicit state machine stepping a 30-second `SweepMode::Active` or 5-minute
+/// `SweepMode::Maintenance` sweep one bounded slice per quiet poll. The accumulator `A` is boxed so
+/// `Idle` keeps the host slot compact (`<= 64 B`).
 #[derive(Default)]
 pub enum MaintenanceSlice<K, A> {
     #[default]
@@ -44,6 +45,10 @@ pub enum MaintenanceSlice<K, A> {
         pace: SlicePace,
     },
     RetainingUsersAndMaps {
+        acc: Box<A>,
+        pace: SlicePace,
+    },
+    ActiveTailHooks {
         acc: Box<A>,
         pace: SlicePace,
     },
@@ -66,6 +71,7 @@ impl<K, A> MaintenanceSlice<K, A> {
             Self::SweepingServers { pace, .. }
             | Self::PruningTables { pace, .. }
             | Self::RetainingUsersAndMaps { pace, .. }
+            | Self::ActiveTailHooks { pace, .. }
             | Self::QuietTailCleanups { pace }
             | Self::PluginGcAndHeap { pace } => Some(pace),
         }

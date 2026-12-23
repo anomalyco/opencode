@@ -4,9 +4,12 @@ import {
   ai,
   AI,
   AIError,
+  type LLMRequest,
   Media,
   MediaPart,
   Message,
+  type StreamOptions,
+  SystemPart,
   TextPart,
   type VideoAspectRatio,
   type VideoModel,
@@ -25,6 +28,7 @@ import type {
 import { Money } from "@opencode/schema/money"
 import { SessionID } from "@opencode/schema/session-id"
 import { absurd, Context, Effect, Exit, Layer, Option, Result, Schema, Scope, Sink, Stream } from "effect"
+import type { JsonSchema } from "effect"
 import { HttpClient } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "./app.js"
@@ -33,6 +37,9 @@ import { Integration } from "./integration.js"
 import { ModelResolver } from "./model-resolver.js"
 import { Model } from "./model.js"
 import { ModelRetry } from "./model-retry.js"
+import { Provider } from "./provider.js"
+import { SessionModelRequest } from "./session/model-request.js"
+import { Token } from "./util/token.js"
 
 export interface TextInput {
   readonly prompt: string
@@ -158,6 +165,86 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Generate") {}
 
+const OUTPUT_TOOL = "respond"
+const OUTPUT_TOOL_DESCRIPTION = "Return your answer by calling this tool."
+
+const defaultMaxTokens = (
+  model: ModelResolver.Resolved,
+  input: { readonly prompt: string; readonly system?: string; readonly output?: JsonSchema.JsonSchema },
+) => {
+  // Stateless generation skips session hooks (#62096), so mirror the provider hooks in openai.ts and
+  // claude-agent/session.ts: the ChatGPT backend rejects a requested output limit (and OpenAI counts one against rate
+  // limits), and claude-agent leaves unconfigured models to its own default instead of pinning them to the 32k fallback.
+  if (model.ref.providerID === Provider.ID.openai) return undefined
+  if (model.ref.providerID === Provider.ID.claudeAgent && model.limit.output <= 0) return undefined
+  const estimated =
+    Token.estimate(input.prompt) +
+    (input.system ? Token.estimate(input.system) : 0) +
+    (input.output === undefined
+      ? 0
+      : Token.estimate(OUTPUT_TOOL + OUTPUT_TOOL_DESCRIPTION + JSON.stringify(input.output)))
+  return SessionModelRequest.outputLimit(model.limit, { measured: 0, estimated }, SessionModelRequest.WINDOW_HEADROOM)
+}
+
+/** Stateless text generation shared by generate.text and Code Mode llm(). */
+export const text = Effect.fn("Generate.text")(function* (
+  llm: AI.Interface,
+  model: ModelResolver.Resolved,
+  input: {
+    readonly prompt: string
+    readonly system?: string
+    readonly output?: JsonSchema.JsonSchema
+    readonly prepare?: (base: LLMRequest) => Effect.Effect<{ request: LLMRequest; options: StreamOptions }>
+  },
+) {
+  const base = ai.request({
+    model: model.model,
+    prompt: input.prompt,
+    system: input.system,
+    maxTokens: defaultMaxTokens(model, input),
+    // Gateways require session attribution even for a stateless call; no Session is stored.
+    http: { headers: { "x-opencode-session": SessionID.create() }, fetch: model.fetch },
+    tools:
+      input.output === undefined
+        ? []
+        : [
+            {
+              type: "tool",
+              name: OUTPUT_TOOL,
+              description: OUTPUT_TOOL_DESCRIPTION,
+              inputSchema: input.output,
+            },
+          ],
+    toolChoice: input.output === undefined ? undefined : { type: "tool", name: OUTPUT_TOOL },
+  })
+  const prepared = input.prepare ? yield* input.prepare(base) : { request: base, options: {} }
+  const send = (request: LLMRequest) => llm.generate(request, prepared.options).pipe(ModelRetry.retryOneShot)
+  const response = yield* send(prepared.request).pipe(
+    // Some providers reject named tool_choice (#45953). Offer just the output tool and ask for it explicitly.
+    Effect.catchIf(
+      (error) => input.output !== undefined && isToolChoiceRejected(error),
+      () =>
+        send({
+          ...prepared.request,
+          toolChoice: { type: "auto" },
+          system: [
+            ...prepared.request.system,
+            SystemPart.make(`Return your answer by calling the \`${OUTPUT_TOOL}\` tool.`),
+          ],
+        }),
+    ),
+  )
+  const call = Message.toolCalls(response.message).find((item) => item.name === OUTPUT_TOOL)
+  return { text: Message.text(response.message), output: call?.input, usage: response.usage }
+})
+
+const isToolChoiceRejected = (error: AIError) => {
+  if (error.reason._tag === "Unsupported") return true
+  if (error.reason._tag !== "InvalidRequest") return false
+  if (error.reason.parameter === "tool_choice" || error.reason.parameter === "toolChoice") return true
+  return /tool[_ ]?choice/i.test(`${error.reason.message}\n${error.reason.body ?? ""}`)
+}
+
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -167,27 +254,17 @@ export const layer = Layer.effect(
     const models = yield* Model.Service
     const http = yield* AIHttpClient
 
-    const runText = Effect.fn("Generate.text")(function* (input: TextInput) {
+    const runText = Effect.fn("Generate.runText")(function* (input: TextInput) {
       const resolved = yield* resolver
         .resolve(input.model)
         .pipe(Effect.mapError((error) => resolutionError(input.model, "chat", error)))
       if (!resolved && input.model) return yield* missing(input.model, "chat")
       if (!resolved)
         return yield* new UnavailableError({ message: "No model specified and no supported model is available" })
-      const response = yield* llm
-        .generate(
-          ai.request({
-            model: resolved.model,
-            prompt: input.prompt,
-            // Gateways require session attribution even for a stateless call; no Session is stored.
-            http: { headers: { "x-opencode-session": SessionID.create() }, fetch: resolved.fetch },
-          }),
-        )
-        .pipe(
-          ModelRetry.retryOneShot,
-          Effect.mapError((error) => providerError(resolved.ref, error)),
-        )
-      return Message.text(response.message)
+      const response = yield* text(llm, resolved, input).pipe(
+        Effect.mapError((error) => providerError(resolved.ref, error)),
+      )
+      return response.text
     })
 
     // A ref no model of this type has: another type's model (422) or no model at all (404).

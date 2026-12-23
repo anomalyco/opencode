@@ -36,7 +36,7 @@ pub struct Command {
 /// (`use-session-commands.tsx:445-500`), Open file (`:515-522`), the terminal plugin after it
 /// (`gui-plugins/src/terminal/renderer.tsx:90`), MCPs (`:655-664`), then the composer's
 /// (`composer/commands.tsx:109-162`) and BTW (`gui-plugins/src/btw/renderer.tsx:47`).
-const ORDER: [&str; 19] = ["new", "undo", "redo", "compact", "fork", "export", "cd", "open", "terminal", "mcp", "model", "fast", "speed", "connect", "secret", "reload", "agent", "btw", "feedback"];
+const ORDER: [&str; 18] = ["new", "undo", "redo", "compact", "fork", "export", "cd", "open", "terminal", "mcp", "model", "fast", "speed", "connect", "reload", "agent", "btw", "feedback"];
 
 /// One app or plugin `/` command offered alongside the server's commands.
 #[derive(Clone, Debug, PartialEq)]
@@ -216,10 +216,19 @@ struct SlotEntry { state: SlotState, last_used: Cell<u64> }
 fn next_tick(clock: &Cell<u64>) -> u64 { let n = clock.get().wrapping_add(1); clock.set(n); n }
 fn touch_slot(clock: &Cell<u64>, entry: &SlotEntry) { entry.last_used.set(next_tick(clock)); }
 
+#[cfg(target_arch = "wasm32")]
+thread_local! { static UNICODE_REQUESTER: Cell<Option<fn()>> = const { Cell::new(None) }; }
+
+/// Registers the host callback invoked when a non-empty `/` query needs deferred Unicode folding.
+#[cfg(target_arch = "wasm32")]
+pub fn register_unicode_requester(request: fn()) { UNICODE_REQUESTER.with(|c| c.set(Some(request))); }
+
 struct Projection {
     stamp: u64,
     locale: &'static str,
     overrides: u64,
+    #[cfg(target_arch = "wasm32")] unicode_ready: bool,
+    #[cfg(target_arch = "wasm32")] non_ascii: bool,
     list: Rc<[Item]>,
     arena: opencode_search::SearchArena,
     last_query: Option<(String, Rc<[usize]>)>,
@@ -486,28 +495,45 @@ fn ensure_projection(host: &dyn SlashHost) {
     let stamp = host.builtin_slash_stamp();
     let locale = opencode_i18n::locale().id();
     let overrides = opencode_ui::keymap::overrides::version();
-    if stamp != 0
-        && host.slash().projection.borrow().as_ref().is_some_and(|p| p.stamp == stamp && p.locale == locale && p.overrides == overrides)
-    {
+    #[cfg(target_arch = "wasm32")]
+    let unicode_ready = opencode_search::has_unicode_ops();
+    if stamp != 0 && host.slash().projection.borrow().as_ref().is_some_and(|p| {
+        #[cfg(target_arch = "wasm32")]
+        if p.unicode_ready != unicode_ready { return false; }
+        p.stamp == stamp && p.locale == locale && p.overrides == overrides
+    }) {
         return;
     }
     let mut list = slash_list(host);
     let mut cache = host.slash().projection.borrow_mut();
-    if stamp == 0 && cache.as_ref().is_some_and(|p| p.locale == locale && p.list.as_ref() == list.as_slice()) {
+    if stamp == 0 && cache.as_ref().is_some_and(|p| {
+        #[cfg(target_arch = "wasm32")]
+        if p.unicode_ready != unicode_ready { return false; }
+        p.locale == locale && p.list.as_ref() == list.as_slice()
+    }) {
         return;
     }
     // Each key on its own row (`2 * i` the name, `2 * i + 1` the title), so a fuzzy match never
     // runs from one into the other (`co` isn't in "mcp" then "Toggle MCPs"), and a command
     // ranks by its better key, as fuzzysort's `keys` do.
     let mut arena = opencode_search::SearchArena::default();
+    #[cfg(target_arch = "wasm32")]
+    let mut non_ascii = false;
     for row in &mut list {
         row.row_key = format!("command-{}", row.id);
         row.label = format!("/{}", row.name);
         row.keycaps = opencode_ui::keymap::sequence::caps(&row.keys);
+        #[cfg(target_arch = "wasm32")]
+        if !non_ascii { non_ascii = !row.name.is_ascii() || !row.title.is_ascii(); }
         arena.push(&row.name);
         arena.push(&row.title);
     }
-    *cache = Some(Projection { stamp, locale, overrides, list: Rc::from(list), arena, last_query: None });
+    *cache = Some(Projection {
+        stamp, locale, overrides,
+        #[cfg(target_arch = "wasm32")] unicode_ready,
+        #[cfg(target_arch = "wasm32")] non_ascii,
+        list: Rc::from(list), arena, last_query: None,
+    });
 }
 
 fn matched_indices(query: &str, list: &[Item], arena: &opencode_search::SearchArena) -> Vec<usize> {
@@ -535,8 +561,16 @@ pub(super) fn resolve_matches(host: &dyn SlashHost, query: &str) -> Option<Proje
         let indices = Rc::<[usize]>::from(matched_indices(query, &proj.list, &proj.arena));
         proj.last_query = Some((query.to_owned(), indices));
     }
+    #[cfg(target_arch = "wasm32")]
+    let trimmed = query.trim();
+    #[cfg(target_arch = "wasm32")]
+    let need_unicode = !proj.unicode_ready && !trimmed.is_empty() && (proj.non_ascii || !trimmed.is_ascii());
     let indices = proj.last_query.as_ref().map(|(_, ids)| Rc::clone(ids));
-    Some((Rc::clone(&proj.list), indices))
+    let out = (Rc::clone(&proj.list), indices);
+    drop(cache);
+    #[cfg(target_arch = "wasm32")]
+    if need_unicode && let Some(request) = UNICODE_REQUESTER.with(Cell::get) { request(); }
+    Some(out)
 }
 
 /// Cached full `/` command list shared via `Rc<[Item]>`, reusing `Slash::projection` while

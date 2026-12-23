@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use opencode_kit::model::{SessionInfo, Transcript};
+use opencode_kit::model::{Message, SessionInfo, Transcript};
 use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
 use rune::{Tx, Waker};
@@ -191,6 +191,9 @@ pub trait ColdPackHost {
     /// Untracked read-only references into the active window's cold-pack inputs.
     fn refs(&self) -> PackRefs<'_>;
 
+    /// Untracked parent session ID for `id`, matching the first-seen row in `PackRefs::sessions`.
+    fn parent_of(&self, id: &str) -> Option<&str>;
+
     /// Tracked active server key for the window.
     fn active_server(&self) -> &ServerKey;
 
@@ -243,6 +246,11 @@ pub trait ColdPackHost {
     /// Mutates `id`'s transcript through the host's edit tracker if present; `edit` returns the
     /// lowest dirty message index (`Some(0)` when the prefix changed).
     fn edit_transcript(&mut self, id: &str, edit: &mut dyn FnMut(&mut Transcript) -> Option<usize>);
+
+    /// Offloads drained hot messages for background drop after a cold chunk commits.
+    fn drop_messages_off_ui(&self, messages: Vec<Message>) {
+        drop(messages);
+    }
 
     /// Returns the window or page async waker when off-UI compression is permitted.
     fn async_waker(&self) -> Option<Waker>;

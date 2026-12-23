@@ -28,26 +28,47 @@ impl ViewportWindow {
     /// Pre-mounted buffer past each edge of the active band, strictly larger than [`Self::BAND_STEP`]
     /// so scrolling never exposes an unmounted spacer before the next frame's band shift.
     pub const OVERSCAN: f32 = 256.0;
+    /// Half-band quantization step for independent viewport/content top reads, keeping worst-case
+    /// combined skew (`<= TOP_STEP = BAND_STEP / 2`, 80 pt) well inside [`Self::OVERSCAN`] (256 pt).
+    const TOP_STEP: f32 = Self::BAND_STEP * 0.5;
+
+    /// Zero-sized function item so `rune::memo::window_layout_with` stores a static (non-allocating)
+    /// comparator instead of a heap-allocated `Rc` closure.
+    fn quantize_top(rect: [f32; 4]) -> i32 {
+        // Exact in f32; `±2^23 * 80 pt` covers `±671M pt` without `i32` overflow on subtraction.
+        const MAX_BUCKET: f32 = 8_388_608.0;
+        let y = rect[1];
+        if !y.is_finite() {
+            return 0;
+        }
+        (y / Self::TOP_STEP).round().clamp(-MAX_BUCKET, MAX_BUCKET) as i32
+    }
 
     /// Computes the mounted Y span `[start, end)` for scroll viewport `scroll_key` and its direct
     /// content column `content_key`, covering up to `max_vp_h` points of viewport height.
     pub fn read(scroll_key: &str, content_key: &str, max_vp_h: f32) -> Self {
-        let vp_top = rune::memo::window_layout_with(scroll_key, |r| r[1].round() as i32);
-        let band = match vp_top {
-            Some(top) => {
-                let top_f = top as f32;
-                rune::memo::window_layout_with(content_key, move |r| {
-                    let scroll_y = (top_f - r[1]).max(0.0);
-                    (scroll_y / Self::BAND_STEP).floor() as i32
-                })
-                .unwrap_or(0)
+        // Register both reads unconditionally so first open populates both keys in one settle pass
+        // instead of cascading `scroll_key` -> `content_key` across an extra pass.
+        let vp_top = rune::memo::window_layout_with(scroll_key, Self::quantize_top);
+        let content_top = rune::memo::window_layout_with(content_key, Self::quantize_top);
+        let band = match (vp_top, content_top) {
+            (Some(vp), Some(content)) => {
+                let scroll_y = (vp.saturating_sub(content).max(0) as f32) * Self::TOP_STEP;
+                (scroll_y / Self::BAND_STEP).floor() as i32
             }
-            None => 0,
+            _ => 0,
         };
         let band_start = (band.max(0) as f32) * Self::BAND_STEP;
         let start = (band_start - Self::OVERSCAN).max(0.0);
         let end = band_start + Self::BAND_STEP + max_vp_h.max(0.0) + Self::OVERSCAN;
         Self { start, end }
+    }
+
+    /// Calls [`Self::read`] and clamps with [`Self::clamped`] only when `total_h > max_vp_h`.
+    /// Returns `None` without registering layout reads when the list fits (or either bound is
+    /// `NaN`), so callers can mount every row with no gap spacers and skip scroll-offset opt-outs.
+    pub fn read_if_overflow(scroll_key: &str, content_key: &str, total_h: f32, max_vp_h: f32) -> Option<Self> {
+        (total_h > max_vp_h).then(|| Self::read(scroll_key, content_key, max_vp_h).clamped(total_h, max_vp_h))
     }
 
     /// Clamps a stale scrolled window back into range when a filter shrinks `total_h` before the
@@ -206,6 +227,7 @@ impl List {
         self.header_inner(p, key.into(), label);
     }
 
+    #[inline(never)]
     fn header_inner(&mut self, p: &Pal, key: String, label: &str) {
         let top = if self.logical_count == 0 { (self.look.head - self.top).max(0.0) } else { self.look.head };
         let mut h = DefaultHasher::new();
@@ -221,7 +243,7 @@ impl List {
             .hash(&mut h);
         // `rune::memo` assigns its ID as the root element's key, preserving `key` verbatim.
         let e = rune::memo(key, h.finish(), || {
-            let content = text(label.to_owned()).font(HEADER).color(p.faint).shrink().truncate();
+            let content = text(label).font(HEADER).color(p.faint).shrink().truncate();
             self.build_header_el(None, content, HEADER_H, top)
         });
         self.push(e, top + HEADER_H);
@@ -231,8 +253,13 @@ impl List {
     /// sticky band, opacity fade, and gradient shade as [`List::header`].
     #[inline]
     pub fn custom_header(&mut self, _p: &Pal, key: impl Into<String>, content: El, content_h: f32) {
+        self.custom_header_inner(key.into(), content, content_h);
+    }
+
+    #[inline(never)]
+    fn custom_header_inner(&mut self, key: String, content: El, content_h: f32) {
         let top = if self.logical_count == 0 { (self.look.head - self.top).max(0.0) } else { self.look.head };
-        let e = self.build_header_el(Some(key.into()), content, content_h, top);
+        let e = self.build_header_el(Some(key), content, content_h, top);
         self.push(e, top + content_h);
     }
 
@@ -292,17 +319,26 @@ impl List {
     /// Lazily builds an option row only when `lit`, `pin`, or intersecting the active
     /// [`ViewportWindow`]. Offscreen unpinned rows collapse into exact-height spacers while
     /// preserving exact `lit` highlight coordinates and total list height.
+    #[inline]
     pub fn option_lazy(&mut self, lit: bool, pin: bool, build: impl FnOnce() -> El) {
+        if let Some(h) = self.option_lazy_inner(lit, pin) {
+            let e = build();
+            self.push(e, h);
+        }
+    }
+
+    #[inline(never)]
+    fn option_lazy_inner(&mut self, lit: bool, pin: bool) -> Option<f32> {
         let top = self.next_top();
         let h = self.look.row_h;
         if lit {
             self.lit = Some(top);
         }
         if lit || pin || self.window.is_none_or(|w| w.contains(top, h)) {
-            let e = build();
-            self.push(e, h);
+            Some(h)
         } else {
             self.skip_row(h);
+            None
         }
     }
 

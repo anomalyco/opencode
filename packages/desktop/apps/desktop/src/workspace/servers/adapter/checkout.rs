@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use opencode_kit::client::Server as ClientServer;
@@ -133,6 +134,10 @@ pub(super) fn build_new_half(
     }
 }
 
+// Use SipHash (`std::collections::HashMap`) so tab IDs stay hash-DoS-resistant; keep `<= 16`
+// on a zero-allocation linear scan.
+const TAB_INDEX_THRESHOLD: usize = 16;
+
 pub(super) fn visit_session_tab_snaps(
     s: &App,
     key: &ServerKey,
@@ -141,12 +146,23 @@ pub(super) fn visit_session_tab_snaps(
     visit: &mut dyn FnMut(usize, SessionTabProbe<'_>),
 ) {
     let marks_snap = App::marks_snapshot(s);
+    let tabs = Tracked::untracked(&s.tabs);
+    let tab_index = (ids.len() > TAB_INDEX_THRESHOLD).then(|| {
+        let mut by_id = HashMap::with_capacity(tabs.len().min(ids.len()));
+        for t in tabs {
+            if t.server == *key {
+                by_id.entry(t.id.as_str()).or_insert(t);
+            }
+        }
+        by_id
+    });
     for (idx, id) in ids.iter().enumerate() {
         let status = App::tab_status_with(s, id, &marks_snap);
-        let dir = Tracked::untracked(&s.tabs)
-            .iter()
-            .find(|t| t.id == *id && t.server == *key)
-            .map_or("", |t| t.directory.as_str());
+        let dir = match &tab_index {
+            Some(by_id) => by_id.get(id.as_str()).copied(),
+            None => tabs.iter().find(|t| t.id == *id && t.server == *key),
+        }
+        .map_or("", |t| t.directory.as_str());
         let info = App::session(s, id);
         let project = info
             .and_then(|i| App::project_for_session(s, i))
@@ -206,11 +222,11 @@ pub(super) fn parked_half_readiness(
     }
     let source = Tracked::untracked(&data.source);
     let server_base = match source {
-        Source::Live { server, .. } => Some(server.base.as_str()),
+        Source::Live { server, .. } => crate::send_failed::outbox_server_for(key, server),
         Source::Fixture => None,
     };
     let (server_data_r, waiting_for_link) =
-        store.parked_server_data_readiness(server_base, now, now_ms, now_inst);
+        store.parked_server_data_readiness(server_base.as_deref(), now, now_ms, now_inst);
     let mut out = data
         .jobs
         .parked_readiness(now, now_inst)
@@ -346,7 +362,7 @@ impl super::super::half::Checkout {
     }
 }
 
-/// Restores the window's prior server checkout when `with_server_inner` exits or unwinds.
+/// Restores the window's prior server checkout when `with_server_dyn` exits or unwinds.
 struct RestoreCheckout<'a> {
     s: &'a mut App,
     back: ServerKey,
@@ -361,12 +377,14 @@ impl Drop for RestoreCheckout<'_> {
 
 /// Runs `f` checked out on `key`, then checks the window's own server out again. None when the
 /// window has no half of `key`.
+#[inline]
 pub fn with_server<R>(s: &mut App, key: &ServerKey, f: impl FnOnce(&mut App) -> R) -> Option<R> {
     with_server_inner(s, key, true, f)
 }
 
 /// Like [`with_server`], skipping `snap::snap` on exit for read-only lookups and eviction sweeps
 /// that never mutate tab/inbox snapshot inputs.
+#[inline]
 pub(crate) fn with_server_no_snap<R>(
     s: &mut App,
     key: &ServerKey,
@@ -375,30 +393,42 @@ pub(crate) fn with_server_no_snap<R>(
     with_server_inner(s, key, false, f)
 }
 
+#[inline]
 pub(super) fn with_server_inner<R>(
     s: &mut App,
     key: &ServerKey,
     run_snap: bool,
     f: impl FnOnce(&mut App) -> R,
 ) -> Option<R> {
+    let mut f = Some(f);
+    let mut out = None;
+    with_server_dyn(s, key, run_snap, &mut |app| {
+        if let Some(cb) = f.take() {
+            out = Some(cb(app));
+        }
+    });
+    out
+}
+
+#[inline(never)]
+fn with_server_dyn(s: &mut App, key: &ServerKey, run_snap: bool, f: &mut dyn FnMut(&mut App)) {
     if *key == s.checkout.slot.active {
-        let r = f(s);
+        f(s);
         if run_snap {
             let _ = snap::prune_closed_snaps(s);
         }
-        return Some(r);
+        return;
     }
     if !s.checkout.slot.parked.iter().any(|(k, ..)| k == key) {
         if run_snap {
             let _ = snap::prune_closed_snaps(s);
         }
-        return None;
+        return;
     }
     let back = runtime::begin_temp_checkout(s, key);
     let guard = RestoreCheckout { s, back, run_snap };
-    let r = f(guard.s);
+    f(guard.s);
     drop(guard);
-    Some(r)
 }
 
 /// Weak handles to every `Pages` prefetch cache in this window (active and parked servers).
@@ -458,5 +488,18 @@ pub(crate) fn live_server_for_key(s: &App, key: &ServerKey) -> Option<ClientServ
     match source {
         Source::Live { server, .. } => Some(server.clone()),
         Source::Fixture => None,
+    }
+}
+
+/// Visits every parked server half's `(key, source, peer::Link)` without swapping checkouts or
+/// registering tracked reads.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn visit_parked_stores(
+    s: &App,
+    mut visit: impl FnMut(&ServerKey, &Source, &peer::Link),
+) {
+    for (key, _, half) in &s.checkout.slot.parked {
+        let desktop = half_ext::desktop(half.data.as_ref());
+        visit(key, Tracked::untracked(&desktop.source), &**Tracked::untracked(&desktop.store));
     }
 }

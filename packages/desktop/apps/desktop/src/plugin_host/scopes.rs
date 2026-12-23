@@ -8,7 +8,6 @@
 //! Session, Header, or Panels `region_with` caches.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -39,11 +38,52 @@ const MASK_PAGE_SLOTS: u8 = 1 << 6;
 const MASK_WINDOW_SLOTS: u8 = 1 << 7;
 const MASK_ALL: u8 = 0xFF;
 
+const VERSION_CACHE_SLOTS: usize = 8;
+
 struct ScopeIndexEntry {
     plugins_id: u64,
     plugins_ver: u64,
     contrib_epoch: u64,
     by_scope: [Option<Rc<[usize]>>; SCOPE_COUNT],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SurfaceVersionKey {
+    plugins_id: u64,
+    plugins_ver: u64,
+    view_runs: u64,
+    mutation_epoch: (u64, u64),
+    plugin_epoch: u64,
+    contrib_epoch: u64,
+    vm_entry_gen: u64,
+    renders: u64,
+    locale: usize,
+    laid_w_bits: u32,
+    drag_side_w_bits: Option<u32>,
+    tree_width_gen: u64,
+    panel_scale_bits: u32,
+    panel_width_bits: u32,
+    last_sidebar_panel_w_bits: u32,
+    narrow: bool,
+    files_ready: bool,
+    include_titlebar_hover: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ComposerSurfacesKey {
+    plugins_id: u64,
+    plugins_ver: u64,
+    scope_epoch: u64,
+    contrib_epoch: u64,
+    vm_entry_gen: u64,
+    locale: usize,
+    reduced_motion: bool,
+}
+
+struct SurfaceVersionEntry {
+    key: SurfaceVersionKey,
+    version: u64,
+    reads: rune::Reads,
 }
 
 thread_local! {
@@ -60,7 +100,85 @@ thread_local! {
     static PAGE_SLOTS_EPOCH: Cell<u64> = const { Cell::new(0) };
     static WINDOW_SLOTS_EPOCH: Cell<u64> = const { Cell::new(0) };
     static COMPOSER_PILL_CONTRIB_EPOCH: Cell<u64> = const { Cell::new(0) };
-    static SCOPE_INDEX: RefCell<VecDeque<ScopeIndexEntry>> = const { RefCell::new(VecDeque::new()) };
+    static VM_ENTRY_GEN: Cell<u64> = const { Cell::new(0) };
+    static VERSION_CACHE_DEPTH: Cell<u32> = const { Cell::new(0) };
+    static VERSION_CACHE: RefCell<[Option<SurfaceVersionEntry>; VERSION_CACHE_SLOTS]> = const {
+        RefCell::new([const { None }; VERSION_CACHE_SLOTS])
+    };
+    static COMPOSER_VERSION_CACHE: Cell<Option<(ComposerSurfacesKey, u64)>> = const { Cell::new(None) };
+    static SCOPE_INDEX: RefCell<Vec<ScopeIndexEntry>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Invalidates the per-pass [`surfaces_version_for`] cache after any plugin VM entry.
+#[inline]
+pub(crate) fn note_vm_entry() {
+    VM_ENTRY_GEN.set(VM_ENTRY_GEN.get().wrapping_add(1));
+}
+
+/// Runs `f` with the per-pass [`surfaces_version_for`] cache enabled on this thread.
+///
+/// Clears all slots when the outermost guard drops so no `rune::Reads` buffers stay retained across
+/// frames or past window close, and calls outside a guarded pass always hash fresh.
+pub(crate) fn with_surface_version_cache<R>(f: impl FnOnce() -> R) -> R {
+    struct Guard(u32);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            VERSION_CACHE_DEPTH.set(self.0);
+            if self.0 == 0 {
+                VERSION_CACHE.with(|cache| {
+                    if let Ok(mut slots) = cache.try_borrow_mut() {
+                        slots.fill_with(|| None);
+                    }
+                });
+            }
+        }
+    }
+    let prev = VERSION_CACHE_DEPTH.get();
+    VERSION_CACHE_DEPTH.set(prev.saturating_add(1));
+    let _guard = Guard(prev);
+    f()
+}
+
+#[inline]
+fn version_cache_slot(scope: SurfaceScope, include_titlebar_hover: bool) -> usize {
+    match scope {
+        SurfaceScope::Panels => 0,
+        SurfaceScope::Titlebar => 1 + usize::from(include_titlebar_hover),
+        SurfaceScope::Sidebar => 3 + usize::from(include_titlebar_hover),
+        SurfaceScope::Session => 5,
+        SurfaceScope::Header => 6,
+        SurfaceScope::Composer => 7,
+    }
+}
+
+fn surface_version_key(app: &App, scope: SurfaceScope, include_titlebar_hover: bool) -> SurfaceVersionKey {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let panels_scope = scope == SurfaceScope::Panels;
+    let ready = panels_scope.then(|| crate::files::split::ready_module(app)).flatten();
+    SurfaceVersionKey {
+        plugins_id: rune::Tracked::id(&app.plugins),
+        plugins_ver: rune::Tracked::version(&app.plugins),
+        view_runs: app.view_runs(),
+        mutation_epoch: rune::tracked::current_mutation_epoch(),
+        plugin_epoch: super::epoch(),
+        contrib_epoch: super::contrib::epoch(),
+        vm_entry_gen: VM_ENTRY_GEN.get(),
+        renders: plugins.renders.get(),
+        locale: opencode_i18n::I18N.locale_untracked(),
+        laid_w_bits: app
+            .kernel
+            .slots
+            .try_untracked(&crate::panels::SIDE)
+            .map_or(0, |s| s.laid_w.get().to_bits()),
+        drag_side_w_bits: plugins.drag_side_width.get().map(f32::to_bits),
+        tree_width_gen: ready.as_ref().map_or(0, |m| (m.tree_width_generation)()),
+        panel_scale_bits: if panels_scope { plugins.panel_scale.get().to_bits() } else { 0 },
+        panel_width_bits: if panels_scope { plugins.panel_width.get().to_bits() } else { 0 },
+        last_sidebar_panel_w_bits: if panels_scope { plugins.last_sidebar_panel_w.get().to_bits() } else { 0 },
+        narrow: rune::Tracked::untracked(&app.layout).narrow.is_narrow(),
+        files_ready: ready.is_some(),
+        include_titlebar_hover,
+    }
 }
 
 fn scope_indices(app: &App, scope: SurfaceScope) -> Option<Rc<[usize]>> {
@@ -95,9 +213,9 @@ fn scope_indices(app: &App, scope: SurfaceScope) -> Option<Rc<[usize]>> {
             pos
         } else {
             if entries.len() >= CAP {
-                entries.pop_front();
+                entries.remove(0);
             }
-            entries.push_back(next);
+            entries.push(next);
             entries.len() - 1
         };
         entries[pos].by_scope[scope as usize].clone()
@@ -319,6 +437,37 @@ fn surface_key_in_scope(key: &str, scope: SurfaceScope) -> bool {
 }
 
 fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: bool) -> u64 {
+    if VERSION_CACHE_DEPTH.get() == 0 {
+        return surfaces_version_for_uncached(app, scope, include_titlebar_hover);
+    }
+    let slot = version_cache_slot(scope, include_titlebar_hover);
+    let key = surface_version_key(app, scope, include_titlebar_hover);
+    let hit = VERSION_CACHE.with_borrow(|slots| {
+        slots[slot].as_ref().filter(|e| e.key == key).map(|e| {
+            e.reads.read();
+            e.version
+        })
+    });
+    if let Some(version) = hit {
+        return version;
+    }
+    let (version, reads) =
+        rune::tracked_reads(|| surfaces_version_for_uncached(app, scope, include_titlebar_hover));
+    let post = surface_version_key(app, scope, include_titlebar_hover);
+    // Cache only when hashing itself did not trigger a VM entry or mutate any tracked/Cell input
+    // (such as `Dep::SideWidth` -> `panels::wide` -> `panels::answer` inserting a new dep).
+    // Allow `drag_side_w_bits` to settle to its idempotent post-read value so the next call hits.
+    let mut expected = key;
+    expected.drag_side_w_bits = post.drag_side_w_bits;
+    if post == expected {
+        VERSION_CACHE.with_borrow_mut(|slots| {
+            slots[slot] = Some(SurfaceVersionEntry { key: post, version, reads });
+        });
+    }
+    version
+}
+
+fn surfaces_version_for_uncached(app: &App, scope: SurfaceScope, include_titlebar_hover: bool) -> u64 {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let mut h = std::hash::DefaultHasher::new();
     (scope_epoch(scope), opencode_i18n::locale().id(), *app.appearance_state.reduced_motion).hash(&mut h);
@@ -457,15 +606,27 @@ pub fn header_surfaces_version(app: &App) -> u64 {
 /// reduced motion, and slash-command contributions without monotonic `composer_pills`
 /// `surface_version` churn (per-session pills use `session_composer_pills_semantic_hash`).
 pub fn composer_surfaces_version(app: &App) -> u64 {
+    let scope = scope_epoch(SurfaceScope::Composer);
+    let contrib = super::contrib::epoch();
+    let locale = opencode_i18n::locale().id();
+    let reduced_motion = *app.appearance_state.reduced_motion;
+    let key = ComposerSurfacesKey {
+        plugins_id: rune::Tracked::id(&app.plugins),
+        plugins_ver: rune::Tracked::version(&app.plugins),
+        scope_epoch: scope,
+        contrib_epoch: contrib,
+        vm_entry_gen: VM_ENTRY_GEN.get(),
+        locale: opencode_i18n::I18N.locale_untracked(),
+        reduced_motion,
+    };
+    if let Some((cached, ver)) = COMPOSER_VERSION_CACHE.get()
+        && cached == key
+    {
+        return ver;
+    }
     let plugins = rune::Tracked::untracked(&app.plugins);
     let mut h = std::hash::DefaultHasher::new();
-    (
-        scope_epoch(SurfaceScope::Composer),
-        super::contrib::epoch(),
-        opencode_i18n::locale().id(),
-        *app.appearance_state.reduced_motion,
-    )
-        .hash(&mut h);
+    (scope, contrib, locale, reduced_motion).hash(&mut h);
     for p in plugins.list.iter() {
         let c = p.half.contribs.borrow();
         let mut has_slash = false;
@@ -487,7 +648,9 @@ pub fn composer_surfaces_version(app: &App) -> u64 {
             }
         }
     }
-    h.finish()
+    let ver = h.finish();
+    COMPOSER_VERSION_CACHE.set(Some((key, ver)));
+    ver
 }
 
 /// Deterministic per-session semantic hash of visible plugin composer pills for `session`,
@@ -532,40 +695,33 @@ pub(in crate::plugin_host) fn session_composer_pills_semantic_hash(
                 })
             };
             let Some((key, cp_id, has_menu, has_run)) = meta else { continue };
-            let Some(view) = ui::surfaces::composer_pill_view(app, pl, script, key, session, directory, !has_menu, || {
-                pl.half.contribs.borrow().composer_pills.get(idx).and_then(|cp| cp.f("show").cloned())
-            }) else {
-                continue;
-            };
-            any_shown = true;
-            let open = matches!(
-                &plugins.overlay,
-                Overlay::PillMenu { plugin: pl_id, id: pill_id, anchor: a, .. }
-                    if *pl_id == pl.half.id
-                        && *pill_id == cp_id
-                        && a.strip_prefix("plugin-pill-")
-                            .and_then(|rest| rest.strip_prefix(session))
-                            .and_then(|rest| rest.strip_prefix('-'))
-                            == Some(key)
-            );
-            (
-                (i, pl.half.id.as_ref(), key, cp_id.as_str(), vm, has_menu, has_run, open),
-                (view.label.as_str(), view.title.as_deref(), view.icon.as_deref(), view.tone.map(|t| t.as_str())),
-            )
-                .hash(&mut h);
-            if let Some(rows) = view.rows.as_ref() {
-                rows.len().hash(&mut h);
-                for row in rows {
-                    (
-                        row.id.as_str(),
-                        row.label.as_str(),
-                        row.icon.as_deref(),
-                        row.tone.map(|t| t.as_str()),
-                        row.detail.as_deref(),
-                    )
-                        .hash(&mut h);
+            let get_show = || pl.half.contribs.borrow().composer_pills.get(idx).and_then(|cp| cp.f("show").cloned());
+            ui::surfaces::with_composer_pill_view(app, pl, script, key, session, directory, !has_menu, get_show, |view| {
+                any_shown = true;
+                let open = matches!(
+                    &plugins.overlay,
+                    Overlay::PillMenu { plugin: pl_id, id: pill_id, scope, .. }
+                        if *pl_id == pl.half.id && *pill_id == cp_id && scope.as_str() == session
+                );
+                (
+                    (i, pl.half.id.as_ref(), key, cp_id.as_str(), vm, has_menu, has_run, open),
+                    (view.label.as_str(), view.title.as_deref(), view.icon.as_deref(), view.tone.map(|t| t.as_str())),
+                )
+                    .hash(&mut h);
+                if let Some(rows) = view.rows.as_ref() {
+                    rows.len().hash(&mut h);
+                    for row in rows {
+                        (
+                            row.id.as_str(),
+                            row.label.as_str(),
+                            row.icon.as_deref(),
+                            row.tone.map(|t| t.as_str()),
+                            row.detail.as_deref(),
+                        )
+                            .hash(&mut h);
+                    }
                 }
-            }
+            });
         }
     }
     if !any_shown {

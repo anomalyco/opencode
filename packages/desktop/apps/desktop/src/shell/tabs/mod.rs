@@ -8,8 +8,10 @@
 //! process) so the two show the same tabs; without Desktop it starts with none.
 
 pub mod actions;
-// Keep `tab-badges` registered without `stories` for `pgo-train-macos.sh` (`--scene tab-badges`).
-#[cfg(not(target_arch = "wasm32"))]
+// Omit `tab-badges` (and its 57,479 B `STRAY_ICON`) from shipped bundled macOS builds, while
+// keeping it registered for unbundled native runs, `stories` (`exports::tab_badges`), and
+// instrumented PGO training builds (`pgo-train-macos.sh` runs `--scene tab-badges`).
+#[cfg(all(not(target_arch = "wasm32"), any(not(bundle_assets), pgo_generate, feature = "stories")))]
 pub mod badges;
 pub mod hints;
 pub(crate) mod navigation;
@@ -505,20 +507,6 @@ pub fn save_zoom(zoom: f32) {
     crate::storage::set_json(GLOBAL, "zoom", &serde_json::json!(f64::from((zoom * 100.0).round()) / 100.0));
 }
 
-/// Saved project membership for `server` (an address) from Desktop's `opencode.global.dat / server`:
-/// `server.usedProjectIDs` and migrated V1 `server.projects[scope][].worktree`.
-pub fn load_projects(server: &str) -> crate::projects::SavedProjects {
-    let Some(raw) = crate::storage::text(GLOBAL, "server") else {
-        return crate::projects::SavedProjects::default();
-    };
-    let primary = scope(server);
-    let legacy_fallback = (primary == opencode_kit::servers::ServerScope::LOCAL)
-        .then(|| opencode_kit::servers::key::normalize_server_url(server))
-        .flatten()
-        .filter(|fb| fb.as_str() != primary.as_str());
-    parse_saved_projects(&raw, &primary, None, legacy_fallback.as_deref())
-}
-
 /// Saved project membership for `key` (`ServerScope.fromServerKey`, `runtime/server/scope.ts:25-30`),
 /// falling back to `server_base` for legacy address-keyed entries (`usedProjectIDs` for non-sidecar
 /// keys, and `server.projects` for both sidecar and non-sidecar keys).
@@ -757,21 +745,23 @@ fn parse_saved_projects(
         _ => crate::projects::SavedProjects::default(),
     }
 }
-/// The scope Desktop keys a server's projects by (`ServerKey::scope`): the app's own server's
-/// is `local`.
-fn scope(server: &str) -> String {
-    let key = if crate::servers::runtime::own_server().is_some_and(|s| s.base == server) || server == opencode_kit::client::DEFAULT_SERVER { ServerKey::sidecar() } else { ServerKey::new(server) };
-    key.scope().to_string()
-}
 
 /// Desktop's tabs for its own sidecar server (the local `:4096` service) from the window it
 /// wrote last, read once into a fresh profile's first window after the first frame. Read-only
 /// and in process (`opencode_storage::native::seed`): the newest of Desktop's databases (its
-/// production, Beta and Dev builds).
+/// production, Beta and Dev builds). Always returns `None` on `wasm32`.
+#[cfg_attr(target_arch = "wasm32", inline)]
 pub fn from_beta() -> Option<Vec<Tab>> {
-    let (tabs, info) = opencode_storage::desktop_recent_tabs(&crate::dirs::official())?;
-    // Desktop's rows are already in the mixed-server shape; its own sidecar's tabs are this app's.
-    let beta = opencode_servers::migration::window::from_beta(&tabs, &info);
-    let list = beta.tabs.iter().flatten().filter(|t| matches!(t, doc::Tab::Session(s) if s.server.is_sidecar())).map(|t| Tab::from_doc(t, beta.info(&t.key()))).collect();
-    Some(list)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (tabs, info) = opencode_storage::desktop_recent_tabs(&crate::dirs::official())?;
+        // Desktop's rows are already in the mixed-server shape; its own sidecar's tabs are this app's.
+        let beta = opencode_servers::migration::window::from_beta(&tabs, &info);
+        let list = beta.tabs.iter().flatten().filter(|t| matches!(t, doc::Tab::Session(s) if s.server.is_sidecar())).map(|t| Tab::from_doc(t, beta.info(&t.key()))).collect();
+        Some(list)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
 }

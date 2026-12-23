@@ -57,7 +57,7 @@ pub(super) fn resolve_table<S>(table: &mut DispatchTable<S>) {
         for idx in bucket {
             let reg = &table.pending_overlays[idx];
             if let Some(render) = reg.render {
-                table.rendered.push(RenderedEntry { id: reg.id, layer: layer.name, render });
+                table.rendered.push(RenderedEntry { id: reg.id, layer: layer.name, is_open: reg.is_open, render });
             }
         }
         table.rendered_ranges.push((layer, start..table.rendered.len()));

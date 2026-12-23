@@ -31,7 +31,12 @@ use serde_json::{Map, Value, json};
 pub use host::{
     DefaultSelection, FileDialogDone, FolderDialogDone, ListedServer, ProjectsHost, TabSummary, on_server,
 };
-pub use jobs::{ProjectsJob, ProjectsReply, RemoteRequest, apply_reply, execute_import, execute_job, execute_local, execute_remote};
+#[cfg(not(target_arch = "wasm32"))]
+pub use jobs::execute_local;
+pub use jobs::{
+    ProjectsJob, ProjectsReply, RemoteRequest, apply_import_reply, apply_remote_reply, apply_reply,
+    execute_import, execute_job, execute_remote,
+};
 pub use seed::{ProjectSeed, SavedProjects, init_used_projects};
 
 use host::storage_update_host;
@@ -192,20 +197,34 @@ pub fn touch_project(host: &mut dyn ProjectsHost, id: &str) {
     {
         host.set_project_active(idx, now);
     }
-    let dir = host.project(id).map(|p| opencode_servers::home::same_directory_key(&p.directory));
-    let reopen_ids: HashSet<String> = host
-        .projects()
-        .iter()
-        .filter(|p| p.id == id || dir.as_deref().is_some_and(|d| opencode_servers::home::same_directory_key(&p.directory) == d))
-        .map(|p| p.id.clone())
-        .collect();
-    let (already_first, was_closed) = {
-        let used = Tracked::untracked(&host.project_state().used);
-        let closed = Tracked::untracked(&host.project_state().closed);
+    let (already_first, has_closed) = {
+        let state = host.project_state();
+        let used = Tracked::untracked(&state.used);
         (
             used.first().map(String::as_str) == Some(id) && !used[1..].iter().any(|x| x == id),
-            closed.iter().any(|x| x == id || reopen_ids.contains(x)),
+            !Tracked::untracked(&state.closed).is_empty(),
         )
+    };
+    let (was_closed, reopen_ids) = if has_closed {
+        let reopen_ids: HashSet<String> = if let Some(dir) = host
+            .project(id)
+            .map(|p| opencode_servers::home::same_directory_cow(&p.directory))
+        {
+            host.projects()
+                .iter()
+                .filter(|p| {
+                    p.id != id && opencode_servers::home::same_directory_cow(&p.directory) == dir
+                })
+                .map(|p| p.id.clone())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let closed = Tracked::untracked(&host.project_state().closed);
+        let was_closed = closed.iter().any(|x| x == id || reopen_ids.contains(x));
+        (was_closed, reopen_ids)
+    } else {
+        (false, HashSet::new())
     };
     if !already_first || was_closed {
         let st = host.project_state_mut();
@@ -475,15 +494,21 @@ pub fn project_for_session_in<'a>(host: &'a dyn ProjectsHost, s: &SessionInfo, d
         .or_else(|| project_containing(host, dir))
 }
 
-/// The project rooted at `dir` or with it as a sandbox, preferring `id` when several are.
+/// The project rooted at `dir` (preferred) or with it as a sandbox/worktree, preferring `id` when several match.
 fn project_exactly_at<'a>(host: &'a dyn ProjectsHost, dir: &str, id: &str) -> Option<&'a Project> {
     let dir = path::trim(dir.trim());
     if dir.is_empty() {
         return None;
     }
-    // Its checkout, or one of its worktrees: a sandbox, or one the server's inventory lists.
-    let at = |p: &&Project| path::same(path::trim(&p.directory), dir) || host.has_worktree_at(p, dir);
-    host.project(id).filter(at).or_else(|| host.projects().iter().find(at))
+    // Prefer an explicit `id` match, then an exact checkout root, and only then a worktree/sandbox
+    // match so a more-recently-active project listing `dir` as a worktree cannot claim a folder
+    // registered as its own project.
+    let exact = |p: &&Project| path::same(path::trim(&p.directory), dir);
+    let worktree = |p: &&Project| host.has_worktree_at(p, dir);
+    host.project(id)
+        .filter(|p| exact(p) || worktree(p))
+        .or_else(|| host.projects().iter().find(exact))
+        .or_else(|| host.projects().iter().find(worktree))
 }
 
 fn project_containing<'a>(host: &'a dyn ProjectsHost, dir: &str) -> Option<&'a Project> {

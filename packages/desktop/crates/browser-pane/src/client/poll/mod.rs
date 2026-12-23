@@ -6,6 +6,10 @@ mod visibility;
 
 pub(crate) use cdp::CdpEventBarrier;
 
+use std::cell::RefCell;
+use std::sync::Arc;
+use std::time::Duration;
+
 use crate::installer::EngineStatus;
 #[cfg(feature = "engine")]
 use crate::machine::LiveStage;
@@ -31,20 +35,186 @@ fn shared_status_eq(s: &SharedEngine, other: &EngineStatus) -> bool {
     }
 }
 
-/// Per-poll sidecar message slice caps when a waker is installed so bursts yield cleanly to render.
+/// Per-frame sidecar message slice caps when a waker is installed so bursts yield cleanly to render
+/// without stacking fresh budgets across same-frame multi-polls (`pollN = 1..=3`).
 const MAX_MSGS_PER_POLL: usize = 64;
-const POLL_SLICE_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
+/// Matches `opencode_runtime::machines::stream_slice::STREAM_SLICE` (`800 µs`).
+const POLL_SLICE_BUDGET: Duration = Duration::from_micros(800);
 /// Shrink hysteresis thresholds for bounded transient queues.
 const HELD_SHRINK_THRESHOLD: usize = 8;
+/// Bounded per-thread table of active window frame slices (zero heap allocation).
+const MAX_SLICE_HOSTS: usize = 4;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct PollFlags(u8);
+
+/// Explicit per-host frame-shared slice state across same-frame multi-polls (`pollN = 1..=3`),
+/// keyed by `frame_clock_bits` (`Tx::clock().to_bits()`).
+///
+/// Mirrors `StreamSliceState`: guarantees at least one message of forward progress per frame while
+/// sharing [`POLL_SLICE_BUDGET`] and [`MAX_MSGS_PER_POLL`] across re-polls and re-arming
+/// `message_waker` at most once per frame when yielding with mail still pending.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum FrameSliceState {
+    #[default]
+    Idle,
+    /// Active frame slice with no pending-mail wake armed yet for `frame_clock_bits`.
+    Open {
+        frame_clock_bits: u64,
+        spent: Duration,
+        items: usize,
+    },
+    /// Exhausted frame slice that already armed `message_waker` once for `frame_clock_bits`.
+    YieldedArmed {
+        frame_clock_bits: u64,
+        spent: Duration,
+        items: usize,
+    },
+}
+
+impl FrameSliceState {
+    #[inline]
+    fn totals(self) -> (Duration, usize) {
+        match self {
+            Self::Idle => (Duration::ZERO, 0),
+            Self::Open { spent, items, .. } | Self::YieldedArmed { spent, items, .. } => {
+                (spent, items)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameSliceEvent {
+    Enter {
+        frame_clock_bits: u64,
+    },
+    Yielded {
+        frame_clock_bits: u64,
+        spent: Duration,
+        items: usize,
+    },
+    Finished {
+        frame_clock_bits: u64,
+        spent: Duration,
+        items: usize,
+    },
+    /// An unshared `poll_slice()` ran and may have consumed a previously armed wake.
+    UnsharedPoll,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameSliceEffect {
+    None,
+    RearmWakeOnce,
+}
+
+fn step_frame_slice(state: &mut FrameSliceState, event: FrameSliceEvent) -> FrameSliceEffect {
+    match (*state, event) {
+        (
+            FrameSliceState::Open { frame_clock_bits: prev, .. }
+            | FrameSliceState::YieldedArmed { frame_clock_bits: prev, .. },
+            FrameSliceEvent::Enter { frame_clock_bits },
+        ) if prev == frame_clock_bits => FrameSliceEffect::None,
+        (_, FrameSliceEvent::Enter { frame_clock_bits }) => {
+            *state = FrameSliceState::Open {
+                frame_clock_bits,
+                spent: Duration::ZERO,
+                items: 0,
+            };
+            FrameSliceEffect::None
+        }
+        (
+            FrameSliceState::YieldedArmed { frame_clock_bits: prev, .. },
+            FrameSliceEvent::Yielded { frame_clock_bits, spent, items },
+        ) if prev == frame_clock_bits => {
+            *state = FrameSliceState::YieldedArmed { frame_clock_bits, spent, items };
+            FrameSliceEffect::None
+        }
+        (_, FrameSliceEvent::Yielded { frame_clock_bits, spent, items }) => {
+            *state = FrameSliceState::YieldedArmed { frame_clock_bits, spent, items };
+            FrameSliceEffect::RearmWakeOnce
+        }
+        (
+            FrameSliceState::YieldedArmed { frame_clock_bits: prev, .. },
+            FrameSliceEvent::Finished { frame_clock_bits, spent, items },
+        ) if prev == frame_clock_bits => {
+            *state = FrameSliceState::YieldedArmed { frame_clock_bits, spent, items };
+            FrameSliceEffect::None
+        }
+        (_, FrameSliceEvent::Finished { frame_clock_bits, spent, items }) => {
+            *state = FrameSliceState::Open { frame_clock_bits, spent, items };
+            FrameSliceEffect::None
+        }
+        (
+            FrameSliceState::YieldedArmed { frame_clock_bits, spent, items },
+            FrameSliceEvent::UnsharedPoll,
+        ) => {
+            *state = FrameSliceState::Open { frame_clock_bits, spent, items };
+            FrameSliceEffect::None
+        }
+        (_, FrameSliceEvent::UnsharedPoll) => FrameSliceEffect::None,
+    }
+}
+
+struct FrameSliceTable {
+    entries: [(usize, FrameSliceState); MAX_SLICE_HOSTS],
+    next_evict: usize,
+}
+
+thread_local! {
+    /// Per-`BrowserHost` frame slice table keyed by `Arc::as_ptr(&self.shared).addr()` (matching
+    /// `surface/ime.rs`) without inflating `BrowserHost`'s layout. Never borrowed across message
+    /// dispatch or waker callbacks.
+    static FRAME_SLICES: RefCell<FrameSliceTable> = const {
+        RefCell::new(FrameSliceTable {
+            entries: [(0, FrameSliceState::Idle); MAX_SLICE_HOSTS],
+            next_evict: 0,
+        })
+    };
+}
+
+fn load_frame_slice(host_key: usize) -> FrameSliceState {
+    FRAME_SLICES.with_borrow(|table| {
+        for &(key, state) in &table.entries {
+            if key == host_key {
+                return state;
+            }
+        }
+        FrameSliceState::Idle
+    })
+}
+
+fn store_frame_slice(host_key: usize, state: FrameSliceState) {
+    FRAME_SLICES.with_borrow_mut(|table| {
+        for entry in &mut table.entries {
+            if entry.0 == host_key || entry.0 == 0 {
+                *entry = (host_key, state);
+                return;
+            }
+        }
+        let slot = table.next_evict;
+        table.entries[slot] = (host_key, state);
+        table.next_evict = (slot + 1) % MAX_SLICE_HOSTS;
+    });
+}
+
+fn note_unshared_poll(host_key: usize) {
+    FRAME_SLICES.with_borrow_mut(|table| {
+        for entry in &mut table.entries {
+            if entry.0 == host_key {
+                let _ = step_frame_slice(&mut entry.1, FrameSliceEvent::UnsharedPoll);
+                return;
+            }
+        }
+    });
+}
 
 /// Explicit batching and wake re-arm state machine for one bounded `BrowserHost::poll_slice` pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PollBatchState {
     Active { processed: usize },
-    Drained,
+    Drained { processed: usize },
     Yielded,
 }
 
@@ -68,19 +238,22 @@ fn step_poll_batch(state: &mut PollBatchState, event: PollBatchEvent) -> PollBat
             *state = PollBatchState::Active { processed: processed.saturating_add(1) };
             PollBatchEffect::Continue
         }
-        (PollBatchState::Active { .. }, PollBatchEvent::Empty) => {
-            *state = PollBatchState::Drained;
+        (PollBatchState::Active { processed }, PollBatchEvent::Empty) => {
+            *state = PollBatchState::Drained { processed };
             PollBatchEffect::Stop
         }
         (PollBatchState::Active { .. }, PollBatchEvent::BudgetReached { more_pending: true }) => {
             *state = PollBatchState::Yielded;
             PollBatchEffect::RearmWakeOnce
         }
-        (PollBatchState::Active { .. }, PollBatchEvent::BudgetReached { more_pending: false }) => {
-            *state = PollBatchState::Drained;
+        (
+            PollBatchState::Active { processed },
+            PollBatchEvent::BudgetReached { more_pending: false },
+        ) => {
+            *state = PollBatchState::Drained { processed };
             PollBatchEffect::Stop
         }
-        (PollBatchState::Drained | PollBatchState::Yielded, _) => PollBatchEffect::Stop,
+        (PollBatchState::Drained { .. } | PollBatchState::Yielded, _) => PollBatchEffect::Stop,
     }
 }
 
@@ -265,10 +438,33 @@ impl BrowserHost {
         (flags & (Self::POLL_UI_CHANGED | Self::POLL_CDP_RESPONSES)) != 0
     }
 
+    #[inline]
+    fn slice_host_key(&self) -> usize {
+        Arc::as_ptr(&self.shared).addr()
+    }
+
     /// Processes incoming sidecar messages under BOTH count (`MAX_MSGS_PER_POLL`) and wall-time
     /// (`POLL_SLICE_BUDGET`) budgets covering dequeue and handler work, re-arming the existing
     /// `message_waker` once when additional mail remains. Returns `POLL_*` bitflags.
+    ///
+    /// Uses an unshared per-call slice budget for callers without a frame clock (such as
+    /// `message_waker` quiet polls). Prefer [`Self::poll_slice_for_frame`] inside frame ticks.
     pub fn poll_slice(&mut self) -> u8 {
+        self.poll_slice_inner(None)
+    }
+
+    /// Processes incoming sidecar messages while sharing `MAX_MSGS_PER_POLL` and
+    /// `POLL_SLICE_BUDGET` across same-frame re-polls keyed by `frame_clock_bits` (typically
+    /// `tx.clock().to_bits()`).
+    ///
+    /// Guarantees at least one message per frame for forward progress when a waker is installed,
+    /// re-arms `message_waker` at most once per frame when yielding with mail still pending, and
+    /// drains unboundedly when no waker is installed so headless callers never starve.
+    pub fn poll_slice_for_frame(&mut self, frame_clock_bits: u64) -> u8 {
+        self.poll_slice_inner(Some(frame_clock_bits))
+    }
+
+    fn poll_slice_inner(&mut self, frame_clock_bits: Option<u64>) -> u8 {
         let started = rune::time::Instant::now();
         let had_pending_opens = !self.pending_opens.is_empty();
         let (flushed, _) = self.tick_extensions(started);
@@ -281,28 +477,76 @@ impl BrowserHost {
             self.flush_pending_opens();
         }
         let has_waker = self.message_waker.is_some() || self.waker.is_some();
+        let shared_frame = if has_waker { frame_clock_bits } else { None };
+        let mut frame_slice = match shared_frame {
+            Some(bits) => {
+                let mut state = load_frame_slice(self.slice_host_key());
+                let _ = step_frame_slice(
+                    &mut state,
+                    FrameSliceEvent::Enter { frame_clock_bits: bits },
+                );
+                state
+            }
+            None => {
+                if has_waker {
+                    note_unshared_poll(self.slice_host_key());
+                }
+                FrameSliceState::Idle
+            }
+        };
+        let (prior_spent, prior_items) = frame_slice.totals();
+        let mut spent = prior_spent;
         let mut batch = PollBatchState::Active { processed: 0 };
         let mut current_gen: Option<u64> = None;
         loop {
             if let PollBatchState::Active { processed } = batch
                 && has_waker
-                && processed > 0
-                && (processed >= MAX_MSGS_PER_POLL
-                    || ((processed & 7) == 0 && started.elapsed() >= POLL_SLICE_BUDGET))
             {
-                let more_pending = self.has_more_mail();
-                if step_poll_batch(&mut batch, PollBatchEvent::BudgetReached { more_pending })
-                    == PollBatchEffect::RearmWakeOnce
-                {
-                    flags.0 |= Self::POLL_YIELDED;
-                    self.rearm_message_waker();
+                let frame_items = prior_items.saturating_add(processed);
+                let budget_hit = frame_items > 0
+                    && (frame_items >= MAX_MSGS_PER_POLL
+                        || prior_spent >= POLL_SLICE_BUDGET
+                        || {
+                            spent = prior_spent.saturating_add(started.elapsed());
+                            spent >= POLL_SLICE_BUDGET
+                        });
+                if budget_hit {
+                    let more_pending = self.has_more_mail();
+                    if step_poll_batch(&mut batch, PollBatchEvent::BudgetReached { more_pending })
+                        == PollBatchEffect::RearmWakeOnce
+                    {
+                        flags.0 |= Self::POLL_YIELDED;
+                        let total_spent = if spent >= POLL_SLICE_BUDGET {
+                            spent
+                        } else {
+                            prior_spent.saturating_add(started.elapsed())
+                        };
+                        let should_rearm = match shared_frame {
+                            Some(bits) => match step_frame_slice(
+                                &mut frame_slice,
+                                FrameSliceEvent::Yielded {
+                                    frame_clock_bits: bits,
+                                    spent: total_spent,
+                                    items: frame_items,
+                                },
+                            ) {
+                                FrameSliceEffect::RearmWakeOnce => true,
+                                FrameSliceEffect::None => false,
+                            },
+                            None => true,
+                        };
+                        if should_rearm {
+                            self.rearm_message_waker();
+                        }
+                    }
+                    break;
                 }
-                break;
             }
             let Some((engine_gen, msg)) = self.dequeue_one() else {
                 let _ = step_poll_batch(&mut batch, PollBatchEvent::Empty);
                 break;
             };
+            // Keep `lock_shared()` strictly scoped so it is never held across `dispatch_engine_msg`.
             let live_gen = *current_gen.get_or_insert_with(|| {
                 let s = self.lock_shared();
                 s.generation
@@ -315,6 +559,26 @@ impl BrowserHost {
                 }
             }
             let _ = step_poll_batch(&mut batch, PollBatchEvent::Handled);
+        }
+        if let Some(bits) = shared_frame {
+            if let PollBatchState::Active { processed } | PollBatchState::Drained { processed } =
+                batch
+            {
+                let total_spent = if spent >= POLL_SLICE_BUDGET {
+                    spent
+                } else {
+                    prior_spent.saturating_add(started.elapsed())
+                };
+                let _ = step_frame_slice(
+                    &mut frame_slice,
+                    FrameSliceEvent::Finished {
+                        frame_clock_bits: bits,
+                        spent: total_spent,
+                        items: prior_items.saturating_add(processed),
+                    },
+                );
+            }
+            store_frame_slice(self.slice_host_key(), frame_slice);
         }
         self.poll_engine_lifecycle(&mut flags);
         flags.0
@@ -361,6 +625,8 @@ impl BrowserHost {
             } else {
                 let mut s = self.lock_shared();
                 s.step(EngineEvent::Shutdown);
+                drop(s);
+                self.preview_chunk_budget.reset_all();
             }
             (seq, still_needs_fresh, connected, status) = {
                 let s = self.lock_shared();

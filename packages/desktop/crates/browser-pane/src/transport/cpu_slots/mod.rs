@@ -8,6 +8,7 @@
 //! `rune::Pixels::update_rects` (downscaling oversized frames in premultiplied BGRA space first).
 
 mod os;
+mod pool;
 
 #[cfg(unix)]
 pub(super) use os::{PendingGrantFds, write_with_fds};
@@ -19,10 +20,13 @@ use std::sync::atomic::{AtomicU64, Ordering, fence};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use rune::native_surface::PlaneRecycler;
+
 use super::Surfaces;
 use crate::frame;
 use crate::protocol::{CPU_SHM_PROTOCOL_VERSION, CpuPixelFormat, HostMsg};
 use os::HostShmSlot;
+use pool::{BgraPool, DoubleBgra};
 
 /// Maximum dirty sub-rectangles accepted per `CpuShmFrame`.
 const CPU_SHM_MAX_DIRTY_RECTS: usize = 64;
@@ -83,160 +87,6 @@ fn next_shm_generation() -> u64 {
         AtomicU64::new((prefix << 32) | 1)
     });
     counter.fetch_add(1, Ordering::Relaxed)
-}
-
-/// Exact pixel coherence relationship between `buffers[1 - active]` (spare) and `buffers[active]`.
-#[derive(Default)]
-enum SpareSync {
-    /// Spare buffer is unallocated or differs outside tracked sub-rectangles (requires full sync).
-    #[default]
-    Unsynced,
-    /// Spare buffer is byte-identical to `buffers[active]` everywhere outside `rects`.
-    BehindBy(Vec<[u32; 4]>),
-}
-
-/// Alternating double-buffered BGRA staging slots for `NativeSurface` software fallback
-/// (`pixels_mode == false`).
-///
-/// Keeps both `Arc<Vec<u8>>` slots resident across frames, cloning only the `Arc` handle when
-/// publishing and reusing whichever slot has `Arc::get_mut` (`strong_count == 1`) once
-/// `NativeSurface` releases the prior frame while preserving full-frame coherence across swaps.
-#[derive(Default)]
-struct DoubleBgra {
-    buffers: [Option<Arc<Vec<u8>>>; 2],
-    active: usize,
-    initialized: bool,
-    spare_sync: SpareSync,
-}
-
-impl DoubleBgra {
-    fn reset(&mut self) {
-        self.buffers = [None, None];
-        self.active = 0;
-        self.initialized = false;
-        self.spare_sync = SpareSync::Unsynced;
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn stage_frame(
-        &mut self,
-        slot: &HostShmSlot,
-        width: u32,
-        height: u32,
-        stride: u32,
-        frame_bytes: usize,
-        full: bool,
-        rects: &[[u32; 4]],
-    ) -> Option<Arc<Vec<u8>>> {
-        if self.buffers.iter().flatten().any(|b| b.len() != frame_bytes) {
-            self.reset();
-        }
-        let spare = 1 - self.active;
-        if full {
-            // Full-frame repaint overwrites every pixel: reuse `spare` or `active` in place via
-            // `Arc::get_mut` when exclusively owned, or allocate a fresh buffer if both are held.
-            let target = if self.buffers[spare].as_mut().and_then(Arc::get_mut).is_some() {
-                Some(spare)
-            } else if self.buffers[self.active].as_mut().and_then(Arc::get_mut).is_some() {
-                Some(self.active)
-            } else {
-                None
-            };
-            if let Some(idx) = target {
-                let dst = Arc::get_mut(self.buffers[idx].as_mut()?)?;
-                if !copy_bgra_rects(dst, slot, width, height, stride, rects) {
-                    self.buffers[idx] = None;
-                    if idx == self.active {
-                        self.initialized = false;
-                    }
-                    self.spare_sync = SpareSync::Unsynced;
-                    return None;
-                }
-                self.active = idx;
-                self.initialized = true;
-                self.spare_sync = SpareSync::Unsynced;
-                return self.buffers[idx].clone();
-            }
-            let mut fresh = vec![0u8; frame_bytes];
-            if !copy_bgra_rects(&mut fresh, slot, width, height, stride, rects) {
-                return None;
-            }
-            let arc = Arc::new(fresh);
-            self.buffers[spare] = Some(Arc::clone(&arc));
-            self.active = spare;
-            self.initialized = true;
-            self.spare_sync = SpareSync::Unsynced;
-            return Some(arc);
-        }
-
-        // Partial delta update: requires a valid initialized `active` baseline (Frame N-1).
-        if !self.initialized || self.buffers[self.active].is_none() {
-            return None;
-        }
-        // Fast path 1: `active` (Frame N-1) is already exclusively owned (`strong_count == 1`),
-        // so apply Frame N's dirty rects directly in place and accumulate `spare`'s behind-delta.
-        if self.buffers[self.active].as_mut().and_then(Arc::get_mut).is_some() {
-            let dst = Arc::get_mut(self.buffers[self.active].as_mut()?)?;
-            if !copy_bgra_rects(dst, slot, width, height, stride, rects) {
-                self.buffers[self.active] = None;
-                self.initialized = false;
-                self.spare_sync = SpareSync::Unsynced;
-                return None;
-            }
-            match &mut self.spare_sync {
-                SpareSync::BehindBy(prev)
-                    if prev.len().saturating_add(rects.len()) <= CPU_SHM_MAX_DIRTY_RECTS =>
-                {
-                    prev.extend_from_slice(rects);
-                }
-                SpareSync::BehindBy(_) | SpareSync::Unsynced => {
-                    self.spare_sync = SpareSync::Unsynced;
-                }
-            }
-            return self.buffers[self.active].clone();
-        }
-
-        let active_arc = Arc::clone(self.buffers[self.active].as_ref()?);
-        // Fast path 2: `spare` (Frame N-2) is exclusively owned (`strong_count == 1`). Sync
-        // `spare` up to Frame N-1 coherence (via `BehindBy` dirty rects or full baseline copy)
-        // strictly BEFORE applying Frame N's dirty rects.
-        if self.buffers[spare].as_mut().and_then(Arc::get_mut).is_some() {
-            let prior_sync = std::mem::take(&mut self.spare_sync);
-            let dst = Arc::get_mut(self.buffers[spare].as_mut()?)?;
-            match prior_sync {
-                SpareSync::BehindBy(prev) => {
-                    if !copy_bgra_subrects(dst, active_arc.as_slice(), width, height, &prev) {
-                        self.buffers[spare] = None;
-                        self.spare_sync = SpareSync::Unsynced;
-                        return None;
-                    }
-                }
-                SpareSync::Unsynced => {
-                    dst.copy_from_slice(active_arc.as_slice());
-                }
-            }
-            if !copy_bgra_rects(dst, slot, width, height, stride, rects) {
-                self.buffers[spare] = None;
-                self.spare_sync = SpareSync::Unsynced;
-                return None;
-            }
-            self.active = spare;
-            self.spare_sync = SpareSync::BehindBy(rects.to_vec());
-            return self.buffers[spare].clone();
-        }
-
-        // Safe fallback: neither slot is exclusively owned (`strong_count > 1` on both); clone
-        // Frame N-1 (`active_arc`), apply Frame N's dirty rects, and install into `spare`.
-        let mut cloned = active_arc.as_ref().clone();
-        if !copy_bgra_rects(&mut cloned, slot, width, height, stride, rects) {
-            return None;
-        }
-        let arc = Arc::new(cloned);
-        self.buffers[spare] = Some(Arc::clone(&arc));
-        self.active = spare;
-        self.spare_sync = SpareSync::BehindBy(rects.to_vec());
-        Some(arc)
-    }
 }
 
 /// Strictly single-mode per-tab staging buffer (never retains both RGBA and BGRA copies).
@@ -386,9 +236,14 @@ struct CpuSlotsState {
 }
 
 impl CpuSlotsState {
-    fn remove_tab(&mut self, tab_id: u64) -> Option<TabCpuSlots> {
+    fn take_tab(&mut self, tab_id: u64) -> Option<TabCpuSlots> {
         let removed = self.tabs.remove(&tab_id)?;
         self.total_bytes = self.total_bytes.saturating_sub(removed.total_shm_bytes());
+        Some(removed)
+    }
+
+    fn remove_tab(&mut self, tab_id: u64) -> Option<TabCpuSlots> {
+        let removed = self.take_tab(tab_id)?;
         #[cfg(unix)]
         {
             self.pending_grant_fds
@@ -397,6 +252,36 @@ impl CpuSlotsState {
                 .remove(&(tab_id, removed.generation));
         }
         Some(removed)
+    }
+
+    fn release_tab(&mut self, tab_id: u64) -> Option<TabCpuSlots> {
+        let removed = self.remove_tab(tab_id)?;
+        if self.enabled {
+            send_reset(&self.tx, tab_id, removed.generation);
+        }
+        Some(removed)
+    }
+
+    fn try_release_tab(&mut self, tab_id: u64) -> Option<(TabCpuSlots, Vec<Vec<u8>>)> {
+        #[cfg(unix)]
+        {
+            let generation = self.tabs.get(&tab_id)?.generation;
+            let Ok(pending) = self.pending_grant_fds.try_lock() else {
+                return None;
+            };
+            if pending.contains_key(&(tab_id, generation)) {
+                return None;
+            }
+        }
+        let drained = match &mut self.tabs.get_mut(&tab_id)?.staging {
+            StagingBuffer::Bgra(double_bgra) => double_bgra.try_close_pool()?,
+            StagingBuffer::None | StagingBuffer::Rgba(_) => Vec::new(),
+        };
+        let removed = self.take_tab(tab_id)?;
+        if self.enabled {
+            send_reset(&self.tx, tab_id, removed.generation);
+        }
+        Some((removed, drained))
     }
 
     fn deny(&self, tab_id: u64, request_id: u64, reason: &str) {
@@ -425,6 +310,7 @@ fn send_reset(tx: &Sender<HostMsg>, tab_id: u64, generation: u64) {
 /// Per-connection host shared-memory ring manager shared between `rune-browser-rx` and UI cleanup.
 pub(crate) struct SharedCpuSlots {
     state: Mutex<CpuSlotsState>,
+    fallback_pool: BgraPool,
 }
 
 impl SharedCpuSlots {
@@ -444,7 +330,24 @@ impl SharedCpuSlots {
                 #[cfg(unix)]
                 pending_grant_fds,
             }),
+            fallback_pool: BgraPool::default(),
         }
+    }
+
+    /// Borrows a recycled BGRA buffer of exact length `frame_bytes` (or allocates one) for the
+    /// NDJSON base64 `CpuFrame` fallback path when presenting via `NativeSurface`.
+    pub(super) fn acquire_fallback_bgra(
+        &self,
+        frame_bytes: usize,
+    ) -> (Vec<u8>, Arc<dyn PlaneRecycler>) {
+        let (buf, _, recycler) = self.fallback_pool.acquire(frame_bytes, 0);
+        (buf, recycler)
+    }
+
+    /// Releases any idle base64 `CpuFrame` fallback buffers once a GPU/SHM lane is active or a tab
+    /// closes/evicts. Cheap single-atomic load when the fallback path has not been used.
+    pub(super) fn clear_fallback_pool(&self) {
+        self.fallback_pool.clear_if_active();
     }
 
     pub(super) fn on_ready(&self, cpu_shm_version: u32) {
@@ -471,6 +374,7 @@ impl SharedCpuSlots {
         height: u32,
         format: CpuPixelFormat,
     ) {
+        self.fallback_pool.clear_if_active();
         let tab_live = surfaces.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&tab_id);
         let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let old = s.remove_tab(tab_id);
@@ -588,6 +492,7 @@ impl SharedCpuSlots {
         full: bool,
         dirty_rects: &[[u32; 4]],
     ) -> bool {
+        self.fallback_pool.clear_if_active();
         let surface = surfaces.lock().unwrap_or_else(PoisonError::into_inner).get(&tab_id).cloned();
         let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let tx = s.tx.clone();
@@ -673,17 +578,38 @@ impl SharedCpuSlots {
                 return false;
             };
             let slot = &tab.slots[slot_idx as usize];
-            let Some(bgra_arc) = double_bgra.stage_frame(
-                slot, width, height, stride, frame_bytes, full, rects,
-            ) else {
-                send_ack(&tx, tab_id, generation, slot_idx, seq, false, true);
-                return false;
-            };
-            if downscale_pixels {
-                frame::push_shm_premul_bgra_downscaled(&surface, width, height, bgra_arc.as_slice(), seq)
+            let ok = if downscale_pixels {
+                let Some(bgra) = double_bgra.stage_baseline(
+                    slot, width, height, stride, frame_bytes, seq, full, rects,
+                ) else {
+                    send_ack(&tx, tab_id, generation, slot_idx, seq, false, true);
+                    return false;
+                };
+                frame::push_shm_premul_bgra_downscaled(&surface, width, height, bgra, seq)
             } else {
-                frame::push_shm_bgra(&surface, width, height, bgra_arc, rects, generation, seq, prev_applied_seq, full)
+                let Some((bgra, recycler)) = double_bgra.stage_frame(
+                    slot, width, height, stride, frame_bytes, seq, full, rects,
+                ) else {
+                    send_ack(&tx, tab_id, generation, slot_idx, seq, false, true);
+                    return false;
+                };
+                frame::push_shm_bgra(
+                    &surface,
+                    width,
+                    height,
+                    bgra,
+                    recycler,
+                    rects,
+                    generation,
+                    seq,
+                    prev_applied_seq,
+                    full,
+                )
+            };
+            if !ok {
+                double_bgra.reset();
             }
+            ok
         };
         if accepted {
             tab.applied_seq = seq;
@@ -709,6 +635,7 @@ impl SharedCpuSlots {
 
     /// Releases host-owned slots for a permanently closed tab without sending `CpuShmReset`.
     pub(super) fn on_tab_closed(&self, tab_id: u64) {
+        self.fallback_pool.clear_if_active();
         let removed = self.state.lock().unwrap_or_else(PoisonError::into_inner).remove_tab(tab_id);
         drop(removed);
     }
@@ -716,40 +643,70 @@ impl SharedCpuSlots {
     /// Releases host-owned slots on visibility eviction and emits `HostMsg::CpuShmReset` so a
     /// still-live engine tab drops cleanly to `ShmState::Idle` and re-negotiates when it wakes.
     pub(crate) fn release_tab(&self, tab_id: u64) {
+        self.fallback_pool.clear_if_active();
         let removed = {
             let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            let removed = s.remove_tab(tab_id);
-            if let Some(ref tab) = removed
-                && s.enabled
-            {
-                send_reset(&s.tx, tab_id, tab.generation);
-            }
-            removed
+            s.release_tab(tab_id)
         };
         drop(removed);
     }
 
-    /// Approximate Rust heap bytes retained by CPU OSR staging buffers (`DoubleBgra` `Arc<Vec<u8>>`
-    /// and `Rgba(Vec<u8>)`) and slot-bookkeeping maps. Excludes OS-mapped shared memory (`HostShmSlot`).
+    /// Non-blocking [`Self::release_tab`] for UI-thread maintenance sweeps. Skips `tab_id` when
+    /// any lock is contended or a Unix `CpuShmGrant` is still queued for TX, and pre-closes any
+    /// `BgraPool` so dropping the removed tab and drained buffers outside the mutex cannot block.
+    pub(crate) fn try_release_tab(&self, tab_id: u64) -> bool {
+        let removed = {
+            let Ok(mut s) = self.state.try_lock() else {
+                return false;
+            };
+            s.try_release_tab(tab_id)
+        };
+        let released = removed.is_some();
+        drop(removed);
+        released
+    }
+
+    /// Drains idle recycled BGRA buffers and retained `DoubleBgra::history` capacity for the
+    /// listed `tab_ids` (and drains `fallback_pool` only when `clear_fallback` is `true`,
+    /// when no active tab can be painting through it), deferring all buffer drops until after the
+    /// mutex guards are released. Non-blocking (`try_lock`) so the UI thread never stalls on
+    /// `rune-browser-rx`.
+    pub(crate) fn trim_idle_pools(&self, tab_ids: &[u64], clear_fallback: bool) {
+        let mut bufs = Vec::new();
+        let mut histories = Vec::new();
+        if clear_fallback {
+            self.fallback_pool.try_drain_idle(&mut bufs);
+        }
+        if !tab_ids.is_empty()
+            && let Ok(mut s) = self.state.try_lock()
+        {
+            for tab_id in tab_ids {
+                if let Some(tab) = s.tabs.get_mut(tab_id)
+                    && let StagingBuffer::Bgra(double_bgra) = &mut tab.staging
+                {
+                    double_bgra.try_trim_idle(&mut bufs, &mut histories);
+                }
+            }
+        }
+        drop(histories);
+        drop(bufs);
+    }
+
+    /// Approximate Rust heap bytes retained by CPU OSR staging buffers (`DoubleBgra` baseline,
+    /// delta history, idle recycled BGRA pools, and `Rgba(Vec<u8>)`), the base64 fallback pool,
+    /// and slot-bookkeeping maps. Excludes OS-mapped shared memory (`HostShmSlot`) and frames
+    /// currently owned by `NativeSurface`.
     pub(crate) fn estimated_bytes(&self) -> usize {
-        let Ok(s) = self.state.try_lock() else { return 0 };
-        let mut total = s.tabs.capacity().saturating_mul(size_of::<(u64, TabCpuSlots)>() + 1);
+        let fallback = self.fallback_pool.estimated_bytes();
+        let Ok(s) = self.state.try_lock() else { return fallback };
+        let mut total = fallback
+            .saturating_add(s.tabs.capacity().saturating_mul(size_of::<(u64, TabCpuSlots)>() + 1));
         for tab in s.tabs.values() {
             total = total.saturating_add(tab.slots.capacity().saturating_mul(size_of::<HostShmSlot>()));
             let staging = match &tab.staging {
                 StagingBuffer::None => 0,
                 StagingBuffer::Rgba(buf) => buf.capacity(),
-                StagingBuffer::Bgra(bgra) => {
-                    let bufs = match &bgra.buffers {
-                        [Some(x), Some(y)] if Arc::ptr_eq(x, y) => size_of::<Vec<u8>>().saturating_add(x.capacity()),
-                        [x, y] => [x, y].into_iter().flatten().fold(0usize, |a, b| a.saturating_add(size_of::<Vec<u8>>()).saturating_add(b.capacity())),
-                    };
-                    let rects = match &bgra.spare_sync {
-                        SpareSync::BehindBy(r) => r.capacity().saturating_mul(size_of::<[u32; 4]>()),
-                        SpareSync::Unsynced => 0,
-                    };
-                    bufs.saturating_add(rects)
-                }
+                StagingBuffer::Bgra(bgra) => bgra.estimated_bytes(),
             };
             total = total.saturating_add(staging);
         }
@@ -764,6 +721,7 @@ impl SharedCpuSlots {
     }
 
     pub(super) fn clear_all(&self) {
+        self.fallback_pool.clear_if_active();
         let drained: Vec<TabCpuSlots> = {
             let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             s.enabled = false;

@@ -179,8 +179,15 @@ fn resolve_project_in<'a>(
     // Borrowed `(project, directory)` key: cache hits allocate nothing, misses insert once.
     *dir_cache.entry((info.project.as_str(), info.directory.as_str())).or_insert_with(|| {
         if !dir.is_empty() {
-            let at = |p: &&Project| path::same(path::trim(&p.directory), dir) || has_worktree_at(new_worktree, p, dir);
-            if let Some(p) = proj_by_id.get(info.project.as_str()).copied().filter(&at).or_else(|| projects.iter().find(&at)) {
+            let exact = |p: &&Project| path::same(path::trim(&p.directory), dir);
+            let worktree = |p: &&Project| has_worktree_at(new_worktree, p, dir);
+            if let Some(p) = proj_by_id
+                .get(info.project.as_str())
+                .copied()
+                .filter(|p| exact(p) || worktree(p))
+                .or_else(|| projects.iter().find(exact))
+                .or_else(|| projects.iter().find(worktree))
+            {
                 return Some(p);
             }
         }
@@ -383,7 +390,7 @@ fn collect_server<'a>(
                     Status::Idle
                 }
             }
-        } else if busy_ids.contains(info.id.as_str()) {
+        } else if busy_ids.contains(info.id.as_str()) || (snap.is_active && s.run_expected(&info.id)) {
             Status::Working
         } else if in_sessions
             && !info.is_archived()
@@ -774,5 +781,6 @@ pub fn collect_input(s: &App) -> ViewInput {
             .iter()
             .map(|x| UserSection { id: x.id.clone(), name: x.name.clone(), members: x.members.clone() })
             .collect(),
+        group_order: crate::tabs::sections::state(s).group_order.iter().cloned().collect(),
     }
 }

@@ -2,6 +2,7 @@
 //! `tab_preview/card.rs` and `tooltip.css` tokens).
 
 use std::borrow::Cow;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::mention::SessionRef;
 use rune::{Align, Cx, El, Side, Spring, TextStyle, Transition, Tx, WakeKey, col, el, row, text};
@@ -16,6 +17,7 @@ const PAD_X: f32 = 12.0;
 const PAD_Y: f32 = 10.0;
 const INNER_W: f32 = CARD_W - 2.0 * PAD_X;
 const ANCHOR_GAP: f32 = 6.0;
+const CARD_KEY: &str = "session-chip-preview";
 
 /// Hover dwell before opening the card from cold state (seconds).
 const OPEN_DELAY: f64 = 0.35;
@@ -358,15 +360,11 @@ fn eyebrow_text(info: &SessionRef) -> Option<String> {
     }
 }
 
-fn status_row(p: &Pal, info: &SessionRef, now_ms: i64) -> Option<El> {
-    let (dot_color, label, text_color) = if info.busy {
+fn status_row(p: &Pal, busy: bool, age: Option<&str>) -> Option<El> {
+    let (dot_color, label, text_color) = if busy {
         (p.success, opencode_i18n::t!("rune.session.chip.running").to_owned(), p.text)
-    } else if info.updated > 0 {
-        (
-            p.faint.alpha(0.55),
-            opencode_i18n::t!("rune.session.chip.active", ago = super::ago(now_ms, info.updated)),
-            p.muted,
-        )
+    } else if let Some(age) = age {
+        (p.faint.alpha(0.55), opencode_i18n::t!("rune.session.chip.active", ago = age), p.muted)
     } else {
         return None;
     };
@@ -380,29 +378,40 @@ fn status_row(p: &Pal, info: &SessionRef, now_ms: i64) -> Option<El> {
     )
 }
 
-/// Renders the V2 session hover card anchored to the hovered chip, when open.
-pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &mut Cx<S>) -> Option<El> {
-    let State::Shown(target) = &s.chip_preview()?.state else {
-        return None;
-    };
-    if target.session.as_deref() != s.active_session_id() {
-        return None;
+fn f32_bits(v: f32) -> u32 {
+    if v.is_nan() { f32::NAN.to_bits() } else if v == 0.0 { 0 } else { v.to_bits() }
+}
+
+fn card_version(p: &Pal, id: &str, info: &SessionRef, age: Option<&str>, rect: [f32; 4], max_w: f32) -> u64 {
+    let mut h = DefaultHasher::new();
+    (p.theme, p.generation, p.dark, p.forced, p.readable).hash(&mut h);
+    (p.layer1, p.text, p.muted, p.faint, p.border_muted, p.success).hash(&mut h);
+    for sh in p.floating {
+        (f32_bits(sh.x), f32_bits(sh.y), f32_bits(sh.blur), f32_bits(sh.spread), sh.color, sh.inset).hash(&mut h);
     }
-    let info = s.session_ref(&target.id).or_else(|| {
-        s.session_title(&target.id).map(|title| SessionRef {
-            title,
-            parent: None,
-            busy: false,
-            updated: 0,
-        })
-    })?;
-    let title = info.label(&target.id).replace('\n', " ");
-    let eyebrow = eyebrow_text(&info);
-    let status = status_row(p, &info, s.now_minute_ms());
-    let short_id = abbreviate_id(&target.id).into_owned();
-    let max_w = cx
-        .layout_with("zoom", |r| (r[2] - 24.0).max(0.0))
-        .unwrap_or(CARD_W);
+    (
+        crate::style::settled_software(),
+        crate::themes::raised_contrast(),
+        opencode_ui::readability::stamp(),
+        rune::theme::blends_srgb(),
+        f32_bits(crate::scroller::device_scale()),
+    )
+        .hash(&mut h);
+    // `locale()` records the reactive i18n read outside `rune::memo` (which pauses tracking);
+    // `locale_revision()` also invalidates when runtime catalog blobs load for the same id.
+    (opencode_i18n::locale().id(), opencode_i18n::I18N.locale_revision(), opencode_i18n::direction() as u8)
+        .hash(&mut h);
+    (rune::text::font_epoch(), rune::text::system_fonts_enabled()).hash(&mut h);
+    (id, info.title.as_str(), info.parent.as_deref(), info.busy, age).hash(&mut h);
+    (rect.map(f32_bits), f32_bits(max_w)).hash(&mut h);
+    h.finish()
+}
+
+fn build_card(p: &Pal, id: &str, info: &SessionRef, age: Option<&str>, rect: [f32; 4], max_w: f32) -> El {
+    let title = info.label(id).replace('\n', " ");
+    let eyebrow = eyebrow_text(info);
+    let status = status_row(p, info.busy, age);
+    let short_id = abbreviate_id(id).into_owned();
 
     let mut footer = row()
         .key("meta")
@@ -417,8 +426,8 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &mut Cx<S>) -> Option<El> {
     }
     footer = footer.child(text(short_id).key("sid").font(SID).color(p.faint));
 
-    let card = col()
-        .key("session-chip-preview")
+    col()
+        .key(CARD_KEY)
         .a11y_hidden()
         .inert()
         .px(PAD_X)
@@ -450,10 +459,40 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &mut Cx<S>) -> Option<El> {
         )
         .child(el().key("rule").mt(2.0).h(1.0).w_full().fill(p.border_muted))
         .child(footer)
-        .anchored_rect(target.rect, Side::Bottom, Align::Start, ANCHOR_GAP)
+        .anchored_rect(rect, Side::Bottom, Align::Start, ANCHOR_GAP)
         .anchored_round()
         .w(CARD_W)
         .max_w(max_w)
-        .elevate(p.floating);
-    Some(card)
+        .elevate(p.floating)
+}
+
+#[inline(never)]
+fn view_card(p: &Pal, id: &str, info: &SessionRef, age: Option<&str>, rect: [f32; 4], max_w: f32) -> El {
+    // Reuse Rune's bounded, rest-evicted memo table (no extra TLS cache) with the matching root
+    // key. Keying on the rendered `age` string avoids busting on raw timestamp or minute ticks
+    // that keep the same label (for example `"3h ago"`).
+    rune::memo(CARD_KEY, card_version(p, id, info, age, rect, max_w), || build_card(p, id, info, age, rect, max_w))
+}
+
+/// Renders the V2 session hover card anchored to the hovered chip, when open.
+pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &mut Cx<S>) -> Option<El> {
+    let State::Shown(target) = &s.chip_preview()?.state else {
+        return None;
+    };
+    if target.session.as_deref() != s.active_session_id() {
+        return None;
+    }
+    let info = s.session_ref(&target.id).or_else(|| {
+        s.session_title(&target.id).map(|title| SessionRef {
+            title,
+            parent: None,
+            busy: false,
+            updated: 0,
+        })
+    })?;
+    let age = (!info.busy && info.updated > 0).then(|| super::ago(s.now_minute_ms(), info.updated));
+    let max_w = cx
+        .layout_with("zoom", |r| (r[2] - 24.0).max(0.0))
+        .unwrap_or(CARD_W);
+    Some(view_card(p, &target.id, &info, age.as_deref(), target.rect, max_w))
 }

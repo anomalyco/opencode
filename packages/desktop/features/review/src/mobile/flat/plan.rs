@@ -11,7 +11,7 @@ use opencode_code_view::notes::LineRange;
 use opencode_code_view::{DiffDocState, EDGE_FADE, LINE_H};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
-use opencode_ui::style::{INSTANT, UI_MED, UI_SMALL};
+use opencode_ui::style::{UI_MED, UI_SMALL};
 use opencode_ui::virtual_key::{with_prefixed_key, with_sanitized_key};
 use rune::{Color, El, GrowthSpec, SelectedText, SelectionChange, Tx, col, el, row, text};
 use rune_kit::diff::Side;
@@ -618,7 +618,6 @@ pub(super) fn unwrapped_more_button_face(p: &Pal, step: usize, touch: bool) -> E
         .fill(p.layer2)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .child(text(more_label).font(UI_MED).color(p.text))
 }
 
@@ -639,7 +638,6 @@ pub(super) fn unwrapped_open_button_face(p: &Pal, touch: bool) -> El {
         .fill(p.layer2)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .child(text(open_label).font(UI_MED).color(p.text))
 }
 

@@ -24,7 +24,7 @@ pub(crate) use debounce::{
 };
 pub use draft_text::DraftText;
 pub(crate) use draft_text::{
-    fnv1a64, map_has_slack, set_has_slack, shrink_map_2x, shrink_set_2x, shrink_vec_2x,
+    map_has_slack, set_has_slack, shrink_map_2x, shrink_set_2x, shrink_vec_2x,
     vec_has_slack,
 };
 
@@ -606,9 +606,12 @@ impl Restore {
                     .map(|e| e.shown.capacity().saturating_add(e.encoded.capacity()))
             })
             .unwrap_or(0);
-        let mut total = self
-            .copies
-            .estimated_bytes()
+        #[cfg(target_arch = "wasm32")]
+        let bridge_bytes = crate::copies_bridge::estimated_bytes();
+        #[cfg(not(target_arch = "wasm32"))]
+        let bridge_bytes = 0usize;
+        let mut total = bridge_bytes
+            .saturating_add(self.copies.estimated_bytes())
             .saturating_add(self.undo.estimated_bytes())
             .saturating_add(self.blobs.estimated_bytes())
             .saturating_add(written_bytes)

@@ -2,11 +2,11 @@
 
 use rustc_hash::FxHashMap;
 
-/// Post-GC live heap ceiling (`8 MiB`) above which a VM defers 30-second active full collection
+/// Post-GC live heap ceiling (`2 MiB`) above which a VM defers 30-second active full collection
 /// (running bounded incremental `Session::gc_step()` on `Active` sweeps and allowing at most one
 /// settled or `>= MAX_DIRTY_DEFER_SWEEPS` oversized `Dirty` VM to `FullCollect` per 5-minute
 /// `SweepMode::Maintenance` pass, plus all VMs on full host rest).
-const MAX_ACTIVE_FULL_GC_BYTES: usize = 8 * 1024 * 1024;
+const MAX_ACTIVE_FULL_GC_BYTES: usize = 2 * 1024 * 1024;
 
 /// Consecutive active sweeps a continuously mutating VM may defer before running a shrinking
 /// `Script::collect_garbage()` anyway (draining stranded `8k–64k`-slot bursts during streaming).
@@ -29,7 +29,7 @@ impl VmActivity {
     }
 }
 
-/// Explicit per-sweep budget governing oversized (`> 8 MiB`) full collections:
+/// Explicit per-sweep budget governing oversized (`> 2 MiB`) full collections:
 /// - `Blocked` on 30-second `SweepMode::Active` passes (and once a maintenance pass consumes its
 ///   single oversized slot).
 /// - `Available` at the start of a 5-minute `SweepMode::Maintenance` pass, allowing at most one
@@ -161,7 +161,7 @@ pub fn step_vm_gc<A: PartialEq>(state: &mut VmGcState<A>, event: VmGcEvent<A>) -
 }
 
 /// Explicit fair-rotation cursor across `[window_halves..., app_halves...]` for the 5-minute
-/// maintenance oversized (`> 8 MiB`) escape hatch so multiple large VMs alternate cleanly across
+/// maintenance oversized (`> 2 MiB`) escape hatch so multiple large VMs alternate cleanly across
 /// maintenance passes without 30-second active-cursor resonance.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OversizedCursor {

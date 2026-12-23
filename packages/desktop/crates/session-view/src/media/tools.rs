@@ -18,6 +18,37 @@ use crate::palette::Pal;
 
 const TILE_H: f32 = 88.0;
 
+mod ops {
+    use opencode_kit::model::Attachment;
+    use rune::{El, Image};
+
+    use super::{LightboxStrip, opens};
+    use crate::TimelineHost;
+    use crate::images::MediaStore;
+
+    pub(super) trait ToolGalleryOps: 'static {
+        fn media_store(&self) -> &MediaStore;
+        fn width(&self) -> f32;
+        fn open(&self, thumb: El, held: El, strip: LightboxStrip, img: Image) -> El;
+        fn retry(&self, tile: El, retry: Attachment) -> El;
+    }
+
+    const _: Option<&dyn ToolGalleryOps> = None;
+
+    impl<S: TimelineHost> ToolGalleryOps for S {
+        fn media_store(&self) -> &MediaStore { <S as TimelineHost>::media_store(self) }
+        fn width(&self) -> f32 { crate::genui::width(self) }
+        fn open(&self, thumb: El, held: El, strip: LightboxStrip, img: Image) -> El { opens(self, thumb, held, strip, img, None) }
+        fn retry(&self, tile: El, retry: Attachment) -> El {
+            tile.on_press(move |s: &mut S, tx: &mut rune::Tx| {
+                tx.instant();
+                s.media_store().retry(&retry);
+            })
+        }
+    }
+}
+
+#[inline]
 pub(crate) fn gallery_for_tool<S: TimelineHost>(
     s: &S,
     p: &Pal,
@@ -28,6 +59,36 @@ pub(crate) fn gallery_for_tool<S: TimelineHost>(
     if !s.transcript_media() {
         return gallery(s, p, key, files, false, 0.0, None);
     }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { gallery_for_tool_inner(s, p, key, files, named) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        match super::split_bridge::gallery_for_tool(s, p, key, files, named) {
+            super::split_bridge::ToolGallery::Rendered(el) => el,
+            super::split_bridge::ToolGallery::Fallback => gallery(s, p, key, files, false, 0.0, None),
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn gallery_for_tool_impl<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    key: &str,
+    files: &[Attachment],
+    named: &[String],
+) -> Option<El> {
+    gallery_for_tool_inner(s, p, key, files, named)
+}
+
+#[inline(never)]
+fn gallery_for_tool_inner(
+    s: &dyn ops::ToolGalleryOps,
+    p: &Pal,
+    key: &str,
+    files: &[Attachment],
+    named: &[String],
+) -> Option<El> {
     let images: Vec<&Attachment> = shown_tool_images(files, named)
         .into_iter()
         .filter(|&f| shows(std::slice::from_ref(f)))
@@ -42,20 +103,25 @@ pub(crate) fn gallery_for_tool<S: TimelineHost>(
     let mut chips = Vec::new();
     for (i, f) in images.into_iter().enumerate() {
         let k = format!("img-{i}");
+        #[cfg(target_arch = "wasm32")]
+        let (nat_w, nat_h) = store.thumbnail_size(f);
+        // At 88 pt high and at most 2.5:1, every tile fits the 240 pt decode target.
+        // On native, measure after adopting fetched bytes or a prefetched inline copy.
+        let state = classify_tile(store, f, 240.0);
+        #[cfg(not(target_arch = "wasm32"))]
         let (nat_w, nat_h) = store.thumbnail_size(f);
         let aspect = (nat_w / nat_h.max(1.0)).clamp(0.5, 2.5);
-        let max_w = crate::genui::width(s).max(TILE_H);
+        let max_w = s.width().max(TILE_H);
         let w = (TILE_H * aspect).clamp(TILE_H * 0.6, max_w).round();
         let h = TILE_H;
-        let max_pt = w.max(h).max(240.0);
         let ring = tile_ring("border", p.border);
         let base = el().key(k.clone()).label(f.name.clone()).size(w, h).radius(bento::RADIUS).fill(p.layer2);
-        match classify_tile(store, f, max_pt) {
+        match state {
             TileState::Ready(img) => {
                 has_tiles = true;
                 let thumb = base.pixels_fit(img.pixels(), SurfaceFit::Fill).child(ring);
                 let held = with_prefixed_key(&k, "-held", |hk| el().key(hk)).size(w, h);
-                items = items.child(opens(s, thumb, held, LightboxStrip::new(key, strip.clone(), i), img, None));
+                items = items.child(s.open(thumb, held, LightboxStrip::new(key, strip.clone(), i), img));
             }
             TileState::Loading => {
                 has_tiles = true;
@@ -66,17 +132,7 @@ pub(crate) fn gallery_for_tool<S: TimelineHost>(
                 let err_label = failed_tile_label();
                 let failed = base.center().child(failed_tile_icon(p)).child(ring);
                 if f.media.is_some() {
-                    let retry = f.clone();
-                    items = items.child(
-                        failed
-                            .role("button")
-                            .label(err_label)
-                            .cursor(rune::Cursor::Pointer)
-                            .on_press(move |s: &mut S, tx: &mut rune::Tx| {
-                                tx.instant();
-                                s.media_store().retry(&retry);
-                            }),
-                    );
+                    items = items.child(s.retry(failed.role("button").label(err_label).cursor(rune::Cursor::Pointer), f.clone()));
                 } else {
                     items = items.child(failed.role("img").label(err_label));
                 }

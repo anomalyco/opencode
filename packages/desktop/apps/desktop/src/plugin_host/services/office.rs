@@ -209,6 +209,7 @@ impl binding::Service for OfficeHost {
         kind: spec::OfficeKind,
         done: TypedCompleter<spec::OfficeFile>,
     ) -> JsResult<()> {
+        super::require_active_server(self.vmx.half.server.as_deref(), "Office.OpenAsync")?;
         let half = Rc::downgrade(&self.vmx.half);
         let half_token = Rc::as_ptr(&self.vmx.half.token) as usize;
         let vm = self.vmx.vm.get();
@@ -314,7 +315,9 @@ fn open(
         let waker = (*app.waker).clone();
         if !app.live() {
             #[cfg(not(target_arch = "wasm32"))]
-            let bytes = match super::workspace::resolve_local_workspace_root() {
+            let bytes = if half.upgrade().is_some_and(|h| h.server.is_some()) {
+                Err((0, "Office.OpenAsync: remote plugin cannot access local files without a live server".into()))
+            } else { match super::workspace::resolve_local_workspace_root() {
                 Ok(root) => {
                     let candidate: std::borrow::Cow<'_, str> = if directory.is_empty() {
                         std::borrow::Cow::Borrowed(path.as_str())
@@ -324,7 +327,7 @@ fn open(
                     super::workspace_fs::read_bytes_confined_limit(&root, &candidate, MAX_READ_BYTES)
                 }
                 Err(e) => Err((0, e)),
-            };
+            } };
             #[cfg(target_arch = "wasm32")]
             let bytes: Result<Vec<u8>, (u64, String)> =
                 Err((0, "Office.OpenAsync requires a live server on wasm32".into()));

@@ -27,7 +27,7 @@ use serde_json::Value;
 
 pub use checkout::with_server;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use checkout::{all_cache_refs, live_server_for_key, same_cache_refs};
+pub(crate) use checkout::{all_cache_refs, live_server_for_key, same_cache_refs, visit_parked_stores};
 pub(crate) use checkout::{
     runtime_drop_peer, runtime_keep_peer, runtime_peer, with_server_no_snap,
 };
@@ -63,6 +63,7 @@ pub(super) fn server_env() -> ServerEnv {
         },
         server_sources_version: crate::plugin_host::server_sources::version,
         hidden_servers: crate::projects::home::hidden,
+        hidden_servers_version: crate::projects::home::store_version,
         sessions_structural: crate::session_cost::sessions_structural_version_cell,
         #[cfg(not(target_arch = "wasm32"))]
         probe_sidecar: sidecar::probe_native,
@@ -151,6 +152,10 @@ impl ServerRuntimeHost for App {
         Tracked::version(&self.source)
     }
 
+    fn registry_source_cell_untracked(&self) -> Option<CellVer> {
+        Some(snap::cell(&self.source))
+    }
+
     fn active_source_summary_untracked(&self) -> SourceSummary<'_> {
         match Tracked::untracked(&self.source) {
             Source::Live {
@@ -204,6 +209,31 @@ impl ServerRuntimeHost for App {
 
     fn health_wake_slot(&self) -> Option<&Cell<HealthWake>> {
         self.kernel.slots.try_untracked(&health::HEALTH_WAKE)
+    }
+
+    fn multi_server_health_visible(&self) -> bool {
+        let sl = &self.kernel.slots;
+        *Tracked::untracked(&self.route) == Route::Home
+            || self.settings_open_untracked()
+            || Tracked::untracked(&self.window).is_settings()
+            || super::dialog::is_open(self)
+            || super::connect_screen::should_show(self)
+            || sl.try_untracked(&crate::switcher::SWITCHER).is_some_and(|sw| sw.is_open())
+            || sl.try_untracked(&crate::project_switcher::PROJECT_SWITCHER).is_some_and(|ps| ps.is_open())
+            || sl.try_untracked(&crate::projects::HOME_STATE)
+                .is_some_and(|h| !matches!(h.browser, crate::projects::home::Browser::Closed))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn window_id_untracked(&self) -> &str {
+        Tracked::untracked(&self.window).id.as_str()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn wake_window_by_id(&self, id: &str) {
+        if let Some(app) = crate::windows::app_handle_of(id) {
+            app.wake();
+        }
     }
 
     fn inbox_or_window_waker(&self) -> Option<Waker> {
@@ -463,6 +493,7 @@ impl ServerRuntimeHost for App {
     }
 
     fn finish_server_switch(&mut self) {
+        crate::start_location::cancel_pending_new_session(self);
         crate::surfaces::split::on_server_switch(self);
         if matches!(
             &*self.source,
@@ -475,7 +506,6 @@ impl ServerRuntimeHost for App {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn retry_sidecar_plugins_if_failed(&mut self, key: &ServerKey) {
         crate::plugin_host::retry_sidecar_plugins_if_failed(self, key);
     }
@@ -488,6 +518,10 @@ impl ServerRuntimeHost for App {
         self.launch.forget(key.as_str());
         self.services.server_links.forget(key.as_str());
         App::forget_server_caches(self, key, old_base);
+    }
+
+    fn restore_saved_list(&mut self, key: &ServerKey) {
+        let _ = with_server(self, key, crate::launch::saved_list::restore);
     }
 
     fn launch_is_probing(&self, key: &str) -> bool {
@@ -644,6 +678,9 @@ pub fn health_streaming(s: &App, key: &ServerKey, up: bool, tx: &mut Tx) {
 pub fn health_poll(s: &mut App, tx: &mut Tx) -> bool {
     health::poll_host(s, tx)
 }
+pub fn health_on_visibility(s: &App, shown: bool, tx: &mut Tx) {
+    health::on_visibility_host(s, shown, tx);
+}
 
 pub fn registry_list(s: &App) -> Vec<registry::Entry> {
     registry::list_host(s)
@@ -681,6 +718,9 @@ pub fn runtime_leave(s: &mut App) {
 }
 pub fn runtime_leave_all(s: &mut App) {
     runtime::leave_all_host(s);
+}
+pub fn runtime_list_saved(s: &mut App) {
+    runtime::list_saved_host(s);
 }
 pub fn runtime_moved(s: &mut App, server: &ClientServer) {
     runtime::moved_host(s, server);

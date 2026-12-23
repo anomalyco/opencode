@@ -1,7 +1,7 @@
 import type { FileSystem } from "@opencode/core/filesystem"
 import { describe, expect } from "bun:test"
 import path from "path"
-import { chmod, mkdir, readdir, rm } from "fs/promises"
+import { chmod, mkdir, readdir, rm, symlink } from "fs/promises"
 import { Cause, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, LayerMap, Queue } from "effect"
 import { Worktree } from "@opencode/schema/worktree"
 import { Workspace } from "@opencode/schema/workspace"
@@ -555,6 +555,33 @@ describe("Session.move", () => {
         }),
       ),
     ),
+  )
+
+  // Windows needs elevated rights to create directory symlinks.
+  ;(process.platform === "win32" ? it.effect.skip : it.effect)(
+    "resolves a destination reached through a symlinked parent",
+    () =>
+      tmpdirScoped().pipe(
+        Effect.flatMap((tmp) =>
+          Effect.gen(function* () {
+            const session = yield* Session.Service
+            const source = AbsolutePath.make(path.join(tmp.path, "source"))
+            const destination = AbsolutePath.make(path.join(tmp.path, "real", "dest"))
+            yield* Effect.promise(() => mkdir(source))
+            yield* Effect.promise(() => mkdir(destination, { recursive: true }))
+            yield* Effect.promise(() => symlink(path.join(tmp.path, "real"), path.join(tmp.path, "link")))
+            const created = yield* session.create({ location: Location.Ref.make({ directory: source }) })
+            yield* Effect.promise(() => rm(source, { recursive: true }))
+
+            yield* session.move({
+              sessionID: created.id,
+              directory: AbsolutePath.make(path.join(tmp.path, "link", "dest")),
+            })
+
+            expect((yield* session.get(created.id)).location.directory).toBe(destination)
+          }),
+        ),
+      ),
   )
 
   for (const removed of [false, true]) {

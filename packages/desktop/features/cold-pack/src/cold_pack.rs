@@ -14,11 +14,12 @@
 //!   packable complete-turn prefix retains `>= 64 KiB`, always preserving the full newest turn,
 //!   unfinished todos, and saved scroll anchors) so switching back to a parked server remains
 //!   `0.00 ms`.
-//! - Compression runs off the UI thread via [`PackJobState`]: `prepare_pack_prefix` snapshots one
-//!   complete-turn prefix on the UI thread (`< 25 µs`), a `rune::task::spawn` worker compresses it
-//!   and wakes the window, and `finish_cold_pack_job` re-checks full `ColdPackInspector`
-//!   eligibility plus exact encoded-byte hash verification inside `apply_compressed_chunk` before
-//!   draining `..count` (discarding stale chunks harmlessly if anything mutated in flight).
+//! - Encoding and compression run off the UI thread on native via [`PackJobState`]:
+//!   `stage_pack_prefix` plans and clones one complete-turn prefix (zero decompression on the UI
+//!   thread), a `rune::task::spawn_background` worker encodes and compresses it (falling back to
+//!   `prepare_pack_prefix` on `wasm32` or inline), and `finish_cold_pack_job` re-checks full
+//!   `ColdPackInspector` eligibility plus zero-decompression storage-hash verification before
+//!   draining `..count` and offloading the drained messages via `ColdPackHost::drop_messages_off_ui`.
 //! - **The active tab** packs **only when completely idle** (`!tx.input_waiting()`, `!running`, no
 //!   running descendant, `!starts`, `!t.busy()`, `!has_unsettled_work`, `!line_reveal` draining,
 //!   cooled `>= 15 s` and past `UNPACK_GRACE`), bottom-pinned (`ends.at_end && !ends.due`),
@@ -42,7 +43,7 @@ use std::time::Duration;
 use opencode_kit::model::{ColdChunk, Transcript};
 use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
-use rune::{Tx, WakeKey};
+use rune::{Tx, WakeKey, Waker};
 
 use super::driver::{
     CompletedPackJob, DriverEffect, DriverEvent, PackJobEffect, PackJobEvent, PackJobStart,
@@ -53,9 +54,9 @@ use super::driver::{WasmPackGateEffect, WasmPackGateEvent, step_wasm_pack_gate};
 #[cfg(not(target_arch = "wasm32"))]
 use super::host::NativePackGate;
 use super::host::{ColdPackHost, Fingerprint, PackGuard, PageAction, SessionGuard, UnpackSync};
-use super::inspect::{
-    ColdPackInspector, TranscriptPackClass, has_running_descendant, is_line_draining,
-};
+#[cfg(target_arch = "wasm32")]
+use super::inspect::has_running_descendant;
+use super::inspect::{ColdPackInspector, TranscriptPackClass, is_line_draining};
 use super::near_top::due_row_cold_chunk;
 
 /// Hot message window kept uncompressed on idle background tabs (`0.00 ms` instant tab switch).
@@ -103,8 +104,9 @@ const ACTIVE_VEC_CUSHION: usize = 8;
 pub(super) const UNPACK_GRACE: Duration = Duration::from_secs(30);
 /// Pacing between consecutive 1-chunk pack ticks when more chunks remain eligible.
 pub(super) const CHUNK_PACE: Duration = Duration::from_millis(250);
-/// Per-frame budget for draining local RAM cold chunks while returning to a saved scroll place.
-const COLD_UNPACK_RETURN_BUDGET: Duration = Duration::from_millis(4);
+/// Maximum uncompressed raw cold-chunk bytes unpacked in one `read_toward_place` tick
+/// (always unpacking at least the newest chunk so oversized single turns still progress).
+const COLD_UNPACK_RETURN_MAX_BYTES: usize = 512 * 1024;
 /// Quiet input window after user scroll/click/key before native desktop scans 40 tabs for cold packing.
 #[cfg(not(target_arch = "wasm32"))]
 const NATIVE_PACK_INPUT_IDLE: Duration = Duration::from_millis(750);
@@ -130,12 +132,35 @@ fn step_native_pack_gate(state: &mut NativePackGate, now: Instant, interactive: 
 /// cold-pack wake timers (one server entering `Settled` / `Rest` never cancels another's cooldown).
 const COLD_PACK_WAKE_SALT: u64 = 0x636f_6c64_7061_636b;
 
-fn cold_pack_wake_key(server: &ServerKey) -> WakeKey {
+pub(super) fn cold_pack_wake_key(server: &ServerKey) -> WakeKey {
     use std::hash::{DefaultHasher, Hash as _, Hasher as _};
     let mut h = DefaultHasher::new();
     COLD_PACK_WAKE_SALT.hash(&mut h);
     server.hash(&mut h);
     WakeKey::new(h.finish() | 1)
+}
+
+/// Returns `true` while the active session `aid` has live, pending, unsettled, or line-draining
+/// work so `TabIdle::Active::idle_since` keeps resetting in both loaded and unloaded `wasm32`
+/// paths instead of skipping the `ACTIVE_IDLE` cooldown once the chunk loads.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn active_busy(host: &dyn ColdPackHost, aid: &str) -> bool {
+    active_busy_with(host, aid, || {
+        let refs = host.refs();
+        has_running_descendant(refs.sessions, refs.running, aid)
+    })
+}
+
+fn active_busy_with(host: &dyn ColdPackHost, aid: &str, has_descendant: impl FnOnce() -> bool) -> bool {
+    let refs = host.refs();
+    refs.running.contains(aid)
+        || has_descendant()
+        || host.session_guard(aid, SessionGuard::HasPendingStart)
+        || refs.transcripts.get(aid).is_some_and(|t| {
+            t.busy()
+                || t.has_unsettled_work(0..t.messages.len())
+                || is_line_draining(refs.line_hold, aid, &t.messages)
+        })
 }
 
 struct Candidate {
@@ -168,6 +193,11 @@ fn unpack_one_cold(host: &mut dyn ColdPackHost, id: &str, tx: &mut Tx) -> bool {
 
 /// Unpacks every cold chunk for `id` (used for Ctrl+F, Jump to message, Fork, Rewind, nav).
 pub fn unpack_all_cold(host: &mut dyn ColdPackHost, id: &str) -> bool {
+    #[cfg(not(target_arch = "wasm32"))] { unpack_all_cold_impl(host, id) }
+    #[cfg(target_arch = "wasm32")] { super::split::unpack_all_cold(host, id) }
+}
+
+pub(super) fn unpack_all_cold_impl(host: &mut dyn ColdPackHost, id: &str) -> bool {
     if !host.refs().transcripts.get(id).is_some_and(Transcript::has_cold) {
         return false;
     }
@@ -184,6 +214,11 @@ pub fn unpack_all_cold(host: &mut dyn ColdPackHost, id: &str) -> bool {
 /// start, or all cold chunks when `boundary` is absent from the cold directory so pre-revert
 /// turns remain visible instead of leaving a blank timeline).
 pub fn unpack_cold_for_revert(host: &mut dyn ColdPackHost, id: &str, boundary: &str) -> bool {
+    #[cfg(not(target_arch = "wasm32"))] { unpack_cold_for_revert_impl(host, id, boundary) }
+    #[cfg(target_arch = "wasm32")] { super::split::unpack_cold_for_revert(host, id, boundary) }
+}
+
+pub(super) fn unpack_cold_for_revert_impl(host: &mut dyn ColdPackHost, id: &str, boundary: &str) -> bool {
     let needs = host
         .refs()
         .transcripts
@@ -200,51 +235,77 @@ pub fn unpack_cold_for_revert(host: &mut dyn ColdPackHost, id: &str, boundary: &
     added > 0
 }
 
+fn return_unpack_start(chunks: &[ColdChunk], stop_idx: usize) -> Option<usize> {
+    let mut from_idx = chunks.len().checked_sub(1)?;
+    let stop_idx = stop_idx.min(from_idx);
+    let mut raw_bytes = chunks[from_idx].raw_len();
+    while from_idx > stop_idx {
+        let next = from_idx - 1;
+        let next_bytes = raw_bytes.saturating_add(chunks[next].raw_len());
+        if next_bytes > COLD_UNPACK_RETURN_MAX_BYTES {
+            break;
+        }
+        from_idx = next;
+        raw_bytes = next_bytes;
+    }
+    Some(from_idx)
+}
+
 /// A place coming back whose row is older than what's loaded (`session_view::returning`)
-/// unpacks local cold chunks one at a time within a 4 ms frame budget (checking `land_place`
-/// once the indexed target chunk is reached), then reads HTTP history a page at a time —
-/// giving up immediately only when live history is explicitly `Exhausted`.
+/// unpacks one bounded suffix batch of local cold chunks per tick (up to
+/// `COLD_UNPACK_RETURN_MAX_BYTES` raw or the indexed target chunk, whichever is smaller; always
+/// at least one chunk), checking `land_place` once the target chunk is reached, then reads HTTP
+/// history a page at a time — giving up immediately only when live history is explicitly
+/// `Exhausted`.
 pub fn read_toward_place(host: &mut dyn ColdPackHost, id: &str, tx: &mut Tx) -> bool {
-    let (is_due, target_idx) = {
+    #[cfg(not(target_arch = "wasm32"))] { read_toward_place_impl(host, id, tx) }
+    #[cfg(target_arch = "wasm32")] { super::split::read_toward_place(host, id, tx) }
+}
+
+pub(super) fn read_toward_place_impl(host: &mut dyn ColdPackHost, id: &str, tx: &mut Tx) -> bool {
+    let (is_due, target_idx, has_cold) = {
         let refs = host.refs();
         let is_due = refs.ends.due(id);
-        let target_idx = is_due
+        let transcript = refs.transcripts.get(id);
+        let has_cold = transcript.is_some_and(Transcript::has_cold);
+        let target_idx = (is_due && has_cold)
             .then(|| {
-                refs.ends.due_row(id).and_then(|row| {
-                    refs.transcripts
-                        .get(id)
-                        .filter(|t| t.has_cold())
-                        .and_then(|t| due_row_cold_chunk(t, row))
-                })
+                refs.ends
+                    .due_row(id)
+                    .and_then(|row| transcript.and_then(|t| due_row_cold_chunk(t, row)))
             })
             .flatten();
-        (is_due, target_idx)
+        (is_due, target_idx, has_cold)
     };
-    let started = Instant::now();
     let mut unpacked_any = false;
-    while host.refs().transcripts.get(id).is_some_and(Transcript::has_cold) {
+    if has_cold {
         let mut added = 0;
         let mut left = 0;
+        let stop_idx = target_idx.unwrap_or(if is_due { 0 } else { usize::MAX });
         host.edit_transcript(id, &mut |t| {
-            added = t.unpack_latest_cold();
+            let chunks = t.cold_chunks();
+            let len = chunks.len();
+            let from_idx = return_unpack_start(chunks, stop_idx)?;
+            added = if from_idx + 1 == len {
+                t.unpack_latest_cold()
+            } else {
+                t.unpack_from(from_idx)
+            };
             left = t.cold_chunks().len();
             (added > 0).then_some(0)
         });
-        if added == 0 {
-            break;
-        }
-        unpacked_any = true;
-        let reached = target_idx.is_none_or(|idx| left <= idx);
-        if reached && host.page_action(id, PageAction::LandOrProgress, tx) {
-            return true;
-        }
-        if !host.refs().ends.due(id) {
-            if !reached {
-                host.page_action(id, PageAction::NoteLanded, tx);
+        if added > 0 {
+            unpacked_any = true;
+            let reached = target_idx.is_none_or(|idx| left <= idx);
+            if reached && host.page_action(id, PageAction::LandOrProgress, tx) {
+                return true;
             }
-            return true;
-        }
-        if started.elapsed() >= COLD_UNPACK_RETURN_BUDGET {
+            if !host.refs().ends.due(id) {
+                if !reached {
+                    host.page_action(id, PageAction::NoteLanded, tx);
+                }
+                return true;
+            }
             if !reached {
                 host.page_action(id, PageAction::NoteLandedAndProgress, tx);
             }
@@ -252,7 +313,6 @@ pub fn read_toward_place(host: &mut dyn ColdPackHost, id: &str, tx: &mut Tx) -> 
                 tx.wake_after(Duration::ZERO);
                 return true;
             }
-            break;
         }
     }
     let has_cold = host.refs().transcripts.get(id).is_some_and(Transcript::has_cold);
@@ -266,6 +326,11 @@ pub fn read_toward_place(host: &mut dyn ColdPackHost, id: &str, tx: &mut Tx) -> 
 
 /// Unpack one cold chunk first, then use the same older-page request for Find and scrolling.
 pub fn read_older(host: &mut dyn ColdPackHost, id: &str, tx: &mut Tx) -> bool {
+    #[cfg(not(target_arch = "wasm32"))] { read_older_impl(host, id, tx) }
+    #[cfg(target_arch = "wasm32")] { super::split::read_older(host, id, tx) }
+}
+
+pub(super) fn read_older_impl(host: &mut dyn ColdPackHost, id: &str, tx: &mut Tx) -> bool {
     if unpack_one_cold(host, id, tx) {
         return true;
     }
@@ -326,6 +391,11 @@ pub fn load_older(host: &mut dyn ColdPackHost, tx: &mut Tx, landed_this_poll: bo
 /// thread via [`PackJobState`]; never touches the host's pages cell on no-op ticks and never
 /// arms perpetual idle wakes.
 pub fn poll_cold_pack(host: &mut dyn ColdPackHost, tx: &mut Tx) -> bool {
+    #[cfg(not(target_arch = "wasm32"))] { poll_cold_pack_impl(host, tx) }
+    #[cfg(target_arch = "wasm32")] { super::split::poll_cold_pack(host, tx) }
+}
+
+pub(super) fn poll_cold_pack_impl(host: &mut dyn ColdPackHost, tx: &mut Tx) -> bool {
     if host.guard(PackGuard::OpeningOrTraceHeld) {
         if host.refs().driver.borrow().needs_deferred_retry() {
             tx.wake_after_key(cold_pack_wake_key(host.active_server()), CHUNK_PACE);
@@ -391,28 +461,23 @@ pub fn poll_cold_pack(host: &mut dyn ColdPackHost, tx: &mut Tx) -> bool {
 
     let active_id: Option<String> = host.refs().active_session.map(str::to_owned);
     let unpacked = host.sync_unpacked(now, UNPACK_GRACE, UnpackSync::Collect);
-    {
+    let (chosen, mut next_due) = {
         let host: &dyn ColdPackHost = host;
         let refs = host.refs();
-        let active_busy = active_id.as_deref().is_some_and(|aid| {
-            refs.running.contains(aid)
-                || has_running_descendant(refs.sessions, refs.running, aid)
-                || host.session_guard(aid, SessionGuard::HasPendingStart)
-                || refs.transcripts.get(aid).is_some_and(|t| {
-                    t.busy()
-                        || t.has_unsettled_work(0..t.messages.len())
-                        || is_line_draining(refs.line_hold, aid, &t.messages)
-                })
+        let active_ref = active_id.as_deref();
+        let inspector = ColdPackInspector::capture_with_active(host, active_ref);
+        let busy = active_ref.is_some_and(|aid| {
+            active_busy_with(host, aid, || inspector.has_running_descendant(aid))
         });
         let mut driver = refs.driver.borrow_mut();
         for (id, at) in unpacked {
-            let is_active = active_id.as_deref() == Some(id.as_str());
+            let is_active = active_ref == Some(id.as_str());
             driver.note_unpacked(id, at, is_active);
         }
-        driver.sync_idle(refs.transcripts, active_id.as_deref(), active_busy, now);
-    }
-
-    let (chosen, mut next_due) = pick_cold_candidate(host, active_id.as_deref(), now);
+        driver.sync_idle(refs.transcripts, active_ref, busy, now);
+        drop(driver);
+        pick_cold_candidate(host, &inspector, active_ref, now)
+    };
     let mut active_packed = false;
     #[cfg(target_arch = "wasm32")]
     let chosen = match chosen {
@@ -449,39 +514,13 @@ pub fn poll_cold_pack(host: &mut dyn ColdPackHost, tx: &mut Tx) -> bool {
     };
     if let Some(cand) = chosen {
         let cushion = if cand.is_active || cand.is_live { ACTIVE_VEC_CUSHION } else { 0 };
-        let prepared = host
-            .refs()
-            .transcripts
-            .get(&cand.id)
-            .and_then(|t| t.prepare_pack_prefix(cand.keep_tail));
-        if let Some(prepared) = prepared {
-            if let Some(waker) = host.async_waker() {
-                let count = prepared.count();
-                let first_id = prepared.first_id().to_owned();
-                let last_id = prepared.last_id().to_owned();
-                let own_ver = host.transcript_own_version(&cand.id);
-                let (out, rx) = std::sync::mpsc::channel();
-                let spawned = rune::task::spawn_background("cold-pack", move || {
-                    let chunk = prepared.compress();
-                    if out.send(chunk).is_ok() {
-                        waker();
-                    }
-                });
-                if spawned.is_ok() {
+        if let Some(waker) = host.async_waker() {
+            match spawn_pack_job(host, active_server, cand, cushion, waker) {
+                SpawnPack::Started(start) => {
                     let effect = {
                         let refs = host.refs();
                         let mut driver = refs.driver.borrow_mut();
-                        driver.job.step(PackJobEvent::Start(PackJobStart {
-                            server: active_server,
-                            session: cand.id,
-                            count,
-                            first_id,
-                            last_id,
-                            own_ver,
-                            cushion,
-                            is_active: cand.is_active,
-                            rx,
-                        }));
+                        driver.job.step(PackJobEvent::Start(start));
                         step_driver(
                             &mut driver.state,
                             DriverEvent::Completed { next_due: None, fp, parked_fp: pfp },
@@ -491,16 +530,24 @@ pub fn poll_cold_pack(host: &mut dyn ColdPackHost, tx: &mut Tx) -> bool {
                     apply_driver_effect(tx, wake_key, effect);
                     return false;
                 }
-                next_due = min_instant(next_due, Some(now + CHUNK_PACE));
-            } else {
-                let count = prepared.count();
-                let first_id = prepared.first_id().to_owned();
-                let last_id = prepared.last_id().to_owned();
-                let chunk = prepared.compress();
-                if apply_chunk(host, &cand.id, chunk, &first_id, &last_id, count, cushion) {
-                    active_packed = cand.is_active;
+                SpawnPack::Rejected => {
                     next_due = min_instant(next_due, Some(now + CHUNK_PACE));
                 }
+                SpawnPack::Empty => {}
+            }
+        } else if let Some(prepared) = host
+            .refs()
+            .transcripts
+            .get(&cand.id)
+            .and_then(|t| t.prepare_pack_prefix(cand.keep_tail))
+        {
+            let count = prepared.count();
+            let first_id = prepared.first_id().to_owned();
+            let last_id = prepared.last_id().to_owned();
+            let chunk = prepared.compress();
+            if apply_chunk(host, &cand.id, chunk, &first_id, &last_id, count, cushion) {
+                active_packed = cand.is_active;
+                next_due = min_instant(next_due, Some(now + CHUNK_PACE));
             }
         }
     }
@@ -540,7 +587,7 @@ fn finish_cold_pack_job(
     finish_cold_pack_phase(host, wake_key, Some(now + CHUNK_PACE), fp, now, active_packed, tx)
 }
 
-fn finish_cold_pack_phase(
+pub(super) fn finish_cold_pack_phase(
     host: &dyn ColdPackHost,
     wake_key: WakeKey,
     next_due: Option<Instant>,
@@ -565,6 +612,71 @@ fn finish_cold_pack_phase(
     active_packed
 }
 
+enum SpawnPack {
+    Empty,
+    Rejected,
+    Started(PackJobStart),
+}
+
+fn spawn_pack_job(
+    host: &dyn ColdPackHost,
+    server: ServerKey,
+    cand: Candidate,
+    cushion: usize,
+    waker: Waker,
+) -> SpawnPack {
+    #[cfg(not(target_arch = "wasm32"))]
+    let Some(item) =
+        host.refs().transcripts.get(&cand.id).and_then(|t| t.stage_pack_prefix(cand.keep_tail))
+    else {
+        return SpawnPack::Empty;
+    };
+    #[cfg(target_arch = "wasm32")]
+    let Some(item) =
+        host.refs().transcripts.get(&cand.id).and_then(|t| t.prepare_pack_prefix(cand.keep_tail))
+    else {
+        return SpawnPack::Empty;
+    };
+    let count = item.count();
+    let first_id = item.first_id().to_owned();
+    let last_id = item.last_id().to_owned();
+    let own_ver = host.transcript_own_version(&cand.id);
+    let (out, rx) = std::sync::mpsc::channel();
+    let spawned = rune::task::spawn_background("cold-pack", move || {
+        #[cfg(not(target_arch = "wasm32"))]
+        match item.encode_and_compress() {
+            Some(chunk) => {
+                if out.send(chunk).is_ok() {
+                    waker();
+                }
+            }
+            None => {
+                drop(out);
+                waker();
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        if out.send(item.compress()).is_ok() {
+            waker();
+        }
+    });
+    if spawned.is_ok() {
+        SpawnPack::Started(PackJobStart {
+            server,
+            session: cand.id,
+            count,
+            first_id,
+            last_id,
+            own_ver,
+            cushion,
+            is_active: cand.is_active,
+            rx,
+        })
+    } else {
+        SpawnPack::Rejected
+    }
+}
+
 fn apply_chunk(
     host: &mut dyn ColdPackHost,
     id: &str,
@@ -575,23 +687,27 @@ fn apply_chunk(
     cushion: usize,
 ) -> bool {
     let mut slot = Some(chunk);
-    let mut packed = false;
+    let mut drained = None;
     host.edit_transcript(id, &mut |t| {
-        packed = slot
-            .take()
-            .is_some_and(|c| t.apply_compressed_chunk(c, first_id, last_id, count, cushion));
-        packed.then_some(0)
+        drained = slot.take().and_then(|c| {
+            t.apply_compressed_chunk_returning(c, first_id, last_id, count, cushion)
+        });
+        drained.is_some().then_some(0)
     });
-    packed
+    let Some(messages) = drained else { return false };
+    if !messages.is_empty() {
+        host.drop_messages_off_ui(messages);
+    }
+    true
 }
 
 fn pick_cold_candidate(
     host: &dyn ColdPackHost,
+    inspector: &ColdPackInspector<'_>,
     active_id: Option<&str>,
     now: Instant,
 ) -> (Option<Candidate>, Option<Instant>) {
     let transcripts = host.refs().transcripts;
-    let inspector = ColdPackInspector::capture_with_active(host, active_id);
     let mut best_bg: Option<Candidate> = None;
     let mut active_cand: Option<Candidate> = None;
     let mut next_due: Option<Instant> = None;
@@ -643,7 +759,7 @@ fn pick_cold_candidate(
 }
 
 #[inline]
-fn apply_driver_effect(tx: &mut Tx, wake_key: WakeKey, effect: DriverEffect) {
+pub(super) fn apply_driver_effect(tx: &mut Tx, wake_key: WakeKey, effect: DriverEffect) {
     match effect {
         DriverEffect::WakeAfter(wait) => tx.wake_after_key(wake_key, wait),
         DriverEffect::CancelWake => tx.cancel_wake(wake_key),

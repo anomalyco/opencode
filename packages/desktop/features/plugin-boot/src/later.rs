@@ -6,7 +6,7 @@
 
 use opencode_plugin_runtime::dormant::Wait;
 use opencode_plugin_runtime::sources::{Found, Tier};
-use rune::{KeyEvent, Tx};
+use rune::{KeyEvent, KeyPlatform, Tx};
 
 use super::core::{adopt, doze_owed, ensure_records_known};
 use super::host::{
@@ -27,9 +27,18 @@ fn is_deferred_untracked(host: &dyn PluginBootHost, id: &str) -> bool {
     host.boot(ReadMode::Untracked).later().iter().any(|f| f.manifest.id == id)
 }
 
+#[inline]
 fn adopt_later_where(
     host: &mut dyn PluginBootHost,
     pred: impl Fn(&dyn PluginBootHost, &Found) -> bool,
+) -> bool {
+    adopt_later_where_dyn(host, &pred)
+}
+
+#[inline(never)]
+fn adopt_later_where_dyn(
+    host: &mut dyn PluginBootHost,
+    pred: &dyn Fn(&dyn PluginBootHost, &Found) -> bool,
 ) -> bool {
     let has_match = {
         let ro: &dyn PluginBootHost = &*host;
@@ -210,25 +219,53 @@ pub fn adopt_later_for_command(host: &mut dyn PluginBootHost, id: &str) {
     }
 }
 
+/// Whether `ev` is a standard text-editing chord (`Cmd/Ctrl+A/C/V/X/Z`, `Cmd/Ctrl+Shift+Z`, and
+/// `Ctrl+Y`, `Ctrl+Insert`, or `Shift+Insert` off macOS) with no `Hyper` or XKB `Meta` modifier
+/// held. `adopt_later_for_key` only calls this when `!plain`, so `Shift+Insert` stays on the
+/// plain-key override-only path.
+///
+/// Checked explicitly against `edit_command_on` because Rune's helper returns `Some(c)` for any
+/// single-character primary-modifier chord (including `Ctrl`+backtick, `Mod+R`, `Mod+F`, `Mod+L`,
+/// and so on). No `Tier::Bundled` plugin binds any of these edit chords by default.
+fn is_standard_edit_chord(ev: &KeyEvent, tx: &Tx) -> bool {
+    let ext = tx.key_modifier_state();
+    if ext.hyper() || ext.xkb_meta() {
+        return false;
+    }
+    let platform = tx.key_platform();
+    match ev.edit_command_on(platform) {
+        Some('a' | 'c' | 'v' | 'x' | 'z') => true,
+        Some('y') => platform != KeyPlatform::Mac,
+        _ => false,
+    }
+}
+
 /// Adopts deferred `Command` plugins needed for key event `ev` (after `doze_owed`).
 ///
-/// Modified chords and function keys adopt deferred `Command` plugins; plain keys only inspect
-/// matching Settings › Shortcuts overrides, skipping kernel commands, already-listed commands,
-/// and already-loaded owners so typing never triggers fallback `Command` adoption.
+/// Non-edit modified chords and function keys adopt all deferred `Command` plugins. Standard
+/// text-editing chords while a text field holds focus (`tx.text_focused()`) first adopt strictly
+/// the owning plugin for any matching Settings › Shortcuts override (falling back to all
+/// `Command` plugins only when an override's owner is unknown), then adopt only non-bundled
+/// deferred plugins (whose default keybinds are not pre-scanned), skipping eager adoption of
+/// `Tier::Bundled` `Command` plugins. Plain keys only inspect matching overrides, skipping kernel
+/// commands, already-listed commands, and already-loaded owners so typing never triggers fallback
+/// `Command` adoption.
 pub fn adopt_later_for_key(host: &mut dyn PluginBootHost, ev: &KeyEvent, tx: &Tx) {
     doze_owed(host);
     if host.boot(ReadMode::Untracked).later().is_empty() {
         return;
     }
     let plain = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt);
-    if !plain || matches!(ev.key, rune::Key::Function(_)) {
+    if matches!(ev.key, rune::Key::Function(_)) {
+        adopt_later_kinds(host, &["Command"]);
+        return;
+    }
+    let edit_chord = !plain && tx.text_focused() && is_standard_edit_chord(ev, tx);
+    if !plain && !edit_chord {
         adopt_later_kinds(host, &["Command"]);
         return;
     }
     let matching_ids = host.string_list(StringListQuery::MatchingCommandOverrides { ev, tx });
-    if matching_ids.is_empty() {
-        return;
-    }
     for id in matching_ids {
         if host.query(HostQuery::HasKernelCommand(&id)) || has_listed_command(host, &id) {
             continue;
@@ -242,8 +279,11 @@ pub fn adopt_later_for_key(host: &mut dyn PluginBootHost, ev: &KeyEvent, tx: &Tx
             owner.is_some_and(|o| host.plugin_entry(o, ReadMode::Untracked).is_some());
         if !owner_known && !host.boot(ReadMode::Untracked).later().is_empty() {
             adopt_later_kinds(host, &["Command"]);
-            break;
+            return;
         }
+    }
+    if edit_chord && !host.boot(ReadMode::Untracked).later().is_empty() {
+        let _ = adopt_later_where(host, |_, f| f.tier != Tier::Bundled);
     }
 }
 

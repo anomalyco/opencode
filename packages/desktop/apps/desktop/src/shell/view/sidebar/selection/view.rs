@@ -12,7 +12,6 @@ use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
 
 use crate::App;
-use crate::view::INSTANT;
 
 use super::actions;
 use super::{SIDEBAR_SELECTION, clear, enabled, summary};
@@ -32,7 +31,6 @@ fn bar_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon, disabled: b
         .radius(4.0)
         .center()
         .focus_inset(p)
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(glyph, 16.0).color(if disabled {
             p.icon_faint
         } else if active {

@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "knobs")]
 use opencode_feature_settings::preferences::{PreferenceRow, SwitchWrite};
 use opencode_feature_settings::{ReduceMotion, Renderer, Settings, TextRenderer};
 use opencode_kit::client::Write;
@@ -12,7 +13,17 @@ use opencode_ui::popup::Menu;
 #[cfg(not(target_arch = "wasm32"))]
 use rune::Waker;
 use rune::{Direction, El, KeyEvent, Tracked, Tx};
-use rune_knobs::{Group, Knob, Knobs};
+#[cfg(feature = "knobs")]
+use rune_knobs::Group;
+#[cfg(all(
+    feature = "knobs",
+    any(
+        all(not(target_arch = "wasm32"), feature = "stories"),
+        all(target_arch = "wasm32", feature = "web-preview"),
+    )
+))]
+use rune_knobs::Knob;
+use rune_knobs::Knobs;
 use serde_json::Value;
 
 use super::Motion;
@@ -20,16 +31,19 @@ use super::background::Background;
 #[cfg(not(target_arch = "wasm32"))]
 use super::custom_themes::{CUSTOM_THEMES, ObservedDir};
 use super::fonts::CommitMonoSource;
-use super::host::{AppearanceHost, LaunchEnv};
+use super::host::{AppearanceHost, BackgroundFocusOrigin, LaunchEnv};
+#[cfg(feature = "knobs")]
 use super::knobs::{SAVED_KNOBS, SavedKnobs};
 use super::language::Applied;
 use super::text_rendering::Rendering;
 use crate::{App, Route, Source};
 
 /// Cross-feature knob groups appended after `knobs::BASE_GROUPS` in canonical panel order.
+#[cfg(feature = "knobs")]
 pub(super) const EXTRA_KNOB_GROUPS: &[Group] = &[crate::view::tab_preview::TAB_PREVIEW_KNOBS];
 
 /// Cross-feature knob names excluded from `rune.dev` persistence.
+#[cfg(feature = "knobs")]
 pub(super) const NON_PERSISTED_KNOBS: &[&str] =
     &[crate::view::tab_preview::TAB_PREVIEW_SURFACE.name];
 
@@ -56,6 +70,10 @@ pub(super) fn launch_env() -> LaunchEnv {
         storage_flush_close_confirmed: || {
             crate::storage::flush_confirmed(opencode_storage::FlushReason::Close)
         },
+        #[cfg(not(target_arch = "wasm32"))]
+        eager_fonts: crate::fonts,
+        #[cfg(not(target_arch = "wasm32"))]
+        lazy_pua_fonts: crate::lazy_pua_fonts,
         #[cfg(target_os = "linux")]
         saved_appearance_dark: || crate::windows::store::load_appearance().and_then(|a| a.dark),
     }
@@ -96,6 +114,7 @@ impl AppearanceHost for App {
         &mut self.settings
     }
 
+    #[cfg(feature = "knobs")]
     fn settings_stamp(&self) -> (u64, u64) {
         (
             Tracked::id(&self.settings),
@@ -112,6 +131,7 @@ impl AppearanceHost for App {
         App::persists(self)
     }
 
+    #[cfg(feature = "knobs")]
     fn knobs(&self) -> &Knobs {
         &self.diag.knobs
     }
@@ -120,10 +140,12 @@ impl AppearanceHost for App {
         Tracked::untracked(&self.diag.knobs).as_ref()
     }
 
+    #[cfg(feature = "knobs")]
     fn knobs_mut(&mut self) -> &mut Knobs {
         &mut self.diag.knobs
     }
 
+    #[cfg(feature = "knobs")]
     fn knobs_stamp(&self) -> (u64, u64) {
         (
             Tracked::id(&self.diag.knobs),
@@ -131,18 +153,22 @@ impl AppearanceHost for App {
         )
     }
 
+    #[cfg(feature = "knobs")]
     fn saved_knobs_untracked(&self) -> &SavedKnobs {
         self.kernel.slots.untracked(&SAVED_KNOBS)
     }
 
+    #[cfg(feature = "knobs")]
     fn saved_knobs_mut(&mut self) -> &mut SavedKnobs {
         self.kernel.slots.get_mut(&SAVED_KNOBS)
     }
 
+    #[cfg(feature = "knobs")]
     fn preference_visible(&self, row: &'static PreferenceRow) -> bool {
         row.is_visible(self)
     }
 
+    #[cfg(feature = "knobs")]
     fn write_preference_switch(&mut self, write: SwitchWrite, on: bool, tx: &mut Tx) {
         match write {
             SwitchWrite::Setting(f) => App::change_settings(self, |x| f(x, on)),
@@ -151,14 +177,18 @@ impl AppearanceHost for App {
         }
     }
 
+    #[cfg(feature = "knobs")]
     fn ime_composing(&self) -> bool {
         (self.composer.focused && self.composer.is_composing())
             || (self.search.focused && self.search.is_composing())
     }
 
-    #[cfg(any(
-        all(not(target_arch = "wasm32"), feature = "stories"),
-        all(target_arch = "wasm32", feature = "web-preview"),
+    #[cfg(all(
+        feature = "knobs",
+        any(
+            all(not(target_arch = "wasm32"), feature = "stories"),
+            all(target_arch = "wasm32", feature = "web-preview"),
+        )
     ))]
     fn story_knob(&self, name: &str) -> Option<(&'static Group, &'static Knob)> {
         let matches_name =
@@ -170,14 +200,6 @@ impl AppearanceHost for App {
                 .flat_map(|g| g.knobs.iter().map(move |k| (g, k)))
                 .find(|(_, k)| matches_name(k))
         })?
-    }
-
-    #[cfg(not(any(
-        all(not(target_arch = "wasm32"), feature = "stories"),
-        all(target_arch = "wasm32", feature = "web-preview"),
-    )))]
-    fn story_knob(&self, _name: &str) -> Option<(&'static Group, &'static Knob)> {
-        None
     }
 
     fn dev_storage_json(&self, key: &str) -> Option<Value> {
@@ -376,12 +398,58 @@ impl AppearanceHost for App {
     fn dispatch_background_live(&mut self, session: String, quiet: bool) -> bool {
         App::write(self, Write::Background { session, quiet })
     }
+
+    fn dispatching_restore_focus(&self) -> Option<String> {
+        let sw = self.kernel.slots.try_untracked(&crate::switcher::SWITCHER)?;
+        match &sw.phase {
+            crate::switcher::SwitcherPhase::Dispatching {
+                restore_composer: false,
+                restore_focus,
+            } => restore_focus.clone(),
+            _ => None,
+        }
+    }
+
+    fn handoff_background_focus(&mut self, session: &str, origin: BackgroundFocusOrigin, tx: &mut Tx) {
+        if self.active_session_id() != Some(session)
+            || !self.on_active_peer()
+            || self.settings_open()
+        {
+            return;
+        }
+        let (prior, ring) = match origin {
+            BackgroundFocusOrigin::Hint { prior } => (prior, tx.by_keys() || tx.focus_visible()),
+            BackgroundFocusOrigin::Timeline { prior, ring } => (prior, ring),
+        };
+        if let Some(key) = prior {
+            if self.fixture_run.stage.is_some() { return; }
+            let is_prompt = key == "prompt" && self.has_composer() && !crate::location_missing::replaces_composer(self);
+            if Tracked::untracked(&self.composer).focused != is_prompt { self.composer.focused = is_prompt; }
+            tx.return_focus(key, ring);
+            return;
+        }
+        let assistive = <App as session_view::TimelineHost>::assistive(self);
+        let can_compose = !crate::location_missing::replaces_composer(self);
+        if self.focus_session_entry(can_compose, ring, tx)
+            == crate::question::SessionEntryFocus::Skipped
+        {
+            if Tracked::untracked(&self.composer).focused {
+                self.composer.focused = false;
+            }
+            if assistive {
+                tx.focus("timeline", ring);
+            } else {
+                tx.focus(format!("scroll-{session}"), ring);
+            }
+        }
+    }
 }
 
 impl App {
     /// Applies saved appearance settings that live outside `Settings`: the theme, the language,
     /// Reduce motion and the terminal font knob.
     pub fn apply_appearance(&mut self) {
+        let _ = crate::keymap::update_ignored_overrides(self);
         super::apply_appearance_host(self);
     }
 
@@ -482,6 +550,10 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     super::poll_host(s, tx)
 }
 
+pub fn background_cancel_row_handoff(s: &mut App, tx: &mut Tx) -> bool {
+    super::background::cancel_row_handoff_host(s, tx)
+}
+
 pub fn background_has_due_timer(s: &App, now_ms: i64) -> bool {
     super::background::has_due_timer_host(s, now_ms)
 }
@@ -526,18 +598,22 @@ pub fn text_rendering_poll(s: &mut App, tx: &mut Tx) {
     super::text_rendering::poll_host(s, tx);
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_time_scale(s: &App) -> f32 {
     super::knobs::time_scale_host(s)
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_pull_settings(s: &mut App) -> bool {
     super::knobs::pull_settings_host(s)
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_reseed_mirrors(s: &mut App) -> bool {
     super::knobs::reseed_mirrors_host(s)
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_sync(s: &mut App, tx: &mut Tx) -> bool {
     super::knobs::sync_host(s, tx)
 }
@@ -546,36 +622,44 @@ pub fn knobs_restore(s: &mut App) {
     super::knobs::restore_host(s);
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_mark_synced(s: &App) {
     super::knobs::mark_synced_host(s);
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_persist(s: &App) {
     super::knobs::persist_host(s);
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_apply_preset(s: &mut App, name: &str) {
     super::knobs::apply_preset_host(s, name);
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_apply_arg(s: &mut App, pair: &str) {
     super::knobs::apply_arg_host(s, pair);
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_toggle(s: &mut App, tx: &mut Tx) -> bool {
     super::knobs::toggle_host(s, tx)
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_open_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     super::knobs::open_key_host(s, ev, tx)
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     super::knobs::key_host(s, ev, tx)
 }
 
+#[cfg(feature = "knobs")]
 pub fn knobs_layer(s: &App, dark: bool) -> El {
-    if !cfg!(feature = "knobs") {
+    if !s.diag.knobs.open {
         return rune::el().key("knobs-layer");
     }
     let style = if dark {
@@ -583,12 +667,56 @@ pub fn knobs_layer(s: &App, dark: bool) -> El {
     } else {
         rune_knobs::Style::light()
     };
-    let groups = if s.diag.knobs.open {
-        super::knobs::visible_groups(s)
-    } else {
-        &[]
-    };
+    let groups = super::knobs::visible_groups(s);
     rune_knobs::layer(&s.diag.knobs, groups, style, |s: &mut App| {
         &mut s.diag.knobs
     })
 }
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_time_scale(_s: &App) -> f32 { 1.0 }
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_pull_settings(_s: &mut App) -> bool { false }
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_reseed_mirrors(_s: &mut App) -> bool { false }
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_sync(_s: &mut App, _tx: &mut Tx) -> bool { false }
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_mark_synced(_s: &App) {}
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_persist(_s: &App) {}
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_apply_preset(_s: &mut App, _name: &str) {}
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_apply_arg(_s: &mut App, _pair: &str) {}
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_toggle(_s: &mut App, _tx: &mut Tx) -> bool { false }
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_open_key(_s: &mut App, _ev: &KeyEvent, _tx: &mut Tx) -> bool { false }
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_key(_s: &mut App, _ev: &KeyEvent, _tx: &mut Tx) -> bool { false }
+
+#[cfg(not(feature = "knobs"))]
+#[inline]
+pub fn knobs_layer(_s: &App, _dark: bool) -> El { rune::el().key("knobs-layer") }

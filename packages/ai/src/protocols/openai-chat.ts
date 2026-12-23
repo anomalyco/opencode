@@ -336,17 +336,19 @@ const OpenAIChatStreamEventTarget = Schema.declare<OpenAIChatEvent | typeof DONE
 
 const OpenAIChatStreamEvent: Schema.Codec<OpenAIChatEvent | typeof DONE, string> = Schema.String.pipe(
   Schema.decodeTo(OpenAIChatStreamEventTarget, {
-    decode: SchemaGetter.transformEffect((frame: string): Effect.Effect<OpenAIChatEvent | typeof DONE, SchemaIssue.Issue> => {
-      if (frame === DONE) return Effect.succeed(DONE)
-      let parsed: unknown
-      try {
-        parsed = JSON.parse(frame)
-      } catch (cause) {
-        return Effect.fail(new SchemaIssue.InvalidValue({ message: String(cause) }, frame))
-      }
-      if (isFastDeltaEvent(parsed)) return Effect.succeed(parsed)
-      return decodeOpenAIChatEventEffect(parsed).pipe(Effect.mapError((error) => error.issue))
-    }),
+    decode: SchemaGetter.transformEffect(
+      (frame: string): Effect.Effect<OpenAIChatEvent | typeof DONE, SchemaIssue.Issue> => {
+        if (frame === DONE) return Effect.succeed(DONE)
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(frame)
+        } catch (cause) {
+          return Effect.fail(new SchemaIssue.InvalidValue({ message: String(cause) }, frame))
+        }
+        if (isFastDeltaEvent(parsed)) return Effect.succeed(parsed)
+        return decodeOpenAIChatEventEffect(parsed).pipe(Effect.mapError((error) => error.issue))
+      },
+    ),
     encode: SchemaGetter.transform((event) => (event === DONE ? DONE : JSON.stringify(event))),
   }),
 )
@@ -379,6 +381,8 @@ export interface ParserState {
   readonly reasoningEmitted: boolean
   readonly latestToolIndex?: number
   readonly nextToolIndex: number
+  /** Where a wire `index` reused by a call with a new `id` now points, so its later chunks follow that call. */
+  readonly toolIndexAliases: ReadonlyMap<number, number>
   readonly requireFinishReason: boolean
 }
 
@@ -646,6 +650,9 @@ const lowerToolMessages = Effect.fnUntraced(function* (message: ToolMessage, opt
   return { messages, attachments }
 })
 
+const userParts = (content: string | ReadonlyArray<OpenAIChatUserContent>): ReadonlyArray<OpenAIChatUserContent> =>
+  typeof content === "string" ? [{ type: "text", text: content }] : content
+
 // Chat cache breakpoints belong on text content parts, not on the message itself.
 const toolMessage = (toolCallID: string, text: string, cacheControl: OpenAIChatCacheControl | undefined) => ({
   role: "tool" as const,
@@ -715,6 +722,19 @@ const lowerMessages = Effect.fnUntraced(function* (
     if (requireAssistantAfterTool && messages.at(-1)?.role === "tool")
       messages.push({ role: "assistant", content: "Done." })
   }
+  // Templates that need an assistant turn after a tool (Mistral's) also reject two user messages in a row, which a
+  // turn that failed before answering leaves behind, so those merge.
+  const pushUser = (next: OpenAIChatMessage) => {
+    const previous = messages.at(-1)
+    if (!requireAssistantAfterTool || previous?.role !== "user" || next.role !== "user") return void messages.push(next)
+    messages[messages.length - 1] = {
+      role: "user",
+      content:
+        typeof previous.content === "string" && typeof next.content === "string"
+          ? `${previous.content}\n${next.content}`
+          : [...userParts(previous.content), ...userParts(next.content)],
+    }
+  }
   const pendingAttachments: OpenAIChatUserContent[] = []
   const pendingToolCalls = new Set<string>()
   const pendingSystemUpdates: OpenAIChatMessage[] = []
@@ -760,6 +780,8 @@ const lowerMessages = Effect.fnUntraced(function* (
       }
       const part = yield* ProviderShared.wrappedSystemUpdate("OpenAI Chat", message)
       const cacheControl = options.cacheControl?.(part.cache)
+      // Sent as a user message, the update needs the same bridge after a tool result as a prompt.
+      bridgeTools()
       if (pendingAttachments.length > 0) {
         messages.push({
           role: "user",
@@ -815,7 +837,7 @@ const lowerMessages = Effect.fnUntraced(function* (
         if (part.type === "tool-call") pendingToolCalls.add(part.id)
       }
     }
-    messages.push(...(yield* lowerMessage(message, reasoningField, requireReasoning, lowering)))
+    for (const lowered of yield* lowerMessage(message, reasoningField, requireReasoning, lowering)) pushUser(lowered)
   }
   flushSystemUpdates()
   flushAttachments()
@@ -1243,6 +1265,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     let customCalls = state.customCalls
     let latestToolIndex = state.latestToolIndex
     let nextToolIndex = state.nextToolIndex
+    let toolIndexAliases = state.toolIndexAliases
 
     let lifecycle = state.lifecycle
 
@@ -1308,12 +1331,20 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
 
     // Compatible providers may omit indexes. Prefer durable identity, then use
     // batch position for parallel deltas or the latest call for sparse chunks.
+    // Some (Ollama) send every parallel call at the same `index`, each with a new `id`: that `index` then names the
+    // newest call.
     for (const [position, tool] of toolDeltas.entries()) {
       const matched = toolIndexByID(tools, pendingTools, tool.id || undefined)
+      const wire = tool.index == null ? undefined : (toolIndexAliases.get(tool.index) ?? tool.index)
+      const occupant = wire === undefined ? undefined : (tools[wire] ?? pendingTools[wire])
+      const reused = Boolean(tool.id && occupant?.id && occupant.id !== tool.id)
       const fallback = toolDeltas.length > 1 ? position : (latestToolIndex ?? position)
       const fallbackTool = tools[fallback] ?? pendingTools[fallback]
       const index =
-        tool.index ?? matched ?? (tool.id && fallbackTool?.id && fallbackTool.id !== tool.id ? nextToolIndex : fallback)
+        (reused ? (matched ?? nextToolIndex) : wire) ??
+        matched ??
+        (tool.id && fallbackTool?.id && fallbackTool.id !== tool.id ? nextToolIndex : fallback)
+      if (reused && tool.index != null) toolIndexAliases = new Map([...toolIndexAliases, [tool.index, index]])
       const current = tools[index]
       const pending = pendingTools[index]
       const id = current?.id ?? pending?.id ?? (tool.id || undefined)
@@ -1365,17 +1396,17 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
       events.push(...result.events)
     }
 
-    const incompleteTools = finish?.reason === "content-filter" || finish?.reason === "length"
-    if (finish !== undefined && !incompleteTools && state.finish === undefined && Object.keys(pendingTools).length)
+    const finalizeTools = ProviderShared.canFinalizeTools(finish?.reason)
+    if (finalizeTools && state.finish === undefined && Object.keys(pendingTools).length)
       return yield* ProviderShared.eventError(
         ADAPTER,
         "OpenAI Chat tool call delta is missing id or name",
         ProviderShared.encodeJson(event),
       )
 
-    // Filtering or truncation terminates the response without confirming pending tool calls.
+    // Only normal stop / tool-calls finishes confirm pending tool calls.
     const finished =
-      finish !== undefined && !incompleteTools && state.finish === undefined && Object.keys(tools).length > 0
+      finalizeTools && state.finish === undefined && Object.keys(tools).length > 0
         ? yield* finishTools(state, tools, customCalls)
         : undefined
 
@@ -1398,6 +1429,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
         reasoningEmitted,
         latestToolIndex,
         nextToolIndex,
+        toolIndexAliases,
         requireFinishReason: state.requireFinishReason,
       },
       events,
@@ -1487,6 +1519,7 @@ export const protocol = Protocol.make({
       reasoningDetailsObserved: false,
       reasoningEmitted: false,
       nextToolIndex: 0,
+      toolIndexAliases: new Map(),
       requireFinishReason: request.model.compatibility?.requireFinishReason ?? true,
     }),
     step: (state: ParserState, event) => (event === DONE ? Effect.succeed([state, []] as const) : step(state, event)),

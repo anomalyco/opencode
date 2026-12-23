@@ -7,7 +7,7 @@ mod hover_cache;
 mod metrics;
 mod paint;
 mod pointer;
-mod quote;
+pub(crate) mod quote;
 mod rows;
 mod shell;
 
@@ -15,17 +15,15 @@ use std::sync::Arc;
 
 use opencode_ui::palette::Pal;
 use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
-use rune::{Cursor, Cx, El, PointerButton, el, row};
-use terminal::TerminalSnapshot;
+use rune::{Cursor, Cx, El, PointerButton, RetainedRegion, el, row};
+use terminal::{ScrollbarSnapshot, TerminalSnapshot};
 
 pub use self::metrics::{
     cell_metrics, cell_metrics_at, cell_tracking, set_custom_font, terminal_font_style,
 };
 use self::paint::{hovered_link_state, render_cursor, render_hovered_links};
 pub(crate) use self::pointer::poll_edge_scroll;
-use self::pointer::{
-    ViewportInput, attach_text_drag, attach_viewport_handlers, render_quote_bar, render_scrollbar,
-};
+use self::pointer::{ViewportInput, attach_text_drag, attach_viewport_handlers, render_scrollbar};
 pub use self::quote::{QuotePlace, QuoteSource};
 use self::rows::build_rows;
 pub use self::rows::{clear_idle_rows, trim_hidden_rows};
@@ -168,9 +166,15 @@ fn populate_screen_layer(
     tab: &TerminalTab,
     (snap_gen, snap): (u64, &Arc<TerminalSnapshot>),
     cfg: &ScreenIslandCfg,
-    wrap_grid: impl FnOnce(El) -> El,
+    wrap_grid: &mut dyn FnMut(El) -> El,
 ) -> El {
-    let slot_rows = (((cfg.avail_h / cfg.cell_h).ceil() as usize) + 1).max(snap.screen_rows.len());
+    let vis_rows = cfg.vis_rows.max(1);
+    let row_offset = crate::retained::visible_row_offset(snap, vis_rows);
+    let row_offset_usize = usize::from(row_offset);
+    tab.retained.vis_rows.set(vis_rows);
+    tab.retained.row_offset.set(row_offset);
+    let remaining_rows = snap.screen_rows.len().saturating_sub(row_offset_usize);
+    let slot_rows = (((cfg.avail_h / cfg.cell_h).ceil() as usize) + 1).max(remaining_rows);
     let grid_h = (slot_rows as f32) * cfg.cell_h;
     let cols = if snap.screen_rows.is_empty() {
         cfg.fit_cols
@@ -188,6 +192,7 @@ fn populate_screen_layer(
         cfg.cell_h,
         cfg.scale,
         slot_rows,
+        row_offset_usize,
         cfg.shown,
         cfg.narrow,
     );
@@ -195,8 +200,11 @@ fn populate_screen_layer(
     let grid_el = rune::grid(cols, cfg.cell_w, cfg.cell_h, rows)
         .w(cfg.clip_w)
         .h(grid_h);
-    let grid_el = if snap.cursor.visible && snap.cursor.in_viewport {
-        grid_el.grid_caret(snap.cursor.col, snap.cursor.row)
+    let cursor_vis_row = (snap.cursor.visible && snap.cursor.in_viewport)
+        .then(|| snap.cursor.row.checked_sub(row_offset))
+        .flatten();
+    let grid_el = if let Some(vis_row) = cursor_vis_row {
+        grid_el.grid_caret(snap.cursor.col, vis_row)
     } else {
         grid_el
     };
@@ -217,10 +225,11 @@ fn populate_screen_layer(
                 .iter()
                 .flat_map(|f| f.hits.iter())
                 .enumerate()
-                .map(|(i, hit)| {
+                .filter_map(|(i, hit)| {
+                    let vis_row = hit.row.checked_sub(row_offset)?;
                     let (x, y) = (
                         f32::from(hit.start) * cfg.cell_w,
-                        f32::from(hit.row) * cfg.cell_h,
+                        f32::from(vis_row) * cfg.cell_h,
                     );
                     let w = f32::from(hit.end.saturating_sub(hit.start) + 1) * cfg.cell_w;
                     let fill = if hit.selected {
@@ -228,17 +237,19 @@ fn populate_screen_layer(
                     } else {
                         p.accent.alpha(0.28)
                     };
-                    with_u64_key("terminal-find-hit-", i as u64, |k| el().key(k))
-                        .absolute(x, y)
-                        .size(w, cfg.cell_h)
-                        .fill(fill)
-                        .inert()
+                    Some(
+                        with_u64_key("terminal-find-hit-", i as u64, |k| el().key(k))
+                            .absolute(x, y)
+                            .size(w, cfg.cell_h)
+                            .fill(fill)
+                            .inert(),
+                    )
                 }),
         )
         .child(grid_el);
 
     // Phase-locked cursor overlay (kept mounted with transparent fill during off-half).
-    if snap.cursor.visible && snap.cursor.in_viewport {
+    if cursor_vis_row.is_some() {
         let lit = if cfg.focused && !host.is_window_blurred() && snap.cursor.blinking {
             host.terminal_untracked().cursor_lit(host.clock())
         } else {
@@ -249,13 +260,14 @@ fn populate_screen_layer(
             snap,
             cfg.cell_w,
             cfg.cell_h,
+            row_offset,
             cfg.focused,
             lit,
         ));
     }
 
     container = container.children(render_hovered_links(
-        p, snap, hovered.as_slice(), cfg.cell_w, cfg.cell_h,
+        p, snap, hovered.as_slice(), cfg.cell_w, cfg.cell_h, row_offset,
     ));
 
     // The quote last taken: where its comment editor measures from, while its rows still hold;
@@ -263,7 +275,7 @@ fn populate_screen_layer(
     let mark = tab
         .quote_source
         .get()
-        .and_then(|source| quote::origin(snap, source, cfg.cell_h));
+        .and_then(|source| quote::origin(snap, source, cfg.cell_h, row_offset));
     if mark.is_none() {
         tab.quote_source.set(None);
     }
@@ -274,6 +286,7 @@ struct ViewportPrep {
     input: ViewportInput,
     text_input: ViewportInput,
     screen_cfg: ScreenIslandCfg,
+    row_offset: u16,
     ime_pos: Option<(u16, u16)>,
     quote_pos: Option<(f32, f32)>,
     canvas_base: El,
@@ -298,8 +311,12 @@ fn prepare_viewport(
     );
     let avail_h = layout.body_h.max(layout.cell_h);
     let clip_w = f32::from(layout.fit_cols) * layout.cell_w;
-    let ime_pos =
-        (focused && !snap.cursor.password_input).then(|| crate::retained::cursor_ime_cell(snap));
+    let vis_rows = layout.vis_rows.max(1);
+    let row_offset = crate::retained::visible_row_offset(snap, vis_rows);
+    tab.retained.vis_rows.set(vis_rows);
+    tab.retained.row_offset.set(row_offset);
+    let ime_pos = (focused && !snap.cursor.password_input)
+        .then(|| crate::retained::cursor_ime_cell(snap, vis_rows));
     tab.retained
         .note_outer_rendered(tab, snap_gen, snap, ime_pos, a11y_active);
     let input = ViewportInput {
@@ -307,6 +324,7 @@ fn prepare_viewport(
         tab_id: tab.id.clone(),
         cell_w: layout.cell_w,
         cell_h: layout.cell_h,
+        avail_h,
         cw_px: layout.cw_px,
         ch_px: layout.ch_px,
         cols_cap: snap.cols.max(1),
@@ -315,7 +333,7 @@ fn prepare_viewport(
         motion: snap.mouse_motion,
         sgr_pixels: snap.mouse_sgr_pixels,
         narrow,
-        origin: (PAD_X, PAD_Y),
+        origin: (PAD_X, layout.pad_y),
     };
     let text_input = ViewportInput {
         origin: (0.0, 0.0),
@@ -330,6 +348,7 @@ fn prepare_viewport(
         cell_h: layout.cell_h,
         scale: layout.scale,
         fit_cols: layout.fit_cols,
+        vis_rows,
         clip_w,
         avail_h,
         focused,
@@ -346,15 +365,16 @@ fn prepare_viewport(
                 .flatten()
         })
         .flatten()
-        .map(|(left, last)| {
-            let below = f32::from(last + 1) * layout.cell_h + 6.0;
+        .and_then(|(left, last)| {
+            let vis_last = last.checked_sub(row_offset)?;
+            let below = f32::from(vis_last.saturating_add(1)) * layout.cell_h + 6.0;
             let y = if below + 28.0 > avail_h {
-                (f32::from(last) * layout.cell_h - 34.0).max(0.0)
+                (f32::from(vis_last) * layout.cell_h - 34.0).max(0.0)
             } else {
                 below
             };
             let x = (f32::from(left) * layout.cell_w).min((clip_w - 90.0).max(0.0));
-            (x, y)
+            Some((x, y))
         });
     let canvas_base = with_prefixed_key("terminal-canvas-", &tab.id, |k| el().key(k))
         .w(clip_w)
@@ -367,18 +387,83 @@ fn prepare_viewport(
         .min_h(0.0)
         .pl(PAD_X)
         .pr(PAD_X - SCROLLBAR_W)
-        .pt(PAD_Y)
-        .pb(PAD_Y)
+        .pt(layout.pad_y)
+        .pb(layout.pad_y)
         .cursor(Cursor::Text)
         .pointer_buttons([PointerButton::Middle, PointerButton::Secondary]);
     ViewportPrep {
         input,
         text_input,
         screen_cfg,
+        row_offset,
         ime_pos,
         quote_pos,
         canvas_base,
         outer_base,
+    }
+}
+
+struct ViewportArgs<'a> {
+    ws_key: &'a str,
+    tab: &'a TerminalTab,
+    snap_gen: u64,
+    snap: &'a Arc<TerminalSnapshot>,
+    layout: &'a PaneLayout,
+    flags: (bool, bool, bool, bool),
+}
+
+trait ViewportOps {
+    fn wire_text_target(&self, target: El, tab: &TerminalTab, input: ViewportInput) -> El;
+    fn attach_screen_island(&self, el: El, region: &RetainedRegion, cfg: ScreenIslandCfg) -> El;
+    fn render_quote_bar(&self, p: &Pal, ws_key: &str, tab_id: &str, cell: (f32, f32)) -> Option<El>;
+    fn attach_viewport_handlers(&self, outer: El, input: ViewportInput) -> El;
+    fn render_scrollbar(&self, p: &Pal, ws_key: &str, tab_id: &str, sb: &ScrollbarSnapshot, body_h: f32) -> El;
+    fn attach_scrollbar_island(&self, el: El, region: &RetainedRegion, cfg: ScrollbarIslandCfg) -> El;
+    fn attach_marks_island(&self, el: El, region: &RetainedRegion, cfg: MarksIslandCfg) -> El;
+}
+
+const _: Option<&dyn ViewportOps> = None;
+
+impl<H: TerminalSurfaceHost + 'static> ViewportOps for H {
+    fn wire_text_target(&self, target: El, tab: &TerminalTab, input: ViewportInput) -> El {
+        attach_text_drag::<H>(screen_a11y_attrs::<H>(target, tab), input)
+    }
+
+    fn attach_screen_island(&self, el: El, region: &RetainedRegion, cfg: ScreenIslandCfg) -> El {
+        el.retained(region, move |host: &H, cx: &mut Cx<H>| {
+            build_screen_island(host, cx, &cfg)
+        })
+    }
+
+    fn render_quote_bar(&self, p: &Pal, ws_key: &str, tab_id: &str, cell: (f32, f32)) -> Option<El> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::split_bridge::quote_bar(p, ws_key, tab_id, cell)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Some(quote::render_bar_impl::<H>(p, ws_key, tab_id, cell))
+        }
+    }
+
+    fn attach_viewport_handlers(&self, outer: El, input: ViewportInput) -> El {
+        attach_viewport_handlers::<H>(outer, input)
+    }
+
+    fn render_scrollbar(&self, p: &Pal, ws_key: &str, tab_id: &str, sb: &ScrollbarSnapshot, body_h: f32) -> El {
+        render_scrollbar::<H>(p, ws_key, tab_id, sb, body_h)
+    }
+
+    fn attach_scrollbar_island(&self, el: El, region: &RetainedRegion, cfg: ScrollbarIslandCfg) -> El {
+        el.retained(region, move |host: &H, cx: &mut Cx<H>| {
+            build_scrollbar_island(host, cx, &cfg)
+        })
+    }
+
+    fn attach_marks_island(&self, el: El, region: &RetainedRegion, cfg: MarksIslandCfg) -> El {
+        el.retained(region, move |host: &H, cx: &mut Cx<H>| {
+            build_marks_island(host, cx, &cfg)
+        })
     }
 }
 
@@ -391,13 +476,27 @@ fn render_viewport<H: TerminalSurfaceHost + 'static>(
     layout: &PaneLayout,
     flags: (bool, bool, bool, bool),
 ) -> El {
+    render_viewport_inner(s, p, ViewportArgs { ws_key, tab, snap_gen, snap, layout, flags }, s)
+}
+
+#[inline(never)]
+fn render_viewport_inner(
+    s: &dyn TerminalSurfaceHost,
+    p: &Pal,
+    args: ViewportArgs<'_>,
+    ops: &dyn ViewportOps,
+) -> El {
+    let ViewportArgs { ws_key, tab, snap_gen, snap, layout, flags } = args;
     let a11y_active = flags.3;
     let prep = prepare_viewport(s, ws_key, tab, (snap_gen, snap), layout, flags);
     let (clip_w, avail_h) = (prep.screen_cfg.clip_w, prep.screen_cfg.avail_h);
-    let text_input = prep.text_input;
-    let text_drag = |target: El| attach_text_drag::<H>(target, text_input);
 
     let canvas_layer = if a11y_active {
+        let mut text_input = Some(prep.text_input);
+        let mut wrap_grid = |grid_el| match text_input.take() {
+            Some(input) => ops.wire_text_target(grid_el, tab, input),
+            None => grid_el,
+        };
         // Screen reader active: mount focusable `SCREEN_KEY` directly on `rune::grid` outside
         // `RetainedRegion` so AccessKit exposes terminal text runs and caret on the focused node.
         populate_screen_layer(
@@ -407,29 +506,25 @@ fn render_viewport<H: TerminalSurfaceHost + 'static>(
             tab,
             (snap_gen, snap),
             &prep.screen_cfg,
-            |grid_el| text_drag(screen_a11y_attrs::<H>(grid_el, tab)),
+            &mut wrap_grid,
         )
     } else {
         let island_cfg = prep.screen_cfg.clone();
-        let screen_island = el()
-            .key("terminal-screen-region")
-            .w(clip_w)
-            .h(avail_h)
-            .retained(&tab.retained.screen, move |host: &H, cx: &mut Cx<H>| {
-                build_screen_island(host, cx, &island_cfg)
-            });
+        let screen_island = ops.attach_screen_island(
+            el().key("terminal-screen-region").w(clip_w).h(avail_h),
+            &tab.retained.screen,
+            island_cfg,
+        );
         // `SCREEN_KEY` sits as the focusable parent of `terminal-screen-region` (never inside it),
         // preserving Tab stop, keyboard/speech routing, and pointer drag while letting Rune splice
         // `terminal-screen-region` via `CommitKind::Retained` without hitting `FocusOrIme`.
         let rows_host =
-            text_drag(screen_a11y_attrs::<H>(el().w(clip_w).h(avail_h), tab)).child(screen_island);
+            ops.wire_text_target(el().w(clip_w).h(avail_h), tab, prep.text_input).child(screen_island);
         prep.canvas_base.child(rows_host)
     };
-    let quote = prep.quote_pos.map(|pos| {
-        (
-            pos,
-            render_quote_bar::<H>(p, ws_key, &tab.id, (layout.cell_w, layout.cell_h)),
-        )
+    let quote = prep.quote_pos.and_then(|pos| {
+        ops.render_quote_bar(p, ws_key, &tab.id, (layout.cell_w, layout.cell_h))
+            .map(|bar| (pos, bar))
     });
     let canvas_layer = finish_canvas_layer(
         s,
@@ -441,10 +536,10 @@ fn render_viewport<H: TerminalSurfaceHost + 'static>(
         canvas_layer,
     );
 
-    let outer = attach_viewport_handlers::<H>(prep.outer_base, prep.input);
+    let outer = ops.attach_viewport_handlers(prep.outer_base, prep.input);
     let scrollbar = if a11y_active {
         if snap.scrollbar.total > snap.scrollbar.len && snap.scrollbar.total > 0 {
-            render_scrollbar::<H>(p, ws_key, &tab.id, &snap.scrollbar, layout.body_h)
+            ops.render_scrollbar(p, ws_key, &tab.id, &snap.scrollbar, layout.body_h)
         } else {
             scrollbar_empty_el(layout.body_h)
         }
@@ -454,15 +549,14 @@ fn render_viewport<H: TerminalSurfaceHost + 'static>(
             tab_id: tab.id.clone(),
             body_h: layout.body_h,
         };
-        el().key("terminal-scrollbar-region")
-            .w(SCROLLBAR_W)
-            .h(layout.body_h)
-            .retained(&tab.retained.scrollbar, move |host: &H, cx: &mut Cx<H>| {
-                build_scrollbar_island(host, cx, &sb_cfg)
-            })
+        ops.attach_scrollbar_island(
+            el().key("terminal-scrollbar-region").w(SCROLLBAR_W).h(layout.body_h),
+            &tab.retained.scrollbar,
+            sb_cfg,
+        )
     };
     let marks = if a11y_active {
-        marks_a11y_el(p, snap, layout.cell_h, avail_h)
+        marks_a11y_el(p, snap, layout.cell_h, avail_h, layout.pad_y, prep.row_offset)
     } else {
         let marks_cfg = MarksIslandCfg {
             ws_key: ws_key.to_owned(),
@@ -470,14 +564,15 @@ fn render_viewport<H: TerminalSurfaceHost + 'static>(
             cell_h: layout.cell_h,
             avail_h,
         };
-        el().key("terminal-marks-region")
-            .absolute(0.0, PAD_Y)
-            .w(PAD_X)
-            .h(avail_h)
-            .clip_soft(0.0)
-            .retained(&tab.retained.marks, move |host: &H, cx: &mut Cx<H>| {
-                build_marks_island(host, cx, &marks_cfg)
-            })
+        ops.attach_marks_island(
+            el().key("terminal-marks-region")
+                .absolute(0.0, layout.pad_y)
+                .w(PAD_X)
+                .h(avail_h)
+                .clip_soft(0.0),
+            &tab.retained.marks,
+            marks_cfg,
+        )
     };
     finish_viewport(outer, marks, canvas_layer, scrollbar)
 }
@@ -502,7 +597,7 @@ fn build_screen_island_dyn(host: &dyn TerminalSurfaceHost, p: &Pal, cfg: &Screen
     } else {
         tab.session.peek()
     };
-    populate_screen_layer(base, host, p, tab, (snap_gen, &snap), cfg, |grid_el| {
+    populate_screen_layer(base, host, p, tab, (snap_gen, &snap), cfg, &mut |grid_el| {
         grid_el.key("terminal-grid")
     })
 }

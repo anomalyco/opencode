@@ -6,13 +6,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::panic::Location;
 use std::sync::{Arc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::Duration;
 
-use opencode_kit::client::Server;
-use rune::Tx;
+use opencode_kit::{async_task::BoxFuture, client::Server};
+use rune::{Tx, Waker};
 use rune::time::Instant;
 
 use crate::{App, Source};
@@ -31,7 +32,7 @@ const INTERACTIVE_INPUT_WINDOW: Duration = Duration::from_millis(150);
 const PENDING_SHRINK_THRESHOLD: usize = 64;
 const PENDING_SHRINK_TO: usize = 16;
 
-fn shrink_pending_if_empty(q: &mut VecDeque<Apply>) {
+fn shrink_pending_if_empty(q: &mut VecDeque<QueuedJob>) {
     if q.is_empty() && q.capacity() > PENDING_SHRINK_THRESHOLD {
         q.shrink_to(PENDING_SHRINK_TO);
     }
@@ -41,7 +42,7 @@ fn shrink_pending_if_empty(q: &mut VecDeque<Apply>) {
 /// clears `has_mail` only on `TryRecvError::Empty` with a `SeqCst` re-probe so a concurrent
 /// send + `store(true, SeqCst)` can never be missed.
 #[inline]
-fn try_recv_flagged(rx: &Receiver<Apply>, has_mail: &AtomicBool) -> Option<Apply> {
+fn try_recv_flagged(rx: &Receiver<QueuedJob>, has_mail: &AtomicBool) -> Option<QueuedJob> {
     if !has_mail.load(Ordering::Acquire) {
         return None;
     }
@@ -66,6 +67,58 @@ fn try_recv_flagged(rx: &Receiver<Apply>, has_mail: &AtomicBool) -> Option<Apply
 
 /// What a finished job does to the app.
 pub type Apply = Box<dyn FnOnce(&mut App, &mut Tx) + Send>;
+
+/// Queued job pairing a UI-thread callback with the `#[track_caller]` site that enqueued it.
+struct QueuedJob {
+    apply: Apply,
+    caller: &'static Location<'static>,
+}
+
+/// Shared slice clock across window and server drains so slow-job timing reuses the existing
+/// `Instant` read without extra syscalls on idle or unsaturated frames.
+struct DrainBudget {
+    bounded: bool,
+    budget: Duration,
+    started: Instant,
+    elapsed: Duration,
+}
+
+impl DrainBudget {
+    #[inline]
+    fn new(bounded: bool, budget: Duration) -> Self {
+        Self { bounded, budget, started: Instant::now(), elapsed: Duration::ZERO }
+    }
+
+    #[inline]
+    fn finish_job(
+        &mut self,
+        queue: &'static str,
+        caller: &'static Location<'static>,
+        ran: usize,
+        max_jobs: usize,
+    ) -> bool {
+        if !self.bounded {
+            return false;
+        }
+        let after = self.started.elapsed();
+        let job_elapsed = after.saturating_sub(self.elapsed);
+        self.elapsed = after;
+        if job_elapsed > JOB_SLICE_BUDGET {
+            log_slow_job(queue, caller, job_elapsed, self.budget);
+        }
+        ran >= max_jobs || after >= self.budget
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn log_slow_job(queue: &str, caller: &'static Location<'static>, elapsed: Duration, budget: Duration) {
+    crate::plugin_host::tasks::log(format!(
+        "jobs.poll: slow {queue} job at {caller} took {:.2} ms (budget {:.2} ms)",
+        elapsed.as_secs_f64() * 1000.0,
+        budget.as_secs_f64() * 1000.0,
+    ));
+}
 
 /// Explicit fairness turn state machine preventing starvation between window and server job queues
 /// when the per-frame slice budget expires mid-drain.
@@ -99,15 +152,15 @@ impl QueueTurn {
 pub(crate) struct ServerJobs {
     /// Picker reads belong to this server checkout; a new connection supersedes old replies.
     pub(crate) picker_reads: crate::connect::PickerReads,
-    tx: Sender<Apply>,
-    rx: Receiver<Apply>,
+    tx: Sender<QueuedJob>,
+    rx: Receiver<QueuedJob>,
     /// Set to `true` on every `tx.send` before waking; cleared only on `Empty` with re-probe.
     has_mail: Arc<AtomicBool>,
     /// Owned solely by this half's queue; dropped immediately when `refit` removes or replaces
     /// the half, even while an in-flight worker is still blocked off-thread.
     alive: Arc<()>,
     /// FIFO overflow for server jobs snapshotted before execution so slice budgets preserve order.
-    server_pending: RefCell<VecDeque<Apply>>,
+    server_pending: RefCell<VecDeque<QueuedJob>>,
     /// Last verified `SyncActiveStamp` mirrored beside `picker_reads` so unchanged frames skip
     /// `is_side_effects_armed` and `&mut dyn ConnectHost` dispatch in O(1).
     last_picker_stamp: Cell<Option<crate::connect::SyncActiveStamp>>,
@@ -158,12 +211,12 @@ pub struct Jobs {
     pub(crate) server: ServerJobs,
     /// Window-scoped deferred work (`later`, `deliverer`: plugin stores, server probes, dialogs),
     /// kept on the window rather than swapped or dropped with a server `Half`.
-    window_tx: Sender<Apply>,
-    window_rx: Receiver<Apply>,
+    window_tx: Sender<QueuedJob>,
+    window_rx: Receiver<QueuedJob>,
     /// Set to `true` on every `window_tx.send` before waking; cleared only on `Empty` with re-probe.
     window_has_mail: Arc<AtomicBool>,
     /// FIFO overflow for window jobs snapshotted before execution so `later()` still lands next poll.
-    window_pending: RefCell<VecDeque<Apply>>,
+    window_pending: RefCell<VecDeque<QueuedJob>>,
     /// Explicit fairness turn machine: alternates queue priority whenever a frame slice yields
     /// with pending work so neither queue starves.
     turn: Cell<QueueTurn>,
@@ -188,12 +241,57 @@ impl Default for Jobs {
 }
 
 impl Jobs {
+    /// Lock-free O(1) probe for pending window or active-server job mail.
+    #[inline]
+    pub(crate) fn has_mail_fast(&self) -> bool {
+        self.server.has_mail.load(Ordering::Acquire) || self.window_has_mail.load(Ordering::Acquire)
+    }
+
+    /// True when both job queues and carryover buffers are empty, no picker catalog debounce is
+    /// armed, and `last_picker_epoch` already matches `(tracked_epoch, checkout_ver, picker_rev)`.
+    pub(crate) fn is_idle_for_fast_exit(&self, tracked_epoch: (u64, u64), checkout_ver: u64) -> bool {
+        !self.has_mail_fast()
+            && self.server.server_pending.borrow().is_empty()
+            && self.window_pending.borrow().is_empty()
+            && self.server.picker_reads.next_debounce_due().is_none()
+            && self.server.last_picker_epoch.get()
+                == Some((tracked_epoch, checkout_ver, self.server.picker_reads.rev()))
+    }
+
     /// Trades only the server-scoped half (`picker_reads` and `job` replies), keeping `window_*` on
     /// the window across server checkouts and `401` `refit` drops. Zero `Tracked` bumps.
     pub(crate) fn swap_server(&mut self, other: &mut ServerJobs) {
         std::mem::swap(&mut self.server, other);
     }
 }
+
+/// Cloned server-job reply endpoint moved onto a worker or browser task (`Send + 'static`).
+struct JobSink { out: Sender<QueuedJob>, has_mail: Arc<AtomicBool>, wake: Option<Waker> }
+
+impl JobSink {
+    #[inline(never)]
+    fn deliver(self, apply: Apply, caller: &'static Location<'static>) {
+        if self.out.send(QueuedJob { apply, caller }).is_ok() {
+            self.has_mail.store(true, Ordering::SeqCst);
+        }
+        if let Some(w) = self.wake {
+            w();
+        }
+    }
+}
+
+#[inline(never)]
+fn run_server_job_boxed(sink: JobSink, caller: &'static Location<'static>, delay: Option<Duration>, fut: BoxFuture<'static, Apply>) {
+    let wrapped: BoxFuture<'static, ()> = Box::pin(async move { sink.deliver(fut.await, caller); });
+    if let Some(delay) = delay { opencode_kit::async_task::spawn_boxed_after("opencode-job", delay, wrapped).ok(); return; }
+    opencode_kit::async_task::spawn_boxed("opencode-job", wrapped).ok();
+}
+
+/// Prepared live-server handle and reply sink shared across outlined server-job entrypoints.
+struct PreparedServerJob { server: Server, sink: JobSink }
+
+/// Dispatch outcome keeping `Tracked` derefs, cloning, and headless gating out of generic jobs.
+enum ServerJobTarget<'a> { Skip, Inline(&'a Server), Spawn(PreparedServerJob) }
 
 impl App {
     /// Weak token alive while the checked-out server half's [`ServerJobs`] queue exists
@@ -202,124 +300,121 @@ impl App {
         Arc::downgrade(&self.jobs.server.alive)
     }
 
-    /// Runs synchronous `work` against the live server after `delay`, as a pure-CPU timer.
-    pub(crate) fn job_after(&self, delay: Duration, work: impl FnOnce(&Server) -> Apply + Send + 'static) {
-        let Source::Live { server, .. } = &*self.source else { return };
+    fn make_server_job(&self, server: &Server) -> PreparedServerJob {
+        let sink = JobSink {
+            out: self.jobs.server.tx.clone(),
+            has_mail: Arc::clone(&self.jobs.server.has_mail),
+            wake: (*self.waker).clone(),
+        };
+        PreparedServerJob { server: server.clone(), sink }
+    }
+
+    #[inline(never)]
+    fn plan_server_job(&self, delay: Duration) -> ServerJobTarget<'_> {
+        let Source::Live { server, .. } = &*self.source else { return ServerJobTarget::Skip };
         // The harness's realtime probes stand in for a window, so they ask off the main thread as
         // one does: an answer asked inline holds the frame clock while the server moves on.
         if crate::headless() && !crate::harness_writes() {
-            if delay.is_zero() && self.jobs.server.tx.send(work(server)).is_ok() {
-                self.jobs.server.has_mail.store(true, Ordering::SeqCst);
-            }
-            return;
+            return if delay.is_zero() { ServerJobTarget::Inline(server) } else { ServerJobTarget::Skip };
         }
-        let (server, out, has_mail, wake) = (
-            server.clone(),
-            self.jobs.server.tx.clone(),
-            Arc::clone(&self.jobs.server.has_mail),
-            (*self.waker).clone(),
-        );
-        rune::task::spawn_after("opencode-job", delay, move || {
-            if out.send(work(&server)).is_ok() {
-                has_mail.store(true, Ordering::SeqCst);
+        ServerJobTarget::Spawn(self.make_server_job(server))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[inline(never)]
+    fn prepare_server_job(&self) -> Option<PreparedServerJob> {
+        let Source::Live { server, .. } = &*self.source else { return None };
+        Some(self.make_server_job(server))
+    }
+
+    #[inline(never)]
+    fn deliver_headless_job(&self, apply: Apply, caller: &'static Location<'static>) {
+        if self.jobs.server.tx.send(QueuedJob { apply, caller }).is_ok() {
+            self.jobs.server.has_mail.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Runs synchronous `work` against the live server after `delay`, as a pure-CPU timer.
+    #[track_caller]
+    pub(crate) fn job_after(&self, delay: Duration, work: impl FnOnce(&Server) -> Apply + Send + 'static) {
+        let caller = Location::caller();
+        match self.plan_server_job(delay) {
+            ServerJobTarget::Skip => {}
+            ServerJobTarget::Inline(server) => self.deliver_headless_job(work(server), caller),
+            ServerJobTarget::Spawn(PreparedServerJob { server, sink }) => {
+                let run = move || { let apply = work(&server); sink.deliver(apply, caller); };
+                rune::task::spawn_after("opencode-job", delay, run).ok();
             }
-            if let Some(w) = wake {
-                w();
-            }
-        })
-        .ok();
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline(never)]
+    fn dispatch_server_job_boxed(&self, sink: Option<JobSink>, caller: &'static Location<'static>, fut: BoxFuture<'static, Apply>) {
+        if let Some(sink) = sink { run_server_job_boxed(sink, caller, None, fut); return; }
+        self.deliver_headless_job(opencode_kit::async_task::block_on_fast(fut), caller);
     }
 
     /// Runs async `work` against the live server without blocking the browser thread; nothing in a fixture run.
     #[cfg(not(target_arch = "wasm32"))]
+    #[track_caller]
     pub(crate) fn job_async<F, Fut>(&self, work: F)
     where
         F: FnOnce(Server) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Apply> + Send + 'static,
     {
-        self.job_after_async(Duration::ZERO, work);
+        let (sink, server) = match self.plan_server_job(Duration::ZERO) {
+            ServerJobTarget::Skip => return,
+            ServerJobTarget::Inline(server) => (None, server.clone()),
+            ServerJobTarget::Spawn(job) => (Some(job.sink), job.server),
+        };
+        self.dispatch_server_job_boxed(sink, Location::caller(), Box::pin(work(server)));
     }
 
     /// Runs async `work` against the live server without blocking the browser thread; nothing in a fixture run.
     #[cfg(target_arch = "wasm32")]
+    #[track_caller]
     pub(crate) fn job_async<F, Fut>(&self, work: F)
     where
         F: FnOnce(Server) -> Fut + 'static,
         Fut: std::future::Future<Output = Apply> + 'static,
     {
-        self.job_after_async(Duration::ZERO, work);
+        let Some(job) = self.prepare_server_job() else { return };
+        run_server_job_boxed(job.sink, Location::caller(), None, Box::pin(work(job.server)));
     }
 
     /// [`App::job_async`] after `delay`, as a sign-in's next status poll.
     #[cfg(not(target_arch = "wasm32"))]
+    #[track_caller]
     pub(crate) fn job_after_async<F, Fut>(&self, delay: Duration, work: F)
     where
         F: FnOnce(Server) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Apply> + Send + 'static,
     {
-        let Source::Live { server, .. } = &*self.source else { return };
-        if crate::headless() && !crate::harness_writes() {
-            if delay.is_zero()
-                && self.jobs.server.tx.send(opencode_kit::async_task::block_on_fast(work(server.clone()))).is_ok()
-            {
-                self.jobs.server.has_mail.store(true, Ordering::SeqCst);
-            }
-            return;
-        }
-        let (server, out, has_mail, wake) = (
-            server.clone(),
-            self.jobs.server.tx.clone(),
-            Arc::clone(&self.jobs.server.has_mail),
-            (*self.waker).clone(),
-        );
-        let fut = async move {
-            if out.send(work(server).await).is_ok() {
-                has_mail.store(true, Ordering::SeqCst);
-            }
-            if let Some(w) = wake {
-                w();
-            }
-        };
-        if delay.is_zero() {
-            opencode_kit::async_task::spawn_async("opencode-job", fut).ok();
-        } else {
-            opencode_kit::async_task::spawn_async_after("opencode-job", delay, fut).ok();
-        }
+        if delay.is_zero() { self.job_async(work); return; }
+        let ServerJobTarget::Spawn(job) = self.plan_server_job(delay) else { return };
+        run_server_job_boxed(job.sink, Location::caller(), Some(delay), Box::pin(work(job.server)));
     }
 
     /// [`App::job_async`] after `delay`, as a sign-in's next status poll.
     #[cfg(target_arch = "wasm32")]
+    #[track_caller]
     pub(crate) fn job_after_async<F, Fut>(&self, delay: Duration, work: F)
     where
         F: FnOnce(Server) -> Fut + 'static,
         Fut: std::future::Future<Output = Apply> + 'static,
     {
-        let Source::Live { server, .. } = &*self.source else { return };
-        let (server, out, has_mail, wake) = (
-            server.clone(),
-            self.jobs.server.tx.clone(),
-            Arc::clone(&self.jobs.server.has_mail),
-            (*self.waker).clone(),
-        );
-        let fut = async move {
-            if out.send(work(server).await).is_ok() {
-                has_mail.store(true, Ordering::SeqCst);
-            }
-            if let Some(w) = wake {
-                w();
-            }
-        };
-        if delay.is_zero() {
-            opencode_kit::async_task::spawn_async("opencode-job", fut).ok();
-        } else {
-            opencode_kit::async_task::spawn_async_after("opencode-job", delay, fut).ok();
-        }
+        if delay.is_zero() { self.job_async(work); return; }
+        let Some(job) = self.prepare_server_job() else { return };
+        run_server_job_boxed(job.sink, Location::caller(), Some(delay), Box::pin(work(job.server)));
     }
 
     /// Applies `apply` on the next poll rather than now, so an answer known at once still lands
     /// after the transition that asked for it.
+    #[track_caller]
     pub(crate) fn later(&self, apply: Apply) {
-        if self.jobs.window_tx.send(apply).is_ok() {
+        let caller = Location::caller();
+        if self.jobs.window_tx.send(QueuedJob { apply, caller }).is_ok() {
             self.jobs.window_has_mail.store(true, Ordering::SeqCst);
         }
         if let Some(w) = &*self.waker {
@@ -328,14 +423,16 @@ impl App {
     }
 
     /// Hands what a worker thread finished back to the app's thread: the next poll applies it.
+    #[track_caller]
     pub(crate) fn deliverer(&self) -> impl Fn(Apply) + Send + 'static {
+        let caller = Location::caller();
         let (out, has_mail, wake) = (
             self.jobs.window_tx.clone(),
             Arc::clone(&self.jobs.window_has_mail),
             (*self.waker).clone(),
         );
         move |apply| {
-            if out.send(apply).is_ok() {
+            if out.send(QueuedJob { apply, caller }).is_ok() {
                 has_mail.store(true, Ordering::SeqCst);
             }
             if let Some(w) = &wake {
@@ -440,16 +537,9 @@ impl App {
         }
     }
 
-    fn drain_server_jobs(
-        &mut self,
-        tx: &mut Tx,
-        bounded: bool,
-        max_jobs: usize,
-        budget: Duration,
-        started: Instant,
-    ) -> (usize, bool) {
+    fn drain_server_jobs(&mut self, tx: &mut Tx, max_jobs: usize, slice: &mut DrainBudget) -> (usize, bool) {
         // Snapshot channel before executing so newly enqueued work preserves strict next-poll FIFO.
-        if !self.snapshot_server_pending(bounded.then_some(max_jobs)) {
+        if !self.snapshot_server_pending(slice.bounded.then_some(max_jobs)) {
             return (0, false);
         }
         let mut ran = 0usize;
@@ -459,16 +549,16 @@ impl App {
                 let mut q = self.jobs.server.server_pending.borrow_mut();
                 (q.pop_front(), !q.is_empty())
             };
-            let Some(apply) = next else { break };
+            let Some(job) = next else { break };
             let before_server = (!switched_with_more && had_more).then(crate::servers::runtime::current);
-            apply(self, tx);
+            (job.apply)(self, tx);
             ran += 1;
             if let Some(before) = before_server
                 && crate::servers::runtime::current() != before
             {
                 switched_with_more = true;
             }
-            if bounded && (ran >= max_jobs || started.elapsed() >= budget) {
+            if slice.finish_job("server", job.caller, ran, max_jobs) {
                 break;
             }
         }
@@ -484,31 +574,24 @@ impl App {
         (ran, more)
     }
 
-    fn drain_window_jobs(
-        &mut self,
-        tx: &mut Tx,
-        bounded: bool,
-        max_jobs: usize,
-        budget: Duration,
-        started: Instant,
-    ) -> (usize, bool, bool) {
+    fn drain_window_jobs(&mut self, tx: &mut Tx, max_jobs: usize, slice: &mut DrainBudget) -> (usize, bool, bool) {
         // Snapshot before executing so callbacks invoking `self.later(...)` always land next poll.
-        if !self.snapshot_window_pending(bounded.then_some(max_jobs)) {
+        if !self.snapshot_window_pending(slice.bounded.then_some(max_jobs)) {
             return (0, false, false);
         }
         let mut ran = 0usize;
         let mut changed = false;
         loop {
             let next = self.jobs.window_pending.borrow_mut().pop_front();
-            let Some(apply) = next else { break };
+            let Some(job) = next else { break };
             // Scope `tx.live_only` per callback so a silent background job (e.g. deferred plugin
             // recording) neither forces a poll commit nor leaks `stays_local` to sibling systems.
             let outer_live = std::mem::take(&mut tx.live_only);
-            apply(self, tx);
+            (job.apply)(self, tx);
             let job_live = std::mem::replace(&mut tx.live_only, outer_live);
             changed |= !job_live;
             ran += 1;
-            if bounded && (ran >= max_jobs || started.elapsed() >= budget) {
+            if slice.finish_job("window", job.caller, ran, max_jobs) {
                 break;
             }
         }
@@ -559,7 +642,8 @@ impl App {
         let ran = if self.has_pending_server_jobs() {
             let bounded = !crate::headless() || crate::harness_writes();
             let (max_jobs, budget) = self.job_slice_limits(tx);
-            self.drain_server_jobs(tx, bounded, max_jobs, budget, Instant::now()).0
+            let mut slice = DrainBudget::new(bounded, budget);
+            self.drain_server_jobs(tx, max_jobs, &mut slice).0
         } else {
             0
         };
@@ -576,13 +660,13 @@ impl App {
         let has_window = self.has_pending_window_jobs();
         let has_server = self.has_pending_server_jobs();
         let mut any = if has_window || has_server {
-            let started = Instant::now();
             let (max_jobs, budget) = self.job_slice_limits(tx);
+            let mut slice = DrainBudget::new(bounded, budget);
             let turn = if bounded { self.step_turn(QueueTurnEvent::BeginPoll) } else { QueueTurn::WindowFirst };
             match turn {
                 QueueTurn::ServerFirst => {
                     let (srv_ran, srv_more) = if has_server {
-                        self.drain_server_jobs(tx, bounded, max_jobs, budget, started)
+                        self.drain_server_jobs(tx, max_jobs, &mut slice)
                     } else {
                         (0, false)
                     };
@@ -591,14 +675,14 @@ impl App {
                         srv_ran > 0
                     } else {
                         let rem = max_jobs.saturating_sub(srv_ran);
-                        if bounded && srv_ran > 0 && (rem == 0 || started.elapsed() >= budget) {
+                        if bounded && srv_ran > 0 && (rem == 0 || slice.elapsed >= budget) {
                             if self.has_pending_window_jobs() {
                                 self.step_turn(QueueTurnEvent::DeferWindow);
                                 tx.wake_after(Duration::ZERO);
                             }
                             true
                         } else if has_window || srv_ran > 0 {
-                            let (_, win_changed, win_more) = self.drain_window_jobs(tx, bounded, rem.max(1), budget, started);
+                            let (_, win_changed, win_more) = self.drain_window_jobs(tx, rem.max(1), &mut slice);
                             if win_more {
                                 self.step_turn(QueueTurnEvent::DeferServer);
                             }
@@ -610,7 +694,7 @@ impl App {
                 }
                 QueueTurn::WindowFirst => {
                     let (win_ran, win_changed, win_more) = if has_window {
-                        self.drain_window_jobs(tx, bounded, max_jobs, budget, started)
+                        self.drain_window_jobs(tx, max_jobs, &mut slice)
                     } else {
                         (0, false, false)
                     };
@@ -619,14 +703,14 @@ impl App {
                         win_changed
                     } else {
                         let rem = max_jobs.saturating_sub(win_ran);
-                        if bounded && win_ran > 0 && (rem == 0 || started.elapsed() >= budget) {
+                        if bounded && win_ran > 0 && (rem == 0 || slice.elapsed >= budget) {
                             if self.has_pending_server_jobs() {
                                 self.step_turn(QueueTurnEvent::DeferServer);
                                 tx.wake_after(Duration::ZERO);
                             }
                             win_changed
                         } else if has_server || win_ran > 0 {
-                            let (srv_ran, _) = self.drain_server_jobs(tx, bounded, rem.max(1), budget, started);
+                            let (srv_ran, _) = self.drain_server_jobs(tx, rem.max(1), &mut slice);
                             win_changed || srv_ran > 0
                         } else {
                             false
@@ -680,13 +764,13 @@ impl App {
         // directory's agents land in the same tick.
         if !bounded && self.jobs.server.has_mail.load(Ordering::Acquire) {
             let mut inline = Vec::new();
-            while let Some(apply) = try_recv_flagged(&self.jobs.server.rx, &self.jobs.server.has_mail) {
-                inline.push(apply);
+            while let Some(job) = try_recv_flagged(&self.jobs.server.rx, &self.jobs.server.has_mail) {
+                inline.push(job);
             }
             if !inline.is_empty() {
                 any = true;
-                for apply in inline {
-                    apply(self, tx);
+                for job in inline {
+                    (job.apply)(self, tx);
                 }
             }
         }

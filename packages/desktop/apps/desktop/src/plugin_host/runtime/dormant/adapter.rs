@@ -3,7 +3,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use std::time::Duration;
 use opencode_feature_plugin_dormancy::dormant::core;
 use opencode_feature_plugin_dormancy::dormant::host::{
     ActiveRoute, AppHalfFlags, BoolAction, ContribsTarget, DeferredPlugin, DormancyAction as A,
-    HostClock, HostQuery as Q, HostText, HostU64, PairQuery, PluginDormancyHost, PluginLife,
+    HostClock, HostQuery as Q, HostText, HostU64, NextDefer, PairQuery, PluginDormancyHost, PluginLife,
     PluginSlot, QuiescentCleanKey, ReadMode, ReadSideEffect, ServerEvent, ServerSourceEntry,
     SettingsPage, TimerQuery, TimingQuery, TranscriptProbe, VmScan, WarmthRefs, ZeroVmStamp,
 };
@@ -42,6 +42,11 @@ use crate::plugin_host::{
     server_sources, servers, services, signal_epoch,
 };
 use crate::settings::pages::Page;
+
+#[derive(Default)]
+struct NextDeferSlot(Cell<NextDefer>);
+
+static NEXT_DEFER: opencode_kernel::Slot<NextDeferSlot> = opencode_kernel::Slot::new();
 
 /// The window is closing: its dormant plugins' app halves are no longer listed for it.
 pub(super) fn close(host: &PluginHost) {
@@ -78,7 +83,10 @@ pub(super) fn shows_launchers(app: &App, session: &str) -> bool {
 impl App {
     /// Earliest clock deadline (`f64`, or `f64::INFINITY` if none) for this window's quiescent plugin certificate.
     #[inline]
-    pub(crate) fn plugin_quiescent_clean_due(&self) -> Option<f64> { plugin_quiescent_clean_due(self) }
+    pub(crate) fn plugin_quiescent_clean_due(&self) -> Option<f64> {
+        let due = plugin_quiescent_clean_due(self)?;
+        Some(sidecar::next_retry_due_clock(self).map_or(due, |retry| due.min(retry)))
+    }
 
     #[inline]
     pub(crate) fn plugin_has_running_app_half(&self) -> bool { app_half::has_running() }
@@ -93,6 +101,7 @@ impl App {
             && p.pending_requests.borrow().is_empty()
             && p.watcher.as_ref().is_none_or(|w| !w.has_ready())
             && !engine::needs_poll(self)
+            && !sidecar::has_pending_work(self)
     }
 }
 
@@ -158,6 +167,11 @@ fn mcp_tools_busy(plugins: &PluginHost, half: &plugin::Half) -> bool {
     calls.values().any(|(call, _)| c.mcp_tools.iter().any(|t| t.spec.name == call.name))
 }
 
+pub(in crate::plugin_host::runtime) fn mcp_tools_busy_at(app: &App, i: usize) -> bool {
+    let p = plugins_untracked(app);
+    mcp_tools_busy(p, &p.list[i].half)
+}
+
 fn has_native_browser_tabs(app: &App, id: &str) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     { id == crate::surfaces::browser::PLUGIN && !Tracked::untracked(&app.workspace_panes.browser).host.tabs().is_empty() }
@@ -165,7 +179,7 @@ fn has_native_browser_tabs(app: &App, id: &str) -> bool {
     { let _ = (app, id); false }
 }
 
-fn window_contract_busy(app: &App, i: usize, id: &str) -> bool {
+pub(in crate::plugin_host::runtime) fn window_contract_busy(app: &App, i: usize, id: &str) -> bool {
     let plugins = plugins_untracked(app);
     plugins.list[i].half.adopted_vm.get().is_some_and(|vm| {
         let scope = services::store::window_scope(app);
@@ -185,7 +199,7 @@ fn window_contract_busy(app: &App, i: usize, id: &str) -> bool {
     })
 }
 
-fn has_visible_titlebar_item(app: &App, i: usize, id: &str) -> bool {
+pub(in crate::plugin_host::runtime) fn has_visible_titlebar_item(app: &App, i: usize, id: &str) -> bool {
     let plugins = plugins_untracked(app);
     let p = &plugins.list[i];
     let c = p.half.contribs.borrow();
@@ -194,6 +208,48 @@ fn has_visible_titlebar_item(app: &App, i: usize, id: &str) -> bool {
     let vm = p.half.adopted_vm.get();
     let answers = plugins.titlebar_answers.borrow();
     c.titlebar_items.iter().any(|item| answers.iter().find(|(k, e)| *k == item.key && e.vm == vm).is_some_and(|(_, e)| e.value.is_some()))
+}
+
+pub(in crate::plugin_host::runtime) fn app_half_entries(app: &App, id: &str) -> Vec<AppHalfFlags> {
+    let plugins = plugins_untracked(app);
+    app_half::each(|a| {
+        (&*a.half.id == id).then(|| {
+            let c = a.half.contribs.borrow();
+            let has_source = !c.server_sources.is_empty();
+            #[cfg(target_os = "macos")]
+            let has_menubar = !c.menubar_items.is_empty();
+            #[cfg(not(target_os = "macos"))]
+            let has_menubar = false;
+            drop(c);
+            AppHalfFlags { mcp_busy: mcp_tools_busy(plugins, &a.half), has_menubar, has_source }
+        })
+    })
+}
+
+pub(in crate::plugin_host::runtime) fn evict_app_half_compiled(keep: &dyn Fn(&str) -> bool) -> usize {
+    app_half::evict_compiled(keep)
+}
+
+pub(in crate::plugin_host::runtime) fn build_started_record(app: &App, index: usize) -> Option<(String, Record)> {
+    let p = &app.plugins.list[index];
+    let hash = sources::files_hash(&p.manifest.id, &p.origin, p.tier)?;
+    let id = p.manifest.id.clone();
+    let app_half = app_half::each(|a| (*a.half.id == *id).then(|| record_kinds(&a.half.contribs.borrow(), &["menubar_items", "mcp_tools"]))).into_iter().next().unwrap_or_default();
+    let mut signals: Vec<String> = p.script().and_then(LiveVm::vm_id).and_then(|v| {
+        p.half.signals.borrow().get(&v).map(|m| m.keys().filter(|n| !n.starts_with("ctx.") && !n.starts_with("editor.")).cloned().collect())
+    }).unwrap_or_default();
+    signals.sort();
+    signals.dedup();
+    Some((id, Record {
+        hash, locale: opencode_i18n::locale().id().to_owned(),
+        window: record_kinds(&p.half.contribs.borrow(), &[]), app: app_half,
+        events: p.half.events.borrow().iter().map(|(_, prefix, _, _)| prefix.clone()).collect(), signals,
+    }))
+}
+
+pub(in crate::plugin_host::runtime) fn write_records(json: String, forget_old_file: bool) {
+    crate::storage::set(super::RECORDS.0, super::RECORDS.1, json);
+    if forget_old_file { super::forget_old_file(); }
 }
 
 fn embeds_tv(app: &App) -> (u64, u64) {
@@ -346,6 +402,11 @@ fn eval_query(app: &App, query: Q<'_>) -> bool {
         Q::DebugBarShown => first_screen::debug_bar_shown(),
         Q::MemoryLogActive => services::diag::memory_log_active(),
         Q::Headless => crate::headless(),
+        Q::CanThrottle => crate::tick::can_throttle(app),
+        Q::FrameBusy => crate::tick::can_throttle(app)
+            && (crate::tick::is_persist_frame_busy()
+                || crate::tick::is_resize_dragging(app)
+                || crate::tick::is_scroll_or_drag_active()),
         Q::FlagPluginsEager => crate::flag("--plugins-eager"),
         Q::StorageReady => crate::storage::is_ready(),
         Q::SettingsOpen => App::settings_open(app),
@@ -356,23 +417,34 @@ fn eval_query(app: &App, query: Q<'_>) -> bool {
         Q::HasShownDormantPane => event_wakes::has_shown_dormant_pane(app),
         Q::GoalNeedsWake(s) => event_wakes::goal_needs_wake(app, s),
         Q::ComposerPillNeedsWake { id, session, include_goal } => event_wakes::composer_pill_needs_wake(app, id, session, include_goal),
-        Q::HasVisibleComposerPill { index, id, session, record } => event_wakes::has_visible_composer_pill(app, index, id, session, record),
+        Q::HasVisibleComposerPill { index, id, session, record } => {
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            { engine::ready(app).is_some_and(|eng| (eng.dormant_has_visible_composer_pill)(app, index, id, session, record)) }
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            { event_wakes::has_visible_composer_pill(app, index, id, session, record) }
+        }
         Q::IsDeferred(id) => plugins_untracked(app).is_deferred(id),
         Q::IsDisabled(id) => plugins_untracked(app).is_disabled(id),
-        Q::IsBackground(id) => boot::background(id),
+        Q::IsBackground(id) => !plugins_untracked(app).is_disabled(id) && boot::background(id),
         Q::EventsPendingUntracked => !plugins_untracked(app).events.borrow().is_empty(),
         Q::SwitcherOpen => app.kernel.slots.try_untracked(&crate::switcher::SWITCHER).is_some_and(|s| s.is_open()),
         Q::SuggestOpen => app.kernel.slots.try_untracked(&crate::suggestions::SUGGEST).is_some_and(|s| s.state.is_open()),
         Q::AnyPickerOpen => app.composer_ext.pickers.open().is_some(),
         Q::ModelPickerOpen => app.composer_ext.pickers.open() == Some(crate::pickers::Kind::Model),
         Q::ShowsLaunchers(s) => shows_launchers(app, s),
+        Q::LauncherNeeds { id, bundled, record } => command_flags::launcher_needs_wake(id, bundled, record),
         Q::RecordNeedsWake { id, bundled, kind, record, fns } => command_flags::record_needs_wake(id, bundled, kind, record, fns),
         Q::RecordSlotShown { id, record } => first_screen::record_slot_shown(app, id, record),
         Q::RecordSlotShownForSession { id, session, record } => first_screen::record_slot_shown_for_session(app, id, session, record),
         Q::NeedsFileViewer { record, file_instances } => first_screen::needs_file_viewer(record, file_instances),
         Q::PrecompileNeeds(id) => precompile::needs(app, id),
         Q::PrecompileInFlight(id) => precompile::is_in_flight(app, id),
-        Q::HasVisibleTitlebarItem { index, id } => has_visible_titlebar_item(app, index, id),
+        Q::HasVisibleTitlebarItem { index, id } => {
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            { engine::ready(app).is_some_and(|eng| (eng.dormant_has_visible_titlebar_item)(app, index, id)) }
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            { has_visible_titlebar_item(app, index, id) }
+        }
         Q::TranscriptHasCodeBlock { session, langs } => Tracked::untracked(&app.transcripts).get(session).is_some_and(|t| {
             first_screen::messages_have_code_block(&t.messages, langs, first_screen::CODE_BLOCK_SCAN_BUDGET_BYTES)
         }),
@@ -390,8 +462,18 @@ fn eval_query(app: &App, query: Q<'_>) -> bool {
         Q::OverlayOwnedBy(id) => matches!(&plugins_untracked(app).overlay, Overlay::Popover { plugin, .. } | Overlay::PillMenu { plugin, .. } if &**plugin == id),
         Q::AuxWindowOpenFor(id) => app.kernel.slots.try_untracked(&AUX_MANAGER).is_some_and(|m| m.entries.iter().any(|((p, _), e)| &**p == id && e.phase.is_open())),
         Q::InspectorOpenFor(id) => app.kernel.slots.try_untracked(&PLUGIN_INSPECTOR).is_some_and(|s| matches!(&s.state, InspectorState::Open(sess) if sess.plugin_id == id)),
-        Q::McpToolsBusy(i) => { let p = plugins_untracked(app); mcp_tools_busy(p, &p.list[i].half) }
-        Q::WindowContractBusy { index, id } => window_contract_busy(app, index, id),
+        Q::McpToolsBusy(i) => {
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            { engine::ready(app).is_some_and(|eng| (eng.dormant_mcp_tools_busy)(app, i)) }
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            { mcp_tools_busy_at(app, i) }
+        }
+        Q::WindowContractBusy { index, id } => {
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            { engine::ready(app).is_some_and(|eng| (eng.dormant_window_contract_busy)(app, index, id)) }
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            { window_contract_busy(app, index, id) }
+        }
         Q::HasEmbeds(id) => embeds::has_any(app, id),
         Q::PromptDialogOpen => prompt_dialog::is_open(app),
         Q::HasPendingRequest(id) => plugins_untracked(app).pending_requests.borrow().iter().any(|(p, _)| &**p == id),
@@ -431,6 +513,8 @@ impl PluginDormancyHost for App {
     fn catch_up_mut(&mut self) -> &mut BTreeMap<String, Vec<ServerEvent>> { &mut self.plugins.dormant.catch_up }
     fn watchdog_retries_mut(&mut self) -> &mut BTreeMap<String, u8> { &mut self.plugins.dormant.watchdog_retries }
     fn idle_wake_untracked(&self) -> &DormantWake { &plugins_untracked(self).dormant.idle_wake }
+    fn next_defer_cell(&self) -> Option<&Cell<NextDefer>> { self.kernel.slots.try_untracked(&NEXT_DEFER).map(|s| &s.0) }
+    fn next_defer_cell_or_init(&mut self) -> &Cell<NextDefer> { &self.kernel.slots.get_or_default_untracked(&NEXT_DEFER).0 }
     fn poll_slot_untracked(&self) -> Option<&PluginPollSlot> { self.kernel.slots.try_untracked(&super::PLUGIN_POLL_STATE) }
 
     fn warmth_untracked(&self) -> WarmthRefs<'_> {
@@ -530,22 +614,18 @@ impl PluginDormancyHost for App {
     fn bundled_app_half_ids(&self) -> Vec<Rc<str>> { app_half::each(|a| (a.half.tier == Tier::Bundled).then(|| a.half.id.clone())) }
 
     fn app_half_entries(&self, id: &str) -> Vec<AppHalfFlags> {
-        let plugins = plugins_untracked(self);
-        app_half::each(|a| {
-            (&*a.half.id == id).then(|| {
-                let c = a.half.contribs.borrow();
-                let has_source = !c.server_sources.is_empty();
-                #[cfg(target_os = "macos")]
-                let has_menubar = !c.menubar_items.is_empty();
-                #[cfg(not(target_os = "macos"))]
-                let has_menubar = false;
-                drop(c);
-                AppHalfFlags { mcp_busy: mcp_tools_busy(plugins, &a.half), has_menubar, has_source }
-            })
-        })
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { engine::ready(self).map_or_else(Vec::new, |eng| (eng.dormant_app_half_entries)(self, id)) }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { app_half_entries(self, id) }
     }
 
-    fn evict_app_half_compiled(&self, keep: &dyn Fn(&str) -> bool) -> usize { app_half::evict_compiled(keep) }
+    fn evict_app_half_compiled(&self, keep: &dyn Fn(&str) -> bool) -> usize {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { engine::ready(self).map_or(0, |eng| (eng.dormant_evict_app_half_compiled)(keep)) }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { evict_app_half_compiled(keep) }
+    }
 
     fn active_settings_page(&self) -> Option<SettingsPage<'_>> {
         let page = &self.kernel.slots.try_untracked(&crate::settings::SETTINGS_PAGES)?.page;
@@ -607,20 +687,10 @@ impl PluginDormancyHost for App {
     }
 
     fn build_started_record(&self, index: usize) -> Option<(String, Record)> {
-        let p = &self.plugins.list[index];
-        let hash = sources::files_hash(&p.manifest.id, &p.origin, p.tier)?;
-        let id = p.manifest.id.clone();
-        let app_half = app_half::each(|a| (*a.half.id == *id).then(|| record_kinds(&a.half.contribs.borrow(), &["menubar_items", "mcp_tools"]))).into_iter().next().unwrap_or_default();
-        let mut signals: Vec<String> = p.script().and_then(LiveVm::vm_id).and_then(|v| {
-            p.half.signals.borrow().get(&v).map(|m| m.keys().filter(|n| !n.starts_with("ctx.") && !n.starts_with("editor.")).cloned().collect())
-        }).unwrap_or_default();
-        signals.sort();
-        signals.dedup();
-        Some((id, Record {
-            hash, locale: opencode_i18n::locale().id().to_owned(),
-            window: record_kinds(&p.half.contribs.borrow(), &[]), app: app_half,
-            events: p.half.events.borrow().iter().map(|(_, prefix, _, _)| prefix.clone()).collect(), signals,
-        }))
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { engine::ready(self).and_then(|eng| (eng.dormant_build_started_record)(self, index)) }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { build_started_record(self, index) }
     }
 
     fn install_dormant_contribs(&self, index: usize, contribs: Contribs) -> String {
@@ -630,7 +700,11 @@ impl PluginDormancyHost for App {
         *p.half.contribs.borrow_mut() = contribs;
         p.half.epoch.set(p.half.epoch.get() + 1);
         contrib::bump();
-        precompile::clear(self, &id);
+        if matches!(p.life, Life::Discovered) {
+            precompile::retain_origin(self, &id, &p.origin);
+        } else {
+            precompile::clear(self, &id);
+        }
         id
     }
 
@@ -652,11 +726,18 @@ impl PluginDormancyHost for App {
     fn run(&mut self, action: A<'_>) {
         match action {
             A::WriteRecords { json, forget_old_file } => {
-                crate::storage::set(super::RECORDS.0, super::RECORDS.1, json);
-                if forget_old_file { super::forget_old_file(); }
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                if let Some(eng) = engine::ready(self) { (eng.dormant_write_records)(json, forget_old_file); }
+                #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+                write_records(json, forget_old_file);
             }
             #[cfg(target_arch = "wasm32")]
-            A::MergeFreshRecords => boot::merge_fresh_dormant_records(self),
+            A::MergeFreshRecords => {
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                if let Some(eng) = engine::ready(self) { (eng.dormant_merge_fresh_records)(self); }
+                #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+                boot::merge_fresh_dormant_records(self);
+            }
             A::Drive { index, event } => drive(self, index, event),
             A::MarkEngineExplicit => engine::mark_explicit(self),
             A::ClearPluginContribs(i) => *self.plugins.list[i].half.contribs.borrow_mut() = Contribs::default(),

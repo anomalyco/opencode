@@ -14,9 +14,7 @@
 //!   exact status/length/range checks, single-encoded remote paths, and generation-guarded errors).
 
 mod fetch;
-
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+mod reload;
 
 use browser_pane::policy::preview::{
     artifact_address, artifact_link, encode_rel_path, is_artifact_scheme, is_preview_scheme,
@@ -24,7 +22,7 @@ use browser_pane::policy::preview::{
     preview_path_valid, relative_to_root, root_is_windows, workspace_prefix,
 };
 use browser_pane::protocol::RemoteScope;
-use browser_pane::{EngineStatus, PreviewSpec};
+use browser_pane::{EngineStatus, PreviewAlive, PreviewSpec};
 use opencode_kit::client::PreviewAbort;
 use opencode_servers::ServerKey;
 
@@ -32,6 +30,7 @@ pub use fetch::{
     bind_preview_tab, bind_preview_tab_for, has_pending_preview_work, pump_preview_fetches,
     revoke_preview_binding,
 };
+pub use reload::{PreviewReload, plan_preview_reload};
 
 use super::activity::mark_browser_tab_unseen;
 use super::host::{BrowserPaneTarget, BrowserSurfaceHost, browser_panel_key};
@@ -43,7 +42,7 @@ pub struct PreviewTabBinding {
     pub server_key: ServerKey,
     pub server: opencode_kit::client::Server,
     pub generation: u64,
-    pub alive: Arc<AtomicBool>,
+    pub alive: PreviewAlive,
     pub abort: PreviewAbort,
 }
 
