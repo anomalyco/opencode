@@ -7,7 +7,7 @@
 /// (`Makefile`). Spans with spaces must keep an explicit path separator and avoid prose/CLI
 /// patterns. A bare token with parentheses/brackets (`tools.search(...)`, `foo.bar()`, `items[0]`)
 /// or `::` is code, while route segments with a separator (`app/[id]/page.tsx`) stay paths; a bare
-/// token must be a dotfile (`.gitignore`) or `name.ext` with an extension containing a letter.
+/// token must be a known file name, a dotfile (`.gitignore`), or `name.ext` with a common extension.
 pub fn reads_as_path(text: &str) -> bool {
     const NAMES: &[&str] = &[
         "CHANGELOG",
@@ -59,9 +59,32 @@ pub fn reads_as_path(text: &str) -> bool {
             && (path.contains(['/', '\\']) || bare_file_name(path)))
 }
 
+// Sorted for binary search. Bare code expressions (console.log, process.env, tools.search)
+// must stay out: only names an editor or tool would resolve as files match here.
+const COMMON_BARE_EXTENSIONS: &[&str] = &[
+    "7z", "adoc", "astro", "avif", "awk", "bash", "bat", "bmp", "bz2", "c",
+    "cc", "cer", "cfg", "cjs", "clj", "cljs", "cmake", "cmd", "conf", "cpp",
+    "crt", "cs", "csproj", "css", "csv", "cts", "cxx", "d", "dart", "db",
+    "diff", "dockerfile", "editorconfig", "eot", "erb", "erl", "eslintrc", "ex", "exs", "fish",
+    "flac", "fs", "fsproj", "fsx", "gif", "gitignore", "glsl", "go", "gql", "gradle",
+    "graphql", "gz", "h", "hcl", "hh", "hlsl", "hpp", "hs", "htm", "html",
+    "ico", "ini", "java", "jpeg", "jpg", "js", "json", "json5", "jsonc", "jsonl",
+    "jsx", "kt", "kts", "less", "lock", "lockb", "lua", "m4a", "markdown", "md",
+    "mdx", "metal", "mjs", "mk", "mkv", "ml", "mli", "mod", "mov", "mp3",
+    "mp4", "mts", "ndjson", "nim", "nix", "npmrc", "nvmrc", "ogg", "otf", "p12",
+    "patch", "pdf", "pem", "pfx", "php", "pl", "plist", "pm", "png", "prettierrc",
+    "prisma", "proto", "ps1", "psm1", "pub", "py", "pyi", "r", "rb", "rs",
+    "rst", "sass", "scala", "scss", "sed", "sh", "sln", "sol", "sql", "sqlite",
+    "sqlite3", "sum", "svelte", "svg", "swift", "tar", "tex", "tf", "tfvars", "tgz",
+    "tiff", "toml", "ts", "tsv", "tsx", "ttf", "txt", "v", "vbproj", "vue",
+    "wasm", "wat", "wav", "webm", "webp", "wgsl", "woff", "woff2", "xml", "xz",
+    "yaml", "yml", "zig", "zip", "zsh", "zst",
+];
+
 /// Whether a bare token with no folder separator names a file: a simple dotfile (`.gitignore`)
-/// or `name.ext` with an extension containing an ASCII letter (`codemode.ts`, `font.woff2`).
-/// Tokens containing `..` (ranges such as `0..len`) are not bare file names.
+/// or `name.ext` with one of the common file extensions (`codemode.ts`, `font.woff2`). Other
+/// dotted names (`console.log`, `process.env`, `foo.bar`) stay code, and tokens containing `..`
+/// (ranges such as `0..len`) are not bare file names.
 fn bare_file_name(path: &str) -> bool {
     if path.contains("..") {
         return false;
@@ -70,7 +93,20 @@ fn bare_file_name(path: &str) -> bool {
         return rest.chars().any(|c| c.is_ascii_alphabetic());
     }
     let Some((stem, ext)) = path.rsplit_once('.') else { return false };
-    !stem.is_empty() && ext.chars().any(|c| c.is_ascii_alphabetic())
+    !stem.is_empty() && is_common_extension(ext)
+}
+
+fn is_common_extension(ext: &str) -> bool {
+    let mut lower = [0u8; 16];
+    if ext.is_empty() || ext.len() > lower.len() {
+        return false;
+    }
+    for (dst, src) in lower.iter_mut().zip(ext.bytes()) {
+        *dst = src.to_ascii_lowercase();
+    }
+    COMMON_BARE_EXTENSIONS
+        .binary_search_by(|candidate| candidate.as_bytes().cmp(&lower[..ext.len()]))
+        .is_ok()
 }
 
 /// `/` or a Windows drive root (`C:/`, `C:\`).
