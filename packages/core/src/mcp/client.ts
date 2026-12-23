@@ -89,6 +89,22 @@ export const ProbeTimeout = Context.Reference<number>("@opencode/McpClient/Probe
 const HEADER_MISMATCH = -32020
 const toError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
 
+// JSON object members and required are unordered, but arrays such as enum and anyOf retain their rendered order.
+const canonicalize = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(canonicalize)
+  if (!isRecord(value)) return value
+  return Object.fromEntries(
+    Object.entries(value)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([key, entry]) => [
+        key,
+        key === "required" && Array.isArray(entry) && entry.every((item) => typeof item === "string")
+          ? [...entry].sort()
+          : canonicalize(entry),
+      ]),
+  )
+}
+
 // HTTP statuses and network error codes live on error properties and are lost once flattened to a message.
 const describe = (error: unknown) => {
   if (!(error instanceof Error)) return String(error)
@@ -926,9 +942,10 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
                   if (!isRecord(tool.inputSchema)) return skip("inputSchema is not an object")
                   if (tool.inputSchema.type !== undefined && tool.inputSchema.type !== "object")
                     return skip('inputSchema type is not "object"')
+                  const canonical = canonicalize(tool.inputSchema) as Record<string, unknown>
                   // Match McpResilience.Saved's key order so switching to live tools preserves the prompt prefix.
-                  // Providers reject malformed top-level fields. Leave nested schemas as sent.
-                  const { type: _type, properties, required, ...rest } = tool.inputSchema
+                  // Providers reject malformed top-level fields.
+                  const { type: _type, properties, required, ...rest } = canonical
                   const schema: Types.Mutable<Tool["inputSchema"]> = { type: "object" }
                   if (isRecord(properties)) schema.properties = properties
                   if (Array.isArray(required) && required.every((key): key is string => typeof key === "string"))
