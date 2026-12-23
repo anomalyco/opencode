@@ -354,8 +354,27 @@ fn missing_azure_key(message: impl Into<String>) -> AiError {
 }
 
 /// Azure OpenAI Responses: reuses [`OpenAiResponsesProtocol`] with Azure's v1-only WebSocket gate
-/// (stripping `api-version` and omitting `openai-beta`) and endpoint-only compaction.
+/// (stripping `api-version`, omitting `openai-beta`, and sending stateless `store: false` steps in
+/// full without `previous_response_id`) and endpoint-only compaction.
 struct AzureResponsesProtocol;
+
+// Azure's Responses WebSocket `previous_response_id` with `store: false` freezes the prompt cache
+// prefix before the first reasoning item, re-writing subsequent history on every step. Sending full
+// input over the reused WebSocket keeps persistent connection reuse while preserving prompt cache
+// chaining.
+fn azure_continuation(request: &Map<String, Value>) -> Option<Map<String, Value>> {
+    if request.get("store") == Some(&Value::Bool(false)) {
+        return None;
+    }
+    let mut fields = Map::with_capacity(request.len() + 1);
+    fields.extend(
+        request
+            .iter()
+            .filter(|(k, _)| k.as_str() != "input")
+            .map(|(k, v)| (k.clone(), v.clone())),
+    );
+    Some(fields)
+}
 
 impl LanguageProtocol for AzureResponsesProtocol {
     fn id(&self) -> &'static str {
@@ -391,6 +410,7 @@ impl LanguageProtocol for AzureResponsesProtocol {
             "azure-openai-responses",
             "Azure OpenAI Responses",
             Some(WEBSOCKET_ROTATE_AFTER),
+            Some(azure_continuation),
         );
         support.enabled = Some(Box::new(azure_websocket_enabled));
         support.url = Some(Box::new(strip_api_version));
@@ -480,5 +500,110 @@ mod tests {
             ),
             "https://res.openai.azure.com/openai/v1/responses?a=1&b=2"
         );
+    }
+
+    #[test]
+    fn azure_websocket_skips_previous_response_id_when_store_is_false() {
+        use serde_json::json;
+
+        use crate::api::ApiImpl;
+        use crate::transport::websocket::{ChannelMode, ChannelObservation};
+
+        let model = Azure::resource("opencode-test")
+            .api_key("azure-key")
+            .build()
+            .unwrap()
+            .responses("deployment");
+        let ApiImpl::Language(protocol) = &model.api().implementation else {
+            panic!("expected language protocol");
+        };
+        let azure_ws = protocol.websocket_support().unwrap();
+        assert!(azure_ws.headers.is_none());
+
+        let step_body = |store: Option<bool>, second_prompt: Option<&str>| {
+            let mut input = vec![json!({
+                "type": "message",
+                "role": "user",
+                "content": [{ "type": "input_text", "text": "First" }]
+            })];
+            if let Some(prompt) = second_prompt {
+                input.push(json!({
+                    "type": "message",
+                    "role": "user",
+                    "content": [{ "type": "input_text", "text": prompt }]
+                }));
+            }
+            let mut obj = Map::new();
+            obj.insert("model".into(), json!("deployment"));
+            if let Some(store) = store {
+                obj.insert("store".into(), json!(store));
+            }
+            obj.insert("input".into(), Value::Array(input));
+            obj
+        };
+
+        let make_checkpoint = |ws: &WebSocketProtocolSupport, store: Option<bool>| {
+            let mut driver = (ws.make_driver)(step_body(store, None)).unwrap();
+            let create = driver.create(None).unwrap();
+            assert_eq!(create.mode, ChannelMode::Full);
+            driver
+                .observe(
+                    &create,
+                    r#"{"type":"response.created","response":{"id":"resp_a"}}"#,
+                )
+                .unwrap();
+            match driver
+                .observe(
+                    &create,
+                    r#"{"type":"response.completed","response":{"id":"resp_a"}}"#,
+                )
+                .unwrap()
+            {
+                ChannelObservation::Completed { checkpoint, .. } => checkpoint.unwrap(),
+                other => panic!("expected Completed, got {other:?}"),
+            }
+        };
+
+        // Azure with store: false sends full input without previous_response_id.
+        let unstored_cp = make_checkpoint(&azure_ws, Some(false));
+        let mut unstored_driver =
+            (azure_ws.make_driver)(step_body(Some(false), Some("Second"))).unwrap();
+        let unstored = unstored_driver.create(Some(&unstored_cp)).unwrap();
+        assert_eq!(unstored.mode, ChannelMode::Full);
+        let unstored_json: Value = serde_json::from_str(&unstored.message).unwrap();
+        assert!(unstored_json.get("previous_response_id").is_none());
+        assert_eq!(unstored_json["store"], json!(false));
+        assert_eq!(unstored_json["input"].as_array().unwrap().len(), 2);
+
+        // Azure with store: true continues incrementally with previous_response_id.
+        let stored_cp = make_checkpoint(&azure_ws, Some(true));
+        let mut stored_driver =
+            (azure_ws.make_driver)(step_body(Some(true), Some("Second"))).unwrap();
+        let stored = stored_driver.create(Some(&stored_cp)).unwrap();
+        assert_eq!(stored.mode, ChannelMode::Incremental);
+        let stored_json: Value = serde_json::from_str(&stored.message).unwrap();
+        assert_eq!(stored_json["previous_response_id"], json!("resp_a"));
+        assert_eq!(stored_json["store"], json!(true));
+        assert_eq!(stored_json["input"].as_array().unwrap().len(), 1);
+
+        // Azure with omitted store continues incrementally with previous_response_id.
+        let omitted_cp = make_checkpoint(&azure_ws, None);
+        let mut omitted_driver = (azure_ws.make_driver)(step_body(None, Some("Second"))).unwrap();
+        let omitted = omitted_driver.create(Some(&omitted_cp)).unwrap();
+        assert_eq!(omitted.mode, ChannelMode::Incremental);
+        let omitted_json: Value = serde_json::from_str(&omitted.message).unwrap();
+        assert_eq!(omitted_json["previous_response_id"], json!("resp_a"));
+        assert!(omitted_json.get("store").is_none());
+        assert_eq!(omitted_json["input"].as_array().unwrap().len(), 1);
+
+        // OpenAiResponsesProtocol still continues statelessly when store: false.
+        let openai_ws = OpenAiResponsesProtocol.websocket_support().unwrap();
+        let openai_cp = make_checkpoint(&openai_ws, Some(false));
+        let mut openai_driver =
+            (openai_ws.make_driver)(step_body(Some(false), Some("Second"))).unwrap();
+        let openai_next = openai_driver.create(Some(&openai_cp)).unwrap();
+        assert_eq!(openai_next.mode, ChannelMode::Incremental);
+        let openai_json: Value = serde_json::from_str(&openai_next.message).unwrap();
+        assert_eq!(openai_json["previous_response_id"], json!("resp_a"));
     }
 }

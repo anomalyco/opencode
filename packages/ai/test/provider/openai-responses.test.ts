@@ -17,7 +17,12 @@ import {
   Usage,
 } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
-import { WebSocketTransport, type ChannelCreate, type ChannelObservation } from "../../src/route/transport/index.js"
+import {
+  WebSocketTransport,
+  type ChannelCreate,
+  type ChannelObservation,
+  type WebSocketChannelDriver,
+} from "../../src/route/transport/index.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as Azure from "../../src/providers/azure.js"
 import * as OpenAI from "../../src/providers/openai.js"
@@ -1799,6 +1804,87 @@ describe("OpenAI Responses route", () => {
             Effect.provide(AI.layer.pipe(Layer.provide(noHttp))),
           ),
       )
+    }),
+  )
+
+  it.effect("sends unstored Azure WebSocket steps in full and continues stored responses", () =>
+    Effect.gen(function* () {
+      const azureModel = Azure.azure({ resourceName: "opencode-test", apiKey: "azure-key" }).model("deployment")
+      const driverFor = (request: ReturnType<typeof ai.request>) =>
+        Effect.gen(function* () {
+          const captured = yield* Ref.make<WebSocketChannelDriver | undefined>(undefined)
+          yield* ai.generate(request, { webSocket: session }).pipe(
+            Effect.provideContext(
+              through({
+                execute: (exchange) =>
+                  Ref.set(captured, exchange.driver).pipe(
+                    Effect.as({
+                      frames: Stream.make(
+                        JSON.stringify({ type: "response.created", response: { id: "resp_http" } }),
+                        JSON.stringify({ type: "response.completed", response: { id: "resp_http" } }),
+                      ),
+                      complete: Effect.void,
+                    }),
+                  ),
+              }),
+            ),
+            Effect.provide(AI.layer.pipe(Layer.provide(noHttp))),
+          )
+          const driver = yield* Ref.get(captured)
+          if (!driver) throw new Error("Expected a WebSocket channel driver")
+          return driver
+        })
+
+      const completed = (driver: WebSocketChannelDriver, id: string) =>
+        Effect.gen(function* () {
+          const create = yield* driver.create(undefined)
+          yield* driver.observe(create, ProviderShared.encodeJson({ type: "response.created", response: { id } }))
+          return checkpoint(
+            yield* driver.observe(create, ProviderShared.encodeJson({ type: "response.completed", response: { id } })),
+          )
+        })
+
+      const step = (prompts: ReadonlyArray<string>, native?: { readonly store: boolean }) =>
+        ai.request({
+          model: azureModel,
+          system: "You are terse.",
+          messages: prompts.map((prompt) => Message.user(prompt)),
+          ...(native ? { native } : {}),
+        })
+
+      // Default Azure Responses sets store: false (statelessResponses): must send full input without previous_response_id.
+      const unstoredFirst = yield* driverFor(step(["First"]))
+      const unstoredCheckpoint = yield* completed(unstoredFirst, "resp_1")
+      const unstoredSecond = yield* driverFor(step(["First", "Second"]))
+      const unstored = yield* unstoredSecond.create(unstoredCheckpoint)
+      expect(unstored.mode).toBe("full")
+      const unstoredBody = JSON.parse(unstored.message)
+      expect(unstoredBody).toMatchObject({
+        store: false,
+        input: [
+          { type: "message", role: "developer", content: "You are terse." },
+          { type: "message", role: "user", content: [{ type: "input_text", text: "First" }] },
+          { type: "message", role: "user", content: [{ type: "input_text", text: "Second" }] },
+        ],
+      })
+      expect(unstoredBody.previous_response_id).toBeUndefined()
+
+      // Explicit store: true continues incrementally with previous_response_id and only the delta input.
+      const storedFirst = yield* driverFor(step(["First"], { store: true }))
+      const storedCheckpoint = yield* completed(storedFirst, "resp_1")
+      const storedSecond = yield* driverFor(step(["First", "Second"], { store: true }))
+      const stored = yield* storedSecond.create(storedCheckpoint)
+      expect(stored.mode).toBe("incremental")
+      const storedBody = JSON.parse(stored.message)
+      expect(storedBody).toMatchObject({
+        type: "response.create",
+        model: "deployment",
+        store: true,
+        previous_response_id: "resp_1",
+      })
+      expect(storedBody.input).toEqual([
+        { type: "message", role: "user", content: [{ type: "input_text", text: "Second" }] },
+      ])
     }),
   )
 

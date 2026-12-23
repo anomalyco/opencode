@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 use crate::api::{Api, CompactionProtocol, LanguageProtocol, WebSocketProtocolSupport};
 use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::compaction::OpenAiResponsesCompaction;
-use crate::protocols::open_responses_channel::to_ws_response_create;
+use crate::protocols::open_responses_channel::{ContinuationShape, to_ws_response_create};
 pub(crate) use crate::protocols::open_responses_channel::{
     OpenResponsesContinuationDriver, provider_failure,
 };
@@ -556,6 +556,7 @@ pub(crate) fn channel_support(
     id: &'static str,
     name: &'static str,
     rotate_after: Option<Duration>,
+    continuation: Option<ContinuationShape>,
 ) -> WebSocketProtocolSupport {
     WebSocketProtocolSupport {
         rotate_after,
@@ -564,9 +565,11 @@ pub(crate) fn channel_support(
         headers: None,
         make_driver: Box::new(move |body| {
             let ws_body = to_ws_response_create(body)?;
-            Ok(Box::new(OpenResponsesContinuationDriver::new(
-                id, name, ws_body,
-            )))
+            let mut driver = OpenResponsesContinuationDriver::new(id, name, ws_body);
+            if let Some(shape) = continuation {
+                driver = driver.with_continuation(shape);
+            }
+            Ok(Box::new(driver))
         }),
         decode_ws_stream: Box::new(|request, execution| {
             decode_ws_frame_stream(request, execution, true)
@@ -608,6 +611,7 @@ impl LanguageProtocol for OpenAiResponsesProtocol {
             OPENAI_RESPONSES_ADAPTER,
             "OpenAI Responses",
             Some(WEBSOCKET_ROTATE_AFTER),
+            None,
         );
         support.headers = Some(Box::new(|headers| {
             headers

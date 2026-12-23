@@ -43,6 +43,10 @@ const responses = Api.http({
       url.searchParams.delete("api-version")
       return url.toString()
     },
+    // Azure's Responses WebSocket `previous_response_id` with `store: false` freezes the prompt cache prefix
+    // before the first reasoning item, re-writing subsequent history on every step. Sending full input over the
+    // reused WebSocket keeps persistent connection reuse while preserving prompt cache chaining.
+    continuation: (request) => (request.store === false ? undefined : request),
   }),
 })
 
