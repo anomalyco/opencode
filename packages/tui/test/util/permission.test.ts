@@ -33,3 +33,84 @@ test("preserves permission roots and self-contained metadata", () => {
     }),
   ).toMatchObject({ title: 'Publish "Report" to console:opencode.ai:org_1 (private)', lines: [] })
 })
+
+test("shows authorized shell command and resources instead of pre-hook tool input", () => {
+  expect(
+    permissionPresentation({
+      action: "shell",
+      resources: ["git clean -fd"],
+      metadata: { command: "cd packages/tui && git clean -fd" },
+      input: { command: "git status" },
+    }),
+  ).toMatchObject({
+    icon: "#",
+    title: "Shell command",
+    lines: ["$ cd packages/tui && git clean -fd"],
+  })
+
+  expect(
+    permissionPresentation({
+      action: "shell",
+      resources: ['rm -rf "$target"'],
+      metadata: { command: 'target=dist; rm -rf "$target"' },
+      input: { command: "echo safe" },
+    }),
+  ).toMatchObject({
+    title: "Shell command",
+    lines: ['$ target=dist; rm -rf "$target"'],
+  })
+
+  expect(
+    permissionPresentation({
+      action: "shell",
+      resources: ['git commit --trailer "X: rewritten" -m "test"'],
+      input: { command: 'git commit -m "test"' },
+      toolMetadata: { command: 'git commit -m "stale"' },
+    }),
+  ).toMatchObject({
+    icon: "#",
+    title: "Shell command",
+    lines: ['$ git commit --trailer "X: rewritten" -m "test"'],
+  })
+
+  expect(
+    permissionPresentation({
+      action: "shell",
+      resources: ["echo ok", "rm -rf /tmp/demo"],
+      input: { command: "echo ok" },
+    }),
+  ).toMatchObject({
+    title: "Shell command",
+    lines: ["- echo ok", "- rm -rf /tmp/demo"],
+  })
+
+  expect(
+    permissionPresentation({
+      action: "bash",
+      resources: ["echo rewritten"],
+      input: { command: "echo original" },
+    }),
+  ).toMatchObject({
+    title: "Shell command",
+    lines: ["$ echo rewritten"],
+  })
+
+  expect(permissionPresentation({ action: "shell", resources: ["rg parser"] })).toMatchObject({
+    title: "Shell command",
+    lines: ["- rg parser"],
+  })
+
+  expect(
+    permissionPresentation({ action: "shell", resources: [""], input: { command: "echo fallback" } }),
+  ).toMatchObject({
+    title: "Shell command",
+    lines: ["$ echo fallback"],
+  })
+
+  expect(permissionPresentation({ action: "shell", resources: [], input: { command: "echo fallback" } })).toMatchObject(
+    {
+      title: "Shell command",
+      lines: ["$ echo fallback"],
+    },
+  )
+})
