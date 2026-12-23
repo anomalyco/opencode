@@ -2984,6 +2984,7 @@ export type ConfigEntry =
             permissions?: PermissionRuleset
           }
         }
+        sandbox?: boolean
         snapshots?: boolean
         watcher?: { ignore?: Array<string> }
         formatter?:

@@ -4,9 +4,11 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema, Semaphore } from "effect"
 import { HttpClientError } from "effect/http"
+import { Config } from "../../config.js"
 import { Flag } from "../../flag.js"
 import { Form } from "../../form.js"
 import { Permission } from "../../permission.js"
+import { Sandbox } from "../../sandbox.js"
 import { WebSearch } from "../../websearch.js"
 import { WebSearchMcp } from "../../plugin/websearch/mcp.js"
 
@@ -43,6 +45,7 @@ export const Plugin = {
     const forms = yield* Form.Service
     const websearch = yield* WebSearch.Service
     const flags = yield* Flag.Service
+    const config = yield* Config.Service
 
     yield* ctx.tool
       .transform((editor) =>
@@ -57,6 +60,8 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
+              if (Sandbox.enabled(yield* config.entries()))
+                return yield* new ToolFailure({ message: "Web search is off while the sandbox is on" })
               yield* permission.assert({
                 action: name,
                 resources: [input.query],

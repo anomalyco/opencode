@@ -69,6 +69,10 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   agents: Schema.Record(Schema.String, ConfigAgent.Info).pipe(optional).annotate({
     description: "Named built-in agent overrides and custom agent definitions",
   }),
+  sandbox: Schema.Boolean.pipe(optional).annotate({
+    description:
+      "Run commands in an OS sandbox that can write only to the workspace, can't read credentials and has no network. Once any config layer sets true, later layers can't turn it off.",
+  }),
   snapshots: Schema.Boolean.pipe(optional).annotate({
     description: "Enable snapshots used for undo and revert behavior",
   }),

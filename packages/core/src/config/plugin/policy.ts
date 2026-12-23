@@ -6,6 +6,7 @@ import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
 import { ManagedPolicy } from "../../managed-policy.js"
+import { Sandbox } from "../../sandbox.js"
 import { State } from "../../state.js"
 import { WebSearch } from "../../websearch.js"
 import { ConfigIntegration } from "../integration.js"
@@ -84,8 +85,11 @@ export const Plugin = define({
     })
     yield* ctx.mcp.transform((servers) => {
       const statements = policies()
-      for (const [name] of servers.list()) {
+      // Remote servers reach the network, and pooled local ones spawn outside this Location's sandbox.
+      const sandboxed = Sandbox.enabled(loaded.entries)
+      for (const [name, server] of servers.list()) {
         if (ManagedPolicy.decision(statements, "mcp.use", name) === "deny") servers.remove(name)
+        else if (sandboxed && (server.type === "remote" || server.pool === true)) servers.remove(name)
       }
     })
     yield* ctx.skill.transform((skills) => {

@@ -8,7 +8,9 @@ import { Global } from "@opencode/util/global"
 import { Context, Effect, Layer } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import path from "node:path"
+import { Config } from "../config.js"
 import { Location } from "../location.js"
+import { Sandbox } from "../sandbox.js"
 import type { AbsolutePath } from "../schema.js"
 import { type Driver, EnvironmentDriver, type SpawnedFileExit } from "./driver.js"
 import { execDefaults, execSpawnToFile, makeFiles } from "./exec-defaults.js"
@@ -123,8 +125,8 @@ export const bare = (
 ) => make(localID, { spawner }, { path: path.posix, available: false })
 
 /** The computer the server runs on. Runtimes without local execution (such as workerd) construct a bare handle via `bare(...)` instead. */
-export const local = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) =>
-  make(localID, makeLocalDriver(spawner), {
+export const local = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"], files?: Files) =>
+  make(localID, makeLocalDriver(spawner, files), {
     local: true,
     caseInsensitive: process.platform === "darwin" || process.platform === "win32",
     home: Effect.sync(() => Global.Path.home),
@@ -175,7 +177,16 @@ const layer = Layer.effect(
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     const location = yield* Location.Service
     const connector = yield* WorkspaceConnector.Service
-    if (!location.workspaceID) return Service.of(host.available ? local(spawner) : bare(spawner))
+    if (!location.workspaceID) {
+      if (!host.available) return Service.of(bare(spawner))
+      const config = yield* Config.Service
+      const policy = yield* Effect.cached(Effect.sync(() => Sandbox.policy(location.directory)))
+      // Read on every operation, so turning the sandbox on applies without a restart.
+      const current = Effect.flatMap(config.entries(), (entries) =>
+        Sandbox.enabled(entries) ? policy : Effect.succeed(undefined),
+      )
+      return Service.of(local(Sandbox.spawner(spawner, current), Sandbox.files(localFiles, current)))
+    }
     // An unknown or destroyed placement surfaces on each operation, not here.
     return Service.of(workspace(location.workspaceID, yield* connector.connect(location.workspaceID)))
   }),
@@ -184,5 +195,5 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [EnvironmentHost.node, CrossSpawnSpawner.node, Location.node, WorkspaceConnector.node],
+  deps: [EnvironmentHost.node, CrossSpawnSpawner.node, Location.node, WorkspaceConnector.node, Config.node],
 })

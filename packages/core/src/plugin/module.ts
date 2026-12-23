@@ -18,6 +18,7 @@ import { readGuiFiles } from "./gui.js"
 import { PluginPromise } from "./promise.js"
 import { Config } from "../config.js"
 import { ManagedPolicy } from "../managed-policy.js"
+import { Sandbox } from "../sandbox.js"
 import { Wildcard } from "../util/wildcard.js"
 import { Watcher } from "../filesystem/watcher.js"
 
@@ -51,7 +52,10 @@ export const make = Effect.fn("PluginModule.make")(function* () {
       Effect.gen(function* () {
         // Resolve `..` in a local path so the policy check and the load see the same directory.
         const operation = path.isAbsolute(input.target) ? { ...input, target: path.resolve(input.target) } : input
-        const policies = ManagedPolicy.statements(yield* config.entries())
+        const entries = yield* config.entries()
+        // External plugins run inside the server process, outside the sandbox.
+        if (Sandbox.enabled(entries)) return { blocked: true as const }
+        const policies = ManagedPolicy.statements(entries)
         const target = path.isAbsolute(operation.target)
           ? operation.target
           : yield* Effect.promise(() => Npm.installs(operation.target))
