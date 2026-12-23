@@ -74,6 +74,16 @@ export const key = (target: { readonly absolute: string; readonly environment: {
 /** The rule "always" saves for a file action: every file on the target's machine. */
 export const always = (target: Target) => (target.machine ? EnvironmentPath.format(target.machine, "*") : "*")
 
+/** Lexical absolute-path aliases for local targets whose permission resource is relative. */
+export const aliases = (targets: readonly Target[]): Permission.Aliases =>
+  Object.fromEntries(
+    targets.flatMap((target): [string, readonly string[]][] => {
+      if (target.machine !== undefined) return []
+      const formatted = formatPath(target.absolute, target.environment.path)
+      return formatted === target.resource ? [] : [[target.resource, [formatted]]]
+    }),
+  )
+
 /** The parent directory of a resolved target, as a `Place` for resolving sibling paths in the same environment. */
 export const parent = (target: {
   readonly absolute: string
@@ -136,6 +146,7 @@ interface Placed {
 }
 
 const slash = (value: string) => value.replaceAll("\\", "/")
+const formatPath = (value: string, rules: path.PlatformPath) => (rules === path.win32 ? slash(value) : value)
 
 const layer = Layer.effect(
   Service,
@@ -257,7 +268,7 @@ const layer = Layer.effect(
         return yield* machineTarget(located, input.kind, inside)
       }
       const rules = environment.path
-      const format = (value: string) => (rules === path.win32 ? slash(value) : value)
+      const format = (value: string) => formatPath(value, rules)
       const absolute = located.place.absolute
       const worktree = rules.resolve(location.project.directory)
       // A path that is textually under a cwd on another machine is still this server's own.
@@ -308,7 +319,7 @@ const layer = Layer.effect(
       const machine = input.machine
       const format = machine
         ? (value: string) => EnvironmentPath.resource(machine, value, rules)
-        : (value: string) => (rules === path.win32 ? slash(value) : value)
+        : (value: string) => formatPath(value, rules)
       const type =
         input.kind ??
         (input.ready
@@ -438,12 +449,15 @@ const layer = Layer.effect(
 
       // Filename recovery shares the directory approval, but checks the recovered file's own read rules.
       if (!sibling) yield* authorizeExternal([target], context)
-      yield* permission.assert({
-        action: "read",
-        resources: [target.resource],
-        save: [always(target)],
-        ...Permission.invocation(context),
-      })
+      yield* permission.assert(
+        {
+          action: "read",
+          resources: [target.resource],
+          save: [always(target)],
+          ...Permission.invocation(context),
+        },
+        { aliases: aliases([target]) },
+      )
       return target
     })
 

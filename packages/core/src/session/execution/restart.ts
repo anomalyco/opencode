@@ -85,6 +85,18 @@ const protectCodeModeCall = (
   protectedCalls.set(sessionID, calls)
 }
 
+/** Running shell tool calls in `messages`, paired with the assistant message that holds each. */
+const runningShellCalls = (messages: ReadonlyArray<SessionMessage.Info>) =>
+  messages.flatMap((message) =>
+    message.type === "assistant"
+      ? message.content.flatMap((part) =>
+          part.type === "tool" && part.name === ShellTool.name && part.state.status === "running"
+            ? [{ assistantMessageID: message.id, part }]
+            : [],
+        )
+      : [],
+  )
+
 export interface Interface {
   /**
    * Resumes Sessions whose execution claim was never released — turns orphaned
@@ -636,9 +648,6 @@ export const layer = (options?: Options) =>
         settled: Set<string>,
         notices: Notices,
       ): Effect.fn.Return<ResumableCodeModeScript | undefined> {
-        // This process already resumed the job; its watcher owns the notice. A settled in-memory entry whose notice
-        // failed on an earlier sweep is still replayed.
-        if ((yield* jobs.get(background.id))?.status === "running") return
         const session = yield* store.get(recovery.sessionID)
         if (!session) {
           yield* failJob(background, recovery, undefined, undefined, settled, notices)
@@ -900,15 +909,7 @@ export const layer = (options?: Options) =>
         notices: Notices,
         reattached: ReadonlySet<string>,
       ) {
-        const calls = (yield* SessionHistory.incompleteAssistants(db, sessionID)).flatMap((message) =>
-          message.type === "assistant"
-            ? message.content.flatMap((part) =>
-                part.type === "tool" && part.name === ShellTool.name && part.state.status === "running"
-                  ? [{ assistantMessageID: message.id, part }]
-                  : [],
-              )
-            : [],
-        )
+        const calls = runningShellCalls(yield* SessionHistory.incompleteAssistants(db, sessionID))
         if (calls.length === 0) return
         const shell = yield* shellOf(sessionID)
         if (!shell) return
@@ -952,15 +953,7 @@ export const layer = (options?: Options) =>
         const messages = yield* SessionHistory.incompleteAssistants(db, sessionID).pipe(
           Effect.orElseSucceed(() => [] as ReadonlyArray<SessionMessage.Info>),
         )
-        const calls = messages.flatMap((message) =>
-          message.type === "assistant"
-            ? message.content.flatMap((part) =>
-                part.type === "tool" && part.name === ShellTool.name && part.state.status === "running"
-                  ? [{ assistantMessageID: message.id, part }]
-                  : [],
-              )
-            : [],
-        )
+        const calls = runningShellCalls(messages)
         const session = yield* store.get(sessionID)
         // A call whose script this boot cannot resume is discarded through the execute cancel, which stops the work
         // its calls had running, and its part fails without a notice: the session stays asleep.
@@ -1221,8 +1214,6 @@ export const layer = (options?: Options) =>
             /** Execute calls whose job this boot refused, so the shell sweep stops the commands they started. */
             const settledCodeModeCalls = new Set<string>()
             const resumableScripts: ResumableCodeModeScript[] = []
-            /** The runs this process still executes, whether resumed by this sweep or already running before it. */
-            const liveCodeModeJobs = new Set<string>()
             // The exact runs this boot takes over, and the session each belongs to.
             const resumedRunSessions = new Map<string, SessionSchema.ID>()
 
@@ -1230,7 +1221,6 @@ export const layer = (options?: Options) =>
             // sweep can no longer tell from the part alone that the script is live.
             const collectScript = (script: ResumableCodeModeScript) => {
               resumedRunSessions.set(script.background.id, script.sessionID)
-              liveCodeModeJobs.add(script.background.id)
               resumableScripts.push(script)
               protectCodeModeCall(protectedCodeModeCalls, script.sessionID, script.callID)
             }
@@ -1251,7 +1241,6 @@ export const layer = (options?: Options) =>
                   if (!(yield* recoverable(background))) {
                     // This process already runs the job, so its watcher owns the notice, but the script still waits on
                     // the commands its call started. Its part is completed, so protect those shells by the call's ID.
-                    liveCodeModeJobs.add(background.id)
                     const call = yield* codeModeCallForRun(recovery.sessionID, background.id)
                     if (call !== undefined) protectCodeModeCall(protectedCodeModeCalls, recovery.sessionID, call.callID)
                     return
@@ -1429,7 +1418,6 @@ export const layer = (options?: Options) =>
                 const script = resumableScripts[index]!
                 if (!cancelledSubagents.has(script.sessionID)) continue
                 resumableScripts.splice(index, 1)
-                liveCodeModeJobs.delete(script.background.id)
                 resumedRunSessions.delete(script.background.id)
                 protectedCodeModeCalls.delete(script.sessionID)
               }
@@ -1497,14 +1485,12 @@ export const layer = (options?: Options) =>
               }),
               { discard: true },
             )
-            // Sessions whose script job did not resume but which may still own retained Code Mode shells.
-            const settledCodeModeSessions = new Set(codeModeSessions)
             // A session that is not suspended can still own retained Code Mode shells after its script job ended. A
             // session can also have both a settled job and a resumable one; only the resumable call's shells are spared.
             // Code Mode recovery ran first: a call it took over is protected now, and the shell sweep must see the final
             // status recovery left on its part.
             yield* Effect.forEach(
-              new Set([...suspended, ...settledCodeModeSessions]),
+              new Set([...suspended, ...codeModeSessions]),
               (sessionID) =>
                 Effect.suspend(() =>
                   suspended.has(sessionID) ? settleBackgroundedCalls(sessionID, notices, reattached) : Effect.void,

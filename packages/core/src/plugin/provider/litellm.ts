@@ -7,14 +7,12 @@ import { Cause, Clock, Deferred, Effect, Exit, Option, Result, Schema, Scope, Se
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import type { ServerResponse } from "node:http"
 import { App } from "../../app.js"
-import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
 import { AIHttpClient } from "../../effect/app-node-platform.js"
 import { Identity } from "../../identity.js"
 import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
-import { Model } from "../../model.js"
 import { acceptsLiteLLMToken, decodeSignIn, type SignIn } from "../../oauth/litellm.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
@@ -22,11 +20,9 @@ import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
 import { gatewayURL } from "../../util/gateway-url.js"
-import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
-import { configuredAPIKey, foldProvider } from "./configured.js"
-import { applyDiscoveredModels, catalogModel, fetchModels, type Listed, listURL, Rejected } from "./discovery.js"
-import { fingerprint } from "./gateway.js"
+import { applyDiscoveredModels, fetchModels, type Listed, listURL, Rejected } from "./discovery.js"
+import { configuration, fingerprint, watch } from "./gateway.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const builtin = "litellm"
@@ -191,15 +187,15 @@ function register(ctx: Context, id: string, gateway: Gateway) {
     const integrationID = Integration.ID.make(id)
     const fallback = () => (id === builtin ? baseURLEnv.map((name) => process.env[name]).find(Boolean) : undefined)
     const config = yield* Effect.serviceOption(Config.Service)
-    const bus = yield* Bus.Service
     const providers = yield* Provider.Service
     const identities = yield* Identity.Service
     const cache = yield* SharedCache.Service
     const client = yield* HttpClient.HttpClient
     const ai = yield* AIHttpClient
+    const providerConfig = configuration(config, providers, providerID)
     const readConfigured = Effect.fnUntraced(function* () {
       const entries = Option.isSome(config) ? yield* config.value.entries() : []
-      const folded = foldProvider(entries, providerID)
+      const folded = yield* providerConfig.read(entries)
       // Only the literal built-in provider ignores an explicit discovery source.
       const discovery = id === builtin ? undefined : folded.discovery
       const tls = discovery && Provider.tls(folded.settings ?? {})
@@ -223,18 +219,7 @@ function register(ctx: Context, id: string, gateway: Gateway) {
     })
     const configured = yield* readConfigured()
     // Chat requests send the catalog provider's headers and fall back to its `settings.apiKey` without a connection.
-    // Config's own plugin puts them there only after this one starts, so until then they come from config directly.
-    const requestAuth = Effect.fnUntraced(function* () {
-      const provider = yield* providers.get(providerID)
-      return {
-        identity: provider?.experimental?.identity ?? configured.identity,
-        headers: provider?.headers ?? configured.headers ?? {},
-        apiKey:
-          configured.env.map((name) => process.env[name]).find(Boolean) ??
-          configuredAPIKey(provider?.settings) ??
-          configuredAPIKey(configured.settings),
-      }
-    })
+    const requestAuth = () => providerConfig.auth(configured)
 
     // Registered before the first discovery, so it already sees a key from LiteLLM's env variables.
     gateway.connect = (editor) => {
@@ -440,40 +425,15 @@ function register(ctx: Context, id: string, gateway: Gateway) {
         fingerprint(JSON.stringify(request.headers)),
       ].join(":")
     })
-    const watched = { inputs: yield* inputs(), models: JSON.stringify([...configured.models]) }
-    // Config's own plugin applies the provider's headers, key and env variables after this one starts, and again after
-    // each config change, so discovery follows the catalog as well as the config.
-    yield* ctx.event.subscribe({ types: ["config.updated", "provider.updated", "integration.updated"] }).pipe(
-      Stream.runForEach(() =>
-        Effect.gen(function* () {
-          Object.assign(configured, yield* readConfigured())
-          const models = JSON.stringify([...configured.models])
-          if (models !== watched.models) {
-            watched.models = models
-            yield* ctx.provider.reload()
-          }
-          const next = yield* inputs()
-          if (next === watched.inputs) return
-          watched.inputs = next
-          yield* ctx.integration.reload()
-          yield* discovered.refresh
-        }),
-      ),
-      Effect.forkScoped({ startImmediately: true }),
-    )
-    // An identity keeps its sign-in under its own integration, so signing in or out of it switches no LiteLLM credential.
-    yield* bus.subscribe(Credential.Event.Switched).pipe(
-      Stream.filterEffect((event) =>
-        requestAuth().pipe(
-          Effect.map(
-            (request) =>
-              request.identity !== undefined && event.data.integrationID === Identity.integrationID(request.identity),
-          ),
-        ),
-      ),
-      Stream.runForEach(() => discovered.refresh),
-      Effect.forkScoped({ startImmediately: true }),
-    )
+    yield* watch(ctx, {
+      configured,
+      read: readConfigured(),
+      auth: requestAuth(),
+      inputs: inputs(),
+      models: (configured) => JSON.stringify([...configured.models]),
+      modelsFirst: true,
+      refresh: discovered.refresh,
+    })
 
     gateway.catalog = (providers) => {
       const state = discovered.current
@@ -486,76 +446,12 @@ function register(ctx: Context, id: string, gateway: Gateway) {
         provider.activation = "enabled"
         provider.settings = { ...provider.settings, baseURL: state.baseURL, provider: providerID }
       })
-      if (state.catalogKey) return applyDiscoveredModels(providers, providerID, state.models)
-      for (const item of state.models) {
-        // An exposed model name is often an alias, so the underlying target decides the catalog entry first.
-        const known = [item.upstream, ...(item.targets ?? []), item.id]
-          .filter((id): id is string => id !== undefined && id.length > 0)
-          .map((id) => catalogModel(providers, id, providerID))
-          .find((model) => model !== undefined)
-        if (known?.type !== undefined && known.type !== "chat" && !configured.models.has(item.id)) continue
-        providers.models.update(providerID, item.id, (model) => {
-          model.modelID = Model.ID.make(item.id)
-          // The model picker searches the display name, so keep the proxy's alias alongside the catalog label.
-          model.name =
-            known && item.id !== known.id && item.id !== `${known.providerID}/${known.id}`
-              ? `${known.name} (${item.id})`
-              : (known?.name ?? item.id)
-          // LiteLLM's tools and media win, and what it doesn't report comes from models.dev. Without anyone's word on
-          // the model, tools stay off so a text-only model never receives an image. A model written in config keeps its
-          // own when LiteLLM can't report any, as it did before LiteLLM was built in.
-          if (!item.plain || !configured.models.has(item.id)) {
-            const reported = item.modalities?.filter((input) => input !== "text") ?? []
-            const inputs = item.modalities
-              ? ["text", ...reported]
-              : known
-                ? known.capabilities.input.filter(
-                    (input) =>
-                      !(model.package ?? modelPackage).endsWith("openai-compatible") ||
-                      input === "text" ||
-                      input === "image" ||
-                      (input === "pdf" && reported.includes("pdf")),
-                  )
-                : ["text" as const]
-            model.capabilities = {
-              tools: item.tools ?? known?.capabilities.tools ?? false,
-              input: inputs,
-              output: ["text"],
-              ...(known?.capabilities.temperature === undefined ? {} : { temperature: known.capabilities.temperature }),
-            }
-          }
-          if (known) {
-            if (known.family) model.family = known.family
-            model.limit = { ...known.limit }
-            model.time = { ...known.time }
-            model.status = known.status
-          }
-          if (item.context) model.limit.context = item.context
-          if (item.output) model.limit.output = item.output
-          if (item.cost) model.cost = [item.cost]
-          // LiteLLM forwards Claude's `cache_control` breakpoints to Anthropic, Bedrock and Vertex.
-          if ((item.upstream ?? item.id).toLowerCase().includes("claude"))
-            model.compatibility = { cacheFormat: "anthropic", ...model.compatibility }
-          const effort =
-            item.efforts ?? (known?.variants.length ? known.variants.map((variant) => variant.id) : undefined)
-          const reasoning = item.reasoning ?? effort !== undefined
-          model.variants = reasoning
-            ? [
-                ...Variant.resolve(
-                  { ...model, package: modelPackage },
-                  effort ? Variant.supports({ supported: true, effort }) : undefined,
-                ),
-              ]
-            : []
-          // The default only sticks when it names a variant that is offered, the generic ladder included.
-          if (
-            reasoning &&
-            item.defaultEffort !== undefined &&
-            model.variants.some((variant) => variant.id === item.defaultEffort)
-          )
-            model.settings = { ...model.settings, reasoningEffort: item.defaultEffort }
-        })
-      }
+      return applyDiscoveredModels(
+        providers,
+        providerID,
+        state.models,
+        state.catalogKey ? undefined : { configured: configured.models, package: modelPackage },
+      )
     }
   })
 }
