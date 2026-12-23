@@ -11,6 +11,7 @@ use super::super::machine::{self, Error, Event, Field, Method};
 use super::{CONNECT_SCREEN, Mode, ScreenEvent, dispatch_form, dispatch_screen, submit_form};
 use crate::App;
 use crate::palette::{Pal, kit};
+use crate::surfaces::egg::{WORDMARK_RECTS, wordmark_rect};
 
 fn error_words(e: &Error) -> String {
     match e {
@@ -33,23 +34,14 @@ fn scan_error_words(e: ScanError) -> &'static str {
 
 /// 160 pt OpenCode wordmark matching `@opencode/ui/wordmark` (`screen.css:19-23`).
 fn brand_wordmark(p: &Pal) -> El {
-    const RECTS: [(f32, f32, f32, f32, bool); 40] = [
-        (0., 6., 24., 6., false), (0., 12., 6., 24., false), (18., 12., 6., 24., false), (6., 30., 12., 6., false), (6., 18., 12., 12., true),
-        (30., 6., 24., 6., false), (30., 12., 6., 30., false), (48., 12., 6., 24., false), (36., 30., 12., 6., false), (36., 18., 12., 12., true),
-        (60., 6., 24., 6., false), (60., 12., 6., 24., false), (78., 12., 6., 12., false), (66., 18., 12., 6., false), (66., 30., 18., 6., false), (66., 24., 18., 6., true),
-        (90., 6., 18., 6., false), (90., 12., 6., 24., false), (108., 12., 6., 24., false), (96., 18., 12., 18., true),
-        (120., 6., 24., 6., false), (120., 12., 6., 18., false), (120., 30., 24., 6., false), (126., 18., 18., 12., true),
-        (150., 6., 24., 6., false), (150., 12., 6., 24., false), (168., 12., 6., 24., false), (156., 30., 12., 6., false), (156., 18., 12., 12., true),
-        (180., 6., 18., 6., false), (198., 0., 6., 36., false), (180., 12., 6., 24., false), (186., 30., 12., 6., false), (186., 18., 12., 12., true),
-        (210., 6., 24., 6., false), (210., 12., 6., 24., false), (228., 12., 6., 12., false), (216., 18., 12., 6., false), (216., 30., 18., 6., false), (216., 24., 18., 6., true),
-    ];
     let w = 160.0_f32;
     let k = w / 234.0;
     let h = 42.0 * k;
     let stem: Color = p.text.alpha(if p.dark { 0.28 } else { 0.22 });
     let weak: Color = p.text.alpha(if p.dark { 0.12 } else { 0.08 });
     let mut logo = el().key("server-connect-brand").role("img").label("OpenCode").size(w, h).dir(Direction::Ltr);
-    for (x, y, rw, rh, counter) in RECTS {
+    for &packed in &WORDMARK_RECTS {
+        let (x, y, rw, rh, counter) = wordmark_rect(packed);
         logo = logo.child(el().absolute(x * k, y * k).size(rw * k, rh * k).fill(if counter { weak } else { stem }));
     }
     row().w_full().justify_center().mb(16.0).child(logo)

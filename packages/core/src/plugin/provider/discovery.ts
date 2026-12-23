@@ -366,7 +366,7 @@ export const GatewayDiscoveryPlugin = define({
 export function applyDiscoveredModels(editor: ProviderEditor, providerID: string, models: readonly Listed[]) {
   const record = editor.get(providerID)
   if (!record) return
-  const providerPackage = record.provider.package
+  const providerPackage = record.provider.package || openaiCompatible
   for (const item of models) {
     const known = catalogModel(editor, item.id, providerID)
     if (item.chat === false || (known?.type !== undefined && known.type !== "chat")) continue

@@ -121,7 +121,7 @@ fn surface_shell(p: &Pal, key: &str, menu: &Menu, hair: f32) -> El {
     col()
         .key(key)
         .role("menu")
-        .label(menu.label.clone())
+        .label(menu.label.as_str())
         .padding(PAD + hair)
         .radius(RADIUS)
         .border(hair, p.border_muted)

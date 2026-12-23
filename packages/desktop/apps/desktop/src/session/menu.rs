@@ -150,7 +150,7 @@ pub(super) fn tab_menu_extra(s: &App, uid: &str) -> Vec<Line> {
 impl SessionMenuHost for App {
     crate::kernel::impl_app_slot_methods!(MENUS => get: menus, mut: menus_mut -> Menus);
     crate::kernel::delegate_app_host_methods!(
-        sessions, sessions_mut_opt, transcript,
+        sessions, sessions_mut_opt,
         stage_active, active_server, live_server_ref, write_server,
         format_wire_error_said, toast_fail, toast_say, toast_succeed,
         storage_read_write_json,
@@ -229,10 +229,6 @@ impl SessionMenuHost for App {
 
     fn mark_viewed(&mut self, root: &str) {
         crate::session_viewed::mark(self, root);
-    }
-
-    fn server_label(&self, server: &ServerKey) -> String {
-        crate::servers::runtime::label(server)
     }
 
     fn open_popup(&mut self, menu: Menu, anchor: PopupAnchor, tx: &mut Tx, on_pick: MenuPick) {
@@ -332,10 +328,6 @@ impl SessionMenuHost for App {
 
     fn show_tab(&mut self, uid: &str, tx: &mut Tx) {
         App::select_tab(self, uid, tx);
-    }
-
-    fn archive_session(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
-        crate::servers::runtime::with_server(self, server, |s| App::archive_session(s, id, tx));
     }
 
     fn unarchive_session(&mut self, server: &ServerKey, id: &str) {

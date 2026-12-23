@@ -6,7 +6,7 @@ use rune_knobs::Knobs;
 use opencode_ui::palette::Pal;
 
 use crate::state::{SideState, Visibility};
-use crate::{ClosedTabInfo, DockPlacement, PanelLauncherDesc, PanelRegistration, PanelSessionCtx, PanelTabDesc, PanelViewCtx, SessionPane};
+use crate::{ClosedTabInfo, PanelLauncherDesc, PanelRegistration, PanelSessionCtx, PanelTabDesc, PanelViewCtx, SessionPane};
 
 /// Window chrome metrics consumed by the side region, header toggle, and resize handle.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -41,10 +41,6 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn session_project_id_str(&self, sid: &str) -> Option<&str> {
         let _ = sid;
         None
-    }
-    /// Project ID of session `sid` (empty if global or unknown).
-    fn session_project_id(&self, sid: &str) -> String {
-        self.session_project_id_str(sid).unwrap_or_default().to_owned()
     }
     /// Whether session `sid` currently shows its session header (and thus the top-right
     /// side-region toggle button). False while a missing/error state panel replaces the session.
@@ -84,10 +80,6 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn needs_drag_bucket_commits(&self, pane: SessionPane) -> bool {
         let _ = pane;
         false
-    }
-    /// Default pane a new dockable panel (e.g. terminal) opens in (`Settings › Terminal`).
-    fn dock_placement(&self) -> DockPlacement {
-        DockPlacement::Side
     }
     /// Whether the side panel open state is shared across every session tab (`general.sharedSidePanel`, #64950).
     fn shared_side_panel(&self) -> bool {

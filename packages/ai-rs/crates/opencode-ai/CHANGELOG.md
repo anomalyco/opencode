@@ -26,6 +26,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **Tool finalization, loop dispatch, and Vertex Mistral:** gated end-of-stream tool finalization (`openai_chat`, `mistral_chat`, `open_responses`, and `openai_responses` `response.completed`) and `agent_loop` tool dispatch on a shared `Stop | ToolCalls` allowlist so truncated, content-filtered, and unrecognized finish reasons never emit or dispatch unconfirmed tool calls, and delegated Google Vertex Mistral to `MistralChatProtocol`.
+- **Unclosed tool calls:** Anthropic Messages, Cohere Chat, and Google Interactions now discard unclosed tool calls at stream end instead of fabricating finalized tool calls without their per-tool stop event.
 - **Anthropic Messages:** `stop_reason: "schema_enforcement_failed"` now maps to `FinishReason::Error` and fails the stream with a retryable `AiErrorReason::Provider` (`IncompleteStream`, code `schema_enforcement_failed`) instead of completing with `FinishReason::Unknown`.
 - **OpenAI Chat:** models that need an assistant turn after a tool (Mistral's templates) get the `Done.` bridge before a system update sent as a user message, and consecutive user messages merge into one, as strict templates reject both. A parallel call that reuses another's stream `index` with a new `id` (Ollama) stays a separate call instead of joining the first one's arguments.
 - **OpenRouter:** replay `reasoning` and `reasoning_details` after tool calls even when the model declares `reasoning_content`.

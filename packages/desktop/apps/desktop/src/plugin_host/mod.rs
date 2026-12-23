@@ -58,6 +58,7 @@ pub use flyout::{Flyout, FlyoutEvent, Overlay};
 pub use machines::HotEffect;
 pub use machines::{Hot, Life, LifeEffect, LifeEvent, LiveVm, Trust, TrustEffect, TrustEvent};
 pub use plugin::{Half, Plugin};
+pub(crate) use plugin::{clear_server_resources, retry_failed_resources};
 pub use runtime::boot::{boot_builtin, doze_owed, ensure_plugin_running, first_frame, setup};
 #[cfg(not(target_arch = "wasm32"))] pub use runtime::lifecycle::dispose_window;
 pub(crate) use runtime::sidecar::{

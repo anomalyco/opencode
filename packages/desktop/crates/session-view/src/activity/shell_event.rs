@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use opencode_kit::model::ShellFinished;
-use opencode_ui::virtual_key::format_index_key;
+use opencode_ui::virtual_key::{format_index_key, format_u64};
 use rune::{El, Transition, Tx, col, el, row, text};
 
 use super::event_row;
@@ -25,10 +25,12 @@ fn non_empty_shell(e: &Event) -> Option<&str> {
 }
 
 fn sub_disclosure_key(key: &str, k: usize, shell_id: Option<&str>, nested: bool) -> String {
+    let mut buf = [0u8; 20];
+    let k = format_u64(k as u64, &mut buf);
     match (shell_id, nested) {
-        (Some(id), true) => format!("{key}:item-{k}:g:sh:{id}"),
-        (Some(id), false) => format!("{key}:item-{k}:sh:{id}"),
-        (None, _) => format!("{key}:item-{k}"),
+        (Some(id), true) => [key, ":item-", k, ":g:sh:", id].concat(),
+        (Some(id), false) => [key, ":item-", k, ":sh:", id].concat(),
+        (None, _) => [key, ":item-", k].concat(),
     }
 }
 
@@ -151,11 +153,28 @@ fn said_label(prefix: &str, command: &str, tag: Option<&(Cow<'static, str>, bool
 }
 
 /// Standalone single-shell row rendered when `Timeline icon tiles` is enabled.
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn single_tile<S: TimelineHost>(
     s: &S, p: &Pal, (session, key, row_key): (&str, &str, &str), e: &Event, command: &str, open: bool,
     press: impl Fn(&mut S, &mut Tx) + 'static,
     collapse: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    let mut press = Some(press);
+    let mut collapse = Some(collapse);
+    single_tile_inner(
+        s, p, (session, key, row_key), e, command, open,
+        &mut |trigger| if let Some(f) = press.take() { trigger.on_press(f) } else { trigger },
+        &mut |card| if let Some(f) = collapse.take() { nested_collapsible(p, NESTED_GAP, card, f) } else { card },
+    )
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn single_tile_inner<S: TimelineHost>(
+    s: &S, p: &Pal, (session, key, row_key): (&str, &str, &str), e: &Event, command: &str, open: bool,
+    attach_press: &mut dyn FnMut(El) -> El,
+    attach_collapse: &mut dyn FnMut(El) -> El,
 ) -> El {
     if e.verb == Verb::Updated {
         return col();
@@ -182,10 +201,10 @@ pub(super) fn single_tile<S: TimelineHost>(
     // Use `:solo:sh:{id}` when a shell id exists so single-shell tiles are distinct from bare
     // `c-ev-{id}` multi-shell list headers (which must not trigger live streaming on expand).
     if let Some(shell_id) = non_empty_shell(e) {
-        let disc_key = format!("{key}:solo:sh:{shell_id}");
+        let disc_key = [key, ":solo:sh:", shell_id].concat();
         let open = s.expanded().contains(&disc_key);
         let shutting = crate::disclosure::is_shutting(s, &disc_key);
-        let hold = format!("{row_key}/trigger");
+        let hold = [row_key, "/trigger"].concat();
         let (press_key, press_hold, body_keys) = if open || shutting {
             (disc_key.clone(), hold.clone(), Some((disc_key, hold)))
         } else {
@@ -205,37 +224,57 @@ pub(super) fn single_tile<S: TimelineHost>(
         return out.child(crate::disclosure::body_slot(body, shutting));
     }
     let left = left.child(script_notice::disclosure_arrow(p, open, 24.0));
-    let trigger = tiles::hoverable_row_line(p, "trigger", slot_el, left, right)
-        .role("button").label(said).expanded(open).help(command).on_press(press);
+    let trigger = attach_press(
+        tiles::hoverable_row_line(p, "trigger", slot_el, left, right)
+            .role("button").label(said).expanded(open).help(command),
+    );
     let shutting = crate::disclosure::is_shutting(s, key);
     let out = col().w_full().child(trigger);
     if !open && !shutting {
         return out;
     }
     let card = build_card(s, p, session, key, Some(command), e, sr.as_ref(), activity.live());
-    let body = crate::disclosure::reveal(s.knobs(), nested_collapsible(p, NESTED_GAP, card, collapse));
+    let body = crate::disclosure::reveal(s.knobs(), attach_collapse(card));
     out.child(crate::disclosure::body_slot(body, shutting))
 }
 
+#[inline]
 #[allow(clippy::too_many_arguments)]
 fn expandable_item<S: TimelineHost>(
     s: &S, p: &Pal, (session, key, row_key): (&str, &str, &str), k: usize, e: &Event,
     sr: Option<&Arc<ShellFinished>>, command: &str, said: String, (wrap_row, nested): (bool, bool),
     build_trigger: impl FnOnce(bool) -> El,
 ) -> El {
+    let mut build_trigger = Some(build_trigger);
+    expandable_item_inner(
+        s, p, (session, key, row_key), k, e, sr, command, said, (wrap_row, nested),
+        &mut |open| build_trigger.take().map(|f| f(open)),
+    )
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn expandable_item_inner<S: TimelineHost>(
+    s: &S, p: &Pal, (session, key, row_key): (&str, &str, &str), k: usize, e: &Event,
+    sr: Option<&Arc<ShellFinished>>, command: &str, said: String, (wrap_row, nested): (bool, bool),
+    build_trigger: &mut dyn FnMut(bool) -> Option<El>,
+) -> El {
     let mut key_buf = [0u8; 32];
     let item_key = format_index_key(b"item-", k, &mut key_buf);
     let sub_key = sub_disclosure_key(key, k, non_empty_shell(e), nested);
     let open = s.expanded().contains(&sub_key);
     let shutting = crate::disclosure::is_shutting(s, &sub_key);
-    let hold = format!("{row_key}/trigger");
+    let hold = [row_key, "/trigger"].concat();
     let (press_key, press_hold, body_keys) = if open || shutting {
         (sub_key.clone(), hold.clone(), Some((sub_key, hold)))
     } else {
         (sub_key, hold, None)
     };
     let press = crate::disclosure::set_in_row::<S>(press_key, false, row_key.to_owned(), press_hold, 0.0);
-    let trigger = event_row::hoverable(p, build_trigger(open))
+    let Some(trigger) = build_trigger(open) else {
+        return col();
+    };
+    let trigger = event_row::hoverable(p, trigger)
         .role("button").label(said).expanded(open).help(command).on_press(press);
     let head = if wrap_row { row().w_full().min_w(0.0).child(trigger) } else { trigger };
     let out = col().key(&*item_key).w_full().min_w(0.0).child(head);

@@ -487,8 +487,10 @@ impl CodeDocState {
         let mut band = String::new();
         self.emit_band_key(((to - 1) / BAND_LINES) as usize, &mut |k| band.push_str(k));
         tx.scroll_into_view(band);
-        tx.scroll_into_view(format!("cl{to}"));
-        tx.focus(format!("cl{to}"), true);
+        opencode_ui::virtual_key::with_u64_key("cl", u64::from(to), |k| {
+            tx.scroll_into_view(k);
+            tx.focus(k, true);
+        });
         true
     }
 

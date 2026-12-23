@@ -11,8 +11,6 @@ pub mod edit;
 pub mod fold;
 pub mod format;
 pub mod host;
-#[cfg(target_arch = "wasm32")]
-pub mod inspector_bridge;
 mod list;
 pub mod parts;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
@@ -259,15 +257,10 @@ pub fn cancel_delete(s: &mut dyn AutomationsHost, tx: &mut Tx) -> bool {
         s.automations_mut().delete_modal = DeleteModal::Closed;
         tx.instant();
     }
-    #[cfg(target_arch = "wasm32")]
-    inspector_bridge::note_delete_closed();
     open
 }
 
 pub fn confirm_delete(s: &mut dyn AutomationsHost, key: &str, server: &ServerKey, id: &str, tx: &mut Tx) {
-    #[cfg(target_arch = "wasm32")]
-    let entry = inspector_bridge::find_entry(s, key, server, id);
-    #[cfg(not(target_arch = "wasm32"))]
     let entry = source::entries(s)
         .iter()
         .find(|e| e.key == key && e.server == *server && e.row.id == id)
@@ -276,6 +269,4 @@ pub fn confirm_delete(s: &mut dyn AutomationsHost, key: &str, server: &ServerKey
     if let Some(entry) = entry {
         source::mutate(s, &entry, Operation::Delete, tx);
     }
-    #[cfg(target_arch = "wasm32")]
-    inspector_bridge::note_delete_closed();
 }

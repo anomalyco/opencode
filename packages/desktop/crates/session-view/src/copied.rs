@@ -297,19 +297,26 @@ pub fn observe_zone_press<S: TimelineHost>(
     }
     if ops::observe_zone_primary(s.copied_state(), key, s.clock(), point) {
         tx.copy(copy.to_owned());
-        mark_copied(s, key, tx);
+        mark_copied_str(s, key, tx);
         return;
     }
     tx.live_only();
 }
 
+/// Shows the tick on copy button `key` without requiring an owned `String`.
+#[inline]
+pub(crate) fn mark_copied_str<S: TimelineHost>(s: &mut S, key: &str, tx: &mut Tx) {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    crate::jump::split_bridge::copied_mark(s, key, tx);
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    ops::mark_copied(s, key, tx);
+}
+
 /// Shows the tick on copy button `key`.
 #[inline]
 pub fn mark_copied<S: TimelineHost>(s: &mut S, key: impl Into<String>, tx: &mut Tx) {
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    crate::jump::split_bridge::copied_mark(s, &key.into(), tx);
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    ops::mark_copied(s, &key.into(), tx);
+    let key: String = key.into();
+    mark_copied_str(s, &key, tx);
 }
 
 /// Whether copy button `key` shows its tick (`poll` evicts expired entries before view, so view
@@ -387,7 +394,7 @@ pub(crate) fn icon_button_lazy<S: TimelineHost>(
             if let Some(copied) = copy(s) {
                 let key = copy_key(&copied);
                 tx.copy(copied);
-                mark_copied(s, key, tx);
+                mark_copied_str(s, &key, tx);
             }
         },
     )
@@ -410,7 +417,7 @@ fn icon_button_face(
     let b = row()
         .key(slot_key)
         .role("button")
-        .label(label)
+        .label_static(label)
         .help(label)
         .help_open(done)
         .size(24.0, 24.0)
@@ -436,15 +443,13 @@ pub(crate) fn icon_button_with<S: TimelineHost>(
     glyph: El,
     copy: impl Fn(&mut S) -> Option<String> + 'static,
 ) -> El {
-    icon_button_lazy::<S>(
-        p,
-        slot_key,
-        done,
-        idle_label,
-        help_above,
-        glyph,
-        copy,
-        move |_| copy_key.clone(),
+    icon_button_face(p, slot_key, done, idle_label, help_above, glyph).on_press(
+        move |s: &mut S, tx: &mut Tx| {
+            if let Some(copied) = copy(s) {
+                tx.copy(copied);
+                mark_copied_str(s, &copy_key, tx);
+            }
+        },
     )
 }
 
@@ -459,7 +464,12 @@ pub(crate) fn icon_button<S: TimelineHost>(
     glyph: El,
     text: String,
 ) -> El {
-    icon_button_with::<S>(p, slot_key, copy_key, done, idle_label, help_above, glyph, move |_| Some(text.clone()))
+    icon_button_face(p, slot_key, done, idle_label, help_above, glyph).on_press(
+        move |s: &mut S, tx: &mut Tx| {
+            tx.copy(text.clone());
+            mark_copied_str(s, &copy_key, tx);
+        },
+    )
 }
 
 /// Drops the ticks whose time is up, and wakes for the next.

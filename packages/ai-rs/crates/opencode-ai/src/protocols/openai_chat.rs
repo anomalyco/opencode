@@ -23,9 +23,9 @@ use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
 use crate::protocols::prepare::apply_cache_policy;
 use crate::protocols::shared::{
-    CacheControlBudget, apply_openai_request_ttl, flatten_tools, join_text, json_number_f64,
-    prompt_cache_key, subtract_tokens, sum_tokens, tool_call_from_json_text, tool_result_text,
-    wrapped_system_update,
+    CacheControlBudget, apply_openai_request_ttl, can_finalize_tools, flatten_tools, join_text,
+    json_number_f64, prompt_cache_key, subtract_tokens, sum_tokens, tool_call_from_json_text,
+    tool_result_text, wrapped_system_update,
 };
 use crate::protocols::shared::{places_markers, request_ttl};
 use crate::schema::events::{
@@ -2417,11 +2417,7 @@ impl ParserState {
         }
 
         if let Some(finish) = choice_finish {
-            let incomplete_tools = matches!(
-                finish.reason,
-                FinishReason::ContentFilter | FinishReason::Length
-            );
-            if !incomplete_tools && self.finish.is_none() {
+            if can_finalize_tools(finish.reason) && self.finish.is_none() {
                 if self
                     .tools
                     .values()
@@ -3006,5 +3002,58 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!(matches!(&out[1], StreamEvent::TextDelta(d) if d.text == "hi
 there"));
+    }
+
+    #[test]
+    fn unrecognized_finish_reason_does_not_finalize_pending_tool_calls() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{\"q\":\"a\"}"}}]}}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{},"finish_reason":"paused"}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        out.extend(state.finalize().unwrap());
+        assert!(
+            !out.iter().any(|e| matches!(e, StreamEvent::ToolCall(_))),
+            "unexpected tool call emitted on unknown finish_reason"
+        );
+        assert!(matches!(
+            out.back(),
+            Some(StreamEvent::Finish(f))
+                if f.finish.reason == FinishReason::Unknown && f.finish.raw.as_deref() == Some("paused")
+        ));
+
+        let mut missing_id = test_state();
+        let mut missing_out = VecDeque::new();
+        missing_id
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_2","function":{"arguments":"{}"}}]}}]}"#,
+                &mut missing_out,
+            )
+            .unwrap();
+        missing_id
+            .step_str_into(
+                r#"{"choices":[{"delta":{},"finish_reason":"paused"}]}"#,
+                &mut missing_out,
+            )
+            .unwrap();
+        missing_out.extend(missing_id.finalize().unwrap());
+        assert!(
+            !missing_out
+                .iter()
+                .any(|e| matches!(e, StreamEvent::ToolCall(_)))
+        );
+        assert!(matches!(
+            missing_out.back(),
+            Some(StreamEvent::Finish(f)) if f.finish.reason == FinishReason::Unknown
+        ));
     }
 }

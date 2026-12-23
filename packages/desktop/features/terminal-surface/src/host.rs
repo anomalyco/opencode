@@ -154,10 +154,6 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
         let _ = (ns, key);
         None
     }
-    /// Writes a JSON value to host persistence.
-    fn write_json(&self, ns: &str, key: &str, value: &Value) {
-        let _ = (ns, key, value);
-    }
     /// Triggers async loading of storage namespace `ns` (`plugin.terminal`).
     fn load_storage_namespace(&self, ns: &str) {
         let _ = ns;
