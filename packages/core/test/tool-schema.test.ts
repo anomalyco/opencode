@@ -170,6 +170,16 @@ test("open Effect inputs without fields still describe properties", () => {
   expect(definition(tool).inputSchema).toEqual({ type: "object", properties: {}, propertyNames: { type: "string" } })
 })
 
+test("record Effect inputs without key checks still describe properties", () => {
+  const tool: Info = {
+    name: "record",
+    description: "Record input",
+    input: Schema.Record(Schema.String, Schema.Unknown),
+    execute: () => Effect.succeed({ content: "unused" }),
+  }
+  expect(definition(tool).inputSchema).toEqual({ type: "object", properties: {} })
+})
+
 test("Effect tool schemas inline named child schemas", () => {
   const Child = Schema.Struct({ value: Schema.String }).annotate({ identifier: "Child" })
   const tool: Info = {
