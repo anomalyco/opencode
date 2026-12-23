@@ -958,8 +958,20 @@ fn a_video_keeps_its_settings_through_the_pip() {
 
 /// Replaces `dir` in every string of `value` with `<state>`, so two runs in their own directories compare.
 fn normalized(value: &Value, dir: &std::path::Path) -> Value {
-    let text = value.to_string().replace(&dir.to_string_lossy().into_owned(), "<state>");
-    serde_json::from_str(&text).unwrap()
+    let raw = dir.to_string_lossy();
+    let url = url::Url::from_file_path(dir).unwrap();
+    let prefix = url.as_str().trim_end_matches('/');
+    fn rewrite(value: &Value, raw: &str, prefix: &str) -> Value {
+        match value {
+            Value::String(text) => Value::String(text.replace(prefix, "file://<state>").replace(raw, "<state>")),
+            Value::Array(items) => Value::Array(items.iter().map(|item| rewrite(item, raw, prefix)).collect()),
+            Value::Object(map) => {
+                Value::Object(map.iter().map(|(k, v)| (k.clone(), rewrite(v, raw, prefix))).collect())
+            }
+            other => other.clone(),
+        }
+    }
+    rewrite(value, &raw, prefix)
 }
 
 /// History and the stash keep a prompt's videos as files under the state directory, named for their content, and a

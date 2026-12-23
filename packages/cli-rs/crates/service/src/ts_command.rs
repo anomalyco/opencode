@@ -190,29 +190,25 @@ fn search_matching(
         .find(|resolved| accept(resolved))
 }
 
+#[cfg(unix)]
 fn search_unix(path: &std::ffi::OsStr, name: &str, accept: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-    #[cfg(unix)]
-    let dirs = std::env::split_paths(path).collect::<Vec<_>>();
-    #[cfg(not(unix))]
-    let dirs = path.to_string_lossy().split(':').map(PathBuf::from).collect::<Vec<_>>();
-    dirs.into_iter()
+    std::env::split_paths(path)
         .filter(|dir| !dir.as_os_str().is_empty())
         .map(|dir| dir.join(name))
         .find(|candidate| is_executable(candidate) && accept(candidate))
 }
 
+// Non-Unix hosts lack POSIX execute bits and splitting a Windows `PATH` (`C:\…`) on `:` yields a drive-relative
+// path that resolves against the current drive. `from_vars` always passes `windows = true` on Windows.
+#[cfg(not(unix))]
+fn search_unix(_path: &std::ffi::OsStr, _name: &str, _accept: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
-    let Ok(metadata) = std::fs::metadata(path) else { return false };
-    if !metadata.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    true
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 /// The `.exe` an npm `cmd-shim` runs, relative to the shim's directory: the first quoted word of the line that passes
