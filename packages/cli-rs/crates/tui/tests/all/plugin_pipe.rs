@@ -615,7 +615,8 @@ fn a_plugin_that_throws_fails_alone_with_no_effects() {
     // The error shows the message; the log has the stack, down to the plugin's line (dx-fresh). The JS host writes it
     // to its standard error, which a thread of its own reads, not to the pipe a settle waits on: it may come after the
     // settle (flakes-z).
-    let stack = |line: &String| line.trim_start().starts_with("at ") && line.contains("probe/tui.ts:");
+    let file = format!("probe{}tui.ts:", std::path::MAIN_SEPARATOR);
+    let stack = |line: &String| line.trim_start().starts_with("at ") && line.contains(&file);
     pipe.until("the log has the plugin's stack", || pipe.scripts().stderr().iter().any(stack));
     pipe.harness.tui.keymap.dispatch("twin.bump", Some("1"));
     pipe.settle();

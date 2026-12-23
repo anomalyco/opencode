@@ -317,6 +317,7 @@
   "rune.file.pdf": "PDF document",
   "rune.file.readFailed": "Couldn't read {{path}}",
   "rune.file.truncated": "Showing first {{shown}} of {{total}}",
+  "rune.file.view": "View file",
   "rune.files.find": "Find in file",
   "rune.files.findPlaceholder": "Find in file…",
   "rune.files.fullWidth": "Full width",

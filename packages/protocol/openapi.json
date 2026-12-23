@@ -21708,9 +21708,6 @@
               "full_codemode": {
                 "type": "boolean"
               },
-              "subagent_join": {
-                "type": "boolean"
-              },
               "codemode_repl": {
                 "type": "boolean"
               },

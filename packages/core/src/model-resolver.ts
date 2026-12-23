@@ -24,7 +24,7 @@ import { Npm } from "@opencode/util/npm"
 import { isRecord } from "@opencode/util/record"
 import { Provider } from "./provider.js"
 import { acceptsLiteLLMToken, isLiteLLMProvider } from "./oauth/litellm.js"
-import { inheritedSettings, transcriptionEntrypoints } from "./model/inherit.js"
+import { foreignConnectionKeys, inheritedSettings, transcriptionEntrypoints } from "./model/inherit.js"
 import { ProviderPackages } from "./provider-packages.js"
 
 export class VariantUnavailableError extends Schema.TaggedError<VariantUnavailableError>()(
@@ -259,19 +259,11 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
     )
   }
   const { resolved, configured, module, settings } = yield* loadCatalogPackage(model, credential, dependencies)
-  const built = yield* Effect.try({
-    try: () => module.model(resolved.modelID ?? resolved.id, settings),
-    catch: (cause) => constructionError(resolved, cause),
-  })
-  if (!isPackageModel(built))
-    return yield* constructionError(
-      resolved,
-      new TypeError(`Provider package ${resolved.package ?? "unknown"} model() did not return a model`),
-    )
+  const built = yield* constructPackageModel(resolved, module, settings)
   if (built.kind !== "language") return yield* unsupported(resolved)
   return yield* Effect.try({
     try: () => {
-      const timeouts = Provider.timeouts(configured, resolved.family)
+      const transport = packageTransport(resolved, configured)
       const base = resolved.compatibility
         ? capabilities(built.capabilities, resolved.compatibility)
         : built.capabilities
@@ -298,9 +290,9 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
               : AISDKNative.nativeOptions(built.options.native, typed),
           http: {
             ...built.options?.http,
-            timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
+            timeout: transport.timeout,
             encoding: defaultEncoding(resolved, configured, built.api.baseURL),
-            tls: Provider.tls(configured),
+            tls: transport.tls,
           },
         },
       }
@@ -373,24 +365,6 @@ const defaultEncoding = (
     : undefined
 }
 
-// Connection settings a provider's plugin sets or reads for the whole provider, which only its own package paths take.
-// Its models on other packages (Azure's Claude models on anthropic-compatible) would send them as provider options.
-const CONNECTION_SETTINGS: Record<string, { package: string; keys: ReadonlyArray<string> }> = {
-  [Provider.ID.azure]: {
-    package: "@opencode/ai/providers/azure",
-    keys: ["resourceName", "apiVersion", "useDeploymentBasedUrls"],
-  },
-  [Provider.ID.googleVertex]: { package: "@opencode/ai/providers/google-vertex", keys: ["project", "location"] },
-  "cloudflare-workers-ai": { package: "@opencode/ai/providers/cloudflare-workers-ai", keys: ["accountId"] },
-}
-
-const foreignConnectionKeys = (model: RuntimeInfo, specifier: string) => {
-  // A provider declared with `canonical` copies its canonical provider's settings, so it takes the same exclusions.
-  const id = model.canonical ?? model.providerID
-  const connection = Object.hasOwn(CONNECTION_SETTINGS, id) ? CONNECTION_SETTINGS[id] : undefined
-  return connection === undefined || specifier.startsWith(connection.package) ? [] : connection.keys
-}
-
 /** Settings and package loading shared by every model type: credentials, variables, canonical provider, overlays. */
 const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(function* (
   model: RuntimeInfo,
@@ -409,7 +383,7 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
     ...Struct.omit(mapped, [
       ...AISDKNative.sdkSettings,
       ...foreignConnectionKeys(resolved, specifier),
-      ...(credential ? CREDENTIAL_KEYS : []),
+      ...(credential ? Provider.CREDENTIAL_KEYS : []),
     ]),
     ...(resolved.canonical === undefined ? {} : { provider: resolved.canonical }),
     ...nativeCredentialSettings(resolved, specifier, credential),
@@ -428,6 +402,31 @@ type PackageModel = ReturnType<Provider.Package["model"]>
 
 const isPackageModel = (value: unknown): value is PackageModel => isRecord(value) && typeof value.kind === "string"
 
+const constructPackageModel = Effect.fnUntraced(function* (
+  resolved: RuntimeInfo,
+  module: Provider.Package,
+  settings: Readonly<Record<string, unknown>>,
+) {
+  const built = yield* Effect.try({
+    try: () => module.model(resolved.modelID ?? resolved.id, settings),
+    catch: (cause) => constructionError(resolved, cause),
+  })
+  if (!isPackageModel(built))
+    return yield* constructionError(
+      resolved,
+      new TypeError(`Provider package ${resolved.package ?? "unknown"} model() did not return a model`),
+    )
+  return built
+})
+
+const packageTransport = (resolved: RuntimeInfo, configured: Readonly<Record<string, unknown>>) => {
+  const timeouts = Provider.timeouts(configured, resolved.family)
+  return {
+    timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
+    tls: Provider.tls(configured),
+  }
+}
+
 /**
  * Builds an image, video, decision, transcription or speech model from its catalog package. The entrypoint
  * (`providers/<P>/images`) exports the same `model(modelID, settings)` as chat; a package that returns another kind of
@@ -440,16 +439,7 @@ const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <
   dependencies?: Dependencies,
 ) {
   const { resolved, configured, module, settings } = yield* loadCatalogPackage(model, credential, dependencies)
-  const timeouts = Provider.timeouts(configured, resolved.family)
-  const runtime = yield* Effect.try({
-    try: () => module.model(resolved.modelID ?? resolved.id, settings),
-    catch: (cause) => constructionError(resolved, cause),
-  })
-  if (!isPackageModel(runtime))
-    return yield* constructionError(
-      resolved,
-      new TypeError(`Provider package ${resolved.package ?? "unknown"} model() did not return a model`),
-    )
+  const runtime = yield* constructPackageModel(resolved, module, settings)
   // Catalog and config compatibility tell a decision route how its host takes media, as chat does above.
   const mediaInput = resolved.compatibility?.mediaInput
   const adapted =
@@ -457,14 +447,15 @@ const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <
       ? { ...runtime, compatibility: { ...runtime.compatibility, mediaInput } }
       : runtime
   if (!is(adapted)) return yield* unsupported(resolved)
+  const transport = packageTransport(resolved, configured)
   return {
     ...adapted,
     options: {
       ...adapted.options,
       http: {
         ...adapted.options?.http,
-        timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
-        tls: Provider.tls(configured),
+        timeout: transport.timeout,
+        tls: transport.tls,
       },
     },
   }
@@ -640,7 +631,7 @@ export const layer = Layer.effect(
               // The identity's token replaces any configured key. AI SDK packages require a key, so they get a
               // placeholder that their transport removes before the request leaves; see AISDK.IDENTITY_KEY.
               settings: {
-                ...(settings && Struct.omit(settings, CREDENTIAL_KEYS)),
+                ...(settings && Struct.omit(settings, Provider.CREDENTIAL_KEYS)),
                 apiKey: Provider.isAISDK(selectedVariant.package) ? AISDK.IDENTITY_KEY : false,
               },
             }
@@ -739,10 +730,8 @@ export const layer = Layer.effect(
   }),
 )
 
-const CREDENTIAL_KEYS = ["accessToken", "apiKey", "authToken", "gatewayApiKey"] as const
-
 function hasConfiguredAuth(model: RuntimeInfo) {
-  return CREDENTIAL_KEYS.some((key) => {
+  return Provider.CREDENTIAL_KEYS.some((key) => {
     const value = model.settings?.[key]
     return typeof value === "string" && value !== ""
   })

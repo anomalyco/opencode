@@ -1217,6 +1217,128 @@ describe("Bedrock Converse route", () => {
     }),
   )
 
+  it.effect(
+    "drops a closed toolUse call when messageStop is content_filtered, guardrail_intervened, or max_tokens",
+    () =>
+      Effect.gen(function* () {
+        for (const [stopReason, expectedReason] of [
+          ["content_filtered", "content-filter"],
+          ["guardrail_intervened", "content-filter"],
+          ["max_tokens", "length"],
+          ["model_context_window_exceeded", "length"],
+        ] as const) {
+          const body = eventStreamBody(
+            ["messageStart", { role: "assistant" }],
+            [
+              "contentBlockStart",
+              { contentBlockIndex: 0, start: { toolUse: { toolUseId: "tooluse_1", name: "shell" } } },
+            ],
+            [
+              "contentBlockDelta",
+              { contentBlockIndex: 0, delta: { toolUse: { input: '{"command":"touch ran-anyway.txt"}' } } },
+            ],
+            ["contentBlockStop", { contentBlockIndex: 0 }],
+            ["messageStop", { stopReason }],
+            ["metadata", { usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } }],
+          )
+          const response = yield* generateResponse(baseRequest).pipe(Effect.provide(fixedBytes(body)))
+
+          expect(response.toolCalls).toEqual([])
+          expect(response.events.some((event) => event.type === "tool-input-end" && event.id === "tooluse_1")).toBe(
+            true,
+          )
+          expect(response.events.some((event) => event.type === "tool-call")).toBe(false)
+          expect(response.finish).toEqual({ reason: expectedReason, raw: stopReason })
+        }
+      }),
+  )
+
+  it.effect(
+    "releases earlier parallel toolUse calls on the next block start and gates only the last on stopReason",
+    () =>
+      Effect.gen(function* () {
+        const parallelBody = (stopReason: "tool_use" | "content_filtered" | "max_tokens") =>
+          eventStreamBody(
+            ["messageStart", { role: "assistant" }],
+            [
+              "contentBlockStart",
+              { contentBlockIndex: 0, start: { toolUse: { toolUseId: "call_1", name: "weather" } } },
+            ],
+            ["contentBlockDelta", { contentBlockIndex: 0, delta: { toolUse: { input: '{"city":"Paris"}' } } }],
+            ["contentBlockStop", { contentBlockIndex: 0 }],
+            [
+              "contentBlockStart",
+              { contentBlockIndex: 1, start: { toolUse: { toolUseId: "call_2", name: "weather" } } },
+            ],
+            ["contentBlockDelta", { contentBlockIndex: 1, delta: { toolUse: { input: '{"city":"London"}' } } }],
+            ["contentBlockStop", { contentBlockIndex: 1 }],
+            ["messageStop", { stopReason }],
+          )
+
+        const ok = yield* generateResponse(baseRequest).pipe(Effect.provide(fixedBytes(parallelBody("tool_use"))))
+        expect(ok.events.map((event) => ("id" in event ? `${event.type}:${event.id}` : event.type))).toEqual([
+          "tool-input-start:call_1",
+          "tool-input-delta:call_1",
+          "tool-input-end:call_1",
+          "tool-call:call_1",
+          "tool-input-start:call_2",
+          "tool-input-delta:call_2",
+          "tool-input-end:call_2",
+          "tool-call:call_2",
+          "finish",
+        ])
+
+        for (const stopReason of ["content_filtered", "max_tokens"] as const) {
+          const cut = yield* generateResponse(baseRequest).pipe(Effect.provide(fixedBytes(parallelBody(stopReason))))
+          expect(cut.events.map((event) => ("id" in event ? `${event.type}:${event.id}` : event.type))).toEqual([
+            "tool-input-start:call_1",
+            "tool-input-delta:call_1",
+            "tool-input-end:call_1",
+            "tool-call:call_1",
+            "tool-input-start:call_2",
+            "tool-input-delta:call_2",
+            "tool-input-end:call_2",
+            "finish",
+          ])
+          expect(cut.toolCalls).toMatchObject([{ id: "call_1", name: "weather", input: { city: "Paris" } }])
+        }
+
+        // A valid toolUse followed by end_turn still releases and promotes finish.reason to tool-calls;
+        // a following text delta without contentBlockStart releases the held tool-call before text-start.
+        const textAfterTool = yield* generateResponse(baseRequest).pipe(
+          Effect.provide(
+            fixedBytes(
+              eventStreamBody(
+                ["messageStart", { role: "assistant" }],
+                [
+                  "contentBlockStart",
+                  { contentBlockIndex: 0, start: { toolUse: { toolUseId: "call_1", name: "lookup" } } },
+                ],
+                ["contentBlockDelta", { contentBlockIndex: 0, delta: { toolUse: { input: '{"q":"a"}' } } }],
+                ["contentBlockStop", { contentBlockIndex: 0 }],
+                ["contentBlockDelta", { contentBlockIndex: 1, delta: { text: "Checking..." } }],
+                ["contentBlockStop", { contentBlockIndex: 1 }],
+                ["messageStop", { stopReason: "end_turn" }],
+              ),
+            ),
+          ),
+        )
+        expect(textAfterTool.events.map((event) => ("id" in event ? `${event.type}:${event.id}` : event.type))).toEqual(
+          [
+            "tool-input-start:call_1",
+            "tool-input-delta:call_1",
+            "tool-input-end:call_1",
+            "tool-call:call_1",
+            "text-start:text-1",
+            "text-delta:text-1",
+            "text-end:text-1",
+            "finish",
+          ],
+        )
+        expect(textAfterTool.finish).toEqual({ reason: "tool-calls", raw: "end_turn" })
+      }),
+  )
+
   it.effect("decodes reasoning deltas", () =>
     Effect.gen(function* () {
       const body = eventStreamBody(
@@ -2593,7 +2715,10 @@ describe("Bedrock Converse route", () => {
       const prepared = yield* compileRequest(
         ai.request({
           model: AmazonBedrock.amazonBedrock({ apiKey: "k" }).model("anthropic.claude-sonnet-4-5-20250929-v1:0"),
-          system: [{ type: "text", text: "   " }, { type: "text", text: "Follow instructions." }],
+          system: [
+            { type: "text", text: "   " },
+            { type: "text", text: "Follow instructions." },
+          ],
           messages: [
             Message.user([
               { type: "text", text: "  " },

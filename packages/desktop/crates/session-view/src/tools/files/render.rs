@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use rune::{El, Tx, col};
+use rune::{El, Tx, col, el, icon};
 use rune_kit::diff::FileDiff;
 use rune_knobs::Knobs;
 
@@ -17,6 +17,7 @@ use super::{
     prefetch_lazy_patches, wrap_file_item,
 };
 use crate::disclosure::Disclosures;
+use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::{ChangedFile, ScriptFileFallback, TimelineHost};
 
@@ -92,6 +93,40 @@ pub(super) struct FallbackViewArgs<'a> {
     request_load: bool,
 }
 
+/// Whether `path` is an absolute file outside the session's folder (the rows that do not get
+/// the actions menu).
+pub(super) fn is_external_file<S: TimelineHost>(s: &S, session: &str, path: &str) -> bool {
+    if !opencode_kit::path::is_absolute(path) {
+        return false;
+    }
+    let Some(dir) = s.session_directory(session) else { return true };
+    dir.is_empty() || !opencode_kit::path::contains(dir, path)
+}
+
+/// The direct view-file button on a file row: opens the current file in the host's file viewer,
+/// including files outside the session folder.
+pub(super) fn view_file_button<S: TimelineHost>(p: &Pal, session: &str, path: &str, row_key: &str) -> El {
+    let label = opencode_i18n::t!("rune.file.view");
+    let (session, path) = (session.to_owned(), path.to_owned());
+    el()
+        .key(format!("view-file-{session}-{row_key}"))
+        .role("button")
+        .label(format!("{label}: {path}"))
+        .help(label)
+        .focusable(true)
+        .focus_default(p)
+        .size(24.0, 24.0)
+        .radius(6.0)
+        .center()
+        .hover(p.hover)
+        .press(p.pressed)
+        .child(icon(&rune_theme_opencode::icons::OPEN_FILE, 16.0).color(p.icon_muted))
+        .on_press(move |s: &mut S, tx: &mut rune::Tx| {
+            tx.instant();
+            s.open_script_file(&session, &path, tx);
+        })
+}
+
 pub(super) trait FileOps: 'static {
     fn empty_group_trigger(&self, p: &Pal, cx: Ctx<'_>, first: &Call<'_>, pending: &Call<'_>, title: &'static str) -> El;
     fn knobs(&self) -> &Knobs;
@@ -106,6 +141,8 @@ pub(super) trait FileOps: 'static {
     fn unpin_script_file(&mut self, session: &str, path: &str);
     fn fallback_estimated_lines(&self, session: &str, msg: &str, path: &str, kind: Kind) -> usize;
     fn changed_file_actions(&self, p: &Pal, session: &str, file: ChangedFile, row_key: &str) -> Option<El>;
+    fn can_view_file(&self, session: &str, path: &str) -> bool;
+    fn view_file_button(&self, p: &Pal, session: &str, path: &str, row_key: &str) -> El;
     fn timeline_frame(&self) -> Option<&'static str>;
     fn diff_view(&self, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, scope_r: (u64, f32)) -> El;
     fn fallback_view(&self, p: &Pal, args: FallbackViewArgs<'_>) -> El;
@@ -152,6 +189,12 @@ impl<S: TimelineHost> FileOps for S {
     }
     fn changed_file_actions(&self, p: &Pal, session: &str, file: ChangedFile, row_key: &str) -> Option<El> {
         <S as TimelineHost>::changed_file_actions(self, p, session, file, row_key)
+    }
+    fn can_view_file(&self, session: &str, path: &str) -> bool {
+        <S as TimelineHost>::can_open_script_file(self) && is_external_file(self, session, path)
+    }
+    fn view_file_button(&self, p: &Pal, session: &str, path: &str, row_key: &str) -> El {
+        view_file_button::<S>(p, session, path, row_key)
     }
     fn timeline_frame(&self) -> Option<&'static str> { <S as TimelineHost>::timeline_frame(self) }
     fn diff_view(&self, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, (scope, row_r): (u64, f32)) -> El {
@@ -397,9 +440,12 @@ fn file_item_inner(
             path: item.path.to_owned(),
         }),
     };
+    let can_view = target.is_some() && s.can_view_file(cx.session, item.path);
     let actions = target.and_then(|file| s.changed_file_actions(p, cx.session, file, &row_key));
+    let view = can_view.then(|| s.view_file_button(p, cx.session, item.path, &row_key));
+    let slots = usize::from(view.is_some()) + usize::from(actions.is_some());
     let trigger = s.attach_toggle(
-        file_trigger_face(p, shown, row_key, open, top, bottom, (kind, counts), actions.is_some()),
+        file_trigger_face(p, shown, row_key, open, top, bottom, (kind, counts), slots),
         toggle_args,
     );
     let views = diffs.map(|diffs| {
@@ -438,7 +484,7 @@ fn file_item_inner(
         }
         views
     });
-    let (out, err_row) = wrap_file_item(p, shown, &sticky_key, cx.sticky, show_body, closing, shape, trigger, actions, views, errors, crate::disclosure::fold(s.knobs()));
+    let (out, err_row) = wrap_file_item(p, shown, &sticky_key, cx.sticky, show_body, closing, shape, trigger, view, actions, views, errors, crate::disclosure::fold(s.knobs()));
     let out = if closing { s.attach_growth_settled(out, k, gap_card_prefix) } else { out };
     (out, err_row)
 }

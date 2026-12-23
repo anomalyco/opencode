@@ -162,13 +162,16 @@ export type Mode = {
 
 export const plain: Mode = { full: false, agents: false }
 
-/** The program `code` runs, its input blocks taken out and the rest compiled, or why it can't start. */
-export function prepare(
-  code: string,
-):
+type Prepared =
   | { readonly ok: true; readonly script: CodeMode.Script; readonly inputs: Record<string, string> | undefined }
-  | { readonly ok: false; readonly error: CodeMode.Diagnostic } {
-  const blocks = CodeModeInputBlocks.parse(code)
+  | { readonly ok: false; readonly error: CodeMode.Diagnostic }
+
+/** The program `code` runs, its input blocks taken out and the rest compiled, or why it can't start. */
+export function prepare(code: string): Prepared {
+  return prepareSource(CodeModeInputBlocks.parse(code))
+}
+
+function prepareSource(blocks: CodeModeInputBlocks.Parsed): Prepared {
   if (!blocks.ok) return blocks
   const compiled = CodeMode.compile(blocks.code)
   if (!compiled.ok) return { ok: false, error: CodeModeInputBlocks.explain(blocks, compiled.error) }
@@ -1029,9 +1032,9 @@ export const create = (options: {
         // Inside a Code Mode job the run is the job, so a handoff's snapshot is found again by its ID. Another
         // blocking job (a subagent, say) still gets a fresh run ID.
         const runID = (yield* CodeModeJobRun.RunID) ?? `cmr_${Identifier.ascending()}`
+        const blocks = CodeModeInputBlocks.parse(code)
+        if (!blocks.ok) return { runID, failed: formatResult({ ok: false, error: blocks.error, toolCalls: [] }, []) }
         if (options.mode.full && options.mode.repl === true && options.repl !== undefined) {
-          const blocks = CodeModeInputBlocks.parse(code)
-          if (!blocks.ok) return { runID, failed: formatResult({ ok: false, error: blocks.error, toolCalls: [] }, []) }
           yield* launch(
             runID,
             context,
@@ -1052,7 +1055,7 @@ export const create = (options: {
           )
           return { runID }
         }
-        const program = prepare(code)
+        const program = prepareSource(blocks)
         if (!program.ok) return { runID, failed: formatResult({ ok: false, error: program.error, toolCalls: [] }, []) }
         yield* launch(
           runID,
@@ -1552,7 +1555,7 @@ function ranCalls(calls: ReadonlyArray<ExecuteCall>) {
   if (ran.length === 0) return []
   return [
     "",
-    "Tool calls that already ran; a failed script doesn't undo them:",
+    "The following tool calls already ran before the script failed:",
     ...(ran.length > RAN_CALLS_SHOWN ? [`- … ${ran.length - RAN_CALLS_SHOWN} earlier calls`] : []),
     ...ran
       .slice(-RAN_CALLS_SHOWN)
