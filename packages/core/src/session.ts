@@ -291,6 +291,7 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const app = yield* App.Service
     const database = yield* Database.Service
+    const fs = yield* FSUtil.Service
     const db = database.db
     const bus = yield* Bus.Service
     const projects = yield* Project.Service
@@ -378,13 +379,15 @@ const layer = Layer.effect(
       }),
       fork: Effect.fn("Session.fork")(function* (input) {
         const parent = yield* result.get(input.sessionID)
+        // A staged revert hides its message and everything after it, so a full fork stops before it.
+        const before = input.before ?? parent.revert?.messageID
         const boundary = yield* db
           .select({ id: SessionMessageTable.id })
           .from(SessionMessageTable)
           .where(
             and(
               eq(SessionMessageTable.session_id, input.sessionID),
-              input.before ? eq(SessionMessageTable.id, input.before) : undefined,
+              before ? eq(SessionMessageTable.id, before) : undefined,
             ),
           )
           .orderBy(desc(SessionMessageTable.seq))
@@ -414,7 +417,7 @@ const layer = Layer.effect(
           .publish(SessionEvent.Forked, {
             sessionID,
             parentID: parent.id,
-            boundary: { type: input.before ? "before" : "through", messageID: boundary.id },
+            boundary: { type: before ? "before" : "through", messageID: boundary.id },
             ...inherited,
           })
           .pipe(Effect.provideService(SessionBlob.ForkMedia, media))
@@ -534,6 +537,7 @@ const layer = Layer.effect(
         const session = yield* result.get(input.sessionID)
         const { sessionID: _, ...rest } = input
         return yield* SessionGenerate.generate({ ...rest, session }).pipe(
+          Effect.provideService(FSUtil.Service, fs),
           Effect.provideService(Instance.Service, instances),
           Effect.provideService(Database.Service, database),
           Effect.provideService(AI.Service, llm),

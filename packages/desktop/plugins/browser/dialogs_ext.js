@@ -217,18 +217,25 @@ function create(deps) {
 
     return {
         renderProfileMenu(view) {
-            return getExtensions().renderProfileMenu(extDialogState.choices, extDialogState.selectedKey, view, (key) => {
-                Popover.Close();
-                extDialogState.selectedKey = key;
-                reloadExtCandidates();
-                refreshExtDialog();
-            });
+            return getExtensions().renderProfileMenu(
+                extDialogState.choices,
+                extDialogState.selectedKey,
+                I18n.T("settings.extensions.browser.select"),
+                view,
+                (key) => {
+                    Popover.Close();
+                    extDialogState.selectedKey = key;
+                    reloadExtCandidates();
+                    refreshExtDialog();
+                }
+            );
         },
         renderAddDialog(view) {
             return getExtensions().renderAddDialog({
                 I18n,
                 linkEditor: extLinkEditor,
                 state: extDialogState,
+                profileMenuOpen: Popover.IsOpen("ext-browser-profile"),
                 onAddLink: startStoreInstall,
                 onSelectProfile: (key) => {
                     extDialogState.selectedKey = key;

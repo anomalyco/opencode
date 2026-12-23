@@ -75,10 +75,23 @@ fn build_form_layout(p: &Pal, f: &form::Form, controls: El) -> El {
     e.child(controls)
 }
 
-fn form_error_el(p: &Pal, f: &form::Form) -> Option<El> {
+fn form_error_text(f: &form::Form) -> Option<&'static str> {
     let err = f.error()?;
-    let words = if err == FieldError::Required { t!("provider.connect.form.required") } else { t!("provider.connect.form.number") };
-    Some(text(words).key("connect-form-error").role("alert").font(BODY).color(p.danger))
+    Some(if err == FieldError::Required {
+        t!("provider.connect.form.required")
+    } else {
+        t!("provider.connect.form.number")
+    })
+}
+
+fn form_error_el(p: &Pal, f: &form::Form) -> Option<El> {
+    Some(
+        text(form_error_text(f)?)
+            .key("connect-form-error")
+            .role("alert")
+            .font(BODY)
+            .color(p.danger),
+    )
 }
 
 fn cont<H: ConnectHost + 'static>(p: &Pal, enabled: bool) -> El {
@@ -127,6 +140,7 @@ fn multiselect<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form, picked:
             .label(t!("ui.messagePart.option.typeOwnAnswer"))
             .width(None)
             .spellcheck(s.spellcheck())
+            .selection_style(p.field_selection)
             .on_edit_opt(|s: &mut H| s.connect_mut().field_mut())
             .on_submit(|s: &mut H, tx: &mut Tx| add_custom(s, tx))
             .build(&kit(p));
@@ -169,6 +183,7 @@ fn choice<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form) -> El {
                 .label(t!("ui.messagePart.option.typeOwnAnswer"))
                 .width(None)
                 .spellcheck(s.spellcheck())
+                .selection_style(p.field_selection)
                 .on_edit_opt(|s: &mut H| s.connect_mut().field_mut())
                 .on_change(|s: &mut H, tx: &mut Tx| sync_field(s, form::Input::CustomChanged, tx))
                 .on_submit(|s: &mut H, tx: &mut Tx| submit_continue(s, tx))
@@ -187,13 +202,25 @@ fn choice<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form) -> El {
 
 fn text_step<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form) -> El {
     let Some(open) = s.connect().dialog() else { return col() };
-    let field = TextInput::new(&open.field).large().placeholder(f.step.field.placeholder.clone().unwrap_or_default()).label(f.title()).width(None).spellcheck(false)
-        .invalid(f.error().is_some())
+    let err_msg = form_error_text(f);
+    let mut input = TextInput::new(&open.field)
+        .large()
+        .placeholder(f.step.field.placeholder.clone().unwrap_or_default())
+        .label(f.title())
+        .width(None)
+        .spellcheck(false)
+        .selection_style(p.field_selection)
+        .invalid(err_msg.is_some())
         .on_edit_opt(|s: &mut H| s.connect_mut().field_mut())
         .on_change(|s: &mut H, tx: &mut Tx| sync_field(s, form::Input::TextChanged, tx))
-        .on_submit(|s: &mut H, tx: &mut Tx| form_input(s, form::Input::Submitted, tx))
-        .build(&kit(p))
-        .key("connect-field");
+        .on_submit(|s: &mut H, tx: &mut Tx| form_input(s, form::Input::Submitted, tx));
+    if let Some(msg) = err_msg {
+        input = input.description(msg);
+    }
+    let mut field = input.build(&kit(p)).key("connect-field");
+    if err_msg.is_some() {
+        field = field.described_by("connect-form-error");
+    }
     let description = f.step.field.description.as_ref().map(|d| text(d.clone()).font(BODY).color(p.muted).mt(-4.0).wrap());
     let group = col().w_full().gap(8.0).child(text(f.title()).font(ui::LABEL).color(p.text)).children(description).child(field).children(form_error_el(p, f));
     col().w_full().gap(20.0).child(group).child(ui::step_actions().child(cont::<H>(p, true)))

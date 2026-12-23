@@ -854,8 +854,15 @@ impl Inner {
             if state.query == query {
                 return;
             }
+            // Keep the active lookup when only the `#line` range changed so an in-flight search stays usable.
+            let same_base = !state.query.is_empty()
+                && !query.is_empty()
+                && parse::file_line_range(&state.query).0 == parse::file_line_range(&query).0;
             state.query = query;
             state.selection = Selection::default();
+            if same_base {
+                return;
+            }
             state.search += 1;
             if state.query.is_empty() {
                 state.files.clear();
@@ -1686,5 +1693,33 @@ mod tests {
             Some("now".into())
         );
         assert_eq!(selected_command("/other", Some(&restored)), None);
+    }
+
+    /// Editing only a mention's `#line` range keeps the active search token and inserts the current range on Tab.
+    #[test]
+    fn line_range_edits_keep_the_active_file_search() {
+        let theme = crate::theme::resolve(&crate::theme::ThemeInput::default());
+        let app = opentui::testing::TestApp::new(40, 12);
+        let info = opencode_local::cli_config::decode_text("{}").unwrap();
+        let prompt = Prompt::new(&app, &theme, false, &info);
+        app.root().add(prompt.root());
+        prompt.install();
+        prompt.focus();
+        app.type_text("@notes.txt#1");
+        prompt.0.state.borrow_mut().files = vec!["notes.txt".into()];
+        let search = prompt.0.state.borrow().search;
+        app.press("2");
+        assert_eq!(prompt.0.state.borrow().search, search);
+        app.press("tab");
+        assert_eq!(prompt.value(), "@notes.txt#12 ");
+        prompt.0.set_query("#1".into());
+        prompt.0.state.borrow_mut().files = vec!["notes.txt".into()];
+        let before_clear = prompt.0.state.borrow().search;
+        prompt.0.set_query(String::new());
+        assert_eq!(prompt.0.state.borrow().search, before_clear + 1);
+        assert!(prompt.0.state.borrow().files.is_empty());
+        prompt.0.set_query("a.txt#1".into());
+        prompt.0.set_query("b.txt#1".into());
+        assert_eq!(prompt.0.state.borrow().search, before_clear + 3);
     }
 }

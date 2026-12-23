@@ -57,6 +57,7 @@ import { AutomationShell } from "./automation/shell.js"
 import { AutomationTable } from "./automation/sql.js"
 import { Config } from "./config.js"
 import { Database } from "./database/database.js"
+import { EnvironmentHost } from "./environment/host.js"
 import { FileSystem } from "./filesystem.js"
 import { Instance } from "./instance/service.js"
 import { LeaderLease } from "./kv/lease.js"
@@ -67,10 +68,12 @@ import { Permission } from "./permission.js"
 import { Plugin } from "./plugin/service.js"
 import { Project } from "./project.js"
 import { Session } from "./session.js"
+import { SessionDoorbell } from "./session/doorbell.js"
 import { SessionExecution } from "./session/execution.js"
 import { SessionMessage } from "./session/message.js"
 import { SessionSchema } from "./session/schema.js"
-import { SessionInboxTable } from "./session/sql.js"
+import { requireOpen } from "./session/session.js"
+import { SessionInboxTable, SessionTable } from "./session/sql.js"
 import { SubagentDepth } from "./session/subagent-depth.js"
 import { ShellResult } from "./shell/result.js"
 
@@ -111,8 +114,9 @@ export interface Interface {
     invocation?: Invocation,
   ) => Effect.Effect<Info, InvalidError | DisabledError | Session.NotFoundError | Permission.Error>
   /**
-   * Changes an automation in place, keeping its id, owning session, run count and state, and authorizes the result
-   * as create does. A run already in progress finishes, and is recorded against the automation as edited.
+   * Changes an automation in place, keeping its id, owning session, run count and state. Changing its action or
+   * trigger authorizes the result as create does; other updates validate without reauthorizing. A run already in
+   * progress finishes, and is recorded against the automation as edited.
    */
   readonly update: (
     input: UpdateInput,
@@ -182,7 +186,7 @@ const parseTime = (raw: string, zone: DateTime.TimeZone, now: number) => {
   const relative = RELATIVE.exec(input)
   if (relative) {
     return Option.flatMap(durationMillis(relative[1]), (delay) =>
-      delay > 0 ? Option.some(now + delay) : Option.none(),
+      delay > 0 ? Option.map(DateTime.make(now + delay), DateTime.toEpochMillis) : Option.none(),
     )
   }
   return Option.map(
@@ -219,6 +223,54 @@ type PrepareInput = Omit<CreateInput, "expires" | "timeout"> & {
 
 const optionalTime = (value: number | undefined) => (value === undefined ? undefined : DateTime.makeUnsafe(value))
 
+const defaultTarget = (to: Target | undefined, owner?: SessionSchema.Info) =>
+  to ?? (owner === undefined ? undefined : { session: owner.id })
+
+/**
+ * Whether an update supplies the same action as the stored definition, after defaults are applied. Must compare every
+ * stored field: when true the stored action is kept, so an ignored field would be silently discarded.
+ */
+const sameAction = (next: ActionInput, previous: Action, owner?: SessionSchema.Info) => {
+  if (next === previous) return true
+  switch (next.type) {
+    case "code":
+      return previous.type === "code" && next.code === previous.code && isDeepStrictEqual(next.args, previous.args)
+    case "shell":
+      return previous.type === "shell" && next.command === previous.command
+    case "prompt": {
+      if (previous.type !== "prompt" || next.prompt !== previous.prompt) return false
+      const to = defaultTarget(next.to, owner)
+      if (to === undefined) return false
+      return (
+        to.session === previous.to.session && to.subagent === previous.to.subagent && to.model === previous.to.model
+      )
+    }
+  }
+}
+
+/**
+ * Whether an update supplies the same trigger as the stored schedule. Must compare every stored field: when true the
+ * stored trigger is kept, so an ignored field would be silently discarded.
+ */
+const sameTrigger = (next: Trigger, previous: Trigger) => {
+  if (next === previous) return true
+  switch (next.type) {
+    case "at":
+      return previous.type === "at" && next.at === previous.at && next.tz === previous.tz
+    case "every":
+      return previous.type === "every" && next.every === previous.every && next.tz === previous.tz
+    case "cron":
+      return previous.type === "cron" && next.cron === previous.cron && next.tz === previous.tz
+    case "event":
+      return (
+        previous.type === "event" &&
+        next.server === previous.server &&
+        next.event === previous.event &&
+        isDeepStrictEqual(next.args, previous.args)
+      )
+  }
+}
+
 const deliverySummary = (sessionID: SessionSchema.ID, subagent?: Agent.ID) =>
   `${subagent === undefined ? "Prompted" : "Started subagent"} ${sessionID}`
 
@@ -250,6 +302,7 @@ const layer = Layer.effect(
     const database = yield* Database.Service
     const db = database.db
     const fs = yield* FSUtil.Service
+    const host = yield* EnvironmentHost.Service
     const sessions = yield* Session.Service
     const projects = yield* Project.Service
     const locations = yield* LocationServiceMap.Service
@@ -279,7 +332,7 @@ const layer = Layer.effect(
             else inflight.delete(id)
           }),
       )
-    const info = (record: Record) => toInfo(record, inflight.has(record.id))
+    const info = (record: Record, isRunning = inflight.has(record.id)) => toInfo(record, isRunning)
 
     /**
      * The agent a run's child Session starts with, if `owner` could start it with the subagent tool: not hidden, not
@@ -287,7 +340,13 @@ const layer = Layer.effect(
      * authorized when the automation was created do not grant permission to start a child. A `model` the target
      * names is resolved here too, in the same Location as the agent.
      */
-    const subagent = (owner: SessionSchema.Info, id: Agent.ID, invocation?: Invocation, model?: string) =>
+    const subagent = (
+      owner: SessionSchema.Info,
+      id: Agent.ID,
+      invocation?: Invocation,
+      model?: string,
+      authorize = true,
+    ) =>
       Effect.gen(function* () {
         yield* Plugin.awaitActivation
         const location = yield* Location.Service
@@ -315,32 +374,37 @@ const layer = Layer.effect(
             : yield* Model.resolveRef(models, model).pipe(
                 Effect.mapError((error) => new InvalidError({ reason: error.reason })),
               )
-        const permission = yield* Permission.Service
-        yield* permission
-          .assert({
-            action: "subagent",
-            resources: [agent.id],
-            ...(invocation ?? { sessionID: owner.id, agent: creator.id }),
-          })
-          .pipe(
-            // Only consulted for an ask. Never borrow an ambient grant, even if a hook turned a config allow into an ask.
-            Effect.provideService(Permission.Unattended, [{ action: "subagent", resource: "*", effect: "deny" }]),
-            Effect.catchTag(
-              "Permission.BlockedError",
-              (error) => new InvalidError({ reason: `Cannot start subagent ${id}: ${error.message}` }),
-            ),
-          )
+        if (authorize) {
+          const permission = yield* Permission.Service
+          yield* permission
+            .assert({
+              action: "subagent",
+              resources: [agent.id],
+              ...(invocation ?? { sessionID: owner.id, agent: creator.id }),
+            })
+            .pipe(
+              // Only consulted for an ask. Never borrow an ambient grant, even if a hook turned a config allow into an ask.
+              Effect.provideService(Permission.Unattended, [{ action: "subagent", resource: "*", effect: "deny" }]),
+              Effect.catchTag(
+                "Permission.BlockedError",
+                (error) => new InvalidError({ reason: `Cannot start subagent ${id}: ${error.message}` }),
+              ),
+            )
+        }
         return { agent, model: resolved }
       }).pipe(instances.provide(owner))
 
     /** Runs `effect` in the Location of `directory`; fails with DirectoryNotFoundError when the folder is gone. */
     const inDirectory =
-      (directory: string) =>
+      (directory: string, workspaceID?: Location.Ref["workspaceID"]) =>
       <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        Effect.provide(effect, locations.get(LocationServiceMap.canonical({ directory: AbsolutePath.make(directory) })))
+        Effect.provide(
+          effect,
+          locations.get(LocationServiceMap.canonical({ directory: AbsolutePath.make(directory), workspaceID })),
+        )
 
     // Config is per location, so an automation follows the config of the directory it runs in.
-    const settings = (directory: string) =>
+    const settings = (directory: string, workspaceID?: Location.Ref["workspaceID"]) =>
       Effect.gen(function* () {
         const config = yield* Config.Service
         const entries = yield* config.entries()
@@ -348,14 +412,20 @@ const layer = Layer.effect(
           enabled: Config.latest(entries, "automations") ?? true,
           timezone: Config.latest(entries, "timezone"),
         }
-      }).pipe(inDirectory(directory))
+      }).pipe(inDirectory(directory, workspaceID))
 
     // An automation whose folder is gone stays manageable, so it can be inspected and deleted.
-    const visible = (directory: string) =>
-      settings(directory).pipe(
-        Effect.map((value) => value.enabled),
-        Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
-      )
+    // Skip booting a local Location when its directory is missing so periodic polls do not churn.
+    // Remote workspace placements do not live on the host filesystem, and `locations.has` includes
+    // private instances, so stat local directories directly instead of consulting `has`.
+    const visible = (directory: string, workspaceID?: Location.Ref["workspaceID"]) =>
+      Effect.gen(function* () {
+        if (workspaceID === undefined && host.available && !(yield* fs.isDir(directory))) return true
+        return yield* settings(directory, workspaceID).pipe(
+          Effect.map((value) => value.enabled),
+          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
+        )
+      })
 
     /** No code path writes a row that doesn't decode, so one that doesn't is a defect. */
     const decoded = (row: Row) =>
@@ -474,14 +544,11 @@ const layer = Layer.effect(
 
     const pending = (id: SessionMessage.ID) =>
       db
-        .select({ id: SessionInboxTable.id })
+        .select({ delivery: SessionInboxTable.delivery })
         .from(SessionInboxTable)
         .where(eq(SessionInboxTable.id, id))
         .get()
-        .pipe(
-          Effect.orDie,
-          Effect.map((row) => row !== undefined),
-        )
+        .pipe(Effect.orDie)
 
     const existing = (sessionID: SessionSchema.ID) =>
       sessions.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
@@ -492,7 +559,7 @@ const layer = Layer.effect(
         if (!target) return yield* new InvalidError({ reason: `Target session ${to.session} no longer exists` })
         if (target.projectID !== record.projectID)
           return yield* new InvalidError({ reason: `Target session ${to.session} moved to another project` })
-        return target.id
+        return yield* requireOpen(target)
       }
 
       // The child hangs off the creating Session, so a run needs that Session.
@@ -530,7 +597,7 @@ const layer = Layer.effect(
         return yield* new InvalidError({ reason: `Run child ${child.id} is no longer in the creator's location` })
       if (!isDeepStrictEqual(child.permissions, owner.permissions))
         return yield* new InvalidError({ reason: `Run child ${child.id} no longer matches the creator's permissions` })
-      return child.id
+      return yield* requireOpen(child)
     })
 
     const codeFailed = Effect.fnUntraced(function* (
@@ -654,19 +721,38 @@ const layer = Layer.effect(
           })
         })
 
-        const admit = (sessionID: SessionSchema.ID, text: string, result: Completion, done = false) => {
+        const admit = (target: SessionSchema.Info, text: string, result: Completion, done = false) => {
           // A code action's unsuffixed ID identifies its tool calls, not its returned prompt.
           const messageID = SessionMessage.ID.make(action.type === "code" ? `${id}_send` : id)
-          return sessions.prompt(
-            {
-              sessionID,
+          const trigger = run.trigger
+          return sessions
+            .synthetic({
+              sessionID: target.id,
               id: messageID,
               text,
+              description: AutomationEvent.description(record.name, trigger, event?.event.data),
               delivery: "steer",
-              metadata: { automation: { id: record.id, name: record.name, run: number, dueAt, late } },
-            },
-            complete({ ...result, note: { ...result.note, lastMessageID: messageID } }, done),
-          )
+              metadata: {
+                source: "automation",
+                automation: {
+                  id: record.id,
+                  name: record.name,
+                  run: number,
+                  dueAt,
+                  late,
+                  ...(trigger.type === "event"
+                    ? { trigger: "event", server: trigger.server, event: trigger.event }
+                    : { trigger: run.claim._tag === "Manual" ? "manual" : "schedule" }),
+                },
+              },
+            })
+            .pipe(
+              // A pause or trigger edit must not interrupt an accepted handoff before its checkpoint.
+              Effect.andThen(complete({ ...result, note: { ...result.note, lastMessageID: messageID } }, done)),
+              Effect.uninterruptible,
+              // Check the handoff location before accepting a run, even when the code ran elsewhere.
+              instances.provide(target),
+            )
         }
 
         switch (action.type) {
@@ -682,15 +768,25 @@ const layer = Layer.effect(
             const target = yield* promptTarget(record, run, action.to)
             // Only an unchanging timer prompt can be coalesced. Re-wake it in case the first wake was lost.
             const last = record.history.lastMessageID
-            if (!event && action.to.session && last && (yield* pending(last))) {
-              yield* execution.wake(target)
-              return yield* settle(record, run, {
-                ended: yield* Clock.currentTimeMillis,
-                updated: now,
-                note: { lastOutcome: "skipped" },
-              })
+            if (!event && action.to.session && last) {
+              const coalesced = yield* db.transaction(() =>
+                Effect.gen(function* () {
+                  const row = yield* pending(last)
+                  if (!row) return false
+                  yield* SessionDoorbell.ring(db, target.id)
+                  return true
+                }),
+              )
+              if (coalesced) {
+                if (!target.revert) yield* execution.poke(target.id)
+                return yield* settle(record, run, {
+                  ended: yield* Clock.currentTimeMillis,
+                  updated: now,
+                  note: { lastOutcome: "skipped" },
+                })
+              }
             }
-            return yield* admit(target, text, { note: { lastOutput: deliverySummary(target, action.to.subagent) } })
+            return yield* admit(target, text, { note: { lastOutput: deliverySummary(target.id, action.to.subagent) } })
           }
 
           case "code": {
@@ -754,7 +850,7 @@ const layer = Layer.effect(
                     ...result,
                     note: {
                       lastOutput: AutomationCode.handoffOutput(
-                        deliverySummary(target, send.to?.subagent),
+                        deliverySummary(target.id, send.to?.subagent),
                         outcome.output,
                       ),
                     },
@@ -904,16 +1000,19 @@ const layer = Layer.effect(
       return Math.max(0, Math.min(MAX_SLEEP, row.at - (yield* Clock.currentTimeMillis)))
     })
 
-    // A crash between admission and a Session claiming the work can lose the wake. Each automation records only its
+    // A crash between admission and a Session claiming the work can lose the wake. Admission rang the durable doorbell,
+    // so a poke hears it, and a user stop that silenced it since stays silent. Each automation records only its
     // last admission, not earlier pending children. Inbox IDs and metadata supplied by callers are not run receipts.
     const rewake = db
       .selectDistinct({ sessionID: SessionInboxTable.session_id })
       .from(AutomationTable)
       .innerJoin(SessionInboxTable, eq(SessionInboxTable.id, AutomationTable.last_message_id))
+      .innerJoin(SessionTable, eq(SessionTable.id, SessionInboxTable.session_id))
+      .where(and(isNull(SessionTable.revert), isNull(SessionTable.time_suspended)))
       .all()
       .pipe(
         Effect.orDie,
-        Effect.flatMap((rows) => Effect.forEach(rows, (row) => execution.wake(row.sessionID), { discard: true })),
+        Effect.flatMap((rows) => Effect.forEach(rows, (row) => execution.poke(row.sessionID), { discard: true })),
       )
 
     // Only an active timer has a due time.
@@ -938,11 +1037,7 @@ const layer = Layer.effect(
         .all()
         .pipe(Effect.orDie)
       for (const row of rows) {
-        const enabled = yield* settings(row.directory).pipe(
-          Effect.map((config) => config.enabled),
-          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
-        )
-        if (enabled) return true
+        if (yield* visible(row.directory)) return true
       }
       return false
     })
@@ -1266,6 +1361,8 @@ const layer = Layer.effect(
               reason: code ? "every must be at least 15 seconds" : "every must be at least 1 minute",
             })
           }
+          if (Option.isNone(DateTime.make(now + every)))
+            return yield* new InvalidError({ reason: `Invalid duration: ${trigger.every}` })
           return AutomationLifecycle.TimerPlan.make({ trigger, firstDue: now + every })
         }
         case "cron": {
@@ -1282,7 +1379,7 @@ const layer = Layer.effect(
       }
     })
 
-    /** Resolves a prompt target or authorizes an unattended action. */
+    /** Resolves an action to its stored form, validating and authorizing it unless `retained` is unchanged. */
     const resolveAction = Effect.fnUntraced(function* (
       input: PrepareInput,
       owner: SessionSchema.Info | undefined,
@@ -1290,11 +1387,12 @@ const layer = Layer.effect(
       directory: string,
       projectID: ProjectID,
       invocation?: Invocation,
+      retained?: Action,
     ) {
-      const action = input.action
+      const action = retained ?? input.action
       switch (action.type) {
         case "prompt": {
-          const to = action.to ?? (owner === undefined ? undefined : { session: owner.id })
+          const to = defaultTarget(action.to, owner)
           if (to === undefined)
             return yield* new InvalidError({ reason: "A prompt action needs `to` when there is no session" })
           // Another project's Session is out of reach, as it is for the automation tools.
@@ -1304,21 +1402,24 @@ const layer = Layer.effect(
             // The child of each run hangs off the creating Session.
             if (owner === undefined)
               return yield* new InvalidError({ reason: "A prompt to a subagent needs a session to be its parent" })
-            yield* subagent(owner, to.subagent, invocation, to.model)
+            yield* subagent(owner, to.subagent, invocation, to.model, retained === undefined)
           }
           return { type: "prompt" as const, prompt: action.prompt, to }
         }
         case "shell": {
           if (!owner) return yield* new InvalidError({ reason: "A shell action needs a session" })
-          yield* AutomationShell.authorize(owner, input.name, trigger, action, invocation).pipe(
-            instances.provide(owner),
-            Effect.mapError((error) => (typeof error === "string" ? new InvalidError({ reason: error }) : error)),
-          )
+          if (retained === undefined) {
+            yield* AutomationShell.authorize(owner, input.name, trigger, action, invocation).pipe(
+              instances.provide(owner),
+              Effect.mapError((error) => (typeof error === "string" ? new InvalidError({ reason: error }) : error)),
+            )
+          }
           return action
         }
         case "code": {
           // Tool permissions are asked in, and checked against, the creating Session.
           if (owner === undefined) return yield* new InvalidError({ reason: "A code action needs a session" })
+          if (retained !== undefined) return action
           const code = { type: "code" as const, code: action.code, args: action.args }
           yield* AutomationCode.authorize(owner, input.name, trigger, code, invocation).pipe(
             inDirectory(directory),
@@ -1345,10 +1446,22 @@ const layer = Layer.effect(
         () => Effect.sync(() => manual.delete(id)).pipe(Effect.andThen(doorbell.open)),
       )
 
+    const assertAuthor = Effect.fnUntraced(function* (
+      owner: SessionSchema.Info,
+      invocation: Invocation,
+      reason: string,
+    ) {
+      yield* Plugin.awaitActivation
+      const agents = yield* Agent.Service
+      const agent = yield* agents.select(owner.agent)
+      if (!matchesAuthor(owner, agent.info, invocation)) return yield* new InvalidError({ reason })
+    })
+
     /**
-     * Validates and authorizes an automation's definition as create runs it. An update passes its `previous` record,
-     * whose directory, project and, while the trigger is unchanged, zone it keeps. The schedule is left to
-     * AutomationLifecycle, which applies the definition to the automation as it is when it's written.
+     * Validates an automation's definition and authorizes it when it changed as create runs it. An update passes its
+     * `previous` record, whose directory, project and, while the trigger and action are unchanged, zone and approval
+     * it keeps. The schedule is left to AutomationLifecycle, which applies the definition to the automation as it is
+     * when it's written.
      */
     const prepare = Effect.fnUntraced(function* (input: PrepareInput, invocation?: Invocation, previous?: Record) {
       const owner = input.sessionID === undefined ? undefined : yield* sessions.get(input.sessionID)
@@ -1366,8 +1479,17 @@ const layer = Layer.effect(
         Effect.catchTag("FileSystem.DirectoryNotFoundError", missingDirectory),
       )
       if (!config.enabled) return yield* new DisabledError()
-      const trigger = input.trigger
-      const kept = previous !== undefined && isDeepStrictEqual(previous.schedule.trigger, trigger)
+      const kept = previous !== undefined && sameTrigger(input.trigger, previous.schedule.trigger)
+      const trigger = kept ? previous.schedule.trigger : input.trigger
+      const unchanged = kept && sameAction(input.action, previous.action, owner)
+      // A kept approval still requires a tool call to come from the session's current agent. Subagent prompts check
+      // this in `subagent`; session prompts never did.
+      if (unchanged && owner && invocation && (trigger.type === "event" || previous.action.type !== "prompt"))
+        yield* assertAuthor(
+          owner,
+          invocation,
+          `Use the session's current agent for the ${trigger.type === "event" ? "watch" : "automation"}`,
+        ).pipe(instances.provide(owner), Effect.catchTag("FileSystem.DirectoryNotFoundError", missingDirectory))
       const zone = yield* resolveZone(
         kept ? previous.tz : ((trigger.type === "event" ? undefined : trigger.tz) ?? config.timezone),
       )
@@ -1398,7 +1520,9 @@ const layer = Layer.effect(
       })
       const plan =
         trigger.type === "event"
-          ? yield* authorizeWatch(trigger)
+          ? unchanged && previous.schedule._tag === "Watch"
+            ? AutomationLifecycle.WatchPlan.make({ trigger, agent: previous.schedule.agent })
+            : yield* authorizeWatch(trigger)
           : // A kept `at` may already be past, so only an interval or cron is checked again.
             kept && previous.schedule._tag === "Timer" && previous.schedule.trigger.type === "at"
             ? AutomationLifecycle.TimerPlan.make({ trigger: previous.schedule.trigger })
@@ -1440,11 +1564,18 @@ const layer = Layer.effect(
       }
       const projectID =
         previous?.projectID ?? owner?.projectID ?? (yield* projects.resolve(AbsolutePath.make(directory))).id
-      const action = yield* resolveAction(input, owner, plan.trigger, directory, projectID, invocation).pipe(
-        Effect.catchTag("FileSystem.DirectoryNotFoundError", missingDirectory),
-      )
+      const action = yield* resolveAction(
+        input,
+        owner,
+        plan.trigger,
+        directory,
+        projectID,
+        invocation,
+        unchanged ? previous.action : undefined,
+      ).pipe(Effect.catchTag("FileSystem.DirectoryNotFoundError", missingDirectory))
+      const sessionID = previous?.sessionID ?? owner?.id
       const definition: AutomationLifecycle.Definition = {
-        ...(owner !== undefined && { sessionID: owner.id }),
+        ...(sessionID !== undefined && { sessionID }),
         name: input.name,
         tz: DateTime.zoneToString(zone),
         action,
@@ -1518,7 +1649,8 @@ const layer = Layer.effect(
       list: Effect.fn("Automation.list")(function* (input) {
         if (input?.sessionID !== undefined) {
           const session = yield* sessions.get(input.sessionID)
-          if (!(yield* visible(session.location.directory))) return yield* new DisabledError()
+          if (!(yield* visible(session.location.directory, session.location.workspaceID)))
+            return yield* new DisabledError()
         }
         const directory = input?.directory
         if (directory !== undefined && !path.isAbsolute(directory))
@@ -1529,6 +1661,9 @@ const layer = Layer.effect(
           directory === undefined
             ? undefined
             : (yield* projects.resolve(AbsolutePath.make(directory), { persist: false })).id
+        // Snapshot `inflight` before reading SQLite and awaiting `visible` (which may stat the host
+        // filesystem): `inflight` clears only after `settle` commits, preventing a torn snapshot.
+        const active = new Set(inflight.keys())
         const rows = yield* db
           .select()
           .from(AutomationTable)
@@ -1548,10 +1683,13 @@ const layer = Layer.effect(
         const shown = new Set(
           yield* Effect.filter(new Set(matching.map((row) => row.directory)), (item) => visible(item)),
         )
-        return (yield* readable(matching.filter((row) => shown.has(row.directory)))).map(info)
+        return (yield* readable(matching.filter((row) => shown.has(row.directory)))).map((record) =>
+          info(record, active.has(record.id)),
+        )
       }),
       get: Effect.fn("Automation.get")(function* (id, options) {
-        return info(yield* findVisible(id, options?.projectID))
+        const isRunning = inflight.has(id)
+        return info(yield* findVisible(id, options?.projectID), isRunning)
       }),
       pause: Effect.fn("Automation.pause")(function* (id) {
         const record = yield* findVisible(id)
@@ -1618,6 +1756,7 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
   layer,
   deps: [
     Database.node,
+    EnvironmentHost.node,
     FSUtil.node,
     Session.node,
     SessionExecution.node,

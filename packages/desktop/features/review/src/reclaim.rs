@@ -139,6 +139,7 @@ impl SessionReview {
             drop_off_ui(old_diffs.into_send_drop());
         }
         let _ = self.narrow.release_heavy_diffs();
+        self.file_text_failures.clear();
         self.payloads.step(DiffPayloadsEvent::ReleaseHeavy);
         self.stamp += 1;
         true
@@ -194,9 +195,10 @@ impl ReviewPane {
                 sr.clear_full_texts();
                 released = true;
             }
+            sr.file_text_failures.clear();
         }
-        if released && self.asked.as_ref().is_some_and(|(sid, ..)| sid.as_str() == session_id) {
-            self.asked = None;
+        if released {
+            self.clear_asked_for(session_id);
         }
         let drop_keys: Vec<ReviewCacheKey> = self
             .cache
@@ -267,22 +269,14 @@ impl ReviewPane {
         }
     }
 
-    /// Whether session `id` has in-flight diff, file-text, listing, or folder work.
+    /// Whether session `id` has in-flight (or settled-but-untaken) diff, file-text, listing, or folder work.
     fn is_session_in_flight(&self, id: &str) -> bool {
-        let asked_id = self
-            .diff_fetch
-            .is_pending()
-            .then_some(self.asked.as_ref().map(|(sid, ..)| sid.as_str()))
-            .flatten();
-        let file_fetch_id = self
-            .file_fetch
-            .is_pending()
-            .then_some(self.file_fetch_session.as_deref())
-            .flatten();
+        let asked_id = self.asked.as_ref().filter(|_| self.diff_fetch.is_busy()).map(|(sid, ..)| sid.as_str());
+        let file_fetch_id = self.file_fetch_session.as_deref().filter(|_| self.file_fetch.is_busy());
         let folder_loading = self
             .sessions
             .get(id)
-            .is_some_and(|sr| sr.folders.values().any(|l| matches!(l, Listing::Loading)));
+            .is_some_and(|sr| sr.folders.values().any(Listing::is_loading_live));
         asked_id == Some(id)
             || file_fetch_id == Some(id)
             || self.waiting.contains(id)
@@ -449,9 +443,8 @@ impl ReviewPane {
             .cloned()
             .collect();
         for id in closed {
-            if self.asked.as_ref().is_some_and(|(sid, ..)| sid == &id) {
-                self.asked = None;
-            }
+            self.clear_asked_for(&id);
+            self.clear_file_fetch_for(&id);
             if let Some(evicted) = self.sessions.remove(&id) {
                 evicted.drop_heavy_off_ui();
             }
@@ -468,9 +461,8 @@ impl ReviewPane {
                 .min_by_key(|(_, sr)| sr.last_used)
                 .map(|(k, _)| k.clone());
             let Some(id) = oldest else { break };
-            if self.asked.as_ref().is_some_and(|(sid, ..)| sid == &id) {
-                self.asked = None;
-            }
+            self.clear_asked_for(&id);
+            self.clear_file_fetch_for(&id);
             if !kept_ids.contains(id.as_str()) && ctx.active_session != Some(id.as_str()) {
                 if let Some(evicted) = self.sessions.remove(&id) {
                     evicted.drop_heavy_off_ui();
@@ -488,6 +480,17 @@ impl ReviewPane {
         for id in clear_ids {
             if let Some(sr) = self.sessions.get_mut(&id) {
                 sr.clear_full_texts();
+            }
+        }
+        let unpinned_deferred: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|(id, sr)| sr.file_text_failures.is_deferred() && !self.is_heavy_pinned(id, ctx, mode))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in unpinned_deferred {
+            if let Some(sr) = self.sessions.get_mut(&id) {
+                sr.file_text_failures.clear_deferred();
             }
         }
         let active_dir_key = ctx.active_dir.filter(|d| !d.is_empty()).map(dir_key);
@@ -545,12 +548,22 @@ impl ReviewPane {
     pub(crate) fn evict_inactive_sessions(&mut self, keep: &str, active: Option<&str>) {
         loop {
             let asked_id = self.asked.as_ref().map(|(sid, ..)| sid.as_str());
-            let can_evict = |id: &str| id != keep && active != Some(id) && asked_id != Some(id) && !self.waiting.contains(id);
+            let can_evict = |id: &str| {
+                id != keep
+                    && active != Some(id)
+                    && asked_id != Some(id)
+                    && !self.waiting.contains(id)
+                    && !self.is_session_in_flight(id)
+            };
             let inactive: usize = self.sessions.iter().filter(|(k, _)| can_evict(k.as_str())).map(|(_, sr)| sr.retained_bytes()).fold(0, usize::saturating_add);
             if self.sessions.len() <= REVIEW_SESSIONS_CAP && inactive <= REVIEW_SESSIONS_MAX_INACTIVE_BYTES { break; }
             let oldest = self.sessions.iter().filter(|(k, _)| can_evict(k.as_str())).min_by_key(|(_, sr)| sr.last_used).map(|(k, _)| k.clone());
             let Some(id) = oldest else { break };
-            if let Some(evicted) = self.sessions.remove(&id) { evicted.drop_heavy_off_ui(); }
+            self.clear_asked_for(&id);
+            self.clear_file_fetch_for(&id);
+            if let Some(evicted) = self.sessions.remove(&id) {
+                evicted.drop_heavy_off_ui();
+            }
         }
         if self.sessions.capacity() > REVIEW_SESSIONS_CAP * 2 { self.sessions.shrink_to(REVIEW_SESSIONS_CAP); }
     }
@@ -577,7 +590,12 @@ impl ReviewPane {
         self.cache.keys().any(|k| k.is_prunable(keep_sessions, keep_dirs))
             || self.vcs_cache.keys().any(|(_, dir)| !keep_dirs.contains(dir))
             || self.waiting.iter().any(|sid| !self.sessions.contains_key(sid))
-            || self.sessions.iter().any(|(sid, sr)| !keep_sessions.contains(sid.as_str()) && sr.has_full_texts())
+            || self.sessions.iter().any(|(sid, sr)| {
+                !keep_sessions.contains(sid.as_str())
+                    && sr.has_full_texts()
+                    && !self.is_session_in_flight(sid)
+                    && !sr.file_text_failures.is_deferred()
+            })
     }
 
     /// Drops cached diffs, VCS records, and cold full texts for sessions/directories outside the
@@ -588,8 +606,19 @@ impl ReviewPane {
         if !evicted.is_empty() { drop_off_ui(evicted); }
         self.vcs_cache.retain(|(_, dir), _| keep_dirs.contains(dir));
         self.waiting.retain(|sid| self.sessions.contains_key(sid));
+        let asked_id = self.asked.as_ref().filter(|_| self.diff_fetch.is_busy()).map(|(sid, ..)| sid.as_str());
+        let file_fetch_id = self.file_fetch_session.as_deref().filter(|_| self.file_fetch.is_busy());
         for (sid, sr) in &mut self.sessions {
-            if !keep_sessions.contains(sid.as_str()) { sr.clear_full_texts(); }
+            let id = sid.as_str();
+            if keep_sessions.contains(id) { continue; }
+            let in_flight = asked_id == Some(id)
+                || file_fetch_id == Some(id)
+                || self.waiting.contains(id)
+                || sr.folders.values().any(Listing::is_loading_live)
+                || sr.file_text_failures.is_deferred();
+            if !in_flight {
+                sr.clear_full_texts();
+            }
         }
         if self.cache.capacity() > self.cache.len().max(REVIEW_CACHE_CAP) * 2 { self.cache.shrink_to(self.cache.len()); }
         if self.vcs_cache.capacity() > self.vcs_cache.len().max(8) * 2 { self.vcs_cache.shrink_to(self.vcs_cache.len()); }
@@ -686,6 +715,7 @@ pub(crate) fn session_extra_bytes(sid_cap: usize, sr: &SessionReview, seen: &mut
         .saturating_add(sr.folders.keys().fold(0usize, |b, k| b.saturating_add(k.capacity())));
     sid_cap
         .saturating_add(sr.diffs.estimated_bytes_dedup(seen))
+        .saturating_add(sr.file_text_failures.estimated_bytes())
         .saturating_add(sr.narrow.estimated_bytes_dedup(seen))
         .saturating_add(meta_slice_bytes(&sr.meta, seen))
         .saturating_add(string_slice_bytes(&sr.listed, seen))

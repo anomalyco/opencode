@@ -4,9 +4,62 @@ use std::rc::Rc;
 
 use opencode_kit::model::{self, Message, Transcript};
 
-use super::super::span::Inputs;
+use super::super::span::{self, Inputs};
 use super::super::{RowContent, RowSpec, TurnMeta, TurnRowKind, dividers, rhythm};
-use super::{GENERATION, Projection, Session};
+use super::host::GlobalRef;
+use super::{FIRST, FIRST_MAX, FIRST_ROWS, GENERATION, Projection, SPAN, Session};
+
+/// Additional message count to project above `top` during [`super::first`], or `None` once the
+/// partial Frame-0 budget is met (at least [`FIRST`] messages and [`FIRST_ROWS`] rows, capped at
+/// [`FIRST_MAX`]).
+#[inline]
+pub(super) fn next_first_step(partial: bool, have: usize, rows: usize) -> Option<usize> {
+    if !partial {
+        return Some(SPAN);
+    }
+    if have < FIRST {
+        return Some(FIRST - have);
+    }
+    (rows < FIRST_ROWS && have < FIRST_MAX).then(|| FIRST.min(FIRST_MAX - have))
+}
+
+/// Latest span boundary in `(from, cursor)`, jumping between `Message::User` entries via
+/// `Transcript`'s user index instead of scanning intermediate messages, else `from`.
+pub(super) fn prev_boundary(t: &Transcript, messages: &[Message], from: usize, mut cursor: usize) -> usize {
+    let min = from.saturating_add(1);
+    while cursor > min {
+        let Some(c) = t.prev_user_at_or_before(cursor - 1).filter(|&c| c > from) else {
+            break;
+        };
+        // Only the first prompt of a consecutive run can satisfy `span::boundary`.
+        let mut first = c;
+        while first > from && matches!(messages[first - 1], Message::User { .. }) {
+            first -= 1;
+        }
+        if first == from {
+            break;
+        }
+        if span::boundary(messages, first) {
+            return first;
+        }
+        cursor = first;
+    }
+    from
+}
+
+/// Whether cached partial session `k` still matches the current visible slice and global
+/// projection inputs before [`super::fill`] projects another older span.
+pub(super) fn can_fill(k: &Session, t: &Transcript, inp: &Inputs<'_>, global: &GlobalRef<'_>) -> bool {
+    let shown = inp.shown();
+    let top = k.top();
+    k.global.matches(global)
+        && k.fork_at == inp.fork_at()
+        && shown <= t.messages.len()
+        && k.newest.0.end == shown
+        && top > 0
+        && top < shown
+        && span::boundary(&t.messages[..shown], top)
+}
 
 /// Revision and prefix-stability bounds attached to a newly built [`Projection`].
 #[derive(Clone, Copy)]
@@ -48,6 +101,7 @@ impl Projection {
             seams: Vec::new(),
             turns,
             older,
+            partial: false,
             generation,
             heights_generation: heights.generation,
             stable_rows: heights.stable_rows,
@@ -167,18 +221,31 @@ pub(in crate::timeline) fn shifted(r: &RowSpec, by: usize) -> RowSpec {
         | PendingNotice(..)
         | CompactionQueued(_)
         | TurnDivider(_)
+        | ForkOrigin(_)
         | UserImages { .. } => {}
     }
     r
 }
 
-/// Compares row keys across two chunked lists, skipping `Rc::ptr_eq` aligned chunks in `O(1)`.
-fn same_keys(old: &[Rc<[RowSpec]>], old_len: usize, next: &[Rc<[RowSpec]>], next_len: usize) -> bool {
-    if old_len != next_len {
+/// Whether `next` starts with the exact same `old_len` row keys as `old` in order (`next_len >= old_len`),
+/// skipping `Rc::ptr_eq` aligned chunks in `O(1)`. Any prepend, mid-list insertion (including before a
+/// trailing `tail-{anchor}` row), shrink, or key replacement returns `false` so `GENERATION` bumps.
+fn prefix_same_keys(old: &[Rc<[RowSpec]>], old_len: usize, next: &[Rc<[RowSpec]>], next_len: usize) -> bool {
+    if next_len < old_len {
         return false;
     }
     let (mut ia, mut oa, mut ib, mut ob) = (0, 0, 0, 0);
-    while ia < old.len() && ib < next.len() {
+    while ia < old.len() {
+        if old[ia].is_empty() {
+            ia += 1;
+            continue;
+        }
+        while ib < next.len() && next[ib].is_empty() {
+            ib += 1;
+        }
+        if ib >= next.len() {
+            return false;
+        }
         let (a, b) = (&old[ia], &next[ib]);
         if oa == 0 && ob == 0 && a.len() == b.len() && Rc::ptr_eq(a, b) {
             ia += 1;
@@ -200,7 +267,7 @@ fn same_keys(old: &[Rc<[RowSpec]>], old_len: usize, next: &[Rc<[RowSpec]>], next
             ob = 0;
         }
     }
-    ia == old.len() && ib == next.len()
+    true
 }
 
 fn is_open_assistant(t: &Transcript, mi: usize) -> bool {
@@ -240,8 +307,7 @@ fn is_active_tail_row(r: &RowSpec, t: &Transcript) -> bool {
                         || group.iter().any(|loc| is_open_assistant(t, *start + loc.entry as usize))
                 }
                 TurnRowKind::Subagent { loc }
-                | TurnRowKind::Question { loc }
-                | TurnRowKind::Secret { loc } => is_open_assistant(t, *start + loc.entry as usize),
+                | TurnRowKind::Question { loc } => is_open_assistant(t, *start + loc.entry as usize),
                 TurnRowKind::Fallback { .. } => true,
             }
         }
@@ -254,6 +320,7 @@ fn is_active_tail_row(r: &RowSpec, t: &Transcript) -> bool {
         RowContent::User { .. }
         | RowContent::Notice { .. }
         | RowContent::TurnDivider(_)
+        | RowContent::ForkOrigin(_)
         | RowContent::TurnFooter { .. }
         | RowContent::UserImages { .. }
         | RowContent::TurnDiff { .. } => false,
@@ -298,12 +365,14 @@ pub(super) fn assemble(t: &Transcript, inp: &Inputs, mut k: Session) -> Session 
     }
     spans.extend(k.newest.1.chunks.iter().cloned());
     turns.extend_from_slice(&k.newest.1.turns);
-    let older = inp.older() || k.top() > 0;
+    let partial = k.top() > 0;
+    let older = inp.older() || partial;
     let new_len: usize = spans.iter().map(|c| c.len()).sum();
     let stamp_settled_rows = compute_stamp_settled_rows(t, k.tail.is_busy(), &k.newest.1.chunks, new_len);
     let old = &k.rows.spans;
     if k.rows.heights_generation == k.heights_generation
         && k.rows.older == older
+        && k.rows.partial == partial
         && k.rows.stamp_settled_rows == stamp_settled_rows
         && k.rows.turns == turns
         && old.len() == spans.len()
@@ -311,7 +380,7 @@ pub(super) fn assemble(t: &Transcript, inp: &Inputs, mut k: Session) -> Session 
     {
         return k;
     }
-    let same = same_keys(old, k.rows.len, &spans, new_len).then_some(k.rows.generation);
+    let same = (k.rows.generation != 0 && new_len >= k.rows.len && prefix_same_keys(old, k.rows.len, &spans, new_len)).then_some(k.rows.generation);
     let prev = Some(&*k.rows);
     let stable_rows = if k.tail.is_busy() {
         k.spans.iter().flat_map(|sp| &sp.out.chunks).map(|c| c.len()).sum::<usize>().saturating_sub(1)
@@ -323,6 +392,8 @@ pub(super) fn assemble(t: &Transcript, inp: &Inputs, mut k: Session) -> Session 
         stable_rows,
         stamp_settled_rows,
     };
-    k.rows = Rc::new(Projection::new(spans, turns, prev, t, inp.timeline_tiles(), same, older, heights));
+    let mut rows = Projection::new(spans, turns, prev, t, inp.timeline_tiles(), same, older, heights);
+    rows.partial = partial;
+    k.rows = Rc::new(rows);
     k
 }

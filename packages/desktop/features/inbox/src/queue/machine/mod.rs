@@ -6,7 +6,7 @@
 
 mod types;
 
-use opencode_kit::model::{Delivery, InboxItem};
+use opencode_kit::model::{Delivery, Inbox, InboxItem};
 use opencode_kit::wire_error::{WireError, WireKind};
 use opencode_ui::prompt_history::Entry;
 use rune::machine::{Attempt, Effects, Seq};
@@ -84,6 +84,13 @@ impl Queue {
 
     /// Whether `id` has a change running or waiting, which its menu's actions wait for.
     pub fn acting(&self, id: &str) -> bool { self.operations().any(|o| o.id() == id) }
+
+    /// A delivery may beat the server's reply to Remove. The fading row
+    /// still has a presented rect, but no longer owns a launch.
+    pub fn removing(&self, id: &str) -> bool {
+        self.operations().any(|op| matches!(op, Operation::Remove { id: row } if row == id))
+            || (self.requeueing() != Some(id) && self.gone.iter().any(|(row, _)| row == id))
+    }
 
     fn active(&self) -> Option<&Active> { self.state.parts().1.map(|(a, _)| a) }
 
@@ -169,7 +176,13 @@ impl Queue {
     /// The strip's rows (`selectQueueRows`): the queued prompts, less those a change took out,
     /// with edits in flight showing their words, pending, and a reorder's rows where they were
     /// dropped.
+    #[inline]
     pub fn rows(&self, items: &[&InboxItem], label: impl Fn(&InboxItem) -> RowLabel) -> Vec<Row> {
+        self.rows_dyn(items, &label)
+    }
+
+    #[inline(never)]
+    fn rows_dyn(&self, items: &[&InboxItem], label: &dyn Fn(&InboxItem) -> RowLabel) -> Vec<Row> {
         let operations: Vec<&Operation> = self.operations().collect();
         let has_active = self.active().is_some();
         let requeueing = self.requeueing();
@@ -196,8 +209,17 @@ impl Queue {
                     || label(item),
                     |e| {
                         let base = label(item);
-                        let quotes = if e.text.is_empty() { 0 } else { base.quotes + usize::from(base.preview.is_some()) };
-                        RowLabel { text: e.text.clone(), preview: None, quotes, files: e.files, comments: base.comments }
+                        let quotes = if e.text.is_empty() {
+                            0
+                        } else {
+                            base.quotes + usize::from(matches!(base.preview, Some(super::view::Preview::Quote { .. } | super::view::Preview::Note { .. })))
+                        };
+                        let file_comments = if e.text.is_empty() {
+                            0
+                        } else {
+                            base.file_comments + usize::from(matches!(base.preview, Some(super::view::Preview::File { .. })))
+                        };
+                        RowLabel { text: e.text.clone(), preview: None, quotes, file_comments, files: e.files, comments: base.comments }
                     },
                 );
                 let pending = moves.iter().any(|(old, next)| old == id || next == id)
@@ -215,9 +237,53 @@ impl Queue {
         }
     }
 
+    /// Whether [`Self::rows`] would yield at least one visible row, without allocating or reading labels.
+    pub fn has_rows(&self, inbox: Option<&Inbox>) -> bool {
+        let Some(active) = self.active() else {
+            let Some(inbox) = inbox else { return false };
+            if self.gone.is_empty() {
+                return inbox.queued().next().is_some();
+            }
+            return inbox.queued().any(|i| !self.gone.iter().any(|(g, _)| g == &i.id));
+        };
+        let requeueing = self.requeueing();
+        let is_hidden = |id: &str| {
+            (Some(id) != requeueing && self.gone.iter().any(|(g, _)| g == id))
+                || self.operations().enumerate().any(|(k, o)| o.hides(k == 0) && o.id() == id)
+        };
+        if let Operation::Reorder { rows: kept, .. } = &active.operation
+            && kept.iter().any(|r| !is_hidden(&r.id))
+        {
+            return true;
+        }
+        let Some(inbox) = inbox else { return false };
+        let is_listed = |id: &str| inbox.queued().any(|i| i.id == id && !is_hidden(&i.id));
+        let is_replacement = |id: &str| {
+            self.operations().any(|o| {
+                matches!(o, Operation::Edit(e) if e.moved.iter().any(|(old, next)| next == id && is_listed(old)))
+            })
+        };
+        if let Operation::Reorder { rows: kept, moved, .. } = &active.operation {
+            inbox.queued().any(|i| {
+                !is_hidden(&i.id)
+                    && !kept.iter().any(|r| r.id == i.id)
+                    && !moved.iter().any(|(_, n)| n == &i.id)
+                    && !is_replacement(&i.id)
+            })
+        } else {
+            inbox.queued().any(|i| !is_hidden(&i.id) && !is_replacement(&i.id))
+        }
+    }
+
     /// The server's queued rows filtered only by `gone` (`queuedPromptRows(items, [], gone)`),
     /// used when activating a queued `First` operation against freshly synced server rows.
+    #[inline]
     pub fn base_rows(&self, items: &[&InboxItem], label: impl Fn(&InboxItem) -> RowLabel) -> Vec<Row> {
+        self.base_rows_dyn(items, &label)
+    }
+
+    #[inline(never)]
+    fn base_rows_dyn(&self, items: &[&InboxItem], label: &dyn Fn(&InboxItem) -> RowLabel) -> Vec<Row> {
         let requeueing = self.requeueing();
         items
             .iter()

@@ -1,29 +1,27 @@
 //! Pixel buffers in linear light with premultiplied alpha.
 
-#[cfg(not(target_arch = "wasm32"))]
-use image::{ImageBuffer, Rgba, imageops::FilterType};
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) type RgbaImage = image::RgbaImage;
-
-/// Minimal RGBA8 pixel wrapper matching `image::Rgba<u8>`'s `.0` tuple field on `wasm32`.
-#[cfg(target_arch = "wasm32")]
+/// Minimal RGBA8 pixel wrapper holding `[r, g, b, a]`.
 #[derive(Clone, Copy)]
 pub(crate) struct RgbaPixel(pub [u8; 4]);
 
-/// Lightweight RGBA8 buffer replacing `image::RgbaImage` on `wasm32` so the web build omits
-/// pure-Rust image codecs while keeping SVG miniature analysis and unread-notch scaling intact.
-#[cfg(target_arch = "wasm32")]
+/// Lightweight RGBA8 buffer shared across native and `wasm32` targets for icon decoding,
+/// monochrome adaptation, and unread-notch scaling without depending on `image`.
 pub(crate) struct RgbaImage {
     width: u32,
     height: u32,
     data: Vec<u8>,
 }
 
-#[cfg(target_arch = "wasm32")]
 impl RgbaImage {
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn empty() -> Self {
         Self { width: 0, height: 0, data: Vec::new() }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn new(width: u32, height: u32) -> Self {
+        let len = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+        Self { width, height, data: vec![0; len] }
     }
 
     pub(crate) fn from_raw(width: u32, height: u32, data: Vec<u8>) -> Option<Self> {
@@ -70,6 +68,65 @@ pub(crate) struct Buf {
     pub w: u32,
     pub h: u32,
     pub px: Vec<[f32; 4]>,
+}
+
+fn lanczos3(x: f32) -> f32 {
+    let ax = x.abs();
+    if ax < 1e-6 {
+        1.0
+    } else if ax < 3.0 {
+        let px = std::f32::consts::PI * ax;
+        let px3 = px / 3.0;
+        (px.sin() / px) * (px3.sin() / px3)
+    } else {
+        0.0
+    }
+}
+
+struct AxisTaps {
+    start: u32,
+    weights: Vec<f32>,
+}
+
+fn lanczos_taps(src: u32, dst: u32) -> Vec<AxisTaps> {
+    if src == 0 || dst == 0 {
+        return Vec::new();
+    }
+    let ratio = src as f32 / dst as f32;
+    let scale = ratio.max(1.0);
+    let support = 3.0 * scale;
+    let max_idx = (src - 1) as i64;
+    let mut taps = Vec::with_capacity(dst as usize);
+    for d in 0..dst {
+        let center = (d as f32 + 0.5) * ratio - 0.5;
+        let left = (center - support).ceil().max(0.0) as i64;
+        let right = (center + support).floor().min(max_idx as f32) as i64;
+        let (start, end) = if left <= right {
+            (left, right)
+        } else {
+            let c = center.round().clamp(0.0, max_idx as f32) as i64;
+            (c, c)
+        };
+        let mut weights = Vec::with_capacity((end - start + 1) as usize);
+        let mut sum = 0.0f32;
+        for s in start..=end {
+            let w = lanczos3((s as f32 - center) / scale);
+            weights.push(w);
+            sum += w;
+        }
+        if sum.abs() > 1e-6 {
+            let inv = 1.0 / sum;
+            for w in &mut weights {
+                *w *= inv;
+            }
+        } else if !weights.is_empty() {
+            weights.fill(0.0);
+            let mid = weights.len() / 2;
+            weights[mid] = 1.0;
+        }
+        taps.push(AxisTaps { start: start as u32, weights });
+    }
+    taps
 }
 
 impl Buf {
@@ -134,18 +191,6 @@ impl Buf {
         out
     }
 
-    /// The centred square a square box shows of it under `object-fit: cover`.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn cover(self) -> Buf {
-        let side = self.w.min(self.h);
-        if self.w == self.h {
-            return self;
-        }
-        let mut out = Buf::new(side, side);
-        out.over(&self, -(((self.w - side) / 2) as i64), -(((self.h - side) / 2) as i64));
-        out
-    }
-
     /// Draws `src` over this at (`ox`, `oy`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn over(&mut self, src: &Buf, ox: i64, oy: i64) {
@@ -168,30 +213,8 @@ impl Buf {
         }
     }
 
-    /// Halves with a box filter while that stays at least twice the target, then Lanczos.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn resize(self, w: u32, h: u32) -> Buf {
-        let mut b = self;
-        while b.w >= w * 4 && b.h >= h * 4 {
-            b = b.halve();
-        }
-        if b.w == w && b.h == h {
-            return b;
-        }
-        let img: ImageBuffer<Rgba<f32>, Vec<f32>> =
-            ImageBuffer::from_fn(b.w, b.h, |x, y| Rgba(b.px.get((y * b.w + x) as usize).copied().unwrap_or_default()));
-        let out = image::imageops::resize(&img, w, h, FilterType::Lanczos3);
-        let raw = out.into_raw();
-        let px = raw.as_chunks::<4>().0.iter().map(|c| {
-            let a = c[3].clamp(0.0, 1.0);
-            [c[0].clamp(0.0, a), c[1].clamp(0.0, a), c[2].clamp(0.0, a), a]
-        });
-        Buf { w, h, px: px.collect() }
-    }
-
-    /// Halves with a box filter while at least 4× the target, then bilinearly resamples in linear
-    /// premultiplied light (`wasm32` path without pulling `image::imageops`).
-    #[cfg(target_arch = "wasm32")]
+    /// Halves with a box filter while that stays at least 4× the target, then resamples with a
+    /// separable Lanczos-3 filter in linear premultiplied light.
     pub(crate) fn resize(self, w: u32, h: u32) -> Buf {
         let mut b = self;
         if b.w == 0 || b.h == 0 || w == 0 || h == 0 {
@@ -203,31 +226,37 @@ impl Buf {
         if b.w == w && b.h == h {
             return b;
         }
+        let x_taps = lanczos_taps(b.w, w);
+        let mut tmp = Buf::new(w, b.h);
+        for y in 0..b.h {
+            let src_row = (y * b.w) as usize;
+            let dst_row = (y * w) as usize;
+            for (x, tap) in x_taps.iter().enumerate() {
+                let mut acc = [0.0f32; 4];
+                for (k, &weight) in tap.weights.iter().enumerate() {
+                    let p = b.px[src_row + tap.start as usize + k];
+                    for c in 0..4 {
+                        acc[c] += p[c] * weight;
+                    }
+                }
+                tmp.px[dst_row + x] = acc;
+            }
+        }
+        let y_taps = lanczos_taps(b.h, h);
         let mut out = Buf::new(w, h);
-        let sx_step = b.w as f32 / w as f32;
-        let sy_step = b.h as f32 / h as f32;
-        let max_x = b.w - 1;
-        let max_y = b.h - 1;
-        for y in 0..h {
-            let sy = ((y as f32 + 0.5) * sy_step - 0.5).clamp(0.0, max_y as f32);
-            let y0 = sy.floor() as u32;
-            let y1 = (y0 + 1).min(max_y);
-            let fy = sy - y0 as f32;
-            for x in 0..w {
-                let sx = ((x as f32 + 0.5) * sx_step - 0.5).clamp(0.0, max_x as f32);
-                let x0 = sx.floor() as u32;
-                let x1 = (x0 + 1).min(max_x);
-                let fx = sx - x0 as f32;
-                let sample = |px: u32, py: u32| b.px[(py * b.w + px) as usize];
-                let (p00, p10) = (sample(x0, y0), sample(x1, y0));
-                let (p01, p11) = (sample(x0, y1), sample(x1, y1));
-                let c: [f32; 4] = std::array::from_fn(|i| {
-                    let top = p00[i] + (p10[i] - p00[i]) * fx;
-                    let bot = p01[i] + (p11[i] - p01[i]) * fx;
-                    top + (bot - top) * fy
-                });
-                let a = c[3].clamp(0.0, 1.0);
-                out.px[(y * w + x) as usize] = [c[0].clamp(0.0, a), c[1].clamp(0.0, a), c[2].clamp(0.0, a), a];
+        for (y, tap) in y_taps.iter().enumerate() {
+            let dst_row = y * w as usize;
+            for x in 0..w as usize {
+                let mut acc = [0.0f32; 4];
+                for (k, &weight) in tap.weights.iter().enumerate() {
+                    let p = tmp.px[(tap.start as usize + k) * w as usize + x];
+                    for c in 0..4 {
+                        acc[c] += p[c] * weight;
+                    }
+                }
+                let a = if acc[3].is_finite() { acc[3].clamp(0.0, 1.0) } else { 0.0 };
+                let ch = |c: f32| if c.is_finite() { c.clamp(0.0, a) } else { 0.0 };
+                out.px[dst_row + x] = [ch(acc[0]), ch(acc[1]), ch(acc[2]), a];
             }
         }
         out

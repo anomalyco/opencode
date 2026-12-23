@@ -21,6 +21,7 @@
 //! - **The file can't be made** (a read-only volume, a full disk): memory, saying why.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::time::{Duration, Instant};
 
 use super::{BootReport, Owe, ns};
@@ -55,7 +56,7 @@ pub(super) enum Hold {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn hold(config: &StorageConfig, report: &mut BootReport, t0: Instant, send: &dyn Fn(BootPacket), owe: &mut Owe, packet: &mut Option<BootPacket>, held: &mut Option<BootPacket>) -> Hold {
     let mut waited: Option<Instant> = None;
-    let until = Instant::now() + WAIT;
+    let until = rune_core::time::now() + WAIT;
     // Where the instance claim admits one launch at a time (not macOS), a copy that still has the
     // lease once this one holds the claim is one closing: it's writing its last state. The first
     // frame waits for that briefly and then reads it, rather than show what that write replaces
@@ -65,18 +66,30 @@ pub(super) fn hold(config: &StorageConfig, report: &mut BootReport, t0: Instant,
     // process: `lifecycle/configure.ts` `acquireApplicationLock`), so a person sees nothing at all.
     let show = match (cfg!(target_os = "macos"), relaunch()) { (true, true) => SHOW_RELAUNCH, (true, false) => SHOW, (false, _) => SHOW_CLOSING };
     let claimed_at = claim_start();
+    let mut waiter = lease::Waiter::new(&config.path);
     loop {
-        match lease::try_take(&config.path) {
+        let outcome = match waited {
+            None => lease::try_take(&config.path),
+            Some(since) => {
+                let next = if packet.is_none() {
+                    claimed_at.unwrap_or(since).checked_add(show).map_or(until, |at| at.min(until))
+                } else {
+                    until
+                };
+                waiter.wait_until(next)
+            }
+        };
+        match outcome {
             lease::Outcome::Held => break,
             lease::Outcome::Unsupported(e) => {
-                eprintln!("opencode-storage: this volume can't lock the profile ({e}); it opens without the lease");
+                writeln!(std::io::stderr(), "opencode-storage: this volume can't lock the profile ({e}); it opens without the lease").ok();
                 break;
             }
             lease::Outcome::Unavailable(e) => {
                 lease::decide(true);
                 return Hold::Memory(e.to_string());
             }
-            lease::Outcome::Busy if Instant::now() >= until => {
+            lease::Outcome::Busy if rune_core::time::now() >= until => {
                 lease::decide(false);
                 return Hold::Memory(crate::IN_USE.into());
             }
@@ -84,7 +97,7 @@ pub(super) fn hold(config: &StorageConfig, report: &mut BootReport, t0: Instant,
                 let since = *waited.get_or_insert_with(|| {
                     rune_core::marks::mark("storage.lease.busy");
                     hold_what_was_read(owe, packet, held);
-                    Instant::now()
+                    rune_core::time::now()
                 });
                 // The first frame waits `show` for the lease, then gets what was read, held,
                 // counted from the instance claim's start: a launch that already waited there
@@ -93,7 +106,6 @@ pub(super) fn hold(config: &StorageConfig, report: &mut BootReport, t0: Instant,
                     let p = held.take().unwrap_or_else(BootPacket::held_empty);
                     show_held(report, t0, owe, packet, send, p);
                 }
-                std::thread::sleep(Duration::from_millis(2));
             }
         }
     }
@@ -168,6 +180,6 @@ pub(super) fn in_memory(report: &mut BootReport, t0: Instant, send: &dyn Fn(Boot
             send(p);
         }
     }
-    eprintln!("opencode-storage: {}; this run keeps its changes in memory", report.error.as_deref().unwrap_or_default());
+    writeln!(std::io::stderr(), "opencode-storage: {}; this run keeps its changes in memory", report.error.as_deref().unwrap_or_default()).ok();
     (Storage::from_parts(crate::native::shared(cache), Backend::memory()), std::mem::take(report))
 }

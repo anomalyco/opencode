@@ -9,7 +9,6 @@ use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
 use super::super::branches::{BRANCH_RETRY_DELAY, BRANCH_RETRY_LIMIT, BRANCH_RETRY_MAX_DELAY};
-use crate::layout_state::TabLayout;
 use crate::{App, Source};
 
 type ArchivedSlot = Arc<Mutex<Option<Result<Vec<SessionInfo>, ()>>>>;
@@ -94,9 +93,9 @@ pub(super) fn load_archived(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let archive = s.sidebar_inbox.archives.entry(here).or_default();
     match archive.fetch.step(ArchivedEvent::Poll { now, now_ms }) {
         Some(ArchivedEffect::Spawn(slot)) => {
-            if rune::task::spawn_background("inbox-archived", move || {
+            if opencode_kit::async_task::spawn_async_background("inbox-archived", async move {
                 let path = format!("/api/session?parentID=null&archived=true&order=desc&limit={ARCHIVED_LIMIT}");
-                let result = server.get(&path).map(|v| opencode_kit::model::parse_sessions(&v)).map_err(|_| ());
+                let result = server.fetch_sessions(&path).await.map_err(|_| ());
                 *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
                 if let Some(w) = wake { w(); }
             }).is_err() { archive.fetch.step(ArchivedEvent::SpawnFailed); }
@@ -107,7 +106,7 @@ pub(super) fn load_archived(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     false
 }
 
-pub(super) fn needs_archived(s: &App) -> bool { s.tab_layout() == TabLayout::Inbox || (s.settings.new_navigation_enabled() && s.settings.new_navigation.archived) }
+pub(super) fn needs_archived(s: &App) -> bool { s.settings.new_navigation.archived }
 
 pub(crate) fn reset_archived(s: &mut App) {
     let here = crate::servers::runtime::active(s).clone();

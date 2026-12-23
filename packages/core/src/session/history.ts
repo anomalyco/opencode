@@ -297,6 +297,41 @@ const messageEntries = Effect.fnUntraced(function* (
  * history rebuilds their text from the messages between that one and the compaction, in memory only (see
  * `SessionRecentText.kept`). Compactions written before the reference have none and keep the text they stored.
  */
+export const recentText = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  keepID: SessionMessage.ID,
+  beforeSeq: number,
+  decodeRows: (
+    db: DatabaseService,
+    rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>,
+  ) => Effect.Effect<ReadonlyArray<SessionMessage.MediaInfo>, MessageDecodeError>,
+) {
+  const start = yield* db
+    .select({ seq: SessionMessageTable.seq })
+    .from(SessionMessageTable)
+    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, keepID)))
+    .get()
+    .pipe(Effect.orDie)
+  if (!start) return undefined
+  const rows = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        gte(SessionMessageTable.seq, start.seq),
+        lt(SessionMessageTable.seq, beforeSeq),
+      ),
+    )
+    .orderBy(asc(SessionMessageTable.seq))
+    .all()
+    .pipe(Effect.orDie)
+  // The recent text names attachments by mime and name only, so their bytes are never read.
+  const kept = yield* decodeRows(db, rows)
+  return kept.map(SessionRecentText.messageToText).filter(Boolean).join("\n\n")
+})
+
 const withRecentText = Effect.fnUntraced(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
@@ -307,29 +342,10 @@ const withRecentText = Effect.fnUntraced(function* (
   if (compaction?.type !== "compaction" || compaction.status !== "completed") return entries
   const keepID = compaction.metadata?.keepID
   if (!Schema.is(SessionMessage.ID)(keepID)) return entries
-  const start = yield* db
-    .select({ seq: SessionMessageTable.seq })
-    .from(SessionMessageTable)
-    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, keepID)))
-    .get()
-    .pipe(Effect.orDie)
-  if (!start) return entries
-  const rows = yield* db
-    .select()
-    .from(SessionMessageTable)
-    .where(
-      and(
-        eq(SessionMessageTable.session_id, sessionID),
-        gte(SessionMessageTable.seq, start.seq),
-        lt(SessionMessageTable.seq, first.seq),
-      ),
-    )
-    .orderBy(asc(SessionMessageTable.seq))
-    .all()
-    .pipe(Effect.orDie)
-  // The recent text names attachments by mime and name only, so their bytes are never read.
-  const kept = yield* Effect.forEach(yield* withParts(db, rows), decodeStoredRow, { concurrency: 1 })
-  const recent = kept.map(SessionRecentText.messageToText).filter(Boolean).join("\n\n")
+  const recent = yield* recentText(db, sessionID, keepID, first.seq, (db, rows) =>
+    withParts(db, rows).pipe(Effect.flatMap((rows) => Effect.forEach(rows, decodeStoredRow, { concurrency: 1 }))),
+  )
+  if (recent === undefined) return entries
   return [{ ...first, message: { ...compaction, metadata: { ...compaction.metadata, recent } } }, ...entries.slice(1)]
 })
 
@@ -341,10 +357,11 @@ export const load = Effect.fn("SessionHistory.load")(function* (
   return (yield* messageEntries(db, sessionID, boundary)).map((entry) => entry.message)
 })
 
+/** Message-only replay skips loading and rendering the instruction baseline. */
 export const entriesForRunner = Effect.fn("SessionHistory.entriesForRunner")(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
-  instructions: Instructions.List,
+  instructions: Instructions.List | undefined,
   boundary: Boundary,
 ) {
   return yield* db
@@ -352,7 +369,7 @@ export const entriesForRunner = Effect.fn("SessionHistory.entriesForRunner")(fun
       Effect.gen(function* () {
         const messages = yield* messageEntries(db, sessionID, boundary)
         return {
-          initial: yield* InstructionState.initial(db, sessionID, instructions),
+          initial: instructions ? yield* InstructionState.initial(db, sessionID, instructions) : [],
           entries: messages,
         }
       }),
@@ -436,6 +453,33 @@ export const incompleteAssistants = Effect.fn("SessionHistory.incompleteAssistan
     .all()
     .pipe(Effect.orDie)
   return yield* decodeMessageRows(db, rows)
+})
+
+/** The latest completed compaction, only if no assistant message has followed it. */
+export const compactionBeforeStep = Effect.fn("SessionHistory.compactionBeforeStep")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+) {
+  const row = yield* db
+    .select({ id: SessionMessageTable.id, type: SessionMessageTable.type })
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        or(
+          eq(SessionMessageTable.type, "assistant"),
+          and(
+            eq(SessionMessageTable.type, "compaction"),
+            sql`json_extract(${SessionMessageTable.data}, '$.status') = 'completed'`,
+          ),
+        ),
+      ),
+    )
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
+  return row?.type === "compaction" ? row.id : undefined
 })
 
 /** The id and text of the session's first user message. */

@@ -98,6 +98,12 @@ const transactionLocksNode = makeGlobalNode({
   deps: [],
 })
 
+const lockKey = (target: Environment.Place) =>
+  FileAccess.key({
+    absolute: AbsolutePath.make(FSUtil.resolve(target.absolute)),
+    environment: target.environment,
+  })
+
 /**
  * Mutation locking is host-local and serializes cooperating OpenCode
  * changes; external writes can still race.
@@ -107,29 +113,23 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const access = yield* FileAccess.Service
     const transactionLocks = yield* TransactionLocks
-    const locks = KeyedMutex.makeUnsafe<string>()
+    // File tools call write operations inside withLock. Keep operation locks separate so those nested calls cannot
+    // deadlock. Only transaction locks resolve paths: resolving here would split locks at dangling symlinks and throw
+    // before the filesystem can return a typed error for cyclic ones.
+    const operationLocks = KeyedMutex.makeUnsafe<string>()
     const withLock: Interface["withLock"] = (targets) => (effect) =>
       Effect.gen(function* () {
         const places = yield* Effect.forEach(targets, (target) =>
           typeof target === "string" ? access.locate(target) : Effect.succeed(target),
         )
-        return yield* [
-          ...new Set(
-            places.map((target) =>
-              FileAccess.key({
-                absolute: AbsolutePath.make(FSUtil.resolve(target.absolute)),
-                environment: target.environment,
-              }),
-            ),
-          ),
-        ]
+        return yield* [...new Set(places.map(lockKey))]
           .sort()
           .reduceRight((result, file) => transactionLocks.withLock(file)(result), effect)
       })
     const withTargetLock =
       (target: Target) =>
       <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        locks.withLock(FileAccess.key(target))(Effect.uninterruptible(effect))
+        operationLocks.withLock(FileAccess.key(target))(Effect.uninterruptible(effect))
 
     const writeResult = (target: Target, existed: boolean): WriteResult => ({
       operation: "write",

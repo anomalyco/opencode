@@ -2,7 +2,7 @@
 //! Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 
 #![forbid(unsafe_code)]
-#![allow(dead_code, unused_imports)]
+#![allow(dead_code, unused_imports, clippy::too_many_arguments)]
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -32,6 +32,9 @@ pub const KEY_CURRENT: Key = Key::new("Current");
 pub const KEY_IS_DARK: Key = Key::new("IsDark");
 pub const KEY_RESOLVE: Key = Key::new("Resolve");
 pub const KEY_FONT: Key = Key::new("Font");
+pub const KEY_SCHEME: Key = Key::new("Scheme");
+pub const KEY_SET_SCHEME: Key = Key::new("SetScheme");
+pub const HALVES_SET_SCHEME: &[spec::Half] = &[spec::Half::Window];
 
 /// Typed host implementation trait for `Theme`.
 pub trait Service: 'static {
@@ -41,6 +44,10 @@ pub trait Service: 'static {
     fn is_dark(&self, ctx: &mut HostCtx<'_>) -> JsResult<bool>;
     /// A color as `#RRGGBBAA` for the current theme.
     fn resolve(&self, ctx: &mut HostCtx<'_>, color: String) -> JsResult<Encoded<String>>;
+    /// The configured color scheme preference (`"light"`, `"dark"`, or `"system"`).
+    fn scheme(&self, ctx: &mut HostCtx<'_>) -> JsResult<spec::ThemeScheme>;
+    /// Updates and persists the app's color scheme preference across windows.
+    fn set_scheme(&self, ctx: &mut HostCtx<'_>, scheme: spec::ThemeScheme) -> JsResult<()>;
 }
 
 /// Registers the contract-bound `Theme` methods on `obj` using static keys after checking `half`.
@@ -55,9 +62,19 @@ pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, s
     method(ctx, obj, KEY_IS_DARK.as_str(), move |ctx, _args| {
         Ok(svc_1.is_dark(ctx)?.encode_val(ctx))
     });
+    let svc_2 = Rc::clone(&svc);
     method(ctx, obj, KEY_RESOLVE.as_str(), move |ctx, args| {
         let p0 = arg_str(ctx, args, 0)?;
-        Ok(svc.resolve(ctx, p0)?.into_val(ctx))
+        Ok(svc_2.resolve(ctx, p0)?.into_val(ctx))
+    });
+    let svc_3 = Rc::clone(&svc);
+    method(ctx, obj, KEY_SCHEME.as_str(), move |ctx, _args| {
+        Ok(svc_3.scheme(ctx)?.encode_val(ctx))
+    });
+    method(ctx, obj, KEY_SET_SCHEME.as_str(), move |ctx, args| {
+        check_method_half(SERVICE, KEY_SET_SCHEME.as_str(), HALVES, HALVES_SET_SCHEME, half)?;
+        let p0 = arg_enum(ctx, args, 0, "ThemeScheme", spec::ThemeScheme::parse)?;
+        Ok(svc.set_scheme(ctx, p0)?.encode_val(ctx))
     });
     Ok(())
 }

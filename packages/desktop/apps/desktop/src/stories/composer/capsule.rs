@@ -44,8 +44,10 @@ const TASKS: &[(&str, &str)] = &[
     ("general", "Profile the timeline's scroll path"),
 ];
 
+const CHILD_PREFIX: &str = "ses_story_capsule_";
+
 fn child(k: usize) -> String {
-    format!("ses_story_capsule_{k:02}")
+    format!("{CHILD_PREFIX}{k:02}")
 }
 
 /// Thirty agents and two scripts run, one in the background, and the list is open.
@@ -89,12 +91,18 @@ pub(crate) fn name_script(s: &mut App, session: &str, job: &str, code: &str) {
     }
 }
 
+/// Ends the thirty-agent run: removes the child sessions it made and their running entries.
+pub fn stop_thirty(s: &mut App) {
+    s.sessions.retain(|i| !i.id.starts_with(CHILD_PREFIX));
+    s.running.retain(|id| !id.starts_with(CHILD_PREFIX));
+}
+
 /// Thirty agents run below the open session; every third was made hours ago and woke again a
 /// few minutes back, so the list dates it from its last idle, not its creation.
 pub fn run_thirty(s: &mut App) {
     let parent = sid(s);
     let from = s.session(&parent).cloned().unwrap_or_default();
-    s.sessions.retain(|i| !i.id.starts_with("ses_story_capsule_"));
+    stop_thirty(s);
     for (k, (agent, title)) in TASKS.iter().enumerate() {
         let id = child(k);
         let ago = 20_000 + k as i64 * 47_000;

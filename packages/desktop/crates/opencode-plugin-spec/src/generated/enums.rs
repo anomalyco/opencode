@@ -52,6 +52,18 @@ string_enum! {
 }
 
 string_enum! {
+    /// User-selected appearance scheme preference.
+    pub enum ThemeScheme {
+        /// Always light.
+        Light = "light",
+        /// Always dark.
+        Dark = "dark",
+        /// Follow the OS color scheme.
+        System = "system",
+    }
+}
+
+string_enum! {
     /// A status color for an icon or a pill.
     pub enum Tone {
         /// Done or passing.
@@ -120,6 +132,10 @@ string_enum! {
         ServerRow = "server.row",
         /// A timeline message's action and context menu. `when`, `enabled`, and `run` receive the message id (and optional context object `{ sessionId, messageId, role, text }`).
         SessionMessage = "session.message",
+        /// Session right-click context menu (sidebar, horizontal tab strip, Home, and header). `when`, `enabled`, and `run` receive the session id.
+        SessionRow = "session.row",
+        /// The composer `+` add menu. Appended below the built-in items.
+        ComposerAdd = "composer.add",
     }
 }
 
@@ -172,8 +188,18 @@ string_enum! {
         SidebarSection = "sidebar.section",
         /// Compact action area in the left navigation sidebar header. Receives `{ server?, directory? }`.
         SidebarHeader = "sidebar.header",
-        /// A full-window overlay layer drawn above window chrome (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId? }`.
+        /// Rendered below the session list in the left navigation sidebar, above titlebar items. Receives `{ server?, directory? }`.
+        SidebarFooter = "sidebar.footer",
+        /// A full-window overlay layer drawn above window chrome and below modals/lightboxes (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId?, width?, height? }`.
         WindowOverlay = "window.overlay",
+        /// A full-width strip above the window body. Receives `{ server?, directory?, sessionId?, width?, height? }`.
+        WindowTop = "window.top",
+        /// Rendered directly above the composer on session and draft routes. Receives `{ server?, directory?, sessionId?, draft }`.
+        ComposerBefore = "composer.before",
+        /// Rendered inside the composer toolbar before its spacer. Receives `{ server?, directory?, sessionId?, compact }`.
+        ComposerToolbar = "composer.toolbar",
+        /// Rendered in the titlebar trailing cluster across both Top-Tabs and Side-Tabs layouts. Receives `{ server?, directory?, sessionId? }`.
+        TitlebarEnd = "titlebar.end",
     }
 }
 
@@ -500,6 +526,8 @@ string_enum! {
         Utf8 = "utf8",
         /// UTF-16 little-endian, such as `wsl.exe` on Windows.
         Utf16le = "utf16le",
+        /// Raw binary stream without UTF-8 decoding (`OutputBytes` / `stdoutBytes` / `stderrBytes`).
+        Bytes = "bytes",
     }
 }
 
@@ -1174,7 +1202,7 @@ string_enum! {
         WorkspaceWrite = "workspace-write",
         /// Create, attach to, and control workspace terminals (`Terminal`).
         Terminal = "terminal",
-        /// Send mutating requests to OpenCode servers (`Server.RequestAsync` non-GET/HEAD, `Server.PairAsync`, `Server.RpcAsync`, `Composer.SendAttachment`).
+        /// Send mutating requests to OpenCode servers (`Server.RequestAsync` non-GET/HEAD, `Server.PairAsync`, `Server.RpcAsync`, `Composer.SendAttachment`, and session-mutating `Commands.Run` ids: `session.undo`, `session.redo`, `session.compact`, `prompt.stop`).
         ServerWrite = "server-write",
         /// Register server sources and switch connected servers (`ctx.AddServerSource`, `Servers.Connect`).
         Servers = "servers",
@@ -1190,5 +1218,59 @@ string_enum! {
         ClipboardRead = "clipboard-read",
         /// Prevent the display or system from sleeping (`Power`).
         Power = "power",
+        /// Call server plugin RPC methods (`Server.RpcAsync`). Automatically implied by `server-write` for backwards compatibility.
+        ServerRpc = "server-rpc",
+        /// Compile and run custom WGSL fragment shaders (`Shaders.Create`, `Load`, `Release`, `Status`, `SetWindowShader`, and `ui.shader` with `shader`) and attach whole-window `ColorMatrix` filters (`Shaders.SetWindowFilter("window", ...)`). High-impact: an adversarial infinite loop can stall or reset the GPU driver, and a whole-window filter can obscure all window chrome.
+        Shaders = "shaders",
+    }
+}
+
+string_enum! {
+    /// Shell region a plugin window shader or color filter attaches to.
+    pub enum ShaderTarget {
+        /// The entire window root.
+        Window = "window",
+        /// The main content column (excluding `window.top`/`bottom`/`right` slots).
+        Content = "content",
+        /// The navigation sidebar surface when mounted.
+        Sidebar = "sidebar",
+        /// The active session's timeline container.
+        Timeline = "timeline",
+    }
+}
+
+string_enum! {
+    /// Asynchronous GPU compilation state of a custom WGSL shader.
+    pub enum ShaderStatus {
+        /// Not yet compiled or currently compiling on a background worker.
+        Pending = "pending",
+        /// Compiled and ready to draw.
+        Ready = "ready",
+        /// WGSL validation or pipeline creation failed; affected elements render unshaded.
+        Failed = "failed",
+        /// Unknown shader id, released, or owned by another plugin.
+        Missing = "missing",
+    }
+}
+
+string_enum! {
+    /// Fallback presentation while a shader pipeline compiles asynchronously.
+    pub enum ShaderPending {
+        /// Draw the element unshaded until compilation finishes (default).
+        Unshaded = "unshaded",
+        /// Hide the element while compiling so reveal masks never flash unmasked.
+        Hidden = "hidden",
+    }
+}
+
+string_enum! {
+    /// Placement mode for an auxiliary shader texture inside the element bounds.
+    pub enum ShaderTextureFit {
+        /// Scale uniformly to fit inside bounds (letterboxed transparent outside).
+        Fit = "fit",
+        /// Scale uniformly to cover bounds, cropping overflow.
+        Fill = "fill",
+        /// Stretch to fill `0..1` UV space.
+        Stretch = "stretch",
     }
 }

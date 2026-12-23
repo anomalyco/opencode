@@ -6,7 +6,11 @@
 // outcome lands in `results` under it.
 
 const plugin = require("@opencode/plugin");
-const service = require("./service");
+
+let _service = null;
+function getService() {
+    return _service || (_service = require("./service.js"));
+}
 
 const RESULTS_KEPT = 64;
 
@@ -21,15 +25,22 @@ module.exports = plugin.defineApp((ctx) => {
     // as JSON text.
     const stored = Store.Value("keepScreenActive", false);
     let lock = null;
-    const state = service.create();
+    let state = null;
+    let disposed = false;
     const results = {};
     const order = [];
     let calls = 0;
     let provided = null;
 
     function publish() {
+        const active = state ? state.active : null;
+        const restarting = active != null && (active.step === "setting" || active.step === "starting");
         provided = Contracts.Provide("pairing", {
             screenActive: lock != null,
+            remote: state && typeof state.remote === "boolean" ? state.remote : null,
+            restarting,
+            enabling: restarting && active.request.enabled === true,
+            restartEpoch: state ? state.restartEpoch ?? 0 : 0,
             results,
             request: (kind, payload) => request(kind, payload),
         });
@@ -97,17 +108,31 @@ module.exports = plugin.defineApp((ctx) => {
     const queue = [];
     let draining = false;
     function dispatch(event) {
+        if (state === null) {
+            if (event.type === "disposed") {
+                disposed = true;
+                publish();
+                return;
+            }
+            state = getService().create();
+            if (disposed) {
+                getService().step(state, { type: "disposed" });
+            }
+        }
         queue.push(event);
         if (draining) {
             return;
         }
         draining = true;
-        while (queue.length > 0) {
-            for (const effect of service.step(state, queue.shift())) {
-                run(effect);
+        try {
+            while (queue.length > 0) {
+                for (const effect of getService().step(state, queue.shift())) {
+                    run(effect);
+                }
             }
+        } finally {
+            draining = false;
         }
-        draining = false;
         publish();
     }
 

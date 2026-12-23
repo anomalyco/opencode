@@ -62,6 +62,7 @@ const inputStart = (tool: PendingTool) =>
 
 const inputDelta = (tool: PendingTool, text: string): StreamEvent => {
   const raw = tool.input
+  let hasParsed = false
   let parsed: unknown
   return {
     ...StreamEvent.toolInputDelta({
@@ -71,7 +72,11 @@ const inputDelta = (tool: PendingTool, text: string): StreamEvent => {
       text,
     }),
     get input() {
-      return (parsed ??= Option.getOrElse(parsePartialInput(raw), () => ({})))
+      if (!hasParsed) {
+        parsed = Option.getOrElse(parsePartialInput(raw), () => ({}))
+        hasParsed = true
+      }
+      return parsed
     },
   }
 }
@@ -198,6 +203,13 @@ export const appendExisting = <K extends StreamKey>(
   text: string,
   missingToolMessage: string,
 ): AppendOutcome<K> | AIError => append(tools, key, text) ?? eventError(route, missingToolMessage)
+
+/**
+ * Remove one pending tool call without parsing its input or emitting end/call
+ * events (for example when Anthropic marks `content_block_stop` as `incomplete`).
+ */
+export const discard = <K extends StreamKey>(tools: State<K>, key: K): State<K> =>
+  tools[key] === undefined ? tools : withoutTool(tools, key)
 
 /**
  * Finalize one pending tool call: parse the accumulated raw JSON, remove it

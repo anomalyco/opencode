@@ -50,6 +50,27 @@ pub mod audio_play_options {
     }
 }
 
+/// Static property keys for `AudioPosition` (zero dynamic key interning).
+pub mod audio_position {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_TIME: Key = Key::new("time");
+    pub const KEY_DURATION: Key = Key::new("duration");
+    pub const KEY_RATE: Key = Key::new("rate");
+}
+
+impl EncodeVal for spec::AudioPosition {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_time = self.time.encode_val(ctx);
+        let v_duration = self.duration.encode_val(ctx);
+        let v_rate = self.rate.encode_val(ctx);
+        record(ctx, 3, |out| {
+            out.key_val(audio_position::KEY_TIME, v_time);
+            out.key_val(audio_position::KEY_DURATION, v_duration);
+            out.key_val(audio_position::KEY_RATE, v_rate);
+        })
+    }
+}
+
 /// Static property keys for `AudioSpeakOptions` (zero dynamic key interning).
 pub mod audio_speak_options {
     use opencode_plugin_spec as spec;
@@ -335,6 +356,53 @@ impl EncodeData for spec::DirEntry {
     }
 }
 
+/// Static property keys for `DisplayInfo` (zero dynamic key interning).
+#[cfg(not(target_arch = "wasm32"))]
+pub mod display_info {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_NAME: Key = Key::new("name");
+    pub const KEY_X: Key = Key::new("x");
+    pub const KEY_Y: Key = Key::new("y");
+    pub const KEY_WIDTH: Key = Key::new("width");
+    pub const KEY_HEIGHT: Key = Key::new("height");
+    pub const KEY_WORK_X: Key = Key::new("workX");
+    pub const KEY_WORK_Y: Key = Key::new("workY");
+    pub const KEY_WORK_WIDTH: Key = Key::new("workWidth");
+    pub const KEY_WORK_HEIGHT: Key = Key::new("workHeight");
+    pub const KEY_SCALE: Key = Key::new("scale");
+    pub const KEY_PRIMARY: Key = Key::new("primary");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl EncodeVal for spec::DisplayInfo {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_name = self.name.map(|v| v.encode_val(ctx));
+        let v_x = self.x.encode_val(ctx);
+        let v_y = self.y.encode_val(ctx);
+        let v_width = self.width.encode_val(ctx);
+        let v_height = self.height.encode_val(ctx);
+        let v_work_x = self.work_x.encode_val(ctx);
+        let v_work_y = self.work_y.encode_val(ctx);
+        let v_work_width = self.work_width.encode_val(ctx);
+        let v_work_height = self.work_height.encode_val(ctx);
+        let v_scale = self.scale.encode_val(ctx);
+        let v_primary = self.primary.encode_val(ctx);
+        record(ctx, 11, |out| {
+            if let Some(v) = v_name { out.key_val(display_info::KEY_NAME, v); }
+            out.key_val(display_info::KEY_X, v_x);
+            out.key_val(display_info::KEY_Y, v_y);
+            out.key_val(display_info::KEY_WIDTH, v_width);
+            out.key_val(display_info::KEY_HEIGHT, v_height);
+            out.key_val(display_info::KEY_WORK_X, v_work_x);
+            out.key_val(display_info::KEY_WORK_Y, v_work_y);
+            out.key_val(display_info::KEY_WORK_WIDTH, v_work_width);
+            out.key_val(display_info::KEY_WORK_HEIGHT, v_work_height);
+            out.key_val(display_info::KEY_SCALE, v_scale);
+            out.key_val(display_info::KEY_PRIMARY, v_primary);
+        })
+    }
+}
+
 /// Static property keys for `DraftComment` (zero dynamic key interning).
 pub mod draft_comment {
     use rune_psychoscript::bridge::Key;
@@ -362,79 +430,5 @@ impl EncodeVal for spec::DraftComment {
             out.key_val(draft_comment::KEY_COMMENT, v_comment);
             if let Some(v) = v_side { out.key_val(draft_comment::KEY_SIDE, v); }
         })
-    }
-}
-
-/// Static property keys for `EmbedState` (zero dynamic key interning).
-#[cfg(not(target_arch = "wasm32"))]
-pub mod embed_state {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_STATUS: Key = Key::new("status");
-    pub const KEY_URL: Key = Key::new("url");
-    pub const KEY_TITLE: Key = Key::new("title");
-    pub const KEY_LOADING: Key = Key::new("loading");
-    pub const KEY_CAN_GO_BACK: Key = Key::new("canGoBack");
-    pub const KEY_CAN_GO_FORWARD: Key = Key::new("canGoForward");
-    pub const KEY_ERROR: Key = Key::new("error");
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl EncodeVal for spec::EmbedState {
-    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_status = self.status.encode_val(ctx);
-        let v_url = self.url.encode_val(ctx);
-        let v_title = self.title.encode_val(ctx);
-        let v_loading = self.loading.encode_val(ctx);
-        let v_can_go_back = self.can_go_back.encode_val(ctx);
-        let v_can_go_forward = self.can_go_forward.encode_val(ctx);
-        let v_error = self.error.map(|v| v.encode_val(ctx));
-        record(ctx, 7, |out| {
-            out.key_val(embed_state::KEY_STATUS, v_status);
-            out.key_val(embed_state::KEY_URL, v_url);
-            out.key_val(embed_state::KEY_TITLE, v_title);
-            out.key_val(embed_state::KEY_LOADING, v_loading);
-            out.key_val(embed_state::KEY_CAN_GO_BACK, v_can_go_back);
-            out.key_val(embed_state::KEY_CAN_GO_FORWARD, v_can_go_forward);
-            if let Some(v) = v_error { out.key_val(embed_state::KEY_ERROR, v); }
-        })
-    }
-}
-
-/// Static property keys for `HttpRequest` (zero dynamic key interning).
-pub mod http_request {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_URL: Key = Key::new("url");
-    pub const KEY_METHOD: Key = Key::new("method");
-    pub const KEY_HEADERS: Key = Key::new("headers");
-    pub const KEY_BODY: Key = Key::new("body");
-    pub const KEY_JSON: Key = Key::new("json");
-    pub const KEY_BASIC_AUTH: Key = Key::new("basicAuth");
-    pub const KEY_TIMEOUT: Key = Key::new("timeout");
-    pub const KEY_BYTES: Key = Key::new("bytes");
-    pub const KEY_RESPONSE_TYPE: Key = Key::new("responseType");
-}
-
-/// Static property keys for `HttpResponse` (zero dynamic key interning).
-pub mod http_response {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_OK: Key = Key::new("ok");
-    pub const KEY_STATUS: Key = Key::new("status");
-    pub const KEY_HEADERS: Key = Key::new("headers");
-    pub const KEY_TEXT: Key = Key::new("text");
-    pub const KEY_JSON: Key = Key::new("json");
-    pub const KEY_ERROR: Key = Key::new("error");
-    pub const KEY_BYTES: Key = Key::new("bytes");
-}
-
-impl EncodeData for spec::HttpResponse {
-    fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        out.insert(http_response::KEY_OK.as_str().to_owned(), self.ok.encode_data());
-        out.insert(http_response::KEY_STATUS.as_str().to_owned(), self.status.encode_data());
-        out.insert(http_response::KEY_HEADERS.as_str().to_owned(), self.headers.encode_data());
-        out.insert(http_response::KEY_TEXT.as_str().to_owned(), self.text.encode_data());
-        if let Some(v) = self.json { out.insert(http_response::KEY_JSON.as_str().to_owned(), v.encode_data()); }
-        if let Some(v) = self.error { out.insert(http_response::KEY_ERROR.as_str().to_owned(), v.encode_data()); }
-        Data::Map(out)
     }
 }

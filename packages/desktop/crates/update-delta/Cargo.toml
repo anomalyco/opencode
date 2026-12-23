@@ -1,15 +1,15 @@
 [package]
 name = "update-delta"
 version = "0.0.1"
-description = "Binary delta bundle patching (ocpatch-v1: bidiff/bipatch + Zstd) for Rune desktop updates"
+description = "Thin wrapper and CLI over rune-update::delta (ocpatch-v1 / rnpatch-v1)"
 edition.workspace = true
 license.workspace = true
 publish = false
 
 [features]
 default = []
-diff = ["dep:bidiff", "zstd/zstdmt"]
-cli = ["diff"]
+diff = ["rune-update/diff"]
+cli = ["diff", "rune-update/fast-diff"]
 
 [[bin]]
 name = "update-delta"
@@ -17,12 +17,7 @@ path = "src/main.rs"
 required-features = ["cli"]
 
 [dependencies]
-bidiff = { version = "1.0.0", optional = true }
-bipatch = "1.0.0"
-serde = { version = "1", features = ["derive"] }
-serde_json.workspace = true
-sha2 = "0.10"
-zstd = { version = "0.13", default-features = false }
+rune-update = { workspace = true, features = ["delta"] }
 
 [lints]
 workspace = true

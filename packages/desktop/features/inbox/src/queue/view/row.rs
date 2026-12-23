@@ -1,18 +1,25 @@
 //! Single queue row rendering and drag handle (`queue-panel.tsx:194-300`).
 
+mod parts;
+mod preview;
+
+use std::cell::RefCell;
+use std::marker::PhantomData;
 use std::rc::Rc;
 
-use opencode_ui::keymap::Bind;
 use opencode_ui::palette::Pal;
-use opencode_ui::style::{UI, UI_MED};
-use rune::{El, Icon, KeyEvent, Tx, col, el, icon, row, text};
-use rune_theme_opencode::icons as ic;
+use rune::{El, Icon, KeyEvent, Tx, row};
 
+use self::parts::{
+    build_actions_row, build_full_slot, build_left_column, build_pending_actions, build_row_shell,
+    finish_row_offset, handle_face, icon_button_face, marker, prepare_queue_row, steer_button_face,
+};
+use self::preview::words_ink;
 use super::super::QueueHost;
 use super::super::machine::Queue;
 use super::super::transfer::{CardFace, Descent};
-use super::reveal::{FlightOwner, RowReveals, Shown};
-use super::{Preview, QueueRow, format_counts, launch_row_steer, on_edit_press, on_handle_drag, on_handle_key, row_key};
+use super::reveal::{RowRevealEntry, RowReveals};
+use super::{QueueRow, launch_row_steer, on_edit_press, on_handle_drag, on_handle_key, row_key};
 
 const UNDO: Icon = Icon {
     name: "outline-undo",
@@ -24,8 +31,6 @@ const XMARK: Icon = Icon {
     view: 16.0,
     body: r#"<path fill-rule="evenodd" clip-rule="evenodd" d="M4.99487 5.70186L7.29297 7.99995L4.99487 10.2981L5.70198 11.0052L8.00008 8.70706L10.2982 11.0052L11.0053 10.2981L8.70718 7.99995L11.0053 5.70186L10.2982 4.99475L8.00008 7.29285L5.70198 4.99475L4.99487 5.70186Z" fill="currentColor"/>"#,
 };
-/// The handle's width: its padding either side of two dot columns 2 apart.
-const HANDLE_W: f32 = 4.0 + 2.0 + 2.0 + 2.0 + 4.0;
 
 pub(super) struct RowState {
     busy: bool,
@@ -37,6 +42,7 @@ pub(super) struct RowState {
     offset: f32,
     key: String,
     card: Option<Rc<CardFace>>,
+    ink_flying: bool,
     transfer_flying: bool,
     edit_gen: u64,
     reduced_motion: bool,
@@ -44,7 +50,13 @@ pub(super) struct RowState {
     index: usize,
 }
 
-pub(super) fn row_state(host: &dyn QueueHost, session: &str, r: &QueueRow, k: usize, busy: bool) -> RowState {
+pub(super) fn row_state(
+    host: &dyn QueueHost,
+    session: &str,
+    r: &QueueRow,
+    k: usize,
+    busy: bool,
+) -> RowState {
     let ops = host.queue_ops().get(session);
     let key = row_key(ops, r);
     RowState {
@@ -60,8 +72,11 @@ pub(super) fn row_state(host: &dyn QueueHost, session: &str, r: &QueueRow, k: us
         } else {
             None
         },
+        ink_flying: !host.reduced_motion() && host.queue_card().ink_flying(session, &key),
         key,
-        transfer_flying: ops.and_then(|q| q.descent_for(&r.id)).is_some_and(Descent::is_flying),
+        transfer_flying: ops
+            .and_then(|q| q.descent_for(&r.id))
+            .is_some_and(Descent::is_flying),
         edit_gen: ops.map_or(0, |q| q.edit_gen(&r.id)),
         reduced_motion: host.reduced_motion(),
         reveals: host.queue_reveals(),
@@ -69,202 +84,20 @@ pub(super) fn row_state(host: &dyn QueueHost, session: &str, r: &QueueRow, k: us
     }
 }
 
-fn counts_label(r: &QueueRow) -> String {
-    format_counts(r.preview.is_some(), r.quotes, r.files)
-}
-
-fn row_a11y_label(r: &QueueRow, counts: &str) -> String {
-    if !r.text.is_empty() {
-        return r.text.clone();
-    }
-    match &r.preview {
-        Some(Preview::Quote { text, comment: Some(c) }) => format!("{text} {c}"),
-        Some(Preview::Quote { text, comment: None }) => text.clone(),
-        Some(Preview::Note { label, comment: Some(c), .. }) => format!("{label} {c}"),
-        Some(Preview::Note { label, comment: None, .. }) => label.clone(),
-        None => counts.to_owned(),
-    }
-}
-
-fn words_body(p: &Pal, r: &QueueRow, dim: bool, counts: &str, mut container: El) -> El {
-    let color = if dim { p.faint } else { p.text };
-    container = container.gap(8.0).center_y();
-    if !r.text.is_empty() {
-        return container.child(text(r.text.clone()).key("label").font(UI).color(color).truncate_fade());
-    }
-    match &r.preview {
-        Some(Preview::Quote { text: quoted, comment }) => {
-            let bar = el().w(2.0).self_stretch().fill(if dim { p.border } else { p.q.border_strong });
-            let q = row()
-                .key("quote-preview")
-                .min_w(48.0)
-                .shrink()
-                .gap(8.0)
-                .center_y()
-                .child(bar)
-                .child(text(quoted.clone()).font(UI).color(if dim { p.faint } else { p.muted }).truncate().shrink().min_w(0.0));
-            container = container.child(q);
-            if let Some(c) = comment {
-                container = container.child(text(c.clone()).key("comment").font(UI).color(color).truncate().shrink().min_w(0.0));
-            }
-            container
-        }
-        Some(Preview::Note { label, icon: icon_name, comment }) => {
-            let glyph = match icon_name.as_deref() {
-                Some("select-element") => &ic::SELECT_ELEMENT,
-                _ => &ic::GLOBE,
-            };
-            let n = row()
-                .key("note-preview")
-                .min_w(0.0)
-                .shrink()
-                .gap(6.0)
-                .center_y()
-                .child(icon(glyph, 16.0).color(p.icon_muted))
-                .child(text(label.clone()).font(UI).color(color).truncate().shrink().min_w(0.0));
-            container = container.child(n);
-            if let Some(c) = comment {
-                container = container.child(text(c.clone()).key("comment").font(UI).color(color).truncate().shrink().min_w(0.0));
-            }
-            container
-        }
-        None => container.child(text(counts.to_owned()).key("label").font(UI).color(color).truncate_fade()),
-    }
-}
-
-fn sort_motion() -> rune::Anim {
-    rune::Anim::new(rune::Curve::tween(0.25, rune::Easing::cubic(0.25, 1.0, 0.5, 1.0)))
-}
-
 #[allow(clippy::too_many_arguments)]
-fn icon_button<H: QueueHost + 'static>(
+#[inline(never)]
+fn edit_button_face(
     p: &Pal,
-    key: &str,
-    label: &str,
-    glyph: &'static Icon,
-    side: f32,
-    size: f32,
-    ink_alpha: rune::live::Binding<f32>,
-    f: impl Fn(&mut H, &mut Tx) + 'static,
+    r: &QueueRow,
+    dim: bool,
+    counts: &str,
+    label: String,
+    index: usize,
+    editing: bool,
+    panel_w: f32,
+    words_opacity: rune::live::Binding<f32>,
 ) -> El {
-    row()
-        .key(key.to_owned())
-        .role("button")
-        .label(label.to_owned())
-        .size(side, side)
-        .center()
-        .radius(4.0)
-        .hover(p.hover)
-        .press(p.pressed)
-        .on_press(move |s: &mut H, tx: &mut Tx| f(s, tx))
-        .child(
-            el()
-                .key("ink")
-                .transition(rune::Transition::none())
-                .center()
-                .inert()
-                .a11y_hidden()
-                .live_opacity(ink_alpha)
-                .child(icon(glyph, size).color(p.icon_muted)),
-        )
-}
-
-pub(super) fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &QueueRow, ids: &[String], st: RowState) -> El {
-    let busy = st.busy;
-    let counts = counts_label(r);
-    let label = row_a11y_label(r, &counts);
-    let (ss, is, from, target) = (session.to_owned(), r.id.clone(), st.key.clone(), r.steer_target_key());
-    let (su, iu) = (session.to_owned(), r.id.clone());
-    let (sr, ir) = (session.to_owned(), r.id.clone());
-    let (se, ie) = (session.to_owned(), r.id.clone());
-    let shown = match (st.parked || st.editing || opencode_ui::style::hover_none(), st.lifted) {
-        (true, _) => Shown::Always,
-        (false, true) => Shown::Never,
-        (false, false) => Shown::OnHover,
-    };
-    let card = st.card.as_deref().filter(|_| ids.len() <= super::VIRTUAL_PAST);
-    let flying = st.transfer_flying || card.is_some();
-    let (entry, reveal) = st.reveals.resolve(
-        session,
-        &st.key,
-        shown,
-        r.pending,
-        st.editing,
-        flying,
-        st.reduced_motion,
-        st.edit_gen,
-    );
-    let (hover_entry, focus_entry) = (Rc::clone(&entry), entry);
-    let dim = st.editing || r.pending;
-    let rtl = r.text.lines().next().and_then(rune::Direction::of) == Some(rune::Direction::Rtl);
-    // The queue shows a count, not a filename (packages/app/src/session/composer/queue-panel.tsx).
-    // Morph the card into just that line, leaving the reorder handle and actions in the tray.
-    let pending_key = (st.transfer_flying && !session.is_empty() && !rtl)
-        .then(|| format!("pending-words-{session}-{}", r.id));
-    let face = card.filter(|_| pending_key.is_none());
-    let count = |owner, ink| match face {
-        Some(card) if reveal.flight == owner => card.count(ink),
-        _ => ink,
-    };
-    let carry = |owner, line: El| {
-        // Land a preempted flight without replacing the line or its count on a normal landing.
-        if st.editing || r.pending { return line.instant_changes(); }
-        if reveal.flight != owner { return line; }
-        if let Some(card) = face { return card.carry(p, line); }
-        if let Some(key) = &pending_key {
-            return line.matched(key.as_str()).matched_crop().matched_motion(opencode_ui::roll::SLIDE);
-        }
-        line
-    };
-
-    let steer_label = if busy { opencode_i18n::t!("session.queue.steer") } else { opencode_i18n::t!("session.queue.send") };
-    let steer_ink = row()
-        .key("ink")
-        .transition(rune::Transition::none())
-        .gap(2.0)
-        .center_y()
-        .inert()
-        .a11y_hidden()
-        .live_opacity(reveal.actions())
-        .child(icon(&ic::ARROW_UP, 16.0).color(p.icon_muted))
-        .child(text(steer_label).font(UI_MED).color(p.faint));
-    let steer = row()
-        .key("steer")
-        .role("button")
-        .label(steer_label)
-        .h(24.0)
-        .pl(4.0)
-        .pr(9.0)
-        .center_y()
-        .radius(4.0)
-        .hover(p.hover)
-        .press(p.pressed)
-        .on_press(move |s: &mut H, tx: &mut Tx| {
-            launch_row_steer(s, &ss, &from, &is, &target, tx);
-            super::super::steer_queued(s, &ss, &is);
-        })
-        .child(steer_ink);
-    let steer = if busy {
-        let s = steer.help(opencode_i18n::t!("session.queue.steerTooltip")).help_above();
-        if st.index == 0 { s.help_keys(Bind::SubmitAlternate.keycaps()) } else { s }
-    } else {
-        steer
-    };
-
-    let edit_ink = words_body(
-        p,
-        r,
-        dim,
-        &counts,
-        row()
-            .key("ink")
-            .transition(rune::Transition::none())
-            .shrink()
-            .min_w(0.0)
-            .inert()
-            .a11y_hidden()
-            .live_opacity(reveal.words()),
-    );
+    let edit_ink = words_ink(p, r, dim, counts, words_opacity, panel_w, editing);
     let edit_btn = row()
         .key("edit")
         .transition(rune::Transition::none())
@@ -274,248 +107,217 @@ pub(super) fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &Queu
         .min_w(0.0)
         .radius(4.0)
         .center_y()
-        .on_press(move |s: &mut H, tx: &mut Tx| on_edit_press(s, &se, &ie, tx))
         .child(edit_ink)
-        .child(marker(format!("edit-{}", st.index)));
+        .child(marker(format!("edit-{index}")));
     // `queue-panel.tsx:228-230`: `cursor-progress` while the message is being sent, `cursor-text`
     // at rest, neither (the arrow) while it is open in the composer.
-    let edit_btn = if r.pending {
+    if r.pending {
         edit_btn.cursor(rune::Cursor::Progress)
-    } else if st.editing {
+    } else if editing {
         edit_btn
     } else {
         edit_btn.hover(p.hover).cursor(rune::Cursor::Text)
-    };
-
-    let full_backing = if st.lifted { p.bg_base.alpha(0.0) } else { p.bg_base };
-    let full_inner = words_body(
-        p,
-        r,
-        dim,
-        &counts,
-        row().key("words").transition(rune::Transition::none()).shrink().min_w(0.0),
-    );
-    let full_inner = count(FlightOwner::Full, full_inner);
-    let full_line = carry(FlightOwner::Full, full_line_el(p, r, &counts, full_inner, full_backing));
-    let full_launch = row()
-        .key(format!("full-words-{}", st.edit_gen))
-        .transition(rune::Transition::none())
-        .shrink()
-        .min_w(0.0)
-        .child(full_line);
-    let full = row()
-        .key(format!("full-{}", st.edit_gen))
-        .transition(rune::Transition::none())
-        .w_full()
-        .h_full()
-        .pl(2.0)
-        .pr(if r.pending { 22.0 } else { 4.0 })
-        .gap(8.0)
-        .center_y()
-        .child(el().w(HANDLE_W))
-        .child(full_launch);
-    let full_slot = row()
-        .key("full-slot")
-        .transition(rune::Transition::none())
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .inert()
-        .a11y_hidden()
-        .live_opacity(reveal.full())
-        .child(full);
-
-    let words_backing = if st.editing || st.lifted { p.bg_base.alpha(0.0) } else { p.bg_base };
-    let edit_btn = count(FlightOwner::Words, edit_btn);
-    // A card owns the whole backing. A pinned, count-sized backing would punch a
-    // dark patch through the outgoing caption when the hover slot flies.
-    let words_line = if face.is_some() && reveal.flight == FlightOwner::Words {
-        full_line_el(p, r, &counts, edit_btn, words_backing)
-    } else {
-        words_line_el(p, r, &counts, edit_btn, words_backing, &reveal)
-    };
-    let words_line = carry(FlightOwner::Words, words_line);
-    let words_launch = row()
-        .key(format!("words-{}", st.edit_gen))
-        .transition(rune::Transition::none())
-        .shrink()
-        .min_w(0.0)
-        .child(words_line);
-    let mut words_slot = row()
-        .key("words-slot")
-        .transition(rune::Transition::none())
-        .h_full()
-        .shrink()
-        .min_w(0.0)
-        .center_y()
-        .child(words_launch);
-    if flying || st.lifted {
-        words_slot = words_slot.inert();
     }
-    let left = row()
-        .key("left")
-        .transition(rune::Transition::none())
-        .h_full()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(8.0)
-        .center_y()
-        .child(handle::<H>(p, session, &r.id, ids, st.index, st.changing || r.pending || flying))
-        .child(words_slot);
+}
 
-    let actions = if r.pending {
-        row()
-            .key("actions")
-            .gap(4.0)
-            .center_y()
-            .inert()
-            .live_opacity(reveal.actions())
-            .child(rune_kit::Loader::new().size(14.0).color(p.faint).build(&opencode_ui::palette::kit(p)))
-    } else {
-        let mut actions = row().key("actions").gap(4.0).center_y();
-        if !st.editing {
-            actions = actions
-                .child(steer.child(marker(format!("steer-{}", st.index))))
-                .child(
-                    icon_button::<H>(
-                        p,
-                        "undo",
-                        opencode_i18n::t!("session.queue.undo"),
-                        &UNDO,
-                        24.0,
-                        16.0,
-                        reveal.actions(),
-                        move |s, _| super::super::undo_queued(s, &su, &iu),
-                    )
-                    .child(marker(format!("undo-{}", st.index))),
-                );
-        }
-        let actions = actions.child(
-            icon_button::<H>(
-                p,
-                "remove",
-                opencode_i18n::t!("session.queue.remove"),
-                &XMARK,
-                24.0,
-                16.0,
-                reveal.actions(),
-                move |s, tx| super::super::withdraw(s, &sr, &ir, tx),
-            )
-            .child(marker(format!("remove-{}", st.index))),
-        );
-        if st.changing || st.dragging || st.lifted || flying { actions.inert() } else { actions }
-    };
+#[derive(Clone, Copy)]
+enum RowIconAction {
+    Undo,
+    Remove,
+}
 
-    let row_el = row()
-        .key(st.key)
-        .role("listitem")
-        .w_full()
-        .h(32.0)
-        .mb(1.0)
-        .pl(2.0)
-        .pr(4.0)
-        .gap(8.0)
-        .center_y()
-        .radius(6.0)
-        .clip_soft(0.0)
-        .motion_intent(rune::MotionIntent::COMPOSITE | rune::MotionIntent::CUT)
-        .fill(if st.editing { p.hover } else { p.bg_base.alpha(0.0) })
-        .transition(rune::Transition::none())
-        .on_hover_change_any(move |inside, tx| {
-            hover_entry.borrow_mut().set_hovered(inside);
-            tx.live_only();
+fn run_row_icon_action(s: &mut dyn QueueHost, session: &str, id: &str, action: RowIconAction, tx: &mut Tx) {
+    match action {
+        RowIconAction::Undo => super::super::undo_queued(s, session, id),
+        RowIconAction::Remove => super::super::withdraw(s, session, id, tx),
+    }
+}
+
+struct SteerSpec {
+    session: String,
+    id: String,
+    from: String,
+    target: String,
+}
+
+struct HandleSpec<'a> {
+    session: &'a str,
+    id: &'a str,
+    ids: &'a [String],
+    index: usize,
+    disabled: bool,
+}
+
+trait QueueRowOps {
+    fn wire_edit(&self, el: El, session: String, id: String) -> El;
+    fn handle(&self, p: &Pal, spec: HandleSpec<'_>) -> El;
+    fn wire_steer(&self, el: El, spec: SteerSpec) -> El;
+    fn wire_icon_action(&self, el: El, session: String, id: String, action: RowIconAction) -> El;
+    fn wire_focus_within(&self, el: El, focus_entry: Rc<RefCell<RowRevealEntry>>) -> El;
+}
+
+const _: Option<&dyn QueueRowOps> = None;
+
+impl<H: QueueHost + 'static> QueueRowOps for PhantomData<H> {
+    fn wire_edit(&self, el: El, session: String, id: String) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| on_edit_press(s, &session, &id, tx))
+    }
+
+    fn handle(&self, p: &Pal, spec: HandleSpec<'_>) -> El {
+        handle::<H>(p, spec.session, spec.id, spec.ids, spec.index, spec.disabled)
+    }
+
+    fn wire_steer(&self, el: El, spec: SteerSpec) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| {
+            launch_row_steer(s, &spec.session, &spec.from, &spec.id, &spec.target, tx);
+            super::super::steer_queued(s, &spec.session, &spec.id);
         })
-        .chain_on_focus_within_change(move |_: &mut H, inside, tx: &mut Tx| {
+    }
+
+    fn wire_icon_action(&self, el: El, session: String, id: String, action: RowIconAction) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| run_row_icon_action(s, &session, &id, action, tx))
+    }
+
+    fn wire_focus_within(&self, el: El, focus_entry: Rc<RefCell<RowRevealEntry>>) -> El {
+        el.chain_on_focus_within_change(move |_: &mut H, inside, tx: &mut Tx| {
             focus_entry.borrow_mut().set_focused(inside);
             tx.live_only();
         })
-        .child(full_slot)
-        .child(left)
-        .child(actions);
-    if st.lifted {
-        row_el.opacity(0.6).raise().offset(0.0, st.offset).offset_motion(rune::Anim::INSTANT)
-    } else {
-        row_el.offset(0.0, st.offset).offset_motion(sort_motion())
     }
 }
 
-fn full_line_el(p: &Pal, r: &QueueRow, counts: &str, words: El, backing: rune::Color) -> El {
-    let line = row()
-        .key("line")
-        .transition(rune::Transition::none())
-        .shrink()
-        .min_w(0.0)
-        .gap(8.0)
-        .center_y()
-        .radius(4.0)
-        .fill(backing)
-        .child(words);
-    if (!r.text.is_empty() || r.preview.is_some()) && !counts.is_empty() {
-        line.child(text(counts.to_owned()).font(UI).color(p.muted))
-    } else {
-        line
-    }
-}
-
-fn words_line_el(
+pub(super) fn queue_row<H: QueueHost + 'static>(
     p: &Pal,
+    session: &str,
     r: &QueueRow,
-    counts: &str,
-    edit_btn: El,
-    backing: rune::Color,
-    reveal: &super::reveal::RowBindings,
+    ids: &[String],
+    st: RowState,
+    panel_w: f32,
 ) -> El {
-    let bg = el()
-        .key("backing")
-        .transition(rune::Transition::none())
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .radius(4.0)
-        .inert()
-        .a11y_hidden()
-        .fill(backing)
-        .live_opacity(reveal.words());
-    let line = row()
-        .key("line")
-        .transition(rune::Transition::none())
-        .shrink()
-        .min_w(0.0)
-        .gap(8.0)
-        .center_y()
-        .radius(4.0)
-        // The pinned backing takes over the card fill without another color spring.
-        .motion(rune::Spring::NONE)
-        .child(bg)
-        .child(edit_btn);
-    if (!r.text.is_empty() || r.preview.is_some()) && !counts.is_empty() {
-        line.child(
-            row()
-                .key("counts")
-                .transition(rune::Transition::none())
-                .inert()
-                .a11y_hidden()
-                .live_opacity(reveal.words())
-                .child(text(counts.to_owned()).font(UI).color(p.muted)),
-        )
+    queue_row_inner(p, session, r, ids, st, panel_w, &PhantomData::<H>)
+}
+
+#[inline(never)]
+fn queue_row_inner(
+    p: &Pal,
+    session: &str,
+    r: &QueueRow,
+    ids: &[String],
+    st: RowState,
+    panel_w: f32,
+    ops: &dyn QueueRowOps,
+) -> El {
+    let prep = prepare_queue_row(session, r, ids.len(), &st);
+    let edit_btn = ops.wire_edit(
+        edit_button_face(
+            p,
+            r,
+            prep.dim,
+            &prep.counts,
+            prep.label.clone(),
+            st.index,
+            st.editing,
+            panel_w,
+            prep.reveal.words(),
+        ),
+        session.to_owned(),
+        r.id.clone(),
+    );
+
+    let full_slot = build_full_slot(p, r, &st, &prep, panel_w);
+    let handle_el = ops.handle(
+        p,
+        HandleSpec {
+            session,
+            id: &r.id,
+            ids,
+            index: st.index,
+            disabled: st.changing || r.pending || prep.flying,
+        },
+    );
+    let left = build_left_column(p, r, &st, &prep, handle_el, edit_btn, panel_w);
+
+    let actions = if r.pending {
+        build_pending_actions(p)
     } else {
-        line
-    }
+        let steer = (!st.editing).then(|| {
+            ops.wire_steer(
+                steer_button_face(p, st.busy, st.index),
+                SteerSpec {
+                    session: session.to_owned(),
+                    id: r.id.clone(),
+                    from: st.key.clone(),
+                    target: r.steer_target_key(),
+                },
+            )
+        });
+        let undo = (!st.editing).then(|| {
+            ops.wire_icon_action(
+                icon_button_face(
+                    p,
+                    "undo",
+                    opencode_i18n::t!("session.queue.undo"),
+                    &UNDO,
+                    24.0,
+                    16.0,
+                ),
+                session.to_owned(),
+                r.id.clone(),
+                RowIconAction::Undo,
+            )
+            .child(marker(format!("undo-{}", st.index)))
+        });
+        let remove = ops
+            .wire_icon_action(
+                icon_button_face(
+                    p,
+                    "remove",
+                    opencode_i18n::t!("session.queue.remove"),
+                    &XMARK,
+                    24.0,
+                    16.0,
+                ),
+                session.to_owned(),
+                r.id.clone(),
+                RowIconAction::Remove,
+            )
+            .child(marker(format!("remove-{}", st.index)));
+        build_actions_row(
+            st.changing || st.dragging || st.lifted || prep.flying,
+            steer,
+            undo,
+            remove,
+        )
+    };
+
+    let active = st.editing || prep.flying || st.lifted || st.offset != 0.0;
+    let row_el = ops.wire_focus_within(
+        build_row_shell(
+            p,
+            st.key,
+            st.editing,
+            active,
+            prep.hover_entry,
+            full_slot,
+            left,
+            // Hide the buttons and their hit targets together. The row still
+            // owns hover and focus while the long label makes room.
+            actions.live_opacity(prep.reveal.actions()),
+        ),
+        prep.focus_entry,
+    );
+    finish_row_offset(row_el, st.lifted, st.offset)
 }
 
-fn marker(key: String) -> El {
-    el().key(key).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-}
-
-fn handle<H: QueueHost + 'static>(p: &Pal, session: &str, id: &str, ids: &[String], index: usize, disabled: bool) -> El {
-    let dot = || el().size(2.0, 2.0).fill(p.q.layer4);
-    let column = || col().gap(2.25).child(dot()).child(dot()).child(dot());
-    let h = row()
-        .key("reorder")
-        .role("button")
-        .label_static(opencode_i18n::t!("session.queue.reorder"))
-        .padding(4.0)
-        .gap(2.0)
-        .child(column())
-        .child(column())
-        .child(marker(format!("reorder-{index}")));
+fn handle<H: QueueHost + 'static>(
+    p: &Pal,
+    session: &str,
+    id: &str,
+    ids: &[String],
+    index: usize,
+    disabled: bool,
+) -> El {
+    let h = handle_face(p, index);
     if disabled {
         return h;
     }
@@ -523,6 +325,10 @@ fn handle<H: QueueHost + 'static>(p: &Pal, session: &str, id: &str, ids: &[Strin
     let (sk, idk, idsk) = (session.to_owned(), id.to_owned(), ids.to_vec());
     // No grab cursor: Desktop forces `.cursor-grab` back to the arrow (`packages/desktop/src/renderer/styles.css:4`).
     h.focusable(true)
-        .on_drag(move |s: &mut H, d: &mut rune::Drag, tx: &mut Tx| on_handle_drag(s, &sd, &idd, &idsd, d, tx))
-        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| on_handle_key(s, &sk, &idk, &idsk, ev, tx))
+        .on_drag(move |s: &mut H, d: &mut rune::Drag, tx: &mut Tx| {
+            on_handle_drag(s, &sd, &idd, &idsd, d, tx);
+        })
+        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+            on_handle_key(s, &sk, &idk, &idsk, ev, tx)
+        })
 }

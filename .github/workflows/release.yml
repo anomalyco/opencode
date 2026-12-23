@@ -1,31 +1,27 @@
 name: release
-run-name: "${{ format('release {0}{1}', inputs.bump, inputs.version) }}"
+run-name: "${{ inputs.revoke_engine && format('revoke-engine {0}', inputs.revoke_engine) || inputs.revoke_desktop && format('revoke-desktop {0}', inputs.revoke_desktop) || format('release {0}{1}', inputs.bump != 'none' && inputs.bump || '', inputs.version) }}"
 
 # Builds are separated from signing and publishing.
-# - build-* jobs run repository code (`bun run build`, `bun run pack`) with no environment, secrets or id-token.
-# - sign-* and publish-* jobs run in the release environment, check out only .github/release/, and run those
-#   scripts on verified artifacts, which they treat as data. They never execute repository code.
-# - sign-* and publish-* jobs read their secrets from AWS Secrets Manager: they assume
-#   arn:aws:iam::604439173067:role/github/opencode-release over GitHub OIDC in the release environment. The Azure
-#   trusted signing ids are repository variables.
-# - publish-cli and publish-desktop upload to R2 with a 30-minute token minted by the token issuer from that role
-#   (.github/release/cloudflare-token.sh), not with a long-lived Cloudflare token from Secrets Manager.
-# - plan decides version, channel and npm dist-tag from the event, inputs and ref; only a dispatch with a bump or
-#   version on dev reaches latest.
-# .github/release/ and this file are the security boundary for releases.
+# - build-* jobs run repository code with contents: read only and no environment, secrets, id-token, or caches.
+# - sign-* and privileged publish-* jobs run in the release environment, check out only .github/release/, verify every
+#   downloaded artifact via require-digests: "true", and treat artifacts as data.
+# - Publish jobs are split by least privilege: publish-docker (packages: write only), publish-github-release
+#   (contents: write only), publish-winget / publish-version-pr (outside the release environment), and publish-cli
+#   (npm publish before minting AWS/Cloudflare R2 credentials).
+# - plan decides version, channel, and npm dist-tag from the event, inputs, and ref; only a dispatch with bump/version
+#   on dev reaches latest. .github/release/ and this file are the security boundary for releases.
 
 on:
-  push:
-    branches: [beta]
   schedule:
     - cron: "17 */6 * * *"
   workflow_dispatch:
     inputs:
       bump:
-        description: "Bump major, minor, or patch"
+        description: "Bump major, minor, or patch (leave 'none' for dev builds, explicit version, or set-staging)"
         required: false
         type: choice
-        options: [major, minor, patch]
+        default: none
+        options: [none, major, minor, patch]
       version:
         description: "Override version (optional)"
         required: false
@@ -34,12 +30,31 @@ on:
         description: "Reviewed V2 release notes for CHANGELOG.md and the GitHub release (required with bump or version)"
         required: false
         type: string
+      staging_percentage:
+        description: "Staged rollout percentage 0..100 for latest desktop (with version + empty notes, runs set-staging)"
+        required: false
+        type: string
+      dry_run:
+        description: "Run full build/sign/publish dry-run rehearsal without release environment or publishing"
+        required: false
+        type: boolean
+        default: false
+      revoke_engine:
+        description: "Kill switch: revoke sidecar engine version(s) (<dev|latest>:<browser|office>:<ver>[,<ver>...], e.g. dev:browser:158.0.7-60)"
+        required: false
+        type: string
+        default: ""
+      revoke_desktop:
+        description: "Kill switch: revoke desktop version(s) (<dev|latest>:<ver>[,<ver>...], e.g. dev:0.0.0-dev-1450)"
+        required: false
+        type: string
+        default: ""
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ (inputs.bump || inputs.version) && 'release' || 'build' }}
-  # Beta ships only the newest commit to the team. A cancelled beta run can leave unreferenced files in R2, but only
-  # publish-desktop records a release, in one request.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref_name == 'beta' }}
+  # Give each revoke, dry-run, or set-staging dispatch its own workflow-level group so emergency ops and rehearsals
+  # never queue behind or block real builds; job-level concurrency serializes publish/revoke writes per channel.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.revoke_engine && format('revoke-engine-{0}', github.run_id) || inputs.revoke_desktop && format('revoke-desktop-{0}', github.run_id) || inputs.dry_run && format('dry-run-{0}', github.run_id) || ((inputs.bump == '' || inputs.bump == 'none') && inputs.version != '' && inputs.staging_percentage != '' && inputs.release_notes == '') && 'staging' || (((inputs.bump != '' && inputs.bump != 'none') || inputs.version != '') && 'release' || 'build') }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -50,19 +65,17 @@ defaults:
 
 jobs:
   plan:
-    if: github.repository == 'anomalyco/opencode'
+    if: github.repository == 'anomalyco/opencode' && !inputs.revoke_engine && !inputs.revoke_desktop
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
     outputs:
       version: ${{ steps.plan.outputs.version }}
       channel: ${{ steps.plan.outputs.channel }}
       npm_tag: ${{ steps.plan.outputs.npm_tag }}
       dry_run: ${{ steps.plan.outputs.dry_run }}
-      cli: ${{ steps.plan.outputs.cli }}
-      desktop: ${{ steps.plan.outputs.desktop }}
       node: ${{ steps.plan.outputs.node }}
       release: ${{ steps.plan.outputs.release }}
+      staging_percentage: ${{ steps.plan.outputs.staging_percentage }}
+      set_staging: ${{ steps.plan.outputs.set_staging }}
     steps:
       - &checkout-release
         name: Check out release scripts
@@ -80,17 +93,19 @@ jobs:
           INPUT_BUMP: ${{ inputs.bump }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
+          INPUT_STAGING_PERCENTAGE: ${{ inputs.staging_percentage }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
 
   # ---- Gate: the full check suite, before anything is published ------------------------------------------------
 
   # release.yml does not wait for the check-test push run on the same commit, so a stable release would publish
   # whatever that run later says. This gate runs the suite — the compiled builds on both OSes, and the unit tests and
   # browser suites on Linux — before the release is tagged or anything is published. Windows unit tests are left
-  # out while Bun crashes in the file watcher on Windows runners; pushes still run them. Dev and beta builds skip
-  # the gate: check-test already runs on pushes to those branches.
+  # out while Bun crashes in the file watcher on Windows runners; pushes still run them. Dev builds skip the gate:
+  # check-test already runs on pushes to dev.
   verify:
     needs: plan
-    if: needs.plan.outputs.channel == 'latest'
+    if: needs.plan.outputs.channel == 'latest' && needs.plan.outputs.set_staging != 'true'
     permissions:
       contents: read
       checks: write
@@ -98,11 +113,55 @@ jobs:
     with:
       release_gate: true
 
+  # Same gate for the Rust client (packages/cli-rs): runs on Linux only without caches before tagging or publishing a
+  # stable release. Dev builds skip the gate because check-cli-rs already runs on pushes to dev.
+  verify-cli-rs:
+    needs: plan
+    if: needs.plan.outputs.channel == 'latest' && needs.plan.outputs.set_staging != 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check-cli-rs.yml
+    with:
+      release_gate: true
+
+  # Plans sidecar engines on dev and latest releases (all-or-nothing with the rest of the release).
+  plan-engines:
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      browser_engine: ${{ steps.plan.outputs.browser_engine }}
+      browser_cef: ${{ steps.plan.outputs.browser_cef }}
+      cef_version: ${{ steps.plan.outputs.cef_version }}
+      browser_version: ${{ steps.plan.outputs.browser_version }}
+      browser_release_version: ${{ steps.plan.outputs.browser_release_version }}
+      office_engine: ${{ steps.plan.outputs.office_engine }}
+      office_version: ${{ steps.plan.outputs.office_version }}
+      office_release_version: ${{ steps.plan.outputs.office_release_version }}
+    steps:
+      - name: Check out release scripts and engine versions
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            /.github/release/
+            /packages/desktop/apps/browser-engine/Cargo.lock
+            /packages/desktop/crates/browser-pane/src/installer.rs
+            /packages/desktop/apps/office-engine/Cargo.lock
+            /packages/desktop/features/office/src/engine/installer.rs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - id: plan
+        name: Plan sidecar engines
+        env:
+          OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
+        run: bash .github/release/engine-feed.sh --plan-all | tee -a "$GITHUB_OUTPUT"
+
   # A versioned release builds from a commit with its versions and changelog on the dispatched dev commit,
-  # tagged v<version>. Runs git only. Waits for verify, so a stable release is tagged only after the gate passes.
+  # tagged v<version>. Runs git only. Waits for verify and verify-cli-rs, so a stable release is tagged only after the gate passes.
   tag:
-    needs: [plan, verify]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
+    needs: [plan, verify, verify-cli-rs, plan-engines]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.channel == 'latest' && needs.plan.outputs.set_staging != 'true' && needs.verify.result == 'success' && needs.verify-cli-rs.result == 'success' && needs.plan-engines.result == 'success' }}
     runs-on: ubuntu-24.04
     # Stable tags are pushed with the release deploy key, the only non-releasers actor the v* tag ruleset admits.
     environment: ${{ needs.plan.outputs.channel == 'latest' && needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -117,7 +176,12 @@ jobs:
     outputs:
       sha: ${{ steps.tag.outputs.sha || github.sha }}
     steps:
-      # Fetch the deploy key only for the tag command; checkout uses its read-only token.
+      # Check out with the read-only token, then push the release commit and tag with the deploy key.
+      - name: Check out
+        if: needs.plan.outputs.channel == 'latest'
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
       - id: aws
         name: Configure AWS credentials
         if: needs.plan.outputs.channel == 'latest' && needs.plan.outputs.dry_run != 'true'
@@ -128,12 +192,6 @@ jobs:
           role-to-assume: arn:aws:iam::604439173067:role/github/opencode-release
           role-session-name: opencode-${{ github.run_id }}
           aws-region: us-east-1
-
-      - name: Check out
-        if: needs.plan.outputs.channel == 'latest'
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          persist-credentials: false
       - id: tag
         name: Tag
         if: needs.plan.outputs.channel == 'latest'
@@ -144,40 +202,44 @@ jobs:
           AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
           OPENCODE_RELEASE_NOTES: ${{ inputs.release_notes }}
 
-  # ---- Build: repository code; no environment, secrets or id-token --------------------------------------------
+  # ---- Build: repository code; no environment, secrets, id-token or caches ------------------------------------
   # verify is skipped outside stable releases, and a skipped job skips every job below it whose condition has no
   # status check, so the jobs below tag check its result.
 
-  # Fetches the models.dev catalog once per run, so every CLI bundles the same copy.
   models-catalog:
-    needs: [plan, tag]
-    if: ${{ !cancelled() && needs.tag.result == 'success' }}
+    needs: [plan, plan-engines, tag]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && needs.plan-engines.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     env: *env
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
     steps:
       - &checkout
         name: Check out
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: ${{ needs.tag.outputs.sha }}
+          ref: ${{ needs.tag.outputs.sha || github.sha }}
           persist-credentials: false
       - name: Set up Bun
         uses: ./.github/actions/setup-bun
+        with:
+          cache: "false"
       - name: Fetch
-        run: bun packages/core/script/update-models-snapshot.ts .cache/models-catalog/api.json
-      - name: Upload
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        run: |
+          mkdir -p "$RUNNER_TEMP/models-catalog"
+          bun packages/core/script/update-models-snapshot.ts "$RUNNER_TEMP/models-catalog/api.json"
+      - id: upload
+        uses: ./.github/release/upload
         with:
           name: models-catalog
-          path: .cache/models-catalog/api.json
-          if-no-files-found: error
+          path: ${{ runner.temp }}/models-catalog
 
   # Stages the Windows helper executables (rg.exe, opencode-pty.exe) so sign-windows-helpers can
   # Authenticode-sign them before build-cli and build-node embed them inside opencode.exe.
   build-windows-helpers:
-    needs: [plan, tag]
-    if: ${{ !cancelled() && needs.tag.result == 'success' }}
+    needs: [plan, plan-engines, tag]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && needs.plan-engines.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     env: *env
@@ -189,10 +251,10 @@ jobs:
         uses: ./.github/actions/setup-bun
         with:
           bun-version: 1.4.4
+          cache: "false"
       - name: Stage Windows helpers
         run: bun packages/cli/script/stage-windows-helpers.ts --outdir="$RUNNER_TEMP/windows-helpers"
       - id: upload
-        name: Upload
         uses: ./.github/release/upload
         with:
           name: build-windows-helpers
@@ -200,83 +262,91 @@ jobs:
 
   # Builds Rune Web (packages/desktop/apps/web) once so build-cli and build-node embed the same Wasm web bundle.
   build-web:
-    needs: [plan, tag]
-    if: ${{ !cancelled() && needs.tag.result == 'success' && (needs.plan.outputs.cli == 'true' || needs.plan.outputs.node == 'true') }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    needs: [plan, plan-engines, tag]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && needs.plan-engines.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}
+    runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 90
     env: *env
     outputs:
       digest: ${{ steps.upload.outputs.digest }}
     steps:
-      - *checkout
+      - &checkout-desktop
+        name: Check out desktop tree
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ needs.tag.outputs.sha || github.sha }}
+          sparse-checkout: |
+            /.gitignore
+            /.github/release/
+            /packages/desktop/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Install Rust toolchain
         working-directory: packages/desktop
         run: |
           rustup toolchain install
           rustup target add wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: packages/desktop -> target
-          key: web-wasm32
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
-      - name: Read wasm-bindgen version
-        id: bindgen
+      - id: bindgen
+        name: Read wasm-bindgen version
         working-directory: packages/desktop
         run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
-      - id: bindgen-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cargo/bin/wasm-bindgen
-          key: wasm-bindgen-cli-${{ steps.bindgen.outputs.version }}-linux
       - name: Install wasm-bindgen-cli
-        if: steps.bindgen-cache.outputs.cache-hit != 'true'
         working-directory: packages/desktop
-        run: cargo install wasm-bindgen-cli --version "${{ steps.bindgen.outputs.version }}" --locked
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/seer/ghostty-vt
-          key: ghostty-vt-wasm32-${{ hashFiles('packages/desktop/crates/terminal/build.rs', 'packages/desktop/crates/terminal/build_support.rs') }}
+        env:
+          WASM_BINDGEN_VERSION: ${{ steps.bindgen.outputs.version }}
+        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked --force
       - name: Build Rune Web
         working-directory: packages/desktop
         shell: pwsh
+        env:
+          CARGO_INCREMENTAL: "0"
+          OPENCODE_WEB_FAST: ${{ needs.plan.outputs.channel != 'latest' && '1' || '0' }}
         run: scripts/web.ps1 -NoServe -Out "$env:RUNNER_TEMP/web"
       - id: upload
-        name: Upload
         uses: ./.github/release/upload
         with:
           name: build-web
           path: ${{ runner.temp }}/web
+          compression-level: "0"
 
+  # Compiles the CLI for all platforms, packs npm tarballs and Linux archives (splitting macOS/Windows tarballs for
+  # OS signing), and on latest packs the OCI image without re-downloading build-cli across VMs.
   build-cli:
     needs: [plan, tag, models-catalog, sign-windows-helpers, build-web]
-    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.sign-windows-helpers.result == 'success' && needs.build-web.result == 'success' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 30
+    if: ${{ !cancelled() && !failure() && needs.models-catalog.result == 'success' && needs.sign-windows-helpers.result == 'success' && needs.build-web.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}
+    runs-on: blacksmith-16vcpu-ubuntu-2404
+    timeout-minutes: 45
     env: *env
+    outputs:
+      npm_digest: ${{ steps.upload-npm.outputs.digest }}
+      npm_macos_digest: ${{ steps.upload-npm-macos.outputs.digest }}
+      npm_windows_digest: ${{ steps.upload-npm-windows.outputs.digest }}
+      archives_digest: ${{ steps.upload-archives.outputs.digest }}
+      docker_digest: ${{ steps.upload-docker.outputs.digest }}
+      digest_linux_x64: ${{ steps.upload-linux-x64.outputs.digest }}
+      digest_linux_arm64: ${{ steps.upload-linux-arm64.outputs.digest }}
     steps:
       - *checkout
       - name: Set up Bun
         uses: ./.github/actions/setup-bun
         with:
           bun-version: 1.4.4
-      - &download-models-catalog
-        name: Download models catalog
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: models-catalog
-          path: .cache/models-catalog
-      - name: Download signed Windows helpers and Rune Web bundle
+          cache: "false"
+      - name: Download verified models catalog, signed Windows helpers, and Rune Web
         uses: ./.github/release/download
         with:
-          pattern: "{sign-windows-helpers,build-web}"
-          digests: sign-windows-helpers=${{ needs.sign-windows-helpers.outputs.digest }} build-web=${{ needs.build-web.outputs.digest }}
+          pattern: "{models-catalog,sign-windows-helpers,build-web}"
+          digests: >-
+            models-catalog=${{ needs.models-catalog.outputs.digest }}
+            sign-windows-helpers=${{ needs.sign-windows-helpers.outputs.digest }}
+            build-web=${{ needs.build-web.outputs.digest }}
           require-digests: "true"
-      - name: Build
+      - name: Build CLI
         working-directory: packages/cli
         run: bun run build && rm -rf dist/.bun
         env:
           BUN_COMPILE_RELEASE: bun-v1.4.4
-          OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
+          OPENCODE_MODELS_SNAPSHOT: ${{ runner.temp }}/in/models-catalog/api.json
           OPENCODE_SIGNED_HELPERS_DIR: ${{ runner.temp }}/in/sign-windows-helpers
           OPENCODE_WEB_DIR: ${{ runner.temp }}/in/build-web
           OPENCODE_RELEASE_NOTES: ${{ needs.plan.outputs.channel == 'latest' && inputs.release_notes || '' }}
@@ -284,59 +354,131 @@ jobs:
       - name: Verify bundled models catalog
         run: bun packages/cli/script/catalog-smoke.ts packages/cli/dist/cli-linux-x64/bin/opencode
         env:
-          OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
-      - name: Upload
+          OPENCODE_MODELS_SNAPSHOT: ${{ runner.temp }}/in/models-catalog/api.json
+      - name: Stage Linux desktop CLI binaries
+        run: |
+          mkdir -p "$RUNNER_TEMP/cli-desktop/linux-x64" "$RUNNER_TEMP/cli-desktop/linux-arm64"
+          cp -al packages/cli/dist/cli-linux-x64-baseline/bin/opencode "$RUNNER_TEMP/cli-desktop/linux-x64/"
+          cp -al packages/cli/dist/cli-linux-arm64/bin/opencode "$RUNNER_TEMP/cli-desktop/linux-arm64/"
+      - id: upload-linux-x64
         uses: ./.github/release/upload
         with:
-          name: build-cli
-          path: packages/cli/dist
+          name: build-cli-linux-x64
+          path: ${{ runner.temp }}/cli-desktop/linux-x64
+          compression-level: "0"
+      - id: upload-linux-arm64
+        uses: ./.github/release/upload
+        with:
+          name: build-cli-linux-arm64
+          path: ${{ runner.temp }}/cli-desktop/linux-arm64
+          compression-level: "0"
+      - name: Pack npm packages and archives
+        run: |
+          bun run pack
+          mkdir -p "$RUNNER_TEMP/npm-macos" "$RUNNER_TEMP/npm-windows"
+          mv dist/npm/opencode-cli-darwin-*-"$OPENCODE_VERSION".tgz "$RUNNER_TEMP/npm-macos/"
+          mv dist/npm/opencode-cli-windows-*-"$OPENCODE_VERSION".tgz "$RUNNER_TEMP/npm-windows/"
+      - id: upload-npm-macos
+        uses: ./.github/release/upload
+        with:
+          name: build-npm-macos
+          path: ${{ runner.temp }}/npm-macos
+          compression-level: "0"
+      - id: upload-npm-windows
+        uses: ./.github/release/upload
+        with:
+          name: build-npm-windows
+          path: ${{ runner.temp }}/npm-windows
+          compression-level: "0"
+      - id: upload-npm
+        uses: ./.github/release/upload
+        with:
+          name: build-npm
+          path: dist/npm
+          compression-level: "0"
+      - id: upload-archives
+        uses: ./.github/release/upload
+        with:
+          name: build-archives
+          path: dist/archives
+          compression-level: "0"
+      - name: Set up QEMU
+        if: needs.plan.outputs.release == 'true'
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        with:
+          cache-image: false
+      - name: Set up Buildx
+        if: needs.plan.outputs.release == 'true'
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          cache-binary: false
+      - name: Pack OCI image
+        if: needs.plan.outputs.release == 'true'
+        working-directory: packages/cli
+        run: bun run pack:docker
+      - id: upload-docker
+        name: Upload OCI image
+        if: needs.plan.outputs.release == 'true'
+        uses: ./.github/release/upload
+        with:
+          name: build-docker
+          path: dist/docker
+          compression-level: "0"
 
   build-node:
     needs: [plan, tag, models-catalog, sign-windows-helpers, build-web]
-    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.sign-windows-helpers.result == 'success' && needs.build-web.result == 'success' && needs.plan.outputs.node == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.node == 'true' && needs.models-catalog.result == 'success' && needs.sign-windows-helpers.result == 'success' && needs.build-web.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { target: linux-arm64, host: blacksmith-4vcpu-ubuntu-2404-arm }
-          - { target: linux-x64, host: blacksmith-4vcpu-ubuntu-2404 }
-          - { target: darwin-arm64, host: blacksmith-6vcpu-macos-26 }
-          - { target: windows-arm64, host: blacksmith-4vcpu-windows-2025 }
-          - { target: windows-x64, host: blacksmith-4vcpu-windows-2025 }
+          - target: linux-arm64
+            host: blacksmith-8vcpu-ubuntu-2404-arm
+          - target: linux-x64
+            host: blacksmith-4vcpu-ubuntu-2404
+          - target: darwin-arm64
+            host: blacksmith-6vcpu-macos-26
+          - target: windows-arm64
+            host: blacksmith-4vcpu-windows-2025
+          - target: windows-x64
+            host: blacksmith-4vcpu-windows-2025
     runs-on: ${{ matrix.host }}
     env: *env
+    outputs:
+      digest_linux_arm64: ${{ steps.digest.outputs.digest_linux_arm64 }}
+      digest_linux_x64: ${{ steps.digest.outputs.digest_linux_x64 }}
+      digest_darwin_arm64: ${{ steps.digest.outputs.digest_darwin_arm64 }}
+      digest_windows_arm64: ${{ steps.digest.outputs.digest_windows_arm64 }}
+      digest_windows_x64: ${{ steps.digest.outputs.digest_windows_x64 }}
     steps:
       - *checkout
       - name: Set up Bun
         uses: ./.github/actions/setup-bun
+        with:
+          cache: "false"
+          install-flags: "--os=* --cpu=*"
       - name: Set up Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "26.4.0"
-      - *download-models-catalog
-      - name: Download signed Windows helpers and Rune Web bundle
-        if: startsWith(matrix.target, 'windows')
+      - name: Download verified catalog, Rune Web, and Windows helpers
         uses: ./.github/release/download
         with:
-          pattern: "{sign-windows-helpers,build-web}"
-          digests: sign-windows-helpers=${{ needs.sign-windows-helpers.outputs.digest }} build-web=${{ needs.build-web.outputs.digest }}
+          pattern: ${{ startsWith(matrix.target, 'windows') && '{models-catalog,sign-windows-helpers,build-web}' || '{models-catalog,build-web}' }}
+          digests: >-
+            models-catalog=${{ needs.models-catalog.outputs.digest }}
+            build-web=${{ needs.build-web.outputs.digest }}
+            ${{ startsWith(matrix.target, 'windows') && format('sign-windows-helpers={0}', needs.sign-windows-helpers.outputs.digest) || '' }}
           require-digests: "true"
-      - name: Download Rune Web bundle
-        if: "!startsWith(matrix.target, 'windows')"
-        uses: ./.github/release/download
-        with:
-          pattern: build-web
-          digests: build-web=${{ needs.build-web.outputs.digest }}
-          require-digests: "true"
-      - name: Build
+      - name: Build Node CLI
         working-directory: packages/cli
-        run: bun run build:node
+        run: bun run build:node -- --skip-install
         env:
           OPENCODE_TARGET: ${{ matrix.target }}
-          OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
+          OPENCODE_MODELS_SNAPSHOT: ${{ runner.temp }}/in/models-catalog/api.json
           OPENCODE_SIGNED_HELPERS_DIR: ${{ startsWith(matrix.target, 'windows') && format('{0}/in/sign-windows-helpers', runner.temp) || '' }}
           OPENCODE_WEB_DIR: ${{ runner.temp }}/in/build-web
-      - name: Test
+      - name: Smoke test Node CLI
         if: matrix.target != 'windows-arm64'
         working-directory: packages/cli
         run: bun run script/service-smoke.ts --node
@@ -346,134 +488,91 @@ jobs:
         env:
           OPENCODE_TARGET: ${{ matrix.target }}
           EXE: ${{ startsWith(matrix.target, 'windows') && '.exe' || '' }}
-          OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
-      - name: Upload
+          OPENCODE_MODELS_SNAPSHOT: ${{ runner.temp }}/in/models-catalog/api.json
+      - name: Pack Node CLI
+        working-directory: packages/cli
+        env:
+          OPENCODE_TARGET: ${{ matrix.target }}
+        run: bun run pack -- --node-only --outdir="$RUNNER_TEMP/node-out"
+      - id: upload
         uses: ./.github/release/upload
         with:
           name: build-node-${{ matrix.target }}
-          path: packages/cli/dist/node
+          path: ${{ runner.temp }}/node-out
+          compression-level: "0"
+      - id: digest
+        name: Record digest
+        env:
+          TARGET: ${{ matrix.target }}
+          DIGEST: ${{ steps.upload.outputs.digest }}
+        run: echo "digest_${TARGET//-/_}=${DIGEST}" >> "$GITHUB_OUTPUT"
 
-  # `bun run pack` packs every npm package into dist/npm and the Linux and Node CLI archives into dist/archives.
-  # The macOS and Windows CLI packages and archives are re-packed after signing.
-  build-npm:
-    needs: [plan, tag, build-cli, build-node]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 30
-    env: *env
-    steps:
-      - *checkout
-      - name: Set up Bun
-        uses: ./.github/actions/setup-bun
-      - &download-cli
-        name: Download
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: build-cli
-          path: packages/cli/dist
-      - name: Download Node CLI
-        if: needs.plan.outputs.node == 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: build-node-*
-          path: packages/cli/dist/node
-          merge-multiple: true
-      - name: Pack
-        run: rm packages/cli/dist/SHA256SUMS && bun run pack
-      - name: Upload
-        uses: ./.github/release/upload
-        with:
-          name: build-npm
-          path: dist/npm
-      - name: Upload archives
-        uses: ./.github/release/upload
-        with:
-          name: build-archives
-          path: dist/archives
+  build-engines:
+    needs: [plan, plan-engines, tag]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.set_staging != 'true' && needs.plan-engines.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') && (needs.plan-engines.outputs.browser_engine == 'true' || needs.plan-engines.outputs.office_engine == 'true') }}
+    uses: ./.github/workflows/_build-engines.yml
+    with:
+      sha: ${{ needs.tag.outputs.sha || github.sha }}
+      channel: ${{ needs.plan.outputs.channel }}
+      browser_engine: ${{ needs.plan-engines.outputs.browser_engine == 'true' }}
+      browser_cef: ${{ needs.plan-engines.outputs.browser_cef == 'true' }}
+      cef_version: ${{ needs.plan-engines.outputs.cef_version }}
+      browser_version: ${{ needs.plan-engines.outputs.browser_version }}
+      office_engine: ${{ needs.plan-engines.outputs.office_engine == 'true' }}
+      office_version: ${{ needs.plan-engines.outputs.office_version }}
 
-  build-docker:
-    needs: [plan, tag, build-cli]
-    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.plan.outputs.release == 'true' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    env: *env
-    steps:
-      - *checkout
-      - *download-cli
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-      - name: Set up Bun
-        uses: ./.github/actions/setup-bun
-      - name: Pack
-        working-directory: packages/cli
-        run: bun run pack:docker
-      - name: Upload
-        uses: ./.github/release/upload
-        with:
-          name: build-docker
-          path: dist/docker
+  # macOS and Windows desktop builds start immediately after plan/tag without waiting on build-cli and never bundle
+  # opencode-cli themselves: trusted sign jobs unconditionally inject the same-run CLI at sign time.
+  build-desktop-macos:
+    needs: [plan, plan-engines, tag]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && needs.plan-engines.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}
+    uses: ./.github/workflows/_build-desktop.yml
+    with:
+      os: macos
+      sha: ${{ needs.tag.outputs.sha || github.sha }}
+      version: ${{ needs.plan.outputs.version }}
+      channel: ${{ needs.plan.outputs.channel }}
 
-  # Desktop release jobs are paused while Electron is replaced by OpenCode (Rune); the unified Rune desktop release
-  # pipeline lands in a follow-up PR.
+  build-desktop-windows:
+    needs: [plan, plan-engines, tag]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && needs.plan-engines.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}
+    uses: ./.github/workflows/_build-desktop.yml
+    with:
+      os: windows
+      sha: ${{ needs.tag.outputs.sha || github.sha }}
+      version: ${{ needs.plan.outputs.version }}
+      channel: ${{ needs.plan.outputs.channel }}
+
+  # Linux desktop embeds SHA-256 trust pins for same-run Linux engines and bundles the Linux CLI directly during build.
+  build-desktop-linux:
+    needs: [plan, plan-engines, tag, build-cli, build-engines]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.set_staging != 'true' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') && needs.build-cli.result == 'success' && (needs.build-engines.result == 'success' || needs.build-engines.result == 'skipped') }}
+    uses: ./.github/workflows/_build-desktop.yml
+    with:
+      os: linux
+      sha: ${{ needs.tag.outputs.sha || github.sha }}
+      version: ${{ needs.plan.outputs.version }}
+      channel: ${{ needs.plan.outputs.channel }}
+      cli_x64_digest: ${{ needs.build-cli.outputs.digest_linux_x64 }}
+      cli_arm64_digest: ${{ needs.build-cli.outputs.digest_linux_arm64 }}
+      browser_engine: ${{ needs.plan-engines.outputs.browser_engine == 'true' }}
+      browser_cef: ${{ needs.plan-engines.outputs.browser_cef == 'true' }}
+      office_engine: ${{ needs.plan-engines.outputs.office_engine == 'true' }}
+      cef_version: ${{ needs.plan-engines.outputs.cef_version }}
+      browser_version: ${{ needs.plan-engines.outputs.browser_version }}
+      browser_release_version: ${{ needs.plan-engines.outputs.browser_release_version }}
+      office_version: ${{ needs.plan-engines.outputs.office_version }}
+      office_release_version: ${{ needs.plan-engines.outputs.office_release_version }}
+      engine_digest_linux_x64: ${{ needs.build-engines.outputs.digest_linux_x64 }}
+      engine_digest_linux_arm64: ${{ needs.build-engines.outputs.digest_linux_arm64 }}
 
   # ---- Sign: release environment; only .github/release/ is checked out ----------------------------------------
-  # Pull requests run sign and publish jobs without an environment, so steps that need a secret skip or dry-run.
+  # Dry-runs run sign and publish jobs without an environment, so steps that need a secret skip or dry-run.
 
-  # Signs the macOS CLI; signs the desktop apps inside-out, notarizes them in one submission, staples them, and
-  # only then builds the zip, dmg and .app.tar.gz from the stapled apps.
-  sign-macos:
-    needs: [plan, build-npm]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' }}
-    runs-on: macos-26
-    timeout-minutes: 90
-    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
-    permissions:
-      contents: read
-      id-token: write
-    env: *env
-    outputs:
-      digest: ${{ steps.upload.outputs.digest }}
-    steps:
-      - *checkout-release
-      - name: Download
-        uses: ./.github/release/download
-        with:
-          pattern: build-npm
-      - &configure-release-role
-        id: aws
-        name: Configure AWS credentials
-        if: needs.plan.outputs.dry_run != 'true'
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        with: *release-role
-      # The certificate has no password, which apple-actions/import-codesign-certs rejects. The sign scripts look up
-      # the identity in build.keychain, and codesign finds the key through the user search list.
-      - name: Import certificate
-        if: needs.plan.outputs.dry_run != 'true'
-        env: &aws-step
-          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
-          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
-        run: bash .github/release/with-secrets.sh APPLE_SIGNING_CERTIFICATE=shared/APPLE_SIGNING_CERTIFICATE -- bash .github/release/import-certificate.sh
-      - name: Sign CLI
-        if: needs.plan.outputs.cli == 'true'
-        run: bash .github/release/sign-cli-macos.sh "$RUNNER_TEMP/in/build-npm" "$RUNNER_TEMP/out"
-      - id: upload
-        name: Upload
-        uses: ./.github/release/upload
-        with:
-          name: sign-macos
-          path: ${{ runner.temp }}/out
-      - name: Delete keychain
-        if: always() && needs.plan.outputs.dry_run != 'true'
-        run: |
-          rm -f "$RUNNER_TEMP/cert.p12"
-          security delete-keychain build.keychain || true
-
-  # Signs the Windows CLI and every executable and native module of the unpacked desktop apps.
-  sign-windows:
-    needs: [plan, build-npm]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' }}
+  # Signs the Windows helper executables (rg.exe, opencode-pty.exe) before build-cli and build-node embed them.
+  sign-windows-helpers:
+    needs: [plan, tag, build-windows-helpers]
+    if: ${{ !cancelled() && !failure() && needs.build-windows-helpers.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}
     runs-on: windows-2025
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
@@ -484,12 +583,13 @@ jobs:
       digest: ${{ steps.upload.outputs.digest }}
     steps:
       - *checkout-release
-      - name: Download
-        uses: ./.github/release/download
+      - uses: ./.github/release/download
         with:
-          pattern: build-npm
-      - name: Unpack
-        run: bash .github/release/unpack-windows.sh "$RUNNER_TEMP/in" "$RUNNER_TEMP/work"
+          pattern: build-windows-helpers
+          digests: build-windows-helpers=${{ needs.build-windows-helpers.outputs.digest }}
+          require-digests: "true"
+      - name: Stage
+        run: bash .github/release/stage-windows-helpers.sh "$RUNNER_TEMP/in" "$RUNNER_TEMP/work"
       - &azure-login
         name: Log in to Azure
         if: needs.plan.outputs.dry_run != 'true'
@@ -508,7 +608,7 @@ jobs:
           signing-account-name: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
           certificate-profile-name: ${{ vars.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE }}
           files-folder: ${{ runner.temp }}\work
-          files-folder-filter: exe,node
+          files-folder-filter: ${{ env.AZURE_SIGN_FILTER || 'exe,node' }}
           files-folder-recurse: true
           exclude-environment-credential: true
           exclude-workload-identity-credential: true
@@ -520,20 +620,69 @@ jobs:
           exclude-azure-powershell-credential: true
           exclude-azure-developer-cli-credential: true
           exclude-interactive-browser-credential: true
-      - name: Repack
-        run: bash .github/release/repack-windows.sh "$RUNNER_TEMP/work" "$RUNNER_TEMP/out"
+      - name: Verify signatures
+        run: bash .github/release/verify-signatures-windows.sh "$RUNNER_TEMP/work"
       - id: upload
-        name: Upload
-        if: needs.plan.outputs.cli == 'true'
         uses: ./.github/release/upload
         with:
-          name: sign-windows
-          path: ${{ runner.temp }}/out
+          name: sign-windows-helpers
+          path: ${{ runner.temp }}/work
 
-  # Signs the Windows helper executables (rg.exe, opencode-pty.exe) before build-cli and build-node embed them.
-  sign-windows-helpers:
-    needs: [plan, tag, build-windows-helpers]
-    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' }}
+  # Signs and notarizes the macOS CLI.
+  sign-macos:
+    needs: [plan, build-cli]
+    if: ${{ !cancelled() && !failure() && needs.build-cli.result == 'success' }}
+    runs-on: macos-26
+    timeout-minutes: 90
+    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+    env: *env
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - *checkout-release
+      - uses: ./.github/release/download
+        with:
+          pattern: build-npm-macos
+          digests: build-npm-macos=${{ needs.build-cli.outputs.npm_macos_digest }}
+          require-digests: "true"
+      - &configure-release-role
+        id: aws
+        name: Configure AWS credentials
+        if: needs.plan.outputs.dry_run != 'true'
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with: *release-role
+      # The certificate has no password, which apple-actions/import-codesign-certs rejects. The sign scripts look up
+      # the identity in build.keychain, and codesign finds the key through the user search list.
+      - &import-macos-cert
+        name: Import certificate
+        if: needs.plan.outputs.dry_run != 'true'
+        env: &aws-step
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
+        run: bash .github/release/with-secrets.sh APPLE_SIGNING_CERTIFICATE=shared/APPLE_SIGNING_CERTIFICATE -- bash .github/release/import-certificate.sh
+      - name: Sign CLI
+        run: bash .github/release/sign-cli-macos.sh "$RUNNER_TEMP/in/build-npm-macos" "$RUNNER_TEMP/out"
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: sign-macos
+          path: ${{ runner.temp }}/out
+          compression-level: "0"
+      - &delete-macos-keychain
+        name: Delete keychain
+        if: always() && needs.plan.outputs.dry_run != 'true'
+        run: |
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security delete-keychain build.keychain || true
+
+  # Signs the Windows CLI.
+  sign-windows:
+    needs: [plan, build-cli]
+    if: ${{ !cancelled() && !failure() && needs.build-cli.result == 'success' }}
     runs-on: windows-2025
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
@@ -544,109 +693,540 @@ jobs:
       digest: ${{ steps.upload.outputs.digest }}
     steps:
       - *checkout-release
-      - name: Download
-        uses: ./.github/release/download
+      - uses: ./.github/release/download
         with:
-          pattern: build-windows-helpers
-          digests: build-windows-helpers=${{ needs.build-windows-helpers.outputs.digest }}
+          pattern: build-npm-windows
+          digests: build-npm-windows=${{ needs.build-cli.outputs.npm_windows_digest }}
           require-digests: "true"
-      - name: Stage
-        run: bash .github/release/stage-windows-helpers.sh "$RUNNER_TEMP/in" "$RUNNER_TEMP/work"
+      - name: Unpack
+        run: bash .github/release/unpack-windows.sh "$RUNNER_TEMP/in/build-npm-windows" "$RUNNER_TEMP/work"
       - *azure-login
       - *azure-sign
-      - name: Verify signatures
-        run: bash .github/release/verify-signatures-windows.sh "$RUNNER_TEMP/work"
+      - name: Repack
+        run: bash .github/release/repack-windows.sh "$RUNNER_TEMP/work" "$RUNNER_TEMP/out"
       - id: upload
-        name: Upload
         uses: ./.github/release/upload
         with:
-          name: sign-windows-helpers
-          path: ${{ runner.temp }}/work
+          name: sign-windows
+          path: ${{ runner.temp }}/out
+          compression-level: "0"
+
+  sign-engines-macos:
+    needs: [plan, plan-engines, build-engines]
+    if: ${{ !cancelled() && !failure() && needs.build-engines.result == 'success' }}
+    runs-on: macos-26
+    timeout-minutes: 90
+    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+    env: &engine-env
+      OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+      AZURE_SIGN_FILTER: exe,dll
+      BROWSER_ENGINE: ${{ needs.plan-engines.outputs.browser_engine }}
+      BROWSER_CEF: ${{ needs.plan-engines.outputs.browser_cef }}
+      CEF_VERSION: ${{ needs.plan-engines.outputs.cef_version }}
+      BROWSER_VERSION: ${{ needs.plan-engines.outputs.browser_version }}
+      BROWSER_RELEASE_VERSION: ${{ needs.plan-engines.outputs.browser_release_version }}
+      OFFICE_ENGINE: ${{ needs.plan-engines.outputs.office_engine }}
+      OFFICE_VERSION: ${{ needs.plan-engines.outputs.office_version }}
+      OFFICE_RELEASE_VERSION: ${{ needs.plan-engines.outputs.office_release_version }}
+    outputs:
+      digest_arm64: ${{ steps.upload-arm64.outputs.digest }}
+      digest_x64: ${{ steps.upload-x64.outputs.digest }}
+    steps:
+      - *checkout-release
+      - uses: ./.github/release/download
+        with:
+          pattern: build-engines-macos-*
+          digests: >-
+            build-engines-macos-arm64=${{ needs.build-engines.outputs.digest_macos_arm64 }}
+            build-engines-macos-x64=${{ needs.build-engines.outputs.digest_macos_x64 }}
+          require-digests: "true"
+      - *configure-release-role
+      - *import-macos-cert
+      - name: Sign and notarize engines (arm64 + x64)
+        env: &notary-env
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
+          APPLE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
+        run: bash .github/release/with-secrets.sh APPLE_NOTARY_KEY=shared/APPLE_NOTARY_KEY -- bash .github/release/sign-macos-bundle.sh --sign-engines-all "$RUNNER_TEMP/in" "$RUNNER_TEMP/out-arm64" "$RUNNER_TEMP/out-x64"
+      - id: upload-arm64
+        uses: ./.github/release/upload
+        with:
+          name: sign-engines-macos-arm64
+          path: ${{ runner.temp }}/out-arm64
+          retention-days: "7"
+          compression-level: "0"
+      - id: upload-x64
+        uses: ./.github/release/upload
+        with:
+          name: sign-engines-macos-x64
+          path: ${{ runner.temp }}/out-x64
+          retention-days: "7"
+          compression-level: "0"
+      - *delete-macos-keychain
+
+  sign-engines-windows:
+    needs: [plan, plan-engines, build-engines]
+    if: ${{ !cancelled() && !failure() && needs.build-engines.result == 'success' }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+    env: *engine-env
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - *checkout-release
+      - uses: ./.github/release/download
+        with:
+          pattern: build-engines-windows-*
+          digests: >-
+            build-engines-windows-x64=${{ needs.build-engines.outputs.digest_windows_x64 }}
+            build-engines-windows-arm64=${{ needs.build-engines.outputs.digest_windows_arm64 }}
+          require-digests: "true"
+      - name: Unpack and allowlist Windows engines
+        shell: pwsh
+        run: .github/release/sign-windows-archive.ps1 -Mode UnpackEngines
+      - *azure-login
+      - *azure-sign
+      - name: Verify signatures and pack Windows engines
+        shell: pwsh
+        run: .github/release/sign-windows-archive.ps1 -Mode PackEngines
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: sign-engines-windows
+          path: ${{ runner.temp }}/out
+          retention-days: "7"
+          compression-level: "0"
+
+  sign-desktop-macos:
+    needs: [plan, build-desktop-macos, build-cli]
+    if: ${{ !cancelled() && !failure() && needs.build-desktop-macos.result == 'success' && needs.build-cli.result == 'success' }}
+    runs-on: macos-26
+    timeout-minutes: 90
+    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+    env: *env
+    outputs:
+      digest_arm64: ${{ steps.upload-arm64.outputs.digest }}
+      digest_x64: ${{ steps.upload-x64.outputs.digest }}
+    steps:
+      - *checkout-release
+      - name: Download macOS desktop bundles and CLI tarballs
+        uses: ./.github/release/download
+        with:
+          pattern: "{build-desktop-macos-*,build-npm-macos}"
+          digests: >-
+            build-desktop-macos-arm64=${{ needs.build-desktop-macos.outputs.digest_arm64 }}
+            build-desktop-macos-x64=${{ needs.build-desktop-macos.outputs.digest_x64 }}
+            build-npm-macos=${{ needs.build-cli.outputs.npm_macos_digest }}
+          require-digests: "true"
+      - *configure-release-role
+      - *import-macos-cert
+      - name: Sign and notarize desktop (arm64 + x64)
+        env: *notary-env
+        run: bash .github/release/with-secrets.sh APPLE_NOTARY_KEY=shared/APPLE_NOTARY_KEY -- bash .github/release/sign-macos-bundle.sh --sign-desktop-all "$RUNNER_TEMP/in" "$RUNNER_TEMP/out-arm64" "$RUNNER_TEMP/out-x64" "$RUNNER_TEMP/in/build-npm-macos"
+      - id: upload-arm64
+        uses: ./.github/release/upload
+        with:
+          name: sign-desktop-macos-arm64
+          path: ${{ runner.temp }}/out-arm64
+          retention-days: "7"
+          compression-level: "0"
+      - id: upload-x64
+        uses: ./.github/release/upload
+        with:
+          name: sign-desktop-macos-x64
+          path: ${{ runner.temp }}/out-x64
+          retention-days: "7"
+          compression-level: "0"
+      - *delete-macos-keychain
+
+  sign-desktop-windows-app:
+    needs: [plan, build-desktop-windows, build-cli]
+    if: ${{ !cancelled() && !failure() && needs.build-desktop-windows.result == 'success' && needs.build-cli.result == 'success' }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+      AZURE_SIGN_FILTER: exe,dll
+    outputs:
+      digest_zst_x64: ${{ steps.upload-zst-x64.outputs.digest }}
+      digest_zst_arm64: ${{ steps.upload-zst-arm64.outputs.digest }}
+      digest_zip: ${{ steps.upload-zip.outputs.digest }}
+    steps:
+      - *checkout-release
+      - name: Download Windows desktop stages and CLI tarballs
+        uses: ./.github/release/download
+        with:
+          pattern: "{build-desktop-windows-*,build-npm-windows}"
+          digests: >-
+            build-desktop-windows-x64=${{ needs.build-desktop-windows.outputs.digest_x64 }}
+            build-desktop-windows-arm64=${{ needs.build-desktop-windows.outputs.digest_arm64 }}
+            build-npm-windows=${{ needs.build-cli.outputs.npm_windows_digest }}
+          require-digests: "true"
+      - name: Unpack Windows desktop
+        shell: pwsh
+        run: .github/release/sign-windows-archive.ps1 -Mode UnpackDesktop
+      - *azure-login
+      - *azure-sign
+      - name: Pack Windows desktop
+        shell: pwsh
+        run: .github/release/sign-windows-archive.ps1 -Mode PackDesktop
+      - id: upload-zst-x64
+        uses: ./.github/release/upload
+        with:
+          name: sign-desktop-windows-zst-x64
+          path: ${{ runner.temp }}/out-zst-x64
+          retention-days: "7"
+          compression-level: "0"
+      - id: upload-zst-arm64
+        uses: ./.github/release/upload
+        with:
+          name: sign-desktop-windows-zst-arm64
+          path: ${{ runner.temp }}/out-zst-arm64
+          retention-days: "7"
+          compression-level: "0"
+      - id: upload-zip
+        uses: ./.github/release/upload
+        with:
+          name: sign-desktop-windows-zip
+          path: ${{ runner.temp }}/out-zip
+          retention-days: "7"
+          compression-level: "0"
+
+  # ---- Post-sign verification, setup packaging, and parallel deltas -------------------------------------------
+
+  verify-engines:
+    needs: [plan, plan-engines, sign-engines-macos, sign-engines-windows]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.dry_run != 'true' && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' }}
+    strategy:
+      matrix:
+        include:
+          - os: macos
+            host: blacksmith-6vcpu-macos-26
+            art: sign-engines-macos-arm64
+          - os: windows
+            host: blacksmith-4vcpu-windows-2025
+            art: sign-engines-windows
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 30
+    env: *engine-env
+    steps:
+      - *checkout-release
+      - name: Download signed engines
+        uses: ./.github/release/download
+        with:
+          pattern: ${{ matrix.art }}
+          digests: ${{ matrix.os == 'macos' && format('sign-engines-macos-arm64={0}', needs.sign-engines-macos.outputs.digest_arm64) || format('sign-engines-windows={0}', needs.sign-engines-windows.outputs.digest) }}
+          require-digests: "true"
+      - name: Verify signed engine runtime and sandbox
+        env:
+          TARGET_OS: ${{ matrix.os }}
+          ARTIFACT_NAME: ${{ matrix.art }}
+        run: bash .github/release/verify-engine-runtime.sh "$TARGET_OS" "$RUNNER_TEMP/in/$ARTIFACT_NAME"
+
+  pack-windows:
+    needs: [plan, tag, sign-desktop-windows-app]
+    if: ${{ !cancelled() && !failure() && needs.sign-desktop-windows-app.result == 'success' }}
+    strategy:
+      matrix:
+        arch: [x64, arm64]
+    runs-on: blacksmith-16vcpu-windows-2025
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      OPENCODE_RUNE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_RUNE_BUILD_CHANNEL: ${{ needs.plan.outputs.channel == 'latest' && 'stable' || 'dev' }}
+    outputs:
+      digest_x64: ${{ steps.digest.outputs.digest_x64 }}
+      digest_arm64: ${{ steps.digest.outputs.digest_arm64 }}
+    steps:
+      - *checkout-desktop
+      - name: Download signed Windows update archive
+        uses: ./.github/release/download
+        with:
+          pattern: sign-desktop-windows-zst-${{ matrix.arch }}
+          digests: sign-desktop-windows-zst-${{ matrix.arch }}=${{ matrix.arch == 'x64' && needs.sign-desktop-windows-app.outputs.digest_zst_x64 || needs.sign-desktop-windows-app.outputs.digest_zst_arm64 }}
+          require-digests: "true"
+      - name: Install Rust toolchain
+        working-directory: packages/desktop
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          rustup toolchain install
+          if [ "$ARCH" = arm64 ]; then rustup target add aarch64-pc-windows-msvc; fi
+      - name: Build Windows setup around signed payload
+        working-directory: packages/desktop
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          apps/installer/scripts/package.ps1 -Out "$env:RUNNER_TEMP/raw" -Arch $env:ARCH -Payload "$env:RUNNER_TEMP/in/sign-desktop-windows-zst-$env:ARCH/opencode-desktop-win-$env:ARCH.tar.zst"
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/out" | Out-Null
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/raw/OpenCode-Rune-$env:OPENCODE_RUNE_VERSION-windows-$env:ARCH-setup.exe" -Destination "$env:RUNNER_TEMP/out/opencode-desktop-win-$env:ARCH.exe" -Force
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: pack-desktop-windows-${{ matrix.arch }}
+          path: ${{ runner.temp }}/out
+          retention-days: "7"
+          compression-level: "0"
+      - id: digest
+        name: Record digest
+        env:
+          ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ steps.upload.outputs.digest }}
+        run: echo "digest_${ARCH}=${DIGEST}" >> "$GITHUB_OUTPUT"
+
+  sign-desktop-windows:
+    needs: [plan, pack-windows]
+    if: ${{ !cancelled() && !failure() && needs.pack-windows.result == 'success' }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+    env: *env
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - *checkout-release
+      - name: Download Windows setups
+        uses: ./.github/release/download
+        with:
+          pattern: pack-desktop-windows-*
+          digests: >-
+            pack-desktop-windows-x64=${{ needs.pack-windows.outputs.digest_x64 }}
+            pack-desktop-windows-arm64=${{ needs.pack-windows.outputs.digest_arm64 }}
+          require-digests: "true"
+      - name: Stage Windows setups
+        shell: pwsh
+        run: .github/release/sign-windows-archive.ps1 -Mode StageSetup
+      - *azure-login
+      - *azure-sign
+      - name: Pack Windows setups
+        shell: pwsh
+        run: .github/release/sign-windows-archive.ps1 -Mode PackSetup
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: sign-desktop-windows
+          path: ${{ runner.temp }}/out
+          retention-days: "7"
+          compression-level: "0"
+
+  verify-desktop:
+    needs: [plan, tag, sign-desktop-macos, sign-desktop-windows-app]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.dry_run != 'true' && needs.sign-desktop-macos.result == 'success' && needs.sign-desktop-windows-app.result == 'success' }}
+    strategy:
+      matrix:
+        include:
+          - target: macos-arm64
+            os: macos
+            arch: arm64
+            host: blacksmith-6vcpu-macos-26
+          - target: macos-x64
+            os: macos
+            arch: x64
+            host: macos-26-intel
+          - target: windows-x64
+            os: windows
+            arch: x64
+            host: blacksmith-4vcpu-windows-2025
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 30
+    env:
+      OPENCODE_RUNE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_RUNE_BUILD_CHANNEL: ${{ needs.plan.outputs.channel == 'latest' && 'stable' || 'dev' }}
+    steps:
+      - name: Check out verification scripts
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ needs.tag.outputs.sha || github.sha }}
+          sparse-checkout: |
+            /.github/release/
+            /packages/desktop/apps/desktop/scripts/validate-app.sh
+            /packages/desktop/apps/desktop/scripts/smoke-app.sh
+            /packages/desktop/apps/desktop/update-requirement.txt
+            /packages/desktop/features/updater/src/windows.rs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Download signed macOS desktop
+        if: matrix.os == 'macos'
+        uses: ./.github/release/download
+        with:
+          pattern: sign-desktop-macos-${{ matrix.arch }}
+          digests: sign-desktop-macos-${{ matrix.arch }}=${{ matrix.arch == 'arm64' && needs.sign-desktop-macos.outputs.digest_arm64 || needs.sign-desktop-macos.outputs.digest_x64 }}
+          require-digests: "true"
+      - name: Download signed Windows desktop
+        if: matrix.os == 'windows'
+        uses: ./.github/release/download
+        with:
+          pattern: "{sign-desktop-windows-zst-*,sign-desktop-windows-zip}"
+          digests: >-
+            sign-desktop-windows-zst-x64=${{ needs.sign-desktop-windows-app.outputs.digest_zst_x64 }}
+            sign-desktop-windows-zst-arm64=${{ needs.sign-desktop-windows-app.outputs.digest_zst_arm64 }}
+            sign-desktop-windows-zip=${{ needs.sign-desktop-windows-app.outputs.digest_zip }}
+          require-digests: "true"
+      - name: Verify signed macOS bundle, archives, and DMG
+        if: matrix.os == 'macos'
+        working-directory: packages/desktop
+        env:
+          ARCH: ${{ matrix.arch }}
+          SEER_TEAM_ID: 5NZ4Q7NXJ4
+        run: |
+          command -v zstd > /dev/null || brew install zstd
+          app_name=$([ "$OPENCODE_RUNE_BUILD_CHANNEL" = stable ] && echo "OpenCode" || echo "OpenCode Dev")
+          stem="$RUNNER_TEMP/in/sign-desktop-macos-$ARCH/opencode-desktop-mac-$ARCH"
+          xcrun stapler validate "$stem.dmg"
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$stem.dmg"
+          check=$(mktemp -d)
+          trap 'hdiutil detach -quiet "$check/dmg" 2>/dev/null || hdiutil detach -force -quiet "$check/dmg" 2>/dev/null || true; rm -rf "$check"' EXIT
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$check/dmg" "$stem.dmg"
+          /usr/bin/ditto -x -k --norsrc "$stem.zip" "$check/zip"
+          zstd -dc "$stem.tar.zst" > "$check/archive.tar"
+          tar_types=$(/usr/bin/tar -tvf "$check/archive.tar" | awk '{print substr($1,1,1)}' | sort -u)
+          [ -n "$tar_types" ] && ! printf '%s\n' "$tar_types" | grep -qvE '^[-dl]$' || { echo "::error::Disallowed tar entry types: $tar_types" >&2; exit 1; }
+          mkdir -p "$check/zst"
+          /usr/bin/tar -xf "$check/archive.tar" -C "$check/zst"
+          rm -f "$check/archive.tar"
+          for d in dmg zip zst; do
+            apps/desktop/scripts/validate-app.sh "$check/$d/$app_name.app" "$OPENCODE_RUNE_VERSION" "$OPENCODE_RUNE_BUILD_CHANNEL"
+          done
+          xcrun stapler validate "$check/zip/$app_name.app"
+          xcrun stapler validate "$check/zst/$app_name.app"
+          req=$(cat apps/desktop/update-requirement.txt)
+          codesign --verify --deep --strict -R="$req" "$check/zip/$app_name.app"
+          codesign --verify --deep --strict -R="$req" "$check/zst/$app_name.app"
+          spctl --assess --type execute --verbose=2 "$check/dmg/$app_name.app"
+          spctl --assess --type execute --verbose=2 "$check/zst/$app_name.app"
+          if diff --no-dereference /dev/null /dev/null >/dev/null 2>&1; then diff_flags=(-qr --no-dereference); else diff_flags=(-qr); fi
+          diff "${diff_flags[@]}" "$check/dmg/$app_name.app" "$check/zip/$app_name.app"
+          diff "${diff_flags[@]}" "$check/dmg/$app_name.app" "$check/zst/$app_name.app"
+          OPENCODE_RUNE_SMOKE_HEADLESS=1 apps/desktop/scripts/smoke-app.sh "$check/dmg/$app_name.app"
+      - name: Verify signed Windows archives and version
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $pub = [regex]::Match((Get-Content -Raw packages/desktop/features/updater/src/windows.rs), 'pub const EXPECTED_PUBLISHER: &str = "([^"]+)";').Groups[1].Value
+          if (-not $pub) { throw 'Could not read EXPECTED_PUBLISHER' }
+          $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+          foreach ($a in 'x64', 'arm64') {
+            $zst = "$env:RUNNER_TEMP/in/sign-desktop-windows-zst-$a/opencode-desktop-win-$a.tar.zst"
+            $zip = "$env:RUNNER_TEMP/in/sign-desktop-windows-zip/opencode-desktop-win-$a.zip"
+            $list = @(& $tar -tvf $zst)
+            if ($LASTEXITCODE -ne 0 -or $list.Count -eq 0) { throw "Could not inspect $zst" }
+            foreach ($l in $list) { if ($l.Length -gt 0 -and $l[0] -notin '-', 'd') { throw "Disallowed tar entry in ${zst}: $l" } }
+            $dZip = "$env:RUNNER_TEMP/v-zip-$a"; $dZst = "$env:RUNNER_TEMP/v-zst-$a"
+            New-Item -ItemType Directory -Force -Path $dZip, $dZst | Out-Null
+            Expand-Archive -LiteralPath $zip -DestinationPath $dZip
+            & $tar -xf $zst -C $dZst
+            if ($LASTEXITCODE -ne 0) { throw "Failed to unpack $zst" }
+            $hZip = @(Get-ChildItem -LiteralPath $dZip -Recurse -File | ForEach-Object { "$($_.FullName.Substring($dZip.Length+1).Replace('\','/')):$((Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash)" } | Sort-Object)
+            $hZst = @(Get-ChildItem -LiteralPath $dZst -Recurse -File | ForEach-Object { "$($_.FullName.Substring($dZst.Length+1).Replace('\','/')):$((Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash)" } | Sort-Object)
+            if (($hZip -join "`n") -ne ($hZst -join "`n")) { throw "windows-$a .tar.zst differs from .zip" }
+            foreach ($pe in @(Get-ChildItem -LiteralPath $dZst -Recurse -File | Where-Object Extension -in '.exe', '.dll')) {
+              $sig = Get-AuthenticodeSignature -LiteralPath $pe.FullName
+              if ($sig.Status -ne 'Valid' -or $null -eq $sig.TimeStamperCertificate) { throw "Invalid/unstamped signature on $($pe.FullName): $($sig.Status)" }
+              $cn = $sig.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+              if ($cn -notin @($pub, 'Anomaly Innovations, Inc')) { throw "Unexpected signer '$cn' on $($pe.FullName)" }
+            }
+          }
+          $ver = (& "$env:RUNNER_TEMP/v-zst-x64/opencode-desktop.exe" --version | Out-String).Trim()
+          if ($ver -ne "opencode-rune $env:OPENCODE_RUNE_VERSION ($env:OPENCODE_RUNE_BUILD_CHANNEL)") { throw "Unexpected --version: $ver" }
+
+  desktop-deltas:
+    needs: [plan, plan-engines, tag, build-desktop-linux, sign-desktop-macos, sign-desktop-windows-app]
+    if: ${{ !cancelled() && !failure() && needs.build-desktop-linux.result == 'success' && needs.sign-desktop-macos.result == 'success' && needs.sign-desktop-windows-app.result == 'success' }}
+    runs-on: blacksmith-16vcpu-ubuntu-2404
+    timeout-minutes: 25
+    env: *env
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - *checkout-release
+      - name: Download signed desktop archives and update-delta
+        uses: ./.github/release/download
+        with:
+          pattern: "{build-update-delta,sign-desktop-macos-*,sign-desktop-windows-zst-*,build-desktop-linux-*}"
+          digests: >-
+            build-update-delta=${{ needs.build-desktop-linux.outputs.digest_update_delta }}
+            sign-desktop-macos-arm64=${{ needs.sign-desktop-macos.outputs.digest_arm64 }}
+            sign-desktop-macos-x64=${{ needs.sign-desktop-macos.outputs.digest_x64 }}
+            sign-desktop-windows-zst-x64=${{ needs.sign-desktop-windows-app.outputs.digest_zst_x64 }}
+            sign-desktop-windows-zst-arm64=${{ needs.sign-desktop-windows-app.outputs.digest_zst_arm64 }}
+            build-desktop-linux-x64=${{ needs.build-desktop-linux.outputs.digest_x64 }}
+            build-desktop-linux-arm64=${{ needs.build-desktop-linux.outputs.digest_arm64 }}
+          require-digests: "true"
+      - name: Verify live desktop feed and Linux engine pins
+        env:
+          IN_DIR: ${{ runner.temp }}/in
+          OPENCODE_ALLOW_EMPTY_DESKTOP_FEED: ${{ vars.OPENCODE_ALLOW_EMPTY_DESKTOP_FEED }}
+          BUILD_BROWSER: ${{ needs.plan-engines.outputs.browser_engine }}
+          BUILD_CEF: ${{ needs.plan-engines.outputs.browser_cef }}
+          BUILD_OFFICE: ${{ needs.plan-engines.outputs.office_engine }}
+          CEF_VERSION: ${{ needs.plan-engines.outputs.cef_version }}
+          BROWSER_RELEASE_VERSION: ${{ needs.plan-engines.outputs.browser_release_version }}
+          OFFICE_RELEASE_VERSION: ${{ needs.plan-engines.outputs.office_release_version }}
+        run: |
+          bash .github/release/generate-desktop-deltas.sh --preflight
+          bash .github/release/engine-feed.sh --verify-linux-pins "$IN_DIR/build-desktop-linux-x64/linux-engine-pins.json" "$IN_DIR/build-desktop-linux-arm64/linux-engine-pins.json"
+      - name: Generate self-verified ocpatch-v1 deltas
+        env:
+          IN_DIR: ${{ runner.temp }}/in
+          OUT_DIR: ${{ runner.temp }}/out
+          UPDATE_DELTA_BIN: ${{ runner.temp }}/in/build-update-delta/update-delta
+          OPENCODE_ALLOW_EMPTY_DESKTOP_FEED: ${{ vars.OPENCODE_ALLOW_EMPTY_DESKTOP_FEED }}
+        run: |
+          chmod +x "$UPDATE_DELTA_BIN"
+          mkdir -p "$OUT_DIR"
+          printf '[]\n' > "$OUT_DIR/patches.json"
+          rc=0
+          if command -v zstd > /dev/null || timeout --kill-after=15s 120 bash -c 'sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd'; then
+            timeout --kill-after=30s 900 bash .github/release/generate-desktop-deltas.sh || rc=$?
+            if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+              echo "::warning::Delta generation hit 15m wall-clock timeout (rc=$rc); keeping completed verified patches" >&2
+            elif [ "$rc" != 0 ]; then
+              echo "::warning::Optional delta generation exited $rc; keeping completed verified patches" >&2
+            fi
+          else
+            echo "::warning::Optional zstd install failed or timed out; shipping full updates without deltas" >&2
+          fi
+          rm -f "$OUT_DIR"/*.tmp
+          if ! jq -e 'type == "array"' "$OUT_DIR/patches.json" > /dev/null 2>&1; then printf '[]\n' > "$OUT_DIR/patches.json"; fi
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: desktop-deltas
+          path: ${{ runner.temp }}/out
+          retention-days: "7"
+          compression-level: "0"
 
   # ---- Publish: release environment; only .github/release/ is checked out -------------------------------------
   # Destinations, names and channels come from plan and the scripts, never from artifacts.
 
-  # Build provenance for the npm tarballs and Linux archives. No secrets; id-token only for Sigstore.
-  publish-attestations:
-    needs: [plan, build-npm, verify]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' && needs.plan.outputs.dry_run != 'true' }}
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    steps:
-      - *checkout-release
-      - name: Download
-        uses: ./.github/release/download
-        with:
-          pattern: "{build-npm,build-archives}"
-      - name: Sign
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            ${{ runner.temp }}/in/build-npm/*.tgz
-            ${{ runner.temp }}/in/build-archives/opencode*
-
-  publish-npm:
-    needs: [plan, sign-macos, sign-windows, publish-attestations, verify]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' }}
-    runs-on: ubuntu-24.04
-    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
-    permissions:
-      contents: read
-      id-token: write
-      attestations: read
-    env: *env
-    steps:
-      - *checkout-release
-      - name: Set up Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "24.11.0"
-      - &download-signed-cli
-        name: Download
-        uses: ./.github/release/download
-        with:
-          pattern: "{build-npm,build-archives,sign-macos,sign-windows}"
-          digests: sign-macos=${{ needs.sign-macos.outputs.digest }} sign-windows=${{ needs.sign-windows.outputs.digest }}
-      - name: Publish
-        run: bash .github/release/publish-npm.sh "$RUNNER_TEMP/in/build-npm" "$RUNNER_TEMP/in/sign-macos" "$RUNNER_TEMP/in/sign-windows"
-        env:
-          GH_TOKEN: ${{ github.token }}
-
-  publish-cli:
-    needs: [plan, sign-macos, sign-windows, publish-npm, verify]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' }}
-    runs-on: ubuntu-24.04
-    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
-    permissions:
-      contents: read
-      id-token: write
-    env: *env
-    steps:
-      - *checkout-release
-      - *download-signed-cli
-      - *configure-release-role
-      - &cloudflare-token
-        name: Cloudflare token
-        id: cloudflare-token
-        if: needs.plan.outputs.dry_run != 'true'
-        run: bash .github/release/cloudflare-token.sh
-        env:
-          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
-          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
-          CLOUDFLARE_TOKEN_URL: ${{ vars.CLOUDFLARE_TOKEN_URL }}
-      - name: Publish
-        run: bash .github/release/publish-cli.sh "$RUNNER_TEMP/in/build-archives" "$RUNNER_TEMP/in/sign-macos" "$RUNNER_TEMP/in/sign-windows"
-        env: &cloudflare
-          CLOUDFLARE_ACCOUNT_ID: 15d29c8639fd3733b1b5486a2acfd968
-          CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare-token.outputs.token }}
-
+  # Pushes the OCI image to GHCR before downstream publishes run (packages: write only; no OIDC/AWS).
   publish-docker:
-    needs: [plan, build-docker, verify]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' }}
+    needs: [plan, verify, verify-cli-rs, plan-engines, build-cli, build-node, sign-macos, sign-windows, build-engines, sign-engines-macos, sign-engines-windows, verify-engines, build-desktop-linux, sign-desktop-macos, sign-desktop-windows-app, sign-desktop-windows, verify-desktop, desktop-deltas]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.release == 'true' && needs.plan.outputs.set_staging != 'true' && (needs.plan.outputs.channel != 'latest' || (needs.verify.result == 'success' && needs.verify-cli-rs.result == 'success')) && needs.build-cli.result == 'success' && needs.sign-macos.result == 'success' && needs.sign-windows.result == 'success' && (needs.plan.outputs.node != 'true' || needs.build-node.result == 'success') && needs.build-desktop-linux.result == 'success' && needs.sign-desktop-macos.result == 'success' && needs.sign-desktop-windows-app.result == 'success' && needs.sign-desktop-windows.result == 'success' && needs.desktop-deltas.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-desktop.result == 'success') && ((needs.plan-engines.outputs.browser_engine != 'true' && needs.plan-engines.outputs.office_engine != 'true') || (needs.build-engines.result == 'success' && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-engines.result == 'success'))) }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
@@ -655,18 +1235,132 @@ jobs:
     env: *env
     steps:
       - *checkout-release
-      - name: Download
+      - name: Download verified Docker archive
         uses: ./.github/release/download
         with:
           pattern: build-docker
-      - name: Publish
-        run: bash .github/release/publish-docker.sh "$RUNNER_TEMP/in/build-docker"
+          digests: build-docker=${{ needs.build-cli.outputs.docker_digest }}
+          require-digests: "true"
+      - name: Publish Docker image to GHCR
         env:
           GH_TOKEN: ${{ github.token }}
+        run: bash .github/release/publish-docker.sh "$RUNNER_TEMP/in/build-docker"
 
-  publish-homebrew:
-    needs: [plan, sign-macos, sign-windows, publish-cli, verify]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' }}
+  # Attests build provenance and publishes npm packages strictly before minting AWS/Cloudflare credentials for R2,
+  # so R2 tokens never exist during npm publish and long npm polling never holds an update-feed concurrency lock.
+  publish-cli:
+    needs: [plan, verify, verify-cli-rs, plan-engines, build-cli, build-node, sign-macos, sign-windows, build-engines, sign-engines-macos, sign-engines-windows, verify-engines, build-desktop-linux, sign-desktop-macos, sign-desktop-windows-app, sign-desktop-windows, verify-desktop, desktop-deltas, publish-docker]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && (needs.plan.outputs.channel != 'latest' || (needs.verify.result == 'success' && needs.verify-cli-rs.result == 'success')) && (needs.plan.outputs.release != 'true' || needs.publish-docker.result == 'success') && needs.build-cli.result == 'success' && needs.sign-macos.result == 'success' && needs.sign-windows.result == 'success' && (needs.plan.outputs.node != 'true' || needs.build-node.result == 'success') && needs.build-desktop-linux.result == 'success' && needs.sign-desktop-macos.result == 'success' && needs.sign-desktop-windows-app.result == 'success' && needs.sign-desktop-windows.result == 'success' && needs.desktop-deltas.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-desktop.result == 'success') && ((needs.plan-engines.outputs.browser_engine != 'true' && needs.plan-engines.outputs.office_engine != 'true') || (needs.build-engines.result == 'success' && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-engines.result == 'success'))) }}
+    runs-on: ubuntu-24.04
+    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env: *env
+    steps:
+      - *checkout-release
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24.11.0"
+      - name: Download verified CLI artifacts
+        uses: ./.github/release/download
+        with:
+          pattern: ${{ needs.plan.outputs.node == 'true' && '{build-npm,build-archives,sign-macos,sign-windows,build-node-*}' || '{build-npm,build-archives,sign-macos,sign-windows}' }}
+          digests: >-
+            build-npm=${{ needs.build-cli.outputs.npm_digest }}
+            build-archives=${{ needs.build-cli.outputs.archives_digest }}
+            sign-macos=${{ needs.sign-macos.outputs.digest }}
+            sign-windows=${{ needs.sign-windows.outputs.digest }}
+            ${{ needs.plan.outputs.node == 'true' && format('build-node-linux-arm64={0} build-node-linux-x64={1} build-node-darwin-arm64={2} build-node-windows-arm64={3} build-node-windows-x64={4}', needs.build-node.outputs.digest_linux_arm64, needs.build-node.outputs.digest_linux_x64, needs.build-node.outputs.digest_darwin_arm64, needs.build-node.outputs.digest_windows_arm64, needs.build-node.outputs.digest_windows_x64) || '' }}
+          require-digests: "true"
+      - name: Merge verified Node CLI tarballs and archives
+        if: needs.plan.outputs.node == 'true'
+        run: |
+          for t in linux-arm64 linux-x64 darwin-arm64 windows-arm64 windows-x64; do
+            case "$t" in linux-*) ext=tar.gz ;; *) ext=zip ;; esac
+            cp "$RUNNER_TEMP/in/build-node-$t/npm/opencode-cli-node-$t-$OPENCODE_VERSION.tgz" "$RUNNER_TEMP/in/build-npm/"
+            cp "$RUNNER_TEMP/in/build-node-$t/archives/opencode2-node-$t.$ext" "$RUNNER_TEMP/in/build-archives/"
+          done
+          cp "$RUNNER_TEMP/in/build-node-linux-x64/npm/opencode-cli-node-$OPENCODE_VERSION.tgz" "$RUNNER_TEMP/in/build-npm/"
+      - name: Attest build provenance
+        if: needs.plan.outputs.dry_run != 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/in/build-npm/*.tgz
+            ${{ runner.temp }}/in/sign-macos/*.tgz
+            ${{ runner.temp }}/in/sign-windows/*.tgz
+            ${{ runner.temp }}/in/build-archives/opencode*
+      - name: Publish npm packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/release/publish-npm.sh "$RUNNER_TEMP/in/build-npm" "$RUNNER_TEMP/in/sign-macos" "$RUNNER_TEMP/in/sign-windows"
+      - *configure-release-role
+      - &cloudflare-token
+        id: cloudflare-token
+        name: Cloudflare token
+        if: needs.plan.outputs.dry_run != 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
+          CLOUDFLARE_TOKEN_URL: ${{ vars.CLOUDFLARE_TOKEN_URL }}
+        run: bash .github/release/cloudflare-token.sh
+      - name: Publish CLI archives to R2
+        env:
+          CLOUDFLARE_ACCOUNT_ID: 15d29c8639fd3733b1b5486a2acfd968
+          CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare-token.outputs.token }}
+        run: bash .github/release/publish-cli.sh "$RUNNER_TEMP/in/build-archives" "$RUNNER_TEMP/in/sign-macos" "$RUNNER_TEMP/in/sign-windows"
+
+  publish-engines:
+    needs: [plan, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, build-desktop-linux, publish-cli]
+    if: ${{ !cancelled() && !failure() && needs.publish-cli.result == 'success' && (needs.plan-engines.outputs.browser_engine == 'true' || needs.plan-engines.outputs.office_engine == 'true') && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' }}
+    concurrency:
+      group: release-engines-${{ needs.plan.outputs.dry_run == 'true' && format('dry-run-{0}', github.run_id) || needs.plan.outputs.channel }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+    env: *engine-env
+    steps:
+      - *checkout-release
+      - name: Download verified sidecar engine artifacts
+        uses: ./.github/release/download
+        with:
+          pattern: "{build-engines-linux-*,sign-engines-macos-*,sign-engines-windows}"
+          digests: >-
+            build-engines-linux-x64=${{ needs.build-engines.outputs.digest_linux_x64 }}
+            build-engines-linux-arm64=${{ needs.build-engines.outputs.digest_linux_arm64 }}
+            sign-engines-macos-arm64=${{ needs.sign-engines-macos.outputs.digest_arm64 }}
+            sign-engines-macos-x64=${{ needs.sign-engines-macos.outputs.digest_x64 }}
+            sign-engines-windows=${{ needs.sign-engines-windows.outputs.digest }}
+          require-digests: "true"
+      - *configure-release-role
+      - *cloudflare-token
+      - name: Publish sidecar engines to R2
+        env:
+          CLOUDFLARE_ACCOUNT_ID: 15d29c8639fd3733b1b5486a2acfd968
+          CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare-token.outputs.token }}
+          LINUX_PINS_X64: ${{ needs.build-desktop-linux.outputs.linux_pins_x64 }}
+          LINUX_PINS_ARM64: ${{ needs.build-desktop-linux.outputs.linux_pins_arm64 }}
+        run: |
+          if [ "$BROWSER_ENGINE" = true ]; then
+            BUILD_CEF="$BROWSER_CEF" bash .github/release/engine-feed.sh --publish browser "$RUNNER_TEMP/in"
+          fi
+          if [ "$OFFICE_ENGINE" = true ]; then
+            bash .github/release/engine-feed.sh --publish office "$RUNNER_TEMP/in"
+          fi
+
+  publish-desktop:
+    needs: [plan, plan-engines, build-desktop-linux, sign-desktop-macos, sign-desktop-windows-app, sign-desktop-windows, desktop-deltas, publish-cli, publish-engines]
+    if: ${{ !cancelled() && !failure() && needs.publish-cli.result == 'success' && ((needs.plan-engines.outputs.browser_engine != 'true' && needs.plan-engines.outputs.office_engine != 'true') || needs.publish-engines.result == 'success') }}
+    concurrency:
+      group: release-desktop-${{ needs.plan.outputs.dry_run == 'true' && format('dry-run-{0}', github.run_id) || needs.plan.outputs.channel }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
@@ -675,7 +1369,49 @@ jobs:
     env: *env
     steps:
       - *checkout-release
-      - *download-signed-cli
+      - name: Download verified desktop artifacts
+        uses: ./.github/release/download
+        with:
+          pattern: "{sign-desktop-macos-*,sign-desktop-windows-zst-*,sign-desktop-windows-zip,sign-desktop-windows,build-desktop-linux-*,desktop-deltas}"
+          digests: >-
+            sign-desktop-macos-arm64=${{ needs.sign-desktop-macos.outputs.digest_arm64 }}
+            sign-desktop-macos-x64=${{ needs.sign-desktop-macos.outputs.digest_x64 }}
+            sign-desktop-windows-zst-x64=${{ needs.sign-desktop-windows-app.outputs.digest_zst_x64 }}
+            sign-desktop-windows-zst-arm64=${{ needs.sign-desktop-windows-app.outputs.digest_zst_arm64 }}
+            sign-desktop-windows-zip=${{ needs.sign-desktop-windows-app.outputs.digest_zip }}
+            sign-desktop-windows=${{ needs.sign-desktop-windows.outputs.digest }}
+            build-desktop-linux-x64=${{ needs.build-desktop-linux.outputs.digest_x64 }}
+            build-desktop-linux-arm64=${{ needs.build-desktop-linux.outputs.digest_arm64 }}
+            desktop-deltas=${{ needs.desktop-deltas.outputs.digest }}
+          require-digests: "true"
+      - *configure-release-role
+      - *cloudflare-token
+      - name: Publish desktop to R2
+        env:
+          CLOUDFLARE_ACCOUNT_ID: 15d29c8639fd3733b1b5486a2acfd968
+          CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare-token.outputs.token }}
+          OPENCODE_STAGING_PERCENTAGE: ${{ needs.plan.outputs.staging_percentage }}
+          OPENCODE_ALLOW_EMPTY_DESKTOP_FEED: ${{ vars.OPENCODE_ALLOW_EMPTY_DESKTOP_FEED }}
+        run: bash .github/release/publish-desktop.sh --publish "$RUNNER_TEMP/in"
+
+  publish-homebrew:
+    needs: [plan, build-cli, sign-macos, publish-cli]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' && needs.publish-cli.result == 'success' }}
+    runs-on: ubuntu-24.04
+    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+    env: *env
+    steps:
+      - *checkout-release
+      - uses: ./.github/release/download
+        with:
+          pattern: "{build-archives,sign-macos}"
+          digests: >-
+            build-archives=${{ needs.build-cli.outputs.archives_digest }}
+            sign-macos=${{ needs.sign-macos.outputs.digest }}
+          require-digests: "true"
       - *configure-release-role
       - name: Publish
         env: *aws-step
@@ -683,8 +1419,8 @@ jobs:
 
   # The AUR package installs the published npm tarballs, so it follows the npm publish.
   publish-aur:
-    needs: [plan, sign-macos, sign-windows, publish-npm, verify]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' }}
+    needs: [plan, build-cli, publish-cli]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' && needs.publish-cli.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
@@ -693,15 +1429,41 @@ jobs:
     env: *env
     steps:
       - *checkout-release
-      - *download-signed-cli
+      - uses: ./.github/release/download
+        with:
+          pattern: build-npm
+          digests: build-npm=${{ needs.build-cli.outputs.npm_digest }}
+          require-digests: "true"
       - *configure-release-role
       - name: Publish
         env: *aws-step
         run: bash .github/release/with-secrets.sh AUR_KEY=shared/AUR_SSH_KEY -- bash .github/release/publish-aur.sh "$RUNNER_TEMP/in/build-npm"
 
+  publish-winget:
+    needs: [plan, sign-windows, sign-desktop-windows, publish-cli, publish-desktop]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' && needs.publish-cli.result == 'success' && needs.publish-desktop.result == 'success' }}
+    runs-on: ubuntu-24.04
+    env: *env
+    steps:
+      - *checkout-release
+      - uses: ./.github/release/download
+        with:
+          pattern: "{sign-windows,sign-desktop-windows}"
+          digests: >-
+            sign-windows=${{ needs.sign-windows.outputs.digest }}
+            sign-desktop-windows=${{ needs.sign-desktop-windows.outputs.digest }}
+          require-digests: "true"
+      - name: Render WinGet manifests
+        run: bash .github/release/render-winget.sh "$RUNNER_TEMP/in/sign-windows" "$RUNNER_TEMP/in/sign-desktop-windows" "$RUNNER_TEMP/out"
+      - name: Upload WinGet manifests
+        uses: ./.github/release/upload
+        with:
+          name: publish-winget
+          path: ${{ runner.temp }}/out
+
   publish-github-release:
-    needs: [plan, sign-macos, sign-windows, publish-cli, verify]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' }}
+    needs: [plan, build-cli, sign-macos, sign-windows, build-desktop-linux, sign-desktop-macos, sign-desktop-windows, publish-desktop]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' && needs.publish-desktop.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
@@ -709,11 +1471,19 @@ jobs:
     env: *env
     steps:
       - *checkout-release
-      - name: Download
-        uses: ./.github/release/download
+      - uses: ./.github/release/download
         with:
-          pattern: "{build-archives,sign-macos,sign-windows}"
-          digests: sign-macos=${{ needs.sign-macos.outputs.digest }} sign-windows=${{ needs.sign-windows.outputs.digest }}
+          pattern: "{build-archives,sign-macos,sign-windows,sign-desktop-macos-*,sign-desktop-windows,build-desktop-linux-*}"
+          digests: >-
+            build-archives=${{ needs.build-cli.outputs.archives_digest }}
+            sign-macos=${{ needs.sign-macos.outputs.digest }}
+            sign-windows=${{ needs.sign-windows.outputs.digest }}
+            sign-desktop-macos-arm64=${{ needs.sign-desktop-macos.outputs.digest_arm64 }}
+            sign-desktop-macos-x64=${{ needs.sign-desktop-macos.outputs.digest_x64 }}
+            sign-desktop-windows=${{ needs.sign-desktop-windows.outputs.digest }}
+            build-desktop-linux-x64=${{ needs.build-desktop-linux.outputs.digest_x64 }}
+            build-desktop-linux-arm64=${{ needs.build-desktop-linux.outputs.digest_arm64 }}
+          require-digests: "true"
       - name: Publish
         run: bash .github/release/publish-github-release.sh "$RUNNER_TEMP"/in/*
         env:
@@ -722,8 +1492,8 @@ jobs:
           OPENCODE_RELEASE_NOTES: ${{ inputs.release_notes }}
 
   publish-discord:
-    needs: [plan, publish-github-release, verify]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' }}
+    needs: [plan, publish-github-release]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' && needs.publish-github-release.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
@@ -734,17 +1504,17 @@ jobs:
       - *checkout-release
       - *configure-release-role
       - name: Publish
-        run: bash .github/release/with-secrets.sh DISCORD_WEBHOOK=opencode/release/DISCORD_WEBHOOK -- bash .github/release/publish-discord.sh
         env:
           AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
           AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
           AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
           OPENCODE_RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: bash .github/release/with-secrets.sh DISCORD_WEBHOOK=opencode/release/DISCORD_WEBHOOK -- bash .github/release/publish-discord.sh
 
   # Brings the release commit back to dev. Pushing to dev is blocked by rulesets, so it opens a PR.
   publish-version-pr:
-    needs: [plan, tag, publish-npm, publish-cli, publish-github-release, verify]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.channel == 'latest' }}
+    needs: [plan, tag, publish-github-release]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.channel == 'latest' && needs.plan.outputs.set_staging != 'true' && needs.tag.result == 'success' && needs.publish-github-release.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -753,8 +1523,108 @@ jobs:
     steps:
       - *checkout-release
       - name: Publish
-        run: bash .github/release/publish-version-pr.sh "$SHA"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           SHA: ${{ needs.tag.outputs.sha }}
+        run: bash .github/release/publish-version-pr.sh "$SHA"
+
+  # Emergency kill switch: revokes one or more bad sidecar engine versions on dev or latest without running any builds.
+  revoke-engine:
+    if: github.repository == 'anomalyco/opencode' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && inputs.revoke_engine
+    concurrency:
+      group: release-engines-${{ startsWith(inputs.revoke_engine, 'latest:') && 'latest' || 'dev' }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    environment: ${{ !inputs.dry_run && 'release' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - *checkout-release
+      - name: Revoke sidecar engine
+        env:
+          REVOKE_ENGINE: ${{ inputs.revoke_engine }}
+          REVOKE_DESKTOP: ${{ inputs.revoke_desktop }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          INPUT_BUMP: ${{ inputs.bump }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_STAGING_PERCENTAGE: ${{ inputs.staging_percentage }}
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
+          OPENCODE_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ -z "$TRIGGERING_ACTOR" ] || ! (shopt -s nocasematch; [[ "$TRIGGERING_ACTOR" = thdxr || "$TRIGGERING_ACTOR" = Hona || "$TRIGGERING_ACTOR" = rekram1-node ]]); then
+            echo "::error::${TRIGGERING_ACTOR:-unknown} is not allowed to revoke sidecar engines" >&2
+            exit 1
+          fi
+          if { [ -n "$INPUT_BUMP" ] && [ "$INPUT_BUMP" != none ]; } || [ -n "$INPUT_VERSION" ] || [ -n "$INPUT_STAGING_PERCENTAGE" ] || [ -n "$INPUT_RELEASE_NOTES" ] || [ -n "$REVOKE_DESKTOP" ]; then
+            echo "::error::Do not combine revoke_engine with bump, version, staging_percentage, release_notes, or revoke_desktop" >&2
+            exit 1
+          fi
+          if ! [[ "$REVOKE_ENGINE" =~ ^(dev|latest):(browser|office):([0-9]+\.[0-9]+\.[0-9]+-[0-9]+(,[0-9]+\.[0-9]+\.[0-9]+-[0-9]+)*)$ ]]; then
+            echo "::error::Invalid revoke_engine '$REVOKE_ENGINE'; expected <dev|latest>:<browser|office>:<X.Y.Z-R>[,<X.Y.Z-R>...]" >&2
+            exit 1
+          fi
+          channel=${BASH_REMATCH[1]}
+          kind=${BASH_REMATCH[2]}
+          IFS=, read -r -a vers <<< "${BASH_REMATCH[3]}"
+          OPENCODE_CHANNEL="$channel" bash .github/release/engine-feed.sh --revoke "$kind" "${vers[@]}"
+
+  # Emergency kill switch: revokes one or more bad desktop versions on dev or latest without running any builds.
+  revoke-desktop:
+    if: github.repository == 'anomalyco/opencode' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && inputs.revoke_desktop
+    concurrency:
+      group: release-desktop-${{ startsWith(inputs.revoke_desktop, 'latest:') && 'latest' || 'dev' }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    environment: ${{ !inputs.dry_run && 'release' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - *checkout-release
+      - name: Revoke desktop
+        env:
+          REVOKE_DESKTOP: ${{ inputs.revoke_desktop }}
+          REVOKE_ENGINE: ${{ inputs.revoke_engine }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          INPUT_BUMP: ${{ inputs.bump }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_STAGING_PERCENTAGE: ${{ inputs.staging_percentage }}
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
+          OPENCODE_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ -z "$TRIGGERING_ACTOR" ] || ! (shopt -s nocasematch; [[ "$TRIGGERING_ACTOR" = thdxr || "$TRIGGERING_ACTOR" = Hona || "$TRIGGERING_ACTOR" = rekram1-node ]]); then
+            echo "::error::${TRIGGERING_ACTOR:-unknown} is not allowed to revoke desktop releases" >&2
+            exit 1
+          fi
+          if { [ -n "$INPUT_BUMP" ] && [ "$INPUT_BUMP" != none ]; } || [ -n "$INPUT_VERSION" ] || [ -n "$INPUT_STAGING_PERCENTAGE" ] || [ -n "$INPUT_RELEASE_NOTES" ] || [ -n "$REVOKE_ENGINE" ]; then
+            echo "::error::Do not combine revoke_desktop with bump, version, staging_percentage, release_notes, or revoke_engine" >&2
+            exit 1
+          fi
+          if ! [[ "$REVOKE_DESKTOP" =~ ^(dev|latest):([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(,[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)*)$ ]]; then
+            echo "::error::Invalid revoke_desktop '$REVOKE_DESKTOP'; expected <dev|latest>:<ver>[,<ver>...]" >&2
+            exit 1
+          fi
+          channel=${BASH_REMATCH[1]}
+          IFS=, read -r -a vers <<< "${BASH_REMATCH[2]}"
+          OPENCODE_CHANNEL="$channel" OPENCODE_DRY_RUN="$OPENCODE_DRY_RUN" bash .github/release/publish-desktop.sh --revoke "${vers[@]}"
+
+  set-staging:
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.outputs.set_staging == 'true' }}
+    concurrency:
+      group: release-desktop-latest
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env: *env
+    steps:
+      - *checkout-release
+      - name: Update desktop staging percentage
+        env:
+          OPENCODE_STAGING_PERCENTAGE: ${{ needs.plan.outputs.staging_percentage }}
+        run: bash .github/release/publish-desktop.sh --set-staging

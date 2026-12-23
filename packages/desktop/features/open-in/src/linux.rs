@@ -89,7 +89,7 @@ impl Launcher for Linux {
             .collect()
     }
 
-    fn open(&self, path: &str, app: Option<&str>) -> Result<(), String> {
+    fn open(&self, path: &str, root: Option<&str>, app: Option<&str>) -> Result<(), String> {
         let verified = browser_policy::verify_local_path(path).map_err(|e| e.to_string())?;
         let dir = if verified.is_dir {
             PathBuf::from(&verified.path)
@@ -120,7 +120,8 @@ impl Launcher for Linux {
                     return Err("Unknown external application".into());
                 }
                 let exe = resolve(app).ok_or_else(|| format!("{app} isn't installed"))?;
-                if harness_log::record("openIn", &[("path", &verified.path), ("app", app)]) {
+                let root = crate::verified_root(root, &verified.path);
+                if crate::record_open(&verified.path, root.as_deref(), app) {
                     return Ok(());
                 }
                 if rune::is_headless() {
@@ -129,8 +130,8 @@ impl Launcher for Linux {
                 if matches!(app, "terminal" | "ghostty") {
                     return launch_terminal(&exe, &dir);
                 }
-                // `verified.path` is guaranteed canonical absolute (begins with `/`, never `-`).
-                start(Command::new(&exe).arg(&verified.path).current_dir(&dir))
+                // `verified.path` and `root` are canonical absolute (begin with `/`, never `-`).
+                start(Command::new(&exe).args(root.as_deref()).arg(&verified.path).current_dir(&dir))
             }
         }
     }

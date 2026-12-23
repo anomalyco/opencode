@@ -519,7 +519,7 @@ impl Picker {
                 Some(Err(error)) => tui.toasts.error(error),
                 Some(Ok(())) => {}
             }
-            tui.navigate(Route::clone(&tui.route()));
+            tui.remount_route();
             // Read hints from the current registry; the plugin supplies its own rows.
             if let Some(handle) = picker.handle.borrow().clone() {
                 handle.refresh_footer();

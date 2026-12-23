@@ -17,6 +17,8 @@ pub(crate) use builder::{MetaSummaryBuilder, summarize_file_entry};
 /// Fast-path precheck matching `tools::files::Source::contents` (`completePatchContents`):
 /// true only when `p` is a single-hunk full-context patch starting at line 0 or 1.
 pub fn is_chainable_patch(p: &str) -> bool {
+    let clean = super::output_scan::strip_ansi_cow(p);
+    let p: &str = &clean;
     let full = p.starts_with("diff --git ")
         || p.lines().any(|l| l.starts_with("--- ") && l.ends_with('\t'));
     if !full {
@@ -226,15 +228,17 @@ enum MetaDetail {
     Overflow(Box<MetaFields>),
 }
 
-const BIT_FROM_EXECUTE: u8 = 1 << 0;
-const BIT_HAS_RAN: u8 = 1 << 1;
-const BIT_WIRE_RAN: u8 = 1 << 2;
-const BIT_HAS_CLEAN_OUTPUT: u8 = 1 << 3;
-const BIT_OUTPUT_HAS_URLS: u8 = 1 << 4;
-const BIT_BG_PLACEHOLDER: u8 = 1 << 5;
+const BIT_FROM_EXECUTE: u16 = 1 << 0;
+const BIT_HAS_RAN: u16 = 1 << 1;
+const BIT_WIRE_RAN: u16 = 1 << 2;
+const BIT_HAS_CLEAN_OUTPUT: u16 = 1 << 3;
+const BIT_OUTPUT_HAS_URLS: u16 = 1 << 4;
+const BIT_BG_PLACEHOLDER: u16 = 1 << 5;
+const BIT_SCRIPT_ERROR: u16 = 1 << 8;
+const BIT_MCP_APP: u16 = 1 << 9;
 
 #[derive(Clone, Copy, Debug, Default, Eq)]
-struct SummaryBits(u8);
+struct SummaryBits(u16);
 
 impl PartialEq for SummaryBits {
     fn eq(&self, other: &Self) -> bool { (self.0 & !BIT_WIRE_RAN) == (other.0 & !BIT_WIRE_RAN) }
@@ -251,7 +255,6 @@ pub struct ToolSummary {
     pub timeout: bool,
     pub interrupted: bool,
     pub truncated: bool,
-    pub script_error: bool,
     pub meta_error: Option<bool>,
     pub meta_background: Option<bool>,
     bits: SummaryBits,
@@ -311,6 +314,8 @@ impl ToolSummary {
     pub fn output_has_urls(&self) -> bool { self.bits.0 & BIT_OUTPUT_HAS_URLS != 0 }
     /// Whether settled output matches the server's backgrounded `execute` placeholder for `jobID`.
     pub fn is_bg_placeholder(&self) -> bool { self.bits.0 & BIT_BG_PLACEHOLDER != 0 }
+    pub fn script_error(&self) -> bool { self.bits.0 & BIT_SCRIPT_ERROR != 0 }
+    pub fn has_mcp_app(&self) -> bool { self.bits.0 & BIT_MCP_APP != 0 }
     /// Precomputed `\n`-delimited line count of cleaned, trimmed output for collapsed `execute` rows.
     pub fn clean_output_lines(&self) -> Option<usize> {
         let n = match &self.meta {

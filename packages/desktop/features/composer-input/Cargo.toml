@@ -20,8 +20,5 @@ rune-theme-opencode.workspace = true
 serde_json.workspace = true
 session-view = { path = "../../crates/session-view" }
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-image = { version = "0.25", default-features = false, features = ["png"] }
-
 [lints]
 workspace = true

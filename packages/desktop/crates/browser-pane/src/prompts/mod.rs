@@ -9,6 +9,7 @@
 //! settles exactly once.
 
 mod host;
+pub use host::CopiedText;
 mod permission;
 mod store;
 mod tab;

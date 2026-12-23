@@ -2,9 +2,11 @@
 //! the server keeps with each a `mention {start, end, text}` in UTF-16 units, as byte ranges.
 //! Session mentions are `@session:<id>` in the text itself ([`session_tokens`]).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use serde_json::Value;
 
@@ -55,24 +57,33 @@ pub struct UserMention {
     pub kind: MentionKind,
 }
 
-static MENTION_STORE: OnceLock<Mutex<HashMap<String, Arc<[UserMention]>>>> = OnceLock::new();
-static CREATED_STORE: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
-static PATH_STORE: OnceLock<Mutex<HashMap<String, Arc<[PathAttachment]>>>> = OnceLock::new();
+static MENTION_STORE: OnceLock<RwLock<HashMap<String, Arc<[UserMention]>>>> = OnceLock::new();
+static MENTION_COUNT: AtomicUsize = AtomicUsize::new(0);
+static EMPTY_MENTIONS: OnceLock<Arc<[UserMention]>> = OnceLock::new();
+static PATH_STORE: OnceLock<RwLock<HashMap<String, Arc<[PathAttachment]>>>> = OnceLock::new();
+static PATH_COUNT: AtomicUsize = AtomicUsize::new(0);
+static EMPTY_PATHS: OnceLock<Arc<[PathAttachment]>> = OnceLock::new();
 
-fn store() -> &'static Mutex<HashMap<String, Arc<[UserMention]>>> {
+fn store() -> &'static RwLock<HashMap<String, Arc<[UserMention]>>> {
     MENTION_STORE.get_or_init(Default::default)
 }
 
+fn empty_mentions() -> Arc<[UserMention]> {
+    Arc::clone(EMPTY_MENTIONS.get_or_init(|| Arc::from([])))
+}
+
+fn empty_paths() -> Arc<[PathAttachment]> {
+    Arc::clone(EMPTY_PATHS.get_or_init(|| Arc::from([])))
+}
+
 pub(crate) fn has_entries() -> bool {
-    MENTION_STORE.get().is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
-        || CREATED_STORE.get().is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
-        || PATH_STORE.get().is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
+    MENTION_COUNT.load(Ordering::Acquire) > 0 || PATH_COUNT.load(Ordering::Acquire) > 0
 }
 
 pub(crate) fn estimated_bytes() -> usize {
     let mut total = 0usize;
     if let Some(lock) = MENTION_STORE.get() {
-        let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let map = lock.read().unwrap_or_else(PoisonError::into_inner);
         total = total.saturating_add(
             map.capacity()
                 .saturating_mul(size_of::<String>() + size_of::<Arc<[UserMention]>>() + 1),
@@ -83,15 +94,8 @@ pub(crate) fn estimated_bytes() -> usize {
                 .saturating_add(items.len().saturating_mul(size_of::<UserMention>()));
         }
     }
-    if let Some(lock) = CREATED_STORE.get() {
-        let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        total = total.saturating_add(map.capacity().saturating_mul(size_of::<String>() + size_of::<i64>() + 1));
-        for id in map.keys() {
-            total = total.saturating_add(id.capacity());
-        }
-    }
     if let Some(lock) = PATH_STORE.get() {
-        let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let map = lock.read().unwrap_or_else(PoisonError::into_inner);
         total = total.saturating_add(
             map.capacity()
                 .saturating_mul(size_of::<String>() + size_of::<Arc<[PathAttachment]>>() + 1),
@@ -117,18 +121,27 @@ pub(crate) fn estimated_bytes() -> usize {
 
 /// Keeps only the user messages `keep` says are still held (`model::retain_user_messages`).
 pub(crate) fn retain_user_messages(keep: &dyn Fn(&str) -> bool) {
-    store().lock().unwrap_or_else(PoisonError::into_inner).retain(|id, _| keep(id));
-    created_store().lock().unwrap_or_else(PoisonError::into_inner).retain(|id, _| keep(id));
-    path_store().lock().unwrap_or_else(PoisonError::into_inner).retain(|id, _| keep(id));
+    if MENTION_COUNT.load(Ordering::Acquire) > 0 {
+        let mut map = store().write().unwrap_or_else(PoisonError::into_inner);
+        map.retain(|id, _| keep(id));
+        MENTION_COUNT.store(map.len(), Ordering::Release);
+    }
+    if PATH_COUNT.load(Ordering::Acquire) > 0 {
+        let mut map = path_store().write().unwrap_or_else(PoisonError::into_inner);
+        map.retain(|id, _| keep(id));
+        PATH_COUNT.store(map.len(), Ordering::Release);
+    }
 }
 
 /// The mentions on user message `id`, sorted and apart (empty when it has none).
 pub fn user_mentions(id: &str) -> Arc<[UserMention]> {
-    store().lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned().unwrap_or_else(|| Arc::from([]))
+    if MENTION_COUNT.load(Ordering::Acquire) == 0 {
+        return empty_mentions();
+    }
+    store().read().unwrap_or_else(PoisonError::into_inner).get(id).cloned().unwrap_or_else(empty_mentions)
 }
 
-/// Records the mentions on user message `id`, as a local echo of a sent prompt has them.
-pub fn set_user_mentions(id: &str, mut mentions: Vec<UserMention>) {
+fn normalize_user_mentions(mut mentions: Vec<UserMention>) -> Vec<UserMention> {
     if !mentions.is_sorted_by_key(|m| m.range.start) {
         let mut indexed: Vec<(usize, UserMention)> = mentions.into_iter().enumerate().collect();
         indexed.sort_unstable_by_key(|(seq, m)| (m.range.start, *seq));
@@ -142,12 +155,32 @@ pub fn set_user_mentions(id: &str, mut mentions: Vec<UserMention>) {
         }
         keep
     });
-    let mut store = store().lock().unwrap_or_else(PoisonError::into_inner);
+    mentions
+}
+
+/// Records the mentions on user message `id`, as a local echo of a sent prompt has them.
+pub fn set_user_mentions(id: &str, mentions: Vec<UserMention>) {
+    let mentions = normalize_user_mentions(mentions);
+    if mentions.is_empty() && MENTION_COUNT.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let mut store = store().write().unwrap_or_else(PoisonError::into_inner);
     if mentions.is_empty() {
         store.remove(id);
     } else {
         store.insert(id.to_owned(), mentions.into());
     }
+    MENTION_COUNT.store(store.len(), Ordering::Release);
+}
+
+/// Seeds mentions for `id` from a preview without overwriting an existing entry.
+pub(crate) fn restore_user_mentions(id: &str, mentions: Vec<UserMention>) {
+    let mentions = normalize_user_mentions(mentions);
+    if mentions.is_empty() { return; }
+    let mut store = store().write().unwrap_or_else(PoisonError::into_inner);
+    if store.get(id).is_some_and(|old| !old.is_empty()) { return; }
+    store.insert(id.to_owned(), mentions.into());
+    MENTION_COUNT.store(store.len(), Ordering::Release);
 }
 
 /// A UTF-16 offset into `text` as a byte offset, if it falls on a char boundary.
@@ -219,41 +252,54 @@ pub fn parse(text: &str, m: &Value) -> Vec<UserMention> {
     out
 }
 
-fn created_store() -> &'static Mutex<HashMap<String, i64>> {
-    CREATED_STORE.get_or_init(Default::default)
-}
-
 /// When user message `id` was created (`time.created`, in Unix milliseconds), if known.
 pub fn user_created(id: &str) -> Option<i64> {
-    created_store().lock().unwrap_or_else(PoisonError::into_inner).get(id).copied()
+    crate::model::mention_user_created(id)
 }
 
 /// Records when user message `id` was created (`time.created`, in Unix milliseconds).
 pub fn set_user_created(id: &str, created: i64) {
-    if created > 0 {
-        created_store().lock().unwrap_or_else(PoisonError::into_inner).insert(id.to_owned(), created);
-    }
+    crate::model::set_user_created_pair(id, None, Some(created));
 }
 
-fn path_store() -> &'static Mutex<HashMap<String, Arc<[PathAttachment]>>> {
+fn path_store() -> &'static RwLock<HashMap<String, Arc<[PathAttachment]>>> {
     PATH_STORE.get_or_init(Default::default)
 }
 
 /// Path-referenced attachments (`metadata.attachments`) on user message `id`.
 pub fn user_path_attachments(id: &str) -> Arc<[PathAttachment]> {
-    path_store().lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned().unwrap_or_else(|| Arc::from([]))
+    if PATH_COUNT.load(Ordering::Acquire) == 0 {
+        return empty_paths();
+    }
+    path_store().read().unwrap_or_else(PoisonError::into_inner).get(id).cloned().unwrap_or_else(empty_paths)
 }
 
 /// Records path-referenced attachments (`metadata.attachments`) on user message `id`.
 pub fn set_user_path_attachments(id: &str, items: Vec<PathAttachment>) {
-    let mut store = path_store().lock().unwrap_or_else(PoisonError::into_inner);
+    if items.is_empty() && PATH_COUNT.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let mut store = path_store().write().unwrap_or_else(PoisonError::into_inner);
     if store.get(id).map_or(items.is_empty(), |old| old.as_ref() == items.as_slice()) { return; }
-    crate::model::extras_changed();
     if items.is_empty() {
         store.remove(id);
     } else {
         store.insert(id.to_owned(), items.into());
     }
+    PATH_COUNT.store(store.len(), Ordering::Release);
+    drop(store);
+    crate::model::extras_changed();
+}
+
+/// Seeds path-referenced attachments for `id` from a preview without overwriting an existing entry.
+pub(crate) fn restore_user_path_attachments(id: &str, items: Vec<PathAttachment>) {
+    if items.is_empty() { return; }
+    let mut store = path_store().write().unwrap_or_else(PoisonError::into_inner);
+    if store.get(id).is_some_and(|old| !old.is_empty()) { return; }
+    store.insert(id.to_owned(), items.into());
+    PATH_COUNT.store(store.len(), Ordering::Release);
+    drop(store);
+    crate::model::extras_changed();
 }
 
 /// Records `m`'s mentions, creation time and path attachments for message `id` when present; a
@@ -400,27 +446,66 @@ impl SessionRef {
     pub fn label<'a>(&'a self, id: &'a str) -> &'a str {
         if self.title.trim().is_empty() { short_session_id(id) } else { self.title.trim() }
     }
+
+    /// Shortened inline display label capped at [`SESSION_CHIP_MAX_TITLE`] characters.
+    pub fn short_label<'a>(&'a self, id: &'a str) -> Cow<'a, str> {
+        short_session_label(self.label(id))
+    }
+}
+
+/// Maximum Unicode scalar values shown inline for a session mention chip (matching mobile).
+pub const SESSION_CHIP_MAX_TITLE: usize = 40;
+
+/// Shortens a session title for inline chip display, returning a borrowed slice when it already fits.
+pub fn short_session_label(title: &str) -> Cow<'_, str> {
+    let trimmed = title.trim();
+    if trimmed.contains('\n') {
+        let flat: String = trimmed.chars().map(|c| if c == '\n' { ' ' } else { c }).collect();
+        return Cow::Owned(short_session_label(&flat).into_owned());
+    }
+    let mut chars = trimmed.char_indices();
+    let Some((cut, _)) = chars.nth(SESSION_CHIP_MAX_TITLE - 1) else {
+        return Cow::Borrowed(trimmed);
+    };
+    if chars.next().is_none() {
+        return Cow::Borrowed(trimmed);
+    }
+    let prefix = trimmed[..cut].trim_end();
+    let mut out = String::with_capacity(prefix.len() + '…'.len_utf8());
+    out.push_str(prefix);
+    out.push('…');
+    Cow::Owned(out)
 }
 
 /// How many letters follow `ses_` in a full session id: 26 from a server, fewer in fixtures.
 const ID_BODY: std::ops::RangeInclusive<usize> = 20..=32;
+
+/// Prefix of an explicit session mention token (`@session:ses_…`).
+const SESSION_PREFIX: &str = "@session:";
 
 /// Whether `c` may sit right before an id: anything but a word, a path, a URL or a mention.
 fn opens_session_id(c: Option<char>) -> bool {
     c.is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '/' | ':' | '@' | '-' | '.' | '=' | '#' | '\\')))
 }
 
-/// The full session id starting at byte `at` of `s`, when one does and nothing joins it on.
-fn session_id_at(s: &str, at: usize) -> Option<Range<usize>> {
+/// End byte of a full `ses_…` id starting at `at` in `s`, without checking what precedes `at`.
+fn session_id_end(s: &str, at: usize) -> Option<usize> {
     let rest = s.get(at..)?.strip_prefix("ses_")?;
     let body = rest.bytes().take_while(u8::is_ascii_alphanumeric).count();
     let after = rest[body..].chars().next();
-    (ID_BODY.contains(&body) && after.is_none_or(|c| c != '_' && c != '-' && c != '/') && opens_session_id(s[..at].chars().next_back())).then(|| at..at + 4 + body)
+    (ID_BODY.contains(&body) && after.is_none_or(|c| c != '_' && c != '-' && c != '/')).then_some(at + 4 + body)
 }
 
-/// Every session id in Markdown `src` that becomes a chip: `(bytes to replace, id)`. A bare id
-/// replaces itself; an inline code span holding only an id replaces the span, backticks and all.
-/// Ids in fenced code, in a link's words or address, or joined to a path or a word stay.
+/// `(full range, id range)` of a bare `ses_…` or `@session:ses_…` at byte `at` of `s`.
+fn session_mention_at(s: &str, at: usize) -> Option<(Range<usize>, Range<usize>)> {
+    let id_start = if s.get(at..)?.starts_with(SESSION_PREFIX) { at + SESSION_PREFIX.len() } else { at };
+    let end = session_id_end(s, id_start)?;
+    opens_session_id(s[..at].chars().next_back()).then_some((at..end, id_start..end))
+}
+
+/// Every session id in Markdown `src` that becomes a chip: `(bytes to replace, id)`. Bare `ses_…`
+/// and `@session:ses_…` tokens replace themselves; an inline code span holding only one replaces
+/// the span, backticks and all. Ids in fenced code, links, or joined to a path or a word stay.
 pub fn find_session_ids(src: &str) -> Vec<(Range<usize>, &str)> {
     let mut out = Vec::new();
     if !src.contains("ses_") {
@@ -466,9 +551,13 @@ fn inline_session_ids<'a>(src: &'a str, from: usize, to: usize, out: &mut Vec<(R
                 };
                 let inner = &src[i + n..close];
                 let lone = inner.trim();
-                if brackets == 0 && session_id_at(lone, 0).is_some_and(|r| r.end == lone.len()) && opens_session_id(src[..i].chars().next_back()) {
+                if brackets == 0
+                    && let Some((full, id)) = session_mention_at(lone, 0)
+                    && full.end == lone.len()
+                    && opens_session_id(src[..i].chars().next_back())
+                {
                     let lead = i + n + inner.len() - inner.trim_start().len();
-                    out.push((i..close + n, &src[lead..lead + lone.len()]));
+                    out.push((i..close + n, &src[lead + id.start..lead + id.end]));
                 }
                 i = close + n;
             }
@@ -485,10 +574,10 @@ fn inline_session_ids<'a>(src: &'a str, from: usize, to: usize, out: &mut Vec<(R
                 }
             }
             b'<' if src[i..to].starts_with("<http") => i = src[i..to].find('>').map_or(to, |c| i + c + 1),
-            b's' if brackets == 0 => match session_id_at(src, i).filter(|r| r.end <= to) {
-                Some(r) => {
-                    out.push((r.clone(), &src[r.clone()]));
+            b's' | b'@' if brackets == 0 => match session_mention_at(src, i).filter(|(r, _)| r.end <= to) {
+                Some((r, id)) => {
                     i = r.end;
+                    out.push((r, &src[id]));
                 }
                 None => i += 1,
             },
@@ -497,22 +586,31 @@ fn inline_session_ids<'a>(src: &'a str, from: usize, to: usize, out: &mut Vec<(R
     }
 }
 
-/// Every full session id in plain text `src` (a prompt), by [`find_session_ids`]'s rules for a bare id.
-pub fn plain_session_ids(src: &str) -> Vec<(Range<usize>, &str)> {
+fn scan_plain_sessions(src: &str, with_prefix: bool) -> Vec<(Range<usize>, &str)> {
     let mut out = Vec::new();
     let mut from = 0;
     while let Some(i) = src[from..].find("ses_") {
         let at = from + i;
-        match session_id_at(src, at) {
-            Some(r) => {
-                from = r.end;
-                out.push((r.clone(), &src[r]));
+        let start = with_prefix
+            .then(|| at.checked_sub(SESSION_PREFIX.len()).filter(|&s| src.get(s..at) == Some(SESSION_PREFIX)))
+            .flatten()
+            .unwrap_or(at);
+        match session_id_end(src, at).filter(|_| opens_session_id(src[..start].chars().next_back())) {
+            Some(end) => {
+                from = end;
+                out.push((start..end, &src[at..end]));
             }
             None => from = at + 4,
         }
     }
     out
 }
+
+/// Every full session id in plain text `src` (a prompt), by [`find_session_ids`]'s rules for a bare id.
+pub fn plain_session_ids(src: &str) -> Vec<(Range<usize>, &str)> { scan_plain_sessions(src, false) }
+
+/// Every bare `ses_…` or `@session:ses_…` id in plain text `src`, ignoring Markdown fences and spans.
+pub fn plain_session_mentions(src: &str) -> Vec<(Range<usize>, &str)> { scan_plain_sessions(src, true) }
 
 /// The recorded mentions still on an `@` in `body`, minus any over an `@session:` token, and
 /// recorded session mentions once the text has tokens. Those come from a local echo of the
@@ -568,7 +666,10 @@ pub fn bubble_marks(body: &str, mentions: &[UserMention], title: impl Fn(&str) -
         out.push_str(&body[at..r.start]);
         let start = out.len();
         match &session {
-            Some((id, t)) => out.push_str(t.as_deref().unwrap_or_else(|| short_session_id(id))),
+            Some((id, t)) => match t.as_deref() {
+                Some(title) => out.push_str(&short_session_label(title)),
+                None => out.push_str(short_session_id(id)),
+            },
             None => {
                 let raw = &body[r.clone()];
                 out.push_str(raw.strip_prefix('@').filter(|s| !s.is_empty()).unwrap_or(raw));
@@ -588,3 +689,107 @@ pub fn mention_bubble(body: &str, mentions: &[UserMention], title: impl Fn(&str)
     (text, marks.into_iter().map(|m| (m.range, m.kind)).collect())
 }
 
+/// Borrowed UTF-16 mention span used by the zero-DOM wire message decoder.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WireSpanRef<'a> {
+    pub(crate) start: Option<u64>,
+    pub(crate) end: Option<u64>,
+    pub(crate) text: Option<&'a str>,
+}
+
+/// Borrowed `files[]` mention view used by [`parse_from_wire`].
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WireFileMentionRef<'a> {
+    pub(crate) mime: Option<&'a str>,
+    pub(crate) uri: Option<&'a str>,
+    pub(crate) name: Option<&'a str>,
+    pub(crate) span: WireSpanRef<'a>,
+}
+
+/// Borrowed `metadata.attachments[]` view used by [`parse_from_wire`] and
+/// [`path_attachments_from_wire`].
+#[derive(Clone, Copy)]
+pub(crate) struct WireMetaAttachmentRef<'a> {
+    pub(crate) name: Option<&'a str>,
+    pub(crate) mime: Option<&'a str>,
+    pub(crate) path: Option<&'a str>,
+    pub(crate) mentions: &'a [WireSpanRef<'a>],
+}
+
+/// Zero-DOM counterpart to [`path_attachments`] over streamed `metadata.attachments[]` entries.
+pub(crate) fn path_attachments_from_wire(items: &[WireMetaAttachmentRef<'_>]) -> Vec<PathAttachment> {
+    items
+        .iter()
+        .filter_map(|a| {
+            let path = a.path?.to_owned();
+            if path.is_empty() {
+                return None;
+            }
+            let mentions = a
+                .mentions
+                .iter()
+                .filter_map(|m| {
+                    Some(crate::prompt::Mention {
+                        start: m.start? as usize,
+                        end: m.end? as usize,
+                        text: m.text?.to_owned(),
+                    })
+                })
+                .collect();
+            Some(PathAttachment {
+                name: a.name.unwrap_or("").to_owned(),
+                mime: a.mime.unwrap_or("text/plain").to_owned(),
+                path,
+                mentions,
+            })
+        })
+        .collect()
+}
+
+/// Zero-DOM counterpart to [`parse`], resolving UTF-16 mention spans from streamed `agents`,
+/// `skills`, `files`, and `metadata.attachments` in the exact same order.
+pub(crate) fn parse_from_wire<'a>(
+    text: &str,
+    agents: impl IntoIterator<Item = WireSpanRef<'a>>,
+    skills: impl IntoIterator<Item = WireSpanRef<'a>>,
+    files: impl IntoIterator<Item = WireFileMentionRef<'a>>,
+    meta_attachments: &[WireMetaAttachmentRef<'a>],
+) -> Vec<UserMention> {
+    let mut out = Vec::new();
+    let mut push_span = |span: WireSpanRef<'_>, kind: MentionKind| {
+        let (Some(start), Some(end)) = (span.start, span.end) else { return };
+        let (Some(a), Some(b)) = (byte_at(text, start as usize), byte_at(text, end as usize)) else {
+            return;
+        };
+        if a >= b {
+            return;
+        }
+        let Some(slice) = text.get(a..b) else { return };
+        if span.text.is_some_and(|t| t != slice) {
+            return;
+        }
+        let kind = match kind {
+            MentionKind::File if slice.ends_with('/') || slice.ends_with('\\') => MentionKind::Directory,
+            MentionKind::File if has_image_ext(slice) => MentionKind::Image,
+            k => k,
+        };
+        out.push(UserMention { range: a..b, kind });
+    };
+    for at in agents {
+        push_span(at, MentionKind::Agent);
+    }
+    for at in skills {
+        push_span(at, MentionKind::Skill);
+    }
+    for item in files {
+        let kind = file_mention_kind(item.mime, item.uri, &[item.name, item.span.text]);
+        push_span(item.span, kind);
+    }
+    for item in meta_attachments {
+        for &at in item.mentions {
+            let kind = file_mention_kind(item.mime, None, &[item.name, item.path, at.text]);
+            push_span(at, kind);
+        }
+    }
+    out
+}

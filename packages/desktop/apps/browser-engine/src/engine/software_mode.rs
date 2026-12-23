@@ -262,10 +262,26 @@ impl EngineManager {
         {
             let mut failed = false;
             for (&tab_id, t) in &mut self.tabs {
+                let has_layout_rect = {
+                    let v = t.view_state.lock().unwrap();
+                    v.width_pt > 1.0 && v.height_pt > 1.0
+                };
+                let accepted = crate::handlers::seen_macos_tab_accepted_frame(tab_id);
+                let (loading, page_crashed) = {
+                    let s = t.snap.lock().unwrap();
+                    (s.loading, s.load_error.as_deref() == Some("page_crashed"))
+                };
+                let ready_not_crashed = t.context_ready.load(Ordering::Acquire)
+                    && !t.deferred_initial.load(Ordering::Acquire)
+                    && !page_crashed;
+                let attempted = crate::handlers::seen_macos_tab_attempted_accel_frame(tab_id);
                 let visible_accel = !t.is_popup
                     && t.awake.load(Ordering::Acquire)
-                    && t.render_mode == TabRenderMode::Visible;
-                let accepted = crate::handlers::seen_macos_tab_accepted_frame(tab_id);
+                    && t.render_mode == TabRenderMode::Visible
+                    && has_layout_rect
+                    && ready_not_crashed
+                    && (attempted || !loading)
+                    && !accepted;
                 match t.accel_watchdog.poll(now, visible_accel, generation, accepted) {
                     WatchdogEffect::None => {}
                     WatchdogEffect::NudgeInvalidate => {
@@ -334,6 +350,8 @@ impl EngineManager {
             tab.cpu_shm.lock().unwrap().release(&self.out_tx);
             self.release_preview(tab_id, tab.preview.as_ref());
             let was_agent = tab.prompts.agent_driven.load(Ordering::Acquire);
+            let was_cdp_armed = tab.cdp_armed;
+            let was_app_attached = tab.cdp_ledger.lock().unwrap().app_attached;
             self.permissions.on_tab_closed(tab_id);
             tab.menu.cancel_all();
             tab.prompts.dismiss_all();
@@ -384,11 +402,29 @@ impl EngineManager {
                 tab.is_popup,
                 None,
             );
-            if let Some(reopened) = self.tabs.get(&tab_id) {
-                if (prev_zoom - 1.0).abs() > 0.001 {
-                    let level = prev_zoom.max(0.25).ln() / 1.2f64.ln();
-                    reopened.host.set_zoom_level(level);
-                    reopened.snap.lock().unwrap().zoom = prev_zoom;
+            if self.tabs.contains_key(&tab_id) {
+                if was_cdp_armed || was_app_attached {
+                    self.ensure_tab_cdp_armed(tab_id, false);
+                }
+                if let Some(reopened) = self.tabs.get(&tab_id) {
+                    if was_app_attached {
+                        reopened.cdp_ledger.lock().unwrap().app_attached = true;
+                        self.send_internal_cdp(&reopened.host, "Log.enable", serde_json::json!({}));
+                        self.send_internal_cdp(
+                            &reopened.host,
+                            "Network.enable",
+                            serde_json::json!({
+                                "maxTotalBufferSize": 5_242_880,
+                                "maxResourceBufferSize": 1_048_576,
+                                "maxPostDataSize": 20_000,
+                            }),
+                        );
+                    }
+                    if (prev_zoom - 1.0).abs() > 0.001 {
+                        let level = prev_zoom.max(0.25).ln() / 1.2f64.ln();
+                        reopened.host.set_zoom_level(level);
+                        reopened.snap.lock().unwrap().zoom = prev_zoom;
+                    }
                 }
             } else {
                 self.release_tab_context(tab_id);

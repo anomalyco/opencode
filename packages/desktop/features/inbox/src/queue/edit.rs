@@ -10,7 +10,7 @@ use rune::{Key, KeyEvent, Tx};
 
 use super::QueueHost;
 use super::machine::{Effect, Event, Queue, Row};
-use super::view::{row_key_id, row_label};
+use super::view::row_label;
 
 /// What the composer holds, or held before an edit opened (`EditStash`): its words and pills,
 /// caret, files, paths, context, quotes and mode.
@@ -87,7 +87,15 @@ pub fn base_rows(host: &dyn QueueHost, session: &str) -> Vec<Row> {
 
 /// A row's words: the queued prompt goes into the composer (`edit.start`).
 pub fn edit_queued(host: &mut dyn QueueHost, session: &str, id: &str) -> bool {
-    if host.queue_ops().get(session).is_some_and(|q| q.acting(id)) {
+    #[cfg(target_arch = "wasm32")]
+    { super::rewrite_bridge::edit_queued(host, session, id) }
+    #[cfg(not(target_arch = "wasm32"))]
+    { edit_queued_impl(host, session, id) }
+}
+
+#[inline(never)]
+pub(super) fn edit_queued_impl(host: &mut dyn QueueHost, session: &str, id: &str) -> bool {
+    if super::core_ops::is_acting(host, session, id) {
         return false;
     }
     if host.has_pending_draft_blobs(session) {
@@ -157,8 +165,8 @@ pub fn edit_queued(host: &mut dyn QueueHost, session: &str, id: &str) -> bool {
             Draft { caret: item.text.len(), entry: Entry { text: item.text.clone(), pills: Vec::new() }, files, paths, ..Default::default() }
         }
     };
-    let event = Event::EditStart { id: id.to_owned(), reverted: host.has_staged_revert(session), draft: composer_draft(host), loaded };
-    super::step_queue(host, session, event);
+    let event = Event::EditStart { id: id.to_owned(), reverted: host.has_staged_revert(session), draft: super::core_ops::composer_draft(host), loaded };
+    super::core_ops::step_queue(host, session, event);
     host.queue_ops().get(session).and_then(|q| q.editing()) == Some(id)
 }
 
@@ -166,21 +174,32 @@ pub fn edit_queued(host: &mut dyn QueueHost, session: &str, id: &str) -> bool {
 fn edit_first_queued(host: &mut dyn QueueHost) -> bool {
     let Some(id) = host.active_session_id().map(str::to_owned) else { return false };
     let Some(first) = rows(host, &id).into_iter().next() else { return false };
-    edit_queued(host, &id, &first.id)
+    if edit_queued(host, &id, &first.id) { return true; }
+    #[cfg(target_arch = "wasm32")]
+    { super::rewrite_bridge::has_pending_edit(&id, &first.id) }
+    #[cfg(not(target_arch = "wasm32"))]
+    { false }
 }
 
-/// Single destination mounted on Frame 0 when [`confirm_edit`] closes an open queue edit, so the
-/// caller launches one opaque-backed label into the timeline or back into the queue strip.
+/// The projected prompt after a queue edit, including any rewritten id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConfirmedEdit {
     None,
-    Queued { target: String },
+    Queued { id: String },
     Steered { id: String },
 }
 
 /// Return (`queue`) or the other delivery (`steer`) while a queued prompt is open: it goes
 /// back as the composer has it (`edit.confirm`).
 pub fn confirm_edit(host: &mut dyn QueueHost, alternate: bool) -> ConfirmedEdit {
+    #[cfg(target_arch = "wasm32")]
+    { super::rewrite_bridge::confirm_edit(host, alternate) }
+    #[cfg(not(target_arch = "wasm32"))]
+    { confirm_edit_impl(host, alternate) }
+}
+
+#[inline(never)]
+pub(super) fn confirm_edit_impl(host: &mut dyn QueueHost, alternate: bool) -> ConfirmedEdit {
     let Some(session) = host.active_session_id().map(str::to_owned) else {
         return ConfirmedEdit::None;
     };
@@ -215,7 +234,7 @@ pub fn confirm_edit(host: &mut dyn QueueHost, alternate: bool) -> ConfirmedEdit 
         .map(|_| message_id())
         .collect();
     let first_new_id = ids.first().cloned();
-    let draft = composer_draft(host);
+    let draft = super::core_ops::composer_draft(host);
     let was_empty = draft.is_empty();
     let event = Event::EditConfirm {
         delivery: if alternate { Delivery::Steer } else { Delivery::Queue },
@@ -225,7 +244,7 @@ pub fn confirm_edit(host: &mut dyn QueueHost, alternate: bool) -> ConfirmedEdit 
         ids,
         now: host.clock(),
     };
-    super::step_queue(host, &session, event);
+    super::core_ops::step_queue(host, &session, event);
     if was_empty || host.queue_ops().get(&session).and_then(|q| q.editing()).is_some() {
         return ConfirmedEdit::None;
     }
@@ -242,28 +261,14 @@ pub fn confirm_edit(host: &mut dyn QueueHost, alternate: bool) -> ConfirmedEdit 
             return ConfirmedEdit::Steered { id: original };
         }
     }
-    let current = rows(host, &session);
-    let Some((k, r)) = current.iter().enumerate().find(|(_, r)| {
+    let current = super::core_ops::rows(host, &session);
+    let Some(row) = current.iter().find(|r| {
         r.id == original || first_new_id.as_deref().is_some_and(|nid| r.id == nid)
     }) else {
         return ConfirmedEdit::None;
     };
-    let row_id = r.id.clone();
-    let parked = !host.queue_can_wait(&session) && k == 0;
-    let lifted = host.queue_drag().lifted(&session, &row_id);
-    let edit_gen = host
-        .queue_ops_mut()
-        .entry(session.clone())
-        .or_default()
-        .bump_edit_gen(&row_id);
-    let row_key = row_key_id(host.queue_ops().get(&session), &row_id);
-    let use_words = host.queue_reveals().row_shows_words(&session, &row_key, parked, lifted);
-    let target = if use_words {
-        format!("{row_key}/left/words-slot/words-{edit_gen}")
-    } else {
-        format!("{row_key}/full-slot/full-{edit_gen}/full-words-{edit_gen}")
-    };
-    ConfirmedEdit::Queued { target }
+    super::core_ops::bump_edit_gen(host, session, &row.id);
+    ConfirmedEdit::Queued { id: row.id.clone() }
 }
 
 /// Parks an open edit in `session` when its composer swaps out (`show_draft`).
@@ -328,6 +333,19 @@ pub fn key(host: &mut dyn QueueHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let Some(id) = host.active_session_id().map(str::to_owned) else { return false };
         tx.instant();
         super::step_queue(host, &id, Event::EditCancel);
+        return true;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if ev.key == Key::Escape
+        && plain
+        && !ev.mods.cmd
+        && !ev.mods.ctrl
+        && !super::rewrite_bridge::is_ready()
+        && super::rewrite_bridge::has_pending()
+        && let Some(id) = host.active_session_id().map(str::to_owned)
+        && super::rewrite_bridge::cancel_pending_edit(host, &id)
+    {
+        tx.instant();
         return true;
     }
     if ev.key == Key::Up && plain && (ev.mods.cmd || ev.mods.ctrl) {

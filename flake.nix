@@ -26,6 +26,10 @@
             openssl
             git
           ];
+          # The native @parcel/watcher binding needs libstdc++ and libgcc_s.
+          shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+            export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          '';
         };
       });
 
@@ -63,7 +67,8 @@
             inherit opencode rev;
           };
           opencode-desktop = desktop;
-          # Updater derivation with fakeHash - build fails and reveals correct hash
+          # Updater derivation with fakeHash - build fails and reveals correct hash.
+          # Desktop FOD updaters live under desktop.passthru.updaters so packages.<system> stays flat.
           node_modules_updater = node_modules.override {
             hash = pkgs.lib.fakeHash;
           };

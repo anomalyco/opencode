@@ -21,6 +21,9 @@ mod menu;
 pub mod native;
 mod rows;
 mod search;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[doc(hidden)]
+pub mod split;
 mod standard;
 mod state;
 mod submenu;
@@ -30,8 +33,8 @@ mod view;
 pub use keys::key;
 pub use menu::{Indicator, Item, Menu};
 pub use rune::{Align, PopupAnchor, PopupItem, PopupMenu, Side};
-pub use state::{dismiss, open, open_drawn, open_searchable, open_with_field, poll, set_highlight};
-pub use trigger::{MenuButton, menu_button};
+pub use state::{dismiss, dismiss_by_keys, open, open_drawn, open_drawn_live, open_searchable, open_with_field, poll, set_highlight};
+pub use trigger::{MenuButton, dots_menu_button, dots_menu_button_face, menu_button};
 pub use view::{surface, view};
 
 /// Native menus where Kit chose them (macOS).
@@ -194,7 +197,20 @@ pub(super) struct Shown<S> {
     pub(super) search: Option<Search<S>>,
     /// Optional callback run when a root-level item becomes highlighted by pointer or keys.
     pub(super) highlight: Option<Rc<dyn Fn(&mut S, &str)>>,
+    /// Rebuilds the rows and flips a `Item::keep_open` toggle, when opened with [`open_drawn_live`].
+    pub(super) live: Option<Live<S>>,
     pub(super) pick: Pick<S>,
+}
+
+pub(super) struct Live<S> {
+    pub(super) rows: Rc<dyn Fn(&S) -> Menu>,
+    pub(super) toggle: Rc<dyn Fn(&mut S, &str, &mut Tx)>,
+}
+
+impl<S> Clone for Live<S> {
+    fn clone(&self) -> Self {
+        Self { rows: Rc::clone(&self.rows), toggle: Rc::clone(&self.toggle) }
+    }
 }
 
 impl<S> Shown<S> {
@@ -244,6 +260,9 @@ pub struct Popup<S> {
     pub(super) query: TextEdit,
     /// The element focused as a [`Menu::remembers_focus`] menu opened.
     pub(super) remembered: Option<String>,
+    /// Whether keyboard dismissal ([`focus::Reason::Keys`]) returns focus to `remembered`
+    /// instead of the trigger button (set when opened remotely, e.g. via `Alt`/`F10`).
+    pub(super) restore_remembered_on_key_close: bool,
     /// A menu button's mouse press in progress ([`MenuButton`]).
     pub(super) press: trigger::Press,
     /// State of a native AppKit pop-up menu, so a second press on its trigger closes rather than
@@ -276,6 +295,7 @@ impl<S> Popup<S> {
             shown: None,
             query: TextEdit::default(),
             remembered: None,
+            restore_remembered_on_key_close: false,
             press: trigger::Press::Idle,
             native: native::State::Closed,
             rows: RefCell::new(Vec::new()),
@@ -310,8 +330,82 @@ impl<S> Popup<S> {
         self.remembered.as_deref()
     }
 
+    /// Returns focus to [`Self::remembered`] (falling back to the trigger button when nothing was
+    /// recorded) when the open menu closes via the keyboard (`Escape`, `Tab`, or
+    /// [`dismiss_by_keys`]). Cleared on the next open or close.
+    pub fn restore_remembered_on_key_close(&mut self) {
+        self.restore_remembered_on_key_close = self.shown.is_some();
+    }
+
     /// Whether the menu showing now is anchored at element `key`.
     pub fn open_at(&self, key: &str) -> bool {
         self.shown.as_ref().is_some_and(|m| matches!(&m.anchor, PopupAnchor::Key(k) if k == key))
     }
+
+    /// Approximate heap bytes owned by the open menu tree, search input, and retained row/submenu
+    /// layout scratch buffers.
+    pub fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .query
+            .text
+            .capacity()
+            .saturating_add(self.remembered.as_ref().map_or(0, String::capacity));
+        if let Some(shown) = &self.shown {
+            total = total
+                .saturating_add(menu_bytes(&shown.menu))
+                .saturating_add(shown.subs.capacity().saturating_mul(size_of::<SubOpen>()));
+            if let PopupAnchor::Key(k) = &shown.anchor {
+                total = total.saturating_add(k.capacity());
+            }
+        }
+        if let Ok(rows) = self.rows.try_borrow() {
+            total = total.saturating_add(rows.capacity().saturating_mul(size_of::<(String, [f32; 4])>()));
+            for (k, _) in rows.iter() {
+                total = total.saturating_add(k.capacity());
+            }
+        }
+        if let Ok(targets) = self.targets.try_borrow() {
+            total = total.saturating_add(targets.capacity().saturating_mul(size_of::<submenu::Target>()));
+        }
+        total
+    }
+}
+
+fn menu_bytes(menu: &Menu) -> usize {
+    let mut total = menu
+        .label
+        .capacity()
+        .saturating_add(menu.selected.as_ref().map_or(0, String::capacity))
+        .saturating_add(menu.tag.as_ref().map_or(0, String::capacity))
+        .saturating_add(menu.entries.capacity().saturating_mul(size_of::<menu::Entry>()));
+    for entry in &menu.entries {
+        match entry {
+            menu::Entry::Item(it) => {
+                total = total
+                    .saturating_add(it.id.capacity())
+                    .saturating_add(it.title.capacity())
+                    .saturating_add(it.project.as_ref().map_or(0, String::capacity))
+                    .saturating_add(it.shortcut.as_ref().map_or(0, String::capacity))
+                    .saturating_add(it.hint.as_ref().map_or(0, String::capacity))
+                    .saturating_add(it.note.as_ref().map_or(0, String::capacity))
+                    .saturating_add(it.keycaps.capacity().saturating_mul(size_of::<String>()));
+                for k in &it.keycaps {
+                    total = total.saturating_add(k.capacity());
+                }
+            }
+            menu::Entry::Group(g) => {
+                total = total.saturating_add(g.capacity());
+            }
+            menu::Entry::Sub(sub) => {
+                total = total
+                    .saturating_add(size_of::<menu::Sub>())
+                    .saturating_add(sub.id.capacity())
+                    .saturating_add(sub.title.capacity())
+                    .saturating_add(sub.note.as_ref().map_or(0, String::capacity))
+                    .saturating_add(menu_bytes(&sub.menu));
+            }
+            menu::Entry::Separator => {}
+        }
+    }
+    total
 }

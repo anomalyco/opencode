@@ -1,12 +1,13 @@
 //! Settings › Plugins: each plugin with where it runs from, its state, Reload and its switch,
 //! then the settings rows each running plugin registered, under its name.
 
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, Tx, col, row, text};
 
 use crate::App;
 use crate::palette::Pal;
 use crate::plugin_host::icons::intern;
-use crate::plugin_host::{Life, Plugin, Tier, dormant, reload, toggle};
+use crate::plugin_host::{Life, Plugin, Tier, dormant, reload_plugin, toggle};
 use crate::view::UI_MED;
 
 const STABLE: bool = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
@@ -42,7 +43,8 @@ pub(crate) fn settings_surfaces_version(app: &App) -> u64 {
     let page = &pages.page;
     let on_extensions = matches!(page, Page::Extensions);
     let on_servers = matches!(page, Page::Servers);
-    let on_local_server = crate::servers::runtime::is_local_sidecar(&pages.server.key);
+    let on_local_server = pages.server.key.is_sidecar();
+    let on_active_server = crate::servers::runtime::same_peer_key(&pages.server.key, crate::servers::runtime::active(app));
     let dev = show_dev_untracked(app);
     let mut h = std::hash::DefaultHasher::new();
     (
@@ -53,6 +55,7 @@ pub(crate) fn settings_surfaces_version(app: &App) -> u64 {
         crate::plugin_host::server_sources::version(),
         on_extensions.then(crate::plugin_host::console::version),
         on_local_server,
+        on_active_server,
         dev,
     )
         .hash(&mut h);
@@ -104,16 +107,28 @@ pub(crate) fn settings_surfaces_version(app: &App) -> u64 {
 /// `Browser`, `Review`), and raw developer telemetry (`Inspect`, VM KB memory) stays hidden.
 pub fn settings_section(s: &App, p: &Pal) -> Option<El> {
     let server = &s.kernel.slots.get(&crate::settings::SETTINGS_PAGES).server.key;
-    if !crate::servers::runtime::is_local_sidecar(server) {
+    let is_own = server.is_sidecar();
+    let is_active = crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(s));
+    if !is_own && !is_active {
         return None;
     }
-    let plugins = &s.plugins.list;
+    let plugins = &rune::Tracked::untracked(&s.plugins).list;
     if plugins.is_empty() {
         return None;
     }
+    let own_base = crate::servers::runtime::own_server().map(|srv| srv.base.trim_end_matches('/').to_owned());
+    let target = server.as_str().trim_end_matches('/');
+    let belongs = |lp: &Plugin| match lp.tier {
+        Tier::Package => match lp.half.server.as_deref() {
+            None => is_own,
+            Some(srv) if is_own => own_base.as_deref() == Some(srv.trim_end_matches('/')),
+            Some(srv) => srv.trim_end_matches('/') == target,
+        },
+        _ => true,
+    };
     let dev = show_dev(s);
-    let visible: Vec<&Plugin> = plugins.iter().filter(|lp| listed_in_settings(lp, dev)).collect();
-    let own: Vec<El> = (0..plugins.len()).filter_map(|i| plugin_rows(s, p, i)).collect();
+    let visible: Vec<&Plugin> = plugins.iter().filter(|lp| listed_in_settings(lp, dev) && belongs(lp)).collect();
+    let own: Vec<El> = (0..plugins.len()).filter(|&i| belongs(&plugins[i])).filter_map(|i| plugin_rows(s, p, i)).collect();
     if visible.is_empty() && own.is_empty() {
         return None;
     }
@@ -189,8 +204,7 @@ fn controls(p: &Pal, lp: &Plugin, dev: bool) -> El {
     let inspect = dev.then(|| {
         let id = id.clone();
         let label = opencode_i18n::t!("rune.plugins.inspect");
-        row()
-            .key(format!("plugin-inspect-{id}"))
+        with_prefixed_key("plugin-inspect-", &id, |k| row().key(k))
             .role("button")
             .label(label)
             .h(28.0)
@@ -207,8 +221,7 @@ fn controls(p: &Pal, lp: &Plugin, dev: bool) -> El {
     });
     let reload = matches!(lp.life, Life::Running(_) | Life::Errored { .. } | Life::Dormant).then(|| {
         let label = opencode_i18n::t!("rune.plugins.reload");
-        row()
-            .key(format!("plugin-reload-{id}"))
+        with_prefixed_key("plugin-reload-", &id, |k| row().key(k))
             .role("button")
             .label(label)
             .h(28.0)
@@ -228,7 +241,7 @@ fn controls(p: &Pal, lp: &Plugin, dev: bool) -> El {
                     return;
                 }
                 if let Some(i) = app.plugins.find(&id) {
-                    reload(app, i, None);
+                    reload_plugin(app, i);
                 }
             })
             .child(text(label).font(UI_MED).color(p.text))
@@ -238,7 +251,7 @@ fn controls(p: &Pal, lp: &Plugin, dev: bool) -> El {
 
 /// The settings rows plugin `i` registered, under its name.
 fn plugin_rows(s: &App, p: &Pal, i: usize) -> Option<El> {
-    let lp = &s.plugins.list[i];
+    let lp = &rune::Tracked::untracked(&s.plugins).list[i];
     if !lp.running() {
         if !lp.half.contribs.borrow().settings.is_empty() {
             dormant::want_now(s, &lp.manifest.id);

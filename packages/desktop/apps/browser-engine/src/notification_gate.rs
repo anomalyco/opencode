@@ -24,6 +24,7 @@ use crate::output::Output;
 use crate::wire::EngineMsg;
 
 const MAX_TRACKED: usize = 64;
+const MAX_SANDBOXED_FRAMES: usize = 32;
 pub(crate) const MAX_TITLE: usize = 256;
 pub(crate) const MAX_BODY: usize = 1024;
 
@@ -125,6 +126,7 @@ struct State {
     active_request_id: Option<u64>,
     pending: Option<PendingResponse>,
     committed: Option<CommittedDoc>,
+    sandboxed_frames: Vec<String>,
 }
 
 pub struct TabNotificationGate {
@@ -216,6 +218,20 @@ impl TabNotificationGate {
         let pending = Self::take_pending(&mut state, frame_id, key);
         state.active_request_id = None;
         state.nav_gen = state.nav_gen.wrapping_add(1);
+        if !frame_id.is_empty() {
+            match pending {
+                Some(false) => {
+                    if !state.sandboxed_frames.iter().any(|id| id == frame_id) {
+                        if state.sandboxed_frames.len() >= MAX_SANDBOXED_FRAMES {
+                            state.sandboxed_frames.remove(0);
+                        }
+                        state.sandboxed_frames.push(frame_id.to_owned());
+                    }
+                }
+                Some(true) => state.sandboxed_frames.retain(|id| id != frame_id),
+                None => {}
+            }
+        }
         state.committed = match (origin, pending) {
             (Some(origin), Some(unsandboxed)) if !frame_id.is_empty() => Some(CommittedDoc {
                 frame_id: frame_id.to_owned(),
@@ -307,9 +323,25 @@ impl TabNotificationGate {
         })
     }
 
+    /// Returns `true` when `frame_id` is known to have committed a main-frame response carrying
+    /// a `Content-Security-Policy: sandbox` directive without `allow-same-origin` (preserved
+    /// across BFCache restores until the frame is destroyed).
+    pub fn is_known_sandboxed(&self, frame_id: &str) -> bool {
+        if frame_id.is_empty() {
+            return false;
+        }
+        let state = self.state.lock().unwrap();
+        state.sandboxed_frames.iter().any(|id| id == frame_id)
+            || state
+                .committed
+                .as_ref()
+                .is_some_and(|doc| doc.frame_id == frame_id && !doc.unsandboxed)
+    }
+
     pub fn on_frame_destroyed(&self, frame_id: &str) {
         let mut state = self.state.lock().unwrap();
         state.shown.retain(|(_, k)| k.frame_id != frame_id);
+        state.sandboxed_frames.retain(|id| id != frame_id);
         if state.pending.as_ref().is_some_and(|p| p.frame_id == frame_id) {
             state.pending = None;
         }

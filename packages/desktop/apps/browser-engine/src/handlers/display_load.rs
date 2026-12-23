@@ -139,13 +139,21 @@ wrap_display_handler! {
         ) {
             let (Some(browser), Some(list)) = (browser, icon_urls) else { return };
             let candidates = crate::menu::read_cef_string_list(list);
+            let expected_gen = self.favicon.generation();
             let favicon = Arc::clone(&self.favicon);
             let browser = browser.clone();
             let preview = self.preview.clone();
             let snap = self.snap.clone();
             let out_tx = self.out_tx.clone();
             let _ = crate::cef_runtime::post_ui_task(move || {
-                favicon.fetch_candidates(&browser, candidates, preview.as_ref(), snap, out_tx);
+                favicon.fetch_candidates(
+                    &browser,
+                    candidates,
+                    expected_gen,
+                    preview.as_ref(),
+                    snap,
+                    out_tx,
+                );
             });
         }
 
@@ -274,6 +282,7 @@ wrap_load_handler! {
                 let mut s = self.snap.lock().unwrap();
                 s.document += 1;
                 s.audible = false;
+                s.playback = crate::wire::Playback::Idle;
                 let _ = self.out_tx.send(EngineMsg::TabUpdate { tab: s.clone() });
                 if was_playback {
                     emit_tab_meta(&self.events, self.tab_id, None, None, None, Some(false));

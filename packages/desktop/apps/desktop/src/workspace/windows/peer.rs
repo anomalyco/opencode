@@ -15,25 +15,28 @@
 //! or opens mid-stream loses nothing: the events wait in the peer, not in a window. A window
 //! that changes the copy from what only it heard (its own reads' replies, a press of Stop)
 //! marks it ([`touch`]), and the others draw it when its turn ends. The app's server runtime
-//! (`servers::runtime`) holds each listed server's peer, so it lives as long as the server is
-//! listed, with or without windows; a window works against one server at a time, and its halves
-//! of the others keep what they read before joining (`stash`, `unstash`).
+//! (`servers::runtime`) shares each listed server's peer while at least one window remains a
+//! member and drops it when the last window leaves; a window works against one server at a time,
+//! and its halves of the others keep what they read before joining (`stash`, `unstash`).
 
 #![forbid(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
 
 use opencode_kit::client::{EventHub, EventReceiver, Incoming};
 use opencode_kit::model::{Inbox, Pending, Project, SessionInfo, Transcript};
 use rune::Tracked;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod filter;
 mod heard;
 mod vault;
+mod wake;
 
-pub use heard::{StreamPendingStats, discard_member_backlog, discard_server_backlog, heard, pending_stream_stats, take_resync_owed};
+pub use heard::{discard_member_backlog, discard_server_backlog, heard, stream_gap_stats, take_resync_owed};
+pub(crate) use wake::{set_obstruction, set_sleeping};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use vault::browser_rpc_ver;
@@ -56,14 +59,12 @@ struct Member {
     wake: Option<rune::Waker>,
     /// Stream events applied to the copy that it hasn't reacted to yet, in order.
     heard: VecDeque<Rc<Heard>>,
+    /// Sibling fan-out batches accumulated in `heard` since this member last drained empty.
+    unpolled_batches: u64,
     view: View,
     resync_owed: bool,
-    /// Whether this window's plugins (or fixture recorder) currently listen for
-    /// `session.tool.progress` metadata; updated on `join`, `leave`, and `heard`.
-    wants_tool_progress_meta: bool,
-    /// Whether this window's plugins (or fixture recorder) currently listen for lossless
-    /// `session.tool.{called,success,failed}` wire payloads; updated on `join`, `leave`, and `heard`.
-    wants_tool_event_data: bool,
+    #[cfg(not(target_arch = "wasm32"))] filter: filter::MemberFilter,
+    #[cfg(not(target_arch = "wasm32"))] wake_state: wake::MemberWake,
 }
 
 /// The server's event stream, while windows hold it (`ServerPeer`'s lifecycle: it opens with
@@ -73,6 +74,9 @@ struct Stream {
     events: EventReceiver,
     /// Events drained and coalesced from `events` awaiting `apply_shared` within frame budgets.
     pending: RefCell<VecDeque<Incoming>>,
+    /// Unpolled delivery batches transferred from `events` into `pending` that have not yet
+    /// finished applying (`0` once `pending` drains empty or is discarded).
+    pending_unpolled: Cell<u64>,
 }
 
 /// One server's shared data and stream, held by its windows.
@@ -80,10 +84,11 @@ pub struct ServerPeer {
     vault: RefCell<Vault>,
     stream: Stream,
     members: RefCell<Vec<Member>>,
-    /// The members' wakers, for the stream's thread to wake them all.
-    wakers: Arc<Mutex<Vec<(u64, rune::Waker)>>>,
+    /// The members' wakers, masked by window obstruction/sleep state on native targets.
+    wakers: wake::WakeSet,
     /// Monotonic stamp while `vault.at == At::Home` (`0` while checked out).
     #[cfg(not(target_arch = "wasm32"))] browser_rpc_ver: Cell<u64>,
+    #[cfg(not(target_arch = "wasm32"))] filter_state: RefCell<filter::PeerFilterState>,
 }
 
 impl ServerPeer {
@@ -126,8 +131,9 @@ impl ServerPeer {
     /// Approximate heap bytes retained by queued SSE events (`stream.events`, `stream.pending`)
     /// and member `heard` queues on this peer, deduplicating shared `Rc<Heard>` / `Arc<str>`
     /// pointers against `seen`.
-    pub(crate) fn stream_backlog_bytes(&self, seen: &mut HashSet<usize>) -> usize {
+    #[cfg(feature = "perf-monitor")] pub(crate) fn stream_backlog_bytes(&self, seen: &mut HashSet<usize>) -> usize {
         let mut total = self.stream.events.estimated_bytes_dedup(seen);
+        #[cfg(not(target_arch = "wasm32"))] { total = total.saturating_add(filter::estimated_bytes(self)); }
         if let Ok(pending) = self.stream.pending.try_borrow() {
             total = total
                 .saturating_add(pending.capacity().saturating_mul(std::mem::size_of::<Incoming>()))
@@ -229,16 +235,15 @@ impl Link {
     }
 
     /// Reads this parked server's `sessions` and `running` without swapping or subscribing.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn with_server_data<R>(&self, f: impl FnOnce(&[SessionInfo], &HashSet<String>) -> R) -> Option<R> {
         self.with_vault_data(|d| f(Tracked::untracked(&d.sessions), Tracked::untracked(&d.running)))
     }
 
     /// Shared [`ServerPeer`] pointer identity for deduplicating memory accounting across servers.
-    pub(crate) fn peer_id(&self) -> Option<usize> { self.peer.as_ref().map(|p| Rc::as_ptr(p) as usize) }
+    #[cfg(feature = "perf-monitor")] pub(crate) fn peer_id(&self) -> Option<usize> { self.peer.as_ref().map(|p| Rc::as_ptr(p) as usize) }
 
     /// Approximate heap bytes retained by this link's shared peer stream queues (`0` before join).
-    pub(crate) fn stream_backlog_bytes(&self, seen: &mut HashSet<usize>) -> usize {
+    #[cfg(feature = "perf-monitor")] pub(crate) fn stream_backlog_bytes(&self, seen: &mut HashSet<usize>) -> usize {
         self.peer.as_ref().map_or(0, |p| p.stream_backlog_bytes(seen))
     }
 
@@ -312,6 +317,16 @@ impl Link {
         }
     }
 
+    /// Reads parked `ServerData` auxiliary stores without swapping or subscribing.
+    #[cfg(feature = "perf-monitor")]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn with_breakdown_extra<R>(
+        &self,
+        f: impl FnOnce(&crate::recent_page::Page, &crate::events::TranscriptEdits, &HashSet<String>, &crate::stop::Stops, &HashSet<(String, String)>, (&[Pending], usize), &crate::send_failed::Log) -> R,
+    ) -> Option<R> {
+        self.with_vault_data(|d| { let p = Tracked::untracked(&d.pending); f(Tracked::untracked(&d.recent_page), &d.transcript_edits, Tracked::untracked(&d.running), Tracked::untracked(&d.stops), Tracked::untracked(&d.requests), (p.as_slice(), p.capacity()), Tracked::untracked(&d.unsent)) })
+    }
+
     /// Reads this parked server's navigation session-list cells without swapping or subscribing
     /// when its vault is at home (or local before joining a peer).
     #[allow(clippy::type_complexity)]
@@ -348,7 +363,6 @@ impl Link {
 
     /// Reads parked browser-RPC activity cells (`synced`, `running`, `inboxes`, `pending`,
     /// `requests`) without swapping or subscribing. Returns `None` when checked out.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn with_browser_rpc_data<R>(
         &self,
         f: impl FnOnce(bool, &HashSet<String>, &HashMap<String, Inbox>, &[Pending], &HashSet<(String, String)>) -> R,
@@ -416,40 +430,28 @@ fn next_token() -> u64 {
 }
 
 #[inline]
-fn sync_rpc_home(vault: &mut Vault, peer: &ServerPeer) {
+fn sync_rpc_home(vault: &mut Vault, peer: &ServerPeer) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
-    { let v = vault.sync_browser_rpc(); peer.browser_rpc_ver.set(v); }
+    { let prev = vault.rpc_ver; let v = vault.sync_browser_rpc(); peer.browser_rpc_ver.set(v); v != prev }
     #[cfg(target_arch = "wasm32")]
-    let _ = (vault, peer);
+    { let _ = (vault, peer); true }
 }
 
-fn push_member(
-    peer: &ServerPeer,
-    token: u64,
-    wake: Option<rune::Waker>,
-    wants_tool_progress_meta: bool,
-    wants_tool_event_data: bool,
-) {
-    if let Some(w) = &wake { peer.wakers.lock().unwrap_or_else(|e| e.into_inner()).push((token, w.clone())); }
+fn push_member(peer: &ServerPeer, token: u64, wake: Option<rune::Waker>, app: Option<&App>) {
+    #[cfg(not(target_arch = "wasm32"))] let wake_state = wake::push_member_entry(peer, token, wake.as_ref(), app);
+    #[cfg(target_arch = "wasm32")] wake::push_member_entry(peer, token, wake.as_ref(), app);
     peer.members.borrow_mut().push(Member {
-        token,
-        wake,
-        heard: VecDeque::new(),
-        view: View::Current,
-        resync_owed: false,
-        wants_tool_progress_meta,
-        wants_tool_event_data,
+        token, wake, heard: VecDeque::new(), unpolled_batches: 0, view: View::Current, resync_owed: false,
+        #[cfg(not(target_arch = "wasm32"))] filter: filter::MemberFilter::new(),
+        #[cfg(not(target_arch = "wasm32"))] wake_state,
     });
+    #[cfg(not(target_arch = "wasm32"))] filter::on_member_added(peer);
 }
 
-fn make_wake_all(wakers: Arc<Mutex<Vec<(u64, rune::Waker)>>>) -> rune::Waker {
-    Arc::new(move || wakers.lock().unwrap_or_else(|e| e.into_inner()).iter().for_each(|(_, w)| w()))
-}
-
-fn finish_dirty(s: &mut App, peer: &ServerPeer, token: u64) {
+fn finish_dirty(s: &mut App, peer: &ServerPeer, token: u64, wake_obstructed: bool) {
     if Tracked::untracked(&s.store).edit == Edit::Dirty {
         s.store.edit = Edit::Clean;
-        stale_others(peer, token);
+        wake::stale_others(peer, token, wake_obstructed);
     }
 }
 
@@ -479,7 +481,7 @@ pub fn unstash(s: &mut App) { swap_local(s); }
 /// its from the start (a torn-out tab's window, a server the window gets a half of).
 pub fn member(peer: Rc<ServerPeer>, wake: Option<rune::Waker>) -> Link {
     let token = next_token();
-    push_member(&peer, token, wake, true, true);
+    push_member(&peer, token, wake, None);
     Link { peer: Some(peer), token, edit: Edit::Clean, ..Default::default() }
 }
 
@@ -503,36 +505,26 @@ pub fn enter(s: &mut App) {
 /// `App::turn_scope`: the turn ends; the copy goes back, and if the turn changed it from what
 /// only it heard, the server's other windows draw it.
 pub fn leave(s: &mut App) {
-    let (peer, token) = {
-        let link = Tracked::untracked(&s.store);
-        let Some(peer) = link.peer.clone() else { return };
-        (peer, link.token)
+    let entry = { let link = Tracked::untracked(&s.store); link.peer.clone().map(|p| (p, link.token)) };
+    let Some((peer, token)) = entry else {
+        #[cfg(not(target_arch = "wasm32"))] if !std::thread::panicking() { filter::sync_parked_wants(s); wake::sync_parked(s); }
+        return;
     };
-    let (wants_meta, wants_tool_data) = s.tool_wants_cached();
-    if let Some(m) = peer.members.borrow_mut().iter_mut().find(|m| m.token == token) {
-        m.wants_tool_progress_meta = wants_meta;
-        m.wants_tool_event_data = wants_tool_data;
-    }
+    #[cfg(not(target_arch = "wasm32"))] let is_out = !std::thread::panicking() && peer.vault.borrow().at == (At::Out { token });
+    #[cfg(not(target_arch = "wasm32"))] if is_out { filter::sync_checked_out(s, &peer, token); wake::sync_checked_out(s, &peer, token); }
     let mut vault = peer.vault.borrow_mut();
+    let mut rpc_changed = false;
     match vault.at {
         At::Out { token: t } if t == token => {
             vault.data.swap(s);
             vault.at = At::Home;
-            sync_rpc_home(&mut vault, &peer);
+            rpc_changed = sync_rpc_home(&mut vault, &peer);
         }
         At::Home => {}
         At::Out { token: other } => panic!("window {token}'s turn ended with the server data in window {other}'s"),
     }
     drop(vault);
-    finish_dirty(s, &peer, token);
-}
-
-fn stale_others(peer: &ServerPeer, token: u64) {
-    let wake: Vec<_> = peer.members.borrow_mut().iter_mut().filter(|m| m.token != token).filter_map(|m| {
-        m.view = View::Stale;
-        m.wake.clone()
-    }).collect();
-    wake.iter().for_each(|w| w());
+    finish_dirty(s, &peer, token, rpc_changed);
 }
 
 /// The window changed the copy from what only it heard (a reply, a press): the others draw it.
@@ -571,9 +563,9 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
             peer
         }
         None => {
-            let wakers: Arc<Mutex<Vec<(u64, rune::Waker)>>> = Arc::default();
+            let wakers = wake::WakeSet::default();
             let hub = EventHub::start(server.clone(), crate::reconnect::STREAM_IDLE);
-            let events = hub.subscribe(make_wake_all(wakers.clone()));
+            let events = hub.subscribe(wake::make_waker(wakers.clone(), wake::WakePolicy::VisibleOrLeader));
             let vault = Vault {
                 data: ServerData::default(), at: At::Out { token },
                 #[cfg(not(target_arch = "wasm32"))] rpc_tuple: Default::default(),
@@ -581,19 +573,21 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
             };
             let peer = Rc::new(ServerPeer {
                 vault: RefCell::new(vault),
-                stream: Stream { hub, events, pending: RefCell::default() },
+                stream: Stream { hub, events, pending: RefCell::default(), pending_unpolled: Cell::new(0) },
                 members: RefCell::default(),
                 wakers,
                 #[cfg(not(target_arch = "wasm32"))] browser_rpc_ver: Cell::new(0),
+                #[cfg(not(target_arch = "wasm32"))] filter_state: RefCell::default(),
             });
-            // The runtime holds it while the server is listed, whatever windows come and go.
+            // The runtime shares it across windows while at least one window remains a member.
             crate::servers::runtime::keep_peer(&key, &peer);
             peer
         }
     };
-    let (wants_meta, wants_tool_data) = s.tool_wants_cached();
-    push_member(&peer, token, wake, wants_meta, wants_tool_data);
+    push_member(&peer, token, wake, Some(s));
+    #[cfg(not(target_arch = "wasm32"))] let sync_peer = peer.clone();
     **s.store = Link { peer: Some(peer), token, edit: Edit::Dirty, ..Default::default() };
+    #[cfg(not(target_arch = "wasm32"))] { filter::sync_checked_out(s, &sync_peer, token); wake::sync_checked_out(s, &sync_peer, token); }
 }
 
 /// What a window has read of its server and can show without it: its projects, sessions,
@@ -695,9 +689,25 @@ fn leave_server_inner(s: &mut App, touch: bool) {
             Tracked::untracked(&s.store).touch_server_data();
         }
         let _ = s.store.peer.take();
-        peer.members.borrow_mut().retain(|m| m.token != token);
-        peer.wakers.lock().unwrap_or_else(|e| e.into_inner()).retain(|(t, _)| *t != token);
-        finish_dirty(s, &peer, token);
+        let empty = {
+            let mut members = peer.members.borrow_mut();
+            members.retain(|m| m.token != token);
+            members.is_empty()
+        };
+        let handoff = wake::remove_member(&peer, token);
+        finish_dirty(s, &peer, token, true);
+        handoff.wake_all();
+        if empty {
+            {
+                let mut pending = peer.stream.pending.borrow_mut();
+                pending.clear();
+                pending.shrink_to_fit();
+            }
+            peer.stream.pending_unpolled.set(0);
+            crate::servers::runtime::drop_peer(&peer);
+        } else {
+            #[cfg(not(target_arch = "wasm32"))] filter::sync_on_member_leave(&peer);
+        }
     } else {
         s.clear_inbox_list_reads();
         Tracked::untracked(&s.store).local.borrow_mut().clear_list_reads();
@@ -721,23 +731,26 @@ pub fn leave_and_touch_server(s: &mut App) { leave_server_inner(s, true); }
 /// `setup`, for an adopted window: the stream wakes it from now on.
 pub fn set_waker(s: &App, wake: rune::Waker) {
     let Some(peer) = &s.store.peer else { return };
-    let token = s.store.token;
-    if let Some(m) = peer.members.borrow_mut().iter_mut().find(|m| m.token == token) { m.wake = Some(wake.clone()); }
-    let mut wakers = peer.wakers.lock().unwrap_or_else(|e| e.into_inner());
-    wakers.retain(|(t, _)| *t != token);
-    wakers.push((token, wake));
+    wake::set_waker(peer, s.store.token, wake, s);
 }
 
-/// A waker for work done for the copy (the shared session index): it wakes every window of the
-/// server, so whichever has the next turn lands it. The window's own outside a peer.
+/// A waker for work done for the copy (the shared session index): wakes visible windows of the
+/// server, deferring obstructed or sleeping windows until resume. The window's own outside a peer.
 pub fn waker(s: &App) -> Option<rune::Waker> {
     let Some(peer) = &s.store.peer else { return (*s.waker).clone() };
-    Some(make_wake_all(peer.wakers.clone()))
+    Some(wake::make_waker(peer.wakers.clone(), wake::WakePolicy::VisibleOnly))
 }
 
 /// This window among its server's windows (0 before it joins one): whose writer a prompt went
 /// out through (`send_failed::Phase::Sending`).
 pub fn token(s: &App) -> u64 { s.store.token }
+
+/// Immediately marks `sid` watched on the checked-out server's native SSE filter (no-op on `wasm32`).
+#[inline]
+pub(crate) fn watch_session(s: &App, sid: &str) {
+    #[cfg(not(target_arch = "wasm32"))] filter::watch_session(s, sid);
+    #[cfg(target_arch = "wasm32")] let _ = (s, sid);
+}
 
 /// True before this server half has joined a shared [`ServerPeer`].
 #[inline]

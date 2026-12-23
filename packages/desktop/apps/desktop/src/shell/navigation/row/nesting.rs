@@ -1,9 +1,11 @@
 //! How a session row nests under its parent: the indent step, where a row's content starts, and the
 //! guide lines that join a parent to its subagents.
 
-use opencode_feature_settings::row_layout::{FormItem, ItemForm, RowItem, RowLayout};
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_u64_key;
 use rune::{El, el};
+
+use super::design::Design;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Nesting {
@@ -12,26 +14,14 @@ pub(super) enum Nesting {
     Named,
 }
 
-/// The line whose first item is the project's avatar, counting only lines the layout fills
-/// (`avatarLine`, `row.tsx`, `opencode#69404`).
-fn avatar_line(layout: &RowLayout) -> Option<usize> {
-    if layout.form(FormItem::ProjectName) == ItemForm::Text {
-        return None;
-    }
-    layout.visible_lines().into_iter().position(|line| line.first() == Some(&RowItem::ProjectName))
-}
-
-pub(super) fn nesting_of(layout: Option<&RowLayout>, under_project: bool) -> Nesting {
-    match layout {
-        Some(l) => {
-            if !under_project && avatar_line(l).is_some() {
-                Nesting::Named
-            } else {
-                Nesting::Iconless
-            }
-        }
-        None if under_project => Nesting::Iconless,
-        None => Nesting::Compact,
+/// Rows that lead with the project's tile nest under it; the project's tile below the title
+/// (`Design::Project`) starts its own rail, and rows without a tile nest by a shorter step.
+pub(super) fn nesting_of(design: Design, under_project: bool) -> Nesting {
+    match design {
+        _ if under_project => Nesting::Iconless,
+        d if d.tile() => Nesting::Compact,
+        Design::Project => Nesting::Named,
+        _ => Nesting::Iconless,
     }
 }
 
@@ -62,14 +52,23 @@ pub(super) fn row_start(nesting: Nesting, depth: usize) -> f32 {
     indent_at(nesting, depth) + if nesting == Nesting::Compact { 32.0 } else { 8.0 }
 }
 
-pub(super) fn guide_for(nesting: Nesting, depth: usize) -> f32 {
-    let base = match nesting {
-        Nesting::Iconless => 8.0,
-        Nesting::Compact | Nesting::Named => 15.5,
-    };
-    (depth.saturating_sub(1)) as f32 * indent_step(nesting) + base
+/// A rail is centered under its parent's 16 pt avatar or status slot.
+fn rail(p: &Pal, nesting: Nesting, parent_depth: usize, top: f32, bottom: f32) -> El {
+    let x = row_start(nesting, parent_depth) + 7.5;
+    el().pin(Some(x), Some(top), None, Some(bottom)).w(1.0).fill(p.q.border_strong)
 }
 
-pub(super) fn guide_line(p: &Pal, key: &'static str, x: f32, top: f32, bottom: f32) -> El {
-    el().key(key).pin(Some(x), Some(top), None, Some(bottom)).w(1.0).fill(p.q.border_strong)
+pub(super) fn stem(p: &Pal, nesting: Nesting, depth: usize, top: f32) -> El {
+    rail(p, nesting, depth, top, 0.0).key("stem")
+}
+
+/// Virtual rows paint their own segment, including the gap above them. Carry outer
+/// rails through deeper branches and stop each one at its last descendant.
+pub(super) fn guides(p: &Pal, nesting: Nesting, depth: usize, next_depth: usize, trim: f32) -> impl Iterator<Item = El> + '_ {
+    (0..depth).map(move |parent| {
+        let bottom = if parent < next_depth { 0.0 } else { trim };
+        with_u64_key("guide-", parent as u64, |k| {
+            rail(p, nesting, parent, -super::ROW_GAP, bottom).key(k)
+        })
+    })
 }

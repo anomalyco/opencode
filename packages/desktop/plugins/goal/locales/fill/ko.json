@@ -4,13 +4,11 @@
   "clearCommand": "목표 지우기",
   "clearDescription": "현재 세션의 목표를 닫거나 지웁니다",
   "dismiss": "닫기",
-  "met": "목표 달성",
   "pause": "일시 중지",
   "paused": "목표 일시 중지됨",
   "reached": "목표 달성",
   "resume": "재개",
   "statusActive": "진행 중",
   "statusFinished": "완료됨",
-  "statusPaused": "일시 중지됨",
-  "title": "목표"
+  "statusPaused": "일시 중지됨"
 }

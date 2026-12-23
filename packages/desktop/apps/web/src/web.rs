@@ -121,11 +121,10 @@ pub fn playground_mode() -> bool {
 }
 
 /// The page calls this once the module is in, with the resolved page server base URL (same-origin
-/// mount base or explicit `?server=`) and optional token/password. A JSPI export, so background
-/// work runs on fibers without holding the page (`rune::task`).
-#[wasm_bindgen(jspi)]
+/// mount base or explicit `?server=`) and optional token/password. Background work runs as browser
+/// microtask futures via `opencode_kit::async_task` without blocking the page.
+#[wasm_bindgen]
 pub fn start(server: Option<String>, password: Option<String>) {
-    rune::task::start_runners();
     let pointer = initial_pointer();
     opencode_ui::style::set_pointer(pointer & 1 != 0, pointer & 2 != 0);
     let cpu_only = initial_cpu_canvas_only();
@@ -134,6 +133,7 @@ pub fn start(server: Option<String>, password: Option<String>) {
     rune::spell::set_web_dictionaries(&["en-US"]);
     CACHED_DPR.set(device_scale());
     // The page's arguments first: the storage and the app's spec read them.
+    #[cfg_attr(feature = "playground", allow(unused_mut))]
     let (mut args, open_settings) = page_args();
     #[cfg(not(feature = "playground"))]
     let resolved_server = server.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);

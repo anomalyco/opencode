@@ -59,7 +59,7 @@ export const State = Schema.Struct({
 })
 export type State = typeof State.Type
 
-export type Ensured =
+type Ensured =
   | { readonly status: "newer" }
   | { readonly status: "unsupported"; readonly reason: string }
   | { readonly status: "ready"; readonly state: State }
@@ -517,7 +517,7 @@ const readState = (db: DatabaseService) =>
     )
 
 /** A state this version wrote and can read. */
-export const current = (state: { readonly version: number } | undefined): state is State =>
+const current = (state: { readonly version: number } | undefined): state is State =>
   state?.version === Version && "status" in state
 
 const writeState = (db: DatabaseService, state: State) => {

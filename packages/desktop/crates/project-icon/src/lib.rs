@@ -31,7 +31,7 @@ use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use rune::task::Queue;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 use rune::time::Instant;
@@ -123,31 +123,37 @@ fn lock_found(found: &Mutex<HashMap<String, Found>>) -> std::sync::MutexGuard<'_
     found.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn trim_found(found: &mut HashMap<String, Found>, incoming: &str) {
-    if found.len() < MAX_FOUND || found.contains_key(incoming) {
-        return;
+fn trim_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, target: usize) {
+    if map.len() > target {
+        let mut keep = target;
+        map.retain(|_, _| { let ok = keep > 0; keep = keep.saturating_sub(1); ok });
     }
-    let target = MAX_FOUND * 3 / 4;
-    let mut settled: Vec<(Instant, String)> = found
-        .iter()
-        .filter_map(|(k, v)| match v {
-            Found::Settled { checked, .. } => Some((*checked, k.clone())),
-            Found::Unchecked | Found::Checking { .. } => None,
-        })
-        .collect();
-    settled.sort_unstable_by_key(|(t, _)| *t);
-    for (_, k) in settled {
-        if found.len() < target {
-            break;
-        }
-        found.remove(&k);
-    }
-    if found.capacity() > found.len().saturating_mul(2).saturating_add(32) {
-        found.shrink_to(found.len().max(32));
-    }
+    if map.is_empty() { map.shrink_to_fit(); } else if map.capacity() > map.len().saturating_mul(2).saturating_add(target.min(16)) { map.shrink_to(map.len()); }
 }
 
-use styles::{MarkKey, MarkSeed, Marks, desktop_palette_hash, procedural_palette_hash};
+fn trim_found(found: &mut HashMap<String, Found>, incoming: &str) {
+    if found.len() >= MAX_FOUND && !found.contains_key(incoming) { trim_found_to(found, MAX_FOUND * 3 / 4); }
+}
+
+static FOUND_TICK: AtomicU64 = AtomicU64::new(1);
+fn next_found_tick() -> u64 { FOUND_TICK.fetch_add(1, Ordering::Relaxed) }
+
+fn trim_found_to(found: &mut HashMap<String, Found>, target: usize) {
+    if found.len() > target {
+        let mut settled: Vec<(u64, String)> = found.iter().filter_map(|(k, v)| match v {
+            Found::Settled { last_used, .. } => Some((*last_used, k.clone())),
+            Found::Unchecked | Found::Checking { .. } => None,
+        }).collect();
+        settled.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        for (_, k) in settled {
+            if found.len() <= target { break; }
+            found.remove(&k);
+        }
+    }
+    if found.is_empty() { found.shrink_to_fit(); } else if found.capacity() > found.len().saturating_mul(2).saturating_add(16) { found.shrink_to(found.len().max(16)); }
+}
+
+use styles::{MarkKey, MarkSeedRef, Marks, desktop_palette_hash, procedural_palette_hash};
 
 /// Content-addressed identity for theme-adapted monochrome icons (`Image::id()` BLAKE3 digest for
 /// rasters, precomputed byte digest for SVGs) so frames never hash pixel buffers.
@@ -213,8 +219,8 @@ enum Found {
     Unchecked,
     /// Worker lookup is in flight for `server`, keeping any prior `cached` icon visible.
     Checking { server: (usize, u64), cached: Option<CachedIcon> },
-    /// Last lookup completed at `checked` for `server`.
-    Settled { checked: Instant, server: (usize, u64), cached: Option<CachedIcon> },
+    /// Last lookup completed at `checked` for `server`, with monotonic LRU tick `last_used`.
+    Settled { checked: Instant, last_used: u64, server: (usize, u64), cached: Option<CachedIcon> },
 }
 
 enum FoundEvent {
@@ -238,6 +244,18 @@ impl Found {
         }
     }
 
+    fn is_fresh(&self, stamp: (usize, u64), now: Instant) -> bool {
+        match self {
+            Self::Checking { .. } => true,
+            Self::Settled { checked, server, .. } => *server == stamp && now.saturating_duration_since(*checked) <= RECHECK,
+            Self::Unchecked => false,
+        }
+    }
+
+    fn touch(&mut self) {
+        if let Self::Settled { last_used, .. } = self { *last_used = next_found_tick(); }
+    }
+
     fn step(&mut self, event: FoundEvent) -> FoundEffect {
         match (std::mem::take(self), event) {
             (Self::Unchecked, FoundEvent::Check { stamp, .. }) => {
@@ -248,13 +266,13 @@ impl Found {
                 *self = prev;
                 FoundEffect::None
             }
-            (Self::Settled { checked, server, cached }, FoundEvent::Check { stamp, now }) => {
+            (Self::Settled { checked, server, cached, .. }, FoundEvent::Check { stamp, now }) => {
                 if now.saturating_duration_since(checked) > RECHECK || server != stamp {
                     let previous = cached.as_ref().map(|(k, _)| k.clone());
                     *self = Self::Checking { server: stamp, cached };
                     FoundEffect::Run { previous }
                 } else {
-                    *self = Self::Settled { checked, server, cached };
+                    *self = Self::Settled { checked, last_used: next_found_tick(), server, cached };
                     FoundEffect::None
                 }
             }
@@ -272,7 +290,7 @@ impl Found {
                     }
                     None => (None, cached.is_some_and(|(_, i)| i.is_some())),
                 };
-                *self = Self::Settled { checked: now, server, cached: next_cached };
+                *self = Self::Settled { checked: now, last_used: next_found_tick(), server, cached: next_cached };
                 FoundEffect::Settled { changed }
             }
         }
@@ -332,11 +350,17 @@ impl Icons {
     pub fn set_finish(&self, finish: Finish) { self.finish.set(finish); }
     pub fn finish(&self) -> Finish { self.finish.get() }
 
-    /// Trims cold rasterized mark tiles down to a compact warm working set and shrinks excess
-    /// table capacity at rest.
+    /// Trims cold rasterized mark tiles, adapted/vector caches, and oldest settled icon lookups
+    /// down to a compact warm working set and shrinks excess table capacity at rest.
     pub fn trim_unused(&self) {
-        if let Ok(mut marks) = self.marks.try_borrow_mut() {
-            marks.trim(MAX_MARKS / 4, MAX_MARKS_BYTES / 4);
+        if let Ok(mut marks) = self.marks.try_borrow_mut() { marks.trim(MAX_MARKS / 4, MAX_MARKS_BYTES / 4); }
+        if let Ok(mut adapted) = self.adapted.try_borrow_mut() { trim_map(&mut adapted, MAX_ADAPTED / 4); }
+        if let Ok(mut vectors) = self.vectors.try_borrow_mut() { trim_map(&mut vectors, MAX_VECTORS / 4); }
+        if let Ok(inner_opt) = self.inner.try_borrow()
+            && let Some(inner) = inner_opt.as_ref()
+        {
+            let lock = inner.found.try_lock();
+            if let Ok(mut found) = lock { trim_found_to(&mut found, MAX_FOUND / 4); }
         }
     }
 
@@ -391,15 +415,26 @@ impl Icons {
             return None;
         }
         let stamp = server.map_or((0, 0), stamp);
-        let dir = if p.directory.is_empty() { format!("id:{}", p.id) } else { p.directory.to_owned() };
-        // Two servers can hold the same folder with different images: each image is its own entry.
-        let entry = if server.is_some() { format!("{dir}\n{stamp:?}") } else { dir.clone() };
+        let now = Instant::now();
         self.with(|inner| {
+            if server.is_none() && !p.directory.is_empty() {
+                let mut found = lock_found(&inner.found);
+                if let Some(entry) = found.get_mut(p.directory)
+                    && entry.is_fresh(stamp, now)
+                {
+                    entry.touch();
+                    return ready_icon(entry);
+                }
+            }
+            let dir = if p.directory.is_empty() { format!("id:{}", p.id) } else { p.directory.to_owned() };
+            // Two servers can hold the same folder with different images: each image is its own entry.
+            let entry = if server.is_some() { format!("{dir}\n{stamp:?}") } else { dir.clone() };
+            let mut result = None;
             let job = {
                 let mut found = lock_found(&inner.found);
                 trim_found(&mut found, &entry);
                 let f = found.entry(entry.clone()).or_default();
-                match f.step(FoundEvent::Check { stamp, now: Instant::now() }) {
+                match f.step(FoundEvent::Check { stamp, now }) {
                     FoundEffect::Run { previous } => Some(Job {
                         entry: entry.clone(),
                         #[cfg(not(target_arch = "wasm32"))]
@@ -411,7 +446,10 @@ impl Icons {
                         repo: !self.no_repo,
                         previous,
                     }),
-                    FoundEffect::None | FoundEffect::Settled { .. } => None,
+                    FoundEffect::None | FoundEffect::Settled { .. } => {
+                        result = ready_icon(f);
+                        None
+                    }
                 }
             };
             if let Some(job) = job {
@@ -422,11 +460,10 @@ impl Icons {
                 } else {
                     inner.jobs().send(job).ok();
                 }
+                let found = lock_found(&inner.found);
+                return found.get(&entry).and_then(ready_icon);
             }
-            lock_found(&inner.found).get(&entry)?.icon().cloned().filter(|s| match s {
-                Shown::Tile(i, _) | Shown::Mark(i, _) => i.is_ready() && i.error().is_none(),
-                Shown::Vector(..) => true,
-            })
+            result
         })
     }
 
@@ -505,7 +542,7 @@ impl Icons {
         let canvas = px.checked_add(pad_px.checked_mul(2)?)?;
         let variant = chosen.unwrap_or(8);
         let key = MarkKey {
-            seed: MarkSeed::Initial(ch),
+            seed: MarkSeedRef::Initial(ch),
             dark: pal.dark,
             variant,
             px,
@@ -519,7 +556,7 @@ impl Icons {
         } else {
             let rgba = keycap::desktop_rgba(pal, ch, chosen, size_pt, px, pad_px)?;
             let img = self.rgba_image(canvas, canvas, rgba);
-            self.marks.borrow_mut().insert(key, img.clone(), canvas);
+            self.marks.borrow_mut().insert(key.into_owned(), img.clone(), canvas);
             img
         };
         if !img.is_ready() {
@@ -528,7 +565,9 @@ impl Icons {
         if pad_px == 0 {
             // `desktop_rgba` already 4x4-supersamples the rounded squircle into alpha; omit GPU
             // `.radius()` so corners are never double-antialiased.
-            return Some(el().size(size_pt, size_pt).pixels_fit(img.pixels(), SurfaceFit::Fill));
+            // Use `Stretch` (`object-fit: fill`), not `Fill` (`cover`): at fractional zoom/DPI a square
+            // box can snap to e.g. 18×17 px, and `Fill` crops texel row 0 (the top bevel rim).
+            return Some(el().size(size_pt, size_pt).pixels_fit(img.pixels(), SurfaceFit::Stretch).a11y_hidden());
         }
         // Light mode bakes the soft `lift` drop shadow into a symmetric `pad_px` apron centred in
         // the `size_pt × size_pt` box so layout stays exact without fractional-scale drift while
@@ -536,12 +575,14 @@ impl Icons {
         let canvas_pt = canvas as f32 / scale;
         let offset_pt = (size_pt - canvas_pt) * 0.5;
         Some(
-            el().size(size_pt, size_pt).child(
-                el().key("tile")
-                    .absolute(offset_pt, offset_pt)
-                    .size(canvas_pt, canvas_pt)
-                    .pixels_fit(img.pixels(), SurfaceFit::Fill),
-            ),
+            el().size(size_pt, size_pt)
+                .a11y_hidden()
+                .child(
+                    el().key("tile")
+                        .absolute(offset_pt, offset_pt)
+                        .size(canvas_pt, canvas_pt)
+                        .pixels_fit(img.pixels(), SurfaceFit::Stretch),
+                ),
         )
     }
 
@@ -551,7 +592,7 @@ impl Icons {
         let px = self.pixel_size(size_pt);
         let pt_bits = if size_pt == 0.0 { 0 } else { size_pt.to_bits() };
         let key = MarkKey {
-            seed: MarkSeed::Seed(seed.to_owned()),
+            seed: MarkSeedRef::Seed(seed),
             dark: pal.dark,
             variant,
             px,
@@ -564,12 +605,12 @@ impl Icons {
             hit
         } else {
             let img = self.rgba_image(px, px, styles::draw(pal, seed, variant, &look, size_pt, px));
-            self.marks.borrow_mut().insert(key, img.clone(), px);
+            self.marks.borrow_mut().insert(key.into_owned(), img.clone(), px);
             img
         };
         let radius = size_pt * styles::RADIUS;
         if img.is_ready() {
-            return el().size(size_pt, size_pt).radius(radius).pixels_fit(img.pixels(), SurfaceFit::Fill);
+            return el().size(size_pt, size_pt).radius(radius).pixels_fit(img.pixels(), SurfaceFit::Stretch);
         }
         let (bg, border) = pal.avatars[variant];
         el().size(size_pt, size_pt).radius(radius).fill(bg).box_shadow(ring(border))
@@ -595,14 +636,14 @@ impl Icons {
             {
                 return baked;
             }
-            return keycap::tile(pal, keycap::Body::Letter(initial_letter(first), chosen_idx), size_pt);
+            return keycap::tile(pal, keycap::Body::Letter(initial_letter(first).as_str(), chosen_idx), size_pt);
         }
         let variant = chosen.unwrap_or((styles::hash(seed) % 8) as usize);
         let tile = self.face(pal, seed, variant, look, size_pt);
         let mut content = Vec::new();
         if look.style.lettered() {
             let letter = initial_letter(seed.chars().find(|c| c.is_alphanumeric()));
-            content.push(text(letter).key("avatar-initial").font(TextStyle::new(size_pt * 11.0 / 16.0, 530.0).lh(size_pt)).color(pal.fg));
+            content.push(text(letter.as_str()).key("avatar-initial").font(TextStyle::new(size_pt * 11.0 / 16.0, 530.0).lh(size_pt)).color(pal.fg));
         }
         if look.style == Style::Pop {
             let letter = initial_letter(seed.chars().find(|c| c.is_alphanumeric()));
@@ -610,7 +651,7 @@ impl Icons {
             let (ink, shadow) = funky::pop_ink();
             let off = (size_pt * 0.07).max(1.0);
             let layer = |dx: f32, color: Color| {
-                el().absolute(dx, dx).size(size_pt, size_pt).center().child(text(letter.clone()).font(font).color(color))
+                el().absolute(dx, dx).size(size_pt, size_pt).center().child(text(letter.as_str()).font(font).color(color))
             };
             content.extend([layer(off * 0.5, shadow), layer(-off * 0.5, ink)]);
         }
@@ -623,16 +664,16 @@ impl Icons {
 /// `content` centred on `tile`, or `held` (`1..=9`) swapped immediately into its place while Mod is held.
 fn swap(pal: &Palette, tile: El, content: Vec<El>, held: Option<&str>, label_bg: Option<Color>, size_pt: f32) -> El {
     let Some(num) = held else {
-        return content.into_iter().fold(tile.center(), |t, c| t.child(c));
+        return content.into_iter().fold(tile.center(), |t, c| t.child(c)).a11y_hidden();
     };
     let font = TextStyle::new(size_pt * 11.0 / 16.0, 600.0).lh(size_pt).features("\"tnum\"");
     let mut layer = el().key("avatar-label").absolute(0.0, 0.0).size(size_pt, size_pt).center().a11y_hidden();
     if let Some(bg) = label_bg {
         layer = layer.fill(bg).radius(size_pt * styles::RADIUS);
     }
-    tile.child(layer.child(text(num).font(font).color(pal.fg)))
+    tile.child(layer.child(text(num).font(font).color(pal.fg))).a11y_hidden()
 }
-fn initial_letter(first: Option<char>) -> String { first.map_or_else(|| "?".to_owned(), |c| c.to_uppercase().to_string()) }
+fn initial_letter(first: Option<char>) -> keycap::InitialLetter { keycap::InitialLetter::from_opt(first) }
 
 fn desktop_first_char(project: &Project, seed: &str) -> Option<char> {
     let source = if project.name.is_empty() { opencode_kit::path::basename(project.directory) } else { project.name };
@@ -656,10 +697,18 @@ fn chosen_color(name: &str) -> Option<usize> {
     ["orange", "yellow", "cyan", "green", "red", "pink", "blue", "purple", "gray"].iter().position(|n| *n == name)
 }
 
+fn ready_icon(found: &Found) -> Option<Shown> {
+    found.icon().cloned().filter(|s| match s {
+        Shown::Tile(i, _) | Shown::Mark(i, _) => i.is_ready() && i.error().is_none(),
+        Shown::Vector(..) => true,
+    })
+}
+
 fn stamp(url: &str) -> (usize, u64) {
     let b = url.as_bytes();
-    let ends = [&b[..b.len().min(256)], &b[b.len().saturating_sub(256)..]].concat();
-    (b.len(), styles::fnv(&ends))
+    let head = &b[..b.len().min(256)];
+    let tail = &b[b.len().saturating_sub(256)..];
+    (b.len(), styles::fnv_pair(head, tail))
 }
 
 /// Resolves a job: its source and, when that changed, the decoded icon. None when there is no
@@ -683,23 +732,18 @@ fn run(cache: &ImageCache, job: &Job) -> Option<(Key, Option<Shown>)> {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     // Desktop's `<img>` fills the tile as it is (`object-fit: cover`), never trimmed or
-                    // set small on a plate as a found repo icon is. Pre-crop/downscale before `Buf`
-                    // (16 B/px f32) so a 4K server icon never spikes hundreds of megabytes for a 64 px tile.
-                    if let Ok(mut reader) = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format() {
-                        let mut limits = image::Limits::default();
-                        limits.max_image_width = Some(4096);
-                        limits.max_image_height = Some(4096);
-                        limits.max_alloc = Some(64 * 1024 * 1024);
-                        reader.limits(limits);
-                        if let Ok(icon) = reader.decode() {
-                            let rgba = if icon.width().max(icon.height()) > PX * 4 {
-                                icon.resize_to_fill(PX * 2, PX * 2, image::imageops::FilterType::Triangle).into_rgba8()
-                            } else {
-                                icon.into_rgba8()
-                            };
-                            let buf = Buf::from_rgba8(&rgba).cover();
-                            return Some((key, Some(raster(cache, buf, false))));
-                        }
+                    // set small on a plate as a found repo icon is. Decode and cover-crop directly to
+                    // `PX` through Rune's bounded raster pipeline so a 4K server icon never allocates
+                    // a full-size 16 B/px f32 `Buf`.
+                    let limits = rune::ImageLimits::new()
+                        .with_max_source_side(4096)
+                        .with_max_source_alloc(64 * 1024 * 1024)
+                        .with_max_side(4096)
+                        .with_max_alloc(64 * 1024 * 1024);
+                    if let Ok(rgba) = rune::raster_rgba_cover(&bytes, PX, limits) {
+                        let image = cache.rgba(PX, PX, rgba.as_slice());
+                        let src = Arc::new(RgbaImage::from_raw(PX, PX, rgba).unwrap_or_else(|| RgbaImage::new(PX, PX)));
+                        return Some((key, Some(Shown::Tile(image, src))));
                     }
                 }
                 #[cfg(target_arch = "wasm32")]

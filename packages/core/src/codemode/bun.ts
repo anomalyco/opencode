@@ -15,7 +15,7 @@ import { FileWrite } from "../file-write.js"
 import { Permission } from "../permission.js"
 import { fileDiff } from "../tool/plugin/file-diff.js"
 import { CodeModeDiffs } from "./diffs.js"
-import { CodeModeExecution } from "./execution.js"
+import { CodeModeExecution, later } from "./execution.js"
 
 /** The session's file services, which the `Bun` global reads and writes through. */
 export type Services = FileAccess.Service | FileWrite.Service | FileMutation.Service
@@ -79,14 +79,6 @@ const open = (input: string | URL, options?: { readonly type?: string }) => {
     }),
   )
 }
-
-// A BunFile's own asynchronous function. A function inside a result is called synchronously, and would make the
-// program wait for its Effect and throw its failure. Handing the Effect back still pending gives the program a
-// promise instead, which a failure rejects.
-const later =
-  <Args extends ReadonlyArray<unknown>, A, E, R>(run: (...args: Args) => Effect.Effect<A, E, R>) =>
-  (...args: Args) =>
-    Effect.succeed(run(...args))
 
 // The part of Bun's BunFile that is implemented.
 const file = (handle: Handle, type: string, size: number, lastModified: number) => {
@@ -427,13 +419,16 @@ const glob = (host: Host, given: string, cwd: string, dot: boolean) =>
       kind: "directory",
     })
     yield* host.access.authorizeExternal([target], host.context)
-    yield* host.permission.assert({
-      action: "read",
-      resources: [target.resource],
-      save: [FileAccess.always(target)],
-      metadata: { root: cwd },
-      ...Permission.invocation(host.context),
-    })
+    yield* host.permission.assert(
+      {
+        action: "read",
+        resources: [target.resource],
+        save: [FileAccess.always(target)],
+        metadata: { root: cwd },
+        ...Permission.invocation(host.context),
+      },
+      { aliases: FileAccess.aliases([target]) },
+    )
     const root = target.absolute
     // An absolute result must be addressable again: a file on another machine, or matched by an explicit environment
     // prefix, carries its environment name, as a tool path does.
@@ -459,10 +454,10 @@ const glob = (host: Host, given: string, cwd: string, dot: boolean) =>
       hidden: dot || segments.slice(wild).some((segment) => /(^|[{,(|])\./.test(segment)),
     }).pipe(
       // As in Bun, a fixed part that isn't a directory matches nothing, while a `cwd` that isn't one fails.
-      Effect.catchIf(
-        (error) => wild > 0 && error._tag !== "Environment.Failed",
-        () => Effect.succeed([]),
-      ),
+      Effect.catchTags({
+        "Environment.NotFound": (error) => (wild > 0 ? Effect.succeed([]) : Effect.fail(error)),
+        "Environment.WrongKind": (error) => (wild > 0 ? Effect.succeed([]) : Effect.fail(error)),
+      }),
     )
     const matches = Glob.matcher(pattern, { dot })
     return entries.flatMap((entry) => {

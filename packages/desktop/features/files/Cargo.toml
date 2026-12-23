@@ -16,13 +16,10 @@ opencode-kit = { path = "../../crates/opencode-kit" }
 opencode-search = { path = "../../crates/opencode-search" }
 opencode-ui = { path = "../../crates/opencode-ui" }
 rune.workspace = true
-rune-kit = { workspace = true, features = ["markdown", "mermaid"] }
+rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }
 rune-theme-opencode.workspace = true
 rustc-hash.workspace = true
 serde_json.workspace = true
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-scraper = { version = "0.24", default-features = false }
 
 [lints]
 workspace = true

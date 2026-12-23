@@ -11,6 +11,10 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use opencode_kit::client::Server;
+use opencode_kit::json::__serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use opencode_kit::json::lenient::{
+    KeyStr, StrictIgnored, StrictLenientStr, lenient_arms, strict_drain_map, strict_drain_seq,
+};
 use opencode_kit::persistent_pty::{PersistentPtyInfo, TerminalCreate};
 use opencode_kit::pty::PtyStatus;
 use rune::Tx;
@@ -72,7 +76,7 @@ pub fn launch_inputs(host: &dyn TerminalSurfaceHost, srv: &Server) -> Launch {
 /// server on this computer, which can read the script's file); and on this Windows computer
 /// `WSLENV` carrying `COLORTERM` into WSL. Also the server's shell when this had to ask for it
 /// (`GET /api/config/shell`), for the host to keep: so not on the UI thread.
-pub fn launch(srv: &Server, l: &Launch, create: TerminalCreate, command: Option<String>, args: Vec<String>) -> (TerminalCreate, Option<Option<String>>) {
+pub async fn launch(srv: &Server, l: &Launch, create: TerminalCreate, command: Option<String>, args: Vec<String>) -> (TerminalCreate, Option<Option<String>>) {
     #[cfg(not(target_arch = "wasm32"))]
     let create = match &l.wslenv {
         Some(v) => create.env("WSLENV", v.clone()),
@@ -91,7 +95,7 @@ pub fn launch(srv: &Server, l: &Launch, create: TerminalCreate, command: Option<
         _ => match &l.shell {
             Some(known) => known.clone(),
             None => {
-                let shell = server_shell(srv, env_shell);
+                let shell = server_shell(srv, env_shell).await;
                 asked = Some(shell.clone());
                 shell
             }
@@ -126,40 +130,278 @@ pub fn invalidate_server_shell(host: &dyn TerminalSurfaceHost, base: Option<&str
     }
 }
 
+struct ConfigInfoShell(Option<String>);
+
+impl<'de> Deserialize<'de> for ConfigInfoShell {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(ConfigInfoShell, ConfigInfoShell(None));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(ConfigInfoShell(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut shell = None;
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    if &*k == "shell" {
+                        shell = map
+                            .next_value::<StrictLenientStr<'de>>()?
+                            .0
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                    } else {
+                        map.next_value::<StrictIgnored>()?;
+                    }
+                }
+                Ok(ConfigInfoShell(shell))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+enum ConfigEntry {
+    Other,
+    Directory,
+    Document(Option<String>),
+}
+
+impl<'de> Deserialize<'de> for ConfigEntry {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(ConfigEntry, ConfigEntry::Other);
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(ConfigEntry::Other)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                #[derive(Clone, Copy)]
+                enum Kind {
+                    Other,
+                    Document,
+                    Directory,
+                }
+                let mut kind = Kind::Other;
+                let mut shell = None;
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    match &*k {
+                        "type" => {
+                            kind = match map.next_value::<StrictLenientStr<'de>>()?.0.as_deref() {
+                                Some("directory") => Kind::Directory,
+                                Some("document") => Kind::Document,
+                                _ => Kind::Other,
+                            };
+                        }
+                        "info" => {
+                            shell = map.next_value::<ConfigInfoShell>()?.0;
+                        }
+                        _ => {
+                            map.next_value::<StrictIgnored>()?;
+                        }
+                    }
+                }
+                Ok(match kind {
+                    Kind::Directory => ConfigEntry::Directory,
+                    Kind::Document => ConfigEntry::Document(shell),
+                    Kind::Other => ConfigEntry::Other,
+                })
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+fn parse_config_entries<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<Option<String>, A::Error> {
+    let mut stopped = false;
+    let mut shell = None;
+    while !stopped {
+        let Some(entry) = seq.next_element::<ConfigEntry>()? else {
+            return Ok(shell);
+        };
+        match entry {
+            ConfigEntry::Directory => stopped = true,
+            ConfigEntry::Document(Some(s)) => shell = Some(s),
+            ConfigEntry::Document(None) | ConfigEntry::Other => {}
+        }
+    }
+    strict_drain_seq(seq)?;
+    Ok(shell)
+}
+
+struct ConfigEntriesSeq(Option<String>);
+
+impl<'de> Deserialize<'de> for ConfigEntriesSeq {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(ConfigEntriesSeq, ConfigEntriesSeq(None));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                Ok(ConfigEntriesSeq(parse_config_entries(seq)?))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                strict_drain_map(map)?;
+                Ok(ConfigEntriesSeq(None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct ConfiguredShellEnvelope(Option<String>);
+
+impl<'de> Deserialize<'de> for ConfiguredShellEnvelope {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(ConfiguredShellEnvelope, ConfiguredShellEnvelope(None));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                Ok(ConfiguredShellEnvelope(parse_config_entries(seq)?))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut shell = None;
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    if &*k == "data" {
+                        shell = map.next_value::<ConfigEntriesSeq>()?.0;
+                    } else {
+                        map.next_value::<StrictIgnored>()?;
+                    }
+                }
+                Ok(ConfiguredShellEnvelope(shell))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+fn parse_configured_shell_bytes(bytes: &[u8]) -> Result<Option<String>, String> {
+    opencode_kit::json::from_slice::<ConfiguredShellEnvelope>(bytes)
+        .map(|v| v.0)
+        .map_err(|e| e.to_string())
+}
+
+struct ShellEntry(Option<(String, String)>);
+
+impl<'de> Deserialize<'de> for ShellEntry {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(ShellEntry, ShellEntry(None));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(ShellEntry(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut name = None;
+                let mut path = None;
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    match &*k {
+                        "name" => name = map.next_value::<StrictLenientStr<'de>>()?.0,
+                        "path" => path = map.next_value::<StrictLenientStr<'de>>()?.0,
+                        _ => {
+                            map.next_value::<StrictIgnored>()?;
+                        }
+                    }
+                }
+                let pair = match (name, path) {
+                    (Some(n), Some(p)) if p.as_bytes().get(1) == Some(&b':') => {
+                        Some((n.into_owned(), p.into_owned()))
+                    }
+                    _ => None,
+                };
+                Ok(ShellEntry(pair))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+fn parse_listed_shells_seq<'de, A: SeqAccess<'de>>(
+    mut seq: A,
+) -> Result<Vec<(String, String)>, A::Error> {
+    let mut out = Vec::new();
+    while let Some(ShellEntry(item)) = seq.next_element::<ShellEntry>()? {
+        if let Some(pair) = item {
+            out.push(pair);
+        }
+    }
+    Ok(out)
+}
+
+struct ListedShellsSeq(Vec<(String, String)>);
+
+impl<'de> Deserialize<'de> for ListedShellsSeq {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(ListedShellsSeq, ListedShellsSeq(Vec::new()));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                Ok(ListedShellsSeq(parse_listed_shells_seq(seq)?))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                strict_drain_map(map)?;
+                Ok(ListedShellsSeq(Vec::new()))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct ListedShellsEnvelope(Vec<(String, String)>);
+
+impl<'de> Deserialize<'de> for ListedShellsEnvelope {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(ListedShellsEnvelope, ListedShellsEnvelope(Vec::new()));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                Ok(ListedShellsEnvelope(parse_listed_shells_seq(seq)?))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut listed = Vec::new();
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    if &*k == "data" {
+                        listed = map.next_value::<ListedShellsSeq>()?.0;
+                    } else {
+                        map.next_value::<StrictIgnored>()?;
+                    }
+                }
+                Ok(ListedShellsEnvelope(listed))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+fn parse_listed_shells_bytes(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
+    opencode_kit::json::from_slice::<ListedShellsEnvelope>(bytes)
+        .map(|v| v.0)
+        .map_err(|e| e.to_string())
+}
+
 /// Reads the server's configured global `shell` from `GET /api/config` (the last global document
-/// before the first directory entry, matching `packages/core/src/shell/select.ts:190-200`).
-fn configured_shell(srv: &Server) -> Option<String> {
-    let v = srv.get("/api/config").ok()?;
-    let entries = v["data"].as_array().or_else(|| v.as_array())?;
-    let end = entries.iter().position(|e| e["type"] == "directory").unwrap_or(entries.len());
-    entries[..end]
-        .iter()
-        .filter(|e| e["type"] == "document")
-        .filter_map(|e| e["info"]["shell"].as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .next_back()
-        .map(str::to_owned)
+/// before the first directory entry, matching `packages/core/src/shell/select.ts:190-200`),
+/// streaming raw JSON bytes without constructing a `serde_json::Value` DOM.
+async fn configured_shell(srv: &Server) -> Option<String> {
+    srv.get_json_with("/api/config", parse_configured_shell_bytes)
+        .await
+        .ok()
+        .flatten()
 }
 
 /// The shell `srv` starts a terminal in, matching `ShellSelect` (`packages/core/src/shell/select.ts:190-200`):
 /// the server's configured global `shell` (`GET /api/config`) first, else `SHELL` when it names one
 /// (known only for a local Windows server sharing this process's environment), else the first of
 /// its shells (`GET /api/config/shell`: PowerShell 7, Windows PowerShell, Git Bash, cmd).
-fn server_shell(srv: &Server, env_shell: Option<&str>) -> Option<String> {
-    let listed = srv.get("/api/config/shell").ok().map(|v| {
-        let items = v["data"].as_array().or_else(|| v.as_array()).cloned().unwrap_or_default();
-        items
-            .iter()
-            .filter_map(|i| Some((i["name"].as_str()?.to_owned(), i["path"].as_str()?.to_owned())))
-            .collect::<Vec<_>>()
-    });
-    let listed: Vec<(String, String)> = listed
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(_, path)| path.as_bytes().get(1) == Some(&b':'))
-        .collect();
-    if let Some(configured) = configured_shell(srv) {
+async fn server_shell(srv: &Server, env_shell: Option<&str>) -> Option<String> {
+    let listed = srv
+        .get_json_with("/api/config/shell", parse_listed_shells_bytes)
+        .await
+        .unwrap_or_default();
+    if let Some(configured) = configured_shell(srv).await {
         if configured.contains(['\\', '/']) || configured.as_bytes().get(1) == Some(&b':') {
             if let Some((_, path)) = listed.iter().find(|(_, p)| p.eq_ignore_ascii_case(&configured)) {
                 return Some(path.clone());
@@ -239,23 +481,25 @@ pub fn retry(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tx: &mut Tx) {
 }
 
 /// The server's part of [`list`], off the UI thread.
-pub fn list_now(srv: &Server, ws: String, session: &str, order: Vec<String>, active: Option<String>) -> TerminalReply {
-    let result = srv.terminal_list(session).map_err(|e| e.to_string());
+pub async fn list_now(srv: &Server, ws: String, session: &str, order: Vec<String>, active: Option<String>) -> TerminalReply {
+    let result = srv.terminal_list(session).await.map_err(|e| e.to_string());
     TerminalReply::Listed { ws, order, active, result }
 }
 
 /// The server's part of [`create`], off the UI thread.
-pub fn create_now(srv: &Server, ws: String, session: &str, create: TerminalCreate, l: &Launch, after: After) -> TerminalReply {
-    let (create, shell) = launch(srv, l, create, None, Vec::new());
+pub async fn create_now(srv: &Server, ws: String, session: &str, create: TerminalCreate, l: &Launch, after: After) -> TerminalReply {
+    let (create, shell) = launch(srv, l, create, None, Vec::new()).await;
     let plain = create.program().is_none();
-    let result = srv.terminal_create(session, &create).map_err(|e| e.to_string());
+    let result = srv.terminal_create(session, &create).await.map_err(|e| e.to_string());
     TerminalReply::Created { ws, plain, shell, after, result }
 }
 
 /// The session's terminals as the server listed them, in the saved order; one that arrived
 /// meanwhile (another client's, a plugin's) stays.
 pub fn listed(host: &mut dyn TerminalSurfaceHost, ws_key: &str, order: &[String], active: Option<String>, result: Result<Vec<PersistentPtyInfo>, String>, tx: &mut Tx) {
-    let srv = ops::live_terminals(host).map(|(srv, _)| srv);
+    let srv = ops::live_terminals(host)
+        .map(|(srv, _)| srv)
+        .filter(|srv| ws_key.split_once('\0').is_some_and(|(s, _)| s == srv.base));
     let have: Vec<String> = host.terminal().workspaces.get(ws_key).map(|ws| ws.tabs.iter().map(|t| t.id.clone()).collect()).unwrap_or_default();
     let (tabs, failure) = match (result, srv) {
         // The window left the server meanwhile: nothing of it is attached.
@@ -274,7 +518,13 @@ pub fn listed(host: &mut dyn TerminalSurfaceHost, ws_key: &str, order: &[String]
     ws.call = Call::Idle;
     drop(ws.tabs.splice(0..0, tabs));
     ws.failure = failure.filter(|_| ws.tabs.is_empty());
+    #[cfg(target_arch = "wasm32")]
+    let prev_active = ws.active.clone();
     ws.active = active.filter(|id| ws.tabs.iter().any(|t| &t.id == id)).or_else(|| ws.active.take()).or_else(|| ws.tabs.first().map(|t| t.id.clone()));
+    #[cfg(target_arch = "wasm32")]
+    if ws.active != prev_active {
+        crate::split_bridge::cancel_on_tab_change(ws_key);
+    }
     tx.instant();
 }
 
@@ -284,7 +534,11 @@ pub fn created(host: &mut dyn TerminalSurfaceHost, ws_key: &str, plain: bool, sh
     if let Some(ws) = host.terminal_mut().workspaces.get_mut(ws_key) {
         ws.call = Call::Idle;
     }
-    let Some((srv, _)) = ops::live_terminals(host) else { return };
+    let Some((srv, _)) = ops::live_terminals(host)
+        .filter(|(srv, _)| ws_key.split_once('\0').is_some_and(|(s, _)| s == srv.base))
+    else {
+        return;
+    };
     if let Some(shell) = shell {
         host.terminal().server_shells.borrow_mut().insert(srv.base.clone(), shell);
     }
@@ -311,6 +565,10 @@ pub fn created(host: &mut dyn TerminalSurfaceHost, ws_key: &str, plain: bool, sh
             let Some(ws) = host.terminal_mut().workspaces.get_mut(ws_key) else { return };
             ws.failure = None;
             ws.tabs.extend(tab);
+            #[cfg(target_arch = "wasm32")]
+            if ws.active.as_deref() != Some(id.as_str()) {
+                crate::split_bridge::cancel_on_tab_change(ws_key);
+            }
             ws.active = Some(id.clone());
             id
         }
@@ -325,17 +583,19 @@ pub fn created(host: &mut dyn TerminalSurfaceHost, ws_key: &str, plain: bool, sh
             return;
         }
     };
-    let key = panel_key(&id);
-    let routed = |host: &dyn TerminalSurfaceHost, session: &str| host.active_session_id() == Some(session);
-    match after {
-        After::Pane { session, pane } => {
-            host.show_pane_tab(&session, &key, pane, tx);
-            if routed(host, &session) {
-                ops::focus_terminal_surface(host);
+    if host.is_checked_out_server_routed() {
+        let key = panel_key(&id);
+        let routed = |host: &dyn TerminalSurfaceHost, session: &str| host.active_session_id() == Some(session);
+        match after {
+            After::Pane { session, pane } => {
+                host.show_pane_tab(&session, &key, pane, tx);
+                if routed(host, &session) {
+                    ops::focus_terminal_surface(host);
+                }
             }
+            After::Side { session } => host.keeping_keyboard(&mut |h: &mut dyn TerminalSurfaceHost| h.show_side_tab(&session, &key, None)),
+            After::Nothing => {}
         }
-        After::Side { session } => host.keeping_keyboard(&mut |h: &mut dyn TerminalSurfaceHost| h.show_side_tab(&session, &key, None)),
-        After::Nothing => {}
     }
     persist::queue_terminal_save(host);
     tx.instant();

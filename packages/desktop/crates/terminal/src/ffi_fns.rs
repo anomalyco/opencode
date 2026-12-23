@@ -233,6 +233,7 @@ unsafe extern "C" {
         encoder: GhosttyMouseEncoder,
         terminal: GhosttyTerminal,
     );
+    pub fn ghostty_mouse_encoder_reset(encoder: GhosttyMouseEncoder);
     pub fn ghostty_mouse_encoder_encode(
         encoder: GhosttyMouseEncoder,
         event: GhosttyMouseEvent,

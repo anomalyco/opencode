@@ -5,8 +5,8 @@ use opencode_kit::model::SessionInfo;
 use opencode_search::query::upsert_latest;
 use opencode_ui::palette::Pal;
 use opencode_ui::popover::{
-    ComposerPopupRow, ComposerPopupSpec, ComposerPopupStyle, ComposerRowTrail, composer_popup, composer_search_row,
-    composer_search_shell,
+    ComposerPopupRowRef, ComposerPopupSpec, ComposerPopupStyle, composer_popup_with,
+    composer_search_row, composer_search_shell,
 };
 use rune::{El, TextEdit, Tx};
 
@@ -29,7 +29,7 @@ pub fn suggest_search<H: MentionsHost + 'static>(p: &Pal, edit: &TextEdit, label
 
 /// Merges `incoming` sessions into `into` in place, replacing matching ids.
 pub fn upsert_sessions(into: &mut Vec<SessionInfo>, incoming: Vec<SessionInfo>) {
-    upsert_latest(into, incoming, |a, b| a.id == b.id, |s| s.updated);
+    upsert_latest(into, incoming, |s| s.id.clone(), |s| s.updated);
 }
 
 /// One popover's keys and wording.
@@ -49,25 +49,15 @@ pub struct Spec {
     pub section: Option<(String, usize)>,
 }
 
-pub struct Row {
-    /// What the app knows the row by: handed to `hover` and `pick`.
-    pub id: String,
-    pub key: String,
-    pub label: String,
-    pub lead: Option<El>,
-    pub description: String,
-    /// Drawn at the row's end, muted: a command's keys as Desktop writes them ("Ctrl+P").
-    pub trail: Option<String>,
-}
-
-/// The popover over the composer, 8 points up and as wide (`editor.tsx:1281-1289`): rows of an
-/// optional lead, a label and a muted description (`:1378-1404`). It appears and goes at once,
-/// and so does its highlight.
-pub fn popup<H: MentionsHost + 'static>(
+/// The popover over the composer via [`composer_popup_with`]: evaluates `row` only for active rows
+/// and rows inside the active viewport window, focusing the composer on pick when auto-focus
+/// applies.
+pub(crate) fn popup_with<'a, H: MentionsHost + 'static>(
     p: &Pal,
     spec: Spec,
-    rows: Vec<Row>,
-    active: Option<&str>,
+    count: usize,
+    is_active: impl Fn(usize) -> bool,
+    row: impl FnMut(usize) -> ComposerPopupRowRef<'a>,
     hover: impl Fn(&mut H, &str, &mut Tx) + 'static,
     pick: impl Fn(&mut H, &str, &mut Tx) + 'static,
 ) -> El {
@@ -81,21 +71,18 @@ pub fn popup<H: MentionsHost + 'static>(
         section: spec.section,
         style: ComposerPopupStyle::ComposerRaised,
     };
-    let rows = rows
-        .into_iter()
-        .map(|r| ComposerPopupRow {
-            id: r.id,
-            key: r.key,
-            label: r.label,
-            lead: r.lead,
-            description: r.description,
-            trail: r.trail.map_or(ComposerRowTrail::None, ComposerRowTrail::MutedText),
-        })
-        .collect();
-    composer_popup::<H>(p, spec, rows, active, hover, move |s, id, tx| {
-        if s.auto_focus_composer(tx) {
-            s.composer_mut().focused = true;
-        }
-        pick(s, id, tx);
-    })
+    composer_popup_with(
+        p,
+        spec,
+        count,
+        is_active,
+        row,
+        hover,
+        move |s: &mut H, id: &str, tx: &mut Tx| {
+            if s.auto_focus_composer(tx) {
+                s.composer_mut().focused = true;
+            }
+            pick(s, id, tx);
+        },
+    )
 }

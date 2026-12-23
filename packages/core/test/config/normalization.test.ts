@@ -465,6 +465,15 @@ describe("ConfigNormalize", () => {
     expect(Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example?.codemode).toBeUndefined()
   })
 
+  test.each([
+    { type: "local", command: ["example"] },
+    { type: "remote", url: "https://example.com/mcp" },
+  ])("preserves protocol for legacy $type MCP servers (#68432)", (server) => {
+    const result = normalized({ mcp: { example: { ...server, protocol: "legacy" } } })
+    expect(result.diagnostics).toEqual([])
+    expect(Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example?.protocol).toBe("legacy")
+  })
+
   test("reads snake_case oauth keys on legacy remote MCP servers (#55335)", () => {
     const oauth = (value: Record<string, unknown>) =>
       Schema.decodeUnknownSync(Info)(

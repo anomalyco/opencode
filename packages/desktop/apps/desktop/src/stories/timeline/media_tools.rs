@@ -20,32 +20,34 @@ const VOICE: &str = "C:\\Users\\you\\AppData\\Local\\Temp\\opencode\\session\\me
 fn picture() -> &'static [u8] {
     static PIC: OnceLock<Vec<u8>> = OnceLock::new();
     PIC.get_or_init(|| {
-        let (w, h) = (1440, 810);
-        let img = image::RgbImage::from_fn(w, h, |x, y| {
-            let t = (x as f32 / w as f32 * 0.75 + y as f32 / h as f32 * 0.25).clamp(0.0, 1.0);
-            let c = |i: usize| match i {
-                0 => (200.0 + 55.0 * t) as u8,
-                1 => (110.0 + 100.0 * t) as u8,
-                _ => (50.0 + 60.0 * t) as u8,
-            };
-            image::Rgb([c(0), c(1), c(2)])
-        });
-        let mut out = std::io::Cursor::new(Vec::new());
-        img.write_to(&mut out, image::ImageFormat::Png).ok();
-        out.into_inner()
+        let (w, h) = (1440u32, 810u32);
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let t = (x as f32 / w as f32 * 0.75 + y as f32 / h as f32 * 0.25).clamp(0.0, 1.0);
+                rgba.extend_from_slice(&[
+                    (200.0 + 55.0 * t) as u8,
+                    (110.0 + 100.0 * t) as u8,
+                    (50.0 + 60.0 * t) as u8,
+                    255,
+                ]);
+            }
+        }
+        rune::ClipboardImage::from_rgba(w, h, &rgba).map(|img| img.png().to_vec()).unwrap_or_default()
     })
 }
 
 fn serve_media(s: &mut App) {
     s.composer_ext.attach.store.markdown.set_fetch(
         Arc::new(|_: &str, path: &str| {
-            if path.ends_with("sunburst.png") {
+            let res = if path.ends_with("sunburst.png") {
                 Ok(picture().to_vec())
             } else {
                 Err("not in the storybook".into())
-            }
+            };
+            Box::pin(async move { res })
         }),
-        Arc::new(|_: &str| Err("offline".into())),
+        Arc::new(|_: &str| Box::pin(async { Err("offline".into()) })),
     );
 }
 

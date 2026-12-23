@@ -43,6 +43,10 @@ const StartResponse = Schema.Struct({ request_id: Schema.String })
 const VideoStatus = Schema.Struct({
   status: Schema.String,
   progress: optionalNull(Schema.Number),
+  queue_position: optionalNull(Schema.Number),
+  queue_wait_s: optionalNull(Schema.Number),
+  step: optionalNull(Schema.Number),
+  total_steps: optionalNull(Schema.Number),
   window: optionalNull(Schema.Number),
   total_windows: optionalNull(Schema.Number),
   rendered_s: optionalNull(Schema.Number),
@@ -72,8 +76,14 @@ const VideoStatus = Schema.Struct({
 
 const STATUS = {
   pending: "running",
+  queued: "running",
+  running: "running",
+  processing: "running",
+  in_progress: "running",
   done: "completed",
   completed: "completed",
+  cancelled: "cancelled",
+  canceled: "cancelled",
   failed: "failed",
   expired: "expired",
 } as const satisfies Record<string, MediaProtocol.State>
@@ -154,8 +164,11 @@ const fraction = (progress: number | null | undefined) =>
 
 const decodeVideoStatus = route.decodeJson(VideoStatus)
 
-const jobStatus = (output: Effect.Success<ReturnType<typeof decodeVideoStatus>>) =>
-  output.status(STATUS, output.value.status, () => {
+const jobStatus = (output: Effect.Success<ReturnType<typeof decodeVideoStatus>>) => {
+  const phase = output.value.phase?.toLowerCase()
+  if (output.value.status === "expired" && (phase === "cancelled" || phase === "canceled"))
+    return Effect.succeed({ status: "cancelled" as const })
+  return output.status(STATUS, output.value.status, () => {
     const code = output.value.error?.code ?? undefined
     const message = output.value.error?.message ?? undefined
     return output.failed(
@@ -163,6 +176,7 @@ const jobStatus = (output: Effect.Success<ReturnType<typeof decodeVideoStatus>>)
       MediaProtocol.failure(FAILURE, code),
     )
   })
+}
 
 const decodeStatus = Effect.fn("XAIVideo.decodeStatus")(function* (
   output: Effect.Success<ReturnType<typeof decodeVideoStatus>>,
@@ -170,6 +184,10 @@ const decodeStatus = Effect.fn("XAIVideo.decodeStatus")(function* (
   const status = yield* jobStatus(output)
   if (status.status !== "running") return status
   const progress = fraction(output.value.progress)
+  const queuePosition = output.value.queue_position ?? undefined
+  const queueWaitSeconds = output.value.queue_wait_s ?? undefined
+  const step = output.value.step ?? undefined
+  const totalSteps = output.value.total_steps ?? undefined
   const window = output.value.window ?? undefined
   const totalWindows = output.value.total_windows ?? undefined
   const renderedSeconds = output.value.rendered_s ?? undefined
@@ -181,6 +199,10 @@ const decodeStatus = Effect.fn("XAIVideo.decodeStatus")(function* (
   return {
     status: "running" as const,
     ...(progress === undefined ? {} : { progress }),
+    ...(queuePosition === undefined ? {} : { queuePosition }),
+    ...(queueWaitSeconds === undefined ? {} : { queueWaitSeconds }),
+    ...(step === undefined ? {} : { step }),
+    ...(totalSteps === undefined ? {} : { totalSteps }),
     ...(window === undefined ? {} : { window }),
     ...(totalWindows === undefined ? {} : { totalWindows }),
     ...(renderedSeconds === undefined ? {} : { renderedSeconds }),
@@ -240,6 +262,7 @@ export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(rout
   token: Token,
   start: { body: { from: fromRequest }, decode: decodeStart },
   job: route.job({ path: statusPath, decode: decodeVideoStatus, status: decodeStatus, result: decodeResult }),
+  cancel: { method: "DELETE", path: statusPath },
 })
 
 // `native.mode` sends the native `video` source to the edit or extension endpoint.

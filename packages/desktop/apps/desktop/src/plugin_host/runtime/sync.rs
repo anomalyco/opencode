@@ -1,4 +1,4 @@
-//! Cross-window synchronization of plugin enable/disable and trust transitions.
+//! Cross-window synchronization of plugin enable/disable, trust transitions, and package teardown.
 //!
 //! Uses a per-plugin authoritative generation table (`plugin_id -> PluginAuth`) rather than a
 //! bounded event ring so:
@@ -11,88 +11,97 @@
 //!   intervening enable waits until teardown finishes cleanly.
 //! - Third-party trust invalidation and grant refresh `Origin::Dir.files` and drop stale cached
 //!   compilations before allowing a sibling window to load.
+//! - `Tier::Package` removals and same-ID replacements run through a completely separate
+//!   `package_teardowns` table keyed by monotonic `pkg_rev` so package teardowns never overwrite
+//!   the owner's `PluginAuth` (`disabled` switch or trust state) and never touch higher-priority
+//!   `Dev`, `Override`, `Bundled`, or `User` plugins.
+//!
+//! All window handles, liveness checks, and shared-service effects route through
+//! [`super::host::PluginLifecycleHost`]; only `apply_stop_in_app` and `apply_settled_in_app`
+//! bridge the untouched `sync/apply.rs` sibling in PR 1 of 2.
+
+#![forbid(unsafe_code)]
 
 #[cfg(target_arch = "wasm32")]
 mod imp {
-    use std::sync::Arc;
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
 
+    use opencode_plugin_runtime::sources::Tier;
     use rune::Tx;
 
-    use super::super::super::app_half;
-    use crate::App;
-    use crate::plugin_host::server_sources;
+    use super::super::host::{DirFiles, PluginLifecycleHost, RoAction as R};
 
-    #[inline]
-    pub(crate) fn poll_window(_app: &mut App, _tx: &mut Tx) -> bool {
-        false
+    type DeferKey = (String, Tier, Option<PathBuf>);
+    thread_local! {
+        static DEFERRED: RefCell<Vec<(DeferKey, Option<String>)>> = const { RefCell::new(Vec::new()) };
     }
+    fn clear_deferred(id: &str) { DEFERRED.with_borrow_mut(|m| m.retain(|((k, ..), _)| k != id)); }
 
-    #[inline]
-    pub(crate) fn has_pending_teardown(_id: &str) -> bool {
-        false
+    #[inline] pub(in crate::plugin_host::runtime) fn poll_window(_host: &mut dyn PluginLifecycleHost, _tx: &mut Tx) -> bool { false }
+    #[inline] pub(in crate::plugin_host::runtime) fn has_pending_teardown(_id: &str) -> bool { false }
+    #[inline] pub(in crate::plugin_host::runtime) fn has_pending_package_teardown(_id: &str) -> bool { false }
+    #[inline] pub(in crate::plugin_host::runtime) fn broadcast_package_teardown(sender: &dyn PluginLifecycleHost, id: &str, forget_server_sources: bool, _had_package_window: bool) {
+        sender.run_ro(R::StopAppHalf(id));
+        if forget_server_sources { sender.run_ro(R::ForgetServerSources(id)); }
     }
-
-    #[inline]
-    pub(crate) fn broadcast_disable(_sender: &App, id: &str, _revoke_trust: bool) {
-        app_half::stop(id);
-        server_sources::forget(id);
+    #[inline] pub(in crate::plugin_host::runtime) fn broadcast_disable(sender: &dyn PluginLifecycleHost, id: &str, _revoke_trust: bool) {
+        clear_deferred(id);
+        sender.run_ro(R::StopAppHalf(id));
+        sender.run_ro(R::ForgetServerSources(id));
     }
-
-    #[inline]
-    pub(crate) fn broadcast_enable(_sender: &App, _id: &str) -> bool {
-        true
+    #[inline] pub(in crate::plugin_host::runtime) fn broadcast_enable(_sender: &dyn PluginLifecycleHost, id: &str) -> bool { clear_deferred(id); true }
+    #[inline] pub(in crate::plugin_host::runtime) fn broadcast_trust_granted(_sender: &dyn PluginLifecycleHost, id: &str, _hash: String, _durable: bool, _files: Option<DirFiles>) -> bool { clear_deferred(id); true }
+    #[inline] pub(in crate::plugin_host::runtime) fn broadcast_trust_deferred(_sender: &dyn PluginLifecycleHost, id: &str, hash: Option<String>, tier: Tier, dir: Option<PathBuf>) {
+        DEFERRED.with_borrow_mut(|m| {
+            if let Some((_, slot)) = m.iter_mut().find(|((k, t, d), _)| k == id && *t == tier && d.as_deref() == dir.as_deref()) {
+                *slot = hash;
+            } else {
+                m.push(((id.to_owned(), tier, dir), hash));
+            }
+        });
     }
-
-    #[inline]
-    pub(crate) fn broadcast_trust_granted(
-        _sender: &App,
-        _id: &str,
-        _hash: String,
-        _durable: bool,
-        _files: Option<Arc<[(String, String)]>>,
-    ) -> bool {
-        true
+    #[inline] pub(in crate::plugin_host::runtime) fn is_trust_deferred(id: &str, tier: Tier, dir: Option<&Path>, hash: &str) -> bool {
+        DEFERRED.with_borrow(|m| {
+            m.iter().any(|((k, t, d), h)| k == id && *t == tier && d.as_deref() == dir && h.as_deref().is_none_or(|x| x == hash))
+        })
     }
-
-    #[inline]
-    pub(crate) fn broadcast_trust_deferred(_sender: &App, _id: &str, _hash: Option<String>) {}
-
-    #[inline]
-    pub(crate) fn broadcast_trust_invalidated(
-        _sender: &App,
-        id: &str,
-        _hash: String,
-        _files: Option<Arc<[(String, String)]>>,
-    ) {
-        app_half::stop(id);
+    #[inline] pub(in crate::plugin_host::runtime) fn broadcast_trust_invalidated(sender: &dyn PluginLifecycleHost, id: &str, _hash: String, _files: Option<DirFiles>) {
+        clear_deferred(id);
+        sender.run_ro(R::StopAppHalf(id));
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[path = "sync"]
 mod imp {
     use std::cell::RefCell;
     use std::collections::{BTreeMap, BTreeSet};
-    use std::sync::Arc;
+    use std::path::{Path, PathBuf};
 
-    use rune::{AppHandle, Tx};
+    use opencode_plugin_runtime::sources::Tier;
+    use rune::Tx;
 
-    use super::super::drive;
-    use super::super::super::trust::step_trust_local;
-    use super::super::super::{app_half, boot, dormant, poll_state, precompile, sources};
-    use crate::App;
-    use crate::plugin_host::{
-        Life, LifeEvent, Origin, Tier, Trust, TrustEvent, bump, server_sources,
+    mod apply;
+    pub(super) use super::super::host::DirFiles;
+    use super::super::host::{
+        HostQuery as Q, HostText, PluginLifecycleHost, RoAction as R, WindowPeer,
     };
+    use super::super::reap;
 
-    type DirFiles = Arc<[(String, String)]>;
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(in crate::plugin_host::runtime) struct DeferredOwner {
+        pub(super) tier: Tier,
+        pub(super) dir: Option<PathBuf>,
+    }
 
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
-    enum TrustSync {
+    pub(in crate::plugin_host::runtime) enum TrustSync {
         #[default]
         Unchanged,
         Revoked,
         Granted { hash: String, durable: bool, files: Option<DirFiles> },
-        Deferred { hash: Option<String> },
+        Deferred { hash: Option<String>, owner: DeferredOwner },
         Invalidated { hash: String, files: Option<DirFiles> },
     }
 
@@ -105,12 +114,24 @@ mod imp {
     }
 
     #[derive(Clone, Debug, Default)]
-    struct PluginAuth {
+    pub(in crate::plugin_host::runtime) struct PluginAuth {
         rev: u64,
         stop_rev: u64,
-        disabled: bool,
-        trust: TrustSync,
+        pub(super) server: Option<String>,
+        pub(super) disabled: bool,
+        pub(super) trust: TrustSync,
         teardown: Option<TeardownBarrier>,
+    }
+
+    /// Package-only teardown barrier kept completely separate from `PluginAuth` so package
+    /// removals and same-ID replacements never alter a plugin's `disabled` switch or trust state,
+    /// and never stop higher-priority `Dev`/`Override`/`Bundled`/`User` owners.
+    #[derive(Clone, Debug)]
+    struct PackageTeardown {
+        pkg_rev: u64,
+        forget_server_sources: bool,
+        had_package_window: bool,
+        pending_windows: BTreeSet<String>,
     }
 
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -121,15 +142,18 @@ mod imp {
 
     struct LiveWindow {
         id: String,
-        handle: AppHandle<App>,
+        handle: WindowPeer,
         synced_global_rev: u64,
         applied: BTreeMap<String, AppliedPlugin>,
+        applied_pkg_rev: BTreeMap<String, u64>,
     }
 
     #[derive(Default)]
     struct SyncState {
         global_rev: u64,
+        next_pkg_rev: u64,
         plugins: BTreeMap<String, PluginAuth>,
+        package_teardowns: BTreeMap<String, PackageTeardown>,
         windows: Vec<LiveWindow>,
     }
 
@@ -137,23 +161,49 @@ mod imp {
         static SYNC: RefCell<SyncState> = RefCell::new(SyncState::default());
     }
 
-    fn prune_closed_windows(state: &mut SyncState) -> Vec<(String, TeardownBarrier)> {
+    struct CompletedBarriers {
+        auth: Vec<(String, TeardownBarrier)>,
+        packages: Vec<(String, PackageTeardown)>,
+    }
+
+    impl CompletedBarriers {
+        fn is_empty(&self) -> bool { self.auth.is_empty() && self.packages.is_empty() }
+
+        fn extend(&mut self, other: Self) {
+            self.auth.extend(other.auth);
+            self.packages.extend(other.packages);
+        }
+    }
+
+    /// Compatibility forwarders for untouched `sync/apply.rs` in PR 1 of 2.
+    pub(in crate::plugin_host::runtime::lifecycle) fn apply_stop_in_app(app: &mut crate::App, id: &str, auth: &PluginAuth) -> bool { apply::stop_plugin_in_window(app, id, auth) }
+    pub(in crate::plugin_host::runtime::lifecycle) fn apply_settled_in_app(app: &mut crate::App, id: &str, auth: &PluginAuth) -> bool { apply::apply_settled_state(app, id, auth) }
+    #[inline] fn window_id(host: &dyn PluginLifecycleHost) -> &str { host.text(HostText::WindowId).unwrap_or("") }
+
+    fn prune_closed_windows(
+        state: &mut SyncState,
+        host: &dyn PluginLifecycleHost,
+    ) -> CompletedBarriers {
         let mut dead = BTreeSet::new();
         state.windows.retain(|w| {
-            let alive = crate::windows::handle(&w.id).is_some();
+            let alive = host.query(Q::WindowAlive(&w.id));
             if !alive {
                 dead.insert(w.id.clone());
             }
             alive
         });
-        if dead.is_empty() { Vec::new() } else { release_windows_from_barriers(state, &dead) }
+        if dead.is_empty() {
+            CompletedBarriers { auth: Vec::new(), packages: Vec::new() }
+        } else {
+            release_windows_from_barriers(state, &dead)
+        }
     }
 
     fn release_windows_from_barriers(
         state: &mut SyncState,
         gone: &BTreeSet<String>,
-    ) -> Vec<(String, TeardownBarrier)> {
-        let mut completed = Vec::new();
+    ) -> CompletedBarriers {
+        let mut auth_done = Vec::new();
         for (plugin_id, auth) in &mut state.plugins {
             if let Some(barrier) = auth.teardown.as_mut() {
                 for id in gone {
@@ -164,94 +214,136 @@ mod imp {
                 {
                     state.global_rev = state.global_rev.wrapping_add(1);
                     auth.rev = auth.rev.wrapping_add(1);
-                    completed.push((plugin_id.clone(), done));
+                    auth_done.push((plugin_id.clone(), done));
                 }
             }
         }
-        completed
+        let mut pkg_done = Vec::new();
+        let finished_pkg_ids: Vec<String> = state
+            .package_teardowns
+            .iter_mut()
+            .filter_map(|(plugin_id, td)| {
+                for id in gone {
+                    td.pending_windows.remove(id);
+                }
+                td.pending_windows.is_empty().then(|| plugin_id.clone())
+            })
+            .collect();
+        for plugin_id in finished_pkg_ids {
+            if let Some(td) = state.package_teardowns.remove(&plugin_id) {
+                state.global_rev = state.global_rev.wrapping_add(1);
+                pkg_done.push((plugin_id, td));
+            }
+        }
+        CompletedBarriers { auth: auth_done, packages: pkg_done }
     }
 
     fn finish_completed_teardowns(
-        completed: Vec<(String, TeardownBarrier)>,
+        host: &dyn PluginLifecycleHost,
+        completed: CompletedBarriers,
         exclude_notify: Option<&str>,
     ) {
         let mut any_re_enable = false;
-        for (plugin_id, barrier) in completed {
-            app_half::stop(&plugin_id);
+        for (plugin_id, barrier) in completed.auth {
+            host.run_ro(R::StopAppHalf(&plugin_id));
             if barrier.forget_server_sources {
-                server_sources::forget(&plugin_id);
+                host.run_ro(R::ForgetServerSources(&plugin_id));
             }
             any_re_enable |= barrier.pending_enable;
         }
+        let any_package = !completed.packages.is_empty();
+        for (plugin_id, td) in completed.packages {
+            let stopped_app = host.query(Q::AppHalfIsPackage(&plugin_id));
+            if stopped_app {
+                host.run_ro(R::StopAppHalf(&plugin_id));
+            }
+            if td.forget_server_sources
+                && (stopped_app || td.had_package_window)
+                && !host.query(Q::AppHalfExists(&plugin_id))
+            {
+                host.run_ro(R::ForgetServerSources(&plugin_id));
+            }
+        }
+        if any_package {
+            host.run_ro(R::OnPackageTeardownCompleted);
+        }
         if any_re_enable {
-            notify_live_windows(exclude_notify);
+            notify_live_windows(host, exclude_notify);
         }
     }
 
-    /// True while `id` has an active cross-window teardown barrier awaiting sibling VM stops.
-    pub(crate) fn has_pending_teardown(id: &str) -> bool {
+    /// True while `id` has an active cross-window auth teardown barrier awaiting sibling VM stops.
+    pub(in crate::plugin_host::runtime) fn has_pending_teardown(id: &str) -> bool {
         SYNC.with_borrow(|state| state.plugins.get(id).is_some_and(|auth| auth.teardown.is_some()))
+    }
+
+    /// True while `id` has an active `Tier::Package`-only teardown barrier awaiting sibling windows.
+    pub(in crate::plugin_host::runtime) fn has_pending_package_teardown(id: &str) -> bool {
+        SYNC.with_borrow(|state| state.package_teardowns.contains_key(id))
     }
 
     /// Removes a closing window from cross-window sync targets and releases any teardown barriers
     /// waiting on it.
-    pub(crate) fn unregister(window_id: &str) {
-        if window_id.is_empty() {
+    pub(in crate::plugin_host::runtime) fn unregister(host: &dyn PluginLifecycleHost) {
+        let win_id = window_id(host);
+        if win_id.is_empty() {
             return;
         }
         let completed = SYNC.with_borrow_mut(|state| {
-            state.windows.retain(|w| w.id != window_id);
+            state.windows.retain(|w| w.id != win_id);
             let mut gone = BTreeSet::new();
-            gone.insert(window_id.to_owned());
+            gone.insert(win_id.to_owned());
             let mut done = release_windows_from_barriers(state, &gone);
-            done.extend(prune_closed_windows(state));
+            done.extend(prune_closed_windows(state, host));
             done
         });
         if !completed.is_empty() {
-            finish_completed_teardowns(completed, Some(window_id));
+            finish_completed_teardowns(host, completed, Some(win_id));
         }
     }
 
     /// Ensures this window is registered and reconciles any per-plugin generation differences.
-    pub(crate) fn poll_window(app: &mut App, tx: &mut Tx) -> bool {
-        if app.window.id.is_empty() {
-            return false;
-        }
-        reconcile_window(app, tx)
+    pub(in crate::plugin_host::runtime) fn poll_window(host: &mut dyn PluginLifecycleHost, tx: &mut Tx) -> bool {
+        !window_id(host).is_empty() && reconcile_window(host, tx)
     }
 
-    fn ensure_sender_registered(state: &mut SyncState, sender: &App) -> Option<usize> {
-        let win_id = sender.window.id.as_str();
+    fn ensure_sender_registered(
+        state: &mut SyncState,
+        sender: &dyn PluginLifecycleHost,
+    ) -> Option<usize> {
+        let win_id = window_id(sender);
         if win_id.is_empty() {
             return None;
         }
         if let Some(idx) = state.windows.iter().position(|w| w.id == win_id) {
             return Some(idx);
         }
-        let handle = sender.app_handle()?;
+        let handle = sender.window_peer()?;
         state.windows.push(LiveWindow {
             id: win_id.to_owned(),
             handle,
             synced_global_rev: 0,
             applied: BTreeMap::new(),
+            applied_pkg_rev: BTreeMap::new(),
         });
         Some(state.windows.len() - 1)
     }
 
     fn begin_stop_barrier(
-        sender: &App,
+        sender: &dyn PluginLifecycleHost,
         id: &str,
         forget_server_sources: bool,
         mutate: impl FnOnce(&mut PluginAuth),
     ) {
-        let sender_id = sender.window.id.as_str();
+        let sender_id = window_id(sender);
         let (completed_now, notify) = SYNC.with_borrow_mut(|state| {
-            let mut completed = prune_closed_windows(state);
+            let mut completed = prune_closed_windows(state, sender);
             let sender_idx = ensure_sender_registered(state, sender);
             state.global_rev = state.global_rev.wrapping_add(1);
             let auth = state.plugins.entry(id.to_owned()).or_default();
             auth.rev = auth.rev.wrapping_add(1);
             auth.stop_rev = auth.stop_rev.wrapping_add(1);
+            auth.server = sender.plugin_server(id);
             mutate(auth);
             let (rev, stop_rev) = (auth.rev, auth.stop_rev);
             let pending_windows: BTreeSet<String> = state
@@ -271,7 +363,7 @@ mod imp {
                 auth.teardown = Some(barrier);
             } else {
                 auth.teardown = None;
-                completed.push((id.to_owned(), barrier));
+                completed.auth.push((id.to_owned(), barrier));
             }
             if let Some(idx) = sender_idx {
                 state.windows[idx]
@@ -281,29 +373,29 @@ mod imp {
             (completed, notify)
         });
         if !completed_now.is_empty() {
-            finish_completed_teardowns(completed_now, Some(sender_id));
+            finish_completed_teardowns(sender, completed_now, Some(sender_id));
         }
         if notify {
-            notify_live_windows(Some(sender_id));
+            notify_live_windows(sender, Some(sender_id));
         } else {
-            bump();
-            crate::windows::wake_all_windows();
+            sender.run_ro(R::BumpAndWakeAllWindows);
         }
     }
 
     fn begin_enable_or_grant(
-        sender: &App,
+        sender: &dyn PluginLifecycleHost,
         id: &str,
         mutate: impl FnOnce(&mut PluginAuth),
     ) -> bool {
-        let sender_id = sender.window.id.as_str();
+        let sender_id = window_id(sender);
         let (start_now, completed_now) = SYNC.with_borrow_mut(|state| {
-            let completed = prune_closed_windows(state);
+            let completed = prune_closed_windows(state, sender);
             let sender_idx = ensure_sender_registered(state, sender);
             state.global_rev = state.global_rev.wrapping_add(1);
             let auth = state.plugins.entry(id.to_owned()).or_default();
             auth.rev = auth.rev.wrapping_add(1);
             auth.disabled = false;
+            auth.server = sender.plugin_server(id);
             mutate(auth);
             let (rev, stop_rev) = (auth.rev, auth.stop_rev);
             let deferred = if let Some(barrier) = auth.teardown.as_mut() {
@@ -320,36 +412,27 @@ mod imp {
             (!deferred, completed)
         });
         if !completed_now.is_empty() {
-            finish_completed_teardowns(completed_now, None);
+            finish_completed_teardowns(sender, completed_now, None);
         }
-        notify_live_windows(Some(sender_id));
+        notify_live_windows(sender, Some(sender_id));
         start_now
     }
 
-    pub(crate) fn broadcast_disable(sender: &App, id: &str, revoke_trust: bool) {
-        begin_stop_barrier(sender, id, true, |auth| {
-            auth.disabled = true;
-            if revoke_trust {
-                auth.trust = TrustSync::Revoked;
-            }
-        });
+    pub(in crate::plugin_host::runtime) fn broadcast_disable(sender: &dyn PluginLifecycleHost, id: &str, revoke_trust: bool) {
+        begin_stop_barrier(sender, id, true, |auth| { auth.disabled = true; if revoke_trust { auth.trust = TrustSync::Revoked; } });
     }
 
     /// Broadcasts plugin enable across sibling windows. Returns `true` when the sender should
     /// start immediately, or `false` if deferred behind an active teardown barrier.
-    pub(crate) fn broadcast_enable(sender: &App, id: &str) -> bool {
-        begin_enable_or_grant(sender, id, |auth| {
-            if matches!(auth.trust, TrustSync::Revoked) {
-                auth.trust = TrustSync::Unchanged;
-            }
-        })
+    pub(in crate::plugin_host::runtime) fn broadcast_enable(sender: &dyn PluginLifecycleHost, id: &str) -> bool {
+        begin_enable_or_grant(sender, id, |auth| if matches!(auth.trust, TrustSync::Revoked) { auth.trust = TrustSync::Unchanged; })
     }
 
     /// Broadcasts third-party trust grant (`files` snapshot included so siblings refresh
     /// `Origin::Dir.files` and drop stale cached compilations before loading). Returns `true`
     /// when the sender should start immediately, or `false` if deferred behind a teardown barrier.
-    pub(crate) fn broadcast_trust_granted(
-        sender: &App,
+    pub(in crate::plugin_host::runtime) fn broadcast_trust_granted(
+        sender: &dyn PluginLifecycleHost,
         id: &str,
         hash: String,
         durable: bool,
@@ -360,15 +443,45 @@ mod imp {
         })
     }
 
-    pub(crate) fn broadcast_trust_deferred(sender: &App, id: &str, hash: Option<String>) {
-        let sender_id = sender.window.id.as_str();
+    /// True when the cross-window auth table holds a non-disabled "Not now" deferral matching
+    /// `(id, tier, dir, hash)` so newly opened windows adopting an unchanged deferred plugin do
+    /// not re-prompt while changed hashes or different owners still prompt.
+    pub(in crate::plugin_host::runtime) fn is_trust_deferred(
+        id: &str,
+        tier: Tier,
+        dir: Option<&Path>,
+        hash: &str,
+    ) -> bool {
+        SYNC.with_borrow(|state| {
+            state.plugins.get(id).is_some_and(|auth| {
+                !auth.disabled
+                    && matches!(
+                        &auth.trust,
+                        TrustSync::Deferred { hash: deferred_hash, owner }
+                            if owner.tier == tier
+                                && owner.dir.as_deref() == dir
+                                && deferred_hash.as_deref().is_none_or(|h| h == hash)
+                    )
+            })
+        })
+    }
+
+    pub(in crate::plugin_host::runtime) fn broadcast_trust_deferred(
+        sender: &dyn PluginLifecycleHost,
+        id: &str,
+        hash: Option<String>,
+        tier: Tier,
+        dir: Option<PathBuf>,
+    ) {
+        let sender_id = window_id(sender);
         let completed_now = SYNC.with_borrow_mut(|state| {
-            let completed = prune_closed_windows(state);
+            let completed = prune_closed_windows(state, sender);
             let sender_idx = ensure_sender_registered(state, sender);
             state.global_rev = state.global_rev.wrapping_add(1);
             let auth = state.plugins.entry(id.to_owned()).or_default();
             auth.rev = auth.rev.wrapping_add(1);
-            auth.trust = TrustSync::Deferred { hash };
+            auth.server = sender.plugin_server(id);
+            auth.trust = TrustSync::Deferred { hash, owner: DeferredOwner { tier, dir } };
             let (rev, stop_rev) = (auth.rev, auth.stop_rev);
             if let Some(idx) = sender_idx {
                 state.windows[idx]
@@ -378,13 +491,13 @@ mod imp {
             completed
         });
         if !completed_now.is_empty() {
-            finish_completed_teardowns(completed_now, Some(sender_id));
+            finish_completed_teardowns(sender, completed_now, Some(sender_id));
         }
-        notify_live_windows(Some(sender_id));
+        notify_live_windows(sender, Some(sender_id));
     }
 
-    pub(crate) fn broadcast_trust_invalidated(
-        sender: &App,
+    pub(in crate::plugin_host::runtime) fn broadcast_trust_invalidated(
+        sender: &dyn PluginLifecycleHost,
         id: &str,
         hash: String,
         files: Option<DirFiles>,
@@ -394,8 +507,62 @@ mod imp {
         });
     }
 
-    fn notify_live_windows(exclude_id: Option<&str>) {
-        let targets: Vec<AppHandle<App>> = SYNC.with_borrow(|state| {
+    /// Coordinates `Tier::Package`-only teardown across all live sibling windows without touching
+    /// `PluginAuth` (`disabled` or `trust`) or any higher-priority `Dev`/`Override`/`Bundled`/`User`
+    /// owner sharing `id`.
+    pub(in crate::plugin_host::runtime) fn broadcast_package_teardown(
+        sender: &dyn PluginLifecycleHost,
+        id: &str,
+        forget_server_sources: bool,
+        had_package_window: bool,
+    ) {
+        let sender_id = window_id(sender);
+        let (completed_now, notify) = SYNC.with_borrow_mut(|state| {
+            let mut completed = prune_closed_windows(state, sender);
+            let sender_idx = ensure_sender_registered(state, sender);
+            let pending_windows: BTreeSet<String> = state
+                .windows
+                .iter()
+                .filter(|w| w.id != sender_id)
+                .map(|w| w.id.clone())
+                .collect();
+            let prev = state.package_teardowns.remove(id);
+            let merged_had =
+                had_package_window || prev.as_ref().is_some_and(|p| p.had_package_window);
+            let merged_forget =
+                forget_server_sources || prev.as_ref().is_some_and(|p| p.forget_server_sources);
+            state.next_pkg_rev = state.next_pkg_rev.wrapping_add(1).max(1);
+            let pkg_rev = state.next_pkg_rev;
+            state.global_rev = state.global_rev.wrapping_add(1);
+            let td = PackageTeardown {
+                pkg_rev,
+                forget_server_sources: merged_forget,
+                had_package_window: merged_had,
+                pending_windows,
+            };
+            let notify = !td.pending_windows.is_empty();
+            if notify {
+                state.package_teardowns.insert(id.to_owned(), td);
+            } else {
+                completed.packages.push((id.to_owned(), td));
+            }
+            if let Some(idx) = sender_idx {
+                state.windows[idx].applied_pkg_rev.insert(id.to_owned(), pkg_rev);
+            }
+            (completed, notify)
+        });
+        if !completed_now.is_empty() {
+            finish_completed_teardowns(sender, completed_now, Some(sender_id));
+        }
+        if notify {
+            notify_live_windows(sender, Some(sender_id));
+        } else {
+            sender.run_ro(R::BumpAndWakeAllWindows);
+        }
+    }
+
+    fn notify_live_windows(host: &dyn PluginLifecycleHost, exclude_id: Option<&str>) {
+        let targets: Vec<WindowPeer> = SYNC.with_borrow(|state| {
             state
                 .windows
                 .iter()
@@ -404,83 +571,115 @@ mod imp {
                 .collect()
         });
         for handle in targets {
-            handle.update_if(|other, tx| reconcile_window(other, tx));
+            handle.update_if(reconcile_window);
         }
-        bump();
-        crate::windows::wake_all_windows();
+        host.run_ro(R::BumpAndWakeAllWindows);
     }
 
-    fn reconcile_window(app: &mut App, tx: &mut Tx) -> bool {
-        let win_id = app.window.id.clone();
+    fn reconcile_window(host: &mut dyn PluginLifecycleHost, tx: &mut Tx) -> bool {
+        let win_id = window_id(host).to_owned();
         if win_id.is_empty() {
             return false;
         }
-        let work: Option<(u64, Vec<(String, AppliedPlugin, PluginAuth)>)> =
-            SYNC.with_borrow_mut(|state| {
-                let idx = match state.windows.iter().position(|w| w.id == win_id) {
-                    Some(idx) => idx,
-                    None => {
-                        let handle = app.app_handle()?;
-                        state.windows.push(LiveWindow {
-                            id: win_id.clone(),
-                            handle,
-                            synced_global_rev: 0,
-                            applied: BTreeMap::new(),
-                        });
-                        state.windows.len() - 1
-                    }
-                };
-                let any_barrier = state.plugins.values().any(|a| {
-                    a.teardown
-                        .as_ref()
-                        .is_some_and(|b| b.pending_windows.contains(&win_id))
-                });
-                if state.windows[idx].synced_global_rev == state.global_rev && !any_barrier {
-                    return None;
+        type Work = (u64, Vec<(String, AppliedPlugin, PluginAuth)>, Vec<(String, u64)>);
+        let work: Option<Work> = SYNC.with_borrow_mut(|state| {
+            let idx = match state.windows.iter().position(|w| w.id == win_id) {
+                Some(idx) => idx,
+                None => {
+                    let handle = host.window_peer()?;
+                    state.windows.push(LiveWindow {
+                        id: win_id.clone(),
+                        handle,
+                        synced_global_rev: 0,
+                        applied: BTreeMap::new(),
+                        applied_pkg_rev: BTreeMap::new(),
+                    });
+                    state.windows.len() - 1
                 }
-                let target_global = state.global_rev;
-                let mut due = Vec::new();
-                for (plugin_id, auth) in &state.plugins {
-                    let applied = state.windows[idx]
-                        .applied
-                        .get(plugin_id)
-                        .copied()
-                        .unwrap_or_default();
-                    let barrier_waiting = auth
-                        .teardown
-                        .as_ref()
-                        .is_some_and(|b| b.pending_windows.contains(&win_id));
-                    if applied.stop_rev < auth.stop_rev || applied.rev < auth.rev || barrier_waiting
-                    {
-                        due.push((plugin_id.clone(), applied, auth.clone()));
-                    }
+            };
+            let any_barrier = state.plugins.values().any(|a| {
+                a.teardown.as_ref().is_some_and(|b| b.pending_windows.contains(&win_id))
+            }) || state
+                .package_teardowns
+                .values()
+                .any(|td| td.pending_windows.contains(&win_id));
+            if state.windows[idx].synced_global_rev == state.global_rev && !any_barrier {
+                return None;
+            }
+            let target_global = state.global_rev;
+            let mut due_auth = Vec::new();
+            for (plugin_id, auth) in &state.plugins {
+                let applied = state.windows[idx].applied.get(plugin_id).copied().unwrap_or_default();
+                let barrier_waiting = auth
+                    .teardown
+                    .as_ref()
+                    .is_some_and(|b| b.pending_windows.contains(&win_id));
+                if applied.stop_rev < auth.stop_rev || applied.rev < auth.rev || barrier_waiting {
+                    due_auth.push((plugin_id.clone(), applied, auth.clone()));
                 }
-                if due.is_empty() {
-                    state.windows[idx].synced_global_rev = target_global;
-                    return None;
+            }
+            let mut due_pkg = Vec::new();
+            for (plugin_id, td) in &state.package_teardowns {
+                let seen_rev = state.windows[idx].applied_pkg_rev.get(plugin_id).copied().unwrap_or(0);
+                if seen_rev < td.pkg_rev || td.pending_windows.contains(&win_id) {
+                    due_pkg.push((plugin_id.clone(), td.pkg_rev));
                 }
-                Some((target_global, due))
-            });
-        let Some((target_global, due)) = work else {
+            }
+            if due_auth.is_empty() && due_pkg.is_empty() {
+                state.windows[idx].synced_global_rev = target_global;
+                return None;
+            }
+            Some((target_global, due_auth, due_pkg))
+        });
+        let Some((target_global, due_auth, due_pkg)) = work else {
             return false;
         };
         let mut changed = false;
         let mut all_settled = true;
-        for (plugin_id, applied, auth) in due {
-            // Step 1: Any unseen stop_rev MUST stop & forget the old window_half VM first, even if
-            // a later enable already flipped `auth.disabled` back to `false`.
+
+        // Apply package-only teardowns first (never mutates `PluginAuth`).
+        for (plugin_id, pkg_rev) in due_pkg {
+            let had_pkg = reap::remove_package_plugin(host, &plugin_id);
+            changed |= had_pkg;
+            let completed = SYNC.with_borrow_mut(|state| {
+                if let Some(w) = state.windows.iter_mut().find(|w| w.id == win_id) {
+                    w.applied_pkg_rev.insert(plugin_id.clone(), pkg_rev);
+                }
+                let mut packages = Vec::new();
+                let finished = if let Some(td) = state.package_teardowns.get_mut(&plugin_id)
+                    && td.pkg_rev <= pkg_rev
+                {
+                    if had_pkg {
+                        td.had_package_window = true;
+                    }
+                    td.pending_windows.remove(&win_id);
+                    td.pending_windows.is_empty()
+                } else {
+                    false
+                };
+                if finished && let Some(done) = state.package_teardowns.remove(&plugin_id) {
+                    state.global_rev = state.global_rev.wrapping_add(1);
+                    packages.push((plugin_id.clone(), done));
+                } else if state.package_teardowns.contains_key(&plugin_id) {
+                    all_settled = false;
+                }
+                CompletedBarriers { auth: Vec::new(), packages }
+            });
+            if !completed.is_empty() {
+                finish_completed_teardowns(host, completed, Some(&win_id));
+            }
+        }
+
+        for (plugin_id, applied, auth) in due_auth {
             if applied.stop_rev < auth.stop_rev
-                || auth
-                    .teardown
-                    .as_ref()
-                    .is_some_and(|b| b.pending_windows.contains(&win_id))
+                || auth.teardown.as_ref().is_some_and(|b| b.pending_windows.contains(&win_id))
             {
-                changed |= stop_plugin_in_window(app, &plugin_id, &auth);
+                changed |= host.stop_plugin_sync(&plugin_id, &auth);
                 let completed = SYNC.with_borrow_mut(|state| {
                     if let Some(w) = state.windows.iter_mut().find(|w| w.id == win_id) {
                         w.applied.entry(plugin_id.clone()).or_default().stop_rev = auth.stop_rev;
                     }
-                    let mut done = Vec::new();
+                    let mut auth_done = Vec::new();
                     if let Some(cur) = state.plugins.get_mut(&plugin_id)
                         && let Some(barrier) = cur.teardown.as_mut()
                         && barrier.stop_rev <= auth.stop_rev
@@ -491,16 +690,15 @@ mod imp {
                         {
                             state.global_rev = state.global_rev.wrapping_add(1);
                             cur.rev = cur.rev.wrapping_add(1);
-                            done.push((plugin_id.clone(), finished));
+                            auth_done.push((plugin_id.clone(), finished));
                         }
                     }
-                    done
+                    CompletedBarriers { auth: auth_done, packages: Vec::new() }
                 });
                 if !completed.is_empty() {
-                    finish_completed_teardowns(completed, Some(&win_id));
+                    finish_completed_teardowns(host, completed, Some(&win_id));
                 }
             }
-            // Step 2: Re-read current authoritative state after any barrier completion.
             let latest = SYNC.with_borrow(|state| state.plugins.get(&plugin_id).cloned());
             let Some(latest) = latest else {
                 continue;
@@ -509,7 +707,7 @@ mod imp {
                 all_settled = false;
                 continue;
             }
-            changed |= apply_settled_state(app, &plugin_id, &latest);
+            changed |= host.apply_settled_sync(&plugin_id, &latest);
             SYNC.with_borrow_mut(|state| {
                 if let Some(w) = state.windows.iter_mut().find(|w| w.id == win_id) {
                     w.applied.insert(
@@ -529,198 +727,21 @@ mod imp {
             });
         }
         if changed {
-            rune::Tracked::touch(&app.plugins);
+            host.run_ro(R::TouchPlugins);
             tx.instant();
         }
         changed
     }
-
-    fn transition_stopped(app: &mut App, idx: usize, awaiting_trust: bool) -> bool {
-        let already = if awaiting_trust {
-            matches!(app.plugins.list[idx].life, Life::AwaitingTrust | Life::Refused(_))
-        } else {
-            matches!(app.plugins.list[idx].life, Life::Disabled | Life::Refused(_))
-        };
-        if already {
-            return false;
-        }
-        if matches!(app.plugins.list[idx].life, Life::Loading) {
-            app.plugins.list[idx].life =
-                if awaiting_trust { Life::AwaitingTrust } else { Life::Disabled };
-            crate::plugin_host::contrib::bump();
-            bump();
-            poll_state::mark_dirty(app);
-        } else {
-            drive(app, idx, if awaiting_trust { LifeEvent::NeedTrust } else { LifeEvent::Disable });
-        }
-        true
-    }
-
-    fn sync_dir_origin(app: &mut App, idx: usize, files: Option<&DirFiles>) -> bool {
-        let Some(new_files) = files else {
-            return false;
-        };
-        let differs = match &app.plugins.list[idx].origin {
-            Origin::Dir { files: cur, .. } => !Arc::ptr_eq(cur, new_files),
-            Origin::Embedded { .. } => false,
-        };
-        if differs {
-            let id = app.plugins.list[idx].manifest.id.clone();
-            if let Err(e) = app.plugins.list[idx].adopt_dir_snapshot(Arc::clone(new_files), None) {
-                crate::plugin_host::console::push(&id, rune_psychoscript::LogLevel::Error, &e);
-                return false;
-            }
-            app.plugins.list[idx].precompiled = None;
-            precompile::clear(app, &id);
-        }
-        differs
-    }
-
-    fn stop_plugin_in_window(app: &mut App, id: &str, auth: &PluginAuth) -> bool {
-        let mut changed = false;
-        let invalidated = matches!(auth.trust, TrustSync::Invalidated { .. });
-        if auth.disabled {
-            changed |= app.plugins.disabled.insert(id.to_owned());
-        }
-        if matches!(auth.trust, TrustSync::Revoked | TrustSync::Invalidated { .. }) {
-            changed |= app.plugins.trusted.remove(id).is_some();
-        }
-        if let Some(idx) = app.plugins.find(id) {
-            if let TrustSync::Invalidated { hash, files } = &auth.trust {
-                changed |= sync_dir_origin(app, idx, files.as_ref());
-                if app.plugins.list[idx].tier.needs_trust() {
-                    step_trust_local(app, idx, TrustEvent::FilesChanged(hash.clone()));
-                }
-            }
-            dormant::forget(app, id);
-            changed |= transition_stopped(app, idx, invalidated && !auth.disabled);
-            if matches!(auth.trust, TrustSync::Revoked) {
-                step_trust_local(app, idx, TrustEvent::Revoke);
-            }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if id == crate::surfaces::browser::PLUGIN {
-            crate::surfaces::browser::rpc::on_browser_plugin_changed(app);
-        }
-        changed
-    }
-
-    fn apply_settled_state(app: &mut App, id: &str, auth: &PluginAuth) -> bool {
-        if auth.disabled {
-            return stop_plugin_in_window(app, id, auth);
-        }
-        let mut changed = app.plugins.disabled.remove(id);
-        match &auth.trust {
-            TrustSync::Granted { hash, durable, files } => {
-                if app.plugins.trusted.get(id).map(String::as_str) != Some(hash.as_str()) {
-                    app.plugins.trusted.insert(id.to_owned(), hash.clone());
-                    changed = true;
-                }
-                if app.plugins.find(id).is_none() {
-                    changed |= boot::adopt_later_id(app, id);
-                }
-                if let Some(idx) = app.plugins.find(id) {
-                    if sync_dir_origin(app, idx, files.as_ref()) {
-                        step_trust_local(app, idx, TrustEvent::FilesChanged(hash.clone()));
-                        changed = true;
-                    }
-                    if trust_hash(&app.plugins.list[idx].trust) == Some(hash.as_str()) {
-                        let next_trust = if *durable {
-                            Trust::Granted { hash: hash.clone() }
-                        } else {
-                            Trust::GrantedThisRun { hash: hash.clone() }
-                        };
-                        if app.plugins.list[idx].trust != next_trust {
-                            app.plugins.list[idx].trust = next_trust;
-                            changed = true;
-                        }
-                        if matches!(
-                            app.plugins.list[idx].life,
-                            Life::AwaitingTrust | Life::Disabled | Life::Discovered
-                        ) {
-                            start_or_doze_enabled(app, idx);
-                            changed = true;
-                        }
-                    }
-                }
-            }
-            TrustSync::Deferred { hash } => {
-                if let Some(idx) = app.plugins.find(id)
-                    && matches!(&app.plugins.list[idx].trust, Trust::Unknown { hash: cur } if hash.as_deref().is_none_or(|h| h == cur.as_str()))
-                {
-                    step_trust_local(app, idx, TrustEvent::Later);
-                    changed = true;
-                }
-            }
-            TrustSync::Invalidated { hash, files } => {
-                changed |= app.plugins.trusted.remove(id).is_some();
-                if let Some(idx) = app.plugins.find(id)
-                    && app.plugins.list[idx].tier.needs_trust()
-                {
-                    changed |= sync_dir_origin(app, idx, files.as_ref());
-                    step_trust_local(app, idx, TrustEvent::FilesChanged(hash.clone()));
-                    if !app.plugins.list[idx].trust.allows() {
-                        dormant::forget(app, id);
-                        changed |= transition_stopped(app, idx, true);
-                    }
-                }
-            }
-            TrustSync::Unchanged | TrustSync::Revoked => {
-                if app.plugins.find(id).is_none() {
-                    changed |= boot::adopt_later_id(app, id);
-                }
-                if let Some(idx) = app.plugins.find(id)
-                    && app.plugins.list[idx].trust.allows()
-                    && matches!(
-                        app.plugins.list[idx].life,
-                        Life::Disabled | Life::AwaitingTrust | Life::Discovered
-                    )
-                {
-                    start_or_doze_enabled(app, idx);
-                    changed = true;
-                }
-            }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if id == crate::surfaces::browser::PLUGIN {
-            crate::surfaces::browser::rpc::on_browser_plugin_changed(app);
-        }
-        changed
-    }
-
-    fn trust_hash(trust: &Trust) -> Option<&str> {
-        match trust {
-            Trust::NotNeeded => None,
-            Trust::Unknown { hash }
-            | Trust::Deferred { hash }
-            | Trust::Granting { hash }
-            | Trust::Granted { hash }
-            | Trust::GrantedThisRun { hash } => Some(hash.as_str()),
-        }
-    }
-
-    fn start_or_doze_enabled(other: &mut App, idx: usize) {
-        if other.window.is_settings() {
-            let (id, hash) = {
-                let p = &other.plugins.list[idx];
-                let hash = (p.tier == Tier::Bundled)
-                    .then(|| sources::files_hash(&p.manifest.id, &p.origin, p.tier))
-                    .flatten();
-                (p.manifest.id.clone(), hash)
-            };
-            if let Some(record) = hash.and_then(|h| other.plugins.dormant.record(&id, &h)) {
-                other.plugins.list[idx].life = Life::Discovered;
-                dormant::doze(other, idx, record, false);
-                return;
-            }
-        }
-        drive(other, idx, LifeEvent::Load);
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use imp::unregister;
-pub(crate) use imp::{
+pub(in crate::plugin_host::runtime) use imp::{PluginAuth, unregister};
+pub(in crate::plugin_host::runtime) use imp::{
+    broadcast_package_teardown, has_pending_package_teardown,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use imp::{apply_settled_in_app, apply_stop_in_app};
+pub(in crate::plugin_host::runtime) use imp::{
     broadcast_disable, broadcast_enable, broadcast_trust_deferred, broadcast_trust_granted,
-    broadcast_trust_invalidated, has_pending_teardown, poll_window,
+    broadcast_trust_invalidated, has_pending_teardown, is_trust_deferred, poll_window,
 };

@@ -1,6 +1,6 @@
 //! Scroll commands, history loading, and the jump-to-latest hint.
 
-use opencode_local::cli_config::{Grouping, Info, SubmitScroll, Verbosity};
+use opencode_local::cli_config::{Grouping, Info, SubmitScroll, Verbosity, Visibility};
 use opentui::input::MouseEventKind;
 
 use super::grouping::DEFAULT_VERBOSITY;
@@ -28,6 +28,11 @@ pub(super) struct Inner {
     /// Counts `session.first`'s jumps, so the page read of one that ended ends no later one.
     jumps: Cell<u64>,
     away: Cell<bool>,
+    /// The transcript's last row, where Quiet's live line is, is out of the view ([`Inner::line_away`]).
+    line_away: Cell<bool>,
+    /// The prompt whose footer counts the background work in the line's place while it is out of view.
+    prompt: RefCell<Weak<crate::prompt::editor::Inner>>,
+    chrome: RefCell<Weak<crate::subagents::chrome::Inner>>,
     scrollbar: Cell<bool>,
     /// Do not overwrite the saved position until restoration finishes.
     restored: Cell<bool>,
@@ -36,6 +41,20 @@ pub(super) struct Inner {
     resize: Cell<Option<HandlerId>>,
     /// The settings listener, until the controls drop.
     settings: RefCell<Option<Disposer>>,
+    /// The settings that lay the rows out, as the listener last read them.
+    arrangement: Cell<Arrangement>,
+}
+
+/// The settings that lay the rows out: grouping, verbosity and thinking.
+type Arrangement = (Option<Grouping>, Option<Verbosity>, Option<Visibility>);
+
+fn arrangement(info: &Info) -> Arrangement {
+    let session = info.session.as_ref();
+    (
+        session.and_then(|session| session.grouping),
+        session.and_then(|session| session.verbosity),
+        session.and_then(|session| session.thinking),
+    )
 }
 
 impl Controls {
@@ -62,11 +81,15 @@ impl Controls {
             first_jump: Cell::new(false),
             jumps: Cell::new(0),
             away: Cell::new(false),
+            line_away: Cell::new(false),
+            prompt: RefCell::default(),
+            chrome: RefCell::default(),
             scrollbar: Cell::new(false),
             restored: Cell::new(false),
             layers: RefCell::default(),
             resize: Cell::new(None),
             settings: RefCell::default(),
+            arrangement: Cell::new(arrangement(&tui.settings.info())),
         });
         inner.install(tui);
         Self(inner)
@@ -77,8 +100,14 @@ impl Controls {
         self.0.paint();
     }
 
-    /// Follow a submission to the newest rows unless `session.submit_scroll` is `keep`.
+    /// Follow a submission to the newest rows unless `session.submit_scroll` is `keep`. The prompt's footer hears as
+    /// the reader scrolls Quiet's live line away and back.
+    pub fn follow_chrome(&self, chrome: &crate::subagents::chrome::Chrome) {
+        *self.0.chrome.borrow_mut() = chrome.weak();
+    }
+
     pub fn follow_submits(&self, prompt: &crate::prompt::editor::Prompt) {
+        *self.0.prompt.borrow_mut() = prompt.weak();
         let weak = Rc::downgrade(&self.0);
         prompt.on_submit(move |tui| {
             let keep =
@@ -116,6 +145,9 @@ impl Drop for Inner {
     fn drop(&mut self) {
         if let Some(tui) = self.tui.upgrade() {
             self.save_anchor(&tui, self.is_away());
+            if let (true, Some(session)) = (self.line_away.get(), self.transcript.session()) {
+                crate::plugins::host::scrolled_away(&tui, &session, false);
+            }
             dispose(&tui, std::mem::take(&mut *self.layers.borrow_mut()));
             if let Some(id) = self.resize.take() {
                 tui.app.remove_handler(id);
@@ -134,8 +166,14 @@ impl Inner {
         self.configure(&tui.settings.info());
         let weak = self.this.clone();
         *self.settings.borrow_mut() = Some(tui.settings.subscribe(bind!(weak, |inner, tui| {
-            inner.configure(&tui.settings.info());
+            let info = tui.settings.info();
+            inner.configure(&info);
             inner.register(tui);
+            // Message navigation's slack was laid out for the rows another grouping, verbosity or thinking showed.
+            let rows = arrangement(&info);
+            if inner.arrangement.replace(rows) != rows {
+                inner.clear_navigation();
+            }
             // A verbosity that folds more can leave the rows shorter than the view. At the tail nothing is below them.
             if inner.transcript.at_end() {
                 return;
@@ -192,6 +230,20 @@ impl Inner {
                 inner.update_away();
             }
         }));
+        // The view's own height changes as the prompt grows or shrinks, or a dock or Find's bar comes or goes; the hint
+        // and Quiet's line follow once the view follows its bottom.
+        self.transcript.scroll().on_resize(bind!(self.this, |inner, cx, _| {
+            after_layout(
+                cx.app(),
+                bind!(inner.this, |inner| {
+                    if !inner.transcript.resizing() {
+                        inner.update_away();
+                    }
+                }),
+            );
+        }));
+        self.transcript.on_placed(bind!(self.this, |inner| inner.update_away()));
+        self.transcript.on_regroup(bind!(self.this, |inner| inner.clear_navigation()));
         // A resize ends message navigation and drops its slack; the hint follows once the new size is laid out.
         self.resize.set(Some(tui.app.on_resize(bind!(self.this, |inner, cx, _, _| {
             inner.clear_navigation();
@@ -262,9 +314,7 @@ impl Inner {
         let scroll = self.transcript.scroll();
         scroll.scrollbars(scrollbar);
         self.paint();
-        let padding = u16::from(scrollbar);
-        scroll.content_view().padding_edge(Edge::Right, padding);
-        scroll.wrapper_view().padding_edge(Edge::Right, padding);
+        self.transcript.pad_for_scrollbar(u16::from(scrollbar));
         opencode_tui_ui::scroll::apply(scroll, crate::dialogs::scroll_config(info));
     }
 
@@ -289,12 +339,12 @@ impl Inner {
         let grouping = session.grouping != Some(Grouping::None);
         let verbosity = session.verbosity.unwrap_or(DEFAULT_VERBOSITY);
         let commands = vec![
-            command("session.page.up", "Page up", |inner, tui| inner.move_by(tui, -inner.height() / 2.0)),
-            command("session.page.down", "Page down", |inner, tui| inner.move_by(tui, inner.height() / 2.0)),
+            command("session.page.up", "Page up", |inner, tui| inner.move_by(tui, -inner.height())),
+            command("session.page.down", "Page down", |inner, tui| inner.move_by(tui, inner.height())),
             command("session.line.up", "Line up", |inner, tui| inner.move_by(tui, -1.0)),
             command("session.line.down", "Line down", |inner, tui| inner.move_by(tui, 1.0)),
-            command("session.half.page.up", "Half page up", |inner, tui| inner.move_by(tui, -inner.height() / 4.0)),
-            command("session.half.page.down", "Half page down", |inner, tui| inner.move_by(tui, inner.height() / 4.0)),
+            command("session.half.page.up", "Half page up", |inner, tui| inner.move_by(tui, -inner.height() / 2.0)),
+            command("session.half.page.down", "Half page down", |inner, tui| inner.move_by(tui, inner.height() / 2.0)),
             command("session.first", "First message", Inner::first),
             command("session.last", "Last message", Inner::to_bottom),
             command("session.toggle.scrollbar", "Toggle session scrollbar", |inner, tui| {
@@ -333,6 +383,15 @@ impl Inner {
                     let this = self.this.clone();
                     Condition::when(move || this.upgrade().is_some_and(|inner| inner.transcript.collapsible()))
                 }),
+            // Without a key. Listed while a compaction with a summary is on screen.
+            command("session.compaction.toggle", "Toggle compaction summary", |inner, tui| {
+                inner.transcript.toggle_compaction(tui)
+            })
+            .palette()
+            .enabled({
+                let this = self.this.clone();
+                Condition::when(move || this.upgrade().is_some_and(|inner| inner.transcript.shows_compaction()))
+            }),
             command("session.messages_last_user", "Jump to last user message", Inner::last_user),
             command("session.message.next", "Next message", |inner, tui| inner.to_message(tui, true, false)),
             command("session.message.previous", "Previous message", |inner, tui| inner.to_message(tui, false, false)),
@@ -549,24 +608,24 @@ impl Inner {
         }
         self.transcript.to_tail(tui);
         self.away.set(false);
+        self.hand_off(false);
         self.latest.visible(false);
         self.save_anchor(tui, false);
     }
 
     /// One step of `restoreScrollPosition` after a layout: puts the anchor's row back at its distance
-    /// from the top, mounting newer rows or adding back the anchor's slack while the target is past the end. Rows
-    /// that shrank or a view that grew since can leave the target past the end still: the view then returns to the
-    /// bottom rather than show blank rows below the last one.
+    /// from the top, mounting newer rows or adding back the anchor's slack while the target is past the end. Only a
+    /// row aligned at or below the top had slack to add back. Rows that shrank or a view that grew since can leave the
+    /// target past the end still: the view then returns to the bottom rather than show blank rows below the last one.
     fn restore_step(&self, tui: &Tui, anchor: ScrollAnchor) {
         after_layout(
             &tui.app,
             bind!(self.this, |inner| {
                 let Some(tui) = inner.tui.upgrade() else { return };
-                let Some(y) = inner.transcript.row_y(&tui, &anchor) else {
+                let Some(target) = inner.transcript.anchor_top(&tui, &anchor) else {
                     inner.restored.set(true);
                     return inner.to_bottom(&tui);
                 };
-                let target = y - anchor.screen_y;
                 let content = f64::from(inner.transcript.scroll().content_view().rect().height);
                 let viewport = inner.height();
                 let max = (content - viewport).max(0.0);
@@ -575,7 +634,7 @@ impl Inner {
                         return inner.restore_step(&tui, anchor);
                     }
                     let slack = super::navigation::slack(target, viewport, inner.rows_height());
-                    if slack <= anchor.slack && slack > inner.slack_height.get() {
+                    if anchor.screen_y >= 0.0 && slack <= anchor.slack && slack > inner.slack_height.get() {
                         inner.set_slack(slack);
                         return inner.restore_step(&tui, anchor);
                     }
@@ -619,7 +678,7 @@ impl Inner {
         self.slack_height.set(height);
         self.slack.height(height.max(0.0) as u16);
         let navigating = self.navigation.borrow().is_some() || height > 0.0;
-        self.transcript.navigating(navigating);
+        self.transcript.navigating(navigating, height);
         self.transcript.scroll().sticky(!navigating && self.transcript.at_end() && !self.transcript.resizing());
     }
 
@@ -647,6 +706,7 @@ impl Inner {
     pub(super) fn update_away(&self) {
         let away = self.is_away();
         self.away.set(away);
+        self.hand_off(self.line_away());
         self.latest.visible(away && !self.first_jump.get());
         if !away && !self.transcript.resizing() {
             self.transcript.scroll().sticky(true);
@@ -654,6 +714,54 @@ impl Inner {
         if let Some(tui) = self.tui.upgrade() {
             self.save_anchor(&tui, away);
         }
+    }
+
+    /// As the transcript's last row leaves the view or comes back, Quiet's live line and the prompt footer's pill hand
+    /// the count of the background work to each other: the footer shows the pill while the reader is away, and the line
+    /// fades in as they come back. Before the reader's place is restored, the line shows at once.
+    fn hand_off(&self, away: bool) {
+        if self.line_away.replace(away) == away {
+            return;
+        }
+        let quiet = self.transcript.quiet();
+        if let (Some(tui), Some(session)) = (self.tui.upgrade(), self.transcript.session()) {
+            crate::plugins::host::scrolled_away(&tui, &session, away);
+            // Only the footer reads it, and only while there is work to count; a fade it began draws itself on.
+            if quiet
+                && tui.data.read(|state| {
+                    state.status(&session) == opencode_store::SessionStatus::Running
+                        || crate::subagents::Busy::read(state, &session).any()
+                })
+            {
+                let prompt = self.prompt.borrow().clone();
+                let chrome = self.chrome.borrow().clone();
+                tui.app.defer(bind!(tui, |tui, _| {
+                    let changed = opencode_plugin::abi::Changed { local: true, ..Default::default() };
+                    if let Some(prompt) = prompt.upgrade() {
+                        prompt.tell_footer(&tui, &changed);
+                    }
+                    if let Some(chrome) = chrome.upgrade() {
+                        chrome.tell_footer(&tui, &changed);
+                    }
+                }));
+            }
+        }
+        if quiet && !away && self.restored.get() {
+            self.transcript.fade_in_line();
+        }
+    }
+
+    /// Whether the transcript's last row, where Quiet's live line is, is out of the view: the reader scrolled up from
+    /// it, a tall revert banner below the rows pushed it above the view, or the window stops short of it. Message
+    /// navigation's slack, the background hint and the revert banner below the rows leave it in view otherwise. The
+    /// rows end where the content does but for those: the content view's resize, which runs this, comes before its rows
+    /// are laid out in that round, so a row's place, the slack's too, is still the last frame's.
+    fn line_away(&self) -> bool {
+        let scroll = self.transcript.scroll();
+        let below = self.slack_height.get() + self.transcript.trailing_height();
+        let rows = f64::from(scroll.content_view().rect().height) - below;
+        let top = scroll.scroll_position().1;
+        !self.transcript.at_end() || top < (rows - self.height()).max(0.0).floor() || rows > 0.0 && top >= rows
     }
 
     fn is_away(&self) -> bool {

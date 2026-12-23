@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "OpenCode plugin manifest (contract 1.20)",
+  "title": "OpenCode plugin manifest (contract 1.23)",
   "description": "plugin.toml: a plugin folder's manifest. Generated from crates/opencode-plugin-spec/contract.json.",
   "type": "object",
   "required": [
@@ -37,13 +37,13 @@
     "entry": {
       "type": "string",
       "description": "The window half's module, relative to the plugin folder.",
-      "pattern": "^[A-Za-z0-9_./-]+\\.js$",
+      "pattern": "^[A-Za-z0-9_./-]+\\.(js|jsx|ts|tsx)$",
       "default": "init.js"
     },
     "app": {
       "type": "string",
       "description": "The app half's module, such as \"app.js\". Omit it for a plugin with no app half.",
-      "pattern": "^[A-Za-z0-9_./-]+\\.js$"
+      "pattern": "^[A-Za-z0-9_./-]+\\.(js|jsx|ts|tsx)$"
     },
     "os": {
       "type": "array",
@@ -90,7 +90,9 @@
           "windows",
           "microphone",
           "clipboard-read",
-          "power"
+          "power",
+          "server-rpc",
+          "shaders"
         ]
       },
       "description": "Privileged host capabilities this plugin requests. Third-party and package plugins are default-deny and must declare every privileged capability they call."

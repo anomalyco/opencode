@@ -21,8 +21,9 @@ curl --fail-with-body "https://opencode.ai/inference/v1/models" \
 | [Пакетная обработка](/console/api/batches)              | `https://opencode.ai/inference/v1/batches`                                                                                     |
 | [AI SDK](/console/api/ai-sdk)                           | `@opencode/ai-sdk-provider`                                                                                                    |
 | [Провайдеры](/console/api/providers)                    | `https://opencode.ai/inference/custom/...`                                                                                     |
+| [Веб-поиск](/console/websearch#http-api)                | `https://opencode.ai/console/api/websearch`                                                                                    |
 | [Экспорт использования](/console/api/usage-export)      | `https://opencode.ai/console/api/v2/usage/export`                                                                              |
-| [Политики бюджета](/console/api/budget-policies) | `https://opencode.ai/console/api/v2/budget-policies` |
+| [Политики бюджета](/console/api/budget-policies)        | `https://opencode.ai/console/api/v2/budget-policies`                                                                           |
 | [Управление](/console/api/management)                   | `https://opencode.ai/console/api/v2/...`                                                                                       |
 
 ## Обнаружение
@@ -57,25 +58,25 @@ Authorization: Bearer oc_sk_...
 |                           | Личный API-ключ                                        | Ключ сервисного аккаунта                                                  |
 | ------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------- |
 | Создаёт                   | Любой участник для себя                                | Владельцы и администраторы                                                |
-| Где создаётся             | **Account › Personal API keys**                        | **Settings › Service accounts**                                           |
+| Где создаётся             | **API keys** в меню аккаунта                           | **API › Service accounts**                                                |
 | Действует как             | Участник, создавший его                                | Сервисный аккаунт                                                         |
 | Использование учитывается | В [бюджете](/console/budgets#member-budgets) участника | В [бюджете](/console/budgets#service-account-budgets) сервисного аккаунта |
 | Лучше всего для           | Своих скриптов и [harness](/console/harnesses)         | CI, общих машин и интеграций                                              |
 
 - Каждый ключ работает только в рабочем пространстве, выбранном при его создании. Передавать рабочее пространство в заголовке не нужно.
 - Полный ключ показывается только один раз, сразу после создания. После этого Console показывает только его префикс.
-- **Expiration** необязательна: **Never**, **1 day**, **7 days**, **30 days** или **Custom** (от 1 до 365 дней).
-  Просроченный ключ нельзя продлить, поэтому создайте новый.
+- В поле **Expiration** выберите **Never**, 1, 7, 30 или 90 дней либо **Custom** (от 1 до 365 дней). Владельцы и
+  администраторы могут ограничить эти варианты для новых ключей в **Settings › Security › Maximum key lifetime**.
 
 ## Личные API-ключи
 
 Личный ключ действует от вашего имени. На него распространяются ваша роль,
 [бюджеты](/console/budgets#member-budgets) и правила моделей.
 
-1. Откройте **Account** из меню аккаунта и найдите **Personal API keys**.
-2. Нажмите **Add API key**.
-3. Выберите **Workspace**, **Key name** и при необходимости **Expiration**. Владельцы и администраторы также выбирают
-   **Permissions**.
+1. Выберите рабочее пространство в [Console](https://opencode.ai/console) и откройте **API keys** в меню аккаунта.
+   Владельцы и администраторы также могут открыть **API › API keys** на боковой панели.
+2. Нажмите **Create API key** и введите имя. Если отображается поле **For**, оставьте выбранным **Me**.
+3. При необходимости нажмите **Change**, чтобы изменить срок действия или разрешения.
 4. Нажмите **Create** и скопируйте ключ.
 
 ```text
@@ -92,18 +93,17 @@ oc_sk_1a2b3c4d5e6f_...
 использования и [бюджетом](/console/budgets#service-account-budgets). Используйте его для автоматизации, чтобы
 использование не учитывалось за конкретным человеком. Ими управляют владельцы и администраторы.
 
-1. Откройте **Settings › Service accounts** и нажмите **Add Service Account**, затем задайте имя, например
-   `CI Pipeline`.
-2. Откройте сервисный аккаунт и нажмите **Add API Key**.
-3. Задайте **Key name**, при необходимости укажите **Expiration** и **Permissions**, затем нажмите **Create**.
+1. Откройте **API › Service accounts** и нажмите **New service account**.
+2. Задайте имя, например `CI Pipeline`, и выберите **API key** в качестве способа входа.
+3. Проверьте срок действия и [разрешения](#permissions), затем нажмите **Create**.
 4. Скопируйте ключ.
 
 ```bash
 export SERVICE_API_KEY="oc_sk_..."
 ```
 
-Владельцы и администраторы могут позже переименовать ключ сервисного аккаунта или изменить его разрешения через
-**Edit…** в меню действий ключа.
+Чтобы добавить ещё один ключ, откройте сервисный аккаунт и нажмите **Add key** в разделе **Sign-in**. Чтобы
+переименовать ключ или изменить его разрешения, откройте меню действий ключа и выберите **Edit…**.
 
 ## Разрешения
 
@@ -138,10 +138,10 @@ export SERVICE_API_KEY="oc_sk_..."
 | Ресурс                      | Уровни              |
 | --------------------------- | ------------------- |
 | **Usage**                   | **Read**            |
-| **Budgets**                 | **Read**, **Write** |
+| **Spend limits**            | **Read**, **Write** |
 | **Email threads**           | **Write**           |
 | **Members and invitations** | **Read**, **Write** |
-| **Member tags**             | **Write**           |
+| **Member groups**           | **Write**           |
 | **Member roles**            | **Write**           |
 | **Providers**               | **Read**, **Write** |
 | **Billing**                 | **Read**, **Write** |
@@ -154,15 +154,15 @@ export SERVICE_API_KEY="oc_sk_..."
 **Email threads** (только для ключей сервисных аккаунтов) появляются только тогда, когда рабочее пространство включает эти
 функции.
 
-**Members and invitations**, **Member tags** и **Member roles** — это записи управления. Только ключ **Custom** может
+**Members and invitations**, **Member groups** и **Member roles** — это записи управления. Только ключ **Custom** может
 иметь их уровень записи: **Full access** его не включает, и никакая другая область его не подразумевает.
-**Member tags** и **Member roles** отделены от **Members and invitations**, поэтому ключ, который может помечать людей,
+**Member groups** и **Member roles** отделены от **Members and invitations**, поэтому ключ, который может помечать людей,
 не может приглашать или удалять их без этой строки. **Member roles** могут давать **Member** или **Admin**, но никогда
-**Owner**. В интерфейсе People теги участников отображаются как **groups**.
+**Owner**. В Console теги участников отображаются в разделе **Team › Groups**.
 
 **Models › Read** перечисляет модели, а **Models › Request** также вызывает их через API
-[инференса](/console/api/inference) и [провайдеров](/console/api/providers). Например, ключу, который только вызывает
-модели, нужно:
+[инференса](/console/api/inference) и [провайдеров](/console/api/providers) и выполняет
+[веб-поиск](/console/websearch#http-api). Например, ключу, который только вызывает модели, нужно:
 
 ```text
 Permissions: Models only
@@ -199,11 +199,11 @@ Permissions: Models only
 
 ## Отзыв
 
-| Ключ                     | Кто может отозвать         | Где                                                                                 |
-| ------------------------ | -------------------------- | ----------------------------------------------------------------------------------- |
-| Личный API-ключ          | Владелец ключа             | **Account › Personal API keys**, затем **Revoke**                                   |
-| Личный API-ключ          | Владельцы и администраторы | Страница участника в **Settings › Members**, раздел **API Keys**                    |
-| Ключ сервисного аккаунта | Владельцы и администраторы | Страница сервисного аккаунта в **Settings › Service accounts**, раздел **API Keys** |
+| Ключ                     | Кто может отозвать         | Где                                                                       |
+| ------------------------ | -------------------------- | ------------------------------------------------------------------------- |
+| Личный API-ключ          | Владелец ключа             | **Account › Personal API keys**, затем **Revoke**                         |
+| Личный API-ключ          | Владельцы и администраторы | **API › API keys** или страница участника в **Team › Members**            |
+| Ключ сервисного аккаунта | Владельцы и администраторы | **API › API keys** или раздел **Sign-in** на странице сервисного аккаунта |
 
 Ключи также отзываются автоматически:
 

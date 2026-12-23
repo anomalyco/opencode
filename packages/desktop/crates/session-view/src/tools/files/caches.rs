@@ -2,14 +2,13 @@
 //! `EDIT_COUNTS`, and `CHAINED_COUNTS`), trimmed on rest, maintenance, and tab close/switch.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::rc::Rc;
 
 use rune_kit::diff::FileDiff;
 
 use super::super::{Call, TEXT_CONTEXT};
 
-type CountsCache = VecDeque<((Box<str>, u64), Option<(u64, u64)>)>;
+type CountsCache = Vec<((Box<str>, u64), Option<(u64, u64)>)>;
 
 const OPEN_DIFFS_CAP: usize = 32;
 const OPEN_DIFFS_MAX_BYTES: usize = 4 << 20;
@@ -24,11 +23,11 @@ const CHAINED_DIFFS_MAINT_BYTES: usize = 512 << 10;
 type ChainedDiffKey = (Box<str>, Box<str>, u64);
 
 thread_local! {
-    static EDIT_COUNTS: RefCell<CountsCache> = const { RefCell::new(VecDeque::new()) };
-    static CHAINED_COUNTS: RefCell<VecDeque<(u64, (u64, u64))>> = const { RefCell::new(VecDeque::new()) };
-    static OPEN_DIFFS: RefCell<VecDeque<(OpenDiffKey, usize, Rc<FileDiff>)>> = const { RefCell::new(VecDeque::new()) };
+    static EDIT_COUNTS: RefCell<CountsCache> = const { RefCell::new(Vec::new()) };
+    static CHAINED_COUNTS: RefCell<Vec<(u64, (u64, u64))>> = const { RefCell::new(Vec::new()) };
+    static OPEN_DIFFS: RefCell<Vec<(OpenDiffKey, usize, Rc<FileDiff>)>> = const { RefCell::new(Vec::new()) };
     static OPEN_DIFFS_REST: Cell<bool> = const { Cell::new(false) };
-    static CHAINED_DIFFS: RefCell<VecDeque<(ChainedDiffKey, usize, Option<Rc<FileDiff>>)>> = const { RefCell::new(VecDeque::new()) };
+    static CHAINED_DIFFS: RefCell<Vec<(ChainedDiffKey, usize, Option<Rc<FileDiff>>)>> = const { RefCell::new(Vec::new()) };
     static CHAINED_DIFFS_REST: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -36,33 +35,13 @@ fn rest_open_diffs() {
     rest_trim(true);
 }
 
-fn trim_chained_diffs(full_rest: bool) {
-    CHAINED_DIFFS.with(|cell| {
-        let Ok(mut cache) = cell.try_borrow_mut() else { return };
-        if full_rest {
-            cache.clear();
-            cache.shrink_to_fit();
-            return;
-        }
-        // Enforce strict byte cap even for a single entry on maintenance/tab-switch trims.
-        cache.retain(|(_, bytes, _)| *bytes <= CHAINED_DIFFS_MAINT_BYTES);
-        let mut total: usize = cache.iter().map(|(_, b, _)| *b).fold(0, usize::saturating_add);
-        while (cache.len() > CHAINED_DIFFS_MAINT_CAP || total > CHAINED_DIFFS_MAINT_BYTES)
-            && let Some((_, old_b, _)) = cache.pop_front()
-        {
-            total = total.saturating_sub(old_b);
-        }
-        if cache.is_empty() {
-            cache.shrink_to_fit();
-        } else if cache.capacity() > cache.len().max(2).saturating_mul(2) {
-            let len = cache.len();
-            cache.shrink_to(len);
-        }
-    });
-}
-
 fn rest_chained_diffs() {
-    trim_chained_diffs(true);
+    super::super::byte_lru_rest_trim(
+        &CHAINED_DIFFS,
+        true,
+        CHAINED_DIFFS_MAINT_CAP,
+        CHAINED_DIFFS_MAINT_BYTES,
+    );
 }
 
 pub(in super::super) fn rest_trim(full_rest: bool) {
@@ -72,7 +51,12 @@ pub(in super::super) fn rest_trim(full_rest: bool) {
         OPEN_DIFFS_MAINT_CAP,
         OPEN_DIFFS_MAINT_BYTES,
     );
-    trim_chained_diffs(full_rest);
+    super::super::byte_lru_rest_trim(
+        &CHAINED_DIFFS,
+        full_rest,
+        CHAINED_DIFFS_MAINT_CAP,
+        CHAINED_DIFFS_MAINT_BYTES,
+    );
     if full_rest {
         EDIT_COUNTS.with(|c| if let Ok(mut v) = c.try_borrow_mut() { v.clear(); v.shrink_to_fit(); });
         CHAINED_COUNTS.with(|c| if let Ok(mut v) = c.try_borrow_mut() { v.clear(); v.shrink_to_fit(); });
@@ -222,39 +206,20 @@ pub(super) fn cached_chained_diff(
     digest: u64,
     build: impl FnOnce() -> Option<FileDiff>,
 ) -> Option<Rc<FileDiff>> {
-    CHAINED_DIFFS_REST.with(|done| {
-        if !done.get() {
-            done.set(true);
-            rune::register_thread_rest_hook(rest_chained_diffs);
-        }
-    });
-    if let Some(hit) = CHAINED_DIFFS.with_borrow_mut(|cache| {
-        let pos = cache
-            .iter()
-            .position(|((sid, p, d), _, _)| *d == digest && sid.as_ref() == session && p.as_ref() == path)?;
-        let entry = cache.remove(pos)?;
-        let out = entry.2.clone();
-        cache.push_back(entry);
-        Some(out)
-    }) {
-        return hit;
-    }
-    let fd = build().map(Rc::new);
-    let bytes = session
-        .len()
-        .saturating_add(path.len())
-        .saturating_add(fd.as_deref().map_or(0, file_diff_bytes));
-    if bytes > CHAINED_DIFFS_MAX_BYTES {
-        return fd;
-    }
-    CHAINED_DIFFS.with_borrow_mut(|cache| {
-        let mut total: usize = cache.iter().map(|(_, b, _)| *b).fold(0, usize::saturating_add);
-        while (cache.len() >= CHAINED_DIFFS_CAP || total.saturating_add(bytes) > CHAINED_DIFFS_MAX_BYTES)
-            && let Some((_, old_b, _)) = cache.pop_front()
-        {
-            total = total.saturating_sub(old_b);
-        }
-        cache.push_back(((session.into(), path.into(), digest), bytes, fd.clone()));
-    });
-    fd
+    super::super::byte_lru_cache(
+        &CHAINED_DIFFS,
+        &CHAINED_DIFFS_REST,
+        rest_chained_diffs,
+        CHAINED_DIFFS_CAP,
+        CHAINED_DIFFS_MAX_BYTES,
+        |(sid, p, d)| *d == digest && sid.as_ref() == session && p.as_ref() == path,
+        || {
+            let fd = build().map(Rc::new);
+            let bytes = session
+                .len()
+                .saturating_add(path.len())
+                .saturating_add(fd.as_deref().map_or(0, file_diff_bytes));
+            ((session.into(), path.into(), digest), bytes, fd)
+        },
+    )
 }

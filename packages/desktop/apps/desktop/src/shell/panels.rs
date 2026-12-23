@@ -1,10 +1,14 @@
 //! Desktop host adapter for `opencode-feature-panels` (`features/panels`).
 
+mod dispatch;
 mod fast_keys;
 mod focus;
 mod root_cache;
 mod tabs_stamp;
-pub(crate) use focus::{blur_side_focus, disarm_close_guard, on_window_press, sync_main_focus};
+pub(crate) use focus::{
+    blur_side_focus, disarm_close_guard, hydrate_reopened_split_review, on_window_press,
+    sync_main_focus,
+};
 pub(crate) use root_cache::{PANEL_ROOT_CACHE, trim_panel_root_cache};
 
 pub use opencode_feature_panels::*;
@@ -79,48 +83,51 @@ impl PanelsHost for App {
         fn place_narrow(&mut self, session_id: &str, key: &str, was: (Visibility, bool)) -> bool;
         fn browser_tab_external_url(&self, id: u64) -> Option<String>;
         fn open_browser_tab_externally(&mut self, id: u64, tx: &mut Tx);
+        fn side_tab_on_active_server(&self, key: &str) -> bool;
     }
     crate::kernel::forward_self_to!(crate::keymap =>
         fn command_chord(&self, id: &str) -> Option<Chord> = command_chord;
         fn command_strokes(&self, id: &str) -> Vec<Chord> = command_strokes;
     );
-    crate::kernel::forward_self_to!(crate::plugin_host::panels =>
+    crate::kernel::forward_self_to!(dispatch =>
         fn panel_providers(&self) -> Vec<PanelRegistration> = providers;
         fn panel_list(&self, ctx: &PanelSessionCtx<'_>) -> Vec<PanelTabDesc> = list;
         fn panel_render(&self, p: &Pal, ctx: &PanelViewCtx<'_>) -> El = render;
         fn panel_is_wide(&self, plugin: &str) -> bool = wide;
         fn panel_launchers(&self, ctx: &PanelSessionCtx<'_>) -> Vec<PanelLauncherDesc> = launchers;
-        fn open_panel_entry(&mut self, plugin: &str, id: &str, pane: SessionPane, tx: &mut Tx) = open_entry;
-        fn hover_panel_entry(&mut self, plugin: &str, id: &str, tx: &mut Tx) = hover_entry;
-        fn panel_focused(&mut self, plugin: &str, session: &str, tab: &str, restored: bool) = focused;
         fn panel_closed(&mut self, plugin: &str, session: &str, tab: &str, tx: &mut Tx) = closed;
         fn panel_closed_info(&self, plugin: &str, session: &str, tab: &PanelTabDesc) -> ClosedTabInfo = closed_info;
         fn panel_restore(&mut self, plugin: &str, session: &str, tab: &str, data: Option<&str>, tx: &mut Tx) -> bool = restore;
+        fn panel_home_pane(&self, plugin: &str) -> Option<SessionPane> = home_pane;
+    );
+    crate::kernel::forward_self_to!(crate::plugin_host::panels =>
+        fn open_panel_entry(&mut self, plugin: &str, id: &str, pane: SessionPane, tx: &mut Tx) = open_entry;
+        fn hover_panel_entry(&mut self, plugin: &str, id: &str, tx: &mut Tx) = hover_entry;
         fn panel_tab_lead(&self, p: &Pal, plugin: &str, tab: &PanelTabDesc, selected: bool) -> Option<El> = tab_lead;
         fn panel_tab_lead_stamp(&self, p: &Pal, plugin: &str, tab: &PanelTabDesc, selected: bool) -> Option<u64> = tab_lead_stamp;
-        fn panel_home_pane(&self, plugin: &str) -> Option<SessionPane> = home_pane;
     );
     crate::kernel::forward_self_to!(crate::plugin_host::native =>
         fn handle_panel_ime(&mut self, ime: &Ime) -> bool = on_ime;
         fn handle_panel_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool = on_key;
     );
 
+    fn panel_focused(&mut self, plugin: &str, session: &str, tab: &str, restored: bool) {
+        focus::on_panel_focused(self, plugin, session, tab, restored);
+    }
+
     fn session_directory(&self, sid: &str) -> Option<&str> {
         self.session_untracked(sid).map(|s| s.directory.as_str())
     }
 
-    fn session_project_id(&self, sid: &str) -> String {
-        match self.session_untracked(sid) {
-            Some(info) => self
-                .project_for_session(info)
-                .map(|p| p.id.clone())
-                .or_else(|| {
-                    (!info.project.is_empty() && info.project != "global")
-                        .then(|| info.project.as_str().to_owned())
-                })
-                .unwrap_or_default(),
-            None => String::new(),
-        }
+    fn session_project_id_str(&self, sid: &str) -> Option<&str> {
+        let info = self.session_untracked(sid)?;
+        self.project_for_session(info)
+            .map(|p| p.id.as_str())
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                (!info.project.is_empty() && info.project != "global")
+                    .then_some(info.project.as_str())
+            })
     }
 
     fn session_has_header(&self, sid: &str) -> bool {
@@ -138,16 +145,12 @@ impl PanelsHost for App {
         dragging
     }
 
-    fn clear_sidebar_width_hold(&mut self) -> bool {
-        App::clear_sidebar_width_hold(self)
+    fn sidebar_flying(&self) -> bool {
+        crate::view::sidebar::docked_flight(self)
     }
 
     fn needs_drag_bucket_commits(&self, pane: SessionPane) -> bool {
         crate::plugin_host::ui::panels::needs_drag_bucket_commits(self, pane)
-    }
-
-    fn dock_placement(&self) -> DockPlacement {
-        self.settings.terminal_placement
     }
 
     fn shared_side_panel(&self) -> bool {
@@ -173,6 +176,10 @@ impl PanelsHost for App {
             foot: c.foot(),
             stamp: h.finish(),
         }
+    }
+
+    fn panel_header_window_drag(&self) -> bool {
+        crate::view::chrome().sidebar_header()
     }
 
     fn composer_focused_untracked(&self) -> bool {
@@ -212,14 +219,6 @@ impl PanelsHost for App {
         crate::plugin_host::blur_fields(self);
     }
 
-    fn resolve_closed_icon(&self, key: &str, name: Option<&str>) -> rune::IconSource {
-        let Some(name) = name else {
-            return opencode_feature_panels::icon_by_name(None).into();
-        };
-        let plugin = key.split_once(':').map_or("", |(p, _)| p);
-        crate::plugin_host::icons::resolve(plugin, name)
-    }
-
     fn plugin_surfaces_version(&self) -> u64 {
         if let PollSurfaces::Ready(ver, sv) = POLL_SURFACES.get() {
             POLL_SURFACES.set(PollSurfaces::Empty);
@@ -229,10 +228,11 @@ impl PanelsHost for App {
                     self.kernel.slots.version(&SIDE),
                 )
             {
-                return sv;
+                return sv ^ crate::surfaces::mcp_apps::panel_version(self).rotate_left(29);
             }
         }
         crate::plugin_host::surfaces_version(self)
+            ^ crate::surfaces::mcp_apps::panel_version(self).rotate_left(29)
     }
 
     fn plugin_tooltip_version(&self) -> u64 {
@@ -242,11 +242,16 @@ impl PanelsHost for App {
         )
     }
 
-    fn panel_tabs_stamp(&self) -> u64 {
-        tabs_stamp::panel_tabs_stamp(self)
-    }
+    fn panel_tabs_stamp(&self) -> u64 { tabs_stamp::panel_tabs_stamp(self) }
+    fn panel_end_slots_version(&self) -> u64 { crate::plugin_host::panel_end_slots_version(self) }
+    fn panel_end_slots(&self, p: &Pal, sid: &str, pane: SessionPane) -> Vec<El> { crate::plugin_host::panel_end_slots(self, p, sid, pane) }
+    fn panel_new_slots(&self, p: &Pal, sid: &str, pane: SessionPane, w: f32) -> Vec<El> { crate::plugin_host::panel_new_slots(self, p, sid, pane, w) }
+    fn panel_new_list_slots(&self, p: &Pal, sid: &str, pane: SessionPane, w: f32) -> Vec<El> { crate::plugin_host::panel_new_list_slots(self, p, sid, pane, w) }
 
     fn ensure_panel_plugin(&mut self, plugin: &str) {
+        if plugin == crate::surfaces::mcp_apps::PLUGIN {
+            return;
+        }
         crate::plugin_host::ensure_plugin_running(self, plugin);
     }
 
@@ -270,6 +275,7 @@ impl PanelsHost for App {
     }
 
     fn wake_pane_plugins(&mut self, session_id: &str, bottom: bool) {
+        focus::note_side_reopening(self, bottom);
         crate::plugin_host::dormant::wake_for_pane(self, session_id, bottom);
     }
 
@@ -283,42 +289,37 @@ impl PanelsHost for App {
             crate::surfaces::browser::rpc::on_user_selected_tab(self, tid);
         }
         if !key.starts_with("file:") {
-            self.kernel
-                .slots
-                .get_mut(&crate::files::FILES)
-                .filter
-                .focused = false;
+            crate::files::split::cancel_file_opens(self, None);
+            if let Some(m) = crate::files::split::ready_module(self) { let _ = (m.blur_files_filter)(self); }
         }
+        if key != crate::review::REVIEW_KEY { crate::files::split::cancel_review_opens(self); }
+        if !key.starts_with("terminal:") { crate::terminal::split::cancel_pending_opens(self, "Switched away from terminal"); }
     }
 
-    fn on_side_tab_closing(
-        &mut self,
-        session_id: &str,
-        key: &str,
-        pane: crate::panels::SessionPane,
-        tx: &mut Tx,
-    ) {
-        if let Some(tid) = key
-            .strip_prefix("browser:")
-            .and_then(|s| s.parse::<u64>().ok())
-        {
+    fn on_side_tab_closing(&mut self, session_id: &str, key: &str, pane: crate::panels::SessionPane, tx: &mut Tx) {
+        if let Some(tid) = key.strip_prefix("browser:").and_then(|s| s.parse::<u64>().ok()) {
             self.note_closing_browser_tab_viewport(pane, tid);
         }
-        if let Some(path) = key
-            .strip_prefix("file:")
-            .and_then(crate::files::data::file_tab_path)
-        {
-            self.kernel
-                .slots
-                .get_mut(&crate::files::FILES)
-                .close_file_tab(session_id, &path);
-            crate::surfaces::files::pdf::close_preview(self, session_id, &path);
-            crate::files::watch::unwatch(self, session_id, &path);
+        let root = self.panel_root(session_id).to_owned();
+        let targets = [Some(session_id), (root != session_id).then_some(root.as_str())];
+        if let Some(tid) = key.strip_prefix("terminal:") {
+            crate::terminal::split::on_tab_closing(self, session_id, tid);
+        } else if key == crate::files::data::OPEN_TAB_KEY {
+            crate::files::split::cancel_file_opens(self, None);
+        }
+        if let Some(path) = key.strip_prefix("file:").and_then(crate::files::data::file_tab_path) {
+            crate::files::split::cancel_file_opens(self, Some(&path));
+            if let Some(m) = crate::files::split::ready_module(self) {
+                for sid in targets.into_iter().flatten() { (m.close_file_tab)(self, sid, &path); }
+            }
             crate::shell::memory_reclaim::on_heavy_view_closed(self, tx);
             return;
         }
         if key == crate::review::REVIEW_KEY {
-            crate::shell::memory_reclaim::on_review_closed(self, session_id, tx);
+            crate::files::split::cancel_review_opens(self);
+            for sid in targets.into_iter().flatten() {
+                crate::shell::memory_reclaim::on_review_closed(self, sid, tx);
+            }
             return;
         }
         tx.request_cold_trim();
@@ -338,9 +339,12 @@ impl PanelsHost for App {
     }
 
     fn on_side_visibility_changed(&mut self, tx: &mut Tx) {
+        if !self.side_open() { crate::files::split::cancel_review_opens(self); crate::files::split::cancel_file_opens(self, None); }
+        if !self.side_open() && !self.bottom_open() { crate::terminal::split::cancel_pending_opens(self, "Terminal panel hidden"); }
         self.sync_visible_browser_tabs();
         trim_panel_root_cache(self, false);
         crate::shell::memory_reclaim::on_panel_visibility_changed(self, tx);
+        focus::hydrate_reopened_split_review(self);
     }
 }
 
@@ -400,14 +404,8 @@ impl App {
         opencode_kernel::AppEnv::panel_shows(self, sid)
     }
 
-    fn open_active_review(&mut self) {
-        if let Some(sid) = self.active_session_id().map(str::to_owned) {
-            crate::plugin_host::native::diff::open_review(self, &sid);
-        }
-    }
-
     pub fn dock_placement(&self) -> DockPlacement {
-        PanelsHost::dock_placement(self)
+        self.settings.terminal_placement
     }
     pub fn show_pane_tab<R>(&mut self, tx: &mut Tx, show: impl FnOnce(&mut Self) -> R) -> R {
         show_pane_tab(self, tx, show)
@@ -434,30 +432,10 @@ impl App {
         live_new_tabs(self, session_id, pane, pane_active)
     }
 
-    pub fn toggle_side_region(&mut self, tx: &mut Tx) {
-        let was_open = self.side_open();
-        toggle_side_region(self, tx);
-        if !was_open && self.side_open() && self.is_review_active() {
-            self.open_active_review();
-        }
-    }
-
-    pub fn select_side_tab(&mut self, key: &str, tx: &mut Tx) {
-        select_side_tab(self, key, tx);
-        if key == crate::review::REVIEW_KEY {
-            self.open_active_review();
-        }
-    }
-
-    pub fn reopen_closed_side_tab(&mut self, key: Option<&str>, tx: &mut Tx) -> bool {
-        let reopened = reopen_closed_side_tab(self, key, tx);
-        if reopened && self.is_review_active() {
-            self.open_active_review();
-        }
-        reopened
-    }
-
     fwd_panels! {
+        pub fn toggle_side_region(&mut self, tx: &mut Tx);
+        pub fn select_side_tab(&mut self, key: &str, tx: &mut Tx);
+        pub fn reopen_closed_side_tab(&mut self, key: Option<&str>, tx: &mut Tx) -> bool;
         pub fn side_open(&self) -> bool;
         pub fn side_stored_open(&self) -> bool;
         pub fn side_mounted(&self) -> bool;
@@ -489,8 +467,7 @@ impl App {
     pub fn poll_panels(&mut self, tx: &mut Tx) -> bool {
         let side_quiet = |s: &App| {
             let side = s.kernel.slots.untracked(&SIDE);
-            !side.edge_flight.due(*s.clock)
-                && side.closing.session().is_none()
+            side.closing.session().is_none()
                 && (matches!(side.empty_span, EmptySpan::Outside)
                     || s.panel_session_id().is_some_and(|sid| side.empty_span.within(sid)))
         };
@@ -568,11 +545,9 @@ impl App {
             }
         }
         let _guard = Guard(POLL_SURFACES.replace(PollSurfaces::Empty));
-        let changed = opencode_feature_panels::keys::poll_panels_deferred(
-            self,
-            tx,
-            defer_route_settle,
-        );
+        let changed = crate::plugin_host::with_surface_version_cache(|| {
+            opencode_feature_panels::keys::poll_panels_deferred(self, tx, defer_route_settle)
+        });
         let next = if !changed && !defer_route_settle && side_quiet(self) {
             match self.panel_session_id() {
                 None => None,
@@ -719,6 +694,7 @@ impl App {
     }
 
     fwd_panels! {
+        pub fn panels_escape_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool;
         pub fn panels_ime(&mut self, ime: &Ime) -> bool;
         pub fn panels_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool;
         pub(crate) fn bottom_has_candidate(&self) -> bool = dock;
@@ -753,6 +729,7 @@ impl Feature<App> for PanelsFeature {
             .register_slot(&crate::session_cost::COST_BUMPS);
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.panel_menus")
+                .with_is_open(|s| !matches!(s.kernel.slots.get(&SIDE).menu, SideMenu::Closed))
                 .with_render(crate::overlays::layer::FLOATING_CHROME, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     view::context_menus(s, p)
@@ -761,6 +738,7 @@ impl Feature<App> for PanelsFeature {
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.panel_drag")
+                .with_is_open(|s| matches!(s.kernel.slots.get(&SIDE).pane_drag.state, drag::PaneDragState::Dragging { .. }))
                 .with_render(crate::overlays::layer::FLOATING_CHROME, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     drag::layer(s, p).into_iter().collect()

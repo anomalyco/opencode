@@ -39,18 +39,18 @@ OpenAI API 키 대신 ChatGPT Plus 또는 Pro 요금제를 사용할 수 있습�
 ```
 
 ### 컨텍스트 한도
+ChatGPT 또는 레거시 Codex 로그인을 사용하면 OpenCode는 Codex의 기본 입력 한도를 따릅니다. Astra와 GPT-6.1 이전 모델은
+272,000 토큰이고, 그 밖의 GPT-6.1 이상 모델은 500,000 토큰입니다.
 
-이러한 방식으로 로그인하면 OpenCode는 기본적으로 컨텍스트 윈도를 모델의 실제 한도보다 작게 제한합니다. Codex의
-기본 한도와 동일해 다른 OpenAI 제품을 사용할 때와 비슷한 속도로 요금제 한도가 소진됩니다.
+OpenAI API 키를 직접 사용할 때도 GPT-6.1 이상의 Sol 및 Terra 모델에는 Codex와 같은 500,000 토큰 입력 윈도가 적용됩니다.
+272,000 토큰을 넘는 입력에는 OpenAI의 긴 컨텍스트 API 요금이 그대로 적용됩니다.
 
-| 모델                 | 입력 한도 |
-| --------------------- | ----------- |
-| GPT-6.1 Sol 이상 | 500,000     |
-| 이전 모델          | 272,000     |
+그 밖의 GPT API 모델과 Zen, OpenRouter 같은 제공자에서는 OpenCode가 제공자 카탈로그의 가격이 처음 오르는 컨텍스트
+길이에서 입력을 제한합니다. GPT-4.1처럼 기록된 가격 인상이 없는 모델은 카탈로그 한도를 그대로 유지합니다. 자동 압축은
+다음 단계를 위한 여유를 남기도록 입력 한도에 도달하기 전에 시작됩니다.
 
-이 제한을 해제하려면 설정에서 한도를 적용하는 플러그인을 비활성화하세요. `-` 접두사를 붙이면 해당 내장 플러그인만
-꺼지고 다른 플러그인은 그대로 활성화됩니다.
-
+제공자 전체에서 이 제한을 해제하려면 설정에서 한도를 적용하는 플러그인을 비활성화하세요. `-` 접두사를 붙이면 해당 내장
+플러그인만 꺼지고 다른 플러그인은 그대로 활성화됩니다.
 ```jsonc title="opencode.jsonc"
 {
   "plugins": ["-opencode.provider.openai-context-caps"],
@@ -329,6 +329,7 @@ WebSocket 메시지에는 이 설정이 적용되지 않습니다.
 | `type` | 모델의 출력 유형. `chat`, `decision`, `image`, `video`, `realtime`, `embedding`, `transcription` 중 하나입니다. 기본값은 `chat`이며 세션에서 선택할 수 있는 모델은 채팅 모델뿐입니다. 음성으로 응답하는 실시간 모델은 음성 기능에서 선택할 수 있지만 `disabled: true`로 설정하면 목록에서 빠집니다. |
 | `releaseDate` | `YYYY-MM-DD` 또는 `YYYY-MM` 형식의 출시일. |
 | `package` | 이 모델의 런타임 재정의. 전사 모델은 `@opencode/ai/protocols/openai-transcription` 같은 전사 프로토콜을 지정하고, 실시간 모델은 음성 세션이 자체 API로 시작되므로 지정하지 않습니다. |
+| `realtime` | 커스텀 게이트웨이 또는 로컬 실시간 모델의 음성 프로토콜(`openai-realtime`, `openai-live`, `xai-realtime`, `gemini-live` 중 하나), 선택적으로 지원하는 `transports`(`webrtc`, `websocket`), 선택적 WebSocket `auth` 모드(`ephemeral`, `none`, `direct` 중 하나). |
 | `settings` | 모델별 OpenCode 설정과 패키지별 JSON 설정. |
 | `headers` | 추가 문자열 요청 헤더. |
 | `body` | 추가 JSON 요청 본문 필드. |
@@ -428,16 +429,97 @@ OpenCode는 그런 배포의 이름을 경고로 기록합니다. 명시적으�
 }
 ```
 
-인증에 사용하는 ID에는 다음 역할 중 하나가 필요합니다.
+### 조직용 Azure
+
+모든 사용자에게 Azure를 설정하려면 관리형 구성으로 리소스 이름을 제공하세요([배포](/enterprise#deploy) 참고).
+그러면 각 사용자가 `/connect`에서 **Microsoft Entra ID (Azure CLI)** 또는 API 키로 Azure를 연결합니다.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "providers": {
+    "azure": { "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+Azure 리소스에서 사용자에게 다음 역할 중 하나를 부여하세요.
 
 - Azure OpenAI 모델에는 **Cognitive Services OpenAI User**.
 - 다른 Foundry 모델에는 **Cognitive Services User**.
 
-요청이 잘못된 테넌트의 토큰을 사용하면 필요한 테넌트로 다시 로그인하세요.
+**Reader**처럼 리소스 읽기 권한도 있으면 Azure CLI 연결은 Azure 관리 API로 배포 목록을
+가져옵니다([배포](#deployments) 참고). Azure만 허용하려면
+[승인한 제공자만 허용](/enterprise#allow-only-approved-providers)을 참고하세요.
 
-```bash
-az login --tenant TENANT_ID
+### ID를 사용하는 Azure
+
+선택 사항입니다. `azure`에 [ID](/enterprise#company-sign-in)를 지정하면 요청은 키나 Azure CLI 연결 대신
+해당 ID의 토큰을 전송합니다. 예를 들어 사용자가 Azure CLI를 설치하지 않고 Entra ID로 로그인하도록 할 수 있습니다.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "contoso": {
+      "type": "oidc",
+      "name": "Contoso",
+      "issuer": "https://login.microsoftonline.com/<tenant-id>/v2.0",
+      "client_id": "<application-id>",
+      "scope": "openid profile email offline_access https://cognitiveservices.azure.com/.default",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "azure": { "identity": "contoso", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
 ```
+
+Microsoft Entra admin center에서 다음을 진행하세요.
+
+1. 회사 테넌트에서만 사용할 수 있도록 애플리케이션을 등록하세요. **Authentication**에서
+   **Mobile and desktop applications** 플랫폼을 추가하고 리디렉션 URI로 `http://127.0.0.1:51121/callback`을
+   지정한 뒤 `callback_port`에 같은 포트를 사용하세요.
+2. **API permissions**에서 **Azure Cognitive Services**의 위임된 `user_impersonation` 권한을 추가하고
+   관리자 동의를 부여하세요.
+3. `issuer`에는 `common`이나 `organizations`가 아닌 테넌트 ID를 사용하세요.
+   OpenCode는 토큰이 해당 issuer에서 발급되었는지 확인합니다.
+
+사용자에게는 여전히 [위의 역할](#azure-for-organizations)이 필요합니다. `az` 로그인도 `command` ID로
+사용할 수 있습니다. `--query`는 출력을 OpenCode가 읽는 `token`과 `expires_at` 형식으로 바꿉니다. 이 옵션이
+없으면 OpenCode가 토큰을 찾지 못합니다.
+
+```jsonc
+{
+  "identities": {
+    "azure": {
+      "type": "command",
+      "name": "Azure CLI",
+      "command": [
+        "az",
+        "account",
+        "get-access-token",
+        "--scope",
+        "https://cognitiveservices.azure.com/.default",
+        "--query",
+        "{token:accessToken,expires_at:expires_on}",
+        "--output",
+        "json",
+      ],
+    },
+  },
+  "providers": {
+    "azure": { "identity": "azure", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+- ID를 사용하면 OpenCode는 배포 목록을 가져오지 않습니다. Azure 카탈로그가 표시되며 각 모델은 같은 이름의
+  배포를 사용합니다. 다른 배포는 `models` 아래에서 매핑하세요([배포](#deployments) 참고).
+- 테스트 완료: OpenCode 테스트는 Azure CLI 연결이 저장되어 있어도 API 키 없이 ID의 토큰이 Azure OpenAI의
+  Responses 및 Chat Completions API와 Foundry의 Claude에 전달되는지 확인합니다.
+- 아직 테스트하지 않음: 위의 Entra 앱 등록과 `az` 명령어는 실제 Azure에서 아직 테스트하지 않았습니다.
+  Foundry의 Claude가 `https://cognitiveservices.azure.com/.default`용 토큰을 받는지도 확인하지 않았습니다.
+  Azure CLI 연결은 Claude에 대해 `https://ai.azure.com/.default`를 요청합니다.
 
 ## Bedrock
 
@@ -512,7 +594,7 @@ gcloud auth application-default login
 
 OpenCode는 `GOOGLE_VERTEX_PROJECT`, `GOOGLE_CLOUD_PROJECT`, `GCP_PROJECT`, `GCLOUD_PROJECT` 순서로 프로젝트도
 확인합니다. 위치는 `GOOGLE_VERTEX_LOCATION`, `GOOGLE_CLOUD_LOCATION`, `VERTEX_LOCATION`에서 확인하며 기본값은
-`us-central1`입니다.
+가장 많은 모델을 제공하는 `global`입니다.
 
 ```bash
 GOOGLE_CLOUD_PROJECT=my-project GOOGLE_VERTEX_LOCATION=europe-west4 opencode --standalone
@@ -529,6 +611,78 @@ opencode --standalone
 
 Gemini, Anthropic, OpenAI 호환 Vertex 카탈로그 모델에는 단일 `google-vertex` 제공자 ID를 사용하세요. 이전
 `google-vertex-anthropic` 제공자 ID는 V2에서 사용할 수 없습니다.
+
+### 조직용 Vertex
+
+모든 사용자에게 Vertex를 설정하려면 관리형 구성으로 프로젝트와 위치를 제공하세요([배포](/enterprise#deploy) 참고).
+그러면 각 사용자가 `gcloud auth application-default login`으로 ADC를 만듭니다.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "providers": {
+    "google-vertex": { "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+프로젝트에서 사용자에게 **Vertex AI User**(`roles/aiplatform.user`)를 부여하세요.
+
+Workforce Identity Federation을 사용하면 사용자는 `gcloud`를 통해 Okta나 Entra ID 같은 회사의 ID 공급자로
+Google Cloud에 로그인합니다. 로그인 구성을 MDM으로 배포한 다음 각 사용자가 다음 명령어를 실행하세요.
+
+```bash
+gcloud iam workforce-pools create-login-config \
+  locations/global/workforcePools/<pool>/providers/<provider> --output-file=login.json
+gcloud auth application-default login --login-config=login.json
+```
+
+### ID를 사용하는 Vertex
+
+선택 사항입니다. `google-vertex`에 [ID](/enterprise#company-sign-in)를 지정하면 요청은 ADC 대신
+해당 ID의 토큰을 전송합니다. 예를 들어 사용자가 `gcloud`를 설치하지 않고 로그인하도록 할 수 있습니다.
+Vertex는 Google OAuth access token을 받으므로 Google ID에는 `token: "access"`를 사용합니다.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "google": {
+      "type": "oidc",
+      "name": "Acme Google",
+      "issuer": "https://accounts.google.com",
+      "client_id": "<client-id>.apps.googleusercontent.com",
+      "client_secret": "<client-secret>",
+      "scope": "openid email https://www.googleapis.com/auth/cloud-platform",
+      "token": "access",
+    },
+  },
+  "providers": {
+    "google-vertex": { "identity": "google", "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+Google Cloud console에서 다음을 진행하세요.
+
+1. **Google Auth Platform**에서 audience를 **Internal**로 설정하세요. 그러면 조직 구성원만 로그인할 수 있고
+   Google이 앱을 검토하지 않습니다. 이 설정에는 Google Workspace 또는 Cloud Identity가 필요합니다.
+2. **Desktop app** 유형의 클라이언트를 만드세요. 데스크톱 앱에서는 client secret이 실제로 비밀이 아니지만
+   Google은 이를 요구합니다.
+
+사용자에게는 여전히 Vertex AI User 역할이 필요합니다. OpenCode는 Google에 refresh token을 요청하므로
+사용자는 Google이 요구할 때만 다시 로그인하면 됩니다. `gcloud` 로그인도 `command` ID로 사용할 수 있습니다.
+
+```jsonc
+{
+  "identities": {
+    "gcloud": { "type": "command", "name": "Google Cloud", "command": ["gcloud", "auth", "print-access-token"] },
+  },
+}
+```
+
+- 테스트 완료: OpenCode 테스트는 ID의 토큰이 ADC 대신 Vertex의 Gemini와 Claude에 전달되는지,
+  `Authorization` 헤더의 `{identity:<id>}`도 같은 방식으로 동작하는지 확인합니다.
+- 아직 테스트하지 않음: 위의 OAuth 클라이언트, `gcloud` 명령어, Workforce Identity Federation은
+  실제 Google Cloud에서 아직 테스트하지 않았습니다.
 
 ## Copilot
 
@@ -559,7 +713,8 @@ company.ghe.com
 `/connect`를 실행하고 Kong AI Gateway를 선택한 뒤 라우트 URL과 키를 입력하세요. 구성이나 `KONG_BASE_URL`에 URL이
 설정되어 있으면 URL 입력을 건너뜁니다. OpenCode 서버에 `KONG_API_KEY`를 제공할 수도 있습니다. 키는 Kong의
 [key-auth](https://developer.konghq.com/plugins/key-auth/) 플러그인이 기본적으로 읽는 `apikey` 헤더로 전송됩니다.
-라우트의 `key_names`가 다른 헤더를 지정한다면 키를 저장하는 대신 `headers`에 해당 헤더를 설정하세요.
+라우트의 `key_names`가 다른 헤더를 지정한다면 키를 저장하는 대신 `headers`에 해당 헤더를 설정하세요. Kong 지원 이전에
+필요했던 방식대로 자체 `package`를 설정한 `kong` 제공자는 계속 키를 `Authorization: Bearer`로 전송합니다.
 
 Kong에는 모델을 나열하는 엔드포인트가 없습니다. 모델 목록이 필요한 클라이언트를 위한 Kong 가이드의 구성처럼 라우트가
 `GET <route>/models`에 OpenAI 모델 목록으로 응답하면 OpenCode가 해당 모델을 추가하고 10분마다 갱신합니다. 그렇지 않으면
@@ -642,6 +797,50 @@ OpenCode는 LM Studio와 vLLM의 로컬 모델도 자동으로 찾습니다. 기
 LM Studio는 `/api/v1/models`에서 언어 모델을 찾습니다. vLLM은 `/health`를 확인한 뒤 `/v1/models`를 읽으며,
 탐색으로 도구 지원을 추론할 수 없으므로 발견된 vLLM 모델은 도구가 비활성화된 상태로 시작합니다. 다른 OpenAI 호환
 런타임에는 [커스텀 제공자](#custom) 방식을 사용하고 모델을 명시적으로 나열하세요.
+
+## Bifrost
+
+<Callout type="warning">
+  Bifrost 지원은 실험적이며 어떤 릴리스에서든 변경될 수 있습니다. 개발 빌드에서는 활성화되어 있습니다. 릴리스에서는
+  `"experimental": { "bifrost": true }` 또는 `OPENCODE_FLAGS=bifrost`로 활성화하세요.
+</Callout>
+
+`/connect`를 실행하고 Bifrost를 선택한 뒤 [Bifrost](https://docs.getbifrost.ai) 게이트웨이 URL과
+[가상 키](https://docs.getbifrost.ai/features/governance/virtual-keys)를 입력하세요. URL은 `/v1` 포함 여부와 관계없이
+`http://localhost:8080`처럼 입력하세요. 구성이나 `BIFROST_BASE_URL`에 URL이 설정되어 있으면 URL 입력을 건너뜁니다.
+OpenCode 서버에 `BIFROST_API_KEY`를 제공하거나 구성에 URL과 키를 설정할 수도 있습니다. 구성의 URL에는 `/v1`을
+포함합니다. 가상 키를 강제하지 않는 게이트웨이는 URL만으로 동작합니다.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "bifrost": true },
+  "providers": {
+    "bifrost": {
+      "settings": {
+        "baseURL": "https://bifrost.example.com/v1",
+        "apiKey": "{env:BIFROST_API_KEY}",
+      },
+      "headers": { "x-bf-dim-team": "platform" },
+    },
+  },
+}
+```
+
+OpenCode는 `/v1/models`에서 가상 키로 사용할 수 있는 모델을 `bifrost/openai/gpt-5.2` 같은 Bifrost ID로 나열합니다.
+컨텍스트 및 출력 한도와 가격은 Bifrost가 보고한 값을 사용하며, Bifrost 예산도 이 값을 사용합니다. 도구, 이미지, 추론
+지원은 models.dev의 같은 모델에서 가져옵니다. models.dev가 모르는 모델은 도구 호출이 활성화된 상태로 유지되며, 임베딩,
+이미지, 오디오 모델은 제외합니다. 목록은 10분마다, 그리고 키나 구성이 바뀔 때 갱신됩니다. 장애 중에는 마지막 목록을
+유지합니다. `models` 아래에서 모델을 재정의하세요. 사용자 값이 우선합니다.
+
+키는 Bifrost의 `x-bf-vk` 헤더로 전송되며, 이 헤더는 `sk-bf-` 접두사가 없는 키도 허용합니다. 탐색은 채팅 요청과 같은
+헤더를 전송합니다. 거부된 키는 `/connect`에서 새 키가 필요한 것으로 표시됩니다. 키의 허용 목록에 없는 모델처럼
+Bifrost가 요청을 거부하면 무엇을 바꿔야 하는지 알려 줍니다. 예산과 요청 한도 오류는 Bifrost의 문구 그대로 반환됩니다.
+
+Bifrost Enterprise는 가상 키 대신 ID 공급자의 토큰도 허용합니다. `identities` 아래에 ID를 정의하고
+([회사 로그인](/enterprise#company-sign-in) 참고), 제공자의 `identity`로 해당 이름을 지정하세요. 그러면 `/connect`는
+해당 ID의 로그인만 제공하고, 탐색과 채팅은 그 토큰을 베어러 토큰으로 전송합니다. 로그아웃한 동안에는 탐색된 모델을
+숨깁니다. 오픈 소스 Bifrost는 이러한 토큰을 검증하지 않습니다.
 
 ## Portkey
 
@@ -807,8 +1006,9 @@ OpenCode는 프록시의 `/v1/model/info`를 읽고 컨텍스트 및 출력 한�
 함께 채팅 모델을 추가합니다. 임베딩, 이미지, 오디오와 기타 비채팅 모델은 제외합니다. LiteLLM이 보고하지 않은 모델의
 도구와 이미지 기능은 비활성화된 상태로 유지됩니다. Claude 모델에는 Anthropic 프롬프트 캐시 중단점이 적용됩니다.
 하나의 모델 이름에 여러 배포가 있으면 OpenCode는 그중 가장 작은 한도를 사용합니다. 모델 정보를 읽을 수 없는 키라면
-한도는 제공하지만 기능은 제공하지 않는 `/v1/models`로 대체합니다. 캐시 가격이 없으면 캐시된 토큰에 입력 가격을
-적용합니다. 목록은 10분마다, 그리고 키나 구성이 바뀔 때 갱신됩니다. 장애 중에는 마지막 목록을 유지합니다.
+한도는 제공하지만 기능은 제공하지 않는 `/v1/models`로 대체합니다. 따라서 `models` 아래에 나열한 모델은 자체 기능을
+유지합니다. 캐시 가격이 없으면 캐시된 토큰에 입력 가격을 적용합니다. 목록은 10분마다, 그리고 키나 구성이 바뀔 때
+갱신됩니다. 장애 중에는 마지막 목록을 유지합니다.
 
 탐색된 모델을 `models` 아래에서 재정의하세요. 사용자 값이 우선하며 나머지는 LiteLLM에서 가져옵니다. LiteLLM은 일부
 이미지 모델의 유형을 보고하지 않으므로 채팅 모델로 나타나는 모델은 다음과 같이 비활성화하세요.

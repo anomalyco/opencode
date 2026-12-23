@@ -227,7 +227,7 @@ impl BrowserHost {
                     .capacity()
                     .saturating_mul(size_of::<Result<String, String>>()),
             )
-            .saturating_add(self.copied_texts.capacity().saturating_mul(size_of::<String>()));
+            .saturating_add(self.copied_texts.capacity().saturating_mul(size_of::<crate::prompts::CopiedText>()));
 
         for (_, res) in self.cdp_responses.values() {
             let v = match res { Ok(v) | Err(v) => v };
@@ -243,8 +243,8 @@ impl BrowserHost {
             let s = match img { Ok(s) | Err(s) => s };
             total = total.saturating_add(s.capacity());
         }
-        for txt in &self.copied_texts {
-            total = total.saturating_add(txt.capacity());
+        for entry in &self.copied_texts {
+            total = total.saturating_add(entry.text.capacity());
         }
         for (_, u) in &self.pending_opens {
             total = total.saturating_add(u.capacity());
@@ -258,6 +258,26 @@ impl BrowserHost {
                 total = total.saturating_add(engine_msg_heap_bytes(msg));
             }
         }
+        #[cfg(feature = "engine")]
+        if let Ok(guard) = self.cpu_slots.try_lock()
+            && let Some(slots) = guard.as_ref()
+        {
+            total = total.saturating_add(slots.estimated_bytes());
+        }
         total
+    }
+
+    /// Current capacity in bytes of active engine RX line scratch buffers (`raw_buf` on
+    /// Windows/macOS, excluding the fixed 256 KiB `BufReader`; `FdLines::buf` on Linux).
+    /// Reported disjointly from [`Self::estimated_bytes`].
+    pub fn rx_buf_bytes(&self) -> usize {
+        #[cfg(feature = "engine")]
+        {
+            crate::transport::rx_buf_bytes()
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            0
+        }
     }
 }

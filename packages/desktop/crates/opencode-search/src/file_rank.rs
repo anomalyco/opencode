@@ -1,6 +1,7 @@
 //! Pure workspace file path normalization, tab ID helpers, `path:line` / `path#Lline` parsing,
 //! case-insensitive file query ranking, and review path filtering/sorting.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -16,6 +17,30 @@ pub const OPEN_TAB_KEY: &str = "file:open";
 /// folder, or a skill's virtual file, goes through [`document_path`]. The one function of this
 /// name: `opencode-code-view` re-exports it.
 pub fn normalize_path(value: &str) -> String {
+    if is_normalized_path(value) {
+        return value.to_owned();
+    }
+    normalize_path_slow(value)
+}
+
+#[inline]
+fn is_normalized_path(value: &str) -> bool {
+    !value.starts_with('/')
+        && !value.ends_with('/')
+        && memchr::memchr(b'\\', value.as_bytes()).is_none()
+        && !value.contains("//")
+}
+
+#[inline]
+fn normalize_path_cow(value: &str) -> Cow<'_, str> {
+    if is_normalized_path(value) {
+        Cow::Borrowed(value)
+    } else {
+        Cow::Owned(normalize_path_slow(value))
+    }
+}
+
+fn normalize_path_slow(value: &str) -> String {
     let replaced = value.replace('\\', "/");
     let trimmed = replaced.trim_matches('/');
     let mut out = String::with_capacity(trimmed.len());
@@ -118,28 +143,94 @@ pub fn rank_file_query(paths: &[String], query: &str) -> Vec<String> {
     rank_file_query_with(paths, query, compare_names_natural)
 }
 
+/// [`rank_file_query`] capped to the highest-ranked `limit` paths without sorting or cloning
+/// matches past the cutoff.
+pub fn rank_file_query_top_k(paths: &[String], query: &str, limit: usize) -> Vec<String> {
+    rank_file_query_top_k_with(paths, query, limit, compare_names_natural)
+}
+
 /// [`rank_file_query`] with a caller-supplied tie-breaker (for example OS locale collation).
 pub fn rank_file_query_with(
     paths: &[String],
     query: &str,
+    tie_break: impl FnMut(&str, &str) -> Ordering,
+) -> Vec<String> {
+    rank_file_query_top_k_with(paths, query, usize::MAX, tie_break)
+}
+
+/// [`rank_file_query_with`] capped to the highest-ranked `limit` paths, preserving the exact
+/// prefix of [`rank_file_query_with`] while skipping full sorting and cloning past `limit`.
+pub fn rank_file_query_top_k_with(
+    paths: &[String],
+    query: &str,
+    limit: usize,
     mut tie_break: impl FnMut(&str, &str) -> Ordering,
 ) -> Vec<String> {
+    if limit == 0 || paths.is_empty() {
+        return Vec::new();
+    }
     let (clean, _) = parse_path_and_line(query);
-    let needle = clean.trim().to_lowercase();
+    let needle = crate::case_fold::lower_query(clean.trim());
     if needle.is_empty() {
-        return paths.to_vec();
+        return paths[..paths.len().min(limit)].to_vec();
     }
     let mut scored: Vec<(i32, usize, &String)> = paths
         .iter()
         .enumerate()
         .filter_map(|(idx, p)| score_path(p, &needle).map(|sc| (sc, idx, p)))
         .collect();
-    scored.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| tie_break(a.2, b.2)).then_with(|| a.1.cmp(&b.1)));
+    // Each entry carries its distinct input index `a.1`, so `cmp_scored` is a total order when
+    // `tie_break` is a strict weak ordering; selecting `limit` first preserves the exact
+    // top-`limit` prefix without sorting or cloning the discarded tail.
+    if scored.len() > limit {
+        scored.select_nth_unstable_by(limit, |a, b| cmp_scored(a, b, &mut tie_break));
+        scored.truncate(limit);
+    }
+    scored.sort_unstable_by(|a, b| cmp_scored(a, b, &mut tie_break));
     scored.into_iter().map(|(_, _, p)| p.clone()).collect()
 }
 
-fn contains_ascii_lower(hay: &[u8], needle_lower: &[u8]) -> bool {
-    needle_lower.is_empty() || hay.windows(needle_lower.len()).any(|w| w.eq_ignore_ascii_case(needle_lower))
+#[inline]
+fn cmp_scored(
+    a: &(i32, usize, &String),
+    b: &(i32, usize, &String),
+    tie_break: &mut impl FnMut(&str, &str) -> Ordering,
+) -> Ordering {
+    b.0.cmp(&a.0)
+        .then_with(|| tie_break(a.2.as_str(), b.2.as_str()))
+        .then_with(|| a.1.cmp(&b.1))
+}
+
+fn contains_ascii_lower(hay: &[u8], needle: &[u8]) -> bool {
+    let Some((&first, tail)) = needle.split_first() else {
+        return true;
+    };
+    if needle.len() > hay.len() {
+        return false;
+    }
+    let lower = first.to_ascii_lowercase();
+    let upper = first.to_ascii_uppercase();
+    let end = hay.len() - tail.len();
+    let mut from = 0;
+    while from < end {
+        let found = if upper == lower {
+            memchr::memchr(lower, &hay[from..end])
+        } else {
+            memchr::memchr2(lower, upper, &hay[from..end])
+        };
+        let Some(rel) = found else {
+            return false;
+        };
+        if tail.is_empty() {
+            return true;
+        }
+        let next = from + rel + 1;
+        if hay[next..next + tail.len()].eq_ignore_ascii_case(tail) {
+            return true;
+        }
+        from = next;
+    }
+    false
 }
 
 /// Scores `path` against a pre-lowercased `needle_lower`: exact basename match > basename prefix >
@@ -167,6 +258,11 @@ pub fn score_path(path: &str, needle_lower: &str) -> Option<i32> {
         }
         return Some(200 - path.len() as i32);
     }
+    if path.is_ascii() {
+        // ASCII paths lowercase strictly to non-uppercase ASCII, so a non-ASCII or uppercase
+        // `needle_lower` cannot match; skip allocating `path.to_lowercase()`.
+        return None;
+    }
     let hay = path.to_lowercase();
     let base = basename(&hay);
     if base == needle_lower {
@@ -190,16 +286,24 @@ pub fn score_path(path: &str, needle_lower: &str) -> Option<i32> {
 }
 
 /// Case-insensitive ASCII substring filter over review file paths (`opencode-code-view` re-exports it).
-pub fn filter_review_files(paths: &[String], query: &str) -> Vec<String> {
-    let q = query.trim().to_ascii_lowercase();
+pub fn filter_review_files<I, S>(paths: I, query: &str) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let q = query.trim();
     if q.is_empty() {
-        return paths.to_vec();
+        return paths.into_iter().map(|p| p.as_ref().to_owned()).collect();
     }
+    // `contains_ascii_lower` folds `first` and checks `tail` with `eq_ignore_ascii_case`,
+    // matching `to_ascii_lowercase` (including exact bytes for non-ASCII) without allocating.
     let qb = q.as_bytes();
     paths
-        .iter()
-        .filter(|p| contains_ascii_lower(p.as_bytes(), qb))
-        .cloned()
+        .into_iter()
+        .filter_map(|p| {
+            let s = p.as_ref();
+            contains_ascii_lower(s.as_bytes(), qb).then(|| s.to_owned())
+        })
         .collect()
 }
 
@@ -212,82 +316,102 @@ pub fn sort_review_paths(paths: &[String]) -> Vec<String> {
 /// [`sort_review_paths`] with a caller-supplied sibling name comparator.
 pub fn sort_review_paths_with(
     paths: &[String],
-    mut compare: impl FnMut(&str, &str) -> Ordering,
+    compare: impl FnMut(&str, &str) -> Ordering,
 ) -> Vec<String> {
-    /// One tree entry. Its name is the path's last segment, borrowed when compared; only a file
-    /// keeps the path it was given (`original`), the one written out.
-    struct Node {
-        path: String,
-        is_file: bool,
-        original: String,
+    sort_normalized_review_indices(paths.iter().map(String::as_str), compare)
+        .into_iter()
+        .map(|idx| paths[idx].clone())
+        .collect()
+}
+
+/// Depth-first input indices with directories before sibling files, matching
+/// [`sort_review_paths_with`] (omitting empty normalized paths and keeping the first-seen entry on
+/// duplicate normalized paths or file/directory collisions).
+///
+/// Borrows already-normalized slices directly with zero `String` allocations; if any entry needs
+/// [`normalize_path`] (`\`, leading/trailing `/`, or `//`), only those entries allocate via
+/// [`Cow::Owned`].
+pub fn sort_normalized_review_indices<'a>(
+    paths: impl ExactSizeIterator<Item = &'a str> + Clone,
+    compare: impl FnMut(&str, &str) -> Ordering,
+) -> Vec<usize> {
+    if paths.clone().next().is_none() {
+        return Vec::new();
     }
-    impl Node {
+    if paths.clone().all(is_normalized_path) {
+        return sort_borrowed_review_indices(paths, compare);
+    }
+    let normalized: Vec<Cow<'a, str>> = paths.map(normalize_path_cow).collect();
+    sort_borrowed_review_indices(normalized.iter().map(Cow::as_ref), compare)
+}
+
+/// Depth-first index sort assuming every yielded slice satisfies [`is_normalized_path`], so every
+/// prefix and parent borrows from the input without allocating any `String`.
+fn sort_borrowed_review_indices<'a>(
+    paths: impl ExactSizeIterator<Item = &'a str>,
+    mut compare: impl FnMut(&str, &str) -> Ordering,
+) -> Vec<usize> {
+    /// One tree entry borrowing its normalized path prefix; `None` is a directory and `Some(idx)`
+    /// is the first input index that resolved to this path as a file.
+    struct Node<'n> {
+        path: &'n str,
+        idx: Option<usize>,
+    }
+    impl Node<'_> {
         fn name(&self) -> &str {
             self.path
                 .rfind('/')
-                .map_or(self.path.as_str(), |i| &self.path[i + 1..])
+                .map_or(self.path, |i| &self.path[i + 1..])
         }
     }
-    // Each path's `(is_file, original)`, keyed by the path itself (the first spelling wins).
-    let mut nodes: HashMap<String, (bool, String)> = HashMap::new();
-    for raw in paths {
-        let norm = normalize_path(raw);
+    let count = paths.len();
+    // Each normalized path's first-seen input index (`None` for a directory), keyed by the
+    // borrowed prefix slice so the first spelling wins without cloning strings.
+    let mut nodes: HashMap<&'a str, Option<usize>> = HashMap::with_capacity(count);
+    for (idx, norm) in paths.enumerate() {
         if norm.is_empty() {
             continue;
         }
-        // `normalize_path` leaves no leading, trailing or repeated `/`, so every prefix is a slice
-        // of `norm` ending at a `/` or at its end: no per-segment `Vec` or `join`, and a prefix
-        // already seen allocates nothing.
+        // `norm` has no leading, trailing, or repeated `/`, so every prefix is a borrowed slice
+        // ending at a `/` or at its end: no per-segment `Vec`, `join`, or string allocation.
         let mut start = 0;
         loop {
             let end = norm[start..].find('/').map_or(norm.len(), |i| start + i);
             let leaf = end == norm.len();
-            let p = &norm[..end];
-            if !nodes.contains_key(p) {
-                nodes.insert(
-                    p.to_owned(),
-                    (leaf, if leaf { raw.clone() } else { String::new() }),
-                );
-            }
+            nodes
+                .entry(&norm[..end])
+                .or_insert(if leaf { Some(idx) } else { None });
             if leaf {
                 break;
             }
             start = end + 1;
         }
     }
-    let mut children: HashMap<String, Vec<Node>> = HashMap::new();
-    for (path, (is_file, original)) in nodes {
-        let node = Node {
-            path,
-            is_file,
-            original,
-        };
-        let parent = node.path.rfind('/').map_or("", |i| &node.path[..i]);
-        if let Some(list) = children.get_mut(parent) {
-            list.push(node);
-        } else {
-            let parent = parent.to_owned();
-            children.insert(parent, vec![node]);
-        }
+    let mut children: HashMap<&'a str, Vec<Node<'a>>> = HashMap::new();
+    for (path, idx) in nodes {
+        let parent = path.rfind('/').map_or("", |i| &path[..i]);
+        children.entry(parent).or_default().push(Node { path, idx });
     }
     for list in children.values_mut() {
-        list.sort_unstable_by(|a, b| match (a.is_file, b.is_file) {
-            (false, true) => Ordering::Less,
-            (true, false) => Ordering::Greater,
-            _ => compare(a.name(), b.name()).then_with(|| a.name().cmp(b.name())),
+        list.sort_unstable_by(|a, b| {
+            a.idx
+                .is_some()
+                .cmp(&b.idx.is_some())
+                .then_with(|| compare(a.name(), b.name()))
+                .then_with(|| a.name().cmp(b.name()))
         });
     }
-    let mut out = Vec::with_capacity(paths.len());
-    let mut stack: Vec<Node> = children
+    let mut out = Vec::with_capacity(count);
+    let mut stack: Vec<Node<'a>> = children
         .remove("")
         .unwrap_or_default()
         .into_iter()
         .rev()
         .collect();
     while let Some(node) = stack.pop() {
-        if node.is_file {
-            out.push(node.original);
-        } else if let Some(kids) = children.remove(&node.path) {
+        if let Some(idx) = node.idx {
+            out.push(idx);
+        } else if let Some(kids) = children.remove(node.path) {
             // Each folder is reached once (paths are unique), so its children move onto the
             // stack instead of being cloned.
             stack.extend(kids.into_iter().rev());

@@ -111,6 +111,49 @@ describe("PersistentPty rename", () => {
   )
 })
 
+describe("PersistentPty input", () => {
+  it.live("sends typed input without looking the terminal up each time", () =>
+    Effect.gen(function* () {
+      const daemon = yield* fakeDaemon()
+      yield* Effect.gen(function* () {
+        const pty = yield* PersistentPty.Service
+        const directory = yield* tmpdirScoped()
+        const sessionID = Session.ID.make("ses_input")
+        const terminal = yield* pty.create(sessionID, { args: [], cwd: directory.path, title: "test", env: {} })
+        daemon.ops.length = 0
+
+        for (const key of ["a", "b", "c"]) yield* pty.input(terminal.id, "att", 80, 24, Buffer.from(key))
+
+        expect(daemon.ops).toEqual(["input", "input", "input"])
+        // Input still selects the terminal: the fake daemon rejects read_rows, so read fails instead of returning null.
+        expect(yield* pty.read(sessionID).pipe(Effect.flip)).toBeInstanceOf(PersistentPty.UnavailableError)
+      }).pipe(Effect.provide(layer(daemon)))
+    }),
+  )
+
+  it.live("reports a terminal the daemon no longer has as not found", () =>
+    Effect.gen(function* () {
+      const daemon = yield* fakeDaemon()
+      yield* Effect.gen(function* () {
+        const pty = yield* PersistentPty.Service
+        const directory = yield* tmpdirScoped()
+        const terminal = yield* pty.create(Session.ID.make("ses_gone"), {
+          args: [],
+          cwd: directory.path,
+          title: "test",
+          env: {},
+        })
+        yield* pty.input(terminal.id, "att", 80, 24, Buffer.from("a"))
+        daemon.processes.length = 0
+
+        const error = yield* pty.input(terminal.id, "att", 80, 24, Buffer.from("b")).pipe(Effect.flip)
+
+        expect(error).toBeInstanceOf(PersistentPty.NotFoundError)
+      }).pipe(Effect.provide(layer(daemon)))
+    }),
+  )
+})
+
 const pipeInput = (cwd: string) => ({
   program: process.execPath,
   args: ["--version"],

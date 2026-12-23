@@ -17,24 +17,24 @@ use crate::shell::app_state::{
 };
 use crate::tabs::Tab;
 use crate::{
-    Route, appearance, background, commands, context_window, demo, dictation, dirs, events, files,
-    find, history, inbox_model, jobs, keymap, knobs, launch, layout_state, model_prefs,
-    plugin_host, popup, projects, prompt_history, recent_page, restore, send_failed, servers,
-    session_catalog, session_pages, session_status, settings, shortcuts, start_location, status_toast, stop,
-    switcher, tabs, telemetry, turn_diffs, view, wall_ms, windows,
+    Route, appearance, context_window, demo, dirs, events,
+    history, inbox_model, jobs, knobs, launch, layout_state, model_prefs, plugin_host, popup,
+    projects, recent_page, restore, send_failed, servers, session_catalog, session_pages,
+    session_status, settings, shortcuts, start_location, status_toast, stop, switcher, tabs,
+    telemetry, turn_diffs, view, wall_ms, windows,
 };
 
 // A static, not a const: a const's bytes are copied into every codegen unit that names it.
-#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
+#[cfg(all(not(bundle_assets), any(not(target_arch = "wasm32"), feature = "web-preview")))]
 pub(crate) static FIXTURE: &str = include_str!("../assets/fixture.json");
-#[cfg(all(target_arch = "wasm32", not(feature = "web-preview")))]
+#[cfg(any(bundle_assets, all(target_arch = "wasm32", not(feature = "web-preview"))))]
 pub(crate) static FIXTURE: &str = "";
 
 pub use opencode_runtime::TabStatus;
 
 #[derive(Default)]
 pub enum Source {
-    Live { server: Server, requests: Option<rune::task::Queue<Request>>, writes: Option<rune::task::Queue<Write>>, allow_send: bool },
+    Live { server: Server, requests: Option<opencode_kit::async_task::AsyncQueue<Request>>, writes: Option<opencode_kit::async_task::AsyncQueue<Write>>, allow_send: bool },
     #[default]
     Fixture,
 }
@@ -73,6 +73,8 @@ pub(crate) static FRAMED: Slot<bool> = Slot::new();
 pub(crate) static FIXTURE_SENDS: Slot<u32> = Slot::new();
 /// The subagent call whose row is under the pointer, scoped by session (`subagent_card`).
 pub(crate) static AGENT_HOVER: Slot<Option<(String, String)>> = Slot::new();
+/// Hover preview card state for inline session chips (`session_chips::preview`).
+pub(crate) static CHIP_PREVIEW: Slot<session_view::session_chips::preview::ChipPreview> = Slot::new();
 
 #[derive(Default)]
 pub struct App {
@@ -102,8 +104,6 @@ pub struct App {
     pub layout: rune::Tracked<layout_state::Shell>,
     /// The Inbox layout's request times, branches and height (`inbox_model.rs`).
     pub sidebar_inbox: inbox_model::SidebarInbox,
-    /// Untracked sidebar inbox focus-rescue state machine (`session/inbox/focus.rs`).
-    pub(crate) inbox_focus: crate::session::inbox::focus::FocusRescue,
     /// UI zoom, 1.0 = 100% (see `view::app`).
     pub zoom: rune::Tracked<f32>,
     /// Changed files' diffs (`turn_diffs.rs`).
@@ -261,8 +261,9 @@ impl App {
         }
     }
 
-    /// Back to Home, dropping a session that was still opening.
+    /// Drop the opening session and let the shell resolve the next tab.
     pub(crate) fn go_home(&mut self, tx: &mut Tx) {
+        start_location::cancel_pending_new_session(self);
         self.clear_header_launch();
         let arrived = self.route != Route::Home;
         if arrived {
@@ -271,10 +272,6 @@ impl App {
         self.close_settings();
         *self.opening = None;
         *self.route = Route::Home;
-        // Consolidated navigation has no search dialog, so Home's search field starts focused (#64668).
-        if arrived && self.settings.navigation_prototype() {
-            self.focus_home_search(tx);
-        }
         tx.settle();
     }
 
@@ -282,15 +279,14 @@ impl App {
         let mut app = Self::empty();
         *app.window = window;
         let fixture_path = arg("--fixture");
-        let server = launch::initial_server();
         let deferred = fixture_path.is_none() && launch::deferred();
         let want_live = fixture_path.is_none() && !demo::requested() && (deferred || flag("--live") || (!headless()));
-        if want_live && app.load_live(server, false) { return app; }
+        if want_live && app.load_live(launch::initial_server(), false) { return app; }
         #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
-        app.load_fixture(&match &fixture_path {
-            Some(p) => std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{p}: {e}")),
-            None => FIXTURE.to_owned(),
-        });
+        match &fixture_path {
+            Some(p) => app.load_fixture_parsed(opencode_kit::model::parse_fixture_reader(std::fs::File::open(p).unwrap_or_else(|e| panic!("{p}: {e}"))).unwrap_or_else(|e| panic!("fixture JSON: {e}"))),
+            None => app.load_fixture(FIXTURE),
+        }
         // The demo plays on Kit's own zoom; a fixture run never saves it.
         if demo::requested() && arg("--zoom").is_none() && !headless() && let Some(z) = tabs::load_zoom() {
             *app.zoom = clamp_zoom(z);
@@ -301,7 +297,13 @@ impl App {
     fn finish_bootstrap(&mut self, allow_knob_args: bool) {
         appearance::apply_args(self);
         if let Some(layout) = arg("--tab-layout") {
-            self.settings.tab_layout = layout_state::TabLayout::parse(Some(&layout));
+            // `horizontal` shows Tabs, `vertical` the Sidebar sorted by Manual (side tabs).
+            use crate::settings::new_navigation::{NavMode, SidebarSort};
+            let side = layout_state::TabLayout::parse(Some(&layout)) == layout_state::TabLayout::Vertical;
+            self.settings.new_navigation.mode = if side { NavMode::Sessions } else { NavMode::Tabs };
+            if side {
+                self.settings.new_navigation.sidebar_sort = SidebarSort::Manual;
+            }
             *self.layout = layout_state::Shell::at_rest(self.settings.effective_tab_layout());
         }
         self.apply_appearance();
@@ -353,7 +355,12 @@ impl App {
 
     #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
     pub(crate) fn load_fixture(&mut self, src: &str) {
-        let (v, transcripts) = opencode_kit::model::parse_fixture_json(src).unwrap_or_else(|e| panic!("fixture JSON: {e}"));
+        #[cfg(bundle_assets)]
+        let src = if src.is_empty() { static MAPPED: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new(); *MAPPED.get_or_init(|| crate::bundle::map("fixture.json").and_then(|b| std::str::from_utf8(b).ok()).unwrap_or_else(|| { eprintln!("fixture.json: missing or invalid UTF-8 in bundle"); "{}" })) } else { src };
+        self.load_fixture_parsed(opencode_kit::model::parse_fixture_json(src).unwrap_or_else(|e| panic!("fixture JSON: {e}")));
+    }
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
+    fn load_fixture_parsed(&mut self, (v, transcripts): (serde_json::Value, Vec<(String, Vec<opencode_kit::model::Message>)>)) {
         self.composer_ext.pickers.load(&v);
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).load(&v);
         self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.load_fixture(crate::slash::commands(&v["commands"]));
@@ -375,6 +382,7 @@ impl App {
             }
         }
         *self.diag.status = "Fixture".into();
+        *self.layout = layout_state::Shell::at_rest(self.settings.effective_tab_layout());
         #[cfg(not(target_arch = "wasm32"))]
         {
             *self.kernel.slots.get_mut(&crate::open_in::OPEN_IN) = crate::open_in::OpenIn::with(std::sync::Arc::new(crate::open_in::Fixed(vec!["vscode", "cursor", "zed", "terminal", "ghostty", "xcode", "powershell"])));
@@ -386,7 +394,7 @@ impl App {
         *self.fixture_run.fixture = v;
         *self.source = Source::Fixture;
         self.clear_inbox_list_reads();
-        self.init_used_projects(None);
+        self.init_used_projects(projects::ProjectSeed::Fixture);
         self.sort_projects();
         if arg("--directory").is_none() && let Some(p) = self.projects.first() {
             *self.default_dir = p.directory.clone();
@@ -416,7 +424,7 @@ impl App {
         let first = if local_disabled || deferred {
             None
         } else {
-            match launch::First::fetch(&server) {
+            match launch::First::fetch_sync(&server) {
                 Ok(f) => Some(f),
                 Err(_) if fallback_fixture => return false,
                 // No answer before the first frame: the launch tries again from `poll`.
@@ -438,7 +446,7 @@ impl App {
         let is_settings = self.window.is_settings();
         let mut doc = if is_settings { Default::default() } else { telemetry::startup("launch.window_doc", || restore::read_window(self)) };
         let explicit_session = arg("--session");
-        if explicit_session.is_some() { doc.last_active_url = None; }
+        let saved_session_server = launch::boot::evict::prepare_explicit_session_doc(&mut doc, explicit_session.as_deref());
         if !is_settings {
             let saved_tabs = doc.tabs.as_ref().map(|list| list.iter().map(|t| Tab::from_doc(t, doc.info(&t.key()))).collect());
             self.kernel.slots.get_mut(&restore::RESTORE).unread_tabs = doc.unread_tabs.clone();
@@ -460,36 +468,17 @@ impl App {
         if !local_disabled && deferred && self.launch.phase(ServerKey::SIDECAR).is_none() {
             self.launch.set_phase(ServerKey::SIDECAR, launch::Phase::Waiting { beta_tabs: false, fallback_fixture });
         }
-        if let Some(first) = first {
-            self.apply_first(first);
-            // Read before the source goes live: this client's used projects, none on a fresh profile.
-            self.init_used_projects(Some(tabs::load_projects(&server.base).unwrap_or_default()));
-        }
+        let had_first = first.is_some();
+        if let Some(first) = first { self.apply_first(first); }
         if let Some(z) = tabs::load_zoom() {
             *self.zoom = clamp_zoom(z);
         }
         *self.layout = layout_state::Shell::at_rest(self.settings.effective_tab_layout());
-        tabs::pins::restore(self);
-        tabs::snooze::restore(self);
-        crate::shell::navigation::groups::restore(self);
-        tabs::navigation_switch::restore(self);
-        view::sidebar::recent_view::restore(self);
-        self.load_open_in();
-        // Not `persists()`: the source goes live below, so that reads false here in every launch.
-        if attended() {
-            let wrap = files::markdown::WrapPrefs::load(self);
-            self.kernel.slots.get_mut(&files::FILES).wrap = wrap;
-            *self.workspace_panes.panel_sidebar = plugin_host::native::sidebar::PanelSidebar::load();
-        }
-        *self.kernel.slots.get_mut(&prompt_history::PROMPTS) = prompt_history::PromptHistory::load(attended());
-        self.composer_ext.pickers.prefs = model_prefs::load();
-        self.composer_ext.pickers.presets_store = model_prefs::load_presets();
         crate::pickers::saved::restore(self);
+        let boot_previews_deferred = !is_settings && deferred && !local_disabled;
         if !is_settings {
             telemetry::startup("launch.restore_ui", || self.restore_ui(&doc, &server.base));
-            if let Some(id) = explicit_session.as_deref().and_then(crate::switcher::parse_session_id) {
-                *self.route = Route::Session { id: id.to_owned(), server: ServerKey::sidecar() };
-            }
+            launch::boot::evict::apply_explicit_session_route(self, explicit_session.as_deref(), saved_session_server);
             if local_disabled {
                 let on_sidecar = match &*self.route {
                     Route::Session { server, .. } => server.is_sidecar(),
@@ -501,14 +490,19 @@ impl App {
                 }
             }
             launch::saved::page_tab::note(self);
-            tabs::groups::restore(self);
-            tabs::auto_groups::restore(self);
-            tabs::sections::restore(self);
         }
         *self.fixture_run.base_ms = wall_ms();
         *self.now_ms = *self.fixture_run.base_ms;
         let allow_send = !flag("--read-only") && attended();
+        let init_base = had_first.then(|| server.base.clone());
         *self.source = Source::Live { server, requests: None, writes: None, allow_send };
+        if !is_settings && explicit_session.is_none() && doc.tabs.as_ref().is_some_and(Vec::is_empty) && doc.unread_tabs.is_empty() {
+            self.keep_restored_empty_home();
+        }
+        if let Some(base) = init_base {
+            let saved = tabs::load_projects_for_key(servers::runtime::active(self), &base);
+            self.init_used_projects(projects::ProjectSeed::Live(saved));
+        }
         self.clear_inbox_list_reads();
         self.open_outbox();
         // A window whose server answers after its first frame lists what that server last listed.
@@ -517,9 +511,11 @@ impl App {
             launch::saved_catalog::restore(self);
             launch::saved_gutters::restore(self);
         }
-        if !is_settings {
-            tabs::navigation_switch::sync(self, &mut Tx::default());
+        // And what its other servers last listed.
+        if deferred {
+            servers::runtime::list_saved(self);
         }
+        model_prefs::hydrate_or_defer_launch(self, deferred, is_settings, boot_previews_deferred);
         if let Route::Session { server: ref srv, ref id } = *self.route
             && !srv.is_sidecar()
             && Tracked::untracked(&self.launch).cold_transcripts.contains_key(id)
@@ -548,7 +544,7 @@ impl App {
             m
         });
         let key = |p: &Project| latest.get(p.id.as_str()).copied().unwrap_or(0).max(p.active);
-        self.projects.sort_by_key(|p| std::cmp::Reverse(key(p)));
+        self.projects.sort_by(|a, b| crate::projects::cmp_projects_at(a, key(a), b, key(b)));
     }
 
     /// Effective UI scale combining window zoom and OS text scale (`packages/app/src/settings/model.tsx`
@@ -587,37 +583,20 @@ impl App {
     /// (between `key_band::MID` and `knobs::key`) and calls [`Self::shortcut_without_dictation`] so
     /// one key press never evaluates `dictation::key` twice.
     pub fn shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        // A key chord in progress, or one this key starts, takes the key before any shortcut.
-        crate::key_sequence::field_key(self, ev, tx) || self.shortcut_inner(ev, tx, true)
+        shortcuts::dispatch_shortcut(self, ev, tx, true, true)
     }
     pub(crate) fn shortcut_without_dictation(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        self.shortcut_inner(ev, tx, false)
-    }
-
-    fn shortcut_inner(&mut self, ev: &KeyEvent, tx: &mut Tx, check_dictation: bool) -> bool {
-        if settings::pages::shortcuts::run_bound(self, ev, tx)
-            || (check_dictation && dictation::key(self, ev, tx))
-            || background::key(self, ev, tx)
-            || find::shortcut(self, ev, tx)
-            || commands::key(self, ev, tx)
-            || plugin_host::key(self, ev, tx)
-        {
-            return true;
-        }
-        if tx.focused().is_some() && keymap::Bind::PastePlain.matches_tx(ev, tx) {
-            tx.request_paste();
-            return true;
-        }
-        if let Some(forward) = history::bracket(ev, tx) {
-            self.navigate(forward, tx);
-            return true;
-        }
-        shortcuts::run(self, ev, tx)
+        shortcuts::dispatch_shortcut(self, ev, tx, false, false)
     }
 
     pub fn live(&self) -> bool { matches!(*self.source, Source::Live { .. }) }
     /// Saves tabs, zoom, the open session and drafts: live, with a person at it.
     pub fn persists(&self) -> bool { self.live() && attended() }
+
+    /// Hydrates any launch stores and background boot previews deferred past Frame 0.
+    pub(crate) fn hydrate_deferred_launch(&mut self) {
+        model_prefs::hydrate_all(self);
+    }
 
     /// Asks the server for one session's info (live only).
     pub fn fetch_info(&self, id: &str) {
@@ -633,6 +612,7 @@ impl App {
     pub(crate) fn rest(s: &mut App, tx: &mut rune::Tx) -> bool {
         s.flush_pending_placement(tx);
         s.hibernate_orphaned_browser_tabs();
+        crate::surfaces::mcp_apps::on_rest(s);
         crate::shell::memory_reclaim::rest_all(s, tx)
     }
 
@@ -671,7 +651,7 @@ impl App {
 
     fn active_unsynced(&self) -> bool { !self.live() || !self.stops.active_sync.synced() }
 
-    fn last_settled_for(&self, id: &str) -> Option<&Message> {
+    pub(crate) fn last_settled_for(&self, id: &str) -> Option<&Message> {
         Tracked::untracked(&self.transcripts).get(id).and_then(|t| self.last_settled_message(t))
     }
 
@@ -691,7 +671,7 @@ impl App {
 
     fn last_settled_message<'a>(&self, t: &'a Transcript) -> Option<&'a Message> {
         t.messages.iter().rev().find(|m| {
-            !matches!(m, Message::Notice(n) if !matches!(n.kind, opencode_kit::model::NoticeKind::Idle))
+            !matches!(m, Message::Notice(n) if !matches!(n.kind, opencode_kit::model::NoticeKind::Idle(_)))
                 && !matches!(
                     self.unsent.state(m.id()),
                     Some(send_failed::State::Waiting | send_failed::State::Unconfirmed | send_failed::State::Failed),
@@ -720,10 +700,22 @@ impl App {
         if self.active_unsynced() {
             return Tracked::untracked(&self.transcripts).get(id).is_some_and(|t| self.transcript_unsettled(t));
         }
-        // Keep optimistic busy for a freshly submitted prompt before `session.execution.started`
-        // arrives, while never treating an idle server session's uncompleted assistant turn as busy.
+        self.prompt_in_flight(id)
+    }
+
+    /// Keep optimistic busy for a freshly submitted prompt before `session.execution.started`
+    /// arrives, while never treating an idle server session's uncompleted assistant turn as busy.
+    fn prompt_in_flight(&self, id: &str) -> bool {
         matches!(self.last_settled_for(id), Some(Message::User { id, .. })
             if matches!(self.unsent.state(id), Some(send_failed::State::Sending | send_failed::State::Accepted)))
+    }
+
+    /// Whether `id` is about to run though the server hasn't said so yet: a new session still
+    /// being created, or a prompt sent that hasn't started. Lists count it as running from Send
+    /// instead of showing it idle until `session.execution.started` lands.
+    pub(crate) fn run_expected(&self, id: &str) -> bool {
+        if self.stops.pending(id) { return false; }
+        self.queue.starts.has_rollback(id) || (!self.stops.confirmed(id) && self.prompt_in_flight(id))
     }
 
     /// Whether `id` or any descendant sub-agent is busy (running, waiting on inbox/compaction
@@ -740,6 +732,12 @@ impl App {
         }
         let is_perm = |p: &Pending| matches!(p, Pending::Permission { .. });
         self.pending.iter().any(is_perm) && { let root = self.root_of(id); self.pending.iter().any(|p| is_perm(p) && self.root_of(p.session()) == root) }
+    }
+
+    /// What a session's own timeline counts as running: its own run, or a permission its family
+    /// waits on. Subagents still running under an idle session show in their capsule instead.
+    pub fn timeline_live(&self, id: &str) -> bool {
+        self.session_busy(id) || (!self.stops.pending(id) && self.pending.iter().any(|p| matches!(p, Pending::Permission { .. }) && self.root_of(p.session()) == self.root_of(id)))
     }
 
     /// The composer's own session, as Desktop's session status (`sessionBusy` for `id`, plus
@@ -760,22 +758,31 @@ impl App {
     /// `+`, ⌘T and New session: a new "New session" draft tab, as Desktop's `openDraft`, where
     /// Settings › New sessions start in says (`start_location`): the server's default directory,
     /// or the open session's or draft's project. On Home and in Settings that's Home's project,
-    /// else the last used or the first the server lists, and with neither it does nothing.
+    /// else a fresh scratch folder when enabled, or the last used or first listed project.
     pub fn new_session(&mut self, tx: &mut Tx) {
         let home = self.settings_open() || self.route == Route::Home;
-        if self.project_navigation() && home {
-            return view::home::browse::start(self, tx);
+        if home && crate::projects::home::is_verifying(self) {
+            return;
         }
-        let here = if home {
-            self.home_selected().or_else(|| self.last_used_project()).or_else(|| self.projects.first()).map(|p| p.directory.clone())
+        let scratch = start_location::scratch_default(self);
+        let here = if home && let Some(dir) = crate::projects::home::selected_directory(self) {
+            Some(start_location::Here::Selected(dir))
+        } else if home && scratch {
+            self.home_selected().map(|p| start_location::Here::Page(p.directory.clone()))
+        } else if home {
+            self.home_selected().or_else(|| self.last_used_project()).or_else(|| self.projects.first()).map(|p| start_location::Here::Page(p.directory.clone()))
         } else {
             match &*self.route {
-                Route::Session { id, .. } => self.session(id).map(|s| s.directory.clone()),
-                Route::Draft(_) => Some(self.draft_dir().to_owned()),
+                Route::Session { id, .. } => self.session(id).map(|s| start_location::Here::Page(self.session_draft_dir(s))),
+                Route::Draft(_) => Some(start_location::Here::Page(self.draft_dir().to_owned())),
                 Route::Home | Route::Automations => None,
             }
         };
-        let dir = start_location::resolve(self, here);
+        let here = here.filter(|h| !opencode_kit::path::is_scratch(h.as_str()));
+        if here.is_none() && scratch {
+            return self.start_scratch(start_location::Scratch::New, tx);
+        }
+        let dir = start_location::resolve_for_new_session(self, here, home);
         if home && dir.is_none() { return; }
         self.close_settings();
         self.close_picker(false);
@@ -786,9 +793,7 @@ impl App {
             self.sidebar_inbox.branches.enqueue(&server, [dir.clone()]);
             *self.default_dir = dir;
         }
-        *self.opening = None;
-        let draft_id = self.open_draft_tab();
-        crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
+        self.new_draft_tab(tx);
         if self.fixture_run.stage.is_none() && auto_focus_composer(tx) { self.composer.focused = true; }
         tx.settle();
     }

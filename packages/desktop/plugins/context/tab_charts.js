@@ -1,6 +1,7 @@
-// Compact proportional Map (squarified treemap) and Temporal strip (`Added` | `Total` | `Cache`)
-// for the unified Context tab. Avoids container-level fractional `opacity` and redundant rounded
-// `clip: true` wrappers so the panel flattens into a single main render pass.
+// Compact proportional Map (canonical fluid flex treemap) and Temporal strip (`Added` | `Total` |
+// `Cache`) for the unified Context tab. Avoids container-level fractional `opacity` and redundant
+// rounded `clip: true` wrappers (only unrounded rectangular tile wrappers/insets set `clip: true`,
+// lowering to `clip_soft(0.0)`) so the panel flattens into a single main render pass.
 
 const ui = require("@opencode/ui");
 const palette = require("./palette");
@@ -43,12 +44,22 @@ function modeBtn(view, key, label, active, onPress) {
     );
 }
 
-// Squarified binary treemap (`Bruls-Huizing-van Wijk`).
-function layoutTreemap(items, x0, y0, w0, h0) {
-    const out = [];
+// Fixed canonical aspect ratio for treemap strip partitioning so dragging never reshuffles tiles.
+const CANON_W = 480;
+const CANON_H = 96;
+const TRAY_PAD = 3;
+const TILE_PAD = 1; // crisp 2px visual tray moat between adjacent cards
+// Scale normalized split weights (sum = 1.0) so `sum(flex_grow) >= 1.0` despite `f32` rounding
+// (avoids CSS Flexbox §9.7.4.c partial free-space distribution when `sum_g < 1.0`).
+const FLEX_GROW_SCALE = 100;
+
+// Squarified treemap (`Bruls-Huizing-van Wijk`) returned as a canonical flex split tree
+// (`{ kind: "split", dir, weight, children }` / `{ kind: "leaf", weight, item, rx, ry, rw, rh }`)
+// with normalized sibling weights summing to 1.0 at every split and coordinates in `[0, 1]`.
+function layoutTreemap(items, w0 = CANON_W, h0 = CANON_H) {
     const list = items.filter((it) => it.value > 0).sort((a, b) => b.value - a.value);
     const total = list.reduce((acc, it) => acc + it.value, 0);
-    if (list.length === 0 || total <= 0 || w0 <= 0 || h0 <= 0) return out;
+    if (list.length === 0 || total <= 0 || w0 <= 0 || h0 <= 0) return null;
 
     function worstAspect(row, rowSum, side, remSum, remArea) {
         if (rowSum <= 0 || side <= 0 || remSum <= 0 || remArea <= 0) return Infinity;
@@ -63,7 +74,8 @@ function layoutTreemap(items, x0, y0, w0, h0) {
         return worst;
     }
 
-    let x = x0, y = y0, w = w0, h = h0, remSum = total, idx = 0;
+    const strips = [];
+    let x = 0, y = 0, w = w0, h = h0, remSum = total, idx = 0;
     while (idx < list.length) {
         const horiz = w >= h;
         const side = horiz ? h : w;
@@ -77,39 +89,122 @@ function layoutTreemap(items, x0, y0, w0, h0) {
             if (worstAspect(row, rowSum + cand.value, side, remSum, remArea) <= curW) { rowSum += cand.value; idx++; }
             else { row.pop(); break; }
         }
-        const frac = Math.max(0, Math.min(1, rowSum / Math.max(1e-9, remSum)));
+        if (remSum < rowSum) remSum = rowSum;
+        const frac = remSum > 0 ? Math.max(0, Math.min(1, rowSum / remSum)) : 0;
+        const leaves = new Array(row.length);
         if (horiz) {
             const stripW = w * frac;
             let cy = y;
-            for (const it of row) {
-                const ih = h * (it.value / Math.max(1e-9, rowSum));
-                out.push({ item: it, x, y: cy, w: stripW, h: ih });
+            for (let i = 0; i < row.length; i++) {
+                const it = row[i];
+                const lw = it.value / rowSum;
+                const ih = h * lw;
+                leaves[i] = { kind: "leaf", weight: lw, item: it, rx: x / w0, ry: cy / h0, rw: stripW / w0, rh: ih / h0 };
                 cy += ih;
             }
             x += stripW; w = Math.max(0, w - stripW);
         } else {
             const stripH = h * frac;
             let cx = x;
-            for (const it of row) {
-                const iw = w * (it.value / Math.max(1e-9, rowSum));
-                out.push({ item: it, x: cx, y, w: iw, h: stripH });
+            for (let i = 0; i < row.length; i++) {
+                const it = row[i];
+                const lw = it.value / rowSum;
+                const iw = w * lw;
+                leaves[i] = { kind: "leaf", weight: lw, item: it, rx: cx / w0, ry: y / h0, rw: iw / w0, rh: stripH / h0 };
                 cx += iw;
             }
             y += stripH; h = Math.max(0, h - stripH);
         }
+        const stripNode = leaves.length === 1
+            ? leaves[0]
+            : { kind: "split", dir: horiz ? "col" : "row", weight: 1, children: leaves };
+        strips.push({ dir: horiz ? "row" : "col", rowSum, node: stripNode });
         remSum -= rowSum;
     }
-    return out;
+
+    // Exact suffix sums prevent subtraction drift when normalizing sibling split weights.
+    const suffix = new Array(strips.length);
+    let acc = 0;
+    for (let i = strips.length - 1; i >= 0; i--) {
+        acc += strips[i].rowSum;
+        suffix[i] = acc;
+    }
+
+    // Flatten consecutive same-direction strips into a single flex container.
+    function buildSplit(start, parentWeight) {
+        const dir = strips[start].dir;
+        let end = start + 1;
+        while (end < strips.length && strips[end].dir === dir) end++;
+        const groupTotal = suffix[start];
+        const children = [];
+        for (let i = start; i < end; i++) {
+            const node = strips[i].node;
+            node.weight = strips[i].rowSum / groupTotal;
+            children.push(node);
+        }
+        if (end < strips.length) {
+            children.push(buildSplit(end, suffix[end] / groupTotal));
+        }
+        if (children.length === 1) {
+            children[0].weight = parentWeight;
+            return children[0];
+        }
+        return { kind: "split", dir, weight: parentWeight, children };
+    }
+
+    return buildSplit(0, 1);
+}
+
+function scaleTreeX(node, scale) {
+    if (node.kind === "leaf") {
+        node.rx *= scale;
+        node.rw *= scale;
+        return;
+    }
+    for (let i = 0; i < node.children.length; i++) scaleTreeX(node.children[i], scale);
+}
+
+function decorateTree(node, pal, pfx) {
+    node.flexGrow = Math.max(1e-4, node.weight * FLEX_GROW_SCALE);
+    if (node.kind === "split") {
+        for (let i = 0; i < node.children.length; i++) decorateTree(node.children[i], pal, pfx);
+        return node;
+    }
+    const item = node.item;
+    const isSmall = item.kind === "small";
+    const isOther = item.kind === "other";
+    const styleCat = isSmall ? "baseline" : item.cat;
+    const st = palette.cat(pal, styleCat);
+    const label = item.label;
+    const pctText = `${pfx}${analyze.fmtPct(item.share)}`;
+    const tokText = `${pfx}${analyze.fmtTok(item.value)}`;
+    node.spec = {
+        id: item.id,
+        cat: item.cat,
+        label,
+        isSmall,
+        isOther,
+        fillHex: st.fillHex,
+        fillDimHoverHex: st.fillDimHoverHex,
+        fillDimSelHex: st.fillDimSelHex,
+        iconName: CAT_ICON[styleCat] || "file-document",
+        iconColor: isOther ? "text-muted" : st.iconHex,
+        needW: Math.ceil((label || "").length * 7.2) + 34,
+        pctText,
+        tokText,
+        helpBase: `${label} \u00b7 ${tokText} (${pctText})`,
+    };
+    return node;
 }
 
 // ============================================================================
 // COMPACT PROPORTIONAL MAP
 // ============================================================================
-function getMapLayout(state, snap, pal, innerW) {
-    const c = state._mapCache;
-    if (c && c.snap === snap && c.palKey === pal.key && c.innerW === innerW) return c;
+function getMapTree(env, state, snap, pal, localeId) {
+    const c = state._mapTreeCache;
+    if (c && c.snap === snap && c.palKey === pal.key && c.localeId === localeId) return c;
 
-    const mapDenom = Math.max(1, snap.measured);
+    const mapDenom = Math.max(1, snap.measured > 0 ? snap.measured : snap.estTotal);
     const knownItems = [];
     let unattrTok = 0;
     let smallSum = 0;
@@ -127,7 +222,7 @@ function getMapLayout(state, snap, pal, innerW) {
         knownItems.push({
             id: `c-${b.id}`,
             cat: b.id,
-            label: analyze.bucketLabel(b, palette.cat(pal, b.id).short, snap.media),
+            label: analyze.bucketLabel(env, b, palette.catShort(env, palette.cat(pal, b.id)), snap.media),
             value: b.displayTok,
             share: b.shareUsed,
             kind: b.items.length > 0 ? "cat" : "leaf",
@@ -138,7 +233,7 @@ function getMapLayout(state, snap, pal, innerW) {
         knownItems.push({
             id: "c-small",
             cat: SMALL_KEY,
-            label: smallAllSetup ? "Setup" : "Other",
+            label: env.I18n.T(smallAllSetup ? "chart.map.setup" : "chart.map.other"),
             value: smallSum,
             share: smallSum / mapDenom,
             kind: "small",
@@ -148,92 +243,96 @@ function getMapLayout(state, snap, pal, innerW) {
         unattrTok = snap.unattributedTok;
     }
 
-    const trayPad = 3;
-    const mapW = Math.max(196, innerW - trayPad * 2 - 1);
-    const mapH = innerW >= 500 ? 96 : 88;
     const grandSum = Math.max(1, knownSum + unattrTok);
-    const unattrW = unattrTok > 0 ? mapW * (unattrTok / grandSum) : 0;
-    const knownW = Math.max(0, mapW - unattrW);
+    const unattrFrac = unattrTok > 0 ? unattrTok / grandSum : 0;
+    const unattrCanonW = CANON_W * unattrFrac;
+    const includeUnattr = unattrCanonW > 2;
+    const knownCanonW = includeUnattr ? Math.max(0, CANON_W - unattrCanonW) : CANON_W;
+    const knownFrac = knownCanonW / CANON_W;
 
-    const rects = layoutTreemap(knownItems, 0, 0, knownW, mapH);
-    if (unattrW > 2) {
-        rects.push({
-            item: { id: "c-other", cat: "unattributed", label: "Unattributed", value: unattrTok, share: unattrTok / mapDenom, kind: "other" },
-            x: knownW,
-            y: 0,
-            w: unattrW,
-            h: mapH,
-        });
-    }
-
-    const specs = new Array(rects.length);
-    for (let i = 0; i < rects.length; i++) {
-        const r = rects[i];
-        // Outer hitbox spans the exact edge-to-edge cell (zero gap between hover zones).
-        const hx = Math.round(r.x);
-        const hy = Math.round(r.y);
-        const isRightEdge = r.x + r.w >= mapW - 0.5;
-        const isBottomEdge = r.y + r.h >= mapH - 0.5;
-        const hw = Math.max(2, (isRightEdge ? mapW : Math.round(r.x + r.w)) - hx);
-        const hh = Math.max(2, (isBottomEdge ? mapH : Math.round(r.y + r.h)) - hy);
-        const pad = 1; // crisp 2px visual tray moat between adjacent cards
-        const rw = Math.max(2, hw - pad * 2);
-        const rh = Math.max(2, hh - pad * 2);
-        const isSmall = r.item.kind === "small";
-        const isOther = r.item.kind === "other";
-        const styleCat = isSmall ? "baseline" : r.item.cat;
-        const st = palette.cat(pal, styleCat);
-        const dispLabel = r.item.label;
-        const needW = Math.ceil((dispLabel || "").length * 7.2) + 34;
-        const pctText = analyze.fmtPct(r.item.share);
-        const tokText = analyze.fmtTok(r.item.value);
-        specs[i] = {
-            id: r.item.id,
-            cat: r.item.cat,
-            label: dispLabel,
-            hx, hy, hw, hh, pad, rw, rh,
-            isSmall,
-            isOther,
-            needsSheen: !isOther && rw >= 12 && rh >= 12,
-            fillHex: st.fillHex,
-            fillDimHoverHex: st.fillDimHoverHex,
-            fillDimSelHex: st.fillDimSelHex,
-            iconName: CAT_ICON[styleCat] || "file-document",
-            iconColor: isOther ? "text-muted" : st.iconHex,
-            tileRad: Math.max(2, Math.min(4, Math.floor(Math.min(rw, rh) * 0.45))),
-            showName: rw >= needW && rh >= 24,
-            showVal: rw >= 48 && rh >= 42,
-            tall: rw >= 90 && rh >= 56,
-            pctText,
-            tokText,
-            helpBase: `${dispLabel} \u00b7 ${tokText} (${pctText})`,
+    let root = layoutTreemap(knownItems, knownCanonW, CANON_H);
+    if (includeUnattr) {
+        if (root) scaleTreeX(root, knownFrac);
+        const unattrLeaf = {
+            kind: "leaf",
+            weight: root ? unattrFrac : 1,
+            item: { id: "c-other", cat: "unattributed", label: env.I18n.T("category.unattributed"), value: unattrTok, share: unattrTok / mapDenom, kind: "other" },
+            rx: root ? knownFrac : 0,
+            ry: 0,
+            rw: root ? unattrFrac : 1,
+            rh: 1,
         };
+        if (!root) {
+            root = unattrLeaf;
+        } else if (root.kind === "split" && root.dir === "row") {
+            for (let i = 0; i < root.children.length; i++) root.children[i].weight *= knownFrac;
+            root.children.push(unattrLeaf);
+            root.weight = 1;
+        } else {
+            root.weight = knownFrac;
+            root = { kind: "split", dir: "row", weight: 1, children: [root, unattrLeaf] };
+        }
     }
 
-    const layout = { snap, palKey: pal.key, innerW, trayPad, mapW, mapH, specs };
-    state._mapCache = layout;
-    return layout;
+    const estimated = !(snap.measured > 0) && snap.estTotal > 0;
+    const pfx = estimated ? "~" : "";
+    if (root) decorateTree(root, pal, pfx);
+
+    const cached = { snap, palKey: pal.key, localeId, root };
+    state._mapTreeCache = cached;
+    return cached;
 }
 
-function buildMap(env, view, pal, snap, innerW, smallSet, sel, hov, sheenImg, hatchImg) {
+function buildMap(env, view, pal, localeId, snap, innerW, smallSet, sel, hov, sheenImg, hatchImg) {
     const focus = hov || sel;
-    const layout = getMapLayout(env.state, snap, pal, innerW);
-    const { trayPad, mapW, mapH, specs } = layout;
+    const { root } = getMapTree(env, env.state, snap, pal, localeId);
+    const mapW = Math.max(196, innerW - TRAY_PAD * 2 - 1);
+    const mapH = innerW >= 500 ? 96 : 88;
 
-    const tiles = new Array(specs.length);
-    for (let i = 0; i < specs.length; i++) {
-        const t = specs[i];
+    function renderNode(node, parentDir, path) {
+        if (node.kind === "split") {
+            const kids = node.children.map((ch, i) => renderNode(ch, node.dir, `${path}-${i}`));
+            const g = parentDir ? node.flexGrow : undefined;
+            const w = parentDir === "row" ? undefined : "full";
+            const h = parentDir === "col" ? undefined : "full";
+            // `grow` maps to Rune `Style::set_grow` (`flex: g 1 0`, i.e. `flex-basis: 0`);
+            // `minW: 0` / `minH: 0` disable CSS automatic minimum content sizing.
+            return node.dir === "row"
+                ? ui.row({ key: path, grow: g, w, h, minW: 0, minH: 0 }, kids)
+                : ui.col({ key: path, grow: g, w, h, minW: 0, minH: 0 }, kids);
+        }
+
+        const t = node.spec;
+        const estW = Math.max(2, node.rw * mapW);
+        const estH = Math.max(2, node.rh * mapH);
+        const rw = Math.max(2, estW - TILE_PAD * 2);
+        const rh = Math.max(2, estH - TILE_PAD * 2);
+        const needsSheen = !t.isOther && rw >= 12 && rh >= 12;
+        const tileRad = Math.max(2, Math.min(4, Math.floor(Math.min(rw, rh) * 0.45)));
+        const showName = rw >= t.needW && rh >= 24;
+        const showVal = rw >= 48 && rh >= 42;
+        const tall = rw >= 90 && rh >= 56;
+        const showCompactIcon = !showName && rw >= 22 && rh >= 22;
+        const showCompactPct = showCompactIcon && rw >= 46 && rh >= 58;
+        const layoutBits = (showName ? 1 : 0)
+            | (showVal ? 2 : 0)
+            | (tall ? 4 : 0)
+            | (needsSheen ? 8 : 0)
+            | (showCompactIcon ? 16 : 0)
+            | (showCompactPct ? 32 : 0);
+
         const isPinned = sel != null && (t.isSmall ? (sel === SMALL_KEY || smallSet.has(sel)) : sel === t.cat);
         const isFocused = focus != null && (t.isSmall ? (focus === SMALL_KEY || smallSet.has(focus)) : focus === t.cat);
         const isDim = focus != null && !isFocused;
         const dimKind = !isDim ? 0 : (hov ? 2 : 1);
         const tileState = (isPinned ? 8 : 0) | (isFocused ? 4 : 0) | dimKind;
-        const bgImg = t.isOther ? hatchImg : (t.needsSheen ? sheenImg : null);
+        const bgImg = t.isOther ? hatchImg : (needsSheen ? sheenImg : null);
         const bgFit = t.isOther ? "cover" : "fill";
 
-        // Per-tile memo: sweeping hover from tile A to tile B keeps all other tiles cached.
-        tiles[i] = view.Memo(`ctx-tile-${t.id}`, `${snap.rev}:${pal.key}:${innerW}:${bgImg || 0}:${tileState}`, () => {
-            const actionHint = isPinned ? " \u00b7 click again for all" : " \u00b7 click to filter";
+        // Per-tile memo keyed on discrete visibility signature (not `innerW`) so tiles whose
+        // label thresholds are unchanged stay cached across hover and settled width updates.
+        return view.Memo(`ctx-tile-${t.id}`, `${snap.rev}:${pal.key}:${localeId}:${layoutBits}:${tileRad}:${bgImg || 0}:${tileState}`, () => {
+            const actionHint = ` \u00b7 ${env.I18n.T(isPinned ? "chart.map.clickAll" : "chart.map.clickFilter")}`;
             const bw = isPinned ? 1 : isFocused ? 0.75 : 0.5;
             const dimAlpha = dimKind === 2 ? 0.62 : dimKind === 1 ? 0.42 : 1;
             const tileFill = dimKind === 2 ? t.fillDimHoverHex : dimKind === 1 ? t.fillDimSelHex : t.fillHex;
@@ -244,7 +343,7 @@ function buildMap(env, view, pal, snap, innerW, smallSet, sel, hov, sheenImg, ha
                 {
                     w: "full",
                     h: "full",
-                    radius: t.tileRad,
+                    radius: tileRad,
                     fill: tileFill,
                     border: tileBorder,
                     borderWidth: bw,
@@ -256,13 +355,13 @@ function buildMap(env, view, pal, snap, innerW, smallSet, sel, hov, sheenImg, ha
                     bgImg && ui.image({
                         image: bgImg,
                         fit: bgFit,
-                        radius: Math.max(1, t.tileRad - bw),
+                        radius: Math.max(1, tileRad - bw),
                         opacity: dimAlpha,
                         pin: { left: bw, top: bw, right: bw, bottom: bw },
                     }),
-                    !t.showName && t.rw >= 22 && t.rh >= 22 && (
-                        t.rw >= 46 && t.rh >= 58
-                            ? ui.col({ pin: { left: 7, top: 7, right: 6, bottom: 7 }, justify: "between" }, [
+                    showCompactIcon && (
+                        showCompactPct
+                            ? ui.col({ pin: { left: 7, top: 7, right: 6, bottom: 7 }, justify: "between", clip: true }, [
                                 ui.icon(t.iconName, { size: 13, color: t.iconColor, opacity: dimAlpha }),
                                 ui.text(t.pctText, {
                                     size: 12,
@@ -272,21 +371,25 @@ function buildMap(env, view, pal, snap, innerW, smallSet, sel, hov, sheenImg, ha
                                     tabular: true,
                                     color: t.isOther ? "text-muted" : "text-chrome",
                                     opacity: dimAlpha,
-                                    noWrap: true,
+                                    truncate: true,
+                                    shrink: true,
+                                    minW: 0,
+                                    w: "full",
                                 }),
                             ])
-                            : ui.box({ pin: { left: 0, top: 0, right: 0, bottom: 0 }, center: true }, [
+                            : ui.box({ pin: { left: 0, top: 0, right: 0, bottom: 0 }, center: true, clip: true }, [
                                 ui.icon(t.iconName, { size: 14, color: t.iconColor, opacity: dimAlpha }),
                             ])
                     ),
-                    t.showName && ui.col(
+                    showName && ui.col(
                         {
-                            pin: { left: t.tall ? 9 : 6, top: t.tall ? 7 : 5, right: t.tall ? 8 : 5, bottom: t.tall ? 7 : 4 },
-                            justify: t.tall ? "between" : "start",
+                            pin: { left: tall ? 9 : 6, top: tall ? 7 : 5, right: tall ? 8 : 5, bottom: tall ? 7 : 4 },
+                            justify: tall ? "between" : "start",
                             gap: 1,
+                            clip: true,
                         },
                         compact([
-                            ui.row({ gap: 5, align: "center", w: "full" }, [
+                            ui.row({ gap: 5, align: "center", w: "full", minW: 0 }, [
                                 ui.icon(t.iconName, { size: 12, color: t.iconColor, opacity: dimAlpha }),
                                 ui.text(t.label, {
                                     size: 11,
@@ -300,24 +403,28 @@ function buildMap(env, view, pal, snap, innerW, smallSet, sel, hov, sheenImg, ha
                                     minW: 0,
                                 }),
                             ]),
-                            t.showVal && ui.row({ gap: 5, align: "end" }, compact([
+                            showVal && ui.row({ gap: 5, align: "end", w: "full", minW: 0 }, compact([
                                 ui.text(t.pctText, {
-                                    size: t.tall ? 14 : 11,
-                                    weight: t.tall ? "medium" : "regular",
-                                    lineHeight: t.tall ? 16 : 13,
+                                    size: tall ? 14 : 11,
+                                    weight: tall ? "medium" : "regular",
+                                    lineHeight: tall ? 16 : 13,
                                     tracking: -0.03,
                                     tabular: true,
-                                    color: t.tall ? "text-chrome" : "text-muted",
+                                    color: tall ? "text-chrome" : "text-muted",
                                     opacity: dimAlpha,
-                                    noWrap: true,
+                                    truncate: true,
+                                    shrink: true,
+                                    minW: 0,
                                 }),
-                                t.tall && ui.text(t.tokText, {
+                                tall && ui.text(t.tokText, {
                                     size: 10,
                                     lineHeight: 14,
                                     tabular: true,
                                     color: "text-faint",
                                     opacity: dimAlpha,
-                                    noWrap: true,
+                                    truncate: true,
+                                    shrink: true,
+                                    minW: 0,
                                 }),
                             ])),
                         ])
@@ -325,15 +432,20 @@ function buildMap(env, view, pal, snap, innerW, smallSet, sel, hov, sheenImg, ha
                 ])
             );
 
+            // Outer hitbox spans the exact edge-to-edge cell (zero gap between hover zones).
+            // Kept unrounded so `clip: true` lowers to axis-aligned `clip_soft(0.0)`.
             return ui.box(
                 {
                     key: `um-${t.id}`,
                     role: "button",
                     label: t.label,
-                    pin: { left: t.hx, top: t.hy },
-                    w: t.hw,
-                    h: t.hh,
-                    pad: t.pad,
+                    grow: parentDir ? node.flexGrow : undefined,
+                    w: parentDir === "row" ? undefined : "full",
+                    h: parentDir === "col" ? undefined : "full",
+                    minW: 0,
+                    minH: 0,
+                    pad: TILE_PAD,
+                    clip: true,
                     help: `${t.helpBase}${actionHint}`,
                     onHover: view.Handler((ev) => setHover(env, t.cat, ev)),
                     onPress: view.Handler(() => toggleSelect(env, t.cat)),
@@ -343,17 +455,17 @@ function buildMap(env, view, pal, snap, innerW, smallSet, sel, hov, sheenImg, ha
         });
     }
 
-    const mapHdr = view.Memo("ctx-map-hdr", pal.key, () =>
+    const mapHdr = view.Memo("ctx-map-hdr", `${pal.key}:${localeId}`, () =>
         ui.row({ w: "full", h: 20, align: "center" }, [
-            ui.text("Used context", { ...SUB, color: "text-muted", noWrap: true }),
+            ui.text(env.I18n.T("usage.contextUsed"), { ...SUB, color: "text-muted", noWrap: true }),
         ])
     );
 
     return ui.col({ key: "sec-map", w: "full", gap: 4 }, [
         mapHdr,
         ui.box(
-            { w: "full", pad: trayPad, radius: 7, fill: "surface-1", border: "border-weak", borderWidth: 0.5 },
-            [ui.frame({ key: "um-frame", w: mapW, h: mapH }, tiles)]
+            { w: "full", pad: TRAY_PAD, radius: 7, fill: "surface-1", border: "border-weak", borderWidth: 0.5 },
+            [ui.box({ key: "um-frame", w: "full", h: mapH }, root ? [renderNode(root, null, "um-s")] : [])]
         ),
     ]);
 }
@@ -444,16 +556,17 @@ function getAddedBins(state, snap, cols, innerH, smallSet) {
         cols,
         innerH,
         bins,
+        peak,
         peakIdx,
+        count: n,
         leftText: n > 0 ? `#${firstIdx} \u00b7 ${analyze.fmtTok(steps[0].prompt)}` : "",
-        midText: n > 1 ? `peak +${analyze.fmtTok(peak)}` : "",
         rightText: n > 0 ? `#${lastIdx} \u00b7 ${analyze.fmtTok(steps[n - 1].prompt)}` : "",
     };
     state._binsCache = out;
     return out;
 }
 
-function buildTemporal(env, view, pal, snap, innerW, smallSet, focusKey, sharedDot, totalImg) {
+function buildTemporal(env, view, pal, localeId, snap, innerW, smallSet, focusKey, sharedDot, totalImg) {
     const steps = snap.steps || [];
     const mode = env.state.timeMode;
     const chartH = 44;
@@ -463,14 +576,14 @@ function buildTemporal(env, view, pal, snap, innerW, smallSet, focusKey, sharedD
     const padT = 3, padB = 1;
     const innerH = chartH - padT - padB;
 
-    const hdrNode = view.Memo("ctx-time-hdr", `${mode}:${pal.key}`, () => {
-        const title = mode === "added" ? "Added over time" : mode === "total" ? "Cumulative growth" : "Cache hit rate";
+    const hdrNode = view.Memo("ctx-time-hdr", `${mode}:${pal.key}:${localeId}`, () => {
+        const titleKey = mode === "added" ? "chart.mode.addedTitle" : mode === "total" ? "chart.mode.totalTitle" : "chart.mode.cacheTitle";
         return ui.row({ w: "full", h: 20, align: "center", justify: "between" }, [
-            ui.text(title, { ...SUB, color: "text-muted" }),
+            ui.text(env.I18n.T(titleKey), { ...SUB, color: "text-muted" }),
             ui.row({ gap: 2 }, [
-                modeBtn(view, "ut-a", "Added", mode === "added", () => { env.state.timeMode = "added"; bump(env); }),
-                modeBtn(view, "ut-t", "Total", mode === "total", () => { env.state.timeMode = "total"; bump(env); }),
-                modeBtn(view, "ut-c", "Cache", mode === "cache", () => { env.state.timeMode = "cache"; bump(env); }),
+                modeBtn(view, "ut-a", env.I18n.T("chart.mode.added"), mode === "added", () => { env.state.timeMode = "added"; bump(env); }),
+                modeBtn(view, "ut-t", env.I18n.T("chart.mode.total"), mode === "total", () => { env.state.timeMode = "total"; bump(env); }),
+                modeBtn(view, "ut-c", env.I18n.T("chart.mode.cache"), mode === "cache", () => { env.state.timeMode = "cache"; bump(env); }),
             ]),
         ]);
     });
@@ -478,10 +591,12 @@ function buildTemporal(env, view, pal, snap, innerW, smallSet, focusKey, sharedD
     let cardNode;
     if (mode === "cache") {
         // Cache mode has zero hover dependency: memoize the entire card.
-        cardNode = view.Memo("ctx-time-body-c", `${snap.rev}:${pal.key}:${cols}:${sharedDot || 0}`, () => {
+        cardNode = view.Memo("ctx-time-body-c", `${snap.rev}:${pal.key}:${localeId}:${cols}:${sharedDot || 0}`, () => {
             const leftText = "0\u2013100%";
-            const midText = snap.cacheMissCount > 0 ? `${snap.sessCachePctText} \u00b7 ${snap.cacheMissCount} misses` : snap.sessCachePctText;
-            const rightText = `last ${snap.cachePct}%`;
+            const midText = snap.cacheMissCount > 0
+                ? `${snap.sessCachePctText} \u00b7 ${env.I18n.T("tab.cache.miss", { count: snap.cacheMissCount })}`
+                : snap.sessCachePctText;
+            const rightText = env.I18n.T("chart.axis.lastPct", { pct: snap.cachePct });
             const barNodes = [];
             forEachBin(cols, n, (b, s0, s1) => {
                 let sumRead = 0, sumPrompt = 0, hadMiss = false;
@@ -513,11 +628,11 @@ function buildTemporal(env, view, pal, snap, innerW, smallSet, focusKey, sharedD
         });
     } else if (mode === "total") {
         // Total cumulative mode has zero hover dependency: memoize the entire card.
-        cardNode = view.Memo("ctx-time-body-t", `${snap.rev}:${pal.key}:${sharedDot || 0}:${totalImg || 0}`, () => {
+        cardNode = view.Memo("ctx-time-body-t", `${snap.rev}:${pal.key}:${localeId}:${sharedDot || 0}:${totalImg || 0}`, () => {
             const firstIdx = n > 0 ? (steps[0].index || 1) : 1;
             const lastIdx = n > 0 ? (steps[n - 1].index || n) : 0;
             const leftText = n > 0 ? `#${firstIdx} \u00b7 ${analyze.fmtTok(steps[0].prompt)}` : "";
-            const midText = snap.compactionTrigger ? `compact ${analyze.fmtTok(snap.compactionTrigger)}` : "";
+            const midText = snap.compactionTrigger ? env.I18n.T("chart.axis.compactAt", { tokens: analyze.fmtTok(snap.compactionTrigger) }) : "";
             const rightText = n > 0 ? `#${lastIdx} \u00b7 ${analyze.fmtTok(steps[n - 1].prompt)}` : "";
             const plotNode = ui.frame({ key: "ut-total", w: "full", h: chartH, shrink: false }, compact([
                 sharedDot && ui.image({ image: sharedDot, fit: "cover", opacity: 0.5, pin: { left: 0, top: 0, right: 0, bottom: 0 } }),
@@ -582,10 +697,10 @@ function buildTemporal(env, view, pal, snap, innerW, smallSet, focusKey, sharedD
             }
             return buildBarPlot("ut-bars", sharedDot, chartH, padT, padB, n, barNodes);
         });
-        const axisNode = view.Memo("ctx-time-axis-a", `${snap.rev}:${pal.key}:${cols}`, () =>
+        const axisNode = view.Memo("ctx-time-axis-a", `${snap.rev}:${pal.key}:${localeId}:${cols}`, () =>
             ui.row({ w: "full", align: "center", justify: "between" }, [
                 ui.text(cached.leftText, { size: 10, tabular: true, color: "text-faint" }),
-                ui.text(cached.midText, { size: 10, tabular: true, color: "text-faint" }),
+                ui.text(cached.count > 1 ? env.I18n.T("chart.axis.peak", { tokens: analyze.fmtTok(cached.peak) }) : "", { size: 10, tabular: true, color: "text-faint" }),
                 ui.text(cached.rightText, { size: 10, tabular: true, color: "text-muted" }),
             ])
         );

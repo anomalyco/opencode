@@ -62,6 +62,8 @@ pub struct Hex {
     source: String,
     /// What `start` says when this Hex can't record (`OUTDATED`).
     outdated: String,
+    /// Shared HTTP agent reused across requests to `base` (cloning shares the connection pool).
+    agent: ureq::Agent,
 }
 
 #[derive(Clone)]
@@ -101,29 +103,42 @@ impl Hex {
 
     pub fn connect_at(file: &Path, source: &str) -> Result<Hex, String> {
         let off = || NOT_RUNNING.to_owned();
-        let v: Value = serde_json::from_slice(&std::fs::read(file).map_err(|_| off())?).map_err(|_| off())?;
+        let bytes = std::fs::read(file).map_err(|_| off())?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| off())?;
+        let v: Value = serde_json::from_str(text).map_err(|_| off())?;
         let (Some(port), Some(token)) = (v["port"].as_u64(), v["token"].as_str()) else { return Err(off()) };
-        Ok(Hex { base: format!("http://127.0.0.1:{port}"), token: token.to_owned(), source: source.to_owned(), outdated: OUTDATED.to_owned() })
+        let base = format!("http://127.0.0.1:{port}");
+        let agent = net_trust::build_agent(net_trust::agent_config_for(&base).http_status_as_error(false).build());
+        Ok(Hex { base, token: token.to_owned(), source: source.to_owned(), outdated: OUTDATED.to_owned(), agent })
     }
 
     /// One request; a reply Hex refused comes back as its code.
     fn call(&self, path: &str, owner: Option<&str>, body: Option<Value>, wait: Duration) -> Result<Value, String> {
-        let agent = net_trust::build_agent(net_trust::agent_config_for(&self.base).timeout_global(Some(wait)).http_status_as_error(false).build());
-        let mut req = agent.post(format!("{}{path}", self.base)).header("Authorization", &format!("Bearer {}", self.token)).header("Content-Type", "application/json");
+        let mut req = self.agent.post(format!("{}{path}", self.base)).config().timeout_global(Some(wait)).build().header("Authorization", &format!("Bearer {}", self.token));
+        if body.is_some() {
+            req = req.header("Content-Type", "application/json");
+        }
         if let Some(o) = owner {
             req = req.header("x-hex-dictation-token", o);
         }
         let raw;
+        // Send an empty body when none is needed (matching `stream.rs`): Hex does not drain
+        // request bodies on `heartbeat`/`finish`/`cancel`, so a second TCP write of `{}` under
+        // `TCP_NODELAY` makes Winsock emit `RST`/`WSAECONNABORTED` when Hex closes the socket.
         let payload: &[u8] = match body {
             Some(b) => {
                 raw = b.to_string();
                 raw.as_bytes()
             }
-            None => b"{}",
+            None => b"",
         };
         let mut resp = req.send(payload).map_err(|_| NOT_RUNNING.to_owned())?;
         let status = resp.status().as_u16();
-        let v: Value = serde_json::from_str(&resp.body_mut().read_to_string().unwrap_or_default()).unwrap_or(Value::Null);
+        if status == 204 {
+            return Ok(Value::Null);
+        }
+        let text = net_trust::read_body_string_lossy_limited(resp.body_mut(), net_trust::DEFAULT_BODY_LIMIT).map_err(|_| NOT_RUNNING.to_owned())?;
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         if status >= 400 {
             return Err(v["code"].as_str().unwrap_or("refused").to_owned());
         }
@@ -132,12 +147,11 @@ impl Hex {
 
     /// What this Hex offers; None when it doesn't answer (it quit, or it's too old to say).
     pub fn capabilities(&self) -> Option<Capabilities> {
-        let agent = net_trust::build_agent(net_trust::agent_config_for(&self.base).timeout_global(Some(Duration::from_secs(5))).http_status_as_error(false).build());
-        let mut resp = agent.get(format!("{}/capabilities", self.base)).header("Authorization", &format!("Bearer {}", self.token)).call().ok()?;
+        let mut resp = self.agent.get(format!("{}/capabilities", self.base)).config().timeout_global(Some(Duration::from_secs(5))).build().header("Authorization", &format!("Bearer {}", self.token)).call().ok()?;
         if resp.status().as_u16() >= 400 {
             return None;
         }
-        let v: Value = serde_json::from_str(&resp.body_mut().read_to_string().ok()?).ok()?;
+        let v: Value = serde_json::from_str(&net_trust::read_body_string_lossy_limited(resp.body_mut(), net_trust::DEFAULT_BODY_LIMIT).ok()?).ok()?;
         Some(Capabilities { capture: v["serviceCapture"] == true, partials: v["dictationPartials"] == true })
     }
 
@@ -169,20 +183,22 @@ impl Hex {
     /// Transcribes a kept recording with the first model Hex has ready.
     pub fn transcribe(&self, wav: &Path) -> Result<String, String> {
         let bytes = whole(std::fs::read(wav).map_err(|_| "the recording is gone".to_owned())?);
-        let agent = net_trust::build_agent(net_trust::agent_config_for(&self.base).timeout_global(Some(Duration::from_secs(10))).http_status_as_error(false).build());
-        let mut resp = agent.get(format!("{}/models", self.base)).header("Authorization", &format!("Bearer {}", self.token)).call().map_err(|_| NOT_RUNNING.to_owned())?;
-        let models: Value = serde_json::from_str(&resp.body_mut().read_to_string().unwrap_or_default()).unwrap_or(Value::Null);
+        let mut resp = self.agent.get(format!("{}/models", self.base)).config().timeout_global(Some(Duration::from_secs(10))).build().header("Authorization", &format!("Bearer {}", self.token)).call().map_err(|_| NOT_RUNNING.to_owned())?;
+        let models: Value = serde_json::from_str(&net_trust::read_body_string_lossy_limited(resp.body_mut(), net_trust::DEFAULT_BODY_LIMIT).unwrap_or_default()).unwrap_or(Value::Null);
         let ready: Vec<&str> = models.as_array().into_iter().flatten().filter(|m| m["installed"] == true && m["verified"] == true).filter_map(|m| m["id"].as_str()).collect();
         let model = ready.iter().find(|id| id.contains("parakeet")).or(ready.first()).ok_or("Hex has no model ready")?;
-        let agent = net_trust::build_agent(net_trust::agent_config_for(&self.base).timeout_global(Some(Duration::from_secs(130))).http_status_as_error(false).build());
-        let mut resp = agent
+        let mut resp = self
+            .agent
             .post(format!("{}/transcriptions?model={model}", self.base))
+            .config()
+            .timeout_global(Some(Duration::from_secs(130)))
+            .build()
             .header("Authorization", &format!("Bearer {}", self.token))
             .header("Content-Type", "audio/wav")
             .send(&bytes[..])
             .map_err(|_| NOT_RUNNING.to_owned())?;
         let status = resp.status().as_u16();
-        let v: Value = serde_json::from_str(&resp.body_mut().read_to_string().unwrap_or_default()).unwrap_or(Value::Null);
+        let v: Value = serde_json::from_str(&net_trust::read_body_string_lossy_limited(resp.body_mut(), net_trust::DEFAULT_BODY_LIMIT).unwrap_or_default()).unwrap_or(Value::Null);
         if status >= 400 {
             return Err(format!("Hex couldn't transcribe: {}", v["code"].as_str().unwrap_or("refused")));
         }
@@ -203,13 +219,14 @@ impl Hex {
     /// `tentative`, which may), until the capture ends. Hex sends them while its model streams
     /// (on a GPU); `finish` has the transcript either way. Read them on their own thread.
     pub fn partials(&self, c: &Capture) -> Result<impl Iterator<Item = (String, String)> + Send + 'static, String> {
-        let agent = net_trust::build_agent(net_trust::agent_config_for(&self.base).timeout_connect(Some(Duration::from_secs(5))).http_status_as_error(false).build());
-        let resp = agent
+        let req = self
+            .agent
             .get(format!("{}/dictations/{}/partials", self.base, c.id))
             .header("Authorization", &format!("Bearer {}", self.token))
-            .header("x-hex-dictation-token", &c.owner)
-            .call()
-            .map_err(|_| NOT_RUNNING.to_owned())?;
+            .header("x-hex-dictation-token", &c.owner);
+        #[cfg(not(target_arch = "wasm32"))]
+        let req = req.config().timeout_connect(Some(Duration::from_secs(5))).build();
+        let resp = req.call().map_err(|_| NOT_RUNNING.to_owned())?;
         if resp.status().as_u16() >= 400 {
             return Err(format!("partials refused: {}", resp.status().as_u16()));
         }

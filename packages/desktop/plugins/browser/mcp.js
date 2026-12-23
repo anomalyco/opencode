@@ -7,6 +7,8 @@ const mcp = {};
 
 const MAX_TEXT_BYTES = 32 * 1024;
 const UNSUPPORTED = "The browser isn't available on this platform yet in OpenCode";
+const encoder = new TextEncoder();
+const encoderBuffer = new Uint8Array(MAX_TEXT_BYTES);
 
 const ACTIONABLE = new Set([
     "button",
@@ -20,30 +22,14 @@ const ACTIONABLE = new Set([
 ]);
 
 function truncate(s) {
-    let bytes = 0;
-    let cutIndex = 0;
-    let cutBytes = 0;
-    let truncated = false;
-    let i = 0;
-    while (i < s.length) {
-        const cp = s.codePointAt(i);
-        const step = cp > 0xffff ? 2 : 1;
-        const cpBytes = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
-        if (!truncated) {
-            if (bytes + cpBytes <= MAX_TEXT_BYTES) {
-                cutIndex = i + step;
-                cutBytes = bytes + cpBytes;
-            } else {
-                truncated = true;
-            }
-        }
-        bytes += cpBytes;
-        i += step;
-    }
-    if (!truncated) {
+    // PsychoScript's codePointAt() re-encodes the whole string on every call, so count UTF-8 bytes once
+    // and let encodeInto find the longest whole-character prefix that fits.
+    const bytes = Buffer.byteLength(s, "utf8");
+    if (bytes <= MAX_TEXT_BYTES) {
         return s;
     }
-    return `${s.slice(0, cutIndex)}… [truncated ${bytes - cutBytes} bytes]`;
+    const fit = encoder.encodeInto(s, encoderBuffer);
+    return `${s.slice(0, fit.read)}… [truncated ${bytes - fit.written} bytes]`;
 }
 
 const QUOTE_MAP = {
@@ -91,10 +77,11 @@ mcp.create = function (ctx, Browser, Layout) {
         return tab;
     }
 
-    // Sessions whose agent used these tools: such a session's next turn may well open a page again,
-    // so the engine starts as the turn begins when none of its pages is open (every turn would
-    // start it for the many that never open one).
-    const used = new Set();
+    // Sessions whose agent used these tools, mapped to the routed session owning their browser
+    // tabs: such a session's next turn may well open a page again, so the engine starts as the
+    // turn begins when none of its pages is open (every turn would start it for the many that
+    // never open one).
+    const used = new Map();
     let watchingSessions = false;
     function ensureSessionWatch() {
         if (watchingSessions) {
@@ -105,7 +92,8 @@ mcp.create = function (ctx, Browser, Layout) {
         // steer/compaction is harmless because `Browser.Prepare(30)` is idempotent.
         ctx.GetService("Server").OnEvent("session.execution.started", { server: "*" }).Connect((event) => {
             const sid = event && event.data && typeof event.data === "object" ? event.data.sessionID : null;
-            if (typeof sid === "string" && used.has(sid) && Browser.Tabs(sid).length === 0) {
+            const owner = typeof sid === "string" ? used.get(sid) : undefined;
+            if (typeof owner === "string" && Browser.Tabs(owner).length === 0) {
                 Browser.Prepare(30);
             }
         });
@@ -499,9 +487,15 @@ mcp.create = function (ctx, Browser, Layout) {
             if (typeof fn !== "function") {
                 throw new Error(`Unknown browser tool '${name}'`);
             }
-            used.add(context.sessionId);
+            const targetSid = context.targetSessionId || context.sessionId;
+            if (targetSid) {
+                if (context.sessionId) {
+                    used.set(context.sessionId, targetSid);
+                }
+                used.set(targetSid, targetSid);
+            }
             ensureSessionWatch();
-            return fn(args, context.sessionId);
+            return fn(args, targetSid);
         },
     };
 };

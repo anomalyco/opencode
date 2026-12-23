@@ -75,7 +75,7 @@ export class Error extends Schema.TaggedError<Error>()("Ripgrep.Error", {
   cause: Schema.optional(Schema.Defect()),
 }) {}
 
-export class InvalidGlobError extends Error {}
+export class InvalidGlobError extends globalThis.Error {}
 
 export class InvalidPatternError extends Schema.TaggedError<InvalidPatternError>()("Ripgrep.InvalidPatternError", {
   pattern: Schema.String,
@@ -117,23 +117,27 @@ export interface GrepInput {
 }
 
 export interface Interface {
-  readonly find: (input: FindInput) => Effect.Effect<readonly Entry[], Error>
-  readonly glob: (input: GlobInput) => Effect.Effect<readonly Entry[], Error>
-  readonly grep: (input: GrepInput) => Effect.Effect<readonly Match[], Error | InvalidPatternError>
+  readonly find: (input: FindInput) => Effect.Effect<readonly Entry[], Error | InvalidGlobError>
+  readonly glob: (input: GlobInput) => Effect.Effect<readonly Entry[], Error | InvalidGlobError>
+  readonly grep: (input: GrepInput) => Effect.Effect<readonly Match[], Error | InvalidGlobError | InvalidPatternError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Ripgrep") {}
 
 const failure = (message: string, cause?: unknown) => new Error({ message, cause })
 
-const normalizePath = (value: string) =>
-  value
-    .replace(/^(?:\.[\\/])+/u, "")
-    .replace(/^[\\/]+/u, "")
-    .replaceAll("\\", "/")
+const normalizePath = (value: string, environment: Environment.Interface) => {
+  const path = environment.path.sep === "\\" ? value.replaceAll("\\", "/") : value
+  return path.replace(/^(?:\.\/)+/u, "").replace(/^\/+/u, "")
+}
 
+// ripgrep also rejects patterns that parse but cannot be built: a literal newline outside multiline mode, or a
+// regex that compiles past its size limit. All of them exit 2 before searching anything.
 const isInvalidPattern = (stderr: string) =>
-  stderr.includes("regex parse error") || stderr.includes("error parsing regex")
+  stderr.includes("regex parse error") ||
+  stderr.includes("error parsing regex") ||
+  stderr.includes("is not allowed in a regex") ||
+  stderr.includes("exceeds size limit")
 
 const layer = Layer.effect(
   Service,
@@ -187,7 +191,7 @@ const layer = Layer.effect(
           if (code === 2) {
             // rg 13 omits the program name. Ignore-file diagnostics start with a path and line number.
             const prefix = /^(?:rg: )?error parsing glob /.exec(stderr)
-            if (prefix) return yield* new InvalidGlobError({ message: stderr.slice(prefix[0].length).trimEnd() })
+            if (prefix) return yield* Effect.fail(new InvalidGlobError(stderr.slice(prefix[0].length).trimEnd()))
           }
           if (input.pattern && code === 2 && isInvalidPattern(stderr)) {
             return yield* new InvalidPatternError({ pattern: input.pattern, message: stderr.trim() })
@@ -201,7 +205,7 @@ const layer = Layer.effect(
       const abortable = input.signal ? program.pipe(Effect.raceFirst(waitForAbort(input.signal))) : program
       return abortable.pipe(
         Effect.mapError((cause) =>
-          cause instanceof Error || cause instanceof InvalidPatternError
+          cause instanceof Error || cause instanceof InvalidGlobError || cause instanceof InvalidPatternError
             ? cause
             : failure("ripgrep execution failed", cause),
         ),
@@ -226,7 +230,7 @@ const layer = Layer.effect(
             "--glob=!**/.git/**",
             ".",
           ],
-          parse: (line) => Effect.succeed(normalizePath(line)),
+          parse: (line) => Effect.succeed(normalizePath(line, input.environment)),
         }).pipe(
           Effect.map((result) =>
             result.map((relative) =>
@@ -255,7 +259,7 @@ const layer = Layer.effect(
             ".",
           ],
           parse: (line) => {
-            const relative = normalizePath(line)
+            const relative = normalizePath(line, input.environment)
             return Effect.succeed(
               Entry.make({
                 path: RelativePath.make(relative),
@@ -291,7 +295,7 @@ const layer = Layer.effect(
                   Effect.map((match) => ({
                     ...match.data,
                     lines: { text: preview(match.data.lines, match.data.submatches[0]?.start) },
-                    path: { text: normalizePath(rawText(match.data.path)) },
+                    path: { text: normalizePath(rawText(match.data.path), input.environment) },
                     submatches: match.data.submatches.slice(0, MAX_SUBMATCHES).map((submatch) => ({
                       ...submatch,
                       match: { text: rawText(submatch.match) },

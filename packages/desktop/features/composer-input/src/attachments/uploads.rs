@@ -26,9 +26,9 @@ pub struct Upload {
 }
 
 impl Upload {
-    /// `uploadPercent`: how much has gone, rounded down; all of an empty file.
+    /// `uploadPercent`: how much has gone, rounded down; `0` while total size is unknown (`0`).
     pub fn percent(&self) -> u32 {
-        if self.size == 0 { 100 } else { ((self.loaded as f64 / self.size as f64) * 100.0).floor() as u32 }
+        if self.size == 0 { 0 } else { ((self.loaded as f64 / self.size as f64) * 100.0).floor() as u32 }
     }
 }
 
@@ -51,8 +51,10 @@ pub enum Uploads {
 
 pub enum Event<'a> {
     Started { id: &'a str, name: &'a str, mime: &'a str, size: u64 },
-    /// The body has gone this far by `now` (`upload.progress`).
-    Progress { attempt: Attempt, loaded: u64, now: f64 },
+    /// Like [`Self::Started`], using a caller-reserved [`Attempt`] for sequential batch fallbacks.
+    StartedWithAttempt { attempt: Attempt, id: &'a str, name: &'a str, mime: &'a str, size: u64 },
+    /// The body has gone this far out of `total` bytes by `now` (`upload.progress`).
+    Progress { attempt: Attempt, loaded: u64, total: u64, now: f64 },
     Succeeded { attempt: Attempt },
     Failed { attempt: Attempt },
     /// The window clock reached `now`: a transfer whose body or response stalled by then fails
@@ -119,7 +121,14 @@ pub fn step(seq: &mut Seq, state: &mut Uploads, event: Event<'_>) -> Effects<Eff
             Effects::one(Effect::Run(attempt))
         }
         Event::Started { .. } => Effects::none(),
-        Event::Progress { attempt, loaded, now } => progress(&mut list, attempt, loaded, now),
+        Event::StartedWithAttempt { attempt, id, name, mime, size }
+            if !list.iter().any(|u| u.id == id || u.attempt == attempt) =>
+        {
+            list.push(Upload { id: id.to_owned(), attempt, name: name.to_owned(), mime: mime.to_owned(), size, loaded: 0, transfer: Transfer::Queued });
+            Effects::one(Effect::Run(attempt))
+        }
+        Event::StartedWithAttempt { .. } => Effects::none(),
+        Event::Progress { attempt, loaded, total, now } => progress(&mut list, attempt, loaded, total, now),
         Event::Succeeded { attempt } => finish(&mut list, |u| u.attempt == attempt, |a| vec![Effect::Resolve(a)]),
         Event::Failed { attempt } => finish(&mut list, |u| u.attempt == attempt, |a| vec![Effect::Reject(a, Reject::Failed)]),
         Event::Tick { now } => {
@@ -137,13 +146,19 @@ pub fn step(seq: &mut Seq, state: &mut Uploads, event: Event<'_>) -> Effects<Eff
     effects
 }
 
-fn progress(list: &mut [Upload], attempt: Attempt, loaded: u64, now: f64) -> Effects<Effect> {
+fn progress(list: &mut [Upload], attempt: Attempt, loaded: u64, total: u64, now: f64) -> Effects<Effect> {
     let Some(entry) = list.iter_mut().find(|u| u.attempt == attempt) else { return Effects::none() };
+    let size_changed = if entry.size == 0 && total > 0 {
+        entry.size = total;
+        true
+    } else {
+        false
+    };
     let loaded = loaded.max(entry.loaded).min(entry.size);
     let sending = loaded != entry.size;
     let was_sending = matches!(entry.transfer, Transfer::Sending { .. });
     let was_sent = matches!(entry.transfer, Transfer::Sent { .. });
-    if loaded == entry.loaded && sending == was_sending && (sending || was_sent) {
+    if !size_changed && loaded == entry.loaded && sending == was_sending && (sending || was_sent) {
         return Effects::none();
     }
     entry.loaded = loaded;

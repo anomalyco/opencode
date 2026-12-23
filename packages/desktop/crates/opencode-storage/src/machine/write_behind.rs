@@ -80,166 +80,234 @@ pub enum WriteBehindEffect<K, V> {
     RejectClosed,
 }
 
-pub fn step<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBehindState<K, V>, event: WriteBehindEvent<K, V>, delay_ms: u64) -> Effects<WriteBehindEffect<K, V>> {
-    match std::mem::take(state) {
-        WriteBehindState::Closed => {
-            *state = WriteBehindState::Closed;
-            match event {
-                WriteBehindEvent::Set { .. } => Effects::one(WriteBehindEffect::RejectClosed),
-                _ => Effects::none(),
+enum Phase {
+    Idle,
+    Closed,
+    Scheduled { attempt: Attempt, failures: u32 },
+    Flushing { attempt: Attempt, goal: FlushGoal, queued_empty: bool },
+}
+
+#[derive(Clone, Copy)]
+enum ControlEvent {
+    TimerFired(Attempt),
+    FlushRequested,
+    CloseRequested,
+    WriteSucceeded(Attempt),
+    WriteFailed(Attempt),
+}
+
+#[derive(Clone, Copy)]
+enum FlushSource {
+    Pending,
+    Queued,
+}
+
+#[derive(Clone, Copy)]
+struct FlushSpec {
+    source: FlushSource,
+    attempt: Attempt,
+    failures: u32,
+    goal: FlushGoal,
+    cancel_timer: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ScheduleSpec {
+    attempt: Attempt,
+    delay_ms: u64,
+    failures: u32,
+}
+
+#[derive(Clone, Copy)]
+enum Transition {
+    Keep,
+    SetGoal(FlushGoal),
+    ToClosed { report_error: bool },
+    ToIdle,
+    Flush(FlushSpec),
+    ScheduleQueued(ScheduleSpec),
+    RetryMerged,
+}
+
+fn flush_pending(attempt: Attempt, failures: u32, goal: FlushGoal) -> Transition {
+    Transition::Flush(FlushSpec { source: FlushSource::Pending, attempt, failures, goal, cancel_timer: true })
+}
+
+fn flush_queued(attempt: Attempt, goal: FlushGoal) -> Transition {
+    Transition::Flush(FlushSpec { source: FlushSource::Queued, attempt, failures: 0, goal, cancel_timer: false })
+}
+
+#[inline(never)]
+fn plan_control(seq: &mut Seq, phase: Phase, event: ControlEvent, delay_ms: u64) -> Transition {
+    match (phase, event) {
+        (Phase::Idle, ControlEvent::CloseRequested) => Transition::ToClosed { report_error: false },
+        (Phase::Scheduled { attempt, failures }, ControlEvent::TimerFired(fired)) if fired == attempt => {
+            flush_pending(seq.next(), failures, FlushGoal::KeepOpen)
+        }
+        (Phase::Scheduled { failures, .. }, ControlEvent::FlushRequested) => {
+            flush_pending(seq.next(), failures, FlushGoal::KeepOpen)
+        }
+        (Phase::Scheduled { failures, .. }, ControlEvent::CloseRequested) => {
+            flush_pending(seq.next(), failures, FlushGoal::Close)
+        }
+        (Phase::Flushing { goal: FlushGoal::KeepOpen, .. }, ControlEvent::FlushRequested) => {
+            Transition::SetGoal(FlushGoal::FlushAgain)
+        }
+        (Phase::Flushing { .. }, ControlEvent::CloseRequested) => Transition::SetGoal(FlushGoal::Close),
+        (Phase::Flushing { attempt, goal, queued_empty }, ControlEvent::WriteSucceeded(done)) if done == attempt => {
+            match (goal, queued_empty) {
+                (FlushGoal::Close, true) => Transition::ToClosed { report_error: false },
+                (FlushGoal::KeepOpen | FlushGoal::FlushAgain, true) => Transition::ToIdle,
+                (FlushGoal::Close, false) => flush_queued(seq.next(), FlushGoal::Close),
+                (FlushGoal::FlushAgain, false) => flush_queued(seq.next(), FlushGoal::KeepOpen),
+                (FlushGoal::KeepOpen, false) => {
+                    Transition::ScheduleQueued(ScheduleSpec { attempt: seq.next(), delay_ms, failures: 0 })
+                }
             }
         }
-        WriteBehindState::Idle => match event {
-            WriteBehindEvent::CloseRequested => {
-                *state = WriteBehindState::Closed;
-                Effects::none()
+        (Phase::Flushing { attempt, goal, .. }, ControlEvent::WriteFailed(done))
+            if done == attempt =>
+        {
+            // The database is closing with the app; there is no later write to retry with.
+            if goal == FlushGoal::Close {
+                Transition::ToClosed { report_error: true }
+            } else {
+                Transition::RetryMerged
             }
-            WriteBehindEvent::Set { key, value } => {
-                let attempt = seq.next();
-                *state = WriteBehindState::Scheduled(Box::new(Scheduled {
-                    pending: IndexMap::from([(key, value)]),
-                    attempt,
-                    failures: 0,
-                }));
-                Effects::one(WriteBehindEffect::ArmTimer { attempt, delay_ms })
-            }
-            _ => Effects::none(),
-        },
-        WriteBehindState::Scheduled(s) => scheduled(seq, state, s, event),
-        WriteBehindState::Flushing(f) => flushing(seq, state, f, event, delay_ms),
+        }
+        _ => Transition::Keep,
     }
 }
 
-fn scheduled<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBehindState<K, V>, mut s: Box<Scheduled<K, V>>, event: WriteBehindEvent<K, V>) -> Effects<WriteBehindEffect<K, V>> {
-    match event {
-        WriteBehindEvent::Set { key, value } => {
-            s.pending.insert(key, value);
-            *state = WriteBehindState::Scheduled(s);
+#[inline(never)]
+fn plan_retry(seq: &mut Seq, failures: u32, delay_ms: u64, merged_empty: bool) -> Option<ScheduleSpec> {
+    if merged_empty {
+        return None;
+    }
+    let attempt = seq.next();
+    let backoff = delay_ms.saturating_mul(1 << failures.min(MAX_RETRY_EXPONENT));
+    Some(ScheduleSpec { attempt, delay_ms: backoff, failures: failures + 1 })
+}
+
+#[inline(never)]
+pub fn step<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBehindState<K, V>, event: WriteBehindEvent<K, V>, delay_ms: u64) -> Effects<WriteBehindEffect<K, V>> {
+    let (control, failed_error) = match event {
+        WriteBehindEvent::Set { key, value } => return apply_set(seq, state, key, value, delay_ms),
+        WriteBehindEvent::Drop(matches) => return apply_drop(state, matches),
+        WriteBehindEvent::TimerFired { attempt } => (ControlEvent::TimerFired(attempt), None),
+        WriteBehindEvent::FlushRequested => (ControlEvent::FlushRequested, None),
+        WriteBehindEvent::CloseRequested => (ControlEvent::CloseRequested, None),
+        WriteBehindEvent::WriteSucceeded { attempt } => (ControlEvent::WriteSucceeded(attempt), None),
+        WriteBehindEvent::WriteFailed { attempt, error } => (ControlEvent::WriteFailed(attempt), Some(error)),
+    };
+    let phase = match &*state {
+        WriteBehindState::Idle => Phase::Idle,
+        WriteBehindState::Closed => Phase::Closed,
+        WriteBehindState::Scheduled(s) => Phase::Scheduled { attempt: s.attempt, failures: s.failures },
+        WriteBehindState::Flushing(f) => {
+            Phase::Flushing { attempt: f.attempt, goal: f.goal, queued_empty: f.queued.is_empty() }
+        }
+    };
+    match plan_control(seq, phase, control, delay_ms) {
+        Transition::Keep => Effects::none(),
+        Transition::SetGoal(goal) => {
+            if let WriteBehindState::Flushing(f) = state {
+                f.goal = goal;
+            }
             Effects::none()
         }
-        WriteBehindEvent::Drop(matches) => {
+        Transition::ToClosed { report_error } => {
+            *state = WriteBehindState::Closed;
+            match (report_error, failed_error) {
+                (true, Some(e)) => Effects::one(WriteBehindEffect::ReportError(e)),
+                _ => Effects::none(),
+            }
+        }
+        Transition::ToIdle => {
+            *state = WriteBehindState::Idle;
+            Effects::none()
+        }
+        Transition::Flush(spec) => {
+            let rows = match (spec.source, std::mem::take(state)) {
+                (FlushSource::Pending, WriteBehindState::Scheduled(s)) => s.pending,
+                (FlushSource::Queued, WriteBehindState::Flushing(f)) => f.queued,
+                _ => return Effects::none(),
+            };
+            start_flush(state, rows, spec)
+        }
+        Transition::ScheduleQueued(spec) => {
+            let WriteBehindState::Flushing(f) = std::mem::take(state) else { return Effects::none() };
+            Effects::one(arm_timer(state, f.queued, spec))
+        }
+        Transition::RetryMerged => {
+            let Some(error) = failed_error else { return Effects::none() };
+            let WriteBehindState::Flushing(f) = std::mem::take(state) else { return Effects::none() };
+            let report = WriteBehindEffect::ReportError(error);
+            // The caller already saw these rows saved, so they are written again; rows set since then win.
+            let Flushing { mut in_flight, queued, failures, .. } = *f;
+            in_flight.extend(queued);
+            match plan_retry(seq, failures, delay_ms, in_flight.is_empty()) {
+                None => Effects::one(report),
+                // The retry is armed before the error is reported (`:174-180`).
+                Some(spec) => Effects::two(arm_timer(state, in_flight, spec), report),
+            }
+        }
+    }
+}
+
+fn apply_set<K: Hash + Eq, V>(seq: &mut Seq, state: &mut WriteBehindState<K, V>, key: K, value: V, delay_ms: u64) -> Effects<WriteBehindEffect<K, V>> {
+    match state {
+        WriteBehindState::Closed => {
+            drop((key, value));
+            Effects::one(WriteBehindEffect::RejectClosed)
+        }
+        WriteBehindState::Idle => {
+            let mut pending = IndexMap::new();
+            pending.insert(key, value);
+            let spec = ScheduleSpec { attempt: seq.next(), delay_ms, failures: 0 };
+            Effects::one(arm_timer(state, pending, spec))
+        }
+        WriteBehindState::Scheduled(s) => {
+            s.pending.insert(key, value);
+            Effects::none()
+        }
+        WriteBehindState::Flushing(f) if f.goal == FlushGoal::Close => Effects::one(WriteBehindEffect::RejectClosed),
+        WriteBehindState::Flushing(f) => {
+            f.queued.insert(key, value);
+            Effects::none()
+        }
+    }
+}
+
+fn apply_drop<K, V>(state: &mut WriteBehindState<K, V>, matches: Matcher<K, V>) -> Effects<WriteBehindEffect<K, V>> {
+    match state {
+        WriteBehindState::Scheduled(s) => {
             s.pending.retain(|k, v| !matches(k, v));
             if s.pending.is_empty() {
                 *state = WriteBehindState::Idle;
                 return Effects::one(WriteBehindEffect::CancelTimer);
             }
-            *state = WriteBehindState::Scheduled(s);
-            Effects::none()
         }
-        WriteBehindEvent::TimerFired { attempt: fired } if fired != s.attempt => {
-            *state = WriteBehindState::Scheduled(s);
-            Effects::none()
-        }
-        e @ (WriteBehindEvent::TimerFired { .. } | WriteBehindEvent::FlushRequested | WriteBehindEvent::CloseRequested) => {
-            let Scheduled { pending, failures, .. } = *s;
-            let attempt = seq.next();
-            let batch = pending.clone();
-            let goal = if matches!(e, WriteBehindEvent::CloseRequested) { FlushGoal::Close } else { FlushGoal::KeepOpen };
-            *state = WriteBehindState::Flushing(Box::new(Flushing {
-                in_flight: pending,
-                queued: IndexMap::new(),
-                attempt,
-                failures,
-                goal,
-            }));
-            Effects::two(WriteBehindEffect::CancelTimer, WriteBehindEffect::WriteBatch { attempt, batch })
-        }
-        _ => {
-            *state = WriteBehindState::Scheduled(s);
-            Effects::none()
-        }
-    }
-}
-
-fn flushing<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBehindState<K, V>, mut f: Box<Flushing<K, V>>, event: WriteBehindEvent<K, V>, delay_ms: u64) -> Effects<WriteBehindEffect<K, V>> {
-    match event {
-        WriteBehindEvent::Set { key, value } => {
-            let eff = match f.goal {
-                FlushGoal::Close => Effects::one(WriteBehindEffect::RejectClosed),
-                FlushGoal::KeepOpen | FlushGoal::FlushAgain => {
-                    f.queued.insert(key, value);
-                    Effects::none()
-                }
-            };
-            *state = WriteBehindState::Flushing(f);
-            eff
-        }
-        WriteBehindEvent::Drop(matches) => {
+        WriteBehindState::Flushing(f) => {
             f.in_flight.retain(|k, v| !matches(k, v));
             f.queued.retain(|k, v| !matches(k, v));
-            *state = WriteBehindState::Flushing(f);
-            Effects::none()
         }
-        WriteBehindEvent::FlushRequested => {
-            if f.goal == FlushGoal::KeepOpen {
-                f.goal = FlushGoal::FlushAgain;
-            }
-            *state = WriteBehindState::Flushing(f);
-            Effects::none()
-        }
-        WriteBehindEvent::CloseRequested => {
-            f.goal = FlushGoal::Close;
-            *state = WriteBehindState::Flushing(f);
-            Effects::none()
-        }
-        WriteBehindEvent::WriteSucceeded { attempt } if attempt == f.attempt => match f.goal {
-            FlushGoal::Close => {
-                *state = WriteBehindState::Closed;
-                Effects::none()
-            }
-            FlushGoal::KeepOpen | FlushGoal::FlushAgain if f.queued.is_empty() => {
-                *state = WriteBehindState::Idle;
-                Effects::none()
-            }
-            FlushGoal::FlushAgain => {
-                let Flushing { queued, .. } = *f;
-                let attempt = seq.next();
-                let batch = queued.clone();
-                *state = WriteBehindState::Flushing(Box::new(Flushing {
-                    in_flight: queued,
-                    queued: IndexMap::new(),
-                    attempt,
-                    failures: 0,
-                    goal: FlushGoal::KeepOpen,
-                }));
-                Effects::one(WriteBehindEffect::WriteBatch { attempt, batch })
-            }
-            FlushGoal::KeepOpen => {
-                let Flushing { queued, .. } = *f;
-                let attempt = seq.next();
-                *state = WriteBehindState::Scheduled(Box::new(Scheduled { pending: queued, attempt, failures: 0 }));
-                Effects::one(WriteBehindEffect::ArmTimer { attempt, delay_ms })
-            }
-        },
-        WriteBehindEvent::WriteFailed { attempt, error } if attempt == f.attempt => {
-            let report = WriteBehindEffect::ReportError(error);
-            // The database is closing with the app; there is no later write to retry with.
-            if f.goal == FlushGoal::Close {
-                *state = WriteBehindState::Closed;
-                return Effects::one(report);
-            }
-            // The caller already saw these rows saved, so they are written again; rows set since then win.
-            let Flushing { mut in_flight, queued, failures, .. } = *f;
-            in_flight.extend(queued);
-            if in_flight.is_empty() {
-                *state = WriteBehindState::Idle;
-                return Effects::one(report);
-            }
-            let attempt = seq.next();
-            let backoff = delay_ms.saturating_mul(1 << failures.min(MAX_RETRY_EXPONENT));
-            *state = WriteBehindState::Scheduled(Box::new(Scheduled {
-                pending: in_flight,
-                attempt,
-                failures: failures + 1,
-            }));
-            // The retry is armed before the error is reported (`:174-180`).
-            Effects::two(WriteBehindEffect::ArmTimer { attempt, delay_ms: backoff }, report)
-        }
-        _ => {
-            *state = WriteBehindState::Flushing(f);
-            Effects::none()
-        }
+        WriteBehindState::Idle | WriteBehindState::Closed => {}
     }
+    Effects::none()
+}
+
+#[inline(never)]
+fn arm_timer<K, V>(state: &mut WriteBehindState<K, V>, pending: IndexMap<K, V>, spec: ScheduleSpec) -> WriteBehindEffect<K, V> {
+    *state = WriteBehindState::Scheduled(Box::new(Scheduled { pending, attempt: spec.attempt, failures: spec.failures }));
+    WriteBehindEffect::ArmTimer { attempt: spec.attempt, delay_ms: spec.delay_ms }
+}
+
+fn start_flush<K: Clone, V: Clone>(state: &mut WriteBehindState<K, V>, rows: IndexMap<K, V>, spec: FlushSpec) -> Effects<WriteBehindEffect<K, V>> {
+    let batch = rows.clone();
+    *state = WriteBehindState::Flushing(Box::new(Flushing { in_flight: rows, queued: IndexMap::new(), attempt: spec.attempt, failures: spec.failures, goal: spec.goal }));
+    let write = WriteBehindEffect::WriteBatch { attempt: spec.attempt, batch };
+    if spec.cancel_timer { Effects::two(WriteBehindEffect::CancelTimer, write) } else { Effects::one(write) }
 }
 
 /// New rows are refused: the buffer closed, or closes once its last write settles (`:202-204`).
@@ -260,10 +328,13 @@ pub fn has_pending<K, V>(state: &WriteBehindState<K, V>) -> bool {
     }
 }
 
-/// The latest queued or in-flight value for `key`, preserving read-your-own-writes while
-/// coalesced writes wait for their timer or settle.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub fn peek<'a, K: Hash + Eq, V>(state: &'a WriteBehindState<K, V>, key: &K) -> Option<&'a V> {
+/// The latest queued or in-flight value matching an [`indexmap::Equivalent`] key without
+/// allocating an owned `K`, preserving read-your-own-writes while writes wait or settle.
+#[cfg(target_arch = "wasm32")]
+pub fn peek_eq<'a, K: Hash + Eq, V, Q: ?Sized + Hash + indexmap::Equivalent<K>>(
+    state: &'a WriteBehindState<K, V>,
+    key: &Q,
+) -> Option<&'a V> {
     match state {
         WriteBehindState::Scheduled(s) => s.pending.get(key),
         WriteBehindState::Flushing(f) => f.queued.get(key).or_else(|| f.in_flight.get(key)),
@@ -271,9 +342,23 @@ pub fn peek<'a, K: Hash + Eq, V>(state: &'a WriteBehindState<K, V>, key: &K) -> 
     }
 }
 
+/// The latest queued or in-flight value for `key`, preserving read-your-own-writes while
+/// coalesced writes wait for their timer or settle.
+#[cfg(target_arch = "wasm32")]
+pub fn peek<'a, K: Hash + Eq, V>(state: &'a WriteBehindState<K, V>, key: &K) -> Option<&'a V> {
+    peek_eq(state, key)
+}
+
 /// Visits every queued or in-flight `(key, value)` entry in `state` (latest value last).
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[cfg(target_arch = "wasm32")]
+#[inline]
 pub fn visit_entries<K, V>(state: &WriteBehindState<K, V>, mut f: impl FnMut(&K, &V)) {
+    visit_entries_dyn(state, &mut f);
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+fn visit_entries_dyn<K, V>(state: &WriteBehindState<K, V>, f: &mut dyn FnMut(&K, &V)) {
     match state {
         WriteBehindState::Scheduled(s) => {
             for (k, v) in &s.pending {
@@ -293,22 +378,8 @@ pub fn visit_entries<K, V>(state: &WriteBehindState<K, V>, mut f: impl FnMut(&K,
 }
 
 /// Visits every queued or in-flight value currently buffered in `state`.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[cfg(target_arch = "wasm32")]
+#[inline]
 pub fn visit_values<K, V>(state: &WriteBehindState<K, V>, mut f: impl FnMut(&V)) {
-    match state {
-        WriteBehindState::Scheduled(s) => {
-            for v in s.pending.values() {
-                f(v);
-            }
-        }
-        WriteBehindState::Flushing(fl) => {
-            for v in fl.in_flight.values() {
-                f(v);
-            }
-            for v in fl.queued.values() {
-                f(v);
-            }
-        }
-        WriteBehindState::Idle | WriteBehindState::Closed => {}
-    }
+    visit_entries(state, |_, v| f(v));
 }

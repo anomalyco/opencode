@@ -11,16 +11,22 @@
 //! another checksum and another security directory paid the price of a seen file (25-48 ms).
 
 /// The thin exe's own version: raise it when `src/main.rs` changes what it does.
-const THIN_VERSION: &str = "1.1.0";
+const THIN_VERSION: &str = "1.1.1";
 
 fn main() {
-    for name in ["OPENCODE_RUNE_BUILD_CHANNEL", "OPENCODE_RUNE_WINDOW_TITLE"] {
-        println!("cargo:rerun-if-env-changed={name}");
-    }
+    println!("cargo:rerun-if-changed=build.rs");
     #[allow(clippy::disallowed_methods)]
     let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     if env("CARGO_CFG_TARGET_OS").as_deref() != Some("windows") {
         return;
+    }
+    for name in ["OPENCODE_RUNE_BUILD_CHANNEL", "OPENCODE_RUNE_WINDOW_TITLE"] {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    // `win_install::resources::embed` reads these on `gnu` targets.
+    if env("CARGO_CFG_TARGET_ENV").as_deref() == Some("gnu") {
+        println!("cargo:rerun-if-env-changed=WINDRES");
+        println!("cargo:rerun-if-env-changed=CROSS_COMPILE");
     }
     // No console window and no console host, as for the one-file exe (apps/desktop/build.rs).
     if env("OPENCODE_RUNE_BUILD_CHANNEL").is_some_and(|c| c != "local") || env("PROFILE").as_deref() == Some("release") {
@@ -36,7 +42,7 @@ fn main() {
     let dir = std::path::PathBuf::from(env("CARGO_MANIFEST_DIR").unwrap_or_default());
     let icon = dir.join(if env("OPENCODE_RUNE_BUILD_CHANNEL").as_deref() == Some("stable") { "../desktop/assets/icon-prod/icon.ico" } else { "../desktop/assets/icon-dev/icon.ico" });
     let manifest = dir.join("../desktop/assets/windows/app.manifest");
-    let resources = win_install::resources::Resources::new(&icon, &manifest, win_install::EXE, THIN_VERSION).names(&title, &title);
+    let resources = win_install::resources::Resources::new(&icon, &manifest, win_install::EXE, THIN_VERSION).names(&title, &title, win_install::PUBLISHER);
     if let Err(e) = win_install::resources::embed(&resources) {
         panic!("{e}");
     }

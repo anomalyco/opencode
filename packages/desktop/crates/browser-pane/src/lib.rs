@@ -18,6 +18,7 @@
 #![recursion_limit = "256"]
 
 pub mod address;
+pub mod audio;
 #[cfg(feature = "engine")]
 mod background;
 #[cfg(feature = "engine")]
@@ -58,6 +59,8 @@ mod scroll_cursor;
 #[cfg(feature = "engine")]
 mod sidecar;
 mod site_zoom;
+#[cfg(all(feature = "engine", target_os = "linux"))]
+mod socket_dir;
 #[cfg(feature = "engine")]
 mod source;
 mod surface;
@@ -71,6 +74,7 @@ mod unpack;
 
 pub use address::{bare_url, resolve_address};
 pub use client::{BrowserHost, BrowserTab, CdpEvent, RestoredTab};
+pub use keys::{PageReload, set_page_reload_resolver, set_page_zoom_resolver};
 pub use surface::{EmbedKeyOutcome, SurfaceImeStamp};
 pub use extensions::{
     ExtensionLifecycleEvent, ExtensionOpenRequest, FILTER_READY_DEADLINE, FilterGateState,
@@ -97,11 +101,31 @@ pub use protocol::{
     ExtensionMenuItem, ExtensionMenuItemKind, PageContextMenu, PageDialog,
     PermissionKind, PermissionPrompt, PreviewKindTag, PreviewSpec, RemoteProxyConfig, WireCookie,
 };
-pub use preview::{PreviewFetchRequest, PreviewResponder};
+pub use preview::{PreviewAlive, PreviewFetchRequest, PreviewResponder};
 pub use protocol::PickedElement;
 pub use prompts::{
-    BlockedGuardReason, PermissionDecision, PermissionStore, SiteDecision, SitePermissions,
-    SiteSetting, TabDriver,
+    BlockedGuardReason, CopiedText, PermissionDecision, PermissionStore, SiteDecision,
+    SitePermissions, SiteSetting, TabDriver,
 };
 pub use residency::{ExtensionWakeRequest, ResidencyEffects, ResidencyEvent, TabResidency};
 pub use site_zoom::ZoomStore;
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "engine"))]
+static THREAD_TAG: std::sync::OnceLock<fn(&'static str)> = std::sync::OnceLock::new();
+
+/// Registers the host allocator thread-tagging hook (e.g. `procwatch::alloc::tag_thread`)
+/// applied when browser transport worker threads start.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn configure_thread_tag(tag: fn(&'static str)) {
+    #[cfg(feature = "engine")]
+    THREAD_TAG.set(tag).ok();
+    #[cfg(not(feature = "engine"))]
+    let _ = tag;
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "engine"))]
+pub(crate) fn tag_thread(name: &'static str) {
+    if let Some(tag) = THREAD_TAG.get() {
+        tag(name);
+    }
+}

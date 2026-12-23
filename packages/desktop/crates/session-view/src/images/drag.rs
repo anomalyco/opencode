@@ -88,7 +88,7 @@ pub fn is_own(path: &Path) -> bool {
 /// safe raster image formats (never untrusted attacker extensions or active SVG/HTML/scripts).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write(root: &Path, bytes: &[u8], hint: &str) -> Option<PathBuf> {
-    use sha2::{Digest, Sha256};
+    use rune_sha::Sha256;
     /// Lowercase hex of `bytes`, one exact-size allocation instead of a `String` per byte.
     fn hex(bytes: &[u8]) -> String {
         const DIGITS: &[u8; 16] = b"0123456789abcdef";

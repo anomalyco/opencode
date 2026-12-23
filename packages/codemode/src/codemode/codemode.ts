@@ -26,7 +26,8 @@ export type { Snapshot, SnapshotHeader }
 /** A program parsed and compiled by `compile`, which `execute` and `program` run as they would its source. */
 export type Script = Language.Script
 
-const compiler = Language.make()
+// Models write TypeScript out of habit, so type-only syntax is erased instead of failing the run.
+const compiler = Language.make({ typescript: true })
 
 /**
  * Warms the interpreter up once per process, so programs a long-lived process runs later stay fast. It takes about
@@ -367,6 +368,7 @@ export function make<
       translate: { functions: "drop", promises: "await", arrayBuffers: "preserve" },
       // Sessions get a real `globalThis`: a name nothing declares reads and writes its own properties, as in a script.
       globalObject: globalObject ? { name: "globalThis" } : undefined,
+      typescript: true,
     }) as unknown as Language.Runtime<R>
     runtimes.set(key, made)
     return made

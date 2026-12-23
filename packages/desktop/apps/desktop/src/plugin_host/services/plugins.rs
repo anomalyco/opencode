@@ -26,12 +26,26 @@ impl binding::Service for PluginsHost {
         dir: Option<String>,
         done: TypedCompleter<Vec<spec::ServerPluginInfo>>,
     ) -> JsResult<()> {
-        run_on_server(self.app_half, Vec::new(), done, move |srv| {
-            match srv.list_plugins(dir.as_deref()) {
-                Ok(PluginEndpoint::Supported(list)) => list.into_iter().map(plugin_info_record).collect(),
-                _ => Vec::new(),
-            }
-        });
+        run_on_server_with_apply(
+            self.app_half,
+            self.half.server.as_deref(),
+            Vec::new(),
+            done,
+            move |srv| Box::pin(async move { match srv.list_plugins(dir.as_deref()).await {
+                Ok(PluginEndpoint::Supported(list)) => {
+                    let has_gui = list
+                        .iter()
+                        .any(|p| p.features.gui && matches!(p.state, PluginState::Active));
+                    (list.into_iter().map(plugin_info_record).collect(), has_gui)
+                }
+                _ => (Vec::new(), false),
+            } }),
+            |_app, key, has_gui| {
+                if has_gui {
+                    crate::plugin_host::runtime::sidecar::note_remote_gui_server(key);
+                }
+            },
+        );
         Ok(())
     }
 
@@ -42,12 +56,12 @@ impl binding::Service for PluginsHost {
         done: TypedCompleter<Vec<spec::ServerPluginInfo>>,
     ) -> JsResult<()> {
         self.half.require_builtin_tier("Plugins.CheckUpdatesAsync")?;
-        run_on_server(self.app_half, Vec::new(), done, move |srv| {
-            match srv.check_plugin_updates(target.as_deref()) {
+        run_on_server(self.app_half, Vec::new(), done, move |srv| Box::pin(async move {
+            match srv.check_plugin_updates(target.as_deref()).await {
                 Ok(PluginEndpoint::Supported(list)) => list.into_iter().map(plugin_info_record).collect(),
                 _ => Vec::new(),
             }
-        });
+        }));
         Ok(())
     }
 
@@ -62,9 +76,9 @@ impl binding::Service for PluginsHost {
             done.resolve(false);
             return Ok(());
         }
-        run_on_server(self.app_half, false, done, move |srv| {
-            matches!(srv.update_plugins(&targets), Ok(PluginEndpoint::Supported(())))
-        });
+        run_on_server(self.app_half, false, done, move |srv| Box::pin(async move {
+            matches!(srv.update_plugins(&targets).await, Ok(PluginEndpoint::Supported(())))
+        }));
         Ok(())
     }
 }
@@ -82,11 +96,44 @@ fn run_on_server<R: EncodeData + Send + 'static>(
     app_half: bool,
     fallback: R,
     done: TypedCompleter<R>,
-    work: impl FnOnce(&opencode_kit::client::Server) -> R + Send + 'static,
+    work: impl FnOnce(opencode_kit::client::Server) -> opencode_kit::async_task::BoxFuture<'static, R> + Send + 'static,
 ) {
+    run_on_server_with_apply(app_half, None, fallback, done, move |srv| Box::pin(async move { (work(srv).await, ()) }), |_, _, _| {});
+}
+
+fn run_on_server_with_apply<R, A>(
+    app_half: bool,
+    origin_server: Option<&str>,
+    fallback: R,
+    done: TypedCompleter<R>,
+    work: impl FnOnce(opencode_kit::client::Server) -> opencode_kit::async_task::BoxFuture<'static, (R, A)> + Send + 'static,
+    on_ui: impl FnOnce(&mut App, &opencode_kit::servers::ServerKey, A) + Send + 'static,
+) where
+    R: EncodeData + Send + 'static,
+    A: Send + 'static,
+{
+    if let Some(origin) = origin_server {
+        let target = origin.trim_end_matches('/');
+        let srv = crate::servers::runtime::listed()
+            .into_iter()
+            .find(|l| !l.signed_out && (l.key.as_str().trim_end_matches('/') == target || (l.key.is_sidecar() && l.server.base.trim_end_matches('/') == target)))
+            .map(|l| l.server)
+            .or_else(|| {
+                (!crate::servers::runtime::signed_out(&opencode_kit::servers::ServerKey::sidecar()))
+                    .then(crate::servers::runtime::own_server)
+                    .flatten()
+                    .filter(|s| s.base.trim_end_matches('/') == target)
+            });
+        if let Some(srv) = srv {
+            crate::plugin_host::tasks::run_async(async move { done.resolve(work(srv).await.0) });
+        } else {
+            done.resolve(fallback);
+        }
+        return;
+    }
     if app_half {
         if let Some(own) = crate::servers::runtime::own_server() {
-            crate::plugin_host::tasks::run(move || done.resolve(work(&own)));
+            crate::plugin_host::tasks::run_async(async move { done.resolve(work(own).await.0) });
         } else {
             done.resolve(fallback);
         }
@@ -94,17 +141,22 @@ fn run_on_server<R: EncodeData + Send + 'static>(
     }
     let mut done = Some(done);
     let mut work = Some(work);
+    let mut on_ui = Some(on_ui);
     let mut fallback = Some(fallback);
     cx::with_app(|app| {
-        let (Some(done), Some(work), Some(fallback)) = (done.take(), work.take(), fallback.take())
+        let (Some(done), Some(work), Some(on_ui), Some(fallback)) =
+            (done.take(), work.take(), on_ui.take(), fallback.take())
         else {
             return;
         };
         // Never fall back to `own_server()` when a window has `!app.live()` (fixtures/stories/disconnected).
         if app.live() {
-            app.job(move |srv| {
-                done.resolve(work(srv));
-                Box::new(|_: &mut App, _: &mut rune::Tx| {}) as crate::jobs::Apply
+            let key = crate::servers::runtime::active(app).clone();
+            app.job_async(move |srv| async move {
+                let (result, ui_data) = work(srv).await;
+                done.resolve(result);
+                Box::new(move |app: &mut App, _: &mut rune::Tx| on_ui(app, &key, ui_data))
+                    as crate::jobs::Apply
             });
         } else {
             done.resolve(fallback);

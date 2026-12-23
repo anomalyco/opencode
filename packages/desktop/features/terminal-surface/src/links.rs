@@ -7,7 +7,7 @@
 //! | `https://…`, `http://…`, `file://…` (balanced brackets kept, trailing punctuation dropped) | The address |
 //! | `src/a.rs:12:5`, `src/a.rs:12`, `src\a.ts(12,5)`, `File "a.py", line 9`, a bare `src/a.rs` | The file in the side viewer at that line, resolved against the shell's folder |
 
-use rune::Tx;
+use rune::{KeyPlatform, Mods, Tx};
 use terminal::{CellFlags, TerminalSnapshot};
 
 use crate::TerminalSurfaceHost;
@@ -38,7 +38,11 @@ fn line_at(snap: &TerminalSnapshot, col: u16, row: u16) -> Option<Line> {
     while rows[last].wrapped && last + 1 < rows.len() {
         last += 1;
     }
-    let cap: usize = rows[first..=last].iter().map(|row_data| row_data.cells.len()).sum();
+    let cols = usize::from(snap.cols);
+    let cap: usize = rows[first..=last]
+        .iter()
+        .map(|row_data| if row_data.wrapped { row_data.cells.len().max(cols) } else { row_data.cells.len() })
+        .sum();
     let (mut text, mut cells, mut at, mut last_char_byte) = (String::with_capacity(cap), Vec::with_capacity(cap), None, 0usize);
     for (ri, row_data) in rows.iter().enumerate().take(last + 1).skip(first) {
         for (ci, cell) in row_data.cells.iter().enumerate() {
@@ -76,6 +80,17 @@ fn line_at(snap: &TerminalSnapshot, col: u16, row: u16) -> Option<Line> {
                 }
             }
         }
+        if row_data.wrapped && row_data.cells.len() < cols {
+            for ci in row_data.cells.len()..cols {
+                let here = (ci as u16, ri as u16);
+                if here == (col, row) {
+                    at = Some(text.len());
+                }
+                last_char_byte = text.len();
+                text.push(' ');
+                cells.push(here);
+            }
+        }
     }
     Some(Line { text, cells, at: at? })
 }
@@ -105,28 +120,20 @@ fn cell_is_plain_stop(snap: &TerminalSnapshot, col: u16, row: u16) -> bool {
     }
 }
 
-/// Returns `row_data.text` directly when `row` is a single non-wrapped row whose cells map 1:1
-/// (1 ASCII byte == 1 display column, width 1) with zero wide/spacer/multi-codepoint clusters.
+/// Returns `row_data.text` directly in O(1) when `row` is a single non-wrapped row whose cells
+/// map 1:1 (1 ASCII byte == 1 display column, width 1) with zero wide/spacer/multi-codepoint clusters.
+#[inline]
 fn single_row_ascii_text(snap: &TerminalSnapshot, col: u16, row: u16) -> Option<&str> {
     let rows = &snap.screen_rows;
     let r = usize::from(row);
     let row_data = rows.get(r)?;
-    if usize::from(col) >= row_data.cells.len() {
+    if !row_data.ascii_1to1 || usize::from(col) >= row_data.cells.len() {
         return None;
     }
     if (r > 0 && rows[r - 1].wrapped) || (row_data.wrapped && r + 1 < rows.len()) {
         return None;
     }
-    if row_data.text.len() != row_data.cells.len() || !row_data.text.is_ascii() {
-        return None;
-    }
-    let simple = row_data.cells.iter().all(|cell| {
-        !cell.flags.contains(CellFlags::WIDE_SPACER_TAIL)
-            && !cell.flags.contains(CellFlags::WIDE)
-            && cell.width <= 1
-            && cell.grapheme.slice_range().is_none()
-    });
-    simple.then_some(row_data.text.as_str())
+    Some(&*row_data.text)
 }
 
 /// The byte range inside `text` covered by a URL or file reference within `text[start..end]`.
@@ -341,14 +348,11 @@ fn looks_like_path(p: &str) -> bool {
     (ext || separated) && !numeric
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn local_hostname() -> Option<&'static str> {
     static HOSTNAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     HOSTNAME
         .get_or_init(|| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                None
-            }
             #[cfg(windows)]
             {
                 std::env::var_os("COMPUTERNAME")
@@ -378,7 +382,7 @@ fn local_hostname() -> Option<&'static str> {
                     .map(|s| s.trim().to_owned())
                     .filter(|s| !s.is_empty())
             }
-            #[cfg(not(any(target_arch = "wasm32", windows, target_os = "linux", target_os = "macos")))]
+            #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
             {
                 std::env::var_os("HOSTNAME")
                     .and_then(|v| v.into_string().ok())
@@ -389,6 +393,7 @@ fn local_hostname() -> Option<&'static str> {
         .as_deref()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn strip_dot_local(host: &str) -> &str {
     host.len()
         .checked_sub(6)
@@ -405,11 +410,18 @@ fn is_local_osc7_host(host: &str) -> bool {
     {
         return true;
     }
-    let Some(local) = local_hostname() else {
-        return false;
-    };
-    host.eq_ignore_ascii_case(local)
-        || strip_dot_local(host).eq_ignore_ascii_case(strip_dot_local(local))
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(local) = local_hostname() else {
+            return false;
+        };
+        host.eq_ignore_ascii_case(local)
+            || strip_dot_local(host).eq_ignore_ascii_case(strip_dot_local(local))
+    }
 }
 
 /// The shell's folder as a path: OSC 7's `file://host/path` (percent-decoded; `/C:/x` is `C:/x`),
@@ -491,26 +503,73 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Whether `mods` holds the primary link-follow modifier for `platform`: `⌘` on macOS
+/// (excluding `Ctrl`, since `Mods::cmd` is `logo || ctrl` on `wasm32`), else `Ctrl`.
+pub(crate) fn primary_link_mod(mods: Mods, platform: KeyPlatform) -> bool {
+    if platform == KeyPlatform::Mac { mods.cmd && !mods.ctrl } else { mods.ctrl }
+}
+
 /// Ctrl+click (⌘-click) or Shift+click at (`col`, `row`) of terminal `tid`: opens the cell's OSC 8
 /// link (with confirmation when the target differs from the visible text or uses a non-web scheme),
 /// else what [`at`] finds (plain URLs for Shift+click; URLs and file references for Ctrl/⌘-click).
 /// Plain web URLs route through [`TerminalSurfaceHost::open_web_link`] with `shift` so Shift+click
 /// opens in the system browser (`terminal-key-event.ts:51`) and Ctrl/⌘-click obeys browser policy.
 pub fn follow(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, col: u16, row: u16, tx: &mut Tx) {
+    let mods = tx.mods();
+    let primary = primary_link_mod(mods, tx.key_platform());
+    let shift = mods.shift;
+    let shift_only = shift && !primary;
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::split_bridge::links_follow(host, wk, tid, (col, row), (shift, shift_only), tx);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        follow_with_flags(host, wk, tid, (col, row), (shift, shift_only), tx);
+    }
+}
+
+/// Snapshot-resolved hyperlink data returned across `TerminalCoreOps::resolve_link` so
+/// `terminal_overlays` runs confirmation/dispatch without linking `at`, `shell_folder`, or
+/// `TerminalSession::snapshot` / `hyperlink_at`.
+pub(crate) struct ResolvedLink {
+    pub(crate) osc8: Option<String>,
+    pub(crate) osc8_visible: Option<String>,
+    pub(crate) plain: Option<Target>,
+    pub(crate) folder: String,
+}
+
+pub(crate) fn resolve_at(
+    host: &mut dyn TerminalSurfaceHost,
+    wk: &str,
+    tid: &str,
+    col: u16,
+    row: u16,
+) -> Option<ResolvedLink> {
     let is_local = crate::ops::live_terminals(host).is_none_or(|(srv, _)| srv.is_local());
-    let Some((osc8, osc8_visible, plain, folder)) = crate::ops::terminal_tab_mut(host, wk, tid).map(|t| {
+    crate::ops::terminal_tab_mut(host, wk, tid).map(|t| {
         let snap = t.session.snapshot();
         let linked = snap
             .screen_rows
             .get(usize::from(row))
             .and_then(|r| r.cells.get(usize::from(col)))
             .is_some_and(|c| c.flags.contains(CellFlags::HYPERLINK));
-        let osc8 = linked.then(|| t.session.hyperlink_at(col, row)).flatten();
+        let osc8 = linked
+            .then(|| {
+                snap.hyperlink_at(col, row).map(str::to_owned).or_else(|| {
+                    snap.hyperlinks
+                        .as_ref()
+                        .is_some_and(|h| h.truncated)
+                        .then(|| t.session.hyperlink_at(col, row))
+                        .flatten()
+                })
+            })
+            .flatten();
         let osc8_visible = osc8.as_ref().map(|_| {
             let Some(row_data) = snap.screen_rows.get(usize::from(row)) else {
                 return String::new();
             };
-            let cells = row_data.cells.as_slice();
+            let cells = &*row_data.cells;
             let mut a = usize::from(col);
             while a > 0 && cells.get(a - 1).is_some_and(|c| c.flags.contains(CellFlags::HYPERLINK)) {
                 a -= 1;
@@ -529,15 +588,31 @@ pub fn follow(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, col: u16,
         });
         let plain = if osc8.is_none() { at(&snap, col, row) } else { None };
         let folder = shell_folder(&snap, &t.cwd, is_local);
-        (osc8, osc8_visible, plain, folder)
-    }) else {
+        ResolvedLink { osc8, osc8_visible, plain, folder }
+    })
+}
+
+pub(crate) fn follow_with_flags(
+    host: &mut dyn TerminalSurfaceHost,
+    wk: &str,
+    tid: &str,
+    (col, row): (u16, u16),
+    (shift, shift_only): (bool, bool),
+    tx: &mut Tx,
+) {
+    #[cfg(target_arch = "wasm32")]
+    let Some(ResolvedLink { osc8, osc8_visible, plain, folder }) =
+        crate::split_bridge::core_ops::resolve_link(host, wk, tid, col, row)
+    else {
+        return;
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let Some(ResolvedLink { osc8, osc8_visible, plain, folder }) =
+        resolve_at(host, wk, tid, col, row)
+    else {
         return;
     };
     let sid = wk.split_once('\0').map_or("", |(_, s)| s).to_owned();
-    let mods = tx.mods();
-    let primary = if cfg!(target_os = "macos") { mods.cmd } else { mods.ctrl };
-    let shift = mods.shift;
-    let shift_only = shift && !primary;
     if let Some(url) = osc8 {
         let visible = osc8_visible.unwrap_or_default();
         if browser_policy::is_http_with_credentials(&url) {
@@ -551,14 +626,20 @@ pub fn follow(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, col: u16,
         let is_file = url.trim().get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:"));
         if is_file {
             if browser_policy::osc8_needs_confirm(&visible, &url) {
-                crate::osc8::ask(host, crate::osc8::Pending { sid, visible, url, shift }, tx);
+                #[cfg(target_arch = "wasm32")]
+                crate::osc8::ask_loaded(host, crate::osc8::Pending { ws: wk.to_owned(), sid, visible, url, shift });
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::osc8::ask(host, crate::osc8::Pending { ws: wk.to_owned(), sid, visible, url, shift }, tx);
             } else {
                 host.open_link(&sid, &url, tx);
             }
             return;
         }
         if browser_policy::osc8_needs_confirm(&visible, &url) {
-            crate::osc8::ask(host, crate::osc8::Pending { sid, visible, url, shift }, tx);
+            #[cfg(target_arch = "wasm32")]
+            crate::osc8::ask_loaded(host, crate::osc8::Pending { ws: wk.to_owned(), sid, visible, url, shift });
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::osc8::ask(host, crate::osc8::Pending { ws: wk.to_owned(), sid, visible, url, shift }, tx);
             return;
         }
         host.open_web_link(&sid, &url, shift, tx);

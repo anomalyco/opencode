@@ -31,11 +31,11 @@ pub mod open_path;
 pub mod power;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod process;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod qr;
 pub mod redraw;
 pub mod secrets;
 pub mod server_sources;
+pub mod sidecar_gui;
 pub mod sources;
 pub mod svg;
 pub mod tasks;

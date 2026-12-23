@@ -4,9 +4,9 @@
 use crate::{Half, string_enum};
 
 /// The contract version this crate describes.
-pub const CONTRACT: &str = "1.20";
+pub const CONTRACT: &str = "1.23";
 pub const CONTRACT_MAJOR: u16 = 1;
-pub const CONTRACT_MINOR: u16 = 20;
+pub const CONTRACT_MINOR: u16 = 23;
 
 string_enum! {
     /// A contribution kind, by its contract name.
@@ -49,6 +49,8 @@ string_enum! {
         McpTool = "mcpTool",
         /// Adds a floating or auxiliary Rune window, opened and managed through the `Windows` service.
         Window = "window",
+        /// Adds a custom `@` mention provider to the composer.
+        MentionProvider = "mentionProvider",
     }
 }
 
@@ -75,6 +77,7 @@ impl ContributionKind {
             Self::Popover => "AddPopover",
             Self::McpTool => "AddMcpTool",
             Self::Window => "AddWindow",
+            Self::MentionProvider => "AddMentionProvider",
         }
     }
 
@@ -100,6 +103,7 @@ impl ContributionKind {
             Self::Popover => "PopoverSpec",
             Self::McpTool => "McpToolSpec",
             Self::Window => "WindowSpec",
+            Self::MentionProvider => "MentionProviderSpec",
         }
     }
 
@@ -125,6 +129,7 @@ impl ContributionKind {
             Self::Popover => &[Half::Window],
             Self::McpTool => &[Half::Window, Half::App],
             Self::Window => &[Half::Window],
+            Self::MentionProvider => &[Half::Window],
         }
     }
 }
@@ -216,6 +221,8 @@ string_enum! {
         Timeline = "Timeline",
         /// Inline draft line comments unified with the host's code and diff comment store.
         Comments = "Comments",
+        /// Custom WGSL fragment shaders (desktop, requires the high-impact `shaders` capability) and zero-layer `ColorMatrix` filters (desktop and `wasm32`). Active window shaders and filters survive dormant VM sleep and are automatically reaped on reload, disable, or window close.
+        Shaders = "Shaders",
         /// OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes.
         Secrets = "Secrets",
     }
@@ -267,6 +274,7 @@ impl ServiceName {
             Self::Windows => &[Half::Window],
             Self::Timeline => &[Half::Window],
             Self::Comments => &[Half::Window],
+            Self::Shaders => &[Half::Window],
             Self::Secrets => &[Half::Window, Half::App],
         }
     }
@@ -274,14 +282,14 @@ impl ServiceName {
     /// Its methods, signals and fields, by name.
     pub fn members(self) -> &'static [&'static str] {
         match self {
-            Self::Sessions => &["Get", "List", "Routed", "Open", "Changed", "RoutedChanged"],
+            Self::Sessions => &["Get", "List", "Routed", "Open", "SetOwner", "Changed", "RoutedChanged"],
             Self::Models => &["Get", "List", "SetBadges", "SetGoUsage", "Changed"],
             Self::Server => &["RequestAsync", "Resource", "Invalidate", "OnEvent", "EncodeUri", "Version", "IsLocal", "IsLive", "CanWrite", "PairAsync", "RpcAsync", "Connected"],
             Self::Servers => &["List", "Current", "Health", "Connect", "Endpoint", "Changed"],
             Self::Http => &["FetchAsync"],
             Self::Process => &["Spawn", "RunAsync"],
             Self::Store => &["Value", "SessionValue", "Memory"],
-            Self::Contracts => &["Provide", "Use", "Summary"],
+            Self::Contracts => &["Provide", "Use", "Summary", "Register", "List", "RegistryChanged"],
             Self::Console => &["Log", "Warn", "Error", "Lines", "Clear", "Eval"],
             Self::Toast => &["Show", "Info", "Success", "Error"],
             Self::Popover => &["Open", "Toggle", "Close", "IsOpen"],
@@ -291,31 +299,32 @@ impl ServiceName {
             Self::Layout => &["OpenPanel", "TogglePanel", "ClosePanel", "HidePanel", "PanelState", "SideWidth", "ResizeSide", "SetPanelCompact", "StoredPanels", "ScrollGet", "ScrollSet", "OpenSettings", "NewDraft", "OpenDraft", "OpenProject", "Narrow", "PanelSidebar", "TogglePanelSidebar", "MovePanelSidebar", "OpenDrawerView", "RegionOpen", "RegionFocused", "Focus"],
             Self::Links => &["Open", "Exists"],
             Self::Commands => &["Run", "Keybind"],
-            Self::Theme => &["Current", "IsDark", "Resolve", "Font", "Changed"],
-            Self::App => &["Version", "Channel", "Platform", "Commit", "BetaNotes", "Locale", "Arg", "LogsDir", "DownloadsDir", "ReducedMotion", "Announce", "LocaleChanged", "ReducedMotionChanged", "CliCommand", "HostWindowCount", "PluginOptions", "PluginDataDir", "TempDir", "SetBadge", "BeforeQuit", "HostWindowClosed", "VisibilityChanged"],
-            Self::System => &["CopyText", "ClipboardImageAsync", "OpenExternal", "Reveal", "Now", "UtcOffset", "FreePort", "RandomId", "OpenPath"],
+            Self::Theme => &["Current", "IsDark", "Resolve", "Font", "Scheme", "SetScheme", "Changed"],
+            Self::App => &["Version", "Channel", "Platform", "Commit", "BetaNotes", "Locale", "Arg", "LogsDir", "DownloadsDir", "ReducedMotion", "Announce", "LocaleChanged", "ReducedMotionChanged", "CliCommand", "HostWindowCount", "PluginOptions", "PluginDataDir", "TempDir", "ReadDataFileAsync", "ReadDataBytesAsync", "WriteDataFileAsync", "ListDataDirAsync", "DeleteDataFileAsync", "SetBadge", "BeforeQuit", "HostWindowClosed", "Route", "RouteChanged", "VisibilityChanged"],
+            Self::System => &["CopyText", "ClipboardImageAsync", "ClipboardTextAsync", "OpenExternal", "Reveal", "Now", "UtcOffset", "FreePort", "RandomId", "OpenPath"],
             Self::Notifications => &["Notify"],
             Self::Workspace => &["ReadFileAsync", "SaveDownloadAsync", "OpenDocument", "OpenTree", "OpenInApps", "OpenIn", "Relative", "OpenFile", "WriteFileAsync", "ListDirAsync", "StatAsync", "SearchFilesAsync", "PickFileAsync", "PickDirectoryAsync", "WatchPath", "CreateDirAsync", "DeleteFileAsync", "RenameFileAsync", "ReadBytesAsync", "SaveFileAsAsync", "FileChanged", "Removed"],
             Self::Diff => &["Open", "Mode", "SetMode", "Summary", "Files", "FromFiles", "FromPatch", "Changed"],
             Self::Terminal => &["Create", "Attach", "List", "Available", "New", "Toggle", "Select", "OpenAsync"],
             Self::Browser => &["OpenAsync", "Tabs", "Get", "List", "Active", "Selected", "Focused", "Available", "Engine", "NormalizeUrl", "Prepare", "Changed", "Picked"],
-            Self::Composer => &["InsertPill", "Active", "Directory", "Model", "Picker", "PickerChanged", "Text", "SetText", "InsertText", "Focus", "SetModel", "Quotable", "AttachQuote", "TextChanged", "SetGhostText", "ClearGhostText", "Focused", "Composing", "FocusChanged", "SetVariant", "Delivery", "AttachFile", "AttachNote", "UpdateAttachment", "DetachAttachment", "SendAttachment"],
+            Self::Composer => &["InsertPill", "Active", "Directory", "Model", "Picker", "PickerChanged", "Text", "SetText", "InsertText", "Focus", "SetModel", "Quotable", "AttachQuote", "TextChanged", "SetGhostText", "ClearGhostText", "Focused", "Composing", "FocusChanged", "SetVariant", "Delivery", "AttachFile", "AttachNote", "UpdateAttachment", "DetachAttachment", "SendAttachment", "IsEmpty", "Agent", "SetAgent", "Selection", "SetSelection", "RevealCaret", "Submitted"],
             Self::Office => &["OpenAsync", "Version", "SetSheet", "Sheet", "Close"],
             Self::Updater => &["State", "CheckAsync", "InstallAsync", "StateChanged"],
             Self::Diagnostics => &["Memory", "Metrics", "Plugins", "Get", "Set", "HeapSnapshotAsync", "Perf", "PerfControl", "PerfSummary", "PerfExportAsync"],
             Self::Power => &["KeepAwake"],
             Self::Qr => &["Encode"],
             Self::Askpass => &["Listen"],
-            Self::Images => &["Load", "LoadWorkspace", "State", "VideoFailed", "FromEncoded", "FromSvg", "FromRgba", "CreateSurface", "UpdateRgba", "Release"],
-            Self::Video => &["Open", "Play", "Pause", "Seek", "SetMuted", "SetVolume", "SetLoop", "State", "Release", "Changed"],
-            Self::Audio => &["SpeakAsync", "StopSpeaking", "VoicesAsync", "PlayFileAsync", "PlayBytesAsync", "Pause", "Resume", "Stop", "ListInputDevicesAsync", "StartCaptureAsync"],
+            Self::Images => &["Load", "LoadWorkspace", "State", "VideoFailed", "FromEncoded", "FromSvg", "FromRgba", "CreateSurface", "UpdateRgba", "UpdateRgbaRect", "UpdateEncodedAsync", "Release"],
+            Self::Video => &["Open", "Play", "Pause", "Seek", "SetRate", "SetMuted", "SetVolume", "SetLoop", "State", "Release", "Changed"],
+            Self::Audio => &["SpeakAsync", "StopSpeaking", "VoicesAsync", "PlayFileAsync", "PlayBytesAsync", "Pause", "Resume", "Stop", "SetVolume", "Position", "Seek", "SetRate", "ListInputDevicesAsync", "StartCaptureAsync"],
             Self::I18n => &["T", "Has", "Locale", "Direction", "Plural", "Number", "Date", "RelativeTime", "RelativeDay", "List", "Changed"],
             Self::WebSocket => &["Connect"],
             Self::Plugins => &["ListAsync", "CheckUpdatesAsync", "UpdateAsync"],
             Self::Embeds => &["Available", "CreateAsync", "Navigate", "Reload", "Back", "Forward", "Close", "State", "EvalAsync", "InsertCss", "RemoveCss", "PostMessage", "CaptureAsync", "Changed", "Message"],
-            Self::Windows => &["Open", "Close", "IsOpen", "SetTitle", "SetAlwaysOnTop", "Focus", "List", "Changed"],
+            Self::Windows => &["Open", "Close", "IsOpen", "SetTitle", "SetAlwaysOnTop", "Focus", "List", "Displays", "ParentBounds", "Changed"],
             Self::Timeline => &["Turns", "ActiveMessage", "ScrollToMessage", "Changed", "ActiveMessageChanged"],
             Self::Comments => &["List", "Add", "Update", "Remove", "Focused", "SetFocused", "Changed"],
+            Self::Shaders => &["Create", "Load", "Release", "Status", "Uniforms", "SetUniforms", "ReleaseUniforms", "SetWindowShader", "SetWindowFilter"],
             Self::Secrets => &["Available", "GetAsync", "SetAsync", "DeleteAsync"],
         }
     }

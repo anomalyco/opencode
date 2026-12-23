@@ -1,10 +1,12 @@
 //! The `wasm32` backend: the browser's own stores behind the same path-free API, as Desktop's web
 //! build keeps them (`packages/app/src/runtime/persistence/{storage,drafts}.ts`).
 //!
-//! - `localStorage` holds `state` (`<name>:<key>`, as Desktop's web `persisted()` does), window
-//!   frames, plugin overrides and trust. It's read once, synchronously, at open: the whole state
-//!   cache is in memory before the first frame. State and window writes go through Desktop's
-//!   `WriteBehind` machine (2 s; `pagehide`/`visibilitychange` flush immediately).
+//! - `localStorage` holds `state` (`<name>:<key>`, as Desktop's web `persisted()` does), plugin
+//!   overrides and trust. It's read once, synchronously, at open: the whole state cache is in
+//!   memory before the first frame. State writes go through Desktop's `WriteBehind` machine (2 s;
+//!   `pagehide`/`visibilitychange` flush immediately). Window frames are unused on `wasm32`
+//!   (browsers run single-window, so legacy `rune.window_state` keys are skipped at boot and
+//!   `Cmd::Window` is a no-op).
 //! - `IndexedDB` (`opencode-rune-storage`, v1) holds documents, blobs, the outbox, session
 //!   previews and caches. Document (3 s) and preview/cache (5 s) writes coalesce via `WriteBehind`
 //!   (flushed on `FlushReason`/`pagehide`/`OutboxOp::Put`), eliminating per-keystroke transactions.
@@ -26,17 +28,18 @@ use wasm_bindgen::prelude::*;
 use self::coalesce::{
     DocValue, StateKey, StateValue, TaggedValue, caches_event, docs_event, flush_all,
     flush_docs_for_outbox, has_any_pending, load_docs, load_state, ls_set_classified,
-    previews_event, replay_draft_journal, state_event, unpack_tagged, windows_event,
+    previews_event, replay_draft_journal, state_event, unpack_tagged,
 };
 use self::idb::{Idb, QueuedIdb, collect, get, open_idb, put_blob_with_meta};
 use crate::cache::DocsIndex;
 use crate::machine::draft_gc::{self, DraftGcEffect, DraftGcEvent, DraftGcState, STARTUP_COLLECT_DELAY_MS};
 use crate::machine::write_behind::{self as wb, WriteBehindEvent, WriteBehindState};
-use crate::{Cmd, FlushReason, FlushReport, Storage, WindowFrame};
+use crate::{Cmd, FlushReason, FlushReport, Storage};
 
-pub(super) const FRAMES: &str = "rune.window_state";
+const FRAMES: &str = "rune.window_state";
 const PLUGINS: &str = "rune.plugin";
 const TRUST: &str = "rune.plugin_trust";
+const MAX_LEGACY_SETTINGS_V3_BYTES: usize = 512 * 1024;
 
 /// What the open read.
 #[derive(Clone, Debug, Default)]
@@ -58,7 +61,6 @@ pub(crate) struct Web {
     pub(crate) idb: Idb,
     pub(super) seq: Seq,
     pub(super) state: WriteBehindState<StateKey, StateValue>,
-    pub(super) windows: WriteBehindState<String, Option<WindowFrame>>,
     pub(super) docs: WriteBehindState<String, DocValue>,
     pub(super) previews: WriteBehindState<String, TaggedValue>,
     pub(super) caches: WriteBehindState<String, TaggedValue>,
@@ -174,6 +176,38 @@ fn cache_idb_key(sidecar: Option<&str>, key: &str) -> String {
     }
 }
 
+/// Borrowed lookup key matching [`StateKey`] `(String, String)` without heap allocation.
+struct PairKey<'a>(&'a str, &'a str);
+
+impl std::hash::Hash for PairKey<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // Match `(String, String)`'s tuple `Hash` impl (`self.0` then `self.1`).
+        self.0.hash(state);
+        self.1.hash(state);
+    }
+}
+
+impl indexmap::Equivalent<StateKey> for PairKey<'_> {
+    fn equivalent(&self, key: &StateKey) -> bool {
+        self.0 == key.0.as_str() && self.1 == key.1.as_str()
+    }
+}
+
+fn insert_boot_row(
+    rows: &mut BTreeMap<String, BTreeMap<String, crate::cache::StateVal>>,
+    name: &str,
+    key: &str,
+    val: crate::cache::StateVal,
+) {
+    if let Some(bucket) = rows.get_mut(name) {
+        bucket.insert(key.to_owned(), val);
+    } else {
+        let mut bucket = BTreeMap::new();
+        bucket.insert(key.to_owned(), val);
+        rows.insert(name.to_owned(), bucket);
+    }
+}
+
 impl Storage {
     /// Opens the browser's stores: hot boot keys read from `localStorage` now, cold/lazy rows
     /// indexed as `StateVal::Stored` without `ls.get_item`, IndexedDB opening behind.
@@ -190,34 +224,45 @@ impl Storage {
         let active_windows = read_active_windows(ls.as_ref(), ss.as_ref(), sidecar.as_deref());
         let mut cache = crate::cache::Cache { complete: true, docs_index: DocsIndex::Loading, ..Default::default() };
         let mut rows: BTreeMap<String, BTreeMap<String, crate::cache::StateVal>> = BTreeMap::new();
+        let mut seeded_settings_v3: Option<Arc<str>> = None;
         if let Some(ls) = &ls {
             for i in 0..ls.length().unwrap_or(0) {
                 let Some(full) = ls.key(i).ok().flatten() else { continue };
                 let Some((name, key)) = full.split_once(':') else { continue };
-                if !(name.starts_with("opencode.") || name.starts_with("plugin.") || name.starts_with("rune.")) {
+                if name == FRAMES || !(name.starts_with("opencode.") || name.starts_with("plugin.") || name.starts_with("rune.")) {
                     continue;
                 }
-                if !matches!(name, FRAMES | PLUGINS | TRUST) && is_lazy_web_row(name, key, &active_windows) {
+                if !matches!(name, PLUGINS | TRUST) && is_lazy_web_row(name, key, &active_windows) {
                     report.keys += 1;
-                    rows.entry(name.to_owned()).or_default().insert(key.to_owned(), crate::cache::StateVal::Stored);
+                    insert_boot_row(&mut rows, name, key, crate::cache::StateVal::Stored);
                     continue;
                 }
                 let Some(value) = ls.get_item(&full).ok().flatten() else { continue };
                 report.keys += 1;
                 match name {
-                    FRAMES => {
-                        if let Some(f) = serde_json::from_str(&value).ok().as_ref().and_then(WindowFrame::from_json) {
-                            cache.windows.insert(key.to_owned(), f);
-                        }
-                    }
                     PLUGINS => { cache.plugins.insert(key.to_owned(), value == "1"); }
                     TRUST => { cache.trust.insert(key.to_owned(), value); }
-                    _ => {
-                        rows.entry(name.to_owned())
-                            .or_default()
-                            .insert(key.to_owned(), crate::cache::StateVal::Present(value.into()));
-                    }
+                    _ => insert_boot_row(&mut rows, name, key, crate::cache::StateVal::Present(value.into())),
                 }
+            }
+            // v2.5.1 web persisted `settings.v3` at bare `localStorage["settings.v3"]` without a
+            // namespace prefix. Seed `opencode.global.dat:settings.v3` once when absent, leaving
+            // the bare key intact for rollback.
+            if !rows.get("opencode.global.dat").is_some_and(|m| m.contains_key("settings.v3"))
+                && let Some(raw) = ls.get_item("settings.v3").ok().flatten()
+                && !raw.trim().is_empty()
+                && raw.len() <= MAX_LEGACY_SETTINGS_V3_BYTES
+                && serde_json::from_str::<serde_json::Value>(&raw).ok().is_some_and(|v| v.is_object())
+            {
+                let value: Arc<str> = raw.into();
+                report.keys += 1;
+                insert_boot_row(
+                    &mut rows,
+                    "opencode.global.dat",
+                    "settings.v3",
+                    crate::cache::StateVal::Present(value.clone()),
+                );
+                seeded_settings_v3 = Some(value);
             }
         }
         for (name, rows) in rows {
@@ -237,7 +282,6 @@ impl Storage {
             idb: Idb::Opening(Vec::new()),
             seq,
             state: WriteBehindState::Idle,
-            windows: WriteBehindState::Idle,
             docs: WriteBehindState::Idle,
             previews: WriteBehindState::Idle,
             caches: WriteBehindState::Idle,
@@ -247,6 +291,15 @@ impl Storage {
             cache: cache.clone(),
         }));
         crate::outbox::web::attach_web(&web);
+        if let Some(value) = seeded_settings_v3 {
+            state_event(
+                &web,
+                WriteBehindEvent::Set {
+                    key: ("opencode.global.dat".to_owned(), "settings.v3".to_owned()),
+                    value: (Some(value), 0),
+                },
+            );
+        }
         for (key, value, seq) in replayed_docs {
             docs_event(&web, WriteBehindEvent::Set { key, value: (value, seq) });
         }
@@ -329,7 +382,7 @@ impl Backend {
         let Some(web) = self.web.as_ref() else { return crate::ColdRead::Unavailable };
         let w = web.borrow();
         // Preserve read-your-own-writes when this tab has an unflushed coalesced write for `(name, key)`.
-        if let Some((val, _)) = wb::peek(&w.state, &(name.to_owned(), key.to_owned())) {
+        if let Some((val, _)) = wb::peek_eq(&w.state, &PairKey(name, key)) {
             return match val {
                 Some(v) => crate::ColdRead::Present(v.clone()),
                 None => crate::ColdRead::Absent,
@@ -382,9 +435,8 @@ fn handle(web: &Rc<RefCell<Web>>, cmd: Cmd) {
                 let _ = ls_set_classified(web, &k, None);
             }
         }
-        Cmd::Window { id, frame } => {
-            windows_event(web, WriteBehindEvent::Set { key: id, value: frame });
-        }
+        // `Storage::windows()` has no `wasm32` callers; drop immediately without queuing IDB.
+        Cmd::Window { id, frame } => drop((id, frame)),
         Cmd::PluginRecord { id, record, done } => {
             let r = ls_set_classified(web, &format!("{PLUGINS}:{id}"), record.enabled.map(|on| if on { "1" } else { "0" }))
                 .and_then(|()| ls_set_classified(web, &format!("{TRUST}:{id}"), record.trusted.as_deref()));
@@ -410,18 +462,20 @@ fn handle(web: &Rc<RefCell<Web>>, cmd: Cmd) {
 }
 
 /// Runs `f` after `ms` on the page's event loop. A stale timer is fenced by its machine's attempt.
+#[inline]
 pub(super) fn later(ms: u64, f: impl FnOnce() + 'static) {
+    later_boxed(ms, Box::new(f));
+}
+
+#[inline(never)]
+fn later_boxed(ms: u64, f: Box<dyn FnOnce()>) {
     let Some(window) = web_sys::window() else { return };
-    let callback = Closure::once(f);
-    if window
-        .set_timeout_with_callback_and_timeout_and_arguments_0(
-            callback.as_ref().unchecked_ref(),
-            i32::try_from(ms).unwrap_or(i32::MAX),
-        )
-        .is_ok()
-    {
-        let _ = callback.into_js_value();
-    }
+    let callback = Closure::once_into_js(move |run: bool| {
+        if run {
+            f();
+        }
+    });
+    idb::schedule_once(&window, i32::try_from(ms).unwrap_or(i32::MAX), callback.unchecked_ref());
 }
 
 pub(crate) fn lock_cache(cache: &Arc<std::sync::Mutex<crate::cache::Cache>>) -> std::sync::MutexGuard<'_, crate::cache::Cache> {

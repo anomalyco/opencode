@@ -12,7 +12,7 @@ test = false
 
 [build-dependencies]
 # The exe's icon, version and manifest resources: the app's own (`apps/desktop/build.rs`).
-win-install = { path = "../../crates/win-install", features = ["resources"] }
+win-install = { path = "../../crates/win-install", default-features = false, features = ["resources"] }
 
 [lints]
 workspace = true

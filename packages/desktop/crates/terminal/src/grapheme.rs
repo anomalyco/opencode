@@ -31,6 +31,16 @@ const _: () = assert!(std::mem::size_of::<Grapheme>() == 4);
 impl Grapheme {
     pub const EMPTY: Self = Self(0);
 
+    #[cfg_attr(not(terminal_wasm_guest), allow(dead_code))]
+    pub(crate) const fn to_raw(self) -> u32 {
+        self.0
+    }
+
+    #[cfg_attr(any(not(target_arch = "wasm32"), terminal_wasm_guest), allow(dead_code))]
+    pub(crate) const fn from_raw(raw: u32) -> Self {
+        Self(raw)
+    }
+
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }

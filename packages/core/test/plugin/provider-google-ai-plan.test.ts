@@ -616,11 +616,11 @@ it.live("asks for consent again after Google returns no refresh token", () =>
   }),
 )
 
-it.effect("lists the plan models with Hydrogen first, whatever the catalog's order", () =>
+it.effect("lists the plan models with Helium first, whatever the catalog's order", () =>
   Effect.gen(function* () {
     const providers = yield* Provider.Service
     yield* providers.transform((editor) => {
-      for (const id of ["gemini-4-neon", "gemini-2.5-pro", "gemini-4-hydrogen", "gemini-4-carbon"])
+      for (const id of ["gemini-4-neon", "gemini-helium", "gemini-2.5-pro", "gemini-4-hydrogen", "gemini-4-carbon"])
         editor.models.update(Provider.ID.make("google"), Model.ID.make(id), () => {})
       // OpenCode titles sessions with the provider's Flash-Lite model, picked by family (Model.small).
       editor.models.update(Provider.ID.make("google"), Model.ID.make("gemini-3.5-flash-lite"), (model) => {
@@ -631,6 +631,7 @@ it.effect("lists the plan models with Hydrogen first, whatever the catalog's ord
     yield* GoogleAIPlanPlugin.effect(yield* PluginHost.make(plugin, "test"))
     const plan = (yield* providers.snapshot()).records.get(Provider.ID.make("google-ai-plan"))
     expect(Array.from(plan?.models.keys() ?? [], String)).toEqual([
+      "gemini-helium",
       "gemini-4-hydrogen",
       "gemini-4-neon",
       "gemini-4-carbon",
@@ -645,7 +646,7 @@ it.effect("lists the plan models with Hydrogen first, whatever the catalog's ord
 const planModels = Effect.gen(function* () {
   const providers = yield* Provider.Service
   yield* providers.transform((editor) => {
-    for (const id of ["gemini-4-neon", "gemini-4-hydrogen"])
+    for (const id of ["gemini-4-neon", "gemini-4-hydrogen", "gemini-helium"])
       editor.models.update(Provider.ID.make("google"), Model.ID.make(id), (model) => {
         // Neon is newer, so release order alone would make it the default.
         model.time.released = id === "gemini-4-neon" ? 2 : 1
@@ -659,11 +660,11 @@ const planModels = Effect.gen(function* () {
   return yield* Model.Service
 })
 
-it.effect("defaults new sessions to Hydrogen with thinking summaries", () =>
+it.effect("defaults new sessions to Helium with thinking summaries", () =>
   Effect.gen(function* () {
     const models = yield* planModels
     const model = yield* models.default()
-    expect(model).toMatchObject({ providerID: "google-ai-plan", id: "gemini-4-hydrogen" })
+    expect(model).toMatchObject({ providerID: "google-ai-plan", id: "gemini-helium" })
     expect(model?.settings?.thinkingSummaries).toBe("auto")
     const neon = yield* models.get(Provider.ID.make("google-ai-plan"), Model.ID.make("gemini-4-neon"))
     expect(neon?.settings?.thinkingSummaries).toBe("auto")

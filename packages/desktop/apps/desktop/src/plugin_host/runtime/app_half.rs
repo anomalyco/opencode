@@ -14,10 +14,9 @@ use opencode_plugin_spec::{DisposeReason, Manifest};
 use rune::Tx;
 use rune_psychoscript::{Compiled, Data, JsFn, LogLevel, Script, Sources};
 
-use super::plugin::{Half, Kind};
-use super::vm;
-use crate::App;
-use crate::plugin_host::{Catalogs, Origin, Tier, console, cx, services};
+use opencode_plugin_runtime::machines::LiveVm;
+use super::{engine::{self, ErasedCompiled, as_script, box_compiled, box_script, clone_compiled}, plugin::{Half, Kind}, vm};
+use crate::{App, plugin_host::{Catalogs, Origin, Tier, console, cx, services}};
 
 /// Identity of the immutable source snapshot an [`AppHalf`]'s cached [`Compiled`] bundle came from,
 /// so a window half only reuses bytecode matching the exact same embedded table or disk snapshot.
@@ -51,11 +50,11 @@ impl OriginKey {
 }
 
 pub struct AppHalf {
-    pub script: Script,
+    pub script: Box<dyn LiveVm>,
     pub half: Rc<Half>,
     updater_rev: Cell<u64>,
     last_polled_version: Cell<u64>,
-    compiled: RefCell<Option<(OriginKey, Compiled)>>,
+    compiled: RefCell<Option<(OriginKey, ErasedCompiled)>>,
 }
 
 /// Process-wide counter bumped whenever any app-half waker fires or an app half starts/stops,
@@ -152,9 +151,7 @@ thread_local! {
     /// Process-wide shutdown phase so `App.BeforeQuit` and `ctx.Disposing("quit")` fire once.
     #[cfg(not(target_arch = "wasm32"))]
     static QUIT_PHASE: Cell<AppQuitPhase> = const { Cell::new(AppQuitPhase::Running) };
-    /// What the menu bar was last built from (`MenubarEpoch`).
     static MENUBAR_EPOCH: Cell<Option<MenubarEpoch>> = const { Cell::new(None) };
-    /// `APP_HALF_WAKE_SEQ` snapshot captured at entry to the most recent `app_half::poll`.
     static LAST_POLLED_WAKE_SEQ: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -181,6 +178,7 @@ pub fn ensure(
     compiled: Option<Compiled>,
     options: Arc<serde_json::Value>,
     provenance: Option<String>,
+    server: Option<Arc<str>>,
 ) {
     #[cfg(not(target_arch = "wasm32"))]
     if QUIT_PHASE.get() != AppQuitPhase::Running {
@@ -193,7 +191,7 @@ pub fn ensure(
         return;
     }
     let caps = opencode_plugin_runtime::capabilities::CapabilitySet::from_manifest(manifest, tier);
-    let half = Half::new(&manifest.id, Kind::App, tier, caps, options, provenance);
+    let half = Half::new(&manifest.id, Kind::App, tier, caps, options, provenance, server);
     *half.catalogs.borrow_mut() = catalogs;
     let options = vm::options(half.clone()).with_ui(false);
     let compiled = match compiled {
@@ -202,7 +200,7 @@ pub fn ensure(
     };
     let (script, cached) = match compiled {
         Ok(c) => {
-            let cached = Some((OriginKey::from_origin(origin), c.clone()));
+            let cached = Some((OriginKey::from_origin(origin), box_compiled(c.clone())));
             let script = cx::enter(app, || {
                 Script::with_compiled(&format!("{}@app", manifest.id), sources, c, options)
             });
@@ -226,10 +224,13 @@ pub fn ensure(
         let entry = manifest.app.as_deref().unwrap_or("app.js");
         console::push(&manifest.id, LogLevel::Error, &format!("{entry}: {}", e.message));
     }
-    half.adopt(script.vm_id());
+    let vm = script.vm_id();
+    if !half.adopt(vm) || script.error().is_some() {
+        services::store::withdraw_owner(&manifest.id, Kind::App, 0, None);
+    }
     HALVES.with_borrow_mut(|h| {
         h.push(Rc::new(AppHalf {
-            script,
+            script: box_script(script),
             half,
             updater_rev: Cell::new(0),
             last_polled_version: Cell::new(0),
@@ -251,7 +252,7 @@ pub fn compiled_for(id: &str, origin: &Origin) -> Option<Compiled> {
                     .borrow()
                     .as_ref()
                     .filter(|(key, _)| key.matches(origin))
-                    .map(|(_, c)| c.clone())
+                    .and_then(|(_, c)| clone_compiled(c))
             })
     })
 }
@@ -266,7 +267,7 @@ pub fn upgrade_compiled(id: &str, origin: &Origin, compiled: &Compiled) -> bool 
         };
         let mut slot = a.compiled.borrow_mut();
         if slot.as_ref().is_some_and(|(key, _)| key.matches(origin)) {
-            *slot = Some((OriginKey::from_origin(origin), compiled.clone()));
+            *slot = Some((OriginKey::from_origin(origin), box_compiled(compiled.clone())));
         }
         true
     })
@@ -294,13 +295,18 @@ pub fn runs(id: &str) -> bool {
 
 /// Stops plugin `id`'s app half (it turned off, slept, or lost trust).
 pub fn stop(id: &str) {
+    if has_running() && let Some(eng) = engine::ready_any() { (eng.stop_app_half)(id); }
+}
+
+pub(super) fn stop_impl(id: &str) {
     let gone = HALVES.with_borrow_mut(|h| h.iter().position(|a| &*a.half.id == id).map(|i| h.remove(i)));
     if let Some(a) = gone {
         fire_half_signal(&a, None, "ctx.Disposing", Some(Data::String(DisposeReason::Disable.as_str().to_owned())));
-        a.script.close_completions();
+        if let Some(s) = as_script(&*a.script) { s.close_completions(); }
         services::reap(&a.half, None);
+        a.half.clear_stopped_vm();
         services::notifications::reap_app(id);
-        services::store::withdraw_owner(id, Kind::App, None);
+        services::store::withdraw_owner(id, Kind::App, 0, None);
         bump_wake_seq();
         crate::plugin_host::contrib::bump();
     }
@@ -309,7 +315,7 @@ pub fn stop(id: &str) {
 /// Fires `App.BeforeQuit` once across all running app halves during shutdown, giving plugins a
 /// bounded synchronous cleanup window and flushing any detached child process spawns.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn before_quit(app: Option<&App>) {
+pub(super) fn before_quit_impl(app: Option<&App>) {
     let (next, effect) = QUIT_PHASE.get().step(AppQuitEvent::BeforeQuit);
     QUIT_PHASE.set(next);
     if effect == AppQuitEffect::FireBeforeQuit {
@@ -321,7 +327,7 @@ pub fn before_quit(app: Option<&App>) {
 /// `ctx.Disposing("quit")` on every app half, reaps non-detached resources, flushes detached
 /// spawns, and removes per-plugin temp directories.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn finish_quit(app: Option<&App>) {
+pub(super) fn finish_quit_impl(app: Option<&App>) {
     let (next, effect) = QUIT_PHASE.get().step(AppQuitEvent::FinishQuit);
     QUIT_PHASE.set(next);
     match effect {
@@ -353,7 +359,7 @@ fn run_before_quit(app: Option<&App>) {
             for _ in 0..8 {
                 let mut progressed = false;
                 for a in halves {
-                    progressed |= with_optional_app(app, || a.script.poll(clock, &mut tx));
+                    progressed |= as_script(&*a.script).is_some_and(|s| with_optional_app(app, || s.poll(clock, &mut tx)));
                 }
                 if !progressed {
                     break;
@@ -373,9 +379,10 @@ fn run_dispose_all(app: Option<&App>) {
     }
     for a in halves {
         fire_half_signal(&a, app, "ctx.Disposing", Some(Data::String(DisposeReason::Quit.as_str().to_owned())));
-        a.script.close_completions();
+        if let Some(s) = as_script(&*a.script) { s.close_completions(); }
         services::reap(&a.half, None);
-        services::store::withdraw_owner(&a.half.id, Kind::App, None);
+        a.half.clear_stopped_vm();
+        services::store::withdraw_owner(&a.half.id, Kind::App, 0, None);
     }
     opencode_plugin_runtime::process::flush_detached(Duration::from_millis(500));
     services::app_meta::cleanup_temp_dirs();
@@ -390,13 +397,12 @@ fn with_optional_app<R>(app: Option<&App>, f: impl FnOnce() -> R) -> R {
 
 fn fire_half_signal(a: &AppHalf, app: Option<&App>, name: &str, payload: Option<Data>) -> bool {
     let Some(vm) = a.script.vm_id() else { return false };
-    let Some(signal) = a.half.signals.borrow().get(&(vm, name.to_owned())).cloned() else {
+    let Some(signal) = a.half.signal(vm, name) else {
         return false;
     };
     let Some(fire) = a.half.fire.borrow().get(&vm).cloned() else { return false };
-    with_optional_app(app, || {
-        a.script
-            .spawn_fn_with(
+    let Some(script) = as_script(&*a.script) else { return false };
+    with_optional_app(app, || { script.spawn_fn_with(
                 &fire,
                 move |ctx| {
                     let mut vals = Vec::with_capacity(if payload.is_some() { 2 } else { 1 });
@@ -436,11 +442,13 @@ pub(super) fn probe_idle(
     entry_store_gen: u64,
 ) -> (bool, Option<f64>) {
     let menubar_active = crate::menubar::is_active();
+    #[cfg(not(target_arch = "wasm32"))]
+    let askpass_clean = !services::askpass::has_listeners();
+    #[cfg(target_arch = "wasm32")]
+    let askpass_clean = true;
     HALVES.with_borrow(|halves| {
         if halves.is_empty() {
-            if !menubar_active {
-                return (true, None);
-            }
+            if !menubar_active || !askpass_clean { return (askpass_clean, None); }
             let updater_on = crate::updater::shared_enabled();
             let epoch = menubar_epoch(halves, entry_epoch, entry_store_gen, 0, updater_on);
             return (MENUBAR_EPOCH.get() == Some(epoch), None);
@@ -454,11 +462,8 @@ pub(super) fn probe_idle(
             true
         };
         let mut clean = menubar_clean
+            && askpass_clean
             && APP_HALF_WAKE_SEQ.load(Ordering::Acquire) == LAST_POLLED_WAKE_SEQ.get();
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            clean &= !services::askpass::has_listeners();
-        }
         let cur_closed_seq = services::app_meta::host_window_closed_seq();
         let cur_removed_seq = services::app_meta::workspace_removed_seq();
         let mut earliest: Option<f64> = None;
@@ -486,7 +491,7 @@ pub(super) fn probe_idle(
 }
 
 /// Polls every app half once per tick on the shared [`clock_now`] domain.
-pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
+pub(super) fn poll_impl(app: &App, window_now: f64, tx: &mut Tx) -> bool {
     let app_now = clock_now(window_now);
     let entry_wake_seq = APP_HALF_WAKE_SEQ.load(Ordering::Acquire);
     if POLLED.get() == app_now && entry_wake_seq == LAST_POLLED_WAKE_SEQ.get() {
@@ -520,7 +525,7 @@ pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
             #[cfg(not(target_arch = "wasm32"))]
             if any_askpass {
                 for (name, args) in services::askpass::drain(&a.half, vm) {
-                    if let Some(sig) = a.half.signals.borrow().get(&(vm, name)).cloned() {
+                    if let Some(sig) = a.half.signal(vm, &name) {
                         fired.push((sig, args));
                     }
                 }
@@ -528,7 +533,7 @@ pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
             #[cfg(not(target_arch = "wasm32"))]
             if a.updater_rev.get() != updater_rev {
                 a.updater_rev.set(updater_rev);
-                if let Some(sig) = a.half.signals.borrow().get(&(vm, "Updater.StateChanged".to_owned())).cloned() {
+                if let Some(sig) = a.half.signal(vm, "Updater.StateChanged") {
                     fired.push((sig, crate::updater::state_data(app)));
                 }
             }
@@ -536,7 +541,7 @@ pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
                 let (closed_seq, closed_counts) = services::app_meta::host_window_closed_since(a.half.host_window_closed_seq.get());
                 a.half.host_window_closed_seq.set(closed_seq);
                 if !closed_counts.is_empty()
-                    && let Some(sig) = a.half.signals.borrow().get(&(vm, "App.HostWindowClosed".to_owned())).cloned()
+                    && let Some(sig) = a.half.signal(vm, "App.HostWindowClosed")
                 {
                     for remaining in closed_counts {
                         fired.push((sig.clone(), Data::Integer(remaining as i64)));
@@ -547,9 +552,9 @@ pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
                 let (rem_seq, removed_ws) = services::app_meta::workspace_removed_since(a.half.workspace_removed_seq.get());
                 a.half.workspace_removed_seq.set(rem_seq);
                 if !removed_ws.is_empty()
-                    && let Some(sig) = a.half.signals.borrow().get(&(vm, "Workspace.Removed".to_owned())).cloned()
+                    && let Some(sig) = a.half.signal(vm, "Workspace.Removed")
                 {
-                    for (server, directory) in removed_ws {
+                    for (server, directory) in removed_ws.into_iter().filter(|(s, _)| services::origin_allows_server(a.half.server.as_deref(), s)) {
                         fired.push((
                             sig.clone(),
                             services::map([("server", Data::String(server)), ("directory", Data::String(directory))]),
@@ -563,9 +568,8 @@ pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
                         Data::List(items) => items,
                         other => vec![other],
                     };
-                    cx::enter(app, || {
-                        a.script
-                            .spawn_fn_with(
+                    if let Some(s) = as_script(&*a.script) { cx::enter(app, || {
+                        s.spawn_fn_with(
                                 &fire,
                                 move |ctx| {
                                     let mut vals = Vec::with_capacity(1 + args.len());
@@ -578,7 +582,7 @@ pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
                                 None,
                             )
                             .ok();
-                    });
+                    }); }
                 }
             }
             let mut ws_ran = false;
@@ -589,9 +593,8 @@ pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
             };
             for (signal, payload) in ws_events {
                 if let Some(fire) = a.half.fire.borrow().get(&vm).cloned() {
-                    ws_ran |= cx::enter(app, || {
-                        a.script
-                            .spawn_fn_with(
+                    ws_ran |= as_script(&*a.script).is_some_and(|s| cx::enter(app, || {
+                        s.spawn_fn_with(
                                 &fire,
                                 move |ctx| {
                                     let mut vals = vec![signal.val(ctx)];
@@ -601,13 +604,13 @@ pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
                                 None,
                             )
                             .is_ok()
-                    });
+                    }));
                 }
             }
             if (watch_more || ws_more) && let Some(w) = &app.plugins.waker {
                 w();
             }
-            let ran = cx::enter(app, || a.script.poll(app_now, tx)) || ws_ran;
+            let ran = as_script(&*a.script).is_some_and(|s| cx::enter(app, || s.poll(app_now, tx))) || ws_ran;
             a.last_polled_version.set(a.script.version());
             changed || before != a.half.epoch.get() || (!a.half.owns_redraw && ran)
         })
@@ -698,7 +701,7 @@ fn menubar_sig(app: &App, updater_on: bool) -> u64 {
             spec.bind.hash(&mut h);
             let enabled = crate::plugin_host::commands::eval_menubar_enabled(
                 Some(app),
-                &a.script,
+                &*a.script,
                 key,
                 spec.enabled,
                 enabled_fn.as_ref(),
@@ -767,10 +770,7 @@ pub(super) fn ensure_menubar_halves(app: &mut App) {
         {
             continue;
         }
-        let catalogs = found.origin.own_catalogs();
-        let folder = super::lifecycle::plugin_folder(&found.origin, id);
-        let sources = found.origin.own_scripts(&folder, entry);
-        ensure(app_ref, found.tier, &found.manifest, catalogs, &found.origin, sources, None);
+        super::boot::start_deferred_app_half(app_ref, found, entry);
         started |= runs(id);
     }
     if started {
@@ -787,7 +787,7 @@ pub fn find(id: &str) -> Option<Rc<AppHalf>> {
 #[allow(dead_code)]
 pub fn invoke_in_vm(vm_id: u64, f: &JsFn, args: &[Data]) -> Option<Result<Data, String>> {
     let target = HALVES.with_borrow(|h| h.iter().find(|a| a.script.vm_id() == Some(vm_id)).cloned())?;
-    Some(target.script.eval_fn(f, args).map_err(|e| e.message))
+    Some(as_script(&*target.script)?.eval_fn(f, args).map_err(|e| e.message))
 }
 
 /// Runs `f` on every running app half.

@@ -52,6 +52,7 @@ type MistralUserContent =
   | MistralTextContent
   | { readonly type: "image_url"; readonly image_url: string }
   | { readonly type: "document_url"; readonly document_url: string }
+  | { readonly type: "input_audio"; readonly input_audio: string }
 
 type MistralAssistantToolCall = {
   readonly id: string
@@ -199,6 +200,11 @@ type MistralEvent = Schema.Schema.Type<typeof MistralEvent>
 const MistralStreamEvent = Schema.Union([Schema.Literal(DONE), Protocol.jsonEvent(MistralEvent)])
 
 const lowerMedia = Effect.fnUntraced(function* (part: MediaPart) {
+  if (part.media.kind === "audio")
+    return {
+      type: "input_audio" as const,
+      input_audio: (yield* ProviderShared.requireInlineMedia("Mistral Chat", part.media)).base64,
+    }
   const mime = part.media.mediaType.toLowerCase()
   const url =
     ProviderShared.mediaUrl(part.media) ??
@@ -667,15 +673,15 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: MistralEven
       }),
     })
   }
-  const incomplete = finish.reason === "length" || finish.reason === "content-filter"
-  if (!incomplete && Object.keys(withTools.pendingTools).length > 0)
+  const finalizeTools = ProviderShared.canFinalizeTools(finish.reason)
+  if (finalizeTools && Object.keys(withTools.pendingTools).length > 0)
     return yield* ProviderShared.eventError(
       ADAPTER,
       "Mistral Chat tool call delta is missing a name",
       ProviderShared.encodeJson(event),
     )
   const finished =
-    !incomplete && Object.keys(withTools.tools).length > 0
+    finalizeTools && Object.keys(withTools.tools).length > 0
       ? yield* ToolStream.finishAll(ADAPTER, withTools.tools)
       : undefined
   return [

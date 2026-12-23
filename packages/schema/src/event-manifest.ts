@@ -6,7 +6,6 @@ import { Artifact } from "./artifact.js"
 import { Command } from "./command.js"
 import { Config } from "./config.js"
 import { Credential } from "./credential.js"
-import { EnvSecret } from "./env-secret.js"
 import { Durable } from "./durable-event-manifest.js"
 import { Event } from "./event.js"
 import { FileSystem } from "./filesystem.js"
@@ -32,6 +31,7 @@ import { Reference } from "./reference.js"
 import { ServerEvent } from "./server-event.js"
 import { Shell } from "./shell.js"
 import { Skill } from "./skill.js"
+import { SessionAsset } from "./session-asset.js"
 import { SessionEvent } from "./session-event.js"
 import { SessionStatusEvent } from "./session-status-event.js"
 import { TuiEvent } from "./tui-event.js"
@@ -72,7 +72,7 @@ const featureDefinitions = Event.inventory(
   ...WebSearch.Event.Definitions,
   ...Push.Event.Definitions,
   ...Artifact.Event.Definitions,
-  ...EnvSecret.Event.Definitions,
+  ...SessionAsset.Event.Definitions,
 )
 
 export const ServerDefinitions = Event.inventory(

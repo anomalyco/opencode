@@ -18,6 +18,7 @@ use crate::wire::EngineMsg;
 
 pub(crate) use dispatch::{handle_site_cookies, handle_typed_cdp_call};
 pub use observer::TabCdpObserver;
+pub(crate) use observer::{dispatch_ready_first_load, dispatch_released_url_retry};
 pub(crate) use scanner::{TopLevelCdp, scan_top_level_cdp};
 
 pub(super) const EXTENSION_SURFACE: &str =
@@ -96,9 +97,6 @@ pub enum CdpPending {
     CopyImageContent { frame_id: String, url: String },
     CopyImageWorld { source: crate::menu_extras::CopyImageSource },
     CopyImageEncode { url: String },
-    /// Host-bridged text Copy/Cut (`menu_extras.rs`): isolated world then DOM selection read.
-    CopySelectionWorld { cut: bool, session_id: Option<String> },
-    CopySelectionRead { cut: bool },
 }
 
 pub struct PendingClear {

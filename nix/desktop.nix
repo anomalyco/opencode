@@ -4,6 +4,7 @@
   stdenvNoCC,
   rustPlatform,
   fetchurl,
+  fetchgit,
   pkg-config,
   nasm,
   xz,
@@ -14,6 +15,7 @@
   copyDesktopItems,
   makeDesktopItem,
   darwin,
+  cctools,
   alsa-lib,
   at-spi2-core,
   cairo,
@@ -43,39 +45,101 @@
   zstd,
   opencode,
   rev ? "dirty",
+  desktopHashes ?
+    (lib.pipe ./hashes.json [
+      builtins.readFile
+      builtins.fromJSON
+    ]).desktop,
 }:
 let
-  # Pinned in packages/desktop/crates/terminal/build_support.rs.
-  ghosttyCommit = "83fb95624b0439ee660c2679b43b38c8b63769cd";
-  ghosttyVersion = "1.4.0-main+83fb956";
-  ghosttyVtTarball = fetchurl {
-    url = "https://tip.files.ghostty.org/${ghosttyCommit}/libghostty-vt-source.tar.gz";
-    hash = "sha256-7Veum5VYHIjyYU6XbB0/FGwC1EOjwmE5IA653m5kXrQ=";
+  stripRustLineComments =
+    text:
+    lib.concatStringsSep " " (
+      builtins.filter (
+        line: builtins.match "[[:space:]]*//.*" line == null
+      ) (lib.splitString "\n" (lib.replaceStrings [ "\r" ] [ "" ] text))
+    );
+  flattenRust = path: " " + stripRustLineComments (builtins.readFile path);
+  terminalBuildSupport = flattenRust ../packages/desktop/crates/terminal/build_support.rs;
+  terminalBuildRs = flattenRust ../packages/desktop/crates/terminal/build.rs;
+
+  extractRustConstOpt =
+    name: text:
+    let
+      m = builtins.match ".*[[:space:]]const ${name}: &str =[[:space:]]*\"([^\"]+)\";.*" text;
+    in
+    if m == null then null else builtins.head m;
+
+  extractRustConst =
+    name: text:
+    let
+      v = extractRustConstOpt name text;
+    in
+    if v == null then
+      throw "nix/desktop.nix: failed to parse `${name}` from packages/desktop/crates/terminal/build_support.rs"
+    else
+      v;
+
+  ghosttyVersion = extractRustConst "GHOSTTY_VERSION" terminalBuildSupport;
+  ghosttyTarballUrl = extractRustConst "GHOSTTY_TARBALL_URL" terminalBuildSupport;
+  ghosttyTarballSha256 = extractRustConst "GHOSTTY_TARBALL_SHA256" terminalBuildSupport;
+  zigVersion = extractRustConst "ZIG_VERSION" terminalBuildSupport;
+  aroccGithub = extractRustConstOpt "AROCC_GITHUB" terminalBuildRs;
+
+  mkGhosttyVtTarball =
+    hash:
+    fetchurl {
+      url = ghosttyTarballUrl;
+      inherit hash;
+    };
+
+  ghosttyVtTarball = mkGhosttyVtTarball (desktopHashes.ghosttyVtTarball or lib.fakeHash);
+
+  zigArchiveNames = {
+    "x86_64-linux" = "zig-x86_64-linux-${zigVersion}.tar.xz";
+    "aarch64-linux" = "zig-aarch64-linux-${zigVersion}.tar.xz";
+    "aarch64-darwin" = "zig-aarch64-macos-${zigVersion}.tar.xz";
   };
 
-  zigSources = {
-    "x86_64-linux" = {
-      url = "https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz";
-      hash = "sha256-HL6d+fJ+a3jRTMvKQ7ZwOkBO957xxGPekB1/CI1OICY=";
-    };
-    "aarch64-linux" = {
-      url = "https://ziglang.org/download/0.17.0/zig-aarch64-linux-0.17.0.tar.xz";
-      hash = "sha256-no0RZh1K471XcCo4MngeI60VHd5XmOFqXM1QP2UjT/g=";
-    };
-    "aarch64-darwin" = {
-      url = "https://ziglang.org/download/0.17.0/zig-aarch64-macos-0.17.0.tar.xz";
-      hash = "sha256-tgfpuSNHkKAIEWrlvbccYkO4S5+0KlOp5w/eQcBsU2o=";
-    };
-  };
+  extractZigSha256 =
+    name:
+    let
+      escapedName = lib.escapeRegex name;
+      m = builtins.match ".*url:[[:space:]]*\"[^\"]*/${escapedName}\",[[:space:]]*sha256:[[:space:]]*\"([0-9a-f]{64})\".*" terminalBuildSupport;
+    in
+    if m == null then
+      throw "nix/desktop.nix: failed to parse Zig sha256 for `${name}` from packages/desktop/crates/terminal/build_support.rs"
+    else
+      builtins.head m;
 
-  zigArchive = fetchurl (
-    zigSources.${stdenv.buildPlatform.system}
-      or (throw "Unsupported build platform for zig 0.17.0: ${stdenv.buildPlatform.system}")
+  # Official download first, followed by community mirrors from crates/terminal/build_support.rs.
+  zigMirrors = name: [
+    "https://ziglang.org/download/${zigVersion}/${name}"
+    "https://ziglang.freetls.fastly.net/${name}"
+    "https://pkg.hexops.org/zig/${name}"
+    "https://zigmirror.hryx.net/zig/${name}"
+    "https://zig.linus.dev/zig/${name}"
+  ];
+
+  mkZigArchive =
+    system: hash:
+    let
+      name =
+        zigArchiveNames.${system}
+          or (throw "Unsupported build platform for zig ${zigVersion}: ${system}");
+    in
+    fetchurl {
+      urls = zigMirrors name;
+      inherit hash;
+    };
+
+  zigArchive = mkZigArchive stdenv.buildPlatform.system (
+    desktopHashes.zig.${stdenv.buildPlatform.system} or lib.fakeHash
   );
 
-  zig017 = stdenvNoCC.mkDerivation {
+  zigToolchain = stdenvNoCC.mkDerivation {
     pname = "zig";
-    version = "0.17.0";
+    version = zigVersion;
     src = zigArchive;
     nativeBuildInputs = [ xz ];
     dontConfigure = true;
@@ -88,59 +152,165 @@ let
   };
 
   # Pre-fetched Zig global package cache (`p/*.tar.gz`) for libghostty-vt.
-  # Zig 0.17.0 writes deterministic tar+gzip archives (mtime=0, mode=0664, sorted POSIX paths).
-  ghosttyVtZigCache = stdenvNoCC.mkDerivation {
-    pname = "ghostty-vt-zig-cache";
-    version = ghosttyVersion;
-    src = ghosttyVtTarball;
+  # Zig 0.17+ writes deterministic tar+gzip archives (mtime=0, mode=0664, sorted POSIX paths).
+  mkGhosttyVtZigCache =
+    hash:
+    stdenvNoCC.mkDerivation {
+      pname = "ghostty-vt-zig-cache";
+      version = ghosttyVersion;
+      src = ghosttyVtTarball;
 
-    nativeBuildInputs = [
-      git
-      cacert
-    ];
+      nativeBuildInputs = [
+        git
+        cacert
+      ];
 
-    impureEnvVars = lib.fetchers.proxyImpureEnvVars ++ [
-      "GIT_PROXY_COMMAND"
-      "SOCKS_SERVER"
-    ];
+      impureEnvVars = lib.fetchers.proxyImpureEnvVars ++ [
+        "GIT_PROXY_COMMAND"
+        "SOCKS_SERVER"
+      ];
 
-    dontConfigure = true;
-    dontFixup = true;
+      dontConfigure = true;
+      dontFixup = true;
 
-    buildPhase = ''
-      export HOME="$TMPDIR"
-      export SSL_CERT_FILE="${cacert}/etc/ssl/certs/ca-bundle.crt"
-      export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-cache"
-      mkdir -p "$ZIG_GLOBAL_CACHE_DIR"
+      buildPhase = ''
+        export HOME="$TMPDIR"
+        export SSL_CERT_FILE="${cacert}/etc/ssl/certs/ca-bundle.crt"
+        export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-cache"
+        mkdir -p "$ZIG_GLOBAL_CACHE_DIR"
 
-      # Mirror fallback matching crates/terminal/build.rs prefetch_arocc.
-      ${zig017}/zig fetch "git+https://github.com/Vexu/arocc#d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b" || true
+        ${lib.optionalString (aroccGithub != null) ''
+          # Mirror fallback matching crates/terminal/build.rs prefetch_arocc.
+          ${zigToolchain}/zig fetch "${aroccGithub}" || true
+        ''}
 
-      # `--help` runs full `configure` (resolving all eager + lazy dependencies for these flags)
-      # and exits cleanly without compiling object files.
-      ${zig017}/zig build \
-        -Demit-lib-vt=true \
-        -Doptimize=ReleaseFast \
-        -Dsimd=true \
-        -Dtarget=x86_64-linux-gnu.2.31 \
-        -Dcpu=baseline \
-        -Dversion-string=${ghosttyVersion} \
-        -Dapp-runtime=none \
-        -Demit-xcframework=false \
-        -Demit-themes=false \
-        --cache-dir "$TMPDIR/local-cache" \
-        --prefix "$TMPDIR/prefix" \
-        --help >/dev/null
-    '';
+        # `--help` runs full `configure` (resolving all eager + lazy dependencies for these flags)
+        # and exits cleanly without compiling object files.
+        ${zigToolchain}/zig build \
+          -Demit-lib-vt=true \
+          -Doptimize=ReleaseFast \
+          -Dsimd=true \
+          -Dtarget=x86_64-linux-gnu.2.31 \
+          -Dcpu=baseline \
+          -Dversion-string=${ghosttyVersion} \
+          -Dapp-runtime=none \
+          -Demit-xcframework=false \
+          -Demit-themes=false \
+          --cache-dir "$TMPDIR/local-cache" \
+          --prefix "$TMPDIR/prefix" \
+          --help >/dev/null
+      '';
 
-    installPhase = ''
-      mkdir -p "$out/p"
-      cp "$TMPDIR/zig-cache"/p/*.tar.gz "$out/p/"
-    '';
+      installPhase = ''
+        mkdir -p "$out/p"
+        cp "$TMPDIR/zig-cache"/p/*.tar.gz "$out/p/"
+      '';
 
-    outputHashAlgo = "sha256";
-    outputHashMode = "recursive";
-    outputHash = "sha256-uLbaDoikmVKYaTaRSqTss2QFd58h1TyeLYO51twy9AE=";
+      outputHashAlgo = "sha256";
+      outputHashMode = "recursive";
+      outputHash = hash;
+    };
+
+  ghosttyVtZigCache = mkGhosttyVtZigCache (desktopHashes.ghosttyVtZigCache or lib.fakeHash);
+
+  extractRawGitUrl =
+    source:
+    let
+      withoutPrefix = lib.removePrefix "git+" source;
+      withoutFrag = builtins.head (lib.splitString "#" withoutPrefix);
+    in
+    builtins.head (lib.splitString "?" withoutFrag);
+
+  normalizeGitUrl =
+    source:
+    let
+      withoutSlash = lib.removeSuffix "/" (extractRawGitUrl source);
+    in
+    lib.removeSuffix ".git" withoutSlash;
+
+  extractGitRev =
+    source:
+    let
+      parts = lib.splitString "#" source;
+    in
+    if builtins.length parts < 2 then
+      throw "nix/desktop.nix: Cargo.lock git source missing `#<rev>` fragment: ${source}"
+    else
+      lib.last parts;
+
+  cargoLockData = builtins.fromTOML (builtins.readFile ../packages/desktop/Cargo.lock);
+  gitPackages = builtins.filter (
+    pkg: lib.hasPrefix "git+" (pkg.source or "")
+  ) (cargoLockData.package or [ ]);
+
+  # Match nixpkgs importCargoLock's `namesGitShas` (builtins.listToAttrs keeps the first entry on collision).
+  namesGitShas = builtins.listToAttrs (
+    map (pkg: {
+      name = "${pkg.name}-${pkg.version}";
+      value = extractGitRev pkg.source;
+    }) gitPackages
+  );
+
+  # Group by commit SHA (matching nixpkgs importCargoLock's `gitShaOutputHash`) so equivalent URL
+  # spellings (?branch= vs ?rev=, .git vs no .git) deduplicate and multiple revisions of the same repo work.
+  gitPackageGroups = builtins.attrValues (builtins.groupBy (pkg: extractGitRev pkg.source) gitPackages);
+
+  cargoGitSpecs = lib.imap0 (
+    idx: group:
+    let
+      first = builtins.head group;
+      rawUrl = extractRawGitUrl first.source;
+      repoUrl = normalizeGitUrl first.source;
+      gitRev = extractGitRev first.source;
+      id = "${repoUrl}#${gitRev}";
+      matchingPkgs = builtins.filter (
+        pkg: (namesGitShas."${pkg.name}-${pkg.version}" or null) == gitRev
+      ) group;
+      representative =
+        if matchingPkgs != [ ] then
+          builtins.head matchingPkgs
+        else
+          throw "nix/desktop.nix: every crate in ${id} shares a name-version with another git revision in packages/desktop/Cargo.lock";
+    in
+    {
+      key = toString idx;
+      inherit id repoUrl;
+      rev = gitRev;
+      nameVer = "${representative.name}-${representative.version}";
+      updater = fetchgit {
+        url = rawUrl;
+        rev = gitRev;
+        fetchSubmodules = true;
+        hash = lib.fakeHash;
+      };
+    }
+  ) gitPackageGroups;
+
+  cargoOutputHashes = builtins.listToAttrs (
+    map (s: {
+      name = s.nameVer;
+      value = (desktopHashes.cargoGit or { }).${s.id} or lib.fakeHash;
+    }) cargoGitSpecs
+  );
+
+  # Lightweight FOD updater metadata and derivations used by bot-nix-hashes.yml.
+  # Archive hashes (Ghostty tarball and Zig toolchains) are derived from build_support.rs's checked-in
+  # SHA-256 pins and verified against upstream downloads; Git sources and ghosttyVtZigCache are discovered via fakeHash.
+  updaters = {
+    pinnedArchiveSha256 = {
+      ghosttyVtTarball = ghosttyTarballSha256;
+      zig = builtins.mapAttrs (_: name: extractZigSha256 name) zigArchiveNames;
+    };
+    inherit ghosttyVtTarball;
+    zig = builtins.mapAttrs (sys: _: mkZigArchive sys (desktopHashes.zig.${sys} or lib.fakeHash)) zigArchiveNames;
+    ghosttyVtZigCache = mkGhosttyVtZigCache lib.fakeHash;
+    cargoGitMeta = map (s: { inherit (s) key id repoUrl rev; }) cargoGitSpecs;
+    cargoGit = builtins.listToAttrs (
+      map (s: {
+        name = s.key;
+        value = s.updater;
+      }) cargoGitSpecs
+    );
   };
 
   linuxRuntimeLibs = [
@@ -187,10 +357,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
   cargoLock = {
     lockFile = ../packages/desktop/Cargo.lock;
-    outputHashes = {
-      "naga-30.0.1" = "sha256-tofUpKNqVK0MH+gSPLFwQtZ6aWPjYmcJKLptPr7jIDY=";
-      "psychoscript-0.8.0" = "sha256-Q+hMdgZ77mO/0xut/t3k3DB2UGg6GwvSInlZ/NQwB0c=";
-    };
+    outputHashes = cargoOutputHashes;
   };
 
   cargoBuildFlags = [
@@ -212,6 +379,8 @@ rustPlatform.buildRustPackage (finalAttrs: {
   ]
   ++ lib.optionals stdenv.hostPlatform.isDarwin [
     darwin.autoSignDarwinBinariesHook
+    # zig's ghostty-vt step shells out to libtool.
+    cctools.libtool
   ];
 
   buildInputs = [ sqlite zstd ] ++ lib.optionals stdenv.hostPlatform.isLinux linuxRuntimeLibs;
@@ -229,10 +398,12 @@ rustPlatform.buildRustPackage (finalAttrs: {
   env = {
     OPENCODE_RUNE_VERSION = finalAttrs.version;
     OPENCODE_RUNE_BUILD_CHANNEL = "stable";
+    # Match the bundled CLI's prod channel without moving existing service config or TUI state.
+    OPENCODE_RUNE_SERVICE_FILE = "service-prod.json";
     # Use thin LTO + 16 CGUs so local Nix builds don't require fat-LTO's ~10+ GB single-rustc RAM.
     CARGO_PROFILE_RELEASE_LTO = "thin";
     CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16";
-    ZIG = "${zig017}/zig";
+    ZIG = "${zigToolchain}/zig";
   }
   // lib.optionalAttrs (rev != "dirty") {
     OPENCODE_RUNE_COMMIT = rev;
@@ -339,7 +510,10 @@ rustPlatform.buildRustPackage (finalAttrs: {
     patchelf --add-rpath "${lib.makeLibraryPath linuxRuntimeLibs}" "$out/bin/opencode-desktop"
   '';
 
-  passthru = lib.optionalAttrs stdenv.hostPlatform.isLinux {
+  passthru = {
+    inherit updaters;
+  }
+  // lib.optionalAttrs stdenv.hostPlatform.isLinux {
     # Libraries for NixOS `programs.nix-ld.libraries` to support the optional runtime-downloaded
     # browser (CEF) and Office preview sidecar engines.
     nixLdLibraries = linuxRuntimeLibs ++ linuxEngineLibs;

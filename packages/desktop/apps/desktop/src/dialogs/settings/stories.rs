@@ -2,11 +2,11 @@
 //! the button (it closes the page in the real app), R replays. And a scene per page
 //! (`--scene settings-<page>`), plus settings search and a shortcut being recorded.
 
-use rune::{El, col};
+use rune::{El, Tx, col};
 
 use super::pages::Page;
 use crate::App;
-use crate::layout_state::TabLayout;
+use crate::settings::new_navigation::{NavMode, SidebarSort};
 use crate::palette::Pal;
 use crate::stories::{Trigger, replay};
 
@@ -19,19 +19,28 @@ fn view(s: &App, p: &Pal) -> El {
     col().key("settings-story").w(1056.0).h(640.0).fill(p.bg_base).child(crate::settings::page(s, p, (1056.0, 640.0)))
 }
 
-/// Settings › Interface layout over the whole window, at rest in top tabs: S and T switch to
-/// side tabs and back, and each tab flies between the titlebar and the sidebar under the page.
+/// Settings › Layout over the whole window, at rest in top tabs: S, T and L switch to the Sidebar
+/// sorted by Manual (side tabs), top tabs and the Sidebar sorted by Recent, and each tab flies between the titlebar and the sidebar under the page.
 pub const LAYOUT_KEYS: &[Trigger] = &[
     replay(|s, _| {
         crate::open_scene(s);
         s.finish_stream();
-        s.settings.tab_layout = TabLayout::Horizontal;
-        *s.layout = crate::layout_state::Shell::at_rest(TabLayout::Horizontal);
+        s.settings.new_navigation.mode = NavMode::Tabs;
+        *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
         s.open_settings();
     }),
-    Trigger { key: 's', label: "Side tabs", run: |s, tx| s.set_tab_layout(TabLayout::Vertical, tx) },
-    Trigger { key: 't', label: "Top tabs", run: |s, tx| s.set_tab_layout(TabLayout::Horizontal, tx) },
+    Trigger { key: 's', label: "Side tabs", run: |s, tx| pick_layout(s, NavMode::Sessions, SidebarSort::Manual, tx) },
+    Trigger { key: 't', label: "Top tabs", run: |s, tx| pick_layout(s, NavMode::Tabs, SidebarSort::Recent, tx) },
+    Trigger { key: 'l', label: "Sidebar", run: |s, tx| pick_layout(s, NavMode::Sessions, SidebarSort::Recent, tx) },
 ];
+
+fn pick_layout(s: &mut App, mode: NavMode, sort: SidebarSort, tx: &mut Tx) {
+    s.change_settings(|x| {
+        x.new_navigation.mode = mode;
+        x.new_navigation.sidebar_sort = sort;
+    });
+    s.sync_tab_layout(tx);
+}
 
 rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
     crate::stories::Story { path: "Settings/Page", scene: |s| crate::stories::stage(s, view), knobs: &[], keys: KEYS, variants: &[] },
@@ -56,6 +65,31 @@ fn providers_with_accounts(s: &mut App) {
             provider("anthropic", "Anthropic", None),
         ],
     );
+}
+
+fn mcp_with_credential(s: &mut App) -> String {
+    use opencode_kit::integration::{Connection, Integration, McpServer, McpStatus, Method, MethodKind};
+    use opencode_kit::servers::ServerKey;
+    on(s, Page::Extensions);
+    let integration = Integration {
+        id: "mcp_test".into(),
+        name: "Test MCP".into(),
+        methods: vec![Method { kind: MethodKind::Oauth, id: Some("mcp_test".into()), label: Some("Test MCP".into()), form: vec![] }],
+        connections: vec![Connection { credential: true, id: "cred-mcp".into(), label: "Personal".into(), method: "oauth".into(), status: None, identity: None }],
+        source: Some("mcp".into()),
+        ..Default::default()
+    };
+    s.seed_catalogs(vec![integration], vec![]);
+    let dir = opencode_feature_settings::SettingsHost::active_session_directory(s).unwrap_or_default();
+    for key in [String::new(), dir.clone()] {
+        opencode_feature_mcp::McpHost::mcp_mut(s).insert_list(
+            &ServerKey::sidecar(),
+            key,
+            vec![McpServer { name: "test".into(), status: McpStatus::Connected, integration: Some("mcp_test".into()) }],
+            &mut rune::Tx::default(),
+        );
+    }
+    dir
 }
 
 /// The open session behind Settings, on `page`.
@@ -85,10 +119,6 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("settings-roles", |s| {
         s.settings.model_roles = Some(true);
         on(s, Page::Roles);
-    }),
-    ("settings-secrets", |s| {
-        crate::session::meta::flags::set_fixture(s, None, "env_secrets", true);
-        on(s, Page::Secrets);
     }),
     ("settings-extensions", |s| on(s, Page::Extensions)),
     // Extensions > Plugins matching official `app-dialog-settings--plugins` story (#64511).
@@ -121,7 +151,7 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("settings-new-session-directory", |s| {
         on(s, Page::General);
         s.settings.start_in = crate::settings::StartIn::Directory;
-        crate::start_location::answered(s, "/home/me".into());
+        crate::start_location::seed_for_story(s, "/home/me".into());
     }),
     ("settings-appearance", |s| on(s, Page::Appearance)),
     // Appearance with Renderer changed to CPU (shows the inline "Restart to apply" button).
@@ -160,6 +190,16 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("settings-shortcut-recording", |s| {
         on(s, Page::Shortcuts);
         s.kernel.slots.get_mut(&super::SETTINGS_PAGES).shortcuts.capture = crate::settings::pages::shortcuts::Capture::Recording { id: "permissions.autoaccept".into(), prefix: Vec::new() };
+    }),
+    // An OAuth MCP with a stored credential: the row's ⋯ menu offers Sign out.
+    ("mcp-auth", |s| { mcp_with_credential(s); }),
+    ("mcp-options", |s| {
+        let dir = mcp_with_credential(s);
+        opencode_feature_mcp::view::open_options(s, &opencode_kit::servers::ServerKey::sidecar(), &dir, "test", &mut rune::Tx::default());
+    }),
+    ("mcp-sign-out", |s| {
+        let dir = mcp_with_credential(s);
+        opencode_feature_mcp::prompt_sign_out(s, opencode_kit::servers::ServerKey::sidecar(), &dir, "test", &mut rune::Tx::default());
     }),
     // Providers disconnect confirmation dialog.
     ("provider-disconnect", |s| {

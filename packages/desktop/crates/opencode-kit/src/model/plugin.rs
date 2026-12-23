@@ -4,6 +4,8 @@
 //! Intentionally never reads the temporary `ready` field removed in `anomalyco/opencode#64524`
 //! / `#64527`, and tolerates legacy flat plugin objects from older servers without dropping rows.
 
+mod wire;
+
 use serde_json::Value;
 
 /// Where a server plugin comes from (`Plugin.Source`).
@@ -79,11 +81,35 @@ impl PluginInfo {
             _ => None,
         }
     }
+
+    /// Streams `GET /api/plugin` JSON bytes directly into `Vec<PluginInfo>` without building an
+    /// intermediate `serde_json::Value` DOM.
+    pub fn parse_plugins_bytes(bytes: &[u8]) -> Result<Vec<PluginInfo>, String> {
+        wire::parse_plugins_bytes(bytes)
+    }
 }
 
 /// Labels for non-builtin plugins (`packages/app/src/providers/catalog/plugin.ts` `pluginLabels`).
 pub fn plugin_labels(plugins: &[PluginInfo]) -> Vec<String> {
     plugins.iter().filter(|p| !p.is_builtin()).map(PluginInfo::label).collect()
+}
+
+/// A plugin's Psychoscript `./gui-experimental` manifest descriptor returned by
+/// `GET /api/plugin/gui` (`packages/schema/src/plugin.ts` `Plugin.GuiBundle`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginGuiDescriptor {
+    /// Absolute path to the Psychoscript plugin directory containing `plugin.toml`.
+    pub directory: String,
+    /// Absolute path to the Psychoscript `plugin.toml` manifest.
+    pub manifest: String,
+    /// Opaque revision value that changes whenever the plugin, its options, or its manifest change.
+    pub revision: String,
+    /// Plugin options from `opencode.json`, matching what its server entry receives.
+    pub options: Value,
+    /// Optional inline UTF-8 plugin folder files returned when requested with `include=files`.
+    pub files: Vec<(String, String)>,
+    /// Server-reported error when `include=files` exceeded folder file or byte caps.
+    pub files_error: Option<String>,
 }
 
 /// One skill returned by `GET /api/skill` (`packages/schema/src/skill.ts` `Skill.Info`).
@@ -92,6 +118,14 @@ pub struct SkillInfo {
     pub id: String,
     pub name: String,
     pub path: String,
+}
+
+impl SkillInfo {
+    /// Streams `GET /api/skill` JSON bytes directly into `Vec<SkillInfo>`, draining unread fields
+    /// (including multi-20 KiB `SKILL.md` `"content"`) without building a `serde_json::Value` DOM.
+    pub fn parse_skills_bytes(bytes: &[u8]) -> Result<Vec<SkillInfo>, String> {
+        wire::parse_skills_bytes(bytes)
+    }
 }
 
 fn str_field(v: &Value, key: &str) -> Option<String> {
@@ -154,6 +188,51 @@ pub fn parse_plugin(v: &Value) -> Option<PluginInfo> {
 /// Parses a `GET /api/plugin` or `POST /api/plugin/check` response (`{ data: [...] }` or `[...]`).
 pub fn parse_plugins(v: &Value) -> Vec<PluginInfo> {
     list(v).iter().filter_map(parse_plugin).collect()
+}
+
+/// Parses a `GET /api/plugin/gui` response (`{ location, data: { directory, manifest, revision, options } }`
+/// or flat `{ directory, manifest, revision, options }`).
+pub fn parse_plugin_gui(v: &Value) -> Option<PluginGuiDescriptor> {
+    let obj = v.get("data").filter(|d| d.is_object()).unwrap_or(v);
+    if !obj.is_object() {
+        return None;
+    }
+    let directory = str_field(obj, "directory").filter(|s| !s.is_empty())?;
+    let manifest = str_field(obj, "manifest").filter(|s| !s.is_empty())?;
+    let revision = str_field(obj, "revision").filter(|s| !s.is_empty())?;
+    let options = match obj.get("options") {
+        Some(Value::Object(map)) => Value::Object(map.clone()),
+        _ => Value::Object(Default::default()),
+    };
+    const MAX_FILES: usize = 512;
+    const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
+    const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+    let mut files = Vec::new();
+    let mut total_bytes = 0usize;
+    if let Some(arr) = obj.get("files").and_then(Value::as_array) {
+        if arr.len() > MAX_FILES {
+            return None;
+        }
+        for item in arr {
+            let path = item.get("path").and_then(Value::as_str)?;
+            let content = item.get("content").and_then(Value::as_str)?;
+            if path.is_empty()
+                || path.starts_with(['/', '\\'])
+                || path.contains(['\\', '\0'])
+                || path.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+                || content.len() > MAX_FILE_BYTES
+            {
+                return None;
+            }
+            total_bytes = total_bytes.checked_add(content.len())?;
+            if total_bytes > MAX_TOTAL_BYTES {
+                return None;
+            }
+            files.push((path.to_owned(), content.to_owned()));
+        }
+    }
+    let files_error = str_field(obj, "filesError").filter(|s| !s.is_empty());
+    Some(PluginGuiDescriptor { directory, manifest, revision, options, files, files_error })
 }
 
 /// Parses one `Skill.Info` entry (`id`, `name`, `path` or legacy `location`).

@@ -1,96 +1,92 @@
 //! Off-UI-thread preparation for [`CodeDocState::refresh`](crate::CodeDocState::refresh): splits
 //! lines, keeps unchanged prefix and suffix line identities across edits and insertions so
-//! untouched and shifted rows keep their memos, pre-interns `"cb0"..` band keys, and colours the
-//! visible chunks around the viewport when the edit touched them.
+//! untouched and shifted rows keep their memos, computes replaced band ranges for zero-alloc
+//! stack band keys, and colours the visible chunks around the viewport when the edit touched them.
 
-use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::diff::highlight::DiffSyntaxData;
 use crate::diff::state::{DiffDocState, ExpandMode, SharedFileDiffs};
-use crate::file::state::Slab;
+use crate::file::state::{FileMatch, Slab, collect_file_matches};
 use crate::highlight::{FilePrewarm, SessionLease, next_content_id, next_doc_id, prewarm_file_chunks};
 use crate::{CHUNK_LINES, HighlightChunk, SourceLines, lang_for_path};
 
 pub const BAND_LINES: u32 = 18;
-const MAX_INTERNED_BANDS: usize = 65_536;
-/// Baseline band-key table retained across window rest (4,608 lines, ~10 KiB).
-const REST_INTERNED_BANDS: usize = 256;
 
 static NEXT_LINE_ID: AtomicU32 = AtomicU32::new(1);
-static BAND_KEYS: OnceLock<RwLock<Arc<[Box<str>]>>> = OnceLock::new();
 
-fn key_store() -> &'static RwLock<Arc<[Box<str>]>> {
-    BAND_KEYS.get_or_init(|| RwLock::new(Arc::from([])))
+/// Compact monotonic line identities for a [`CodeDocState`](crate::CodeDocState).
+///
+/// Fresh opens, unchanged refreshes, whole-file rewrites, and pure tail appends/truncations stay
+/// inline (`0 B` heap); an `Arc<[u32]>` slab is allocated only on mid-file edit splices.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LineIds {
+    #[default]
+    Empty,
+    Contiguous {
+        base: u32,
+        len: u32,
+    },
+    Spliced(Arc<[u32]>),
 }
 
-/// Shrinks the shared `"cb0"..` band-key table back to [`REST_INTERNED_BANDS`] when a prior
-/// oversized document grew it; open large docs retain their own `Arc` snapshot until closed.
-pub fn rest_band_keys() {
-    let Some(store) = BAND_KEYS.get() else { return };
-    let Ok(mut guard) = store.try_write() else { return };
-    // Reset the global table regardless of existing clones: open large docs keep their own `Arc`
-    // snapshot until closed, while newly opened small files stop pinning the oversized table.
-    if guard.len() > REST_INTERNED_BANDS {
-        *guard = Arc::from(&guard[..REST_INTERNED_BANDS]);
+impl LineIds {
+    #[inline]
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::Contiguous { len, .. } => *len as usize,
+            Self::Spliced(ids) => ids.len(),
+        }
     }
-}
 
-/// Registers [`rest_band_keys`] on the calling (UI) thread when a document adopts an oversized
-/// band-key table (must not rely on `Prepared::new`, which runs on a background worker thread).
-pub(crate) fn register_band_keys_rest(len: usize) {
-    if len > REST_INTERNED_BANDS {
-        rune::register_thread_rest_hook(rest_band_keys);
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
-}
 
-/// Grows the shared `"cb0"..` band-key table up to `bands` (capped at [`MAX_INTERNED_BANDS`]), so
-/// `virtual_rows` borrows band keys without formatting on the UI thread.
-pub fn ensure_band_keys(bands: usize) {
-    let want = bands.min(MAX_INTERNED_BANDS);
-    if key_store().read().unwrap_or_else(|e| e.into_inner()).len() >= want {
-        return;
+    /// 0-based line identity lookup (`None` when out of range).
+    #[inline]
+    pub fn get(&self, idx: usize) -> Option<u32> {
+        match self {
+            Self::Empty => None,
+            Self::Contiguous { base, len } => {
+                let i = u32::try_from(idx).ok()?;
+                (i < *len).then(|| base.saturating_add(i))
+            }
+            Self::Spliced(ids) => ids.get(idx).copied(),
+        }
     }
-    let mut guard = key_store().write().unwrap_or_else(|e| e.into_inner());
-    if guard.len() >= want {
-        return;
-    }
-    let cap = if want <= REST_INTERNED_BANDS {
-        want.next_power_of_two()
-    } else {
-        want.next_multiple_of(REST_INTERNED_BANDS)
-    }
-    .min(MAX_INTERNED_BANDS);
-    let mut vec: Vec<Box<str>> = Vec::with_capacity(cap);
-    vec.extend_from_slice(&guard);
-    for b in guard.len()..cap {
-        vec.push(format!("cb{b}").into_boxed_str());
-    }
-    *guard = vec.into();
-}
 
-/// Approximate heap bytes retained by the global `"cb0"..` band-key table (`BAND_KEYS`).
-pub fn band_keys_bytes() -> usize {
-    let Some(store) = BAND_KEYS.get() else {
-        return 0;
-    };
-    let Ok(guard) = store.try_read() else {
-        return 0;
-    };
-    let slice_bytes = guard.len().saturating_mul(std::mem::size_of::<Box<str>>());
-    guard
-        .iter()
-        .fold(slice_bytes, |acc, k| acc.saturating_add(k.len()))
-}
+    /// Approximate heap bytes retained by this line-id storage (`0` when inline).
+    #[inline]
+    pub fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Empty | Self::Contiguous { .. } => 0,
+            Self::Spliced(ids) => ids.len().saturating_mul(std::mem::size_of::<u32>()),
+        }
+    }
 
-/// Snapshot of the interned `"cb0"..` band-key table for `lines` total lines.
-pub fn band_keys(lines: usize) -> Arc<[Box<str>]> {
-    let bands = lines.div_ceil(BAND_LINES as usize);
-    ensure_band_keys(bands);
-    key_store().read().unwrap_or_else(|e| e.into_inner()).clone()
+    fn push_range_to(&self, range: Range<usize>, out: &mut Vec<u32>) {
+        match self {
+            Self::Empty => {}
+            Self::Contiguous { base, len } => {
+                let end = range.end.min(*len as usize);
+                let start = range.start.min(end);
+                let b = base.saturating_add(start as u32);
+                let e = base.saturating_add(end as u32);
+                out.extend(b..e);
+            }
+            Self::Spliced(ids) => {
+                let end = range.end.min(ids.len());
+                let start = range.start.min(end);
+                out.extend_from_slice(&ids[start..end]);
+            }
+        }
+    }
 }
 
 fn next_line_id_base(count: u32) -> u32 {
@@ -111,17 +107,30 @@ fn next_line_id_base(count: u32) -> u32 {
     }
 }
 
-/// Fresh monotonic identities for `count` logical lines.
-pub fn fresh_line_ids(count: usize) -> Arc<[u32]> {
+/// Extends an existing contiguous line-id range in place when `NEXT_LINE_ID` still sits at
+/// `expected_end`, keeping pure tail appends inline without reusing any previously allocated id.
+fn try_extend_line_id_base(expected_end: u32, add: u32) -> bool {
+    if expected_end == 0 {
+        return false;
+    }
+    let Some(next) = expected_end.checked_add(add) else {
+        return false;
+    };
+    NEXT_LINE_ID
+        .compare_exchange(expected_end, next, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+}
+
+/// Fresh monotonic identities for `count` logical lines (`0 B` heap via [`LineIds::Contiguous`]).
+pub fn fresh_line_ids(count: usize) -> LineIds {
     // Reserve `0` as the missing-line sentinel, so a document holds at most `u32::MAX - 1` lines.
     debug_assert!(count < u32::MAX as usize, "line count exceeds u32 line-id space");
     let count = u32::try_from(count).unwrap_or(u32::MAX - 1).min(u32::MAX - 1);
     if count == 0 {
-        return Arc::from([]);
+        return LineIds::Empty;
     }
     let base = next_line_id_base(count);
-    // `Range<u32>` is `TrustedLen`, so `Arc<[u32]>` collects in one exact allocation.
-    (base..base.saturating_add(count)).collect()
+    LineIds::Contiguous { base, len: count }
 }
 
 /// Snapshot of a [`CodeDocState`](crate::CodeDocState) before a background read, so the worker
@@ -129,7 +138,7 @@ pub fn fresh_line_ids(count: usize) -> Arc<[u32]> {
 pub struct Prior {
     pub source: SourceLines,
     pub trailing: bool,
-    pub line_ids: Arc<[u32]>,
+    pub line_ids: LineIds,
     pub lang: Option<&'static str>,
     pub mounted: (u32, u32),
     pub(crate) doc_id: Option<u64>,
@@ -141,7 +150,7 @@ impl Prior {
         Self {
             source: SourceLines::default(),
             trailing: false,
-            line_ids: Arc::from([]),
+            line_ids: LineIds::Empty,
             lang: lang_for_path(path),
             mounted: (1, CHUNK_LINES * 2),
             doc_id: None,
@@ -153,17 +162,55 @@ impl Prior {
 pub(crate) struct PreparedFind {
     pub(crate) query: String,
     pub(crate) slab: opencode_search::SlabFind,
-    pub(crate) matches: Vec<(u32, Range<usize>)>,
-    /// The matches by line, the first one lit (`CodeDocState::by_line_matches`).
-    pub(crate) by_line: HashMap<u32, Vec<(Range<usize>, bool)>>,
+    pub(crate) matches: Vec<FileMatch>,
+}
+
+pub(crate) struct PreparedPrewarm<'a> {
+    pub(crate) doc_id: u64,
+    pub(crate) content_id: u64,
+    pub(crate) lang: &'static str,
+    pub(crate) prior: &'a Prior,
+    pub(crate) source: &'a SourceLines,
+    pub(crate) prefix_content: u32,
+    pub(crate) same_content_len: bool,
+}
+
+pub(crate) type PrewarmChunks = (Vec<(u32, Arc<HighlightChunk>)>, Option<SessionLease>);
+
+pub(crate) fn prewarm_prepared_impl(req: &PreparedPrewarm<'_>) -> PrewarmChunks {
+    let new_content = req.source.len();
+    let lo = req.prior.mounted.0.clamp(1, new_content);
+    let hi = req.prior.mounted.1.max(lo).clamp(1, new_content);
+    let c0 = (lo - 1) / CHUNK_LINES;
+    let c1 = ((hi - 1) / CHUNK_LINES).min(c0 + 5);
+    let need: Vec<u32> = (c0..=c1)
+        .filter(|&c| !chunk_kept(c, new_content, req.prefix_content, req.same_content_len))
+        .collect();
+    prewarm_file_chunks(FilePrewarm {
+        doc_id: req.doc_id,
+        prior_content_id: req.prior.doc_id.map(|_| req.prior.content_id),
+        new_content_id: req.content_id,
+        lang: req.lang,
+        old_src: req.prior.source.text(),
+        new_src: req.source.text(),
+        chunk_indices: &need,
+        total_lines: new_content,
+    })
+}
+
+pub(crate) fn prepare_find_impl(source: &SourceLines, query: String) -> PreparedFind {
+    let slab = Slab::build(source);
+    let mut matches = Vec::new();
+    collect_file_matches(&slab, &query, &mut matches);
+    PreparedFind { query, slab, matches }
 }
 
 /// A file's text made ready on the worker that read it.
 pub struct Prepared {
     pub(crate) source: SourceLines,
     pub(crate) trailing: bool,
-    pub(crate) line_ids: Arc<[u32]>,
-    pub(crate) row_keys: Arc<[Box<str>]>,
+    pub(crate) line_ids: LineIds,
+    pub(crate) replaced_bands: Range<u32>,
     pub(crate) prefix_content: u32,
     pub(crate) prefix_rows: u32,
     pub(crate) same_content_len: bool,
@@ -196,13 +243,8 @@ impl Prepared {
 
         let (line_ids, prefix_rows, suffix_rows) =
             reuse_line_ids(&prior, &source, trailing, old_rows, new_rows);
-        let row_keys = build_band_keys(
-            new_rows as usize,
-            old_rows as usize,
-            prefix_rows as usize,
-            suffix_rows as usize,
-            &line_ids,
-        );
+        let replaced_bands =
+            compute_replaced_bands(new_rows, old_rows, prefix_rows, suffix_rows);
 
         let doc_id = prior.doc_id.unwrap_or_else(next_doc_id);
         let unchanged = prior.doc_id.is_some() && prior.source.text() == source.text();
@@ -210,48 +252,38 @@ impl Prepared {
         let (mut chunks, session_guard) = if let Some(lang) = prior.lang
             && new_content > 0
         {
-            let lo = prior.mounted.0.clamp(1, new_content);
-            let hi = prior.mounted.1.max(lo).clamp(1, new_content);
-            let c0 = (lo - 1) / CHUNK_LINES;
-            let c1 = ((hi - 1) / CHUNK_LINES).min(c0 + 5);
-            let need: Vec<u32> = (c0..=c1)
-                .filter(|&c| !chunk_kept(c, new_content, prefix_content, same_content_len))
-                .collect();
-            prewarm_file_chunks(FilePrewarm {
+            let req = PreparedPrewarm {
                 doc_id,
-                prior_content_id: prior.doc_id.map(|_| prior.content_id),
-                new_content_id: content_id,
+                content_id,
                 lang,
-                old_src: prior.source.text(),
-                new_src: source.text(),
-                chunk_indices: &need,
-                total_lines: new_content,
-            })
+                prior: &prior,
+                source: &source,
+                prefix_content,
+                same_content_len,
+            };
+            #[cfg(target_arch = "wasm32")]
+            {
+                crate::file::split_bridge::prewarm_prepared(&req)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                prewarm_prepared_impl(&req)
+            }
         } else {
             (Vec::new(), None)
         };
 
-        let find = find.map(|query| {
-            let slab = Slab::build(&source);
-            let mut matches = Vec::new();
-            if !query.is_empty() {
-                slab.find(&query, |m| matches.push((m.row as u32 + 1, m.bytes)));
-            }
-            let mut by_line: HashMap<u32, Vec<(Range<usize>, bool)>> = HashMap::new();
-            for (i, (line, range)) in matches.iter().enumerate() {
-                by_line.entry(*line).or_default().push((range.clone(), i == 0));
-            }
-            crate::shrink_vec_slack(&mut matches, 32);
-            crate::shrink_map_slack(&mut by_line, 16);
-            PreparedFind { query, slab, matches, by_line }
-        });
+        #[cfg(target_arch = "wasm32")]
+        let find = find.and_then(|query| crate::file::split_bridge::prepare_find(&source, query));
+        #[cfg(not(target_arch = "wasm32"))]
+        let find = find.map(|query| prepare_find_impl(&source, query));
         crate::shrink_vec_slack(&mut chunks, 4);
 
         Self {
             source,
             trailing,
             line_ids,
-            row_keys,
+            replaced_bands,
             prefix_content,
             prefix_rows,
             same_content_len,
@@ -288,7 +320,7 @@ fn reuse_line_ids(
     trailing: bool,
     old_rows: u32,
     new_rows: u32,
-) -> (Arc<[u32]>, u32, u32) {
+) -> (LineIds, u32, u32) {
     if prior.line_ids.len() != old_rows as usize || old_rows == 0 || new_rows == 0 {
         return (fresh_line_ids(new_rows as usize), 0, 0);
     }
@@ -312,47 +344,62 @@ fn reuse_line_ids(
         suffix += 1;
     }
     let mid = new_rows - prefix - suffix;
+    if prefix == 0 && suffix == 0 {
+        return (fresh_line_ids(new_rows as usize), 0, 0);
+    }
+    if let LineIds::Contiguous { base, len } = prior.line_ids {
+        if suffix == 0 && mid == 0 {
+            return (LineIds::Contiguous { base, len: new_rows }, prefix, 0);
+        }
+        if prefix == 0 && mid == 0 {
+            return (
+                LineIds::Contiguous { base: base.saturating_add(old_rows - suffix), len: suffix },
+                0,
+                suffix,
+            );
+        }
+        if prefix == old_rows
+            && suffix == 0
+            && mid > 0
+            && base.checked_add(len).is_some_and(|end| try_extend_line_id_base(end, mid))
+        {
+            return (LineIds::Contiguous { base, len: new_rows }, prefix, 0);
+        }
+    }
     debug_assert!(mid < u32::MAX, "inserted line count exceeds u32 line-id space");
     let fresh_base = if mid > 0 { next_line_id_base(mid) } else { 0 };
     let mut out = Vec::with_capacity(new_rows as usize);
-    out.extend_from_slice(&prior.line_ids[..prefix as usize]);
+    prior.line_ids.push_range_to(0..prefix as usize, &mut out);
     out.extend(fresh_base..fresh_base.saturating_add(mid));
-    out.extend_from_slice(&prior.line_ids[(old_rows - suffix) as usize..]);
-    (out.into(), prefix, suffix)
+    prior.line_ids.push_range_to((old_rows - suffix) as usize..old_rows as usize, &mut out);
+    (LineIds::Spliced(out.into()), prefix, suffix)
 }
 
 pub use opencode_ui::drop_off_ui;
 
-/// Gives bands whose lines were 100% replaced or newly inserted a fresh `"cbn{lid}"` key so
-/// `VirtualList`'s overscan budget mounts only the visible screen plus half a viewport on the
-/// reload frame, even on a same-length whole-file rewrite.
-fn build_band_keys(
-    new_rows: usize,
-    old_rows: usize,
-    prefix: usize,
-    suffix: usize,
-    line_ids: &[u32],
-) -> Arc<[Box<str>]> {
-    let shared = band_keys(new_rows);
+/// Cutoff matching the prior `MAX_INTERNED_BANDS` cap: documents exceeding `65,536` bands keep
+/// uniform `"cb{b}"` band keys.
+const MAX_REPLACED_KEY_BANDS: u32 = 65_536;
+
+/// Returns the band index range whose lines were 100% replaced or newly inserted so those bands
+/// emit a fresh `"cbn{lid}"` key and `VirtualList`'s overscan budget mounts only the visible
+/// screen plus half a viewport on the reload frame, even on a same-length whole-file rewrite.
+fn compute_replaced_bands(new_rows: u32, old_rows: u32, prefix: u32, suffix: u32) -> Range<u32> {
     if old_rows == 0 {
-        return shared;
+        return 0..0;
     }
     let ins_end = new_rows.saturating_sub(suffix);
-    if ins_end.saturating_sub(prefix) < BAND_LINES as usize {
-        return shared;
+    if ins_end.saturating_sub(prefix) < BAND_LINES {
+        return 0..0;
     }
-    let bands = new_rows.div_ceil(BAND_LINES as usize);
-    let first_new = prefix.div_ceil(BAND_LINES as usize);
-    let end_new = ins_end / BAND_LINES as usize;
-    if first_new >= end_new || bands > shared.len() {
-        return shared;
+    let bands = new_rows.div_ceil(BAND_LINES);
+    let first_new = prefix.div_ceil(BAND_LINES);
+    let end_new = ins_end / BAND_LINES;
+    if first_new >= end_new || bands > MAX_REPLACED_KEY_BANDS {
+        0..0
+    } else {
+        first_new..end_new
     }
-    let mut vec: Vec<Box<str>> = shared[..bands].to_vec();
-    for (b, slot) in vec.iter_mut().enumerate().take(end_new).skip(first_new) {
-        let lid = line_ids.get(b * BAND_LINES as usize).copied().unwrap_or(0);
-        *slot = format!("cbn{lid}").into_boxed_str();
-    }
-    vec.into()
 }
 
 /// Unwraps `files` for off-UI disposal when this handle is the sole remaining owner; when another
@@ -372,6 +419,17 @@ pub struct PreparedDiffDoc {
 }
 
 impl PreparedDiffDoc {
+    /// Returns the prepared file diffs in order without cloning.
+    pub fn files(&self) -> &[rune_kit::diff::FileDiff] {
+        self.prepared.files()
+    }
+
+    /// Returns the retained `Side::New` full-file source text for `file` (attached or deferred)
+    /// without promoting or evicting any other cached entry.
+    pub fn source_text(&self, file: usize) -> Option<&Arc<str>> {
+        self.syntax.source_text(file)
+    }
+
     /// Whether `self` carries the same diff files, attached full texts, and view modes as
     /// `current`, so an unchanged live refresh can skip swapping state and bumping `stamp`.
     pub fn matches_state(

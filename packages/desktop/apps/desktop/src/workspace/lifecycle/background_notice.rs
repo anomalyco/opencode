@@ -3,26 +3,37 @@
 //! (packages/desktop/src/main/lifecycle/background-notice-machine.ts, background-notice.ts,
 //! packages/desktop/src/main/service/keep-running.ts, lifecycle/machine.ts:107, opencode#66499).
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
+#[cfg(not(target_arch = "wasm32"))]
 use opencode_i18n::t;
-use opencode_kernel::{Feature, KernelBuilder, OverlayRegistration, Slot};
+use opencode_kernel::{Feature, KernelBuilder};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_kernel::{OverlayRegistration, Slot};
+#[cfg(not(target_arch = "wasm32"))]
 use opencode_ui::palette::{Elevate as _, Pal, kit};
+#[cfg(not(target_arch = "wasm32"))]
 use opencode_ui::widgets::{self, DialogSize, Fit, dialog_window, sized};
+#[cfg(not(target_arch = "wasm32"))]
 use rune::{Cx, El, Key, KeyEvent, TextStyle, Tx, col, row, spacer, text};
+#[cfg(not(target_arch = "wasm32"))]
 use rune_kit::ButtonVariant;
 
 use crate::App;
 
 /// Overlay stack identifier for the first-quit background-service notice.
+#[cfg(not(target_arch = "wasm32"))]
 pub const OVERLAY_ID: &str = "dialog.background_notice";
 
 /// dialog-title: 15 on 20 at 530, -0.13 tracking.
+#[cfg(not(target_arch = "wasm32"))]
 const TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
 
 /// Explicit state machine matching packages/desktop/src/main/lifecycle/background-notice-machine.ts:
 /// Pending until shown, Showing while its dialog is open, Done once answered or skipped
 /// because the user already disabled keeping the service running.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum State {
     #[default]
@@ -31,12 +42,14 @@ pub enum State {
     Done,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
     Quit,
     Settings,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     /// A quit the user started; keep_running is the setting as it stands.
@@ -45,6 +58,7 @@ pub enum Event {
     DialogClosed { choice: Choice },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Show,
@@ -53,6 +67,7 @@ pub enum Command {
     OpenSettings,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transition {
     /// True when the quit that raised the event waits; the app quits again via Command::Quit.
@@ -61,6 +76,7 @@ pub struct Transition {
 }
 
 /// Pure transition function (background-notice-machine.ts:24-46).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn step(state: &mut State, event: Event) -> Transition {
     let (holds_quit, commands) = match (event, *state) {
         (Event::QuitRequested { .. }, State::Showing) => (true, Vec::new()),
@@ -90,7 +106,7 @@ pub fn step(state: &mut State, event: Event) -> Transition {
 
 /// Why the process is exiting (endsApp in packages/desktop/src/main/lifecycle/machine.ts:107):
 /// only a plain user quit may stop the background service, never a relaunch or an update handoff.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 enum ExitKind {
@@ -99,29 +115,54 @@ enum ExitKind {
     Relaunch = 1,
 }
 
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
 static EXIT_KIND: AtomicU8 = AtomicU8::new(ExitKind::Quit as u8);
+#[cfg(not(target_arch = "wasm32"))]
 static KEEP_SERVICE_RUNNING: AtomicBool = AtomicBool::new(true);
 
 /// Records that the upcoming exit is a relaunch (App/Restart, updater restart, trace relaunch).
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn mark_relaunch() {
     EXIT_KIND.store(ExitKind::Relaunch as u8, Ordering::Release);
 }
 
+/// Marks the upcoming exit as a relaunch and restarts the app.
+///
+/// When a verified update is staged to install passively on quit, quits cleanly so the updater
+/// installs and relaunches (or falls back to `rune::spawn_relaunch` in `finish_quit`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn relaunch(tx: &mut Tx) {
+    mark_relaunch();
+    if crate::updater::arm_relaunch_on_quit() {
+        #[cfg(target_os = "macos")]
+        rune::fast_exit_hide_after_last(true);
+        tx.quit();
+        return;
+    }
+    tx.relaunch();
+}
+
 /// Records the latest persisted value of "Keep running in the background" for quit_last.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn sync_keep_running(enabled: bool) {
     KEEP_SERVICE_RUNNING.store(enabled, Ordering::Release);
 }
 
+/// No-op on `wasm32`, where no local background service is managed on quit.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn sync_keep_running(_enabled: bool) {}
+
 /// True only for a user quit — not a relaunch or an update handoff (endsApp, machine.ts:107).
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn ends_app() -> bool {
     if EXIT_KIND.load(Ordering::Acquire) != ExitKind::Quit as u8 {
         return false;
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    if crate::updater::installs_on_quit() || crate::updater::handoff_quit() {
+    if matches!(rune::quit_reason(), Some(rune::QuitReason::Update | rune::QuitReason::SessionEnd))
+        || crate::updater::installs_on_quit()
+        || crate::updater::handoff_quit()
+    {
         return false;
     }
     true
@@ -133,13 +174,16 @@ pub fn should_stop_service_on_quit() -> bool {
     ends_app() && !KEEP_SERVICE_RUNNING.load(Ordering::Acquire)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct NoticeSlot {
     state: State,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 static NOTICE: Slot<NoticeSlot> = Slot::new();
 
+#[cfg(not(target_arch = "wasm32"))]
 fn sync_slot(s: &mut App) {
     let shown = s.settings.background_notice_shown;
     let slot = s.kernel.slots.get_mut(&NOTICE);
@@ -148,6 +192,7 @@ fn sync_slot(s: &mut App) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn dispatch(s: &mut App, event: Event, tx: &mut Tx) -> bool {
     sync_slot(s);
     let tr = step(&mut s.kernel.slots.get_mut(&NOTICE).state, event);
@@ -166,7 +211,7 @@ fn dispatch(s: &mut App, event: Event, tx: &mut Tx) -> bool {
             .into_iter()
             .find(|e| e.target.as_deref() == Some("settings-keep-service-running"));
         match entry {
-            Some(e) => crate::settings::search::reveal(s, &e, tx),
+            Some(e) => crate::settings::reveal_setting(s, e, tx),
             None => s.open_settings_page(crate::settings::pages::Page::General, tx),
         }
     } else if should_quit {
@@ -206,15 +251,25 @@ pub fn on_quit(s: &mut App) {
 }
 
 /// True while the first-quit notice overlay is visible in this window.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn is_open(s: &App) -> bool {
     s.kernel.slots.get(&NOTICE).state == State::Showing
 }
 
+/// Always `false` on `wasm32`, where the first-quit notice can never open.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn is_open(_s: &App) -> bool {
+    false
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn choose(s: &mut App, choice: Choice, tx: &mut Tx) {
     tx.instant();
     let _ = dispatch(s, Event::DialogClosed { choice }, tx);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !is_open(s) {
         return false;
@@ -227,6 +282,7 @@ fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     quits
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     if !is_open(s) {
         return Vec::new();
@@ -269,10 +325,12 @@ impl Feature<App> for BackgroundNoticeFeature {
         "feature.background_notice"
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&NOTICE);
         builder.register_overlay(
             OverlayRegistration::<App>::new(OVERLAY_ID)
+                .with_is_open(is_open)
                 .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     view(s, p, cx)
@@ -280,6 +338,20 @@ impl Feature<App> for BackgroundNoticeFeature {
                 .with_key(key)
                 .with_dismiss(|s, tx| choose(s, Choice::Quit, tx)),
         );
+    }
+
+    #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+    #[inline]
+    fn register(&self, _builder: &mut KernelBuilder<App>) {
+        crate::session::pages::cold_pack::install_eager();
+    }
+
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    #[inline]
+    fn register(&self, builder: &mut KernelBuilder<App>) {
+        // Hosted here because `BackgroundNoticeFeature` is registered unconditionally on `wasm32`
+        // in `kernel.rs` with no per-frame poll system or `on_close` hook.
+        crate::session::pages::cold_pack::split::register(builder);
     }
 }
 

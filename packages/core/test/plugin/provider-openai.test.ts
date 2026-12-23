@@ -1,9 +1,18 @@
 import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
+import { SessionEvent } from "@opencode/core/session/event"
+import { InstructionEntry } from "@opencode/core/session/instruction-entry"
+import { InstructionState } from "@opencode/core/session/instruction-state"
+import { SessionHistory } from "@opencode/core/session/history"
+import { Instructions } from "@opencode/core/instructions/index"
+import { Database } from "@opencode/core/database/database"
+import { SessionMessage } from "@opencode/core/session/message"
+import { Message } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers/openai"
 import { describe, expect } from "bun:test"
 import { Context, DateTime, Effect } from "effect"
+import { TestClock } from "effect/testing"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Location } from "@opencode/core/location"
@@ -14,6 +23,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { GithubCopilotPlugin } from "@opencode/core/plugin/provider/github-copilot"
+import { PersistentPlugin } from "@opencode/core/plugin/persistent"
 import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
@@ -32,10 +42,11 @@ const addPlugin = Effect.fn(function* () {
   const plugin = yield* Plugin.Service
   const host = yield* PluginHost.make(plugin, "test")
   yield* OpenAIPlugin.effect(host)
+  yield* PersistentPlugin.effect(host)
 })
 
 // A catalog whose OpenAI entry carries the given subscription model lists; `lists.current` can be swapped before a refresh.
-const subscriptionCatalog = (lists: { current: Record<string, readonly string[]> }) =>
+const subscriptionCatalog = (lists: { current: ModelsDev.Snapshot["subscriptions"] }) =>
   ModelsDev.Service.of({
     get: () =>
       Effect.sync(() => [
@@ -97,12 +108,12 @@ describe("OpenAIPlugin", () => {
         {
           id: Integration.MethodID.make("chatgpt-browser"),
           type: "oauth",
-          label: "Codex browser (legacy)",
+          label: "Codex browser",
         },
         {
           id: Integration.MethodID.make("chatgpt-headless"),
           type: "oauth",
-          label: "Codex device code (legacy)",
+          label: "Codex device code",
         },
       ])
     }),
@@ -261,7 +272,15 @@ describe("OpenAIPlugin", () => {
           metadata: { accountID: "acct_123" },
         }),
       })
-      const lists = { current: { "openai-codex": ["gpt-5.5", "gpt-6-sol", "gpt-6-sol-fast", "gpt-image-2"] } }
+      const list = (input: string[]) => ({
+        "openai-codex": [
+          { id: "gpt-5.5" },
+          { id: "gpt-6-sol", modalities: { input, output: ["text"] } },
+          { id: "gpt-6-sol-fast" },
+          { id: "gpt-image-2" },
+        ],
+      })
+      const lists = { current: list(["text", "audio"]) }
       const plugin = yield* Plugin.Service
       const host = yield* PluginHost.make(plugin, "test")
       yield* OpenAIPlugin.effect(host).pipe(Effect.provideService(ModelsDev.Service, subscriptionCatalog(lists)))
@@ -277,7 +296,14 @@ describe("OpenAIPlugin", () => {
       expect(images.map((model) => model.id)).toEqual([Model.ID.make("gpt-image-2")])
       expect(required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-6-sol"))).cost).toEqual([])
 
-      lists.current = { "openai-codex": ["gpt-7"] }
+      const sol = models.get(Provider.ID.openai, Model.ID.make("gpt-6-sol"))
+      expect((yield* sol)?.capabilities.input).toEqual(["text", "audio"])
+      lists.current = list(["text"])
+      yield* bus.publish(ModelsDev.Event.Refreshed, {})
+      yield* drain
+      expect((yield* sol)?.capabilities.input).toEqual(["text"])
+
+      lists.current = { "openai-codex": [{ id: "gpt-7" }] }
       yield* bus.publish(ModelsDev.Event.Refreshed, {})
       yield* drain
       expect(yield* enabled("gpt-7")).toBe(true)
@@ -455,6 +481,237 @@ describe("OpenAIPlugin", () => {
     }),
   )
 
+  it.effect("keeps Persistent instructions in session context while the Persistent variant is selected", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const hooks = yield* PluginHooks.Service
+      const bus = yield* Bus.Service
+      const sessions = yield* Session.Service
+      const location = yield* Location.Service
+      const entries = yield* InstructionEntry.Service
+      const astra = (variant: string) =>
+        Model.Ref.make({
+          providerID: Provider.ID.openai,
+          id: Model.ID.make("gpt-6.3-astra"),
+          variant: Model.VariantID.make(variant),
+        })
+      const session = yield* sessions.create({ location, model: astra("persistent") })
+      const keys = entries.list(session.id).pipe(Effect.map((items) => items.map((item) => item.key)))
+      const select = (model: Model.Ref) =>
+        bus.publish(SessionEvent.ModelSelected, { sessionID: session.id, model }).pipe(Effect.andThen(drain))
+
+      expect(yield* keys).toEqual([])
+      // A prompt syncs before its first step reads instructions.
+      yield* hooks.trigger("session", "prompt", {
+        sessionID: session.id,
+        messageID: SessionMessage.ID.create(),
+        prompt: { text: "start" },
+        delivery: "steer",
+      })
+      expect(yield* keys).toEqual(["openai.persistent-mode"])
+      const { db } = yield* Database.Service
+      const history = Effect.gen(function* () {
+        const instructions = yield* entries.load(session.id)
+        yield* InstructionState.prepare(db, bus, instructions, session.id)
+        return yield* SessionHistory.entriesForRunner(db, session.id, instructions, "local")
+      })
+      expect(Instructions.join((yield* history).initial)).toContain("<persistent_mode>")
+
+      yield* select(astra("high"))
+      expect(yield* keys).toEqual([])
+      expect((yield* history).entries.at(-1)?.message).toMatchObject({
+        type: "system",
+        text: 'The context under "openai.persistent-mode" no longer applies. Disregard it.',
+      })
+      const providers = yield* Provider.Service
+      const gateway = Model.Ref.make({ ...astra("persistent"), providerID: Provider.ID.opencode })
+      yield* providers.transform((editor) => {
+        editor.add({
+          info: Provider.Info.make({
+            id: gateway.providerID,
+            name: "OpenCode",
+            activation: "auto",
+            package: "@opencode/ai/providers/openai/responses",
+          }),
+          models: [
+            Model.Info.make({
+              ...Model.Info.default(gateway.providerID, gateway.id),
+              variants: [{ id: Model.VariantID.make("persistent"), settings: { reasoningEffort: "disabled" } }],
+            }),
+          ],
+        })
+      })
+      yield* select(gateway)
+      expect(yield* keys).toEqual(["openai.persistent-mode"])
+      yield* select(Model.Ref.make({ providerID: Provider.ID.make("anthropic"), id: Model.ID.make("claude") }))
+      expect(yield* keys).toEqual([])
+    }),
+  )
+
+  it.effect("follows the agent's model for Persistent mode when the session has none", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const plugin = yield* Plugin.Service
+      const host = yield* PluginHost.make(plugin, "test")
+      yield* host.agent.transform((editor) =>
+        editor.update("build", (agent) => {
+          agent.model = {
+            providerID: Provider.ID.openai,
+            id: Model.ID.make("gpt-6.3-astra"),
+            variant: Model.VariantID.make("persistent"),
+          }
+        }),
+      )
+      const hooks = yield* PluginHooks.Service
+      const bus = yield* Bus.Service
+      const sessions = yield* Session.Service
+      const location = yield* Location.Service
+      const entries = yield* InstructionEntry.Service
+      const session = yield* sessions.create({ location, agent: Agent.ID.make("build") })
+      const keys = entries.list(session.id).pipe(Effect.map((items) => items.map((item) => item.key)))
+
+      yield* hooks.trigger("session", "prompt", {
+        sessionID: session.id,
+        messageID: SessionMessage.ID.create(),
+        prompt: { text: "start" },
+        delivery: "steer",
+      })
+      expect(yield* keys).toEqual(["openai.persistent-mode"])
+      yield* host.agent.transform((editor) =>
+        editor.update("build", (agent) => {
+          agent.model = { providerID: Provider.ID.openai, id: Model.ID.make("gpt-6.3-astra") }
+        }),
+      )
+      yield* bus.publish(SessionEvent.AgentSelected, { sessionID: session.id, agent: Agent.ID.make("build") })
+      yield* drain
+      expect(yield* keys).toEqual([])
+    }),
+  )
+
+  it.effect("records Persistent deadline and clock reminders before steps, and sends them as developer messages", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const hooks = yield* PluginHooks.Service
+      const bus = yield* Bus.Service
+      const sessions = yield* Session.Service
+      const location = yield* Location.Service
+      const astra = (variant: string) =>
+        Model.Ref.make({
+          providerID: Provider.ID.openai,
+          id: Model.ID.make("gpt-6.3-astra"),
+          variant: Model.VariantID.make(variant),
+        })
+      const session = yield* sessions.create({ location, model: astra("persistent") })
+      yield* hooks.trigger("session", "prompt", {
+        sessionID: session.id,
+        messageID: SessionMessage.ID.create(),
+        prompt: { text: "start" },
+        delivery: "steer",
+      })
+      // Records each step's reminders as the runner does: the plugin reads its state back from them.
+      const step = (first: boolean) =>
+        Effect.gen(function* () {
+          const event = yield* hooks.trigger("session", "experimental.step", {
+            sessionID: session.id,
+            first,
+            messages: [],
+          })
+          yield* Effect.forEach(event.messages, (item) =>
+            bus.publish(SessionEvent.Synthetic, { sessionID: session.id, text: item.text, metadata: item.metadata }),
+          )
+          return event.messages
+        })
+      const texts = (first: boolean) => step(first).pipe(Effect.map((items) => items.map((item) => item.text)))
+      const budget = (deadline: string) =>
+        expect.stringMatching(
+          new RegExp(
+            `^<developer_instructions># Instructions\\n[^]*</developer_instructions>\\n\\nThe task deadline is ${deadline}\\.$`,
+          ),
+        )
+      const clock = (at: string) => `<current_time_reminder>It is ${at}.</current_time_reminder>`
+
+      const started = yield* step(true)
+      expect(started.map((item) => item.text)).toEqual([
+        budget("1970-01-02 00:00:00 UTC"),
+        clock("1970-01-01 00:00:00 UTC"),
+      ])
+      // Nothing happened since, as when a control or a move takes over the boundary: no new turn.
+      expect(yield* texts(true)).toEqual([])
+      // At most one clock reminder a second.
+      expect(yield* texts(false)).toEqual([])
+      yield* TestClock.adjust("1 second")
+      expect(yield* texts(false)).toEqual([clock("1970-01-01 00:00:01 UTC")])
+      yield* TestClock.adjust("12 hours")
+      expect(yield* texts(false)).toEqual([
+        "<developer_instructions>The task deadline is 1970-01-02 12:00:01 UTC. This replaces the previous task deadline.</developer_instructions>",
+        clock("1970-01-01 12:00:01 UTC"),
+      ])
+      // A compacted window gets the full budget and the time again, even within the second.
+      yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: session.id, reason: "manual" })
+      yield* bus.publish(SessionEvent.Compaction.Ended, { sessionID: session.id, reason: "manual", text: "summary" })
+      expect(yield* texts(false)).toEqual([budget("1970-01-02 12:00:01 UTC"), clock("1970-01-01 12:00:01 UTC")])
+
+      const context = yield* hooks.trigger("session", "context", {
+        sessionID: session.id,
+        agent: Agent.ID.make("build"),
+        model: astra("persistent"),
+        system: [],
+        tools: {},
+        options: {},
+        messages: [Message.user("hello"), { ...Message.user(started[1].text), metadata: started[1].metadata }],
+      })
+      expect(context.messages.map((message) => message.role)).toEqual(["user", "system"])
+      expect(Message.text(context.messages[1])).toBe(clock("1970-01-01 00:00:00 UTC"))
+
+      yield* bus.publish(SessionEvent.ModelSelected, { sessionID: session.id, model: astra("high") })
+      yield* drain
+      expect(yield* texts(false)).toEqual(["The previous reasoning budget and deadline no longer apply."])
+      expect(yield* texts(true)).toEqual([])
+    }),
+  )
+  it.effect("reads the Persistent deadline back from history, so it outlives the plugin's memory", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const hooks = yield* PluginHooks.Service
+      const bus = yield* Bus.Service
+      const sessions = yield* Session.Service
+      const location = yield* Location.Service
+      const session = yield* sessions.create({
+        location,
+        model: Model.Ref.make({
+          providerID: Provider.ID.openai,
+          id: Model.ID.make("gpt-6.3-astra"),
+          variant: Model.VariantID.make("persistent"),
+        }),
+      })
+      yield* hooks.trigger("session", "prompt", {
+        sessionID: session.id,
+        messageID: SessionMessage.ID.create(),
+        prompt: { text: "start" },
+        delivery: "steer",
+      })
+      // A reminder an earlier process wrote before a compaction, which another process finished.
+      yield* bus.publish(SessionEvent.Synthetic, {
+        sessionID: session.id,
+        text: "<current_time_reminder>It is 1970-01-01 00:00:00 UTC.</current_time_reminder>",
+        metadata: { "openai.persistent-reminder": { clock: 0, budget: { deadline: 3_600_000, renewed: 0 } } },
+      })
+      yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: session.id, reason: "manual" })
+      yield* bus.publish(SessionEvent.Compaction.Ended, { sessionID: session.id, reason: "manual", text: "summary" })
+      yield* TestClock.adjust("1 second")
+
+      // Recovery resumes mid-turn, and the compacted window no longer shows the budget.
+      const event = yield* hooks.trigger("session", "experimental.step", {
+        sessionID: session.id,
+        first: false,
+        messages: [],
+      })
+      expect(event.messages.map((item) => item.text)).toEqual([
+        expect.stringMatching(/The task deadline is 1970-01-01 01:00:00 UTC\.$/),
+        "<current_time_reminder>It is 1970-01-01 00:00:01 UTC.</current_time_reminder>",
+      ])
+    }),
+  )
   it.effect("exposes the persistent variant on OpenAI gpt-6.3-astra for both API key and OAuth", () =>
     Effect.gen(function* () {
       const providers = yield* Provider.Service
@@ -476,7 +733,16 @@ describe("OpenAIPlugin", () => {
             activation: "auto",
             package: "@opencode/ai/providers/openai",
           }),
-          models: [astra, astra62],
+          models: [
+            astra,
+            astra62,
+            Model.Info.make({
+              ...astra,
+              id: Model.ID.make("astra-chat"),
+              modelID: astra.id,
+              package: "@opencode/ai/providers/openai/chat",
+            }),
+          ],
         })
       })
       yield* credentials.create({
@@ -503,6 +769,10 @@ describe("OpenAIPlugin", () => {
       expect(
         required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-6.2-astra"))).variants.map((v) => v.id),
       ).toEqual([Model.VariantID.make("high")])
+
+      expect(required(yield* models.get(Provider.ID.openai, Model.ID.make("astra-chat"))).variants).toEqual(
+        astra.variants,
+      )
 
       // Switching to OAuth keeps the same persistent variant.
       yield* credentials.create({

@@ -42,7 +42,59 @@ pub enum ScriptFileFallback<'a> {
     Failed,
 }
 
+mod ops {
+    use std::rc::Rc;
+
+    use rune::El;
+    use rune_kit::diff::FileDiff;
+
+    use super::{load_button, open_button};
+    use crate::TimelineHost;
+    use crate::palette::Pal;
+
+    pub(super) trait FallbackOps: 'static {
+        fn diff_view(&self, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, scope: u64, bottom_r: f32) -> El;
+        fn open_btn(&self, p: &Pal, key: &'static str, label: &'static str, session: &str, path: &str) -> El;
+        fn load_btn(&self, p: &Pal, key: &'static str, label: &'static str, session: &str, path: &str) -> El;
+    }
+
+    const _: Option<&dyn FallbackOps> = None;
+
+    impl<S: TimelineHost> FallbackOps for S {
+        fn diff_view(&self, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, scope: u64, bottom_r: f32) -> El {
+            super::super::diff::view::<S>(self, p, fd, plain_add, gap_prefix, scope, bottom_r)
+        }
+
+        fn open_btn(&self, p: &Pal, key: &'static str, label: &'static str, session: &str, path: &str) -> El {
+            open_button::<S>(p, key, label, session, path)
+        }
+
+        fn load_btn(&self, p: &Pal, key: &'static str, label: &'static str, session: &str, path: &str) -> El {
+            load_button::<S>(p, key, label, session, path)
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) struct ViewArgs<'a> {
+    pub(super) session: &'a str,
+    pub(super) msg: &'a str,
+    pub(super) path: &'a str,
+    pub(super) kind: Kind,
+    pub(super) gap: (&'a str, u64),
+    pub(super) bottom_r: f32,
+    pub(super) request_load: bool,
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn view_impl<S: TimelineHost>(s: &S, p: &Pal, a: ViewArgs<'_>) -> El {
+    let can_open = s.can_open_script_file();
+    let fallback = s.script_file_fallback(a.session, a.msg, a.path, a.request_load);
+    view_inner(s, p, a.session, a.path, a.kind, a.gap, a.bottom_r, can_open, fallback)
+}
+
 /// Renders the expanded body for a patchless script file change.
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn view<S: TimelineHost>(
     s: &S,
@@ -51,12 +103,35 @@ pub(super) fn view<S: TimelineHost>(
     msg: &str,
     path: &str,
     kind: Kind,
-    (gap_prefix, scope): (&str, u64),
+    gap: (&str, u64),
     bottom_r: f32,
+    request_load: bool,
 ) -> El {
-    let round_bottom = |el: El| if bottom_r > 0.0 { el.corners([0.0, 0.0, bottom_r, bottom_r]) } else { el };
-    let can_open = s.can_open_script_file();
-    match s.script_file_fallback(session, msg, path, true) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        let can_open = s.can_open_script_file();
+        let fallback = s.script_file_fallback(session, msg, path, request_load);
+        view_inner(s, p, session, path, kind, gap, bottom_r, can_open, fallback)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        super::files::fallback_view(
+            s,
+            p,
+            ViewArgs { session, msg, path, kind, gap, bottom_r, request_load },
+        )
+    }
+}
+
+/// Capped inline line estimate for a loaded patchless fallback without pinning or queueing a read.
+/// `CAP` sits well above `FOLD_TRAVEL_CAP`'s 2,000 pt ceiling so large previews stay above the cap.
+pub(super) fn estimated_lines<S: TimelineHost>(s: &S, session: &str, msg: &str, path: &str, kind: Kind) -> usize {
+    const CAP: usize = 256;
+    match s.script_file_fallback(session, msg, path, false) {
+        ScriptFileFallback::Text(content) if !content.is_empty() => {
+            let (shown, _) = slice_inline_preview(content);
+            shown.lines().take(CAP).count().max(shown.len() / 64).min(CAP)
+        }
         ScriptFileFallback::Diff(tf) => {
             let patch = tf.patch().unwrap_or("");
             let mut h = FxHasher::default();
@@ -64,11 +139,39 @@ pub(super) fn view<S: TimelineHost>(
             let fd = cached_fallback_diff("fb-patch", h.finish(), path, || {
                 super::diff::parse_patch(path, kind == Kind::Add, kind == Kind::Delete, patch)
             });
-            super::diff::view::<S>(s, p, fd, kind == Kind::Add, gap_prefix, scope, bottom_r)
+            fd.hunks.iter().map(|h| h.lines.len() + 1).sum::<usize>().min(CAP)
+        }
+        _ => 1,
+    }
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn view_inner(
+    s: &dyn ops::FallbackOps,
+    p: &Pal,
+    session: &str,
+    path: &str,
+    kind: Kind,
+    (gap_prefix, scope): (&str, u64),
+    bottom_r: f32,
+    can_open: bool,
+    fallback: ScriptFileFallback<'_>,
+) -> El {
+    let round_bottom = |el: El| if bottom_r > 0.0 { el.corners([0.0, 0.0, bottom_r, bottom_r]) } else { el };
+    match fallback {
+        ScriptFileFallback::Diff(tf) => {
+            let patch = tf.patch().unwrap_or("");
+            let mut h = FxHasher::default();
+            (kind as u8, patch).hash(&mut h);
+            let fd = cached_fallback_diff("fb-patch", h.finish(), path, || {
+                super::diff::parse_patch(path, kind == Kind::Add, kind == Kind::Delete, patch)
+            });
+            s.diff_view(p, fd, kind == Kind::Add, gap_prefix, scope, bottom_r)
         }
         ScriptFileFallback::Text(content) => {
             if content.is_empty() {
-                let open = can_open.then(|| open_button::<S>(p, "open-file", "Open file", session, path));
+                let open = can_open.then(|| s.open_btn(p, "open-file", opencode_i18n::t!("rune.file.open"), session, path));
                 return round_bottom(status_strip(p, "fallback-empty", opencode_i18n::t!("rune.diff.empty"), open));
             }
             let (shown, truncated) = slice_inline_preview(content);
@@ -77,30 +180,30 @@ pub(super) fn view<S: TimelineHost>(
             let fd = cached_fallback_diff("fb-text", h.finish(), path, || {
                 FileDiff::from_texts_with_context(path, "", shown, TEXT_CONTEXT)
             });
-            let diff_el = super::diff::view::<S>(s, p, fd, true, gap_prefix, scope, if truncated { 0.0 } else { bottom_r });
+            let diff_el = s.diff_view(p, fd, true, gap_prefix, scope, if truncated { 0.0 } else { bottom_r });
             if kind != Kind::Update && !truncated {
                 return diff_el;
             }
             let mut out = col().key("fallback-text").w_full();
             if kind == Kind::Update {
                 let open = (!truncated && can_open)
-                    .then(|| open_button::<S>(p, "open-file", "Open file", session, path));
+                    .then(|| s.open_btn(p, "open-file", opencode_i18n::t!("rune.file.open"), session, path));
                 out = out.child(bar_strip(
                     p,
                     "fallback-note",
                     [0.0, 0.0, 1.0, 0.0],
-                    "Patch omitted — showing current file",
+                    opencode_i18n::t!("rune.file.patchOmitted"),
                     open,
                 ));
             }
             out = out.child(diff_el);
             if truncated {
                 let open = can_open
-                    .then(|| open_button::<S>(p, "open-full", "Open full file", session, path));
-                let note = format!(
-                    "Showing first {} of {}",
-                    format_bytes(shown.len()),
-                    format_bytes(content.len()),
+                    .then(|| s.open_btn(p, "open-full", opencode_i18n::t!("rune.file.openFull"), session, path));
+                let note = opencode_i18n::t!(
+                    "rune.file.truncated",
+                    shown = format_bytes(shown.len()),
+                    total = format_bytes(content.len()),
                 );
                 out = out.child(round_bottom(bar_strip(p, "fallback-truncated", [1.0, 0.0, 0.0, 0.0], note, open)));
             }
@@ -110,11 +213,11 @@ pub(super) fn view<S: TimelineHost>(
             round_bottom(status_strip(p, "fallback-loading", opencode_i18n::t!("rune.file.loading"), None))
         }
         ScriptFileFallback::Unloaded => {
-            let load = load_button::<S>(p, "load-file", "Load file", session, path);
-            round_bottom(status_strip(p, "fallback-unloaded", "File not loaded", Some(load)))
+            let load = s.load_btn(p, "load-file", opencode_i18n::t!("rune.file.load"), session, path);
+            round_bottom(status_strip(p, "fallback-unloaded", opencode_i18n::t!("rune.file.notLoaded"), Some(load)))
         }
         ScriptFileFallback::Binary(size) => {
-            let open = can_open.then(|| open_button::<S>(p, "open-file", "Open file", session, path));
+            let open = can_open.then(|| s.open_btn(p, "open-file", opencode_i18n::t!("rune.file.open"), session, path));
             round_bottom(status_strip(
                 p,
                 "fallback-binary",
@@ -123,15 +226,15 @@ pub(super) fn view<S: TimelineHost>(
             ))
         }
         ScriptFileFallback::Image => {
-            let open = can_open.then(|| open_button::<S>(p, "open-file", "Open file", session, path));
-            round_bottom(status_strip(p, "fallback-image", "Image file", open))
+            let open = can_open.then(|| s.open_btn(p, "open-file", opencode_i18n::t!("rune.file.open"), session, path));
+            round_bottom(status_strip(p, "fallback-image", opencode_i18n::t!("rune.file.image"), open))
         }
         ScriptFileFallback::Pdf => {
-            let open = can_open.then(|| open_button::<S>(p, "open-file", "Open file", session, path));
-            round_bottom(status_strip(p, "fallback-pdf", "PDF document", open))
+            let open = can_open.then(|| s.open_btn(p, "open-file", opencode_i18n::t!("rune.file.open"), session, path));
+            round_bottom(status_strip(p, "fallback-pdf", opencode_i18n::t!("rune.file.pdf"), open))
         }
         ScriptFileFallback::Missing => {
-            let retry = load_button::<S>(p, "retry-file", opencode_i18n::t!("rune.send.retry"), session, path);
+            let retry = s.load_btn(p, "retry-file", opencode_i18n::t!("rune.send.retry"), session, path);
             round_bottom(status_strip(
                 p,
                 "fallback-missing",
@@ -140,7 +243,7 @@ pub(super) fn view<S: TimelineHost>(
             ))
         }
         ScriptFileFallback::Failed => {
-            let retry = load_button::<S>(p, "retry-file", opencode_i18n::t!("rune.send.retry"), session, path);
+            let retry = s.load_btn(p, "retry-file", opencode_i18n::t!("rune.send.retry"), session, path);
             round_bottom(status_strip(
                 p,
                 "fallback-failed",
@@ -181,7 +284,13 @@ fn format_bytes(bytes: usize) -> String {
     }
 }
 
+#[inline]
 fn status_strip(p: &Pal, key: &'static str, msg: impl Into<String>, action: Option<El>) -> El {
+    status_strip_inner(p, key, msg.into(), action)
+}
+
+#[inline(never)]
+fn status_strip_inner(p: &Pal, key: &'static str, msg: String, action: Option<El>) -> El {
     let mut r = row()
         .key(key)
         .w_full()
@@ -191,18 +300,30 @@ fn status_strip(p: &Pal, key: &'static str, msg: impl Into<String>, action: Opti
         .gap(12.0)
         .center_y()
         .fill(p.code_bg)
-        .child(text(msg.into()).key("msg").font(UI.lh(19.5)).color(p.muted).shrink().min_w(0.0));
+        .child(text(msg).key("msg").font(UI.lh(19.5)).color(p.muted).shrink().min_w(0.0));
     if let Some(act) = action {
         r = r.child(rune::spacer()).child(act);
     }
     r
 }
 
+#[inline]
 fn bar_strip(
     p: &Pal,
     key: &'static str,
     sides: [f32; 4],
     msg: impl Into<String>,
+    action: Option<El>,
+) -> El {
+    bar_strip_inner(p, key, sides, msg.into(), action)
+}
+
+#[inline(never)]
+fn bar_strip_inner(
+    p: &Pal,
+    key: &'static str,
+    sides: [f32; 4],
+    msg: String,
     action: Option<El>,
 ) -> El {
     let mut r = row()
@@ -215,20 +336,25 @@ fn bar_strip(
         .center_y()
         .fill(p.layer1)
         .border_sides(sides, p.border)
-        .child(text(msg.into()).key("msg").font(UI.lh(19.5)).color(p.muted).shrink().min_w(0.0));
+        .child(text(msg).key("msg").font(UI.lh(19.5)).color(p.muted).shrink().min_w(0.0));
     if let Some(act) = action {
         r = r.child(rune::spacer()).child(act);
     }
     r
 }
 
+#[inline]
 fn action_button<S: TimelineHost>(
     p: &Pal,
     key: &'static str,
     label: impl Into<String>,
     on_press: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
-    let label = label.into();
+    action_button_inner(p, key, label.into()).on_press(on_press)
+}
+
+#[inline(never)]
+fn action_button_inner(p: &Pal, key: &'static str, label: String) -> El {
     text(label.clone())
         .key(key)
         .role("button")
@@ -237,7 +363,6 @@ fn action_button<S: TimelineHost>(
         .color(p.accent)
         .radius(4.0)
         .focus_default(p)
-        .on_press(on_press)
 }
 
 fn open_button<S: TimelineHost>(

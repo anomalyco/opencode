@@ -12,7 +12,7 @@ export const DynamicProviderPlugin = define({
       Effect.fn(function* (evt) {
         if (evt.sdk) return
 
-        evt.sdk = ((yield* loadSDKFactory(npm, evt.package)) as (options: any) => any)(evt.options)
+        evt.sdk = (yield* loadSDKFactory(npm, evt.package))(evt.options)
       }),
     )
   }),

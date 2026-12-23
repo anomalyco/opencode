@@ -72,18 +72,7 @@ impl TabCdpObserver {
             self.passkeys.observe_event(&method, &params, session_id.as_deref(), &self.snap, &self.out_tx);
         obs.send.extend(pk_send);
         let mg = self.media_gate.observe_event(&method, &params, session_id.as_deref());
-        if let Some(audible) = mg.snap_audible_changed {
-            let mut s = self.snap.lock().unwrap();
-            if s.audible != audible {
-                s.audible = audible;
-                let _ = self.out_tx.send(EngineMsg::TabUpdate { tab: s.clone() });
-            }
-        }
-        if let Some(audible) = mg.playback_audible_changed {
-            let _ = self.events.send(crate::Event::TabMeta {
-                tab_id: self.tab_id, url: None, title: None, loading: None, audible: Some(audible),
-            });
-        }
+        mg.publish(self.tab_id, &self.snap, &self.out_tx, &self.events);
         if let Some(ask) = mg.ask
             && let Some(deny) = self.hold_media_ask(browser, ask)
         {
@@ -93,7 +82,7 @@ impl TabCdpObserver {
             self.clipboard_gate.observe_event(&method, &params, session_id.as_deref());
         obs.send.extend(cb_sync);
         if let Some(ask) = cb_ask {
-            obs.send.push(self.answer_clipboard_ask(browser, ask));
+            obs.send.extend(self.answer_clipboard_ask(browser, ask));
         }
         self.send_all(browser, obs.send);
         if pk_consumed || mg.consumed || cb_consumed || !app_attached {
@@ -188,7 +177,7 @@ impl TabCdpObserver {
     /// Authoritative browser-process verdict for `navigator.clipboard.write{Text}` matching
     /// official `site-permissions.ts:152-157`, `page-prompts.ts:453,468`, and
     /// `policy.ts:95,111,132-135` (READER-7 N5).
-    fn answer_clipboard_ask(&self, browser: Option<&Browser>, ask: crate::clipboard_gate::ClipboardAsk) -> String {
+    fn answer_clipboard_ask(&self, browser: Option<&Browser>, ask: crate::clipboard_gate::ClipboardAsk) -> Vec<String> {
         // Gate on `agent_driven` itself (NOT `agent_owns_dialogs()`): official keeps clipboard
         // writes refused even after human takeover (`control === "reclaimed"`, `policy.ts:132-135`).
         if self.is_preview
@@ -196,7 +185,7 @@ impl TabCdpObserver {
             || !self.context_ready.load(Ordering::Acquire)
             || (ask.text.is_some() && !self.clipboard_gate.is_focused())
         {
-            return ask.deny_msg;
+            return vec![ask.deny_msg];
         }
         let top_raw = self.live_top_url(browser);
         let req_raw = ask.origin.as_deref().unwrap_or("");
@@ -217,15 +206,20 @@ impl TabCdpObserver {
                 && origin == top
                 && origin.as_deref().is_some_and(crate::prompts::is_secure_origin)
         };
-        if allowed {
-            if let Some(text) = ask.text
-                && !text.is_empty()
-            {
-                let _ = self.out_tx.send(EngineMsg::CopiedText { tab_id: self.tab_id, text });
-            }
-            ask.allow_msg
-        } else {
-            ask.deny_msg
+        if !allowed {
+            return vec![ask.deny_msg];
         }
+        if let Some(text) = ask.text {
+            return crate::host_clipboard::queue_cdp_write(
+                self.tab_id,
+                browser,
+                &self.host_clipboard_writes,
+                &self.out_tx,
+                text,
+                ask.allow_msg,
+                ask.deny_msg,
+            );
+        }
+        vec![ask.allow_msg]
     }
 }

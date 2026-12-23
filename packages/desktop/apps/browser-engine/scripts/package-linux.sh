@@ -2,6 +2,7 @@
 # Build the Linux sidecar (x64 or arm64) and an index the pane can install from file: or HTTP.
 #
 #   package-linux.sh [--arch x64|arm64] [--component combined|cef|wrapper] [<out-dir>]
+#   package-linux.sh [--arch x64|arm64] --combine <cef.tar.zst> <wrapper.tar.zst> [<out-dir>]
 #
 # Components:
 #   combined (default): OpenCode-Browser-Engine-<cef>.<rev>-linux-<arch>.tar.zst (target linux-<arch>)
@@ -18,9 +19,18 @@ set -euo pipefail
 engine=$(cd "$(dirname "$0")/.." && pwd)
 arch=""
 component="combined"
+combine_cef=""
+combine_wrapper=""
 out=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    --combine)
+      [ $# -ge 3 ] || { echo "--combine requires <cef.tar.zst> <wrapper.tar.zst>" >&2; exit 1; }
+      combine_cef="$2"
+      combine_wrapper="$3"
+      component="combined"
+      shift 3
+      ;;
     --arch)
       [ $# -ge 2 ] || { echo "--arch requires a value (x64 or arm64)" >&2; exit 1; }
       arch="$2"
@@ -67,6 +77,8 @@ esac
 out=${out:-"$engine/dist"}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
+[ -z "$combine_cef" ] || [[ "$combine_cef" = /* ]] || combine_cef="$PWD/$combine_cef"
+[ -z "$combine_wrapper" ] || [[ "$combine_wrapper" = /* ]] || combine_wrapper="$PWD/$combine_wrapper"
 cd "$engine"
 
 [[ $(uname -s) == 'Linux' ]] || { echo "package-linux.sh must run on Linux (got $(uname -s))" >&2; exit 1; }
@@ -113,6 +125,69 @@ cef_build=$(grep -A1 '^name = "cef-dll-sys"$' "$engine/Cargo.lock" | sed -n 's/^
 if [ "$cef_build" != "${cef_full_version%%+*}" ]; then
   echo "Cargo.lock's cef-dll-sys is CEF $cef_build, not ${cef_full_version%%+*}: update cef_full_version and the pinned SHA-256s in package-linux.sh." >&2
   exit 1
+fi
+
+check_elf_glibc() {
+  local elf=$1
+  local max_glibc=$2
+  local forbid_libstdcxx=${3:-1}
+  command -v readelf >/dev/null 2>&1 || {
+    echo "package-linux: readelf not found (install binutils) while OPENCODE_RUNE_MAX_GLIBC=$max_glibc is set" >&2
+    return 1
+  }
+  local elf_info
+  elf_info=$(readelf -dV "$elf")
+  if [ "$forbid_libstdcxx" = "1" ] && grep -E '\(NEEDED\).*\[libstdc\+\+\.so\.6\]' <<< "$elf_info" >/dev/null; then
+    echo "package-linux: $elf dynamically links libstdc++.so.6 (DT_NEEDED):" >&2
+    grep -E '\(NEEDED\)' <<< "$elf_info" >&2 || true
+    return 1
+  fi
+  local versions ver highest max_found=""
+  local -a bad=()
+  versions=$(grep -Eo 'GLIBC_[0-9]+(\.[0-9]+)+' <<< "$elf_info" | sed 's/^GLIBC_//' | sort -uV || true)
+  while IFS= read -r ver; do
+    [ -n "$ver" ] || continue
+    max_found="$ver"
+    highest=$(printf '%s\n%s\n' "$max_glibc" "$ver" | sort -V | tail -n1)
+    if [ "$highest" != "$max_glibc" ]; then
+      bad+=("GLIBC_$ver")
+    fi
+  done <<< "$versions"
+  if [ "${#bad[@]}" -gt 0 ]; then
+    echo "package-linux: $elf requires glibc above $max_glibc: ${bad[*]}" >&2
+    grep -E 'Name: GLIBC_|File: libc\.so' <<< "$elf_info" >&2 || true
+    return 1
+  fi
+  if [ "$forbid_libstdcxx" = "1" ]; then
+    echo "package-linux: $elf glibc ok (max GLIBC_${max_found:-none} <= GLIBC_$max_glibc, no libstdc++.so.6)" >&2
+  else
+    echo "package-linux: $elf glibc ok (max GLIBC_${max_found:-none} <= GLIBC_$max_glibc)" >&2
+  fi
+}
+
+if [ -n "$combine_cef" ]; then
+  revision=$(sed -n 's/^pub const ENGINE_REVISION: u32 = \([0-9]*\);/\1/p' ../../crates/browser-pane/src/installer.rs)
+  [[ $cef_build =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $revision =~ ^[0-9]+$ ]]
+  work=$(mktemp -d "$out/.linux.XXXXXXXX")
+  trap 'rm -rf "$work"' EXIT
+  bundle='OpenCode Browser Engine'
+  app="$work/$bundle"
+  tar --zstd -xf "$combine_cef" -C "$work"
+  tar --zstd -xf "$combine_wrapper" -C "$work"
+  [ -f "$app/libcef.so" ] && [ -x "$app/opencode-browser-engine" ] && [ -x "$app/opencode-browser-engine-helper" ] || {
+    echo "package-linux: combined archive missing required binaries under $app" >&2
+    exit 1
+  }
+  if [ -n "${OPENCODE_RUNE_MAX_GLIBC:-}" ]; then
+    check_elf_glibc "$app/libcef.so" "$OPENCODE_RUNE_MAX_GLIBC" 0
+    check_elf_glibc "$app/opencode-browser-engine" "$OPENCODE_RUNE_MAX_GLIBC"
+    check_elf_glibc "$app/opencode-browser-engine-helper" "$OPENCODE_RUNE_MAX_GLIBC"
+  fi
+  name="OpenCode-Browser-Engine-$cef_build.$revision-$target_key.tar.zst"
+  tar --format=ustar --sort=name --mtime=@0 --owner=0 --group=0 -C "$work" -cf - "$bundle" | zstd -T2 -10 -o "$work/$name"
+  mv "$work/$name" "$out/"
+  printf '%s (%s bytes)\nsha256 %s\n' "$out/$name" "$(stat -c %s "$out/$name")" "$(sha256sum "$out/$name" | cut -d' ' -f1)"
+  exit 0
 fi
 
 export CEF_PATH="${CEF_PATH:-$HOME/.local/share/cef}"
@@ -186,44 +261,6 @@ trap 'rm -rf "$work"' EXIT
 bundle='OpenCode Browser Engine'
 app="$work/$bundle"
 mkdir -p "$app"
-
-check_elf_glibc() {
-  local elf=$1
-  local max_glibc=$2
-  local forbid_libstdcxx=${3:-1}
-  command -v readelf >/dev/null 2>&1 || {
-    echo "package-linux: readelf not found (install binutils) while OPENCODE_RUNE_MAX_GLIBC=$max_glibc is set" >&2
-    return 1
-  }
-  local elf_info
-  elf_info=$(readelf -dV "$elf")
-  if [ "$forbid_libstdcxx" = "1" ] && grep -E '\(NEEDED\).*\[libstdc\+\+\.so\.6\]' <<< "$elf_info" >/dev/null; then
-    echo "package-linux: $elf dynamically links libstdc++.so.6 (DT_NEEDED):" >&2
-    grep -E '\(NEEDED\)' <<< "$elf_info" >&2 || true
-    return 1
-  fi
-  local versions ver highest max_found=""
-  local -a bad=()
-  versions=$(grep -Eo 'GLIBC_[0-9]+(\.[0-9]+)+' <<< "$elf_info" | sed 's/^GLIBC_//' | sort -uV || true)
-  while IFS= read -r ver; do
-    [ -n "$ver" ] || continue
-    max_found="$ver"
-    highest=$(printf '%s\n%s\n' "$max_glibc" "$ver" | sort -V | tail -n1)
-    if [ "$highest" != "$max_glibc" ]; then
-      bad+=("GLIBC_$ver")
-    fi
-  done <<< "$versions"
-  if [ "${#bad[@]}" -gt 0 ]; then
-    echo "package-linux: $elf requires glibc above $max_glibc: ${bad[*]}" >&2
-    grep -E 'Name: GLIBC_|File: libc\.so' <<< "$elf_info" >&2 || true
-    return 1
-  fi
-  if [ "$forbid_libstdcxx" = "1" ]; then
-    echo "package-linux: $elf glibc ok (max GLIBC_${max_found:-none} <= GLIBC_$max_glibc, no libstdc++.so.6)" >&2
-  else
-    echo "package-linux: $elf glibc ok (max GLIBC_${max_found:-none} <= GLIBC_$max_glibc)" >&2
-  fi
-}
 
 if [ "$component" != "cef" ]; then
   install -m755 "$bin/opencode-browser-engine" "$bin/opencode-browser-engine-helper" "$app/"

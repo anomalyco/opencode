@@ -329,7 +329,7 @@ sign_cef_and_notarize() {
   local zip_name="OpenCode-Browser-CEF-$CEF_BUILD-macos-$ARCH.zip"
   local zip_path="$out_dir/$zip_name"
   rm -f "$zip_path" "$out_dir/SHA256SUMS"
-  /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$fw" "$zip_path"
+  /usr/bin/ditto -c -k --norsrc --keepParent "$fw" "$zip_path"
 
   if [ -n "$NOTARY_KEY_ID" ] && [ -n "$NOTARY_ISSUER" ] && [ -f "$NOTARY_KEY" ]; then
     echo "Submitting CEF framework to Apple Notary Service..."
@@ -397,7 +397,7 @@ sign_and_notarize() {
 
   if [ -n "$NOTARY_KEY_ID" ] && [ -n "$NOTARY_ISSUER" ] && [ -f "$NOTARY_KEY" ]; then
     echo "Submitting to Apple Notary Service..."
-    /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$work/notarize.zip"
+    /usr/bin/ditto -c -k --norsrc --keepParent "$app" "$work/notarize.zip"
     local notary_json="$work/notary-app.json"
     xcrun notarytool submit "$work/notarize.zip" \
       --key "$NOTARY_KEY" \
@@ -431,7 +431,7 @@ sign_and_notarize() {
   fi
   local zip_path="$out_dir/$zip_name"
   rm -f "$zip_path" "$out_dir/SHA256SUMS"
-  /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$zip_path"
+  /usr/bin/ditto -c -k --norsrc --keepParent "$app" "$zip_path"
   (cd "$out_dir" && shasum -a 256 "$zip_name" > SHA256SUMS)
   cat "$out_dir/SHA256SUMS"
   stat -f '%z %N' "$zip_path"
@@ -449,11 +449,11 @@ if [ "$MODE" = "assemble-only" ]; then
   if [ "$COMPONENT" = "cef" ]; then
     FW="$WORK/Chromium Embedded Framework.framework"
     assemble_cef "$FW"
-    /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$FW" "$UNSIGNED_ZIP"
+    /usr/bin/ditto -c -k --norsrc --keepParent "$FW" "$UNSIGNED_ZIP"
   else
     APP="$WORK/OpenCode Browser Engine.app"
     assemble_app "$APP" "$([ "$COMPONENT" = "combined" ] && echo true || echo false)"
-    /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$APP" "$UNSIGNED_ZIP"
+    /usr/bin/ditto -c -k --norsrc --keepParent "$APP" "$UNSIGNED_ZIP"
   fi
   ls -lh "$UNSIGNED_ZIP"
   exit 0

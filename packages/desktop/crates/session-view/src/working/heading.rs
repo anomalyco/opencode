@@ -27,7 +27,20 @@ pub fn heading_row_with<S: TimelineHost>(s: &S, p: &Pal, key: &str, heading: &st
 
 /// Like [`heading_row_with`], with an explicit trailing fade-ramp width (`edge_x`) so an
 /// adjacent disclosure chevron (`ml(6.0)`) stays outside the ramp throughout open/close glides.
+#[inline]
 pub fn heading_row_edge<S: TimelineHost>(s: &S, p: &Pal, key: &str, heading: &str, lead: f32, delay: f32, edge_x: f32) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { heading_row_edge_impl(s, p, key, heading, lead, delay, edge_x) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        super::split_bridge::heading_row_edge(
+            s, p, super::split_bridge::HeadingArgs { key, heading, lead, delay, edge_x },
+        )
+    }
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+pub(super) fn heading_row_edge_impl<S: TimelineHost>(s: &S, p: &Pal, key: &str, heading: &str, lead: f32, delay: f32, edge_x: f32) -> El {
     Drum::new(format!("heading/{key}"), heading, UI, p.muted)
         .lead(lead)
         .edge_x(edge_x)
@@ -50,18 +63,29 @@ pub struct LiveThoughts<'a> {
     pub has_details: bool,
 }
 
+#[inline]
 pub(crate) fn walk_trailing_thoughts<'a>(
     messages: &'a [opencode_kit::model::Message],
     detail: &crate::detail::Detail,
     executing: bool,
     mut keep_going: impl FnMut(&'a str, usize, &'a ReasoningText, bool) -> bool,
 ) -> bool {
+    walk_trailing_thoughts_dyn(messages, detail, executing, &mut keep_going)
+}
+
+#[inline(never)]
+fn walk_trailing_thoughts_dyn<'a>(
+    messages: &'a [opencode_kit::model::Message],
+    detail: &crate::detail::Detail,
+    executing: bool,
+    keep_going: &mut dyn FnMut(&'a str, usize, &'a ReasoningText, bool) -> bool,
+) -> bool {
     use opencode_kit::model::{Message, NoticeKind, Part};
     let mut saw_live = false;
     for m in messages.iter().rev() {
         let a = match m {
             Message::Assistant(a) => a,
-            Message::Notice(n) if n.kind != NoticeKind::Idle && (crate::detail::notice_placement(n, detail) == crate::detail::Placement::Hidden || crate::timeline::echoes_user_shell(n, messages)) => continue,
+            Message::Notice(n) if !matches!(n.kind, NoticeKind::Idle(_)) && (crate::detail::notice_placement(n, detail) == crate::detail::Placement::Hidden || crate::timeline::echoes_user_shell(n, messages)) => continue,
             _ => break,
         };
         if crate::turns::step_halted(a) || (!saw_live && a.completed.is_some() && !executing) {

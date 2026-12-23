@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use opencode_kit::client::{FileInput, Inline, Prompt};
+use opencode_kit::json::__serde::de::Deserialize;
 use opencode_kit::model::Attachment;
 use opencode_storage::chunk::blob_id;
 use opencode_storage::{OutboxAttachment, OutboxEntry, OutboxPut, OutboxRow, OutboxUpdate};
@@ -27,9 +28,10 @@ fn push_key(out: &mut Vec<u8>, first: &mut bool, key: &str) {
 
 /// Serializes `p` directly to compact JSON bytes, substituting inline attachments with
 /// `blob:<id>` + `blobPrefix` without building an intermediate `serde_json::Value` DOM.
+#[inline(never)]
 fn serialize_prompt_with_blobs(
     p: &Prompt,
-    blob: &mut impl FnMut(&Arc<[u8]>) -> String,
+    blob: &mut dyn FnMut(&Arc<[u8]>) -> String,
 ) -> serde_json::Result<String> {
     // Destructure exhaustively so adding a field to `Prompt` requires updating this serializer.
     let Prompt {
@@ -45,7 +47,6 @@ fn serialize_prompt_with_blobs(
         comments,
         agent,
         model,
-        secrets,
     } = p;
     let mut out = Vec::with_capacity(text.len().saturating_add(256));
     out.push(b'{');
@@ -109,10 +110,6 @@ fn serialize_prompt_with_blobs(
     serde_json::to_writer(&mut out, agent)?;
     push_key(&mut out, &mut first, "model");
     serde_json::to_writer(&mut out, model)?;
-    if !secrets.is_empty() {
-        push_key(&mut out, &mut first, "secrets");
-        serde_json::to_writer(&mut out, secrets)?;
-    }
     out.push(b'}');
     Ok(String::from_utf8(out).unwrap_or_else(|_| "null".into()))
 }
@@ -240,7 +237,7 @@ pub fn sent(entry: OutboxEntry) -> Sent {
                 m.remove("blobPrefix");
             }
         }
-        let mut p: Prompt = serde_json::from_value(v).ok()?;
+        let mut p = Prompt::deserialize(&v).ok()?;
         for (f, i) in p.files.iter_mut().zip(inline) {
             f.inline = i;
         }
@@ -255,7 +252,7 @@ pub fn sent(entry: OutboxEntry) -> Sent {
         }),
     );
     let phase = match row.state.as_str() {
-        _ if missing => Phase::Failed { why: "Couldn't read its attachment".into(), restored: false },
+        _ if missing => Phase::Failed { why: super::reason::ATTACHMENT_UNREADABLE.into(), restored: false },
         "Waiting" => Phase::Waiting { why },
         "Sending" => Phase::Sending { by: 0, then, handoff: 0, slow: super::SlowSend::Unstamped },
         "Unconfirmed" => Phase::Unconfirmed { why, then },

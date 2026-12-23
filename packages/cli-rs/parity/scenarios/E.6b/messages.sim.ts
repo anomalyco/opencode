@@ -26,7 +26,8 @@ export default defineSim({
     { type: "/compact" },
     { until: "/compact" },
     { enter: true },
-    { checkpoint: "compacted", until: "Fix the parser.", masks: [duration] },
+    // The summary folds under its line (X05-compaction-fold-graduated).
+    { checkpoint: "compacted", until: "+ Compaction", masks: [duration] },
     { type: "Try again" },
     { until: "Try again" },
     { enter: true },

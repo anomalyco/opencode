@@ -8,11 +8,13 @@
 //! session whose messages are on screen is never replaced by a panel: offline, signed out or on
 //! an unsupported server it stays readable, and the header says which ([`status`]).
 
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use opencode_kit::servers::ServerKey;
-use rustc_hash::FxHashMap;
 
 use rune::machine::Effects;
-use rune::{El, Tx};
+use rune::{El, Tx, WakeKey};
 
 use crate::palette::Pal;
 use crate::reconnect::ServerId;
@@ -22,6 +24,14 @@ use crate::{App, Route};
 /// How long a session nothing knows yet may wait for its server before the tab says it can't
 /// reach it (`SESSION_RESOLUTION_TIMEOUT_MS`).
 pub const TIMEOUT: f64 = 30.0;
+const INDEX_THRESHOLD: usize = 8;
+/// Per-`App` even `WakeKey` allocator (`0x0400_META_...`, step `+2`) for Storybook shared runtimes.
+static NEXT_META_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0400_4D45_5441_0000);
+static ARMED_WAKE: opencode_kernel::Slot<MetaWake> = opencode_kernel::Slot::new_untracked_mut();
+struct MetaWake { key: WakeKey, armed: Option<f64> }
+impl Default for MetaWake {
+    fn default() -> Self { Self { key: WakeKey::new(NEXT_META_WAKE_KEY.fetch_add(2, Ordering::Relaxed)), armed: None } }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Resolution {
@@ -93,11 +103,10 @@ struct Entry {
     parent: Option<Box<str>>,
 }
 
-/// Every open session's resolution, by server then session. Nested (not a `(server, session)`
-/// tuple key) so `get` and `forget` look up by borrowed `&str` without allocating, and a
-/// server's sessions are one map probe away. Server and session ids are trusted internal keys.
+/// Every open session's resolution, by server then session. Nested so `get` and `forget` look
+/// up by borrowed `&str` without allocating; SipHash guards server-supplied session keys.
 #[derive(Default)]
-pub struct States(FxHashMap<ServerId, FxHashMap<String, Entry>>);
+pub struct States(HashMap<ServerId, HashMap<String, Entry>>);
 
 impl States {
     pub fn get(&self, server: &str, id: &str) -> Option<Resolution> {
@@ -118,21 +127,129 @@ impl States {
         })
     }
 
-    pub(crate) fn extend_descendants(&self, server: &str, ids: &mut Vec<String>) {
-        let Some(entries) = self.0.get(server) else { return };
-        loop {
-            let before = ids.len();
-            for (id, entry) in entries {
+    /// Counts how many entries on `server` record each ID in `ids` as their direct parent.
+    /// Returns `None` for small batches so callers avoid allocating a lookup table.
+    pub(crate) fn parent_counts_in<'a>(
+        &self,
+        server: &str,
+        ids: &'a [String],
+        id_set: Option<&HashSet<&'a str>>,
+    ) -> Option<HashMap<&'a str, usize>> {
+        if ids.len() <= 2 {
+            return None;
+        }
+        let entries = self.0.get(server);
+        if entries.is_none_or(|m| m.len() <= INDEX_THRESHOLD) && ids.len() <= INDEX_THRESHOLD {
+            return None;
+        }
+        let local_set: Option<HashSet<&'a str>> = (id_set.is_none()
+            && ids.len() > INDEX_THRESHOLD
+            && entries.is_some_and(|m| m.len() > INDEX_THRESHOLD))
+        .then(|| ids.iter().map(String::as_str).collect());
+        let active_set = id_set.or(local_set.as_ref());
+        let mut counts = HashMap::new();
+        if let Some(entries) = entries {
+            for entry in entries.values() {
                 if let Some(parent) = entry.parent.as_deref()
-                    && ids.iter().any(|d| d == parent)
-                    && !ids.iter().any(|d| d == id)
+                    && let Some(key) = match active_set {
+                        Some(set) => set.get(parent).copied(),
+                        None => ids.iter().find(|d| d.as_str() == parent).map(String::as_str),
+                    }
                 {
-                    ids.push(id.clone());
+                    *counts.entry(key).or_insert(0) += 1;
                 }
             }
-            if ids.len() == before {
-                break;
+        }
+        Some(counts)
+    }
+
+    /// Approximate heap bytes retained by per-server session resolution and parent-lineage maps.
+    #[cfg(feature = "perf-monitor")]
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        fn map_bytes<K, V>(cap: usize) -> usize {
+            if cap == 0 {
+                return 0;
             }
+            let raw = cap.saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
+            raw.checked_next_power_of_two()
+                .unwrap_or(raw)
+                .saturating_mul(size_of::<(K, V)>().saturating_add(1))
+                .saturating_add(16)
+        }
+        let mut total = map_bytes::<ServerId, HashMap<String, Entry>>(self.0.capacity());
+        for (srv, inner) in &self.0 {
+            total = total
+                .saturating_add(srv.capacity())
+                .saturating_add(map_bytes::<String, Entry>(inner.capacity()));
+            for (sid, entry) in inner {
+                total = total
+                    .saturating_add(sid.capacity())
+                    .saturating_add(entry.parent.as_deref().map_or(0, str::len));
+            }
+        }
+        total
+    }
+
+    pub(crate) fn extend_descendants(&self, server: &str, ids: &mut Vec<String>) {
+        if ids.is_empty() {
+            return;
+        }
+        let Some(entries) = self.0.get(server) else { return };
+        if entries.len() <= INDEX_THRESHOLD && ids.len() <= INDEX_THRESHOLD {
+            loop {
+                let before = ids.len();
+                for (id, entry) in entries {
+                    if let Some(parent) = entry.parent.as_deref()
+                        && ids.iter().any(|d| d == parent)
+                        && !ids.contains(id)
+                    {
+                        ids.push(id.clone());
+                    }
+                }
+                if ids.len() == before {
+                    break;
+                }
+            }
+            return;
+        }
+        if ids.len() <= INDEX_THRESHOLD
+            && !entries
+                .values()
+                .any(|entry| entry.parent.as_deref().is_some_and(|p| ids.iter().any(|d| d == p)))
+        {
+            return;
+        }
+        let added: Vec<&str> = {
+            let mut visited: HashSet<&str> = HashSet::with_capacity(ids.len());
+            let mut queue: Vec<&str> = Vec::with_capacity(ids.len());
+            for id in &*ids {
+                if visited.insert(id.as_str()) {
+                    queue.push(id.as_str());
+                }
+            }
+            let mut by_parent: HashMap<&str, Vec<&str>> = HashMap::new();
+            for (id, entry) in entries {
+                if let Some(parent) = entry.parent.as_deref() {
+                    by_parent.entry(parent).or_default().push(id.as_str());
+                }
+            }
+            let mut out: Vec<&str> = Vec::new();
+            let mut at = 0;
+            while at < queue.len() {
+                if let Some(children) = by_parent.get(queue[at]) {
+                    for &child in children {
+                        if visited.insert(child) {
+                            queue.push(child);
+                            out.push(child);
+                        }
+                    }
+                }
+                at += 1;
+            }
+            out
+        };
+        if !added.is_empty() {
+            ids.extend(added.into_iter().map(str::to_owned));
         }
     }
 
@@ -194,6 +311,26 @@ impl States {
             .map(|(id, _)| id)
     }
 
+    /// Retrying sessions on `server` whose resolution would transition at `now`:
+    /// `(id, true)` for `ResolutionEvent::Known`, `(id, false)` for `ResolutionEvent::Tick`.
+    fn due_transitions(
+        &self,
+        server: &str,
+        now: f64,
+        mut is_known: impl FnMut(&str) -> bool,
+    ) -> Vec<(String, bool)> {
+        let mut due = Vec::new();
+        for (id, entry) in self.0.get(server).into_iter().flatten() {
+            let known = match entry.resolution {
+                Resolution::Resolving { .. } | Resolution::Unreachable if is_known(id) => true,
+                Resolution::Resolving { since } if now - since >= TIMEOUT => false,
+                _ => continue,
+            };
+            due.push((id.clone(), known));
+        }
+        due
+    }
+
     /// Non-swapping O(1) tri-state readiness probe for parked servers (`session_state::poll`).
     pub(crate) fn parked_readiness(
         &self,
@@ -226,7 +363,7 @@ fn server(s: &App) -> ServerId { crate::launch::window_server(s).unwrap_or_defau
 /// or `open_mentioned`) that the server has never confirmed (`created == 0 && updated == 0`)
 /// and that holds no loaded messages or pending start.
 fn is_unconfirmed_stub(s: &App, id: &str) -> bool {
-    s.live()
+    matches!(rune::Tracked::untracked(&s.source), crate::Source::Live { .. })
         && !rune::Tracked::untracked(&s.queue.starts).has(id)
         && rune::Tracked::untracked(&s.transcripts).get(id).is_none_or(|t| t.messages.is_empty())
         && s.session_untracked(id).is_some_and(|i| i.created == 0 && i.updated == 0)
@@ -298,9 +435,24 @@ fn off_checkout_ancestors(s: &App, srv: &ServerKey, id: &str) -> Vec<String> {
         }
         chain
     };
-    crate::servers::runtime::peer(srv)
-        .and_then(|peer| peer.with_data(|sessions, _, _| walk(sessions)))
-        .unwrap_or_else(|| walk(&[]))
+    let via_peer = crate::servers::runtime::peer(srv)
+        .and_then(|peer| peer.with_data(|sessions, _, _| walk(sessions)));
+    #[cfg(not(target_arch = "wasm32"))]
+    let via_peer = via_peer.or_else(|| {
+        crate::servers::runtime::with_parked_session_data(s, srv, |sessions, _| walk(sessions))
+    });
+    via_peer.unwrap_or_else(|| walk(&[]))
+}
+
+/// Whether `id` or any of its ancestors on `srv` satisfies `pred` without swapping checkouts.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn ancestors_any_on(s: &App, srv: &ServerKey, id: &str, pred: impl FnMut(&str) -> bool) -> bool {
+    if srv == crate::servers::runtime::active(s) {
+        ancestors_here(s, id).any(pred)
+    } else {
+        let mut pred = pred;
+        off_checkout_ancestors(s, srv, id).iter().any(|a| pred(a.as_str()))
+    }
 }
 
 pub fn note_parent(s: &mut App, id: &str, parent: &str) {
@@ -339,34 +491,56 @@ fn direct_parent_on(s: &App, srv: &ServerKey, id: &str) -> Option<String> {
     off_checkout_ancestors(s, srv, id).into_iter().nth(1)
 }
 
+fn wake_armed(s: &App) -> bool { s.kernel.slots.try_untracked(&ARMED_WAKE).is_some_and(|w| w.armed.is_some()) }
+fn run_effects(effects: Effects<ResolutionEffect>, mut tx: Option<&mut Tx>) -> (bool, bool) {
+    effects.into_iter().fold((false, false), |(changed, wake), effect| match effect {
+        ResolutionEffect::WakeAt(_) => (changed, true),
+        ResolutionEffect::Repaint => { if let Some(tx) = tx.as_deref_mut() { tx.instant(); } (true, wake) }
+    })
+}
+fn sync_wake(s: &mut App, tx: &mut Tx) {
+    let (now, clock) = (*s.clock, tx.clock());
+    let due = (now.is_finite() && clock.is_finite()).then(|| {
+        let (states, active) = (rune::Tracked::untracked(&s.services.session_states), s.checkout.active_untracked());
+        s.checkout.keys_untracked_ref().filter_map(|k| states.0.get(k.as_str())?.values().filter_map(|e| match e.resolution {
+            Resolution::Resolving { since } => Some(since + TIMEOUT).filter(|&d| d.is_finite() && (k == active || d > now)),
+            _ => None,
+        }).reduce(f64::min)).reduce(f64::min)
+    }).flatten();
+    if let Some(at) = due {
+        if s.kernel.slots.try_untracked(&ARMED_WAKE).and_then(|w| w.armed).is_some_and(|p| p > clock && p > now && p.to_bits() == at.to_bits()) { return; }
+        let slot = s.kernel.slots.get_or_default_mut_untracked(&ARMED_WAKE);
+        slot.armed = Some(at);
+        tx.wake_at_key(slot.key, at);
+    } else if let Some(slot) = s.kernel.slots.try_get_mut_untracked(&ARMED_WAKE) && slot.armed.take().is_some() { tx.cancel_wake(slot.key); }
+}
 fn run_opt(s: &mut App, effects: Effects<ResolutionEffect>, mut tx: Option<&mut Tx>) -> bool {
-    let mut changed = false;
-    for effect in effects {
-        match effect {
-            ResolutionEffect::WakeAt(at) => {
-                if let Some(tx) = tx.as_deref_mut() {
-                    tx.wake_after(std::time::Duration::from_secs_f64((at - *s.clock).max(0.0)));
-                }
-            }
-            ResolutionEffect::Repaint => {
-                if let Some(tx) = tx.as_deref_mut() {
-                    tx.instant();
-                }
-                changed = true;
-            }
-        }
-    }
+    let (changed, wake) = run_effects(effects, tx.as_deref_mut());
+    if let Some(tx) = tx && (wake || (changed && wake_armed(s))) { sync_wake(s, tx); }
     changed
 }
-
-fn run(s: &mut App, effects: Effects<ResolutionEffect>, tx: &mut Tx) -> bool {
-    run_opt(s, effects, Some(tx))
-}
+fn run(s: &mut App, effects: Effects<ResolutionEffect>, tx: &mut Tx) -> bool { run_opt(s, effects, Some(tx)) }
 
 /// The tab of `id` opened.
 pub fn opened(s: &mut App, id: &str, tx: &mut Tx) {
+    let (existing, parent) = {
+        let srv = crate::servers::runtime::active(s).as_str();
+        let parent = direct_parent(s, srv, id);
+        let states = rune::Tracked::untracked(&s.services.session_states);
+        let unchanged = states.get(srv, id).filter(|_| {
+            parent
+                .as_deref()
+                .is_none_or(|p| states.parent(srv, id) == Some(p))
+        });
+        (unchanged, parent)
+    };
+    if let Some(current) = existing {
+        if current == Resolution::NotFound {
+            prune_stub(s, id);
+        }
+        return;
+    }
     let srv = server(s);
-    let parent = direct_parent(s, &srv, id);
     let known = s.session(id).is_some() && !is_unconfirmed_stub(s, id);
     let now = *s.clock;
     let effects = s.services.session_states.apply(&srv, id, parent.as_deref(), ResolutionEvent::Opened { known, now });
@@ -442,32 +616,31 @@ pub fn missing_on_server(
 
 /// The server came back: what didn't resolve tries again.
 pub fn reconnected(s: &mut App, tx: &mut Tx) {
-    let (srv, now) = (server(s), *s.clock);
+    let (srv, now, mut sync) = (server(s), *s.clock, false);
     let ids: Vec<String> = s.services.session_states.retrying(&srv).cloned().collect();
     for id in ids {
-        let effects = s.services.session_states.apply(&srv, &id, None, ResolutionEvent::Reconnected { now });
-        run(s, effects, tx);
+        let (changed, wake) = run_effects(s.services.session_states.apply(&srv, &id, None, ResolutionEvent::Reconnected { now }), Some(&mut *tx));
+        sync |= changed || wake;
         s.reload_session(&id);
     }
+    if sync { sync_wake(s, tx); }
 }
 
 /// `poll`: a resolving session its info or page reached is ready; one that waited too long can't
 /// be reached.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let key = crate::servers::runtime::active(s).as_str();
-    if s.services.session_states.retrying(key).next().is_none() {
-        return false;
-    }
-    let (srv, now) = (server(s), *s.clock);
-    let resolving: Vec<String> = s.services.session_states.retrying(&srv).cloned().collect();
-    let mut changed = false;
-    for id in resolving {
-        let known = s.session(&id).is_some() && !is_unconfirmed_stub(s, &id);
+    let (key, now) = (s.checkout.active_untracked().as_str(), *s.clock);
+    let due = rune::Tracked::untracked(&s.services.session_states)
+        .due_transitions(key, now, |id| s.session_untracked(id).is_some() && !is_unconfirmed_stub(s, id));
+    if due.is_empty() { if wake_armed(s) { sync_wake(s, tx); } return false; }
+    let (srv, mut changed, mut sync) = (server(s), false, false);
+    for (id, known) in due {
         let parent = known.then(|| direct_parent(s, &srv, &id)).flatten();
         let event = if known { ResolutionEvent::Known } else { ResolutionEvent::Tick { now } };
-        let effects = s.services.session_states.apply(&srv, &id, parent.as_deref(), event);
-        changed |= run(s, effects, tx);
+        let (c, w) = run_effects(s.services.session_states.apply(&srv, &id, parent.as_deref(), event), Some(&mut *tx));
+        changed |= c; sync |= w;
     }
+    if sync || wake_armed(s) { sync_wake(s, tx); }
     changed
 }
 
@@ -478,7 +651,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 /// out or incompatible panel, and an unreachable one whose info it hadn't listed.
 pub fn view(s: &App, id: &str) -> View {
     let key = crate::servers::runtime::active(s);
-    let resolution = s.services.session_states.get(&server(s), id);
+    let resolution = s.services.session_states.get(key.as_str(), id);
     if resolution == Some(Resolution::NotFound) {
         return View::NotFound;
     }

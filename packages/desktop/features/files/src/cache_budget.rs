@@ -73,6 +73,26 @@ impl FilesPane {
         let mut seen_sets: FxHashSet<usize> = FxHashSet::default();
         let mut seen_dirs: FxHashSet<usize> = FxHashSet::default();
         let mut seen_pdfs: FxHashSet<usize> = FxHashSet::default();
+        docs = docs
+            .saturating_add(self.empty_doc.resident_bytes())
+            .saturating_add(self.filter.text.capacity());
+        paths = paths
+            .saturating_add(
+                self.sessions
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<(String, SessionFiles)>() + 1),
+            )
+            .saturating_add(
+                self.shared_dirs.capacity().saturating_mul(
+                    std::mem::size_of::<(
+                        crate::path_index::DirKey,
+                        std::rc::Weak<std::cell::RefCell<crate::path_index::SharedDir>>,
+                    )>() + 1,
+                ),
+            )
+            .saturating_add(self.replies.estimated_bytes())
+            .saturating_add(self.media.estimated_bytes())
+            .saturating_add(watches_bytes(&self.watches));
         let mut count_packed = |set: &std::sync::Arc<crate::path_index::PackedPaths>| -> usize {
             if !seen_packed.insert(std::sync::Arc::as_ptr(set).addr()) {
                 return 0;
@@ -87,9 +107,29 @@ impl FilesPane {
                 a.saturating_add(std::mem::size_of::<String>()).saturating_add(s.capacity())
             })
         };
-        for ws in self.sessions.values() {
+        for (sid, ws) in &self.sessions {
+            paths = paths.saturating_add(sid.capacity());
             for (k, doc) in &ws.docs {
                 docs = docs.saturating_add(k.capacity()).saturating_add(doc.resident_bytes());
+                if self.reads.stale(sid, k) {
+                    paths = paths
+                        .saturating_add(sid.len())
+                        .saturating_add(k.len())
+                        .saturating_add(std::mem::size_of::<((String, String), u64)>() + 1);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.auth_videos.is_loading(sid, k) || self.auth_videos.has_failed(sid, k) {
+                    docs = docs
+                        .saturating_add(sid.len())
+                        .saturating_add(k.len())
+                        .saturating_add(std::mem::size_of::<((String, String), u64)>() + 1);
+                }
+            }
+            for path in self.reads.running_in(sid) {
+                paths = paths
+                    .saturating_add(sid.len())
+                    .saturating_add(path.len())
+                    .saturating_add(std::mem::size_of::<((String, String), u64)>() + 1);
             }
             for (k, table) in &ws.tables {
                 docs = docs.saturating_add(k.capacity()).saturating_add(table.estimated_bytes());
@@ -114,6 +154,15 @@ impl FilesPane {
                 docs = docs
                     .saturating_add(k.capacity())
                     .saturating_add(video.estimated_bytes());
+                #[cfg(not(target_arch = "wasm32"))]
+                if (self.auth_videos.is_loading(sid, k) || self.auth_videos.has_failed(sid, k))
+                    && !ws.docs.contains_key(k)
+                {
+                    docs = docs
+                        .saturating_add(sid.len())
+                        .saturating_add(k.len())
+                        .saturating_add(std::mem::size_of::<((String, String), u64)>() + 1);
+                }
             }
             for (k, img) in &ws.images {
                 images = images.saturating_add(k.capacity()).saturating_add(img.decoded_bytes());
@@ -135,6 +184,36 @@ impl FilesPane {
                     .saturating_add(k.capacity())
                     .saturating_add(cp.estimated_bytes());
             }
+            let meta_paths = string_set_bytes(&ws.evicted_docs)
+                .saturating_add(string_set_bytes(&ws.tab_opened))
+                .saturating_add(string_set_bytes(&ws.script_loaded))
+                .saturating_add(
+                    ws.recent
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<String>())
+                        .saturating_add(ws.recent.iter().fold(0usize, |a, s| a.saturating_add(s.capacity()))),
+                )
+                .saturating_add(
+                    ws.doc_last_used
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<(String, u64)>() + 1)
+                        .saturating_add(ws.doc_last_used.keys().fold(0usize, |a, k| a.saturating_add(k.capacity()))),
+                )
+                .saturating_add(
+                    ws.pending_jump
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<(String, (u32, u32))>() + 1)
+                        .saturating_add(ws.pending_jump.keys().fold(0usize, |a, k| a.saturating_add(k.capacity()))),
+                )
+                .saturating_add(
+                    ws.link_opens
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<(String, crate::LinkOpen)>() + 1)
+                        .saturating_add(ws.link_opens.iter().fold(0usize, |a, (k, l)| {
+                            a.saturating_add(k.capacity())
+                                .saturating_add(l.heading.as_ref().map_or(0, String::capacity))
+                        })),
+                );
             paths = paths
                 .saturating_add(count_packed(&ws.known_files))
                 .saturating_add(count_set(&ws.known_dirs))
@@ -142,7 +221,8 @@ impl FilesPane {
                 .saturating_add(btree_set_bytes(&ws.listed_dirs))
                 .saturating_add(tree_bytes)
                 .saturating_add(search_bytes)
-                .saturating_add(code_paths_bytes);
+                .saturating_add(code_paths_bytes)
+                .saturating_add(meta_paths);
             match &ws.dir_binding {
                 crate::path_index::DirBinding::Unbound(lp) => {
                     paths = paths.saturating_add(lp.estimated_bytes_with(&mut count_packed));
@@ -352,6 +432,22 @@ impl SessionFiles {
         crate::shrink_if_empty(&mut self.doc_last_used);
         pdf.bytes
     }
+}
+
+fn string_set_bytes(set: &HashSet<String>) -> usize {
+    let base = set
+        .capacity()
+        .saturating_mul(std::mem::size_of::<String>() + 1);
+    set.iter().fold(base, |acc, s| acc.saturating_add(s.capacity()))
+}
+
+fn watches_bytes(watches: &crate::watch::Watches) -> usize {
+    let table = watches
+        .capacity()
+        .saturating_mul(std::mem::size_of::<(crate::watch::WatchKey, crate::watch::WatchEntry)>() + 1);
+    crate::watch::holder_sessions(watches).fold(table, |acc, sid| {
+        acc.saturating_add(std::mem::size_of::<String>()).saturating_add(sid.len())
+    })
 }
 
 fn tree_model_bytes(tree: &rune_kit::TreeModel<rune_kit::FileNode<bool>>) -> usize {

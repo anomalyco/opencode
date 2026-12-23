@@ -1,8 +1,8 @@
 //! Browser (`wasm32`) no-op stubs for plugin-owned embedded web surfaces.
 //!
 //! No CEF sidecar runs in a browser, so this module exposes a zero-sized kernel slot and no-op
-//! entrypoints matching the native `embeds` API without pulling `bridge`, `create`, `machine`,
-//! `poll`, `service`, or `view` into `app_bg.wasm`.
+//! entrypoints matching the native `embeds` API without pulling `adapter`, `bridge`, `create`,
+//! `host`, `machine`, `poll`, `service`, or `view` into `app_bg.wasm`.
 
 use std::rc::Rc;
 

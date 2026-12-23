@@ -113,6 +113,13 @@ fn read_integration(sc: &mut JsonScanner<'_>, depth: usize) -> Result<Integratio
                     Ok(())
                 })?;
             }
+            "experimental" => {
+                item.status = None;
+                sc.read_opt_object(d, |sc, ek, ed| {
+                    if ek == "status" { item.status = read_status(sc, ed)?.map(Box::new); } else { sc.skip_value(ed)?; }
+                    Ok(())
+                })?;
+            }
             _ => sc.skip_value(d)?,
         }
         Ok(())
@@ -222,6 +229,19 @@ fn read_field(sc: &mut JsonScanner<'_>, depth: usize) -> Result<Option<Field>, S
     Ok(Some(Field { key, kind, title, description, required, hidden, custom, placeholder, default, options, when, min_items, max_items }))
 }
 
+fn read_status(sc: &mut JsonScanner<'_>, depth: usize) -> Result<Option<ConnectionStatus>, String> {
+    let (mut message, mut url) = (String::new(), None);
+    let is_obj = sc.read_opt_object(depth, |sc, k, d| {
+        match k {
+            "message" => message = sc.read_opt_owned(d)?.unwrap_or_default(),
+            "url" => url = sc.read_opt_owned(d)?,
+            _ => sc.skip_value(d)?,
+        }
+        Ok(())
+    })?;
+    Ok(is_obj.then_some(ConnectionStatus { message, url }))
+}
+
 fn read_connection(sc: &mut JsonScanner<'_>, depth: usize) -> Result<Connection, String> {
     let (mut credential, mut id, mut label, mut method, mut name, mut status, mut identity) =
         (false, None, None, None, None, None, None);
@@ -232,18 +252,7 @@ fn read_connection(sc: &mut JsonScanner<'_>, depth: usize) -> Result<Connection,
             "label" => label = sc.read_opt_owned(d)?,
             "method" => method = sc.read_opt_owned(d)?,
             "name" => name = sc.read_opt_owned(d)?,
-            "status" => {
-                let (mut message, mut url) = (String::new(), None);
-                let is_obj = sc.read_opt_object(d, |sc, sk, sd| {
-                    match sk {
-                        "message" => message = sc.read_opt_owned(sd)?.unwrap_or_default(),
-                        "url" => url = sc.read_opt_owned(sd)?,
-                        _ => sc.skip_value(sd)?,
-                    }
-                    Ok(())
-                })?;
-                status = is_obj.then_some(ConnectionStatus { message, url });
-            }
+            "status" => status = read_status(sc, d)?,
             "experimental" => {
                 identity = None;
                 sc.read_opt_object(d, |sc, ek, ed| {

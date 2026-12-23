@@ -1,317 +1,64 @@
+//! Desktop `App` adapter over [`opencode_runtime::recent_page`].
+//!
 //! Recent ranks the shared session records by the last list response. Projects and Customize
 //! use the records' live server times (`shell/titlebar/recent-sessions-model.ts:397-417`,
 //! `sidebar-organized.tsx:238-251`, `sidebar-customized.tsx:190-275`).
 
-use std::cell::Cell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
-use std::time::Duration;
-use rune::time::Instant;
+
 use opencode_kit::client::Request;
-use opencode_kit::model::{OptTimestamp, SessionInfo, SharedStr};
-use serde_json::Value;
+use opencode_kit::model::SessionInfo;
+use opencode_kit::servers::ServerKey;
+pub use opencode_runtime::recent_page::{Page, Reload};
+pub(crate) use opencode_runtime::recent_page::{has_ancestor_in, reloads_on};
+use opencode_runtime::recent_page::{
+    ArmedReloads, CleanReclaimStamp, Effect, Event, KeepMaskBuilder, PrunePolicy, ReclaimMode,
+    apply_keep_mask, commit_reclaim_prune, finish_listed_page, listed_policy,
+    needs_sessions_shrink, prepare_listed, shrink_sessions_vec, unordered_id_sig,
+};
+use rune::Tracked;
+use rune::time::Instant;
+
 use crate::{App, Source};
 
-/// Per-server clean-check stamp for `prune_sessions_on_reclaim`: skips O(N) family-graph builds
-/// when `sessions_structural_version`, `tabs_version`, and the kept-set inputs are unchanged.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct CleanReclaimStamp {
-    sessions_structural: (u64, u64),
-    tabs_version: (u64, u64),
-    kept_set_digest: u64,
-}
+/// Minimum discarded session count before offloading drops to the shared `bg-drop` worker so tiny
+/// list refreshes avoid queuing overhead.
+const DROP_OFF_UI_MIN_SESSIONS: usize = 64;
+/// Backing-buffer capacity floor (`512 * 144 B = 72 KiB`) for offloading an empty-after-merge old
+/// `sessions` vector whose rows were all retained into the replacement list.
+const DROP_OFF_UI_MIN_CAPACITY: usize = 512;
+/// Unique even ASCII `WakeKey` (`b"rec_rld0"`, LSB `0`) for per-window trailing-edge recent-page
+/// reload wakes across active and parked servers.
+const RECENT_RELOAD_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7265_635f_726c_6430);
 
-#[derive(Clone, Default)]
-pub struct Page {
-    /// Indexed `(active_ms, idle_ms)` per session from the latest listed page, sharing
-    /// `SessionInfo::id`'s `Arc<str>` instead of duplicating two `HashMap<String, i64>` tables.
-    entries: HashMap<Arc<str>, (i64, i64)>,
-    range: Option<(i64, i64)>,
-    sends: HashMap<String, SendTime>,
-    receipts: VecDeque<(String, String)>,
-    clean_reclaim: Cell<Option<CleanReclaimStamp>>,
-}
-
-/// `createSessionRecency` (packages/app/src/runtime/server/data.ts:95-98,139-188).
-/// After catch-up, keep the server's time as a floor for a stale page.
-#[derive(Clone, Copy)]
-enum SendTime {
-    Accepted { sent_at: i64, server_updated_at: i64 },
-    CaughtUp(i64),
-}
-
-impl Page {
-    fn listed(&mut self, list: &[SessionInfo]) {
-        self.entries.clear();
-        if self.entries.capacity() > list.len().saturating_mul(2).saturating_add(64) {
-            self.entries.shrink_to(list.len());
-        }
-        for session in list {
-            self.observe(session);
-            self.entries.insert(session.id.clone_arc(), (session.active_ms(), session.idle.unwrap_or(0)));
-        }
-        let mut min = i64::MAX;
-        let mut max = i64::MIN;
-        for &(t, _) in self.entries.values() {
-            min = min.min(t);
-            max = max.max(t);
-        }
-        self.range = (!self.entries.is_empty()).then_some((min, max));
-    }
-
-    /// Whether `record_info(info)` would advance an indexed session's `idle` recency.
-    pub fn would_record_info(&self, info: &SessionInfo) -> bool {
-        let Some(&(_, indexed_idle)) = self.entries.get(info.id.as_str()) else {
-            return false;
-        };
-        info.idle.unwrap_or(0) > indexed_idle
-    }
-
-    /// Ports `mergeRootSessionIndex` (`packages/app/src/runtime/server/session-index.ts:4-20`)
-    /// without mutating `SessionInfo` in `app.sessions`: records a newer completed-run `idle`
-    /// timestamp when `info.idle > indexed_idle`, keeping raw `info.updated` intact for transcript
-    /// cache invalidation (`pages/mod.rs:519,589`) and plugin `Sessions:Get`.
-    pub fn record_info(&mut self, info: &SessionInfo) {
-        let Some(entry) = self.entries.get_mut(info.id.as_str()) else {
-            return;
-        };
-        let next_idle = info.idle.unwrap_or(0);
-        if next_idle > entry.1 {
-            *entry = (info.active_ms(), next_idle);
-        }
-    }
-
-    fn clamped_ms(&self, session: &SessionInfo) -> i64 {
-        let Some(&(indexed_updated, indexed_idle)) = self.entries.get(session.id.as_str()) else {
-            return session.active_ms();
-        };
-        if session.idle.unwrap_or(0) > indexed_idle {
-            session.active_ms()
-        } else {
-            indexed_updated
-        }
-    }
-
-    pub fn would_observe(&self, session: &SessionInfo) -> bool {
-        matches!(self.sends.get(session.id.as_str()), Some(SendTime::Accepted { server_updated_at, .. }) if session.active_ms() > *server_updated_at)
-    }
-
-    pub fn observe(&mut self, session: &SessionInfo) {
-        if let Some(state) = self.sends.get_mut(session.id.as_str())
-            && let SendTime::Accepted { server_updated_at, .. } = *state
-            && session.active_ms() > server_updated_at {
-            *state = SendTime::CaughtUp(session.active_ms());
-        }
-    }
-
-    fn accepted(&mut self, session: &str, prompt: &str, sent_at: i64, raw: i64) -> bool {
-        // The enqueue and HTTP receipt can land in either order, even across a list reload.
-        if self.receipts.iter().any(|(_, id)| id == prompt) { return false; }
-        self.receipts.push_back((session.to_owned(), prompt.to_owned()));
-        if self.receipts.len() > 512 && let Some((old, _)) = self.receipts.pop_front()
-            && !self.receipts.iter().any(|(session, _)| session == &old) {
-            self.sends.remove(&old);
-        }
-        let previous = match self.sends.get(session) {
-            Some(SendTime::Accepted { server_updated_at, .. }) => *server_updated_at,
-            Some(SendTime::CaughtUp(time)) => *time,
-            None => 0,
-        };
-        let server_updated_at = raw.max(previous).max(self.entries.get(session).map_or(0, |&(t, _)| t));
-        self.sends.insert(session.to_owned(), SendTime::Accepted { sent_at, server_updated_at });
-        true
-    }
-
-    fn project(&self, id: &str, raw: i64) -> i64 {
-        match self.sends.get(id) {
-            Some(SendTime::Accepted { sent_at, .. }) => raw.max(*sent_at),
-            Some(SendTime::CaughtUp(time)) => raw.max(*time),
-            None => raw,
-        }
-    }
-
-    pub fn active_ms(&self, session: &SessionInfo) -> i64 {
-        self.project(session.id.as_str(), self.clamped_ms(session))
-    }
-
-    pub fn time(&self, session: &SessionInfo) -> i64 {
-        // A known session past the page stays behind its oldest row. A new one may join it.
-        let snapshot = match (self.entries.get(session.id.as_str()), self.range) {
-            (Some(&(indexed_updated, indexed_idle)), _) => {
-                if session.idle.unwrap_or(0) > indexed_idle {
-                    session.active_ms()
-                } else {
-                    indexed_updated
-                }
-            }
-            (None, Some((oldest, newest))) if session.created <= newest => session.active_ms().min(oldest),
-            _ => session.active_ms(),
-        };
-        self.project(session.id.as_str(), snapshot)
-    }
-}
-
-/// `recentReloadsOn`, recent-sessions-model.ts (#64503): reload page one only when a new root
-/// session is created. Other changes (run ends, renames, archive) reach rows through live events.
-pub fn reloads_on(ty: &str, data: &Value) -> bool {
-    ty == "session.created" && data["parentID"].is_null()
-}
-
-/// One trailing-edge reload per server (`recent-sessions.tsx:133-146,319-322,334-344`).
+/// Per-window earliest-deadline tracker so polling one server never overwrites or cancels
+/// another server's earlier `Reload::Scheduled` wake under `RECENT_RELOAD_WAKE_KEY`.
 #[derive(Default)]
-pub enum Reload {
-    #[default]
-    BeforeFirstPage,
-    Idle,
-    Scheduled(Instant),
-    /// Older listed roots were pruned while this server was parked (0-tab cap); refetch the full
-    /// page once this server becomes the window's active foreground server.
-    Truncated,
-}
-enum Event { Invalidate, Truncate, Poll { foreground: bool }, Refresh, Listed }
-enum Effect { None, Wake(Duration), Fetch }
-
-impl Reload {
-    fn step(&mut self, event: Event, now: Instant) -> Effect {
-        match event {
-            Event::Invalidate | Event::Refresh | Event::Truncate if matches!(self, Self::BeforeFirstPage) => (),
-            Event::Listed if matches!(self, Self::BeforeFirstPage | Self::Truncated) => *self = Self::Idle,
-            Event::Listed => (),
-            Event::Truncate => if matches!(self, Self::Idle) { *self = Self::Truncated; },
-            Event::Invalidate => *self = Self::Scheduled(now + Duration::from_millis(250)),
-            Event::Refresh => *self = Self::Idle,
-            Event::Poll { foreground } => match *self {
-                Self::BeforeFirstPage | Self::Idle => (),
-                Self::Truncated if foreground => { *self = Self::Idle; return Effect::Fetch; }
-                Self::Truncated => (),
-                Self::Scheduled(at) if now < at => return Effect::Wake(at - now),
-                Self::Scheduled(_) => { *self = Self::Idle; return Effect::Fetch; }
-            },
-        }
-        Effect::None
-    }
+struct RecentReloadWake {
+    pending: Vec<(ServerKey, Instant)>,
+    armed: Option<Instant>,
 }
 
-/// High-water retention ceiling for total `ServerData::sessions` rows after merging a fresh
-/// newest-500 page. Protected rows and the separate [`MAX_RETAINED_ROOTS`] active-root budget are
-/// always kept even when their combined count exceeds this ceiling.
-#[cfg(not(target_arch = "wasm32"))]
-const MAX_RETAINED_SESSIONS: usize = 1_000;
-/// Matches the newest-500 page fetch size so fresh refreshes avoid fruitless pruning passes while
-/// still capping historical accumulation at half the desktop ceiling on `wasm32`.
-#[cfg(target_arch = "wasm32")]
-const MAX_RETAINED_SESSIONS: usize = 500;
+static RECENT_RELOAD_WAKE: opencode_kernel::Slot<RecentReloadWake> =
+    opencode_kernel::Slot::new_untracked_mut();
 
-/// Independent retention budget for unarchived root sessions (`parent.is_none() && archived.is_none()`)
-/// so large protected subagent trees on open tabs cannot starve older active roots out of memory.
-#[cfg(not(target_arch = "wasm32"))]
-const MAX_RETAINED_ROOTS: usize = 1_000;
-#[cfg(target_arch = "wasm32")]
-const MAX_RETAINED_ROOTS: usize = 500;
-
-/// Retention cap for 0-tab parked servers (no open tabs, shown route, or sibling-window views),
-/// preserving any explicitly pinned, running, pending, or archived-peek sessions.
-const PARKED_NO_TAB_MAX_ROOTS: usize = 250;
-const PARKED_NO_TAB_MAX_SESSIONS: usize = 250;
-
-/// Ceiling on unread root session pinning outside `SESSION_INDEX_LIMIT` so large historical unread
-/// backlogs cannot pin unbounded rows in `ServerData::sessions`.
-const MAX_UNREAD_ROOT_PINS: usize = opencode_kit::client::SESSION_INDEX_LIMIT;
-
-#[derive(Clone, Copy)]
-struct PrunePolicy {
-    max_sessions: usize,
-    max_roots: usize,
-    /// When `true` (`Maintenance` / `FullRest` / tab close), drop unreferenced completed subagents
-    /// even while total session count is at or below `max_sessions`, while preserving 100% of
-    /// every open tab's, running session's, and resident transcript's subagent tree.
-    prune_orphan_subagents: bool,
-    /// Whether window-global Recent "Show more" expansion applies (false for 0-tab parked servers).
-    honor_recent_revealed: bool,
-}
-
-impl PrunePolicy {
-    const fn listed() -> Self {
-        Self { max_sessions: MAX_RETAINED_SESSIONS, max_roots: MAX_RETAINED_ROOTS, prune_orphan_subagents: false, honor_recent_revealed: true }
-    }
-
-    const fn reclaim(parked_zero_tab: bool) -> Self {
-        if parked_zero_tab {
-            Self { max_sessions: PARKED_NO_TAB_MAX_SESSIONS, max_roots: PARKED_NO_TAB_MAX_ROOTS, prune_orphan_subagents: true, honor_recent_revealed: false }
-        } else {
-            Self { max_sessions: MAX_RETAINED_SESSIONS, max_roots: MAX_RETAINED_ROOTS, prune_orphan_subagents: true, honor_recent_revealed: true }
-        }
-    }
-}
-
-/// Cycle-safe, arbitrary-depth ancestor membership test shared with `memory_reclaim/keep.rs`.
-/// Returns `true` if `cur` or any transitive `parent_of` ancestor belongs to `seeds` (including an
-/// unloaded seed parent ID whose own `SessionInfo` has not landed yet). Zero heap allocation for
-/// chains of depth `<= 16`.
-pub(crate) fn has_ancestor_in<'s, 'k>(
-    mut cur: &'s str,
-    seeds: &HashSet<&'k str>,
-    mut parent_of: impl FnMut(&str) -> Option<&'s str>,
-) -> bool {
-    const INLINE_CAP: usize = 16;
-    let mut inline: [&str; INLINE_CAP] = [""; INLINE_CAP];
-    let mut len = 0usize;
-    while len < INLINE_CAP {
-        if seeds.contains(cur) { return true; }
-        if inline[..len].contains(&cur) { return false; }
-        inline[len] = cur;
-        len += 1;
-        let Some(p) = parent_of(cur) else { return false };
-        cur = p;
-    }
-    let mut seen: HashSet<&str> = HashSet::with_capacity(INLINE_CAP * 2);
-    seen.extend(inline);
-    loop {
-        if seeds.contains(cur) { return true; }
-        if !seen.insert(cur) { return false; }
-        let Some(p) = parent_of(cur) else { return false };
-        cur = p;
-    }
-}
-
-fn mark_family<'a>(
-    id: &'a str,
-    id_to_idx: &HashMap<&str, usize>,
-    protected: &mut [bool],
-    seeds: &mut [bool],
-    seed_ids: &mut HashSet<&'a str>,
+fn reconcile_recent_reload_wake(
+    state: &mut RecentReloadWake,
+    now: Instant,
+    force_arm: bool,
+    tx: &mut rune::Tx,
 ) {
-    seed_ids.insert(id);
-    if let Some(&idx) = id_to_idx.get(id) {
-        protected[idx] = true;
-        seeds[idx] = true;
-    }
-}
-
-/// Minimum `sessions` vector capacity retained before `shrink_to` reclaims peak list spikes.
-#[cfg(not(target_arch = "wasm32"))]
-const MIN_SHRINK_CAPACITY: usize = 256;
-#[cfg(target_arch = "wasm32")]
-const MIN_SHRINK_CAPACITY: usize = 128;
-
-/// Slack above `floor` that triggers `shrink_to` to reclaim excess `sessions` capacity.
-const SHRINK_TRIGGER_SLACK: usize = 64;
-
-/// Extra slots left by `shrink_to` so subsequent live pushes do not immediately reallocate.
-const SHRINK_HEADROOM: usize = 16;
-
-/// Marks the full transitive ancestor chain of every protected index in `protected`.
-/// Stopping at an already-marked parent is cycle-safe and strictly `O(N)` because the outer loop
-/// visits every initially-protected node and each newly-marked node is walked immediately.
-fn mark_ancestors(parent_idx: &[Option<usize>], protected: &mut [bool]) {
-    for start in 0..parent_idx.len() {
-        if !protected[start] { continue; }
-        let mut cur = start;
-        while let Some(p_idx) = parent_idx[cur] {
-            if protected[p_idx] { break; }
-            protected[p_idx] = true;
-            cur = p_idx;
+    match state.pending.iter().map(|(_, at)| *at).min() {
+        Some(at) if force_arm || state.armed != Some(at) => {
+            state.armed = Some(at);
+            tx.wake_after_key(RECENT_RELOAD_WAKE_KEY, at.saturating_duration_since(now));
+        }
+        Some(_) => {}
+        None => {
+            if state.armed.take().is_some() {
+                tx.cancel_wake(RECENT_RELOAD_WAKE_KEY);
+            }
         }
     }
 }
@@ -319,187 +66,265 @@ fn mark_ancestors(parent_idx: &[Option<usize>], protected: &mut [bool]) {
 impl App {
     /// Replace the page, dropping active roots that vanished from it (archived or deleted while
     /// disconnected) unless open in a tab or active route, which are re-verified via `Lookup`,
-    /// then pruning excess stale unreferenced rows above [`MAX_RETAINED_SESSIONS`].
+    /// then pruning excess stale unreferenced rows above `MAX_RETAINED_SESSIONS`.
     pub(crate) fn sessions_listed(&mut self, mut list: Vec<SessionInfo>) {
-        let prev_listed: HashSet<Arc<str>> = self.recent_page.entries.keys().cloned().collect();
-        let incoming_len = list.len();
-        let complete = incoming_len < opencode_kit::client::SESSION_INDEX_LIMIT;
-        let viewed: HashMap<Arc<str>, OptTimestamp> = self.sessions.iter().map(|s| (s.id.clone_arc(), s.viewed)).collect();
-        for info in &mut list {
-            if let Some((existing_id, &old)) = viewed.get_key_value(info.id.as_str()) {
-                info.id = SharedStr::from(Arc::clone(existing_id));
-                info.viewed = info.viewed.max(old);
-            }
-        }
-        self.recent_page.listed(&list);
-        let new_oldest = self.recent_page.range.map(|(min, _)| min);
-        self.recent_reload.step(Event::Listed, Instant::now());
+        let now = Instant::now();
         let here = crate::servers::runtime::active(self).clone();
-        let mut verify = Vec::new();
-        for old in self.sessions.drain(..) {
-            if self.recent_page.entries.contains_key(old.id.as_str()) { continue; }
-            let vanished = old.parent.is_none()
-                && !old.is_archived()
-                && prev_listed.contains(old.id.as_str())
-                && (complete || new_oldest.is_some_and(|oldest| old.active_ms() >= oldest));
-            if vanished {
-                let open = self.tabs.iter().any(|t| !t.is_draft() && t.server == here && t.id == old.id)
-                    || matches!(&*self.route, crate::Route::Session { id, server } if server == &here && *id == old.id);
-                if !open { continue; }
-                verify.push(old.id.to_string());
-            }
-            list.push(old);
-        }
-        self.prune_stale_sessions(&here, incoming_len, &verify, &mut list);
-        let floor = list.len().max(MIN_SHRINK_CAPACITY);
-        if list.capacity() > floor.saturating_add(SHRINK_TRIGGER_SLACK) {
-            list.shrink_to(floor.saturating_add(SHRINK_HEADROOM));
-        }
+        let tabs = &self.tabs;
+        let route = &self.route;
+        let mut prep = prepare_listed(
+            &mut self.sessions,
+            &mut self.recent_page,
+            &mut self.recent_reload,
+            &mut list,
+            now,
+            |sid| {
+                tabs.iter().any(|t| {
+                    !t.is_draft()
+                        && crate::servers::runtime::same_peer_key(&t.server, &here)
+                        && t.id.as_str() == sid
+                }) || matches!(
+                    &**route,
+                    crate::Route::Session { id, server }
+                        if crate::servers::runtime::same_peer_key(server, &here)
+                            && id.as_str() == sid
+                )
+            },
+        );
+        let parked_zero_tab = self.is_parked_zero_tab_server(&here, false);
+        let (policy, keep_incoming) = listed_policy(prep.incoming_len, parked_zero_tab);
+        let evicted_root = self
+            .compute_session_keep_mask(
+                &here,
+                (prep.incoming_len, keep_incoming),
+                &prep.verify,
+                policy,
+                &list,
+            )
+            .is_some_and(|keep| {
+                apply_keep_mask(
+                    &mut list,
+                    &keep,
+                    &mut prep.evicted,
+                    prep.track_evicted,
+                    Some(&mut prep.discarded),
+                )
+            });
+        shrink_sessions_vec(&mut list, parked_zero_tab);
+        // `prepare_listed` already moved the old backing buffer out via `std::mem::take`, so this
+        // replaces an empty `Vec::new()` without freeing on the UI thread.
         *self.sessions = list;
+        finish_listed_page(
+            &mut self.recent_page,
+            &mut self.recent_reload,
+            &self.sessions,
+            &prep.evicted,
+            parked_zero_tab.then_some(evicted_root),
+            now,
+        );
+        if prep.discarded.len() >= DROP_OFF_UI_MIN_SESSIONS
+            || prep.discarded.capacity() >= DROP_OFF_UI_MIN_CAPACITY
+        {
+            opencode_ui::drop_off_ui((prep.discarded, prep.evicted));
+        }
         if let Source::Live { requests: Some(r), .. } = &*self.source {
-            for id in verify { r.send(Request::Lookup(id)).ok(); }
+            for id in prep.verify {
+                r.send(Request::Lookup(id)).ok();
+            }
         }
         self.note_tab_titles();
+    }
+
+    fn clean_reclaim_stamp(
+        &self,
+        here: &ServerKey,
+        win_id: &str,
+        mode: ReclaimMode,
+    ) -> CleanReclaimStamp {
+        let mut h = rustc_hash::FxHasher::default();
+        let cv = |id: u64, ver: u64| (id, ver);
+        (
+            here.as_str(),
+            mode,
+            self.live(),
+            crate::shell::navigation::subagents::enabled(self),
+            cv(Tracked::id(&self.route), Tracked::version(&self.route)),
+            cv(Tracked::id(&self.opening), Tracked::version(&self.opening)),
+            cv(Tracked::id(&self.running), Tracked::version(&self.running)),
+            cv(Tracked::id(&self.pending), Tracked::version(&self.pending)),
+            cv(Tracked::id(&self.requests), Tracked::version(&self.requests)),
+        )
+            .hash(&mut h);
+        (
+            cv(Tracked::id(&self.inboxes), Tracked::version(&self.inboxes)),
+            cv(Tracked::id(&self.unsent), Tracked::version(&self.unsent)),
+            cv(Tracked::id(&self.stops), Tracked::version(&self.stops)),
+            cv(Tracked::id(&self.queue.starts), Tracked::version(&self.queue.starts)),
+            cv(Tracked::id(&self.recent_page), Tracked::version(&self.recent_page)),
+        )
+            .hash(&mut h);
+        (
+            (
+                self.kernel.slots.cell_id(&crate::tabs::pins::PINS),
+                self.kernel.slots.version(&crate::tabs::pins::PINS),
+            ),
+            (
+                self.kernel.slots.cell_id(&crate::shell::navigation::NEW_NAV),
+                self.kernel.slots.version(&crate::shell::navigation::NEW_NAV),
+            ),
+            (
+                self.kernel.slots.cell_id(&crate::subagents::SHELLS),
+                self.kernel.slots.version(&crate::subagents::SHELLS),
+            ),
+            (
+                self.kernel.slots.cell_id(&crate::session_menu::MENUS),
+                self.kernel
+                    .slots
+                    .try_untracked(&crate::session_menu::MENUS)
+                    .map_or(0, |m| m.unread_generation()),
+            ),
+            crate::session_menu::unread::current_generation(),
+        )
+            .hash(&mut h);
+        let transcripts = Tracked::untracked(&self.transcripts);
+        let tr_sig = unordered_id_sig(transcripts.keys().map(String::as_str));
+        let arch = self.inbox_archived();
+        let arch_sig = unordered_id_sig(
+            arch.iter().take(crate::inbox_model::ARCHIVED_LIMIT).map(|s| s.id.as_str()),
+        );
+        let other_shown = crate::windows::other_windows_shown(win_id, here);
+        let other_sig = unordered_id_sig(other_shown.iter().map(String::as_str));
+        (transcripts.len(), tr_sig, arch.len(), arch_sig, other_shown.len(), other_sig)
+            .hash(&mut h);
+        CleanReclaimStamp {
+            sessions_structural: crate::session_cost::sessions_structural_version(self),
+            tabs_version: cv(Tracked::id(&self.tabs), Tracked::version(&self.tabs)),
+            kept_set_digest: h.finish(),
+        }
+    }
+
+    fn shrink_sessions_preserving_lineage(&mut self, parked_zero_tab: bool) -> bool {
+        let list = Tracked::untracked(&self.sessions);
+        if !needs_sessions_shrink(list.len(), list.capacity(), parked_zero_tab) {
+            return false;
+        }
+        let id = Tracked::id(&self.sessions);
+        let before = Tracked::version(&self.sessions);
+        let shrunk = shrink_sessions_vec(&mut self.sessions, parked_zero_tab);
+        if shrunk {
+            let after = Tracked::version(&self.sessions);
+            crate::session_cost::record_non_cost_lineage_bump(self, id, before, after);
+        }
+        shrunk
     }
 
     /// Prunes unreferenced stale rows in the currently checked-out `ServerData::sessions` during
     /// `memory_reclaim` (`Maintenance` / `FullRest`) and tab close without bumping tracked cells
     /// when nothing is evicted. Caps 0-tab parked servers at `250` root sessions while preserving
     /// 100% of open tabs, their subagent trees, pins, running sessions, and archived-peek rows.
-    fn clean_reclaim_stamp(&self, here: &opencode_kit::servers::ServerKey, win_id: &str, parked_zero_tab: bool) -> CleanReclaimStamp {
-        let mut h = rustc_hash::FxHasher::default();
-        let cv = |id: u64, ver: u64| (id, ver);
-        (
-            here.as_str(), parked_zero_tab, self.live(),
-            cv(rune::Tracked::id(&self.route), rune::Tracked::version(&self.route)),
-            cv(rune::Tracked::id(&self.opening), rune::Tracked::version(&self.opening)),
-            cv(rune::Tracked::id(&self.running), rune::Tracked::version(&self.running)),
-            cv(rune::Tracked::id(&self.pending), rune::Tracked::version(&self.pending)),
-            cv(rune::Tracked::id(&self.requests), rune::Tracked::version(&self.requests)),
-        ).hash(&mut h);
-        (
-            cv(rune::Tracked::id(&self.inboxes), rune::Tracked::version(&self.inboxes)),
-            cv(rune::Tracked::id(&self.unsent), rune::Tracked::version(&self.unsent)),
-            cv(rune::Tracked::id(&self.stops), rune::Tracked::version(&self.stops)),
-            cv(rune::Tracked::id(&self.queue.starts), rune::Tracked::version(&self.queue.starts)),
-            cv(rune::Tracked::id(&self.recent_page), rune::Tracked::version(&self.recent_page)),
-            self.project_state.recent.revealed, self.project_state.recent.pins.len(),
-        ).hash(&mut h);
-        (
-            (self.kernel.slots.cell_id(&crate::tabs::pins::PINS), self.kernel.slots.version(&crate::tabs::pins::PINS)),
-            (self.kernel.slots.cell_id(&crate::shell::navigation::NEW_NAV), self.kernel.slots.version(&crate::shell::navigation::NEW_NAV)),
-            (self.kernel.slots.cell_id(&crate::subagents::SHELLS), self.kernel.slots.version(&crate::subagents::SHELLS)),
-            (self.kernel.slots.cell_id(&crate::session_menu::MENUS), self.kernel.slots.try_untracked(&crate::session_menu::MENUS).map_or(0, |m| m.unread_generation())),
-            crate::session_menu::unread::current_generation(),
-        ).hash(&mut h);
-        let mix = |acc: (u64, u64), s: &str| {
-            let mut x = rustc_hash::FxHasher::default();
-            x.write(s.as_bytes());
-            let v = x.finish();
-            (acc.0 ^ v, acc.1.wrapping_add(v))
-        };
-        let pins_sig = self.project_state.recent.pins.iter().fold((0u64, 0u64), |a, k| mix(a, k));
-        let transcripts = rune::Tracked::untracked(&self.transcripts);
-        let tr_sig = transcripts.keys().fold((0u64, 0u64), |a, k| mix(a, k));
-        let arch = self.inbox_archived();
-        let arch_sig = arch.iter().take(crate::inbox_model::ARCHIVED_LIMIT).fold((0u64, 0u64), |a, s| mix(a, &s.id));
-        let other_shown = crate::windows::other_windows_shown(win_id, here);
-        let other_sig = other_shown.iter().fold((0u64, 0u64), |a, id| mix(a, id));
-        (pins_sig, transcripts.len(), tr_sig, arch.len(), arch_sig, other_shown.len(), other_sig).hash(&mut h);
-        CleanReclaimStamp {
-            sessions_structural: crate::session_cost::sessions_structural_version(self),
-            tabs_version: cv(rune::Tracked::id(&self.tabs), rune::Tracked::version(&self.tabs)),
-            kept_set_digest: h.finish(),
-        }
-    }
-
     pub(crate) fn prune_sessions_on_reclaim(&mut self, parked_zero_tab: bool) -> bool {
+        let mode = if parked_zero_tab {
+            ReclaimMode::ParkedZeroTab
+        } else {
+            ReclaimMode::Maintenance
+        };
+        self.prune_sessions_with_mode(mode)
+    }
+
+    /// Returns `true` when `here` is a live background server with zero open tabs (including
+    /// drafts), zero active route, zero in-flight opening transition, and zero live sibling-window
+    /// views (session tabs, drafts, active route, Home, or Settings) — and all sibling windows
+    /// have reported their state. Shared by `sessions_listed`, `sweep_current_server`, and
+    /// `on_tab_closed` so every reclaim path agrees.
+    pub(crate) fn is_parked_zero_tab_server(&self, here: &ServerKey, is_foreground: bool) -> bool {
+        if !self.live() || is_foreground {
+            return false;
+        }
+        let desired = crate::servers::runtime::desired(self);
+        if crate::servers::runtime::same_peer_key(here, &desired) {
+            return false;
+        }
+        let win_id = &Tracked::untracked(&self.window).id;
+        if crate::windows::any_other_window_unreported(win_id) {
+            return false;
+        }
+        let same_srv = |srv: &ServerKey| crate::servers::runtime::same_peer_key(srv, here);
+        let any_tab_here = Tracked::untracked(&self.tabs).iter().any(|t| same_srv(&t.server));
+        let route_here = matches!(
+            Tracked::untracked(&self.route),
+            crate::Route::Session { server, .. } if same_srv(server)
+        );
+        let opening_here = Tracked::untracked(&self.opening).is_some();
+        !any_tab_here
+            && !route_here
+            && !opening_here
+            && !crate::windows::other_windows_use_server(win_id, here)
+    }
+
+    /// 30 s active-sweep maintenance: trims `Vec<SessionInfo>` doubling slack and caps runaway
+    /// growth above `MAX_RETAINED_SESSIONS` using `PrunePolicy::listed()` on active/tabbed
+    /// servers, while immediately applying `ReclaimMode::ParkedZeroTab` (`250` roots +
+    /// orphan-subagent prune) on 0-tab parked servers.
+    pub(crate) fn trim_sessions_on_active_sweep(&mut self, parked_zero_tab: bool) -> bool {
+        let mode = if parked_zero_tab {
+            ReclaimMode::ParkedZeroTab
+        } else {
+            ReclaimMode::Active
+        };
+        self.prune_sessions_with_mode(mode)
+    }
+
+    fn prune_sessions_with_mode(&mut self, mode: ReclaimMode) -> bool {
+        let parked_zero_tab = mode == ReclaimMode::ParkedZeroTab;
         let here = crate::servers::runtime::active(self).clone();
-        let win_id = rune::Tracked::untracked(&self.window).id.clone();
-        if crate::windows::any_other_window_unreported(&win_id) { return false; }
-        let stamp = self.clean_reclaim_stamp(&here, &win_id, parked_zero_tab);
-        if rune::Tracked::untracked(&self.recent_page).clean_reclaim.get() == Some(stamp) { return false; }
-        let policy = PrunePolicy::reclaim(parked_zero_tab);
-        let (keep, evicted_root) = {
-            let list = rune::Tracked::untracked(&self.sessions);
-            let Some(keep) = self.compute_session_keep_mask(&here, 0, &[], list, policy) else {
-                rune::Tracked::untracked(&self.recent_page).clean_reclaim.set(Some(stamp));
-                return false;
-            };
-            if keep.iter().all(|&k| k) {
-                rune::Tracked::untracked(&self.recent_page).clean_reclaim.set(Some(stamp));
-                return false;
-            }
-            let evicted_root = list.iter().enumerate().any(|(i, s)| !keep[i] && s.parent.is_none() && !s.is_archived());
-            (keep, evicted_root)
+        let win_id = Tracked::untracked(&self.window).id.clone();
+        if crate::windows::any_other_window_unreported(&win_id) {
+            return false;
+        }
+        let stamp = self.clean_reclaim_stamp(&here, &win_id, mode);
+        let needs_shrink = {
+            let list = Tracked::untracked(&self.sessions);
+            needs_sessions_shrink(list.len(), list.capacity(), parked_zero_tab)
         };
-        let mut i = 0usize;
-        self.sessions.retain(|_| { let k = keep[i]; i += 1; k });
-        let min_cap = if parked_zero_tab { MIN_SHRINK_CAPACITY.min(PARKED_NO_TAB_MAX_SESSIONS) } else { MIN_SHRINK_CAPACITY };
-        let floor = self.sessions.len().max(min_cap);
-        if self.sessions.capacity() > floor.saturating_add(SHRINK_TRIGGER_SLACK) {
-            self.sessions.shrink_to(floor.saturating_add(SHRINK_HEADROOM));
+        if !needs_shrink && Tracked::untracked(&self.recent_page).clean_reclaim() == Some(stamp) {
+            return false;
         }
-        let dropped_recent = self.prune_recent_page_entries();
-        if parked_zero_tab && (evicted_root || dropped_recent) {
-            self.recent_reload.step(Event::Truncate, Instant::now());
-        }
+        let policy = PrunePolicy::for_reclaim(mode);
+        let keep = {
+            let list = Tracked::untracked(&self.sessions);
+            self.compute_session_keep_mask(&here, (0, 0), &[], policy, list)
+                .filter(|k| k.iter().any(|&keep| !keep))
+        };
+        let Some(keep) = keep else {
+            let shrunk = self.shrink_sessions_preserving_lineage(parked_zero_tab);
+            let after = if shrunk { self.clean_reclaim_stamp(&here, &win_id, mode) } else { stamp };
+            Tracked::untracked(&self.recent_page).set_clean_reclaim(Some(after));
+            return shrunk;
+        };
+        commit_reclaim_prune(
+            &mut self.sessions,
+            &mut self.recent_page,
+            &mut self.recent_reload,
+            &keep,
+            parked_zero_tab,
+            Instant::now(),
+        );
         self.session_search.invalidate();
-        let after = self.clean_reclaim_stamp(&here, &win_id, parked_zero_tab);
-        rune::Tracked::untracked(&self.recent_page).clean_reclaim.set(Some(after));
+        let after = self.clean_reclaim_stamp(&here, &win_id, mode);
+        Tracked::untracked(&self.recent_page).set_clean_reclaim(Some(after));
         true
-    }
-
-    /// Drops evicted session IDs from `recent_page.entries` while keeping `range` intact, skipping
-    /// any mutation to `Tracked<Page>` when all indexed entries still survive.
-    fn prune_recent_page_entries(&mut self) -> bool {
-        let needs_prune = {
-            let entries = &rune::Tracked::untracked(&self.recent_page).entries;
-            if entries.is_empty() {
-                false
-            } else {
-                let live: HashSet<&str> = rune::Tracked::untracked(&self.sessions).iter().map(|s| s.id.as_str()).collect();
-                entries.keys().any(|id| !live.contains(&**id))
-            }
-        };
-        if !needs_prune { return false; }
-        let live: HashSet<Arc<str>> = rune::Tracked::untracked(&self.sessions).iter().map(|s| s.id.clone_arc()).collect();
-        let entries = &mut self.recent_page.entries;
-        entries.retain(|id, _| live.contains(id));
-        let target = entries.len().saturating_mul(2).max(64);
-        if entries.capacity() > target.saturating_add(64) { entries.shrink_to(target); }
-        true
-    }
-
-    /// Bounds monotonic `ServerData::sessions` growth across long multi-server runs by trimming
-    /// unreferenced stale rows (completed subagents first, then aged archived roots beyond
-    /// `ARCHIVED_LIMIT`, while keeping an independent [`MAX_RETAINED_ROOTS`] active-root budget)
-    /// whenever `list.len()` exceeds [`MAX_RETAINED_SESSIONS`]. Skips trimming during the brief
-    /// multi-window startup gap while a sibling window has not yet reported its shown tabs/route.
-    fn prune_stale_sessions(
-        &self, here: &opencode_kit::servers::ServerKey, incoming_len: usize, verify: &[String], list: &mut Vec<SessionInfo>,
-    ) {
-        let Some(keep) = self.compute_session_keep_mask(here, incoming_len, verify, list, PrunePolicy::listed()) else { return };
-        let mut i = 0usize;
-        list.retain(|_| { let k = keep[i]; i += 1; k });
     }
 
     fn compute_session_keep_mask(
         &self,
-        here: &opencode_kit::servers::ServerKey,
-        incoming_len: usize,
+        here: &ServerKey,
+        (incoming_len, keep_incoming): (usize, usize),
         verify: &[String],
-        list: &[SessionInfo],
         policy: PrunePolicy,
+        list: &[SessionInfo],
     ) -> Option<Vec<bool>> {
-        let len = list.len();
-        let win_id = &rune::Tracked::untracked(&self.window).id;
-        if crate::windows::any_other_window_unreported(win_id) {
-            return None;
-        }
-        if len <= policy.max_sessions
-            && (!policy.prune_orphan_subagents || !list.iter().any(|s| s.parent.is_some()))
-        {
+        let win_id = &Tracked::untracked(&self.window).id;
+        if crate::windows::any_other_window_unreported(win_id) || !policy.should_prune(list) {
             return None;
         }
         let other_shown = crate::windows::other_windows_shown(win_id, here);
@@ -508,220 +333,110 @@ impl App {
             .slots
             .try_untracked(&crate::session_menu::MENUS)
             .is_some_and(|m| m.unread_generation() != 0);
-        let recent_page = rune::Tracked::untracked(&self.recent_page);
-        let tabs = rune::Tracked::untracked(&self.tabs);
-        let route = rune::Tracked::untracked(&self.route);
-        let opening = rune::Tracked::untracked(&self.opening);
-        let running = rune::Tracked::untracked(&self.running);
-        let pending = rune::Tracked::untracked(&self.pending);
-        let requests = rune::Tracked::untracked(&self.requests);
-        let inboxes = rune::Tracked::untracked(&self.inboxes);
-        let unsent = rune::Tracked::untracked(&self.unsent);
-        let transcripts = rune::Tracked::untracked(&self.transcripts);
-        let stops = rune::Tracked::untracked(&self.stops);
-        let starts = rune::Tracked::untracked(&self.queue.starts);
-
-        let mut id_to_idx: HashMap<&str, usize> = HashMap::with_capacity(len);
-        for (i, s) in list.iter().enumerate() { id_to_idx.entry(s.id.as_str()).or_insert(i); }
-        let parent_idx: Vec<Option<usize>> = list.iter().map(|s| s.parent.as_deref().and_then(|p| id_to_idx.get(p).copied())).collect();
-        let mut protected = vec![false; len];
-        let mut family_seeds = vec![false; len];
-        let mut family_seed_ids: HashSet<&str> = HashSet::new();
-        protected[..incoming_len.min(len)].fill(true);
+        let recent_page = Tracked::untracked(&self.recent_page);
+        let tabs = Tracked::untracked(&self.tabs);
+        let route = Tracked::untracked(&self.route);
+        let opening = Tracked::untracked(&self.opening);
+        let running = Tracked::untracked(&self.running);
+        let pending = Tracked::untracked(&self.pending);
+        let requests = Tracked::untracked(&self.requests);
+        let inboxes = Tracked::untracked(&self.inboxes);
+        let unsent = Tracked::untracked(&self.unsent);
+        let transcripts = Tracked::untracked(&self.transcripts);
+        let stops = Tracked::untracked(&self.stops);
+        let starts = Tracked::untracked(&self.queue.starts);
         let pins = self.kernel.slots.try_untracked(&crate::tabs::pins::PINS);
-        let nav = self.kernel.slots.try_untracked(&crate::shell::navigation::NEW_NAV);
         let shells = self.kernel.slots.try_untracked(&crate::subagents::SHELLS);
-        let mark_one = |id: &str, prot: &mut [bool]| { if let Some(&idx) = id_to_idx.get(id) { prot[idx] = true; } };
+        let same_srv = |srv: &ServerKey| crate::servers::runtime::same_peer_key(srv, here);
+
+        let mut mask = KeepMaskBuilder::new(list, recent_page, incoming_len, keep_incoming);
         for tab in tabs {
-            if !tab.is_draft() && tab.server == *here { mark_family(&tab.id, &id_to_idx, &mut protected, &mut family_seeds, &mut family_seed_ids); }
+            if !tab.is_draft() && same_srv(&tab.server) {
+                mask.mark_family(&tab.id);
+            }
         }
         if let Some(pins) = pins {
             for r in pins.doc.refs() {
-                if r.server == *here { mark_family(&r.session_id, &id_to_idx, &mut protected, &mut family_seeds, &mut family_seed_ids); }
+                if same_srv(&r.server) {
+                    mask.mark_family(&r.session_id);
+                }
             }
         }
-        if let Some(nav) = nav {
-            for key in nav.groups.doc.membership.keys() {
-                if let Some((srv, id)) = key.split_once('\0') && srv == here.as_str() { mark_one(id, &mut protected); }
-            }
+        for id in &other_shown {
+            mask.mark_family(id);
         }
-        for key in &self.project_state.recent.pins {
-            if let Some((srv, id)) = key.split_once('\0') && srv == here.as_str() { mark_family(id, &id_to_idx, &mut protected, &mut family_seeds, &mut family_seed_ids); }
-        }
-        for id in &other_shown { mark_family(id, &id_to_idx, &mut protected, &mut family_seeds, &mut family_seed_ids); }
-        if let crate::Route::Session { id, server } = route && server == here {
-            mark_family(id, &id_to_idx, &mut protected, &mut family_seeds, &mut family_seed_ids);
+        if let crate::Route::Session { id, server } = route
+            && same_srv(server)
+        {
+            mask.mark_family(id);
         }
         if let Some(opening) = opening.as_ref() {
-            mark_family(&opening.id, &id_to_idx, &mut protected, &mut family_seeds, &mut family_seed_ids);
-            if let crate::Route::Session { id, server } = &opening.from && server == here {
-                mark_family(id, &id_to_idx, &mut protected, &mut family_seeds, &mut family_seed_ids);
+            mask.mark_family(&opening.id);
+            if let crate::Route::Session { id, server } = &opening.from
+                && same_srv(server)
+            {
+                mask.mark_family(id);
             }
         }
-        for id in running { mark_family(id, &id_to_idx, &mut protected, &mut family_seeds, &mut family_seed_ids); }
-        for p in pending { mark_one(p.session(), &mut protected); }
-        for (sid, _) in requests { mark_one(sid, &mut protected); }
-        for (sid, inbox) in inboxes {
-            if !inbox.items.is_empty() || inbox.compaction.is_some() { mark_one(sid, &mut protected); }
+        for id in running {
+            mask.mark_family(id);
         }
-        for sid in unsent.session_ids() { mark_one(sid, &mut protected); }
-        for id in verify { mark_one(id, &mut protected); }
-        for sid in transcripts.keys() { mark_family(sid, &id_to_idx, &mut protected, &mut family_seeds, &mut family_seed_ids); }
+        for p in pending {
+            mask.mark_one(p.session());
+        }
+        for (sid, _) in requests {
+            mask.mark_one(sid);
+        }
+        for (sid, inbox) in inboxes {
+            if !inbox.items.is_empty() || inbox.compaction.is_some() {
+                mask.mark_one(sid);
+            }
+        }
+        for sid in unsent.session_ids() {
+            mask.mark_one(sid);
+        }
+        for id in verify {
+            mask.mark_one(id);
+        }
+        for sid in transcripts.keys() {
+            mask.mark_family(sid);
+        }
         if let Some(shells) = shells {
-            for sh in shells.running() { mark_one(&sh.session, &mut protected); }
+            for sh in shells.running() {
+                mask.mark_one(&sh.session);
+            }
             match &shells.activity.panel {
-                crate::subagents::activity::Panel::Shell { shell, .. } => mark_family(&shell.session, &id_to_idx, &mut protected, &mut family_seeds, &mut family_seed_ids),
-                crate::subagents::activity::Panel::Script { script, .. } => mark_family(&script.session, &id_to_idx, &mut protected, &mut family_seeds, &mut family_seed_ids),
+                crate::subagents::activity::Panel::Shell { shell, .. } => {
+                    mask.mark_family(&shell.session);
+                }
+                crate::subagents::activity::Panel::Script { script, .. } => {
+                    mask.mark_family(&script.session);
+                }
                 _ => {}
             }
-            for key in shells.activity.stopping.keys() { mark_one(key, &mut protected); }
+            for key in shells.activity.stopping.keys() {
+                mask.mark_one(key);
+            }
             let scope = if self.live() { here.as_str() } else { "" };
             if let Some(tracker) = shells.jobs.get(scope) {
                 for job in tracker.running() {
-                    mark_one(job.owner(), &mut protected);
-                    mark_one(&job.session_id, &mut protected);
+                    mask.mark_one(job.owner());
+                    mask.mark_one(&job.session_id);
                 }
             }
         }
-        for (i, s) in list.iter().enumerate() {
-            if !protected[i] && (stops.has(&s.id) || starts.has(&s.id)) { protected[i] = true; }
-        }
+        mask.mark_matching(|s| stops.has(&s.id) || starts.has(&s.id));
         let arch_limit = crate::inbox_model::ARCHIVED_LIMIT;
-        for a in self.inbox_archived().iter().take(arch_limit) { mark_one(&a.id, &mut protected); }
-        let mut archived_roots: Vec<usize> = (0..len).filter(|&i| list[i].parent.is_none() && list[i].is_archived()).collect();
-        if archived_roots.len() > arch_limit {
-            archived_roots.select_nth_unstable_by_key(arch_limit, |&i| {
-                let s = &list[i];
-                (std::cmp::Reverse(s.archived().unwrap_or(0)), std::cmp::Reverse(s.active_ms()), i)
-            });
-            archived_roots.truncate(arch_limit);
+        for a in self.inbox_archived().iter().take(arch_limit) {
+            mask.mark_one(&a.id);
         }
-        for i in archived_roots { protected[i] = true; }
-        // Cycle-safe, arbitrary-depth O(N) family traversal: resolve each loaded seed up to its
-        // topmost loaded ancestor (also recording any unloaded parent ID into `family_seed_ids`),
-        // then memoize ancestor reachability across all nodes so descendants at any depth or under
-        // an unloaded open/running/pinned parent stay 100% protected.
-        let mut family_roots = vec![false; len];
-        let mut walked = vec![false; len];
-        for start in 0..len {
-            if !family_seeds[start] { continue; }
-            family_roots[start] = true;
-            let mut cur = start;
-            while let Some(p) = parent_idx[cur] {
-                if walked[cur] { break; }
-                walked[cur] = true;
-                cur = p;
-            }
-            family_roots[cur] = true;
-            if let Some(missing_parent) = list[cur].parent.as_deref() {
-                family_seed_ids.insert(missing_parent);
-            }
-        }
-        // State codes: 0 = unknown, 1 = visiting (cycle guard), 2 = outside family, 3 = in family.
-        let mut state = vec![0u8; len];
-        for i in 0..len {
-            if family_roots[i] || family_seed_ids.contains(list[i].id.as_str()) { state[i] = 3; }
-        }
-        let mut path: Vec<usize> = Vec::new();
-        for start in 0..len {
-            if state[start] != 0 { continue; }
-            path.clear();
-            let mut cur = start;
-            let verdict = loop {
-                if state[cur] == 3 { break 3u8; }
-                if state[cur] == 2 || state[cur] == 1 { break 2u8; }
-                if list[cur].parent.as_deref().is_some_and(|p| family_seed_ids.contains(p)) {
-                    path.push(cur);
-                    break 3u8;
-                }
-                state[cur] = 1;
-                path.push(cur);
-                match parent_idx[cur] { Some(p) => cur = p, None => break 2u8 }
-            };
-            for &node in &path { state[node] = verdict; }
-        }
-        for i in 0..len { if state[i] == 3 { protected[i] = true; } }
-        mark_ancestors(&parent_idx, &mut protected);
-        // Bound unread root pinning outside `SESSION_INDEX_LIMIT` (and within `policy.max_roots` on
-        // 0-tab parked servers), prioritizing manual unread marks before recency-ordered auto unread.
-        let unread_cap = policy.max_roots.min(MAX_UNREAD_ROOT_PINS);
-        let is_manual_unread = |id: &str| has_manual_unread && crate::session_menu::unread::manual(self, here, id);
-        let protected_unread = (0..len)
-            .filter(|&i| protected[i] && list[i].parent.is_none() && ((!list[i].is_archived() && list[i].unread()) || is_manual_unread(&list[i].id)))
-            .count();
-        let unread_budget = unread_cap.saturating_sub(protected_unread);
-        if unread_budget > 0 {
-            let mut unread_roots: Vec<(bool, usize)> = (0..len)
-                .filter_map(|i| {
-                    if protected[i] || list[i].parent.is_some() { return None; }
-                    let manual = is_manual_unread(&list[i].id);
-                    (manual || (!list[i].is_archived() && list[i].unread())).then_some((manual, i))
-                })
-                .collect();
-            if unread_roots.len() > unread_budget {
-                unread_roots.select_nth_unstable_by_key(unread_budget, |&(manual, i)| {
-                    (std::cmp::Reverse(manual), std::cmp::Reverse(recent_page.time(&list[i])), list[i].id.as_str(), i)
-                });
-                unread_roots.truncate(unread_budget);
-            }
-            for (_, i) in unread_roots { protected[i] = true; }
-        }
-        // Honor expanded Recent "Show more" rows in the sidebar's exact sort order.
-        if policy.honor_recent_revealed && self.project_state.recent.revealed > 0 {
-            let recent_visible = crate::view::sidebar::recent::VISIBLE.saturating_add(self.project_state.recent.revealed);
-            let mut active_roots: Vec<usize> = (0..len).filter(|&i| list[i].parent.is_none() && !list[i].is_archived()).collect();
-            if active_roots.len() > recent_visible {
-                active_roots.select_nth_unstable_by_key(recent_visible, |&i| (std::cmp::Reverse(recent_page.time(&list[i])), list[i].id.as_str(), i));
-                active_roots.truncate(recent_visible);
-            }
-            for i in active_roots { protected[i] = true; }
-        }
-        // Separate unarchived-root budget so large protected subagent trees cannot starve older
-        // active roots out of memory (capped to `250` on 0-tab parked servers).
-        let protected_active_roots = (0..len).filter(|&i| protected[i] && list[i].parent.is_none() && !list[i].is_archived()).count();
-        let root_budget = policy.max_roots.saturating_sub(protected_active_roots);
-        if root_budget > 0 {
-            let mut extra_roots: Vec<usize> = (0..len).filter(|&i| !protected[i] && list[i].parent.is_none() && !list[i].is_archived()).collect();
-            if extra_roots.len() > root_budget {
-                extra_roots.select_nth_unstable_by_key(root_budget, |&i| (std::cmp::Reverse(recent_page.time(&list[i])), list[i].id.as_str(), i));
-                extra_roots.truncate(root_budget);
-            }
-            for i in extra_roots { protected[i] = true; }
-        }
-        // Fill any remaining capacity up to `policy.max_sessions` with archived roots beyond
-        // `ARCHIVED_LIMIT` (tier 1) and, during list refreshes only, unreferenced completed
-        // subagents (tier 2). Reclaim sweeps drop orphaned closed-tab subagents immediately.
-        let protected_count = protected.iter().filter(|&&k| k).count();
-        let extra_budget = policy.max_sessions.saturating_sub(protected_count);
-        if extra_budget > 0 {
-            let mut unprotected: Vec<usize> = (0..len)
-                .filter(|&i| {
-                    !protected[i]
-                        && ((list[i].parent.is_none() && list[i].is_archived())
-                            || (!policy.prune_orphan_subagents
-                                && (list[i].parent.is_some() || list[i].is_archived())))
-                })
-                .collect();
-            if unprotected.len() > extra_budget {
-                unprotected.select_nth_unstable_by_key(extra_budget, |&i| {
-                    let s = &list[i];
-                    let tier: u8 = if s.parent.is_some() { 2 } else { 1 };
-                    (tier, std::cmp::Reverse(s.active_ms()), i)
-                });
-                unprotected.truncate(extra_budget);
-            }
-            let mut added_child = false;
-            for i in unprotected {
-                protected[i] = true;
-                added_child |= parent_idx[i].is_some();
-            }
-            // Re-walk ancestors when any subagent entered via `extra_budget` so a grandchild is
-            // never retained without its parent (`session.deleted` cascade stays intact).
-            if added_child {
-                mark_ancestors(&parent_idx, &mut protected);
-            }
-        }
-        Some(protected)
+        Some(mask.finish(
+            recent_page,
+            policy,
+            arch_limit,
+            |id| has_manual_unread && crate::session_menu::unread::manual(self, here, id),
+            || crate::shell::navigation::subagents::expanded(self, here).collect(),
+        ))
     }
 
     pub(crate) fn schedule_recent_reload(&mut self) {
@@ -739,50 +454,70 @@ impl App {
 
     pub(crate) fn poll_recent_reload(&mut self, tx: &mut rune::Tx) {
         thread_local! {
-            static ARMED_RELOAD: std::cell::RefCell<Vec<(String, u64, Instant, f64)>> =
-                const { std::cell::RefCell::new(Vec::new()) };
+            static ARMED_RELOAD: RefCell<ArmedReloads> =
+                const { RefCell::new(ArmedReloads::new()) };
         }
         let now = Instant::now();
         let token = crate::windows::peer::token(self);
-        let target = match self.recent_reload {
+        let foreground =
+            *crate::servers::runtime::active(self) == crate::servers::runtime::desired(self);
+        let clock = *self.clock;
+        let win = self.window.id.as_str();
+        let reload = &mut self.recent_reload;
+        let effect = ARMED_RELOAD
+            .with(|v| v.borrow_mut().poll(reload, (win, token), foreground, now, clock));
+        let due = match *reload {
             Reload::Scheduled(at) if now < at => Some(at),
             _ => None,
         };
-        let foreground = *crate::servers::runtime::active(self) == crate::servers::runtime::desired(self);
-        match self.recent_reload.step(Event::Poll { foreground }, now) {
-            Effect::Wake(delay) => {
-                let clock = *self.clock;
-                let due = target.unwrap_or_else(|| now + delay);
-                let win = self.window.id.as_str();
-                let already = ARMED_RELOAD.with(|v| {
-                    let mut entries = v.borrow_mut();
-                    if let Some(slot) = entries.iter_mut().find(|(id, tok, _, _)| id == win && *tok == token) {
-                        if slot.2 == due && slot.3 > clock + 1e-3 && slot.3 - clock <= delay.as_secs_f64() + 0.5 {
-                            return true;
-                        }
-                        slot.2 = due;
-                        slot.3 = clock + delay.as_secs_f64();
-                        return false;
-                    }
-                    if entries.len() >= 16 {
-                        entries.retain(|(_, _, d, _)| *d > now);
-                    }
-                    entries.push((win.to_owned(), token, due, clock + delay.as_secs_f64()));
-                    false
-                });
-                if !already {
-                    tx.wake_after(delay);
-                }
-            }
-            Effect::Fetch => {
-                let win = self.window.id.as_str();
-                ARMED_RELOAD.with(|v| { let mut e = v.borrow_mut(); if !e.is_empty() { e.retain(|(id, tok, _, _)| !(id == win && *tok == token)); } });
-                if let Source::Live { requests: Some(r), .. } = &*self.source { r.send(Request::Sessions { epoch: 0 }).ok(); }
-            }
-            Effect::None => {
-                let win = self.window.id.as_str();
-                ARMED_RELOAD.with(|v| { let mut e = v.borrow_mut(); if !e.is_empty() { e.retain(|(id, tok, _, _)| !(id == win && *tok == token)); } });
-            }
+        let force_arm = matches!(effect, Effect::Wake(_));
+        if matches!(effect, Effect::Fetch)
+            && let Source::Live { requests: Some(r), .. } = &*self.source
+        {
+            r.send(Request::Sessions { epoch: 0 }).ok();
         }
+        if due.is_none()
+            && self
+                .kernel
+                .slots
+                .try_untracked(&RECENT_RELOAD_WAKE)
+                .is_none_or(|s| s.pending.is_empty() && s.armed.is_none())
+        {
+            return;
+        }
+        let server = self.checkout.active_untracked().clone();
+        let checkout = &self.checkout;
+        let state = self.kernel.slots.get_or_default_mut_untracked(&RECENT_RELOAD_WAKE);
+        state.pending.retain(|(k, at)| {
+            *k != server && *at > now && checkout.keys_untracked_ref().any(|known| known == k)
+        });
+        if let Some(at) = due {
+            state.pending.push((server, at));
+        }
+        reconcile_recent_reload_wake(state, now, force_arm, tx);
+    }
+
+    /// Drops removed, elapsed, or settled active-server entries when an idle stream poll skips
+    /// [`Self::poll_recent_reload`], cancelling `RECENT_RELOAD_WAKE_KEY` once none remain.
+    pub(crate) fn prune_recent_reload_wake(&mut self, tx: &mut rune::Tx) {
+        if self
+            .kernel
+            .slots
+            .try_untracked(&RECENT_RELOAD_WAKE)
+            .is_none_or(|s| s.pending.is_empty() && s.armed.is_none())
+        {
+            return;
+        }
+        let now = Instant::now();
+        let active_idle = !matches!(self.recent_reload, Reload::Scheduled(_));
+        let checkout = &self.checkout;
+        let active = checkout.active_untracked();
+        let state = self.kernel.slots.get_or_default_mut_untracked(&RECENT_RELOAD_WAKE);
+        state.pending.retain(|(k, at)| {
+            !(active_idle && k == active)
+                && *at > now
+                && checkout.keys_untracked_ref().any(|known| known == k)
+        });
+        reconcile_recent_reload_wake(state, now, false, tx);
     }
 }

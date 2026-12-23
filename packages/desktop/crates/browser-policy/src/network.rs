@@ -97,6 +97,7 @@ pub fn loopback_host(hostname: &str) -> bool {
 /// Whether `hostname` targets the local host via loopback OR unspecified addresses (`0.0.0.0/8`,
 /// `[::]`, `[::ffff:0.0.0.0/104]`, octal/hex/decimal equivalents) — used to block handing
 /// remote-server local URLs to the user's local OS default browser.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn is_local_or_loopback_host(hostname: &str) -> bool {
     if loopback_host(hostname) {
         return true;
@@ -116,6 +117,7 @@ pub fn is_local_or_loopback_host(hostname: &str) -> bool {
 /// Whether `host` is a strict canonical loopback IP literal (`127.0.0.0/8` or `::1`, with optional
 /// `[...]`) — rejects hostnames like `localhost` / `*.localhost` so configuring a proxy never
 /// depends on local DNS or `/etc/hosts` resolution.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn is_strict_loopback_ip(host: &str) -> bool {
     let trimmed = host.trim();
     if trimmed.is_empty() {
@@ -138,6 +140,7 @@ pub fn is_strict_loopback_ip(host: &str) -> bool {
 
 /// Validates a remote tunnel proxy endpoint: must be a strict loopback IP literal (`127.0.0.1` /
 /// `::1`), non-zero port, and carry non-empty Basic credentials (`username` and `password`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn validate_proxy_endpoint(
     host: &str,
     port: u16,

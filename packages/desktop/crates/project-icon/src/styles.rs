@@ -2,11 +2,14 @@
 //! built from the palette's avatar colours, and drawn on the CPU into a rounded tile at the
 //! device size it shows at.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 use rune::{Color, Image};
 
 use crate::Palette;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::pixels::Buf;
 
 /// Declares [`Style`] with its order, names and families, one line per style.
@@ -168,8 +171,16 @@ impl Look {
     }
 }
 
+fn fnv_step(seed: u64, b: &[u8]) -> u64 {
+    b.iter().fold(seed, |h, &c| (h ^ c as u64).wrapping_mul(0x0100_0000_01b3))
+}
+
 pub(crate) fn fnv(b: &[u8]) -> u64 {
-    b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &c| (h ^ c as u64).wrapping_mul(0x0100_0000_01b3))
+    fnv_step(0xcbf2_9ce4_8422_2325u64, b)
+}
+
+pub(crate) fn fnv_pair(a: &[u8], b: &[u8]) -> u64 {
+    fnv_step(fnv(a), b)
 }
 
 pub(crate) fn hash(s: &str) -> u64 {
@@ -194,6 +205,7 @@ fn around(variant: usize, steps: i32) -> usize {
 
 pub(crate) type Rgb = [f32; 3];
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn rgb(c: Color) -> Rgb {
     [c.r, c.g, c.b]
 }
@@ -202,21 +214,25 @@ pub(crate) fn lerp(a: Rgb, b: Rgb, t: f32) -> Rgb {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn saturate(c: Rgb, s: f32) -> Rgb {
     let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     c.map(|v| (l + (v - l) * s).clamp(0.0, 1.0))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn unit(h: u64, shift: u32) -> f32 {
     ((h >> shift) & 0xffff) as f32 / 65535.0
 }
 
 /// The GLSL-style lattice hash Desktop's mesh uses.
+#[cfg(not(target_arch = "wasm32"))]
 fn lattice(x: f32, y: f32) -> f32 {
     let fract = |v: f32| v - v.floor();
     let (mut px, mut py) = (fract(x * 123.34), fract(y * 456.21));
@@ -226,6 +242,7 @@ fn lattice(x: f32, y: f32) -> f32 {
     fract(px * py)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn noise(x: f32, y: f32) -> f32 {
     let (ix, iy) = (x.floor(), y.floor());
     let (fx, fy) = (x - ix, y - iy);
@@ -244,6 +261,7 @@ pub(crate) fn round_box(x: f32, y: f32, half: f32, r: f32) -> f32 {
 pub(crate) const RADIUS: f32 = 0.25;
 
 /// A mark's pixels as straight-alpha sRGB, `px` square, for a tile `size_pt` points wide.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn draw(p: &Palette, seed: &str, variant: usize, look: &Look, size_pt: f32, px: u32) -> Vec<u8> {
     if crate::funky::funky(look.style) {
         return crate::funky::draw(look.style, seed, size_pt, px);
@@ -410,6 +428,12 @@ pub(crate) fn draw(p: &Palette, seed: &str, variant: usize, look: &Look, size_pt
     buf.to_rgba8()
 }
 
+/// Web builds ship only `Style::Desktop`, omitting the other procedural styles from the bundle.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn draw(p: &Palette, _seed: &str, variant: usize, _look: &Look, size_pt: f32, px: u32) -> Vec<u8> {
+    desktop(p, variant, size_pt, px)
+}
+
 /// Desktop's letter tile (`project-avatar.css`): the avatar colour under a white sheen fading
 /// from `alpha-light-16` at the top to nothing at the bottom, inside a half-point inset ring of
 /// its border colour. Mixed and antialiased in sRGB, as the browser composites them.
@@ -447,6 +471,7 @@ fn desktop(p: &Palette, variant: usize, size_pt: f32, px: u32) -> Vec<u8> {
 }
 
 /// One of eight small shapes, centred, in 16 pt tile points: 1 inside, 0 outside.
+#[cfg(not(target_arch = "wasm32"))]
 fn glyph(h: u64, x: f32, y: f32) -> f32 {
     let inside = |b: bool| if b { 1.0 } else { 0.0 };
     match (h >> 24) % 8 {
@@ -462,6 +487,7 @@ fn glyph(h: u64, x: f32, y: f32) -> f32 {
 }
 
 /// A mirrored 3×3 grid of cells inside a 2.5 pt margin; at least three cells are filled.
+#[cfg(not(target_arch = "wasm32"))]
 fn quilt(h: u64, x: f32, y: f32) -> f32 {
     let (m, cell) = (2.5, 11.0 / 3.0);
     let (gx, gy) = ((x - m) / cell, (y - m) / cell);
@@ -484,18 +510,45 @@ fn quilt(h: u64, x: f32, y: f32) -> f32 {
 }
 
 /// Seed identity for a rasterized mark tile in [`crate::Icons::marks`].
-#[derive(Hash, PartialEq, Eq)]
+#[derive(Eq)]
 pub(crate) enum MarkSeed {
-    /// Single-character `Style::Desktop` monogram initial (zero heap allocation on lookup).
+    /// Single-character `Style::Desktop` monogram initial.
     Initial(char),
     /// Project name/id seed for procedural styles (`Gradient`, `Mesh`, `Pixel`, ...).
     Seed(String),
 }
 
+/// Borrowed seed identity for probing [`Marks`] without allocating a [`String`].
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+pub(crate) enum MarkSeedRef<'a> {
+    Initial(char),
+    Seed(&'a str),
+}
+
+impl MarkSeed {
+    #[inline]
+    fn as_seed_ref(&self) -> MarkSeedRef<'_> {
+        match self {
+            Self::Initial(c) => MarkSeedRef::Initial(*c),
+            Self::Seed(s) => MarkSeedRef::Seed(s.as_str()),
+        }
+    }
+}
+
+impl PartialEq for MarkSeed {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool { self.as_seed_ref() == other.as_seed_ref() }
+}
+
+impl Hash for MarkSeed {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) { self.as_seed_ref().hash(state); }
+}
+
 /// Cache key for a rasterized mark tile in [`crate::Icons::marks`].
-#[derive(Hash, PartialEq, Eq)]
-pub(crate) struct MarkKey {
-    pub(crate) seed: MarkSeed,
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+pub(crate) struct MarkKey<S = MarkSeed> {
+    pub(crate) seed: S,
     pub(crate) dark: bool,
     /// Chosen avatar colour (`0..8`) or neutral (`8`).
     pub(crate) variant: usize,
@@ -509,6 +562,67 @@ pub(crate) struct MarkKey {
     pub(crate) look: (Style, i32, i32),
     /// 64-bit hash of every palette colour consumed by this tile.
     pub(crate) palette_hash: u64,
+}
+
+impl MarkKey<MarkSeedRef<'_>> {
+    #[inline]
+    pub(crate) fn into_owned(self) -> MarkKey {
+        MarkKey {
+            seed: match self.seed {
+                MarkSeedRef::Initial(c) => MarkSeed::Initial(c),
+                MarkSeedRef::Seed(s) => MarkSeed::Seed(s.to_owned()),
+            },
+            dark: self.dark,
+            variant: self.variant,
+            px: self.px,
+            pad_px: self.pad_px,
+            pt_bits: self.pt_bits,
+            look: self.look,
+            palette_hash: self.palette_hash,
+        }
+    }
+}
+
+trait MarkKeyLookup {
+    fn key_ref(&self) -> MarkKey<MarkSeedRef<'_>>;
+}
+
+impl MarkKeyLookup for MarkKey {
+    #[inline]
+    fn key_ref(&self) -> MarkKey<MarkSeedRef<'_>> {
+        MarkKey {
+            seed: self.seed.as_seed_ref(),
+            dark: self.dark,
+            variant: self.variant,
+            px: self.px,
+            pad_px: self.pad_px,
+            pt_bits: self.pt_bits,
+            look: self.look,
+            palette_hash: self.palette_hash,
+        }
+    }
+}
+
+impl MarkKeyLookup for MarkKey<MarkSeedRef<'_>> {
+    #[inline]
+    fn key_ref(&self) -> MarkKey<MarkSeedRef<'_>> { *self }
+}
+
+impl<'a> Borrow<dyn MarkKeyLookup + 'a> for MarkKey {
+    #[inline]
+    fn borrow(&self) -> &(dyn MarkKeyLookup + 'a) { self }
+}
+
+impl PartialEq for dyn MarkKeyLookup + '_ {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool { self.key_ref() == other.key_ref() }
+}
+
+impl Eq for dyn MarkKeyLookup + '_ {}
+
+impl Hash for dyn MarkKeyLookup + '_ {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) { self.key_ref().hash(state); }
 }
 
 struct MarkEntry {
@@ -533,9 +647,10 @@ fn entry_bytes(img: &Image, canvas_px: u32) -> usize {
 }
 
 impl Marks {
-    pub(crate) fn touch(&mut self, key: &MarkKey) -> Option<Image> {
+    pub(crate) fn touch(&mut self, key: &MarkKey<MarkSeedRef<'_>>) -> Option<Image> {
         let (image, grew) = {
-            let entry = self.entries.get_mut(key)?;
+            let lookup: &dyn MarkKeyLookup = key;
+            let entry = self.entries.get_mut(lookup)?;
             self.tick = self.tick.wrapping_add(1);
             entry.last_used = self.tick;
             let actual = entry.image.decoded_bytes();

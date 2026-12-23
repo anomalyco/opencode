@@ -2,22 +2,16 @@
 
 use std::collections::HashSet;
 
-use indexmap::IndexMap;
-
-use opencode_api::generated::SessionInfo;
+use opencode_api::generated::{JobCodeMode, SessionInfo};
 use opencode_store::State;
 
-use super::{Family, Glyph, Names, marker};
+use super::{Family, Glyph, Names};
 use crate::prelude::*;
 
 /// A popup row's identity, which the selection, folds and arming follow across rebuilds.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Key {
     Session(SessionID),
-    Script {
-        parent: SessionID,
-        run: String,
-    },
     Shell(String),
     Job(String),
     /// A terminal, or the `+ New terminal` row.
@@ -37,22 +31,28 @@ pub(super) enum Tone {
 pub(super) struct Row {
     pub key: Option<Key>,
     pub depth: usize,
-    /// `Some(open)` when the row has children to fold.
+    /// `Some(open)` when the row has children to fold. The indent shows them; folded, the badge counts them.
     pub fold: Option<bool>,
     pub glyph: Option<Glyph>,
+    /// A job's kind (`Script`, `Image`, `Video`), shown padded on the left while the Jobs tab mixes kinds.
+    pub kind: Option<&'static str>,
     pub title: String,
+    /// Inline detail right after the title (an image job's model), muted and truncated with it.
+    pub detail: Option<String>,
+    /// Live progress text (percent, message, or phase), shown muted before the elapsed clock.
+    pub progress: Option<String>,
     /// The model and variant, shown muted on the right where the row is wide.
     pub model: Option<String>,
     /// A live clock's start, in milliseconds; the badge counts from it.
     pub clock: Option<f64>,
     /// Shown while a filter flattens the tree.
     pub parent: Option<String>,
+    /// Formatted session spend (`$0.45`), shown before the badge when positive (muted, or focused foreground).
+    pub cost: Option<String>,
     pub badge: String,
     pub tone: Tone,
     /// The viewed session or the shown terminal: the subtle `▪` the model picker gives its current item.
     pub current: bool,
-    /// Sessions a stop of this row stops: itself, or a script's agents.
-    pub stops: Vec<SessionID>,
     /// Sessions working below it, which the stop takes along.
     pub below: usize,
     /// It works itself, whatever its glyph says: an ask shows over the work it interrupts.
@@ -79,7 +79,6 @@ pub(super) enum Show {
 /// How the tree is drawn: what is folded, what shows, the filter, and the catalog's model names.
 pub(super) struct Tree<'a> {
     pub folded: &'a HashSet<Key>,
-    pub unfolded: &'a HashSet<Key>,
     pub show: Show,
     pub filter: Option<&'a str>,
     pub names: &'a Names,
@@ -104,10 +103,8 @@ struct Facts {
     attention: Option<Glyph>,
     /// Itself or any session below failed.
     failed: bool,
-    /// Sessions working below it.
+    /// Sessions working below it, at any depth (`N agents`).
     below: usize,
-    /// Direct children active themselves or below (`N working`).
-    children: usize,
     /// When it or anything below last settled or changed, for the newest-first failed view.
     recent: f64,
 }
@@ -124,12 +121,40 @@ fn strongest(one: Option<Glyph>, other: Option<Glyph>) -> Option<Glyph> {
     }
 }
 
-/// How many sessions below the family's root work or ask. With none, the popup opens on every row, newest first,
-/// rather than on an empty active view.
+fn sort_key(show: Show, created: f64, active: bool, asking: bool, recent: f64) -> (bool, bool, i64) {
+    match show {
+        // Newest first.
+        Show::Failed => (false, false, -(recent as i64)),
+        _ => order(created, active, asking, recent),
+    }
+}
+
+fn script_summary(children: impl IntoIterator<Item = Facts>, started: f64) -> (Option<Glyph>, usize, f64) {
+    children.into_iter().fold((None, 0, started), |(attention, below, recent), child| {
+        (
+            strongest(attention, child.attention),
+            below + child.below + usize::from(child.working),
+            recent.max(child.recent),
+        )
+    })
+}
+
+/// How many sessions below the family's root work, idle open, or ask, plus running scripts across the family. With
+/// none, the popup opens on every row, newest first, rather than on an empty active view.
 pub(super) fn active(state: &State, session: &SessionID) -> usize {
     let family = Family::read(state, session);
     let asking = |id: &str| !state.permissions(id).is_empty() || !state.forms(id, None).is_empty();
-    family.subtree(family.root).into_iter().filter(|id| family.working(state, id) || asking(id)).count()
+    let members = family.subtree(family.root);
+    let sessions = members
+        .iter()
+        .filter(|id| {
+            family.working(state, id)
+                || asking(id)
+                || state.session(**id).is_some_and(|info| family.glyph(state, info) == Glyph::Idle)
+        })
+        .count();
+    let scripts: usize = std::iter::once(family.root).chain(members).map(|id| family.scripts(id).len()).sum();
+    sessions + scripts
 }
 
 pub(super) fn build(state: &State, session: &SessionID, tree: &Tree<'_>) -> Built {
@@ -146,32 +171,60 @@ pub(super) fn build(state: &State, session: &SessionID, tree: &Tree<'_>) -> Buil
     let mut rows = Vec::new();
     if let Some(query) = tree.filter.map(str::trim).filter(|query| !query.is_empty()) {
         let query = query.to_lowercase();
-        let mut found: Vec<(&SessionInfo, &Facts)> =
-            members.iter().filter_map(|id| Some((state.session(*id)?, facts.get(*id)?))).collect();
-        found.sort_by_cached_key(|(info, facts)| {
-            order(info.time.created, facts.active, facts.attention.is_some(), facts.recent)
-        });
-        for (info, facts) in found {
-            let id = info.id.as_str();
-            let matched = match query.as_str() {
+        let mut matched: Vec<((bool, bool, i64), Row)> = Vec::new();
+        for id in &members {
+            let (Some(info), Some(facts)) = (state.session(*id), facts.get(*id)) else { continue };
+            let hit = match query.as_str() {
                 "!" => facts.glyph.attention(),
                 "✕" | "x" | "failed" => facts.glyph == Glyph::Failed,
                 _ => format!("{} {}", super::agent(info), super::title(info)).to_lowercase().contains(&query),
             };
-            if matched {
+            if hit {
                 let parent = info.parent_id.as_ref().and_then(|parent| state.session(parent));
-                rows.push(Row {
-                    parent: parent.filter(|parent| parent.parent_id.is_some()).map(super::title),
-                    ..session_row(info, facts, 0, None, id == session.as_str(), tree.names)
-                });
+                let key = order(info.time.created, facts.active, facts.attention.is_some(), facts.recent);
+                matched.push((
+                    key,
+                    Row {
+                        parent: parent.filter(|parent| parent.parent_id.is_some()).map(super::title),
+                        ..session_row(info, facts, state.cost(id), 0, None, *id == session.as_str(), tree.names)
+                    },
+                ));
             }
         }
+        for owner in std::iter::once(family.root).chain(members.iter().copied()) {
+            let parent = state.session(owner).filter(|info| info.parent_id.is_some()).map(super::title);
+            for job in family.scripts(owner) {
+                let (attention, below, recent) = script_summary(
+                    family.children(owner).iter().filter_map(|child| {
+                        let same =
+                            super::marker(child).and_then(|marker| marker.run).as_deref() == Some(job.id.as_str());
+                        same.then(|| facts.get(child.id.as_str()).copied()).flatten()
+                    }),
+                    job.time.started,
+                );
+                let title = super::popup::script_row_title(state, &job.session_id, job);
+                let hit = match query.as_str() {
+                    "!" => attention.is_some(),
+                    "✕" | "x" | "failed" => false,
+                    _ => format!("script {title}").to_lowercase().contains(&query),
+                };
+                if hit {
+                    let key = order(job.time.started, true, attention.is_some(), recent);
+                    matched.push((
+                        key,
+                        Row { parent: parent.clone(), ..script_row(job, title, 0, None, attention, below) },
+                    ));
+                }
+            }
+        }
+        matched.sort_by_key(|(key, _)| *key);
+        rows.extend(matched.into_iter().map(|(_, row)| row));
         return Built { rows, failed, working };
     }
     let viewing: HashSet<&str> = std::iter::once(session.as_str())
         .chain(super::ancestors(state, session).into_iter().map(|info| info.id.as_str()))
         .collect();
-    let cx = Level { family: &family, facts: &facts, session, viewing: &viewing, tree };
+    let cx = Level { state, family: &family, facts: &facts, session, viewing: &viewing, tree };
     level(&cx, family.root, 0, &mut rows, &mut HashSet::new());
     Built { rows, failed, working }
 }
@@ -196,7 +249,6 @@ fn fill<'a>(
         attention: own.attention().then_some(own),
         failed: own == Glyph::Failed,
         below: 0,
-        children: 0,
         recent: info.map_or(0.0, |info| info.time.idle.unwrap_or(info.time.updated)),
     };
     for child in family.children(id) {
@@ -205,10 +257,9 @@ fn fill<'a>(
         out.attention = strongest(out.attention, child.attention);
         out.failed |= child.failed;
         out.active |= child.active;
-        out.children += usize::from(child.active);
         out.recent = out.recent.max(child.recent);
     }
-    out.active |= out.working || out.attention.is_some();
+    out.active |= out.working || out.glyph == Glyph::Idle || out.attention.is_some();
     facts.insert(id, out);
     Some(out)
 }
@@ -216,29 +267,32 @@ fn fill<'a>(
 fn session_row(
     info: &SessionInfo,
     facts: &Facts,
+    cost: f64,
     depth: usize,
     fold: Option<bool>,
     current: bool,
     names: &Names,
 ) -> Row {
-    // An ancestor shows the strongest ask in its subtree.
+    // An ancestor's glyph shows the strongest ask in its subtree; its badge, its own state and clock.
     let shown = facts.attention.unwrap_or(facts.glyph);
-    let (badge, tone, clock) = match shown {
-        Glyph::Permission if facts.glyph == Glyph::Permission => ("needs permission".to_owned(), Tone::Warning, None),
-        Glyph::Question if facts.glyph == Glyph::Question => ("has a question".to_owned(), Tone::Warning, None),
+    let (badge, tone, clock) = match facts.glyph {
+        Glyph::Permission => ("needs permission".to_owned(), Tone::Warning, None),
+        Glyph::Question => ("has a question".to_owned(), Tone::Warning, None),
         Glyph::Failed => ("failed".to_owned(), Tone::Error, None),
-        _ if facts.children > 0 => (format!("⠋ {} working", facts.children), Tone::Muted, None),
         Glyph::Working => (String::new(), Tone::Muted, Some(super::started(info))),
         Glyph::Idle => ("idle".to_owned(), Tone::Muted, None),
         Glyph::Interrupted => ("stopped".to_owned(), Tone::Muted, None),
-        _ => (super::clock(super::worked(info) as f64), Tone::Muted, None),
+        Glyph::Done => (super::clock(super::worked(info) as f64), Tone::Muted, None),
     };
     Row {
         key: Some(Key::Session(info.id.clone())),
         depth,
         fold,
         glyph: Some(shown),
+        kind: None,
         title: super::title(info),
+        detail: None,
+        progress: None,
         // The model's display name, and its variant as the prompt shows it, apart: `GPT 6 Astra · medium`.
         model: info.model.as_ref().map(|model| {
             let key = (model.provider_id.to_string(), model.id.clone());
@@ -250,16 +304,46 @@ fn session_row(
         }),
         clock,
         parent: None,
+        cost: (cost.is_finite() && cost > 0.0).then(|| crate::plugins::sidebar_context::money(cost)),
         badge,
         tone,
         current,
-        stops: vec![info.id.clone()],
         below: facts.below,
         working: facts.working,
     }
 }
 
+fn script_row(
+    job: &JobCodeMode,
+    title: String,
+    depth: usize,
+    fold: Option<bool>,
+    attention: Option<Glyph>,
+    below: usize,
+) -> Row {
+    Row {
+        key: Some(Key::Job(job.id.clone())),
+        depth,
+        fold,
+        glyph: Some(attention.unwrap_or(Glyph::Working)),
+        kind: Some("Script"),
+        title,
+        detail: None,
+        progress: super::popup::job_progress(job.progress.as_ref()),
+        model: None,
+        clock: Some(job.time.started),
+        parent: None,
+        cost: None,
+        badge: String::new(),
+        tone: Tone::Muted,
+        current: false,
+        below,
+        working: true,
+    }
+}
+
 struct Level<'a, 'b> {
+    state: &'b State,
     family: &'b Family<'a>,
     facts: &'b HashMap<&'a str, Facts>,
     session: &'b SessionID,
@@ -285,121 +369,139 @@ impl<'a> Level<'a, '_> {
     }
 
     fn unfolds(&self, info: &SessionInfo) -> bool {
-        self.family.children(info.id.as_str()).iter().any(|child| self.shown(child))
+        let id = info.id.as_str();
+        self.family.children(id).iter().any(|child| self.shown(child))
+            || (self.tree.show != Show::Failed && !self.family.scripts(id).is_empty())
     }
-}
 
-enum Item<'a> {
-    Session(&'a SessionInfo),
-    Script { run: String, members: Vec<&'a SessionInfo> },
-}
-
-impl<'a> Item<'a> {
-    fn members(&self) -> &[&'a SessionInfo] {
-        match self {
-            Item::Session(info) => std::slice::from_ref(info),
-            Item::Script { members, .. } => members,
+    /// Total shown descendants hidden beneath `id`, guarding against `parentID` cycles.
+    fn hidden_descendants(&self, id: &'a str) -> usize {
+        let mut visited: HashSet<&'a str> = HashSet::from([id]);
+        let mut stack: Vec<&'a str> = vec![id];
+        let mut count = 0;
+        while let Some(current) = stack.pop() {
+            for child in self.family.children(current) {
+                let child_id = child.id.as_str();
+                if visited.insert(child_id) && self.shown(child) {
+                    count += 1;
+                    stack.push(child_id);
+                }
+            }
         }
+        count
     }
+}
+
+enum Entry<'a> {
+    Session(&'a SessionInfo, Facts),
+    Script {
+        job: &'a JobCodeMode,
+        shown: Vec<(&'a SessionInfo, Facts)>,
+        attention: Option<Glyph>,
+        below: usize,
+        recent: f64,
+    },
 }
 
 fn level<'a>(cx: &Level<'a, '_>, parent: &'a str, depth: usize, rows: &mut Vec<Row>, seen: &mut HashSet<&'a str>) {
     if !seen.insert(parent) {
         return;
     }
-    // Code Mode children of one run fold under one script row. Workers and older children name no run and stay rows of
-    // their own, so unrelated scripts never merge or stop together.
-    let mut items: Vec<Item<'a>> = Vec::new();
-    // In the order the runs first appear, so runs started at once keep their places between rebuilds.
-    let mut runs: IndexMap<String, Vec<&'a SessionInfo>> = IndexMap::new();
-    for child in cx.family.children(parent) {
-        match marker(child).and_then(|marker| marker.run) {
-            Some(run) => runs.entry(run).or_default().push(child),
-            None => items.push(Item::Session(child)),
+    let running_scripts = cx.family.scripts(parent);
+    let mut bucketed: HashMap<&'a str, Vec<(&'a SessionInfo, Facts)>> = HashMap::new();
+    let mut entries: Vec<Entry<'a>> = Vec::new();
+    for info in cx.family.children(parent) {
+        let Some(facts) = cx.fact(info) else { continue };
+        let run = super::marker(info)
+            .and_then(|marker| marker.run)
+            .and_then(|run| running_scripts.iter().find(|job| job.id == run).map(|job| job.id.as_str()));
+        if let Some(job_id) = run {
+            bucketed.entry(job_id).or_default().push((info, facts));
+        } else if cx.shown(info) {
+            entries.push(Entry::Session(info, facts));
         }
     }
-    for (run, members) in runs {
-        match members.as_slice() {
-            [single] => items.push(Item::Session(single)),
-            _ => items.push(Item::Script { run, members }),
+    for &job in running_scripts {
+        let children = bucketed.remove(job.id.as_str()).unwrap_or_default();
+        let failed = children.iter().any(|(_, facts)| facts.failed);
+        let viewing = children.iter().any(|(info, _)| cx.viewing.contains(info.id.as_str()));
+        let visible = viewing
+            || match cx.tree.show {
+                Show::Active | Show::All => true,
+                Show::Failed => failed,
+            };
+        if !visible {
+            continue;
         }
+        let (_, below, recent) = script_summary(children.iter().map(|(_, facts)| *facts), job.time.started);
+        let mut shown: Vec<(&'a SessionInfo, Facts)> =
+            children.into_iter().filter(|(info, _)| cx.shown(info)).collect();
+        let attention = shown.iter().fold(None, |acc, (_, facts)| strongest(acc, facts.attention));
+        shown.sort_by_cached_key(|(info, facts)| {
+            sort_key(cx.tree.show, info.time.created, facts.active, facts.attention.is_some(), facts.recent)
+        });
+        entries.push(Entry::Script { job, shown, attention, below, recent });
     }
-    // A script's members sort as the level's items do, so an asking worker in a large batch leads it.
-    let rank = |members: &[&SessionInfo]| {
-        let facts: Vec<Facts> = members.iter().filter_map(|info| cx.fact(info)).collect();
-        let recent = facts.iter().map(|facts| facts.recent).fold(0.0, f64::max);
-        if cx.tree.show == Show::Failed {
-            // Newest first.
-            return (false, false, -(recent as i64));
+    entries.sort_by_cached_key(|entry| match entry {
+        Entry::Session(info, facts) => {
+            sort_key(cx.tree.show, info.time.created, facts.active, facts.attention.is_some(), facts.recent)
         }
-        let created = members.iter().map(|info| info.time.created).fold(f64::MAX, f64::min);
-        let asking = facts.iter().any(|facts| facts.attention.is_some());
-        order(created, facts.iter().any(|facts| facts.active), asking, recent)
-    };
-    items.sort_by_cached_key(|item| rank(item.members()));
-    let session = |info: &'a SessionInfo, depth: usize, rows: &mut Vec<Row>, seen: &mut HashSet<&'a str>| {
-        let Some(facts) = cx.fact(info) else { return };
-        let key = Key::Session(info.id.clone());
-        let fold = cx.unfolds(info).then(|| !cx.tree.folded.contains(&key));
-        rows.push(session_row(info, &facts, depth, fold, info.id == *cx.session, cx.tree.names));
-        if fold == Some(true) {
-            level(cx, info.id.as_str(), depth + 1, rows, seen);
+        Entry::Script { job, attention, recent, .. } => {
+            sort_key(cx.tree.show, job.time.started, true, attention.is_some(), *recent)
         }
-    };
-    for item in items {
-        match item {
-            Item::Session(info) => {
-                if cx.shown(info) {
-                    session(info, depth, rows, seen);
+    });
+    for entry in entries {
+        match entry {
+            Entry::Session(info, facts) => emit_session(cx, info, facts, depth, rows, seen),
+            Entry::Script { job, shown, attention, below, .. } => {
+                let key = Key::Job(job.id.clone());
+                let fold = (!shown.is_empty()).then(|| !cx.tree.folded.contains(&key));
+                let title = super::popup::script_row_title(cx.state, &job.session_id, job);
+                let mut row = script_row(job, title, depth, fold, attention, below);
+                if fold == Some(false) && attention.is_none() {
+                    let hidden: usize = shown.iter().map(|(info, _)| 1 + cx.hidden_descendants(info.id.as_str())).sum();
+                    (row.badge, row.tone, row.clock) =
+                        (super::agents(if below > 0 { below } else { hidden }), Tone::Muted, None);
                 }
-            }
-            Item::Script { run, mut members } => {
-                if !members.iter().any(|info| cx.shown(info)) {
-                    continue;
-                }
-                let key = Key::Script { parent: SessionID(parent.to_owned()), run };
-                let inside = members.iter().any(|info| cx.viewing.contains(info.id.as_str()));
-                let open = (inside || cx.tree.unfolded.contains(&key) || cx.tree.show == Show::Failed)
-                    && !cx.tree.folded.contains(&key);
-                let facts: Vec<Facts> = members.iter().filter_map(|info| cx.fact(info)).collect();
-                let active = facts.iter().filter(|facts| facts.active).count();
-                let failed = facts.iter().filter(|facts| facts.failed).count();
-                let attention = facts.iter().fold(None, |found, facts| strongest(found, facts.attention));
-                let glyph = attention.unwrap_or(match (active, failed) {
-                    (1.., _) => Glyph::Working,
-                    (0, 1..) => Glyph::Failed,
-                    _ => Glyph::Done,
-                });
-                let (badge, tone) = match glyph {
-                    Glyph::Permission => ("needs permission".to_owned(), Tone::Warning),
-                    Glyph::Question => ("has a question".to_owned(), Tone::Warning),
-                    Glyph::Working => (format!("⠋ {active}/{}", members.len()), Tone::Muted),
-                    Glyph::Failed => (format!("{failed} failed"), Tone::Error),
-                    _ => (format!("{} agents", members.len()), Tone::Muted),
-                };
-                let noun = if members.len() == 1 { "agent" } else { "agents" };
-                let marked =
-                    if failed > 0 && glyph != Glyph::Failed { format!(" ({failed} ✕)") } else { String::new() };
-                rows.push(Row {
-                    key: Some(key),
-                    depth,
-                    fold: Some(open),
-                    glyph: Some(glyph),
-                    title: format!("</> Script · {} {noun}{marked}", members.len()),
-                    badge,
-                    tone,
-                    stops: members.iter().map(|info| info.id.clone()).collect(),
-                    below: facts.iter().map(|facts| facts.below).sum(),
-                    working: facts.iter().any(|facts| facts.working),
-                    ..Row::default()
-                });
-                if open {
-                    members.sort_by_cached_key(|info| (rank(std::slice::from_ref(info)), info.id.as_str()));
-                    for info in members.into_iter().filter(|info| cx.shown(info)) {
-                        session(info, depth + 1, rows, seen);
+                rows.push(row);
+                if fold == Some(true) {
+                    for (info, facts) in shown {
+                        emit_session(cx, info, facts, depth + 1, rows, seen);
                     }
                 }
             }
         }
+    }
+}
+
+fn emit_session<'a>(
+    cx: &Level<'a, '_>,
+    info: &'a SessionInfo,
+    facts: Facts,
+    depth: usize,
+    rows: &mut Vec<Row>,
+    seen: &mut HashSet<&'a str>,
+) {
+    let id = info.id.as_str();
+    let fold = cx.unfolds(info).then(|| !cx.tree.folded.contains(&Key::Session(info.id.clone())));
+    let mut row =
+        session_row(info, &facts, cx.state.cost(&info.id), depth, fold, info.id == *cx.session, cx.tree.names);
+    // A folded branch counts what it hides, unless it asks itself: the agents working in it, else its rows.
+    if fold == Some(false) && !facts.glyph.attention() {
+        let hidden = match facts.below {
+            0 => cx.hidden_descendants(id),
+            below => below,
+        };
+        let scripts = cx.family.scripts(id).len();
+        let label = if hidden == 0 && scripts > 0 {
+            format!("{scripts} script{}", if scripts == 1 { "" } else { "s" })
+        } else {
+            super::agents(hidden)
+        };
+        (row.badge, row.tone, row.clock) = (label, Tone::Muted, None);
+    }
+    rows.push(row);
+    if fold == Some(true) {
+        level(cx, id, depth + 1, rows, seen);
     }
 }
