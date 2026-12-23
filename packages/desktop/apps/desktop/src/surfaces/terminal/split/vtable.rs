@@ -19,6 +19,8 @@ pub(crate) struct TerminalSurfaceModule {
     pub(crate) poll_panel: fn(&mut App, &mut Tx) -> bool,
     pub(crate) key_terminal: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
     pub(crate) ime_terminal: fn(&mut App, &Ime) -> bool,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) paste_terminal: fn(&mut App, &str, &mut Tx),
     pub(crate) render_overlay: fn(&App, &Pal, &mut Cx<App>, TerminalOverlay) -> Vec<El>,
     pub(crate) dismiss_overlay: fn(&mut App, &mut Tx, TerminalOverlay),
     pub(crate) render_surface: fn(&App, &Pal, &str, &str, (f32, f32), f32, bool) -> El,
@@ -76,6 +78,8 @@ pub(super) fn build() -> TerminalSurfaceModule {
         poll_panel: |s, tx| feat::poll_panel(s, tx),
         key_terminal: |s, ev, tx| feat::key_terminal(s, ev, tx),
         ime_terminal: |s, ime| feat::ime_terminal(s, ime),
+        #[cfg(target_arch = "wasm32")]
+        paste_terminal: |s, text, tx| feat::side_ops::paste_terminal(s, text, tx),
         render_overlay: render_overlay_impl,
         dismiss_overlay: dismiss_overlay_impl,
         render_surface: |s, p, sid, id, sz, scale, focused| feat::surface(s, p, sid, id, sz, scale, focused),

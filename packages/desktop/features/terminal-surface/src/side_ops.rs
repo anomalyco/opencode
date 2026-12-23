@@ -355,6 +355,23 @@ pub(crate) fn key_up_terminal_in(
     true
 }
 
+/// The browser sends the clipboard text instead of a key event to the terminal's IME proxy.
+#[cfg(target_arch = "wasm32")]
+pub fn paste_terminal(host: &mut dyn TerminalSurfaceHost, text: &str, tx: &mut Tx) {
+    // On Linux plain Ctrl+V belongs to the shell unless bound to terminal paste.
+    let mods = tx.mods();
+    if mods.ctrl && !mods.shift {
+        let ev = KeyEvent { key: Key::Command('v'), mods };
+        if !Bind::TerminalPaste.matches_tx(&ev, tx) {
+            key_terminal(host, &ev, tx);
+            return;
+        }
+    }
+    if !text.is_empty() && let Some((wk, id)) = terminal_focus(host) {
+        paste::paste_into_terminal(host, &wk, &id, text.to_owned(), tx);
+    }
+}
+
 pub fn ime_terminal(host: &mut dyn TerminalSurfaceHost, ime: &Ime) -> bool {
     if !host.terminal_untracked().is_screen_focused() {
         return false;
