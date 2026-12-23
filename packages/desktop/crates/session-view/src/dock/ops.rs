@@ -150,7 +150,7 @@ pub(super) fn morph(s: &mut dyn DockOps, tx: &mut Tx) {
     tx.follow_edge();
     if shown(s).is_none() {
         s.dock().clear_rendered();
-        if s.dock_refocus() {
+        if s.dock_refocus() && focus_left_in_dock(tx) {
             s.composer_edit_mut().focused = true;
         }
     } else {
@@ -167,6 +167,16 @@ pub(super) fn morph(s: &mut dyn DockOps, tx: &mut Tx) {
             focus_active_dock(s, false, tx);
         }
     }
+}
+
+/// The composer takes the keyboard back only from the closing dock (or from nowhere). A request
+/// resolved elsewhere (another client, a stopped turn) must not pull typing out of a terminal or
+/// any other field the user moved to while it waited.
+fn focus_left_in_dock(tx: &Tx) -> bool {
+    let focused = question::effective_focus(tx);
+    question::focus_in_dock(focused)
+        || focused.is_some_and(|k| k.starts_with("perm"))
+        || tx.focus_within("composer")
 }
 
 fn perm_sync_next(s: &dyn DockOps) -> Option<QueueState> {
