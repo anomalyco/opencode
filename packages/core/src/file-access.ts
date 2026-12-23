@@ -87,7 +87,7 @@ export const aliases = (targets: readonly Target[]): Permission.Aliases =>
 /** The parent directory of a resolved target, as a `Place` for resolving sibling paths in the same environment. */
 export const parent = (target: {
   readonly absolute: string
-  readonly environment: { readonly id: Environment.ID; readonly path: path.PlatformPath }
+  readonly environment: { readonly id: Environment.ID; readonly path: typeof path }
 }): Environment.Place => ({
   absolute: AbsolutePath.make(target.environment.path.dirname(target.absolute)),
   environment: { id: target.environment.id },

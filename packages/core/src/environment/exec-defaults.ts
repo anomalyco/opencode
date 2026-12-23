@@ -154,7 +154,7 @@ exec "$@"
  * `paths` is the target's path rules, which say whether its process starts detached.
  */
 export const execSpawnToFile =
-  (spawner: ChildProcessSpawner["Service"], paths: path.PlatformPath): NonNullable<Driver["spawnToFile"]> =>
+  (spawner: ChildProcessSpawner["Service"], paths: typeof path): NonNullable<Driver["spawnToFile"]> =>
   (input) =>
     Effect.gen(function* () {
       // The wrapper hands the command to `exec`, which reads a name starting with "-" as an option, so it never runs.

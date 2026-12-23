@@ -1,4 +1,4 @@
-import path, { dirname, join, type PlatformPath } from "path"
+import path, { dirname, join } from "path"
 import { realpathSync } from "fs"
 import { lookup } from "mime-types"
 import { Context, Effect, FileSystem, Layer, Schema } from "effect"
@@ -264,7 +264,7 @@ export namespace FSUtil {
     return contains(a, b) || contains(b, a)
   }
 
-  export function contains(parent: string, child: string, platform: PlatformPath = path) {
+  export function contains(parent: string, child: string, platform: typeof path = path) {
     const result = platform.relative(parent, child)
     return result === "" || (!platform.isAbsolute(result) && result !== ".." && !result.startsWith(`..${platform.sep}`))
   }

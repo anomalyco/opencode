@@ -148,7 +148,7 @@ export function scan(
   command: string,
   shell: string,
   cwd: string,
-  options: { readonly home?: string | null; readonly path?: path.PlatformPath } = {},
+  options: { readonly home?: string | null; readonly path?: typeof path } = {},
 ): Effect.Effect<Result, OpaqueError> {
   // A non-local environment's home is not this server's, so `~` there is left as written for locating to resolve there.
   const home = options.home === null ? undefined : (options.home ?? os.homedir())
@@ -450,7 +450,7 @@ function directoryArgs(
   cwd: string,
   shell: string,
   home: string | undefined,
-  rules: path.PlatformPath,
+  rules: typeof path,
 ) {
   const head = command[0]?.text.toLowerCase() ?? ""
   if (head === "popd" || head === "pop-location") return { directories: [], complete: false }
@@ -526,7 +526,7 @@ function directoryArgument(
   shell: string,
   unquotedTilde: boolean,
   home: string | undefined,
-  rules: path.PlatformPath,
+  rules: typeof path,
 ) {
   if (!powershell) return expandKnownDirectory(value, false, cwd, unquotedTilde, home, rules)
   const quote = value[0]
@@ -568,7 +568,7 @@ function expandKnownDirectory(
   cwd: string,
   unquotedTilde: boolean,
   home: string | undefined,
-  rules: path.PlatformPath,
+  rules: typeof path,
 ) {
   // Unknown shell expressions cannot be resolved safely during permission analysis.
   if (value.includes("$") || value.includes("`") || (powershell && value.startsWith("("))) return
