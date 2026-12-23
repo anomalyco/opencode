@@ -606,23 +606,6 @@
               "$ref": "#/components/schemas/Plugin.ID"
             },
             "required": true
-          },
-          {
-            "name": "include",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": ["files"]
-            },
-            "required": false
-          },
-          {
-            "name": "revision",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            },
-            "required": false
           }
         ],
         "security": [],
@@ -685,8 +668,100 @@
             }
           }
         },
-        "description": "Read an active plugin's Psychoscript `./gui-experimental` manifest descriptor (`directory`, `manifest`, `revision`, and `options`). Pass `include=files` to also return the folder's UTF-8 source and asset files for web and remote clients. Fails with not found when no active plugin has the id or the plugin exports no supported `./gui-experimental` manifest.",
+        "description": "Read an active plugin's Psychoscript `./gui-experimental` manifest descriptor (`directory`, `manifest`, `revision`, and `options`). Fails with not found when no active plugin has the id or the plugin exports no supported `./gui-experimental` manifest.",
         "summary": "Read plugin GUI manifest"
+      }
+    },
+    "/api/experimental/plugin/{pluginID}/gui/bundle": {
+      "get": {
+        "tags": ["experimental"],
+        "operationId": "experimental.plugin.gui.bundle",
+        "parameters": [
+          {
+            "name": "pluginID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Plugin.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "location",
+            "in": "query",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "directory": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Absolute path of the directory."
+                }
+              },
+              "additionalProperties": false
+            },
+            "required": false,
+            "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "PluginNotFoundError | LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/PluginNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Download an active plugin's Psychoscript `./gui-experimental` folder as a POSIX ustar tar archive (`application/x-tar`) when `remote_gui_plugins` is enabled, skipping dotfiles, `node_modules`, `target`, and escaping symlinks. Supports `ETag` and `If-None-Match` (`304 Not Modified`). Experimental: may change without compatibility guarantees.",
+        "summary": "Download plugin GUI bundle"
       }
     },
     "/api/plugin/check": {
@@ -21753,6 +21828,9 @@
               "sidebar_multi_select": {
                 "type": "boolean"
               },
+              "remote_gui_plugins": {
+                "type": "boolean"
+              },
               "video_generate": {
                 "anyOf": [
                   {
@@ -27572,31 +27650,9 @@
           },
           "options": {
             "type": "object"
-          },
-          "files": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Plugin.GuiFile"
-            }
-          },
-          "filesError": {
-            "type": "string"
           }
         },
         "required": ["directory", "manifest", "revision", "options"],
-        "additionalProperties": false
-      },
-      "Plugin.GuiFile": {
-        "type": "object",
-        "properties": {
-          "path": {
-            "type": "string"
-          },
-          "content": {
-            "type": "string"
-          }
-        },
-        "required": ["path", "content"],
         "additionalProperties": false
       },
       "Plugin.ID": {

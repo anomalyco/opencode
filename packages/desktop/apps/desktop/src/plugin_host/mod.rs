@@ -31,7 +31,7 @@ pub use opencode_plugin_runtime::{catalogs, flyout, icons, images, machines, tas
 
 pub use bridge::{commands, console, cx, project_request, requests, server_sources, servers, stores};
 pub(crate) use bridge::contrib;
-pub use runtime::{app_half, sources, trust};
+pub use runtime::{app_half, sources};
 #[cfg(not(target_arch = "wasm32"))]
 pub use runtime::types;
 pub(crate) use runtime::{dormant, memory, plugin, vm};
@@ -81,7 +81,6 @@ pub use surfaces::{
     invalidate_perf_window_slots, window_overlay_slots, window_slot,
 };
 pub(crate) use surfaces::WINDOW_SLOT_REGIONS;
-pub use trust::dialog as trust_dialog;
 pub use ui::slots::{composer_before_slots, composer_toolbar_slots, draft_pill_views, location_menu_slots, panel_end_slots, panel_end_slots_version, panel_new_list_slots, panel_new_slots};
 pub use ui::view::settings_section;
 

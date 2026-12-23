@@ -10,10 +10,7 @@ export interface Interface {
   readonly activate: (plugins: readonly Generation[], failures?: readonly Failure[]) => Effect.Effect<void>
   readonly list: () => Effect.Effect<Plugin.Info[]>
   /** An active plugin's `./gui-experimental` descriptor, or undefined when it exports none. */
-  readonly gui: (
-    id: Plugin.ID,
-    options?: { readonly includeFiles?: boolean; readonly revision?: string },
-  ) => Effect.Effect<Plugin.GuiBundle | undefined>
+  readonly gui: (id: Plugin.ID) => Effect.Effect<Plugin.GuiBundle | undefined>
   readonly close: (exit: Exit.Exit<unknown, unknown>) => Effect.Effect<void>
   /** Wait for announced updates and activation to settle; failures remain in the inventory. */
   readonly awaitActivation: Effect.Effect<void>

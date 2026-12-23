@@ -31,6 +31,7 @@ impl Client {
     endpoint!(" `GET /api/plugin/gui` (`gui`)", plugin_gui, plugin_gui_call, json, PluginGuiOutput, input: PluginGuiInput);
     endpoint!(" `POST /api/plugin/check` (`check`)", plugin_check, plugin_check_call, json, PluginCheckOutput, input: PluginCheckInput);
     endpoint!(" `POST /api/plugin/update` (`update`)", plugin_update, plugin_update_call, empty, (), input: PluginUpdateInput);
+    endpoint!(" `GET /api/experimental/plugin/:pluginID/gui/bundle` (`gui.bundle`)", experimental_plugin_gui_bundle, experimental_plugin_gui_bundle_call, binary, bytes::Bytes, input: ExperimentalPluginGuiBundleInput);
     endpoint!(" `GET /api/session` (`list`)", session_list, session_list_call, json, SessionListOutput, input: SessionListInput);
     endpoint!(" `POST /api/session` (`create`)", session_create, session_create_call, data, SessionCreateOutput, input: SessionCreateInput);
     endpoint!(" `GET /api/session/active` (`active`)", session_active, session_active_call, data, SessionActiveOutput);

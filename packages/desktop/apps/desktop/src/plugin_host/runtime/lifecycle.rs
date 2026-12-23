@@ -662,23 +662,17 @@ fn toggle_host(host: &mut dyn PluginLifecycleHost, id: &str, tx: &mut Tx) {
             // Coordinate sibling window disables before stopping the shared app half + server sources.
             sync::broadcast_disable(host, id, revoke_trust);
         }
-        // Deferred after "Not now" (switch OFF): the first click re-opens the trust prompt.
-        PluginLifeKind::AwaitingTrust => {
+        // Unapproved or disabled (switch OFF): enabling trusts the current digest and loads directly.
+        PluginLifeKind::AwaitingTrust | PluginLifeKind::Disabled => {
             if s.trust_granting { return; }
             host.run(A::RemoveDisabled(id));
             if s.trust_allows {
                 if sync::broadcast_enable(host, id) { drive_host(host, i, LifeEvent::Load); }
             } else {
-                host.run(A::StepTrust { index: i, event: TrustEvent::Ask });
-            }
-        }
-        PluginLifeKind::Disabled => {
-            host.run(A::RemoveDisabled(id));
-            if s.trust_allows {
-                if sync::broadcast_enable(host, id) { drive_host(host, i, LifeEvent::Load); }
-            } else {
-                host.run(A::StepTrust { index: i, event: TrustEvent::Ask });
-                drive_host(host, i, LifeEvent::NeedTrust);
+                host.run(A::StepTrust { index: i, event: TrustEvent::Accept });
+                #[cfg(not(target_arch = "wasm32"))]
+                host.run(A::NotifyBrowserPluginChanged(id));
+                return;
             }
         }
         PluginLifeKind::Discovered | PluginLifeKind::Loading | PluginLifeKind::Refused => return,

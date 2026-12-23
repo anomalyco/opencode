@@ -13,7 +13,7 @@ use opencode_kit::client::{PluginEndpoint, Server};
 use opencode_kit::model::{PluginInfo, PluginSource, PluginState};
 use opencode_kit::path::same_directory_key;
 use opencode_kit::servers::ServerKey;
-use opencode_kit::wire_error::WireError;
+use opencode_kit::wire_error::{WireError, WireKind};
 use opencode_plugin_runtime::sidecar_gui::{
     PackageReloadRequest, SidecarGuiContent, SidecarGuiEffect, SidecarGuiEntry, SidecarGuiEvent,
     SidecarGuiMachine, SidecarGuiState,
@@ -428,21 +428,28 @@ async fn fetch_on_worker(req: FetchRequest) -> FetchOutcome {
         }
         let is_home = scope_dir == home_dir;
         let provenance = if is_local { base_prov } else { format!("{base_prov} · {server_label}") };
-        let known_rev = include_files.then(|| cached.get(&server_id).map(|(r, ..)| r.as_str())).flatten();
-        match server.plugin_gui(scope_dir.as_deref(), &server_id, include_files, known_rev).await {
-            Ok(PluginEndpoint::Unsupported) => {
-                if is_home {
-                    return FetchOutcome::Unsupported { tag };
-                }
-                continue;
-            }
-            Ok(PluginEndpoint::Supported(None)) => {
-                // 404 PluginNotFoundError: removed mid-flight or unsupported (e.g. legacy .cjs).
-                continue;
-            }
+        match server.plugin_gui(scope_dir.as_deref(), &server_id).await {
+            Ok(PluginEndpoint::Unsupported) if is_home => return FetchOutcome::Unsupported { tag },
+            Ok(PluginEndpoint::Unsupported | PluginEndpoint::Supported(None)) => continue,
             Ok(PluginEndpoint::Supported(Some(desc))) => {
                 let prev_hit = cached.get(&server_id).filter(|(r, ..)| *r == desc.revision);
-                let (canon, found) = load_descriptor(&server_id, &provenance, &server_key, &server.base, include_files, &desc.directory, desc.files, desc.files_error, prev_hit, &desc.options);
+                let (files, files_error) = if include_files && prev_hit.is_none() {
+                    match server.plugin_gui_bundle(scope_dir.as_deref(), &server_id).await {
+                        Ok(PluginEndpoint::Supported(None)) => continue,
+                        Ok(PluginEndpoint::Unsupported) => (Vec::new(), Some("Server does not support GUI plugin bundles (upgrade server)".to_owned())),
+                        Ok(PluginEndpoint::Supported(Some(raw))) => (raw.into_iter().filter_map(|(p, b)| String::from_utf8(b).ok().map(|s| (p, s))).collect(), None),
+                        Err(err) if matches!(err.kind, WireKind::Status { status: 400, .. } | WireKind::Shape(_)) => (Vec::new(), Some(err.to_string())),
+                        Err(err) => {
+                            let label = scope_dir.as_deref().unwrap_or_default();
+                            if !is_home { failed_dirs.insert(same_directory_key(label)); first_error.get_or_insert_with(|| format!("GET gui/bundle ({server_id}, {label}): {err}")); continue; }
+                            failed_ids.insert(server_id.clone());
+                            first_error.get_or_insert_with(|| format!("GET gui/bundle ({server_id}): {err}"));
+                            if cached.contains_key(&server_id) { continue; }
+                            (Vec::new(), Some(err.to_string()))
+                        }
+                    }
+                } else { (Vec::new(), None) };
+                let (canon, found) = load_descriptor(&server_id, &provenance, &server_key, &server.base, include_files, &desc.directory, files, files_error, prev_hit, &desc.options);
                 if !seen_dirs.insert(canon) {
                     continue;
                 }
@@ -573,36 +580,18 @@ fn load_descriptor(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read_package_folder(
-    server_id: &str,
-    provenance: &str,
-    dir: &Path,
-    options: &serde_json::Value,
-) -> Found {
-    if let Some(mut found) = opencode_plugin_runtime::sources::read(Tier::Package, dir) {
-        if found.error.is_none() && found.tier.needs_trust() {
-            found.hash = Some(found.origin.content_hash());
-        }
-        found.options = Some(options.clone());
-        found.provenance = Some(provenance.to_owned());
-        return found;
-    }
-    Found {
-        manifest: opencode_plugin_runtime::sources::placeholder_manifest(
-            &sanitize_id(server_id),
-            server_id,
-        ),
-        origin: Origin::Dir {
-            dir: dir.to_owned(),
-            files: Arc::from([]),
-        },
+fn read_package_folder(server_id: &str, provenance: &str, dir: &Path, options: &serde_json::Value) -> Found {
+    let mut found = opencode_plugin_runtime::sources::read(Tier::Package, dir).unwrap_or_else(|| Found {
+        manifest: opencode_plugin_runtime::sources::placeholder_manifest(&sanitize_id(server_id), server_id),
+        origin: Origin::Dir { dir: dir.to_owned(), files: Arc::from([]) },
         tier: Tier::Package,
         error: Some("plugin.toml is missing in ./gui-experimental directory".to_owned()),
-        hash: None,
-        options: Some(options.clone()),
-        provenance: Some(provenance.to_owned()),
-        server: None,
-    }
+        hash: None, options: None, provenance: None, server: None,
+    });
+    if found.error.is_none() && found.tier.needs_trust() { found.hash = Some(found.origin.content_hash()); }
+    found.options = Some(options.clone());
+    found.provenance = Some(provenance.to_owned());
+    found
 }
 
 fn sanitize_id(raw: &str) -> String {

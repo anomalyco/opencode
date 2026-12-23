@@ -34,7 +34,7 @@ function stripWeak(tag: string) {
   return trimmed.startsWith("W/") || trimmed.startsWith("w/") ? trimmed.slice(2) : trimmed
 }
 
-function matchesIfNoneMatch(header: string | undefined, etag: string) {
+export function matchesIfNoneMatch(header: string | undefined, etag: string) {
   if (header === undefined) return false
   const trimmed = header.trim()
   if (trimmed === "*") return true

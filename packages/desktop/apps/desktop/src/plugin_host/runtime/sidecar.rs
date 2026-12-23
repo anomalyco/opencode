@@ -166,11 +166,19 @@ mod imp {
         });
     }
 
+    fn target_raw_stamp(host: &dyn PluginSourcesHost, resolved: &ResolvedServer, key: &ServerKey) -> (u64, bool) {
+        if resolved.is_local_sidecar && !cfg!(target_arch = "wasm32") { return (resolved.stamp, true); }
+        let enabled = host.remote_gui_plugins_enabled(key);
+        (if enabled { resolved.stamp ^ 0x517c_c1b7_2722_0a95 } else { resolved.stamp }, enabled)
+    }
+
     fn inspect_sidecar_target(host: &dyn PluginSourcesHost, env: PluginSourcesEnv, key: &ServerKey) -> SidecarTarget {
         let Some(resolved) = (env.resolve_server)(key) else {
             return SidecarTarget::Unavailable { stamp: scope_stamp(host, env, key, (env.sidecar_stamp)()), reason: UnavailableReason::NoLocalSidecar };
         };
-        let stamp = scope_stamp(host, env, key, resolved.stamp);
+        let (raw, allowed) = target_raw_stamp(host, &resolved, key);
+        let stamp = scope_stamp(host, env, key, raw);
+        if !allowed { return SidecarTarget::Unavailable { stamp, reason: UnavailableReason::FlagDisabled }; }
         let home_dir = if resolved.is_local_sidecar {
             let Some(h) = require_home_dir(env) else { return SidecarTarget::Unavailable { stamp, reason: UnavailableReason::NoHomeDir }; };
             Some(h)
@@ -192,7 +200,7 @@ mod imp {
         let sidecar = ServerKey::sidecar();
         let ms = now_ms();
         for key in [&sidecar].into_iter().chain((!active.is_sidecar()).then_some(&active)) {
-            let raw = (env.resolve_server)(key).map_or_else(|| (env.sidecar_stamp)(), |r| r.stamp);
+            let raw = (env.resolve_server)(key).map_or_else(|| (env.sidecar_stamp)(), |r| target_raw_stamp(host, &r, key).0);
             let stamp = scope_stamp(host, env, key, raw);
             if COORD.with_borrow(|c| {
                 let Some(srv) = c.servers.get(key) else { return true; };
