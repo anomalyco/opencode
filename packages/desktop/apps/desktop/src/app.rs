@@ -406,6 +406,14 @@ impl App {
     pub(crate) fn load_live(&mut self, server: Server, fallback_fixture: bool) -> bool {
         *self.settings = appearance::load_cached_settings();
         crate::background_notice::sync_keep_running(self.settings.keep_service_running);
+        // Seed the pty daemon's window policy from the persisted rows before any sidecar
+        // spawn reads it, so the Settings rows say what the daemon will do after a restart,
+        // not just after a dialog commit. No service is up yet here, so this never restarts.
+        #[cfg(windows)]
+        crate::servers::sidecar::sync_shell_window_settings(
+            self.settings.windows_hide_shell_windows,
+            &self.settings.windows_shell_window_hide_list,
+        );
         let setting_changed = servers::sync_local_server_disabled(self.settings.disable_local_server, attended());
         appearance::reconcile_settings_renderer(&mut self.settings, attended());
         let local_disabled = servers::local_server_disabled();

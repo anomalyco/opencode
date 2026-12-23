@@ -52,8 +52,8 @@ use windows_sys::Win32::System::Threading::{
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResetEvent, ResumeThread,
-    STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOEXW, SetEvent, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForMultipleObjects, WaitForSingleObject,
+    STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, SetEvent,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForMultipleObjects, WaitForSingleObject,
 };
 
 use super::{DRAIN_AFTER_EXIT, Exit, OutputSink, exit_message, start_pipe};
@@ -323,6 +323,12 @@ impl Drop for Spawned {
 /// console would be useful: `wShowWindow` is honored by GUI processes too, and hiding someone's
 /// notepad from a background shell command is a bug, not a feature.
 const SW_HIDE: u16 = 0;
+/// The default show state, requested explicitly for policy-shown children (see
+/// [`child_startup`]). Defined locally like `SW_HIDE` to keep the show-state constants in
+/// one place; Windows' value is fixed at 1 (SW_SHOWNORMAL - the definite "show it",
+/// because SW_SHOWDEFAULT lets the console host fall back on the parent context, which
+/// is hidden whenever the whole chain descends from the windowless daemon).
+const SW_SHOWNORMAL: u16 = 1;
 
 /// PE subsystems (optional header offset 68), the same values as IMAGE_SUBSYSTEM_*:
 /// 2 = WINDOWS_GUI (has its own windows), 3 = WINDOWS_CUI (wants a console).
@@ -512,20 +518,44 @@ fn pe_subsystem(path: &Path) -> Option<u16> {
     Some(u16::from_le_bytes(header[68..70].try_into().ok()?))
 }
 
-/// Fill a fresh [`STARTUPINFOEXW`] for a child. Pure so the flag delivery is a unit test
+/// Fill a fresh [`STARTUPINFOEXW`] for a hidden child: the documented pair's show-state half
+/// (`STARTF_USESHOWWINDOW`/`SW_HIDE`) beside the std handles, for the extended creation path
+/// that also carries the restricted handle list. Pure so the flag delivery is a unit test
 /// rather than something that must be watched for on someone's screen.
-fn child_startup(stdin: HANDLE, stdout: HANDLE, stderr: HANDLE, hide: bool) -> STARTUPINFOEXW {
-    let mut startup = STARTUPINFOEXW::default();
-    startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    if hide {
-        startup.StartupInfo.dwFlags |= STARTF_USESHOWWINDOW;
-        startup.StartupInfo.wShowWindow = SW_HIDE;
+fn child_startup_hidden(stdin: HANDLE, stdout: HANDLE, stderr: HANDLE) -> STARTUPINFOEXW {
+    STARTUPINFOEXW {
+        StartupInfo: STARTUPINFOW {
+            cb: size_of::<STARTUPINFOEXW>() as u32,
+            dwFlags: STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW,
+            wShowWindow: SW_HIDE,
+            hStdInput: stdin,
+            hStdOutput: stdout,
+            hStdError: stderr,
+            ..Default::default()
+        },
+        ..Default::default()
     }
-    startup.StartupInfo.hStdInput = stdin;
-    startup.StartupInfo.hStdOutput = stdout;
-    startup.StartupInfo.hStdError = stderr;
-    startup
+}
+
+/// Fill a fresh [`STARTUPINFOW`] for a shown child. The shown side deliberately avoids the
+/// extended startup info: `EXTENDED_STARTUPINFO_PRESENT` suppresses the console window even
+/// with an explicit `STARTF_USESHOWWINDOW`/`SW_SHOWNORMAL` (measured: identical spawns differ
+/// only by that flag, and only the plain one paints), and a window we want painted outweighs
+/// the restricted handle list - the inheritable set here is the output pipe and NUL, which a
+/// child we are showing windows to may see anyway. Asking for `SW_SHOWNORMAL` explicitly
+/// rather than omitting the flag matters too: the console host otherwise inherits the creating
+/// context's show state, and when the chain descends from the windowless daemon that state is
+/// hidden - the flash the Settings switch off promises only appears when asked for by name.
+fn child_startup_shown(stdin: HANDLE, stdout: HANDLE, stderr: HANDLE) -> STARTUPINFOW {
+    STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        dwFlags: STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW,
+        wShowWindow: SW_SHOWNORMAL,
+        hStdInput: stdin,
+        hStdOutput: stdout,
+        hStdError: stderr,
+        ..Default::default()
+    }
 }
 
 fn create_process(
@@ -542,23 +572,59 @@ fn create_process(
         client.as_raw_handle(),
         stderr.as_raw_handle(),
     ];
-    let attributes = Attributes::new(&handles)?;
     let mut command = command_line(&request.program, &request.args)?;
     let environment = environment_block(&request.env)?;
     let directory = wide(request.cwd.as_os_str())?;
-    let mut startup = child_startup(
-        stdin.as_raw_handle(),
-        client.as_raw_handle(),
-        stderr.as_raw_handle(),
-        hide_children,
-    );
-    startup.lpAttributeList = attributes.list();
+    // Hidden children take the extended path: the restricted handle list beside
+    // the no-window pair. Shown children take a plain STARTUPINFOW, because
+    // EXTENDED_STARTUPINFO_PRESENT is what eats the console window (see
+    // child_startup_shown); the attribute list lives beside the call so it
+    // outlives exactly that call, and `handles` stays in scope for the same reason.
+    if hide_children {
+        let attributes = Attributes::new(&handles)?;
+        let mut startup = child_startup_hidden(
+            stdin.as_raw_handle(),
+            client.as_raw_handle(),
+            stderr.as_raw_handle(),
+        );
+        startup.lpAttributeList = attributes.list();
+        create_with(
+            &startup as *const STARTUPINFOEXW as *mut c_void,
+            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+            &mut command,
+            &environment,
+            &directory,
+        )
+    } else {
+        let startup = child_startup_shown(
+            stdin.as_raw_handle(),
+            client.as_raw_handle(),
+            stderr.as_raw_handle(),
+        );
+        create_with(
+            &startup as *const STARTUPINFOW as *mut c_void,
+            0,
+            &mut command,
+            &environment,
+            &directory,
+        )
+    }
+}
+
+/// One `CreateProcessW` with the shared buffers, the caller's startup info (whose exact
+/// type Windows reads from its `cb`) and the policy's creation flags.
+fn create_with(
+    startup: *mut c_void,
+    flags: u32,
+    command: &mut Vec<u16>,
+    environment: &[u16],
+    directory: &[u16],
+) -> io::Result<Spawned> {
     let mut info = PROCESS_INFORMATION::default();
-    // SAFETY: every buffer and handle stays live through the call. The child
-    // shares the output pipe through the handle list; it stays suspended until
-    // the caller has put it in its job. When hidden, it also gets the full
-    // no-window pair (see SW_HIDE above); when shown, ordinary creation flags
-    // so a console child really does paint its console.
+    // SAFETY: every buffer and handle (including the startup info the pointer
+    // targets and any attribute list it references) stays live through the call;
+    // the child shares the output pipe through the handle list or, shown, through
+    // the inherited set. It stays suspended until the caller has put it in its job.
     let created = unsafe {
         CreateProcessW(
             null(),
@@ -566,13 +632,10 @@ fn create_process(
             null(),
             null(),
             1,
-            CREATE_SUSPENDED
-                | CREATE_UNICODE_ENVIRONMENT
-                | EXTENDED_STARTUPINFO_PRESENT
-                | if hide_children { CREATE_NO_WINDOW } else { 0 },
+            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | flags,
             environment.as_ptr().cast(),
             directory.as_ptr(),
-            (&raw const startup).cast(),
+            startup.cast(),
             &mut info,
         )
     };
@@ -1358,7 +1421,7 @@ mod tests {
     fn child_startup_carries_the_no_window_pair_by_default() {
         // The flag delivery is the whole fix, so it is pinned here rather than left to
         // someone noticing a console flash on their desktop.
-        let startup = child_startup(fake_handle(1), fake_handle(2), fake_handle(3), true);
+        let startup = child_startup_hidden(fake_handle(1), fake_handle(2), fake_handle(3));
         assert_eq!(startup.StartupInfo.cb as usize, size_of::<STARTUPINFOEXW>());
         assert_eq!(
             startup.StartupInfo.dwFlags,
@@ -1376,13 +1439,17 @@ mod tests {
     }
 
     #[test]
-    fn child_startup_leaves_the_show_state_to_the_child_when_told_to() {
-        // OPENCODE_PTY_SHOW_WINDOWS opt-out: without STARTF_USESHOWWINDOW the child's own
-        // ShowWindow(nCmdShow) decides, so GUI programs still appear. The console itself is
-        // still suppressed by CREATE_NO_WINDOW in create_process, independent of this flag.
-        let startup = child_startup(fake_handle(1), fake_handle(2), fake_handle(3), false);
-        assert_eq!(startup.StartupInfo.dwFlags, STARTF_USESTDHANDLES);
-        assert_eq!(startup.StartupInfo.hStdOutput, fake_handle(2));
+    fn child_startup_asks_for_the_default_show_state_when_told_to_show() {
+        // The shown side must own the show state explicitly and avoid the extended
+        // startup info: omitting the flag lets the console host inherit a hidden creating
+        // context (observed: a policy-shown cmd attached to a console with no window), and
+        // EXTENDED_STARTUPINFO_PRESENT suppresses the window even with the flag set.
+        // create_process gives this STARTUPINFOW no attribute list at all.
+        let startup = child_startup_shown(fake_handle(1), fake_handle(2), fake_handle(3));
+        assert_eq!(startup.cb as usize, size_of::<STARTUPINFOW>());
+        assert_eq!(startup.dwFlags, STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW);
+        assert_eq!(startup.wShowWindow, SW_SHOWNORMAL);
+        assert_eq!(startup.hStdOutput, fake_handle(2));
     }
 
     #[test]
@@ -1552,6 +1619,166 @@ mod tests {
         assert!(
             !console_child_gets_a_console(&WindowPolicy::Auto),
             "under the automatic rule a console child must have no console window: headless console, no flash"
+        );
+    }
+
+    /// EnumWindows callback: one entry of (target pid, found) behind the LPARAM.
+    unsafe extern "system" fn window_is_mine(
+        hwnd: windows_sys::Win32::Foundation::HWND,
+        lparam: isize,
+    ) -> i32 {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindowThreadProcessId, IsWindowVisible,
+        };
+        // SAFETY: the caller passes a live `&mut (u32, bool)` for the duration of the walk.
+        let (pid, found) = unsafe { &mut *(lparam as *mut (u32, bool)) };
+        let mut window_pid = 0;
+        // SAFETY: the hwnd is valid for the callback, and the out-parameter is live.
+        unsafe { GetWindowThreadProcessId(hwnd, &mut window_pid) };
+        if window_pid == *pid && unsafe { IsWindowVisible(hwnd) } != 0 {
+            *found = true;
+            return 0; // stop the walk
+        }
+        1
+    }
+
+    /// Whether a process owns a visible top-level window, polled for `patience` so a
+    /// slow start (the packaged Notepad) does not read as "hidden".
+    fn visible_window_for(pid: u32, patience: std::time::Duration) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows;
+        let deadline = Instant::now() + patience;
+        loop {
+            let mut state = (pid, false);
+            // SAFETY: the callback only touches `state`, which outlives the call,
+            // and reads window handles the enumerator hands it.
+            unsafe {
+                EnumWindows(
+                    Some(window_is_mine),
+                    &mut state as *mut (u32, bool) as isize,
+                )
+            };
+            if state.1 {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// Pids of processes named `name` (lowercase compare), for before/after diffs.
+    fn pids_named(name: &str) -> std::collections::HashSet<u32> {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+        let mut pids = std::collections::HashSet::new();
+        // SAFETY: snapshot of all processes; each entry is checked before use.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return pids;
+            }
+            let mut entry = PROCESSENTRY32W {
+                dwSize: size_of::<PROCESSENTRY32W>() as u32,
+                ..std::mem::zeroed()
+            };
+            if Process32FirstW(snapshot, &mut entry) != 0 {
+                loop {
+                    let text = String::from_utf16_lossy(&entry.szExeFile)
+                        .trim_end_matches('\0')
+                        .to_ascii_lowercase();
+                    if text == name {
+                        pids.insert(entry.th32ProcessID);
+                    }
+                    if Process32NextW(snapshot, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snapshot);
+        }
+        pids
+    }
+
+    /// Spawns `program` with the policy's verdict for it and reports whether it (or,
+    /// with `follow_reparents`, any fresh process of the same image name) shows a visible
+    /// window. The full environment, as the real shells pass: packaged children need it.
+    /// The job, plus kills of any fresh same-name pids, cleans everything up.
+    fn child_shows_a_window(program: &str, policy: &WindowPolicy, follow_reparents: bool) -> bool {
+        let name = program.to_ascii_lowercase();
+        let before = follow_reparents.then(|| pids_named(&name));
+        let mut request = test_request(program, &[]);
+        request.env = std::env::vars().collect();
+        let OutputPipe { client, server } = output_pipe().unwrap();
+        let process = Arc::new(
+            spawn_at(
+                4,
+                &request,
+                Job::new(4),
+                client,
+                child_should_hide(program, policy),
+            )
+            .unwrap(),
+        );
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let mut seen = false;
+        let mut fresh: Vec<u32> = Vec::new();
+        while Instant::now() < deadline {
+            let mut candidates = vec![process.pid()];
+            if let Some(before) = &before {
+                for pid in pids_named(&name).difference(before).copied() {
+                    if !fresh.contains(&pid) {
+                        fresh.push(pid);
+                    }
+                    candidates.push(pid);
+                }
+            }
+            seen = candidates
+                .iter()
+                .any(|pid| visible_window_for(*pid, std::time::Duration::ZERO));
+            if seen {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        process.kill();
+        let _ = wait_exit(&process);
+        drop(server);
+        let _ = std::fs::remove_file(&request.output_path);
+        for pid in fresh {
+            // A reparented packaged child outlives our job; close what it showed
+            // (or was supposed to hide) so the next run starts clean.
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/F", "/T"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        seen
+    }
+
+    /// The user-facing promise for GUI children, told by the OS. charmap (classic GUI,
+    /// own pid, own window) pins both directions of the PE-subsystem rule; notepad pins
+    /// the realistic case - the Win11 packaged Notepad runs its window under a brokered
+    /// process, so only its shown direction is assertable here (startup show state does
+    /// not cross the reparent; the strict-hide path for it is the whole-image `all`
+    /// policy, verified live).
+    #[test]
+    fn gui_children_show_by_default_and_hide_when_the_policy_says_so() {
+        assert!(
+            child_shows_a_window("charmap.exe", &WindowPolicy::Auto, false),
+            "a GUI child must appear under the automatic rule: hiding it is the bug the PE filter exists to avoid"
+        );
+        assert!(
+            !child_shows_a_window("charmap.exe", &WindowPolicy::HideAll, false),
+            "strict hide (Settings list `all`) must keep even a GUI child off the desktop"
+        );
+        assert!(
+            child_shows_a_window("notepad.exe", &WindowPolicy::Auto, true),
+            "notepad from a background shell must appear, packaged-broker reparenting and all"
         );
     }
 
