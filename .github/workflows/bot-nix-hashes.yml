@@ -14,6 +14,11 @@ permissions:
 
 on:
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Recompute all desktop FOD hashes and re-verify pinned archives even when unchanged"
+        type: boolean
+        default: false
   push:
     branches: [dev]
     # Mirrored in .github/nix-hashes/publish.sh.
@@ -109,18 +114,22 @@ jobs:
   # platform-independent fixed-output derivations and take ~15-20s on a single Linux runner with zero Rust compilation.
   hash-desktop:
     runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 15
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: Setup Nix
         uses: nixbuild/nix-quick-install-action@2c9db80fb984ceb1bcaa77cdda3fdf8cfba92035 # v34
 
       - name: Compute desktop FOD hashes
+        env:
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force && 'true' || 'false' }}
         run: |
           set -euo pipefail
 
@@ -150,14 +159,34 @@ jobs:
           }
 
           UPDATERS=".#packages.x86_64-linux.desktop.passthru.updaters"
+          PREV_DESKTOP="$(jq -c '.desktop // {}' nix/hashes.json)"
+          HASHES_COMMIT="$(git log -n 1 --format=%H -- nix/hashes.json)"
+          SRI_RE='^sha256-[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$'
+          FAKE_HASH='sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+          is_reusable_hash() {
+            [ "$1" != "$FAKE_HASH" ] && [[ "$1" =~ $SRI_RE ]]
+          }
 
+          NIX_DEFS_UNCHANGED="false"
+          if [ -n "$HASHES_COMMIT" ] && git diff --quiet "$HASHES_COMMIT" HEAD -- nix/desktop.nix flake.lock; then
+            NIX_DEFS_UNCHANGED="true"
+          fi
+
+          # Reuse cargoGit hashes when exact commit SHA matches and nix/desktop.nix + flake.lock are
+          # unchanged since HASHES_COMMIT (recomputing automatically if fetchgit options or NAR output change).
           CARGO_GIT_META="$(nix eval "${UPDATERS}.cargoGitMeta" --json)"
           CARGO_GIT_JSON='{}'
           while IFS=$'\t' read -r KEY ID; do
             [ -n "$KEY" ] || continue
-            echo "Computing cargoGit hash for ${ID}..."
-            H="$(compute_fod_hash "${UPDATERS}.cargoGit.${KEY}")"
-            echo "  -> ${H}"
+            EXISTING="$(printf '%s\n' "$PREV_DESKTOP" | jq -r --arg id "$ID" '.cargoGit[$id] // empty')"
+            if [ "$FORCE" != "true" ] && [ "$NIX_DEFS_UNCHANGED" = "true" ] && is_reusable_hash "$EXISTING"; then
+              echo "Reusing existing cargoGit hash for ${ID}: ${EXISTING}"
+              H="$EXISTING"
+            else
+              echo "Computing cargoGit hash for ${ID}..."
+              H="$(compute_fod_hash "${UPDATERS}.cargoGit.${KEY}")"
+              echo "  -> ${H}"
+            fi
             CARGO_GIT_JSON="$(printf '%s\n' "$CARGO_GIT_JSON" | jq --arg id "$ID" --arg h "$H" '.[$id] = $h')"
           done < <(printf '%s\n' "$CARGO_GIT_META" | jq -r '.[] | [.key, .id] | @tsv')
 
@@ -188,15 +217,43 @@ jobs:
             nix/hashes.json > nix/hashes.json.tmp
           mv nix/hashes.json.tmp nix/hashes.json
 
-          echo "Verifying archive downloads match build_support.rs SHA-256 pins..."
-          nix build "${UPDATERS}.ghosttyVtTarball" --no-link
+          PREV_GHOSTTY_TARBALL="$(printf '%s\n' "$PREV_DESKTOP" | jq -r '.ghosttyVtTarball // empty')"
+          if [ "$FORCE" != "true" ] && [ "$GHOSTTY_TARBALL_HASH" = "$PREV_GHOSTTY_TARBALL" ] && is_reusable_hash "$PREV_GHOSTTY_TARBALL"; then
+            echo "Skipping ghosttyVtTarball download verification (unchanged pinned hash)"
+          else
+            echo "Verifying ghosttyVtTarball download matches build_support.rs SHA-256 pin..."
+            nix build "${UPDATERS}.ghosttyVtTarball" --no-link
+          fi
+
           for SYS in x86_64-linux aarch64-linux aarch64-darwin; do
-            nix build "${UPDATERS}.zig.${SYS}" --no-link
+            CUR_ZIG="$(printf '%s\n' "$ZIG_JSON" | jq -r --arg sys "$SYS" '.[$sys]')"
+            PREV_ZIG="$(printf '%s\n' "$PREV_DESKTOP" | jq -r --arg sys "$SYS" '.zig[$sys] // empty')"
+            if [ "$FORCE" != "true" ] && [ "$CUR_ZIG" = "$PREV_ZIG" ] && is_reusable_hash "$PREV_ZIG"; then
+              echo "Skipping zig.${SYS} download verification (unchanged pinned hash)"
+            else
+              echo "Verifying zig.${SYS} download matches build_support.rs SHA-256 pin..."
+              nix build "${UPDATERS}.zig.${SYS}" --no-link
+            fi
           done
 
-          echo "Computing ghosttyVtZigCache hash..."
-          GHOSTTY_ZIG_CACHE_HASH="$(compute_fod_hash "${UPDATERS}.ghosttyVtZigCache")"
-          echo "  -> ${GHOSTTY_ZIG_CACHE_HASH}"
+          PREV_ZIG_CACHE="$(printf '%s\n' "$PREV_DESKTOP" | jq -r '.ghosttyVtZigCache // empty')"
+          CUR_ZIG_X64="$(printf '%s\n' "$ZIG_JSON" | jq -r '.["x86_64-linux"]')"
+          PREV_ZIG_X64="$(printf '%s\n' "$PREV_DESKTOP" | jq -r '.zig["x86_64-linux"] // empty')"
+          if [ "$FORCE" != "true" ] \
+            && [ "$NIX_DEFS_UNCHANGED" = "true" ] \
+            && [ "$GHOSTTY_TARBALL_HASH" = "$PREV_GHOSTTY_TARBALL" ] \
+            && [ "$CUR_ZIG_X64" = "$PREV_ZIG_X64" ] \
+            && is_reusable_hash "$PREV_ZIG_CACHE" \
+            && git diff --quiet "$HASHES_COMMIT" HEAD -- \
+              packages/desktop/crates/terminal/build.rs \
+              packages/desktop/crates/terminal/build_support.rs; then
+            echo "Reusing existing ghosttyVtZigCache hash: ${PREV_ZIG_CACHE}"
+            GHOSTTY_ZIG_CACHE_HASH="$PREV_ZIG_CACHE"
+          else
+            echo "Computing ghosttyVtZigCache hash..."
+            GHOSTTY_ZIG_CACHE_HASH="$(compute_fod_hash "${UPDATERS}.ghosttyVtZigCache")"
+            echo "  -> ${GHOSTTY_ZIG_CACHE_HASH}"
+          fi
 
           jq -n -S \
             --argjson cargoGit "$CARGO_GIT_JSON" \

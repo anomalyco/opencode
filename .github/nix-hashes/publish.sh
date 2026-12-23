@@ -70,10 +70,11 @@ if [ -z "$pr" ]; then
 fi
 
 # Pushes and pull requests made with GITHUB_TOKEN start no workflows; dispatches do. These produce the checks dev
-# requires on the new head.
-for workflow in check.yml check-test.yml check-bot-scope.yml; do
-  gh workflow run "$workflow" --repo "$GH_REPO" --ref "$branch"
-done
+# requires on the new head. Pass the smallest workspace package to check-test.yml so it emits the required
+# `unit (linux)` check without running Windows unit tests or the compiled build tier for a nix/hashes.json-only bump.
+gh workflow run check.yml --repo "$GH_REPO" --ref "$branch"
+gh workflow run check-test.yml --repo "$GH_REPO" --ref "$branch" -f packages=@opencode/locale
+gh workflow run check-bot-scope.yml --repo "$GH_REPO" --ref "$branch"
 
 gh pr merge "$pr" --repo "$GH_REPO" --auto --squash
 echo "### Nix hashes" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
