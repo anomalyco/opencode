@@ -500,13 +500,14 @@ async fn bulk_history(mode: &str) {
     data.message_sync(&session).await.unwrap();
     let load = {
         let (data, session) = (data.clone(), session.clone());
-        let options = if join { LoadMore::default() } else { LoadMore { all: true, cancel: Some(cancel.clone()) } };
+        let options =
+            if join { LoadMore::default() } else { LoadMore { all: true, cancel: Some(cancel.clone()), keep: None } };
         tokio::spawn(data.message_load_more(&session, options))
     };
     tokio::task::yield_now().await;
     let joined = {
         let (data, session, cancel) = (data.clone(), session.clone(), cancel.clone());
-        tokio::spawn(data.message_load_more(&session, LoadMore { all: true, cancel: Some(cancel) }))
+        tokio::spawn(data.message_load_more(&session, LoadMore { all: true, cancel: Some(cancel), keep: None }))
     };
     let limit =
         |query: &Vec<(String, String)>| query.iter().find(|(key, _)| key == "limit").map(|(_, value)| value.clone());
@@ -538,7 +539,7 @@ async fn bulk_history(mode: &str) {
         "cancel-retry" | "cancel-page" => {
             let (data, session) = (data.clone(), session.clone());
             let all = mode == "cancel-retry";
-            Some(tokio::spawn(data.message_load_more(&session, LoadMore { all, cancel: None })))
+            Some(tokio::spawn(data.message_load_more(&session, LoadMore { all, cancel: None, keep: None })))
         }
         _ => None,
     };

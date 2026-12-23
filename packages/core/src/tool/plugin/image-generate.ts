@@ -4,9 +4,10 @@ import path from "path"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
+import { ImageAspect } from "@opencode/schema/generate"
 import { Identifier } from "@opencode/schema/identifier"
 import { Global } from "@opencode/util/global"
-import { Duration, Effect, Schema, Scope, Stream } from "effect"
+import { Duration, Effect, Result, Schema, Scope, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { toolFailure } from "../runtime.js"
 import { Config } from "../../config.js"
@@ -22,6 +23,7 @@ import { Session } from "../../session.js"
 import { BackgroundResult } from "../../session/background-result.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
+import { VideoGeneration } from "../../video-generation.js"
 import { collectBoundedResponseBody } from "../http-body.js"
 
 export const name = "generate_image"
@@ -39,7 +41,18 @@ const EXTENSIONS: Record<string, string> = {
   "image/jpeg": ".jpg",
   "image/webp": ".webp",
   "image/gif": ".gif",
+  "image/svg+xml": ".svg",
+  "image/avif": ".avif",
+  "image/heic": ".heic",
+  "image/heif": ".heif",
+  "image/bmp": ".bmp",
+  "image/tiff": ".tiff",
 }
+
+const FORMAT_LIST = (() => {
+  const unique = [...new Set(Object.values(EXTENSIONS))]
+  return unique.length <= 1 ? (unique[0] ?? "") : `${unique.slice(0, -1).join(", ")} or ${unique[unique.length - 1]}`
+})()
 
 export const description = [
   "Generates a new image, or edits existing ones.",
@@ -56,10 +69,16 @@ export const Input = Schema.Struct({
       "What to create, or for edits, what to change. Be specific about subject, style, composition and any text that should appear in the image.",
   }),
   images: Schema.optionalKey(
-    Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
+    Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
   ).annotate({
     description:
-      "Images to edit, or to use as references for style and subject when creating a new image, in order. Local file paths (relative to the session directory or absolute) or http(s) URLs.",
+      "Images to edit, or to use as references for style and subject when creating a new image, in order (up to 16). Local file paths (relative to the session directory or absolute) or http(s) URLs.",
+  }),
+  aspect: Schema.optionalKey(Schema.String).annotate({
+    description: 'Aspect ratio as "width:height", such as "16:9" or "1:1".',
+  }),
+  resolution: Schema.optionalKey(Schema.String).annotate({
+    description: 'Output size tier, such as "1K", "2K", or "4K".',
   }),
   model: Schema.optionalKey(Schema.String).annotate({
     description:
@@ -67,7 +86,7 @@ export const Input = Schema.Struct({
   }),
   path: Schema.optionalKey(Schema.String).annotate({
     description:
-      "Where to save the image, relative to the session directory or absolute. The extension is replaced with the image's real format, and an existing file is overwritten. Defaults to a new file in the session's temp folder.",
+      "Where to save the image, relative to the session directory or absolute. The extension is replaced with the image's real format, and existing files are overwritten. Further images from the same request go next to it with -1, -2, … before the extension. Defaults to a new file in the session's temp folder.",
   }),
 })
 
@@ -261,7 +280,7 @@ export const Plugin = {
         if (!enabled || imageGenerate(loaded.entries) === false) return
         editor.add({
           name,
-          options: { codemode: true },
+          options: { codemode: { pinned: true } },
           description,
           input: Input,
           output: Output,
@@ -269,6 +288,12 @@ export const Plugin = {
             Effect.gen(function* () {
               const resolved = yield* resolveModel(input.model, context.sessionID, input.images !== undefined)
               const model = resolved.model
+              if (input.aspect !== undefined && !Schema.is(ImageAspect)(input.aspect))
+                return yield* new ToolFailure({
+                  message: `Invalid aspect "${input.aspect}". Use "width:height", such as "16:9" or "1:1".`,
+                })
+              const aspect = input.aspect
+              const resolution = input.resolution
               const variant = resolved.variant
               const ref = `${model.providerID}/${model.id}${variant ? `#${variant}` : ""}`
               const target = input.path ? yield* access.resolve({ path: input.path, kind: "file" }) : undefined
@@ -316,6 +341,8 @@ export const Plugin = {
                     prompt: input.prompt,
                     n: 1,
                     ...(images ? { images } : {}),
+                    ...(aspect ? { aspect } : {}),
+                    ...(resolution ? { resolution } : {}),
                   })
                   .pipe(
                     Effect.timeoutOrElse({
@@ -323,44 +350,82 @@ export const Plugin = {
                       orElse: () => Effect.fail(new Error("Image generation timed out after 30 minutes.")),
                     }),
                   )
-                const image = result.images[0]
-                if (!image) return yield* Effect.fail(new Error(`${ref} returned no image.`))
-                const bytes = Buffer.from(image.data, "base64")
-                const mime = Mime.detectMedia(bytes)
-                const file = stem + (EXTENSIONS[mime ?? "image/png"] ?? ".png")
-                // The edit prompt covered the requested path. Re-check deny rules before writing once the background
-                // call finishes, and ask before replacing a different existing file.
-                const saved = target
-                  ? yield* Effect.gen(function* () {
-                      const changed = file !== target.absolute
-                      const actual =
-                        changed && base ? yield* access.resolve({ path: file, base, kind: "file" }) : target
-                      if (actual.externalDirectory) {
-                        yield* permission.assertNotDenied({
-                          action: "external_directory",
-                          resources: [actual.externalDirectory.resource],
+                if (result.images.length === 0) return yield* Effect.fail(new Error(`${ref} returned no image.`))
+                const outputs = result.images.map((image, index) => {
+                  const bytes = Buffer.from(image.data, "base64")
+                  const detected = Mime.detectMedia(bytes)
+                  const declared = image.mime ? Mime.essence(image.mime) : undefined
+                  const ext =
+                    (detected ? EXTENSIONS[detected] : undefined) ??
+                    (declared ? EXTENSIONS[declared] : undefined) ??
+                    ".png"
+                  return {
+                    bytes,
+                    file: VideoGeneration.videoPath(stem + ext, index),
+                  }
+                })
+                const save = Effect.fnUntraced(function* (file: string, bytes: Uint8Array) {
+                  // The edit prompt covered the requested path. Re-check deny rules before writing once the background
+                  // call finishes, and ask before replacing a different existing file.
+                  const saved = target
+                    ? yield* Effect.gen(function* () {
+                        const changed = file !== target.absolute
+                        const actual =
+                          changed && base ? yield* access.resolve({ path: file, base, kind: "file" }) : target
+                        if (actual.externalDirectory) {
+                          yield* permission.assertNotDenied({
+                            action: "external_directory",
+                            resources: [actual.externalDirectory.resource],
+                            ...Permission.invocation(context),
+                          })
+                        }
+                        const replaces =
+                          changed &&
+                          (yield* files.stat(actual.absolute).pipe(
+                            Effect.as(true),
+                            Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
+                          ))
+                        const request = {
+                          action: "edit",
+                          resources: [actual.resource],
                           ...Permission.invocation(context),
-                        })
-                      }
-                      const replaces =
-                        changed &&
-                        (yield* files.stat(actual.absolute).pipe(
-                          Effect.as(true),
-                          Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
-                        ))
-                      const request = {
-                        action: "edit",
-                        resources: [actual.resource],
-                        ...Permission.invocation(context),
-                      }
-                      yield* replaces
-                        ? permission.assert({ ...request, save: [FileAccess.always(actual)] })
-                        : permission.assertNotDenied(request)
-                      return actual.absolute
-                    })
-                  : file
-                yield* files.write(saved, bytes)
-                return `Image request finished. Saved image: ${saved} (${ref}).\nUse the read tool on this path to view the image.`
+                        }
+                        yield* replaces
+                          ? permission.assert({ ...request, save: [FileAccess.always(actual)] })
+                          : permission.assertNotDenied(request)
+                        return actual.absolute
+                      })
+                    : file
+                  yield* files.write(saved, bytes)
+                  return saved
+                })
+                // The first image failing fails the request; a later one stops saving and keeps what was saved.
+                const written = [yield* save(outputs[0]!.file, outputs[0]!.bytes)]
+                let failed: { file: string; reason: string } | undefined
+                for (const output of outputs.slice(1)) {
+                  const saved = yield* Effect.result(save(output.file, output.bytes))
+                  if (Result.isFailure(saved)) {
+                    const error = saved.failure
+                    // A file error keeps its reason in its cause.
+                    const cause = error instanceof Environment.Failed ? error.cause : error
+                    failed = { file: output.file, reason: cause instanceof Error ? cause.message : String(cause) }
+                    break
+                  }
+                  written.push(saved.success)
+                }
+                return [
+                  failed
+                    ? `Saved ${written.length} of ${outputs.length} images: ${written.join(", ")} (${ref}); stopped at ${failed.file}: ${failed.reason}.`
+                    : written.length === 1
+                      ? `Image request finished. Saved image: ${written[0]} (${ref}).`
+                      : `Image request finished. Saved ${written.length} images: ${written.join(", ")} (${ref}).`,
+                  ...(result.warnings ?? []).map((warning) => `Note: ${warning}.`),
+                  failed
+                    ? `Use the read tool on the saved ${written.length === 1 ? "path to view the image" : "paths to view the images"}.`
+                    : written.length === 1
+                      ? "Use the read tool on this path to view the image."
+                      : "Use the read tool on these paths to view the images.",
+                ].join("\n")
               }).pipe(
                 // The job keeps this text, so a restart can still deliver the outcome.
                 Effect.mapError((error) => new Error(`Image request failed for ${stem}: ${error.message}`)),
@@ -380,7 +445,7 @@ export const Plugin = {
               yield* notifyWhenDone({ sessionID: context.sessionID, id, notificationID, file: stem })
               return {
                 output: [
-                  `Image job ${id} started in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp or .gif); the notice gives the exact path.${resolved.note ?? ""}`,
+                  `Image job ${id} started in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (${FORMAT_LIST}); the notice gives the exact path.${resolved.note ?? ""}`,
                   "You will be notified automatically when it finishes or fails.",
                   "DO NOT sleep, poll, check whether the file exists, or request the same image again while it runs.",
                   "Work on other tasks, or briefly tell the user what you started and end your response.",

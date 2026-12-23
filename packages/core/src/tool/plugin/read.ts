@@ -67,7 +67,6 @@ export const Plugin = {
           execute: (input, context) => {
             return Effect.gen(function* () {
               const workingDirectory = yield* currentWorkingDirectory
-              if (input.limit === 0) return yield* new ToolFailure({ message: "Limit must be a positive integer" })
               if (Skill.isUri(input.path)) {
                 const parsed = Skill.parseAddress(input.path)
                 if (!parsed) return yield* new ToolFailure({ message: `File not found: ${input.path}` })
@@ -373,6 +372,13 @@ const tooLarge = (line: ReadToolFileSystem.OversizedLine, next: number | undefin
   `Line ${line.line} is ${size(line.bytes)}, more than the ${size(ReadToolFileSystem.MAX_READ_BYTES)} one read returns, so it isn't shown.` +
   (next === undefined ? "" : ` Continue reading with offset: ${next}.`)
 
+const mediaKind = (mime: string) => {
+  if (mime === "application/pdf") return "PDF"
+  if (mime.startsWith("audio/")) return "Audio"
+  if (mime.startsWith("video/")) return "Video"
+  return "Image"
+}
+
 export const toModelContent = (
   path: string,
   offset: number | undefined,
@@ -380,7 +386,7 @@ export const toModelContent = (
 ) => {
   if (output.type === "media")
     return [
-      { type: "text", text: output.mime === "application/pdf" ? "PDF read successfully" : "Image read successfully" },
+      { type: "text", text: `${mediaKind(output.mime)} read successfully: ${path} [${output.mime}]` },
       {
         type: "file",
         uri: `data:${output.mime};base64,${Buffer.from(output.bytes).toString("base64")}`,

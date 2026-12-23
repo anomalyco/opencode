@@ -3,7 +3,7 @@ import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, Usage } from "../schema/index.js"
-import { SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
+import { type SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { ProviderShared } from "./shared.js"
 import { SpeechStream } from "./utils/speech-stream.js"
 
@@ -92,6 +92,8 @@ const fromRequest = Effect.fn("OpenAISpeech.fromRequest")(function* (request: Me
         instructions: request.instructions,
         response_format: request.format,
         speed: request.speed,
+        // OpenAI rejects `language` through `unsupported`; a host that accepts it drops it from that list.
+        language: request.language,
         stream_format: request.mode === "stream" && supportsSse(request.model.id) ? "sse" : undefined,
       },
       request.native,
@@ -123,7 +125,7 @@ const onEvent = Effect.fnUntraced(function* (state: State, frame: string) {
               outputTokens: usage.output_tokens,
               totalTokens: usage.total_tokens,
               audio: ProviderShared.tokenFlow(undefined, usage.output_tokens),
-              providerMetadata: { openai: usage },
+              native: { openai: usage },
             }),
     },
     [],

@@ -2,6 +2,7 @@ import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { MetaImages } from "../protocols/meta-images.js"
 import { MetaMessages } from "../protocols/meta-messages.js"
 import { MetaResponses } from "../protocols/meta-responses.js"
+import { MetaVideo } from "../protocols/meta-video.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { Provider } from "../provider.js"
 import { ToolDefinition, type OpenString } from "../schema/index.js"
@@ -14,6 +15,7 @@ export type MessagesOptionsInput = Pick<
   "thinking" | "effort" | "outputConfig" | "output_config" | "serviceTier" | "service_tier" | "metadata"
 > & { readonly [key: string]: unknown }
 export type ImageOptions = MetaImages.ImageOptions
+export type { MetaVideoOptions } from "../protocols/meta-video.js"
 
 export interface WebSearchOptions {
   readonly searchContextSize?: "low" | "medium" | "high" | (string & {})
@@ -83,6 +85,7 @@ export const meta = Provider.make({
       }),
     ],
     image: MetaImages.api,
+    video: MetaVideo.api,
   },
 })
 

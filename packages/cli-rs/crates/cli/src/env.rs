@@ -14,6 +14,18 @@ pub fn apply_no_proxy() {
     }
 }
 
+/// Takes `OSC7577_TOKEN`, the pane's secret for signing OSC 7577 program resume reports, out of the process
+/// environment, so nothing this client starts gets it: the service, servers, delegated commands, editors, plugins
+/// and the session environment uploaded to the server. The protocol forbids passing it on. Call it before any thread
+/// starts.
+#[allow(unsafe_code)]
+pub fn take_resume_token() -> Option<String> {
+    let token = std::env::var_os("OSC7577_TOKEN")?;
+    // SAFETY: `main` calls this right after `apply_no_proxy`, before any other thread exists.
+    unsafe { std::env::remove_var("OSC7577_TOKEN") };
+    token.into_string().ok()
+}
+
 /// The merged list: trimmed, non-empty entries in order, each once.
 pub fn no_proxy(upper: Option<&str>, lower: Option<&str>) -> String {
     let mut entries: Vec<&str> = Vec::new();
@@ -36,9 +48,19 @@ pub fn client() -> String {
     std::env::var("OPENCODE_CLIENT").unwrap_or_else(|_| "opencode-native".to_owned())
 }
 
+/// Whether `OPENCODE_TUI` delegates interactive TUI commands to the TypeScript binary (`ts`, trimmed,
+/// ASCII case-insensitive).
+pub fn use_ts_tui() -> bool {
+    is_ts_tui(std::env::var_os("OPENCODE_TUI").as_deref())
+}
+
+pub(crate) fn is_ts_tui(value: Option<&std::ffi::OsStr>) -> bool {
+    value.and_then(|value| value.to_str()).is_some_and(|value| value.trim().eq_ignore_ascii_case("ts"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::no_proxy;
+    use super::{is_ts_tui, no_proxy};
 
     #[test]
     fn no_proxy_merges_both_spellings_with_the_loopback_hosts() {
@@ -52,6 +74,21 @@ mod tests {
         ];
         for (upper, lower, expected) in cases {
             assert_eq!(no_proxy(upper, lower), expected, "{upper:?} {lower:?}");
+        }
+    }
+
+    #[test]
+    fn opencode_tui_selects_ts_case_insensitively() {
+        for (value, expected) in [
+            (Some("ts"), true),
+            (Some("TS"), true),
+            (Some(" Ts "), true),
+            (None, false),
+            (Some(""), false),
+            (Some("native"), false),
+            (Some("rs"), false),
+        ] {
+            assert_eq!(is_ts_tui(value.map(std::ffi::OsStr::new)), expected, "{value:?}");
         }
     }
 }

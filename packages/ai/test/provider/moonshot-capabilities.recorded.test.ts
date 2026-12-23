@@ -1,9 +1,10 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Media, Message } from "../../src/effect.js"
 import { Moonshot } from "../../src/providers/moonshot.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
+import { parisWeatherTool } from "../recorded-scenarios.js"
 
 const apiKey = process.env.MOONSHOT_API_KEY ?? process.env.MOONSHOTAI_API_KEY ?? "fixture"
 const requires = [process.env.MOONSHOT_API_KEY ? "MOONSHOT_API_KEY" : "MOONSHOTAI_API_KEY"]
@@ -13,11 +14,6 @@ const schema = {
   required: ["city"],
   additionalProperties: false,
 }
-const weather = ToolDefinition.make({
-  name: "get_weather",
-  description: "Get the current weather in a city",
-  inputSchema: schema,
-})
 
 for (const api of ["chat", "messages", "responses"] as const) {
   const model = Moonshot.moonshot({
@@ -42,7 +38,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
             ai.request({
               model,
               prompt: "Use get_weather to look up the current weather in Paris.",
-              tools: [weather],
+              tools: [parisWeatherTool],
               toolChoice,
               maxTokens: 4096,
             }),

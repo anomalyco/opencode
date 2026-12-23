@@ -5,7 +5,7 @@ import { Effect } from "effect"
 import { HttpServer, HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { createServer } from "node:http"
 import { createConnection } from "node:net"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { brotliCompressSync } from "node:zlib"
@@ -29,7 +29,14 @@ describe("web UI", () => {
         },
       })
       const server = yield* ServerProcess.start<never, never>(
-        { hostname: "127.0.0.1", port: 0, password: "secret", database: { path: ":memory:" } },
+        // Pairing reads managed policy, which loads config.
+        {
+          hostname: "127.0.0.1",
+          port: 0,
+          password: "secret",
+          database: { path: ":memory:" },
+          models: { fetch: false },
+        },
         undefined,
         transform,
       )
@@ -84,8 +91,19 @@ describe("web UI", () => {
         }),
       )
       expect(redirect.status).toBe(302)
-      const cookie = (redirect.headers.get("set-cookie") ?? "").split(";")[0]
-      const authorized = yield* Effect.promise(() => fetch(new URL("/api/info", origin), { headers: { cookie } }))
+      expect(redirect.headers.get("location")).toBe(`/#pair=${encodeURIComponent(pairing.code)}`)
+      expect(redirect.headers.get("cache-control")).toBe("no-store")
+      expect(redirect.headers.get("set-cookie")).toBeNull()
+      const redeemed = yield* Effect.promise(() =>
+        fetch(new URL(`/auth/connect/${pairing.code}`, origin), {
+          headers: { accept: "application/json" },
+        }).then((response) => response.json() as Promise<{ token: string }>),
+      )
+      const authorized = yield* Effect.promise(() =>
+        fetch(new URL("/api/info", origin), {
+          headers: { authorization: `Basic ${btoa(`opencode:${redeemed.token}`)}` },
+        }),
+      )
       expect(authorized.status).toBe(200)
       yield* Effect.promise(() => authorized.arrayBuffer())
     }).pipe(Effect.provide(NodeFileSystem.layer)),
@@ -187,19 +205,59 @@ describe("web UI", () => {
           expect(missing.status).toBe(404)
           expect(yield* Effect.promise(() => missing.text())).toBe("")
 
-          yield* Effect.forEach(["/_assets/old.js", "/_assets/old.css", "/_assets/missing"], (pathname) =>
-            Effect.gen(function* () {
-              const missing = yield* Effect.promise(() => fetch(`${origin}${pathname}`))
-              expect(missing.status).toBe(404)
-              expect(missing.headers.get("cache-control")).toBe("no-store")
-              expect(yield* Effect.promise(() => missing.text())).toBe("")
-            }),
+          yield* Effect.forEach(
+            [
+              "/_assets/old.js",
+              "/_assets/old.css",
+              "/_assets/missing",
+              "/assets/anomaly-brush.svg.body",
+              "/fonts/missing.woff2",
+              "/i18n/zz.json",
+              "/icons/missing.png",
+              "/math/ratex-math.wasm.deflate",
+              "/plugins/context.psbcpack",
+              "/spell/en_US.dic",
+              "/sounds/done.wav",
+              "/snippets/helper.js",
+              "/app.js",
+              "/app_bg.wasm",
+              "/chunk-loader.js",
+              "/split-manifest.json",
+              "/settings.a1b2c3d4e5f6.wasm",
+              "/shared.0123456789ab.wasm",
+              "/settings.webgl.deadbeefcafe.wasm",
+              "/highlights.wasm",
+              "/mermaid.wasm",
+              "/spell.wasm",
+              "/terminal.wasm",
+              "/boot.js",
+              "/warm.js",
+              "/manifest.webmanifest",
+              "/themes.json",
+              "/LICENSE",
+              "/THIRD_PARTY_NOTICES.md",
+            ],
+            (pathname) =>
+              Effect.gen(function* () {
+                const missing = yield* Effect.promise(() => fetch(`${origin}${pathname}`))
+                expect(missing.status).toBe(404)
+                expect(missing.headers.get("cache-control")).toBe("no-store")
+                expect(yield* Effect.promise(() => missing.text())).toBe("")
+              }),
           )
 
           const script = yield* Effect.promise(() => fetch(`${origin}/_assets/app.js`))
           expect(yield* Effect.promise(() => script.text())).toBe("console.log('embedded')")
           expect(script.headers.get("content-type")).toContain("javascript")
-          expect(script.headers.get("cache-control")).toBe("public, max-age=31536000, immutable")
+          expect(script.headers.get("cache-control")).toBe("no-cache")
+          const etag = script.headers.get("etag")
+          expect(etag).toMatch(/^"[A-Za-z0-9_-]+"$/)
+
+          const revalidated = yield* Effect.promise(() =>
+            fetch(`${origin}/_assets/app.js`, { headers: { "if-none-match": etag! } }),
+          )
+          expect(revalidated.status).toBe(304)
+          expect(revalidated.headers.get("etag")).toBe(etag)
 
           const worker = yield* Effect.promise(() => fetch(`${origin}/sw.js`))
           expect(worker.headers.get("cache-control")).toBe("no-cache")
@@ -228,9 +286,9 @@ describe("web UI", () => {
           expect(dotted.status).toBe(200)
           expect(yield* Effect.promise(() => dotted.text())).toContain("embedded")
 
-          const legacy = yield* Effect.promise(() => fetch(`${origin}/assets/missing.js`))
-          expect(legacy.status).toBe(200)
-          expect(yield* Effect.promise(() => legacy.text())).toContain("embedded")
+          const missingAsset = yield* Effect.promise(() => fetch(`${origin}/assets/missing.js`))
+          expect(missingAsset.status).toBe(404)
+          expect(missingAsset.headers.get("cache-control")).toBe("no-store")
 
           const malformed = yield* Effect.promise(() =>
             new Promise<number>((resolve, reject) => {
@@ -250,5 +308,82 @@ describe("web UI", () => {
         }),
       ).pipe(Effect.provide(NodeFileSystem.layer)),
     )
+  })
+
+  test("resolves local disk-backed Rune Web builds dynamically across first build, snippet swaps, and edits", async () => {
+    const parent = await mkdtemp(path.join(tmpdir(), "opencode-web-live-"))
+    const dir = path.join(parent, "web")
+    const previous = process.env.OPENCODE_WEB_DIR
+    try {
+      process.env.OPENCODE_WEB_DIR = dir
+
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const transform = yield* WebUi.handler()
+            const http = yield* NodeHttpServer.make(createServer, { host: "127.0.0.1", port: 0 })
+            yield* http.serve(transform(Effect.succeed(HttpServerResponse.empty({ status: 404 }))))
+            const origin = HttpServer.formatAddress(http.address)
+
+            // Before first build: directory does not exist yet.
+            const beforeBuild = yield* Effect.promise(() => fetch(`${origin}/`))
+            expect(beforeBuild.status).toBe(404)
+
+            // First build writes shell, boot.js, and an initial generated snippet.
+            yield* Effect.promise(async () => {
+              await mkdir(path.join(dir, "snippets"), { recursive: true })
+              await writeFile(path.join(dir, "index.html"), "<html><script type=\"module\" src=\"boot.js\"></script></html>")
+              await writeFile(path.join(dir, "boot.js"), "console.log('v1')")
+              await writeFile(path.join(dir, "snippets", "old.js"), "export const v = 1")
+            })
+
+            const shell = yield* Effect.promise(() => fetch(`${origin}/`))
+            expect(shell.status).toBe(200)
+            const first = yield* Effect.promise(() => fetch(`${origin}/boot.js`))
+            expect(first.status).toBe(200)
+            expect(yield* Effect.promise(() => first.text())).toBe("console.log('v1')")
+            const etag1 = first.headers.get("etag")
+            expect(etag1).toMatch(/^"[A-Za-z0-9_-]+"$/)
+
+            const oldSnippet = yield* Effect.promise(() => fetch(`${origin}/snippets/old.js`))
+            expect(oldSnippet.status).toBe(200)
+            expect(yield* Effect.promise(() => oldSnippet.text())).toBe("export const v = 1")
+
+            const cached = yield* Effect.promise(() =>
+              fetch(`${origin}/boot.js`, { headers: { "if-none-match": etag1! } }),
+            )
+            expect(cached.status).toBe(304)
+
+            // Rebuild overwrites boot.js, removes old.js, and emits new.js under the same running server.
+            yield* Effect.promise(async () => {
+              await writeFile(path.join(dir, "boot.js"), "console.log('v2')")
+              await rm(path.join(dir, "snippets", "old.js"))
+              await writeFile(path.join(dir, "snippets", "new.js"), "export const v = 2")
+            })
+
+            const updated = yield* Effect.promise(() =>
+              fetch(`${origin}/boot.js`, { headers: { "if-none-match": etag1! } }),
+            )
+            expect(updated.status).toBe(200)
+            expect(yield* Effect.promise(() => updated.text())).toBe("console.log('v2')")
+            const etag2 = updated.headers.get("etag")
+            expect(etag2).toMatch(/^"[A-Za-z0-9_-]+"$/)
+            expect(etag2).not.toBe(etag1)
+
+            const addedSnippet = yield* Effect.promise(() => fetch(`${origin}/snippets/new.js`))
+            expect(addedSnippet.status).toBe(200)
+            expect(yield* Effect.promise(() => addedSnippet.text())).toBe("export const v = 2")
+
+            const removedSnippet = yield* Effect.promise(() => fetch(`${origin}/snippets/old.js`))
+            expect(removedSnippet.status).toBe(404)
+            expect(removedSnippet.headers.get("cache-control")).toBe("no-store")
+          }),
+        ).pipe(Effect.provide(NodeFileSystem.layer)),
+      )
+    } finally {
+      if (previous === undefined) delete process.env.OPENCODE_WEB_DIR
+      else process.env.OPENCODE_WEB_DIR = previous
+      await rm(parent, { recursive: true, force: true })
+    }
   })
 })

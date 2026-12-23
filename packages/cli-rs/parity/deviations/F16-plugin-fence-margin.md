@@ -18,7 +18,7 @@ keep the box's background, which differs in color only.
 
 **Reason.** A TS defect, fixed in Rust: Rust keeps the spacing Core means, one row between blocks. The second row is TS's leftover
 margin, not a design: once the built-in renderers drop `marginTop: 1`, `P.2/fence-margin` is equal again. Drives:
-`P.2/fence-margin` (two formulas and a diagram after blocks, about 175 cells), `P.2/inline-math` (the fence pushes the
-transcript up a row), the P-COMP tests `crates/latex/src/tests.rs` (`transcript_fences_match_typescript`) and
+`P.2/fence-margin` (two formulas and a diagram after blocks, about 175 cells), `P.2/inline-math` (two display formulas and a fence,
+which push the transcript up a row), the P-COMP tests `crates/latex/src/tests.rs` (`transcript_fences_match_typescript`) and
 `crates/mermaid/tests/all/markdown.rs`. A fence that opens a message differs as `F13-latex-leading-row.md` and
 `F12-mermaid-leading-row.md` say.

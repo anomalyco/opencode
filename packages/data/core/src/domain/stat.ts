@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm"
 
 export const UPSERT_CHUNK_SIZE = 500
-export const DATA_SITE_TIERS = ["Go", "go", "Free", "free"]
+export const DATA_SITE_TIERS = ["Go", "go", "Free", "free", "Zen", "zen"]
 const DAY_MS = 86_400_000
 
 export type StatGrain = "day" | "week"

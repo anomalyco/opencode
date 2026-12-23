@@ -462,7 +462,10 @@ fn pair_server(fails: bool) -> Answer {
                 "urls": ["http://127.0.0.1:4096/", "http://192.168.1.20:4096/"], "paths": { "tmp": "/tmp" },
             }),
         )),
-        "/api/pair" if fails => Some((503, json!({ "_tag": "ServiceUnavailable", "message": "Pairing is disabled" }))),
+        "/api/pair" if fails => {
+            let message = "Blocked by configuration policy: remote access is turned off";
+            Some((403, json!({ "_tag": "ForbiddenError", "message": message })))
+        }
         "/api/pair" => Some((200, json!({ "code": "XK7Q2M", "expires_in": 600 }))),
         _ => None,
     })

@@ -3,8 +3,7 @@ title: "API di inferenza"
 description: "Chiama modelli compatibili con OpenAI, Anthropic e Gemini tramite l'inferenza di Console con un solo header di autenticazione."
 ---
 
-Console offre API di inferenza compatibili con OpenAI, Anthropic e Gemini all'indirizzo `https://opencode.ai/inference`. Invia una
-richiesta `POST` JSON all'endpoint che corrisponde alla famiglia API del modello.
+L'inferenza di Console offre API compatibili con OpenAI, Anthropic e Gemini all'indirizzo `https://opencode.ai/inference`. Per i modelli testuali, invia una richiesta `POST` JSON all'endpoint che corrisponde alla famiglia API del modello, oppure usa il [AI SDK](/console/api/ai-sdk) come provider. Usa [Responses WebSocket](/console/api/responses-websocket) per una connessione persistente, e le API [Immagini](/console/api/images) e [Video](/console/api/videos) per i contenuti multimediali.
 
 ```bash
 curl -X POST "https://opencode.ai/inference/openai/v1/chat/completions" \
@@ -28,17 +27,20 @@ Authorization: Bearer <token>
 
 ## Endpoint
 
-| API                     | Percorso                                                  |
+| API                     | Endpoint                                                  |
 | ----------------------- | --------------------------------------------------------- |
 | OpenAI Chat Completions | `/inference/openai/v1/chat/completions`                   |
 | OpenAI Responses        | `/inference/openai/v1/responses`                          |
+| Responses WebSocket     | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
 | Anthropic Messages      | `/inference/anthropic/v1/messages`                        |
 | Gemini                  | `/inference/google/v1beta/models/<model>:generateContent` |
 | System One (decisions)  | `/inference/systemone/v1/systemone`                       |
 | OpenAI Decisions        | `/inference/openai/v1/decisions`                          |
 | OpenAI Embeddings       | `/inference/openai/v1/embeddings`                         |
+| [Immagini](/console/api/images) | API native specifiche di ogni provider              |
+| [Video](/console/api/videos) | API native specifiche di ogni provider              |
 
-Ogni modello è disponibile tramite una famiglia di API. Consulta la tabella degli [endpoint dei modelli](/console/models#endpoints) oppure scarica l'elenco aggiornato:
+Ogni modello testuale è esposto tramite una sola famiglia di API. Immagini e video usano le API native del loro provider. Consulta la tabella degli [endpoint dei modelli](/console/models#endpoints) oppure scarica l'elenco aggiornato:
 
 ```bash
 curl https://opencode.ai/inference/v1/models
@@ -74,6 +76,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/responses" \
     "input": "Say hi"
   }'
 ```
+
+Per tenere aperta un'unica connessione tra un turno e l'altro, usa [Responses WebSocket](/console/api/responses-websocket).
 
 ### Anthropic Messages
 
@@ -140,6 +144,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/embeddings" \
 [Go](/console/go#endpoints) serve i modelli di decisione e di embedding che include agli stessi percorsi sotto
 `/inference/go`.
 
+Per inviare con uno sconto molte richieste Messages, Chat Completions, Responses ed Embeddings, o richieste di generazione di immagini, e leggere i risultati più tardi, usa la [Batch API](/console/api/batches).
+
 ## Costo
 
 Ogni risposta riporta quanto è costata la richiesta, accanto all'utilizzo già restituito dalla sua API: in `usage` per OpenAI e
@@ -169,7 +175,7 @@ chunk di utilizzo finale per Chat Completions con `stream_options.include_usage`
 | `opencode.allowance`      | Solo Go: quanto la richiesta ha conteggiato nei tuoi [limiti di utilizzo](/console/go#usage-limits), in dollari del limite mensile del piano. |
 | `opencode.tokens`         | I token per cui sei stato addebitato. `input` esclude letture e scritture della cache; `output` include `reasoning`.          |
 
-Per la generazione di immagini, la risposta include gli stessi campi. In streaming, li include per ogni immagine completata,
+L'[API di immagini](/console/api/images) riporta gli stessi campi nella risposta. In streaming, li include per ogni immagine completata,
 con il costo cumulativo fino a quel momento. Il costo è noto al termine della risposta, prima dell'aggiornamento del saldo o
 dell'utilizzo Go. Se durante la richiesta esaurisci il saldo o raggiungi un limite Go, l'addebito può essere inferiore al costo
 indicato, mai superiore.

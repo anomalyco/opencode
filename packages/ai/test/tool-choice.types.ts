@@ -1,10 +1,11 @@
 import { Effect, Schema } from "effect"
-import { ai, LanguageModel, tool, ToolDefinition, type Tool } from "../src/effect.js"
+import { ai, tool, ToolDefinition, type Tool } from "../src/effect.js"
 import { PromiseAPI } from "./lib/promise-api.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route/auth.js"
+import { languageModel } from "./lib/model.js"
 
-const model = LanguageModel.make({
+const model = languageModel({
   id: "gpt-4o-mini",
   provider: "openai",
   api: OpenAIChat.api.with({ auth: Auth.bearer("fixture") }),

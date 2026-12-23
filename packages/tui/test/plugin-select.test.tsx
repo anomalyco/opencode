@@ -41,7 +41,7 @@ async function mount(root: string) {
         </ConfigProvider>
       </TestTuiContexts>
     ),
-    { width: 80, height: 24, kittyKeyboard: true },
+    { width: 80, height: 24, kittyKeyboard: true, targetFps: 60 },
   )
   app.renderer.start()
   return { app, dialog: await dialog.promise }

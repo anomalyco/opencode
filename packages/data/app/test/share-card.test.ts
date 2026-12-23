@@ -34,10 +34,21 @@ const speed = Array.from({ length: 12 }, (_, index) => ({
   openWeights: false,
   tps: 260 - index * 10,
   ttfbMs: 400 + index * 150,
-  requests: 1_000_000,
+  path: `/data/openai/model-${index + 1}`,
 }))
 
 describe("ranked share cards", () => {
+  test("ranks TTFT and throughput independently within each weight filter", () => {
+    const entries = [
+      ...speed,
+      { ...speed[0]!, name: "Fast start", model: "fast-start", tps: 5, ttfbMs: 50, openWeights: true },
+    ]
+    expect(modelSpeedCard("en", entries, "tps")?.highlight).toBe("Model 1")
+    expect(modelSpeedCard("en", entries, "ttft")?.highlight).toBe("Fast start")
+    expect(modelSpeedCard("en", entries, "ttft", "proprietary")?.highlight).toBe("Model 1")
+    expect(modelSpeedCard("en", entries, "tps", "open")?.highlight).toBe("Fast start")
+  })
+
   test("the Model Speed card shows its whole top ten at 4:5", () => {
     const ranks = Array.from({ length: 10 }, (_, index) => String(index + 1).padStart(2, "0"))
     const layouts = ["headline", "number", "chart"] as const

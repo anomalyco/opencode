@@ -44,7 +44,7 @@ export interface Interface {
     input: WriteInput,
     context: FileAccess.Invocation,
   ) => Effect.Effect<
-    Written,
+    Written & { readonly diff: FileDiff.Info },
     Environment.NotFound | Environment.WrongKind | Environment.Failed | Permission.Error | SessionErrors.NotFoundError
   >
 }
@@ -74,7 +74,8 @@ const layer = Layer.effect(
         action: "edit",
         resources: [target.resource],
         save: [FileAccess.always(target)],
-        metadata: preview ? { files: [preview] } : undefined,
+        // Shallow-copy so permission.evaluate hooks mutating the preview cannot alter a caller's diff.
+        metadata: preview ? { files: [{ ...preview }] } : undefined,
         ...Permission.invocation(context),
       })
     })
@@ -92,12 +93,14 @@ const layer = Layer.effect(
       const resolved = yield* target(input.path, context)
       return yield* Effect.gen(function* () {
         const current = yield* FileMutation.readOptionalText(resolved.environment.files, resolved.absolute)
-        yield* authorize(
-          resolved,
-          context,
-          fileDiff(resolved.resource, current?.text ?? "", Bom.split(input.content).text, current ? "modified" : "added"),
-        )
-        return yield* commit(resolved, input.content)
+        const before = current?.text ?? ""
+        const status = current ? "modified" : "added"
+        const preview = fileDiff(resolved.resource, before, Bom.split(input.content).text, status)
+        yield* authorize(resolved, context, preview)
+        const written: Written = yield* commit(resolved, input.content)
+        const diff =
+          written.formatted === undefined ? preview : fileDiff(written.resource, before, written.formatted, status)
+        return { ...written, diff }
       }).pipe(fileMutation.withLock([resolved]))
     })
 

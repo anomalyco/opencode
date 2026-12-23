@@ -77,7 +77,7 @@ pub fn title(text: Option<&str>, mono: bool) -> String {
     if mono {
         return crate::theme::mono_truncate(&value, TITLE_LIMIT, true);
     }
-    opencode_ui::select::truncate(&value, TITLE_LIMIT)
+    opencode_tui_ui::select::truncate(&value, TITLE_LIMIT)
 }
 
 /// The `go.right` logo without its blank first row; `_` is a full cell, `^` a half block over the shadow, `~` a

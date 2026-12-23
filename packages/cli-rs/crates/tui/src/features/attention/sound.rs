@@ -1,7 +1,7 @@
 //! Prefer configured sounds over bundled ones. The audio engine starts on demand; headless clients mix without a
 //! playback device.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use opencode_local::cli_config::{AttentionSoundName, AttentionSounds};
@@ -62,8 +62,8 @@ pub enum Output {
 pub struct Player {
     output: Cell<Output>,
     /// `None` inside once the engine failed to start.
-    audio: OnceCell<Option<Audio>>,
-    /// Each source is read and decoded once; `None` when that failed.
+    audio: RefCell<Option<Option<Audio>>>,
+    /// Each source is read and decoded once; `None` when that failed. The engine holds the decoded sound.
     sounds: RefCell<HashMap<Source, Option<Sound>>>,
 }
 
@@ -74,15 +74,16 @@ impl Player {
     }
 
     /// The engine, once a sound created it.
-    pub fn audio(&self) -> Option<&Audio> {
-        self.audio.get().and_then(Option::as_ref)
+    pub fn audio(&self) -> Option<Audio> {
+        self.audio.borrow().clone().flatten()
     }
 
     /// `playSound`: plays the first candidate that loads and starts. Returns whether one plays.
     pub fn play(&self, context: &Context, name: AttentionSoundName, overrides: &AttentionSounds, volume: f32) -> bool {
+        self.forget_unlisted(overrides);
         let Some(audio) = self.engine(context) else { return false };
         candidates(name, overrides).into_iter().any(|source| {
-            let Some(sound) = self.load(audio, source) else { return false };
+            let Some(sound) = self.load(&audio, source) else { return false };
             let started = match self.output.get() {
                 Output::Device => audio.start(),
                 Output::Mix => audio.start_without_device(),
@@ -94,12 +95,34 @@ impl Player {
         })
     }
 
-    fn engine(&self, context: &Context) -> Option<&Audio> {
+    fn engine(&self, context: &Context) -> Option<Audio> {
         self.audio
-            .get_or_init(|| {
+            .borrow_mut()
+            .get_or_insert_with(|| {
                 Audio::new(context).inspect_err(|error| log::debug!("failed to create tui audio: {error}")).ok()
             })
-            .as_ref()
+            .clone()
+    }
+
+    /// A sound is freed only with its engine, so once a file it decoded is no longer configured, the engine goes, and
+    /// the next sound starts another.
+    fn forget_unlisted(&self, overrides: &AttentionSounds) {
+        let listed = [
+            &overrides.default,
+            &overrides.question,
+            &overrides.permission,
+            &overrides.error,
+            &overrides.done,
+            &overrides.subagent_done,
+        ];
+        let stale = self.sounds.borrow().keys().any(|source| match source {
+            Source::File(path) => !listed.iter().any(|file| file.as_ref() == Some(path)),
+            Source::Bundled(_) => false,
+        });
+        if stale {
+            self.sounds.borrow_mut().clear();
+            self.audio.borrow_mut().take();
+        }
     }
 
     fn load(&self, audio: &Audio, source: Source) -> Option<Sound> {
@@ -178,12 +201,26 @@ mod tests {
             .find(|name| bundled(*name) == file)
             .unwrap();
             assert!(player.play(&context, name, &none, 0.4), "{file}");
-            assert!(peak(player.audio().unwrap(), 48_000) > 0.01, "{file} is audible in the mix");
-            assert_eq!(peak(player.audio().unwrap(), 48_000), 0.0, "{file} has ended");
+            assert!(peak(&player.audio().unwrap(), 48_000) > 0.01, "{file} is audible in the mix");
+            assert_eq!(peak(&player.audio().unwrap(), 48_000), 0.0, "{file} has ended");
         }
         assert_eq!(player.sounds.borrow().len(), BUNDLED.len(), "each sound decoded once");
         assert!(player.play(&context, AttentionSoundName::Done, &none, 0.4));
         assert_eq!(player.sounds.borrow().len(), BUNDLED.len(), "done reuses the default sound");
+    }
+
+    #[test]
+    fn a_file_no_longer_configured_is_freed() {
+        let context = Context::new(ContextOptions::default()).unwrap();
+        let player = Player::default();
+        let dir = opencode_util::temp::tempdir().unwrap();
+        let files = ["a.mp3", "b.mp3"].map(|name| dir.path().join(name).display().to_string());
+        for file in &files {
+            std::fs::write(file, BUNDLED[0].1).unwrap();
+            let overrides = AttentionSounds { done: Some(file.clone()), ..Default::default() };
+            assert!(player.play(&context, AttentionSoundName::Done, &overrides, 0.4));
+        }
+        assert_eq!(player.sounds.borrow().keys().collect::<Vec<_>>(), [&Source::File(files[1].clone())]);
     }
 
     #[test]
@@ -192,9 +229,9 @@ mod tests {
         let player = Player::default();
         let overrides = AttentionSounds { question: Some("/nonexistent/sound.mp3".into()), ..Default::default() };
         assert!(player.play(&context, AttentionSoundName::Question, &overrides, 0.4));
-        assert!(peak(player.audio().unwrap(), 48_000) > 0.01);
+        assert!(peak(&player.audio().unwrap(), 48_000) > 0.01);
         assert_eq!(player.sounds.borrow().get(&Source::File("/nonexistent/sound.mp3".into())), Some(&None));
         assert!(player.play(&context, AttentionSoundName::Question, &overrides, 0.0), "volume 0 still plays");
-        assert_eq!(peak(player.audio().unwrap(), 48_000), 0.0);
+        assert_eq!(peak(&player.audio().unwrap(), 48_000), 0.0);
     }
 }

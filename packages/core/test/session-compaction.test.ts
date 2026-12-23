@@ -1,15 +1,8 @@
 import { TestAI } from "@opencode/ai/testing"
 import { expect, test } from "bun:test"
-import {
-  AIError,
-  InvalidRequestError,
-  StreamEvent,
-  LanguageModel,
-  Message,
-  ToolDefinition,
-  type LLMRequest,
-} from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { AIError, StreamEvent, Message, ToolDefinition, type LLMRequest } from "@opencode/ai/effect"
+import { ChatCompletions } from "@opencode/ai/apis"
+import { Google } from "@opencode/ai/providers/google"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { aiClient } from "@opencode/core/effect/app-node-platform"
@@ -17,7 +10,6 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
 import { EventTable } from "@opencode/core/event/sql"
 import { Instructions } from "@opencode/core/instructions/index"
-import { Flag } from "@opencode/core/flag"
 import { Job } from "@opencode/core/job"
 import { SessionCompaction } from "@opencode/core/session/compaction"
 import { SessionCompactionBackground } from "@opencode/core/session/compaction-background"
@@ -53,15 +45,16 @@ import { DateTime, Deferred, Effect, Fiber, Layer, Schema, Stream, Tracer } from
 import { TestClock } from "effect/testing"
 import { asc, eq, inArray, sql } from "drizzle-orm"
 import { testEffect } from "./lib/effect"
+import { languageModel } from "../../ai/test/lib/model"
 
 let requests: LLMRequest[] = []
 /** Runs before a request's response streams; tests hold it back to keep a background summary in flight. */
 let beforeResponse: Effect.Effect<void> = Effect.void
 let reject: ((request: LLMRequest) => boolean) | undefined
-const model = LanguageModel.make({
+const model = languageModel({
   id: "summary-model",
   provider: "test",
-  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
 const cost = [
   {
@@ -79,7 +72,7 @@ const client = TestAI.layer({
     if (reject?.(request)) {
       return Stream.fail(
         new AIError({
-          reason: new InvalidRequestError({ message: "prompt too long", classification: "context-overflow" }),
+          reason: new AIError.ContextOverflow({ message: "prompt too long" }),
         }),
       )
     }
@@ -127,9 +120,7 @@ const layer = AppNodeBuilder.build(
     Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
   ],
 )
-// Tests channels keep flags off; the subagent tests turn theirs on.
 const it = testEffect(layer)
-const flagged = testEffect(layer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "compaction_jobs"))))
 
 it.effect("compaction describes tool media without embedding base64", () =>
   Effect.gen(function* () {
@@ -288,7 +279,7 @@ it.effect("history from the latest completed compaction matches the full transcr
         0,
         all.findLastIndex((message) => message.type === "compaction" && message.status === "completed"),
       )
-      const history = yield* SessionHistory.load(db, id, resolved.ref)
+      const history = yield* SessionHistory.load(db, id, resolved)
       expect(toLLMMessages(history, resolved.ref)).toEqual(toLLMMessages(all.slice(start), resolved.ref))
     }
   }),
@@ -322,7 +313,7 @@ it.effect("history never decodes rows before the latest compaction or its kept t
     const store = yield* SessionStore.Service
     expect(yield* store.messages({ sessionID: id }).pipe(Effect.flip)).toBeInstanceOf(MessageDecodeError)
 
-    const history = yield* SessionHistory.load(db, id, resolved.ref)
+    const history = yield* SessionHistory.load(db, id, resolved)
     expect(toLLMMessages(history, resolved.ref)).toEqual(
       toLLMMessages(
         [{ ...compaction, metadata: { keepID: kept.id, recent: "[User]: Kept question" } }, tail],
@@ -520,6 +511,34 @@ it.effect("auto compaction estimates current content against the buffered prompt
       }
       expect(SessionCompaction.estimateContext({ ...selected, messages: [...messages, user] })).toBe(tokens)
       expect(SessionCompaction.estimateContext({ ...selected, messages: [user] })).toBe(fallback + 20)
+    }
+
+    // On a model that takes them, audio and video count by their size, a video at least as much as an image.
+    const gemini = {
+      ...grown,
+      model: {
+        ...grown.model,
+        model: Google.google({ apiKey: "fixture" }).model("gemini-fixture"),
+        capabilities: { ...grown.model.capabilities, input: ["text", "video", "audio"] },
+      },
+    }
+    for (const [video, audio, tokens] of [
+      [100_000, 0, 1_500],
+      [3_000_000, 0, 6_000],
+      [0, 650_000, 1_000],
+      [3_000_000, 650_000, 7_000],
+    ] as const) {
+      const clip = Schema.decodeUnknownSync(SessionMessage.User)({
+        id: SessionMessage.ID.create(),
+        type: "user",
+        text: "",
+        files: [
+          ...(video ? [{ mime: "video/mp4", data: "a".repeat(video), source: { type: "inline" } }] : []),
+          ...(audio ? [{ mime: "audio/mpeg", data: "a".repeat(audio), source: { type: "inline" } }] : []),
+        ],
+        time: { created: 0 },
+      })
+      expect(SessionCompaction.estimateContext({ ...gemini, messages: [clip] })).toBe(tokens + 20)
     }
 
     const checkpoint = Schema.decodeUnknownSync(SessionMessage.CompactionCompleted)({
@@ -1009,6 +1028,84 @@ it.effect("compaction hooks can supply the summary instead of the model", () =>
       { type: Bus.versionedType(SessionEvent.Compaction.Started.type, 1) },
       { type: Bus.versionedType(SessionEvent.Compaction.Ended.type, 1) },
     ])
+  }),
+)
+
+// The compaction agent's model never sees a window a hook supplies, so the window must replay on the session's model.
+testEffect(
+  AppNodeBuilder.build(
+    LayerNode.group([
+      Database.node,
+      Bus.node,
+      Job.node,
+      SessionProjector.node,
+      SessionStore.node,
+      SessionCompaction.node,
+      SessionModelRequest.node,
+      PluginHooks.node,
+      Agent.node,
+    ]),
+    [
+      Bus.node.replace(Bus.configured({ persist: true })),
+      aiClient.replace(client),
+      Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
+      SessionRunnerModel.node.replace(
+        Layer.succeed(
+          SessionRunnerModel.Service,
+          SessionRunnerModel.Service.of({
+            select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
+            resolve: () =>
+              Effect.succeed(
+                SessionRunnerModel.resolved(
+                  languageModel({
+                    id: "compaction-model",
+                    provider: "test",
+                    api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+                  }),
+                  {
+                    capabilities: { tools: true, input: ["text"], output: ["text"] },
+                    cost: [],
+                    limit: { context: 200_000, output: 32_000 },
+                  },
+                ),
+              ),
+          }),
+        ),
+      ),
+    ],
+  ),
+).effect("a window supplied by a compaction hook replays on the session's model", () =>
+  Effect.gen(function* () {
+    requests = []
+    const db = (yield* Database.Service).db
+    const hooks = yield* PluginHooks.Service
+    yield* Agent.Service.use((agents) =>
+      agents.transform((editor) => {
+        editor.update(Agent.ID.make("compaction"), (agent) => {
+          agent.model = { providerID: Provider.ID.make("test"), id: Model.ID.make("compaction-model") }
+        })
+      }),
+    )
+    const sessionID = Session.ID.make("ses_hooked_window")
+    const session = yield* insertSession(sessionID)
+    yield* hooks.register("session", "compaction", (event) =>
+      Effect.sync(() => {
+        event.result = {
+          summary: "hooked summary",
+          native: { messages: [{ role: "user", content: [{ type: "text", text: "hooked window" }] }] },
+        }
+      }),
+    )
+
+    const messages = [textUser("old conversation")]
+    yield* storeMessages(sessionID, messages)
+    expect(yield* compactManually(session, messages)).toEqual({ status: "completed" })
+
+    expect(requests).toEqual([])
+    const history = yield* SessionHistory.load(db, sessionID, resolved)
+    const sent = JSON.stringify(toLLMMessages(history, resolved.ref))
+    expect(sent).toContain("hooked window")
+    expect(sent).not.toContain("old conversation")
   }),
 )
 
@@ -1671,9 +1768,10 @@ it.effect("a background summary waits for a response whose prompt is still cache
   }),
 )
 
-test("compaction prompt mentions subagents only under the compaction_jobs flag", () => {
-  expect(SessionCompaction.buildPrompt(true, false, true)).toContain("<subagents>")
-  expect(SessionCompaction.buildPrompt(true)).not.toContain("<subagents>")
+test("compaction update prompt tells the model not to repeat subagents or background-work tags", () => {
+  const prompt = SessionCompaction.buildPrompt(true)
+  expect(prompt).toContain("<subagents>")
+  expect(prompt).toContain("<background-work>")
 })
 
 /** A direct child of `parentID`; a `time_busy` with no later `time_idle` marks it running. */
@@ -1724,18 +1822,7 @@ const runningJob = (id: string, recovery: Job.Recovery) =>
     })
   })
 
-it.effect("compaction lists no subagents while the compaction_jobs flag is off", () =>
-  Effect.gen(function* () {
-    const parent = yield* insertSession(Session.ID.make("ses_subagents_off"))
-    yield* child(parent.id, "ses_subagents_off_child", 100)
-    const messages = [textUser("Question")]
-    yield* storeMessages(parent.id, messages)
-    expect(yield* compactManually(parent, messages)).toEqual({ status: "completed" })
-    expect(yield* subagentsOf(parent.id)).toBeUndefined()
-  }),
-)
-
-flagged.effect("compaction lists running children first, then the newest idle direct children", () =>
+it.effect("compaction lists running children first, then the newest idle direct children", () =>
   Effect.gen(function* () {
     const parent = yield* insertSession(Session.ID.make("ses_subagents"))
     yield* child(parent.id, "ses_sub_running", 1, { time_busy: 1 })
@@ -1762,7 +1849,7 @@ flagged.effect("compaction lists running children first, then the newest idle di
   }),
 )
 
-flagged.effect("compaction refreshes a cached hook overflow count with live children", () =>
+it.effect("compaction refreshes a cached hook overflow count with live children", () =>
   Effect.gen(function* () {
     const hooks = yield* PluginHooks.Service
     yield* hooks.register("session", "compaction", (event) =>
@@ -1788,7 +1875,7 @@ flagged.effect("compaction refreshes a cached hook overflow count with live chil
   }),
 )
 
-flagged.effect("a hook's own subagent list does not inherit the built-in overflow count", () =>
+it.effect("a hook's own subagent list does not inherit the built-in overflow count", () =>
   Effect.gen(function* () {
     const parent = yield* insertSession(Session.ID.make("ses_override_cap"))
     yield* Effect.forEach(Array.from({ length: SessionCompactionSubagents.MAX + 1 }), (_, index) =>
@@ -1810,7 +1897,7 @@ flagged.effect("a hook's own subagent list does not inherit the built-in overflo
   }),
 )
 
-flagged.effect("compaction lists at most MAX subagents, even when more are running", () =>
+it.effect("compaction lists at most MAX subagents, even when more are running", () =>
   Effect.gen(function* () {
     const parent = yield* insertSession(Session.ID.make("ses_subagents_cap"))
     yield* Effect.forEach(Array.from({ length: SessionCompactionSubagents.MAX + 1 }), (_, index) =>
@@ -1836,7 +1923,7 @@ flagged.effect("compaction lists at most MAX subagents, even when more are runni
   }),
 )
 
-flagged.effect(
+it.effect(
   "compaction lists the session's own running background jobs, and counts a subagent with its own as running",
   () =>
     Effect.gen(function* () {
@@ -1855,7 +1942,7 @@ flagged.effect(
     }),
 )
 
-flagged.effect("compaction lists an automation run's child only while the parent continues it as a subagent", () =>
+it.effect("compaction lists an automation run's child only while the parent continues it as a subagent", () =>
   Effect.gen(function* () {
     const parent = yield* insertSession(Session.ID.make("ses_subagents_automation"))
     yield* child(parent.id, "ses_sub_real", 1)
@@ -1877,7 +1964,7 @@ flagged.effect("compaction lists an automation run's child only while the parent
   }),
 )
 
-flagged.effect("compaction lists a Code Mode agent() child only while the parent continues it as a subagent", () =>
+it.effect("compaction lists a Code Mode agent() child only while the parent continues it as a subagent", () =>
   Effect.gen(function* () {
     const parent = yield* insertSession(Session.ID.make("ses_subagents_codemode"))
     yield* child(parent.id, "ses_sub_real_cm", 1)
@@ -1898,7 +1985,7 @@ flagged.effect("compaction lists a Code Mode agent() child only while the parent
   }),
 )
 
-flagged.effect("compaction cuts a long background shell command", () =>
+it.effect("compaction cuts a long background shell command", () =>
   Effect.gen(function* () {
     const parent = yield* insertSession(Session.ID.make("ses_background_long"))
     yield* runningShell(parent.id, "sh_long", `python - <<'EOF'\n${"print(1)\n".repeat(500)}EOF`)
@@ -1915,7 +2002,7 @@ flagged.effect("compaction cuts a long background shell command", () =>
   }),
 )
 
-flagged.effect("a swapped-in background summary lists subagents started after it was written", () =>
+it.effect("a swapped-in background summary lists subagents started after it was written", () =>
   Effect.gen(function* () {
     requests = []
     const compaction = yield* SessionCompaction.Service
@@ -1932,7 +2019,7 @@ flagged.effect("a swapped-in background summary lists subagents started after it
   }),
 )
 
-flagged.effect("a fork drops the subagents and background jobs its parent's checkpoint listed", () =>
+it.effect("a fork drops the subagents and background jobs its parent's checkpoint listed", () =>
   Effect.gen(function* () {
     const bus = yield* Bus.Service
     const parent = yield* insertSession(Session.ID.make("ses_subagents_fork_parent"))

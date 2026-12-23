@@ -55,5 +55,5 @@ export type {
   WebSocketChannelExecution,
   WebSocketChannelExecutor,
 } from "./websocket-channel.js"
-export type { WebSocketConnection, WebSocketConnector, WebSocketRequest } from "./websocket.js"
+export type { Channel, Connector, Handshake } from "./websocket.js"
 export { WebSocketTransport } from "./websocket.js"

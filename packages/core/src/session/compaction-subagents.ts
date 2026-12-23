@@ -54,9 +54,7 @@ export const collect = Effect.fnUntraced(function* (
         delegated.has(child.id),
     )
     .map((child): Entry => {
-      const title = child.title
-        ? SubagentCompletion.truncate(SubagentCompletion.clean(child.title), MAX_TITLE_CHARS)
-        : ""
+      const title = child.title ? SubagentCompletion.truncate(SubagentCompletion.clean(child.title), MAX_TITLE_CHARS) : ""
       return {
         id: child.id,
         ...(child.agent ? { agent: child.agent } : {}),

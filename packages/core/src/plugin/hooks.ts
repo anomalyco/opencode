@@ -1,7 +1,7 @@
 export * as PluginHooks from "./hooks.js"
 
 import type { AISDKHooks } from "@opencode/plugin/effect/aisdk"
-import type { SessionHooks } from "@opencode/plugin/effect/session"
+import type { SessionHooks, SessionRequestMessage } from "@opencode/plugin/effect/session"
 import type { ShellHooks } from "@opencode/plugin/effect/shell"
 import type { ToolFailures, ToolHooks } from "@opencode/plugin/effect/tool"
 import type { ModelHookOptions } from "@opencode/plugin/effect/registration"
@@ -9,6 +9,7 @@ import type { PermissionHooks } from "@opencode/plugin/effect/permission"
 import type { PushHooks } from "@opencode/plugin/effect/push"
 import { Context, Effect, Layer, Scope } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { SessionHookMessage } from "../session/hook-message.js"
 import { State } from "../state.js"
 
 export interface Domains {
@@ -31,6 +32,8 @@ interface Failures extends Record<keyof Domains, unknown> {
   readonly shell: NoFailures<ShellHooks>
   readonly tool: ToolFailures
 }
+
+const MESSAGE_HOOKS = new Set<PropertyKey>(["context", "compaction", "generate", "title"])
 
 type Callback<Event, Error> = (event: Event) => Effect.Effect<void, Error>
 type Entry = { readonly callback: Function; readonly options?: ModelHookOptions }
@@ -93,6 +96,12 @@ const layer = Layer.effect(
         if (entry.options?.providerID !== undefined && entry.options.providerID !== eventProviderID(event)) continue
         const result: Effect.Effect<void, Failures[typeof domain][typeof name]> = entry.callback(event)
         yield* result
+        // The next plugin sees `providerMetadata` too, even if this one rebuilt messages with `@opencode/ai` constructors.
+        // Only objects carrying `native` change; the rest keep their identity.
+        if (domain === "session" && MESSAGE_HOOKS.has(name)) {
+          const hooked = event as { messages: Array<SessionRequestMessage> }
+          hooked.messages = hooked.messages.map(SessionHookMessage.toHook)
+        }
       }
       return event
     })

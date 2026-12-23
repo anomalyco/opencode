@@ -1,17 +1,20 @@
 ---
 title: "Console の Web 検索"
-description: "Console を通じて OpenCode にホスト型の Web 検索を提供します。"
+description: "Console を通じて、OpenCode と独自のコードにホスト型の Web 検索を提供します。"
 ---
 
-Console は、接続している OpenCode ユーザーにホスト型の Web 検索を提供します。ワークスペースのオーナーまたは管理者がワークスペースで一度有効にするだけで、メンバーに検索プロバイダーのキーを別途渡す必要はありません。
+Console は、接続している OpenCode ユーザーと、[HTTP](#http-api) 経由で独自のコードに、ホスト型の Web 検索 **OpenCode Web Search** を提供します。メンバーが検索プロバイダーのキーを別途用意する必要はありません。
 
-検索が成功するたびに **$0.01** がワークスペースの残高から差し引かれ、メンバーの支出上限にも計上されます。
+検索が成功するたびに **$0.01** がかかり、ワークスペースの残高と支出上限に計上されます。
 
 ## 有効にする
 
+OpenCode Web Search はデフォルトで有効です。ただし、[Go](/console/go) のサブスクリプションを契約している、または過去に契約していたワークスペースでは、最初から無効になっています。
+
+ワークスペースのオーナーと管理者は、いつでもオン・オフを切り替えられます：
+
 1. ワークスペースのオーナーまたは管理者として [Console](https://opencode.ai/console) にサインインします。
-2. **Integrations** を開き、**Hosted Web Search** の **Set up** をクリックします。
-3. **Enable** をクリックします。
+2. **Settings › Workspace** を開き、**General** で **OpenCode Web Search** のオン・オフを切り替えます。
 
 その後、各メンバーが `/connect` で OpenCode をワークスペースに接続します。
 
@@ -33,11 +36,141 @@ Find the latest Bun release and summarize the changes with source links.
 
 権限を設定したり、ツールを無効にしたりする方法は、[Web 検索ガイド](/websearch)を参照してください。
 
+## HTTP API
+
+`POST https://opencode.ai/console/api/websearch` を使うと、独自のコードから 1 回の検索を実行できます。プロバイダー、料金、制限は OpenCode と同じです。
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch" \
+  --header "Authorization: Bearer oc_sk_..." \
+  --header "Content-Type: application/json" \
+  --data '{"query": "latest Bun release notes"}'
+```
+
+この API は検索のみを行います。ページを取得するエンドポイントはないため、返された抜粋だけでは足りない場合は、結果の `url` を自分でダウンロードしてください。
+
+### 認証
+
+[個人用 API キー](/console/api#personal-api-keys)または[サービスアカウントキー](/console/api#service-accounts)を Bearer トークンとして送信します。検索の料金はキーが作成されたワークスペースに請求され、キーに紐づくメンバーまたはサービスアカウントの[予算](/console/budgets)に計上されます。
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+キーには **Models › Request** が必要です。**Models only** または **Full access** のキーにはこの権限があります。**Read only** のキーは検索できず、`403` が返されます。**Custom** のキーには次の設定が必要です：
+
+```text
+Permissions: Custom
+Models:      Request
+```
+
+### リクエスト
+
+クエリを含む JSON ボディを送信します。
+
+```json
+{ "query": "latest Bun release notes" }
+```
+
+| フィールド   | 必須   | 値                                                                                 |
+| ------------ | ------ | ---------------------------------------------------------------------------------- |
+| `query`      | はい   | 1〜500 文字で、先頭と末尾に空白を含まないこと。                                    |
+| `providerID` | いいえ | 唯一のプロバイダーである `opencode`。それ以外の値を指定すると `400` が返されます。 |
+
+- その他のフィールドを含む場合、ボディが 4 KB を超える場合、またはクエリがこれらのルールに反する場合は `400` が返されます。
+- クエリはパブリックな Web 検索に送られるため、シークレットや非公開のコードは含めないでください。
+
+### レスポンス
+
+検索が成功すると、最大 8 件の結果とともに `200` が返されます。リストが空の場合もあります。
+
+```json
+{
+  "providerID": "opencode",
+  "results": [
+    {
+      "url": "https://bun.sh/blog/bun-v1.3",
+      "title": "Bun v1.3",
+      "content": "Bun v1.3 adds ...",
+      "time": { "published": 1760054400000 }
+    }
+  ]
+}
+```
+
+| フィールド                 | 意味                                                                                   |
+| -------------------------- | -------------------------------------------------------------------------------------- |
+| `providerID`               | 常に `opencode`。                                                                      |
+| `results[].url`            | ページの HTTPS URL。                                                                   |
+| `results[].title`          | ページのタイトル。含まれない場合があります。                                           |
+| `results[].content`        | ページ内でクエリに最もよく一致する抜粋（最大 16,000 文字）。含まれない場合があります。 |
+| `results[].time.published` | ページの公開日時（Unix エポックからのミリ秒）。不明な場合は含まれません。              |
+
+### 利用可否の確認
+
+`GET https://opencode.ai/console/api/websearch/provider` は、検索の実行や課金を行わずにプロバイダーを一覧表示します。ワークスペースで Web 検索が無効な場合は `404` を返します。**Read only** のキーでも呼び出せます。
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch/provider" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+```json
+[{ "id": "opencode", "name": "OpenCode Web Search" }]
+```
+
+### ツールとして使う
+
+任意のモデルで Web 検索を使えるようにするには、`query` を受け取る `web_search` という名前の通常の関数ツールを定義します。モデルがこのツールを呼び出したら、クエリをこのエンドポイントに送信し、結果をツールの結果として返します。
+
+```json
+{
+  "name": "web_search",
+  "description": "Search the public web. Returns up to 8 results, each with a URL, title, and matching passages.",
+  "parameters": {
+    "type": "object",
+    "properties": { "query": { "type": "string", "minLength": 1, "maxLength": 500 } },
+    "required": ["query"]
+  }
+}
+```
+
+```ts
+async function webSearch(query: string) {
+  const response = await fetch("https://opencode.ai/console/api/websearch", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.OPENCODE_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ query: query.trim() }),
+  })
+  if (!response.ok) return { error: `Web search failed with status ${response.status}` }
+  return (await response.json()).results
+}
+```
+
+### 制限
+
+- 各ワークスペースは 1 秒あたり最大 5 回まで検索を実行できます。この上限はワークスペースのすべてのメンバーとキーで共有されます。
+- 上限を超えた場合やサービスが混雑している場合、検索は `429` を返し、`Retry-After` ヘッダーで待機秒数を示します。
+- Console が検索を自動で再試行することはありません。再試行したリクエストはそれぞれ新しい検索になります。
+
+### エラー
+
+| ステータス | 意味                                                                                                                                                                                                         |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `400`      | ボディが無効です。[リクエスト](#request)を参照してください。                                                                                                                                                 |
+| `401`      | 認証情報がないか、キーの有効期限が切れているか、取り消されています。                                                                                                                                         |
+| `402`      | ワークスペースが検索の料金を支払えません。資金やクレジットの不足、予算の超過、支払期限を過ぎた請求書などが原因として考えられます。レスポンスでは原因が示されないため、Console で請求情報を確認してください。 |
+| `403`      | キーに **Models › Request** がありません。                                                                                                                                                                   |
+| `404`      | ワークスペースで Web 検索が無効になっているか、ワークスペースのルールにより、キーに紐づくメンバーまたはサービスアカウントには許可されていません。                                                            |
+| `429`      | レート制限を超えています。`Retry-After` ヘッダーの秒数が経過してから再試行してください。                                                                                                                     |
+| `451`      | お住まいの地域では Web 検索を利用できません。                                                                                                                                                                |
+| `503`      | 検索プロバイダーが一時的に利用できません。時間をおいて再試行してください。`Retry-After` ヘッダーがある場合は、その秒数が経過してから再試行します。                                                           |
+
 ## 請求
 
-Console は、検索が有効な結果セットを返した後に **$0.01** を請求します。失敗した検索とレート制限された検索は課金されません。
+Console は、検索が有効な結果セットを返した後に **$0.01** を請求します。失敗した検索とレート制限された検索は課金されません。HTTP 経由の場合、課金されるのは `200` レスポンスのみで、送信した再試行はすべて新しい検索として課金されます。
 
-Web 検索は、**Activity › Usage**、**Activity › Overview**、メンバーのアクティビティ、請求書、CSV エクスポートで、モデルの使用量とは別に表示されます。対象となる全支出の予算ポリシーには、Web 検索の料金が含まれます。
+**Usage › My usage**（単独で表示されている場合は **Usage**）を開くと、Web 検索の料金をモデルの使用量とは別に確認できます。全支出の予算には Web 検索が含まれます。[使用量エクスポート API](/console/api/usage-export) にはモデルの使用量のみが含まれます。
 
 ## プライバシー
 

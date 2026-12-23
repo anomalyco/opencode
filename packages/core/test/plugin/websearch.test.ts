@@ -1,13 +1,18 @@
 import { beforeEach, describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
+import { Bus } from "@opencode/core/bus"
+import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { WebSearch } from "@opencode/core/websearch"
 import { WebSearchExa } from "@opencode/core/plugin/websearch/exa"
 import { WebSearchFirecrawl } from "@opencode/core/plugin/websearch/firecrawl"
 import { WebSearchMcp } from "@opencode/core/plugin/websearch/mcp"
 import { WebSearchParallel } from "@opencode/core/plugin/websearch/parallel"
+import { WebSearchPerplexity } from "@opencode/core/plugin/websearch/perplexity"
 import { WebSearchTavily } from "@opencode/core/plugin/websearch/tavily"
 import { WebSearchTinyFish } from "@opencode/core/plugin/websearch/tinyfish"
+import { withEnv } from "../fixture/env"
+import { eventually } from "../lib/eventually"
 import { host, integrationHost, webSearchHost } from "./host"
 import {
   requests,
@@ -309,6 +314,166 @@ describe("built-in web search providers", () => {
     }),
   )
 
+  it.effect("offers Perplexity web search only while a key is connected", () =>
+    withEnv({ PERPLEXITY_API_KEY: undefined }, () =>
+      Effect.gen(function* () {
+        resetWebSearchFixture(
+          JSON.stringify({
+            id: "search_1",
+            results: [
+              {
+                url: "https://effect.website",
+                title: "Effect",
+                snippet: "Effect documentation",
+                date: "2026-07-25",
+                last_updated: "2026-07-26",
+              },
+              {
+                url: "https://effect.website/docs",
+                title: "Effect Docs",
+                snippet: "Getting started",
+                last_updated: "2026-07-26",
+              },
+            ],
+          }),
+        )
+        const bus = yield* Bus.Service
+        const integrations = yield* Integration.Service
+        const websearch = yield* WebSearch.Service
+        yield* WebSearchPerplexity.Plugin.effect(
+          host({
+            integration: integrationHost(integrations),
+            websearch: webSearchHost(websearch),
+            event: { subscribe: () => bus.subscribe([Credential.Event.Switched]) as never },
+          }),
+        )
+
+        expect(yield* integrations.get(Integration.ID.make("perplexity"))).toMatchObject({
+          id: "perplexity",
+          name: "Perplexity",
+          methods: [{ type: "key" }, { type: "env", names: ["PERPLEXITY_API_KEY"] }],
+        })
+        expect(yield* websearch.providers()).toEqual([])
+
+        yield* integrations.connection.key({
+          integrationID: Integration.ID.make("perplexity"),
+          key: "perplexity-secret",
+        })
+        expect(yield* eventually(websearch.providers(), (providers) => providers.length > 0)).toEqual([
+          { id: WebSearch.ID.make("perplexity"), name: "Perplexity" },
+        ])
+        const output = yield* websearch.query({
+          query: "effect typescript",
+          providerID: WebSearch.ID.make("perplexity"),
+        })
+        expect(output).toEqual(
+          new WebSearch.Response({
+            providerID: WebSearch.ID.make("perplexity"),
+            results: [
+              {
+                url: "https://effect.website",
+                title: "Effect",
+                content: "Effect documentation",
+                time: { published: Date.parse("2026-07-25") },
+              },
+              {
+                url: "https://effect.website/docs",
+                title: "Effect Docs",
+                content: "Getting started",
+                time: {},
+              },
+            ],
+          }),
+        )
+        expect(requests[0]).toMatchObject({
+          url: WebSearchPerplexity.endpoint,
+          headers: { authorization: "Bearer perplexity-secret", "x-pplx-integration": "opencode/test" },
+          body: {
+            query: "effect typescript",
+            max_results: 8,
+          },
+        })
+        expect(JSON.stringify(output)).not.toContain("perplexity-secret")
+
+        const active = yield* integrations.connection.active(Integration.ID.make("perplexity"))
+        if (active?.type !== "credential") return yield* Effect.fail(new Error("Expected a stored key"))
+        const error = yield* websearch
+          .query(
+            { query: "after disconnect", providerID: WebSearch.ID.make("perplexity") },
+            { onProvider: () => integrations.connection.remove(active.id) },
+          )
+          .pipe(Effect.flip)
+        expect(error).toBeInstanceOf(WebSearch.RequestError)
+        expect(requests).toHaveLength(1)
+        yield* eventually(websearch.providers(), (providers) => providers.length === 0)
+      }),
+    ),
+  )
+
+  it.effect("lists Perplexity web search when PERPLEXITY_API_KEY is set in the environment", () =>
+    withEnv({ PERPLEXITY_API_KEY: "perplexity-env-secret" }, () =>
+      Effect.gen(function* () {
+        resetWebSearchFixture(
+          JSON.stringify({
+            id: "search_env",
+            results: [
+              {
+                url: "https://effect.website",
+                title: "Effect",
+                snippet: "Effect documentation",
+                date: "2026-07-25",
+              },
+            ],
+          }),
+        )
+        const integrations = yield* Integration.Service
+        const websearch = yield* WebSearch.Service
+        yield* WebSearchPerplexity.Plugin.effect(
+          host({ integration: integrationHost(integrations), websearch: webSearchHost(websearch) }),
+        )
+
+        expect(yield* websearch.providers()).toContainEqual({
+          id: WebSearch.ID.make("perplexity"),
+          name: "Perplexity",
+        })
+        yield* websearch.query({
+          query: "effect typescript",
+          providerID: WebSearch.ID.make("perplexity"),
+        })
+        expect(requests[0]).toMatchObject({
+          url: WebSearchPerplexity.endpoint,
+          headers: { authorization: "Bearer perplexity-env-secret", "x-pplx-integration": "opencode/test" },
+          body: {
+            query: "effect typescript",
+            max_results: 8,
+          },
+        })
+      }),
+    ),
+  )
+
+  ;[
+    Credential.External.make({ type: "external", methodID: Integration.MethodID.make("sso") }),
+    Credential.Key.make({ type: "key", key: "" }),
+  ].forEach((value) => {
+    it.effect(`registers no Perplexity web search for a connected ${value.type} credential without a usable key`, () =>
+      withEnv({ PERPLEXITY_API_KEY: undefined }, () =>
+        Effect.gen(function* () {
+          const credentials = yield* Credential.Service
+          const integrations = yield* Integration.Service
+          const websearch = yield* WebSearch.Service
+          yield* credentials.create({ integrationID: Integration.ID.make("perplexity"), value })
+          yield* WebSearchPerplexity.Plugin.effect(
+            host({ integration: integrationHost(integrations), websearch: webSearchHost(websearch) }),
+          )
+
+          expect(yield* integrations.connection.active(Integration.ID.make("perplexity"))).toBeDefined()
+          expect(yield* websearch.providers()).toEqual([])
+        }),
+      ),
+    )
+  })
+
   it.effect("registers TinyFish with keyless and keyed MCP search access", () =>
     Effect.gen(function* () {
       resetWebSearchFixture(
@@ -398,6 +563,16 @@ describe("WebSearchMcp.parseResponse", () => {
   const output = Schema.Struct({ value: Schema.String })
   const events = (...messages: object[]) =>
     messages.map((message) => `event: message\ndata: ${JSON.stringify(message)}\n\n`).join("")
+
+  it.effect("reads compact and multiline SSE data fields as complete MCP responses", () =>
+    Effect.gen(function* () {
+      const compact = 'data:{"id":1,"result":{"value":"compact"}}\n\n'
+      const multiline = 'event: message\r\ndata: {"id":1,\r\ndata:"result":{"value":"split"}}\r\n\r\n'
+      expect(yield* WebSearchMcp.parseResponse(compact, output)).toEqual({ value: "compact" })
+      expect(yield* WebSearchMcp.parseResponse(multiline, output)).toEqual({ value: "split" })
+      expect(yield* WebSearchMcp.parseResponse(compact.trimEnd(), output)).toEqual({ value: "compact" })
+    }),
+  )
 
   it.effect("skips notifications and requests sent ahead of the response (#61887)", () =>
     Effect.gen(function* () {

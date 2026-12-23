@@ -7,7 +7,8 @@ import { brandSvgs } from "./brand"
  *
  * Mark the elements and call `installNavMenus()` once in the browser:
  * - `data-nav-logo` on the OpenCode logo link: right-click (or Shift+F10, the menu key or a long press) opens the
- *   logo menu, the brand files to download and the Brand, brand assets and Press links, as on opencode.ai.
+ *   logo menu: the logo and wordmark SVGs to copy, the brand assets ZIP to download and the Brand and Press links, as
+ *   on opencode.ai.
  * - `data-nav-name` on the product's name beside the logo: a plain link styled in the shared lockup (nav-menus.css).
  *
  * The `opencode-nav-menu-open` event tells the host to close its own menus. The menu opens 8px under the logo's mark,
@@ -83,14 +84,17 @@ export function installNavMenus(options: NavMenusOptions = {}) {
   installed?.()
   const link = options.link ?? ((path: string) => `https://opencode.ai${path}`)
   const urls: string[] = []
-  // The files as object URLs, made on first use, so their downloads need no request on any host.
-  const fileUrl = (svg: string) => {
-    const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }))
+  // A file the clipboard refused downloads instead, from an object URL, so it needs no request on any host.
+  const download = (file: (typeof logoFiles)[number]) => {
+    const url = URL.createObjectURL(new Blob([file.svg], { type: "image/svg+xml" }))
     urls.push(url)
-    return url
+    const anchor = document.createElement("a")
+    anchor.href = url
+    anchor.download = file.file
+    anchor.click()
   }
-  const files = () => logoFiles.map((file) => ({ ...file, url: fileUrl(file.svg) }))
-  let fileList: ReturnType<typeof files> | undefined
+  // Each copied item's "Copied" or "Couldn't copy" state, until it restores.
+  const timers = new Map<HTMLElement, number>()
 
   let current: Open | undefined
   let pressTimer = 0
@@ -119,8 +123,14 @@ export function installNavMenus(options: NavMenusOptions = {}) {
       const value = style.getPropertyValue(token).trim()
       if (value) menu.style.setProperty(token, value)
     })
-    const card = (attributes: Record<string, string>, lead: HTMLElement, label: string, meta?: string) => {
-      const item = document.createElement("a")
+    const card = (
+      attributes: Record<string, string>,
+      lead: HTMLElement,
+      label: string,
+      meta?: string,
+      tag: "a" | "button" = "a",
+    ) => {
+      const item = document.createElement(tag)
       item.setAttribute("role", "menuitem")
       item.tabIndex = -1
       Object.entries(attributes).forEach(([name, value]) => item.setAttribute(name, value))
@@ -135,6 +145,7 @@ export function installNavMenus(options: NavMenusOptions = {}) {
       }
       item.append(lead, text)
       menu.append(item)
+      return item
     }
     const slot = (name: string, data: Record<string, string>, markup = "") => {
       const element = document.createElement("span")
@@ -144,15 +155,23 @@ export function installNavMenus(options: NavMenusOptions = {}) {
       element.innerHTML = markup
       return element
     }
-    fileList ??= files()
-    fileList.forEach((file) =>
-      card(
-        { href: file.url, download: file.file },
+    // The logos and wordmarks copy their SVG markup (the same file the menu used to download), so it pastes into a
+    // design tool or code. Buttons, so Enter and Space copy too.
+    logoFiles.forEach((file, index) => {
+      const tone = file.tone === "light" ? "Light" : "Dark"
+      const item = card(
+        {
+          type: "button",
+          "data-copy": String(index),
+          "aria-label": `Copy ${file.name.toLowerCase()} SVG, ${tone.toLowerCase()}`,
+        },
         slot("thumb", { kind: file.kind, tone: file.tone, style: file.style }, file.svg),
         file.name,
-        `${file.tone === "light" ? "Light" : "Dark"} SVG`,
-      ),
-    )
+        `${tone} SVG`,
+        "button",
+      )
+      item.title = "Copy SVG"
+    })
     card(
       { href: link(brandAssetsPath), download: "opencode-brand-assets.zip" },
       slot("thumb", { kind: "zip" }, icons.zip),
@@ -161,6 +180,11 @@ export function installNavMenus(options: NavMenusOptions = {}) {
     )
     card({ href: link("/brand") }, slot("thumb", { kind: "guide" }, icons.guide), "Brand", "Page")
     card({ href: link("/press") }, slot("thumb", { kind: "press" }, icons.press), "Press", "Page")
+    // Says what a copy did, politely, for screen readers.
+    const status = document.createElement("span")
+    status.dataset.slot = "status"
+    status.setAttribute("aria-live", "polite")
+    menu.append(status)
     return menu
   }
 
@@ -333,15 +357,55 @@ export function installNavMenus(options: NavMenusOptions = {}) {
         return event.preventDefault()
       }
       if (trigger) return close()
-      if (
-        event.target instanceof Element &&
-        current?.menu.contains(event.target) &&
-        event.target.closest('[role="menuitem"]')
-      )
-        close()
+      if (!(event.target instanceof Element) || !current?.menu.contains(event.target)) return
+      const copyItem = event.target.closest<HTMLElement>("[data-copy]")
+      // The menu stays open after a copy, so its "Copied" shows; the next outside click or Escape closes it.
+      if (copyItem) return copy(copyItem)
+      if (event.target.closest('[role="menuitem"]')) close()
     },
     true,
   )
+  // Writes the file's SVG markup to the clipboard within the click, as Safari requires: the markup is in the bundle, so
+  // nothing waits on a request. As text, and as an SVG image where the browser takes one (design tools paste that);
+  // else as text alone, else through a hidden text field. A refused copy offers the download: the item's next press
+  // downloads the file.
+  const copy = (item: HTMLElement) => {
+    const file = logoFiles[Number(item.dataset.copy)]
+    if (item.dataset.state === "failed") return download(file)
+    const what = `${file.name.toLowerCase()} SVG, ${file.tone}`
+    void writeClipboard(file.svg, item.closest<HTMLElement>("[data-nav-menu]") ?? undefined).then(
+      () => feedback(item, "copied", "Copied", `Copied ${what}`),
+      () => feedback(item, "failed", "Couldn't copy", `Couldn't copy ${what}. Press again to download it.`, "Download"),
+    )
+  }
+  const feedback = (item: HTMLElement, state: string, label: string, said: string, meta?: string) => {
+    const text = item.querySelector<HTMLElement>('[data-slot="label"]')
+    const note = text?.querySelector<HTMLElement>('[data-slot="meta"]')
+    if (!text || !note) return
+    const before = item.dataset.restore
+      ? JSON.parse(item.dataset.restore)
+      : [text.firstChild?.textContent, note.textContent]
+    item.dataset.restore = JSON.stringify(before)
+    item.dataset.state = state
+    text.firstChild!.textContent = label
+    note.textContent = meta ? ` · ${meta}` : ""
+    const status = item.closest("[data-nav-menu]")?.querySelector('[data-slot="status"]')
+    if (status) status.textContent = said
+    clearTimeout(timers.get(item))
+    // A refused copy keeps its download offer until the menu closes.
+    if (state === "failed") return
+    timers.set(
+      item,
+      window.setTimeout(() => {
+        text.firstChild!.textContent = before[0]
+        note.textContent = before[1]
+        delete item.dataset.state
+        delete item.dataset.restore
+        timers.delete(item)
+      }, 1500),
+    )
+  }
+
   // A page restored from the back-forward cache never shows a menu still open; a new window width can move or hide
   // the trigger (a phone layout), so it closes the menu too. Scrolling, and a phone's toolbar growing or shrinking
   // the height, keep it on its trigger (follow).
@@ -360,8 +424,38 @@ export function installNavMenus(options: NavMenusOptions = {}) {
     close(false, true)
     stop.abort()
     urls.forEach((url) => URL.revokeObjectURL(url))
+    timers.forEach((timer) => clearTimeout(timer))
     installed = undefined
     closeNavMenus = () => {}
   }
   return installed
+}
+
+/**
+ * Puts SVG markup on the clipboard: as text and an SVG image, as text alone, or through a hidden text field in `host`
+ * (inside an open menu, so taking focus doesn't close it).
+ */
+export function writeClipboard(svg: string, host: HTMLElement = document.body) {
+  const clipboard = navigator.clipboard as Clipboard | undefined
+  const legacy = () => {
+    const field = document.createElement("textarea")
+    field.value = svg
+    field.setAttribute("readonly", "")
+    field.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none"
+    const focused = document.activeElement
+    host.append(field)
+    field.select()
+    const copied = document.execCommand("copy")
+    field.remove()
+    if (focused instanceof HTMLElement) focused.focus({ preventScroll: true })
+    return copied ? Promise.resolve() : Promise.reject(new Error("copy refused"))
+  }
+  const text = () => (clipboard?.writeText ? clipboard.writeText(svg).catch(legacy) : legacy())
+  if (!clipboard?.write || typeof ClipboardItem === "undefined") return text()
+  const image = "supports" in ClipboardItem && ClipboardItem.supports("image/svg+xml")
+  const item = new ClipboardItem({
+    "text/plain": new Blob([svg], { type: "text/plain" }),
+    ...(image ? { "image/svg+xml": new Blob([svg], { type: "image/svg+xml" }) } : {}),
+  })
+  return clipboard.write([item]).catch(text)
 }

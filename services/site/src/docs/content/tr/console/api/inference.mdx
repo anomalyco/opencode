@@ -3,8 +3,11 @@ title: "Inference API"
 description: "OpenAI, Anthropic ve Gemini uyumlu modelleri tek bir kimlik doğrulama başlığıyla Console'un inference hizmeti üzerinden çağırın."
 ---
 
-Console'un inference hizmeti, OpenAI, Anthropic ve Gemini uyumlu API'leri `https://opencode.ai/inference` adresinde sunar.
-Modelin API ailesine uygun endpoint'e bir JSON `POST` isteği gönderin.
+Console inference, OpenAI, Anthropic ve Gemini uyumlu API'leri `https://opencode.ai/inference` adresinde sunar. Metin
+modelleri için modelin API ailesine uygun endpoint'e JSON gövdeli bir `POST` isteği gönderin veya
+[AI SDK](/console/api/ai-sdk) sağlayıcısını kullanın. Kalıcı bir bağlantı için
+[Responses WebSocket](/console/api/responses-websocket), medya için [Görseller](/console/api/images) ve
+[Videolar](/console/api/videos) API'lerini kullanın.
 
 ```bash
 curl -X POST "https://opencode.ai/inference/openai/v1/chat/completions" \
@@ -31,13 +34,16 @@ Authorization: Bearer <token>
 | ----------------------- | --------------------------------------------------------- |
 | OpenAI Chat Completions | `/inference/openai/v1/chat/completions`                   |
 | OpenAI Responses        | `/inference/openai/v1/responses`                          |
+| Responses WebSocket | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
 | Anthropic Messages      | `/inference/anthropic/v1/messages`                        |
 | Gemini                  | `/inference/google/v1beta/models/<model>:generateContent` |
 | System One (kararlar)   | `/inference/systemone/v1/systemone`                       |
 | OpenAI Decisions        | `/inference/openai/v1/decisions`                          |
 | OpenAI Embeddings       | `/inference/openai/v1/embeddings`                         |
+| [Görseller](/console/api/images) | Sağlayıcıya özgü yerel API'ler                        |
+| [Videolar](/console/api/videos) | Sağlayıcıya özgü yerel API'ler                        |
 
-Her model bir API ailesi üzerinden sunulur. [Model endpoint'leri](/console/models#endpoints) tablosuna bakın veya güncel listeyi API'den alın:
+Her metin modeli bir API ailesi üzerinden sunulur. Görseller ve videolar, sağlayıcılarının yerel API'lerini kullanır. [Model endpoint'leri](/console/models#endpoints) tablosuna bakın veya güncel listeyi API'den alın:
 
 ```bash
 curl https://opencode.ai/inference/v1/models
@@ -73,6 +79,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/responses" \
     "input": "Say hi"
   }'
 ```
+
+Tek bir bağlantıyı turlar arasında açık tutmak için [Responses WebSocket](/console/api/responses-websocket) kullanın.
 
 ### Anthropic Messages
 
@@ -137,6 +145,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/embeddings" \
 
 [Go](/console/go#endpoints), içerdiği karar ve gömme modellerini `/inference/go` altındaki aynı yollarda sunar.
 
+Messages, Chat Completions, Responses, Embeddings veya görsel oluşturma isteklerini indirimli olarak çok sayıda göndermek ve sonuçları daha sonra okumak için [Batch API](/console/api/batches) kullanın.
+
 ## Maliyet
 
 Her yanıt, API'sinin zaten döndürdüğü kullanımın yanında isteğin size maliyetini bildirir: OpenAI ve Anthropic'te
@@ -166,6 +176,6 @@ Gemini için son parça.
 | `opencode.allowance`      | Yalnızca Go: isteğin [kullanım limitlerinize](/console/go#usage-limits) ne kadar sayıldığı, planın aylık limitinin doları cinsinden. |
 | `opencode.tokens`         | Faturalandırıldığınız token'lar. `input` önbellek okumalarını ve yazmalarını içermez; `output` `reasoning` içerir.            |
 
-Görsel oluşturma aynı alanları yanıtta ve bir akışın tamamlanan her görselinde o ana kadarki maliyetle bildirir. Maliyet,
+[Görseller API'si](/console/api/images) aynı alanları yanıtta ve bir akışın tamamlanan her görselinde o ana kadarki maliyetle bildirir. Maliyet,
 bakiyeniz veya Go kullanımınız güncellenmeden önce yanıt bittiğinde bilinir. Bir istek sırasında bakiyeniz veya Go
 limitleriniz tükenirse bildirilenden az ücretlendirilebilirsiniz, asla fazla değil.

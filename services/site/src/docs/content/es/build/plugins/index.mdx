@@ -31,10 +31,10 @@ El paquete exporta cada parte por separado. Los SDK de todas las partes proceden
   "exports": {
     ".": "./src/index.ts",
     "./tui": "./src/tui.tsx",
-    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./gui-experimental": "./gui/plugin.toml",
     "./rpc": "./src/rpc.ts"
   },
-  "files": ["src", "dist"],
+  "files": ["src", "gui"],
   "dependencies": {
     "@opencode/plugin": "latest"
   }
@@ -45,14 +45,11 @@ El paquete exporta cada parte por separado. Los SDK de todas las partes proceden
   integraciones, comandos y agentes. Consulta [Servidor](/build/plugins/server) o [Plugins de Effect](/build/plugins/effect)
   para la API de Effect.
 - **TUI** (`./tui`) se ejecuta en la interfaz de terminal con `@opencode/plugin/tui`. Consulta [TUI](/build/plugins/cli).
-- **GUI** (`./gui-experimental`) ejecuta su `setup` en cada ventana de OpenCode Desktop y su `main` en el proceso principal de la
-  aplicación de escritorio, con `@opencode/plugin/gui`. Consulta [GUI](/build/plugins/gui).
+- **GUI** (`./gui-experimental`) es un manifiesto `plugin.toml` y código fuente CommonJS que OpenCode Desktop carga. Consulta [GUI](/build/plugins/gui).
 - **RPC** (`./rpc`) es un contrato tipado que implementa la parte de servidor y que las demás partes y los clientes usan para hacer llamadas. Consulta
   [RPC](/build/plugins/rpc).
 
-El `id` del plugin viene del `Plugin.define` de su parte de servidor. Un paquete con una parte de GUI y sin parte de servidor toma su
-nombre de paquete (o el nombre de un directorio local) como `id`. Una parte de TUI declara su propio `id`; una parte de GUI no declara ninguno y
-toma el del plugin.
+El `id` del plugin viene del `Plugin.define` de su parte de servidor. Un paquete con una parte de GUI y sin parte de servidor toma su nombre de paquete (o el nombre de un directorio local) como `id`. Una parte de TUI declara su propio `id`, y una parte de GUI declara uno en su `plugin.toml`.
 
 ## Carga
 
@@ -84,9 +81,7 @@ directorios de plugins de otras ubicaciones, agrégalos a `plugins` en `opencode
 - Una entrada carga todas las partes. La TUI carga las partes de TUI de los plugins que carga su servidor, y OpenCode Desktop carga
   las partes de GUI de los plugins de tu `opencode.json(c)` global.
 - Si el paquete solo contiene código de TUI, configúralo en [`cli.json`](/cli/plugins).
-- Si el directorio de un plugin local tiene un `package.json` con `name` y `exports`, OpenCode carga sus partes como las de un paquete publicado.
-  Si no, usa los archivos de la raíz del directorio: `server` (o, si no existe, `index`), `tui` y `rpc` con extensión `.ts`,
-  `.tsx` o `.js`, y `gui-experimental.cjs` (o `.js`).
+- Si el directorio de un plugin local tiene un `package.json` con `name` y `exports`, OpenCode carga sus partes a través de ellos, como las de un paquete publicado. Si no, usa los nombres de archivo de la raíz del directorio: `server` (o, si no existe, `index`), `tui` y `rpc` con extensión `.ts`, `.tsx` o `.js`, y `plugin.toml` para la parte de GUI.
 - Consulta [Configurar plugins](/plugins) para más opciones de carga y configuración.
 
 ## Publicar
@@ -99,8 +94,7 @@ npm publish
 
 - Exporta `./rpc` cuando otros plugins y clientes deban importar tu [contrato RPC](/build/plugins/rpc) sin cargar
   tu implementación.
-- Compila el bundle de GUI antes de publicar e inclúyelo mediante `files`. Consulta
-  [Compilar el bundle](/build/plugins/gui#build-the-bundle).
+- Incluye la carpeta de GUI mediante `files`. Consulta [Empaquetar](/build/plugins/gui#package).
 - Usa versiones compatibles con la versión de OpenCode a la que apuntas y prueba el paquete instalado, no solo una
   copia enlazada al espacio de trabajo. Publica una actualización compatible del plugin cuando adoptes un contrato de API más nuevo.
 
