@@ -525,7 +525,10 @@ pub fn listed(host: &mut dyn TerminalSurfaceHost, ws_key: &str, order: &[String]
     if ws.active != prev_active {
         crate::split_bridge::cancel_on_tab_change(ws_key);
     }
-    tx.instant();
+    ops::replay_parked_opens_for_workspace(host, ws_key);
+    if host.is_checked_out_server_routed() {
+        tx.instant();
+    }
 }
 
 /// The terminal the server started joins its session's terminals, active, and shows as `after`
@@ -597,5 +600,7 @@ pub fn created(host: &mut dyn TerminalSurfaceHost, ws_key: &str, plain: bool, sh
         After::Pane { .. } | After::Nothing => {}
     }
     persist::queue_terminal_save(host);
-    tx.instant();
+    if host.is_checked_out_server_routed() {
+        tx.instant();
+    }
 }

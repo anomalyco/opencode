@@ -111,7 +111,7 @@ pub enum Request {
     OpenPanel {
         panel: String,
         session: Option<String>,
-        server: Option<opencode_kit::servers::ServerKey>,
+        server: Option<(opencode_kit::servers::ServerKey, std::sync::Weak<()>)>,
         instance: Option<String>,
         pane: Option<opencode_plugin_spec::ResolvedPanelPane>,
         background: bool,

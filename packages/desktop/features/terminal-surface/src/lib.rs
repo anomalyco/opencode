@@ -359,6 +359,8 @@ pub struct TerminalPane {
     pub focus_claim: FocusClaim,
     /// A terminal asked for before the server listed its session (`side_ops::Asked`).
     pub asked: Option<side_ops::Asked>,
+    /// Deferred `open_terminal` requests for parked/background sessions waiting on folder/PTY list.
+    pub parked_opens: Vec<ops::ParkedOpen>,
     /// A paste waiting for the user to say it may run (`paste`).
     pub pending_paste: Option<paste::Pending>,
     /// An OSC 8 hyperlink click waiting for target confirmation (`osc8`).

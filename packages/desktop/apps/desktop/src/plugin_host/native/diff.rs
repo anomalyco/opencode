@@ -45,6 +45,18 @@ fn defer_review_action(what: &str, f: impl FnOnce(&mut App, &mut Tx) + Send + 's
     with_app(what, |app| {
         let origin = ServerOrigin::capture(app);
         app.later(Box::new(move |s, tx| {
+            if origin.matches(s) {
+                f(s, tx);
+            }
+        }));
+        Ok(())
+    })
+}
+
+fn defer_session_review_action(what: &str, f: impl FnOnce(&mut App, &mut Tx) + Send + 'static) -> JsResult<()> {
+    with_app(what, |app| {
+        let origin = ServerOrigin::capture(app);
+        app.later(Box::new(move |s, tx| {
             origin.run_on_server(s, tx, f);
         }));
         Ok(())
@@ -198,10 +210,10 @@ fn ensure_loaded_for_summary(app: &App, sid: &str) {
     if app.session(sid).is_some() && should {
         let id = sid.to_owned();
         let origin = ServerOrigin::capture(app);
-        app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-            origin.run_on_server(s, tx, |s, _| {
+        app.later(Box::new(move |s: &mut App, _: &mut Tx| {
+            if origin.matches(s) {
                 crate::files::split::ensure_session_review_bg(s, &id);
-            });
+            }
         }));
     }
 }
@@ -224,6 +236,16 @@ pub(crate) fn filtered_paths_impl(app: &App, sid: &str, query: &str) -> Vec<Stri
     session_review(app, sid).map(|r| r.filtered_paths_cached(query).0.to_vec()).unwrap_or_default()
 }
 pub(crate) fn focus_impl(s: &mut App, id: &str, path: &str, tx: &mut Tx) {
+    if !s.is_checked_out_server_routed() {
+        let live_base = state::live_review_base_of(&s.source).unwrap_or_default().to_owned();
+        let review = s.kernel.slots.get_mut(&crate::review::REVIEW);
+        let sr = review.sessions.entry(id.to_owned()).or_default();
+        if !live_base.is_empty() {
+            sr.bind_server(&live_base);
+        }
+        sr.show(path);
+        return;
+    }
     tx.instant();
     with_review_mut(s, id, |sr| {
         sr.show(path);
@@ -292,7 +314,7 @@ fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, sid: &str) -> JsResult<Val> {
         check_ctx(ctx, "DiffDocument.Focus")?;
         let path = arg_str(ctx, args, 0)?;
         let id = id.clone();
-        defer_review_action("DiffDocument.Focus", move |s, tx| {
+        defer_session_review_action("DiffDocument.Focus", move |s, tx| {
             crate::files::split::diff_focus(s, &id, &path, tx);
         })?;
         Ok(Val::UNDEFINED)
@@ -307,8 +329,10 @@ fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, sid: &str) -> JsResult<Val> {
             JsError::runtime(format!("DiffDocument.SetSource: no source {source:?}"))
         })?;
         let id = id.clone();
-        defer_review_action("DiffDocument.SetSource", move |s, tx| {
-            tx.instant();
+        defer_session_review_action("DiffDocument.SetSource", move |s, tx| {
+            if s.is_checked_out_server_routed() {
+                tx.instant();
+            }
             s.set_session_change_mode(&id, mode);
         })?;
         Ok(Val::UNDEFINED)

@@ -35,7 +35,7 @@ fn activate_placed_tab(host: &mut dyn PanelsHost, session_id: &str, key: &str, m
         .map_or((Visibility::Unseen, false), |st| (st.visibility, st.bottom_open));
     let was_shared = host.side().shared_open;
     let shared = host.shared_side_panel();
-    let is_active = host.panel_session_id() == Some(session_id);
+    let is_active = host.is_checked_out_server_routed() && host.panel_session_id() == Some(session_id);
     let was_side_open = if shared { was_shared.unwrap_or(false) } else { was.0.open() };
     let panel = plugin.and_then(|pl| all_panels(host).into_iter().find(|p| p.plugin == pl));
 

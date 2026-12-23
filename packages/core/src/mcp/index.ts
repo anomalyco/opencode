@@ -1461,15 +1461,16 @@ export const layer = (options?: Options) =>
           const stack = attached.get(server)
           const top = stack?.at(-1)
           if (stack && top && (top.tools.some((tool) => tool.name === input.name) || !entries.has(server))) {
-            const targets = [
-              top,
-              ...stack
-                .slice(0, -1)
-                .toReversed()
-                .filter((entry) => entry.tools.some((tool) => tool.name === input.name)),
-            ]
+            const earlier =
+              input.sessionID === undefined
+                ? []
+                : stack
+                    .slice(0, -1)
+                    .toReversed()
+                    .filter((entry) => entry.tools.some((tool) => tool.name === input.name))
             let declined: McpClient.CallToolResult | undefined
-            for (const target of targets) {
+            for (const target of [top, ...earlier]) {
+              if (!attached.get(server)?.includes(target)) continue
               const result = yield* call(target.client).pipe(failed("client"))
               if (!isSessionNotOpen(result)) return result
               declined ??= result

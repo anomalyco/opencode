@@ -427,6 +427,9 @@ impl FilesHost for App {
     }
 
     fn file_tab_opening(&mut self, sid: &str, origin: crate::files::ops::OpenOrigin) {
+        if !self.is_checked_out_server_routed() || self.panel_session_id() != Some(self.panel_root(sid)) {
+            return;
+        }
         // The Open file launcher's tree is Open file's: a pick there opens the file with its tree
         // shut, as from anywhere else. Only the tree beside an open file keeps itself shown.
         let from_launcher = self.session_open_file_tabs(sid).1.as_deref() == Some(data::OPEN_TAB_ID);
@@ -460,7 +463,6 @@ impl FilesHost for App {
             self.show_pane_tab(tx, |s| s.open_side_tab_for_session(sid, tab_key, Some(SessionPane::Side), preview, false));
         } else {
             self.keeping_keyboard(|s| s.open_side_tab_for_session(sid, tab_key, Some(SessionPane::Side), preview, false));
-            tx.instant();
         }
         if !steal_focus {
             self.composer.focused = saved_focus.0;

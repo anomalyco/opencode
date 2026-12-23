@@ -40,10 +40,12 @@ pub fn carry_out(app: &mut App, tx: &mut Tx) {
 }
 
 fn dismisses_message_popup(app: &App, request: &Request) -> bool {
+    if !app.is_checked_out_server_routed() {
+        return false;
+    }
     match request {
-        Request::OpenPanel { server: Some(srv), .. } => {
+        Request::OpenPanel { server: Some((srv, _)), .. } => {
             crate::servers::runtime::same_peer_key(srv, crate::servers::runtime::active(app))
-                && app.is_checked_out_server_routed()
         }
         Request::ClosePopover | Request::CopyText(_) | Request::PromptDialog(_)
             | Request::OpenExternal(_) | Request::Reveal(_) | Request::OpenSettings(_)

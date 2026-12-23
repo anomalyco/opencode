@@ -85,7 +85,7 @@ fn apply_open_panel(
         }
     } else {
         run_open(app);
-        if instant {
+        if instant && app.is_checked_out_server_routed() {
             tx.instant();
         }
     }
@@ -97,9 +97,14 @@ fn apply_open_panel(
 pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx) {
     match request {
         Request::OpenPanel { panel, session, server, instance, pane, background, mode, instant } => {
-            if let Some(target) = server {
+            if let Some((target, token)) = server {
+                if token.upgrade().is_none() {
+                    return;
+                }
                 let _ = crate::servers::runtime::with_resolved_server_no_snap(app, &target, |app| {
-                    apply_open_panel(app, plugin, panel, session, instance, pane, background, mode, instant, tx);
+                    if std::sync::Weak::ptr_eq(&token, &app.server_jobs_token()) {
+                        apply_open_panel(app, plugin, panel, session, instance, pane, background, mode, instant, tx);
+                    }
                 });
             } else {
                 apply_open_panel(app, plugin, panel, session, instance, pane, background, mode, instant, tx);

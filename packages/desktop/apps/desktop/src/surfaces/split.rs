@@ -176,7 +176,7 @@ impl ActionOrigin {
     /// `self`'s connection generation, base URL, and server key, without requiring `app.route` to
     /// point at that server.
     pub(crate) fn matches_checked_out_server(&self, app: &App) -> bool {
-        if self.token.upgrade().is_none() {
+        if self.token.upgrade().is_none() || !Weak::ptr_eq(&self.token, &app.server_jobs_token()) {
             return false;
         }
         let cur_base = match rune::Tracked::untracked(&app.source) {

@@ -163,6 +163,18 @@ impl PendingWorkspaceAction {
         }
     }
 
+    pub(super) fn runs_off_checkout(&self) -> bool {
+        use PendingWorkspaceAction as A;
+        matches!(
+            self,
+            A::OpenFileForSession { .. }
+                | A::OpenFileSource { .. }
+                | A::ShowHtmlSource { .. }
+                | A::SetSessionChangeMode { .. }
+                | A::DiffFocus { .. }
+        )
+    }
+
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     pub(super) fn is_explicit_user(&self) -> bool {
         use PendingWorkspaceAction as A;
@@ -201,7 +213,7 @@ pub(super) fn replay(s: &mut App, m: WorkspaceCodeModule, action: PendingWorkspa
         A::ReadFile { origin, sid, path, force } if origin.matches_target_session(s, &sid) => (m.read_file)(s, &sid, &path, force),
         A::OpenFile { origin, path, preview, lines } if origin.matches_foreground(s) => (m.open_file_at)(s, &path, preview, lines, tx),
         A::OpenFileForSession { origin, sid, path, preview, lines, steal_focus } => { let _ = origin.run_on_target_session(s, &sid, |s| (m.open_file_for_session)(s, &sid, &path, preview, lines, steal_focus, tx)); }
-        A::OpenFileViewer { origin, sid, path, preview, lines, steal_focus } => { let _ = origin.run_on_target_session(s, &sid, |s| (m.open_file_viewer)(s, &sid, &path, preview, lines, steal_focus, tx)); }
+        A::OpenFileViewer { origin, sid, path, preview, lines, steal_focus } if origin.matches_target_session(s, &sid) => (m.open_file_viewer)(s, &sid, &path, preview, lines, steal_focus, tx),
         A::OpenFileSource { origin, sid, path, preview, lines, steal_focus } => { let _ = origin.run_on_target_session(s, &sid, |s| (m.open_file_source)(s, &sid, &path, preview, lines, steal_focus, tx)); }
         A::OpenFileOrPage { origin, path, preview } if origin.matches_foreground(s) => (m.open_file_or_page)(s, &path, preview, tx),
         A::ShowHtmlSource { origin, sid, path } => { let _ = origin.run_on_target_session(s, &sid, |s| (m.show_html_source)(s, &sid, &path)); }
@@ -227,10 +239,10 @@ pub(super) fn replay(s: &mut App, m: WorkspaceCodeModule, action: PendingWorkspa
         A::ShowReview { origin, sid } if origin.matches_foreground(s) => (m.show_review)(s, &sid, tx),
         A::OpenReview { origin, sid } if origin.matches_foreground(s) => (m.open_review)(s, &sid),
         A::PrepareRoute { origin, sid } if origin.matches_target_session(s, &sid) => (m.prepare_route)(s, &sid),
-        A::EnsureSessionReview { origin, sid } => { let _ = origin.run_on_target_session(s, &sid, |s| (m.ensure_session_review)(s, &sid)); }
-        A::RefreshReviewOnOpen { origin, sid } => { let _ = origin.run_on_target_session(s, &sid, |s| (m.refresh_review_on_open)(s, &sid)); }
+        A::EnsureSessionReview { origin, sid } if origin.matches_target_session(s, &sid) => (m.ensure_session_review)(s, &sid),
+        A::RefreshReviewOnOpen { origin, sid } if origin.matches_target_session(s, &sid) => (m.refresh_review_on_open)(s, &sid),
         A::SetSessionChangeMode { origin, sid, mode, wait_for_listing } => { let _ = origin.run_on_target_session(s, &sid, |s| (m.set_session_change_mode)(s, &sid, mode, wait_for_listing)); }
-        A::OpenReviewForSession { origin, sid, mode, view, path, line } => { let _ = origin.run_on_target_session(s, &sid, |s| (m.open_review_for_session)(s, &sid, mode, view, path.as_deref(), line, tx)); }
+        A::OpenReviewForSession { origin, sid, mode, view, path, line } if origin.matches_target_session(s, &sid) => (m.open_review_for_session)(s, &sid, mode, view, path.as_deref(), line, tx),
         A::OpenChange { origin, sid, path, anchor } if origin.matches_foreground(s) => {
             // Do not reopen Review if the user dismissed or switched away from the tool step while loading.
             let still_open = s.workspace_panes.tool_open.as_ref().is_some_and(|o| o.session == sid)

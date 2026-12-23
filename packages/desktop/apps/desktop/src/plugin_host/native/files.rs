@@ -41,8 +41,15 @@ pub fn sync_picker_filter(app: &mut App, query: &str, focus: bool) {
 /// Keeps `FilesPane.filter`, narrow browse state, and keyboard focus aligned when the built-in
 /// `file` plugin opens its `file:open` launcher (`browse`).
 pub fn on_open_picker(app: &mut App, sid: &str, background: bool) {
+    if background {
+        let pane = app.kernel.slots.get_mut(&crate::files::FILES);
+        let ws = pane.sessions.entry(sid.to_owned()).or_default();
+        ws.highlighted_filter_path = None;
+        ws.narrow = ws.narrow.step(crate::files::narrow::NarrowFilesEvent::AllFiles);
+        return;
+    }
     let query = super::super::editors::text_in(app, PLUGIN, FILTER_EDITOR);
-    let focused = !background && super::super::editors::focused_in(app, PLUGIN, FILTER_EDITOR);
+    let focused = super::super::editors::focused_in(app, PLUGIN, FILTER_EDITOR);
     if focused {
         blur_for_filter(app);
         super::super::editors::get_mut(app, PLUGIN, FILTER_EDITOR).focused = true;
@@ -134,8 +141,10 @@ pub(crate) fn open_file_spec(
         let tool_sid = scope.target;
         let target_server = crate::servers::runtime::active(app).clone();
         let origin_token = app.server_jobs_token();
-        // Tool-scoped HTML opens refuse hidden/secret entries and mark previews `agent_driven`;
-        // broad session folders (`$HOME`) fall back to the Files source viewer.
+        // Any tool-scoped call (built-in `file` `open_file` included) is an agent request:
+        // hidden/secret HTML entries are refused synchronously and allowed HTML previews are
+        // marked `agent_driven` (`notes/review-rd281.md` PR 2 2nd read #2). Broad session folders
+        // (`$HOME`) fall back to the Files source viewer instead of claiming hidden/secret.
         #[cfg(not(target_arch = "wasm32"))]
         if is_builtin && in_tool && lines.is_none() && app.opens_as_page(&path) {
             let win_rules = browser_policy::preview::root_is_windows(&dir);
@@ -146,9 +155,17 @@ pub(crate) fn open_file_spec(
                 crate::browser::preview::PreviewTarget::Preview { display_url, spec } => {
                     app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                         if origin_token.upgrade().is_none() { return; }
-                        tx.instant();
+                        let alive = crate::servers::runtime::with_resolved_server_no_snap(s, &target_server, |s| {
+                            std::sync::Weak::ptr_eq(&origin_token, &s.server_jobs_token()) && s.live()
+                        }).unwrap_or(false);
+                        if !alive { return; }
                         let steal = crate::servers::runtime::same_peer_key(&target_server, crate::servers::runtime::active(s)) && s.is_checked_out_server_routed();
-                        s.open_resolved_preview_tab_for(Some(&target_server), Some(&sid), &display_url, spec, None, steal, Some(browser_pane::TabDriver::Agent));
+                        let prev_focused = (!steal).then(|| s.workspace_panes.browser.host.focused_tab_id()).flatten();
+                        if steal { tx.instant(); }
+                        let id = s.open_resolved_preview_tab_for(Some(&target_server), Some(&sid), &display_url, spec, None, steal, Some(browser_pane::TabDriver::Agent));
+                        if let Some(prev) = prev_focused.filter(|prev| *prev != id) {
+                            s.workspace_panes.browser.host.focus_tab(prev);
+                        }
                     }));
                     return Ok(());
                 }
@@ -162,15 +179,23 @@ pub(crate) fn open_file_spec(
         app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
             if origin_token.upgrade().is_none() { return; }
             let _ = crate::servers::runtime::with_resolved_server_no_snap(s, &target_server, |s| {
-                tx.instant();
+                if !std::sync::Weak::ptr_eq(&origin_token, &s.server_jobs_token()) { return; }
+                if s.is_checked_out_server_routed() { tx.instant(); }
                 let builtin_now = caller.as_deref().is_some_and(|id| s.plugins.is_builtin_or_override_plugin(id));
                 if !builtin_now {
+                    // Third-party plugins always open workspace files in the Files source viewer
+                    // on the allowed session only — never minting an `oc-preview://` grant
+                    // (`notes/review-rd281.md` PR 2 Blocker #1).
                     let allowed_sid = tool_sid.as_ref().map(|c| c.as_deref() == Some(sid.as_str()))
-                        .unwrap_or_else(|| s.active_session_id() == Some(sid.as_str()));
+                        .unwrap_or_else(|| s.is_checked_out_server_routed() && s.active_session_id() == Some(sid.as_str()));
                     if allowed_sid { s.open_workspace_file_source(&sid, &path, preview, lines, false, tx); }
                     return;
                 }
-                if in_tool { s.open_workspace_file_source(&sid, &path, preview, lines, false, tx); return; }
+                if in_tool {
+                    // Tool-scoped non-preview open: open strictly in Files source viewer so it can never mint a non-agent preview.
+                    s.open_workspace_file_source(&sid, &path, preview, lines, false, tx);
+                    return;
+                }
                 s.open_workspace_file_for_session(&sid, &path, preview, lines, false, tx);
                 if std::path::Path::new(&path).extension().is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm")) {
                     crate::files::split::show_html_source(s, &sid, &path);

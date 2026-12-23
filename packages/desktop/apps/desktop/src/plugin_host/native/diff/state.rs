@@ -71,13 +71,13 @@ impl ServerOrigin {
         match &self.key {
             Some(key) => {
                 let _ = crate::servers::runtime::with_resolved_server_no_snap(app, key, |s| {
-                    if matches_base(s) {
+                    if std::sync::Weak::ptr_eq(&self.token, &s.server_jobs_token()) && matches_base(s) {
                         f(s, tx);
                     }
                 });
             }
             None => {
-                if matches_base(app) {
+                if std::sync::Weak::ptr_eq(&self.token, &app.server_jobs_token()) && matches_base(app) {
                     f(app, tx);
                 }
             }

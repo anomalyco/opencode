@@ -91,7 +91,7 @@ fn route(
         return ControlFlow::Continue(());
     }
     let Some(sid) = call.session_id.clone().filter(|s| !s.is_empty()) else {
-        call.respond(McpResult::session_not_open(SESSION_NOT_OPEN_ERROR));
+        call.respond(McpResult::error(SESSION_NOT_OPEN_ERROR));
         return ControlFlow::Continue(());
     };
 
@@ -154,9 +154,8 @@ fn match_window(
     let inner = lock(&hub.inner);
     // Route on both active and leave-grace connections so a session whose tab is still open
     // isn't rejected during the 10 s leave-grace window.
-    if !inner.connections.contains_key(folder) {
-        return None;
-    }
+    let conn = inner.connections.get(folder)?;
+    let in_grace = conn.left_at.is_some();
     let mut merged_parents: HashMap<&str, Option<&str>> = HashMap::new();
     for (k, v) in &cached_for_ep {
         merged_parents.insert(k.as_str(), v.as_deref());
@@ -188,7 +187,7 @@ fn match_window(
 
     for ((wid, win_ep), win) in &inner.windows {
         let wid = *wid;
-        if win_ep != &ep {
+        if win_ep != &ep || (!in_grace && !win.folders.contains_key(&folder.1)) {
             continue;
         }
         let score = if win.routed_exact.as_deref() == Some(sid) {
@@ -252,12 +251,13 @@ fn should_probe_ancestors(
         return false;
     }
     let inner = lock(&hub.inner);
-    if !inner.connections.contains_key(folder) {
+    let Some(conn) = inner.connections.get(folder) else {
         return false;
-    }
+    };
+    let in_grace = conn.left_at.is_some();
     let mut has_open = false;
     for ((_, win_ep), win) in &inner.windows {
-        if win_ep != &ep {
+        if win_ep != &ep || (!in_grace && !win.folders.contains_key(&folder.1)) {
             continue;
         }
         if win.known_parents.contains_key(sid) {
@@ -317,14 +317,17 @@ fn dispatch_routed(host: &mut dyn RuneMcpHost, routed: RoutedCall, tx: &mut Tx) 
         routed.call.respond(McpResult::session_not_open(SESSION_NOT_OPEN_ERROR));
         return false;
     }
-    let RoutedCall { server, target_session, call, .. } = routed;
+    let RoutedCall { server, target_session, call, folder } = routed;
     let mut pending = Some(call);
     let ok = host.with_routed_server(&server, &mut |host| {
+        if !super::sync::is_mcp_active_for_endpoint(host, &folder.0) {
+            return;
+        }
         if let Some(call) = pending.take() {
             tools::execute(host, &target_session, call, tx);
         }
     });
-    if !ok {
+    if !ok || pending.is_some() {
         if let Some(call) = pending.take() {
             call.respond(McpResult::session_not_open(SESSION_NOT_OPEN_ERROR));
         }

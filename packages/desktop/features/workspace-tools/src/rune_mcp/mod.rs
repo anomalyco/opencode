@@ -407,7 +407,9 @@ impl RuneMcpHub {
                         }
                     }
                 }
-                win.open_roots = next_roots;
+                if win.open_roots != next_roots {
+                    win.open_roots = next_roots;
+                }
                 if win.folders != next_folders {
                     win.folders = next_folders;
                     parked_changed = true;
@@ -657,7 +659,7 @@ impl WindowMcp {
     pub fn force_enabled(&self) -> bool { self.force_enabled }
     pub fn set_force_enabled(&mut self, enabled: bool) { self.force_enabled = enabled; }
     /// Whether `(endpoint, directory)` is actively attached (not in leave grace) and wanted by
-    /// this window, matching `dispatch_routed`'s pre-dispatch check.
+    /// this window.
     pub fn is_folder_active(&self, endpoint: &(String, u64), directory: &str) -> bool {
         let folder: FolderKey = (endpoint.clone(), folder_key(&clean_dir(directory)));
         self.hub.is_folder_active_for_window(self.window_id, &folder)

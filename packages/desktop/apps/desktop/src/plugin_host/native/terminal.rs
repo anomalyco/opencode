@@ -148,7 +148,9 @@ impl binding::Service for TerminalServiceHost {
                 let mut done = Some(done);
                 let ran = origin.run_on_target_session(s, &session_id, |s| {
                     let Some(done) = done.take() else { return };
-                    tx.instant();
+                    if s.is_checked_out_server_routed() {
+                        tx.instant();
+                    }
                     crate::terminal::split::open_async_with_origin(
                         s,
                         session_id.clone(),

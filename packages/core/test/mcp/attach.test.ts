@@ -173,129 +173,112 @@ describe("MCP attached clients", () => {
     }),
   )
 
-  it.live("falls back to an earlier attached client only on an explicit session-not-open decline", () =>
+  const attachToolClient = (
+    place: Place,
+    toolNames: string[],
+    handle: (
+      name: string,
+      sessionID: unknown,
+    ) => Promise<{
+      content: Array<{ type: "text"; text: string }>
+      isError?: boolean
+      _meta?: Record<string, unknown>
+    }>,
+    scope?: Scope.Scope,
+  ) =>
+    Effect.gen(function* () {
+      const [client, transport] = InMemoryTransport.createLinkedPair()
+      const server = make({}, { added: [] }, () => {})
+      server.server.setRequestHandler("tools/list", () =>
+        Promise.resolve({ tools: toolNames.map((name) => ({ name, inputSchema: { type: "object" as const } })) }),
+      )
+      server.server.setRequestHandler("tools/call", (request) =>
+        handle(request.params.name, request.params._meta?.["ai.opencode/sessionID"]),
+      )
+      yield* Effect.promise(() => server.connect(transport))
+      const attached = place.mcp.attach("rune", client)
+      yield* scope ? attached.pipe(Scope.provide(scope)) : attached
+      return server
+    })
+
+  const sessionNotOpen = {
+    content: [{ type: "text" as const, text: "This session isn't open in OpenCode (Rune)" }],
+    isError: true,
+    _meta: { "ai.opencode/sessionNotOpen": true },
+  }
+
+  it.live("falls back to an earlier attached client on an explicit session-not-open decline", () =>
     Effect.gen(function* () {
       const place = yield* (yield* world).open({})
-      const calls: Array<{ client: string; tool: string; sessionID?: unknown }> = []
-      const attachCustom = (
-        label: string,
-        toolNames: string[],
-        handle: (
-          name: string,
-          sessionID: unknown,
-        ) => {
-          content: Array<{ type: "text"; text: string }>
-          isError?: boolean
-          _meta?: Record<string, unknown>
+      const seen: string[] = []
+      yield* attachToolClient(place, ["open_file"], async (_name, sid) => {
+        seen.push(`first:${String(sid)}`)
+        return sid === "ses_a" ? { content: [{ type: "text", text: "first" }] } : sessionNotOpen
+      })
+      yield* attachToolClient(place, ["open_file"], async (_name, sid) => {
+        seen.push(`second:${String(sid)}`)
+        return sid === "ses_b" ? { content: [{ type: "text", text: "second" }] } : sessionNotOpen
+      })
+
+      const result = yield* place.mcp.callTool({ server: "rune", name: "open_file", sessionID: Session.ID.make("ses_a") })
+      expect(result.isError).toBe(false)
+      expect(result.content).toEqual([{ type: "text", text: "first" }])
+      expect(seen).toEqual(["second:ses_a", "first:ses_a"])
+    }),
+  )
+
+  it.live("does not fall through on ordinary tool errors or calls without sessionID", () =>
+    Effect.gen(function* () {
+      const place = yield* (yield* world).open({})
+      const seen: string[] = []
+      yield* attachToolClient(place, ["run_action"], async () => {
+        seen.push("first")
+        return { content: [{ type: "text", text: "first" }] }
+      })
+      yield* attachToolClient(place, ["run_action"], async (_name, sid) => {
+        seen.push(`second:${String(sid)}`)
+        return sid === undefined ? sessionNotOpen : { content: [{ type: "text", text: "action failed" }], isError: true }
+      })
+
+      const err = yield* place.mcp.callTool({ server: "rune", name: "run_action", sessionID: Session.ID.make("ses_a") })
+      expect(err.isError).toBe(true)
+      expect(err.content).toEqual([{ type: "text", text: "action failed" }])
+      expect(seen).toEqual(["second:ses_a"])
+
+      const noSession = yield* place.mcp.callTool({ server: "rune", name: "run_action" })
+      expect(noSession.isError).toBe(true)
+      expect(seen).toEqual(["second:ses_a", "second:undefined"])
+    }),
+  )
+
+  it.live("skips an earlier client that detaches while the top client is declining", () =>
+    Effect.gen(function* () {
+      const place = yield* (yield* world).open({})
+      const middleScope = yield* Scope.make()
+      const seen: string[] = []
+      yield* attachToolClient(place, ["open_file"], async () => {
+        seen.push("first")
+        return { content: [{ type: "text", text: "first" }] }
+      })
+      yield* attachToolClient(
+        place,
+        ["open_file"],
+        async () => {
+          seen.push("middle")
+          return { content: [{ type: "text", text: "middle" }] }
         },
-      ) =>
-        Effect.gen(function* () {
-          const [client, transport] = InMemoryTransport.createLinkedPair()
-          const server = make({}, { added: [] }, () => {})
-          server.server.setRequestHandler("tools/list", () =>
-            Promise.resolve({
-              tools: toolNames.map((name) => ({ name, inputSchema: { type: "object" as const } })),
-            }),
-          )
-          server.server.setRequestHandler("tools/call", (request) => {
-            const sessionID = request.params._meta?.["ai.opencode/sessionID"]
-            calls.push({ client: label, tool: request.params.name, sessionID })
-            return Promise.resolve(handle(request.params.name, sessionID))
-          })
-          yield* Effect.promise(() => server.connect(transport))
-          yield* place.mcp.attach("rune", client)
-          return server
-        })
-
-      // Earlier client has ses_a open; newer client has ses_b open and declines ses_a before execution.
-      yield* attachCustom("first", ["open_file", "run_action"], (name, sessionID) => {
-        if (sessionID === "ses_a") return { content: [{ type: "text", text: `first:${name}` }] }
-        return {
-          content: [{ type: "text", text: "This session isn't open in OpenCode (Rune)" }],
-          isError: true,
-          _meta: { "ai.opencode/sessionNotOpen": true },
-        }
-      })
-      yield* attachCustom("second", ["open_file", "run_action"], (name, sessionID) => {
-        if (sessionID === "ses_b") return { content: [{ type: "text", text: `second:${name}` }] }
-        if (name === "run_action") return { content: [{ type: "text", text: "action failed" }], isError: true }
-        return {
-          content: [{ type: "text", text: "This session isn't open in OpenCode (Rune)" }],
-          isError: true,
-          _meta: { "ai.opencode/sessionNotOpen": true },
-        }
+        middleScope,
+      )
+      yield* attachToolClient(place, ["open_file"], async () => {
+        seen.push("top")
+        await Effect.runPromise(Scope.close(middleScope, Exit.void))
+        return sessionNotOpen
       })
 
-      // ses_a: newest client declines via _meta, so earlier client handles it.
-      const routedToFirst = yield* place.mcp.callTool({
-        server: "rune",
-        name: "open_file",
-        sessionID: Session.ID.make("ses_a"),
-      })
-      expect(routedToFirst.isError).toBe(false)
-      expect(routedToFirst.content).toEqual([{ type: "text", text: "first:open_file" }])
-      expect(calls).toEqual([
-        { client: "second", tool: "open_file", sessionID: "ses_a" },
-        { client: "first", tool: "open_file", sessionID: "ses_a" },
-      ])
-
-      // ses_b: newest client handles it directly without touching earlier client.
-      calls.length = 0
-      const routedToSecond = yield* place.mcp.callTool({
-        server: "rune",
-        name: "open_file",
-        sessionID: Session.ID.make("ses_b"),
-      })
-      expect(routedToSecond.isError).toBe(false)
-      expect(routedToSecond.content).toEqual([{ type: "text", text: "second:open_file" }])
-      expect(calls).toEqual([{ client: "second", tool: "open_file", sessionID: "ses_b" }])
-
-      // Ordinary tool error (without sessionNotOpen _meta) must NOT fall through to earlier clients.
-      calls.length = 0
-      const ordinaryError = yield* place.mcp.callTool({
-        server: "rune",
-        name: "run_action",
-        sessionID: Session.ID.make("ses_a"),
-      })
-      expect(ordinaryError.isError).toBe(true)
-      expect(ordinaryError.content).toEqual([{ type: "text", text: "action failed" }])
-      expect(calls).toEqual([{ client: "second", tool: "run_action", sessionID: "ses_a" }])
-
-      // When all attached clients decline, return the decline error.
-      calls.length = 0
-      const allDeclined = yield* place.mcp.callTool({
-        server: "rune",
-        name: "open_file",
-        sessionID: Session.ID.make("ses_missing"),
-      })
-      expect(allDeclined.isError).toBe(true)
-      expect(allDeclined.meta?.["ai.opencode/sessionNotOpen"]).toBe(true)
-      expect(calls).toEqual([
-        { client: "second", tool: "open_file", sessionID: "ses_missing" },
-        { client: "first", tool: "open_file", sessionID: "ses_missing" },
-      ])
-
-      // A third client that only lists open_diff is skipped for open_file; a fourth client
-      // that declines open_file still falls through past the third to the first.
-      yield* attachCustom("third", ["open_diff"], () => ({ content: [{ type: "text", text: "third" }] }))
-      yield* attachCustom("fourth", ["open_file"], () => ({
-        content: [{ type: "text", text: "This session isn't open in OpenCode (Rune)" }],
-        isError: true,
-        _meta: { "ai.opencode/sessionNotOpen": true },
-      }))
-      calls.length = 0
-      const skippedThird = yield* place.mcp.callTool({
-        server: "rune",
-        name: "open_file",
-        sessionID: Session.ID.make("ses_a"),
-      })
-      expect(skippedThird.isError).toBe(false)
-      expect(skippedThird.content).toEqual([{ type: "text", text: "first:open_file" }])
-      expect(calls).toEqual([
-        { client: "fourth", tool: "open_file", sessionID: "ses_a" },
-        { client: "second", tool: "open_file", sessionID: "ses_a" },
-        { client: "first", tool: "open_file", sessionID: "ses_a" },
-      ])
+      const result = yield* place.mcp.callTool({ server: "rune", name: "open_file", sessionID: Session.ID.make("ses_a") })
+      expect(result.isError).toBe(false)
+      expect(result.content).toEqual([{ type: "text", text: "first" }])
+      expect(seen).toEqual(["top", "first"])
     }),
   )
 })

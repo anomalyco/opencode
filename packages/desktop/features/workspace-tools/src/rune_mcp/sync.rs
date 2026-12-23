@@ -32,6 +32,10 @@ impl Registration {
     }
 }
 
+pub(super) fn is_mcp_active_for_endpoint(host: &dyn RuneMcpHost, endpoint: &super::EndpointKey) -> bool {
+    mcp_active(host).is_some_and(|server| server.endpoint_key() == *endpoint)
+}
+
 fn mcp_active(host: &dyn RuneMcpHost) -> Option<&Server> {
     if host.is_launch_waiting() || host.is_stage() {
         return None;

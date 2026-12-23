@@ -87,15 +87,8 @@ impl PendingTerminalAction {
         }
     }
 
-    fn is_open_or_show(&self) -> bool {
-        matches!(
-            self,
-            Self::Toggle { .. }
-                | Self::CreateTab { .. }
-                | Self::FirstTerminal { .. }
-                | Self::Select { .. }
-                | Self::OpenAsync { .. }
-        )
+    fn is_foreground_open(&self) -> bool {
+        matches!(self, Self::Toggle { .. } | Self::CreateTab { .. } | Self::FirstTerminal { .. })
     }
 
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -299,14 +292,30 @@ fn retain_pending(s: &mut App, reason: &str, mut keep: impl FnMut(&PendingTermin
     count
 }
 
-/// Cancels all pending terminal open/show/select actions, rejecting queued `OpenAsync` promises.
+/// Cancels pending foreground terminal opens while retaining targeted `OpenAsync` / `Select`
+/// actions whose server checkout is still alive (active or parked).
 pub(crate) fn cancel_pending_opens(s: &mut App, reason: &str) {
-    let _ = retain_pending(s, reason, |a| !a.is_open_or_show());
+    let alive: Vec<bool> = s
+        .kernel
+        .slots
+        .try_untracked(&TERMINAL_SURFACE_SPLIT)
+        .map_or_else(Vec::new, |st| {
+            st.pending
+                .iter()
+                .map(|a| !a.is_foreground_open() && a.origin().is_server_alive(s))
+                .collect()
+        });
+    let mut idx = 0;
+    let _ = retain_pending(s, reason, |_| {
+        let keep = alive.get(idx).copied().unwrap_or(false);
+        idx += 1;
+        keep
+    });
 }
 
-/// Cancels pending opens on Escape when no other overlay/layer consumed it.
+/// Cancels pending foreground opens on Escape when no other overlay/layer consumed it.
 pub(crate) fn cancel_on_escape(s: &mut App) -> bool {
-    retain_pending(s, "Terminal open cancelled", |a| !a.is_open_or_show()) > 0
+    retain_pending(s, "Terminal open cancelled", |a| !a.is_foreground_open()) > 0
 }
 
 /// Cancels all pending terminal actions tied to a removed/replaced server.
@@ -570,7 +579,7 @@ pub(crate) fn terminal_waker(s: &App) -> Waker {
 pub(crate) fn toggle(s: &mut App, tx: &mut Tx) { toggle_with_origin(s, ActionOrigin::capture(s), tx); }
 pub(crate) fn toggle_with_origin(s: &mut App, origin: ActionOrigin, tx: &mut Tx) {
     if let Some(m) = ready_module(s) { (m.toggle_terminal)(s, tx); return; }
-    if retain_pending(s, "Terminal open cancelled", |a| !a.is_open_or_show()) > 0 { return; }
+    if retain_pending(s, "Terminal open cancelled", |a| !a.is_foreground_open()) > 0 { return; }
     request_load_inner(s, Some(PendingTerminalAction::Toggle { origin }), true, Some(tx));
 }
 
