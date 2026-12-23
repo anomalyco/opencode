@@ -288,7 +288,9 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
     name: "ai-sdk",
     kind: "language",
     async *stream(request, context) {
-      const options = await Promise.try(() => callOptions(request, packageName, modelID, optionKey)).catch(invalid)
+      const options = await Promise.try(() =>
+        callOptions(request, packageName, modelID, optionKey, context.signal),
+      ).catch(invalid)
       const result = await Promise.try(() => callFetch.run(context.fetch, () => language.doStream(options))).catch(
         failure,
       )
@@ -428,8 +430,10 @@ function callOptions(
   packageName: string | undefined,
   modelID: ID,
   optionKey: string,
+  signal?: AbortSignal,
 ): LanguageModelV3CallOptions {
   return {
+    abortSignal: signal,
     prompt: prompt(request),
     maxOutputTokens: request.maxTokens,
     temperature: request.temperature,

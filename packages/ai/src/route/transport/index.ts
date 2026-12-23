@@ -1,7 +1,8 @@
-import type { Effect, Scope, Stream } from "effect"
+import type { Duration, Effect, Scope, Stream } from "effect"
 import { Endpoint } from "../endpoint.js"
 import { Auth } from "../auth.js"
 import type { HttpMiddleware, Interface as RequestExecutorInterface } from "../executor.js"
+import type { TimeoutBudget } from "../semantic-timeout.js"
 import type { WebSocketChannelExecutor } from "./websocket-channel.js"
 import type { AIError, HttpContext, LLMRequest } from "../../schema/index.js"
 
@@ -12,6 +13,8 @@ export interface TransportRuntime {
 export interface TransportExecution<Frame> {
   readonly frames: Stream.Stream<Frame, AIError>
   readonly http?: HttpContext
+  readonly idleTimeout?: Duration.Duration
+  readonly timeoutBudget?: TimeoutBudget
   body?(frame: Frame): string | undefined
   raw?(frame: Frame): unknown
   /** Optional successful-consumption acknowledgement. HTTP leaves this absent. */

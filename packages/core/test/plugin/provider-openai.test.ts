@@ -474,7 +474,7 @@ describe("OpenAIPlugin", () => {
       const defaulted = yield* prepare()
       const disabled = yield* prepare("http")
 
-      expect(prepared.options.webSocket).toEqual({ session: sessionID, idleTimeout: 30 * 60 * 1000 })
+      expect(prepared.options.webSocket).toEqual({ session: sessionID })
       expect(prepared.options.http).toBeUndefined()
       expect(defaulted.options.webSocket).toBeUndefined()
       expect(disabled.options.webSocket).toBeUndefined()

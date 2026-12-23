@@ -5,14 +5,14 @@ import { Context, Effect, Layer, Metric } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionSchema } from "./schema.js"
 import { webSocketConstructor } from "../effect/app-node-platform.js"
+import { DEFAULT_CHUNK_TIMEOUT_MS } from "../provider.js"
 
 const events = Metric.counter("opencode_session_websocket_events_total", {
   description: "Session WebSocket lifecycle events",
   incremental: true,
 })
 
-// Reasoning models can stream nothing for several minutes while still working.
-export const IDLE_TIMEOUT_MS = 30 * 60 * 1000
+export const IDLE_TIMEOUT_MS = DEFAULT_CHUNK_TIMEOUT_MS
 
 /** Selects the connection for one exchange. Its output feeds the affinity key, so changed headers reopen the socket. */
 export interface Handshake {
