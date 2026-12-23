@@ -78,31 +78,62 @@ type Batch = {
   active: boolean
   readonly shutdown: boolean
   readonly notifications: Set<Effect.Effect<void>>
+  readonly staged?: Set<() => void>
 }
 
 const CurrentBatch = Context.Reference<Batch | undefined>("@opencode/State/CurrentBatch", {
   defaultValue: () => undefined,
 })
+
+const currentBatch = () => Fiber.getCurrent()?.getRef(CurrentBatch)
+
 /** Coalesces notifications until the effect completes. Reads inside stay fresh; nothing is rolled back. */
 export function batch<A, E, R>(effect: Effect.Effect<A, E, R>) {
-  return run(effect, false)
+  return run(effect, false, false)
+}
+
+/**
+ * Coalesces notifications and keeps the previous value and revision visible to fibers outside the batch
+ * until it completes. Reads inside stay fresh; nothing is rolled back. Concurrent independent batches on
+ * the same `State` share one staged slot (the first writer owns it until exit) and must be serialized
+ * externally, as `Plugin.activate` does.
+ */
+export function stage<A, E, R>(effect: Effect.Effect<A, E, R>) {
+  return run(effect, false, true)
 }
 
 /** Runs the effect as shutdown: States changed inside it close permanently and never notify again. */
 export function shutdown<A, E, R>(effect: Effect.Effect<A, E, R>) {
-  return run(effect, true)
+  return run(effect, true, false)
 }
 
-function run<A, E, R>(effect: Effect.Effect<A, E, R>, shutdown: boolean) {
+function run<A, E, R>(effect: Effect.Effect<A, E, R>, shutdown: boolean, staged: boolean) {
   return Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       const current = yield* CurrentBatch
-      if (current?.active && !shutdown) return yield* restore(effect)
-      const batch: Batch = { active: true, shutdown, notifications: new Set() }
+      if (current?.active && !shutdown && (!staged || current.staged || current.shutdown)) return yield* restore(effect)
+      const batch: Batch = {
+        active: true,
+        shutdown,
+        notifications: new Set(),
+        ...(staged ? { staged: new Set<() => void>() } : {}),
+      }
       const exit = yield* restore(effect.pipe(Effect.provideService(CurrentBatch, batch))).pipe(Effect.exit)
       batch.active = false
+      if (batch.staged) {
+        for (const release of batch.staged) release()
+        // Drop release closures because escaped fiber contexts (via State.inherit()) may keep `batch` reachable.
+        batch.staged.clear()
+      }
+      if (current?.active && !shutdown) {
+        for (const notify of batch.notifications) current.notifications.add(notify)
+        batch.notifications.clear()
+        return yield* exit
+      }
+      const pending = Array.from(batch.notifications)
+      batch.notifications.clear()
       // A shutdown batch never collects notifications: changed() closes the State instead.
-      const notifications = yield* Effect.forEach(batch.notifications, (notify) => restore(notify).pipe(Effect.exit))
+      const notifications = yield* Effect.forEach(pending, (notify) => restore(notify).pipe(Effect.exit))
       // Aggregate ordinary failures across domains, while allowing cancellation to stop observer work.
       yield* Exit.asVoidAll([exit, ...notifications])
       return yield* exit
@@ -182,13 +213,30 @@ export function create<State, Editor>(options: Options<State, Editor>): Interfac
   let dirty = false
   let closed = false
   let version = 0
+  let staged: { readonly batch: Batch; readonly value: State; readonly revision: number } | undefined
+
+  const hidden = () => (staged?.batch.active && currentBatch() !== staged.batch ? staged : undefined)
 
   const invalidate = () => {
+    if (!closed && !staged) {
+      const batch = currentBatch()
+      if (batch?.active && batch.staged) {
+        // Capture without calling get() so invalidation never triggers eager rebuilds or reads
+        // updated external inputs (such as Model.snapshot() after replacing its provider input).
+        const entry = { batch, value: state, revision: version }
+        staged = entry
+        batch.staged.add(() => {
+          if (staged === entry) staged = undefined
+        })
+      }
+    }
     dirty = true
     version++
   }
 
   const get = () => {
+    const view = hidden()
+    if (view) return view.value
     if (closed || !dirty) return state
     while (true) {
       const started = version
@@ -215,6 +263,10 @@ export function create<State, Editor>(options: Options<State, Editor>): Interfac
   // One stable value per State, so a batch's notification Set holds it at most once.
   const notify: Effect.Effect<void> = Effect.gen(function* () {
     if (closed) return
+    if (staged?.batch.active) {
+      staged.batch.notifications.add(notify)
+      return
+    }
     const value = get()
     if (options.notify) yield* options.notify(value)
   }).pipe(Effect.withSpan("State.notify"))
@@ -227,9 +279,17 @@ export function create<State, Editor>(options: Options<State, Editor>): Interfac
       if (batch?.active) {
         if (batch.shutdown) {
           closed = true
+          if (staged) {
+            state = staged.value
+            staged = undefined
+          }
           return
         }
         batch.notifications.add(notify)
+        return
+      }
+      if (staged?.batch.active) {
+        staged.batch.notifications.add(notify)
         return
       }
       yield* restore(notify)
@@ -239,7 +299,7 @@ export function create<State, Editor>(options: Options<State, Editor>): Interfac
   return {
     get,
     invalidate,
-    revision: () => version,
+    revision: () => hidden()?.revision ?? version,
     transform: Effect.fn("State.transform")(function* (update) {
       yield* Effect.annotateCurrentSpan("state", options.name ?? "anonymous")
       const scope = yield* Scope.Scope

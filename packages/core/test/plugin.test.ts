@@ -2,7 +2,7 @@ import { expect } from "bun:test"
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "path"
-import { Clock, Deferred, Effect, Fiber, Logger, Stream } from "effect"
+import { Clock, Deferred, Effect, Exit, Fiber, Logger, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { Command } from "@opencode/core/command"
 import { Bus } from "@opencode/core/bus"
@@ -905,5 +905,250 @@ it.effect("unknown event type warnings name the subscribing plugin", () =>
     ])
 
     expect(warnings).toEqual([["ignoring unknown event types", { pluginID: "probe", types: ["test.unknown"] }]])
+  }),
+)
+
+it.effect("keeps the previous command catalog visible to outside readers during reload and fallback", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const commands = yield* Command.Service
+    const bus = yield* Bus.Service
+    const names = () =>
+      commands.list().pipe(Effect.map((items) => items.map((item) => `${item.name}:${item.description ?? ""}`)))
+    const updates: string[][] = []
+    yield* Effect.acquireRelease(
+      bus.listen((event) =>
+        event.type === Command.Event.Updated.type
+          ? names().pipe(
+              Effect.tap((snapshot) => Effect.sync(() => void updates.push(snapshot))),
+              Effect.asVoid,
+            )
+          : Effect.void,
+      ),
+      (unsubscribe) => unsubscribe,
+    )
+
+    const events: string[] = []
+    const effectPlugin = (
+      id: string,
+      revision: string,
+      description: string,
+      gate?: {
+        readonly entered: Deferred.Deferred<void>
+        readonly release: Deferred.Deferred<void>
+        readonly onPause?: (seen: string[]) => void
+        readonly fail?: boolean
+      },
+    ): Plugin.Generation => ({
+      id,
+      revision,
+      effect: (ctx) =>
+        Effect.gen(function* () {
+          events.push(`start:${id}:${revision}`)
+          yield* Effect.addFinalizer(() => Effect.sync(() => void events.push(`stop:${id}:${revision}`)))
+          yield* ctx.command.transform((editor) =>
+            editor.add({ name: id, description, execute: () => Effect.void }),
+          )
+          if (!gate) return
+          const seen = (yield* ctx.command.list().pipe(Effect.orDie)).data.map(
+            (item) => `${item.name}:${item.description ?? ""}`,
+          )
+          gate.onPause?.(seen)
+          yield* Deferred.succeed(gate.entered, undefined)
+          yield* Deferred.await(gate.release)
+          if (gate.fail) yield* Effect.die(new Error(`failed:${id}:${revision}`))
+        }),
+    })
+
+    const promisePlugin = (
+      description: string,
+      gate?: {
+        readonly entered: Deferred.Deferred<void>
+        readonly release: PromiseWithResolvers<void>
+        readonly onPause: (seen: string[]) => void
+      },
+    ): Plugin.Generation => ({
+      ...fromPromise({
+        id: "promise-tail",
+        async setup(ctx) {
+          events.push("start:promise-tail:1")
+          await ctx.command.transform((editor) =>
+            editor.add({ name: "promise-tail", description, execute: async () => {} }),
+          )
+          if (gate) {
+            const seen = (await ctx.command.list()).data.map((item) => `${item.name}:${item.description ?? ""}`)
+            gate.onPause(seen)
+            Deferred.doneUnsafe(gate.entered, Exit.void)
+            await gate.release.promise
+          }
+          return () => {
+            events.push("stop:promise-tail:1")
+          }
+        },
+      }),
+      revision: "1",
+    })
+
+    const v1 = ["prefix:1", "changing:1", "promise-tail:1", "effect-tail:1"]
+    yield* plugins.activate([
+      effectPlugin("prefix", "1", "1"),
+      effectPlugin("changing", "1", "1"),
+      promisePlugin("1"),
+      effectPlugin("effect-tail", "1", "1"),
+    ])
+    expect(yield* names()).toEqual(v1)
+    updates.length = 0
+    events.length = 0
+
+    // Reload updating an earlier plugin pauses in both the Effect plugin and the trailing Promise plugin.
+    const changingEntered = yield* Deferred.make<void>()
+    const changingRelease = yield* Deferred.make<void>()
+    const promiseEntered = yield* Deferred.make<void>()
+    const promiseRelease = Promise.withResolvers<void>()
+    const inside: { effect?: string[]; promise?: string[] } = {}
+
+    let fallbackGate:
+      | { readonly entered: Deferred.Deferred<void>; readonly release: Deferred.Deferred<void> }
+      | undefined
+    const changingV2: Plugin.Generation = {
+      id: "changing",
+      revision: "2",
+      effect: (ctx) =>
+        Effect.gen(function* () {
+          events.push("start:changing:2")
+          yield* Effect.addFinalizer(() => Effect.sync(() => void events.push("stop:changing:2")))
+          yield* ctx.command.transform((editor) =>
+            editor.add({ name: "changing", description: "2", execute: () => Effect.void }),
+          )
+          if (fallbackGate) {
+            yield* Deferred.succeed(fallbackGate.entered, undefined)
+            yield* Deferred.await(fallbackGate.release)
+            return
+          }
+          inside.effect = (yield* ctx.command.list().pipe(Effect.orDie)).data.map(
+            (item) => `${item.name}:${item.description ?? ""}`,
+          )
+          yield* Deferred.succeed(changingEntered, undefined)
+          yield* Deferred.await(changingRelease)
+        }),
+    }
+
+    const v2 = ["prefix:1", "changing:2", "promise-tail:2", "effect-tail:1"]
+    const reload = yield* plugins
+      .activate([
+        effectPlugin("prefix", "1", "1"),
+        changingV2,
+        promisePlugin("2", {
+          entered: promiseEntered,
+          release: promiseRelease,
+          onPause: (seen) => void (inside.promise = seen),
+        }),
+        effectPlugin("effect-tail", "1", "1"),
+      ])
+      .pipe(Effect.forkScoped({ startImmediately: true }))
+    // Register after forkScoped so LIFO cleanup resolves the uninterruptible Promise gate before joining the fiber.
+    yield* Effect.addFinalizer(() => Effect.sync(() => promiseRelease.resolve()))
+
+    yield* Deferred.await(changingEntered)
+    expect(yield* names()).toEqual(v1)
+    expect(yield* commands.get("effect-tail")).toMatchObject({ name: "effect-tail", description: "1" })
+    expect(inside.effect).toEqual(["prefix:1", "changing:2"])
+    expect(updates).toEqual([])
+
+    yield* Deferred.succeed(changingRelease, undefined)
+    yield* Deferred.await(promiseEntered)
+    expect(yield* names()).toEqual(v1)
+    expect(inside.promise).toEqual(["prefix:1", "changing:2", "promise-tail:2"])
+    expect(updates).toEqual([])
+
+    promiseRelease.resolve()
+    yield* Fiber.join(reload)
+    expect(yield* names()).toEqual(v2)
+    expect(updates).toEqual([v2])
+    expect(events).toEqual([
+      "stop:effect-tail:1",
+      "stop:promise-tail:1",
+      "stop:changing:1",
+      "start:changing:2",
+      "start:promise-tail:1",
+      "start:effect-tail:1",
+    ])
+
+    // A failing revision that reloads its fallback (and leaves the final catalog unchanged) stays complete throughout.
+    updates.length = 0
+    const brokenEntered = yield* Deferred.make<void>()
+    const brokenRelease = yield* Deferred.make<void>()
+    fallbackGate = {
+      entered: yield* Deferred.make<void>(),
+      release: yield* Deferred.make<void>(),
+    }
+    const fallbackReload = yield* plugins
+      .activate([
+        effectPlugin("prefix", "1", "1"),
+        effectPlugin("changing", "3", "3-broken", {
+          entered: brokenEntered,
+          release: brokenRelease,
+          fail: true,
+        }),
+        promisePlugin("2"),
+        effectPlugin("effect-tail", "1", "1"),
+      ])
+      .pipe(Effect.forkScoped({ startImmediately: true }))
+
+    yield* Deferred.await(brokenEntered)
+    expect(yield* names()).toEqual(v2)
+    expect(updates).toEqual([])
+
+    yield* Deferred.succeed(brokenRelease, undefined)
+    yield* Deferred.await(fallbackGate.entered)
+    expect(yield* names()).toEqual(v2)
+    expect(updates).toEqual([])
+
+    yield* Deferred.succeed(fallbackGate.release, undefined)
+    yield* Fiber.join(fallbackReload)
+    expect(yield* names()).toEqual(v2)
+    expect(updates).toEqual([])
+    expect((yield* plugins.list()).find((item) => item.id === "changing")?.state.status).toBe("failed")
+  }),
+)
+
+it.effect("exposes commands as they load during initial cold-start activation", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const commands = yield* Command.Service
+    const entered = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+
+    const initial = yield* plugins
+      .activate([
+        {
+          id: "first",
+          revision: "1",
+          effect: (ctx) =>
+            ctx.command
+              .transform((editor) => editor.add({ name: "first", execute: () => Effect.void }))
+              .pipe(Effect.asVoid),
+        },
+        {
+          id: "second",
+          revision: "1",
+          effect: (ctx) =>
+            Deferred.succeed(entered, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.andThen(
+                ctx.command.transform((editor) => editor.add({ name: "second", execute: () => Effect.void })),
+              ),
+              Effect.asVoid,
+            ),
+        },
+      ])
+      .pipe(Effect.forkScoped({ startImmediately: true }))
+
+    yield* Deferred.await(entered)
+    expect((yield* commands.list()).map((item) => item.name)).toEqual(["first"])
+
+    yield* Deferred.succeed(release, undefined)
+    yield* Fiber.join(initial)
+    expect((yield* commands.list()).map((item) => item.name)).toEqual(["first", "second"])
   }),
 )
