@@ -42,8 +42,7 @@ trait ProjectSwitcherOps {
     fn wire_row(&self, line: El, key: &str) -> El;
     fn wire_choose(&self, node: El, key: &'static str) -> El;
     fn wire_drill_worktrees(&self, node: El, server: Option<ServerKey>, pid: String, key: String) -> El;
-    fn scroll_windowed(&self, p: &Pal, viewport: El, list: El) -> El;
-    fn scroll_listbox(&self, label: &'static str, p: &Pal, scroll_h: f32, list: El) -> El;
+    fn scroll(&self, p: &Pal, viewport: El, list: El) -> El;
     fn wire_modal_close(&self, card: El) -> El;
 }
 
@@ -76,12 +75,8 @@ impl<H: ProjectSwitcherHost + 'static> ProjectSwitcherOps for H {
         node.on_press(move |s: &mut H, tx: &mut Tx| super::drill_server_worktrees(s, server.clone(), &pid, key.clone(), tx))
     }
 
-    fn scroll_windowed(&self, p: &Pal, viewport: El, list: El) -> El {
+    fn scroll(&self, p: &Pal, viewport: El, list: El) -> El {
         scroller("project-switcher-scroll").bar(Bar::MenuScroll).build::<H>(p, viewport, list)
-    }
-
-    fn scroll_listbox(&self, label: &'static str, p: &Pal, scroll_h: f32, list: El) -> El {
-        dlg::compact_listbox_scroll::<H>("project-switcher-scroll", label, p, scroll_h, list)
     }
 
     fn wire_modal_close(&self, card: El) -> El {
@@ -128,60 +123,29 @@ fn view_inner(host: &dyn ProjectSwitcherHost, ops: &dyn ProjectSwitcherOps, p: &
     ));
     let search = dlg::compact_search_row("project-switcher-field", dlg::COMPACT_SEARCH_ROW, leading, input, None);
 
-    // `command-palette-results` (`location/dialog.css:51-62`): 6 in at the sides and foot, rows 2
-    // apart, 4 above the first row unless a group title starts the group.
-    let mut list = dlg::compact_results_col("project-switcher-results").pt(if step_title.is_some() { 0.0 } else { 4.0 });
-    let content_h = total_content_h(&list_rows, &open.mode, q, step_title.is_some());
-    let scroll_h = content_h.min(max_h - dlg::COMPACT_HEAD_H).max(0.0);
-    let window = (list_rows.len() > WINDOW_THRESHOLD)
-        .then(|| ViewportWindow::read("project-switcher-scroll", "project-switcher-results", scroll_h).clamped(content_h, scroll_h));
+    // Keep project-step actions (`Other projects`, `No project`, `Add project`) pinned below the
+    // scrollable project list so long lists never hide them. Fall back to scrolling everything
+    // together on very short windows that cannot fit even one project row above the footer.
+    let raw_footer_start = list_rows.iter().position(|r| is_footer_row(&r.kind)).unwrap_or(list_rows.len());
+    let raw_footer_len = list_rows.len() - raw_footer_start;
+    let has_scroll_rows = raw_footer_start > 0;
+    let min_pinned_h = footer_height(raw_footer_len, has_scroll_rows) + if has_scroll_rows { dlg::COMPACT_ROW_H } else { 0.0 };
+    let pin_footer = raw_footer_len > 0 && max_h - dlg::COMPACT_HEAD_H >= min_pinned_h;
+    let footer_start = if pin_footer { raw_footer_start } else { list_rows.len() };
+    let (scroll_rows, footer_rows) = list_rows.split_at(footer_start);
+    let show_scroll = !scroll_rows.is_empty() || footer_rows.is_empty();
+    let footer_h = footer_height(footer_rows.len(), show_scroll);
+    let content_h = if show_scroll { total_content_h(scroll_rows, &open.mode, q, step_title.is_some()) } else { 0.0 };
+    let scroll_h = if show_scroll { content_h.min(max_h - dlg::COMPACT_HEAD_H - footer_h).max(0.0) } else { 0.0 };
     // `currentDestination`: the drilled project's row the draft runs in shows a check.
     let current = match &open.mode {
         StepMode::Worktrees { project, .. } if host.draft_project().is_some_and(|d| &d.id == project) => host.draft_dir(),
         _ => None,
     };
-    let mut y = if step_title.is_some() { 0.0_f32 } else { 4.0 };
-    if let Some(title) = step_title {
-        // The list's heading, not a control or a Tab stop (opencode#66090): it was the step's
-        // back button.
-        list = list.role("group").label_static(title).child(dlg::compact_group_heading(p, "project-switcher-title", title));
-        y += 32.0;
-    }
-    if list_rows.is_empty() {
-        let waiting = matches!(open.mode, StepMode::Branches { list: branches::List::Loading(_), .. });
-        list = list.child(dlg::compact_empty_box(p, "project-switcher-empty", (!waiting).then(|| t!("palette.empty"))));
-    }
     let numbered = host.offers_scratch();
-    let mut shown_other_heading = false;
-    let mut children = Vec::with_capacity(if window.is_some() { 32 } else { list_rows.len() });
-    let mut skipped: Option<(usize, usize)> = None;
-    for (idx, r) in list_rows.iter().enumerate() {
-        if !q.is_empty() && open.mode == StepMode::Projects && r.section == "Other projects" && !shown_other_heading {
-            shown_other_heading = true;
-            flush_gap(&mut children, &mut skipped);
-            children.push(dlg::compact_group_heading(p, "psw-other-heading", t!("session.new.location.otherProjects")));
-            y += 32.0;
-        }
-        // A hairline across the dialog before Add project, and between New worktree and the
-        // worktrees (`dialog.tsx:371-382`).
-        if has_divider(&list_rows, idx) {
-            flush_gap(&mut children, &mut skipped);
-            // `new-session-location-action-divider`: a 1 pt rule at half its height, 2 above and below (`5 pt` + `2 pt` flex gap = `7 pt`).
-            children.push(rune::hairline(p.border).key(format!("psw-divider-{idx}")).my(2.0).mx(-6.0));
-            y += 7.0;
-        }
-        let row_y = y;
-        y += ROW_STRIDE;
+    let total_rows = list_rows.len();
+    let build_row = |idx: usize, r: &SwitcherRow| {
         let is_active = lit.as_deref() == Some(r.key.as_str());
-        if !is_active && window.is_some_and(|vp| !vp.contains(row_y, dlg::COMPACT_ROW_H)) {
-            if let Some((_, count)) = &mut skipped {
-                *count += 1;
-            } else {
-                skipped = Some((idx, 1));
-            }
-            continue;
-        }
-        flush_gap(&mut children, &mut skipped);
         let checked = current.is_some_and(|dir| matches!(&r.kind, RowKind::Worktree { directory, .. } if same_directory(directory, dir)));
         let shortcut = match r.kind {
             RowKind::Project { .. } if numbered => Bind::TABS.get(idx).copied(),
@@ -192,24 +156,106 @@ fn view_inner(host: &dyn ProjectSwitcherHost, ops: &dyn ProjectSwitcherOps, p: &
         let tone = if is_active { KeycapTone::Selected } else { KeycapTone::Row };
         // The default first highlight isn't a keyboard choice.
         let keyboard = matches!(&open.active, Highlight::Chosen { key, by: Lit::Keys } if key == &r.key);
-        let line = draw_row(host, ops, p, ProjectRowSpec { r, active: is_active, q, w, reveal_on_hover: numbered && !keyboard }).position_in_set(idx + 1, list_rows.len())
-            .children(shortcut.map(|bind| keycap::chord(p, bind.keycaps(), KeycapSize::Md, tone)));
-        children.push(line.children(checked.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted))));
-    }
-    flush_gap(&mut children, &mut skipped);
-    if !children.is_empty() {
-        list = list.children(children);
-    }
+        draw_row(host, ops, p, ProjectRowSpec { r, active: is_active, q, w, reveal_on_hover: numbered && !keyboard })
+            .position_in_set(idx + 1, total_rows)
+            .children(shortcut.map(|bind| keycap::chord(p, bind.keycaps(), KeycapSize::Md, tone)))
+            .children(checked.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted)))
+    };
 
-    let scroll = if window.is_some() {
-        // Opt out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
-        let viewport = col().role("listbox").label_static(placeholder).w_full().h(scroll_h).on_scroll_offset(|_| {});
-        ops.scroll_windowed(p, viewport, list)
+    let build_scroll = |as_listbox: bool| {
+        // `command-palette-results` (`location/dialog.css:51-62`): 6 in at the sides and foot, rows
+        // 2 apart, 4 above the first row unless a group title starts the group.
+        let mut list = dlg::compact_results_col("project-switcher-results").pt(if step_title.is_some() { 0.0 } else { 4.0 });
+        let window = (scroll_rows.len() > WINDOW_THRESHOLD)
+            .then(|| ViewportWindow::read("project-switcher-scroll", "project-switcher-results", scroll_h).clamped(content_h, scroll_h));
+        let mut y = if step_title.is_some() { 0.0_f32 } else { 4.0 };
+        if let Some(title) = step_title {
+            // The list's heading, not a control or a Tab stop (opencode#66090): it was the step's
+            // back button.
+            list = list.role("group").label_static(title).child(dlg::compact_group_heading(p, "project-switcher-title", title));
+            y += 32.0;
+        }
+        if scroll_rows.is_empty() {
+            let waiting = matches!(open.mode, StepMode::Branches { list: branches::List::Loading(_), .. });
+            list = list.child(dlg::compact_empty_box(p, "project-switcher-empty", (!waiting).then(|| t!("palette.empty"))));
+        }
+        let mut shown_other_heading = false;
+        let mut children = Vec::with_capacity(if window.is_some() { 32 } else { scroll_rows.len() });
+        let mut skipped: Option<(usize, usize)> = None;
+        for (idx, r) in scroll_rows.iter().enumerate() {
+            if !q.is_empty() && open.mode == StepMode::Projects && r.section == "Other projects" && !shown_other_heading {
+                shown_other_heading = true;
+                flush_gap(&mut children, &mut skipped);
+                children.push(dlg::compact_group_heading(p, "psw-other-heading", t!("session.new.location.otherProjects")));
+                y += 32.0;
+            }
+            // A hairline across the dialog before Add project, and between New worktree and the
+            // worktrees (`dialog.tsx:371-382`).
+            if has_divider(scroll_rows, idx) {
+                flush_gap(&mut children, &mut skipped);
+                // `new-session-location-action-divider`: a 1 pt rule at half its height, 2 above and below (`5 pt` + `2 pt` flex gap = `7 pt`).
+                children.push(rune::hairline(p.border).key(format!("psw-divider-{idx}")).my(2.0).mx(-6.0));
+                y += 7.0;
+            }
+            let row_y = y;
+            y += ROW_STRIDE;
+            let is_active = lit.as_deref() == Some(r.key.as_str());
+            if !is_active && window.is_some_and(|vp| !vp.contains(row_y, dlg::COMPACT_ROW_H)) {
+                if let Some((_, count)) = &mut skipped {
+                    *count += 1;
+                } else {
+                    skipped = Some((idx, 1));
+                }
+                continue;
+            }
+            flush_gap(&mut children, &mut skipped);
+            children.push(build_row(idx, r));
+        }
+        flush_gap(&mut children, &mut skipped);
+        if !children.is_empty() {
+            list = list.children(children);
+        }
+        let mut viewport = col().w_full().h(scroll_h).shrink().min_h(0.0);
+        if as_listbox {
+            viewport = viewport.role("listbox").label_static(placeholder);
+        } else {
+            // Soften overflowing edges against the pinned footer hairline and keep keyboard-revealed
+            // rows clear of the fade (and inset by the list's bottom padding at the end).
+            viewport = viewport.scroll_fade(rune::ScrollFade::strength(16.0).linear()).scroll_margin(16.0);
+        }
+        if window.is_some() {
+            // Opt out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
+            viewport = viewport.on_scroll_offset(|_| {});
+        }
+        ops.scroll(p, viewport, list)
+    };
+
+    let body = if footer_rows.is_empty() {
+        build_scroll(true)
     } else {
-        ops.scroll_listbox(placeholder, p, scroll_h, list)
+        let scroll = show_scroll.then(|| build_scroll(false).shrink().min_h(0.0));
+        let footer = col()
+            .key("project-switcher-footer")
+            .w_full()
+            .px(6.0)
+            .pt(if show_scroll { 6.0 } else { 4.0 })
+            .pb(6.0)
+            .gap(dlg::COMPACT_ROW_GAP)
+            .children(footer_rows.iter().enumerate().map(|(offset, r)| build_row(footer_start + offset, r)));
+        // Wrap both the scroller and the pinned footer in one listbox so `active_descendant` and
+        // `position_in_set` stay scoped to a single listbox for every row.
+        col()
+            .key("project-switcher-listbox")
+            .role("listbox")
+            .label_static(placeholder)
+            .w_full()
+            .children(scroll)
+            .children(show_scroll.then(|| rune::hairline(p.border).key("project-switcher-footer-divider").w_full()))
+            .child(footer)
     };
     let card = dlg::CompactCard { dialog: "project-switcher", label: placeholder, search: "project-switcher-search", divider: "project-switcher-divider" };
-    let dialog = ops.wire_modal_close(dlg::compact_dialog_card(p, card, [w, dlg::COMPACT_HEAD_H + scroll_h], search, None, scroll));
+    let card_h = (dlg::COMPACT_HEAD_H + scroll_h + footer_h).min(max_h);
+    let dialog = ops.wire_modal_close(dlg::compact_dialog_card(p, card, [w, card_h], search, None, body));
     dlg::compact_modal_layer("project-switcher-scrim", p, size, win, dialog)
 }
 
@@ -234,6 +280,19 @@ fn search_back_shell(p: &Pal) -> El {
         .focus_inset(p)
         .hover(p.hover)
         .child(icon(&ic::ARROW_LEFT, 16.0).color(p.icon_muted).mirror_in_rtl())
+}
+
+fn is_footer_row(kind: &RowKind) -> bool {
+    matches!(kind, RowKind::Other { .. } | RowKind::NoProject | RowKind::Add)
+}
+
+fn footer_height(count: usize, with_divider: bool) -> f32 {
+    if count == 0 {
+        return 0.0;
+    }
+    // `1 pt` hairline + `6 pt` top padding when below the scroll region, else `4 pt` under the
+    // search divider's `2 pt` bottom margin; `compact_rows_height` includes `6 pt` bottom padding.
+    (if with_divider { 7.0 } else { 4.0 }) + dlg::compact_rows_height(count)
 }
 
 fn has_divider(list_rows: &[SwitcherRow], idx: usize) -> bool {

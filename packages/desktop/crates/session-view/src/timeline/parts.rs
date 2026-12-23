@@ -121,14 +121,10 @@ fn copy_prompt_button<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, 
             };
             if let Some(copied) = text {
                 tx.copy(copied);
-                crate::copied::mark_copied(s, copy_key(id), tx);
+                with_prefixed_key("copy-u-", id, |k| crate::copied::mark_copied_str(s, k, tx));
             }
         })
         .child(glyph)
-}
-
-fn copy_key(id: &str) -> String {
-    format!("copy-u-{id}")
 }
 
 fn resolve_fold_scan<S: TimelineHost>(
@@ -500,7 +496,7 @@ fn user_bubble_inner(s: &dyn ops::BubbleOps, p: &Pal, a: UserBubbleArgs<'_>) -> 
 /// The hover group a run of prompts shares with the footer under its last bubble (`end`), which
 /// hangs outside the bubble's row.
 fn prompt_hover(end: &str) -> String {
-    format!("prompt-hover:{end}")
+    ["prompt-hover:", end].concat()
 }
 
 /// The last bubble shares its footer with the run. A separate prompt immediately after
@@ -670,7 +666,7 @@ pub fn reply_hover(
 
 /// The hover group of a finished turn whose reply is message `id`.
 pub fn settled_hover(id: &str) -> String {
-    format!("{REPLY_HOVER}-{id}")
+    [REPLY_HOVER, "-", id].concat()
 }
 
 /// The message index of the latest turn that has a finished reply to copy

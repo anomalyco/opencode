@@ -154,15 +154,7 @@ fn build_module() -> AutomationsModule {
 
 fn init_state_impl(s: &mut App) {
     #[cfg(target_arch = "wasm32")]
-    {
-        use opencode_feature_automations::inspector_bridge;
-
-        edit::split_bridge::install_core_for::<App>();
-        if !inspector_bridge::has_core_ops() {
-            inspector_bridge::install_core_ops(inspector_bridge::build_core_ops::<App>());
-        }
-        inspector_bridge::install_for::<App>();
-    }
+    edit::split_bridge::install_core_for::<App>();
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     super::format::install_cron_label(opencode_feature_automations::format::pending_trigger_label);
     if s.kernel.slots.try_untracked(&AUTOMATIONS).is_none() {

@@ -423,3 +423,17 @@ pub(super) fn remove_offering_host(host: &mut dyn ServerRuntimeHost, url: &str) 
         host.offer_removed_server_undo(server, index);
     }
 }
+
+/// Unpackaged dev fallback loopback server (`DEFAULT_SERVER` plus optional
+/// `OPENCODE_SERVER_PASSWORD`) probed when managed sidecar startup fails without a bundled CLI.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn dev_fallback_server() -> opencode_kit::client::Server {
+    let mut plain = opencode_kit::client::Server::anonymous(opencode_kit::client::DEFAULT_SERVER);
+    if let Some(pw) = std::env::var_os("OPENCODE_SERVER_PASSWORD")
+        .and_then(|v| v.into_string().ok())
+        .filter(|p| !p.is_empty())
+    {
+        plain = plain.with_password(&pw);
+    }
+    plain
+}

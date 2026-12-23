@@ -18,13 +18,9 @@ mod diff_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod file_tools_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-mod notices_split;
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod prompt_folds_split;
 #[cfg(target_arch = "wasm32")]
 mod prose_split;
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-mod question_row_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod working_split;
 pub(crate) mod split;
@@ -229,8 +225,6 @@ impl Feature<App> for TimelineExtrasFeature {
             builder.add_close("workspace_markdown.close", prose_split::on_close);
             builder.add_setup("codemode_tools.waker", codemode_split::setup_waker);
             builder.add_close("codemode_tools.close", codemode_split::on_close);
-            builder.add_setup("turn_notices.waker", notices_split::setup_waker);
-            builder.add_close("turn_notices.close", notices_split::on_close);
             builder.add_setup("diff_render.waker", diff_split::setup_waker);
             builder.add_close("diff_render.close", diff_split::on_close);
             builder.add_setup("file_tools.waker", file_tools_split::setup_waker);
@@ -241,7 +235,6 @@ impl Feature<App> for TimelineExtrasFeature {
             builder.add_close("prompt_folds.close", prompt_folds_split::on_close);
             builder.add_setup("approval_dock.waker", approval_dock_split::setup_waker);
             builder.add_close("approval_dock.close", approval_dock_split::on_close);
-            builder.add_setup("question_row.waker", question_row_split::setup_waker);
             builder.add_setup("stream_motion.waker", working_split::setup_waker);
         }
         builder.schedule(crate::tick::stage::DERIVE_TIMELINE, "timeline_extras.todos", sync);
@@ -270,47 +263,220 @@ impl Feature<App> for TimelineExtrasFeature {
     }
 }
 
+/// Multiplexed lazy Wasm split driver (`#[rune::split("approval_dock")]`) shared by
+/// `session_view::dock` and `session_view::question_row`, mirroring `media_split.rs` so each
+/// consumer tracks its own demand and failure state over one `HookSplitSpec`.
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod approval_dock_split {
+    use std::cell::Cell;
+
     use opencode_kernel::Slot;
     use rune::{Tx, WakeKey, Waker};
-    use session_view::dock::{DockLoadState, has_deferred, has_request, install_split_hooks, register_host, reset_on_close, set_load_state, take_deferred, take_requests};
+    use session_view::dock::{self, DockLoadState};
+    use session_view::question_row::{self, QuestionRowLoadState};
+
     use crate::App;
-    use crate::surfaces::split::hook_driver::{HookFuture, HookMode, HookSplitDriver, HookSplitLocal, HookSplitSpec, StaleToast, invalidate_instant, reload_or_toast};
+    use crate::surfaces::split::hook_driver::{
+        HookFuture, HookMode, HookSplitDriver, HookSplitLocal, HookSplitSpec, StaleToast,
+        invalidate_instant, reload_or_toast,
+    };
 
     /// Unique even ASCII `WakeKey` (`b"aprvdoc0"`, LSB `0`).
     const WAKE_KEY: WakeKey = WakeKey::new(0x6170_7276_646f_6330);
-    const SURFACE_NAME: &str = "the approval dock";
+    const DOCK_SURFACE: &str = "the approval dock";
+    const ROW_SURFACE: &str = "question rows";
+
+    const DOCK: u8 = 1 << 0;
+    const ROW: u8 = 1 << 1;
+
+    const FAIL_NONE: u8 = 0;
+    const FAIL_TRANSIENT: u8 = 1;
+    const FAIL_STALE: u8 = 2;
+
     static SPLIT: Slot<HookSplitDriver> = Slot::new_untracked_mut();
-    thread_local! { static LOCAL: HookSplitLocal = const { HookSplitLocal::new() }; }
+    thread_local! {
+        static LOCAL: HookSplitLocal = const { HookSplitLocal::new() };
+        /// Consumers (`DOCK` / `ROW`) participating in the active attempt.
+        static IN_FLIGHT: Cell<u8> = const { Cell::new(0) };
+        /// Consumers whose attempt already failed (`FAIL_TRANSIENT` or `FAIL_STALE`).
+        static ATTEMPTED: Cell<u8> = const { Cell::new(0) };
+        /// Last recorded failure class while unsettled (`FAIL_NONE`, `FAIL_TRANSIENT`, or `FAIL_STALE`).
+        static FAILURE: Cell<u8> = const { Cell::new(FAIL_NONE) };
+        /// Consumers whose bridge transitioned to `Failed` in the most recent `set_failed` call.
+        static LAST_FAILED: Cell<u8> = const { Cell::new(0) };
+        /// Unattempted consumers that hit an already-recorded terminal stale-build failure in `poll`.
+        static STALE_NOTIFY: Cell<u8> = const { Cell::new(0) };
+        /// Mirrors `HookSplitLocal`'s closed state so `discard_closed` never mutates attempt tracking.
+        static CLOSED: Cell<bool> = const { Cell::new(false) };
+        /// Set once `install_hooks` installs both hook tables (neither bridge exposes `is_ready()`).
+        static READY: Cell<bool> = const { Cell::new(false) };
+    }
+
     static SPEC: HookSplitSpec = HookSplitSpec {
         slot: &SPLIT, local: &LOCAL, wake_key: WAKE_KEY, load: load_boxed, poll_fn: poll,
-        register_host: || register_host(|| SPEC.wake(), |h| reload_or_toast(h, SURFACE_NAME)),
-        has_request, take_requests,
-        set_loading: || set_load_state(DockLoadState::Loading),
-        set_failed: |stale| set_load_state(DockLoadState::Failed { stale }),
-        on_close_discard: Some(reset_on_close),
+        register_host, has_request, take_requests, set_loading, set_failed,
+        on_close_discard: Some(dock::reset_on_close),
         mode: HookMode::Retryable {
-            surface: SURFACE_NAME, stale_toast: StaleToast::Once,
-            on_failed: Some(|s, tx, changed| { if changed && has_deferred() { repaint(s, tx); } }),
-            on_retry_pending: Some(|s, tx| { if has_deferred() { repaint(s, tx); } }),
+            surface: DOCK_SURFACE,
+            // Keep the host waker attached after a stale-build failure so an unattempted sibling
+            // still wakes `poll` and transitions to `Failed { stale: true }` via `STALE_NOTIFY`;
+            // `take_requests` returns `(false, false)` under `FAIL_STALE` so no second toast fires.
+            stale_toast: StaleToast::OnRetry,
+            on_failed: Some(|s, tx, changed| {
+                let failed = LAST_FAILED.replace(0);
+                if changed { repaint_deferred(s, tx, failed); }
+            }),
+            on_retry_pending: Some(|s, tx| repaint_deferred(s, tx, IN_FLIGHT.get())),
         },
     };
-    fn repaint(s: &App, tx: &mut Tx) { s.kernel.slots.touch(&crate::question::QUESTION); invalidate_instant(tx); }
+
+    fn consumer_mask(dock: bool, row: bool) -> u8 {
+        (if dock { DOCK } else { 0 }) | (if row { ROW } else { 0 })
+    }
+
+    fn clear_demand() {
+        IN_FLIGHT.set(0);
+        ATTEMPTED.set(0);
+        FAILURE.set(FAIL_NONE);
+        LAST_FAILED.set(0);
+        STALE_NOTIFY.set(0);
+    }
+
+    fn apply_loading(mask: u8) {
+        if mask & DOCK != 0 { dock::set_load_state(DockLoadState::Loading); }
+        if mask & ROW != 0 { question_row::set_load_state(QuestionRowLoadState::Loading); }
+    }
+
+    fn register_host() {
+        dock::register_host(|| SPEC.wake(), |h| reload_or_toast(h, DOCK_SURFACE));
+        question_row::register_host(|| SPEC.wake(), |h| reload_or_toast(h, ROW_SURFACE));
+    }
+
+    fn has_request() -> bool { dock::has_request() || question_row::has_request() }
+
+    fn take_requests() -> (bool, bool) {
+        let (dock_load, dock_retry) = dock::take_requests();
+        let (row_load, row_retry) = question_row::take_requests();
+        if CLOSED.get() { return (false, false); }
+        let load_mask = consumer_mask(dock_load, row_load);
+        let retry_mask = consumer_mask(dock_retry, row_retry);
+        if (load_mask | retry_mask) == 0 { return (false, false); }
+        let attempted = ATTEMPTED.get();
+        let failure = FAILURE.get();
+        if failure == FAIL_STALE {
+            let fresh = load_mask & !attempted;
+            if fresh != 0 {
+                ATTEMPTED.set(attempted | fresh);
+                STALE_NOTIFY.set(STALE_NOTIFY.get() | fresh);
+                if fresh & DOCK != 0 { dock::set_load_state(DockLoadState::Failed { stale: true }); }
+                if fresh & ROW != 0 { question_row::set_load_state(QuestionRowLoadState::Failed { stale: true }); }
+            }
+            return (false, false);
+        }
+        let demanding = (load_mask & !attempted) | retry_mask;
+        if demanding == 0 { return (false, false); }
+        if failure == FAIL_TRANSIENT {
+            // First demand from the other consumer gets one retry without disturbing the
+            // already-failed consumer; repeated passive demands stay gated until explicit retry.
+            IN_FLIGHT.set(demanding);
+            ATTEMPTED.set(attempted & !retry_mask);
+            return (true, true);
+        }
+        let prev_flight = IN_FLIGHT.get();
+        if prev_flight == 0 && load_mask == 0 { return (false, false); }
+        IN_FLIGHT.set(prev_flight | demanding);
+        ATTEMPTED.set(attempted & !retry_mask);
+        if prev_flight != 0 { apply_loading(demanding & !prev_flight); }
+        (dock_load || row_load, dock_retry || row_retry)
+    }
+
+    fn set_loading() {
+        FAILURE.set(FAIL_NONE);
+        LAST_FAILED.set(0);
+        apply_loading(IN_FLIGHT.get());
+    }
+
+    fn set_failed(stale: bool) {
+        let active = IN_FLIGHT.replace(0);
+        let failed = ATTEMPTED.get() | active;
+        ATTEMPTED.set(failed);
+        FAILURE.set(if stale { FAIL_STALE } else { FAIL_TRANSIENT });
+        // Keep untouched consumers `Idle` so their first demand still triggers an attempt; when a
+        // later attempt observes a terminal stale build, upgrade any earlier transient failure too.
+        let notify = if stale { failed } else { active };
+        LAST_FAILED.set(notify);
+        if notify & DOCK != 0 { dock::set_load_state(DockLoadState::Failed { stale }); }
+        if notify & ROW != 0 { question_row::set_load_state(QuestionRowLoadState::Failed { stale }); }
+    }
+
+    fn repaint(s: &App, tx: &mut Tx) {
+        s.kernel.slots.touch(&crate::question::QUESTION);
+        invalidate_instant(tx);
+    }
+
+    fn repaint_deferred(s: &App, tx: &mut Tx, mask: u8) {
+        if mask & DOCK != 0 && dock::has_deferred() {
+            repaint(s, tx);
+        } else if mask & ROW != 0 && question_row::has_deferred() {
+            invalidate_instant(tx);
+        }
+    }
+
     fn install_hooks(s: &mut App, tx: &mut Tx) {
-        install_split_hooks::<App>();
-        set_load_state(DockLoadState::Ready);
-        if take_deferred() { repaint(s, tx); }
+        clear_demand();
+        dock::install_split_hooks::<App>();
+        dock::set_load_state(DockLoadState::Ready);
+        question_row::install_split_hooks::<App>();
+        question_row::set_load_state(QuestionRowLoadState::Ready);
+        READY.set(true);
+        let dock_deferred = dock::take_deferred();
+        let row_deferred = question_row::take_deferred();
+        if dock_deferred || row_deferred { repaint(s, tx); }
         tx.instant();
     }
+
     mod loader {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
         #[rune::split("approval_dock")]
         pub(super) async fn load_approval_dock_module() -> HookModule { HookModule(install_hooks) }
     }
+
     fn load_boxed() -> HookFuture { Box::pin(loader::load_approval_dock_module()) }
-    fn poll(s: &mut App, tx: &mut Tx) -> bool { SPEC.poll(s, tx) }
-    pub(super) fn setup_waker(s: &mut App, waker: Waker) { SPEC.setup_waker(s, waker); }
-    pub(super) fn on_close(s: &mut App) { SPEC.on_close(s); }
+
+    fn poll(s: &mut App, tx: &mut Tx) -> bool {
+        let mut changed = SPEC.poll(s, tx);
+        let notified = STALE_NOTIFY.replace(0);
+        if notified != 0 {
+            repaint_deferred(s, tx, notified);
+            changed = true;
+        }
+        changed
+    }
+
+    pub(super) fn setup_waker(s: &mut App, waker: Waker) {
+        CLOSED.set(false);
+        SPEC.setup_waker(s, waker);
+    }
+
+    pub(super) fn on_close(s: &mut App) {
+        CLOSED.set(true);
+        SPEC.on_close(s);
+        if READY.get() { return; }
+        let _discarded = question_row::take_deferred();
+        LAST_FAILED.set(0);
+        STALE_NOTIFY.set(0);
+        if FAILURE.get() == FAIL_STALE {
+            IN_FLIGHT.set(0);
+            return;
+        }
+        let active = IN_FLIGHT.replace(0) | ATTEMPTED.replace(0);
+        FAILURE.set(FAIL_NONE);
+        if let Some(driver) = s.kernel.slots.try_get_mut_untracked(&SPLIT) {
+            driver.disarm();
+            *driver = HookSplitDriver::default();
+        }
+        if active & DOCK != 0 { dock::set_load_state(DockLoadState::Idle); }
+        if active & ROW != 0 { question_row::set_load_state(QuestionRowLoadState::Idle); }
+    }
 }

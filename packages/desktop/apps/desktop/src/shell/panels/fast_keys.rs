@@ -625,8 +625,8 @@ pub(super) fn plugin_watched_stamp(app: &App) -> (u64, u32) {
     }
     if mask & (WATCH_SERVER_CONNECTED | WATCH_DIFF | WATCH_TIMELINE) != 0 {
         match Tracked::untracked(&app.source) {
-            crate::Source::Live { server, .. } => (true, server.base.as_str()).hash(&mut h),
-            crate::Source::Fixture => (false, "").hash(&mut h),
+            crate::Source::Live { server, requests, .. } => (true, requests.is_some(), server.base.as_str()).hash(&mut h),
+            crate::Source::Fixture => (false, false, "").hash(&mut h),
         }
     }
     if mask & WATCH_SERVER_CONNECTED != 0 {

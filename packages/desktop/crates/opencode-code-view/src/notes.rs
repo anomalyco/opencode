@@ -11,7 +11,7 @@
 use rune::{El, Icon, Tx, col, el, icon, row};
 use rune_kit::diff::Side;
 use opencode_ui::palette::Pal;
-use opencode_ui::virtual_key::with_u64_key;
+use opencode_ui::virtual_key::{format_u64, with_u64_key};
 
 /// Lines a selection or comment covers (Pierre's `SelectedLineRange`): from `start` to `end`,
 /// either way round; in a diff, the side each end is on (`end_side` only when it differs).
@@ -187,11 +187,12 @@ pub fn text_key(file: usize, side: Option<Side>, line: u32) -> String {
 
 pub(crate) fn text_key_impl(file: usize, side: Option<Side>, line: u32) -> String {
     let side = match side {
-        None => "file",
-        Some(Side::Old) => "old",
-        Some(Side::New) => "new",
+        None => ":file:",
+        Some(Side::Old) => ":old:",
+        Some(Side::New) => ":new:",
     };
-    format!("source:{file}:{side}:{line}")
+    let (mut file_buf, mut line_buf) = ([0u8; 20], [0u8; 20]);
+    ["source:", format_u64(file as u64, &mut file_buf), side, format_u64(u64::from(line), &mut line_buf)].concat()
 }
 
 fn decode(key: &str) -> Option<(usize, Option<Side>, u32)> {

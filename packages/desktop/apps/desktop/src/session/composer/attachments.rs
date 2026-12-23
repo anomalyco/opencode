@@ -154,8 +154,8 @@ impl AttachmentsHost for App {
     }
 }
 
-/// Matches Rune's 32 MiB encoded clipboard image limit (`rune_transfer::clipboard::MAX_IMAGE_BYTES`).
-const MAX_STAGED_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+/// Matches Rune's 32 MiB encoded clipboard limit (`rune_transfer::clipboard::MAX_IMAGE_BYTES`).
+const MAX_STAGED_CLIPBOARD_BYTES: usize = 32 * 1024 * 1024;
 
 #[cfg(target_arch = "wasm32")]
 pub fn attach_handles(s: &mut App, handles: Vec<rune::FileHandle>) {
@@ -250,10 +250,11 @@ impl App {
         }
     }
 
-    /// Uploads clipboard image bytes to the server's temp directory when the selected model does
-    /// not accept inline images, so the agent receives a server-readable path attachment.
-    pub(crate) fn stage_pasted_image(
+    /// Uploads clipboard bytes to the server's temp directory as `pasted-<kind>-N.<ext>`, so the
+    /// agent receives a server-readable path attachment without blocking editor shaping.
+    fn stage_pasted_bytes(
         &mut self,
+        kind: &str,
         mime: &str,
         ext: &str,
         bytes: &[u8],
@@ -262,21 +263,55 @@ impl App {
         if !crate::dropzone::accepts_attachments(self) {
             return PasteOutcome::Rejected;
         }
-        if bytes.len() > MAX_STAGED_IMAGE_BYTES {
-            let desc = opencode_i18n::t!("desktop.picker.error.sizeLimit", limit = MAX_STAGED_IMAGE_BYTES >> 20);
+        if bytes.len() > MAX_STAGED_CLIPBOARD_BYTES {
+            let desc = opencode_i18n::t!("desktop.picker.error.sizeLimit", limit = MAX_STAGED_CLIPBOARD_BYTES >> 20);
             crate::status_toast::fail(self, opencode_i18n::t!("prompt.toast.uploadFailed.title"), desc);
             return PasteOutcome::Rejected;
         }
         let live = self.live();
         let payload = if live { bytes.to_vec() } else { Vec::new() };
         let a = &self.composer_ext.attach;
-        let name = next_pasted_name("image", ext, |name| {
+        let name = next_pasted_name(kind, ext, |name| {
             a.files.iter().any(|f| f.name == name)
                 || a.paths.iter().any(|p| p.name == name)
                 || a.uploads.list().iter().any(|u| u.name == name)
         });
         upload_clipboard(self, name, mime, payload);
         if live { PasteOutcome::Attached } else { PasteOutcome::Rejected }
+    }
+
+    /// Uploads clipboard image bytes to the server's temp directory when the selected model does
+    /// not accept inline images, so the agent receives a server-readable path attachment.
+    pub(crate) fn stage_pasted_image(
+        &mut self,
+        mime: &str,
+        ext: &str,
+        bytes: &[u8],
+    ) -> session_view::composer::attachments::PasteOutcome {
+        self.stage_pasted_bytes("image", mime, ext, bytes)
+    }
+
+    /// Uploads oversized pasted clipboard text to the server's temp directory as `pasted-text-N.txt`.
+    pub(crate) fn stage_pasted_text(
+        &mut self,
+        text: &str,
+    ) -> session_view::composer::attachments::PasteOutcome {
+        use session_view::composer::attachments::{HARD_TEXT_PASTE_BYTES, PasteOutcome};
+        // When staging is unavailable (attachments blocked or no live server), fall back to inline
+        // paste below the hard freeze cap so text is never silently dropped; above the cap, surface
+        // a failure toast and reject rather than freezing editor shaping.
+        if !crate::dropzone::accepts_attachments(self) || !self.live() {
+            if text.len() <= HARD_TEXT_PASTE_BYTES {
+                return PasteOutcome::Unhandled;
+            }
+            crate::status_toast::fail(
+                self,
+                opencode_i18n::t!("rune.attach.failed"),
+                opencode_i18n::t!("common.requestFailed"),
+            );
+            return PasteOutcome::Rejected;
+        }
+        self.stage_pasted_bytes("text", "text/plain", "txt", text.as_bytes())
     }
 }
 

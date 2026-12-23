@@ -32,7 +32,7 @@ pub mod streams;
 pub mod touch_keys;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -64,7 +64,8 @@ pub use poll::poll_terminal;
 pub use rename::stamp as rename_stamp;
 pub use side_ops::{
     PLUGIN, apply_pty_event, create_terminal_tab, dispatch_terminal_leader_chrome, ime_terminal,
-    key_terminal, on_focus, poll_panel, surface, tab_label, terminal_focus, toggle_terminal,
+    key_terminal, on_focus, paste_focused_terminal, poll_panel, surface, tab_label, terminal_focus,
+    toggle_terminal,
 };
 pub use touch_keys::{CTRL_DOUBLE_TAP_WINDOW, CtrlEffect, CtrlEvent, CtrlLatch};
 
@@ -301,18 +302,28 @@ pub struct TerminalWorkspace {
 
 impl TerminalWorkspace {
     pub fn next_title_number(&self) -> usize {
-        let used: BTreeSet<usize> = self
-            .tabs
-            .iter()
-            .filter_map(|t| {
-                if t.title_number > 0 {
-                    Some(t.title_number)
-                } else {
-                    persist::number_from_title(&t.title)
-                }
-            })
-            .collect();
-        (1..=used.len() + 1).find(|n| !used.contains(n)).unwrap_or(1)
+        let tab_num = |t: &TerminalTab| {
+            if t.title_number > 0 {
+                Some(t.title_number)
+            } else {
+                persist::number_from_title(&t.title)
+            }
+        };
+        let mut mask = 0u64;
+        for t in &self.tabs {
+            if let Some(n) = tab_num(t)
+                && (1..=64).contains(&n)
+            {
+                mask |= 1u64 << (n - 1);
+            }
+        }
+        if mask != u64::MAX {
+            return (mask.trailing_ones() as usize) + 1;
+        }
+        let limit = self.tabs.len().saturating_add(1);
+        (65..=limit)
+            .find(|&n| !self.tabs.iter().any(|t| tab_num(t) == Some(n)))
+            .unwrap_or(limit)
     }
 }
 
@@ -322,8 +333,8 @@ pub struct TerminalPane {
     pub stored: HashMap<String, StoredWorkspace>,
     /// Whether the saved workspaces were taken in.
     pub saved: persist::Saved,
-    /// Workspace keys, oldest first; a ring so evicting the oldest is `O(1)` (`pop_front`).
-    pub lru_order: VecDeque<String>,
+    /// Workspace keys, oldest first (bounded by [`MAX_TERMINAL_WORKSPACES`]).
+    pub lru_order: Vec<String>,
     /// Interior-mutable blink state so 2 Hz blink edges splice via `RetainedRegion` without
     /// bumping `Tracked<TerminalPane>`.
     pub blink: Cell<CursorBlink>,
@@ -436,10 +447,17 @@ impl TerminalPane {
     }
 
     pub(crate) fn touch_lru(&mut self, key: &str) {
-        self.lru_order.retain(|k| k != key);
-        self.lru_order.push_back(key.to_owned());
+        if self.lru_order.last().is_some_and(|k| k == key) {
+            return;
+        }
+        if let Some(pos) = self.lru_order.iter().position(|k| k == key) {
+            let existing = self.lru_order.remove(pos);
+            self.lru_order.push(existing);
+        } else {
+            self.lru_order.push(key.to_owned());
+        }
         while self.lru_order.len() > MAX_TERMINAL_WORKSPACES {
-            let Some(oldest) = self.lru_order.pop_front() else { break };
+            let oldest = self.lru_order.remove(0);
             if let Some(ws) = self.workspaces.remove(&oldest) {
                 for tab in &ws.tabs {
                     grid::evict_tab_rows(&tab.id);

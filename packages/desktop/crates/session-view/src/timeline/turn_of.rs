@@ -72,6 +72,12 @@ impl TurnOfEntry {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn missing_prompts_result() -> ! {
+    unreachable!("TurnOfLru::with_prompts_inner invokes callback once")
+}
+
 fn scan_prompts(t: &Transcript, dst: &mut Vec<usize>) {
     dst.clear();
     dst.extend(
@@ -105,7 +111,23 @@ impl TurnOfLru {
         }
     }
 
+    #[inline]
     fn with_prompts<R>(&mut self, t: &Transcript, f: impl FnOnce(&[usize]) -> R) -> R {
+        let mut f = Some(f);
+        let mut out = None;
+        self.with_prompts_inner(t, &mut |ps| {
+            if let Some(callback) = f.take() {
+                out = Some(callback(ps));
+            }
+        });
+        match out {
+            Some(value) => value,
+            None => missing_prompts_result(),
+        }
+    }
+
+    #[inline(never)]
+    fn with_prompts_inner(&mut self, t: &Transcript, f: &mut dyn FnMut(&[usize])) {
         let first = t.messages.first().map(Message::id);
         let last = t.messages.last().map(Message::id);
         if let Some(pos) = self.entries.iter().rposition(|e| e.session == t.session) {
@@ -117,14 +139,16 @@ impl TurnOfLru {
             if let Some(entry) = self.entries.last()
                 && entry.matches(t, first, last)
             {
-                return f(&entry.prompts);
+                f(&entry.prompts);
+                return;
             }
             // Existing entry is stale: detach it so budget accounting stays exact before rebuilding.
             if let Some(mut stale) = self.entries.pop() {
                 self.total_entries = self.total_entries.saturating_sub(stale.prompts.len());
                 scan_prompts(t, &mut stale.prompts);
                 if stale.prompts.len() > MAX_TURN_OF_ENTRIES {
-                    return f(&stale.prompts);
+                    f(&stale.prompts);
+                    return;
                 }
                 let needed = stale.prompts.len();
                 self.evict_for_budget(needed);
@@ -135,7 +159,8 @@ impl TurnOfLru {
                 self.total_entries = self.total_entries.saturating_add(needed);
                 self.entries.push(stale);
                 if let Some(entry) = self.entries.last() {
-                    return f(&entry.prompts);
+                    f(&entry.prompts);
+                    return;
                 }
             }
         }
@@ -143,7 +168,8 @@ impl TurnOfLru {
         let mut prompts = Vec::new();
         scan_prompts(t, &mut prompts);
         if prompts.len() > MAX_TURN_OF_ENTRIES {
-            return f(&prompts);
+            f(&prompts);
+            return;
         }
         let needed = prompts.len();
         self.evict_for_budget(needed);

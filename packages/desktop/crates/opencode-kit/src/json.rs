@@ -325,6 +325,17 @@ pub(crate) fn sanitize_str(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// Serializes `value` as compact JSON into a type-erased [`std::io::Write`] sink so callers with
+/// distinct custom writers share a single `serde_json::Serializer<&mut dyn std::io::Write>`
+/// backend instead of monomorphizing a separate serializer and formatter per writer type.
+#[inline(never)]
+pub fn to_writer_dyn<T: serde::Serialize + ?Sized>(
+    writer: &mut dyn std::io::Write,
+    value: &T,
+) -> Result<(), serde_json::Error> {
+    serde_json::to_writer(writer, value)
+}
+
 /// Approximate heap bytes owned by a `serde_json::Value` tree (iterative walk capped at 4,096 nodes).
 pub fn value_heap_bytes(root: &serde_json::Value) -> usize {
     value_heap_bytes_capped(root, 4096)

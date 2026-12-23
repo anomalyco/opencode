@@ -348,14 +348,11 @@ fn looks_like_path(p: &str) -> bool {
     (ext || separated) && !numeric
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn local_hostname() -> Option<&'static str> {
     static HOSTNAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     HOSTNAME
         .get_or_init(|| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                None
-            }
             #[cfg(windows)]
             {
                 std::env::var_os("COMPUTERNAME")
@@ -385,7 +382,7 @@ fn local_hostname() -> Option<&'static str> {
                     .map(|s| s.trim().to_owned())
                     .filter(|s| !s.is_empty())
             }
-            #[cfg(not(any(target_arch = "wasm32", windows, target_os = "linux", target_os = "macos")))]
+            #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
             {
                 std::env::var_os("HOSTNAME")
                     .and_then(|v| v.into_string().ok())
@@ -396,6 +393,7 @@ fn local_hostname() -> Option<&'static str> {
         .as_deref()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn strip_dot_local(host: &str) -> &str {
     host.len()
         .checked_sub(6)
@@ -412,11 +410,18 @@ fn is_local_osc7_host(host: &str) -> bool {
     {
         return true;
     }
-    let Some(local) = local_hostname() else {
-        return false;
-    };
-    host.eq_ignore_ascii_case(local)
-        || strip_dot_local(host).eq_ignore_ascii_case(strip_dot_local(local))
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(local) = local_hostname() else {
+            return false;
+        };
+        host.eq_ignore_ascii_case(local)
+            || strip_dot_local(host).eq_ignore_ascii_case(strip_dot_local(local))
+    }
 }
 
 /// The shell's folder as a path: OSC 7's `file://host/path` (percent-decoded; `/C:/x` is `C:/x`),

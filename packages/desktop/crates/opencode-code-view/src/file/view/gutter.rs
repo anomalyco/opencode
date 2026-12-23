@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use opencode_ui::virtual_key::format_u64;
 use rune::{Align, Color, ColorSpan, El, col, el, memo, row, text};
 
 use super::super::state::CodeDocState;
@@ -17,49 +18,42 @@ pub(super) struct StackKey {
 }
 
 impl StackKey {
+    #[inline]
+    fn from_parts(prefix: &str, n: u32) -> Self {
+        let mut digits_buf = [0u8; 20];
+        let digits = format_u64(u64::from(n), &mut digits_buf).as_bytes();
+        let prefix = prefix.as_bytes();
+        debug_assert!(prefix.len() + digits.len() <= 24);
+        let mut buf = [0u8; 24];
+        let p = prefix.len().min(buf.len());
+        buf[..p].copy_from_slice(&prefix[..p]);
+        let d = digits.len().min(buf.len() - p);
+        buf[p..p + d].copy_from_slice(&digits[..d]);
+        Self { buf, len: (p + d) as u8 }
+    }
+
+    #[inline]
     pub(super) fn row(lid: u32) -> Self {
-        use std::fmt::Write as _;
-        let mut key = Self { buf: [0; 24], len: 0 };
-        write!(key, "cr{lid}").ok();
-        key
+        Self::from_parts("cr", lid)
     }
 
+    #[inline]
     pub(super) fn line(n: u32) -> Self {
-        use std::fmt::Write as _;
-        let mut key = Self { buf: [0; 24], len: 0 };
-        write!(key, "cl{n}").ok();
-        key
+        Self::from_parts("cl", n)
     }
 
+    #[inline]
     pub(super) fn decimal(n: u32) -> Self {
-        use std::fmt::Write as _;
-        let mut key = Self { buf: [0; 24], len: 0 };
-        write!(key, "{n}").ok();
-        key
+        Self::from_parts("", n)
     }
 
+    #[inline]
     pub(super) fn source_file(n: u32) -> Self {
-        use std::fmt::Write as _;
-        let mut key = Self { buf: [0; 24], len: 0 };
-        write!(key, "source:0:file:{n}").ok();
-        key
+        Self::from_parts("source:0:file:", n)
     }
 
     pub(super) fn as_str(&self) -> &str {
         std::str::from_utf8(&self.buf[..self.len as usize]).unwrap_or("")
-    }
-}
-
-impl std::fmt::Write for StackKey {
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        let len = self.len as usize;
-        let bytes = s.as_bytes();
-        if bytes.len() > self.buf.len().saturating_sub(len) {
-            return Err(std::fmt::Error);
-        }
-        self.buf[len..len + bytes.len()].copy_from_slice(bytes);
-        self.len = (len + bytes.len()) as u8;
-        Ok(())
     }
 }
 

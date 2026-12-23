@@ -95,13 +95,12 @@ impl ProjectsHost for App {
         is_home_route, settings_open,
         active_server, live_server_ref, server_health,
         can_write, is_stage, switch_server, write_server,
-        storage_read_write_json, toast_fail, toast_say,
+        storage_read_write_json, toast_fail,
         format_wire_error_said, project_badge,
     );
     crate::kernel::forward_app_methods! {
         fn has_worktree_at(&self, project: &Project, dir: &str) -> bool;
         fn sort_projects(&mut self);
-        fn select_tab(&mut self, uid: &str, tx: &mut Tx);
         fn draft_dir(&self) -> &str;
         fn close_settings(&mut self);
     }
@@ -156,24 +155,6 @@ impl ProjectsHost for App {
 
     fn tabs(&self) -> Vec<TabSummary> {
         self.tab_summaries()
-    }
-
-    fn current_tab(&self) -> Option<TabSummary> {
-        let tab = match &*self.route {
-            Route::Draft(id) => self.tabs.iter().find(|t| t.id == *id),
-            Route::Session { id, server } => {
-                let root = if *server == *crate::servers::runtime::active(self) {
-                    self.panel_root(id)
-                } else {
-                    self.root_of(id)
-                };
-                self.tabs
-                    .iter()
-                    .find(|t| t.id == root && !t.is_draft() && t.server == *server)
-            }
-            Route::Home | Route::Automations => None,
-        };
-        tab.map(crate::tabs::Tab::summary)
     }
 
     fn home_dir(&self) -> &str {
@@ -280,12 +261,6 @@ impl ProjectsHost for App {
 
     fn with_server(&mut self, server: &ServerKey, f: &mut dyn FnMut(&mut dyn ProjectsHost)) -> bool {
         crate::servers::runtime::with_server(self, server, |s| f(s)).is_some()
-    }
-
-    fn request_projects(&self) {
-        if let Source::Live { requests: Some(r), .. } = &*self.source {
-            r.send(Request::Projects).ok();
-        }
     }
 
     fn retry_servers(&mut self, tx: &mut Tx) {

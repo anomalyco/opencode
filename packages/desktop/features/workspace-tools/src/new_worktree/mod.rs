@@ -35,7 +35,6 @@ pub trait NewWorktreeHost {
     /// Project owning the active draft, if any.
     fn draft_project(&self) -> Option<&Project>;
 
-    fn projects(&self) -> &[Project];
     fn project(&self, id: &str) -> Option<&Project>;
     fn touch_project(&mut self, id: &str);
 

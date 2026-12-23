@@ -14,7 +14,15 @@ use opencode_ui::popup::Menu;
 use rune::Waker;
 use rune::{Direction, El, KeyEvent, Tracked, Tx};
 #[cfg(feature = "knobs")]
-use rune_knobs::{Group, Knob};
+use rune_knobs::Group;
+#[cfg(all(
+    feature = "knobs",
+    any(
+        all(not(target_arch = "wasm32"), feature = "stories"),
+        all(target_arch = "wasm32", feature = "web-preview"),
+    )
+))]
+use rune_knobs::Knob;
 use rune_knobs::Knobs;
 use serde_json::Value;
 
@@ -192,17 +200,6 @@ impl AppearanceHost for App {
                 .flat_map(|g| g.knobs.iter().map(move |k| (g, k)))
                 .find(|(_, k)| matches_name(k))
         })?
-    }
-
-    #[cfg(all(
-        feature = "knobs",
-        not(any(
-            all(not(target_arch = "wasm32"), feature = "stories"),
-            all(target_arch = "wasm32", feature = "web-preview"),
-        ))
-    ))]
-    fn story_knob(&self, _name: &str) -> Option<(&'static Group, &'static Knob)> {
-        None
     }
 
     fn dev_storage_json(&self, key: &str) -> Option<Value> {

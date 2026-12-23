@@ -65,12 +65,13 @@ function resolve(entries: readonly Entry[]) {
   return entries.reduce<boolean | Record<string, ConfigFormatter.Entry> | undefined>((result, entry) => {
     if (entry.type !== "document" || entry.info.formatter === undefined) return result
     if (typeof entry.info.formatter === "boolean") return entry.info.formatter
-    return Object.entries(entry.info.formatter).reduce(
-      (merged, [name, item]) => ({
-        ...merged,
-        [name]: { ...merged[name], ...item, environment: { ...merged[name]?.environment, ...item.environment } },
-      }),
-      typeof result === "object" ? result : {},
-    )
+    const base = typeof result === "object" ? result : {}
+    return Object.fromEntries([
+      ...Object.entries(base),
+      ...Object.entries(entry.info.formatter).map(
+        ([name, item]) =>
+          [name, { ...base[name], ...item, environment: { ...base[name]?.environment, ...item.environment } }] as const,
+      ),
+    ])
   }, undefined)
 }

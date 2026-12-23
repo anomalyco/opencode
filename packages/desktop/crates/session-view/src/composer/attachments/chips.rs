@@ -241,12 +241,21 @@ rune::tls::thread_local! {
 }
 
 /// The round button on a chip's corner that shows on hover, for a chip `w` wide.
+#[inline]
 pub fn remove_button<S: 'static>(
     p: &Pal,
     name: &str,
     w: f32,
     on: impl Fn(&mut S) + 'static,
 ) -> El {
+    remove_button_inner(p, name, w).on_press(move |s: &mut S, tx: &mut Tx| {
+        tx.follow_edge();
+        on(s);
+    })
+}
+
+#[inline(never)]
+fn remove_button_inner(p: &Pal, name: &str, w: f32) -> El {
     let base = opencode_i18n::t!("ui.promptInput.removeAttachment");
     let trimmed = name.trim();
     let btn = el().key("remove").role("button");
@@ -263,10 +272,6 @@ pub fn remove_button<S: 'static>(
         .fill(p.icon_muted)
         .outline(1.0, 0.0, p.icon_contrast)
         .group_opacity(if crate::style::hover_none() { 1.0 } else { 0.0 }, 1.0)
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            tx.follow_edge();
-            on(s);
-        })
         .child(icon(&ic::XMARK_SMALL, 12.0).color(p.icon_contrast))
 }
 

@@ -89,7 +89,6 @@ pub(crate) async fn load_pickers_overlay_module() -> PickersOverlayModule {
 }
 
 fn build_module() -> PickersOverlayModule {
-    #[cfg(target_arch = "wasm32")] opencode_pickers::manage::split_bridge::install_for::<App>();
     PickersOverlayModule {
         view_layer: view::layer::<App>,
         hover_poll: hover::poll::<App>,

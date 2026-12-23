@@ -150,7 +150,7 @@ fn dialog_inner(s: &dyn dialog_ops::DialogOps, p: &Pal, has_flyout: bool) -> El 
     let flyout_active = has_flyout && s.flyout_active();
     let preedit = (flyout_active && !pk.search.focused).then(|| pk.hover.ime_preedit()).flatten();
     let active_desc = (!flyout_active)
-        .then(|| s.picker_active().map(|k| format!("option-{k}")))
+        .then(|| s.picker_active().map(|k| ["option-", k.as_str()].concat()))
         .flatten();
     let placeholder = if preedit.is_some() { "" } else { opencode_i18n::t!("dialog.model.search.placeholder") };
     let mut field = pop::search_field(p, "picker-search", &pk.search, placeholder)
@@ -277,11 +277,11 @@ fn list<S: PickerHost>(s: &S, p: &Pal) -> El {
         let mut is_first_in_group = false;
         if item.group != group {
             let heading = if item.heading.is_empty() { item.group.as_str() } else { item.heading.as_str() };
-            let key = format!("group-{}", item.group);
+            let key = ["group-", item.group.as_str()].concat();
             if item.workspace == Some(WorkspaceRole::Lead)
                 && let Some(info) = ws_header.as_ref()
             {
-                let first_row_key = Some(format!("option-{}", item.key));
+                let first_row_key = Some(["option-", item.key.as_str()].concat());
                 let h = workspace::lead_header_height(item);
                 list.custom_header(p, key, workspace::lead_header(s, p, info, item, first_row_key), h);
             } else {
