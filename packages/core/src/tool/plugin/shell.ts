@@ -177,7 +177,7 @@ const timedOut = (command: string, timeout: number, output: Output) => {
   const line = command.trim().split("\n")[0] ?? ""
   const shown = line.length > 80 ? `${line.slice(0, 80)}…` : line
   return [
-    `\`${shown}\` was stopped at its ${timeout / 1_000}-second timeout. If it needs longer, pass a larger timeout.`,
+    `\`${shown}\` was stopped at its ${timeout / 1_000}-second timeout. If it needs longer, pass a larger timeout (or 0 for no timeout).`,
     output.output ? `Output so far:\n${output.output.replace(/\n$/, "")}` : "It printed nothing.",
     ...(output.fullOutputPath ? [`Full output: ${output.fullOutputPath}`] : []),
   ].join("\n\n")

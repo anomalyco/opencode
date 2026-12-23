@@ -1244,7 +1244,7 @@ describe("ShellTool", () => {
           })
           expect(result.output).toMatchObject({ error: true })
           expect(result.output.output).toContain(
-            `\`${command}\` was stopped at its 0.2-second timeout. If it needs longer, pass a larger timeout.\n\nOutput so far:\npartial`,
+            `\`${command}\` was stopped at its 0.2-second timeout. If it needs longer, pass a larger timeout (or 0 for no timeout).\n\nOutput so far:\npartial`,
           )
           if (isWindows) return
           // The call settles once the command's whole process group has exited.
@@ -2673,7 +2673,7 @@ describe("ShellTool", () => {
           expect(result).toMatchObject({
             ok: true,
             value: expect.stringContaining(
-              `\`${idleCommand}\` was stopped at its 0.05-second timeout. If it needs longer, pass a larger timeout.\n\n`,
+              `\`${idleCommand}\` was stopped at its 0.05-second timeout. If it needs longer, pass a larger timeout (or 0 for no timeout).\n\n`,
             ),
           })
           const shell = yield* Shell.Service
