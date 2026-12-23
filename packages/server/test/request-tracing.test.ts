@@ -121,7 +121,6 @@ it.live("failed pairing requests log no code and record no server span", () => {
       fetch(new URL("/auth/connect/secret-pairing-code/", HttpServer.formatAddress(server.address))),
     )
     expect(response.status).toBe(401)
-    yield* Effect.sleep("10 millis")
 
     expect(logged.some((line) => line.includes("/auth/connect/<redacted>/"))).toBe(true)
     expect(logged.some((line) => line.includes("secret-pairing-code"))).toBe(false)
