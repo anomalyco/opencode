@@ -267,8 +267,15 @@ const inputJsonSchema = (schema: Tool.ValueSchema<any>): JsonSchema.JsonSchema =
   if (schema === undefined || schema === null) return {}
   if (isStandardSchema(schema)) return cached(inputJsonSchemas, schema, () => standardJsonSchema(schema, "input"))
   if (!Schema.isSchema(schema)) return schema
-  return cached(inputJsonSchemas, schema, () => emptyInputJsonSchema(schema) ?? toJsonSchema(schema))
+  return cached(inputJsonSchemas, schema, () => emptyInputJsonSchema(schema) ?? withProperties(toJsonSchema(schema)))
 }
+
+// An open struct with no fields, such as `StructWithRest(Struct({}), [Record(...)])`, emits an object schema with only
+// `propertyNames`. Some providers (LM Studio) reject tool parameters without `properties`, failing the whole request.
+const withProperties = (schema: JsonSchema.JsonSchema): JsonSchema.JsonSchema =>
+  schema.type === "object" && "propertyNames" in schema && !("properties" in schema)
+    ? { ...schema, properties: {} }
+    : schema
 
 // Effect emits `{ not: { type: "null" } }` for an empty struct; providers need tool parameters to describe an object.
 const emptyInputJsonSchema = (schema: Schema.Top): JsonSchema.JsonSchema | undefined => {

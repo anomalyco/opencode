@@ -153,6 +153,23 @@ test("empty input normalization leaves nested empty structs unchanged", () => {
   })
 })
 
+// Strict providers such as LM Studio reject tool parameters without `properties`.
+test("open Effect inputs without fields still describe properties", () => {
+  const tool: Info = {
+    name: "open",
+    description: "Open input",
+    // The browser plugin's `tabs.list` shape: no fields, and a rest record that rejects unknown keys.
+    input: Schema.StructWithRest(Schema.Struct({}), [
+      Schema.Record(
+        Schema.String.check(Schema.makeFilter((key: string) => key.length > 0)),
+        Schema.Unknown.check(Schema.makeFilter(() => "Not a parameter")),
+      ),
+    ]),
+    execute: () => Effect.succeed({ content: "unused" }),
+  }
+  expect(definition(tool).inputSchema).toEqual({ type: "object", properties: {}, propertyNames: { type: "string" } })
+})
+
 test("Effect tool schemas inline named child schemas", () => {
   const Child = Schema.Struct({ value: Schema.String }).annotate({ identifier: "Child" })
   const tool: Info = {
