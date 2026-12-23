@@ -259,6 +259,7 @@ impl Tui {
         let before = self.route.replace(Rc::new(route.clone()));
         // The viewer shows the media of the route it was opened over.
         if *before != route {
+            crate::plugins::host::note_route_changed(self);
             crate::media::viewer::close(self);
             crate::media::scan::pause(self);
         }
@@ -363,14 +364,21 @@ impl Tui {
             let changes = Changes::new(&dirty, &self.data);
             if !changes.is_empty() {
                 opencode_plugin::ticking(true, || self.sync_changes(&changes));
+            } else {
+                crate::plugins::host::note_changes(self, self.seen.get(), &changes, false);
             }
             self.dirty.set(dirty);
         }
         crate::features::events::signals(self);
     }
 
+    pub(crate) fn sync_held(&self) -> bool {
+        self.held.get()
+    }
+
     fn sync_changes(&self, changes: &Changes) {
         let statuses = crate::tabs::sync_statuses(self, changes);
+        crate::plugins::host::note_changes(self, self.seen.get(), changes, statuses);
         if let Some(view) = self.view.borrow().as_ref() {
             view.sync(self, changes);
         }
