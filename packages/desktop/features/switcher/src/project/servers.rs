@@ -140,10 +140,9 @@ pub fn server_rows(host: &dyn ProjectSwitcherHost, q: &str) -> Vec<SwitcherRow> 
         .collect()
 }
 
-/// The projects step across servers, or the other projects (`projectEntries`).
-pub fn project_rows(host: &dyn ProjectSwitcherHost, q: &str, others: bool) -> Vec<SwitcherRow> {
+/// The projects step across servers: top actions, then every project in one flat list.
+pub fn project_rows(host: &dyn ProjectSwitcherHost, q: &str) -> Vec<SwitcherRow> {
     let mut matcher = QueryMatcher::new(q);
-    let has_query = !matcher.is_empty();
     let mut all: Vec<(&Listed, &Project, bool)> = Vec::new();
     for l in host.project_switcher().servers() {
         all.extend(l.used.iter().map(|p| (l, p, true)));
@@ -151,20 +150,17 @@ pub fn project_rows(host: &dyn ProjectSwitcherHost, q: &str, others: bool) -> Ve
     }
     // Used first, then by recent activity (`selector.tsx:60-66`).
     all.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.active.cmp(&a.1.active)));
-    let other_count = all.iter().filter(|(_, _, used)| !used).count();
-    let mut out: Vec<SwitcherRow> = all
-        .into_iter()
-        .filter(|(_, _, used)| if others { !used } else { *used || has_query })
-        .filter(|(l, p, _)| matcher.matches_any(&[&p.name, &p.directory, if l.kind == Kind::Current { "" } else { &l.name }]))
-        .map(|(l, p, used)| {
-            let drillable = opencode_kit::project::with_project_scope(l.key.as_str(), || project_git(&p.id))
-                || l.worktrees.get(&p.id).is_some_and(|w| !w.is_empty());
-            build_project_row(p, format!("project:{}:{}", l.key, p.directory), used, drillable, Some(l.key.clone()))
-        })
-        .collect();
-    if !others {
-        push_project_footer_rows(host, &mut out, &mut matcher, other_count);
-    }
+    let mut out = Vec::with_capacity(all.len() + 2);
+    push_project_action_rows(host, &mut out, &mut matcher);
+    out.extend(
+        all.into_iter()
+            .filter(|(l, p, _)| matcher.matches_any(&[&p.name, &p.directory, if l.kind == Kind::Current { "" } else { &l.name }]))
+            .map(|(l, p, used)| {
+                let drillable = opencode_kit::project::with_project_scope(l.key.as_str(), || project_git(&p.id))
+                    || l.worktrees.get(&p.id).is_some_and(|w| !w.is_empty());
+                build_project_row(p, format!("project:{}:{}", l.key, p.directory), used, drillable, Some(l.key.clone()))
+            }),
+    );
     out
 }
 
@@ -173,7 +169,7 @@ pub(super) fn build_project_row(p: &Project, key: String, used: bool, drillable:
         key,
         title: p.name.clone(),
         subtitle: p.directory.clone(),
-        section: if used { "Projects" } else { "Other projects" },
+        section: "Projects",
         kind: RowKind::Project { id: p.id.clone(), directory: p.directory.clone(), used, drillable, server },
     }
 }
@@ -205,26 +201,7 @@ pub(super) fn build_worktree_rows(project: &Project, dirs: impl IntoIterator<Ite
     [main, create].into_iter().chain(worktrees).collect()
 }
 
-pub(super) fn push_project_footer_rows(host: &dyn ProjectSwitcherHost, out: &mut Vec<SwitcherRow>, matcher: &mut QueryMatcher, other_count: usize) {
-    if matcher.is_empty() && other_count > 0 {
-        out.push(SwitcherRow {
-            key: "other".into(),
-            title: t!("session.new.location.otherProjects").into(),
-            subtitle: other_count.to_string(),
-            section: "Projects",
-            kind: RowKind::Other { count: other_count },
-        });
-    }
-    let title = t!("navigation.section.noProject");
-    if host.offers_scratch() && matcher.matches_any(&[title]) {
-        out.push(SwitcherRow {
-            key: "no-project".into(),
-            title: title.into(),
-            subtitle: String::new(),
-            section: "Projects",
-            kind: RowKind::NoProject,
-        });
-    }
+pub(super) fn push_project_action_rows(host: &dyn ProjectSwitcherHost, out: &mut Vec<SwitcherRow>, matcher: &mut QueryMatcher) {
     out.push(SwitcherRow {
         key: "+add".into(),
         title: t!("session.new.project.add").into(),
@@ -232,6 +209,16 @@ pub(super) fn push_project_footer_rows(host: &dyn ProjectSwitcherHost, out: &mut
         section: "Actions",
         kind: RowKind::Add,
     });
+    let title = t!("navigation.section.noProject");
+    if host.offers_scratch() && matcher.matches_any(&[title]) {
+        out.push(SwitcherRow {
+            key: "no-project".into(),
+            title: title.into(),
+            subtitle: String::new(),
+            section: "Actions",
+            kind: RowKind::NoProject,
+        });
+    }
 }
 
 fn find_server<'a>(host: &'a dyn ProjectSwitcherHost, server: &ServerKey) -> Option<&'a Listed> {
