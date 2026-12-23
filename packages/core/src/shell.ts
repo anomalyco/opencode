@@ -940,7 +940,10 @@ const layer = () =>
           cwd: input.cwd ?? cwdBase,
           timeout: input.timeout ?? 0,
           shell: target.shell ?? input.shell ?? (yield* shell.resolve({ priority: "config" })),
-          env: { ...baseEnv, ...NON_INTERACTIVE_ENV },
+          env: {
+            ...(baseEnv && process.platform === "win32" ? ShellSelect.windowsEnv(baseEnv) : baseEnv),
+            ...NON_INTERACTIVE_ENV,
+          },
         }
         yield* hooks.trigger("shell", "create.before", invocation)
         if (before) yield* before(invocation)
