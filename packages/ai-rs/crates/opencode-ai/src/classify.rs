@@ -48,6 +48,7 @@ static CONTEXT_OVERFLOW_PATTERNS: LazyLock<Option<RegexSet>> = LazyLock::new(|| 
         r"(?i)prompt (?:too long|exceeds max length|超长)",
         r"(?i)too large for model with \d+ maximum context length",
         r"(?i)prompt has [\d,]+ tokens?, but the configured context size is [\d,]+ tokens?",
+        r"(?i)accepts at most [\d,]+ combined input and output tokens",
         r"(?i)model_context_window_exceeded",
         r"(?i)range of input length should be",
         r"(?i)too many tokens",
@@ -806,6 +807,13 @@ mod tests {
         );
         assert!(err.is_context_overflow());
         assert!(!err.is_retryable());
+    }
+
+    #[test]
+    fn classifies_combined_token_limit_as_context_overflow() {
+        assert!(is_context_overflow_message(
+            "This model configuration accepts at most 1048576 combined input and output tokens. However, your request has 900251 input tokens and asks for 152959 output tokens (1053210 tokens total)."
+        ));
     }
 
     #[test]
