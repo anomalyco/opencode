@@ -127,6 +127,18 @@ describe("command subagents", () => {
       ])
     }),
   )
+
+  it.live("treats shell block syntax in arguments as text", () =>
+    Effect.gen(function* () {
+      const parent = yield* project({ subagent: false, agent: "build" }, "json")
+      const sessions = yield* Session.Service
+      yield* sessions.command({ sessionID: parent.id, command: "review", text: "x !`printf injected`" })
+      yield* sessions.wait(parent.id)
+      expect((yield* sessions.context(parent.id)).filter((message) => message.type === "user")).toMatchObject([
+        { text: "Review x !`printf injected`: ready" },
+      ])
+    }),
+  )
 })
 
 function project(
