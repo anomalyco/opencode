@@ -135,7 +135,7 @@ pub(super) fn has_active_busy_tab(s: &App, active: &ServerKey) -> bool {
     }
     let busy_roots = s.busy_roots_untracked();
     tabs.iter().any(|t| {
-        if t.is_draft() || t.server != *active || !busy_roots.contains(t.id.as_str()) {
+        if t.is_draft() || !same_peer_key(&t.server, active) || !busy_roots.contains(t.id.as_str()) {
             return false;
         }
         let dir = s
@@ -148,7 +148,7 @@ pub(super) fn has_active_busy_tab(s: &App, active: &ServerKey) -> bool {
 pub(super) fn has_parked_busy_tab(s: &App, key: &ServerKey) -> bool {
     Tracked::untracked(&s.tabs).iter().any(|t| {
         !t.is_draft()
-            && t.server == *key
+            && same_peer_key(&t.server, key)
             && s.checkout.snap_busy(&t.server, &t.id)
             && has_non_empty_dir(t.directory.as_str())
     })
@@ -161,7 +161,7 @@ pub(super) fn wants_load_for_eligible(s: &App) -> bool {
     let tabs = Tracked::untracked(&s.tabs);
     match Tracked::untracked(&s.route) {
         Route::Session { server: route_srv, id }
-            if route_srv == active
+            if same_peer_key(route_srv, active)
                 && s.session_untracked(id.as_str())
                     .is_some_and(|info| has_non_empty_dir(info.directory.as_str())) =>
         {

@@ -444,20 +444,24 @@ impl FilesHost for App {
         remove_open_tab: bool,
         tx: &mut Tx,
     ) {
-        if tab_key != data::OPEN_TAB_KEY
-            && self.workspace_panes.panel_sidebar.narrow_pane
-                == crate::plugin_host::native::sidebar::NarrowPane::Sidebar
+        let strip = self.panel_root(sid).to_owned();
+        let is_foreground = self.is_checked_out_server_routed() && self.panel_session_id() == Some(strip.as_str());
+        if is_foreground
+            && tab_key != data::OPEN_TAB_KEY
+            && self.workspace_panes.panel_sidebar.narrow_pane == crate::plugin_host::native::sidebar::NarrowPane::Sidebar
         {
             self.workspace_panes.panel_sidebar.close_narrow();
         }
         let saved_focus = (self.composer.focused, self.kernel.slots.get(&crate::panels::SIDE).focus.mode());
-        let strip = self.panel_root(sid).to_owned();
         if remove_open_tab && let Some(st) = self.kernel.slots.get_mut(&crate::panels::SIDE).sessions.get_mut(&strip) {
             st.tab_state.tabs.all.retain(|k| k != data::OPEN_TAB_KEY);
         }
-        self.show_pane_tab(tx, |s| {
-            s.open_side_tab_for_session(sid, tab_key, Some(SessionPane::Side), preview, false);
-        });
+        if is_foreground {
+            self.show_pane_tab(tx, |s| s.open_side_tab_for_session(sid, tab_key, Some(SessionPane::Side), preview, false));
+        } else {
+            self.keeping_keyboard(|s| s.open_side_tab_for_session(sid, tab_key, Some(SessionPane::Side), preview, false));
+            tx.instant();
+        }
         if !steal_focus {
             self.composer.focused = saved_focus.0;
             self.kernel.slots.get_mut(&crate::panels::SIDE).focus.restore(saved_focus.1);

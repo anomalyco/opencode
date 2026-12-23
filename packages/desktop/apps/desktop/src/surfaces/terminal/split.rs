@@ -435,23 +435,43 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 }
                 let drained = !actions.is_empty();
                 for action in actions {
-                    if !action.still_valid(s) {
-                        action.reject_if_async("Terminal request cancelled: session or server changed");
-                        continue;
-                    }
                     match action {
-                        PendingTerminalAction::Toggle { .. } => (m.toggle_terminal)(s, tx),
-                        PendingTerminalAction::CreateTab { pane, .. } => (m.create_terminal_tab)(s, pane, tx),
-                        PendingTerminalAction::FirstTerminal { .. } => (m.first_terminal)(s, tx),
-                        PendingTerminalAction::Select { sid, id, focus, .. } => (m.select_session_terminal)(s, &sid, &id, focus),
-                        PendingTerminalAction::OpenAsync { sid, new_terminal, done, .. } => {
-                            let id = (m.open_terminal_for_session)(s, &sid, new_terminal);
-                            done(Ok((id, s.dock_placement().name().to_owned())));
+                        PendingTerminalAction::OpenAsync { origin, sid, new_terminal, done } => {
+                            let mut done = Some(done);
+                            let ran = origin.run_on_target_session(s, &sid, |s| {
+                                let id = (m.open_terminal_for_session)(s, &sid, new_terminal);
+                                if let Some(done) = done.take() {
+                                    done(Ok((id, s.dock_placement().name().to_owned())));
+                                }
+                            });
+                            if ran.is_none()
+                                && let Some(done) = done.take()
+                            {
+                                done(Err("Terminal request cancelled: session or server changed".to_owned()));
+                            }
                         }
-                        PendingTerminalAction::Adopt { sid, info, .. } => (m.adopt_terminal)(s, &sid, info),
-                        PendingTerminalAction::EnsureWorkspaceReady { ws_key, .. } => (m.ensure_workspace_ready)(s, &ws_key),
-                        PendingTerminalAction::CloseSessionTab { sid, id, .. } => (m.close_session_terminal_tab)(s, &sid, &id, tx),
-                        PendingTerminalAction::CloseTab { ws_key, id, .. } => (m.close_terminal_tab)(s, &ws_key, &id, tx),
+                        PendingTerminalAction::Select { origin, sid, id, focus } => {
+                            let _ = origin.run_on_target_session(s, &sid, |s| {
+                                let focus = focus && s.is_checked_out_server_routed();
+                                (m.select_session_terminal)(s, &sid, &id, focus);
+                            });
+                        }
+                        other => {
+                            if !other.still_valid(s) {
+                                other.reject_if_async("Terminal request cancelled: session or server changed");
+                                continue;
+                            }
+                            match other {
+                                PendingTerminalAction::Toggle { .. } => (m.toggle_terminal)(s, tx),
+                                PendingTerminalAction::CreateTab { pane, .. } => (m.create_terminal_tab)(s, pane, tx),
+                                PendingTerminalAction::FirstTerminal { .. } => (m.first_terminal)(s, tx),
+                                PendingTerminalAction::Adopt { sid, info, .. } => (m.adopt_terminal)(s, &sid, info),
+                                PendingTerminalAction::EnsureWorkspaceReady { ws_key, .. } => (m.ensure_workspace_ready)(s, &ws_key),
+                                PendingTerminalAction::CloseSessionTab { sid, id, .. } => (m.close_session_terminal_tab)(s, &sid, &id, tx),
+                                PendingTerminalAction::CloseTab { ws_key, id, .. } => (m.close_terminal_tab)(s, &ws_key, &id, tx),
+                                PendingTerminalAction::OpenAsync { .. } | PendingTerminalAction::Select { .. } => {}
+                            }
+                        }
                     }
                 }
                 changed || became_ready || drained

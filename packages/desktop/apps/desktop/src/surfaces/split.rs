@@ -155,12 +155,7 @@ impl ActionOrigin {
         }
     }
 
-    /// True when `matches_server` holds and an explicitly targeted session `sid` (even if not
-    /// currently foreground) still exists and has not moved directories.
-    pub(crate) fn matches_target_session(&self, app: &App, sid: &str) -> bool {
-        if !self.matches_server(app) {
-            return false;
-        }
+    fn matches_session_dir(&self, app: &App, sid: &str) -> bool {
         let (known, orig_dir) = if self.target_session.as_deref() == Some(sid) {
             (self.target_known, self.target_directory.as_deref())
         } else if self.session.as_deref() == Some(sid) {
@@ -175,6 +170,62 @@ impl ActionOrigin {
             return app.session_untracked(sid).is_some();
         }
         true
+    }
+
+    /// True while `self`'s server checkout (active or temporarily checked out) still matches
+    /// `self`'s connection generation, base URL, and server key, without requiring `app.route` to
+    /// point at that server.
+    pub(crate) fn matches_checked_out_server(&self, app: &App) -> bool {
+        if self.token.upgrade().is_none() {
+            return false;
+        }
+        let cur_base = match rune::Tracked::untracked(&app.source) {
+            Source::Live { server, .. } => Some(server.base.as_str()),
+            Source::Fixture => None,
+        };
+        if cur_base.map(|s| s.trim_end_matches('/')) != self.base.as_deref().map(|s| s.trim_end_matches('/')) {
+            return false;
+        }
+        match &self.server {
+            Some(key) => crate::servers::runtime::same_peer_key(key, app.checkout.active_untracked()),
+            None => true,
+        }
+    }
+
+    /// True when `matches_server` holds and an explicitly targeted session `sid` (even if not
+    /// currently foreground) still exists and has not moved directories.
+    pub(crate) fn matches_target_session(&self, app: &App, sid: &str) -> bool {
+        self.matches_server(app) && self.matches_session_dir(app, sid)
+    }
+
+    /// Temporarily checks out `self`'s server if parked, verifies the server and target session
+    /// are still valid, and runs `f(app)` on that checkout.
+    pub(crate) fn run_on_target_session<R>(
+        &self,
+        app: &mut App,
+        sid: &str,
+        f: impl FnOnce(&mut App) -> R,
+    ) -> Option<R> {
+        self.token.upgrade()?;
+        match &self.server {
+            Some(key) => crate::servers::runtime::with_resolved_server_no_snap(app, key, |s| {
+                (self.matches_checked_out_server(s) && self.matches_session_dir(s, sid)).then(|| f(s))
+            })
+            .flatten(),
+            None => (self.matches_checked_out_server(app) && self.matches_session_dir(app, sid)).then(|| f(app)),
+        }
+    }
+
+    /// True while `self`'s originating server checkout is still alive (active or parked).
+    pub(crate) fn is_server_alive(&self, app: &App) -> bool {
+        self.token.upgrade().is_some()
+            && match &self.server {
+                Some(key) => {
+                    crate::servers::runtime::same_peer_key(key, app.checkout.active_untracked())
+                        || app.checkout.resolve_server(key).is_some()
+                }
+                None => self.matches_server(app),
+            }
     }
 
     /// True when the user is still on the exact same server, route, session, directory, and navigation step.

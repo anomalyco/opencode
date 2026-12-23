@@ -132,74 +132,50 @@ pub(crate) fn open_file_spec(
         let (sid, dir, path) = resolve_confined_session_path(app, "Workspace.OpenFile", &sid, &path, &scope)?;
         let in_tool = scope.target.is_some() || (!is_builtin && !scope.in_flight.is_empty());
         let tool_sid = scope.target;
-        // Any tool-scoped call (built-in `file` `open_file` included) is an agent request:
-        // hidden/secret HTML entries are refused synchronously and allowed HTML previews are
-        // marked `agent_driven` (`notes/review-rd281.md` PR 2 2nd read #2). When the session
-        // folder is too broad for browser previews (e.g. `$HOME`), non-hidden HTML files fall
-        // back to the Files source viewer instead of falsely claiming the file is hidden/secret.
+        let target_server = crate::servers::runtime::active(app).clone();
+        let origin_token = app.server_jobs_token();
+        // Tool-scoped HTML opens refuse hidden/secret entries and mark previews `agent_driven`;
+        // broad session folders (`$HOME`) fall back to the Files source viewer.
         #[cfg(not(target_arch = "wasm32"))]
         if is_builtin && in_tool && lines.is_none() && app.opens_as_page(&path) {
             let win_rules = browser_policy::preview::root_is_windows(&dir);
             if browser_policy::preview::is_hidden_or_secret_path(&path, win_rules) {
-                return Err(JsError::runtime(
-                    "Hidden or secret files cannot be opened as a browser preview by an agent.",
-                ));
+                return Err(JsError::runtime("Hidden or secret files cannot be opened as a browser preview by an agent."));
             }
             match app.resolve_workspace_file_target(&sid, &path, true) {
                 crate::browser::preview::PreviewTarget::Preview { display_url, spec } => {
                     app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                        if origin_token.upgrade().is_none() { return; }
                         tx.instant();
-                        s.open_resolved_preview_tab(
-                            Some(&sid),
-                            &display_url,
-                            spec,
-                            None,
-                            true,
-                            Some(browser_pane::TabDriver::Agent),
-                        );
+                        let steal = crate::servers::runtime::same_peer_key(&target_server, crate::servers::runtime::active(s)) && s.is_checked_out_server_routed();
+                        s.open_resolved_preview_tab_for(Some(&target_server), Some(&sid), &display_url, spec, None, steal, Some(browser_pane::TabDriver::Agent));
                     }));
                     return Ok(());
                 }
                 crate::browser::preview::PreviewTarget::Refused("browser.address.home")
-                | crate::browser::preview::PreviewTarget::Refused("browser.address.broad_workspace") => {
-                    // Broad session folder: fall through to the Files source viewer below.
-                }
-                crate::browser::preview::PreviewTarget::Refused(_)
-                | crate::browser::preview::PreviewTarget::NotPreview => {
-                    return Err(JsError::runtime(
-                        "Hidden or secret files cannot be opened as a browser preview by an agent.",
-                    ));
+                | crate::browser::preview::PreviewTarget::Refused("browser.address.broad_workspace") => {}
+                crate::browser::preview::PreviewTarget::Refused(_) | crate::browser::preview::PreviewTarget::NotPreview => {
+                    return Err(JsError::runtime("Hidden or secret files cannot be opened as a browser preview by an agent."));
                 }
             }
         }
         app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            let builtin_now = caller.as_deref().is_some_and(|id| s.plugins.is_builtin_or_override_plugin(id));
-            if !builtin_now {
-                // Third-party plugins always open workspace files in the Files source viewer
-                // on the allowed session only — never minting an `oc-preview://` grant
-                // (`notes/review-rd281.md` PR 2 Blocker #1).
-                let allowed_sid = tool_sid
-                    .as_ref()
-                    .map(|c| c.as_deref() == Some(sid.as_str()))
-                    .unwrap_or_else(|| s.active_session_id() == Some(sid.as_str()));
-                if allowed_sid {
-                    s.open_workspace_file_source(&sid, &path, preview, lines, false, tx);
+            if origin_token.upgrade().is_none() { return; }
+            let _ = crate::servers::runtime::with_resolved_server_no_snap(s, &target_server, |s| {
+                tx.instant();
+                let builtin_now = caller.as_deref().is_some_and(|id| s.plugins.is_builtin_or_override_plugin(id));
+                if !builtin_now {
+                    let allowed_sid = tool_sid.as_ref().map(|c| c.as_deref() == Some(sid.as_str()))
+                        .unwrap_or_else(|| s.active_session_id() == Some(sid.as_str()));
+                    if allowed_sid { s.open_workspace_file_source(&sid, &path, preview, lines, false, tx); }
+                    return;
                 }
-                return;
-            }
-            if in_tool {
-                // Tool-scoped non-preview open (e.g. non-HTML, line-ranged, or older engine):
-                // open strictly in Files source viewer so it can never mint a non-agent preview.
-                s.open_workspace_file_source(&sid, &path, preview, lines, false, tx);
-                return;
-            }
-            s.open_workspace_file_for_session(&sid, &path, preview, lines, false, tx);
-            // When opened explicitly via Workspace.OpenFile (for example browser's "View source"),
-            // show raw HTML source rather than Rune's simplified static HTML reader.
-            if std::path::Path::new(&path).extension().is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm")) {
-                crate::files::split::show_html_source(s, &sid, &path);
-            }
+                if in_tool { s.open_workspace_file_source(&sid, &path, preview, lines, false, tx); return; }
+                s.open_workspace_file_for_session(&sid, &path, preview, lines, false, tx);
+                if std::path::Path::new(&path).extension().is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm")) {
+                    crate::files::split::show_html_source(s, &sid, &path);
+                }
+            });
         }));
         Ok(())
     })

@@ -696,18 +696,22 @@ pub(super) fn replay_actions(
                 let _ = crate::plugin_host::bridge::commands::open_link(app, &href, tx);
             }
             PendingAction::Mcp { call, server, session, directory } => {
-                let active_server = crate::servers::runtime::active(app);
-                if !same_peer_key(&server, active_server) {
-                    call.respond(McpResult::error(
-                        "Tool call cancelled: active server changed before plugin finished loading",
-                    ));
-                    continue;
-                }
-                if let Some(unhandled) =
-                    crate::plugin_host::bridge::commands::mcp_call(app, call, &session, &directory, tx)
+                let mut pending = Some(call);
+                let ok = crate::servers::runtime::with_resolved_server_no_snap(app, &server, |app| {
+                    let Some(call) = pending.take() else { return };
+                    if let Some(unhandled) =
+                        crate::plugin_host::bridge::commands::mcp_call(app, call, &session, &directory, tx)
+                    {
+                        let name = unhandled.name.clone();
+                        unhandled.respond(McpResult::error(format!("Unknown tool: {name}")));
+                    }
+                });
+                if ok.is_none()
+                    && let Some(call) = pending.take()
                 {
-                    let name = unhandled.name.clone();
-                    unhandled.respond(McpResult::error(format!("Unknown tool: {name}")));
+                    call.respond(McpResult::session_not_open(
+                        opencode_feature_workspace_tools::rune_mcp::SESSION_NOT_OPEN_ERROR,
+                    ));
                 }
             }
             PendingAction::Callback { origin, run } => {

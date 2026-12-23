@@ -583,19 +583,18 @@ pub fn created(host: &mut dyn TerminalSurfaceHost, ws_key: &str, plain: bool, sh
             return;
         }
     };
-    if host.is_checked_out_server_routed() {
-        let key = panel_key(&id);
-        let routed = |host: &dyn TerminalSurfaceHost, session: &str| host.active_session_id() == Some(session);
-        match after {
-            After::Pane { session, pane } => {
-                host.show_pane_tab(&session, &key, pane, tx);
-                if routed(host, &session) {
-                    ops::focus_terminal_surface(host);
-                }
+    let key = panel_key(&id);
+    match after {
+        After::Pane { session, pane } if host.is_checked_out_server_routed() => {
+            host.show_pane_tab(&session, &key, pane, tx);
+            if host.active_session_id() == Some(session.as_str()) {
+                ops::focus_terminal_surface(host);
             }
-            After::Side { session } => host.keeping_keyboard(&mut |h: &mut dyn TerminalSurfaceHost| h.show_side_tab(&session, &key, None)),
-            After::Nothing => {}
         }
+        After::Side { session } => {
+            host.keeping_keyboard(&mut |h: &mut dyn TerminalSurfaceHost| h.show_side_tab(&session, &key, None));
+        }
+        After::Pane { .. } | After::Nothing => {}
     }
     persist::queue_terminal_save(host);
     tx.instant();

@@ -44,43 +44,65 @@ fn path_data(p: impl AsRef<std::path::Path>) -> Data {
     Data::String(p.as_ref().to_string_lossy().into_owned())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn apply_open_panel(
+    app: &mut App,
+    plugin: &str,
+    panel: String,
+    session: Option<String>,
+    instance: Option<String>,
+    pane: Option<opencode_plugin_spec::ResolvedPanelPane>,
+    background: bool,
+    mode: Option<opencode_plugin_spec::OpenPanelMode>,
+    instant: bool,
+    tx: &mut Tx,
+) {
+    let Some(sid) = session.or_else(|| app.active_session_id().map(str::to_owned)) else { return };
+    let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) else { return };
+    if !app.side_tab_on_active_server(&key) {
+        return;
+    }
+    let root = app.panel_root(&sid).to_owned();
+    let is_foreground = app.is_checked_out_server_routed() && app.panel_session_id() == Some(root.as_str());
+    let quiet = background || !is_foreground;
+    let target_pane = pane.map(resolved_session_pane);
+    let run_open = |app: &mut App| {
+        use opencode_plugin_spec::OpenPanelMode as M;
+        let open_it = |app: &mut App| match mode.unwrap_or_default() {
+            M::Select => crate::panels::show_side_tab(app, &sid, &key, target_pane),
+            m if background => append_panel_in_background(app, &sid, &key, target_pane, m == M::Preview),
+            M::Append => crate::panels::show_side_tab(app, &sid, &key, target_pane),
+            m @ (M::Preview | M::Open) => {
+                crate::panels::open_side_tab_for_session(app, &sid, &key, target_pane, m == M::Preview, false);
+            }
+        };
+        if quiet { crate::panels::keeping_keyboard(app, open_it); } else { open_it(app); }
+    };
+    if is_foreground {
+        show_pane_action(app, tx, instant, run_open);
+        if instant {
+            crate::panels::hydrate_reopened_split_review(app);
+        }
+    } else {
+        run_open(app);
+        if instant {
+            tx.instant();
+        }
+    }
+    if key == crate::files::data::OPEN_TAB_KEY {
+        crate::plugin_host::native::files::on_open_picker(app, &root, quiet);
+    }
+}
+
 pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx) {
     match request {
-        Request::OpenPanel { panel, session, instance, pane, background, mode, instant } => {
-            let Some(sid) = session.or_else(|| app.active_session_id().map(str::to_owned)) else { return };
-            let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) else { return };
-            if !app.side_tab_on_active_server(&key) {
-                return;
-            }
-            let root = app.panel_root(&sid).to_owned();
-            let is_foreground = app.panel_session_id() == Some(root.as_str());
-            let quiet = background || !is_foreground;
-            let target_pane = pane.map(resolved_session_pane);
-            let run_open = |app: &mut App| {
-                use opencode_plugin_spec::OpenPanelMode as M;
-                let open_it = |app: &mut App| match mode.unwrap_or_default() {
-                    M::Select => crate::panels::show_side_tab(app, &sid, &key, target_pane),
-                    m if background => append_panel_in_background(app, &sid, &key, target_pane, m == M::Preview),
-                    M::Append => crate::panels::show_side_tab(app, &sid, &key, target_pane),
-                    m @ (M::Preview | M::Open) => {
-                        crate::panels::open_side_tab_for_session(app, &sid, &key, target_pane, m == M::Preview, false);
-                    }
-                };
-                if quiet { crate::panels::keeping_keyboard(app, open_it); } else { open_it(app); }
-            };
-            if is_foreground {
-                show_pane_action(app, tx, instant, run_open);
-                if instant {
-                    crate::panels::hydrate_reopened_split_review(app);
-                }
+        Request::OpenPanel { panel, session, server, instance, pane, background, mode, instant } => {
+            if let Some(target) = server {
+                let _ = crate::servers::runtime::with_resolved_server_no_snap(app, &target, |app| {
+                    apply_open_panel(app, plugin, panel, session, instance, pane, background, mode, instant, tx);
+                });
             } else {
-                run_open(app);
-                if instant {
-                    tx.instant();
-                }
-            }
-            if key == crate::files::data::OPEN_TAB_KEY {
-                crate::plugin_host::native::files::on_open_picker(app, &root, quiet);
+                apply_open_panel(app, plugin, panel, session, instance, pane, background, mode, instant, tx);
             }
         }
         Request::TogglePanel { panel, session, instance, pane, instant } => {

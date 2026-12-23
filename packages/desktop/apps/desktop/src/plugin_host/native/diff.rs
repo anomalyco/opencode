@@ -45,9 +45,7 @@ fn defer_review_action(what: &str, f: impl FnOnce(&mut App, &mut Tx) + Send + 's
     with_app(what, |app| {
         let origin = ServerOrigin::capture(app);
         app.later(Box::new(move |s, tx| {
-            if origin.matches(s) {
-                f(s, tx);
-            }
+            origin.run_on_server(s, tx, f);
         }));
         Ok(())
     })
@@ -106,10 +104,10 @@ impl binding::Service for DiffServiceHost {
                 let id = sid.clone();
                 let origin = ServerOrigin::capture(app);
                 let unlisted = app.live() && app.session(&sid).is_none_or(|s| s.directory.is_empty());
-                app.later(Box::new(move |s: &mut App, _: &mut Tx| {
-                    if origin.matches(s) {
+                app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                    origin.run_on_server(s, tx, |s, _| {
                         crate::files::split::set_session_change_mode_bg(s, &id, mode, unlisted);
-                    }
+                    });
                 }));
             }
             Ok(())
@@ -200,10 +198,10 @@ fn ensure_loaded_for_summary(app: &App, sid: &str) {
     if app.session(sid).is_some() && should {
         let id = sid.to_owned();
         let origin = ServerOrigin::capture(app);
-        app.later(Box::new(move |s: &mut App, _: &mut Tx| {
-            if origin.matches(s) {
+        app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+            origin.run_on_server(s, tx, |s, _| {
                 crate::files::split::ensure_session_review_bg(s, &id);
-            }
+            });
         }));
     }
 }

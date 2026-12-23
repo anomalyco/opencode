@@ -202,9 +202,14 @@ impl LayoutHost {
 impl svc_bindings::layout::Service for LayoutHost {
     fn open_panel(&self, _ctx: &mut HostCtx<'_>, panel_id: String, options: Option<spec::OpenPanelOptions>) -> JsResult<()> {
         let o = options.unwrap_or_default();
+        let server = o
+            .session_id
+            .as_ref()
+            .and_then(|_| cx::with_app(|app| crate::servers::runtime::active(app).clone()));
         self.ask(Request::OpenPanel {
             panel: panel_id,
             session: o.session_id,
+            server,
             instance: o.instance,
             pane: o.pane,
             background: o.background == Some(true),
