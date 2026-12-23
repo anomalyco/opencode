@@ -1846,6 +1846,9 @@ describe("ShellTool", () => {
             const definitions = yield* toolDefinitions(registry)
             const definition = definitions.find((tool) => tool.name === "shell")
             expect(definition?.description).toStartWith("Execute a shell command and return its output.")
+            expect(definition?.description).toContain(
+              "If the workdir names a machine, commands run in that machine's shell, or `sh` when none is named; keep commands POSIX-compatible unless the shell is known.",
+            )
             expect(definition?.description).not.toContain(ShellPersistent.wording.cleanup)
             expect(definition?.inputSchema).not.toHaveProperty("properties.timeout.maximum")
             expect(definition?.inputSchema).not.toHaveProperty("properties.persistent")

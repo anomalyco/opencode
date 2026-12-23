@@ -200,6 +200,13 @@ describe("MachineTools", () => {
         "machine.unforward",
       ])
       expect(yield* list(registry)).toEqual({ machines: [] })
+      const snapshot = yield* registry.snapshot()
+      const machine = snapshot.codeModeCatalog?.tools.find(
+        (tool) => tool.type === "namespace" && tool.name === "machine",
+      )
+      expect(machine?.description).toContain(
+        "If the workdir names a machine, commands run in that machine's shell, or `sh` when none is named; keep commands POSIX-compatible unless the shell is known.",
+      )
     }),
   )
 
