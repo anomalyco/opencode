@@ -1167,7 +1167,7 @@ export const layer = (options?: Options) =>
                     Effect.flatMap((ok) => Effect.map(ok.text, (text) => ({ text, etag: ok.headers.etag }))),
                   ),
             ),
-            Effect.timeout("10 seconds"),
+            Effect.timeout("60 seconds"),
           )
         return yield* request(catalogPath).pipe(
           // A custom mirror may only serve the v1 catalog, which is converted when decoded.
