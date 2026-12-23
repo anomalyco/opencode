@@ -1140,7 +1140,9 @@ const flattenMessage = (message: Message, level: number) => {
       if (part.type === "media") return [`[${part.media.mediaType} omitted]`]
       if (part.type === "tool-call") {
         const input = JSON.stringify(part.input) ?? ""
-        return [`[Assistant tool call]: ${part.name}(${level >= OUTPUTS_REMOVED ? clip(input) : input})`]
+        // Narrative, not call-shaped: the transcript is sent to the summary model, and a call-shaped line invites
+        // it to imitate the format in the summary it writes (issue #50814).
+        return `[Assistant]: the ${part.name} tool ran with ${level >= OUTPUTS_REMOVED ? clip(input) : input}`
       }
       if (part.type !== "tool-result") return []
       const result = part.result
