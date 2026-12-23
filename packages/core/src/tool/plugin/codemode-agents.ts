@@ -11,7 +11,6 @@ import { Agent } from "../../agent.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { CodeModeRepl } from "../../codemode/repl.js"
-import { CodeModeJob } from "../../codemode/job.js"
 import { CodeModeTool } from "../../codemode/tool.js"
 import { Config } from "../../config.js"
 import { Database } from "../../database/database.js"
@@ -44,9 +43,6 @@ const OUTPUT_TOOL = CodeModeAgents.OUTPUT_TOOL
 
 const DEFAULT_AGENT = "general"
 const LLM_ATTEMPTS = 3
-/** Rounds a resumed agent() wait allows its child to consume its own script notices before giving up. */
-const BACKGROUND_ROUNDS = 100
-
 const REMINDER_PROMPT = `You ended without calling ${OUTPUT_TOOL}. Call it now with your result, and do nothing else.`
 
 const schemaMissError = (sessionID: SessionSchema.ID) =>
@@ -65,15 +61,12 @@ export const Plugin = {
   id: "opencode.tool.codemode-agents",
   effect: Effect.fn("CodeModeAgentsPlugin")(function* (ctx: Context) {
     if (!(yield* Flag.enabled("codemode_agents"))) return
-    // Only full Code Mode resumes a script as a background job that outlives its session's turn.
-    const fullCodemode = yield* Flag.enabled("full_codemode")
     const sessions = yield* Session.Service
     const context = yield* SessionContext.Service
     const ai = yield* AI.Service
     const bus = yield* Bus.Service
     const database = Option.getOrUndefined(yield* Effect.serviceOption(Database.Service))
     const store = Option.getOrUndefined(yield* Effect.serviceOption(SessionStore.Service))
-    const flags = yield* Flag.Service
     const agents = yield* Agent.Service
     const config = yield* Config.Service
     const permission = yield* Permission.Service
@@ -148,9 +141,7 @@ export const Plugin = {
     yield* ctx.session.hook("compaction", shape)
     yield* ctx.session.hook("generate", shape)
 
-    const { cancelPendingInbox, stopTree } = SessionStopTree.make(sessions, jobs)
-
-    const subagentJoin = () => flags.current().subagent_join.enabled
+    const { stopTree } = SessionStopTree.make(sessions, jobs)
 
     const joinedText = (
       sessionID: SessionSchema.ID,
@@ -449,8 +440,7 @@ export const Plugin = {
         ],
       })
       // Wake it now, so it keeps running while the script waits, and across a suspend.
-      const join = subagentJoin()
-      yield* sessions.prompt({ sessionID: child.id, text: frame(input.prompt, output !== undefined, join) })
+      yield* sessions.prompt({ sessionID: child.id, text: frame(input.prompt, output !== undefined) })
       return { childSessionID: child.id }
     })
 
@@ -464,43 +454,13 @@ export const Plugin = {
       const childID = SessionSchema.ID.make(data.childSessionID)
       const output = input.output
       const retries = input.retries ?? 0
-      const join = subagentJoin()
-      const task = frame(input.prompt, output !== undefined, join)
-      const taskVariants = [
-        frame(input.prompt, output !== undefined, false),
-        frame(input.prompt, output !== undefined, true),
-      ]
-      const isTaskPrompt = (text: string) => taskVariants.some((variant) => variant === text)
+      const task = frame(input.prompt, output !== undefined)
+      const isTaskPrompt = (text: string) => text === task
 
       // Resuming joins the child's active run. When something else interrupts the child (e.g.
       // opencode.session.interrupt), that run ends interrupted, and re-raising it here would interrupt the whole Code
       // Mode run and every sibling agent() with it. Fail only this call instead.
       const resume = () => resumeSession(childID)
-
-      // A resumed child can end its turn while its own resumed script is still running. The script's notice is a later
-      // turn that wakes the child, so wait for it and resume the child again before reading its reply. Closing the
-      // child here would cancel the script it is still waiting on and report the interim text as the result. The
-      // script itself is not visible in the job table after it settles: its delivery admits the notice, so wait on
-      // that delivery instead of polling for the row.
-      const awaitScripts = Effect.fnUntraced(function* (): Effect.fn.Return<unknown> {
-        for (let turn = 0; turn < BACKGROUND_ROUNDS; ) {
-          if (yield* CodeModeJob.waitBackground(childID)) continue
-          // A wake may already have started the child's next turn, which promotes the notice and leaves none in the
-          // inbox while it still runs. Wait for that turn before reading the reply.
-          if ((yield* sessions.active).has(childID)) {
-            yield* sessions.wait(childID).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
-            continue
-          }
-          const hasNotice = (yield* sessions.inbox(childID).pipe(Effect.orElseSucceed(() => []))).some(
-            (item) => item.type === "synthetic" && item.payload.metadata?.source === "codemode",
-          )
-          if (!hasNotice) return undefined
-          turn++
-          const next = yield* Effect.result(resume().pipe(Effect.catchTag("Session.ClosedError", () => Effect.void)))
-          if (Result.isFailure(next)) return next.failure
-        }
-        return undefined
-      })
 
       // Counts what the child's durable history already recorded, so a retry after a resume does not start over.
       // Every attempt sends exactly one task prompt, so this is also the total attempt budget for errors and
@@ -557,31 +517,6 @@ export const Plugin = {
           // A failed turn both records the assistant error and fails resume; read the message either way, so retries
           // and limit detection use the child's durable outcome rather than the transient resume error.
           const resumed = yield* Effect.result(resume().pipe(Effect.catchTag("Session.ClosedError", () => Effect.void)))
-          if (!join) {
-            const background = fullCodemode ? yield* awaitScripts() : undefined
-            const last = yield* lastAssistant(childID)
-            if (last?.error !== undefined) return yield* failedTurn(last.error)
-            if (Result.isFailure(resumed)) return yield* Effect.fail(resumed.failure)
-            if (background !== undefined) return yield* Effect.fail(background)
-            if (output === undefined) return SubagentCompletion.text(last)
-            const recorded = yield* recordedOutput(childID, output)
-            if (recorded !== undefined) return recorded.value
-            // One reminder per attempt: a model that answered in text usually calls the tool when told. A resumed wait
-            // finds that reminder as the latest user turn already, and resume above waited for its answer to settle.
-            const [lastUser] = yield* sessions.messages({ sessionID: childID, limit: 1, order: "desc", type: "user" })
-            if (lastUser?.type === "user" && lastUser.text === REMINDER_PROMPT)
-              return yield* failed(schemaMissError(childID))
-            yield* sessions.prompt({ sessionID: childID, text: REMINDER_PROMPT })
-            const reminder = yield* Effect.result(resume())
-            const reminded = yield* recordedOutput(childID, output)
-            if (reminded !== undefined) return reminded.value
-            if (Result.isFailure(reminder)) {
-              const lastReminder = yield* lastAssistant(childID)
-              if (lastReminder?.error !== undefined) return yield* failedTurn(lastReminder.error)
-              return yield* Effect.fail(reminder.failure)
-            }
-            return yield* failed(schemaMissError(childID))
-          }
           const cursor = yield* attemptCursor()
           // Only success holds: a failed turn must reject before waiting on its running background work.
           const before = yield* lastAssistantAfter(childID, cursor.afterID)
@@ -700,13 +635,11 @@ export const Plugin = {
           ): Effect.Effect<unknown, CodeModeAgents.CallError> =>
             Effect.gen(function* () {
               const output = askInput.output
-              const join = subagentJoin()
-              const joinCursor =
-                join && database && store ? yield* Bus.latestSequence(database.db, child.id) : undefined
+              const joinCursor = database && store ? yield* Bus.latestSequence(database.db, child.id) : undefined
               const askAfterID = (yield* lastAssistant(child.id))?.id
               const firstTurn = (yield* sessions.messages({ sessionID: child.id, limit: 1, type: "user" })).length === 0
               const promptText = firstTurn
-                ? frame(askInput.message, output !== undefined, join)
+                ? frame(askInput.message, output !== undefined)
                 : output === undefined
                   ? askInput.message
                   : followUpStructured(askInput.message)
@@ -727,22 +660,19 @@ export const Plugin = {
                 })
               return yield* Effect.gen(function* () {
                 if (output === undefined) {
-                  const last = yield* drainTurn(promptText)
-                  if (join) {
-                    yield* joinQuiescence(askAfterID)
-                    return yield* joinedText(child.id, {
-                      ...(joinCursor === undefined ? {} : { afterSeq: joinCursor }),
-                      afterID: askAfterID,
-                    })
-                  }
-                  return last === undefined || last.id === askAfterID ? "" : SubagentCompletion.text(last)
+                  yield* drainTurn(promptText)
+                  yield* joinQuiescence(askAfterID)
+                  return yield* joinedText(child.id, {
+                    ...(joinCursor === undefined ? {} : { afterSeq: joinCursor }),
+                    afterID: askAfterID,
+                  })
                 }
                 if (isClosing()) return yield* fail(`Worker ${child.id} is closed.`)
                 yield* setMarker(output)
                 // One reminder: a model that answered in text usually calls the tool when told.
                 for (const text of [promptText, REMINDER_PROMPT]) {
                   yield* drainTurn(text)
-                  if (join) yield* joinQuiescence(askAfterID)
+                  yield* joinQuiescence(askAfterID)
                   const recorded = yield* recordedOutput(child.id, output, askAfterID)
                   if (recorded !== undefined) return recorded.value
                 }
@@ -796,17 +726,7 @@ export const Plugin = {
             gate: input.gate,
             runAsk,
             listJobs,
-            onStop: () =>
-              Effect.gen(function* () {
-                if (subagentJoin()) {
-                  yield* stopTree(child.id)
-                  return
-                }
-                yield* cancelPendingInbox(child.id)
-                yield* sessions.interrupt(child.id)
-                yield* sessions.wait(child.id).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
-                yield* cancelPendingInbox(child.id)
-              }),
+            onStop: () => stopTree(child.id),
             onClose: () =>
               Effect.gen(function* () {
                 yield* setMarker(undefined, true).pipe(Effect.ignore)
@@ -931,15 +851,10 @@ const title = (prompt: string) => {
 const followUpStructured = (message: string) =>
   `${message}\n\nWhen you are done, call the \`${OUTPUT_TOOL}\` tool once with your result. Its input schema is the shape the script needs; your turn ends as soon as it is accepted. Do not put the result in a text reply.`
 
-const frame = (prompt: string, structured: boolean, subagentJoin = false) =>
+const frame = (prompt: string, structured: boolean) =>
   [
     "You are a subagent started by a Code Mode script. The script reads your response as data as soon as you stop; no person reads it.",
     "- Do the task below, and only that task.",
-    ...(subagentJoin
-      ? []
-      : [
-          "- If a background script or shell command is running and your answer depends on it, wait for it before finishing instead of ending your turn early. Anything still running when the worker closes is stopped.",
-        ]),
     structured
       ? `- When you are done, call the \`${OUTPUT_TOOL}\` tool once with your result. Its input schema is the shape the script needs; your turn ends as soon as it is accepted. Do not put the result in a text reply.`
       : "- End with the result itself as your final message: no greetings, confirmations or summary of what you did. If asked for JSON, reply with only the JSON, with no code fence.",
