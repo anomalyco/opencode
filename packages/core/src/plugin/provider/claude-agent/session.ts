@@ -48,7 +48,7 @@ export const register = Effect.fn("ClaudeSessionHooks.register")(function* (ctx:
       }
       if (output <= 0) delete event.options.maxTokens
     })
-  for (const kind of ["context", "compaction"] as const)
+  for (const kind of ["context", "compaction", "generate"] as const)
     yield* ctx.session.hook(kind, omitFallback, { providerID: ClaudeProvider.ID })
 
   yield* ctx.session.hook(

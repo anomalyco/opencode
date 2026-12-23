@@ -16,7 +16,10 @@ commands use any version.
   the bundled `opencode`, or the one on `PATH`), as Desktop does with its bundled CLI: a release ships a published
   `opencode` under that server's version, which is not the client's.
 - TS, like Desktop, replaces a service of any other version. The Rust client uses a newer one, and one whose order is
-  unknown (`0.0.0-dev-<n>`, `local`): replacing it would put an older server on a database it may not know. A service
+  unknown (`local`, other `0.0.0-*` builds, or a `0.0.0-dev-*` build compared with a release or another channel):
+  replacing it would put an older server on a database it may not know. Two `0.0.0-dev-<n>` (or
+  `0.0.0-dev-<n>.<m>`) builds are ordered numerically by run and attempt, so a newer dev build replaces an older one
+  without downgrading. A service
   that reports no version is left running too, as is any service when the binary's version cannot be read in time,
   because the client cannot tell that the service is older.
 - A `local` build (no `OPENCODE_VERSION`) restarts only in channel `local`. TS's `local` build registers in

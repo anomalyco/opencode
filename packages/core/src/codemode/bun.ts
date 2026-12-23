@@ -427,13 +427,16 @@ const glob = (host: Host, given: string, cwd: string, dot: boolean) =>
       kind: "directory",
     })
     yield* host.access.authorizeExternal([target], host.context)
-    yield* host.permission.assert({
-      action: "read",
-      resources: [target.resource],
-      save: [FileAccess.always(target)],
-      metadata: { root: cwd },
-      ...Permission.invocation(host.context),
-    })
+    yield* host.permission.assert(
+      {
+        action: "read",
+        resources: [target.resource],
+        save: [FileAccess.always(target)],
+        metadata: { root: cwd },
+        ...Permission.invocation(host.context),
+      },
+      { aliases: FileAccess.aliases([target]) },
+    )
     const root = target.absolute
     // An absolute result must be addressable again: a file on another machine, or matched by an explicit environment
     // prefix, carries its environment name, as a tool path does.

@@ -4,6 +4,7 @@ use std::ops::{Index, IndexMut};
 use indexmap::IndexMap;
 use opencode_api::generated::*;
 
+use crate::assets::SessionAssets;
 use crate::changes::Touched;
 use crate::core::{Effect, Info, Ticket};
 use crate::inbox::{PendingUpdate, now};
@@ -107,6 +108,8 @@ pub(crate) struct Session {
     pub(crate) job_tree: Option<HashSet<String>>,
     /// The job read of the tree in flight, with the job events that overtook it.
     pub(crate) job_read: Option<Overlay<JobInfo>>,
+    /// Indexed visual media assets for sessions whose gallery was opened.
+    pub(crate) assets: Option<SessionAssets>,
     /// Highest `durable.seq` seen on a compaction settlement, so replays cannot duplicate or settle the next one.
     pub(crate) compaction_seq: Option<i64>,
     /// Live events add no rows while no transcript is loaded or read: a subagent nobody opened, or an evicted session.
@@ -244,6 +247,7 @@ impl Session {
             compacting,
             job_tree,
             job_read,
+            assets,
             compaction_seq,
             unfollowed: _,
         } = self;
@@ -268,6 +272,7 @@ impl Session {
             && compacting.is_none()
             && job_tree.is_none()
             && job_read.is_none()
+            && assets.is_none()
             && compaction_seq.is_none()
     }
 }
@@ -567,6 +572,7 @@ impl State {
         self.permissions.forget(id.as_str());
         self.forms.forget(id.as_str());
         self.remove_job_tree(key);
+        self.remove_assets(key);
         for (root, session) in self.sessions.entries_mut() {
             if session.family.contains(id) {
                 // The family and cost of its root change.
@@ -585,6 +591,7 @@ impl State {
             return;
         }
         self.drop_transcript(key);
+        self.remove_assets(key);
         let session = &mut self.sessions[key];
         session.reads[SessionRead::Pending].invalidate();
         session.pending.retain(|item| self.outbox.contains(item.id()));
@@ -753,8 +760,9 @@ impl State {
         effects.push(Effect::Message(data.session_id.clone(), id));
     }
 
-    pub(crate) fn on_moved(&mut self, event: &SessionMoved) {
+    pub(crate) fn on_moved(&mut self, event: &SessionMoved, effects: &mut Vec<Effect>) {
         let data = &event.data;
+        self.invalidate_assets(&data.session_id, effects);
         let location = LocationPublicRef { directory: data.location.directory.clone() };
         if !self.session_reads.is_empty() {
             let moved = SessionMove {
@@ -811,17 +819,19 @@ impl State {
         self.edit_info(&data.session_id, |info| info.experimental.get_or_insert_default().unread = data.unread);
     }
 
-    pub(crate) fn on_revert_staged(&mut self, data: &SessionRevertStagedData) {
+    pub(crate) fn on_revert_staged(&mut self, data: &SessionRevertStagedData, effects: &mut Vec<Effect>) {
         self.edit_info(&data.session_id, |info| info.revert = Some(data.revert.clone()));
+        self.invalidate_assets(&data.session_id, effects);
     }
 
-    pub(crate) fn on_revert_cleared(&mut self, id: &SessionID) {
+    pub(crate) fn on_revert_cleared(&mut self, id: &SessionID, effects: &mut Vec<Effect>) {
         self.edit_info(id, |info| info.revert = None);
+        self.invalidate_assets(id, effects);
     }
 
     pub(crate) fn on_revert_committed(&mut self, data: &SessionRevertCommittedData, effects: &mut Vec<Effect>) {
         let id = &data.session_id;
-        self.on_revert_cleared(id);
+        self.on_revert_cleared(id, effects);
         // The projector also deletes inbox items enqueued at or after the boundary, without a
         // cancel event. Prompt IDs minted by `ascending()` sort in admission order, so this hides
         // those at once; other IDs (automation prompts are `msg_aut_*`) do not, in either

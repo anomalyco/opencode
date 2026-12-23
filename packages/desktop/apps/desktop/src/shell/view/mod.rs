@@ -291,6 +291,12 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             if !changed { tx.live_only(); }
         })
         .on_key_up(|s: &mut App, ev, tx| crate::dictation::key_up(s, ev, tx))
+        .on_paste_content(|s: &mut App, content, tx| {
+            if crate::terminal::paste_focused_terminal(s, content, tx) {
+                return;
+            }
+            crate::type_to_compose::paste_content(s, content, tx);
+        })
         .on_window_focus(|s: &mut App, focused, tx| {
             let epoch_before = rune::tracked::current_mutation_epoch();
             let plugin_before = crate::plugin_host::epoch();
