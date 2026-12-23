@@ -19,7 +19,6 @@ import { ProjectSchema } from "./project/schema.js"
 import { ProjectTable, upsertProject, visibleProject } from "./project/sql.js"
 import { KV } from "./kv.js"
 import { ProjectIcon } from "./project/icon.js"
-import { Repository } from "./repository.js"
 import { WorktreeTable } from "./worktree/sql.js"
 
 export const ID = ProjectSchema.ID
@@ -347,10 +346,33 @@ const layer = Layer.effect(
     const remote = Effect.fnUntraced(function* (repo: Git.Repository) {
       const origin = yield* git.remote.get(repo)
       if (!origin) return undefined
-      const reference = Repository.parse(origin)
-      if (!reference || Repository.isFile(reference)) return undefined
-      return ID.make(Hash.fast(`git-remote:${Repository.cacheIdentity(reference)}`))
+      const normalized = url(origin)
+      if (!normalized) return undefined
+      return ID.make(Hash.fast(`git-remote:${normalized}`))
     })
+
+    function url(input: string) {
+      const value = input.trim()
+      if (!value) return undefined
+
+      const parsed = URL.parse(value)
+      if (parsed) {
+        if (parsed.protocol === "file:") return undefined
+        return parts(parsed.hostname, parsed.pathname)
+      }
+      const scp = value.match(/^([^@/:]+@)?([^/:]+):(.+)$/)
+      if (scp) return parts(scp[2], scp[3])
+      return undefined
+    }
+
+    function parts(host: string, name: string) {
+      const pathname = name
+        .replace(/^\/+/, "")
+        .replace(/\.git\/?$/, "")
+        .replace(/\/+$/, "")
+      if (!host || !pathname) return undefined
+      return `${host.toLowerCase()}/${pathname}`
+    }
 
     const rootCommit = Effect.fnUntraced(function* (repo: Git.Repository) {
       const root = (yield* git.history.rootCommits(repo))[0]
