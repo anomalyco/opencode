@@ -22,11 +22,6 @@ export interface Written extends FileMutation.TextWriteResult {
   readonly formatted?: string
 }
 
-export interface WholeWritten extends Written {
-  /** The change the write made to the file, after formatting. */
-  readonly diff: FileDiff.Info
-}
-
 export interface Interface {
   /** Resolve a file to write and obtain external-directory approval. */
   readonly target: (
@@ -49,7 +44,7 @@ export interface Interface {
     input: WriteInput,
     context: FileAccess.Invocation,
   ) => Effect.Effect<
-    WholeWritten,
+    Written & { readonly diff: FileDiff.Info },
     Environment.NotFound | Environment.WrongKind | Environment.Failed | Permission.Error | SessionErrors.NotFoundError
   >
 }
@@ -79,7 +74,8 @@ const layer = Layer.effect(
         action: "edit",
         resources: [target.resource],
         save: [FileAccess.always(target)],
-        metadata: preview ? { files: [preview] } : undefined,
+        // Shallow-copy so permission.evaluate hooks mutating the preview cannot alter a caller's diff.
+        metadata: preview ? { files: [{ ...preview }] } : undefined,
         ...Permission.invocation(context),
       })
     })
@@ -100,14 +96,11 @@ const layer = Layer.effect(
         const before = current?.text ?? ""
         const status = current ? "modified" : "added"
         const preview = fileDiff(resolved.resource, before, Bom.split(input.content).text, status)
-        // Permission hooks may change the preview they are shown; the result keeps its own copy.
-        yield* authorize(resolved, context, { ...preview })
+        yield* authorize(resolved, context, preview)
         const written: Written = yield* commit(resolved, input.content)
         const diff =
-          written.formatted === undefined && written.resource === resolved.resource
-            ? preview
-            : fileDiff(written.resource, before, written.formatted ?? Bom.split(input.content).text, status)
-        return { ...written, diff } satisfies WholeWritten
+          written.formatted === undefined ? preview : fileDiff(written.resource, before, written.formatted, status)
+        return { ...written, diff }
       }).pipe(fileMutation.withLock([resolved]))
     })
 
