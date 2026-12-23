@@ -9,6 +9,7 @@ import type { Project } from "@opencode/schema/project"
 import type { RelativePath } from "@opencode/schema/schema"
 import type { Model } from "@opencode/schema/model"
 import type { Permission } from "@opencode/schema/permission"
+import type { InstructionEntry } from "@opencode/schema/instruction-entry"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
 import type { PromptInput } from "@opencode/schema/prompt-input"
@@ -20,7 +21,6 @@ import type { DateTime } from "effect"
 import type { Skill } from "@opencode/schema/skill"
 import type { SessionContextUsage } from "@opencode/schema/session-context-usage"
 import type { SessionAsset } from "@opencode/schema/session-asset"
-import type { InstructionEntry } from "@opencode/schema/instruction-entry"
 import type { Schema } from "effect"
 import type { Event } from "@opencode/schema/event"
 import type { EventLog } from "@opencode/schema/event-log"
@@ -165,6 +165,7 @@ export type SessionCreateInput = {
   readonly location?: Location.PublicRef | undefined
   readonly metadata?: Session.Metadata | undefined
   readonly permissions?: Permission.Ruleset | undefined
+  readonly experimental?: { readonly instructionEntries?: ReadonlyArray<InstructionEntry.Info> | undefined } | undefined
 }
 export type SessionCreateOutput = Session.Info
 export type SessionCreateOperation<E = never> = (input?: SessionCreateInput) => Effect.Effect<SessionCreateOutput, E>
@@ -690,6 +691,7 @@ export type ExperimentalSessionLogOutput =
             readonly model?: Model.Ref | undefined
             readonly metadata?: Session.Metadata | undefined
             readonly permissions?: Permission.Ruleset | undefined
+            readonly instructionEntries?: ReadonlyArray<InstructionEntry.Info> | undefined
             readonly version: string
           }
         }

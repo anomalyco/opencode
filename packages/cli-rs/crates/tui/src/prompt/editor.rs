@@ -316,7 +316,7 @@ pub struct Inner {
     /// Outstanding file and clipboard pastes.
     pub(crate) paste: super::paste::Queue,
     previews: super::attach::Previews,
-    /// Pending submission while the catalogs load; editing the text cancels it.
+    /// Pending submission while catalogs and plugins load; editing the text cancels it.
     pub(crate) startup: RefCell<Option<(String, SessionInboxDelivery)>>,
     pub(crate) staging: super::r#move::Move,
     /// `props.disabled`: a home form holds the keys, so a click does not focus the prompt. In a session, a request or a
@@ -840,7 +840,7 @@ impl Inner {
     }
 
     /// Submits `--prompt` once everything a submit needs has loaded, if it is still the prompt's text.
-    fn submit_startup(&self, tui: &Tui) {
+    pub(crate) fn submit_startup(&self, tui: &Tui) {
         let ready = self.startup.borrow().is_some()
             && self.catalog.borrow().is_some()
             && (self.session.is_none() || self.session_info(tui).is_some())
@@ -851,13 +851,16 @@ impl Inner {
         if !ready {
             return;
         }
-        let Some((text, delivery)) = self.startup.take() else { return };
-        if self.textarea.text() != text {
-            return;
-        }
         // After the change that made it ready: a submit can navigate, which drops this prompt.
         tui.app.defer(bind!(self.this, |prompt, _| {
-            super::submit::submit(&prompt, delivery);
+            let Some(tui) = prompt.tui.upgrade() else { return };
+            if prompt.session.is_none() && !tui.startup.args.no_plugins && !tui.plugins.ready() {
+                return;
+            }
+            let Some((text, delivery)) = prompt.startup.take() else { return };
+            if prompt.textarea.text() == text {
+                super::submit::submit(&prompt, delivery);
+            }
         }));
     }
 

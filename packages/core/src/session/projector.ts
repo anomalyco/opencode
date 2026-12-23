@@ -1039,6 +1039,13 @@ function projectSession(
           .get()
           .pipe(Effect.orDie)
         if (!stored) return yield* Effect.die(new SessionAlreadyProjected())
+        if (event.data.instructionEntries)
+          yield* InstructionEntry.initialize(
+            db,
+            event.data.sessionID,
+            event.data.instructionEntries.map((entry) => ({ ...entry, removed: false })),
+            event.created,
+          )
       })
     case SessionEvent.Moved.type:
       return Effect.gen(function* () {

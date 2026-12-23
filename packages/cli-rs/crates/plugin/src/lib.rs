@@ -245,6 +245,11 @@ pub trait Host: 'static {
 
     // What the renders of the one API read, on both paths.
 
+    /// Optimistic session IDs to deliver with the JS host's route.
+    fn creating_sessions(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Calls `f` with what renders read. A read only records a load it needs; the host starts the load once the
     /// plugin callback around the read has returned. By default the theme only.
     fn read(&self, f: &mut dyn FnMut(&dyn abi::Read)) {
@@ -2450,6 +2455,8 @@ struct Registration {
     searches: Vec<(String, SearchCall)>,
     code_blocks: Vec<(String, CodeBlockRender, Option<CodeBlockDraws>)>,
     inline_math: Vec<InlineMathRender>,
+    instruction_entries: Vec<abi::types::InstructionEntryInfo>,
+    setup_pending: bool,
     /// The tool claims, by the tool they claim.
     tools: Vec<(String, Rc<claim::Registered>)>,
     disposers: Vec<Disposer>,
@@ -2498,6 +2505,17 @@ pub enum Status {
     Pending,
     /// Found in a project's `plugins` directory, and the user declined this build: not loaded, and not asked again.
     Declined,
+}
+
+impl Status {
+    pub fn starting(&self) -> bool {
+        let Self::Skipped(reason) = self else { return false };
+        #[cfg(script)]
+        if reason == crate::script::STARTING {
+            return true;
+        }
+        reason == loader::STARTING
+    }
 }
 
 /// One plugin as the plugin manager lists it.
@@ -3173,6 +3191,19 @@ impl Registry {
             renderers.register_math(Rc::new(move |tex| render(tex, &theme())));
         }
         renderers
+    }
+
+    /// A failed, disabled or unapproved plugin has no setup to wait for.
+    pub fn starting(&self) -> bool {
+        self.unloaded.borrow().iter().any(|(_, status)| status.starting())
+            || self.plugins.borrow().iter().any(|plugin| {
+                plugin.active.as_ref().is_some_and(|(_, registration)| registration.setup_pending && plugin.running())
+            })
+    }
+
+    /// Initial session instructions in plugin activation order.
+    pub fn instruction_entries(&self) -> Vec<abi::types::InstructionEntryInfo> {
+        self.by_activation(|registration| &registration.instruction_entries)
     }
 
     /// The tool claims of the active plugins. The host takes them when it mounts a transcript, and mounts the route

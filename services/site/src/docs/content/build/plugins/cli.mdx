@@ -81,6 +81,7 @@ Session data exposes list, lookup, hierarchy, cost, status, synchronization, and
 ```ts
 const sessions = context.data.session.list()
 const session = context.data.session.get(sessionID)
+const creating = context.data.session.creating(sessionID)
 const rootID = context.data.session.root(sessionID)
 const familyIDs = context.data.session.family(sessionID)
 const cost = context.data.session.cost(sessionID)
@@ -88,6 +89,20 @@ const status = context.data.session.status(sessionID)
 await context.data.session.sync(sessionID)
 context.data.session.invalidate(sessionID)
 ```
+
+`creating(sessionID)` is true while this TUI is waiting for the server to finish creating the session.
+To give the model terminal context on its first call, register initial instructions in `setup`.
+
+```ts
+const pane = process.env.TMUX_PANE
+if (pane) {
+  return context.experimental.session.instructions.contribute([{ key: "acme.pane", value: pane }])
+}
+```
+
+The TypeScript and native TUIs include active contributions in `session.create` as `experimental.instructionEntries`.
+The server saves them with the session. Unregistering a contribution or disabling the plugin only affects future sessions.
+Use a plugin-specific key because the last entry for a key wins. Values can be any JSON data and are visible to the model.
 
 Pending inbox items and messages have list, lookup, sync, and invalidate APIs.
 

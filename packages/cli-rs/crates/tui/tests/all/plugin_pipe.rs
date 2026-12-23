@@ -2041,6 +2041,31 @@ fn a_new_version_that_ends_the_js_host_starts_it_once() {
 }
 
 #[test]
+fn initial_instructions_follow_the_active_js_plugin() {
+    let Some(config) = config() else { return };
+    let (root, plugin, _) = plugin_files("instructions", "unused");
+    std::fs::write(
+        plugin.join("tui.ts"),
+        r#"export default { id: "example.instructions", setup(ctx) {
+          const instructions = ctx.experimental.session.instructions
+          const remove = instructions.contribute([{ key: "discard", value: 1 }])
+          instructions.contribute([{ key: "pane", value: { id: 2 } }])
+          remove()
+        } }"#,
+    )
+    .unwrap();
+    let pipe = mount_server(root, config, support::empty());
+    pipe.active("example.instructions");
+    let tui = &pipe.harness.tui;
+    assert_eq!(
+        serde_json::json!(tui.plugins.instruction_entries()),
+        serde_json::json!([{ "key": "pane", "value": { "id": 2 } }])
+    );
+    tui.plugins.set_active(&opencode_tui::plugins::host::host(tui), "example.instructions", false);
+    assert!(tui.plugins.instruction_entries().is_empty());
+}
+
+#[test]
 fn a_save_behind_the_one_that_ended_the_js_host_starts_it_once() {
     let Some(config) = config() else { return };
     let (root, plugin, _log) = plugin_files("saved", "saved");

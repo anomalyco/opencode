@@ -172,6 +172,12 @@ pub struct Manifest {
     pub routes: Vec<String>,
     /// Storage keys, stored by the host as `plugin.<id>.<key>`.
     pub storage: Vec<String>,
+    /// Initial instruction entries for sessions created by this TUI.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instruction_entries: Vec<types::InstructionEntryInfo>,
+    /// The JS host published an interim manifest to service reads or effects awaited by setup.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub setup_pending: bool,
     /// The event types of each [`Setup::on_event`] handler, in order; [`Request::Event`] names one by index.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<Vec<String>>,

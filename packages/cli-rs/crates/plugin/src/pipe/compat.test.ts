@@ -160,6 +160,36 @@ const surfaceKeys = (fake: Json): string[] => surfaces(fake).map((dialog: Json) 
 const text = (tree: Json): string =>
   tree === undefined ? "<none>" : [...(tree.spans ?? []).map((span: Json) => span.text), ...(tree.children ?? []).map(text)].join("")
 
+test("creating is current on the first route read without a session list snapshot", () => {
+  const fake = host(() => undefined)
+  fake.push("route", { type: "session", id: "ses_new", creating: ["ses_new"] })
+  const ctx = plugin("test", fake)
+  const seen: boolean[] = []
+  const dispose = solid.createRoot((dispose: () => void) => {
+    solid.createComputed(() => seen.push(ctx.data.session.creating(ctx.ui.router.current().sessionID)))
+    return dispose
+  })
+  expect(seen).toEqual([true])
+  expect(ctx.data.session.creating("ses_old")).toBe(false)
+  fake.push("route", { type: "session", id: "ses_new" })
+  expect(seen).toEqual([true, false])
+  expect(fake.watches.has("sessions")).toBe(false)
+  dispose()
+})
+
+test("invalid instruction contributions fail before the native host can register any entries", () => {
+  const registered: Json[] = []
+  const ctx = plugin("test", { ...host(), contribute: (entries: Json[]) => registered.push(...entries) })
+  const instructions = ctx.experimental.session.instructions
+  const valid = { key: "pane", value: { id: 2 } }
+  expect(() => instructions.contribute([valid, { key: "acme/pane", value: 1 }])).toThrow(/key/)
+  expect(() => instructions.contribute([{ key: "large", value: "é".repeat(131072) }])).toThrow(/262144 bytes/)
+  expect(() => instructions.contribute([{ key: "bad", value: undefined }])).toThrow(/JSON/)
+  instructions.contribute([valid])
+  valid.value.id = 3
+  expect(registered).toEqual([{ key: "pane", value: { id: 2 } }])
+})
+
 test("reads past the host's bound are released, not lost", async () => {
   const fake = host((key) => (key.startsWith("messages:") ? [{ id: key }] : []))
   const ctx = plugin("t.reads", fake)

@@ -220,6 +220,73 @@ fn a_home_startup_prompt_is_submitted_once_and_not_refilled_by_a_later_home_view
     drop(tui);
 }
 
+#[cfg(feature = "ts")]
+#[test]
+fn startup_waits_for_plugin_instructions_and_the_first_command_sees_creation() {
+    use opencode_tui::plugins::host::{External, external_with};
+
+    let Some(config) = crate::plugin_pipe::config() else { return };
+    let root = opencode_util::temp::tempdir().unwrap();
+    let config_dir = root.path().join("config");
+    let plugin = config_dir.join("plugins/pane");
+    std::fs::create_dir_all(&plugin).unwrap();
+    let log = root.path().join("creating");
+    std::fs::write(
+        plugin.join("tui.ts"),
+        r#"import { appendFileSync } from "node:fs"
+        export default { id: "example.pane", async setup(ctx) {
+          await ctx.data.session.sync("ses_b")
+          ctx.experimental.session.instructions.contribute([{ key: "pane", value: 2 }])
+          ctx.keymap.layer(() => ({ mode: "global", commands: [{ id: "pane.check", run() {
+            const id = ctx.ui.router.current().sessionID
+            appendFileSync(LOG, `${id} ${ctx.data.session.creating(id)}\n`)
+          } }] }))
+        } }"#
+            .replace("LOG", &json!(log).to_string()),
+    )
+    .unwrap();
+    let bad = config_dir.join("plugins/bad");
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(
+        bad.join("tui.ts"),
+        r#"export default { id: "example.bad", setup(ctx) {
+          ctx.experimental.session.instructions.contribute([{ key: "acme/pane", value: 1 }])
+        } }"#,
+    )
+    .unwrap();
+    let mut routes = routes();
+    routes.insert(0, MemoryRoute::json("POST", "/api/session", 200, &json!({ "data": session("ses_new") })).held());
+    let memory = Memory::new(routes);
+    let app = TestApp::new(100, 30);
+    let args =
+        Args { prompt: Some("hello".into()), new_session_id: Some(SessionID("ses_new".into())), ..Args::default() };
+    let tui = mount(&app, &memory, Route::Home, args);
+    external_with(&tui, External { config_dir, cwd: root.path().to_path_buf() }, Some(config));
+    let scripts = tui.plugins.scripts.borrow().clone().unwrap();
+    scripts.hold_answers(true);
+    assert!(app.wait_until(support::WAIT, || tui.local.catalog_ready() && !scripts.held_types().is_empty()));
+    assert!(find(&memory.requests(), "POST", "/api/session").is_none());
+    scripts.hold_answers(false);
+    assert!(app.wait_until(support::WAIT, || find(&memory.requests(), "POST", "/api/session").is_some()));
+    let requests = memory.requests();
+    let body = find(&requests, "POST", "/api/session").unwrap().body.as_ref().unwrap();
+    assert_eq!(body["experimental"]["instructionEntries"], json!([{ "key": "pane", "value": 2 }]));
+    assert!(tui.plugins.entries().iter().any(|entry| {
+        matches!(&entry.status, opencode_plugin::Status::Failed(error) if error.contains("Instruction entry key"))
+    }));
+    tui.keymap.dispatch("pane.check", None);
+    assert!(app.wait_until(support::WAIT, || std::fs::read_to_string(&log).is_ok_and(|s| s == "ses_new true\n")));
+    memory.release("/api/session");
+    assert!(
+        app.wait_until(support::WAIT, || find(&memory.requests(), "POST", "/api/session/ses_new/prompt").is_some())
+    );
+    tui.keymap.dispatch("pane.check", None);
+    assert!(app.wait_until(support::WAIT, || {
+        std::fs::read_to_string(&log).is_ok_and(|s| s == "ses_new true\nses_new false\n")
+    }));
+    assert_eq!(writes(&memory).iter().filter(|write| *write == "POST /api/session").count(), 1);
+}
+
 /// `--continue --prompt` with no session to continue, or a failed lookup, lands home with the prompt's text unsent
 /// (`finishStartup`, continue-startup.test.tsx): no session is created and nothing is sent. An explicit `--session`
 /// wins over `--continue`, and the prompt goes to that session.

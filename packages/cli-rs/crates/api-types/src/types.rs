@@ -823,6 +823,25 @@ pub struct SessionsResponse {
 /// Output of `Client::session_list`.
 pub type SessionListOutput = SessionsResponse;
 
+string_type!(InstructionEntryKey, "`InstructionEntry.Key`");
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct InstructionEntryInfo {
+    pub key: InstructionEntryKey,
+    pub value: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionCreateInputExperimental {
+    #[serde(
+        rename = "instructionEntries",
+        default,
+        deserialize_with = "crate::de::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub instruction_entries: Option<Option<Vec<InstructionEntryInfo>>>,
+}
+
 /// Input of `Client::session_create`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionCreateInput {
@@ -834,6 +853,7 @@ pub struct SessionCreateInput {
     pub location: Option<Option<LocationPublicRef>>,
     pub metadata: Option<Option<SessionMetadata>>,
     pub permissions: Option<Option<PermissionRuleset>>,
+    pub experimental: Option<Option<SessionCreateInputExperimental>>,
 }
 
 /// Output of `Client::session_create`.
@@ -3545,14 +3565,6 @@ pub struct ExperimentalSessionInstructionsEntryListInput {
     pub session_id: SessionID,
 }
 
-string_type!(InstructionEntryKey, "`InstructionEntry.Key`");
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct InstructionEntryInfo {
-    pub key: InstructionEntryKey,
-    pub value: serde_json::Value,
-}
-
 /// Output of `Client::experimental_session_instructions_entry_list`.
 pub type ExperimentalSessionInstructionsEntryListOutput = Vec<InstructionEntryInfo>;
 
@@ -3623,6 +3635,8 @@ pub struct SessionCreatedData {
     pub metadata: Option<SessionMetadata>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<PermissionRuleset>,
+    #[serde(rename = "instructionEntries", default, skip_serializing_if = "Option::is_none")]
+    pub instruction_entries: Option<Vec<InstructionEntryInfo>>,
     pub version: String,
 }
 
@@ -15194,6 +15208,21 @@ impl crate::TaggedError for SessionNotFoundError {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct InstructionEntryValueTooLargeError {
+    #[serde(rename = "_tag")]
+    pub tag: String,
+    #[serde(rename = "actualBytes")]
+    pub actual_bytes: i64,
+    #[serde(rename = "maxBytes")]
+    pub max_bytes: i64,
+    pub message: String,
+}
+
+impl crate::TaggedError for InstructionEntryValueTooLargeError {
+    const TAG: &'static str = "InstructionEntryValueTooLargeError";
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct MessageNotFoundError {
     #[serde(rename = "_tag")]
     pub tag: String,
@@ -15329,21 +15358,6 @@ pub struct SkillNotFoundError {
 
 impl crate::TaggedError for SkillNotFoundError {
     const TAG: &'static str = "SkillNotFoundError";
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct InstructionEntryValueTooLargeError {
-    #[serde(rename = "_tag")]
-    pub tag: String,
-    #[serde(rename = "actualBytes")]
-    pub actual_bytes: i64,
-    #[serde(rename = "maxBytes")]
-    pub max_bytes: i64,
-    pub message: String,
-}
-
-impl crate::TaggedError for InstructionEntryValueTooLargeError {
-    const TAG: &'static str = "InstructionEntryValueTooLargeError";
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

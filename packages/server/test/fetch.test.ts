@@ -3,6 +3,8 @@ import fs from "node:fs/promises"
 import { createServer } from "node:http"
 import path from "node:path"
 import { Agent } from "@opencode/schema/agent"
+import { InstructionEntry } from "@opencode/schema/instruction-entry"
+import { OpenCode, type InstructionEntryInfo } from "@opencode/client"
 import { Integration } from "@opencode/schema/integration"
 import { ServerInfo } from "@opencode/protocol/groups/server"
 import { Effect, Schedule, Schema } from "effect"
@@ -62,6 +64,41 @@ it.live("returns LocationNotFoundError for a missing folder and recovers once it
     )
     expect(recovered.status).toBe(200)
   }),
+)
+
+it.live(
+  "session.create validates instruction entries before creating the session and keeps the last value per key",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-initial-instructions-")))
+      const handler = yield* ServerFetch.make({ ...options, config: { directory: config.path } })
+      const api = OpenCode.make({
+        baseUrl: "http://opencode.local",
+        fetch: Object.assign((input: string | URL | Request, init?: RequestInit) => handler(new Request(input, init)), {
+          preconnect: fetch.preconnect,
+        }),
+      })
+      const id = Session.ID.create()
+      const create = (instructionEntries: InstructionEntryInfo[]) =>
+        api.session.create({ id, location: { directory: config.path }, experimental: { instructionEntries } })
+      yield* Effect.promise(async () => {
+        await expect(create([{ key: "bad/key", value: "invalid" }])).rejects.toThrow('["instructionEntries"][0]["key"]')
+        await expect(
+          create([{ key: "large", value: "x".repeat(InstructionEntry.MaxValueBytes) }]),
+        ).rejects.toMatchObject({
+          _tag: "InstructionEntryValueTooLargeError",
+        })
+        await create([
+          { key: "pane", value: "old" },
+          { key: "nullable", value: null },
+          { key: "pane", value: { id: 2 } },
+        ])
+        expect(await api.experimental.session.instructions.entry.list({ sessionID: id })).toEqual([
+          { key: "nullable", value: null },
+          { key: "pane", value: { id: 2 } },
+        ])
+      })
+    }),
 )
 
 it.live("manages a session whose directory was deleted", () =>

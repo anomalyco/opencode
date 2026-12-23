@@ -17,6 +17,17 @@ export const Snapshot = InstructionEntry.Snapshot
 export type Snapshot = typeof Snapshot.Type
 export const MaxValueBytes = InstructionEntry.MaxValueBytes
 export const ValueTooLargeError = InstructionEntry.ValueTooLargeError
+export type ValueTooLargeError = InstructionEntry.ValueTooLargeError
+
+export function sizeError(value: Schema.Json) {
+  const actualBytes = Buffer.byteLength(JSON.stringify(value), "utf8")
+  if (actualBytes > MaxValueBytes)
+    return new ValueTooLargeError({
+      actualBytes,
+      maxBytes: MaxValueBytes,
+      message: `Instruction entry value is ${actualBytes} bytes; the limit is ${MaxValueBytes} bytes`,
+    })
+}
 
 type DatabaseService = Database.Interface["db"]
 const InsertBatchSize = 10
@@ -122,13 +133,8 @@ const layer = Layer.effect(
     })
 
     const put = Effect.fn("InstructionEntry.put")(function* (input: Parameters<Interface["put"]>[0]) {
-      const actualBytes = Buffer.byteLength(JSON.stringify(input.value), "utf8")
-      if (actualBytes > MaxValueBytes)
-        yield* new ValueTooLargeError({
-          actualBytes,
-          maxBytes: MaxValueBytes,
-          message: `Instruction entry value is ${actualBytes} bytes; the limit is ${MaxValueBytes} bytes`,
-        })
+      const error = sizeError(input.value)
+      if (error) return yield* error
       const changed =
         input.value === null
           ? isNotNull(InstructionEntryTable.value)

@@ -2460,6 +2460,15 @@
             "type": "string"
           }
         },
+        "instruction_entries": {
+          "type": "array",
+          "items": {
+            "$ref": "../../../../protocol/openapi.json#/components/schemas/InstructionEntry.Info"
+          }
+        },
+        "setup_pending": {
+          "type": "boolean"
+        },
         "events": {
           "type": "array",
           "items": {

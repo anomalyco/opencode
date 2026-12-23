@@ -87,6 +87,7 @@ import { Keymap, type KeymapCommand } from "../../context/keymap"
 import { useInteractivity } from "../../context/interactivity"
 import { abbreviateHome } from "../../runtime"
 import { Slot } from "../../plugin/render"
+import { usePlugin } from "../../plugin/context"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
 import {
   deduplicatePromptImages,
@@ -231,6 +232,7 @@ export function Prompt(props: PromptProps) {
   const promptRef = usePromptRef()
   const sessionTabs = useSessionTabs()
   const data = useData()
+  const plugins = usePlugin()
   const directoryRecents = useDirectoryRecents()
   const keymapCommands = Keymap.useCommands()
   const currentLocation = useLocation()
@@ -1422,8 +1424,10 @@ export function Prompt(props: PromptProps) {
       // immediately — enter feels sent even while the create round-trip is in
       // flight. Sends against the new session gate on the request.
       const newSessionID = args.takeNewSessionID()
+      const instructionEntries = plugins.instructions()
       const created = data.session.create({
         id: newSessionID,
+        experimental: instructionEntries.length ? { instructionEntries } : undefined,
         location: directory ? { directory } : location,
         agent: agent.id,
         model: {

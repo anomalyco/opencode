@@ -10,7 +10,7 @@ import { SimulationRenderer } from "@opencode/simulation/frontend/renderer"
 import path from "node:path"
 import { Writable } from "node:stream"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
-import { tmpdir } from "./fixture/fixture"
+import { copyPlugin, tmpdir } from "./fixture/fixture"
 import { createAppFixture } from "./fixture/app"
 import { waitForHighlightedFrame } from "./fixture/frame"
 import type { PluginInfo } from "@opencode/client"
@@ -1035,8 +1035,9 @@ test("session startup prompt is submitted exactly once", async () => {
   }
 })
 
-test("home startup prompt is submitted exactly once", async () => {
+test("home startup prompt is submitted exactly once after creating the session with plugin instructions", async () => {
   await using state = await tmpdir()
+  await using plugin = await copyPlugin("instructions")
   const cwd = process.cwd()
   const location = { directory: cwd, project: { id: "project", directory: cwd, canonical: cwd } }
   const bodies: unknown[] = []
@@ -1045,7 +1046,7 @@ test("home startup prompt is submitted exactly once", async () => {
   await using setup = await createAppFixture({
     state: state.path,
     args: { prompt: "HOME_READY" },
-    config: { animations: false, tabs: { mode: "off" } },
+    config: { animations: false, tabs: { mode: "off" }, plugins: [plugin.directory] },
     fetch: async (url, request) => {
       if (url.pathname === "/api/location") return json(location)
       if (url.pathname === "/api/fs/list") return json({ location, data: [] })
@@ -1088,6 +1089,7 @@ test("home startup prompt is submitted exactly once", async () => {
   await Bun.sleep(20)
   expect(bodies).toHaveLength(1)
   expect(bodies[0]).toMatchObject({ text: "HOME_READY" })
+  expect(session).toMatchObject({ experimental: { instructionEntries: [{ key: "pane", value: { id: 2 } }] } })
 })
 
 test.each([false, true])("uses the resolved launch directory for new prompts (fallback: %s)", async (fallback) => {

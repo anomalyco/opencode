@@ -249,6 +249,9 @@ impl Tui {
         let complete = remount
             .then(|| self.prompt.current.borrow().upgrade().and_then(|prompt| prompt.autocomplete.get()?.take_open()))
             .flatten();
+        // Plugin activation remounts the composer. Its draft carries the text, but only a
+        // remount of this same route should also carry the intent to submit it.
+        let startup = remount.then(|| self.prompt.current.borrow().upgrade()?.startup.take()).flatten();
         // Mount the new plugin view before dropping its predecessor so mount counts never reach zero. Host routes drop
         // the old view first to hand over the draft.
         let old = self.view.borrow_mut().take();
@@ -306,6 +309,12 @@ impl Tui {
             }
         }
         *self.view.borrow_mut() = Some(view);
+        if let Some(startup) = startup
+            && let Some(prompt) = self.prompt.current.borrow().upgrade()
+        {
+            prompt.startup.replace(Some(startup));
+            prompt.submit_startup(self);
+        }
         // Restore list mode only when the new composer owns focus, including after a dialog closes.
         if let Some(open) = complete {
             let prompt = self.prompt.current.borrow().upgrade();

@@ -3510,6 +3510,7 @@ declare module "opencode:plugin" {
     model?: ModelRef
     metadata?: SessionMetadata
     permissions?: PermissionRuleset
+    instructionEntries?: InstructionEntryInfo[]
     version: string
   }>
 
@@ -5914,6 +5915,9 @@ declare module "opencode:plugin" {
         location?: LocationPublicRef | null
         metadata?: SessionMetadata | null
         permissions?: PermissionRuleset | null
+        experimental?: {
+          instructionEntries?: InstructionEntryInfo[] | null
+        } | null
       }) => Promise<SessionInfo>
       diff: (input: {
         sessionID: string

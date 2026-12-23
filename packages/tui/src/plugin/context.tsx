@@ -1,4 +1,4 @@
-import type { PluginInfo } from "@opencode/client"
+import type { InstructionEntryInfo, PluginInfo } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin/tui"
 import type { MarkdownCodeBlockRenderer, MarkdownOptions } from "@opentui/core"
 import {
@@ -70,6 +70,7 @@ type Value = {
     readonly resolved: () => ReturnType<typeof resolveSlots<SlotRender>>
   }
   readonly markdown: () => MarkdownOptions["renderBlock"]
+  readonly instructions: () => InstructionEntryInfo[]
   /** The inline math renderer of the last active plugin that registered one. */
   readonly inlineMath: () => InlineMathRenderer | undefined
   readonly activate: (id: string) => Promise<boolean>
@@ -87,6 +88,7 @@ type Registration = {
   slots: Record<string, RegisteredSlot>
   markdown: Record<string, MarkdownCodeBlockRenderer>
   inlineMath: Record<string, InlineMathRenderer>
+  instructions: Record<string, readonly InstructionEntryInfo[]>
   cleanups: Dispose[]
 }
 
@@ -162,6 +164,7 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
     setStore("registrations", id, "slots", reconcileStore({}))
     setStore("registrations", id, "markdown", reconcileStore({}))
     setStore("registrations", id, "inlineMath", reconcileStore({}))
+    setStore("registrations", id, "instructions", reconcileStore({}))
   }
 
   const activate = async (id: string) => {
@@ -183,7 +186,12 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
         set: (
           kind: RegistryKind,
           name: string,
-          value: Page | RegisteredSlot | MarkdownCodeBlockRenderer | InlineMathRenderer,
+          value:
+            | Page
+            | RegisteredSlot
+            | MarkdownCodeBlockRenderer
+            | InlineMathRenderer
+            | readonly InstructionEntryInfo[],
         ) => setStore("registrations", id, kind, name, () => value),
         remove: (kind, name) =>
           setStore(
@@ -625,6 +633,10 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
         route: (id, name) => store.registrations[id]?.routes[name]?.render,
         slots: { register: registerSlot, resolved },
         markdown,
+        instructions: () =>
+          Object.values(store.registrations).flatMap((item) =>
+            item.active ? Object.values(item.instructions).flat() : [],
+          ),
         inlineMath,
         // Manual dialog toggles join the same chain as reconciles so a
         // toggle mid-reload cannot mix registrations across generations.
@@ -727,6 +739,7 @@ function toRegistration(item: Desired): Registration {
     slots: {},
     markdown: {},
     inlineMath: {},
+    instructions: {},
     cleanups: [],
   }
 }

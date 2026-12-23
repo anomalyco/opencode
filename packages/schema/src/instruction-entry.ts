@@ -1,13 +1,14 @@
 export * as InstructionEntry from "./instruction-entry.js"
 
 import { Schema } from "effect"
+import { KeyPattern } from "./instruction-entry-limits.js"
 
 /**
  * Slash-free client-facing key for one API-managed instruction entry. The server
  * derives the namespaced Instructions key as `api/<key>`, keeping the
  * `api/*` namespace enforced by construction.
  */
-export const Key = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9._-]*$/u)).annotate({
+export const Key = Schema.String.check(Schema.isPattern(KeyPattern)).annotate({
   identifier: "InstructionEntry.Key",
   description: "Instruction entry key (lowercase alphanumerics plus . _ -)",
 })
@@ -27,7 +28,7 @@ export const Snapshot = Schema.Array(
 ).annotate({ identifier: "InstructionEntry.Snapshot" })
 export type Snapshot = typeof Snapshot.Type
 
-export const MaxValueBytes = 256 * 1024
+export { MaxValueBytes } from "./instruction-entry-limits.js"
 
 export class ValueTooLargeError extends Schema.TaggedError<ValueTooLargeError>()(
   "InstructionEntryValueTooLargeError",
