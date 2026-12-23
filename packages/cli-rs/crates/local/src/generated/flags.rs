@@ -10,7 +10,6 @@ pub const FLAGS: &[&str] = &[
     "model_promotions",
     "model_speeds",
     "full_codemode",
-    "subagent_join",
     "codemode_repl",
     "codemode_shell_timeout",
     "codemode_agents",

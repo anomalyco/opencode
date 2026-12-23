@@ -306,9 +306,7 @@ describe("shell commands across a graceful restart", () => {
             persistentStarted = true
             return TestLLM.toolCall("call-persistent-codemode", "execute", {
               code:
-                "return await tools.shell(" +
-                JSON.stringify({ command: persistentCommand, persistent: true }) +
-                ")",
+                "return await tools.shell(" + JSON.stringify({ command: persistentCommand, persistent: true }) + ")",
             })
           }
           firstFinished = true
@@ -318,7 +316,7 @@ describe("shell commands across a graceful restart", () => {
       })
 
       const first = yield* Scope.make()
-      const one = yield* server(first, "full_codemode,subagent_join")
+      const one = yield* server(first, "full_codemode")
       const sessions = Context.get(one, Session.Service)
       const session = yield* sessions.create({
         location: { directory: AbsolutePath.make(project) },
@@ -343,7 +341,10 @@ describe("shell commands across a graceful restart", () => {
       )!
       const shellID = String(persistentProcess.pipe?.metadata.id)
       expect(yield* shellCall(sessions, session.id)).toContainEqual(
-        expect.objectContaining({ id: "call-persistent-codemode", state: expect.objectContaining({ status: "completed" }) }),
+        expect.objectContaining({
+          id: "call-persistent-codemode",
+          state: expect.objectContaining({ status: "completed" }),
+        }),
       )
       expect((yield* Context.get(one, Job.Service).get(shellID))?.status).toBe("running")
 
@@ -352,9 +353,7 @@ describe("shell commands across a graceful restart", () => {
       yield* until(() =>
         daemon.processes.some(
           (item) =>
-            item.mode === "pipe" &&
-            item.lifecycle.status === "running" &&
-            item.pipe?.metadata.command === idleCommand,
+            item.mode === "pipe" && item.lifecycle.status === "running" && item.pipe?.metadata.command === idleCommand,
         ),
       )
       expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
@@ -363,7 +362,7 @@ describe("shell commands across a graceful restart", () => {
 
       const second = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
-      const two = yield* server(second, "full_codemode,subagent_join")
+      const two = yield* server(second, "full_codemode")
       yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
       const restartedJobs = Context.get(two, Job.Service)
       for (let attempt = 0; attempt < 1_000; attempt++) {
@@ -375,17 +374,18 @@ describe("shell commands across a graceful restart", () => {
         metadata: { persistent: true },
       })
       expect(persistentProcess.lifecycle.status).toBe("running")
-      expect(
-        daemon.requests.some((request) => request.op === "signal" && request.id === persistentProcess.id),
-      ).toBe(false)
+      expect(daemon.requests.some((request) => request.op === "signal" && request.id === persistentProcess.id)).toBe(
+        false,
+      )
       yield* restartedJobs.cancel(shellID, { quiet: true })
-    }))
+    }),
+  )
 
   it.live("reattaches a persistent shell through reconnect with a fresh Job.Service instead of orphaning it", () =>
     Effect.gen(function* () {
       const { daemon, project, server } = yield* world
       const first = yield* Scope.make()
-      const one = yield* server(first, "subagent_join")
+      const one = yield* server(first)
       const sessions = Context.get(one, Session.Service)
       const session = yield* sessions.create({
         location: { directory: AbsolutePath.make(project) },
@@ -415,15 +415,13 @@ describe("shell commands across a graceful restart", () => {
       })
       expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
       yield* Scope.close(first, Exit.void)
-      const command = daemon.processes.find(
-        (item) => item.mode === "pipe" && item.pipe?.metadata.id === shellID,
-      )!
+      const command = daemon.processes.find((item) => item.mode === "pipe" && item.pipe?.metadata.id === shellID)!
       expect(command.lifecycle.status).toBe("running")
 
       // A fresh server and Job.Service, with no restart sweep: wait must reconnect and register the job.
       const second = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
-      const two = yield* server(second, "subagent_join")
+      const two = yield* server(second)
       const services2 = Context.get(two, LocationServiceMap.Service).get(session.location)
       yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(services2))
       const shellTool2 = yield* Tool.Service.use((tools) => tools.list()).pipe(
@@ -447,5 +445,6 @@ describe("shell commands across a graceful restart", () => {
         { id: shellID, recovery: { kind: "shell", persistent: true } },
       ])
       yield* restartedJobs.cancel(shellID, { quiet: true })
-    }))
+    }),
+  )
 })
