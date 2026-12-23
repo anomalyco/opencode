@@ -130,7 +130,7 @@ fn set_focused_split_impl(s: &mut App, srv: &ServerKey, sid: &str, id: Option<&s
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn notes_text_selection_impl(n: &Notes, s: &mut App, v: &str, drag: bool, sel: Option<(&str, Range, bool)>, tx: &mut Tx) {
     match ui_split::ready_module(s) {
-        Some(um) => (um.text_selection)(&n.inner, s, v, drag, sel, tx),
+        Some(um) => (um.text_selection)(n.inner.as_ref(), s, v, drag, sel, tx),
         None => n.text_selection_unloaded(s, v, drag, sel, tx),
     }
 }
@@ -139,14 +139,14 @@ fn notes_text_selection_impl(n: &Notes, s: &mut App, v: &str, drag: bool, sel: O
 fn build_notes_vtable() -> NotesVtable {
     NotesVtable {
         text_selection: notes_text_selection_impl,
-        version: |n, s, path| LineNotes::version(&n.inner, s, path),
-        commented: |n, s, path, side, line| LineNotes::commented(&n.inner, s, path, side, line),
-        commented_lines: |n, s, path| LineNotes::commented_lines(&n.inner, s, path),
-        saved_version: |n, s, path| LineNotes::saved_comments_version(&n.inner, s, path),
+        version: |n, s, path| LineNotes::version(n.inner.as_ref(), s, path),
+        commented: |n, s, path, side, line| LineNotes::commented(n.inner.as_ref(), s, path, side, line),
+        commented_lines: |n, s, path| LineNotes::commented_lines(n.inner.as_ref(), s, path),
+        saved_version: |n, s, path| LineNotes::saved_comments_version(n.inner.as_ref(), s, path),
         annotations: |n, s, p, path, side, line| match ui_split::ready_module(s) {
-            Some(um) => (um.annotations)(s, p, &n.inner.spot_for(s, path), side, line, HostCast::<App>::of()),
+            Some(um) => (um.annotations)(s, p, n.inner.as_ref().spot_for(s, path), side, line, HostCast::<App>::of()),
             None => {
-                if LineNotes::has_annotations(&n.inner, s, p, path, side, line) {
+                if LineNotes::has_annotations(n.inner.as_ref(), s, p, path, side, line) {
                     let _slot = s.kernel.slots.get(&ANNOTATIONS_SPLIT);
                     ui_split::maybe_schedule_background_load(s);
                 }
@@ -154,7 +154,7 @@ fn build_notes_vtable() -> NotesVtable {
             }
         },
         has_annotations: |n, s, p, path, side, line| {
-            if !LineNotes::has_annotations(&n.inner, s, p, path, side, line) {
+            if !LineNotes::has_annotations(n.inner.as_ref(), s, p, path, side, line) {
                 return false;
             }
             if ui_split::ready_module(s).is_some() {
@@ -165,17 +165,17 @@ fn build_notes_vtable() -> NotesVtable {
             false
         },
         handoff: |n, s, path, h, tx| match ui_split::ready_module(s) {
-            Some(um) => (um.handoff)(&n.inner, s, path, h, tx),
+            Some(um) => (um.handoff)(n.inner.as_ref(), s, path, h, tx),
             None => n.handoff_unloaded(s, path, h, tx),
         },
         plus: |n, s, path, side, line, tx| match ui_split::ready_module(s) {
-            Some(um) => (um.plus)(&n.inner, s, path, side, line, tx),
+            Some(um) => (um.plus)(n.inner.as_ref(), s, path, side, line, tx),
             None => n.plus_unloaded(s, path, side, line, tx),
         },
-        plus_quiet: |n, s| LineNotes::plus_quiet(&n.inner, s),
-        plus_quiet_on: |n, s, path| LineNotes::plus_quiet_on(&n.inner, s, path),
-        pointer_moved: |n, s, tx| LineNotes::pointer_moved(&n.inner, s, tx),
-        pose_quiet: |n, s, path| LineNotes::pose_quiet(&n.inner, s, path),
+        plus_quiet: |n, s| LineNotes::plus_quiet(n.inner.as_ref(), s),
+        plus_quiet_on: |n, s, path| LineNotes::plus_quiet_on(n.inner.as_ref(), s, path),
+        pointer_moved: |n, s, tx| LineNotes::pointer_moved(n.inner.as_ref(), s, tx),
+        pose_quiet: |n, s, path| LineNotes::pose_quiet(n.inner.as_ref(), s, path),
     }
 }
 
