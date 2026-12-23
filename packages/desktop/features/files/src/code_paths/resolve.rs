@@ -281,9 +281,9 @@ fn resolve_code_link_status<'a>(
                     _ => FsFetch::Ok(Some(ResolvedCodeLink::Picker(query.to_owned()))),
                 }
             }
-            FsFetch::MissingLocation => return FsFetch::MissingLocation,
+            FsFetch::MissingLocation => FsFetch::MissingLocation,
             FsFetch::MissingPath => FsFetch::Ok(None),
-            FsFetch::Failed => return FsFetch::Failed,
+            FsFetch::Failed => FsFetch::Failed,
         }
     })
 }

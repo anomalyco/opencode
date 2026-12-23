@@ -61,9 +61,13 @@ pub fn reads_as_path(text: &str) -> bool {
 
 /// Whether a bare token with no folder separator names a file: a simple dotfile (`.gitignore`)
 /// or `name.ext` with an extension containing an ASCII letter (`codemode.ts`, `font.woff2`).
+/// Tokens containing `..` (ranges such as `0..len`) are not bare file names.
 fn bare_file_name(path: &str) -> bool {
-    if path.starts_with('.') {
-        return path.len() > 1 && path[1..].chars().any(|c| c.is_ascii_alphabetic());
+    if path.contains("..") {
+        return false;
+    }
+    if let Some(rest) = path.strip_prefix('.') {
+        return rest.chars().any(|c| c.is_ascii_alphabetic());
     }
     let Some((stem, ext)) = path.rsplit_once('.') else { return false };
     !stem.is_empty() && ext.chars().any(|c| c.is_ascii_alphabetic())
