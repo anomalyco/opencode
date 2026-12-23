@@ -7450,6 +7450,41 @@ describe("SessionRunnerLLM", () => {
       ])
     })
 
+  for (const failed of [
+    { name: "before output", stream: () => Stream.fail(providerUnavailable()), roles: "user" },
+    {
+      name: "after a tool call",
+      stream: () =>
+        TestLLM.failAfter(
+          incompleteStream(),
+          StreamEvent.toolCall({ id: "call-before-switch", name: "echo", input: { text: "settled" } }),
+        ),
+      roles: "user,assistant,tool",
+    },
+  ])
+    scenario(`resolves the model again for a retry ${failed.name}`, function* (s) {
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "retry", (event) =>
+        Effect.sync(() => {
+          event.decision = { retry: true, delay: 0 }
+        }),
+      )
+      s.modelResolveHook = Effect.sync(() => {
+        if (s.requests.length === 1) s.currentModel = replacementModel
+      })
+      yield* s.llm.push(failed.stream(), TestLLM.text("Recovered", "switched-model"))
+
+      yield* s.runPrompt("Switch model on retry")
+
+      expect(s.requests.map((request) => String(request.model.id))).toEqual(["fake-model", "replacement"])
+      expect(s.requests[1]?.messages.map((message) => message.role).join()).toBe(failed.roles)
+      expect((yield* s.context).at(-1)).toMatchObject({
+        type: "assistant",
+        model: { id: "replacement", providerID: "fake" },
+        finish: "stop",
+      })
+    })
+
   scenario("retries an unknown finish before output", function* (s) {
     yield* s.admit("Retry unknown finish")
     yield* s.llm.push([StreamEvent.finish({ reason: "unknown" })])
