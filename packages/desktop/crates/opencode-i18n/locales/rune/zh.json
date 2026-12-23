@@ -410,6 +410,8 @@
   "rune.settings.experimental.row.snoozeTabs.title": "暂缓标签页",
   "rune.settings.experimental.row.styledMenus.description": "使用应用主题绘制菜单和右键菜单，而非原生 macOS 菜单。",
   "rune.settings.experimental.row.styledMenus.title": "主题样式菜单",
+  "rune.settings.general.row.closeToTray.description": "关闭最后一个窗口时将其隐藏到系统托盘。点击托盘图标可重新打开，右键点击可退出 OpenCode。",
+  "rune.settings.general.row.closeToTray.title": "关闭窗口后最小化到系统托盘",
   "rune.settings.general.row.terminalMarks.description": "以一个脚本启动 {{shell}}，标记每条命令、其结束方式和所在文件夹，便于在命令之间跳转。不会修改你的配置文件。",
   "rune.settings.general.row.terminalMarks.descriptionBash": "以一个脚本启动 {{shell}}，标记每条命令、其结束方式和所在文件夹，便于在命令之间跳转。不会修改你的启动文件。仅适用于本机上的服务器。",
   "rune.settings.general.row.terminalMarks.descriptionCmd": "以一个提示符启动 cmd，标记每条命令及其所在文件夹，便于在命令之间跳转。cmd 无法报告命令的结束方式。会保留你自己的提示符。",
