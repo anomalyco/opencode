@@ -80,7 +80,6 @@ pub(super) struct Open {
     /// When it last came to the front (`FOCUSES`): of windows under one point, the latest is on top.
     pub(super) focused: u64,
     /// Whether this window currently holds OS focus (`on_focus`).
-    #[cfg(target_os = "linux")]
     pub(super) has_focus: bool,
     /// False between `register` and this window's first `sync_shown` (`servers::runtime::leave`):
     /// while unreported, another window's rest sweep treats this window as showing everything so
@@ -363,7 +362,6 @@ pub fn register(id: &str, handle: WindowHandle, mut life: life::Life) {
             strip: None,
             life,
             focused: 0,
-            #[cfg(target_os = "linux")]
             has_focus: false,
             reported: false,
             settings_open: life.is_settings(),
@@ -528,7 +526,6 @@ pub fn set_focused(id: &str, has_focus: bool) {
     if has_focus {
         focused(id);
     }
-    #[cfg(target_os = "linux")]
     OPEN.with(|o| o.borrow_mut().iter_mut().filter(|w| w.id == id).for_each(|w| w.has_focus = has_focus));
 }
 

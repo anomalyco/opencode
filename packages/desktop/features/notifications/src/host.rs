@@ -34,6 +34,11 @@ pub trait NotificationsHost: opencode_kernel::AppEnv {
     fn is_window_focused(&self) -> bool {
         rune_notify::app_focused()
     }
+
+    /// Native hosts can distinguish the focused session from other open tabs and windows.
+    fn is_session_focused(&self, _session_id: &str) -> bool {
+        self.is_window_focused()
+    }
     /// Unique identifier of this window, recorded on posted toasts so button clicks route back.
     fn window_id(&self) -> &str {
         ""

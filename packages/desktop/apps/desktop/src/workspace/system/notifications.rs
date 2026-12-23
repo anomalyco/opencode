@@ -133,6 +133,12 @@ impl NotificationsHost for App {
         crate::windows::app_focused(self)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn is_session_focused(&self, session_id: &str) -> bool {
+        crate::windows::app_focused(self)
+            && crate::windows::session_focused(crate::servers::runtime::active(self), session_id)
+    }
+
     fn window_id(&self) -> &str {
         &self.window.id
     }

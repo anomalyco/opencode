@@ -217,6 +217,17 @@ pub fn session_window(
     })
 }
 
+/// The window claiming a notification may differ from the one displaying its session.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn session_focused(server: &ServerKey, session_id: &str) -> bool {
+    OPEN.with_borrow(|windows| {
+        windows.iter().any(|w| {
+            w.has_focus && w.life.saved() && !w.settings_open
+                && w.active_session.as_ref().is_some_and(|(srv, sid)| srv == server && sid == session_id)
+        })
+    })
+}
+
 /// Whether live window `window_id` currently routes or holds an open tab for `(server, session_id)`.
 #[cfg(target_arch = "wasm32")]
 #[inline]

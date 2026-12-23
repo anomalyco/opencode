@@ -133,6 +133,8 @@ pub use settings_sync::{
     sync_settings, sync_zoom,
 };
 pub use shown::{any_other_window_unreported, other_windows_shown};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use shown::session_focused;
 pub(crate) use shown::{
     any_other_live_window, other_windows_all_shown, other_windows_all_shown_scoped,
     other_windows_use_server, session_shown_servers, session_window, window_shows_session,

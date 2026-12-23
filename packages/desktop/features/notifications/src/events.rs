@@ -130,6 +130,7 @@ pub fn notify_event(host: &mut dyn NotificationsHost, ty: &str, data: &Value, si
         return false;
     }
     let decided = decide(host, ty, data, sid, running_child);
+    let decided = decided.filter(|note| !host.is_session_focused(&note.session));
     if !claim(decided.is_some()) {
         return false;
     }
@@ -156,17 +157,16 @@ pub fn notify_event(host: &mut dyn NotificationsHost, ty: &str, data: &Value, si
         None => (crate::note_os_id("run", &server, &session), body, None),
     };
     let window = host.window_id().to_owned();
-    let focused = host.is_window_focused();
     let note = Note { id, kind, title, body, session, route_session, ask, window };
-    host.notifier_mut().post(note, &server, focused);
+    host.notifier_mut().post(note, &server);
     true
 }
 
 /// Posts at most one reconciled notification for a session that finished or failed during a gap
-/// resync, honoring preferences, silence, root-session checks, and unfocused gating.
+/// resync, honoring preferences, silence, root-session checks, and session focus.
 pub fn notify_resync_session(host: &mut dyn NotificationsHost, sid: &str, failed: bool) -> bool {
     crate::ensure_sink(host);
-    if !host.notifier().shows() || host.is_window_focused() {
+    if !host.notifier().shows() || host.is_session_focused(sid) {
         return false;
     }
     if host.is_session_silenced(sid) || !host.is_root_session(sid) {
@@ -206,7 +206,7 @@ pub fn notify_resync_session(host: &mut dyn NotificationsHost, sid: &str, failed
         ask: None,
         window,
     };
-    host.notifier_mut().post(note, &server, false);
+    host.notifier_mut().post(note, &server);
     true
 }
 
@@ -214,7 +214,7 @@ pub fn notify_resync_session(host: &mut dyn NotificationsHost, sid: &str, failed
 /// arrived during a gap resync, claiming it in [`COORDINATOR`] so duplicate toasts never fire.
 pub fn notify_resync_request(host: &mut dyn NotificationsHost, pending: &opencode_kit::model::Pending) -> bool {
     crate::ensure_sink(host);
-    if !host.notifier().shows() || host.is_window_focused() {
+    if !host.notifier().shows() {
         return false;
     }
     let req_id = pending.id();
@@ -247,7 +247,7 @@ pub fn notify_resync_request(host: &mut dyn NotificationsHost, pending: &opencod
     } else {
         host.root_session_id(asker).to_owned()
     };
-    if host.tab_title(&target).is_none() {
+    if host.tab_title(&target).is_none() || host.is_session_focused(&target) {
         return false;
     }
     let server = host.active_server_key().as_str().to_owned();
@@ -268,6 +268,6 @@ pub fn notify_resync_request(host: &mut dyn NotificationsHost, pending: &opencod
         ask: Some(ask),
         window,
     };
-    host.notifier_mut().post(note, &server, false);
+    host.notifier_mut().post(note, &server);
     true
 }

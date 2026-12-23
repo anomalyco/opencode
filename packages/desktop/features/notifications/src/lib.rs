@@ -1,7 +1,7 @@
 //! System notifications, as OpenCode Desktop posts them (`shell/notifications/notification.tsx` and
 //! the desktop platform's `notify`): when an agent finishes (off by default), when a permission is
 //! asked (on), when the agent asks a question or an MCP server asks for input (on) and when a run
-//! fails (off), for a session with an open tab (or a listed session in list-based navigation layouts), and only while the window isn't focused. A click
+//! fails (off), for a session with an open tab (or a listed session in list-based navigation layouts), unless that session is focused. A click
 //! brings the app forward and opens that session. At most 40 stay in the system's list; posting
 //! another takes the oldest out.
 //!
@@ -68,7 +68,7 @@ pub struct Note {
 
 /// Where notifications go: the system, or a custom sink.
 pub trait Sink {
-    /// Whether the window is focused right now; nothing posts while it is.
+    /// App-wide focus for notifications without a session target.
     fn focused(&self) -> bool;
     fn post(&mut self, note: &Note, server: &str);
     fn remove(&mut self, id: &str);
@@ -290,13 +290,10 @@ impl Notifier {
         wake_all();
     }
 
-    fn post(&mut self, note: Note, server: &str, host_focused: bool) {
+    fn post(&mut self, note: Note, server: &str) {
         let SinkState::Ready(sink) = &mut self.state else {
             return;
         };
-        if host_focused || sink.focused() {
-            return;
-        }
         COORDINATOR.with_borrow_mut(|c| {
             // The same id replaces its toast in place: it isn't counted twice.
             c.shown.retain(|(id, _)| *id != note.id);
