@@ -62,7 +62,7 @@ pub struct Settings {
     /// The composer's agent picker (`general.showCustomAgents`); the agent still applies when it's hidden.
     pub show_agent: bool,
     pub scheme: Scheme,
-    /// Fold prompts past 12 lines behind Read more (`fold.rs`); Experimental, off unless turned on.
+    /// Fold prompts past 12 lines behind Read more (`fold.rs`); on by default unless turned off.
     pub fold_user: bool,
     /// The pane a new terminal opens in: `"side"` (default) or `"bottom"`.
     pub terminal_placement: DockPlacement,
@@ -199,7 +199,7 @@ impl Default for Settings {
             // `showCustomAgents: true`).
             show_agent: true,
             scheme: Scheme::default(),
-            fold_user: false,
+            fold_user: true,
             terminal_placement: DockPlacement::Side,
             notify: NotifyKinds::default(),
             auto_accept: false,

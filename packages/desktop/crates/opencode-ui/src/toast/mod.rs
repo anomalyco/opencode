@@ -154,10 +154,16 @@ pub struct Entry<C = ()> {
 
 impl<C> Entry<C> {
     /// Creates a minimal toast entry with `title`, optional `description`, and `persistent` flag.
+    #[inline]
     pub fn new(title: impl Into<String>, description: Option<String>, persistent: bool) -> Self {
+        Self::new_inner(title.into(), description, persistent)
+    }
+
+    #[inline(never)]
+    fn new_inner(title: String, description: Option<String>, persistent: bool) -> Self {
         Self {
             id: 0,
-            title: title.into(),
+            title,
             description,
             quote: None,
             next: None,

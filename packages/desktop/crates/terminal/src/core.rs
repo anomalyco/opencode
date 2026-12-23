@@ -229,12 +229,13 @@ impl VtCore {
         let mut rest = bytes;
         while let Some((end, body)) = self.marks.next(rest) {
             self.feed_vt(&rest[..end]);
+            let body = body.as_bytes();
             let prompt_row = if body.first() == Some(&b'A') {
                 self.cursor_row_id()
             } else {
                 None
             };
-            if self.marks.step(&body, prompt_row) {
+            if self.marks.step(body, prompt_row) {
                 self.cache_bytes_dirty = true;
             }
             rest = &rest[end..];

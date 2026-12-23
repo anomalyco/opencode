@@ -1,12 +1,13 @@
 //! Non-generic tool trigger layout, memo-hash assembly, and display-state helpers outlined from [`super`].
 
+use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash};
 
 use opencode_kit::model::{ToolPayload, ToolStatus};
 use opencode_ui::virtual_key::with_u64_key;
 use rune::{El, col, el, row, text};
 
-use super::{Call, Ctx, Display, Fold, Phase, Trigger, codemode, key, plain};
+use super::{Call, Ctx, Display, Fold, Phase, Trigger, codemode, plain};
 use crate::detail::Detail;
 use crate::disclosure::{Disclosure, Disclosures};
 use crate::focus::FocusExt;
@@ -38,9 +39,8 @@ pub(super) fn display_of_in(
         ToolStatus::Completed => Phase::Completed,
         ToolStatus::Error => Phase::Errored,
     };
-    let disclosure = key(c.id);
     let default = default_open_in(d, c);
-    let state = opens.then(|| expanded.get(&disclosure)).flatten();
+    let state = opens.then(|| expanded.get_prefixed("tool:", c.id)).flatten();
     let open = opens && state.as_ref().map_or(default, |st| st.open());
     // A body springing shut stays mounted under its row's clip until the fold lands, so it
     // slides away with the height rather than vanishing from the frame the press lands in.
@@ -61,17 +61,15 @@ pub(super) fn display_of_in(
 pub(super) fn shell_message_error_payload(c: &Call) -> Option<(String, ToolPayload)> {
     let sum = c.summary();
     let error = match sum.meta_status() {
-        Some("timeout") => opencode_i18n::t!("ui.tool.shell.timeout").to_string(),
-        Some("killed") => opencode_i18n::t!("ui.tool.shell.cancelled").to_string(),
+        Some("timeout") => Cow::Borrowed(opencode_i18n::t!("ui.tool.shell.timeout")),
+        Some("killed") => Cow::Borrowed(opencode_i18n::t!("ui.tool.shell.cancelled")),
         Some("exited") => match sum.exit().filter(|&e| e != 0) {
-            Some(code) => {
-                opencode_i18n::t!("ui.tool.shell.exit", code = code.to_string()).to_string()
-            }
+            Some(code) => Cow::Owned(opencode_i18n::t!("ui.tool.shell.exit", code = code)),
             None => return None,
         },
         _ => return None,
     };
-    let id = format!("{}-error", c.id);
+    let id = [c.id, "-error"].concat();
     let cmd = sum.command().unwrap_or("");
     let err_payload = ToolPayload::new(
         c.name,
@@ -167,7 +165,7 @@ pub(super) fn trigger_button_face(
     flags: [bool; 2],
 ) -> TriggerButtonBuilt {
     let [toggles, springing] = flags;
-    let id = format!("tool-{}", c.id);
+    let id = ["tool-", c.id].concat();
     let gap = if t.compact { 6.0 } else { 8.0 };
     // A row reads like a group's label (`timeline-next.css`, rows in an opened group): the tool
     // muted, what it worked on bright, counts muted, all at one weight.

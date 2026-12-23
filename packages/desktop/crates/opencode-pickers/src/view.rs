@@ -1,11 +1,15 @@
 //! The pickers on screen: the toolbar's triggers, the open menu, and the layer a host mounts
 //! over its window ([`layer`]). The model picker is a dialog of its own ([`super::dialog`]).
 
+use std::borrow::Cow;
+use std::rc::Rc;
+
 use opencode_kit::model::{ModelRef, capitalize, effort_label, is_default_effort};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::popover::{self as pop, MENU, Opt};
 use opencode_ui::style::UI;
+use opencode_ui::virtual_key::with_stack_key_parts;
 use rune::{Align, Color, El, Side, Spring, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -108,7 +112,7 @@ pub fn model_trigger_badge<S: PickerHost>(s: &S, model_key: &str) -> Option<(Str
 
 #[inline(never)]
 fn trigger_button(p: &Pal, kind: Kind, label: &str, color: Color, chevron: bool, open: bool) -> El {
-    let label = text(label.to_owned())
+    let label = text(label)
         .font(BUTTON)
         .color(if open { p.text } else { color })
         .truncate_fade();
@@ -186,7 +190,7 @@ fn model_trigger_button(knobs: &rune_knobs::Knobs, p: &Pal, parts: ModelTriggerP
             let tag = row()
                 .key("model-trigger-badge")
                 .role("status")
-                .label(words.to_owned())
+                .label(words)
                 .h(16.0)
                 .px(4.0)
                 .center()
@@ -194,7 +198,7 @@ fn model_trigger_button(knobs: &rune_knobs::Knobs, p: &Pal, parts: ModelTriggerP
                 .fill(fill)
                 .border(0.5, border)
                 .child(
-                    text(words.to_owned())
+                    text(words)
                         .font(TRIGGER_BADGE)
                         .color(ink)
                         .a11y_hidden(),
@@ -254,21 +258,27 @@ pub fn model_trigger<S: PickerHost>(
             chevron,
         },
     );
-    let mut current = model_path(super::presets::view::full_provider(s.pickers(), m), model);
-    if let Some((words, _)) = badge {
-        push_label_part(&mut current, words);
+    let full = super::presets::view::full_provider(s.pickers(), m);
+    let badge_word = badge.map(|(w, _)| w.trim()).filter(|w| !w.is_empty());
+    match (full, badge_word) {
+        (None, None) => wrap(s, p, Kind::Model, model, button),
+        (Some(prov), None) => with_stack_key_parts(&[prov, " / ", model], |c| wrap(s, p, Kind::Model, c, button)),
+        (None, Some(w)) => {
+            let sep = if model.is_empty() { "" } else { " " };
+            with_stack_key_parts(&[model, sep, w], |c| wrap(s, p, Kind::Model, c, button))
+        }
+        (Some(prov), Some(w)) => with_stack_key_parts(&[prov, " / ", model, " ", w], |c| wrap(s, p, Kind::Model, c, button)),
     }
-    wrap(s, p, Kind::Model, &current, button)
 }
 
 pub(crate) fn model_words(p: &Pal, provider: Option<&str>, model: &str, font: rune::TextStyle, ink: Color) -> El {
     let mut label = row().key("model-label").shrink().min_w(0.0).center_y();
     if let Some(provider) = provider {
         label = label
-            .child(text(provider.to_owned()).key("model-provider").font(font).color(p.faint).shrink().truncate_fade())
+            .child(text(provider).key("model-provider").font(font).color(p.faint).shrink().truncate_fade())
             .child(crate::chrome::slash(p, 6.0));
     }
-    label.child(text(model.to_owned()).key("model-name").font(font).color(ink).shrink().truncate_fade())
+    label.child(text(model).key("model-name").font(font).color(ink).shrink().truncate_fade())
 }
 
 pub(crate) fn model_path(provider: Option<&str>, model: &str) -> String {
@@ -281,7 +291,7 @@ pub(crate) fn model_path(provider: Option<&str>, model: &str) -> String {
 pub(crate) fn model_words_w(provider: Option<&str>, model: &str, measure: &dyn Fn(&str) -> f32) -> f32 {
     // The slash takes 6 pt either side, a little more than the spaces measured.
     match provider {
-        Some(_) => measure(&model_path(provider, model)) + 4.0,
+        Some(provider) => with_stack_key_parts(&[provider, " / ", model], measure) + 4.0,
         None => measure(model),
     }
 }
@@ -429,10 +439,7 @@ fn agent_icon_face(p: &Pal, name: &str, open_here: bool, uses_drawer: bool) -> E
     if open_here {
         b.fill(p.pressed)
     } else {
-        b.help(format!(
-            "{} ({name})",
-            opencode_i18n::t!("ui.promptInput.chooseAgent")
-        ))
+        b.help(format!("{choose} ({name})"))
         .help_above()
         .hover(p.hover)
         .press(p.pressed)
@@ -504,7 +511,7 @@ pub fn triggers<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     } else {
         let name = s.pickers().model_name(&model);
         let provider = super::presets::view::composer_provider(s.pickers(), &model);
-        let badge = model_trigger_badge(s, &model.key());
+        let badge = with_stack_key_parts(&[model.provider.as_str(), ":", model.id.as_str()], |k| model_trigger_badge(s, k));
         out.push(
             model_trigger(
                 s,
@@ -558,9 +565,9 @@ fn effort_trigger_wrap(button: El, shown: bool) -> El {
 pub fn effort_trigger<S: PickerHost>(s: &S, p: &Pal, variant: &str, chevron: bool) -> El {
     let default = is_default_effort(variant);
     let label = if default {
-        opencode_i18n::t!("common.default").to_owned()
+        Cow::Borrowed(opencode_i18n::t!("common.default"))
     } else {
-        effort_label(variant)
+        Cow::Owned(effort_label(variant))
     };
     let button = trigger(s, p, Kind::Effort, &label, p.muted, chevron);
     let shown = opencode_ui::style::hover_none()
@@ -643,7 +650,7 @@ fn picker_item_opt(
     selected: &str,
     lead: Option<El>,
 ) -> Opt {
-    let mut o = Opt::new(format!("option-{}", item.key), item.label.clone())
+    let mut o = Opt::new(["option-", item.key.as_str()].concat(), item.label.clone())
         .active(is_active)
         .checked(!is_add && item.key == selected);
     if is_add {
@@ -704,6 +711,8 @@ fn finish_picker_menu(
 }
 
 mod picker_ops {
+    use std::rc::Rc;
+
     use opencode_ui::palette::Pal;
     use opencode_ui::popover::{self as pop, MENU, Opt};
     use rune::{El, Tx};
@@ -718,7 +727,7 @@ mod picker_ops {
         fn picker_items(&self) -> PickerItems;
         fn project_lead(&self, p: &Pal, key: &str, label: &str) -> Option<El>;
         fn surface(&self, p: &Pal, kind: Kind) -> El;
-        fn option(&self, p: &Pal, opt: Opt, key: String) -> El;
+        fn option(&self, p: &Pal, opt: Opt, key: Rc<str>) -> El;
     }
 
     const _: Option<&dyn PickerOps> = None;
@@ -731,12 +740,12 @@ mod picker_ops {
         fn picker_items(&self) -> PickerItems { <S as PickerHost>::picker_items(self) }
         fn project_lead(&self, p: &Pal, key: &str, label: &str) -> Option<El> { self.picker_project_lead(p, key, label) }
         fn surface(&self, p: &Pal, kind: Kind) -> El {
-            pop::surface::<S>(p, MENU, format!("picker-{}", kind.key()), kind.choose_label())
+            pop::surface::<S>(p, MENU, ["picker-", kind.key()].concat(), kind.choose_label())
                 .on_key(|s: &mut S, ev, tx| s.picker_key(ev, tx))
         }
-        fn option(&self, p: &Pal, opt: Opt, key: String) -> El {
-            let hover_key = key.clone();
-            pop::option_tx(p, MENU, opt, move |s: &mut S, tx: &mut Tx| s.hover_picker_option(hover_key.clone(), tx), move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&key, tx))
+        fn option(&self, p: &Pal, opt: Opt, key: Rc<str>) -> El {
+            let hover_key = Rc::clone(&key);
+            pop::option_tx(p, MENU, opt, move |s: &mut S, tx: &mut Tx| s.hover_picker_option(String::from(&*hover_key), tx), move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&key, tx))
         }
     }
 }
@@ -751,13 +760,13 @@ fn picker_inner(s: &dyn picker_ops::PickerOps, p: &Pal) -> El {
         let is_add = kind == Kind::Project && item.key == ADD_PROJECT_KEY;
         if !is_add && !item.group.is_empty() && item.group != group {
             let heading = if item.heading.is_empty() { item.group.as_str() } else { item.heading.as_str() };
-            list.header(p, format!("group-{}", item.group), heading);
+            list.header(p, ["group-", item.group.as_str()].concat(), heading);
             group = &item.group;
         }
         let is_active = active.as_deref() == Some(item.key.as_str());
         let lead = (!is_add && kind == Kind::Project).then(|| s.project_lead(p, &item.key, &item.label)).flatten();
         let o = picker_item_opt(p, is_add, item, is_active, &selected, lead);
-        let row = s.option(p, o, item.key.clone()).focusable(true).tab_index(-1).no_focus_ring();
+        let row = s.option(p, o, Rc::from(item.key.as_str())).focusable(true).tab_index(-1).no_focus_ring();
         if is_add { footer = Some(row); } else { list.option(row, is_active); }
     }
     finish_picker_menu(s.knobs(), p, kind, &s.pickers().search.text, menu, list, footer)

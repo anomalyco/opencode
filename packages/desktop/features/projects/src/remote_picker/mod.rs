@@ -242,6 +242,7 @@ fn open_dialog(
     host.project_state_mut().home_menu_open = false;
     let locate_job = match conn.clone() {
         Some(server_conn) => ProjectsJob::Remote { server: server_conn, request: RemoteRequest::Locate { attempt } },
+        #[cfg(not(target_arch = "wasm32"))]
         None => {
             let start = safe_local_dir(&[host.draft_dir(), host.home_dir()])
                 .map(|p| p.to_string_lossy().into_owned())
@@ -255,6 +256,8 @@ fn open_dialog(
                 request: RemoteRequest::Locate { attempt },
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        None => return false,
     };
     install_open(host, Open {
         server: server.clone(), subtitle, conn, title, home: String::new(), location: None,
@@ -372,14 +375,16 @@ pub(crate) fn apply_located(
 
 fn spawn_list_dirs(host: &mut dyn ProjectsHost, server: Option<Server>, location: Option<String>, dir: String, attempt: Attempt, fresh: bool) {
     let request = RemoteRequest::ListDirs { location, dir, attempt, fresh };
-    match server {
-        Some(server) => host.spawn_job(ProjectsJob::Remote { server, request }),
-        None => host.spawn_job(ProjectsJob::Local {
+    let Some(server) = server else {
+        #[cfg(not(target_arch = "wasm32"))]
+        host.spawn_job(ProjectsJob::Local {
             home: host.home_dir().to_owned(),
             start: host.draft_dir().to_owned(),
             request,
-        }),
-    }
+        });
+        return;
+    };
+    host.spawn_job(ProjectsJob::Remote { server, request });
 }
 
 /// The tree opens on `root`, which is selected (`navigate`).
@@ -441,32 +446,25 @@ pub(crate) async fn read_dirs(conn: &Server, location: Option<&str>, dir: &str, 
 
 /// Lists subdirectories of local `dir` for the Linux `xdg-desktop-portal` fallback when no live
 /// server handle is available.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read_local_dirs(dir: &str) -> Option<Vec<Dir>> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = dir;
-        None
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let entries = std::fs::read_dir(dir).ok()?;
-        let mut dirs = Vec::new();
-        for entry in entries.flatten() {
-            let is_dir = entry
-                .file_type()
-                .is_ok_and(|ft| ft.is_dir() || (ft.is_symlink() && entry.path().is_dir()));
-            if !is_dir {
-                continue;
-            }
-            let absolute = canonical(&entry.path().to_string_lossy());
-            let name = opencode_kit::path::basename(&absolute).to_owned();
-            if !name.is_empty() {
-                dirs.push(Dir { name, absolute });
-            }
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut dirs = Vec::new();
+    for entry in entries.flatten() {
+        let is_dir = entry
+            .file_type()
+            .is_ok_and(|ft| ft.is_dir() || (ft.is_symlink() && entry.path().is_dir()));
+        if !is_dir {
+            continue;
         }
-        dirs.sort_unstable_by(|a, b| rune::text::compare_names(&a.name, &b.name));
-        Some(dirs)
+        let absolute = canonical(&entry.path().to_string_lossy());
+        let name = opencode_kit::path::basename(&absolute).to_owned();
+        if !name.is_empty() {
+            dirs.push(Dir { name, absolute });
+        }
     }
+    dirs.sort_unstable_by(|a, b| rune::text::compare_names(&a.name, &b.name));
+    Some(dirs)
 }
 
 pub(crate) fn apply_listed(

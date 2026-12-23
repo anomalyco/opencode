@@ -1,10 +1,11 @@
 //! Read, List, Glob, Grep, Webfetch, Web Search, Skill, and any other tool: their triggers and,
 //! where they have one, their results.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
-use opencode_ui::virtual_key::{format_index_key, with_prefixed_key};
-use rune::{ColorSpan, El, Tx, col, el, icon, row, text};
+use opencode_ui::virtual_key::{format_index_key, format_u64, with_prefixed_key};
+use rune::{ColorSpan, El, Tx, col, el, icon, row, text, text_static};
 
 use super::{Call, Ctx, Display, Press, Trigger, body, busy, directory, disclosure, file_name, output, still, sub_key, trigger, trigger_inner};
 use crate::TimelineHost;
@@ -28,16 +29,7 @@ pub(crate) fn column_layout<S: TimelineHost, R: Copy + PartialEq + 'static>(
     let sides = crate::style::sides();
     let pred = move |r: [f32; 4]| map((r[2] - sides).clamp(0.0, max_w));
     if let Some(held_w) = crate::timeline::held_width() {
-        if !crate::timeline::keep_layout_rect("timeline-area") {
-            match s.timeline_frame() {
-                Some(frame) => {
-                    let _ = crate::timeline::keep_layout_rect(frame);
-                }
-                None => {
-                    let _ = with_prefixed_key("scroll-", session, crate::timeline::keep_layout_rect);
-                }
-            }
-        }
+        keep_column_layout_rect(s.timeline_frame(), session);
         return (max_w, Some(pred([0.0, 0.0, held_w, 0.0])));
     }
     let hit = rune::memo::layout_with("timeline-area", pred).or_else(|| match s.timeline_frame() {
@@ -47,6 +39,17 @@ pub(crate) fn column_layout<S: TimelineHost, R: Copy + PartialEq + 'static>(
         }),
     });
     (max_w, hit)
+}
+
+#[inline(never)]
+fn keep_column_layout_rect(frame: Option<&str>, session: &str) {
+    if crate::timeline::keep_layout_rect("timeline-area") {
+        return;
+    }
+    let _kept = match frame {
+        Some(frame) => crate::timeline::keep_layout_rect(frame),
+        None => with_prefixed_key("scroll-", session, crate::timeline::keep_layout_rect),
+    };
 }
 
 pub fn column_below<S: TimelineHost>(s: &S, session: &str, threshold: f32) -> bool {
@@ -67,18 +70,23 @@ pub fn column_min<S: TimelineHost>(s: &S, session: &str, cap: f32) -> f32 {
 pub fn read<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let d = Display::of(s, cx, c, false);
     let sum = c.summary();
-    let t = Trigger {
+    let mut out = still(trigger(s, p, cx, c, d, read_trigger(sum), Press::None, None));
+    if *c.status == opencode_kit::model::ToolStatus::Completed && !sum.loaded().is_empty() {
+        let loaded: Vec<&str> = sum.loaded().iter().map(|x| super::session_relative(s, cx.session, x)).collect();
+        let joined = loaded.join(", ");
+        out = out.gap(crate::style::ROW_GAP).child(loaded_item(s, p, opencode_i18n::t!("ui.tool.loaded"), &[(joined.as_str(), false)], None).w_full());
+    }
+    out
+}
+
+#[inline(never)]
+fn read_trigger(sum: &opencode_kit::model::ToolSummary) -> Trigger {
+    Trigger {
         title: opencode_i18n::t!("ui.tool.read").into(),
         subtitle: sum.input.path().map(|x| file_name(x).to_owned()),
         args: read_args_summary(sum),
         ..Default::default()
-    };
-    let mut out = still(trigger(s, p, cx, c, d, t, Press::None, None));
-    if *c.status == opencode_kit::model::ToolStatus::Completed && !sum.loaded().is_empty() {
-        let loaded: Vec<&str> = sum.loaded().iter().map(|x| super::session_relative(s, cx.session, x)).collect();
-        out = out.gap(crate::style::ROW_GAP).child(loaded_item(s, p, opencode_i18n::t!("ui.tool.loaded"), &[(loaded.join(", "), false)], None).w_full());
     }
-    out
 }
 
 /// Plain reads in a row of the group: "Read a.ts offset=11 limit=20, b.ts" on one line, which a
@@ -115,7 +123,7 @@ fn read_group_row_face(p: &Pal, first_id: &str, title: El, list: String, args: V
     let [open, long] = flags;
     let label = long.then(|| {
         let read = opencode_i18n::t!("ui.tool.read");
-        if list.trim().is_empty() { read.to_owned() } else { format!("{read} {list}") }
+        if list.trim().is_empty() { Cow::Borrowed(read) } else { Cow::Owned([read, " ", &list].concat()) }
     });
     let words = text(list).key("subtitle").font(if open { UI.lh(20.0) } else { UI }).color(p.text);
     let words = if args.is_empty() { words } else { words.color_spans_shared(Rc::from(args)) };
@@ -127,8 +135,13 @@ fn read_group_row_face(p: &Pal, first_id: &str, title: El, list: String, args: V
     if let Some(label) = label {
         // The group's arrow turns to the line's start right to left (`message-part.css:1864`).
         let a = el().key("arrow").w(16.0).h(20.0).center().child(arrow(p, open).mirror_in_rtl());
-        r.child(if open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) })
-            .role("button").label(label).expanded(open)
+        let r = r.child(if open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) })
+            .role("button");
+        let r = match label {
+            Cow::Borrowed(s) => r.label_static(s),
+            Cow::Owned(s) => r.label(s),
+        };
+        r.expanded(open)
             .radius(4.0).cursor(rune::Cursor::Pointer).focus_default(p)
     } else {
         r
@@ -161,7 +174,7 @@ pub(crate) fn read_group_in<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[C
     let title = if pending { crate::working::shimmer(s, p, opencode_i18n::t!("ui.tool.read"), UI).key("title") } else { trigger_inner::static_title(p, opencode_i18n::t!("ui.tool.read"), UI) };
     let mut r = read_group_row_face(p, first.id, title, list, args, [open, long]);
     if let Some(k) = k {
-        r = r.on_press(crate::disclosure::toggle::<S>(k, format!("tool-{}", first.id)));
+        r = r.on_press(crate::disclosure::toggle::<S>(k, ["tool-", first.id].concat()));
     }
     read_group_finish(r, code_act, open)
 }
@@ -182,10 +195,10 @@ fn search_trigger(name: &str, sum: &opencode_kit::model::ToolSummary, subtitle: 
     };
     let mut args = Vec::new();
     if name != "list" {
-        args.extend(sum.input.pattern().filter(|x| !x.is_empty()).map(|x| format!("pattern={x}")));
+        args.extend(sum.input.pattern().filter(|x| !x.is_empty()).map(|x| ["pattern=", x].concat()));
     }
     if name == "grep" {
-        args.extend(sum.include().map(|x| format!("include={x}")));
+        args.extend(sum.include().map(|x| ["include=", x].concat()));
     }
     let tag = count.filter(|n| *n > 0).map(|n| (opencode_i18n::plural!("ui.messagePart.context.matchCount", n), false));
     Trigger { title: title.into(), subtitle, args, tag, ..Default::default() }
@@ -279,7 +292,7 @@ pub fn websearch<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         let shown = if all || links.len() <= LINKS { links.len() } else { LINKS };
         let link_els: Vec<El> = links.iter().take(shown).map(|u| link::<S>(p, u)).collect();
         let more_btn = (shown < links.len()).then(|| {
-            websearch_more_face(p, links.len() - shown).on_press(crate::disclosure::toggle::<S>(sub_key(c.id, "more"), format!("tool-{}", c.id)))
+            websearch_more_face(p, links.len() - shown).on_press(crate::disclosure::toggle::<S>(sub_key(c.id, "more"), ["tool-", c.id].concat()))
         });
         body(websearch_links_list(link_els, more_btn), true, 4.0)
     })
@@ -297,8 +310,9 @@ fn extract_unique_urls(out: &str) -> Vec<&str> {
 #[inline(never)]
 fn websearch_more_face(p: &Pal, remaining: usize) -> El {
     let more = opencode_i18n::plural!("ui.common.moreCount", remaining);
-    el().key("more").role("button").label(more.clone()).radius(4.0).focus_default(p).hover_group_focus()
-        .child(text(more).font(UI).color(p.faint).group_color(p.muted))
+    let caption = text(more.as_str()).font(UI).color(p.faint).group_color(p.muted);
+    el().key("more").role("button").label(more).radius(4.0).focus_default(p).hover_group_focus()
+        .child(caption)
         .child(el().key("underline").pin(Some(0.0), None, Some(0.0), Some(1.0)).h(1.0).fill(p.muted).group_opacity(0.0, 1.0))
 }
 
@@ -346,7 +360,8 @@ fn skill_template_parts(count: usize) -> (&'static str, String) {
     // `ui.tool.loadedSkills` around its name: "Loaded" before it and "skill" or "skills" after.
     let template = opencode_i18n::plural_text(opencode_i18n::plural_key!("ui.tool.loadedSkills"), count as u64);
     let (before, after) = template.split_once("{{name}}").unwrap_or((opencode_i18n::t!("ui.tool.loaded"), ""));
-    (before.trim(), after.replace("{{count}}", &count.to_string()))
+    let mut buf = [0u8; 20];
+    (before.trim(), after.replace("{{count}}", format_u64(count as u64, &mut buf)))
 }
 
 #[inline(never)]
@@ -365,7 +380,7 @@ fn skill_group_frame(first_id: &str, item: El, badge: Option<El>, code_act: Opti
 pub fn skill_group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> El {
     let Some(first) = calls.first() else { return col() };
     let code_act = shared_execute_code_action(s, p, cx.session, calls);
-    let names: Vec<(String, bool)> = calls.iter().filter_map(|c| skill_name(c).map(|n| (n.to_owned(), busy(c.status, cx.live)))).collect();
+    let names: Vec<(&str, bool)> = calls.iter().filter_map(|c| skill_name(c).map(|n| (n, busy(c.status, cx.live)))).collect();
     if names.is_empty() {
         let d = Display::of(s, cx, first, false);
         let title = if d.busy() { crate::working::shimmer(s, p, opencode_i18n::t!("ui.tool.skill"), UI) } else { trigger_inner::static_title(p, opencode_i18n::t!("ui.tool.skill"), UI) };
@@ -391,19 +406,22 @@ fn loaded_item_frame(p: &Pal, label: &str, value: El, kind: Option<&str>) -> El 
 }
 
 #[inline(never)]
-fn loaded_item_static(p: &Pal, values: &[(String, bool)]) -> El {
-    let joined = values.iter().map(|(v, _)| v.as_str()).collect::<Vec<_>>().join(", ");
-    readable(p, text(joined).key("value").font(UI).color(p.text).truncate_fade()).shrink().min_w(0.0)
+fn loaded_item_static(p: &Pal, values: &[(&str, bool)]) -> El {
+    let node = match values {
+        [(only, _)] => text(*only),
+        _ => text(values.iter().map(|(v, _)| *v).collect::<Vec<_>>().join(", ")),
+    };
+    readable(p, node.key("value").font(UI).color(p.text).truncate_fade()).shrink().min_w(0.0)
 }
 
 /// "Loaded {values} {kind}": Desktop's `tool-loaded-item`, a value that is still loading
 /// shimmering.
-pub(super) fn loaded_item<S: TimelineHost>(s: &S, p: &Pal, label: &str, values: &[(String, bool)], kind: Option<&str>) -> El {
+pub(super) fn loaded_item<S: TimelineHost>(s: &S, p: &Pal, label: &str, values: &[(&str, bool)], kind: Option<&str>) -> El {
     let value = if values.iter().any(|v| v.1) {
         let mut r = row().key("value").shrink().min_w(0.0).center_y();
-        for (i, (v, loading)) in values.iter().enumerate() {
-            r = r.child(if *loading { crate::working::shimmer(s, p, v, UI) } else { text(v.as_str()).font(UI).color(p.text) });
-            if i + 1 < values.len() { r = r.child(text(", ").font(UI).color(p.text)); }
+        for (i, &(v, loading)) in values.iter().enumerate() {
+            r = r.child(if loading { crate::working::shimmer(s, p, v, UI) } else { text(v).font(UI).color(p.text) });
+            if i + 1 < values.len() { r = r.child(text_static(", ").font(UI).color(p.text)); }
         }
         r
     } else {

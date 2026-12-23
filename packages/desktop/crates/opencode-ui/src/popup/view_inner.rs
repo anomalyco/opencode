@@ -1,6 +1,8 @@
 //! Non-generic geometry, placement, row-building, and surface assembly helpers outlined from
 //! [`super`].
 
+use std::borrow::Cow;
+
 use crate::palette::Pal;
 use crate::popover::{self, MENU, Opt};
 use crate::virtual_key::{format_index_key, with_prefixed_key};
@@ -105,8 +107,8 @@ pub(super) fn collect_layout_geometry(
     }
 }
 
-pub(super) struct AnchorPlacement {
-    pub(super) anchor: String,
+pub(super) struct AnchorPlacement<'a> {
+    pub(super) anchor: &'a str,
     pub(super) point: Option<El>,
     pub(super) align: Align,
     pub(super) side: Side,
@@ -115,11 +117,11 @@ pub(super) struct AnchorPlacement {
 }
 
 #[inline(never)]
-pub(super) fn resolve_anchor_placement(
-    anchor: &PopupAnchor,
+pub(super) fn resolve_anchor_placement<'a>(
+    anchor: &'a PopupAnchor,
     menu: &Menu,
     over_modal: bool,
-) -> AnchorPlacement {
+) -> AnchorPlacement<'a> {
     // Desktop's context menu is not modal (Kobalte `ContextMenu`: `body` keeps `pointer-events: auto`), so
     // what the pointer rests on beside it stays hovered: a tab keeps its close button under its own menu.
     let hover_passes =
@@ -127,9 +129,9 @@ pub(super) fn resolve_anchor_placement(
     // The pointer's spot is physical, so it stays unmirrored in a right-to-left window.
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
     let (anchor_key, point, align, side) = match anchor {
-        PopupAnchor::Key(key) => (key.clone(), None, menu.align, menu.side),
+        PopupAnchor::Key(key) => (key.as_str(), None, menu.align, menu.side),
         &PopupAnchor::Point(x, y) if menu.pointer_trigger => (
-            "popup-point".to_owned(),
+            "popup-point",
             Some(
                 el().key("popup-point")
                     .absolute(x, y)
@@ -145,7 +147,7 @@ pub(super) fn resolve_anchor_placement(
         &PopupAnchor::Point(x, y) => {
             let side = if rtl { Side::Left } else { Side::Right };
             (
-                "popup-point".to_owned(),
+                "popup-point",
                 Some(
                     el().key("popup-point")
                         .absolute(x, y + 2.0)
@@ -210,12 +212,12 @@ pub(super) fn wrap_modal_portal(modal: El) -> Vec<El> {
 }
 
 #[inline(never)]
-pub(super) fn menu_name(level: usize, root: &str, sub: &str) -> String {
+pub(super) fn menu_name(level: usize, root: &'static str, sub: &'static str) -> Cow<'static, str> {
     // The first submenu keeps its keys; deeper ones number theirs.
     match level {
-        0 => root.to_owned(),
-        1 => sub.to_owned(),
-        _ => format!("{sub}-{level}"),
+        0 => Cow::Borrowed(root),
+        1 => Cow::Borrowed(sub),
+        _ => Cow::Owned(format!("{sub}-{level}")),
     }
 }
 
@@ -299,7 +301,7 @@ fn build_item_opt(
     // A status word sits at the words' end, before the check (`settings-server-switcher-status`).
     let o = match &i.note {
         Some(note) => o.after(el().grow(1.0)).after(
-            text(note.clone())
+            text(note.as_str())
                 .font(TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04))
                 .color(p.faint),
         ),
@@ -356,7 +358,7 @@ fn build_group_label(p: &Pal, title: &str, n: usize) -> El {
         .pr(MENU.pad_r)
         .center_y()
         .child(
-            text(title.to_owned())
+            text(title)
                 .font(GROUP)
                 .color(p.faint)
                 .shrink()
@@ -382,7 +384,7 @@ fn build_sub_opt(p: &Pal, sub: &Sub, is_lit: bool) -> Opt {
         );
     let o = match &sub.note {
         Some(note) => o.after(el().grow(1.0)).after(
-            text(note.clone())
+            text(note.as_str())
                 .font(TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04))
                 .color(p.muted),
         ),
@@ -491,7 +493,7 @@ pub(super) fn build_inner(p: &Pal, menu: &Menu, params: BuildParams, hooks: &Bui
         match entry {
             Entry::Item(i) if i.detail => {
                 list.other(
-                    detail_row(p, item_look, &row_key(&i.id), i),
+                    with_prefixed_key("popup-item-", &i.id, |k| detail_row(p, item_look, k, i)),
                     item_look.row_h_for_pointer(),
                 );
             }

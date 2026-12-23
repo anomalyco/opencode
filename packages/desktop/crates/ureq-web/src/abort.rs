@@ -120,6 +120,9 @@ pub fn abort_tag_prefix(prefix: &str) -> usize {
 }
 
 fn abort_matching(matches: impl Fn(&str) -> bool) -> usize {
+    if !ACTIVE_ABORTS.with_borrow(|active| active.iter().any(|e| matches(&e.tag))) {
+        return 0;
+    }
     let controllers: Vec<web_sys::AbortController> = ACTIVE_ABORTS.with_borrow(|active| {
         active
             .iter()

@@ -167,9 +167,9 @@ pub(crate) fn decode_spec<S: DeserializeOwned>(
     S::deserialize(value)
 }
 
-/// Streaming `std::io::Write` sink over [`DefaultHasher`] so `serde_json::to_writer` fingerprints
-/// `#[non_exhaustive]` contract specs with zero intermediate buffer allocation while staying
-/// automatically complete as `contract.json` adds fields.
+/// Streaming `std::io::Write` sink over [`DefaultHasher`] so `opencode_kit::json::to_writer_dyn`
+/// fingerprints `#[non_exhaustive]` contract specs with zero intermediate buffer allocation while
+/// staying automatically complete as `contract.json` adds fields.
 struct HashWriter<'a>(&'a mut DefaultHasher);
 
 impl Write for HashWriter<'_> {
@@ -191,7 +191,7 @@ impl Write for HashWriter<'_> {
 #[inline(never)]
 fn spec_fp<S: Serialize>(spec: &S) -> u64 {
     let mut h = DefaultHasher::new();
-    let ok = serde_json::to_writer(HashWriter(&mut h), spec).is_ok();
+    let ok = opencode_kit::json::to_writer_dyn(&mut HashWriter(&mut h), spec).is_ok();
     ok.hash(&mut h);
     0xffu8.hash(&mut h);
     h.finish()

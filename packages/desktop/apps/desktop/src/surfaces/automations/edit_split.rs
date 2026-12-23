@@ -25,7 +25,6 @@ impl opencode_feature_automations::edit::split_bridge::AutomationsStateMut for c
 pub(super) fn install_eager() {
     opencode_feature_automations::edit::split_bridge::install_core_for::<crate::App>();
     opencode_feature_automations::edit::split_bridge::install_for::<crate::App>();
-    opencode_feature_automations::edit::split_bridge::install_picker_for::<crate::App>();
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -150,7 +149,6 @@ mod imp {
     #[inline(never)]
     fn install_hooks(s: &mut App, tx: &mut Tx) {
         split_bridge::install_for::<App>();
-        split_bridge::install_picker_for::<App>();
         if automations_visible(s) && s.kernel.slots.try_untracked(&AUTOMATIONS).is_some() {
             split_bridge::replay_pending_host(s);
         } else {

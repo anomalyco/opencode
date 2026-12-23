@@ -192,8 +192,8 @@ impl<H: 'static> ScheduleViewOps for PhantomData<H> {
         })
     }
 
-    fn once_field(&self, p: &Pal, k: &Kit, f: &Fields, saving: bool, layer: &mut Vec<El>) -> El {
-        super::split_bridge::date_time_field::<H>(p, k, &f.once, once_spec(saving), edit_picker_access(), layer)
+    fn once_field(&self, _p: &Pal, k: &Kit, f: &Fields, saving: bool, layer: &mut Vec<El>) -> El {
+        super::split_bridge::date_time_field(k, &f.once, once_spec(saving), edit_picker_access(), layer)
     }
 
     fn wire_every(&self, field: NumberField) -> NumberField {
@@ -216,8 +216,8 @@ impl<H: 'static> ScheduleViewOps for PhantomData<H> {
         })
     }
 
-    fn at_field(&self, p: &Pal, k: &Kit, f: &Fields, saving: bool) -> El {
-        super::split_bridge::time_field::<H>(p, k, &f.at, saving, edit_picker_access())
+    fn at_field(&self, _p: &Pal, k: &Kit, f: &Fields, saving: bool) -> El {
+        super::split_bridge::time_field(k, &f.at, saving, edit_picker_access())
     }
 
     fn wire_cron(&self, input: TextInput) -> TextInput {

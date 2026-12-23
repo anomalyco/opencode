@@ -23,7 +23,7 @@ use crate::protocols::prepare::{
     adds_tools, effort_update, fit_thinking_budget, parse_partial_json, reported_billing,
     resolve_effort_updates, tools_update, wrap_system_update,
 };
-use crate::protocols::shared::{flatten_tools, json_number_f64, sum_tokens};
+use crate::protocols::shared::{can_finalize_tools, flatten_tools, json_number_f64, sum_tokens};
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
     ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent,
@@ -2344,6 +2344,8 @@ struct WireAnthropicEvent<'a> {
     event_type: Option<Cow<'a, str>>,
     #[serde(default)]
     index: Option<usize>,
+    #[serde(default)]
+    incomplete: Option<bool>,
     #[serde(borrow, default)]
     content_block: Option<WireContentBlock<'a>>,
     #[serde(borrow, default)]
@@ -2491,6 +2493,11 @@ struct PendingFinish {
     native: Option<NativeMetadata>,
 }
 
+enum FinishedTool {
+    Call(ToolCallEvent),
+    Error(ToolInputErrorEvent),
+}
+
 struct ParserState {
     provider: crate::schema::ids::ProviderId,
     metadata_key: String,
@@ -2498,6 +2505,10 @@ struct ParserState {
     blocks: BTreeMap<usize, OpenBlock>,
     usage: Option<Usage>,
     pending_finish: Option<PendingFinish>,
+    // Hold the last completed tool-call until the next non-fallback block starts
+    // or a safe terminal stop_reason arrives, so refused/truncated replies never
+    // dispatch a cut-off tool call that happened to close as valid JSON.
+    pending_tool_call: Option<ToolCallEvent>,
     saw_message_stop: bool,
 }
 
@@ -2514,8 +2525,13 @@ impl ParserState {
             blocks: BTreeMap::new(),
             usage: None,
             pending_finish: None,
+            pending_tool_call: None,
             saw_message_stop: false,
         }
+    }
+
+    fn take_pending_tool_call(&mut self) -> Option<StreamEvent> {
+        self.pending_tool_call.take().map(StreamEvent::ToolCall)
     }
 
     fn invalid_event(&self, message: impl Into<String>, body: Option<String>) -> AiError {
@@ -2603,7 +2619,9 @@ impl ParserState {
                 };
                 self.on_wire_block_delta(wire.index, delta)
             }
-            "content_block_stop" => self.on_content_block_stop(wire.index),
+            "content_block_stop" => {
+                self.on_content_block_stop(wire.index, wire.incomplete.unwrap_or(false))
+            }
             "message_delta" => {
                 let Some(delta) = wire.delta else {
                     return Err(self.invalid_event_raw(raw_str));
@@ -2625,8 +2643,7 @@ impl ParserState {
                         )
                     }),
                     raw_str,
-                )?;
-                Ok(Vec::new())
+                )
             }
             "message_stop" => {
                 self.saw_message_stop = true;
@@ -2654,6 +2671,10 @@ impl ParserState {
         raw_str: &str,
     ) -> Result<Vec<StreamEvent>> {
         let block_type = block.block_type.as_ref();
+        if block_type == "fallback" {
+            self.pending_tool_call = None;
+            return Ok(Vec::new());
+        }
         if block_type == "compaction" {
             let idx = index.ok_or_else(|| self.invalid_event_raw(raw_str))?;
             let content = match block.content {
@@ -2662,7 +2683,7 @@ impl ParserState {
                 _ => return Err(self.invalid_event_raw(raw_str)),
             };
             self.blocks.insert(idx, OpenBlock::Compaction { content });
-            return Ok(Vec::new());
+            return Ok(self.take_pending_tool_call().into_iter().collect());
         }
 
         let mut events = Vec::new();
@@ -2682,6 +2703,9 @@ impl ParserState {
                         )
                     })?
                     .to_owned();
+                if let Some(ev) = self.take_pending_tool_call() {
+                    events.push(ev);
+                }
                 let name = block.name.map(Cow::into_owned).unwrap_or_default();
                 let initial_input = match block.input {
                     Some(Value::Object(map)) if map.is_empty() => String::new(),
@@ -2707,6 +2731,9 @@ impl ParserState {
                 }));
             }
             "text" => {
+                if let Some(ev) = self.take_pending_tool_call() {
+                    events.push(ev);
+                }
                 if let Some(text) = block.text {
                     let idx = index.unwrap_or(0);
                     let id = match self.blocks.get(&idx) {
@@ -2731,6 +2758,9 @@ impl ParserState {
                 }
             }
             "thinking" => {
+                if let Some(ev) = self.take_pending_tool_call() {
+                    events.push(ev);
+                }
                 if let Some(thinking) = block.thinking {
                     let idx = index.unwrap_or(0);
                     let sig = block.signature.as_deref();
@@ -2779,6 +2809,9 @@ impl ParserState {
                 }
             }
             "redacted_thinking" => {
+                if let Some(ev) = self.take_pending_tool_call() {
+                    events.push(ev);
+                }
                 if let Some(data) = block.data {
                     let idx = index.unwrap_or(0);
                     let mut m = Map::new();
@@ -2801,6 +2834,9 @@ impl ParserState {
                 }
             }
             other => {
+                if let Some(ev) = self.take_pending_tool_call() {
+                    events.push(ev);
+                }
                 if let Some(tool_name) = server_tool_result_name(other) {
                     let content = block.content.unwrap_or(Value::Null);
                     let is_error = content
@@ -2939,10 +2975,14 @@ impl ParserState {
             return Ok(Vec::new());
         }
 
-        // Validate `index` if present.
+        // Validate `index` and `incomplete` if present.
         let index: Option<usize> = match obj.get("index") {
             None => None,
             Some(v) => Some(v.as_u64().ok_or_else(|| self.invalid_event_raw(raw_str))? as usize),
+        };
+        let incomplete = match obj.get("incomplete") {
+            None | Some(Value::Null) => false,
+            Some(v) => v.as_bool().ok_or_else(|| self.invalid_event_raw(raw_str))?,
         };
 
         // Validate unrelated payload shapes strictly (matches TS TypedAnthropicEvent).
@@ -2981,6 +3021,10 @@ impl ParserState {
                 let Some(block_type) = block.get("type").and_then(Value::as_str) else {
                     return Err(self.invalid_event_raw(raw_str));
                 };
+                if block_type == "fallback" {
+                    self.pending_tool_call = None;
+                    return Ok(Vec::new());
+                }
                 if block_type == "compaction" {
                     let idx = index.ok_or_else(|| self.invalid_event_raw(raw_str))?;
                     let content = match block.get("content") {
@@ -2989,14 +3033,14 @@ impl ParserState {
                         _ => return Err(self.invalid_event_raw(raw_str)),
                     };
                     self.blocks.insert(idx, OpenBlock::Compaction { content });
-                    return Ok(Vec::new());
+                    return Ok(self.take_pending_tool_call().into_iter().collect());
                 }
                 let recognized = matches!(
                     block_type,
                     "text" | "thinking" | "redacted_thinking" | "tool_use" | "server_tool_use"
                 ) || server_tool_result_name(block_type).is_some();
                 if !recognized {
-                    return Ok(Vec::new());
+                    return Ok(self.take_pending_tool_call().into_iter().collect());
                 }
                 if !is_valid_stream_block(cb_val) {
                     return Err(self.invalid_event_raw(raw_str));
@@ -3074,13 +3118,12 @@ impl ParserState {
                 };
                 self.on_wire_block_delta(index, wire_delta)
             }
-            "content_block_stop" => self.on_content_block_stop(index),
+            "content_block_stop" => self.on_content_block_stop(index, incomplete),
             "message_delta" => {
                 let Some(delta) = obj.get("delta").and_then(Value::as_object) else {
                     return Err(self.invalid_event_raw(raw_str));
                 };
-                self.on_message_delta(obj, delta, raw, raw_str)?;
-                Ok(Vec::new())
+                self.on_message_delta(obj, delta, raw, raw_str)
             }
             "message_stop" => {
                 self.saw_message_stop = true;
@@ -3091,18 +3134,55 @@ impl ParserState {
         }
     }
 
-    fn on_content_block_stop(&mut self, index: Option<usize>) -> Result<Vec<StreamEvent>> {
+    fn on_content_block_stop(
+        &mut self,
+        index: Option<usize>,
+        incomplete: bool,
+    ) -> Result<Vec<StreamEvent>> {
         let Some(idx) = index else {
             return Ok(Vec::new());
         };
         let Some(block) = self.blocks.remove(&idx) else {
             return Ok(Vec::new());
         };
+        if incomplete {
+            return match block {
+                OpenBlock::Compaction { .. } | OpenBlock::Tool(_) => Ok(Vec::new()),
+                OpenBlock::Text { id } => Ok(vec![StreamEvent::TextEnd(TextEndEvent {
+                    id,
+                    text: None,
+                    native: None,
+                })]),
+                OpenBlock::Reasoning { id, .. } => {
+                    Ok(vec![StreamEvent::ReasoningEnd(ReasoningEndEvent {
+                        id,
+                        text: None,
+                        native: None,
+                    })])
+                }
+            };
+        }
         match block {
             OpenBlock::Compaction { content } => Ok(vec![StreamEvent::Compaction(
                 CompactionPart::summary(self.provider.clone(), None, content),
             )]),
-            OpenBlock::Tool(tool) => self.finish_tool(tool),
+            OpenBlock::Tool(tool) => {
+                let (end, outcome) = self.finish_tool(tool)?;
+                match outcome {
+                    FinishedTool::Call(call) => {
+                        let mut events = Vec::with_capacity(2);
+                        if let Some(prior) = self.pending_tool_call.replace(call) {
+                            events.push(StreamEvent::ToolCall(prior));
+                        }
+                        events.push(StreamEvent::ToolInputEnd(end));
+                        Ok(events)
+                    }
+                    FinishedTool::Error(err_ev) => Ok(vec![
+                        StreamEvent::ToolInputEnd(end),
+                        StreamEvent::ToolInputError(err_ev),
+                    ]),
+                }
+            }
             OpenBlock::Text { id } => Ok(vec![StreamEvent::TextEnd(TextEndEvent {
                 id,
                 text: None,
@@ -3123,20 +3203,20 @@ impl ParserState {
         }
     }
 
-    fn finish_tool(&self, tool: PendingTool) -> Result<Vec<StreamEvent>> {
-        let end = StreamEvent::ToolInputEnd(ToolInputEndEvent {
+    fn finish_tool(&self, tool: PendingTool) -> Result<(ToolInputEndEvent, FinishedTool)> {
+        let end = ToolInputEndEvent {
             id: tool.id.clone(),
             name: tool.name.clone(),
             namespace: None,
             native: None,
-        });
+        };
         let raw_text = if tool.input.is_empty() {
             "{}"
         } else {
             tool.input.as_str()
         };
-        let call_ev = match serde_json::from_str::<Value>(raw_text) {
-            Ok(input) => StreamEvent::ToolCall(ToolCallEvent {
+        let outcome = match serde_json::from_str::<Value>(raw_text) {
+            Ok(input) => FinishedTool::Call(ToolCallEvent {
                 id: tool.id,
                 name: tool.name,
                 namespace: None,
@@ -3150,14 +3230,14 @@ impl ParserState {
                     Some(tool.input),
                 ));
             }
-            Err(_) => StreamEvent::ToolInputError(ToolInputErrorEvent {
+            Err(_) => FinishedTool::Error(ToolInputErrorEvent {
                 id: tool.id,
                 name: tool.name,
                 namespace: None,
                 raw: tool.input,
             }),
         };
-        Ok(vec![end, call_ev])
+        Ok((end, outcome))
     }
 
     fn apply_message_delta_stop(
@@ -3166,11 +3246,12 @@ impl ParserState {
         stop_sequence: Option<&str>,
         stop_details: Option<(Option<&str>, Option<&str>)>,
         raw_str: &str,
-    ) -> Result<()> {
+    ) -> Result<Vec<StreamEvent>> {
         let Some(stop_reason) = stop_reason else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         if stop_reason == "schema_enforcement_failed" {
+            self.pending_tool_call = None;
             return Err(AiError::new(
                 AiErrorReason::Provider {
                     problem: ProviderProblem::IncompleteStream,
@@ -3203,8 +3284,14 @@ impl ParserState {
         if let Some(d) = detail {
             finish = finish.with_detail(d);
         }
+        let events = if allows_anthropic_tool_release(&finish) {
+            self.take_pending_tool_call().into_iter().collect()
+        } else {
+            self.pending_tool_call = None;
+            Vec::new()
+        };
         self.pending_finish = Some(PendingFinish { finish, native });
-        Ok(())
+        Ok(events)
     }
 
     fn on_message_delta(
@@ -3213,7 +3300,7 @@ impl ParserState {
         delta: &Map<String, Value>,
         raw: &Value,
         raw_str: &str,
-    ) -> Result<()> {
+    ) -> Result<Vec<StreamEvent>> {
         if let Some(usage_val) = obj.get("usage")
             && let Some(mapped) = map_usage(usage_val, &self.metadata_key, Some(raw))
         {
@@ -3251,14 +3338,23 @@ impl ParserState {
             );
         }
 
+        let (finish, native) = match self.pending_finish.take() {
+            Some(pf) => (pf.finish, pf.native),
+            None => (FinishDetails::new(FinishReason::Unknown), None),
+        };
+        let released_pending = if allows_anthropic_tool_release(&finish) {
+            self.take_pending_tool_call()
+        } else {
+            self.pending_tool_call = None;
+            None
+        };
+
         let remaining = std::mem::take(&mut self.blocks);
-        let mut tool_events = Vec::new();
         let mut reasoning_ends = Vec::new();
         let mut text_ends = Vec::new();
 
         for (_, block) in remaining {
             match block {
-                OpenBlock::Tool(tool) => tool_events.extend(self.finish_tool(tool)?),
                 OpenBlock::Reasoning { id, signature } => {
                     let native = signature.map(|sig| {
                         let mut m = Map::new();
@@ -3278,20 +3374,18 @@ impl ParserState {
                         native: None,
                     }));
                 }
-                OpenBlock::Compaction { .. } => {}
+                OpenBlock::Tool(_) | OpenBlock::Compaction { .. } => {}
             }
         }
 
-        let mut events =
-            Vec::with_capacity(tool_events.len() + reasoning_ends.len() + text_ends.len() + 1);
-        events.extend(tool_events);
+        let mut events = Vec::with_capacity(
+            usize::from(released_pending.is_some()) + reasoning_ends.len() + text_ends.len() + 1,
+        );
+        if let Some(ev) = released_pending {
+            events.push(ev);
+        }
         events.extend(reasoning_ends);
         events.extend(text_ends);
-
-        let (finish, native) = match self.pending_finish.take() {
-            Some(pf) => (pf.finish, pf.native),
-            None => (FinishDetails::new(FinishReason::Unknown), None),
-        };
         events.push(StreamEvent::Finish(FinishEvent {
             finish,
             usage: self.usage.take(),
@@ -3409,6 +3503,10 @@ fn map_finish_reason(reason: &str) -> FinishReason {
         "schema_enforcement_failed" => FinishReason::Error,
         _ => FinishReason::Unknown,
     }
+}
+
+fn allows_anthropic_tool_release(finish: &FinishDetails) -> bool {
+    can_finalize_tools(finish.reason) && finish.raw.as_deref() != Some("pause_turn")
 }
 
 fn sum_opt_slice(values: impl IntoIterator<Item = Option<u64>>) -> Option<u64> {

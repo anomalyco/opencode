@@ -21,6 +21,7 @@ pub(crate) use menu::{run_session_menu, run_tab_menu, session_add_to, tab_menu_l
 use super::*;
 use crate::tabs::sections::{self as sec, Entry, LIVE};
 use opencode_i18n::t;
+use opencode_ui::virtual_key::{format_u64, with_prefixed_key, with_stack_key_parts, with_u64_key};
 
 /// The space the selection bar takes at the list's foot.
 const BAR_ROOM: f32 = bar::H + 8.0;
@@ -81,7 +82,7 @@ pub(crate) fn section_block(
     virtual_band: bool,
 ) -> El {
     let reduced_motion = *s.appearance_state.reduced_motion;
-    let block = col().key(format!("sec-block-{id}")).w_full().mt(above).radius(6.0).motion(GLIDE);
+    let block = with_prefixed_key("sec-block-", id, |k| col().key(k)).w_full().mt(above).radius(6.0).motion(GLIDE);
     let block = if virtual_band {
         block.mount_whole().transition(rune::Transition::none())
     } else {
@@ -90,8 +91,7 @@ pub(crate) fn section_block(
     .children(header);
     let Some(rows) = rows else { return block };
     block.child(
-        rows_column(rows_top, rail)
-            .key(format!("sec-rows-{id}"))
+        with_prefixed_key("sec-rows-", id, |k| rows_column(rows_top, rail).key(k))
             .children(rows)
             .motion(GLIDE)
             .transition(if created { rune::Transition::none() } else { fold(reduced_motion) }),
@@ -224,7 +224,9 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
     });
     let flush_top = |items: El, run: &mut Option<(usize, f32)>| -> El {
         match run.take() {
-            Some((from, h)) if h > 0.0 => items.child(band_spacer(format!("sec-gap-{from}"), h)),
+            Some((from, h)) if h > 0.0 => {
+                items.child(with_u64_key("sec-gap-", from as u64, |k| band_spacer_key(k, h)))
+            }
             _ => items,
         }
     };
@@ -296,7 +298,12 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                         if let Some((from, h)) = run.take()
                             && h > 0.0
                         {
-                            rows_out.push(band_spacer(format!("sec-rows-gap-{}-{from}", section.id), h));
+                            let mut digits = [0u8; 20];
+                            let from_str = format_u64(from as u64, &mut digits);
+                            rows_out.push(with_stack_key_parts(
+                                &["sec-rows-gap-", section.id.as_str(), "-", from_str],
+                                |k| band_spacer_key(k, h),
+                            ));
                         }
                     };
                     for (j, &i) in tabs.iter().enumerate() {
@@ -550,7 +557,7 @@ pub(crate) fn scroll_band(scroll_key: &'static str, items_key: &'static str) -> 
     ((band_start - OVERSCAN).max(0.0), band_start + STEP + vp_h + OVERSCAN)
 }
 
-pub(crate) fn band_spacer(key: String, h: f32) -> El {
+fn band_spacer_key(key: &str, h: f32) -> El {
     el().key(key)
         .w_full()
         .h(h)
@@ -558,6 +565,10 @@ pub(crate) fn band_spacer(key: String, h: f32) -> El {
         .transition(rune::Transition::none())
         .motion_intent(rune::MotionIntent::CUT)
         .a11y_hidden()
+}
+
+pub(crate) fn band_spacer(key: String, h: f32) -> El {
+    band_spacer_key(&key, h)
 }
 
 /// Height fraction (`0.0..=1.0`) matching `ScrollFade::feather`'s partial-scroll height ramp;

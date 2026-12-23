@@ -1,8 +1,11 @@
 //! Rendering for the toast notification stack (`Toast.Region` / `.toast-v2`), composer/dock
 //! clearance placement, card chrome, and action buttons.
 
+use std::borrow::Cow;
+
 use crate::focus::FocusExt as _;
 use crate::palette::{Elevate as _, Pal};
+use crate::virtual_key::format_index_key;
 use rune::{
     Anim, Color, Edge, El, Icon, Shadow, Spring, SpringPair, TextStyle, Transition, Tx, col, el,
     icon, row, spacer, text,
@@ -46,7 +49,7 @@ fn stack_shell(w: f32) -> El {
         // When the last toast leaves, its parent carries the exit instead of the card.
         .transition(presence_transition())
         .role("region")
-        .label("Notifications alt+T")
+        .label_static("Notifications alt+T")
         .w(w)
         .focusable(true)
         .tab_index(-1)
@@ -417,11 +420,11 @@ fn assemble_one_line_body(
     action_btn: El,
     close: El,
 ) -> El {
-    let title = text(title.to_owned())
+    let title = text(title)
         .key("toast-title")
         .font(TITLE)
         .color(p.text)
-        .help_when_truncated(title.to_owned())
+        .help_when_truncated(title)
         .truncate()
         .grow(1.0)
         .shrink()
@@ -463,7 +466,7 @@ fn assemble_card_body(
         .min_w(0.0)
         .gap(4.0)
         .child(
-            text(title.to_owned())
+            text(title)
                 .key("toast-title")
                 .font(TITLE)
                 .color(p.text)
@@ -471,7 +474,7 @@ fn assemble_card_body(
                 .w_full(),
         )
         .children(description.map(|desc| {
-            text(desc.to_owned())
+            text(desc)
                 .key("toast-description")
                 .font(desc_font)
                 .color(p.muted)
@@ -486,10 +489,10 @@ fn assemble_card_body(
                 .pl(9.0)
                 .py(1.0)
                 .border_sides([0.0, 0.0, 0.0, 2.0], p.border)
-                .child(text(q.to_owned()).font(DESC).color(p.text).wrap_anywhere().w_full())
+                .child(text(q).font(DESC).color(p.text).wrap_anywhere().w_full())
         }))
         .children(next.map(|n| {
-            text(n.to_owned())
+            text(n)
                 .key("toast-next")
                 .font(DESC)
                 .color(p.muted)
@@ -593,7 +596,7 @@ fn frame_base(p: &Pal, title: &str, body: El, progress: Option<f32>) -> El {
     // `show` makes, not as a live region that also reads its buttons as part of the message.
     col()
         .role("group")
-        .label(title.to_owned())
+        .label(title)
         .radius(8.0)
         .fill(p.layer1)
         .elevate(p.floating)
@@ -629,7 +632,7 @@ fn progress_bar(p: &Pal, title: &str, fraction: f32) -> El {
     let track = row()
         .key("toast-progress")
         .role("progressbar")
-        .label(title.to_owned())
+        .label(title)
         .range_value(percent, 0.0, 100.0)
         .a11y_value(opencode_i18n::percent(f64::from(clamped)))
         .pin(Some(0.0), None, Some(0.0), Some(0.0))
@@ -644,11 +647,12 @@ fn progress_bar(p: &Pal, title: &str, fraction: f32) -> El {
 }
 
 #[inline(never)]
-fn toast_button_face(p: &Pal, key: String, label: String, secondary: bool) -> El {
+fn toast_button_face(p: &Pal, key: &str, label: Cow<'_, str>, secondary: bool) -> El {
+    let text_el = text(&*label).font(TITLE).color(p.text);
     let base = row()
         .key(key)
         .role("button")
-        .label(label.clone())
+        .label(label.into_owned())
         .h(24.0)
         .px(9.0)
         .radius(4.0)
@@ -662,7 +666,7 @@ fn toast_button_face(p: &Pal, key: String, label: String, secondary: bool) -> El
         .hover(p.hover)
         .press(p.pressed)
         .focus_inset(p)
-        .child(text(label).font(TITLE).color(p.text))
+        .child(text_el)
 }
 
 fn action_button<S: ToastHost>(
@@ -672,18 +676,18 @@ fn action_button<S: ToastHost>(
     action: &ToastAction<S::CustomAction>,
 ) -> El {
     let (key, label) = match action {
-        ToastAction::Reveal(label, _) => ("toast-reveal", label.clone()),
+        ToastAction::Reveal(label, _) => ("toast-reveal", Cow::Borrowed(label.as_str())),
         ToastAction::CopyDetails(_) => (
             "toast-copy-details",
-            opencode_i18n::t!("rune.error.copyDetails").to_owned(),
+            Cow::Borrowed(opencode_i18n::t!("rune.error.copyDetails")),
         ),
         ToastAction::Custom(custom) => {
             let meta = s.custom_action_meta(custom);
-            (meta.key, meta.label)
+            (meta.key, Cow::Owned(meta.label))
         }
     };
     let action = action.clone();
-    toast_button_face(p, key.to_owned(), label, false).on_press(move |s: &mut S, tx: &mut Tx| {
+    toast_button_face(p, key, label, false).on_press(move |s: &mut S, tx: &mut Tx| {
         match action.clone() {
             ToastAction::Reveal(_, path) => {
                 dismiss_id(s, id);
@@ -706,12 +710,13 @@ fn extra_button<S: ToastHost>(
     i: usize,
     button: &ToastButton<S::CustomAction>,
 ) -> El {
-    let key = button
-        .key
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("toast-action-{i}"));
+    let mut key_buf = [0u8; 32];
+    let key = button.key.map_or_else(
+        || format_index_key(b"toast-action-", i, &mut key_buf),
+        Cow::Borrowed,
+    );
     let action = button.action.clone();
-    toast_button_face(p, key, button.label.clone(), button.secondary).on_press(
+    toast_button_face(p, &key, Cow::Borrowed(button.label.as_str()), button.secondary).on_press(
         move |s: &mut S, tx: &mut Tx| {
             let was = s.toast().stack.stack();
             s.on_custom_action(id, action.clone(), tx);

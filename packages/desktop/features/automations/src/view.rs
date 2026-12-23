@@ -9,9 +9,8 @@ use rune::{Align, Color, El, TextStyle, Tx, col, el, icon, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Loader, TextInput};
 use rune_theme_opencode::icons as ic;
 
-use super::source::{self, Entry};
-#[cfg(not(target_arch = "wasm32"))]
 use super::detail;
+use super::source::{self, Entry};
 use super::{AutomationsHost, list, parts};
 
 const SIDEBAR_TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
@@ -31,8 +30,6 @@ fn page_inner(s: &dyn AutomationsHost, ops: &dyn ViewOps, p: &Pal, panel_sz: [f3
     let target = source::draft_target(s, selected.map(Rc::as_ref));
 
     if proj.entries.is_empty() {
-        #[cfg(target_arch = "wasm32")]
-        super::inspector_bridge::note_inspector_hidden();
         return col()
             .key("automations-panel")
             .w_full()
@@ -62,10 +59,6 @@ fn page_inner(s: &dyn AutomationsHost, ops: &dyn ViewOps, p: &Pal, panel_sz: [f3
             .child(sidebar.w_full().h_frac(0.4).min_h(166.0))
             .child(parts::rule(p))
     };
-    #[cfg(target_arch = "wasm32")]
-    if selected.is_none() {
-        super::inspector_bridge::note_inspector_hidden();
-    }
     panel.key("automations-panel").w_full().h_full().min_h(0.0).children(selected.map(|entry| {
         ops.detail_inspector(p, entry, proj.multi_project, detail_width)
     }))
@@ -122,11 +115,6 @@ impl<H: AutomationsHost + 'static> ViewOps for H {
     }
 
     fn detail_inspector(&self, p: &Pal, entry: &Rc<Entry>, multi_project: bool, width: f32) -> El {
-        #[cfg(target_arch = "wasm32")]
-        {
-            super::inspector_bridge::inspector(self, p, entry, multi_project, width)
-        }
-        #[cfg(not(target_arch = "wasm32"))]
         detail::inspector(self, p, entry, multi_project, width)
     }
 }
