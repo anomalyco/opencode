@@ -26,7 +26,7 @@ import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
 import { configuredAPIKey, foldProvider } from "./configured.js"
 import { applyDiscoveredModels, catalogModel, fetchModels, type Listed, listURL, Rejected } from "./discovery.js"
-import { fingerprint } from "./gateway.js"
+import { fingerprint, isCatalogModelID } from "./gateway.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const builtin = "litellm"
@@ -498,9 +498,8 @@ function register(ctx: Context, id: string, gateway: Gateway) {
           model.modelID = Model.ID.make(item.id)
           // The model picker searches the display name, so keep the proxy's alias alongside the catalog label.
           model.name =
-            known && item.id !== known.id && item.id !== `${known.providerID}/${known.id}`
-              ? `${known.name} (${item.id})`
-              : (known?.name ?? item.id)
+            item.name ??
+            (known && !isCatalogModelID(item.id, known) ? `${known.name} (${item.id})` : (known?.name ?? item.id))
           // LiteLLM's tools and media win, and what it doesn't report comes from models.dev. Without anyone's word on
           // the model, tools stay off so a text-only model never receives an image. A model written in config keeps its
           // own when LiteLLM can't report any, as it did before LiteLLM was built in.

@@ -105,6 +105,19 @@ const catalog = Effect.fn(function* () {
         }),
       ],
     })
+    editor.add({
+      info: {
+        ...Provider.Info.empty(Provider.ID.make("github-copilot")),
+        package: "@opencode/ai/providers/github-copilot",
+      },
+      models: [
+        model("github-copilot", "claude-opus-5.5", {
+          name: "Claude Opus 5.5",
+          capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+          limit: { context: 200_000, output: 64_000 },
+        }),
+      ],
+    })
   })
 })
 
@@ -449,6 +462,7 @@ describe("GatewayDiscoveryPlugin", () => {
         body: {
           data: [
             info("coder", {
+              display_name: "Team Coder",
               mode: "chat",
               max_input_tokens: 200_000,
               max_output_tokens: 64_000,
@@ -466,6 +480,7 @@ describe("GatewayDiscoveryPlugin", () => {
             }),
             info("openai/gpt-6-astra", { mode: "chat", supports_reasoning: true }),
             info("openai/gpt-6-astra", { mode: "chat", supports_reasoning: false }),
+            info("github_copilot/claude-opus-5.5", { display_name: "   ", mode: "chat" }),
             info("embedder", { mode: "embedding" }),
           ],
         },
@@ -475,15 +490,23 @@ describe("GatewayDiscoveryPlugin", () => {
       yield* install()
 
       expect(yield* discovered("coder")).toMatchObject({
+        name: "Team Coder",
         capabilities: { tools: true, input: ["text"] },
         limit: { context: 128_000, output: 64_000 },
         cost: [{ input: 3, output: 15, cache: { read: 3, write: 3 } }],
       })
+      expect(yield* discovered("github_copilot/claude-opus-5.5")).toMatchObject({
+        name: "Claude Opus 5.5",
+        limit: { context: 200_000, output: 64_000 },
+      })
       expect((yield* discovered("openai/gpt-6-astra"))?.variants).toEqual([])
-      expect(yield* modelIDs).toEqual(["coder", "openai/gpt-6-astra"])
+      expect(yield* modelIDs).toEqual(["coder", "github_copilot/claude-opus-5.5", "openai/gpt-6-astra"])
 
       acmeGateway.state.replies.set("/v1/model/info", { status: 404, body: {} })
-      acmeGateway.state.replies.set("/v1/models", { status: 200, body: { data: [{ id: "coder" }, { id: "other" }] } })
+      acmeGateway.state.replies.set("/v1/models", {
+        status: 200,
+        body: { data: [{ id: "coder", display_name: "Plain Coder" }, { id: "other" }] },
+      })
       yield* reconfigure({
         providers: {
           "acme-ai": acme(acmeGateway.origin, {
@@ -493,6 +516,8 @@ describe("GatewayDiscoveryPlugin", () => {
         },
       })
       expect(yield* eventually(modelIDs, (ids) => ids.includes("other"))).toEqual(["coder", "other"])
+      expect((yield* discovered("coder"))?.name).toBe("Plain Coder")
+      expect((yield* discovered("other"))?.name).toBe("other")
     }),
   )
 
