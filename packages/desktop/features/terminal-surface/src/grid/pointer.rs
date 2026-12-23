@@ -179,8 +179,7 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
     if needs_outer {
         // A press in a split pane's terminal gives that terminal the keyboard, not the
         // workspace's previously active one (which may be shown in the other pane).
-        side_ops::select_tab(host, &input.ws_key, &input.tab_id);
-        ops::focus_terminal_surface(host);
+        ops::select_terminal_tab(host, &input.ws_key, &input.tab_id);
     }
     let (lx, ly, col, row) = input.cell_with_offset(d.x, d.y, row_offset);
     let mods = tx.mods();
