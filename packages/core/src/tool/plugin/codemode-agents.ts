@@ -99,6 +99,27 @@ export const Plugin = {
         .messages({ sessionID, limit: 1, order: "desc", type: "assistant" })
         .pipe(Effect.map(([message]) => (message?.type === "assistant" ? message : undefined)))
 
+    // The text of the latest answer: the last assistant message joined after the segments the runner continued past an
+    // output token limit (finish `length`, followed by its synthetic continuation prompt), so a continued answer is
+    // returned whole. Stops at `afterID`, so a later ask() never reads a prior turn's output.
+    const answerText = (sessionID: SessionSchema.ID, afterID?: SessionMessage.ID) =>
+      sessions.messages({ sessionID, order: "desc" }).pipe(
+        Effect.map((messages) => {
+          const segments: SessionMessage.Info[] = []
+          for (const message of messages) {
+            if (afterID !== undefined && message.id === afterID) break
+            if (segments.length === 0) {
+              if (message.type === "assistant") segments.push(message)
+              continue
+            }
+            if (message.type === "synthetic") continue
+            if (message.type !== "assistant" || message.finish !== "length") break
+            segments.push(message)
+          }
+          return SubagentCompletion.texts(segments.reverse())
+        }),
+      )
+
     yield* ctx.tool
       .transform((editor) =>
         editor.add({
@@ -168,21 +189,7 @@ export const Plugin = {
               const index =
                 cursor?.afterID === undefined ? -1 : messages.findIndex((message) => message.id === cursor.afterID)
               if (cursor?.afterID !== undefined && index === -1) return SubagentCompletion.NO_TEXT
-              const finals: SessionMessage.Info[] = []
-              let last: SessionMessage.Info | undefined
-              for (const message of messages.slice(index + 1)) {
-                if (message.type === "assistant") {
-                  last = message
-                  continue
-                }
-                if (message.type !== "idle") continue
-                if (last?.type === "assistant" && last.time.completed !== undefined && last.error === undefined)
-                  finals.push(last)
-                last = undefined
-              }
-              if (last?.type === "assistant" && last.time.completed !== undefined && last.error === undefined)
-                finals.push(last)
-              return SubagentCompletion.texts(finals)
+              return SubagentCompletion.texts(SubagentCompletion.turnFinalAssistants(messages.slice(index + 1)))
             }),
           )
 
@@ -553,7 +560,7 @@ export const Plugin = {
             if (last?.error !== undefined) return yield* failedTurn(last.error)
             if (Result.isFailure(resumed)) return yield* Effect.fail(resumed.failure)
             if (background !== undefined) return yield* Effect.fail(background)
-            if (output === undefined) return SubagentCompletion.text(last)
+            if (output === undefined) return yield* answerText(childID)
             const recorded = yield* recordedOutput(childID, output)
             if (recorded !== undefined) return recorded.value
             // One reminder per attempt: a model that answered in text usually calls the tool when told. A resumed wait
@@ -729,7 +736,7 @@ export const Plugin = {
                       afterID: askAfterID,
                     })
                   }
-                  return last === undefined || last.id === askAfterID ? "" : SubagentCompletion.text(last)
+                  return last === undefined || last.id === askAfterID ? "" : yield* answerText(child.id, askAfterID)
                 }
                 if (isClosing()) return yield* fail(`Worker ${child.id} is closed.`)
                 yield* setMarker(output)

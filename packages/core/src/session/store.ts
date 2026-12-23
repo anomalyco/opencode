@@ -12,6 +12,7 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionHistory } from "./history.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
+import { SubagentCompletion } from "./subagent-completion.js"
 import { Session } from "@opencode/schema/session"
 import { SessionMessageTable, SessionTable } from "./sql.js"
 import { JobTable } from "../job/sql.js"
@@ -297,20 +298,7 @@ const layer = Layer.effect(
           .orderBy(asc(SessionMessageTable.seq))
           .all()
           .pipe(Effect.orDie)
-        const messages = yield* SessionHistory.decodeMessageRows(db, rows)
-        const finals: SessionMessage.Assistant[] = []
-        let last: SessionMessage.Assistant | undefined
-        for (const message of messages) {
-          if (message.type === "assistant") {
-            last = message
-            continue
-          }
-          if (message.type !== "idle") continue
-          if (last?.time.completed !== undefined && last.error === undefined) finals.push(last)
-          last = undefined
-        }
-        if (last?.time.completed !== undefined && last.error === undefined) finals.push(last)
-        return finals
+        return SubagentCompletion.turnFinalAssistants(yield* SessionHistory.decodeMessageRows(db, rows))
       }),
       message: Effect.fn("SessionStore.message")(function* (messageID) {
         const row = yield* messageRow(messageID)
