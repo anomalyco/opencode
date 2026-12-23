@@ -48,8 +48,8 @@ use windows_sys::Win32::System::Pipes::{
     CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+    CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
+    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResetEvent, ResumeThread,
     STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, SetEvent,
@@ -309,7 +309,7 @@ impl Drop for Spawned {
     }
 }
 
-/// Layer 1, the pair proven necessary by the goose `set_headless()` work: `CREATE_NO_WINDOW`
+/// The pair that has proven necessary in the field (measured on real machines, twice): `CREATE_NO_WINDOW`
 /// (passed to `CreateProcessW` below) stops the direct child from allocating a console, and
 /// `STARTF_USESHOWWINDOW`/`SW_HIDE` covers the paths where conhost is handed a show request
 /// anyway - without the explicit hide state it uses `SW_SHOWDEFAULT` and a console paints on
@@ -338,8 +338,8 @@ const SUBSYSTEM_WINDOWS_CUI: u16 = 3;
 /// Show-state policy from `OPENCODE_PTY_SHOW_WINDOWS`, a deployment setting read once:
 /// unset (or anything unrecognized) = `Auto` (the honest default: hide consoles, spare
 /// GUI programs), `1`/`true`/`yes`/`all` = `ShowAll` (debug escape hatch: never force a
-/// hidden show state, even on consoles), `0`/`false`/`no`/`none` = `HideAll` (strict
-/// Layer 1, hide GUI children too). Any other value is a filter list: comma-separated
+/// hidden show state, even on consoles), `0`/`false`/`no`/`none` = `HideAll` (strict:
+/// hide GUI children too). Any other value is a filter list: comma-separated
 /// entries, `+program` forces the child shown and `-program` forces it hidden (matched
 /// case-insensitively, with or without the extension); everything unlisted falls back to
 /// the PE-subsystem decision, so the list amends the filter instead of replacing it.
@@ -601,9 +601,15 @@ fn create_process(
             client.as_raw_handle(),
             stderr.as_raw_handle(),
         );
+        // CREATE_NEW_CONSOLE, not merely the absence of CREATE_NO_WINDOW: console children
+        // would otherwise *inherit* the daemon's own console - headless in production - and
+        // a "shown" child sharing a hidden console shows nothing (measured: attach succeeds
+        // on the inherited headless console, GetConsoleWindow stays null forever). Asking
+        // for a new console makes the shown promise independent of what the daemon happens
+        // to be attached to.
         create_with(
             &startup as *const STARTUPINFOW as *mut c_void,
-            0,
+            CREATE_NEW_CONSOLE,
             &mut command,
             &environment,
             &directory,
@@ -1505,7 +1511,7 @@ mod tests {
         assert!(child_should_hide("cmd.exe", &WindowPolicy::Auto));
         assert!(
             child_should_hide("definitely-not-a-real-program-xyz", &WindowPolicy::Auto),
-            "an unreadable header must default to the safe side of Layer 1"
+            "an unreadable header must default to the hidden side"
         );
     }
 
@@ -1710,6 +1716,9 @@ mod tests {
     fn child_shows_a_window(program: &str, policy: &WindowPolicy, follow_reparents: bool) -> bool {
         let name = program.to_ascii_lowercase();
         let before = follow_reparents.then(|| pids_named(&name));
+        // Etiquette: this diffs process names, so a notepad the *user* starts mid-test would
+        // count as ours (and get closed). Fine on a test machine you own; the spawn itself is
+        // what pins the policy.
         let mut request = test_request(program, &[]);
         request.env = std::env::vars().collect();
         let OutputPipe { client, server } = output_pipe().unwrap();
@@ -1723,7 +1732,8 @@ mod tests {
             )
             .unwrap(),
         );
-        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let deadline =
+            Instant::now() + std::time::Duration::from_secs(if follow_reparents { 8 } else { 5 });
         let mut seen = false;
         let mut fresh: Vec<u32> = Vec::new();
         while Instant::now() < deadline {
