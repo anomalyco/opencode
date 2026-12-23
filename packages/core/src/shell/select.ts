@@ -193,7 +193,7 @@ let defaultConfigured: Cached | undefined
 let defaultCompatible: Cached | undefined
 
 function exists(file: string, bin?: string) {
-  if (rooted(file)) return Boolean(stat(file)?.isFile())
+  if (rooted(file)) return isAppExecutionAlias(file) || Boolean(stat(file)?.isFile())
   return Boolean(findExecutable(file, bin))
 }
 
