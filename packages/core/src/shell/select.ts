@@ -184,23 +184,11 @@ export function environment(bin?: string, filter?: { compatible?: boolean }) {
   return select(process.env.SHELL, undefined, filter, bin)
 }
 
-let defaultConfigured: { bin?: string; value: string } | undefined
-let defaultCompatible: { bin?: string; value: string } | undefined
-
 export function resolve(input: ResolveInput, configShell?: string, options?: Options, bin?: string) {
   const filter = input.priority === "compat" ? { compatible: true } : undefined
   if (configShell) return select(configShell, options, filter, bin)
   if (options?.gitbash) return select(process.env.SHELL, options, filter, bin)
-  const cached = input.priority === "compat" ? defaultCompatible : defaultConfigured
-  if (cached && cached.bin === bin) return cached.value
-  const value = environment(bin, filter)
-  if (input.priority === "compat") defaultCompatible = { bin, value }
-  if (input.priority === "config") defaultConfigured = { bin, value }
-  return value
-}
-resolve.reset = () => {
-  defaultConfigured = undefined
-  defaultCompatible = undefined
+  return environment(bin, filter)
 }
 
 export async function list(options?: Options, bin?: string): Promise<Item[]> {
