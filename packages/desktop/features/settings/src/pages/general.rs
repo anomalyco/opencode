@@ -70,16 +70,16 @@ pub struct ShellWindows {
     pub filter: TextEdit,
 }
 
-/// Windows: commits the typed filter list. Nothing lands while typing, so the sidecar is
-/// never restarted on a half-entered `+cmd.e`; submit and blur write the trimmed value.
-/// Compiled everywhere (the row above it is gated by a runtime `cfg!(windows)`); the sidecar
-/// side ignores it off Windows.
-fn commit_shell_window_filter(s: &mut dyn SettingsHost, _: &mut Tx) {
+/// Windows: commits the typed hide list. Nothing lands while typing, so the sidecar is never
+/// restarted on a half-entered `power`; submit and blur write the trimmed value. Compiled
+/// everywhere (the rows above it are gated by a runtime `cfg!(windows)`); the sidecar side
+/// ignores it off Windows.
+fn commit_shell_window_hide_list(s: &mut dyn SettingsHost, _: &mut Tx) {
     let typed = s.settings_pages().windows_shell_windows.filter.text.trim().to_owned();
-    if typed == s.settings().windows_shell_window_filter {
+    if typed == s.settings().windows_shell_window_hide_list {
         return;
     }
-    change_settings(s, |x| x.windows_shell_window_filter = typed);
+    change_settings(s, |x| x.windows_shell_window_hide_list = typed);
 }
 
 fn pick_worktree(host: &mut dyn SettingsHost, id: &str, _: &mut Tx) {
@@ -263,9 +263,9 @@ fn build_general_section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) 
             rows.push(terminal_mark_row(p, shell, control));
         }
         // Windows shell windows (the `OPENCODE_PTY_SHOW_WINDOWS` deployment setting, surfaced):
-        // the console children of the background shell daemon are windowless by construction;
-        // these two rows govern the show-state half and its per-program exceptions.
-        let hide_all = st.windows_hide_all_shell_windows;
+        // one switch to keep the background shells' child windows off the desktop, and one list
+        // of programs to hide beyond the automatic console rule (`all` hides everything).
+        let hide = st.windows_hide_shell_windows;
         rows.push((
             "settings-windows-hide-shell-windows",
             setting(
@@ -273,27 +273,27 @@ fn build_general_section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) 
                 "settings-windows-hide-shell-windows",
                 t!("rune.settings.general.row.windowsHideShellWindows.title"),
                 t!("rune.settings.general.row.windowsHideShellWindows.description"),
-                switch(p, "windows-hide-shell-windows-switch", hide_all)
-                    .on_press(move |s: &mut H| change_settings(s, |x| x.windows_hide_all_shell_windows = !hide_all)),
+                switch(p, "windows-hide-shell-windows-switch", hide)
+                    .on_press(move |s: &mut H| change_settings(s, |x| x.windows_hide_shell_windows = !hide)),
             ),
         ));
         rows.push((
-            "settings-windows-shell-window-filter",
+            "settings-windows-shell-window-hide-list",
             setting(
                 p,
-                "settings-windows-shell-window-filter",
-                t!("rune.settings.general.row.windowsShellWindowFilter.title"),
-                t!("rune.settings.general.row.windowsShellWindowFilter.description"),
+                "settings-windows-shell-window-hide-list",
+                t!("rune.settings.general.row.windowsShellWindowHide.title"),
+                t!("rune.settings.general.row.windowsShellWindowHide.description"),
                 text_field_with_commit::<H>(
                     p,
-                    "windows-shell-window-filter-field",
-                    t!("rune.settings.general.row.windowsShellWindowFilter.title"),
-                    "+cmd.exe,-winword",
+                    "windows-shell-window-hide-list-field",
+                    t!("rune.settings.general.row.windowsShellWindowHide.title"),
+                    "cmd, powershell, terminal, or all",
                     &s.settings_pages().windows_shell_windows.filter,
                     BODY,
                     |st: &mut super::State| &mut st.windows_shell_windows.filter,
                     |_, _| {},
-                    commit_shell_window_filter,
+                    commit_shell_window_hide_list,
                 ),
             ),
         ));

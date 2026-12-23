@@ -168,7 +168,7 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
         Page::General => {
             // Seed the shell-windows filter field from the saved value, like Appearance's fonts
             // (the rows are gated by a runtime `cfg!(windows)`, so seed on every platform).
-            let filter = host.settings().windows_shell_window_filter.clone();
+            let filter = host.settings().windows_shell_window_hide_list.clone();
             host.settings_pages_mut().windows_shell_windows.filter = TextEdit::new(&filter);
         }
         Page::Appearance => {

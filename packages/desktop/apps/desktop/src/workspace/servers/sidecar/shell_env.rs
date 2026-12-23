@@ -159,38 +159,11 @@ pub(super) fn set_shell_window_policy(value: Option<String>) -> bool {
     }
 }
 
-/// The daemon value for the two settings, validated against the grammar the daemon itself parses
-/// (`window_policy_from` there): a value it would silently ignore is not sent, so the rows never
-/// lie about what is in effect. Force-hide wins over the list (the daemon checks whole-value
-/// keywords before list entries), and a list mixes with nothing else.
+/// The value for the daemon from the two Settings rows; the grammar and its tests live with the
+/// rows themselves (`windows_shell_window_daemon_value` in `opencode-feature-settings`).
 #[cfg(windows)]
-pub(super) fn shell_window_policy_value(hide_all: bool, filter: &str) -> Option<String> {
-    if hide_all {
-        return Some("none".into());
-    }
-    normalize_shell_window_filter(filter)
-}
-
-/// `+cmd.exe, -Notepad` becomes `+cmd.exe,-notepad`; anything the daemon's parser would drop or
-/// misread (entries without a sign, stray keywords mixed with rules, empty names) is `None`.
-#[cfg(windows)]
-fn normalize_shell_window_filter(filter: &str) -> Option<String> {
-    let trimmed = filter.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let entries: Vec<String> =
-        trimmed.split(',').map(|entry| entry.trim().to_ascii_lowercase()).collect();
-    const KEYWORDS: &[&str] = &["auto", "1", "true", "yes", "all", "0", "false", "no", "none"];
-    if entries.iter().any(|entry| KEYWORDS.contains(&entry.as_str())) {
-        // A lone keyword is a complete daemon value; mixed with rules the daemon would read it
-        // as a list entry and drop it, so refuse the whole string instead.
-        return if entries.len() == 1 { Some(entries[0].clone()) } else { None };
-    }
-    let all_rules = entries.iter().all(|entry| {
-        entry.strip_prefix(['+', '-']).is_some_and(|name| !name.trim().is_empty())
-    });
-    all_rules.then(|| entries.join(","))
+pub(super) fn shell_window_policy_value(hide: bool, list: &str) -> Option<String> {
+    opencode_feature_settings::windows_shell_window_daemon_value(hide, list)
 }
 
 /// Full user environment merged with the cached Unix login-shell environment, for plugin child

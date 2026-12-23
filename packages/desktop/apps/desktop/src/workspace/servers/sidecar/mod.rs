@@ -264,13 +264,13 @@ pub fn current() -> Option<Server> {
     inner.published.as_ref().map(server_from_http)
 }
 
-/// Windows: applies the Settings > Preferences background-shell-window rows (hide-all switch and
-/// the `+program`/`-program` filter list) to the pty daemon. The daemon reads
+/// Windows: applies the Settings > Preferences background-shell-window rows (hide switch and
+/// the comma-separated hide list) to the pty daemon. The daemon reads
 /// `OPENCODE_PTY_SHOW_WINDOWS` once at startup, so a live service is restarted to adopt a changed
 /// value; a daemon kept running past that (`keep_service_running`) adopts it at its next spawn.
 #[cfg(windows)]
-pub fn sync_shell_window_settings(hide_all: bool, filter: &str) {
-    if !shell_env::set_shell_window_policy(shell_env::shell_window_policy_value(hide_all, filter)) {
+pub fn sync_shell_window_settings(hide: bool, list: &str) {
+    if !shell_env::set_shell_window_policy(shell_env::shell_window_policy_value(hide, list)) {
         return;
     }
     if current().is_some() {

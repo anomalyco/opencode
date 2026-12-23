@@ -611,8 +611,8 @@ impl SettingsHost for App {
         crate::appearance::sync_renderer_boot_marker_on_save(self.settings.renderer, self.persists());
         #[cfg(windows)]
         crate::servers::sidecar::sync_shell_window_settings(
-            self.settings.windows_hide_all_shell_windows,
-            &self.settings.windows_shell_window_filter,
+            self.settings.windows_hide_shell_windows,
+            &self.settings.windows_shell_window_hide_list,
         );
         if !self.window.id.is_empty() {
             crate::windows::sync_settings(&self.window.id, &self.settings);
