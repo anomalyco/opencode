@@ -91,6 +91,13 @@ fn manual_rows(s: &mut App, time: bool, project: bool, server: bool) {
     (nav.show_time, nav.show_project, nav.show_server) = (time, project, server);
 }
 
+/// The Sidebar sorted by Manual and grouped by project, one line a row.
+#[cfg(not(target_arch = "wasm32"))]
+fn manual_grouped(s: &mut App) {
+    manual_rows(s, false, false, false);
+    s.settings.new_navigation.manual_group_by = crate::settings::new_navigation::ManualGroupBy::Project;
+}
+
 /// The Sidebar sorted by Manual with the second tab carried down about one and a half rows.
 #[cfg(not(target_arch = "wasm32"))]
 fn manual_drag(s: &mut App, time: bool, project: bool) {
@@ -172,6 +179,8 @@ const ORDER: &[&str] = &[
     "busy-deliver",
     "queue",
     "queue-3",
+    "queue-quotes",
+    "queue-quotes-more",
     "queue-5",
     "queue-25",
     "queue-50",
@@ -228,6 +237,11 @@ rune_register::register!(SCENE_LIST: Scene = [
         *s.gestures.home_open = true;
     }),
     ("session", open_settled),
+    // The settled session with Experimental › Unified search off: the separate dialogs.
+    ("search-off", |s| {
+        open_settled(s);
+        s.settings.unified_search = Some(false);
+    }),
     ("streaming", streaming_scene),
     // The open session's turn still running, so Enter steers and ⌘⏎ queues.
     ("busy", busy_scene),
@@ -301,6 +315,14 @@ rune_register::register!(SCENE_LIST: Scene = [
     ("sidebar-manual-grouped-time", |s| {
         manual_rows(s, true, true, false);
         s.settings.new_navigation.manual_group_by = crate::settings::new_navigation::ManualGroupBy::Project;
+    }),
+    ("sidebar-manual-grouped", |s| manual_grouped(s)),
+    // A person's section over the projects' groups: a tab moves between it and its own project.
+    ("sidebar-manual-grouped-sections", |s| {
+        manual_grouped(s);
+        let members = [1, 2].iter().filter_map(|&i| s.tabs.get(i)).map(crate::tabs::Tab::uid).collect();
+        crate::tabs::sections::state_mut(s).doc.sections =
+            vec![crate::tabs::sections::Section { id: "scene-review".into(), name: "Review".into(), collapsed: false, members }];
     }),
     // Every action turned on, shown on the second tab as while its menu is open.
     ("sidebar-manual-actions", |s| {

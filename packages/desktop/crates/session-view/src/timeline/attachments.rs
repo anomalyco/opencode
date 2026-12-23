@@ -5,14 +5,16 @@
 //! card that shows the file. 8 apart, wrapping, flush right in the bubble's `min(82%, 64ch)`.
 
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
-use opencode_kit::model::{self, Attachment, Message, Part};
+use opencode_kit::model::{self, Assistant, Attachment, Message, Part};
 use opencode_ui::virtual_key::{format_index_key, with_prefixed_key};
 use rune::{El, FileDialogOptions, SurfaceFit, Tx, col, el, icon, row, text};
 
 use crate::TimelineHost;
-use crate::composer::attachments::{card_ink, card_slot, file_subtitle, path_subtitle, secret_card};
+use crate::composer::attachments::{card_ink, card_slot, file_subtitle, path_subtitle};
 use crate::images::{Fetched, OUTLINE_PHOTO, Strip, opens};
 use crate::palette::Pal;
 use crate::style::{UI, bubble_max};
@@ -22,24 +24,70 @@ const THUMB: (f32, f32) = (132.0, 88.0);
 
 /// Whether prompt `id` has anything [`view`] draws.
 pub fn any(id: &str) -> bool {
-    !model::user_files(id).is_empty()
-        || !opencode_kit::mention::user_path_attachments(id).is_empty()
-        || !model::user_secrets(id).is_empty()
+    !model::user_files(id).is_empty() || !opencode_kit::mention::user_path_attachments(id).is_empty()
 }
 
+mod ops {
+    use std::sync::Arc;
+
+    use opencode_kit::model::Attachment;
+    use rune::El;
+
+    use super::{file_card, thumb};
+    use crate::TimelineHost;
+    use crate::palette::Pal;
+    use crate::working::Fades;
+
+    pub(super) trait AttachmentsOps: 'static {
+        fn reduced_motion(&self) -> bool;
+        fn clock(&self) -> f64;
+        fn fades(&self) -> &Fades;
+        fn thumb(&self, p: &Pal, message: &str, files: &Arc<[Attachment]>, i: usize) -> El;
+        fn file_card(&self, card: El, i: usize, f: &Attachment) -> El;
+    }
+
+    const _: Option<&dyn AttachmentsOps> = None;
+
+    impl<S: TimelineHost> AttachmentsOps for S {
+        fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
+        fn clock(&self) -> f64 { <S as TimelineHost>::clock(self) }
+        fn fades(&self) -> &Fades { &<S as TimelineHost>::working_state(self).fades }
+        fn thumb(&self, p: &Pal, message: &str, files: &Arc<[Attachment]>, i: usize) -> El { thumb(self, p, message, files, i) }
+        fn file_card(&self, card: El, i: usize, f: &Attachment) -> El { file_card::<S>(card, i, f) }
+    }
+}
+
+#[inline]
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
+    crate::composer::attachments::split_bridge::timeline_view(s, p, id)
+}
+
+#[inline]
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
+    view_inner(s, p, id)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline(never)]
+pub(crate) fn view_impl<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
+    view_inner(s, p, id)
+}
+
+#[inline(never)]
+fn view_inner(s: &dyn ops::AttachmentsOps, p: &Pal, id: &str) -> Option<El> {
     let files = model::user_files(id);
     let refs = opencode_kit::mention::user_path_attachments(id);
-    let secrets = model::user_secrets(id);
-    if files.is_empty() && refs.is_empty() && secrets.is_empty() {
+    if files.is_empty() && refs.is_empty() {
         return None;
     }
     let mut items = row().key("attachments").w_frac(0.82).max_w(bubble_max()).gap(8.0).flex_wrap().justify_end().items_start();
     // One tray count and one text-bearing card share an origin. A mixed
     // strip or a thumbnail has no such one-to-one handoff.
-    let single = refs.len() + files.len() == 1 && secrets.is_empty() && !files.iter().any(|f| f.is_image());
+    let single = refs.len() + files.len() == 1 && !files.iter().any(|f| f.is_image());
     let delivery = if single && !s.reduced_motion() {
-        s.working_state().fades.file_delivery(id, s.clock())
+        s.fades().file_delivery(id, s.clock())
     } else { None };
     let delivered_card = |name: &str, mime: &str| {
         let sub = if mime == "application/pdf" {
@@ -55,11 +103,6 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
         }
     };
     let mut key_buf = [0u8; 32];
-    // Attached write-only environment secrets show first (`message-content.tsx:539-548`).
-    for (i, sec) in secrets.iter().enumerate() {
-        let key = format_index_key(b"secret-", i, &mut key_buf);
-        items = items.child(secret_card(p, &sec.name, sec.scope, false).key(&*key));
-    }
     // A file or folder named by path shows as its card, its path on hover; the server reads it.
     for (i, r) in refs.iter().enumerate() {
         let key = format_index_key(b"ref-", i, &mut key_buf);
@@ -67,10 +110,10 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
     }
     for (i, f) in files.iter().enumerate() {
         items = items.child(if f.is_image() {
-            thumb(s, p, id, &files, i)
+            s.thumb(p, id, &files, i)
         } else {
             let card = delivered_card(opencode_kit::path::basename(&f.name), &f.mime);
-            file_card::<S>(card, i, f)
+            s.file_card(card, i, f)
         });
     }
     if let Some(d) = delivery {
@@ -151,9 +194,15 @@ fn open<S: TimelineHost>(s: &mut S, f: &Attachment, tx: &mut Tx) {
     if path.is_absolute() && s.reveal_file(path) {
         return;
     }
+    #[cfg(not(target_arch = "wasm32"))]
     let Some(bytes) = s.media_store().bytes(f) else { return };
+    #[cfg(target_arch = "wasm32")]
+    if s.media_store().bytes(f).is_none() {
+        return;
+    }
     let name = opencode_kit::path::basename(&f.name);
     let options = FileDialogOptions { file_name: Some(if name.is_empty() { "attachment".into() } else { name.to_owned() }), ..Default::default() };
+    #[cfg(not(target_arch = "wasm32"))]
     tx.save_file(options, move |_: &mut S, answer, _| {
         if let Ok(Some(path)) = answer
             && let Err(e) = std::fs::write(&path, &bytes)
@@ -161,51 +210,125 @@ fn open<S: TimelineHost>(s: &mut S, f: &Attachment, tx: &mut Tx) {
             std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("save attachment: {e}\n")).ok();
         }
     });
+    #[cfg(target_arch = "wasm32")]
+    tx.save_file(options, |_: &mut S, _, _| {});
 }
+
+const DEDUP_HASH_THRESHOLD: usize = 16;
+const TOOL_INDEX_THRESHOLD: usize = 2;
 
 /// Unique source tool call IDs in a folded group whose results carry displayable images, in step
 /// order (`packages/session-ui/src/timeline-next/tools/context-group.tsx:370-373`).
 pub(super) fn group_tool_image_ids(steps: &[crate::turns::Step<'_>]) -> Vec<String> {
-    let mut tools = Vec::new();
+    let mut tools: Vec<&str> = Vec::new();
+    let mut seen: Option<HashSet<&str>> = None;
     for st in steps {
         if let Some(t) = st.tool_ref()
             && crate::images::shows(t.files)
         {
             let call_id = t.summary().raw_source_call_id().filter(|s| !s.is_empty()).unwrap_or(t.id);
-            if !tools.iter().any(|existing: &String| existing == call_id) {
-                tools.push(call_id.to_owned());
+            if seen.is_none() && tools.len() < DEDUP_HASH_THRESHOLD {
+                if !tools.contains(&call_id) {
+                    tools.push(call_id);
+                }
+                continue;
+            }
+            let set = seen.get_or_insert_with(|| {
+                let mut set = HashSet::with_capacity(tools.len() + 1);
+                set.extend(tools.iter().copied());
+                set
+            });
+            if set.insert(call_id) {
+                tools.push(call_id);
             }
         }
     }
-    tools
+    tools.into_iter().map(str::to_owned).collect()
+}
+
+fn message_step(m: &Message) -> Option<&Assistant> {
+    match m {
+        Message::Assistant(a) => Some(a),
+        Message::Note { step, .. } => Some(step),
+        _ => None,
+    }
+}
+
+fn find_tool_files<'a>(messages: &'a [Message], tool_id: &str) -> Option<&'a [Attachment]> {
+    messages.iter().find_map(|m| {
+        message_step(m)?.parts.iter().find_map(|part| match part {
+            Part::Tool(t) if &*t.id == tool_id => Some(t.files()),
+            _ => None,
+        })
+    })
+}
+
+/// Visits the first matching `Part::Tool` slice in `messages` for each ID in `tools`,
+/// preserving `tools` order (including `Some(&[])` hits and `None` misses).
+fn for_each_tool_files<'a>(
+    messages: &'a [Message],
+    tools: &[String],
+    visit: &mut dyn FnMut(Option<&'a [Attachment]>),
+) {
+    if messages.is_empty() || tools.len() <= TOOL_INDEX_THRESHOLD {
+        for tool_id in tools {
+            visit(find_tool_files(messages, tool_id));
+        }
+        return;
+    }
+    let mut index: HashMap<&str, Option<&'a [Attachment]>> = HashMap::with_capacity(tools.len());
+    for tool_id in tools {
+        index.insert(tool_id.as_str(), None);
+    }
+    let mut remaining = index.len();
+    'messages: for m in messages {
+        let Some(step) = message_step(m) else { continue };
+        for part in &step.parts {
+            if let Part::Tool(t) = part
+                && let Some(slot) = index.get_mut(&*t.id)
+                && slot.is_none()
+            {
+                *slot = Some(t.files());
+                remaining -= 1;
+                if remaining == 0 {
+                    break 'messages;
+                }
+            }
+        }
+    }
+    for tool_id in tools {
+        visit(index.get(tool_id.as_str()).copied().flatten());
+    }
+}
+
+/// Content/identity fingerprint of the attachment slices matched by `tools` in `messages`.
+pub(super) fn tool_images_stamp(messages: &[Message], tools: &[String]) -> u64 {
+    let mut h = DefaultHasher::new();
+    for_each_tool_files(messages, tools, &mut |found| match found {
+        Some(files) => {
+            (true, files.len()).hash(&mut h);
+            for f in files {
+                (f.mime.as_str(), f.name.as_str(), f.bytes.as_ptr() as usize, f.bytes.len(), f.media.as_deref()).hash(&mut h);
+            }
+        }
+        None => false.hash(&mut h),
+    });
+    h.finish()
 }
 
 /// One combined gallery for all image-returning tool calls in a group, placed `--timeline-gap-s`
 /// (16 pt) below the group row's 6 pt bottom overhang (`timeline-next.css:757-759`,
 /// `context-group.tsx:370-373`).
 pub(super) fn tool_images<S: TimelineHost>(s: &S, p: &Pal, messages: &[Message], tools: &[String]) -> El {
-    let find = |tool_id: &str| -> Option<&[Attachment]> {
-        messages.iter().find_map(|m| {
-            let step = match m {
-                Message::Assistant(a) => Some(a),
-                Message::Note { step, .. } => Some(&**step),
-                _ => None,
-            };
-            step?.parts.iter().find_map(|part| match part {
-                Part::Tool(t) if &*t.id == tool_id => Some(t.files()),
-                _ => None,
-            })
-        })
-    };
     let files: Cow<'_, [Attachment]> = if let [only] = tools {
-        Cow::Borrowed(find(only).unwrap_or(&[]))
+        Cow::Borrowed(find_tool_files(messages, only).unwrap_or(&[]))
     } else {
         let mut combined = Vec::new();
-        for tool_id in tools {
-            if let Some(f) = find(tool_id) {
+        for_each_tool_files(messages, tools, &mut |found| {
+            if let Some(f) = found {
                 combined.extend(f.iter().cloned());
             }
-        }
+        });
         Cow::Owned(combined)
     };
     let cfg = crate::media::Config::read(s.transcript_media(), s.knobs());

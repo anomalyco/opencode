@@ -138,13 +138,15 @@ pub trait TickCadenceHost {
     fn cert_queues_clean(&self, tx: &Tx, skip_mask: u64) -> bool;
 
     /// Tightens `next_due` against all active host timers covered by `skip_mask` within
-    /// `[now, window_end]`, returning `None` if an imminent or unbounded timer blocks certification.
+    /// `[now, window_end]`, returning `None` if an imminent or unbounded timer (or an
+    /// `input_waiting`-dependent deferred `rune_mcp` sync) blocks certification.
     fn cert_host_next_due(
         &self,
         skip_mask: u64,
         now: f64,
         window_end: f64,
         next_due: f64,
+        input_waiting: bool,
     ) -> Option<f64>;
 
     /// Wraps `target`'s installed waker once whenever a fresh waker appears, returning the updated
@@ -179,6 +181,10 @@ pub trait TickCadenceHost {
     /// True when same-tick browser CDP/epoch arrivals prevent skipping `browser_rpc.poll`.
     #[cfg(not(target_arch = "wasm32"))]
     fn has_same_tick_browser_events(&self) -> bool;
+
+    /// True when an updater wake arrived after the last updater poll snapshot (`updater.poll`).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_pending_updater_wake(&self) -> bool;
 }
 
 const _: Option<&dyn TickCadenceHost> = None;

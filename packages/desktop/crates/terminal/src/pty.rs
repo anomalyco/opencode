@@ -734,7 +734,7 @@ impl Screen {
     /// the hold timed out (1 s stalls redrawing a full screen at 60 Hz).
     pub(crate) fn feed(&mut self, mut bytes: &[u8], shared: &SharedState, waker: &Waker) {
         const END: &[u8] = b"\x1b[?2026l";
-        while let Some(at) = find_frame_end(bytes, END) {
+        while let Some(at) = memchr::memmem::find(bytes, END) {
             let (frame, rest) = bytes.split_at(at + END.len());
             self.core.feed(frame);
             if !self.core.render_held() {
@@ -781,16 +781,4 @@ impl Screen {
         }
         reply.send(()).ok();
     }
-}
-
-fn find_frame_end(bytes: &[u8], end: &[u8]) -> Option<usize> {
-    let mut from = 0;
-    while let Some(i) = bytes[from..].iter().position(|&b| b == 0x1b) {
-        let at = from + i;
-        if bytes[at..].starts_with(end) {
-            return Some(at);
-        }
-        from = at + 1;
-    }
-    None
 }

@@ -153,10 +153,6 @@ impl PanelsHost for App {
         crate::plugin_host::ui::panels::needs_drag_bucket_commits(self, pane)
     }
 
-    fn dock_placement(&self) -> DockPlacement {
-        self.settings.terminal_placement
-    }
-
     fn shared_side_panel(&self) -> bool {
         self.settings.shared_side_panel
     }
@@ -221,14 +217,6 @@ impl PanelsHost for App {
 
     fn blur_panel_fields(&mut self) {
         crate::plugin_host::blur_fields(self);
-    }
-
-    fn resolve_closed_icon(&self, key: &str, name: Option<&str>) -> rune::IconSource {
-        let Some(name) = name else {
-            return opencode_feature_panels::icon_by_name(None).into();
-        };
-        let plugin = key.split_once(':').map_or("", |(p, _)| p);
-        crate::plugin_host::icons::resolve(plugin, name)
     }
 
     fn plugin_surfaces_version(&self) -> u64 {
@@ -417,7 +405,7 @@ impl App {
     }
 
     pub fn dock_placement(&self) -> DockPlacement {
-        PanelsHost::dock_placement(self)
+        self.settings.terminal_placement
     }
     pub fn show_pane_tab<R>(&mut self, tx: &mut Tx, show: impl FnOnce(&mut Self) -> R) -> R {
         show_pane_tab(self, tx, show)
@@ -741,6 +729,7 @@ impl Feature<App> for PanelsFeature {
             .register_slot(&crate::session_cost::COST_BUMPS);
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.panel_menus")
+                .with_is_open(|s| !matches!(s.kernel.slots.get(&SIDE).menu, SideMenu::Closed))
                 .with_render(crate::overlays::layer::FLOATING_CHROME, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     view::context_menus(s, p)
@@ -749,6 +738,7 @@ impl Feature<App> for PanelsFeature {
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.panel_drag")
+                .with_is_open(|s| matches!(s.kernel.slots.get(&SIDE).pane_drag.state, drag::PaneDragState::Dragging { .. }))
                 .with_render(crate::overlays::layer::FLOATING_CHROME, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     drag::layer(s, p).into_iter().collect()

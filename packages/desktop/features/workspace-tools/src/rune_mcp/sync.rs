@@ -1,13 +1,12 @@
 //! Per-window registration sync: the routed-state stamp that decides when a window republishes
 //! its folders, open roots, and known parents to the shared [`super::RuneMcpHub`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::client::{DEFAULT_SERVER, Server};
 use opencode_kit::path;
 use opencode_kit::servers::ServerKey;
-use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::router::close_later;
 use super::{McpRoute, McpTab, ParkedBusy, RuneMcpHost, WindowEntry, clean_dir, folder_key, parents, tools};
@@ -48,8 +47,8 @@ fn mcp_active(host: &dyn RuneMcpHost) -> Option<&Server> {
     allow_send.then_some(server)
 }
 
-/// Stack-allocated order-independent deduplicated `u64` digest builder (spills to `FxHashSet` > 16).
-struct DigestSet { inline: [u64; 16], len: usize, spill: Option<FxHashSet<u64>> }
+/// Stack-allocated order-independent deduplicated `u64` digest builder (spills to `HashSet` > 16).
+struct DigestSet { inline: [u64; 16], len: usize, spill: Option<HashSet<u64>> }
 
 impl DigestSet {
     const fn new() -> Self { Self { inline: [0; 16], len: 0, spill: None } }
@@ -57,8 +56,7 @@ impl DigestSet {
         if let Some(set) = &mut self.spill { set.insert(v); return; }
         if self.inline[..self.len].contains(&v) { return; }
         if self.len < self.inline.len() { self.inline[self.len] = v; self.len += 1; return; }
-        let mut set = FxHashSet::default();
-        set.reserve(32);
+        let mut set = HashSet::with_capacity(32);
         set.extend(self.inline.iter().copied());
         set.insert(v);
         self.spill = Some(set);
@@ -192,10 +190,10 @@ pub fn sync_window(host: &dyn RuneMcpHost) {
     // above): idle background tabs do not invoke MCP tools, and holding a persistent WebSocket
     // per idle tab boots every restored tab's server location (and its stdio MCP servers) at
     // launch and re-boots evicted locations on reconnect.
-    let mut parked_busy: ParkedBusy = FxHashMap::default();
-    let mut open_roots: FxHashSet<String> = FxHashSet::default();
+    let mut parked_busy: ParkedBusy = HashMap::new();
+    let mut open_roots: HashSet<String> = HashSet::new();
     // The servers the window has tabs on keep their entries (and connections) while it shows another.
-    let mut keep: FxHashSet<ServerKey> = FxHashSet::default();
+    let mut keep: HashSet<ServerKey> = HashSet::new();
     keep.insert(active.clone());
     for &t in &tabs {
         if t.busy {

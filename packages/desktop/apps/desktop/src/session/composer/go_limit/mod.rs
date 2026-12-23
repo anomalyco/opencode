@@ -22,7 +22,8 @@ use opencode_kit::model::{
     NoticeKind, decode_go_limit_legacy, decode_go_refusal, has_raw_go_action, legacy_go_link,
 };
 use opencode_kit::servers::ServerKey;
-use rune::{Tracked, Tx};
+use opencode_ui::palette::Pal;
+use rune::{El, Tracked, Tx};
 use serde_json::Value;
 
 use crate::jobs::Apply;
@@ -32,7 +33,42 @@ use crate::{App, Route};
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) use scenes::{go_access_error, go_limit_error};
-pub(crate) use view::tray;
+
+pub(crate) fn tray_ready(s: &App, p: &Pal, session_id: &str) -> Option<El> {
+    view::tray(s, p, session_id)
+}
+
+/// Renders `SessionGoLimitTray`, routing across `#[rune::split("composer_guards")]` on split web.
+pub(crate) fn tray(s: &App, p: &Pal, session_id: &str) -> Option<El> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        (crate::location_missing::split::eager_module().go_limit_tray)(s, p, session_id)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if let Some(m) = crate::location_missing::split::lazy::ready_tracked(s)
+            && let Some(el) = (m.go_limit_tray)(s, p, session_id)
+        {
+            return Some(el);
+        }
+        if shown_for(s, session_id) {
+            return crate::location_missing::split::lazy::render_go_limit_tray(s, p);
+        }
+        let server = match &*s.route {
+            Route::Session { server, id } if id == session_id => server,
+            _ => s.checkout.active_untracked(),
+        };
+        if crate::location_missing::split::lazy::pending_go_tray_version(s, server, session_id).is_some() {
+            return crate::location_missing::split::lazy::render_go_limit_tray(s, p);
+        }
+        None
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn dismiss(s: &mut App) {
+    let _changed = dispatch(s, Event::Dismiss);
+}
 
 /// Window in which a refused step loaded from history still opens the tray once
 /// (`recentFailure`, `go-limit-tray.tsx:87-99`, `opencode#69590`).
@@ -305,12 +341,20 @@ pub(crate) fn on_event(s: &mut App, ty: &str, session_id: &str, data: &Value, de
     }
     for del in deleted {
         changed |= dispatch(s, Event::SessionDeleted { server: server.clone(), session_id: del.clone() });
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            changed |= crate::location_missing::split::lazy::cancel_go_for_session(s, &server, del);
+        }
     }
     if ty == "session.step.failed"
         && matches!(&*s.route, Route::Session { server: rsrv, id } if id == session_id && same_peer_key(rsrv, &server))
     {
         changed |= on_step_failed(s, session_id, data);
     } else if ty == "session.step.started" && !session_id.is_empty() {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            changed |= crate::location_missing::split::lazy::cancel_go_for_session(s, &server, session_id);
+        }
         changed |= dispatch(s, Event::StepStarted { server, session_id: session_id.to_owned() });
     }
     changed
@@ -325,15 +369,30 @@ struct FailureRef<'a> {
     body: Option<&'a str>,
 }
 
-fn claim_tray(s: &mut App, server: &ServerKey, session_id: &str, assistant_id: &str, created_ms: i64) -> bool {
-    let key = format!("{session_id}:{assistant_id}:{created_ms}");
-    if s.kernel
+/// Owned Go/402 step-failure payload forwarded across `#[rune::split("composer_guards")]`.
+pub(crate) struct GoFailureInput {
+    pub(crate) server: ServerKey,
+    pub(crate) session_id: String,
+    pub(crate) assistant_id: String,
+    pub(crate) created_ms: i64,
+    pub(crate) ty: String,
+    pub(crate) status: Option<u16>,
+    pub(crate) retry_after_ms: Option<i64>,
+    pub(crate) body: Option<String>,
+}
+
+fn is_handled(s: &App, server: &ServerKey, key: &str) -> bool {
+    s.kernel
         .slots
         .untracked(&GO_LIMIT)
         .handled
         .iter()
-        .any(|(srv, k)| k == &key && same_peer_key(srv, server))
-    {
+        .any(|(srv, k)| k == key && same_peer_key(srv, server))
+}
+
+fn claim_tray(s: &mut App, server: &ServerKey, session_id: &str, assistant_id: &str, created_ms: i64) -> bool {
+    let key = format!("{session_id}:{assistant_id}:{created_ms}");
+    if is_handled(s, server, &key) {
         return false;
     }
     let handled = &mut s.kernel.slots.get_mut(&GO_LIMIT).handled;
@@ -342,6 +401,44 @@ fn claim_tray(s: &mut App, server: &ServerKey, session_id: &str, assistant_id: &
     }
     handled.insert((server.clone(), key));
     true
+}
+
+pub(crate) fn show_failure_ready(s: &mut App, input: GoFailureInput) -> bool {
+    if s.session(&input.session_id).is_some_and(|i| i.parent.is_some()) {
+        return false;
+    }
+    if !input.assistant_id.is_empty()
+        && !claim_tray(s, &input.server, &input.session_id, &input.assistant_id, input.created_ms)
+    {
+        return false;
+    }
+    let body = input.body.as_deref();
+    let next = if input.ty == "provider.go-active" {
+        Some(GoNext { kind: GoNextKind::GoActive, product: GoProduct::Go, actions: Vec::new() })
+    } else {
+        decode_next(&input.ty, input.status, body)
+    };
+    if input.ty != "provider.go-limit" && next.is_none() {
+        return false;
+    }
+    let reset_at = if input.ty == "provider.go-limit" {
+        crate::free_limit::limit_reset_at(input.created_ms, input.retry_after_ms)
+    } else {
+        None
+    };
+    let legacy = decode_go_limit_legacy(body);
+    let name = legacy.as_ref().and_then(|(_, limit_name)| limit_name.clone());
+    let link = legacy_go_link(legacy.as_ref().and_then(|(ws, _)| ws.as_deref()));
+    let model_key = model_key_for(s, &input.session_id);
+    dispatch(
+        s,
+        Event::StepFailed {
+            server: input.server,
+            session_id: input.session_id,
+            model_key,
+            limit: GoLimit { name, reset_at, link, next },
+        },
+    )
 }
 
 fn show_failure(s: &mut App, server: ServerKey, session_id: &str, f: FailureRef<'_>) -> bool {
@@ -355,35 +452,38 @@ fn show_failure(s: &mut App, server: ServerKey, session_id: &str, f: FailureRef<
     {
         return false;
     }
-    if !f.assistant_id.is_empty() && !claim_tray(s, &server, session_id, f.assistant_id, f.created_ms) {
-        return false;
+    if !f.assistant_id.is_empty() {
+        let key = format!("{session_id}:{}:{}", f.assistant_id, f.created_ms);
+        if is_handled(s, &server, &key) {
+            return false;
+        }
     }
-    let next = if f.ty == "provider.go-active" {
-        Some(GoNext { kind: GoNextKind::GoActive, product: GoProduct::Go, actions: Vec::new() })
-    } else {
-        decode_next(f.ty, f.status, f.body)
+    let input = GoFailureInput {
+        server,
+        session_id: session_id.to_owned(),
+        assistant_id: f.assistant_id.to_owned(),
+        created_ms: f.created_ms,
+        ty: f.ty.to_owned(),
+        status: f.status,
+        retry_after_ms: f.retry_after_ms,
+        body: f.body.map(str::to_owned),
     };
-    if f.ty != "provider.go-limit" && next.is_none() {
-        return false;
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        (crate::location_missing::split::eager_module().go_limit_show_failure)(s, input)
     }
-    let reset_at = if f.ty == "provider.go-limit" {
-        crate::free_limit::limit_reset_at(f.created_ms, f.retry_after_ms)
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = crate::location_missing::split::ready_module(s) {
+        let _cleared = crate::location_missing::split::lazy::cancel_go_for_session(
+            s,
+            &input.server,
+            &input.session_id,
+        );
+        (m.go_limit_show_failure)(s, input)
     } else {
-        None
-    };
-    let legacy = decode_go_limit_legacy(f.body);
-    let name = legacy.as_ref().and_then(|(_, limit_name)| limit_name.clone());
-    let link = legacy_go_link(legacy.as_ref().and_then(|(ws, _)| ws.as_deref()));
-    let model_key = model_key_for(s, session_id);
-    dispatch(
-        s,
-        Event::StepFailed {
-            server,
-            session_id: session_id.to_owned(),
-            model_key,
-            limit: GoLimit { name, reset_at, link, next },
-        },
-    )
+        let model_key = model_key_for(s, session_id);
+        crate::location_missing::split::lazy::enqueue_go_failure(s, input, model_key)
+    }
 }
 
 /// Handles a live `session.step.failed` event on the active session
@@ -410,6 +510,11 @@ pub(crate) fn on_model_changed(s: &mut App, session_id: &str) -> bool {
         State::Shown(shown) if shown.matches_session(server, session_id)
     );
     if !matches_shown {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(model_key) = model_key_for(s, session_id) {
+            let server = server.clone();
+            return crate::location_missing::split::lazy::on_go_model_changed(s, &server, session_id, &model_key);
+        }
         return false;
     }
     let server = server.clone();
@@ -421,6 +526,8 @@ pub(crate) fn on_model_changed(s: &mut App, session_id: &str) -> bool {
 
 /// Dismisses any tray and drops handled refusal keys belonging to `server` (or an aliased peer).
 pub(crate) fn forget_server(app: &mut App, server: &ServerKey) {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    crate::location_missing::split::lazy::cancel_for_server(app, server);
     if app.kernel.slots.try_untracked(&GO_LIMIT).is_none() {
         return;
     }
@@ -542,10 +649,14 @@ pub(crate) fn shown_for(s: &App, session_id: &str) -> bool {
 /// hot path pays zero clock or catalog checks when no Go tray is shown.
 pub(crate) fn dock_stamp(s: &App) -> Option<(u64, i64, bool)> {
     let Route::Session { server, id } = &*s.route else { return None };
-    if !shown_on(s, server, id) {
-        return None;
+    if shown_on(s, server, id) {
+        return Some((s.kernel.slots.version(&GO_LIMIT), s.now_minute_ms(), has_free_model(s)));
     }
-    Some((s.kernel.slots.version(&GO_LIMIT), s.now_minute_ms(), has_free_model(s)))
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(ver) = crate::location_missing::split::lazy::pending_go_tray_version(s, server, id) {
+        return Some((s.kernel.slots.version(&GO_LIMIT) ^ ver.rotate_left(17), 0, false));
+    }
+    None
 }
 
 fn is_listed_free_model(s: &App, m: &opencode_kit::model::Model) -> bool {

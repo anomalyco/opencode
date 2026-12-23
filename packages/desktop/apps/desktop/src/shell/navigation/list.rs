@@ -18,7 +18,7 @@ use rune_theme_opencode::icons as ic;
 use super::row::{Design, LINE_GAP, ROW_GAP, Shown, TWO_LINE_H, render_row, render_section_rows};
 use super::view_model::{HiddenMark, ListView, NavLine, Row, Section, SectionHeading, SectionKind};
 use super::DeferredFocus;
-use crate::view::{INSTANT, UI, UI_MED, UI_SMALL};
+use crate::view::{UI, UI_MED, UI_SMALL};
 use crate::view::sidebar::{GAP_ROOM, INSET_END, INSET_START, section_head};
 use crate::{App, Route};
 use section::render_section_header;
@@ -271,16 +271,18 @@ pub fn view(s: &App, p: &Pal) -> El {
     // `sidebar-list` stays subscribed to `Route::Session` selection changes.
     let auto_active = *rune::Tracked::untracked(&s.route) == Route::Automations && !s.settings_open();
     let home_active = s.home_shown();
+    let search_label = s.search_label();
     let actions_ver = (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
         opencode_i18n::locale().id(),
         home_active,
         auto_active,
+        search_label,
     );
     let actions = rune::memo("nav-sessions-actions", actions_ver, || {
         let new_btn = action_btn(p, "nav-new", &ic::EDIT, t!("command.session.new"), false);
         let home = action_btn(p, "nav-home", &crate::view::sidebar::pinned_area::SESSIONS_STACK, t!("home.title"), home_active);
-        let search = action_btn(p, "nav-search", &ic::MAGNIFYING_GLASS, t!("command.session.search"), false);
+        let search = action_btn(p, "nav-search", &ic::MAGNIFYING_GLASS, search_label, false);
         let automations = action_btn(p, "nav-automations", &crate::automations::CLOCK, t!("automations.title"), auto_active);
         col()
             .w_full()
@@ -316,7 +318,8 @@ pub fn view(s: &App, p: &Pal) -> El {
         // renaming, dragged, or deferred-focus entry stay mounted.
         let band = (lines.len() > rune_kit::shell::BAND_PAST)
             .then(|| crate::view::sidebar::sections::scroll_band(SCROLL_KEY, "nav-sessions-body"));
-        group_drag::set_banded(s, band.is_some());
+        let virtual_band = band.is_some();
+        group_drag::set_banded(s, virtual_band);
         // Pins are side tabs' pinned area, the same in both sorts. Pass only the first 9
         // non-closing UIDs (and only while shortcut hints are shown) so we never clone the full
         // session list via `App::nav_order`.
@@ -542,9 +545,9 @@ pub fn view(s: &App, p: &Pal) -> El {
                         if let Some((from, run)) = gap_run.take() {
                             rows.push(crate::view::sidebar::sections::band_spacer(format!("nav-gap-{}-{from}", section.id), run));
                         }
-                        let row_el = render_row(s, p, r, selected, next_depth, pos as usize, size as usize, shown, &input.servers, under_project, under_server, actions);
+                        let row_el = render_row(s, p, r, selected, next_depth, pos as usize, size as usize, shown, &input.servers, under_project, under_server, actions, virtual_band);
                         let slot = el().key(r.vkey(&section.id)).w_full().child(row_el).focus_return("nav-sessions-panes");
-                        rows.push(crate::view::sidebar::sections::row_slot(s, slot).mt(gap));
+                        rows.push(crate::view::sidebar::sections::row_slot(s, slot, virtual_band).mt(gap));
                     }
                 }
                 i += 1;
@@ -555,7 +558,7 @@ pub fn view(s: &App, p: &Pal) -> El {
             let rows = (!rows.is_empty()).then_some(rows);
             let rail = matches!(section.heading, Some(SectionHeading::Project { .. } | SectionHeading::Server { .. }))
                 .then_some(p.border_muted);
-            let block = crate::view::sidebar::sections::section_block(s, &section.id, above, header, rows, false, 0.0, rail);
+            let block = crate::view::sidebar::sections::section_block(s, &section.id, above, header, rows, false, 0.0, rail, virtual_band);
             blocks = blocks.child(match section.heading {
                 Some(SectionHeading::Project { .. }) => group_drag::block(block, &section.id, groups_drag),
                 _ => block,
@@ -763,7 +766,6 @@ fn action_btn(p: &Pal, key: &'static str, glyph: &'static rune::Icon, label: &'s
         .fill(if pressed { p.pressed } else { Color::TRANSPARENT })
         .hover(if pressed { Color::TRANSPARENT } else { p.hover })
         .press(if pressed { Color::TRANSPARENT } else { p.pressed })
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(glyph, 16.0).color(ink).group_color(p.text))
         .child(section_head::fade(text(label).font(UI).color(ink).group_color(p.text), UI))
 }

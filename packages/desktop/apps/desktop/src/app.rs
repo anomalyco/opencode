@@ -25,9 +25,9 @@ use crate::{
 };
 
 // A static, not a const: a const's bytes are copied into every codegen unit that names it.
-#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
+#[cfg(all(not(bundle_assets), any(not(target_arch = "wasm32"), feature = "web-preview")))]
 pub(crate) static FIXTURE: &str = include_str!("../assets/fixture.json");
-#[cfg(all(target_arch = "wasm32", not(feature = "web-preview")))]
+#[cfg(any(bundle_assets, all(target_arch = "wasm32", not(feature = "web-preview"))))]
 pub(crate) static FIXTURE: &str = "";
 
 pub use opencode_runtime::TabStatus;
@@ -355,6 +355,8 @@ impl App {
 
     #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
     pub(crate) fn load_fixture(&mut self, src: &str) {
+        #[cfg(bundle_assets)]
+        let src = if src.is_empty() { static MAPPED: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new(); *MAPPED.get_or_init(|| crate::bundle::map("fixture.json").and_then(|b| std::str::from_utf8(b).ok()).unwrap_or_else(|| { eprintln!("fixture.json: missing or invalid UTF-8 in bundle"); "{}" })) } else { src };
         self.load_fixture_parsed(opencode_kit::model::parse_fixture_json(src).unwrap_or_else(|e| panic!("fixture JSON: {e}")));
     }
     #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
@@ -444,7 +446,7 @@ impl App {
         let is_settings = self.window.is_settings();
         let mut doc = if is_settings { Default::default() } else { telemetry::startup("launch.window_doc", || restore::read_window(self)) };
         let explicit_session = arg("--session");
-        if explicit_session.is_some() { doc.last_active_url = None; }
+        let saved_session_server = launch::boot::evict::prepare_explicit_session_doc(&mut doc, explicit_session.as_deref());
         if !is_settings {
             let saved_tabs = doc.tabs.as_ref().map(|list| list.iter().map(|t| Tab::from_doc(t, doc.info(&t.key()))).collect());
             self.kernel.slots.get_mut(&restore::RESTORE).unread_tabs = doc.unread_tabs.clone();
@@ -476,9 +478,7 @@ impl App {
         let boot_previews_deferred = !is_settings && deferred && !local_disabled;
         if !is_settings {
             telemetry::startup("launch.restore_ui", || self.restore_ui(&doc, &server.base));
-            if let Some(id) = explicit_session.as_deref().and_then(crate::switcher::parse_session_id) {
-                *self.route = Route::Session { id: id.to_owned(), server: ServerKey::sidecar() };
-            }
+            launch::boot::evict::apply_explicit_session_route(self, explicit_session.as_deref(), saved_session_server);
             if local_disabled {
                 let on_sidecar = match &*self.route {
                     Route::Session { server, .. } => server.is_sidecar(),
@@ -510,6 +510,10 @@ impl App {
             let _ = launch::saved_list::restore(self);
             launch::saved_catalog::restore(self);
             launch::saved_gutters::restore(self);
+        }
+        // And what its other servers last listed.
+        if deferred {
+            servers::runtime::list_saved(self);
         }
         model_prefs::hydrate_or_defer_launch(self, deferred, is_settings, boot_previews_deferred);
         if let Route::Session { server: ref srv, ref id } = *self.route
@@ -647,7 +651,7 @@ impl App {
 
     fn active_unsynced(&self) -> bool { !self.live() || !self.stops.active_sync.synced() }
 
-    fn last_settled_for(&self, id: &str) -> Option<&Message> {
+    pub(crate) fn last_settled_for(&self, id: &str) -> Option<&Message> {
         Tracked::untracked(&self.transcripts).get(id).and_then(|t| self.last_settled_message(t))
     }
 
@@ -769,7 +773,7 @@ impl App {
             self.home_selected().or_else(|| self.last_used_project()).or_else(|| self.projects.first()).map(|p| start_location::Here::Page(p.directory.clone()))
         } else {
             match &*self.route {
-                Route::Session { id, .. } => self.session(id).map(|s| start_location::Here::Page(s.directory.clone())),
+                Route::Session { id, .. } => self.session(id).map(|s| start_location::Here::Page(self.session_draft_dir(s))),
                 Route::Draft(_) => Some(start_location::Here::Page(self.draft_dir().to_owned())),
                 Route::Home | Route::Automations => None,
             }

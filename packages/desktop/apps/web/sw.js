@@ -164,7 +164,6 @@ async function verifyAndWrapIndexResponse(response) {
     'boot.js',
     'app.js',
     'app_bg.wasm',
-    ...(SHELL.includes('chunk-loader.js') ? ['chunk-loader.js'] : []),
     ...SHELL.filter(path => path.startsWith('snippets/')),
   ]);
   const seenPreloads = new Set();

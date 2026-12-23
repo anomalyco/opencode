@@ -50,6 +50,9 @@ const AUTOMATIONS: &[(&str, &str)] = &[("flow:", "Flow")];
 /// An open fold shows at most as many sessions as Home lists of a person's.
 const LIMIT: usize = crate::home_search::HOME_SESSION_LIMIT;
 
+/// Bucket fold count above which automation-name lookup promotes to a SipHash map.
+const INDEX_THRESHOLD: usize = 16;
+
 /// The automation that made a session titled `title`, by name.
 pub(crate) fn automation(title: &str) -> Option<&'static str> {
     AUTOMATIONS.iter().find(|(prefix, _)| title.starts_with(prefix)).map(|(_, name)| *name)
@@ -116,6 +119,7 @@ impl App {
         let busy = self.busy_roots();
         let mut rows: [Vec<&SessionInfo>; 3] = Default::default();
         let mut folds: [Vec<Fold<'_>>; 3] = Default::default();
+        let mut fold_idx: [Option<HashMap<&'static str, usize>>; 3] = Default::default();
         let mut people = 0;
         for ses in roots {
             let b = bucket(ses);
@@ -126,14 +130,26 @@ impl App {
                 }
                 None => {}
                 Some(name) => {
-                    let idx = match folds[b].iter().position(|f| f.name == name) {
-                        Some(i) => i,
-                        None => {
-                            folds[b].push(Fold { name, sessions: vec![], running: 0, total: 0 });
-                            folds[b].len() - 1
-                        }
+                    let bucket_folds = &mut folds[b];
+                    let slot = &mut fold_idx[b];
+                    if slot.is_none() && bucket_folds.len() > INDEX_THRESHOLD {
+                        *slot = Some(bucket_folds.iter().enumerate().map(|(i, f)| (f.name, i)).collect());
+                    }
+                    let idx = match slot {
+                        Some(map) => *map.entry(name).or_insert_with(|| {
+                            let i = bucket_folds.len();
+                            bucket_folds.push(Fold { name, sessions: vec![], running: 0, total: 0 });
+                            i
+                        }),
+                        None => match bucket_folds.iter().position(|f| f.name == name) {
+                            Some(i) => i,
+                            None => {
+                                bucket_folds.push(Fold { name, sessions: vec![], running: 0, total: 0 });
+                                bucket_folds.len() - 1
+                            }
+                        },
                     };
-                    let fold = &mut folds[b][idx];
+                    let fold = &mut bucket_folds[idx];
                     fold.total += 1;
                     fold.running += busy.contains(ses.id.as_str()) as usize;
                     fold.sessions.push(ses);

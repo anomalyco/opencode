@@ -5,6 +5,8 @@
 
 use crate::popup::MenuButton as _;
 use opencode_ui::focus::FocusExt;
+#[cfg(all(not(target_os = "macos"), not(target_arch = "wasm32")))]
+use rune::Modifier;
 use rune::{El, Key, KeyEvent, Mods, Tx, icon};
 
 use rune_theme_opencode::icons as ic;
@@ -157,7 +159,7 @@ pub fn button(s: &App, p: &Pal) -> El {
 
 fn glyph_button(s: &App, p: &Pal) -> El {
     let open = s.popup.open_at(KEY);
-    rune::el()
+    let el = rune::el()
         .key(KEY)
         .role("button")
         .label_static(opencode_i18n::t!("desktop.menu.ariaLabel"))
@@ -169,11 +171,66 @@ fn glyph_button(s: &App, p: &Pal) -> El {
         .fill(if open { p.pressed } else { rune::Color::TRANSPARENT })
         .hover(if open { rune::Color::TRANSPARENT } else { p.hover })
         .press(p.pressed)
-        .hover_motion(crate::view::INSTANT, crate::view::INSTANT)
         // Desktop remembers the focused field and puts it back for the Edit items.
         .keeps_text_selection()
         .menu_button(KEY, open_menu)
-        .child(icon(&ic::MENU, 16.0).color(if open { p.icon } else { p.icon_muted }))
+        .child(icon(&ic::MENU, 16.0).color(if open { p.icon } else { p.icon_muted }));
+    #[cfg(all(not(target_os = "macos"), not(target_arch = "wasm32")))]
+    let el = if rune::runtime::has_native_menubar() {
+        el
+    } else {
+        el.on_menu_bar_key(on_menu_bar_key)
+    };
+    el
+}
+
+/// Toggles the app menu on plain `F10` or a lone `Alt` release (rejecting `Alt+<char>` chords so
+/// shortcuts such as `Alt+1..6` still reach `App::on_key`).
+#[cfg(all(not(target_os = "macos"), not(target_arch = "wasm32")))]
+fn on_menu_bar_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let ext = tx.key_modifier_state();
+    if ext.alt_graph() || ext.hyper() || ext.xkb_meta() {
+        return false;
+    }
+    let is_f10 = ev.key == Key::Function(10) && ev.mods == Mods::default();
+    let is_lone_alt = matches!(
+        ev.key,
+        Key::Modifier { modifier: Modifier::AltLeft | Modifier::AltRight, pressed: false }
+    ) && !(ev.mods.ctrl || ev.mods.shift || ev.mods.cmd || ev.mods.logo);
+    if !is_f10 && !is_lone_alt {
+        return false;
+    }
+    let open = s.popup.open_at(KEY);
+    if s.settings_is_capturing()
+        || crate::key_sequence::is_pending(s)
+        || crate::dictation::is_active(s)
+        || (crate::keys::covers_input(s) && !open)
+    {
+        return false;
+    }
+    if tx.key_repeat() {
+        return true;
+    }
+    if open {
+        popup::dismiss_by_keys(s, tx);
+        return true;
+    }
+    let remote = tx.focused() != Some(KEY);
+    // Lone Alt tap bypasses `element_key`, so leave focused browser panes/popups and the
+    // integrated terminal undisturbed.
+    if is_lone_alt
+        && remote
+        && (s.focused_browser_pane(false).is_some()
+            || s.workspace_panes.browser.host.popup_focused()
+            || tx.focused() == Some(crate::terminal::grid::SCREEN_KEY))
+    {
+        return false;
+    }
+    open_menu(s, tx);
+    if remote {
+        s.popup.restore_remembered_on_key_close();
+    }
+    true
 }
 
 /// Opens the menu under its button.

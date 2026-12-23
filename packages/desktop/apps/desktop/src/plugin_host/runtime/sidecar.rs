@@ -18,9 +18,10 @@
 
 mod fetch;
 mod reconcile;
+mod staging;
 
 mod imp {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::PathBuf;
     #[cfg(not(target_arch = "wasm32"))]
@@ -41,11 +42,12 @@ mod imp {
         self, PackageReplaceState, PluginSourcesEnv, PluginSourcesHost, ResolvedServer,
     };
     use super::fetch::{
-        self, FetchOutcome, FetchRequest, FetchTag, FetchedPackage, PackageSnapshot, ScopeTracker,
-        require_home_dir, resolve_packages, retain_failed_scope_packages, retained_reload_ids,
-        spawn_fetch, step_stale_or_superseded, take_outcomes,
+        self, CachedBundle, FetchOutcome, FetchRequest, FetchTag, FetchedPackage, PackageSnapshot,
+        ScopeTracker, require_home_dir, resolve_packages, retain_failed_scope_packages,
+        retained_reload_ids, spawn_fetch, step_stale_or_superseded, take_outcomes,
     };
     use super::reconcile::reconcile_window_packages;
+    use super::staging::{StagedBundles, should_stage};
 
     struct ActivePackage {
         snapshot: PackageSnapshot,
@@ -75,10 +77,22 @@ mod imp {
         next_pkg_version: u64,
         servers: BTreeMap<ServerKey, ServerSlot>,
         window_server: BTreeMap<u64, ServerKey>,
+        staged: StagedBundles,
     }
 
     thread_local! {
         static COORD: RefCell<Coordinator> = RefCell::new(Coordinator::default());
+        static REST_HOOK: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn ensure_rest_hook() { let _ = REST_HOOK.try_with(|r| { if !r.replace(true) { rune::register_thread_rest_hook(trim_rest); } }); }
+    pub(super) fn trim_rest() { let _ = COORD.try_with(|cell| { if let Ok(mut c) = cell.try_borrow_mut() { c.staged.clear_all(); } }); }
+    #[cfg(feature = "perf-monitor")]
+    pub(super) fn staged_bundle_bytes() -> usize { COORD.try_with(|c| c.try_borrow().map_or(0, |g| g.staged.total_bytes())).unwrap_or(0) }
+    fn update_staged<'a>(c: &mut Coordinator, key: &ServerKey, active: &ServerKey, stamp: u64, iter: impl IntoIterator<Item = &'a FetchedPackage>) {
+        let is_active = *key == *active || key.is_sidecar() || c.window_server.values().any(|s| s == key);
+        let Some(srv) = c.servers.get(key) else { c.staged.clear_server(key); return; };
+        if !should_stage(srv.machine.state()) || !is_active { c.staged.clear_server(key); } else if srv.scopes.sidecar_stamp() == Some(stamp) && c.staged.stage(key, iter) { ensure_rest_hook(); }
     }
 
     fn now_ms() -> u64 {
@@ -120,8 +134,9 @@ mod imp {
                 slot.window_id.set(c.next_window_id);
                 c.next_window_id
             };
-            if let Some(prev) = c.window_server.insert(wid, active.clone()) && prev != active && !prev.is_sidecar() && let Some(old) = c.servers.get_mut(&prev) {
-                old.scopes.remove_window(wid);
+            if let Some(prev) = c.window_server.insert(wid, active.clone()) && prev != active && !prev.is_sidecar() {
+                if let Some(old) = c.servers.get_mut(&prev) { old.scopes.remove_window(wid); }
+                if !c.window_server.values().any(|s| s == &prev) { c.staged.clear_server(&prev); }
             }
             c.servers.entry(sidecar).or_default().scopes.set_window_dirs(wid, own_dirs);
             if let Some(dirs) = active_dirs { c.servers.entry(active).or_default().scopes.set_window_dirs(wid, dirs); }
@@ -132,20 +147,21 @@ mod imp {
     fn scope_stamp(host: &dyn PluginSourcesHost, env: PluginSourcesEnv, key: &ServerKey, raw: u64) -> u64 {
         sync_window_scopes(host, env);
         COORD.with_borrow_mut(|c| {
-            let srv = c.servers.entry(key.clone()).or_default();
-            srv.scopes.stamp_if_unchanged(raw).unwrap_or_else(|| srv.scopes.sync_sidecar_stamp(raw))
+            let (servers, staged) = (&mut c.servers, &mut c.staged);
+            let srv = servers.entry(key.clone()).or_default();
+            srv.scopes.stamp_if_unchanged(raw).unwrap_or_else(|| { staged.clear_server(key); srv.scopes.sync_sidecar_stamp(raw) })
         })
     }
 
     pub(super) fn unregister_window(window_id: u64) {
         let _ = COORD.try_with(|cell| {
             if let Ok(mut c) = cell.try_borrow_mut() {
-                if let Some(prev) = c.window_server.remove(&window_id) && let Some(srv) = c.servers.get_mut(&prev) {
-                    srv.scopes.remove_window(window_id);
+                if let Some(prev) = c.window_server.remove(&window_id) {
+                    if let Some(srv) = c.servers.get_mut(&prev) { srv.scopes.remove_window(window_id); }
+                    if !prev.is_sidecar() && !c.window_server.values().any(|s| s == &prev) { c.staged.clear_server(&prev); }
                 }
-                if let Some(own) = c.servers.get_mut(&ServerKey::sidecar()) {
-                    own.scopes.remove_window(window_id);
-                }
+                if let Some(own) = c.servers.get_mut(&ServerKey::sidecar()) { own.scopes.remove_window(window_id); }
+                if c.window_server.is_empty() { c.staged.clear_all(); }
             }
         });
     }
@@ -339,7 +355,12 @@ mod imp {
 
         let active = host.active_server_key();
         let listed = (env.listed_server_keys)();
-        COORD.with_borrow_mut(|c| c.servers.retain(|k, _| *k == active || k.is_sidecar() || listed.contains(k)));
+        let wid = host.try_sidecar_sync_untracked().map_or(0, |s| s.window_id.get());
+        COORD.with_borrow_mut(|c| {
+            c.servers.retain(|k, _| *k == active || k.is_sidecar() || listed.contains(k));
+            let (servers, wins, staged) = (&c.servers, &c.window_server, &mut c.staged);
+            staged.retain_servers(|k| servers.contains_key(k) && (*k == active || k.is_sidecar() || wins.iter().any(|(&w, s)| w != wid && s == k)));
+        });
 
         // 0. Drain coordinator-owned package directory watchers (native local sidecar only).
         #[cfg(not(target_arch = "wasm32"))]
@@ -361,7 +382,7 @@ mod imp {
                     changed |= run_effects(host, env, key, effects, None, tx);
                 }
                 SidecarTarget::Unavailable { stamp, reason } => {
-                    let effects = COORD.with_borrow_mut(|c| c.servers.entry(key.clone()).or_default().machine.step(SidecarGuiEvent::ObservedUnavailable { stamp, reason }));
+                    let effects = COORD.with_borrow_mut(|c| { c.staged.clear_server(key); c.servers.entry(key.clone()).or_default().machine.step(SidecarGuiEvent::ObservedUnavailable { stamp, reason }) });
                     changed |= run_effects(host, env, key, effects, Some(BTreeMap::new()), tx);
                 }
             }
@@ -370,25 +391,37 @@ mod imp {
         // 2. Drain completed background fetches, routed by `tag.server_key`.
         for outcome in take_outcomes() {
             let key = outcome.tag().server_key.clone();
-            let current_scope_gen = COORD.with_borrow_mut(|c| c.servers.entry(key.clone()).or_default().scopes.snapshot().1);
-            let superseded = COORD.with_borrow_mut(|c| step_stale_or_superseded(&mut c.servers.entry(key.clone()).or_default().machine, outcome.tag(), current_scope_gen));
+            let outcome = match outcome {
+                FetchOutcome::Superseded { tag, packages } => {
+                    let effects = COORD.with_borrow_mut(|c| {
+                        let fx = { let Some(srv) = c.servers.get_mut(&key) else { c.staged.clear_server(&key); return Vec::new(); }; let cur = srv.scopes.snapshot().1; step_stale_or_superseded(&mut srv.machine, &tag, cur).unwrap_or_else(|| srv.machine.step(SidecarGuiEvent::FetchSuperseded { attempt: tag.attempt, stamp: cur })) };
+                        update_staged(c, &key, &active, tag.sidecar_stamp, &packages);
+                        fx
+                    });
+                    changed |= run_effects(host, env, &key, effects, None, tx);
+                    continue;
+                }
+                other => other,
+            };
+            let Some(superseded) = COORD.with_borrow_mut(|c| {
+                let fx = { let srv = c.servers.get_mut(&key)?; step_stale_or_superseded(&mut srv.machine, outcome.tag(), srv.scopes.snapshot().1) };
+                if fx.is_some() && let FetchOutcome::Fetched { packages, tag, .. } = &outcome { update_staged(c, &key, &active, tag.sidecar_stamp, packages); }
+                else if fx.is_some() && c.servers.get(&key).is_some_and(|s| !should_stage(s.machine.state())) { c.staged.clear_server(&key); }
+                Some(fx)
+            }) else { continue; };
             if let Some(effects) = superseded {
                 changed |= run_effects(host, env, &key, effects, None, tx);
                 continue;
             }
             match outcome {
-                FetchOutcome::Fetched {
-                    tag,
-                    mut packages,
-                    failed_dirs,
-                    partial_error,
-                } => {
-                    let (effects, fetched_map) = COORD.with_borrow_mut(|c| {
-                        let srv = c.servers.entry(key.clone()).or_default();
-                        let deferred_reloads = if failed_dirs.is_empty() {
+                FetchOutcome::Fetched { tag, mut packages, failed_dirs, failed_ids, partial_error } => {
+                    let Some((effects, fetched_map, applied_diff)) = COORD.with_borrow_mut(|c| {
+                        let (effects, fetched_map, applied_diff) = {
+                        let srv = c.servers.get_mut(&key)?;
+                        let deferred_reloads = if failed_dirs.is_empty() && failed_ids.is_empty() {
                             BTreeSet::new()
                         } else {
-                            let retained = retain_failed_scope_packages(&mut packages, &srv.fetched, &failed_dirs, &srv.scopes);
+                            let retained = retain_failed_scope_packages(&mut packages, &srv.fetched, &failed_dirs, &failed_ids, &srv.scopes);
                             retained_reload_ids(srv.machine.state(), |id, req| {
                                 srv.packages.get(id).is_some_and(|pkg| retained.contains(&pkg.snapshot.server_id) && pkg.version == req.generation && pkg.snapshot.origin.dir() == req.directory.as_deref())
                             })
@@ -400,40 +433,35 @@ mod imp {
                             fetched_map.insert(pkg.entry.server_id.clone(), pkg);
                         }
                         let ev = SidecarGuiEvent::Fetched { attempt: tag.attempt, sidecar_gen: tag.sidecar_gen, entries, partial_error, deferred_reloads, now_ms: ms };
-                        (srv.machine.step(ev), fetched_map)
-                    });
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let applied_diff = effects.iter().any(|e| matches!(e, SidecarGuiEffect::ApplyDiff(_)));
+                        let effects = srv.machine.step(ev);
+                        let applied_diff = effects.iter().any(|e| matches!(e, SidecarGuiEffect::ApplyDiff(_)));
+                        (effects, fetched_map, applied_diff) };
+                        if !applied_diff { update_staged(c, &key, &active, tag.sidecar_stamp, fetched_map.values()); }
+                        Some((effects, fetched_map, applied_diff))
+                    }) else { continue; };
+                    let _ = applied_diff;
                     changed |= run_effects(host, env, &key, effects, Some(fetched_map), tx);
                     #[cfg(not(target_arch = "wasm32"))]
                     if !applied_diff {
                         let waker = host.waker();
                         COORD.with_borrow_mut(|c| {
-                            let srv = c.servers.entry(key.clone()).or_default();
-                            if !srv.desired_watch_dirs.is_empty() && srv.dir_watcher.as_ref().is_none_or(|w| !w.all_registered()) {
+                            if let Some(srv) = c.servers.get_mut(&key) && !srv.desired_watch_dirs.is_empty() && srv.dir_watcher.as_ref().is_none_or(|w| !w.all_registered()) {
                                 sync_package_dir_watcher(srv, waker, env.wake_all_windows);
                             }
                         });
                     }
                 }
                 FetchOutcome::Unsupported { tag } => {
-                    let ev = SidecarGuiEvent::Unsupported {
-                        attempt: tag.attempt,
-                        sidecar_gen: tag.sidecar_gen,
-                    };
-                    let effects = COORD.with_borrow_mut(|c| c.servers.entry(key.clone()).or_default().machine.step(ev));
+                    let ev = SidecarGuiEvent::Unsupported { attempt: tag.attempt, sidecar_gen: tag.sidecar_gen };
+                    let effects = COORD.with_borrow_mut(|c| { let Some(srv) = c.servers.get_mut(&key) else { c.staged.clear_server(&key); return Vec::new(); }; let fx = srv.machine.step(ev); if !should_stage(srv.machine.state()) { c.staged.clear_server(&key); } fx });
                     changed |= run_effects(host, env, &key, effects, Some(BTreeMap::new()), tx);
                 }
                 FetchOutcome::Failed { tag, error } => {
-                    let ev = SidecarGuiEvent::FetchFailed {
-                        attempt: tag.attempt,
-                        sidecar_gen: tag.sidecar_gen,
-                        error,
-                        now_ms: ms,
-                    };
-                    let effects = COORD.with_borrow_mut(|c| c.servers.entry(key.clone()).or_default().machine.step(ev));
+                    let ev = SidecarGuiEvent::FetchFailed { attempt: tag.attempt, sidecar_gen: tag.sidecar_gen, error, now_ms: ms };
+                    let effects = COORD.with_borrow_mut(|c| { let Some(srv) = c.servers.get_mut(&key) else { c.staged.clear_server(&key); return Vec::new(); }; let fx = srv.machine.step(ev); if !should_stage(srv.machine.state()) { c.staged.clear_server(&key); } fx });
                     changed |= run_effects(host, env, &key, effects, None, tx);
                 }
+                FetchOutcome::Superseded { .. } => {}
             }
         }
 
@@ -484,22 +512,24 @@ mod imp {
                 } => match inspect_sidecar_target(host, env, key) {
                     SidecarTarget::Eligible { resolved, home_dir, .. } => {
                         let include_files = !resolved.is_local_sidecar || cfg!(target_arch = "wasm32");
-                        let (project_dirs, scope_gen, cached) = COORD.with_borrow_mut(|c| {
-                            let srv = c.servers.entry(key.clone()).or_default();
+                        let (project_dirs, scope_gen, cached, latest_scope_gen) = COORD.with_borrow_mut(|c| {
+                            let (servers, staged) = (&mut c.servers, &c.staged);
+                            let srv = servers.entry(key.clone()).or_default();
                             let (dirs, sgen) = srv.scopes.snapshot();
-                            let cached = if include_files {
+                            let mut cached: BTreeMap<String, CachedBundle> = if include_files {
                                 srv.fetched.iter().filter(|(_, p)| p.found.error.is_none()).map(|(id, p)| (id.clone(), (p.entry.revision.clone(), p.found.origin.clone(), p.found.manifest.clone(), p.found.hash.clone()))).collect()
                             } else {
                                 BTreeMap::new()
                             };
-                            (dirs, sgen, cached)
+                            if include_files { staged.extend_cached(key, &mut cached); }
+                            (dirs, sgen, cached, srv.scopes.latest_gen())
                         });
                         let managed = resolved.is_local_sidecar && (env.is_managed_sidecar)();
-                        let tag = FetchTag { server_key: key.clone(), attempt, sidecar_gen, scope_gen };
-                        spawn_fetch(FetchRequest { server: resolved.server, server_key: key.clone(), server_label: resolved.label, is_local: resolved.is_local_sidecar, include_files, home_dir, project_dirs, managed, cached, tag }, host.waker(), env.wake_all_windows);
+                        let tag = FetchTag { server_key: key.clone(), attempt, sidecar_gen, scope_gen, sidecar_stamp: resolved.stamp };
+                        spawn_fetch(FetchRequest { server: resolved.server, server_key: key.clone(), server_label: resolved.label, is_local: resolved.is_local_sidecar, include_files, home_dir, project_dirs, managed, cached, latest_scope_gen, tag }, host.waker(), env.wake_all_windows);
                     }
                     SidecarTarget::Unavailable { stamp, reason } => {
-                        let follow = COORD.with_borrow_mut(|c| c.servers.entry(key.clone()).or_default().machine.step(SidecarGuiEvent::ObservedUnavailable { stamp, reason }));
+                        let follow = COORD.with_borrow_mut(|c| { c.staged.clear_server(key); c.servers.entry(key.clone()).or_default().machine.step(SidecarGuiEvent::ObservedUnavailable { stamp, reason }) });
                         changed |= run_effects(host, env, key, follow, Some(BTreeMap::new()), tx);
                     }
                 },
@@ -544,6 +574,7 @@ mod imp {
         let waker = host.waker();
 
         COORD.with_borrow_mut(|coord| {
+            coord.staged.clear_server(key);
             let next_ver = &mut coord.next_pkg_version;
             let c = coord.servers.entry(key.clone()).or_default();
             let prev_packages = std::mem::take(&mut c.packages);
@@ -745,6 +776,11 @@ pub(in crate::plugin_host::runtime) fn commit_applied_version(
 }
 
 #[inline]
-pub(in crate::plugin_host::runtime) fn unregister_window(window_id: u64) {
-    imp::unregister_window(window_id);
-}
+pub(in crate::plugin_host::runtime) fn unregister_window(window_id: u64) { imp::unregister_window(window_id); }
+
+/// Clears all staged (uncommitted) remote/web GUI plugin bundles on this UI thread.
+pub(crate) fn trim_rest() { imp::trim_rest(); }
+
+/// Estimated heap bytes held by staged (uncommitted) remote/web GUI plugin bundles.
+#[cfg(feature = "perf-monitor")]
+pub(crate) fn staged_bundle_bytes() -> usize { imp::staged_bundle_bytes() }

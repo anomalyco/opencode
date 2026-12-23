@@ -331,7 +331,7 @@ pub(super) fn read_bytes_spec(path: String, done: TypedCompleter<Option<Bytes>>)
 /// (preventing FIFO/named-pipe stalls), post-open `fstat`, and a bounded `take` against TOCTOU
 /// growth. Returns `Err((observed_size, message))` without leaking canonical host paths.
 #[cfg(not(target_arch = "wasm32"))]
-fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+pub(super) fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }

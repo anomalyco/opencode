@@ -2,6 +2,8 @@
 //! glow, a bitmap letter, Truchet tiles, a face, lava and neon. Sprite, Dither and Bitmap work in
 //! whole device pixels, so their edges stay sharp at 1× and 2×.
 
+#![cfg(not(target_arch = "wasm32"))]
+
 use crate::pixels::lin;
 use crate::styles::{Rgb, Style, lerp, mix, round_box, saturate, smooth};
 

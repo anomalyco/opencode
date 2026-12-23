@@ -4,7 +4,6 @@ use opencode_ui::find_bar::{COUNT_FONT, chrome_with_count, close_button_shell, i
 use opencode_ui::focus::FocusExt;
 use opencode_ui::keymap::Bind;
 use opencode_ui::palette::{Elevate as _, kit};
-use opencode_ui::style::INSTANT;
 use opencode_ui::virtual_key::with_u64_key;
 use rune::{
     Align, Color, Direction, El, MenuItem, PointerEvent, Shadow, Side, Span, Spring, TextStyle,
@@ -22,8 +21,124 @@ const PROMPT_FONT: TextStyle = TextStyle::new(12.0, 530.0).lh(16.0);
 const ROLE_FONT: TextStyle = TextStyle::new(11.0, 530.0).lh(16.0);
 const SNIPPET_FONT: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0);
 
+fn on_input_focus(s: &mut dyn FindHost, focused: bool, tx: &mut Tx) {
+    if !focused
+        && s.find().preview_pinned()
+        && preview::dispatch(s, PreviewEvent::Close, Some(tx))
+    {
+        tx.instant();
+    }
+}
+
+fn on_step_press(s: &mut dyn FindHost, up: bool, tx: &mut Tx) {
+    // Keep focus in the Find field when stepping by pointer (`onMouseDown -> preventDefault`).
+    s.find_mut().input.focused = true;
+    tx.focus("find-input", false);
+    crate::step(s, if up { -1 } else { 1 }, tx);
+}
+
+fn on_jump_current(s: &mut dyn FindHost, tx: &mut Tx) {
+    if let Some(i) = s.find().preview_index() {
+        preview::on_jump(s, i, tx);
+    }
+}
+
+fn on_rail_move(s: &mut dyn FindHost, ev: PointerEvent, tx: &mut Tx) {
+    let n = s.find().preview_count();
+    if n == 0 {
+        tx.live_only();
+        return;
+    }
+    let idx = preview::index_for_rail_y(ev.y - RAIL_PAD_Y, (ev.h - 2.0 * RAIL_PAD_Y).max(1.0), n);
+    preview::on_select(s, idx, tx);
+}
+
+fn on_marker_hover(s: &mut dyn FindHost, slot: usize, inside: bool, tx: &mut Tx) {
+    if inside {
+        preview::on_select(s, slot, tx);
+    } else {
+        tx.live_only();
+    }
+}
+
+trait FindBarOps {
+    fn wire_count(&self, el: El) -> El;
+    fn wire_input(&self, el: El) -> El;
+    fn wire_close(&self, el: El) -> El;
+    fn wire_step(&self, el: El, up: bool) -> El;
+}
+
+const _: Option<&dyn FindBarOps> = None;
+
+impl<H: FindHost + 'static> FindBarOps for H {
+    fn wire_count(&self, el: El) -> El {
+        el.on_hover_change(|s: &mut H, inside, tx: &mut Tx| preview::on_hover(s, Zone::Trigger, inside, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| preview::on_toggle_pin(s, tx))
+            .on_wheel(|s: &mut H, ev: WheelEvent, tx: &mut Tx| preview::on_wheel(s, ev, tx))
+    }
+
+    fn wire_input(&self, el: El) -> El {
+        el.on_edit(|s: &mut H| &mut s.find_mut().input)
+            .on_input_change(|s: &mut H, tx: &mut Tx| crate::typed(s, tx))
+            .on_input_key(|s: &mut H, ev, tx| crate::input_key(s, ev, tx))
+            .on_focus_change(|s: &mut H, focused, tx: &mut Tx| on_input_focus(s, focused, tx))
+    }
+
+    fn wire_close(&self, el: El) -> El {
+        el.on_press(|s: &mut H, tx: &mut Tx| crate::close(s, tx))
+    }
+
+    fn wire_step(&self, el: El, up: bool) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| on_step_press(s, up, tx))
+    }
+}
+
+trait PreviewOps {
+    fn wire_card(&self, el: El) -> El;
+    fn swallow_press(&self, el: El) -> El;
+    fn wire_wrap(&self, el: El) -> El;
+    fn wire_bucketed_rail(&self, el: El) -> El;
+    fn wire_marker(&self, el: El, slot: usize, bucketed: bool) -> El;
+}
+
+const _: Option<&dyn PreviewOps> = None;
+
+impl<H: FindHost + 'static> PreviewOps for H {
+    fn wire_card(&self, el: El) -> El {
+        el.on_press(|s: &mut H, tx: &mut Tx| on_jump_current(s, tx))
+    }
+
+    fn swallow_press(&self, el: El) -> El {
+        el.on_background_press(|_: &mut H| {})
+    }
+
+    fn wire_wrap(&self, el: El) -> El {
+        el.on_hover_change(|s: &mut H, inside, tx: &mut Tx| preview::on_hover(s, Zone::Surface, inside, tx))
+            .on_wheel(|s: &mut H, ev: WheelEvent, tx: &mut Tx| preview::on_wheel(s, ev, tx))
+    }
+
+    fn wire_bucketed_rail(&self, el: El) -> El {
+        el.on_pointer_move_local(|s: &mut H, ev: PointerEvent, tx: &mut Tx| on_rail_move(s, ev, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| on_jump_current(s, tx))
+    }
+
+    fn wire_marker(&self, el: El, slot: usize, bucketed: bool) -> El {
+        if bucketed {
+            el.on_press(move |s: &mut H, tx: &mut Tx| preview::on_jump_slot(s, slot, tx))
+        } else {
+            el.on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_marker_hover(s, slot, inside, tx))
+                .on_press(move |s: &mut H, tx: &mut Tx| preview::on_jump(s, slot, tx))
+        }
+    }
+}
+
 /// The session header's Find bar (`TimelineSearchBar`).
 pub fn bar<H: FindHost + 'static>(s: &H, p: &Pal) -> Option<El> {
+    bar_inner(s, p, s)
+}
+
+#[inline(never)]
+fn bar_inner(s: &dyn FindHost, p: &Pal, ops: &dyn FindBarOps) -> Option<El> {
     let find = s.find();
     if !find.is_open() {
         return None;
@@ -38,7 +153,7 @@ pub fn bar<H: FindHost + 'static>(s: &H, p: &Pal) -> Option<El> {
             return text(label).key("find-count").font(COUNT_FONT).color(p.muted);
         }
         let open = find.preview_open();
-        row()
+        let trigger = row()
             .key("find-count")
             .role("button")
             .label(opencode_i18n::t!("rune.a11y.find.match", at = shown, count = total))
@@ -49,40 +164,17 @@ pub fn bar<H: FindHost + 'static>(s: &H, p: &Pal) -> Option<El> {
             .fill(if open { p.row_active } else { Color::TRANSPARENT })
             .hover(p.hover)
             .press(p.pressed)
-            .hover_motion(INSTANT, INSTANT)
             .focus_inset(p)
-            .preserve_focus_on_press(true)
-            .on_hover_change(|s: &mut H, inside, tx: &mut Tx| preview::on_hover(s, Zone::Trigger, inside, tx))
-            .on_press(|s: &mut H, tx: &mut Tx| preview::on_toggle_pin(s, tx))
-            .on_wheel(|s: &mut H, ev: WheelEvent, tx: &mut Tx| preview::on_wheel(s, ev, tx))
+            .preserve_focus_on_press(true);
+        ops.wire_count(trigger)
             .child(text(label).font(COUNT_FONT).color(if open { p.text } else { p.muted }))
     });
-    let input = input_base(p, "find", &find.input, opencode_i18n::t!("session.search.placeholder"), s.spellcheck())
-        .on_edit(|s: &mut H| &mut s.find_mut().input)
-        .on_input_change(|s: &mut H, tx: &mut Tx| crate::typed(s, tx))
-        .on_input_key(|s: &mut H, ev, tx| crate::input_key(s, ev, tx))
-        .on_focus_change(|s: &mut H, focused, tx: &mut Tx| {
-            if !focused
-                && s.find().preview_pinned()
-                && preview::dispatch(s, PreviewEvent::Close, Some(tx))
-            {
-                tx.instant();
-            }
-        });
-    let close = close_button_shell(p, "find").on_press(|s: &mut H, tx: &mut Tx| crate::close(s, tx));
+    let input = ops.wire_input(input_base(p, "find", &find.input, opencode_i18n::t!("session.search.placeholder"), s.spellcheck()));
+    let close = ops.wire_close(close_button_shell(p, "find"));
     let enabled = total > 0;
     let step = |up: bool| {
         let b = step_button_shell(p, "find", up, enabled);
-        if enabled {
-            b.on_press(move |s: &mut H, tx: &mut Tx| {
-                // Keep focus in the Find field when stepping by pointer (`onMouseDown -> preventDefault`).
-                s.find_mut().input.focused = true;
-                tx.focus("find-input", false);
-                crate::step(s, if up { -1 } else { 1 }, tx);
-            })
-        } else {
-            b
-        }
+        if enabled { ops.wire_step(b, up) } else { b }
     };
     Some(chrome_with_count(
         p,
@@ -99,6 +191,11 @@ pub fn bar<H: FindHost + 'static>(s: &H, p: &Pal) -> Option<El> {
 
 /// Anchored match preview card + compact marker rail shown while hovering or pinning `find-count`.
 pub fn preview_overlay<H: FindHost + 'static>(s: &H, p: &Pal) -> Option<El> {
+    preview_overlay_inner(s, p, s)
+}
+
+#[inline(never)]
+fn preview_overlay_inner(s: &dyn FindHost, p: &Pal, ops: &dyn PreviewOps) -> Option<El> {
     if !s.find_previews_enabled() {
         return None;
     }
@@ -158,47 +255,46 @@ pub fn preview_overlay<H: FindHost + 'static>(s: &H, p: &Pal) -> Option<El> {
         .w_full()
         .dir(Direction::Auto);
 
-    let card_el = col()
-        .key("find-preview-card")
-        .role("button")
-        .label(opencode_i18n::t!("rune.a11y.find.match", at = index + 1, count = results.total))
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .px(10.0)
-        .py(8.0)
-        .gap(4.0)
-        .radius(6.0)
-        .hover(p.hover)
-        .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
-        .focusable(false)
-        .preserve_focus_on_press(true)
-        .on_press(|s: &mut H, tx: &mut Tx| {
-            if let Some(i) = s.find().preview_index() {
-                preview::on_jump(s, i, tx);
-            }
-        })
+    let card_el = ops
+        .wire_card(
+            col()
+                .key("find-preview-card")
+                .role("button")
+                .label(opencode_i18n::t!("rune.a11y.find.match", at = index + 1, count = results.total))
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .px(10.0)
+                .py(8.0)
+                .gap(4.0)
+                .radius(6.0)
+                .hover(p.hover)
+                .press(p.pressed)
+                .focusable(false)
+                .preserve_focus_on_press(true),
+        )
         .child(header)
         .child(snippet);
 
     let sep = el().key("find-preview-sep").w(1.0).my(6.0).fill(p.border_muted);
-    let surface = row()
-        .key("find-preview")
-        .role("dialog")
-        .label_static(opencode_i18n::t!("rune.find.preview.label"))
-        .w(width)
-        .items_stretch()
-        .radius(8.0)
-        .fill(p.layer1)
-        .transition(Transition::none())
-        .motion(Spring::NONE)
-        .instant_changes()
-        .preserve_focus_on_press(true)
-        .on_press(|_: &mut H| {})
+    let surface = ops
+        .swallow_press(
+            row()
+                .key("find-preview")
+                .role("dialog")
+                .label_static(opencode_i18n::t!("rune.find.preview.label"))
+                .w(width)
+                .items_stretch()
+                .radius(8.0)
+                .fill(p.layer1)
+                .transition(Transition::none())
+                .motion(Spring::NONE)
+                .instant_changes()
+                .preserve_focus_on_press(true),
+        )
         .child(card_el)
         .child(sep)
-        .child(build_rail::<H>(p, results.total, index, find.active_index()));
+        .child(build_rail(p, results.total, index, find.active_index(), ops));
     let surface = if kit(p).forced.is_some() {
         surface.box_shadow(Shadow { spread: 1.0, color: p.text, ..Shadow::default() })
     } else {
@@ -206,21 +302,22 @@ pub fn preview_overlay<H: FindHost + 'static>(s: &H, p: &Pal) -> Option<El> {
     };
 
     Some(
-        col()
-            .key("find-preview-wrap")
-            .pt(6.0)
-            .transition(Transition::none())
-            .motion(Spring::NONE)
-            .preserve_focus_on_press(true)
-            .on_hover_change(|s: &mut H, inside, tx: &mut Tx| preview::on_hover(s, Zone::Surface, inside, tx))
-            .on_wheel(|s: &mut H, ev: WheelEvent, tx: &mut Tx| preview::on_wheel(s, ev, tx))
-            .child(surface)
-            .anchored_fit("find-count", Side::Bottom, Align::End, 0.0)
-            .anchored_round(),
+        ops.wire_wrap(
+            col()
+                .key("find-preview-wrap")
+                .pt(6.0)
+                .transition(Transition::none())
+                .motion(Spring::NONE)
+                .preserve_focus_on_press(true),
+        )
+        .child(surface)
+        .anchored_fit("find-count", Side::Bottom, Align::End, 0.0)
+        .anchored_round(),
     )
 }
 
-fn build_rail<H: FindHost + 'static>(p: &Pal, total: usize, cur: usize, active: usize) -> El {
+#[inline(never)]
+fn build_rail(p: &Pal, total: usize, cur: usize, active: usize, ops: &dyn PreviewOps) -> El {
     let slots = total.min(MAX_MARKERS);
     let preview_slot = bucket_of(cur, total);
     let active_slot = bucket_of(active, total);
@@ -234,21 +331,7 @@ fn build_rail<H: FindHost + 'static>(p: &Pal, total: usize, cur: usize, active: 
         .items_center()
         .preserve_focus_on_press(true);
     if bucketed {
-        rail = rail
-            .on_pointer_move_local(|s: &mut H, ev: PointerEvent, tx: &mut Tx| {
-                let n = s.find().preview_count();
-                if n == 0 {
-                    tx.live_only();
-                    return;
-                }
-                let idx = preview::index_for_rail_y(ev.y - RAIL_PAD_Y, (ev.h - 2.0 * RAIL_PAD_Y).max(1.0), n);
-                preview::on_select(s, idx, tx);
-            })
-            .on_press(|s: &mut H, tx: &mut Tx| {
-                if let Some(i) = s.find().preview_index() {
-                    preview::on_jump(s, i, tx);
-                }
-            });
+        rail = ops.wire_bucketed_rail(rail);
     }
     for slot in 0..slots {
         let (bw, bh, fill) = if slot == preview_slot {
@@ -265,23 +348,10 @@ fn build_rail<H: FindHost + 'static>(p: &Pal, total: usize, cur: usize, active: 
             .radius(2.0)
             .hover(p.hover)
             .press(p.pressed)
-            .hover_motion(INSTANT, INSTANT)
             .focusable(false)
             .preserve_focus_on_press(true)
             .child(el().size(bw, bh).radius(1.5).fill(fill));
-        let marker = if bucketed {
-            marker.on_press(move |s: &mut H, tx: &mut Tx| preview::on_jump_slot(s, slot, tx))
-        } else {
-            marker
-                .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| {
-                    if inside {
-                        preview::on_select(s, slot, tx);
-                    } else {
-                        tx.live_only();
-                    }
-                })
-                .on_press(move |s: &mut H, tx: &mut Tx| preview::on_jump(s, slot, tx))
-        };
+        let marker = ops.wire_marker(marker, slot, bucketed);
         rail = rail.child(marker);
     }
     rail

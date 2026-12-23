@@ -1714,30 +1714,9 @@ impl ParserState {
         }
     }
 
-    fn finish_all_tools(&mut self) -> Vec<StreamEvent> {
-        let tools = std::mem::take(&mut self.tools);
-        let mut out = Vec::with_capacity(tools.len() * 2);
-        for (_, tool) in tools {
-            out.push(StreamEvent::ToolInputEnd(ToolInputEndEvent {
-                id: tool.id.clone(),
-                name: tool.name.clone(),
-                namespace: None,
-                native: tool.native.clone(),
-            }));
-            out.push(tool_call_from_json_text(
-                tool.id,
-                tool.name,
-                None,
-                tool.arguments,
-                None,
-                tool.native,
-            ));
-        }
-        out
-    }
-
     fn begin_next_request(&mut self) -> Result<Vec<StreamEvent>> {
-        let mut events = self.finish_all_tools();
+        self.tools.clear();
+        let mut events = Vec::new();
         let steps = std::mem::take(&mut self.steps);
         let open = std::mem::take(&mut self.open_steps);
         for (index, step) in steps {
@@ -1857,7 +1836,6 @@ impl ParserState {
                             provider_executed: None,
                             native: meta,
                         }));
-                        self.has_tool_calls = true;
                     }
                     other => {
                         return Err(AiError::invalid_output(
@@ -1982,6 +1960,7 @@ impl ParserState {
                     _ => {
                         let mut events = Vec::new();
                         if let Some(tool) = self.tools.remove(index) {
+                            self.has_tool_calls = true;
                             events.push(StreamEvent::ToolInputEnd(ToolInputEndEvent {
                                 id: tool.id.clone(),
                                 name: tool.name.clone(),
@@ -2080,7 +2059,8 @@ impl ParserState {
                     ));
                 }
 
-                let mut events = self.finish_all_tools();
+                self.tools.clear();
+                let mut events = Vec::new();
                 let reason = if interaction.status == "requires_action"
                     || (interaction.status == "completed" && self.has_tool_calls)
                 {

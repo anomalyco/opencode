@@ -1130,14 +1130,14 @@ impl World {
     }
 }
 
-/// Each call in its own row: no exploration group, and no activity group, which low verbosity makes.
+/// Each call in its own row: no exploration group, and no activity group, which Medium verbosity makes.
 fn ungrouped() -> Session {
-    Session { grouping: Some(Grouping::None), verbosity: Some(Verbosity::Medium), ..Session::default() }
+    Session { grouping: Some(Grouping::None), verbosity: Some(Verbosity::High), ..Session::default() }
 }
 
-/// The default transcript settings: grouping on, low verbosity.
+/// Grouping on at Medium verbosity (classic Low: activity groups fold calls instead of Quiet hiding them).
 fn grouped() -> Session {
-    Session { verbosity: Some(Verbosity::Low), ..Session::default() }
+    Session { verbosity: Some(Verbosity::Medium), ..Session::default() }
 }
 
 impl World {
@@ -1231,7 +1231,7 @@ fn a_claimed_call_waiting_on_a_permission_is_viewed_with_it() {
         world.emit("session.tool.called", json!({ "id": "call_1", "input": {}, "executed": true }));
         world.settle();
         let line = |waits: bool| format!("shell call_1 Running permission {waits} base -");
-        let folded = session.verbosity == Some(Verbosity::Low);
+        let folded = session.verbosity == Some(Verbosity::Medium);
         match folded {
             true => assert!(mounted().is_empty(), "{:?}", mounted()),
             false => world.draws("call_1", &line(false), None),

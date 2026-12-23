@@ -5,17 +5,17 @@ use std::cell::{Cell, RefCell};
 
 use rune::{Family, TextStyle};
 use rune_knobs::Knobs;
-use rustc_hash::FxHashMap;
 
 use crate::{TERM_FONT, TERM_SIZE};
 
-type MetricCache = FxHashMap<(u8, u32, u64), (f32, f32, f32)>;
+const METRIC_CACHE_CAP: usize = 16;
 
-thread_local! {
-    static METRIC_CACHE: RefCell<MetricCache> = RefCell::new(FxHashMap::default());
-}
+type MetricKey = (u8, u32, u64);
+type MetricVal = (f32, f32, f32);
+type MetricCache = [Option<(MetricKey, MetricVal)>; METRIC_CACHE_CAP];
 
-thread_local! {
+rune::tls::thread_local! {
+    static METRIC_CACHE: RefCell<MetricCache> = const { RefCell::new([None; METRIC_CACHE_CAP]) };
     /// Settings › Appearance › Terminal Font's installed family, before the default face, as a
     /// family list; `None` for one of the knob's faces.
     static CUSTOM: Cell<Option<&'static str>> = const { Cell::new(None) };
@@ -74,37 +74,61 @@ pub fn cell_tracking(choice: u8, style: TextStyle, scale: f32) -> f32 {
     cw - advance
 }
 
-fn measure(choice: u8, style: TextStyle, scale: f32) -> (f32, f32, f32) {
+fn measure(choice: u8, style: TextStyle, scale: f32) -> MetricVal {
     // A font switch (Settings › Appearance) can change what a style's family resolves to.
     // A typed family measures apart from the knob's faces and from another typed family.
     let family = match style.family {
-        Family::Named(list) => list.as_ptr() as u64,
+        Family::Named(list) => list.as_ptr().addr() as u64,
         _ => 0,
     };
     let scale = if scale > 0.0 { scale } else { 1.0 };
     let key = (choice, style.size.to_bits() ^ scale.to_bits().rotate_left(16), rune::text::font_epoch() ^ family);
-    METRIC_CACHE.with(|c| {
-        if let Some(&m) = c.borrow().get(&key) {
-            return m;
-        }
-        let style = style.tracking(0.0);
-        let advance = rune::text::advance("MMMMMMMMMM", style) / 10.0;
-        let advance = if advance > 1.0 { advance } else { (style.size * 0.6).max(6.0) };
-        let cw = (advance * scale).round().max(1.0) / scale;
-        // OpenMono's font box (hhea 965 up, 220 down at 1000 UPM, `opencode#64797`), each side
-        // rounded as the canvas reports it; another face keeps its line height.
-        let ch = if choice == 3 {
-            let px = style.size * scale;
-            ((px * 0.965).round() + (px * 0.22).round()).max(1.0) / scale
-        } else {
-            style.line_px().max(style.size.ceil() + 2.0)
-        };
-        let m = (cw, ch, advance);
-        let mut cache = c.borrow_mut();
-        if cache.len() >= 64 {
-            cache.clear();
-        }
-        cache.insert(key, m);
-        m
-    })
+    let cached = METRIC_CACHE
+        .try_with(|c| {
+            let mut entries = c.try_borrow_mut().ok()?;
+            let mut hit = None;
+            for (i, slot) in entries.iter().enumerate() {
+                let Some((k, m)) = *slot else { break };
+                if k == key {
+                    hit = Some((i, m));
+                    break;
+                }
+            }
+            let (pos, m) = hit?;
+            if pos > 0 {
+                entries[..=pos].rotate_right(1);
+            }
+            Some(m)
+        })
+        .ok()
+        .flatten();
+    if let Some(m) = cached {
+        return m;
+    }
+    let style = style.tracking(0.0);
+    let advance = rune::text::advance("MMMMMMMMMM", style) / 10.0;
+    let advance = if advance > 1.0 { advance } else { (style.size * 0.6).max(6.0) };
+    let cw = (advance * scale).round().max(1.0) / scale;
+    // OpenMono's font box (hhea 965 up, 220 down at 1000 UPM, `opencode#64797`), each side
+    // rounded as the canvas reports it; another face keeps its line height.
+    let ch = if choice == 3 {
+        let px = style.size * scale;
+        ((px * 0.965).round() + (px * 0.22).round()).max(1.0) / scale
+    } else {
+        style.line_px().max(style.size.ceil() + 2.0)
+    };
+    let m = (cw, ch, advance);
+    METRIC_CACHE
+        .try_with(|c| {
+            if let Ok(mut entries) = c.try_borrow_mut() {
+                let end = entries
+                    .iter()
+                    .position(|slot| slot.is_some_and(|(k, _)| k == key))
+                    .unwrap_or(METRIC_CACHE_CAP - 1);
+                entries[..=end].rotate_right(1);
+                entries[0] = Some((key, m));
+            }
+            m
+        })
+        .unwrap_or(m)
 }

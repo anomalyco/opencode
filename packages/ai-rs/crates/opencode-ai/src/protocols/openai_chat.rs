@@ -23,9 +23,9 @@ use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
 use crate::protocols::prepare::apply_cache_policy;
 use crate::protocols::shared::{
-    CacheControlBudget, apply_openai_request_ttl, flatten_tools, join_text, json_number_f64,
-    prompt_cache_key, subtract_tokens, sum_tokens, tool_call_from_json_text, tool_result_text,
-    wrapped_system_update,
+    CacheControlBudget, apply_openai_request_ttl, can_finalize_tools, flatten_tools, join_text,
+    json_number_f64, prompt_cache_key, subtract_tokens, sum_tokens, tool_call_from_json_text,
+    tool_result_text, wrapped_system_update,
 };
 use crate::protocols::shared::{places_markers, request_ttl};
 use crate::schema::events::{
@@ -550,6 +550,30 @@ fn lower_native_options(
     }
 }
 
+/// Templates that need an assistant turn after a tool (Mistral's) also reject two user messages in a row, which a turn
+/// that failed before answering leaves behind, so with `strict` those merge.
+fn push_user(out: &mut Vec<Value>, content: Value, strict: bool) {
+    let previous = out
+        .last_mut()
+        .filter(|last| strict && last.get("role").and_then(Value::as_str) == Some("user"))
+        .and_then(|last| last.get_mut("content"));
+    let Some(previous) = previous else {
+        out.push(json!({ "role": "user", "content": content }));
+        return;
+    };
+    let as_parts = |value: Value| match value {
+        Value::String(text) => vec![json!({ "type": "text", "text": text })],
+        Value::Array(parts) => parts,
+        other => vec![other],
+    };
+    *previous = match (std::mem::take(previous), content) {
+        (Value::String(before), Value::String(after)) => {
+            Value::String(format!("{before}\n{after}"))
+        }
+        (before, after) => Value::Array([as_parts(before), as_parts(after)].concat()),
+    };
+}
+
 fn lower_messages(
     request: &Request,
     metadata_key: &str,
@@ -724,6 +748,8 @@ fn lower_messages(
                     continue;
                 }
                 let part = wrapped_system_update(sys);
+                // Sent as a user message, the update needs the same bridge after a tool result as a prompt.
+                bridge_tools(&mut out);
                 let cache_ctrl = cache_budget
                     .as_deref_mut()
                     .and_then(|b| b.take(part.cache.as_ref()));
@@ -815,11 +841,12 @@ fn lower_messages(
                         }
                     }
                 }
-                if all_plain_text {
-                    out.push(json!({ "role": "user", "content": plain_buf }));
+                let content = if all_plain_text {
+                    Value::String(plain_buf)
                 } else {
-                    out.push(json!({ "role": "user", "content": parts }));
-                }
+                    Value::Array(parts)
+                };
+                push_user(&mut out, content, require_assistant_after_tool);
             }
             Message::Assistant(assistant) => {
                 // Skip reasoning-only / whitespace-only assistant messages without burning cache markers.
@@ -2096,6 +2123,8 @@ pub struct ParserState {
     finished_tool_events: Vec<StreamEvent>,
     next_tool_index: usize,
     latest_tool_index: Option<usize>,
+    /// Where a wire `index` reused by a call with a new `id` now points, so its later chunks follow that call.
+    tool_index_aliases: BTreeMap<usize, usize>,
     usage: Option<Usage>,
     finish: Option<FinishDetails>,
     stream_phase: StreamPhase,
@@ -2123,6 +2152,7 @@ impl ParserState {
             finished_tool_events: Vec::new(),
             next_tool_index: 0,
             latest_tool_index: None,
+            tool_index_aliases: BTreeMap::new(),
             usage: None,
             finish: None,
             stream_phase: StreamPhase::Active,
@@ -2387,11 +2417,7 @@ impl ParserState {
         }
 
         if let Some(finish) = choice_finish {
-            let incomplete_tools = matches!(
-                finish.reason,
-                FinishReason::ContentFilter | FinishReason::Length
-            );
-            if !incomplete_tools && self.finish.is_none() {
+            if can_finalize_tools(finish.reason) && self.finish.is_none() {
                 if self
                     .tools
                     .values()
@@ -2431,7 +2457,24 @@ impl ParserState {
             self.latest_tool_index.unwrap_or(position)
         };
         let fallback_id = self.tool_id_at(fallback);
-        let index = tc.index.or(matched).unwrap_or_else(|| {
+        // Some (Ollama) send every parallel call at the same `index`, each with a new `id`: that `index` then names
+        // the newest call.
+        let wire = tc.index.map(|index| {
+            self.tool_index_aliases
+                .get(&index)
+                .copied()
+                .unwrap_or(index)
+        });
+        let reused = match (tc_id, wire.and_then(|index| self.tool_id_at(index))) {
+            (Some(id), Some(occupant)) => occupant != id,
+            _ => false,
+        };
+        let slot = if reused {
+            Some(matched.unwrap_or(self.next_tool_index))
+        } else {
+            wire
+        };
+        let index = slot.or(matched).unwrap_or_else(|| {
             if let (Some(id), Some(existing)) = (tc_id, fallback_id)
                 && existing != id
             {
@@ -2440,6 +2483,9 @@ impl ParserState {
                 fallback
             }
         });
+        if let (true, Some(raw)) = (reused, tc.index) {
+            self.tool_index_aliases.insert(raw, index);
+        }
 
         self.latest_tool_index = Some(index);
         self.next_tool_index = self.next_tool_index.max(index + 1);
@@ -2890,6 +2936,41 @@ mod tests {
     }
 
     #[test]
+    fn keeps_parallel_calls_apart_when_each_new_id_reuses_index_zero() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        for chunk in [
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_paris","function":{"name":"lookup","arguments":"{\"city\":\"Paris\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_london","function":{"name":"lookup","arguments":"{\"city\":\""}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"London\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ] {
+            state.step_str_into(chunk, &mut out).unwrap();
+        }
+        out.extend(state.finalize().unwrap());
+        let calls: Vec<_> = out
+            .iter()
+            .filter_map(|event| match event {
+                StreamEvent::ToolCall(call) => Some((call.id.clone(), call.input.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                (
+                    "call_paris".to_owned(),
+                    serde_json::json!({ "city": "Paris" })
+                ),
+                (
+                    "call_london".to_owned(),
+                    serde_json::json!({ "city": "London" })
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn step_str_distinguishes_non_object_json_from_malformed_json_and_handles_escapes() {
         let mut state = test_state();
         let mut out = VecDeque::new();
@@ -2921,5 +3002,58 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!(matches!(&out[1], StreamEvent::TextDelta(d) if d.text == "hi
 there"));
+    }
+
+    #[test]
+    fn unrecognized_finish_reason_does_not_finalize_pending_tool_calls() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{\"q\":\"a\"}"}}]}}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{},"finish_reason":"paused"}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        out.extend(state.finalize().unwrap());
+        assert!(
+            !out.iter().any(|e| matches!(e, StreamEvent::ToolCall(_))),
+            "unexpected tool call emitted on unknown finish_reason"
+        );
+        assert!(matches!(
+            out.back(),
+            Some(StreamEvent::Finish(f))
+                if f.finish.reason == FinishReason::Unknown && f.finish.raw.as_deref() == Some("paused")
+        ));
+
+        let mut missing_id = test_state();
+        let mut missing_out = VecDeque::new();
+        missing_id
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_2","function":{"arguments":"{}"}}]}}]}"#,
+                &mut missing_out,
+            )
+            .unwrap();
+        missing_id
+            .step_str_into(
+                r#"{"choices":[{"delta":{},"finish_reason":"paused"}]}"#,
+                &mut missing_out,
+            )
+            .unwrap();
+        missing_out.extend(missing_id.finalize().unwrap());
+        assert!(
+            !missing_out
+                .iter()
+                .any(|e| matches!(e, StreamEvent::ToolCall(_)))
+        );
+        assert!(matches!(
+            missing_out.back(),
+            Some(StreamEvent::Finish(f)) if f.finish.reason == FinishReason::Unknown
+        ));
     }
 }

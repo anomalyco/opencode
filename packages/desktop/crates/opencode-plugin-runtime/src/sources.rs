@@ -12,7 +12,7 @@ use rune_sha::Sha256;
 mod memory;
 pub use memory::{from_files, record_key, secret_owner};
 
-use crate::catalogs::Catalogs;
+use crate::catalogs::{Catalogs, LazyCatalog};
 
 /// Where a plugin comes from, highest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -62,6 +62,7 @@ pub enum Origin {
         files: &'static [(&'static str, &'static str)],
         psbc: &'static [(&'static str, &'static [u8])],
         catalogs: &'static [u8],
+        lazy_catalog: Option<&'static LazyCatalog>,
     },
 }
 
@@ -151,8 +152,8 @@ pub fn parse(src: &str) -> Result<Manifest, String> {
     // `rune-toml` parses TOML 1.0, so TOML 1.1-only `\xHH` and `\e` escapes are not accepted.
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     let value = rune_toml::parse(src).map_err(|e| e.to_string())?;
-    let m: Manifest = serde_json::from_value(toml_to_json(value)).map_err(|e| e.to_string())?;
-    validate_manifest(m)
+    // Reuse Manifest's existing StrRead deserializer instead of instantiating a Value tree one.
+    parse_json(&toml_to_json(value).to_string())
 }
 
 /// Reads and checks a pre-converted JSON manifest (`plugin.manifest.json`) against the contract
@@ -175,11 +176,7 @@ pub fn read_embedded(
     Some(match parsed {
         Ok(manifest) => Found {
             manifest,
-            origin: Origin::Embedded {
-                files,
-                psbc,
-                catalogs,
-            },
+            origin: Origin::Embedded { files, psbc, catalogs, lazy_catalog: None },
             tier: Tier::Bundled,
             error: None,
             hash: None,
@@ -189,11 +186,7 @@ pub fn read_embedded(
         },
         Err(e) => Found {
             manifest: placeholder("embedded"),
-            origin: Origin::Embedded {
-                files,
-                psbc,
-                catalogs,
-            },
+            origin: Origin::Embedded { files, psbc, catalogs, lazy_catalog: None },
             tier: Tier::Bundled,
             error: Some(format!("plugin.toml: {e}")),
             hash: None,
@@ -391,7 +384,7 @@ impl Origin {
     /// `files`, each language parsed the first time a string is read in it.
     pub fn catalogs(&self, files: &[(String, String)]) -> Catalogs {
         match self {
-            Origin::Embedded { catalogs, .. } => Catalogs::Table(catalogs),
+            Origin::Embedded { .. } => self.own_catalogs(),
             Origin::Dir { .. } => Catalogs::folder(files),
         }
     }
@@ -399,6 +392,7 @@ impl Origin {
     /// Its message catalogs built directly from this origin without cloning its file list.
     pub fn own_catalogs(&self) -> Catalogs {
         match self {
+            Origin::Embedded { lazy_catalog: Some(lazy), .. } => Catalogs::Lazy(lazy),
             Origin::Embedded { catalogs, .. } => Catalogs::Table(catalogs),
             Origin::Dir { files, .. } => Catalogs::folder_shared(Arc::clone(files)),
         }
@@ -410,6 +404,12 @@ impl Origin {
             Origin::Embedded { files, .. } => intern_icons_iter(plugin, files.iter().copied()),
             Origin::Dir { files, .. } => intern_icons(plugin, files),
         }
+    }
+
+    /// Pre-sanitizes embedded `icons/<name>.svg` files fenced by [`crate::icons::rest_generation`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn prewarm_icons(&self, rest_gen: u64) {
+        if let Origin::Embedded { files, .. } = self { crate::icons::prewarm_static_files_at(files, rest_gen); }
     }
 
     /// The SHA-256 of every file (and embedded `.psbc` bytecode) in this origin without cloning
@@ -683,17 +683,19 @@ pub fn intern_icons(plugin: &str, files: &[(String, String)]) -> Vec<(String, St
     intern_icons_iter(plugin, files.iter().map(|(p, s)| (p.as_str(), s.as_str())))
 }
 
+pub(crate) fn icon_name(path: &str) -> Option<&str> {
+    let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
+    let segs = name.split('/').count();
+    (!name.is_empty() && segs <= 3 && name.split('/').all(|s| !s.is_empty())).then_some(name)
+}
+
 fn intern_icons_iter<'a>(
     plugin: &str,
     files: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Vec<(String, String)> {
     let entries: Vec<(&str, &str)> = files
         .into_iter()
-        .filter_map(|(path, svg)| {
-            let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
-            let segs = name.split('/').count();
-            (!name.is_empty() && segs <= 3 && name.split('/').all(|s| !s.is_empty())).then_some((name, svg))
-        })
+        .filter_map(|(path, svg)| icon_name(path).map(|name| (name, svg)))
         .collect();
     crate::icons::replace_plugin(plugin, &entries)
 }

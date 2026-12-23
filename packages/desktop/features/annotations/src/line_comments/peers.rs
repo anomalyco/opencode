@@ -53,6 +53,8 @@ impl LineComments {
     pub(super) fn version_matching_dyn(&self, server: &ServerKey, sid: &str, same_peer: &SamePeer<'_>) -> u64 {
         let mut h = DefaultHasher::new();
         if let Some(s) = self.session_matching_dyn(server, sid, same_peer) {
+            #[cfg(target_arch = "wasm32")]
+            if !s.list.is_empty() || !s.modes.is_empty() { self.ui_ready.hash(&mut h); }
             for c in &s.list { (&c.id, &c.file, c.selection, &c.comment).hash(&mut h); }
             let mut modes: Vec<_> = s.modes.iter().flat_map(|(surface, m)| m.iter().map(move |(p, mode)| (*surface as u8, p, mode))).collect();
             // `(surface, path)` pairs are unique (outer key, inner key), so the unstable sort is deterministic.
@@ -77,6 +79,10 @@ impl LineComments {
         let mut h = DefaultHasher::new();
         self.plus_quiet_for_matching_dyn(server, sid, surface, same_peer).hash(&mut h);
         if let Some(s) = self.session_matching_dyn(server, sid, same_peer) {
+            #[cfg(target_arch = "wasm32")]
+            if !s.list.is_empty() || s.modes.get(&surface).is_some_and(|m| !m.is_empty()) {
+                self.ui_ready.hash(&mut h);
+            }
             s.list.len().hash(&mut h);
             for c in &s.list { (&c.id, &c.file, c.selection, &c.comment).hash(&mut h); }
             if let Some(m) = s.modes.get(&surface) {
@@ -106,6 +112,8 @@ impl LineComments {
         }
         let mut h = DefaultHasher::new();
         quiet.hash(&mut h);
+        #[cfg(target_arch = "wasm32")]
+        self.ui_ready.hash(&mut h);
         if let Some(s) = session { for c in s.on_file(path) { (&c.id, c.selection, &c.comment).hash(&mut h); } }
         host::hash_mode(mode, &mut h);
         h.finish()

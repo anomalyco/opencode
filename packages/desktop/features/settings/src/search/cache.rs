@@ -60,7 +60,6 @@ pub(super) struct IndexStamp {
     leader_key: Option<String>,
     settings_bits: u8,
     pref_vis_hash: u64,
-    env_secrets: Option<bool>,
     local_server_disabled: bool,
     selected_server_key: ServerKey,
     active_server_key: ServerKey,
@@ -77,7 +76,6 @@ struct StampRef<'a> {
     leader_key: Option<&'a str>,
     settings_bits: u8,
     pref_vis_hash: u64,
-    env_secrets: Option<bool>,
     local_server_disabled: bool,
     selected_server_key: &'a ServerKey,
     active_server_key: &'a ServerKey,
@@ -95,7 +93,6 @@ impl IndexStamp {
             && self.leader_key.as_deref() == other.leader_key
             && self.settings_bits == other.settings_bits
             && self.pref_vis_hash == other.pref_vis_hash
-            && self.env_secrets == other.env_secrets
             && self.local_server_disabled == other.local_server_disabled
             && self.selected_server_key == *other.selected_server_key
             && self.active_server_key == *other.active_server_key
@@ -237,7 +234,6 @@ pub(super) fn cached_index_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> Ca
     let pref_vis_hash = vh.finish();
 
     let selected_server_key = &s.settings_pages().server.key;
-    let env_secrets = s.env_secrets_flag(selected_server_key);
     let local_server_disabled = s.local_server_disabled();
     let active_server_key = s.active_server_key();
 
@@ -295,7 +291,6 @@ pub(super) fn cached_index_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> Ca
         leader_key,
         settings_bits,
         pref_vis_hash,
-        env_secrets,
         local_server_disabled,
         selected_server_key,
         active_server_key: &active_server_key,
@@ -334,7 +329,6 @@ pub(super) fn cached_index_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> Ca
         leader_key: leader_key.map(str::to_owned),
         settings_bits,
         pref_vis_hash,
-        env_secrets,
         local_server_disabled,
         selected_server_key: selected_server_key.clone(),
         active_server_key,

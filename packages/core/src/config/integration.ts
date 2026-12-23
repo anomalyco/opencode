@@ -216,7 +216,9 @@ function withoutCredentials<Value>(settings: Readonly<Record<string, Value>> | u
   return (
     settings &&
     Object.fromEntries(
-      Object.entries(settings).filter(([key]) => !["apiKey", "authToken", "accessToken"].includes(key)),
+      Object.entries(settings).filter(
+        ([key]) => !["apiKey", "authToken", "accessToken", "gatewayApiKey"].includes(key),
+      ),
     )
   )
 }

@@ -2,11 +2,11 @@
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use opencode_kit::model::{AutomationAction, AutomationInfo, AutomationTarget, AutomationTrigger};
 use opencode_kit::servers::ServerKey;
-use rustc_hash::FxHashMap;
 use serde_json::{Map, Value};
 
 use super::super::format::{compare_automations, local_tz_offsets, trigger_label};
@@ -222,8 +222,8 @@ fn row_recipient_id(action: &AutomationAction) -> Option<&str> {
 
 fn resolve_title<'a>(
     s: &'a dyn AutomationsHost,
-    session_titles: Option<&FxHashMap<&'a str, &'a str>>,
-    tab_titles: &FxHashMap<(&'a str, &'a str), &'a str>,
+    session_titles: Option<&HashMap<&'a str, &'a str>>,
+    tab_titles: &HashMap<(&'a str, &'a str), &'a str>,
     srv_key: &'a ServerKey,
     on_active: bool,
     id: &'a str,
@@ -338,7 +338,7 @@ pub fn projection(s: &dyn AutomationsHost) -> Projection {
         sessions: s.sessions_structural_version(),
         tabs: s.tabs_stamp(),
         locale: opencode_i18n::I18N.locale(),
-        tz_offsets: local_tz_offsets(s.now_ms()),
+        tz_offsets: local_tz_offsets(s.now_minute_ms()),
     };
     if let Ok(cache) = st.entries_cache.try_borrow()
         && let Some(hit) = cache.as_ref()
@@ -356,7 +356,7 @@ pub fn projection(s: &dyn AutomationsHost) -> Projection {
     let prev_same_format = prev
         .as_ref()
         .is_some_and(|p| p.stamp.locale == stamp.locale && p.stamp.tz_offsets == stamp.tz_offsets);
-    let mut prev_by_key: FxHashMap<(&str, &str), &Rc<Entry>> = FxHashMap::default();
+    let mut prev_by_key: HashMap<(&str, &str), &Rc<Entry>> = HashMap::new();
     if let Some(p) = &prev
         && !p.projection.entries.is_empty()
     {
@@ -386,7 +386,7 @@ pub fn projection(s: &dyn AutomationsHost) -> Projection {
         }
     }
 
-    let mut project_names: FxHashMap<(&str, &str), &str> = FxHashMap::default();
+    let mut project_names: HashMap<(&str, &str), &str> = HashMap::new();
     if has_active_rows && !projects.is_empty() {
         project_names.reserve(projects.len());
         for p in projects {
@@ -396,12 +396,12 @@ pub fn projection(s: &dyn AutomationsHost) -> Projection {
         }
     }
 
-    let mut session_titles: Option<FxHashMap<&str, &str>> = None;
+    let mut session_titles: Option<HashMap<&str, &str>> = None;
     if active_session_refs > 1
         && !sessions.is_empty()
         && sessions.len() < opencode_runtime::catalog::THRESHOLD
     {
-        let mut map: FxHashMap<&str, &str> = FxHashMap::default();
+        let mut map: HashMap<&str, &str> = HashMap::new();
         map.reserve(sessions.len());
         for info in sessions {
             map.entry(info.id.as_str()).or_insert(&info.title);
@@ -409,7 +409,7 @@ pub fn projection(s: &dyn AutomationsHost) -> Projection {
         session_titles = Some(map);
     }
 
-    let mut tab_titles: FxHashMap<(&str, &str), &str> = FxHashMap::default();
+    let mut tab_titles: HashMap<(&str, &str), &str> = HashMap::new();
     if has_session_refs {
         let titles = s.session_tab_titles();
         if !titles.is_empty() {

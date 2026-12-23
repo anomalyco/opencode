@@ -164,7 +164,7 @@ impl NoticeHeading {
             HeadingStyle::FailedJob => p.text,
             HeadingStyle::Plain => p.muted,
         };
-        let title = text(self.title.to_string()).key("title").font(UI).color(ink).truncate_fade().shrink().min_w(0.0);
+        let title = text(&*self.title).key("title").font(UI).color(ink).truncate_fade().shrink().min_w(0.0);
         let words = row().key("words").gap(tiles::TILE_GAP).center_y().shrink().min_w(0.0).child(mark).child(title);
         if matches!(self.style, HeadingStyle::FailedJob) {
             let failed = opencode_i18n::t!("ui.toolErrorCard.failed");
@@ -187,15 +187,29 @@ fn tile_opts(s: &impl TimelineHost) -> TileOpts {
     TileOpts::from_knobs(s.knobs(), 0, s.reduced_motion() || s.software_decorative_reduced())
 }
 
+#[inline]
 pub(crate) fn tile<S: TimelineHost>(s: &S, p: &Pal, session: &str, n: &Notice, row_key: &str) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { tile_impl(s, p, session, n, row_key) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::diagram::DetailsSplitBridge::activity_rows_notice_tile(s, p, session, n, row_key) }
+}
+
+#[inline]
+pub(super) fn tile_impl<S: TimelineHost>(s: &S, p: &Pal, session: &str, n: &Notice, row_key: &str) -> El {
     let opts = tile_opts(s);
     if let NoticeKind::Job { id, script: Some(outcome), body, .. } = &n.kind {
         return script_notice::tile(s, p, opts, session, row_key, n, id, *outcome, body.as_deref());
     }
+    tile_plain(p, opts, n)
+}
+
+#[inline(never)]
+fn tile_plain(p: &Pal, opts: TileOpts, n: &Notice) -> El {
     let kind = NoticeGlyph::of(n).tile();
-    let notice_row = |st: TileState, left: El, right: Option<El>, said: String| {
+    let notice_row = |st: TileState, left: El, right: Option<El>| {
         let slot_el = tiles::slot(p, opts, kind, st);
-        tiles::row_line("notice-tile", slot_el, left, right).role("status").label(said)
+        tiles::row_line("notice-tile", slot_el, left, right).role("status")
     };
     match &n.kind {
         NoticeKind::Instructions { sources } => {
@@ -210,32 +224,40 @@ pub(crate) fn tile<S: TimelineHost>(s: &S, p: &Pal, session: &str, n: &Notice, r
             if !sources.is_empty() {
                 left = left.child(text(sources.join(", ")).key("sources").font(UI).color(p.faint).truncate_fade().shrink().min_w(0.0));
             }
-            notice_row(TileState::Done, left, None, label.to_owned())
+            notice_row(TileState::Done, left, None).label_static(label)
         }
         NoticeKind::Restart => {
             let label = restart();
             let left = text(label).key("label").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0);
-            notice_row(TileState::Done, left, None, label.to_owned())
+            notice_row(TileState::Done, left, None).label_static(label)
         }
         NoticeKind::Job { description: t, script: None, required, .. } => {
-            let (st, word, ink, said) = if *required {
+            let left = text(t.as_str()).key("label").font(UI).color(if *required { p.text } else { p.muted }).truncate_fade().shrink().min_w(0.0);
+            if *required {
                 let (failed, said) = failed_job(t);
-                (TileState::Failed, Some(RightWord::Alert(failed, p.danger)), p.text, said)
+                notice_row(TileState::Failed, left, tiles::right_meta(p, Some(RightWord::Alert(failed, p.danger)), None, None)).label(said)
             } else {
-                (TileState::Done, None, p.muted, t.clone())
-            };
-            let left = text(t.clone()).key("label").font(UI).color(ink).truncate_fade().shrink().min_w(0.0);
-            notice_row(st, left, tiles::right_meta(p, word, None, None), said)
+                notice_row(TileState::Done, left, tiles::right_meta(p, None, None, None)).label(t.as_str())
+            }
         }
         NoticeKind::Text(t) => {
-            let left = text(t.clone()).key("label").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0);
-            notice_row(TileState::Done, left, None, t.clone())
+            let left = text(t.as_str()).key("label").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0);
+            notice_row(TileState::Done, left, None).label(t.as_str())
         }
         _ => col(),
     }
 }
 
+#[inline]
 pub(crate) fn classic<S: TimelineHost>(s: &S, p: &Pal, session: &str, n: &Notice, row_key: &str) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { classic_impl(s, p, session, n, row_key) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::diagram::DetailsSplitBridge::activity_rows_notice_classic(s, p, session, n, row_key) }
+}
+
+#[inline]
+pub(super) fn classic_impl<S: TimelineHost>(s: &S, p: &Pal, session: &str, n: &Notice, row_key: &str) -> El {
     // Finished background Code Mode script (`timeline-next/row.tsx`, anomalyco/opencode#64741):
     // "Script finished" (or failed / cancelled) in its outcome's ink (`p.cancelled` maps to
     // `yellow-900` in light and `state-fg-warning` in dark, matching `outcomeNoticeColor`),
@@ -244,14 +266,19 @@ pub(crate) fn classic<S: TimelineHost>(s: &S, p: &Pal, session: &str, n: &Notice
     if let NoticeKind::Job { id, script: Some(outcome), body, .. } = &n.kind {
         return script_notice::classic(s, p, session, row_key, n, id, *outcome, body.as_deref());
     }
-    let faint_med = |key: &'static str, words: String| text(words).key(key).font(UI_MED).color(p.faint).truncate_fade().shrink().min_w(0.0);
+    classic_plain(p, n)
+}
+
+#[inline(never)]
+fn classic_plain(p: &Pal, n: &Notice) -> El {
+    let faint_med = |key: &'static str, words: &str| text(words).key(key).font(UI_MED).color(p.faint).truncate_fade().shrink().min_w(0.0);
     let faint = |key: &'static str, words: String| text(words).key(key).font(UI).color(p.faint).truncate_fade().shrink().min_w(0.0);
     // A notice that only tells leads with a faint bare mark, as the timeline's events do (t1582);
     // its words stay its name. The mark is the glyph its `22 pt` tile shows, tinted `p.danger`
     // with a trailing `Failed` label when the job failed, so grouping a notice into a tool group
     // never swaps its icon or hides an error (Hex annotation `1796927034837`).
     let glyph = NoticeGlyph::of(n).icon();
-    let line = |failed: bool, said: String, kids: Vec<El>| {
+    let line = |failed: bool, said: &str, kids: Vec<El>| {
         // `min-h-4` (`timeline-next/row.tsx:1098`, `opencode#67760`): 16 pt line height with 0 overhang.
         row()
             .key("notice")
@@ -261,33 +288,32 @@ pub(crate) fn classic<S: TimelineHost>(s: &S, p: &Pal, session: &str, n: &Notice
             .min_h(16.0)
             .transition(Transition::none())
             .role("status")
-            .label(said.clone())
-            .child(event_row::notice_mark(p, glyph, failed, &said))
+            .child(event_row::notice_mark(p, glyph, failed, said))
             .children(kids)
     };
     match &n.kind {
         NoticeKind::Instructions { sources } => {
             let label = instructions_updated();
-            let mut kids = vec![faint_med("label", label.into())];
+            let mut kids = vec![faint_med("label", label)];
             if !sources.is_empty() {
                 kids.push(faint("sources", sources.join(", ")));
             }
-            line(false, label.to_owned(), kids)
+            line(false, label, kids).label_static(label)
         }
         NoticeKind::Restart => {
             let label = restart();
-            line(false, label.to_owned(), vec![faint_med("label", label.into())])
+            line(false, label, vec![faint_med("label", label)]).label_static(label)
         }
         NoticeKind::Job { description: t, script: None, required: true, .. } => {
             let (failed, said) = failed_job(t);
             let kids = vec![
-                text(t.clone()).key("label").help(t.clone()).font(UI_MED).color(p.text).truncate_fade().shrink().min_w(0.0),
+                text(t.as_str()).key("label").help(t.as_str()).font(UI_MED).color(p.text).truncate_fade().shrink().min_w(0.0),
                 text(failed).key("failed").font(UI_MED).color(p.danger),
             ];
-            line(true, said, kids)
+            line(true, &said, kids).label(said)
         }
         NoticeKind::Text(t) | NoticeKind::Job { description: t, script: None, required: false, .. } => {
-            line(false, t.clone(), vec![faint_med("label", t.clone()).help(t.clone())])
+            line(false, t.as_str(), vec![faint_med("label", t.as_str()).help(t.as_str())]).label(t.as_str())
         }
         _ => col(),
     }

@@ -208,31 +208,132 @@ fn cap_site_label(site: &str) -> String {
     out
 }
 
+const SUFFIX_COUNT: usize = 85;
+const MAX_SUFFIX_LEN: usize = 17;
+const SUFFIX_BUF_LEN: usize = 32;
+
 /// Common two- and three-label public and private hosting suffixes so `*.co.uk`, `*.github.io`,
 /// `*.s3.amazonaws.com`, `a.github.io`, and `foo.co.uk` summarize accurately without a 200 KB PSL
-/// bundle (`review.ts:23-28`).
-const MULTI_LABEL_SUFFIXES: &[&str] = &[
-    // Public suffixes (2-label)
-    "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk",
-    "com.au", "net.au", "org.au", "edu.au", "gov.au",
-    "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
-    "co.nz", "org.nz", "net.nz", "govt.nz",
-    "co.kr", "or.kr", "go.kr",
-    "co.in", "org.in", "net.in", "gov.in",
-    "co.za", "org.za", "gov.za",
-    "co.il", "org.il", "co.id", "or.id",
-    "com.br", "org.br", "net.br", "gov.br",
-    "com.cn", "org.cn", "net.cn", "gov.cn",
-    "com.hk", "org.hk", "com.tw", "org.tw", "com.sg", "org.sg",
-    "com.mx", "org.mx", "com.ar", "com.tr", "com.pl", "com.ua",
-    "com.es", "com.fr", "com.de", "com.my", "com.ph", "com.vn",
-    // Private multi-tenant hosting suffixes (2- and 3-label)
-    "github.io", "gitlab.io", "pages.dev", "workers.dev", "r2.dev", "deno.dev",
-    "vercel.app", "netlify.app", "herokuapp.com", "appspot.com", "web.app",
-    "firebaseapp.com", "cloudfront.net", "amazonaws.com", "s3.amazonaws.com",
-    "azurewebsites.net", "fly.dev", "onrender.com", "blogspot.com", "wordpress.com",
-    "tumblr.com", "myshopify.com", "ngrok.io", "ngrok-free.app", "trycloudflare.com",
+/// bundle (`review.ts:23-28`). Kept sorted in strict ascending ASCII byte order and packed at
+/// compile time into [`SUFFIX_BLOB`] and [`SUFFIX_SPANS`].
+const RAW_SUFFIXES: [&str; SUFFIX_COUNT] = [
+    "ac.jp", "ac.uk", "amazonaws.com", "appspot.com", "azurewebsites.net", "blogspot.com",
+    "cloudfront.net", "co.id", "co.il", "co.in", "co.jp", "co.kr", "co.nz", "co.uk", "co.za",
+    "com.ar", "com.au", "com.br", "com.cn", "com.de", "com.es", "com.fr", "com.hk", "com.mx",
+    "com.my", "com.ph", "com.pl", "com.sg", "com.tr", "com.tw", "com.ua", "com.vn", "deno.dev",
+    "edu.au", "firebaseapp.com", "fly.dev", "github.io", "gitlab.io", "go.jp", "go.kr", "gov.au",
+    "gov.br", "gov.cn", "gov.in", "gov.uk", "gov.za", "govt.nz", "herokuapp.com", "me.uk",
+    "myshopify.com", "ne.jp", "net.au", "net.br", "net.cn", "net.in", "net.nz", "net.uk",
+    "netlify.app", "ngrok-free.app", "ngrok.io", "onrender.com", "or.id", "or.jp", "or.kr",
+    "org.au", "org.br", "org.cn", "org.hk", "org.il", "org.in", "org.mx", "org.nz", "org.sg",
+    "org.tw", "org.uk", "org.za", "pages.dev", "r2.dev", "s3.amazonaws.com", "trycloudflare.com",
+    "tumblr.com", "vercel.app", "web.app", "wordpress.com", "workers.dev",
 ];
+
+const BLOB_LEN: usize = total_len(RAW_SUFFIXES);
+static SUFFIX_BLOB: [u8; BLOB_LEN] = pack_blob::<SUFFIX_COUNT, BLOB_LEN>(RAW_SUFFIXES);
+static SUFFIX_SPANS: [(u16, u8); SUFFIX_COUNT] = pack_spans(RAW_SUFFIXES);
+
+const fn total_len<const N: usize>(items: [&str; N]) -> usize {
+    let mut total = 0usize;
+    let mut i = 0usize;
+    while i < N {
+        total += items[i].len();
+        i += 1;
+    }
+    total
+}
+
+const fn bytes_lt(a: &[u8], b: &[u8]) -> bool {
+    let min_len = if a.len() < b.len() { a.len() } else { b.len() };
+    let mut i = 0usize;
+    while i < min_len {
+        if a[i] != b[i] {
+            return a[i] < b[i];
+        }
+        i += 1;
+    }
+    a.len() < b.len()
+}
+
+const fn pack_blob<const N: usize, const B: usize>(items: [&str; N]) -> [u8; B] {
+    let mut out = [0u8; B];
+    let mut pos = 0usize;
+    let mut i = 0usize;
+    while i < N {
+        let bytes = items[i].as_bytes();
+        let mut j = 0usize;
+        while j < bytes.len() {
+            out[pos] = bytes[j];
+            pos += 1;
+            j += 1;
+        }
+        i += 1;
+    }
+    assert!(pos == B, "packed suffix blob length mismatch");
+    out
+}
+
+const fn pack_spans<const N: usize>(items: [&str; N]) -> [(u16, u8); N] {
+    let mut spans = [(0u16, 0u8); N];
+    let mut off = 0usize;
+    let mut i = 0usize;
+    while i < N {
+        let bytes = items[i].as_bytes();
+        let len = bytes.len();
+        assert!(len > 0, "multi-label suffix must be non-empty");
+        assert!(len <= MAX_SUFFIX_LEN, "multi-label suffix exceeds MAX_SUFFIX_LEN");
+        assert!(len <= SUFFIX_BUF_LEN, "multi-label suffix exceeds stack probe buffer");
+        assert!(off <= u16::MAX as usize, "packed suffix offset overflows u16");
+        if i > 0 {
+            assert!(
+                bytes_lt(items[i - 1].as_bytes(), bytes),
+                "RAW_SUFFIXES must be strictly ascending"
+            );
+        }
+        spans[i] = (off as u16, len as u8);
+        off += len;
+        i += 1;
+    }
+    spans
+}
+
+fn contains_suffix(bytes: &[u8]) -> bool {
+    bytes.len() <= MAX_SUFFIX_LEN
+        && SUFFIX_SPANS
+            .binary_search_by(|&(off, len)| {
+                SUFFIX_BLOB[off as usize..off as usize + len as usize].cmp(bytes)
+            })
+            .is_ok()
+}
+
+fn is_multi_label_suffix(labels: &[&str]) -> bool {
+    let mut total = labels.len().saturating_sub(1);
+    for label in labels {
+        let Some(next) = total.checked_add(label.len()) else {
+            return false;
+        };
+        if next > MAX_SUFFIX_LEN {
+            return false;
+        }
+        total = next;
+    }
+    if total == 0 {
+        return false;
+    }
+    let mut buf = [0u8; SUFFIX_BUF_LEN];
+    let mut pos = 0usize;
+    for (i, label) in labels.iter().enumerate() {
+        if i > 0 {
+            buf[pos] = b'.';
+            pos += 1;
+        }
+        let bytes = label.as_bytes();
+        buf[pos..pos + bytes.len()].copy_from_slice(bytes);
+        pos += bytes.len();
+    }
+    contains_suffix(&buf[..pos])
+}
 
 fn registrable_domain(host: &str) -> Option<String> {
     let trimmed = host.trim_end_matches('.');
@@ -246,7 +347,7 @@ fn registrable_domain(host: &str) -> Option<String> {
     // If the host itself is a known multi-label public or private suffix (e.g. `co.uk`,
     // `github.io`, `s3.amazonaws.com`), it is NOT a registrable single site — return `None`
     // so wildcards (`*.co.uk`, `*.github.io`) stay visible as broad wildcards!
-    if MULTI_LABEL_SUFFIXES.contains(&trimmed) {
+    if contains_suffix(trimmed.as_bytes()) {
         return None;
     }
     let labels: Vec<&str> = trimmed.split('.').collect();
@@ -254,11 +355,8 @@ fn registrable_domain(host: &str) -> Option<String> {
         return None;
     }
     for n in [3usize, 2] {
-        if labels.len() > n {
-            let suffix = labels[labels.len() - n..].join(".");
-            if MULTI_LABEL_SUFFIXES.contains(&suffix.as_str()) {
-                return Some(format!("{}.{suffix}", labels[labels.len() - n - 1]));
-            }
+        if labels.len() > n && is_multi_label_suffix(&labels[labels.len() - n..]) {
+            return Some(labels[labels.len() - n - 1..].join("."));
         }
     }
     Some(format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]))

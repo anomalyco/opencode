@@ -524,9 +524,10 @@ pub(super) fn append_summary(out: &mut String, r: Option<&TimelineVetoReport>) {
 
 /// Writes the optional `,\n    "timelineVeto": {..}` member of `"diagnostics"`, omitted until
 /// this window has probed a frame (existing members and their order stay as they were).
+#[inline(never)]
 pub(in crate::shell::perf) fn write_field(
     r: Option<&TimelineVetoReport>,
-    out: &mut impl Write,
+    out: &mut dyn Write,
 ) -> io::Result<()> {
     match r.filter(|r| r.probed_frames > 0) {
         Some(r) => {
@@ -538,7 +539,8 @@ pub(in crate::shell::perf) fn write_field(
 }
 
 /// Writes RFC 8259 JSON for `"diagnostics.timelineVeto"`; every key and string is static.
-fn write_json(r: &TimelineVetoReport, out: &mut impl Write) -> io::Result<()> {
+#[inline(never)]
+fn write_json(r: &TimelineVetoReport, out: &mut dyn Write) -> io::Result<()> {
     write!(
         out,
         "{{ \"surface\": \"timeline\", \"unit\": \"drawnFrame\", \"probedFrames\": {}, \

@@ -325,3 +325,58 @@ describe("Open Responses completed item reasoning", () => {
     }),
   )
 })
+
+describe("Open Responses completed tool finalization", () => {
+  it.effect("skips tool recovery and finishAll on response.completed with max_output_tokens", () =>
+    Effect.gen(function* () {
+      const response = yield* generate(
+        {
+          type: "response.output_item.added",
+          output_index: 0,
+          item: { type: "function_call", id: "fc_1", call_id: "call_1", name: "lookup", arguments: "" },
+        },
+        { type: "response.function_call_arguments.delta", item_id: "fc_1", delta: '{"q":"a"}' },
+        {
+          type: "response.completed",
+          response: {
+            id: "resp_1",
+            incomplete_details: { reason: "max_output_tokens" },
+            output: [{ type: "function_call", id: "fc_1", call_id: "call_1", name: "lookup", arguments: '{"q":"a"}' }],
+          },
+        },
+      )
+      expect(response.toolCalls).toEqual([])
+      expect(response.finish).toEqual({ reason: "length", raw: "max_output_tokens" })
+    }),
+  )
+
+  it.effect("still flushes pending tools on response.completed when incomplete_details.reason is null", () =>
+    Effect.gen(function* () {
+      const response = yield* generate(
+        {
+          type: "response.output_item.added",
+          output_index: 0,
+          item: { type: "function_call", id: "fc_1", call_id: "call_1", name: "lookup", arguments: "" },
+        },
+        { type: "response.function_call_arguments.delta", item_id: "fc_1", delta: '{"q":"a"}' },
+        {
+          type: "response.completed",
+          response: {
+            id: "resp_1",
+            incomplete_details: { reason: null },
+          },
+        },
+      )
+      expect(response.toolCalls).toEqual([
+        expect.objectContaining({
+          type: "tool-call",
+          id: "call_1",
+          name: "lookup",
+          input: { q: "a" },
+          native: { "openai-compatible": { itemId: "fc_1" } },
+        }),
+      ])
+      expect(response.finish).toEqual({ reason: "tool-calls" })
+    }),
+  )
+})

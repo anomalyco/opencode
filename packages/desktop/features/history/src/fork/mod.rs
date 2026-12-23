@@ -8,10 +8,9 @@
 
 pub mod machine;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
 
 use opencode_kit::client::{Ticket, TicketKind, Write};
 use opencode_kit::mention;
@@ -26,7 +25,7 @@ use opencode_search::query::cycle;
 use opencode_ui::dialog as dlg;
 use opencode_ui::widgets::{DialogSize, dialog_window};
 use rune::machine::Attempt;
-use rune::{Cx, El, Key, KeyEvent, LocalTime, TextEdit, Tx, row, text};
+use rune::{Cx, El, Key, KeyEvent, LocalTime, TextEdit, Tx, WakeKey, row, text};
 use rune_theme_opencode::icons as ic;
 use session_view::palette::Pal;
 use session_view::style::UI;
@@ -86,6 +85,7 @@ pub struct ForkState {
     fixture_cut: HashMap<String, usize>,
     /// Memoized options and filtered rows (interior-mutable so `&self` reads never bump the tracked slot).
     cache: RefCell<Option<ForkCache>>,
+    wake_due: Cell<Option<u64>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -98,11 +98,12 @@ struct ForkCache {
 
 /// How long a fork runs before its row says the server is still working on it.
 const SLOW: f64 = 5.0;
-
+/// Unique even ASCII `WakeKey` (`b"frk_wat0"`, LSB `0`) for fork slow/timeout waits.
+const FORK_WAIT_WAKE_KEY: WakeKey = WakeKey::new(0x6672_6b5f_7761_7430);
+fn cancel_wake(host: &dyn ForkHost, tx: &mut Tx) { if host.fork().wake_due.take().is_some() { tx.cancel_wake(FORK_WAIT_WAKE_KEY); } }
+fn close_tx(host: &mut dyn ForkHost, restore: bool, tx: &mut Tx) { close(host, restore); if !host.fork().is_pending() { cancel_wake(host, tx); } }
 /// Clock time at which a fork timing out at `due` crosses the [`SLOW`] wait threshold.
-fn slow_at(due: f64) -> f64 {
-    due - machine::TIMEOUT_SECS + SLOW
-}
+fn slow_at(due: f64) -> f64 { due - machine::TIMEOUT_SECS + SLOW }
 
 impl ForkState {
     /// The target a fork is on its way from: the picker holds still and shows it pending.
@@ -343,6 +344,7 @@ fn step_fork(host: &mut dyn ForkHost, event: Event, tx: &mut Tx) -> bool {
             }
         }
     }
+    if !host.fork().is_pending() { cancel_wake(host, tx); }
     changed
 }
 
@@ -433,6 +435,7 @@ pub fn open(host: &mut dyn ForkHost, tx: &mut Tx) -> bool {
     if !was_open {
         host.on_overlay_opened(FORK_OVERLAY_ID, return_focus);
     }
+    if !host.fork().is_pending() { cancel_wake(host, tx); }
     true
 }
 
@@ -542,53 +545,46 @@ pub fn filtered(host: &dyn ForkHost) -> Vec<ForkableMessage> { cached_filtered(h
 
 /// Key handler while the Fork dialog is open: Escape closes, arrows cycle rows, Enter forks.
 pub fn key(host: &mut dyn ForkHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    match host.fork().modal {
-        ForkModal::Closed => return false,
-        ForkModal::Open { .. } => {}
-    }
-    if host.fork().search.is_composing() {
+    if !host.fork().is_open() || host.fork().search.is_composing() {
         return false;
     }
-    match ev.key {
-        Key::Escape => {
-            tx.instant();
-            close(host, true);
-            true
+    if ev.key == Key::Escape {
+        tx.instant();
+        close_tx(host, true, tx);
+        return true;
+    }
+    if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
+        if host.fork().is_pending() {
+            return true;
         }
+        tx.instant();
+        let list = cached_filtered(host).1;
+        if !list.is_empty() {
+            let cur = host.fork().active().and_then(|id| list.iter().position(|m| m.id == id));
+            let next = cycle(list.len(), cur, step);
+            let id = list[next].id.clone();
+            if next == 0 {
+                tx.scroll_to_y("fork-scroll", 0.0);
+            } else {
+                tx.scroll_into_view_in("fork-scroll", format!("fork-row-{id}"));
+            }
+            set_modal_active(host, Some(id));
+        }
+        return true;
+    }
+    match ev.key {
         // While a fork runs the list holds still (`fork-dialog.tsx:97-103`).
         Key::Down | Key::Up | Key::Enter if host.fork().is_pending() => true,
-        Key::Down | Key::Up if !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => {
-            tx.instant();
-            let list = cached_filtered(host).1;
-            if !list.is_empty() {
-                let cur = match &host.fork().modal {
-                    ForkModal::Open { active, .. } => active.as_ref().and_then(|id| list.iter().position(|m| &m.id == id)),
-                    ForkModal::Closed => None,
-                };
-                let next = cycle(list.len(), cur, if ev.key == Key::Down { 1 } else { -1 });
-                let id = list[next].id.clone();
-                if next == 0 {
-                    tx.scroll_to_y("fork-scroll", 0.0);
-                } else {
-                    tx.scroll_into_view_in("fork-scroll", format!("fork-row-{id}"));
-                }
-                match &mut host.fork_mut().modal {
-                    ForkModal::Open { active, .. } => *active = Some(id),
-                    ForkModal::Closed => {}
-                }
-            }
-            true
-        }
         Key::Enter if !ev.mods.shift => {
             tx.instant();
             let Some(session) = host.active_session_id().map(str::to_owned) else { return true };
             let list = cached_filtered(host).1;
-            let chosen = match &host.fork().modal {
-                ForkModal::Open { active, .. } => active.as_ref().and_then(|id| list.iter().find(|m| &m.id == id)),
-                ForkModal::Closed => None,
-            }
-            .or_else(|| list.first())
-            .map(|m| m.id.clone());
+            let chosen = host
+                .fork()
+                .active()
+                .and_then(|id| list.iter().find(|m| m.id == id))
+                .or_else(|| list.first())
+                .map(|m| m.id.clone());
             if let Some(chosen_key) = chosen {
                 fork_target(host, &session, target_from_key(&chosen_key), tx);
             }
@@ -620,6 +616,7 @@ pub fn poll(host: &mut dyn ForkHost, tx: &mut Tx) -> bool {
     let (session, due) = match &host.fork().machine.state {
         machine::State::Forking { session, due, .. } => (session.clone(), *due),
         machine::State::Idle => {
+            cancel_wake(host, tx);
             return match host.fork().modal {
                 ForkModal::Open { slow: true, .. } => {
                     match &mut host.fork_mut().modal {
@@ -651,8 +648,13 @@ pub fn poll(host: &mut dyn ForkHost, tx: &mut Tx) -> bool {
         }
         ForkModal::Open { .. } | ForkModal::Closed => false,
     };
-    let wait = if next_slow { due - now } else { at - now };
-    tx.wake_after(Duration::from_secs_f64(wait.max(0.0)));
+    let target = if next_slow { due } else { at };
+    if !target.is_finite() { cancel_wake(host, tx); return changed; }
+    let (bits, clock, f) = (target.to_bits(), tx.clock(), host.fork());
+    if f.wake_due.get() != Some(bits) || !clock.is_finite() || clock >= target {
+        f.wake_due.set(Some(bits));
+        tx.wake_at_key(FORK_WAIT_WAKE_KEY, target);
+    }
     changed
 }
 
@@ -743,7 +745,7 @@ pub fn view<H: ForkHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
     let session = host.active_session_id().unwrap_or_default().to_owned();
     let typed = !host.fork().search.text.is_empty();
 
-    let search_input = dlg::compact_search_field(&host.fork().search, p, "fork-input", opencode_i18n::t!("common.search.placeholder"))
+    let search_input = dlg::combobox_field(dlg::compact_search_field(&host.fork().search, p, "fork-input", opencode_i18n::t!("common.search.placeholder")).label_static(opencode_i18n::t!("command.session.fork")), active.map(|id| format!("fork-row-{id}")))
         .spellcheck(host.spellcheck())
         .on_edit(|s: &mut H| &mut s.fork_mut().search)
         .on_input_change(|s: &mut H, tx: &mut Tx| on_query_change(s, tx))
@@ -774,7 +776,7 @@ pub fn view<H: ForkHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
             }
             flush_compact_gap(&mut children, &mut skipped, "fork-gap");
             let (sid, mid, hover_id) = (session.clone(), item.id.clone(), item.id.clone());
-            let r = row_shell(p, item, is_active, is_pending, slow)
+            let r = row_shell(p, item, is_active, is_pending, slow).position_in_set(idx + 1, list_items.len())
                 .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_row_hover(s, &hover_id, inside, tx))
                 .on_press(move |s: &mut H, tx: &mut Tx| on_row_press(s, &sid, &mid, tx));
             children.push(r);
@@ -786,7 +788,7 @@ pub fn view<H: ForkHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
     let section = dlg::compact_section_bar(p, "fork-desc", opencode_i18n::t!("dialog.fork.description"), None);
     let card = dlg::CompactCard { dialog: "fork-dialog", label: opencode_i18n::t!("command.session.fork"), search: "fork-search", divider: "fork-divider" };
     let dialog = dlg::compact_dialog_card(p, card, [w, dlg::COMPACT_HEAD_H + dlg::COMPACT_SECTION_H + scroll_h], search, Some(section), scroll)
-        .modal(true, |s: &mut H| close(s, true));
+        .modal_tx(true, |s: &mut H, tx: &mut Tx| close_tx(s, true, tx));
     let [scrim, card] = dlg::compact_modal_layer("fork-scrim", p, size, win, dialog);
     [scrim, card.raise()]
 }

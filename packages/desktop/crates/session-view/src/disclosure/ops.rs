@@ -185,6 +185,24 @@ pub(super) fn settle_open(s: &mut dyn DisclosureOps, tx: &mut Tx, key: &str) {
 }
 
 #[inline(never)]
+pub(super) fn settle_shut(s: &mut dyn DisclosureOps, tx: &mut Tx, key: &str) -> bool {
+    if !s.expanded().has_timed() {
+        return false;
+    }
+    let Some(&Disclosure::Shutting { default_open, .. }) = s.expanded().0.get(key) else {
+        return false;
+    };
+    let now = s.clock();
+    let sid = s.active_session_id().map(str::to_owned);
+    let effects = s
+        .expanded_mut()
+        .step_for(sid.as_deref(), key, Event::Shut { default_open });
+    apply_effects(s, Some(tx), Some(now), effects);
+    s.expanded().sync_wake(Some(now), tx);
+    true
+}
+
+#[inline(never)]
 fn shut_or_open(s: &mut dyn DisclosureOps, key: &str, open: bool, default_open: bool) {
     let sid = s.active_session_id().map(str::to_owned);
     let fx = s.expanded_mut().step_for(
@@ -309,20 +327,6 @@ pub(super) fn tail_skip_by(
 }
 
 #[inline(never)]
-pub(super) fn row_key(key: &str) -> Option<String> {
-    let fit = |head: &str, next: &str| key.strip_prefix(head).map(|rest| format!("{next}{rest}"));
-    fit("r-", "th-")
-        .or_else(|| fit("question-", "q-"))
-        .or_else(|| fit("tool:", "p-"))
-        .or_else(|| fit("ev-", "n-"))
-}
-
-#[inline(never)]
-pub(super) fn measured_row(key: &str, hold: &str) -> String {
-    row_key(key).unwrap_or_else(|| hold.to_owned())
-}
-
-#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn apply_press_in_row(
     s: &mut dyn DisclosureOps,
@@ -373,20 +377,6 @@ pub(super) fn collapse_in_row(
         return;
     }
     apply_press_in_row(s, tx, key, false, default_open, row, hold, hint);
-}
-
-#[inline(never)]
-pub(super) fn set_instant(
-    s: &mut dyn DisclosureOps,
-    tx: &mut Tx,
-    key: &str,
-    default_open: bool,
-    hold: &str,
-) {
-    let opening = !is_open(s, key, default_open);
-    tx.instant();
-    shut_or_open(s, key, opening, default_open);
-    anchor(s, tx, opening, hold, hold);
 }
 
 #[inline(never)]

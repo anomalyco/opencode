@@ -4,6 +4,8 @@
 use opencode_plugin_runtime::js::{Data, JsFn, map};
 use rune::Tx;
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use super::engine;
 use super::{Life, Tier, cx, dormant, eval_bool, intern, panels, spawn, wake_and_find_fn};
 use crate::App;
 use crate::plugin_host::bridge::command_flags;
@@ -109,6 +111,39 @@ fn message_ctx_data(session: &str, message_id: &str, role: &str, text: &str) -> 
 
 /// Plugin `session.message` menu items offered for `(session, message_id, role, text)`.
 pub fn message_menu_items(app: &App, session: &str, message_id: &str, role: &str, text: &str) -> Vec<MessageMenuItem> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        message_menu_items_impl(app, session, message_id, role, text)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if let Some(eng) = engine::ready(app) {
+            return (eng.message_menu_items)(app, session, message_id, role, text);
+        }
+        // `adopted_script()` can only be `Some` once `engine::ready(app)` exposes the vtable;
+        // while unloaded, still request wake for any dormant plugin declaring `session.message`.
+        for (_, p) in app.plugins.listed() {
+            let running = p.running();
+            debug_assert!(!running, "message_menu_items called before psychoscript engine loaded");
+            if running {
+                continue;
+            }
+            let has_item = p
+                .half
+                .contribs
+                .borrow()
+                .menu_items
+                .iter()
+                .any(|c| c.spec.menu == opencode_plugin_spec::MenuName::SessionMessage);
+            if has_item {
+                dormant::want_now(app, &p.manifest.id);
+            }
+        }
+        Vec::new()
+    }
+}
+
+pub(in crate::plugin_host) fn message_menu_items_impl(app: &App, session: &str, message_id: &str, role: &str, text: &str) -> Vec<MessageMenuItem> {
     let args = [Data::String(message_id.to_owned()), message_ctx_data(session, message_id, role, text)];
     let mut out = Vec::new();
     for (i, p) in app.plugins.listed() {
@@ -192,6 +227,26 @@ fn find_menu_fn(app: &mut App, key: &str, name: &str) -> Option<(usize, JsFn)> {
 
 /// Runs plugin `session.message` menu item `key` for `(session, message_id, role, text)`.
 pub fn run_message_menu_item(
+    app: &mut App,
+    key: &str,
+    session: &str,
+    message_id: &str,
+    role: &str,
+    text: &str,
+    tx: &mut Tx,
+) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        run_message_menu_item_impl(app, key, session, message_id, role, text, tx)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        // `plugin-msg:*` entries are only emitted once `message_menu_items` runs with `engine::ready`.
+        engine::ready(app).is_some_and(|eng| (eng.run_message_menu_item)(app, key, session, message_id, role, text, tx))
+    }
+}
+
+pub(in crate::plugin_host) fn run_message_menu_item_impl(
     app: &mut App,
     key: &str,
     session: &str,

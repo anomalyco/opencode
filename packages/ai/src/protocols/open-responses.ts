@@ -1498,6 +1498,7 @@ const onResponseFinish = Effect.fnUntraced(function* (state: ParserState, event:
   let current = state
   const events: StreamEvent[] = []
   if (event.type === "response.completed") {
+    const finalizeTools = ProviderShared.canFinalizeTools(mapFinishReason(event, false))
     // An output item's array position is its output index.
     for (const item of (event.response?.output ?? []).map((item, index) => resolveItem(state, item, index))) {
       // Terminal recovery cannot insert a checkpoint before already-emitted content.
@@ -1508,29 +1509,33 @@ const onResponseFinish = Effect.fnUntraced(function* (state: ParserState, event:
         )
       const recoverable =
         item.type === "compaction" ||
-        ((item.type === "function_call" || item.type === "custom_tool_call") && current.tools[item.id] !== undefined)
+        (finalizeTools &&
+          (item.type === "function_call" || item.type === "custom_tool_call") &&
+          current.tools[item.id] !== undefined)
       if (!recoverable) continue
       const [next, emitted] = yield* onOutputItemDone(current, item)
       current = next
       events.push(...emitted)
     }
-    // Some compatible providers omit output_item.done even after completing the response.
-    const open = OpenAIFreeform.close(
-      current.tools,
-      Object.keys(current.tools).filter((key) => current.tools[key]?.native?.[current.metadataKey]?.custom === true),
-      current.custom,
-      current.metadataKey,
-    )
-    events.push(...open.events)
-    const pending = yield* ToolStream.finishAll(current.id, open.tools)
-    current = {
-      ...current,
-      tools: pending.tools,
-      hasFunctionCall:
-        current.hasFunctionCall ||
-        pending.events.some((event) => event.type === "tool-call" || event.type === "tool-input-error"),
+    if (finalizeTools) {
+      // Some compatible providers omit output_item.done even after completing the response.
+      const open = OpenAIFreeform.close(
+        current.tools,
+        Object.keys(current.tools).filter((key) => current.tools[key]?.native?.[current.metadataKey]?.custom === true),
+        current.custom,
+        current.metadataKey,
+      )
+      events.push(...open.events)
+      const pending = yield* ToolStream.finishAll(current.id, open.tools)
+      current = {
+        ...current,
+        tools: pending.tools,
+        hasFunctionCall:
+          current.hasFunctionCall ||
+          pending.events.some((event) => event.type === "tool-call" || event.type === "tool-input-error"),
+      }
+      events.push(...pending.events)
     }
-    events.push(...pending.events)
   }
   // Some streams omit output_item.done. Reconcile open fragments before finish closes them.
   for (const [id, item] of Object.entries(current.reasoningItems)) {

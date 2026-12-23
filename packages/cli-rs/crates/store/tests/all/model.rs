@@ -1475,7 +1475,7 @@ const KNOWN: &[(&str, &str, &[Op])] = &[
     // More shells start during the read than its overlay holds: it publishes its list and reads again.
     ("shell overlay overflows", "shells", &[Op::SyncShells, Op::ShellBurst]),
     // O5: a durable `session.text.started` that the snapshot already holds added a second text part, so the reply
-    // showed twice, also after `session.text.ended` (O5-text-started-replay).
+    // showed twice, also after `session.text.ended` (deviation retired; TS fixed in #74465).
     (
         "text.started replayed over a snapshot",
         "transcript ses_1",

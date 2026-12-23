@@ -263,22 +263,32 @@ pub(super) fn open_session_menu(
     crate::session_menu::hydrate(s);
     let target = Target::on(server, id, Spot::Row);
     let regenerating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(server, id);
-    let read = crate::servers::runtime::with_server(s, server, |s| {
-        crate::session_menu::lines(s, &target).into_iter().find_map(|line| match line {
-            crate::session_menu::Line::Item(i) if matches!(i.id, "read" | "unread") => Some(Item::new(i.id, i.title)),
-            _ => None,
-        })
+    let (read, copy_sub, plugins) = crate::servers::runtime::with_server(s, server, |s| {
+        (
+            crate::session_menu::read_toggle_line(s, &target).and_then(|line| match line {
+                crate::session_menu::Line::Item(i) => Some(Item::new(i.id, i.title)),
+                _ => None,
+            }),
+            crate::session_menu::copy::submenu(s, server, id),
+            crate::session_menu::plugin_items(s, id),
+        )
     })
-    .flatten();
-    let copy_sub = crate::servers::runtime::with_server(s, server, |s| crate::session_menu::copy::submenu(s, server, id)).flatten();
+    .unwrap_or_default();
     let muted = crate::session_menu::preferences::muted(server, id);
     // Rename, Copy and Export first, then everything else.
     let mut menu = Menu::new(t!("command.category.session")).item(Item::new("rename", t!("common.rename")).enabled(!regenerating));
-    if let Some(crate::session_menu::Line::Sub { id: sid, title, menu: sub }) = copy_sub {
-        menu = menu.submenu(sid, title, sub);
+    if let Some(crate::session_menu::Line::Sub { id: sid, title, enabled, menu: sub }) = copy_sub {
+        menu = menu.submenu_enabled(sid, title, enabled, sub);
+    }
+    if let crate::session_menu::Line::Sub { id: sid, title, enabled, menu: sub } =
+        crate::session_menu::export::submenu(!s.exporting(server, id))
+    {
+        menu = menu.submenu_enabled(sid, title, enabled, sub);
+    }
+    if !plugins.is_empty() {
+        menu = menu.separator().items(plugins);
     }
     menu = menu
-        .item(Item::new("export", format!("{}\u{2026}", t!("common.export"))).enabled(!s.exporting(server, id)))
         .separator()
         .item(Item::new("pin", if pinned { t!("sidebar.recent.unpin") } else { t!("sidebar.recent.pin") }));
     // Rune-only (`pin_drag.rs`): official Recent's pinned rows offer these (`sidebar.recent.moveUp`).

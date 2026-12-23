@@ -1,7 +1,9 @@
 //! Desktop host adapter for `opencode-feature-composer-input::slash`
 //! (`features/composer-input`).
 
-pub use opencode_feature_composer_input::slash::*;
+pub use opencode_feature_composer_input::slash::{
+    BuiltinSlashCommand, Command, CommandRead, Item, Slash, SlashHost, commands, parse_slash,
+};
 
 use opencode_kit::client::Server;
 use opencode_kit::model::{SessionInfo, Transcript};
@@ -119,6 +121,15 @@ fn hash_plugin_slash_flags(app: &App, contrib_epoch: u64, h: &mut std::hash::Def
     true
 }
 
+fn plugin_slash_strokes(app: &App, id: &str, default_chord: Option<rune::Chord>) -> Vec<rune::Chord> {
+    if let Some(bind) = crate::keymap::Bind::by_id(id) { return bind.strokes(); }
+    if app.kernel.commands.get(id).is_some() { return crate::keymap::command_strokes(app, id); }
+    match crate::keymap::overrides::bindings(id) {
+        Some(kb) => kb.first().map_or_else(Vec::new, |seq| seq.chords().to_vec()),
+        None => default_chord.into_iter().collect(),
+    }
+}
+
 impl SlashHost for App {
     fn slash(&self) -> &Slash {
         &self.kernel.slots.get(&crate::add_menu::ADD_MENU).slash
@@ -149,6 +160,16 @@ impl SlashHost for App {
     }
 
     fn slash_prefetch_ready(&self) -> bool {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            if crate::attachments::split::ready_input_module(self).is_none() {
+                return false;
+            }
+            if crate::attachments::split::lazy::forcing_slash_fetch() {
+                return self.has_composer()
+                    && matches!(*self.source, Source::Live { requests: Some(_), .. });
+            }
+        }
         self.has_composer()
             && matches!(*self.source, Source::Live { requests: Some(_), .. })
             && !self.composer_directory().is_empty()
@@ -166,15 +187,15 @@ impl SlashHost for App {
         let mut h = DefaultHasher::new();
         let route = rune::Tracked::untracked(&self.route);
         let active_server = crate::servers::runtime::active(self);
-        let (session_id, scope) = match route {
+        let (session_id, routed_id, scope) = match route {
             crate::Route::Session { server: route_server, id } => {
                 let sid = (!self.live()
                     || crate::servers::runtime::same_peer_key(route_server, active_server))
                     .then_some(id.as_str());
-                (sid, id.as_str())
+                (sid, Some(id.as_str()), id.as_str())
             }
-            crate::Route::Draft(id) => (None, id.as_str()),
-            _ => (None, opencode_pickers::DRAFT),
+            crate::Route::Draft(id) => (None, None, id.as_str()),
+            _ => (None, None, opencode_pickers::DRAFT),
         };
         let active_dir = self.composer_directory();
         let picked_model = self.composer_ext.pickers.selections.get(scope).map(|s| &s.model);
@@ -185,6 +206,18 @@ impl SlashHost for App {
             && session_id
                 .and_then(|id| rune::Tracked::untracked(&self.transcripts).get(id))
                 .is_some_and(|t| transcript_has_visible_user_message(t, revert));
+        // Only `/undo` (`App::can_undo_session`) reads `self.inboxes` among built-in `/` commands,
+        // checking solely the routed session before `revert` when no transcript user message is visible.
+        // Live/dormant plugin `enabled` predicates are hashed below via `hash_plugin_slash_flags`.
+        let has_undoable_inbox_item = !has_visible_user_message
+            && routed_id.is_some_and(|id| {
+                let target = if session_id == Some(id) { session } else { self.session_untracked(id) };
+                if target.is_some_and(|s| s.parent.is_some()) { return false; }
+                let boundary = target.and_then(SessionInfo::revert);
+                rune::Tracked::untracked(&self.inboxes)
+                    .get(id)
+                    .is_some_and(|ib| ib.items.iter().rev().any(|i| boundary.is_none_or(|b| i.id.as_str() < b)))
+            });
         let contrib_epoch = crate::plugin_host::contrib::epoch();
         (
             crate::keymap::overrides::version(),
@@ -213,8 +246,7 @@ impl SlashHost for App {
         (
             self.kernel.slots.version(&crate::session_menu::MENUS),
             self.kernel.slots.version(&crate::rewind::REWIND),
-            rune::Tracked::id(&self.inboxes),
-            rune::Tracked::version(&self.inboxes),
+            has_undoable_inbox_item,
             rune::Tracked::id(&self.plugins),
             rune::Tracked::version(&self.plugins),
         )
@@ -226,26 +258,33 @@ impl SlashHost for App {
     }
 
     fn builtin_slash_commands(&self) -> Vec<BuiltinSlashCommand> {
-        let mut own: Vec<BuiltinSlashCommand> = self
-            .commands()
-            .into_iter()
-            .filter(|c| !matches!(c.run, crate::commands::Run::Plugin(_)))
-            .filter_map(|c| {
-                let name = c.slash?;
-                // Desktop's `/new` is `session.new`, which has no keys of its own (`use-session-commands.tsx:446-451`).
-                let keys = if name == "new" { Vec::new() } else { c.strokes() };
-                Some(BuiltinSlashCommand {
-                    id: c.id,
-                    name: name.into(),
-                    title: c.title.into(),
-                    description: c.description.into(),
-                    keys,
-                    // `/rename` takes a title (`message-timeline.tsx:306-307`).
-                    args: self.kernel.commands.get(c.id).is_some_and(|e| e.words.is_some()),
-                    complete: c.complete,
+        let mut own: Vec<BuiltinSlashCommand> = self.kernel.commands.iter_with_keybinds().filter_map(|(c, kb)| {
+            let name = c.slash?;
+            if !c.is_enabled(self) { return None; }
+            // Desktop's `/new` is `session.new`, which has no keys of its own (`use-session-commands.tsx:446-451`).
+            let keys = if name == "new" {
+                Vec::new()
+            } else if let Some(bind) = c.bind_id.and_then(crate::keymap::Bind::by_id) {
+                bind.strokes()
+            } else {
+                crate::keymap::sequence::first(c.id).unwrap_or_else(|| {
+                    crate::keymap::overrides::command(c.id)
+                        .map_or_else(|| kb.and_then(|k| k.chords().first().copied()), |k| k.chords().first().copied())
+                        .into_iter()
+                        .collect()
                 })
+            };
+            Some(BuiltinSlashCommand {
+                id: c.id,
+                name: name.into(),
+                title: c.title_for(self).into(),
+                description: c.description_text().unwrap_or("").into(),
+                keys,
+                // `/rename` takes a title (`message-timeline.tsx:306-307`).
+                args: c.words.is_some(),
+                complete: c.complete,
             })
-            .collect();
+        }).collect();
         // Plugin commands, hidden ones too (`/btw`), as Desktop's `slashCommands` lists them.
         own.extend(crate::plugin_host::slash_commands(self).into_iter().map(|c| BuiltinSlashCommand {
             id: c.id,
@@ -253,7 +292,7 @@ impl SlashHost for App {
             title: c.title.into(),
             description: c.description.into(),
             // A plugin's keys show too, as Desktop's `/terminal` shows Ctrl+` (`editor.tsx:1400-1402`).
-            keys: crate::keymap::command_strokes(self, c.id),
+            keys: plugin_slash_strokes(self, c.id, c.default_chord),
             args: c.args,
             complete: None,
         }));
@@ -334,43 +373,87 @@ impl App {
     }
 
     pub fn slash_query(&self) -> Option<String> {
-        opencode_feature_composer_input::slash::slash_query(self)
+        self.kernel.slots.get(&crate::suggestions::SUGGEST).state.commands().map(|l| l.query.clone())
     }
 
     pub fn slash_list(&self) -> Vec<Item> {
-        opencode_feature_composer_input::slash::slash_list(self)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (crate::attachments::split::eager_module().slash_list)(self) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        crate::attachments::split::ready_module(self).map_or_else(Vec::new, |m| (m.slash_list)(self))
     }
 
     pub fn slash_items(&self) -> Vec<Item> {
-        opencode_feature_composer_input::slash::slash_items(self)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (crate::attachments::split::eager_module().slash_items)(self) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        crate::attachments::split::ready_module(self).map_or_else(Vec::new, |m| (m.slash_items)(self))
     }
 
     pub fn slash_item_ids(&self) -> Vec<String> {
-        opencode_feature_composer_input::slash::slash_item_ids(self)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (crate::attachments::split::eager_module().slash_item_ids)(self) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        crate::attachments::split::ready_module(self).map_or_else(Vec::new, |m| (m.slash_item_ids)(self))
     }
 
     pub fn slash_active(&self) -> Option<String> {
-        opencode_feature_composer_input::slash::slash_active(self)
+        self.kernel.slots.get(&crate::suggestions::SUGGEST).state.commands().and_then(|l| l.active.id()).map(str::to_owned)
     }
 
     pub fn pick_command(&mut self, id: &str, menu: bool, tx: &mut Tx) {
-        opencode_feature_composer_input::slash::pick_command(self, id, menu, tx);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (crate::attachments::split::eager_module().pick_command)(self, id, menu, tx);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = crate::attachments::split::ready_module(self) {
+            crate::attachments::split::actions::pick_command_ready(self, m, id, menu, tx);
+        }
     }
 
     pub fn run_slash(&mut self, text: &str, tx: &mut Tx) -> bool {
-        opencode_feature_composer_input::slash::run_slash(self, text, tx)
+        self.run_slash_with_mode(text, crate::send::SubmitMode::Default, tx)
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    pub(crate) fn run_slash_with_mode(&mut self, text: &str, _mode: crate::send::SubmitMode, tx: &mut Tx) -> bool {
+        (crate::attachments::split::eager_module().run_slash)(self, text, tx)
+    }
+
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) fn run_slash_with_mode(&mut self, text: &str, mode: crate::send::SubmitMode, tx: &mut Tx) -> bool {
+        if let Some(m) = crate::attachments::split::ready_module(self) {
+            crate::attachments::split::actions::run_slash_ready(self, m, text, mode, tx)
+        } else {
+            crate::attachments::split::actions::run_slash(self, text, mode, tx)
+        }
     }
 
     pub fn poll_commands(&mut self, tx: &mut Tx) -> bool {
-        opencode_feature_composer_input::slash::poll_commands(self, tx)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (crate::attachments::split::eager_module().poll_commands)(self, tx) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            let Some(m) = crate::attachments::split::ready_module(self) else {
+                return false;
+            };
+            let changed = (m.poll_commands)(self, tx);
+            let replayed = crate::attachments::split::actions::poll_awaiting_slash(self, m, tx);
+            changed || replayed
+        }
     }
 
     pub fn slash_command(&self, text: &str) -> Option<(String, String)> {
-        opencode_feature_composer_input::slash::slash_command(self, text)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (crate::attachments::split::eager_module().slash_command)(self, text) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        crate::attachments::split::ready_module(self).and_then(|m| (m.slash_command)(self, text))
     }
 }
 
 /// The `/` popover over the composer.
 pub fn commands_view(s: &App, p: &Pal, cx: &Cx<App>) -> Option<El> {
-    opencode_feature_composer_input::slash::commands_view::<App>(s, p, cx)
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { (crate::attachments::split::eager_module().commands_view)(s, p, cx) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    crate::attachments::split::lazy::ready_tracked(s).and_then(|m| (m.commands_view)(s, p, cx))
 }

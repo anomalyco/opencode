@@ -6,7 +6,6 @@
 use rune::{El, Spring, TextStyle, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use session_view::palette::{Elevate as _, Pal};
-use session_view::style::INSTANT;
 use opencode_ui::focus::FocusExt as _;
 use opencode_ui::virtual_key::with_prefixed_key;
 
@@ -40,7 +39,6 @@ fn cancel_button_shell(p: &Pal, name: &str) -> El {
         .focus_inset(p)
         .help(opencode_i18n::t!("prompt.toast.uploading.cancelFile", filename = name.to_owned()))
         .hover_group()
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(&ic::OUTLINE_XMARK, 12.0).color(p.icon_muted))
         .child(icon(&ic::OUTLINE_XMARK, 12.0).color(p.icon).absolute(4.0, 4.0).group_opacity(0.0, 1.0))
 }
@@ -120,5 +118,5 @@ pub fn card<H: AttachmentsHost + 'static>(s: &H, p: &Pal, content_shows: bool) -
             upload_row_shell(p, u, i > 0, cancel)
         })
         .collect();
-    card_shell(p, content_shows, rows).on_press(|_: &mut H| {})
+    card_shell(p, content_shows, rows).on_background_press(|_: &mut H| {})
 }

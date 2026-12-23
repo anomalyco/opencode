@@ -25,7 +25,7 @@ use crate::{RestoreHost, RestoreRoute, RestoreVersions};
 
 mod previews;
 
-pub use previews::Previews;
+pub use previews::{Previews, save_departed_session};
 use previews::{EncodeGuard, EncodedPreview, KeptOlder, KeptPreview, PreviewEncodeEffect, PreviewEncodeEvent, WorkerOutcome};
 
 /// A preview stays inside the boot record's first read (64 KiB pages).
@@ -484,10 +484,10 @@ fn live_copy_due(host: &dyn RestoreHost, server: &ServerKey, id: &str) -> bool {
     if !host.same_peer_key(server, &host.active_server()) { return false; }
     let Some(t) = host.transcript(id) else { return false };
     if t.messages.is_empty() || host.has_pages_gap(id) || is_busy(host, id, &t.messages) { return false; }
-    let cold = host.is_cold_transcript(id) || (t.has_cold() && t.messages.len() < crate::copies::MESSAGES);
+    let cold = host.is_cold_transcript(id) || (t.has_cold() && t.messages.len() < crate::copies_ops::MESSAGES);
     if cold { return false; }
     let msg_stamp = stamp(&t.messages, host.transcript_version(id));
-    crate::copies::copy_due(host, server, id, msg_stamp, false)
+    crate::copies_ops::copy_due(host, server, id, msg_stamp, false)
 }
 
 /// Encodes and stores/queues a live settled session when leaving it on the exact tick it settled
@@ -497,22 +497,22 @@ fn flush_live_session_copy(host: &mut dyn RestoreHost, server: &ServerKey, id: &
     let work = {
         let Some(t) = host.transcript(id) else { return };
         if t.messages.is_empty() || host.has_pages_gap(id) || is_busy(host, id, &t.messages) { return; }
-        let cold = host.is_cold_transcript(id) || (t.has_cold() && t.messages.len() < crate::copies::MESSAGES);
+        let cold = host.is_cold_transcript(id) || (t.has_cold() && t.messages.len() < crate::copies_ops::MESSAGES);
         if cold { return; }
         let msg_stamp = stamp(&t.messages, host.transcript_version(id));
-        if !crate::copies::copy_due(host, server, id, msg_stamp, sync) { return; }
+        if !crate::copies_ops::copy_due(host, server, id, msg_stamp, sync) { return; }
         if sync {
             rune::marks::mark("state.copy.encode");
-            let bytes = crate::copies::encode(&t.messages);
+            let bytes = crate::copies_ops::encode(&t.messages);
             rune::marks::mark("state.copy.encoded");
             (msg_stamp, CopyWork::Sync(bytes))
         } else {
-            (msg_stamp, CopyWork::Async(Arc::from(crate::copies::encode_slice(&t.messages))))
+            (msg_stamp, CopyWork::Async(Arc::from(crate::copies_ops::encode_slice(&t.messages))))
         }
     };
     match work.1 {
-        CopyWork::Sync(bytes) => crate::copies::store_or_defer(host, server, id, work.0, bytes, true),
-        CopyWork::Async(messages) => crate::copies::queue_encode(host, server.clone(), id.to_owned(), work.0, messages),
+        CopyWork::Sync(bytes) => crate::copies_ops::store_or_defer(host, server, id, work.0, bytes, true),
+        CopyWork::Async(messages) => crate::copies_ops::queue_encode(host, server.clone(), id.to_owned(), work.0, messages),
     }
 }
 
@@ -528,10 +528,10 @@ fn active_superseding_deferred<'a>(
     let deferred_stamp = host.restore().copies.deferred_stamp(host, server, id)?;
     let t = host.transcript(id)?;
     if t.messages.is_empty() || host.has_pages_gap(id) || is_busy(host, id, &t.messages) { return None; }
-    let cold = host.is_cold_transcript(id) || (t.has_cold() && t.messages.len() < crate::copies::MESSAGES);
+    let cold = host.is_cold_transcript(id) || (t.has_cold() && t.messages.len() < crate::copies_ops::MESSAGES);
     if cold { return None; }
     let msg_stamp = stamp(&t.messages, host.transcript_version(id));
-    (msg_stamp != deferred_stamp && crate::copies::copy_due(host, server, id, msg_stamp, true)).then_some((server, id.as_str()))
+    (msg_stamp != deferred_stamp && crate::copies_ops::copy_due(host, server, id, msg_stamp, true)).then_some((server, id.as_str()))
 }
 
 fn active_preview_work(
@@ -549,7 +549,7 @@ fn active_preview_work(
     let msg_stamp = stamp(&t.messages, host.transcript_version(id));
     // The session's copy for reading it later (`copies`), once it has settled.
     // A transcript that's still the boot record's two turns would overwrite a fuller copy.
-    let cold = host.is_cold_transcript(id) || (t.has_cold() && t.messages.len() < crate::copies::MESSAGES);
+    let cold = host.is_cold_transcript(id) || (t.has_cold() && t.messages.len() < crate::copies_ops::MESSAGES);
     let route_server = current_route.filter(|(_, rid)| rid == id).map(|(s, _)| s);
     // The place is read as the messages change and as the window hides, closes or quits; as
     // it moves, `preview_place` keeps up.
@@ -569,23 +569,23 @@ fn active_preview_work(
     let needs_preview = route_server.is_some() && !matches_kept && !pending;
     let copy = (!busy
         && !cold
-        && route_server.is_some_and(|srv| crate::copies::copy_due(host, srv, id, msg_stamp, now)))
+        && route_server.is_some_and(|srv| crate::copies_ops::copy_due(host, srv, id, msg_stamp, now)))
     .then(|| {
         if now {
             rune::marks::mark("state.copy.encode");
-            let bytes = crate::copies::encode(&t.messages);
+            let bytes = crate::copies_ops::encode(&t.messages);
             rune::marks::mark("state.copy.encoded");
             CopyWork::Sync(bytes)
         } else {
             let slice = if needs_preview {
-                let copy_start = t.messages.len().saturating_sub(crate::copies::MESSAGES);
+                let copy_start = t.messages.len().saturating_sub(crate::copies_ops::MESSAGES);
                 let start = bounded_async_preview_ranges(&t.messages, turn)
                     .0
                     .filter(|&(_, end, _)| end >= copy_start)
                     .map_or(copy_start, |(base, _, _)| base.min(copy_start));
                 &t.messages[start..]
             } else {
-                crate::copies::encode_slice(&t.messages)
+                crate::copies_ops::encode_slice(&t.messages)
             };
             CopyWork::Async(Arc::from(slice))
         }
@@ -684,7 +684,7 @@ fn poll_preview_inner(
     if flush_encoded_previews(host) {
         host.restore().preview_poll_stamp.set(None);
     }
-    crate::copies::flush_encoded(host, now);
+    crate::copies_ops::flush_encoded(host, now);
     let route_ver = versions.map(|v| v.route);
     let mut steady_stamp = None;
     let is_deferred_clean = |h: &dyn RestoreHost| {
@@ -724,10 +724,10 @@ fn poll_preview_inner(
         PreviewDebounceEffect::Run { flush_departed_live } => (false, flush_departed_live),
         PreviewDebounceEffect::DeferIncoming { flush_departed_live } => (true, flush_departed_live),
     };
-    if let Some((prev_server, prev_id)) = crate::copies::track_shown(host, current_route.as_ref()) {
+    if let Some((prev_server, prev_id)) = crate::copies_ops::track_shown(host, current_route.as_ref()) {
         // Flush any pre-encoded `v7` copy directly (survives tab-close eviction & server swap).
         if host.restore().copies.has_deferred() {
-            crate::copies::flush_deferred_session(host, &prev_server, &prev_id);
+            crate::copies_ops::flush_deferred_session(host, &prev_server, &prev_id);
         }
         // Catch a turn that settled on the exact tick of switching away (if transcript is live).
         // During rapid tab switching (`!flush_departed_live`), record dirty departed sessions
@@ -739,7 +739,7 @@ fn poll_preview_inner(
         }
     }
     let skip = if now { active_superseding_deferred(host, current_route.as_ref()) } else { None };
-    crate::copies::flush_due_deferred(host, current_route.as_ref(), now, skip);
+    crate::copies_ops::flush_due_deferred(host, current_route.as_ref(), now, skip);
     if defer_incoming {
         host.restore().preview_poll_stamp.set(None);
         return LivenessUpdate::Set(None);
@@ -779,8 +779,8 @@ fn poll_preview_inner(
             }
         }
         match copy {
-            Some(CopyWork::Sync(bytes)) => crate::copies::store_or_defer(host, &server, &id, msg_stamp, bytes, true),
-            Some(CopyWork::Async(messages)) => crate::copies::queue_encode(host, server, id, msg_stamp, messages),
+            Some(CopyWork::Sync(bytes)) => crate::copies_ops::store_or_defer(host, &server, &id, msg_stamp, bytes, true),
+            Some(CopyWork::Async(messages)) => crate::copies_ops::queue_encode(host, server, id, msg_stamp, messages),
             None => {}
         }
     }

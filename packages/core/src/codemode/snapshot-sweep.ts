@@ -53,7 +53,8 @@ const keep = Effect.fn("CodeModeSnapshotSweep.keep")(function* (db: Database.Int
 /** Deletes snapshots no running call or job refers to, and stale temporary files. Only with full Code Mode on. */
 export const sweep = Effect.fn("CodeModeSnapshotSweep.sweep")(function* () {
   if (!(yield* Flag.enabled("full_codemode"))) return
-  const db = (yield* Database.Service).db
+  const database = yield* Database.Service
+  const db = database.db
   const store = yield* CodeModeSnapshots.Service
   yield* store.sweep({ keep: keep(db) })
 })

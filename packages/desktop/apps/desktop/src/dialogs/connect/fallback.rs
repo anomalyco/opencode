@@ -11,6 +11,7 @@ use session_view::palette::Pal;
 
 use super::split::{self, SplitOverlay};
 use crate::palette::kit;
+pub(crate) use crate::surfaces::split::reload_browser_page;
 use crate::{App, widgets};
 
 fn skeleton_bar(p: &Pal, w: f32, h: f32, alpha: f32) -> El {
@@ -62,80 +63,3 @@ pub(super) fn dialog_failed(p: &Pal, which: SplitOverlay, noun: &str, err: &Lazy
         .child(text(detail).font(widgets::BODY).color(p.muted).wrap().w_full())
         .child(row().gap(8.0).pt(4.0).child(primary).child(close))
 }
-
-#[cfg(target_arch = "wasm32")]
-fn try_apply_web_update(window: &web_sys::Window) -> bool {
-    use wasm_bindgen::{JsCast, JsValue};
-    js_sys::Reflect::get(window, &JsValue::from_str("opencodeApplyWebUpdate"))
-        .ok()
-        .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
-        .and_then(|f| f.call0(window).ok())
-        .and_then(|v| v.as_bool())
-        == Some(true)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn call_location_reload(window: &web_sys::Window) -> bool {
-    use wasm_bindgen::{JsCast, JsValue};
-    let Ok(loc) = js_sys::Reflect::get(window, &JsValue::from_str("location")) else { return false };
-    let Ok(reload) = js_sys::Reflect::get(&loc, &JsValue::from_str("reload")) else { return false };
-    reload.dyn_into::<js_sys::Function>().is_ok_and(|func| func.call0(&loc).is_ok())
-}
-
-/// Applies a waiting service-worker update (or reloads after a bounded 1.5 s check) on stale builds.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn reload_browser_page() -> bool {
-    use wasm_bindgen::{JsCast, JsValue};
-    let Some(window) = web_sys::window() else { return false };
-    if try_apply_web_update(&window) {
-        return true;
-    }
-    let reg_prom = js_sys::Reflect::get(&window, &JsValue::from_str("navigator"))
-        .ok()
-        .and_then(|nav| js_sys::Reflect::get(&nav, &JsValue::from_str("serviceWorker")).ok())
-        .and_then(|sw| {
-            let f = js_sys::Reflect::get(&sw, &JsValue::from_str("getRegistration"))
-                .ok()?
-                .dyn_into::<js_sys::Function>()
-                .ok()?;
-            f.call0(&sw).ok()?.dyn_into::<js_sys::Promise>().ok()
-        });
-    if let Some(reg_prom) = reg_prom {
-        let win = window.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            let update_task = wasm_bindgen_futures::future_to_promise({
-                async move {
-                    if let Ok(reg) = wasm_bindgen_futures::JsFuture::from(reg_prom).await
-                        && let Ok(up) = js_sys::Reflect::get(&reg, &JsValue::from_str("update"))
-                        && let Ok(up_fn) = up.dyn_into::<js_sys::Function>()
-                        && let Ok(up_val) = up_fn.call0(&reg)
-                        && let Ok(up_prom) = up_val.dyn_into::<js_sys::Promise>()
-                    {
-                        let _ = wasm_bindgen_futures::JsFuture::from(up_prom).await;
-                    }
-                    Ok(JsValue::UNDEFINED)
-                }
-            });
-            let timer_win = win.clone();
-            let timeout = js_sys::Promise::new(&mut |resolve, _| {
-                if let Ok(st) = js_sys::Reflect::get(&timer_win, &JsValue::from_str("setTimeout"))
-                    && let Ok(st_fn) = st.dyn_into::<js_sys::Function>()
-                {
-                    let _ = st_fn.call2(&timer_win, &resolve, &JsValue::from_f64(1500.0));
-                } else {
-                    let _ = resolve.call0(&JsValue::UNDEFINED);
-                }
-            });
-            let pair = js_sys::Array::of2(&update_task, &timeout);
-            let _ = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::race(&pair)).await;
-            if !try_apply_web_update(&win) {
-                let _ = call_location_reload(&win);
-            }
-        });
-        return true;
-    }
-    call_location_reload(&window)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn reload_browser_page() -> bool { false }

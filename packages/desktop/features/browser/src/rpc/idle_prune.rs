@@ -71,7 +71,7 @@ pub(super) enum IdleResidency {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum IdleEvent {
     KeepActive,
-    ObserveOffscreenIdle { now: Instant, last_activity: Instant },
+    ObserveOffscreenIdle { now: Instant, last_activity: Instant, idle_after: Duration },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,18 +86,24 @@ fn step_idle(state: &mut IdleResidency, event: IdleEvent) -> IdleEffect {
             *state = IdleResidency::Active;
             IdleEffect::Keep { due: None }
         }
-        (IdleResidency::Active, IdleEvent::ObserveOffscreenIdle { now, last_activity }) => {
+        (_, IdleEvent::ObserveOffscreenIdle { idle_after, .. }) if idle_after.is_zero() => {
+            IdleEffect::Prune
+        }
+        (IdleResidency::Active, IdleEvent::ObserveOffscreenIdle { now, last_activity, idle_after }) => {
             let since = now.max(last_activity);
             *state = IdleResidency::OffscreenIdle { since };
-            IdleEffect::Keep { due: Some(since + IDLE_PRUNE_AFTER) }
+            IdleEffect::Keep { due: Some(since + idle_after) }
         }
-        (IdleResidency::OffscreenIdle { since }, IdleEvent::ObserveOffscreenIdle { now, last_activity }) => {
+        (
+            IdleResidency::OffscreenIdle { since },
+            IdleEvent::ObserveOffscreenIdle { now, last_activity, idle_after },
+        ) => {
             let effective_since = since.max(last_activity);
-            if now.saturating_duration_since(effective_since) >= IDLE_PRUNE_AFTER {
+            if now.saturating_duration_since(effective_since) >= idle_after {
                 IdleEffect::Prune
             } else {
                 *state = IdleResidency::OffscreenIdle { since: effective_since };
-                IdleEffect::Keep { due: Some(effective_since + IDLE_PRUNE_AFTER) }
+                IdleEffect::Keep { due: Some(effective_since + idle_after) }
             }
         }
     }
@@ -106,12 +112,14 @@ fn step_idle(state: &mut IdleResidency, event: IdleEvent) -> IdleEffect {
 /// Explicit cadence state machine for periodic idle-attachment sweeps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum IdleSweepState {
+    /// No attachments, or only visible / active-engine-browser-tab attachments with nothing
+    /// offscreen eligible or watchable (`sync_on_reconcile` re-observes on structural changes).
     #[default]
     Idle,
     /// Next periodic sweep at `next_at`; `wake_at` is `Some(at)` when at least one offscreen
     /// text-only attachment is either waiting to cross `IDLE_PRUNE_AFTER` or temporarily held
-    /// active by transient work (e.g. parked/busy session activity), and `None` when nothing
-    /// offscreen text-only is attached (zero idle wakes).
+    /// active by transient work (e.g. parked/busy session activity), and `None` only transiently
+    /// while a sweep executes before its trailing `SweepEvent::Observed`.
     Armed { next_at: Instant, wake_at: Option<Instant> },
 }
 
@@ -141,17 +149,13 @@ fn step_sweep(state: &mut IdleSweepState, event: SweepEvent) -> SweepEffect {
             *state = IdleSweepState::Idle;
             SweepEffect::None
         }
-        (IdleSweepState::Idle, SweepEvent::Poll { now, has_sessions: true }) => {
-            *state = IdleSweepState::Armed { next_at: now + IDLE_SWEEP_INTERVAL, wake_at: None };
-            SweepEffect::None
-        }
         (IdleSweepState::Armed { next_at, wake_at }, SweepEvent::Poll { now, has_sessions: true })
             if now >= next_at || wake_at.is_some_and(|w| now >= w) =>
         {
             *state = IdleSweepState::Armed { next_at: now + IDLE_SWEEP_INTERVAL, wake_at: None };
             SweepEffect::Sweep
         }
-        (IdleSweepState::Armed { .. }, SweepEvent::Poll { has_sessions: true, .. }) => {
+        (IdleSweepState::Idle | IdleSweepState::Armed { .. }, SweepEvent::Poll { has_sessions: true, .. }) => {
             SweepEffect::None
         }
         (
@@ -162,13 +166,12 @@ fn step_sweep(state: &mut IdleSweepState, event: SweepEvent) -> SweepEffect {
                 IdleSweepState::Armed { next_at, .. } if next_at > now => next_at,
                 _ => now + IDLE_SWEEP_INTERVAL,
             };
-            let wake_at = match (earliest_due, has_watchable_offscreen) {
-                (Some(due), true) => Some(due.min(next_at)),
-                (Some(due), false) => Some(due),
-                (None, true) => Some(next_at),
-                (None, false) => None,
+            *state = match (earliest_due, has_watchable_offscreen) {
+                (Some(due), true) => IdleSweepState::Armed { next_at, wake_at: Some(due.min(next_at)) },
+                (Some(due), false) => IdleSweepState::Armed { next_at, wake_at: Some(due) },
+                (None, true) => IdleSweepState::Armed { next_at, wake_at: Some(next_at) },
+                (None, false) => IdleSweepState::Idle,
             };
-            *state = IdleSweepState::Armed { next_at, wake_at };
             SweepEffect::None
         }
     }
@@ -323,7 +326,13 @@ struct EligibleKept {
     due: Instant,
 }
 
-fn observe_sessions(app: &dyn BrowserRpcHost, st: &BrowserRpcState, now: Instant, allow_prune: bool) -> ObserveOut {
+fn observe_sessions(
+    app: &dyn BrowserRpcHost,
+    st: &BrowserRpcState,
+    now: Instant,
+    allow_prune: bool,
+    idle_after: Duration,
+) -> ObserveOut {
     let ctx = SweepContext::build(app, st);
     let mut drop_keys = Vec::new();
     let mut eligible_kept: Vec<EligibleKept> = Vec::new();
@@ -334,7 +343,7 @@ fn observe_sessions(app: &dyn BrowserRpcHost, st: &BrowserRpcState, now: Instant
         let mut res = att.idle.get();
         let eligible = ctx.is_eligible(app, st, key, att);
         let ev = if eligible {
-            IdleEvent::ObserveOffscreenIdle { now, last_activity: att.last_activity }
+            IdleEvent::ObserveOffscreenIdle { now, last_activity: att.last_activity, idle_after }
         } else {
             IdleEvent::KeepActive
         };
@@ -407,20 +416,9 @@ fn observe_sessions(app: &dyn BrowserRpcHost, st: &BrowserRpcState, now: Instant
     ObserveOut { drop_keys, earliest_due, has_watchable_offscreen }
 }
 
-/// Observes current offscreen/idle state on structural reconcile changes (tab switch, agent
-/// finish, browser tab close) so leaving a tab starts its 30 s idle clock immediately and
-/// enforces [`MAX_OFFSCREEN_TEXT_ATTACHMENTS`] via oldest-first LRU eviction.
-pub(super) fn sync_on_reconcile(app: &mut dyn BrowserRpcHost, now: Instant) -> bool {
-    let obs = {
-        let st = app.rpc_untracked();
-        if st.sessions.is_empty() {
-            reset(st);
-            return false;
-        }
-        observe_sessions(app, st, now, false)
-    };
-    let evicted = !obs.drop_keys.is_empty();
-    if evicted {
+fn finish_observe(app: &mut dyn BrowserRpcHost, now: Instant, obs: ObserveOut) -> bool {
+    let pruned = !obs.drop_keys.is_empty();
+    if pruned {
         dispose_keys(app, obs.drop_keys, GrantOnDispose::PreserveServerHeld);
     }
     let st = app.rpc_untracked();
@@ -435,7 +433,22 @@ pub(super) fn sync_on_reconcile(app: &mut dyn BrowserRpcHost, now: Instant) -> b
         },
     );
     st.idle_sweep.set(sweep);
-    evicted
+    pruned
+}
+
+/// Observes current offscreen/idle state on structural reconcile changes (tab switch, agent
+/// finish, browser tab close) so leaving a tab starts its 30 s idle clock immediately and
+/// enforces [`MAX_OFFSCREEN_TEXT_ATTACHMENTS`] via oldest-first LRU eviction.
+pub(super) fn sync_on_reconcile(app: &mut dyn BrowserRpcHost, now: Instant) -> bool {
+    let obs = {
+        let st = app.rpc_untracked();
+        if st.sessions.is_empty() {
+            reset(st);
+            return false;
+        }
+        observe_sessions(app, st, now, false, IDLE_PRUNE_AFTER)
+    };
+    finish_observe(app, now, obs)
 }
 
 /// Runs the O(1) cadence check on every `browser_rpc::poll` and, once due, sweeps and prunes
@@ -457,25 +470,33 @@ pub(super) fn poll(app: &mut dyn BrowserRpcHost, now: Instant) -> bool {
 
     let obs = {
         let st = app.rpc_untracked();
-        observe_sessions(app, st, now, true)
+        observe_sessions(app, st, now, true, IDLE_PRUNE_AFTER)
     };
 
-    let pruned = !obs.drop_keys.is_empty();
-    if pruned {
-        dispose_keys(app, obs.drop_keys, GrantOnDispose::PreserveServerHeld);
-    }
+    finish_observe(app, now, obs)
+}
 
-    let st = app.rpc_untracked();
-    let mut sweep = st.idle_sweep.get();
-    let _ = step_sweep(
-        &mut sweep,
-        SweepEvent::Observed {
-            now,
-            has_sessions: !st.sessions.is_empty(),
-            earliest_due: obs.earliest_due,
-            has_watchable_offscreen: obs.has_watchable_offscreen,
-        },
-    );
-    st.idle_sweep.set(sweep);
+/// Immediately prunes every eligible idle, offscreen, text-only attachment on rest/maintenance
+/// sweeps (`idle_after = Duration::ZERO`) while skipping only the [`IDLE_PRUNE_AFTER`] wait and
+/// keeping every visibility, busy/ancestor, active-tab, attachment-pin, and remote-tunnel guard
+/// from [`poll`] intact. Pruned sessions preserve `GrantOnDispose::PreserveServerHeld` and
+/// re-attach lazily on focus or background agent wake.
+pub(crate) fn prune_on_rest(app: &mut dyn BrowserRpcHost) -> bool {
+    if !app.is_live() || !app.browser_rpc_enabled() {
+        return false;
+    }
+    let (now, obs) = {
+        let st = app.rpc_untracked();
+        if st.sessions.is_empty() {
+            reset(st);
+            return false;
+        }
+        let now = Instant::now();
+        (now, observe_sessions(app, st, now, true, Duration::ZERO))
+    };
+    let pruned = finish_observe(app, now, obs);
+    if pruned {
+        let _ = app.rpc_untracked().sync_ui_tracked();
+    }
     pruned
 }

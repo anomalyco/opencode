@@ -1,26 +1,18 @@
 //! Complete v1 token resolver matching `packages/ui/src/theme/resolve.ts` so every intermediate
 //! v1 CSS variable (such as `--surface-base-hover`) is available to `var(--...)` overrides.
 
-use std::collections::{BTreeMap, HashMap};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use super::color::{
-    Rgb, Rgba, Shift, blend, clamp, format_rgba_hex, generate_neutral_alpha_scale,
-    generate_neutral_scale, generate_scale, hue_distance, parse_hex_rgb, rgb_to_oklch, shift,
-    srgb_to_linear,
+    Rgb, Rgba, Shift, blend, clamp, generate_neutral_alpha_scale, generate_neutral_scale,
+    generate_scale, hue_distance, parse_hex_rgb, rgb_to_oklch, shift, srgb_to_linear,
 };
-use super::resolve::PaletteColors;
+use super::resolve::{PaletteColors, TokenMap, TokenVal, put_rgb, put_rgb_owned, put_rgba};
 use super::tokens::{V1_AVATAR_DARK, V1_AVATAR_LIGHT};
 
 const WHITE: Rgb = [0xff, 0xff, 0xff];
 const BLACK: Rgb = [0x00, 0x00, 0x00];
-
-fn put_rgb(map: &mut HashMap<String, String>, key: &str, rgb: Rgb) {
-    map.insert(key.to_owned(), format_rgba_hex([rgb[0], rgb[1], rgb[2], 255]));
-}
-
-fn put_rgba(map: &mut HashMap<String, String>, key: &str, rgba: Rgba) {
-    map.insert(key.to_owned(), format_rgba_hex(rgba));
-}
 
 fn with_alpha(rgb: Rgb, alpha: f64) -> Rgba {
     [rgb[0], rgb[1], rgb[2], (clamp(alpha, 0.0, 1.0) * 255.0).round() as u8]
@@ -103,7 +95,7 @@ fn content_color(seed: Rgb, scale: &[Rgb; 12], dark: bool) -> Rgb {
 }
 
 fn insert_surfaces(
-    tokens: &mut HashMap<String, String>,
+    tokens: &mut TokenMap<'_>,
     s: &V1Scales,
     colors: &PaletteColors,
     dark: bool,
@@ -148,9 +140,9 @@ fn insert_surfaces(
         ("critical", &s.error),
         ("info", &s.info),
     ] {
-        put_rgb(tokens, &format!("surface-{name}-base"), scale[i_base]);
-        put_rgb(tokens, &format!("surface-{name}-weak"), scale[i_weak]);
-        put_rgb(tokens, &format!("surface-{name}-strong"), scale[10]);
+        put_rgb_owned(tokens, format!("surface-{name}-base"), scale[i_base]);
+        put_rgb_owned(tokens, format!("surface-{name}-weak"), scale[i_weak]);
+        put_rgb_owned(tokens, format!("surface-{name}-strong"), scale[10]);
     }
 
     put_rgba(
@@ -169,7 +161,10 @@ fn insert_surfaces(
         [("base", 0.12), ("weak", 0.08), ("weaker", 0.16), ("strong", 0.24), ("stronger", 0.36)]
     };
     for (suffix, a) in hidden_alphas {
-        put_rgba(tokens, &format!("surface-diff-hidden-{suffix}"), alpha_tone(hidden_seed, a));
+        tokens.insert(
+            Cow::Owned(format!("surface-diff-hidden-{suffix}")),
+            TokenVal::Rgba(alpha_tone(hidden_seed, a)),
+        );
     }
     put_rgb(tokens, "surface-diff-add-base", s.diff_add[2]);
     put_rgb(tokens, "surface-diff-add-weak", s.diff_add[if dark { 3 } else { 1 }]);
@@ -197,7 +192,7 @@ fn insert_surfaces(
 }
 
 fn insert_borders_and_icons(
-    tokens: &mut HashMap<String, String>,
+    tokens: &mut TokenMap<'_>,
     s: &V1Scales,
     colors: &PaletteColors,
     dark: bool,
@@ -205,7 +200,7 @@ fn insert_borders_and_icons(
     border_tone: &dyn Fn(f64, f64) -> Rgba,
 ) {
     let (text_base, text_weak, text_strong) = text;
-    let put_border = |map: &mut HashMap<String, String>, key: &str, l: f64, d: f64, idx: usize| {
+    let put_border = |map: &mut TokenMap<'_>, key: &'static str, l: f64, d: f64, idx: usize| {
         if colors.compact {
             put_rgba(map, key, border_tone(l, d));
         } else {
@@ -244,9 +239,9 @@ fn insert_borders_and_icons(
         ("critical", &s.error),
         ("info", &s.info),
     ] {
-        put_rgb(tokens, &format!("border-{name}-base"), scale[6]);
-        put_rgb(tokens, &format!("border-{name}-hover"), scale[7]);
-        put_rgb(tokens, &format!("border-{name}-selected"), scale[8]);
+        put_rgb_owned(tokens, format!("border-{name}-base"), scale[6]);
+        put_rgb_owned(tokens, format!("border-{name}-hover"), scale[7]);
+        put_rgb_owned(tokens, format!("border-{name}-selected"), scale[8]);
     }
     put_rgb(tokens, "border-color", WHITE);
 
@@ -278,9 +273,9 @@ fn insert_borders_and_icons(
         ("critical", &s.error, 9, 9),
         ("info", &s.info, 6, 7),
     ] {
-        put_rgb(tokens, &format!("icon-{name}-base"), scale[if dark { 8 } else { l_base }]);
-        put_rgb(tokens, &format!("icon-{name}-hover"), scale[if dark { 9 } else { l_hover }]);
-        put_rgb(tokens, &format!("icon-{name}-active"), scale[10]);
+        put_rgb_owned(tokens, format!("icon-{name}-base"), scale[if dark { 8 } else { l_base }]);
+        put_rgb_owned(tokens, format!("icon-{name}-hover"), scale[if dark { 9 } else { l_hover }]);
+        put_rgb_owned(tokens, format!("icon-{name}-active"), scale[10]);
     }
     let i_base = if dark { 6 } else { 4 };
     let (brand_b, brand_h) = (on_fill(s.primary[8]), on_fill(s.primary[9]));
@@ -298,10 +293,10 @@ fn insert_borders_and_icons(
         ("critical", &s.error),
         ("info", &s.info),
     ] {
-        put_rgb(tokens, &format!("icon-on-{name}-base"), on_fill(scale[i_base]));
+        put_rgb_owned(tokens, format!("icon-on-{name}-base"), on_fill(scale[i_base]));
         let on_s = on_fill(scale[10]);
-        put_rgb(tokens, &format!("icon-on-{name}-hover"), on_s);
-        put_rgb(tokens, &format!("icon-on-{name}-selected"), on_s);
+        put_rgb_owned(tokens, format!("icon-on-{name}-hover"), on_s);
+        put_rgb_owned(tokens, format!("icon-on-{name}-selected"), on_s);
     }
     put_rgb(tokens, "icon-diff-add-base", s.diff_add[10]);
     put_rgb(tokens, "icon-diff-add-hover", s.diff_add[if dark { 9 } else { 11 }]);
@@ -321,7 +316,7 @@ fn insert_borders_and_icons(
 }
 
 fn insert_syntax_and_markdown(
-    tokens: &mut HashMap<String, String>,
+    tokens: &mut TokenMap<'_>,
     s: &V1Scales,
     colors: &PaletteColors,
     dark: bool,
@@ -335,8 +330,8 @@ fn insert_syntax_and_markdown(
     put_rgb(tokens, "syntax-diff-delete", s.diff_delete[10]);
     put_rgb(tokens, "syntax-diff-unknown", [0xff, 0x00, 0x00]);
     put_rgba(tokens, "markdown-horizontal-rule", border_base);
-    let mut put_str = |k: &str, v: &str| {
-        tokens.insert(k.to_owned(), v.to_owned());
+    let mut put_str = |k: &'static str, v: &'static str| {
+        tokens.insert(Cow::Borrowed(k), TokenVal::Css(Cow::Borrowed(v)));
     };
     put_str("syntax-comment", "var(--text-weak)");
     put_str("syntax-regexp", "var(--text-base)");
@@ -396,10 +391,10 @@ fn insert_syntax_and_markdown(
     }
 }
 
-pub(super) fn insert_v1(
-    tokens: &mut HashMap<String, String>,
+pub(super) fn insert_v1<'a>(
+    tokens: &mut TokenMap<'a>,
     colors: &PaletteColors,
-    overrides: &BTreeMap<String, String>,
+    overrides: &'a BTreeMap<String, String>,
     dark: bool,
 ) {
     let s = V1Scales::build(colors, dark);
@@ -472,9 +467,9 @@ pub(super) fn insert_v1(
         ("info", &s.info),
     ] {
         let on_b = on_fill(scale[i_base]);
-        put_rgb(tokens, &format!("text-on-{name}-base"), on_b);
-        put_rgb(tokens, &format!("text-on-{name}-weak"), on_b);
-        put_rgb(tokens, &format!("text-on-{name}-strong"), on_fill(scale[10]));
+        put_rgb_owned(tokens, format!("text-on-{name}-base"), on_b);
+        put_rgb_owned(tokens, format!("text-on-{name}-weak"), on_b);
+        put_rgb_owned(tokens, format!("text-on-{name}-strong"), on_fill(scale[10]));
     }
     put_rgb(tokens, "text-diff-add-base", s.diff_add[10]);
     put_rgb(tokens, "text-diff-delete-base", s.diff_delete[9]);
@@ -489,28 +484,28 @@ pub(super) fn insert_v1(
     };
     insert_syntax_and_markdown(tokens, &s, colors, dark, text_base, border_base);
     for &(k, v) in if dark { V1_AVATAR_DARK } else { V1_AVATAR_LIGHT } {
-        tokens.insert(k.to_owned(), v.to_owned());
+        tokens.insert(Cow::Borrowed(k), TokenVal::Css(Cow::Borrowed(v)));
     }
 
     for (k, v) in overrides {
-        tokens.insert(k.clone(), v.clone());
+        tokens.insert(Cow::Borrowed(k.as_str()), TokenVal::Css(Cow::Borrowed(v.as_str())));
     }
     if colors.compact && let Some(weak) = overrides.get("text-weak") && !overrides.contains_key("text-weaker") {
         if let Some(rgb) = weak.starts_with('#').then(|| parse_hex_rgb(weak)).flatten() {
             put_rgb(tokens, "text-weaker", shift(rgb, Shift::new(if dark { -0.12 } else { 0.12 }, 0.75, 0.0)));
         } else {
-            tokens.insert("text-weaker".to_owned(), weak.clone());
+            tokens.insert(Cow::Borrowed("text-weaker"), TokenVal::Css(Cow::Borrowed(weak.as_str())));
         }
     }
     if colors.compact && let Some(base) = tokens.get("text-base").cloned() {
         if !overrides.contains_key("markdown-text") {
-            tokens.insert("markdown-text".to_owned(), base.clone());
+            tokens.insert(Cow::Borrowed("markdown-text"), base.clone());
         }
         if !overrides.contains_key("markdown-code-block") {
-            tokens.insert("markdown-code-block".to_owned(), base);
+            tokens.insert(Cow::Borrowed("markdown-code-block"), base);
         }
     }
     if !overrides.contains_key("text-stronger") && let Some(strong) = tokens.get("text-strong").cloned() {
-        tokens.insert("text-stronger".to_owned(), strong);
+        tokens.insert(Cow::Borrowed("text-stronger"), strong);
     }
 }

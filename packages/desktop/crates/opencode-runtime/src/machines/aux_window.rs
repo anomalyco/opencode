@@ -170,9 +170,7 @@ impl AuxWindowPhase {
 pub enum AuxWindowEvent {
     Open(OpenRequest),
     Created { mailbox_key: u64 },
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     FocusChanged { mailbox_key: u64, focused: bool },
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Resized { mailbox_key: u64, width: f32, height: f32 },
     SetTitle(String),
     SetAlwaysOnTop(bool),

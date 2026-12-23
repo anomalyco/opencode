@@ -11,6 +11,8 @@
 pub mod order;
 pub mod type_to_compose;
 
+use std::collections::BTreeSet;
+
 use opencode_kernel::{CommandEntry, KernelBuilder};
 use opencode_kit::client::Write;
 use rune::{KeyEvent, Tx};
@@ -43,8 +45,11 @@ pub struct Command {
     pub keybind: Option<rune::Keybind>,
     /// Its Settings › Shortcuts group, when it names one.
     pub section: Option<Section>,
-    /// Kept out of the palette; its keys and Settings › Shortcuts still have it.
+    /// Kept out of the palette; its keys and Settings › Shortcuts still have it, except
+    /// argument-taking slash-only commands with no default binding.
     pub hidden: bool,
+    /// Statically hidden from the palette, requires `/slash` arguments, and has no default binding.
+    pub slash_only: bool,
     /// The command whose keybind it shares (a plugin's `follows`): Settings > Shortcuts lists that
     /// one, not this one, unless the user bound this one itself.
     pub follows: Option<&'static str>,
@@ -115,6 +120,7 @@ impl App {
                 let keys = c.bind_id.and_then(Bind::by_id);
                 let keybind = if keys.is_some() { None } else { kb.cloned() };
                 let chord = keybind.as_ref().and_then(|k| k.chords().first().copied());
+                let slash_only = c.hidden && c.words.is_some() && c.bind_id.is_none() && keybind.is_none();
                 (
                     i64::from(c.order),
                     Command {
@@ -128,6 +134,7 @@ impl App {
                         keybind,
                         section: c.section.and_then(parse_section),
                         hidden: c.hidden,
+                        slash_only,
                         follows: None,
                         featured: false,
                         run: Run::Fn(c.run),
@@ -192,6 +199,19 @@ impl App {
     pub(crate) fn in_root_session(&self) -> bool {
         self.open_root_session().is_some()
     }
+}
+
+/// Command ids that are statically hidden, require `/slash` arguments, and have no default
+/// keybind (so [`crate::keymap::overrides::apply`] ignores stale stored overrides for them).
+pub(crate) fn slash_only_ids(app: &App) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    for (entry, kb) in app.kernel.commands.iter_with_keybinds() {
+        if entry.hidden && entry.words.is_some() && entry.bind_id.is_none() && kb.is_none() {
+            ids.insert(entry.id.to_owned());
+        }
+    }
+    crate::plugin_host::commands::slash_only_ids(app, &mut ids);
+    ids
 }
 
 /// Runs the enabled command bound to `bind` in `s.kernel.commands`, returning `true` if one ran.
@@ -305,18 +325,6 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
             .describe(opencode_i18n::key!("command.config.reload.description"))
             .slash("reload")
             .when(is_live),
-    );
-    b.add_command(
-        CommandEntry::<App>::from_key(
-            "secret.set",
-            opencode_i18n::key!("command.secret.set"),
-            order::SECRET_SET,
-            |s, tx| crate::session::composer::secrets::open_add(s, "", tx),
-        )
-        .describe(opencode_i18n::key!("command.secret.set.description"))
-        .slash("secret")
-        .slash_words(|s, args, tx| crate::session::composer::secrets::open_from_command(s, args, tx))
-        .when(|s| s.has_composer() && crate::session::meta::flags::env_secrets_for_composer(s)),
     );
     b.add_command(
         CommandEntry::<App>::from_key("session.compact", opencode_i18n::key!("command.session.compact"), order::COMPACT, compact)

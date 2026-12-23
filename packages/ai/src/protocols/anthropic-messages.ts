@@ -20,6 +20,7 @@ import {
   type MediaPart,
   type NativeMetadata,
   type NativeOptions,
+  type ToolCall,
   type ToolCallPart,
   type ToolDefinition,
   type ToolChanges,
@@ -30,7 +31,12 @@ import { classifyProviderFailure } from "../provider-error.js"
 import { effortUpdate, resolveEffortUpdates } from "../effort-updates.js"
 import { addsTools, toolsUpdate, type ToolUpdateEncoding } from "../tool-updates.js"
 import * as Cache from "./utils/cache.js"
-import { claudeVersion, supportsThinkingBlockBinding, THINKING_BINDING_BETA } from "./utils/claude-model.js"
+import {
+  claudeVersion,
+  supportsThinkingBlockBinding,
+  THINKING_BINDING_BETA,
+  THINKING_TITLES_BETA,
+} from "./utils/claude-model.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
 
@@ -225,7 +231,7 @@ const AnthropicThinkingBlockBinding = Schema.Struct({
 })
 
 const AnthropicThinkingFields = {
-  display: Schema.optional(knownString<"summarized" | "omitted">()),
+  display: Schema.optional(knownString<"summarized" | "omitted" | "titles" | "updates">()),
   block_binding: Schema.optional(AnthropicThinkingBlockBinding),
 }
 const AnthropicThinkingEnabled = Schema.Struct({
@@ -419,6 +425,7 @@ const TypedAnthropicEvent = Schema.StructWithRest(
   Schema.Struct({
     type: Schema.String,
     index: Schema.optional(Schema.Number),
+    incomplete: optionalNull(Schema.Boolean),
     message: Schema.optional(
       Schema.StructWithRest(Schema.Struct({ usage: Schema.optional(AnthropicUsage) }), [JsonObject]),
     ),
@@ -450,6 +457,10 @@ interface ParserState {
   readonly reasoningSignatures: Readonly<Record<number, { readonly signature: string; readonly streamed: boolean }>>
   readonly usage?: Usage
   readonly pendingFinish?: FinishDetails & { readonly native?: NativeMetadata }
+  // Hold the last completed tool-call until the next non-fallback block starts
+  // or a safe terminal stop_reason arrives, so refused/truncated replies never
+  // dispatch a cut-off tool call that happened to close as valid JSON.
+  readonly pendingToolCall?: ToolCall
   readonly lifecycle: Lifecycle.State
 }
 
@@ -1011,8 +1022,12 @@ const mapFinishReason = (reason: string | null | undefined): FinishReason => {
   if (reason === "max_tokens" || reason === "model_context_window_exceeded") return "length"
   if (reason === "tool_use") return "tool-calls"
   if (reason === "refusal") return "content-filter"
+  if (reason === "schema_enforcement_failed") return "error"
   return "unknown"
 }
+
+const allowsAnthropicToolRelease = (finish: FinishDetails) =>
+  ProviderShared.canFinalizeTools(finish.reason) && finish.raw !== "pause_turn"
 
 // Anthropic reports the non-overlapping breakdown natively — its
 // `input_tokens` is the *non-cached* count per the Messages API docs, with
@@ -1129,16 +1144,17 @@ const onContentBlockStart = (
   event: AnthropicEvent & { readonly content_block: AnthropicStreamBlock },
 ): StepResult => {
   const block = event.content_block
+  const released = state.pendingToolCall ? [state.pendingToolCall] : NO_EVENTS
+  const nextState: ParserState = state.pendingToolCall ? { ...state, pendingToolCall: undefined } : state
 
   if (block.type === "tool_use" || block.type === "server_tool_use") {
     if (event.index === undefined || !block.id) return [state, NO_EVENTS]
-    const events: StreamEvent[] = []
-    const lifecycle = Lifecycle.start(state.lifecycle)
+    const lifecycle = Lifecycle.start(nextState.lifecycle)
     return [
       {
-        ...state,
+        ...nextState,
         lifecycle,
-        tools: ToolStream.start(state.tools, event.index, {
+        tools: ToolStream.start(nextState.tools, event.index, {
           id: block.id,
           name: block.name ?? "",
           input:
@@ -1149,7 +1165,7 @@ const onContentBlockStart = (
         }),
       },
       [
-        ...events,
+        ...released,
         StreamEvent.toolInputStart({
           id: block.id,
           name: block.name ?? "",
@@ -1160,31 +1176,31 @@ const onContentBlockStart = (
   }
 
   if (block.type === "text" && block.text !== undefined) {
-    const events: StreamEvent[] = []
+    const events: StreamEvent[] = [...released]
     const id = `text-${event.index ?? 0}`
-    const lifecycle = Lifecycle.textStart(state.lifecycle, events, id)
+    const lifecycle = Lifecycle.textStart(nextState.lifecycle, events, id)
     return [
-      { ...state, lifecycle: block.text ? Lifecycle.textDelta(lifecycle, events, id, block.text) : lifecycle },
+      { ...nextState, lifecycle: block.text ? Lifecycle.textDelta(lifecycle, events, id, block.text) : lifecycle },
       events,
     ]
   }
 
   if (block.type === "thinking" && block.thinking !== undefined) {
-    const events: StreamEvent[] = []
+    const events: StreamEvent[] = [...released]
     const id = `reasoning-${event.index ?? 0}`
     const metadata =
-      block.signature === undefined ? undefined : nativeMetadata(state.metadataKey, { signature: block.signature })
-    const lifecycle = Lifecycle.reasoningStart(state.lifecycle, events, id, metadata)
+      block.signature === undefined ? undefined : nativeMetadata(nextState.metadataKey, { signature: block.signature })
+    const lifecycle = Lifecycle.reasoningStart(nextState.lifecycle, events, id, metadata)
     return [
       {
-        ...state,
+        ...nextState,
         lifecycle: block.thinking
           ? Lifecycle.reasoningDelta(lifecycle, events, id, block.thinking, metadata)
           : lifecycle,
         reasoningSignatures:
           event.index === undefined || block.signature === undefined
-            ? state.reasoningSignatures
-            : { ...state.reasoningSignatures, [event.index]: { signature: block.signature, streamed: false } },
+            ? nextState.reasoningSignatures
+            : { ...nextState.reasoningSignatures, [event.index]: { signature: block.signature, streamed: false } },
       },
       events,
     ]
@@ -1194,25 +1210,24 @@ const onContentBlockStart = (
   // payload as `redactedData` metadata (same model as Vercel's
   // @ai-sdk/anthropic). The existing content_block_stop closes the part.
   if (block.type === "redacted_thinking" && block.data !== undefined) {
-    const events: StreamEvent[] = []
+    const events: StreamEvent[] = [...released]
     return [
       {
-        ...state,
+        ...nextState,
         lifecycle: Lifecycle.reasoningStart(
-          state.lifecycle,
+          nextState.lifecycle,
           events,
           `reasoning-${event.index ?? 0}`,
-          nativeMetadata(state.metadataKey, { redactedData: block.data }),
+          nativeMetadata(nextState.metadataKey, { redactedData: block.data }),
         ),
       },
       events,
     ]
   }
 
-  const result = serverToolResultEvent(block, state.metadataKey)
-  if (!result) return [state, NO_EVENTS]
-  const events: StreamEvent[] = []
-  return [{ ...state, lifecycle: Lifecycle.start(state.lifecycle) }, [...events, result]]
+  const result = serverToolResultEvent(block, nextState.metadataKey)
+  if (!result) return [nextState, released]
+  return [{ ...nextState, lifecycle: Lifecycle.start(nextState.lifecycle) }, [...released, result]]
 }
 
 const onContentBlockDelta = Effect.fnUntraced(function* (
@@ -1293,6 +1308,25 @@ const onContentBlockDelta = Effect.fnUntraced(function* (
 
 const onContentBlockStop = Effect.fnUntraced(function* (state: ParserState, event: AnthropicEvent) {
   if (event.index === undefined) return [state, NO_EVENTS] satisfies StepResult
+  if (event.incomplete) {
+    if (event.index in state.compactions) {
+      const compactions = { ...state.compactions }
+      delete compactions[event.index]
+      return [{ ...state, compactions }, NO_EVENTS] satisfies StepResult
+    }
+    if (state.tools[event.index] !== undefined) {
+      return [{ ...state, tools: ToolStream.discard(state.tools, event.index) }, NO_EVENTS] satisfies StepResult
+    }
+    const events: StreamEvent[] = []
+    const lifecycle = Lifecycle.reasoningEnd(
+      Lifecycle.textEnd(state.lifecycle, events, `text-${event.index}`),
+      events,
+      `reasoning-${event.index}`,
+    )
+    const reasoningSignatures = { ...state.reasoningSignatures }
+    delete reasoningSignatures[event.index]
+    return [{ ...state, lifecycle, reasoningSignatures }, events] satisfies StepResult
+  }
   if (event.index in state.compactions) {
     const { [event.index]: content, ...compactions } = state.compactions
     const events: StreamEvent[] = []
@@ -1308,6 +1342,10 @@ const onContentBlockStop = Effect.fnUntraced(function* (state: ParserState, even
   const result = yield* ToolStream.finish(ADAPTER, state.tools, event.index)
   const events: StreamEvent[] = []
   const resultEvents = result.events ?? []
+  const heldCall = resultEvents.find((item): item is ToolCall => item.type === "tool-call")
+  const emittedToolEvents = heldCall ? resultEvents.filter((item) => item.type !== "tool-call") : resultEvents
+  const releasedPrior = heldCall && state.pendingToolCall ? [state.pendingToolCall] : NO_EVENTS
+  const pendingToolCall = heldCall ?? state.pendingToolCall
   const signature = state.reasoningSignatures[event.index]?.signature
   const lifecycle = resultEvents.length
     ? Lifecycle.start(state.lifecycle)
@@ -1317,10 +1355,13 @@ const onContentBlockStop = Effect.fnUntraced(function* (state: ParserState, even
         `reasoning-${event.index}`,
         signature === undefined ? undefined : nativeMetadata(state.metadataKey, { signature }),
       )
-  events.push(...resultEvents)
+  events.push(...releasedPrior, ...emittedToolEvents)
   const reasoningSignatures = { ...state.reasoningSignatures }
   delete reasoningSignatures[event.index]
-  return [{ ...state, lifecycle, tools: result.tools, reasoningSignatures }, events] satisfies StepResult
+  return [
+    { ...state, lifecycle, tools: result.tools, pendingToolCall, reasoningSignatures },
+    events,
+  ] satisfies StepResult
 })
 
 const onMessageDelta = (
@@ -1328,9 +1369,10 @@ const onMessageDelta = (
   event: AnthropicEvent & { readonly delta?: AnthropicStreamDelta },
 ): StepResult => {
   const usage = mergeUsage(state.usage, mapUsage(event.usage, state.metadataKey, event), state.metadataKey)
+  const stopReason = event.delta?.stop_reason
+  const hasStopReason = stopReason !== null && stopReason !== undefined
   const pendingFinish = (() => {
-    const stopReason = event.delta?.stop_reason
-    if (stopReason === null || stopReason === undefined) return state.pendingFinish
+    if (!hasStopReason) return state.pendingFinish
 
     const stopSequence = event.delta?.stop_sequence
     const finishMetadata =
@@ -1347,23 +1389,29 @@ const onMessageDelta = (
       native: finishMetadata,
     }
   })()
+  const released =
+    hasStopReason && pendingFinish && allowsAnthropicToolRelease(pendingFinish) && state.pendingToolCall
+      ? [state.pendingToolCall]
+      : NO_EVENTS
+  const pendingToolCall = hasStopReason ? undefined : state.pendingToolCall
   return [
     {
       ...state,
       usage,
       pendingFinish,
+      pendingToolCall,
     },
-    NO_EVENTS,
+    released,
   ]
 }
 
 const onMessageStop = Effect.fnUntraced(function* (state: ParserState) {
   if (Object.keys(state.compactions).length)
     return yield* ProviderShared.eventError(ADAPTER, "Response ended with an incomplete compaction block")
-  const result = yield* ToolStream.finishAll(ADAPTER, state.tools)
-  const events: StreamEvent[] = []
-  const lifecycle = result.events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
-  events.push(...result.events)
+  const finish = state.pendingFinish ?? { reason: "unknown" as const }
+  const events: StreamEvent[] =
+    allowsAnthropicToolRelease(finish) && state.pendingToolCall ? [state.pendingToolCall] : []
+  const lifecycle = events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
   const closed = Object.entries(state.reasoningSignatures).reduce(
     (current, [index, reasoning]) =>
       Lifecycle.reasoningEnd(
@@ -1375,10 +1423,13 @@ const onMessageStop = Effect.fnUntraced(function* (state: ParserState) {
     lifecycle,
   )
   const finished = Lifecycle.finish(closed, events, {
-    ...(state.pendingFinish ?? { reason: "unknown" }),
+    ...finish,
     usage: state.usage,
   })
-  return [{ ...state, lifecycle: finished, tools: result.tools }, events] satisfies StepResult
+  return [
+    { ...state, lifecycle: finished, tools: ToolStream.empty<number>(), pendingToolCall: undefined },
+    events,
+  ] satisfies StepResult
 })
 
 // Prefix `error.type` so overloads, rate limits, and quota errors are visible
@@ -1439,16 +1490,31 @@ const step = (state: ParserState, event: AnthropicEvent) => {
   if (event.type === "content_block_start") {
     if (!ProviderShared.isRecord(event.content_block) || typeof event.content_block.type !== "string")
       return invalidStreamEvent(event)
+    if (event.content_block.type === "fallback")
+      return Effect.succeed<StepResult>([
+        state.pendingToolCall ? { ...state, pendingToolCall: undefined } : state,
+        NO_EVENTS,
+      ])
     if (event.content_block.type === "compaction") {
       const decoded = Schema.decodeUnknownOption(AnthropicCompactionBlock)(event.content_block)
       if (event.index === undefined || Option.isNone(decoded)) return invalidStreamEvent(event)
+      const released = state.pendingToolCall ? [state.pendingToolCall] : NO_EVENTS
       return Effect.succeed<StepResult>([
-        { ...state, compactions: { ...state.compactions, [event.index]: decoded.value.content } },
-        NO_EVENTS,
+        {
+          ...state,
+          pendingToolCall: undefined,
+          compactions: { ...state.compactions, [event.index]: decoded.value.content },
+        },
+        released,
       ])
     }
-    if (!STREAM_BLOCK_TYPES.has(event.content_block.type) && !isServerToolResultType(event.content_block.type))
-      return Effect.succeed<StepResult>([state, NO_EVENTS])
+    if (!STREAM_BLOCK_TYPES.has(event.content_block.type) && !isServerToolResultType(event.content_block.type)) {
+      const released = state.pendingToolCall ? [state.pendingToolCall] : NO_EVENTS
+      return Effect.succeed<StepResult>([
+        state.pendingToolCall ? { ...state, pendingToolCall: undefined } : state,
+        released,
+      ])
+    }
     const decoded = decodeAnthropicStreamBlock(event.content_block)
     if (Option.isNone(decoded)) return invalidStreamEvent(event)
     const block = decoded.value
@@ -1472,6 +1538,18 @@ const step = (state: ParserState, event: AnthropicEvent) => {
   if (event.type === "message_delta") {
     const decoded = decodeAnthropicStreamDelta(event.delta)
     if (Option.isNone(decoded)) return invalidStreamEvent(event)
+    if (decoded.value.stop_reason === "schema_enforcement_failed") {
+      return Effect.fail(
+        new AIError({
+          reason: new AIError.Provider({
+            message: "Anthropic Messages stopped with schema_enforcement_failed",
+            body: ProviderShared.encodeJson(event),
+            code: "schema_enforcement_failed",
+            problem: "incomplete-stream",
+          }),
+        }),
+      )
+    }
     return Effect.succeed(onMessageDelta(state, { ...event, delta: decoded.value }))
   }
   if (event.type === "message_stop") return onMessageStop(state)
@@ -1565,7 +1643,10 @@ function requiredBetaHeaders(
   if (body.speed !== undefined) betas.push("fast-mode-2026-02-01")
 
   const thinking = body.thinking
-  if (thinking && !isThinkingOff(thinking) && thinking.block_binding) betas.push(THINKING_BINDING_BETA)
+  if (thinking && !isThinkingOff(thinking)) {
+    if (thinking.block_binding) betas.push(THINKING_BINDING_BETA)
+    if (thinking.display === "titles") betas.push(THINKING_TITLES_BETA)
+  }
   return betas
 }
 

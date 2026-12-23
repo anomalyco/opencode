@@ -26,11 +26,12 @@ use crate::App;
 
 /// Appends disjoint, non-zero byte rows for unattributed desktop stores, HTTP/TLS pools, and
 /// rewind recording.
+#[inline(never)]
 pub(super) fn collect(
     app: &App,
     has_rune_rewind: bool,
     seen_bytes: &mut HashSet<usize>,
-    push: &mut impl FnMut(&'static str, usize),
+    push: &mut dyn FnMut(&'static str, usize),
 ) {
     if !has_rune_rewind {
         push("app.diag.rewind", Tracked::untracked(&app.diag.glitch).estimated_bytes());
@@ -210,7 +211,18 @@ fn composer_attachments_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usi
         .saturating_add(vec_bytes(&queue.paths))
         .saturating_add(vec_bytes(&queue.context))
         .saturating_add(vec_bytes(&queue.echoes));
-    for p in &queue.paths {
+    let removed = app.kernel.slots.untracked(&crate::attachments::undo::REMOVALS);
+    total += vec_bytes(removed);
+    for r in removed {
+        total += r.key.capacity();
+        if let crate::attachments::undo::File::Inline(f) = &r.file {
+            total += attachment_heap_bytes(f, seen_bytes);
+        }
+    }
+    for p in queue.paths.iter().chain(removed.iter().filter_map(|r| match &r.file {
+        crate::attachments::undo::File::Path(p) => Some(p),
+        _ => None,
+    })) {
         total = total
             .saturating_add(p.name.capacity())
             .saturating_add(p.mime.capacity())
@@ -323,6 +335,9 @@ fn mcp_hub_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usize {
             total = total
                 .saturating_add(sign_in.name().len())
                 .saturating_add(sign_in.attempt().len());
+        }
+        if let Some(sign_out) = &mcp.sign_out {
+            total = total.saturating_add(sign_out.dir.capacity()).saturating_add(sign_out.name.capacity());
         }
         for (server, dir, list) in mcp.iter_servers() {
             total = total.saturating_add(server.as_str().len());

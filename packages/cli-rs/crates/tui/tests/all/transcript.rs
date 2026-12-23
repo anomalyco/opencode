@@ -85,7 +85,9 @@ struct View {
 
 deref_harness!(View);
 
-fn open(width: u16, height: u16, id: &str, messages: Vec<Value>, info: Info) -> View {
+fn open(width: u16, height: u16, id: &str, messages: Vec<Value>, mut info: Info) -> View {
+    // Tests here expect classic Low (footers and folded groups visible) unless they set a verbosity.
+    info.session.get_or_insert_with(Session::default).verbosity.get_or_insert(Verbosity::Medium);
     let gate = Arc::new(Semaphore::new(0));
     let older = Arc::new(AtomicUsize::new(0));
     let fixture =
@@ -112,7 +114,7 @@ impl View {
 }
 
 fn medium() -> Session {
-    Session { verbosity: Some(Verbosity::Medium), ..Session::default() }
+    Session { verbosity: Some(Verbosity::High), ..Session::default() }
 }
 
 fn event(kind: &str, seq: u64, data: Value) -> Value {

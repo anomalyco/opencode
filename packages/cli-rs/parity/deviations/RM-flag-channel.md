@@ -6,11 +6,13 @@ channel is `OPENCODE_TUI_CHANNEL`, else the one embedded at build time (`package
 source is `local` and has rich media on, and a release has it off.
 
 Rust: the same rule (`crates/local/src/flag.rs`, with the opt-in-only and local-only lists generated from
-`packages/schema/src/config/flag.ts` by `script/gen/flags.ts`), but the channel is read at run time:
-`OPENCODE_TUI_CHANNEL`, else `OPENCODE_CHANNEL`, else `latest`, as for the DevTools bar
-([`T08-devtools-channel.md`](T08-devtools-channel.md)). Without those variables Rust has rich media off, as a released
-TypeScript client does; `OPENCODE_TUI_CHANNEL=dev` (what `bun run dev:live` sets), `OPENCODE_FLAGS=rich_media` or
-`experimental.rich_media: true` turn it on.
+`packages/schema/src/config/flag.ts` by `script/gen/flags.ts`), using `OPENCODE_TUI_CHANNEL`, else runtime
+`OPENCODE_CHANNEL`, else the compile-time `OPENCODE_CHANNEL`, else `latest`, as for the DevTools bar
+([`T08-devtools-channel.md`](T08-devtools-channel.md)). A build compiled without `OPENCODE_CHANNEL` and run without
+those variables has rich media off, as a released TypeScript client does; compiling with `OPENCODE_CHANNEL=dev` or
+`local`, or setting `OPENCODE_TUI_CHANNEL=dev` (what `bun run dev:live` sets), `OPENCODE_FLAGS=rich_media` or
+`experimental.rich_media: true`, turns it on.
 
-Reason: the Rust client has no build channel, so it cannot tell a run from source from a release, and follows the
-release. A P-PTY or P-TUI scenario that runs the TypeScript CLI from source and shows media sets the flag in its config.
+Reason: builds compiled without `OPENCODE_CHANNEL` default to `latest` rather than `local`, so an unconfigured build
+from source follows a release. A P-PTY or P-TUI scenario that runs the TypeScript CLI from source and shows media sets
+the flag in its config.

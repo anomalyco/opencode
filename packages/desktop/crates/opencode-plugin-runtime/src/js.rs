@@ -3,7 +3,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub use rune_psychoscript::bridge::{DirectArgs, FnHandle, HostCtx, Key, Session, Val, ValHandle};
 pub use rune_psychoscript::{Completer, Data, Host, JsError, JsFn, JsObj, JsResult, JsVal, Record};
 use serde::de::DeserializeOwned;
+
+mod de;
 
 // ---- Argument access abstraction --------------------------------------------------------------
 
@@ -50,15 +52,24 @@ impl<T: JsArgs + ?Sized> JsArgs for &T {
 
 // ---- Host method & async Promise binding ------------------------------------------------------
 
+type SyncMethodFn = Box<dyn Fn(&mut HostCtx<'_>, DirectArgs<'_>) -> JsResult<Val>>;
+type AsyncMethodFn = Box<dyn Fn(&mut HostCtx<'_>, DirectArgs<'_>, Completer) -> JsResult<()>>;
+
+#[inline(never)]
+fn method_boxed(ctx: &mut HostCtx<'_>, obj: Val, name: &str, f: SyncMethodFn) {
+    let func = ctx.new_local_fn(name, move |ctx, args| f(ctx, args).map_err(|e| e.to_val(ctx)));
+    ctx.obj_set_str(obj, name, func);
+}
+
 /// Attaches synchronous host method `name` to JS object `obj` using a thread-local direct fn.
+#[inline]
 pub fn method(
     ctx: &mut HostCtx<'_>,
     obj: Val,
     name: &str,
     f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>) -> JsResult<Val> + 'static,
 ) {
-    let func = ctx.new_local_fn(name, move |ctx, args| f(ctx, args).map_err(|e| e.to_val(ctx)));
-    ctx.obj_set_str(obj, name, func);
+    method_boxed(ctx, obj, name, Box::new(f));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -136,39 +147,64 @@ fn finish_tracked_async(ctx: &mut HostCtx<'_>, raw: Val) -> JsResult<Val> {
     call_fn_val(ctx, tracker.wrap.val(ctx), Val::UNDEFINED, &args)
 }
 
-fn attach_tracked_async(ctx: &mut HostCtx<'_>, obj: Val, name: &str, raw: Val) -> JsResult<()> {
-    let func = finish_tracked_async(ctx, raw)?;
-    ctx.obj_set_str(obj, name, func);
-    Ok(())
-}
-
-/// Creates a host async function wrapped with the VM's in-flight Promise tracker when installed.
-pub fn tracked_async_fn(
-    ctx: &mut HostCtx<'_>,
-    name: &str,
-    f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>, Completer) -> JsResult<()> + 'static,
-) -> JsResult<Val> {
+#[inline(never)]
+fn tracked_async_fn_boxed(ctx: &mut HostCtx<'_>, name: &str, f: AsyncMethodFn) -> JsResult<Val> {
     let raw =
         ctx.async_fn(name, move |ctx, args, done| f(ctx, args, done).map_err(|e| e.to_val(ctx)));
     finish_tracked_async(ctx, raw)
 }
 
+#[inline(never)]
+fn async_method_boxed(
+    ctx: &mut HostCtx<'_>,
+    obj: Val,
+    name: &str,
+    f: AsyncMethodFn,
+) -> JsResult<()> {
+    let func = tracked_async_fn_boxed(ctx, name, f)?;
+    ctx.obj_set_str(obj, name, func);
+    Ok(())
+}
+
+/// Creates a host async function wrapped with the VM's in-flight Promise tracker when installed.
+#[inline]
+pub fn tracked_async_fn(
+    ctx: &mut HostCtx<'_>,
+    name: &str,
+    f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>, Completer) -> JsResult<()> + 'static,
+) -> JsResult<Val> {
+    tracked_async_fn_boxed(ctx, name, Box::new(f))
+}
+
 /// Attaches an async Promise-returning host method `name` directly onto JS object `obj`.
+#[inline]
 pub fn async_method(
     ctx: &mut HostCtx<'_>,
     obj: Val,
     name: &str,
     f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>, Completer) -> JsResult<()> + 'static,
 ) -> JsResult<()> {
-    let raw =
-        ctx.async_fn(name, move |ctx, args, done| f(ctx, args, done).map_err(|e| e.to_val(ctx)));
-    attach_tracked_async(ctx, obj, name, raw)
+    async_method_boxed(ctx, obj, name, Box::new(f))
+}
+
+#[inline(never)]
+fn record_dyn(
+    ctx: &mut HostCtx<'_>,
+    cap: usize,
+    fill: &mut dyn FnMut(&mut Record<'_, '_>),
+) -> Val {
+    Record::build(ctx, cap, fill)
 }
 
 /// Builds a plain JS object with `cap` pre-reserved property slots using [`Record`].
 #[inline]
 pub fn record(ctx: &mut HostCtx<'_>, cap: usize, fill: impl FnOnce(&mut Record<'_, '_>)) -> Val {
-    Record::build(ctx, cap, fill)
+    let mut fill = Some(fill);
+    record_dyn(ctx, cap, &mut |rec| {
+        if let Some(f) = fill.take() {
+            f(rec);
+        }
+    })
 }
 
 /// Calls JS callable `func` synchronously inside `ctx`, converting a thrown JS value to [`JsError`].
@@ -216,16 +252,9 @@ fn opt_arg<T>(
     if v.is_nullish() { Ok(None) } else { parse(v).map(Some) }
 }
 
-/// Decodes `data` through `&serde_json::Value` so callers share the borrowed-value deserializer
-/// family (used by `dormant::contribs_of`) instead of instantiating owned-`Value` visitors.
+/// Decodes `data` directly via Serde without allocating an intermediate `serde_json::Value` tree.
 pub fn decode_data<T: DeserializeOwned>(data: &Data) -> Result<T, serde_json::Error> {
-    let json = data.to_json();
-    T::deserialize(&json)
-}
-
-#[inline(never)]
-fn val_to_json(ctx: &HostCtx<'_>, val: Val) -> serde_json::Value {
-    Data::from_val(ctx, val).to_json()
+    de::deserialize_data(data)
 }
 
 #[cold]
@@ -234,28 +263,106 @@ pub(crate) fn decode_err(label: &str, err: serde_json::Error) -> JsError {
     JsError::runtime(format!("{label}: {err}"))
 }
 
+#[inline(never)]
+fn decode_val_dyn(
+    ctx: &HostCtx<'_>,
+    val: Val,
+    label: &str,
+    parse: &mut dyn FnMut(&Data) -> Result<(), serde_json::Error>,
+) -> JsResult<()> {
+    let data = Data::from_val(ctx, val);
+    parse(&data).map_err(|e| decode_err(label, e))
+}
+
+#[inline(never)]
+fn decode_opt_arg_dyn(
+    ctx: &HostCtx<'_>,
+    args: DirectArgs<'_>,
+    index: usize,
+    label: &str,
+    parse: &mut dyn FnMut(&Data) -> Result<(), serde_json::Error>,
+) -> JsResult<()> {
+    let val = args.get(index);
+    if val.is_nullish() {
+        return Ok(());
+    }
+    decode_val_dyn(ctx, val, label, parse)
+}
+
 pub(crate) fn decode_val_as<T: DeserializeOwned>(
     ctx: &HostCtx<'_>,
     val: Val,
     label: &str,
 ) -> JsResult<T> {
-    let json = val_to_json(ctx, val);
-    T::deserialize(&json).map_err(|e| decode_err(label, e))
+    let mut out = None;
+    decode_val_dyn(ctx, val, label, &mut |data| {
+        out = Some(de::deserialize_data::<T>(data)?);
+        Ok(())
+    })?;
+    let Some(value) = out else {
+        unreachable!("decode_val_dyn invokes parse before returning Ok");
+    };
+    Ok(value)
+}
+
+pub(crate) fn decode_opt_arg_as<T: DeserializeOwned>(
+    ctx: &HostCtx<'_>,
+    args: DirectArgs<'_>,
+    index: usize,
+    label: &str,
+) -> JsResult<Option<T>> {
+    let mut out = None;
+    decode_opt_arg_dyn(ctx, args, index, label, &mut |data| {
+        out = Some(de::deserialize_data::<T>(data)?);
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+#[cold]
+#[inline(never)]
+fn arg_expected_err(index: usize, expected: &'static str) -> JsError {
+    JsError::type_error(format!("argument {} must be {expected}", index + 1))
+}
+
+#[cold]
+#[inline(never)]
+fn arg_type_err(ctx: &HostCtx<'_>, v: Val, index: usize, expected: &'static str) -> JsError {
+    JsError::type_error(format!(
+        "argument {} must be {expected}, got {}",
+        index + 1,
+        ctx.type_name(v)
+    ))
+}
+
+#[cold]
+#[inline(never)]
+fn arg_elem_type_err(ctx: &HostCtx<'_>, item: Val, index: usize, elem: usize) -> JsError {
+    JsError::type_error(format!(
+        "argument {}[{elem}] must be a string, got {}",
+        index + 1,
+        ctx.type_name(item)
+    ))
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn non_string_arg_err(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsError {
+    arg_type_err(ctx, v, index, "a string")
 }
 
 fn parse_str(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsResult<String> {
-    ctx.as_str(v)
-        .ok_or_else(|| JsError::type_error(format!("argument {} must be a string, got {}", index + 1, ctx.type_name(v))))
+    ctx.as_str(v).ok_or_else(|| non_string_arg_err(ctx, v, index))
 }
 
 fn parse_f64(v: Val, index: usize) -> JsResult<f64> {
-    v.as_f64().ok_or_else(|| JsError::type_error(format!("argument {} must be a number", index + 1)))
+    v.as_f64().ok_or_else(|| arg_expected_err(index, "a number"))
 }
 
 fn parse_i64(v: Val, index: usize) -> JsResult<i64> {
     let n = parse_f64(v, index)?;
     if !n.is_finite() {
-        return Err(JsError::type_error(format!("argument {} must be a finite integer", index + 1)));
+        return Err(arg_expected_err(index, "a finite integer"));
     }
     Ok(n as i64)
 }
@@ -263,19 +370,17 @@ fn parse_i64(v: Val, index: usize) -> JsResult<i64> {
 fn parse_u64(v: Val, index: usize) -> JsResult<u64> {
     let n = parse_f64(v, index)?;
     if !n.is_finite() || n < 0.0 {
-        return Err(JsError::type_error(format!("argument {} must be a non-negative integer", index + 1)));
+        return Err(arg_expected_err(index, "a non-negative integer"));
     }
     Ok(n as u64)
 }
 
 fn parse_bool(v: Val, index: usize) -> JsResult<bool> {
-    v.as_bool().ok_or_else(|| JsError::type_error(format!("argument {} must be a boolean", index + 1)))
+    v.as_bool().ok_or_else(|| arg_expected_err(index, "a boolean"))
 }
 
 fn parse_bytes(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsResult<Vec<u8>> {
-    bytes_of(ctx, v).ok_or_else(|| {
-        JsError::type_error(format!("argument {} must be a Uint8Array or string, got {}", index + 1, ctx.type_name(v)))
-    })
+    bytes_of(ctx, v).ok_or_else(|| arg_type_err(ctx, v, index, "a Uint8Array or string"))
 }
 
 pub fn arg_str(ctx: &HostCtx<'_>, args: DirectArgs<'_>, index: usize) -> JsResult<String> {
@@ -338,6 +443,7 @@ pub fn arg_data(ctx: &HostCtx<'_>, args: DirectArgs<'_>, index: usize) -> JsResu
     val_to_data(ctx, args.get(index))
 }
 
+#[inline]
 pub fn arg_decode<T: DeserializeOwned>(
     ctx: &HostCtx<'_>,
     args: DirectArgs<'_>,
@@ -347,33 +453,28 @@ pub fn arg_decode<T: DeserializeOwned>(
     decode_val_as(ctx, args.get(index), label)
 }
 
+#[inline]
 pub fn arg_opt_decode<T: DeserializeOwned + Default>(
     ctx: &HostCtx<'_>,
     args: DirectArgs<'_>,
     index: usize,
     label: &str,
 ) -> JsResult<T> {
-    let v = args.get(index);
-    if v.is_nullish() { Ok(T::default()) } else { decode_val_as(ctx, v, label) }
+    Ok(decode_opt_arg_as::<T>(ctx, args, index, label)?.unwrap_or_default())
 }
 
 pub fn arg_fn(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, index: usize) -> JsResult<JsFn> {
     let v = args.get(index);
-    JsFn::pin(ctx, v)
-        .ok_or_else(|| JsError::type_error(format!("argument {} must be a function, got {}", index + 1, ctx.type_name(v))))
+    JsFn::pin(ctx, v).ok_or_else(|| arg_type_err(ctx, v, index, "a function"))
 }
 
 pub fn arg_str_vec(ctx: &HostCtx<'_>, args: DirectArgs<'_>, index: usize) -> JsResult<Vec<String>> {
     let v = args.get(index);
-    let len = ctx.array_len(v).ok_or_else(|| {
-        JsError::type_error(format!("argument {} must be an array of strings, got {}", index + 1, ctx.type_name(v)))
-    })?;
+    let len = ctx.array_len(v).ok_or_else(|| arg_type_err(ctx, v, index, "an array of strings"))?;
     let mut out = Vec::with_capacity(len);
     for i in 0..len {
         let item = ctx.array_get(v, i).unwrap_or(Val::UNDEFINED);
-        let s = ctx.as_str(item).ok_or_else(|| {
-            JsError::type_error(format!("argument {}[{}] must be a string, got {}", index + 1, i, ctx.type_name(item)))
-        })?;
+        let s = ctx.as_str(item).ok_or_else(|| arg_elem_type_err(ctx, item, index, i))?;
         out.push(s);
     }
     Ok(out)
@@ -441,7 +542,7 @@ fn return_snapshot(ctx: &mut HostCtx<'_>, val: Val) -> Val {
     ctx.new_array_from(&elems)
 }
 
-pub(crate) fn snapshot_hit(ctx: &mut HostCtx<'_>, slot: &str, stamp: u64) -> Option<Val> {
+fn snapshot_hit(ctx: &mut HostCtx<'_>, slot: &str, stamp: u64) -> Option<Val> {
     let kept = ctx
         .with_user_data::<Snapshots, _>(|s| {
             s.0.get(slot).filter(|(at, _)| *at == stamp).map(|(_, obj)| obj.clone())
@@ -451,7 +552,7 @@ pub(crate) fn snapshot_hit(ctx: &mut HostCtx<'_>, slot: &str, stamp: u64) -> Opt
     Some(return_snapshot(ctx, val))
 }
 
-pub(crate) fn snapshot_store(ctx: &mut HostCtx<'_>, slot: &str, stamp: u64, built: Val) -> Val {
+fn snapshot_store(ctx: &mut HostCtx<'_>, slot: &str, stamp: u64, built: Val) -> Val {
     let pinned = if built.is_obj_ref() && deep_freeze(ctx, built, 0) && ctx.obj_is_frozen(built) {
         JsObj::pin(ctx, built)
     } else {
@@ -460,10 +561,14 @@ pub(crate) fn snapshot_store(ctx: &mut HostCtx<'_>, slot: &str, stamp: u64, buil
     match pinned {
         Some(pinned) => {
             ctx.with_user_data_or_default::<Snapshots, _>(|s| {
-                if s.0.len() >= 256 {
-                    s.0.clear();
+                if let Some(entry) = s.0.get_mut(slot) {
+                    *entry = (stamp, pinned);
+                } else {
+                    if s.0.len() >= 256 {
+                        s.0.clear();
+                    }
+                    s.0.insert(slot.to_owned(), (stamp, pinned));
                 }
-                s.0.insert(slot.to_owned(), (stamp, pinned));
             });
         }
         None => {
@@ -475,21 +580,35 @@ pub(crate) fn snapshot_store(ctx: &mut HostCtx<'_>, slot: &str, stamp: u64, buil
     return_snapshot(ctx, built)
 }
 
+#[inline(never)]
+fn snapshot_dyn(
+    ctx: &mut HostCtx<'_>,
+    slot: &str,
+    stamp: u64,
+    build: &mut dyn FnMut(&mut HostCtx<'_>) -> Option<JsResult<Val>>,
+) -> JsResult<Val> {
+    if let Some(hit) = snapshot_hit(ctx, slot, stamp) {
+        return Ok(hit);
+    }
+    let Some(built) = build(ctx) else {
+        return Err(JsError::runtime("snapshot builder already consumed"));
+    };
+    Ok(snapshot_store(ctx, slot, stamp, built?))
+}
+
 /// The record in `slot` built from `stamp`: `build` runs only when `stamp` moved, deeply
 /// freezing the result once on cache miss so object cache hits return the pinned value in O(1)
 /// with zero copying (and array cache hits shallow-copy only the outer array over frozen items)
 /// while preventing scripts from mutating shared cached state.
+#[inline]
 pub fn snapshot(
     ctx: &mut HostCtx<'_>,
     slot: &str,
     stamp: u64,
     build: impl FnOnce(&mut HostCtx<'_>) -> JsResult<Val>,
 ) -> JsResult<Val> {
-    if let Some(hit) = snapshot_hit(ctx, slot, stamp) {
-        return Ok(hit);
-    }
-    let built = build(ctx)?;
-    Ok(snapshot_store(ctx, slot, stamp, built))
+    let mut build = Some(build);
+    snapshot_dyn(ctx, slot, stamp, &mut |ctx| build.take().map(|f| f(ctx)))
 }
 
 // ---- JSON, Data, ServerResource, Hashing, URI, UUID -------------------------------------------
@@ -534,9 +653,45 @@ pub fn json_to_data(v: &serde_json::Value) -> Data {
     Data::from_json(v)
 }
 
+/// Converts an owned JSON value into [`Data`] without cloning strings or object keys, matching
+/// [`json_to_data`] (`Data::from_json`).
+#[inline(never)]
+pub fn json_into_data(v: serde_json::Value) -> Data {
+    use serde_json::Value as J;
+    match v {
+        J::Null => Data::Nil,
+        J::Bool(b) => Data::Bool(b),
+        J::Number(n) => {
+            n.as_i64().map_or_else(|| Data::Number(n.as_f64().unwrap_or(0.0)), Data::Integer)
+        }
+        J::String(s) => Data::String(s),
+        J::Array(items) => Data::List(items.into_iter().map(json_into_data).collect()),
+        J::Object(fields) => {
+            let mut out = BTreeMap::new();
+            for (k, item) in fields {
+                out.insert(k, json_into_data(item));
+            }
+            Data::Map(out)
+        }
+    }
+}
+
+#[inline(never)]
+fn map_dyn(fields: &mut dyn Iterator<Item = (&'static str, Data)>) -> Data {
+    let mut out = BTreeMap::new();
+    for (k, v) in fields {
+        if v != Data::Nil {
+            out.insert(k.to_owned(), v);
+        }
+    }
+    Data::Map(out)
+}
+
 /// A map of `Data` fields, omitting `Data::Nil` entries.
+#[inline]
 pub fn map(fields: impl IntoIterator<Item = (&'static str, Data)>) -> Data {
-    Data::Map(fields.into_iter().filter(|(_, v)| *v != Data::Nil).map(|(k, v)| (k.to_owned(), v)).collect())
+    let mut iter = fields.into_iter();
+    map_dyn(&mut iter)
 }
 
 #[path = "js_resource.rs"]
@@ -588,6 +743,14 @@ pub fn random_id() -> String {
     }
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(36);
+    for (i, b) in bytes.into_iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            out.push('-');
+        }
+        out.push(HEX[usize::from(b >> 4)] as char);
+        out.push(HEX[usize::from(b & 0x0f)] as char);
+    }
+    out
 }
