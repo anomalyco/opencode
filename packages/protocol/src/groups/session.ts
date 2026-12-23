@@ -1007,6 +1007,20 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
         }),
       ),
     )
+    .add(
+      HttpApiEndpoint.post("session.unview", "/api/experimental/session/:sessionID/unview", {
+        params: { sessionID: Session.ID },
+        success: HttpApiSchema.NoContent,
+        error: SessionNotFoundError,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.unview",
+          summary: "Mark session unread",
+          description:
+            "Clear when the session was last viewed, so it is unread until it is viewed again. Experimental: may change without compatibility guarantees.",
+        }),
+      ),
+    )
     .annotateMerge(
       OpenApi.annotations({
         title: "session",

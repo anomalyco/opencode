@@ -35,12 +35,11 @@ use session_view::palette::Pal;
 use crate::App;
 use crate::keymap::Bind;
 
-pub use split::facades::{copy, export, generate_title, preferences, rename_dialog, unread, view};
+pub use split::facades::{copy, export, generate_title, preferences, rename_dialog, view};
 
-/// Ensures manual unread marks and per-session preferences are hydrated from the boot packet or
-/// full storage without constructing `<App as SessionMenuHost>`.
+/// Ensures per-session preferences are hydrated from the boot packet or full storage without constructing `<App as SessionMenuHost>`.
 pub fn hydrate(s: &mut App) -> bool {
-    unread::poll(s) | preferences::poll(s)
+    preferences::poll(s)
 }
 
 /// Opens `t`'s menu at `at`, marking its row until it closes.
@@ -225,6 +224,10 @@ impl SessionMenuHost for App {
             Ok(false) | Err(Unsent::NoWriter) => Offered::NoWriter,
             Err(Unsent::ReadOnly) => Offered::ReadOnly,
         }
+    }
+
+    fn showing(&self, root: &str) -> bool {
+        crate::session_viewed::showing(self, root)
     }
 
     fn mark_viewed(&mut self, root: &str) {
@@ -635,25 +638,17 @@ impl Feature<App> for SessionMenuFeature {
                 .with_dismiss(split::close_rename_dialog),
         );
         builder.add_setup("session_menu.waker", split::setup_waker);
-        // Hydrate manual unread and per-session preferences from the in-memory boot packet (or
-        // already-ready storage in a new window) before Frame 1 so the first context menu includes
-        // Mark as unread/read and accurate Mute/Hide state immediately.
+        // Hydrate per-session preferences from the in-memory boot packet (or already-ready storage
+        // in a new window) before Frame 1 so the first context menu has accurate Mute/Hide state
+        // immediately.
         builder.add_setup("session_menu.hydrate", |s, _| {
             let _changed = hydrate(s);
         });
         builder.schedule(
             crate::tick::stage::INGEST_HYDRATE,
-            "session_menu.unread",
-            |s, _, _| unread::poll(s),
+            "session_menu.preferences",
+            |s, _, _| preferences::poll(s),
         );
-        // Precaution: both hydrate through `Tracked<Menus>` and `storage`.
-        builder
-            .schedule(
-                crate::tick::stage::INGEST_HYDRATE,
-                "session_menu.preferences",
-                |s, _, _| preferences::poll(s),
-            )
-            .after("session_menu.unread");
         // Precaution: `mentions.poll` (`refresh_suggestions` -> `mention_items`) reads `sessions`,
         // which `session_menu.poll_rename` (and downstream `poll_delete`) mutates on timeout.
         builder

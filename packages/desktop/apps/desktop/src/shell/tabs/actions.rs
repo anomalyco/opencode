@@ -324,7 +324,7 @@ impl App {
         if marks.busy {
             return Some(TabStatus::Busy);
         }
-        if open && !crate::session_menu::unread::manual(self, crate::servers::runtime::active(self), id) {
+        if open {
             return None;
         }
         if marks.attention {

@@ -152,7 +152,7 @@ pub fn system_skip_flags(name: &'static str) -> u64 {
         | "export_logs.poll" | "install_cli.poll"
         | "office.poll" | "glitch.poll" | "open_in.poll" | "tips.poll"
         | "automations.poll" | "snooze-tabs.poll"
-        | "session_menu.unread" | "session_menu.preferences" => {
+        | "session_menu.preferences" => {
             SKIP_SAME_FRAME | SKIP_QUIET
         }
         "settings.split" | "settings.search" | "settings.servers_unavailable" | "settings.worktrees"

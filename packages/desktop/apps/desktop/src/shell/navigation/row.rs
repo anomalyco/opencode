@@ -315,7 +315,7 @@ fn render_session_row(
             );
             let uid_menu = sr.uid().to_owned();
             let act_menu = info.activity;
-            let act_count = visible_action_count(&super::row_actions::ActionRow::of(sr), actions);
+            let act_count = visible_action_count(&super::row_actions::ActionRow::of(sr, selected), actions);
             // The actions take the status column's place, ending on it, and cover the time column
             // beside it; the title only gives way to whatever reaches past those.
             let mark = match sr.status {
@@ -344,7 +344,7 @@ fn render_session_row(
             } else {
                 (actions_clear(act_count) - STATUS_OVERHANG - trail).max(0.0)
             };
-            let inline = inline_actions(p, sr, actions, always_show_actions, 16.0);
+            let inline = inline_actions(p, sr, selected, actions, always_show_actions, 16.0);
             let highlighted = selected || multi_selected;
             // Active rows use text ink; inactive rows stay calm muted ink.
             let title_color = if sr.archived { p.faint } else { section_head::row_ink(p, highlighted) };

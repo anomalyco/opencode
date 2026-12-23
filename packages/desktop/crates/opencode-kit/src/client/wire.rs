@@ -297,6 +297,8 @@ pub enum Write {
     Unarchive(String),
     /// Marks a session read up to its `idle` (`POST /api/session/:id/view`).
     View { session: String, idle: i64 },
+    /// Marks a session unread (`POST /api/experimental/session/:id/unview`).
+    Unview(String),
     /// Replaces a session's `metadata` (`PATCH /api/session/:id`).
     Metadata { session: String, metadata: Value },
     /// Moves the session's blocking shells and subagents to the background (`POST …/background`).
@@ -382,7 +384,7 @@ impl Write {
             | Self::RevertStage { session, .. } | Self::SendFromRevert { session, .. }
             | Self::Fork { session, .. } | Self::StartInNewWorktree { session, .. }
             | Self::Interrupt(session) | Self::Delete(session) | Self::Archive(session)
-            | Self::Unarchive(session) | Self::RevertClear(session)
+            | Self::Unarchive(session) | Self::Unview(session) | Self::RevertClear(session)
             | Self::RevertCommit(session) => Some(session),
             Self::Tracked { write, .. } => write.session(),
             #[cfg(not(target_arch = "wasm32"))]

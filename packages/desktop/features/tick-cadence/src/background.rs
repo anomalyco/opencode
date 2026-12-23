@@ -67,7 +67,7 @@ pub struct BgUiStamp {
     pub session_states_ver: u64,
     pub queue_ver: u64,
     pub menus_ver: u64,
-    pub menu_gens: (u64, u64),
+    pub menu_prefs_gen: u64,
     pub permissions_ver: u64,
     pub project_sandboxes_ver: u64,
     pub sidebar_redraw: bool,

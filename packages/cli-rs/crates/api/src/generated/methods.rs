@@ -77,6 +77,7 @@ impl Client {
     endpoint!(" `PUT /api/experimental/session/:sessionID/instructions/entries/:key` (`instructions.entry.put`)", experimental_session_instructions_entry_put, experimental_session_instructions_entry_put_call, empty, (), input: ExperimentalSessionInstructionsEntryPutInput);
     endpoint!(" `DELETE /api/experimental/session/:sessionID/instructions/entries/:key` (`instructions.entry.remove`)", experimental_session_instructions_entry_remove, experimental_session_instructions_entry_remove_call, empty, (), input: ExperimentalSessionInstructionsEntryRemoveInput);
     endpoint!(" `GET /api/experimental/session/:sessionID/log` (`log`)", experimental_session_log, experimental_session_log_call, sse, SseResponse<ExperimentalSessionLogOutput>, input: ExperimentalSessionLogInput);
+    endpoint!(" `POST /api/experimental/session/:sessionID/unview` (`unview`)", experimental_session_unview, experimental_session_unview_call, empty, (), input: ExperimentalSessionUnviewInput);
     endpoint!(" `GET /api/session/:sessionID/message` (`list`)", message_list, message_list_call, json, MessageListOutput, input: MessageListInput);
     endpoint!(" `GET /api/model` (`list`)", model_list, model_list_call, json, ModelListOutput, input: ModelListInput);
     endpoint!(" `GET /api/model/default` (`default`)", model_default, model_default_call, json, ModelDefaultOutput, input: ModelDefaultInput);

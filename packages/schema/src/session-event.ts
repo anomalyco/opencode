@@ -130,6 +130,13 @@ export const Viewed = Event.durable({
 })
 export type Viewed = typeof Viewed.Type
 
+export const Unviewed = Event.durable({
+  type: "session.unviewed",
+  ...options,
+  schema: Base,
+})
+export type Unviewed = typeof Unviewed.Type
+
 export const Archived = Event.durable({
   type: "session.archived",
   ...options,
@@ -687,6 +694,7 @@ export const Definitions = Event.inventory(
   MetadataUpdated,
   Permissions,
   Viewed,
+  Unviewed,
   Archived,
   Unarchived,
   UsageUpdated,

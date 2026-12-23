@@ -1,105 +1,10 @@
-//! Split-safe submodule facades (`unread`, `preferences`, `copy`, `generate_title`,
+//! Split-safe submodule facades (`preferences`, `copy`, `generate_title`,
 //! `rename_dialog`, `view`) re-exported from `session::menu` (and `session_menu_view`).
 //!
 //! Each entrypoint specializes `host` to `App` so callers outside `session/menu` keep their exact
 //! call sites without forming a `SessionMenuHost` trait object on split `wasm32`.
 
 #![deny(unsafe_code)]
-
-/// Split-safe facade for `opencode_feature_session_menu::unread`.
-pub mod unread {
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    use opencode_feature_session_menu::unread::{ReadOp, StoreOp};
-    pub use opencode_feature_session_menu::unread::current_generation;
-    #[cfg(feature = "perf-monitor")]
-    pub use opencode_feature_session_menu::unread::estimated_bytes;
-    use opencode_kit::servers::ServerKey;
-
-    use crate::App;
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    use crate::session::menu::MENUS;
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    use super::super::unloaded;
-
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    fn dispatch_store(s: &mut App, op: StoreOp<'_>) {
-        match op {
-            StoreOp::Poll => {
-                poll(s);
-            }
-            StoreOp::Write { namespace, key, value } => {
-                crate::storage::set_json(namespace, key, value);
-            }
-            StoreOp::TouchPeers => crate::windows::peer::touch(s),
-        }
-    }
-
-    pub fn poll(s: &mut App) -> bool {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        { opencode_feature_session_menu::unread::poll(s) }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        {
-            let storage_ready = crate::storage::is_ready();
-            let boot_readable = storage_ready || crate::storage::boot_packet().is_some();
-            let mut generation = s.kernel.slots.get(&MENUS).unread_generation();
-            if !opencode_feature_session_menu::unread::poll_with(
-                &mut generation,
-                storage_ready,
-                boot_readable,
-                &mut crate::storage::json,
-            ) {
-                return false;
-            }
-            opencode_feature_session_menu::unread::set_generation(
-                s.kernel.slots.get_mut(&MENUS),
-                generation,
-            );
-            true
-        }
-    }
-
-    pub fn ready(s: &App) -> bool {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        { opencode_feature_session_menu::unread::ready(s) }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { s.kernel.slots.get(&MENUS).unread_generation() != 0 }
-    }
-
-    pub fn manual(s: &App, server: &ServerKey, id: &str) -> bool {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        { opencode_feature_session_menu::unread::manual(s, server, id) }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { unloaded::manual_unread(s, server, id) }
-    }
-
-    pub fn set(s: &mut App, server: &ServerKey, root: &str, on: bool) {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        { opencode_feature_session_menu::unread::set(s, server, root, on); }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        {
-            opencode_feature_session_menu::unread::set_with(
-                server,
-                root,
-                on,
-                &mut |op| dispatch_store(s, op),
-            );
-        }
-    }
-
-    pub fn read(s: &mut App, id: &str) {
-        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        { opencode_feature_session_menu::unread::read(s, id); }
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        {
-            let root = App::root_of(s, id).to_owned();
-            let server = crate::servers::runtime::active(s).clone();
-            opencode_feature_session_menu::unread::read_with(&server, &root, &mut |op| match op {
-                ReadOp::Store(store) => dispatch_store(s, store),
-                ReadOp::MarkViewed(root_id) => crate::session_viewed::mark(s, root_id),
-            });
-        }
-    }
-}
 
 /// Split-safe facade for `opencode_feature_session_menu::preferences`.
 pub mod preferences {

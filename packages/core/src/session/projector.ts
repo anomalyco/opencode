@@ -1088,6 +1088,11 @@ function projectSession(
         time_updated: sql`${SessionTable.time_updated}`,
       })
     }
+    case SessionEvent.Unviewed.type:
+      return setSession(db, event.data.sessionID, {
+        time_viewed: null,
+        time_updated: sql`${SessionTable.time_updated}`,
+      })
     case SessionEvent.Archived.type:
       return setSession(db, event.data.sessionID, { time_archived: event.created, time_updated: event.created })
     case SessionEvent.Unarchived.type:

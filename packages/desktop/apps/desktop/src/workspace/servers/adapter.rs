@@ -279,7 +279,6 @@ impl ServerRuntimeHost for App {
             new_worktree: slot_cell(self, &crate::new_worktree::NEW_WORKTREE),
             permission_sent: slot_cell(self, &crate::permission::PERMISSION_SENT),
             menus: slot_cell(self, &crate::session_menu::MENUS),
-            unread_gen: crate::session_menu::unread::current_generation(),
         }
     }
 

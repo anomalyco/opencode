@@ -90,6 +90,7 @@ test("exposes every standard HTTP API group", () => {
     "asset",
     "instructions",
     "log",
+    "unview",
   ])
   expect(Object.keys(client.experimental.voice)).toEqual(["models", "session"])
   expect(Object.keys(client.experimental.usage)).toEqual(["limits"])

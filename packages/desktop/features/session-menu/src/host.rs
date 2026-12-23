@@ -55,7 +55,7 @@ pub type HostDeliverer = Box<dyn Fn(HostAction) + Send + 'static>;
 pub type SaveFileDone = Box<dyn FnOnce(&mut dyn SessionMenuHost, Result<Option<PathBuf>, String>, &mut Tx) + Send>;
 
 /// Object-safe host boundary for session context menus, inline/dialog rename, undoable delete,
-/// session export, manual unread marks, and per-session hide/mute preferences.
+/// session export, and per-session hide/mute preferences.
 pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     /// Session menu state (tracked read).
     fn menus(&self) -> &Menus;
@@ -166,6 +166,12 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     /// Sends a session write (`Rename`, `Delete`, `View`, ...) to the currently checked-out server.
     fn write_server(&mut self, write: Write) -> bool {
         let _ = write;
+        false
+    }
+
+    /// Whether the page shows `root`'s family.
+    fn showing(&self, root: &str) -> bool {
+        let _ = root;
         false
     }
 

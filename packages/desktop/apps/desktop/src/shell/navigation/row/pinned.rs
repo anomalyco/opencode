@@ -34,6 +34,7 @@ pub(crate) struct PinActions<'a> {
     pub(crate) id: &'a str,
     pub(crate) uid: &'a str,
     pub(crate) unread: bool,
+    pub(crate) current: bool,
     pub(crate) actions: &'a [RowAction],
     pub(crate) always_show: bool,
     pub(crate) hover_none: bool,
@@ -113,6 +114,7 @@ impl<'a> PinDetails<'a> {
                 activity: self.activity,
                 pinned: true,
                 unread: a.unread,
+                current: a.current,
                 hideable: self.hideable,
                 unhide: false,
             };

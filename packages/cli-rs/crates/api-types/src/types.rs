@@ -3797,9 +3797,23 @@ pub struct SessionViewed {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct SessionArchivedData {
+pub struct SessionUnviewedData {
     #[serde(rename = "sessionID")]
     pub session_id: SessionID,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionUnviewed {
+    pub id: EventID,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub created: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub r#type: tag::SessionUnviewed,
+    pub durable: SessionCreatedDurable,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<LocationRef>,
+    pub data: SessionUnviewedData,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -3813,7 +3827,7 @@ pub struct SessionArchived {
     pub durable: SessionCreatedDurable,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<LocationRef>,
-    pub data: SessionArchivedData,
+    pub data: SessionUnviewedData,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -3827,7 +3841,7 @@ pub struct SessionUnarchived {
     pub durable: SessionCreatedDurable,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<LocationRef>,
-    pub data: SessionArchivedData,
+    pub data: SessionUnviewedData,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -3849,7 +3863,7 @@ pub struct SessionDeleted {
     pub durable: SessionDeletedDurable,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<LocationRef>,
-    pub data: SessionArchivedData,
+    pub data: SessionUnviewedData,
 }
 
 string_type!(InstructionHash, "`Instruction.Hash`");
@@ -4075,7 +4089,7 @@ pub struct SessionExecutionStarted {
     pub durable: SessionCreatedDurable,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<LocationRef>,
-    pub data: SessionArchivedData,
+    pub data: SessionUnviewedData,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -4089,7 +4103,7 @@ pub struct SessionExecutionSucceeded {
     pub durable: SessionCreatedDurable,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<LocationRef>,
-    pub data: SessionArchivedData,
+    pub data: SessionUnviewedData,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -4806,7 +4820,7 @@ pub struct SessionRevertCleared {
     pub durable: SessionCreatedDurable,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<LocationRef>,
-    pub data: SessionArchivedData,
+    pub data: SessionUnviewedData,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -4956,6 +4970,7 @@ pub enum SessionEventDurable {
     SessionMetadataUpdated(SessionMetadataUpdated),
     SessionPermissions(SessionPermissions),
     SessionViewed(SessionViewed),
+    SessionUnviewed(SessionUnviewed),
     SessionArchived(SessionArchived),
     SessionUnarchived(SessionUnarchived),
     SessionDeleted(SessionDeleted),
@@ -5018,6 +5033,7 @@ impl SessionEventDurable {
             Some("session.metadata.updated") => raw.variant().map(Self::SessionMetadataUpdated),
             Some("session.permissions") => raw.variant().map(Self::SessionPermissions),
             Some("session.viewed") => raw.variant().map(Self::SessionViewed),
+            Some("session.unviewed") => raw.variant().map(Self::SessionUnviewed),
             Some("session.archived") => raw.variant().map(Self::SessionArchived),
             Some("session.unarchived") => raw.variant().map(Self::SessionUnarchived),
             Some("session.deleted") => raw.variant().map(Self::SessionDeleted),
@@ -5076,6 +5092,7 @@ impl SessionEventDurable {
             Self::SessionMetadataUpdated(value) => value.r#type.as_str(),
             Self::SessionPermissions(value) => value.r#type.as_str(),
             Self::SessionViewed(value) => value.r#type.as_str(),
+            Self::SessionUnviewed(value) => value.r#type.as_str(),
             Self::SessionArchived(value) => value.r#type.as_str(),
             Self::SessionUnarchived(value) => value.r#type.as_str(),
             Self::SessionDeleted(value) => value.r#type.as_str(),
@@ -5132,6 +5149,7 @@ impl SessionEventDurable {
             Self::SessionMetadataUpdated(value) => value.id.as_str(),
             Self::SessionPermissions(value) => value.id.as_str(),
             Self::SessionViewed(value) => value.id.as_str(),
+            Self::SessionUnviewed(value) => value.id.as_str(),
             Self::SessionArchived(value) => value.id.as_str(),
             Self::SessionUnarchived(value) => value.id.as_str(),
             Self::SessionDeleted(value) => value.id.as_str(),
@@ -5188,6 +5206,7 @@ impl SessionEventDurable {
             Self::SessionMetadataUpdated(value) => value.created,
             Self::SessionPermissions(value) => value.created,
             Self::SessionViewed(value) => value.created,
+            Self::SessionUnviewed(value) => value.created,
             Self::SessionArchived(value) => value.created,
             Self::SessionUnarchived(value) => value.created,
             Self::SessionDeleted(value) => value.created,
@@ -5244,6 +5263,7 @@ impl SessionEventDurable {
             Self::SessionMetadataUpdated(value) => value.metadata.as_ref(),
             Self::SessionPermissions(value) => value.metadata.as_ref(),
             Self::SessionViewed(value) => value.metadata.as_ref(),
+            Self::SessionUnviewed(value) => value.metadata.as_ref(),
             Self::SessionArchived(value) => value.metadata.as_ref(),
             Self::SessionUnarchived(value) => value.metadata.as_ref(),
             Self::SessionDeleted(value) => value.metadata.as_ref(),
@@ -5300,6 +5320,7 @@ impl SessionEventDurable {
             Self::SessionMetadataUpdated(value) => value.durable.aggregate_id.as_str(),
             Self::SessionPermissions(value) => value.durable.aggregate_id.as_str(),
             Self::SessionViewed(value) => value.durable.aggregate_id.as_str(),
+            Self::SessionUnviewed(value) => value.durable.aggregate_id.as_str(),
             Self::SessionArchived(value) => value.durable.aggregate_id.as_str(),
             Self::SessionUnarchived(value) => value.durable.aggregate_id.as_str(),
             Self::SessionDeleted(value) => value.durable.aggregate_id.as_str(),
@@ -5358,6 +5379,7 @@ impl SessionEventDurable {
             Self::SessionMetadataUpdated(value) => value.durable.seq,
             Self::SessionPermissions(value) => value.durable.seq,
             Self::SessionViewed(value) => value.durable.seq,
+            Self::SessionUnviewed(value) => value.durable.seq,
             Self::SessionArchived(value) => value.durable.seq,
             Self::SessionUnarchived(value) => value.durable.seq,
             Self::SessionDeleted(value) => value.durable.seq,
@@ -5416,6 +5438,7 @@ impl SessionEventDurable {
             Self::SessionMetadataUpdated(value) => value.durable.version,
             Self::SessionPermissions(value) => value.durable.version,
             Self::SessionViewed(value) => value.durable.version,
+            Self::SessionUnviewed(value) => value.durable.version,
             Self::SessionArchived(value) => value.durable.version,
             Self::SessionUnarchived(value) => value.durable.version,
             Self::SessionDeleted(value) => value.durable.version,
@@ -5474,6 +5497,7 @@ impl SessionEventDurable {
             Self::SessionMetadataUpdated(value) => value.location.as_ref(),
             Self::SessionPermissions(value) => value.location.as_ref(),
             Self::SessionViewed(value) => value.location.as_ref(),
+            Self::SessionUnviewed(value) => value.location.as_ref(),
             Self::SessionArchived(value) => value.location.as_ref(),
             Self::SessionUnarchived(value) => value.location.as_ref(),
             Self::SessionDeleted(value) => value.location.as_ref(),
@@ -5530,6 +5554,7 @@ impl SessionEventDurable {
             Self::SessionMetadataUpdated(value) => value.data.session_id.as_str(),
             Self::SessionPermissions(value) => value.data.session_id.as_str(),
             Self::SessionViewed(value) => value.data.session_id.as_str(),
+            Self::SessionUnviewed(value) => value.data.session_id.as_str(),
             Self::SessionArchived(value) => value.data.session_id.as_str(),
             Self::SessionUnarchived(value) => value.data.session_id.as_str(),
             Self::SessionDeleted(value) => value.data.session_id.as_str(),
@@ -5614,6 +5639,7 @@ impl SessionLogItem {
             | Some("session.metadata.updated")
             | Some("session.permissions")
             | Some("session.viewed")
+            | Some("session.unviewed")
             | Some("session.archived")
             | Some("session.unarchived")
             | Some("session.deleted")
@@ -5674,6 +5700,12 @@ impl SessionLogItem {
 
 /// Output of `Client::experimental_session_log`.
 pub type ExperimentalSessionLogOutput = SessionLogItem;
+
+/// Input of `Client::experimental_session_unview`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionUnviewInput {
+    pub session_id: SessionID,
+}
 
 literal_enum! {
 MessageListInputOrder {
@@ -9952,7 +9984,7 @@ pub struct SessionIdle {
     pub r#type: tag::SessionIdle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<LocationRef>,
-    pub data: SessionArchivedData,
+    pub data: SessionUnviewedData,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -10033,7 +10065,7 @@ pub struct TuiSessionSelect {
     pub r#type: tag::TuiSessionSelect,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<LocationRef>,
-    pub data: SessionArchivedData,
+    pub data: SessionUnviewedData,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -10262,6 +10294,7 @@ pub enum V2Event {
     SessionMetadataUpdated(SessionMetadataUpdated),
     SessionPermissions(SessionPermissions),
     SessionViewed(SessionViewed),
+    SessionUnviewed(SessionUnviewed),
     SessionArchived(SessionArchived),
     SessionUnarchived(SessionUnarchived),
     SessionUsageUpdated(SessionUsageUpdated),
@@ -10384,6 +10417,7 @@ impl V2Event {
             Some("session.metadata.updated") => raw.variant().map(Self::SessionMetadataUpdated),
             Some("session.permissions") => raw.variant().map(Self::SessionPermissions),
             Some("session.viewed") => raw.variant().map(Self::SessionViewed),
+            Some("session.unviewed") => raw.variant().map(Self::SessionUnviewed),
             Some("session.archived") => raw.variant().map(Self::SessionArchived),
             Some("session.unarchived") => raw.variant().map(Self::SessionUnarchived),
             Some("session.usage.updated") => raw.variant().map(Self::SessionUsageUpdated),
@@ -10502,6 +10536,7 @@ impl V2Event {
             Self::SessionMetadataUpdated(value) => value.r#type.as_str(),
             Self::SessionPermissions(value) => value.r#type.as_str(),
             Self::SessionViewed(value) => value.r#type.as_str(),
+            Self::SessionUnviewed(value) => value.r#type.as_str(),
             Self::SessionArchived(value) => value.r#type.as_str(),
             Self::SessionUnarchived(value) => value.r#type.as_str(),
             Self::SessionUsageUpdated(value) => value.r#type.as_str(),
@@ -10618,6 +10653,7 @@ impl V2Event {
             Self::SessionMetadataUpdated(value) => value.id.as_str(),
             Self::SessionPermissions(value) => value.id.as_str(),
             Self::SessionViewed(value) => value.id.as_str(),
+            Self::SessionUnviewed(value) => value.id.as_str(),
             Self::SessionArchived(value) => value.id.as_str(),
             Self::SessionUnarchived(value) => value.id.as_str(),
             Self::SessionUsageUpdated(value) => value.id.as_str(),
@@ -10734,6 +10770,7 @@ impl V2Event {
             Self::SessionMetadataUpdated(value) => Some(value.created),
             Self::SessionPermissions(value) => Some(value.created),
             Self::SessionViewed(value) => Some(value.created),
+            Self::SessionUnviewed(value) => Some(value.created),
             Self::SessionArchived(value) => Some(value.created),
             Self::SessionUnarchived(value) => Some(value.created),
             Self::SessionUsageUpdated(value) => Some(value.created),
@@ -10849,6 +10886,7 @@ impl V2Event {
             Self::SessionMetadataUpdated(value) => value.metadata.as_ref(),
             Self::SessionPermissions(value) => value.metadata.as_ref(),
             Self::SessionViewed(value) => value.metadata.as_ref(),
+            Self::SessionUnviewed(value) => value.metadata.as_ref(),
             Self::SessionArchived(value) => value.metadata.as_ref(),
             Self::SessionUnarchived(value) => value.metadata.as_ref(),
             Self::SessionUsageUpdated(value) => value.metadata.as_ref(),
@@ -10957,6 +10995,7 @@ impl V2Event {
             Self::SessionMetadataUpdated(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionPermissions(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionViewed(value) => Some(value.durable.aggregate_id.as_str()),
+            Self::SessionUnviewed(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionArchived(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionUnarchived(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionDeleted(value) => Some(value.durable.aggregate_id.as_str()),
@@ -11073,6 +11112,7 @@ impl V2Event {
             Self::SessionMetadataUpdated(value) => Some(value.durable.seq),
             Self::SessionPermissions(value) => Some(value.durable.seq),
             Self::SessionViewed(value) => Some(value.durable.seq),
+            Self::SessionUnviewed(value) => Some(value.durable.seq),
             Self::SessionArchived(value) => Some(value.durable.seq),
             Self::SessionUnarchived(value) => Some(value.durable.seq),
             Self::SessionDeleted(value) => Some(value.durable.seq),
@@ -11189,6 +11229,7 @@ impl V2Event {
             Self::SessionMetadataUpdated(value) => Some(value.durable.version),
             Self::SessionPermissions(value) => Some(value.durable.version),
             Self::SessionViewed(value) => Some(value.durable.version),
+            Self::SessionUnviewed(value) => Some(value.durable.version),
             Self::SessionArchived(value) => Some(value.durable.version),
             Self::SessionUnarchived(value) => Some(value.durable.version),
             Self::SessionDeleted(value) => Some(value.durable.version),
@@ -11315,6 +11356,7 @@ pub enum EventKind {
     SessionMetadataUpdated,
     SessionPermissions,
     SessionViewed,
+    SessionUnviewed,
     SessionArchived,
     SessionUnarchived,
     SessionUsageUpdated,
@@ -11413,7 +11455,7 @@ pub enum EventKind {
 
 impl EventKind {
     /// How many kinds there are, `Unknown` included.
-    pub const COUNT: usize = 110;
+    pub const COUNT: usize = 111;
 
     /// The kind an event whose `type` is `tag` decodes to.
     pub fn from_tag(tag: &str) -> Self {
@@ -11434,6 +11476,7 @@ impl EventKind {
             "session.metadata.updated" => Self::SessionMetadataUpdated,
             "session.permissions" => Self::SessionPermissions,
             "session.viewed" => Self::SessionViewed,
+            "session.unviewed" => Self::SessionUnviewed,
             "session.archived" => Self::SessionArchived,
             "session.unarchived" => Self::SessionUnarchived,
             "session.usage.updated" => Self::SessionUsageUpdated,
@@ -11557,6 +11600,7 @@ impl V2Event {
             Self::SessionMetadataUpdated(_) => EventKind::SessionMetadataUpdated,
             Self::SessionPermissions(_) => EventKind::SessionPermissions,
             Self::SessionViewed(_) => EventKind::SessionViewed,
+            Self::SessionUnviewed(_) => EventKind::SessionUnviewed,
             Self::SessionArchived(_) => EventKind::SessionArchived,
             Self::SessionUnarchived(_) => EventKind::SessionUnarchived,
             Self::SessionUsageUpdated(_) => EventKind::SessionUsageUpdated,
@@ -15942,15 +15986,15 @@ pub mod tag {
         SessionToolInputDelta = "session.tool.input.delta", SessionToolInputEnded = "session.tool.input.ended",
         SessionToolInputStarted = "session.tool.input.started", SessionToolProgress = "session.tool.progress",
         SessionToolSuccess = "session.tool.success", SessionUnarchived = "session.unarchived",
-        SessionUsageRecorded = "session.usage.recorded", SessionUsageUpdated = "session.usage.updated",
-        SessionViewed = "session.viewed", Shell = "shell", ShellCreated = "shell.created",
-        ShellDeleted = "shell.deleted", ShellExited = "shell.exited", Skill = "skill", SkillUpdated = "skill.updated",
-        Snapshot = "snapshot", Streaming = "streaming", String = "string", Subagent = "subagent", Summary = "summary",
-        Synthetic = "synthetic", System = "system", Text = "text", Through = "through", Tool = "tool",
-        TuiCommandExecute = "tui.command.execute", TuiPromptAppend = "tui.prompt.append",
-        TuiSessionSelect = "tui.session.select", TuiToastShow = "tui.toast.show", Unpaired = "unpaired", Uri = "uri",
-        Url = "url", User = "user", VcsBranchUpdated = "vcs.branch.updated", Video = "video", Webrtc = "webrtc",
-        WebsearchUpdated = "websearch.updated", Websocket = "websocket", WorktreeResolved = "worktree.resolved",
-        WorktreeUpdated = "worktree.updated",
+        SessionUnviewed = "session.unviewed", SessionUsageRecorded = "session.usage.recorded",
+        SessionUsageUpdated = "session.usage.updated", SessionViewed = "session.viewed", Shell = "shell",
+        ShellCreated = "shell.created", ShellDeleted = "shell.deleted", ShellExited = "shell.exited", Skill = "skill",
+        SkillUpdated = "skill.updated", Snapshot = "snapshot", Streaming = "streaming", String = "string",
+        Subagent = "subagent", Summary = "summary", Synthetic = "synthetic", System = "system", Text = "text",
+        Through = "through", Tool = "tool", TuiCommandExecute = "tui.command.execute",
+        TuiPromptAppend = "tui.prompt.append", TuiSessionSelect = "tui.session.select", TuiToastShow = "tui.toast.show",
+        Unpaired = "unpaired", Uri = "uri", Url = "url", User = "user", VcsBranchUpdated = "vcs.branch.updated",
+        Video = "video", Webrtc = "webrtc", WebsearchUpdated = "websearch.updated", Websocket = "websocket",
+        WorktreeResolved = "worktree.resolved", WorktreeUpdated = "worktree.updated",
     }
 }

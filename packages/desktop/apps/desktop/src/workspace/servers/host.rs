@@ -98,7 +98,6 @@ pub(crate) struct SharedStampCells {
     pub(super) new_worktree: CellVer,
     pub(super) permission_sent: CellVer,
     pub(super) menus: CellVer,
-    pub(super) unread_gen: u64,
 }
 
 /// Active server vault cell versions for `tab_stamp` (untracked).

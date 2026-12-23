@@ -456,7 +456,7 @@ impl<'a> KeepMaskBuilder<'a> {
     }
 
     /// Completes retention selection: recent archived roots (`archived_limit`), cycle-safe O(N)
-    /// family closure, newest `max_roots` unarchived roots, bounded unread roots (manual first),
+    /// family closure, newest `max_roots` unarchived roots, bounded unread roots,
     /// and remaining `max_sessions` capacity filled with archived roots, expanded children, and
     /// (when `!prune_orphan_subagents`) completed subagents.
     #[inline]
@@ -465,7 +465,6 @@ impl<'a> KeepMaskBuilder<'a> {
         recent_page: &Page,
         policy: PrunePolicy,
         archived_limit: usize,
-        is_manual_unread: impl Fn(&str) -> bool,
         expanded_parents: impl FnOnce() -> HashSet<&'b str>,
     ) -> Vec<bool> {
         let mut expanded_parents = Some(expanded_parents);
@@ -473,7 +472,6 @@ impl<'a> KeepMaskBuilder<'a> {
             recent_page,
             policy,
             archived_limit,
-            &is_manual_unread,
             &mut || expanded_parents.take().map_or_else(HashSet::new, |f| f()),
         )
     }
@@ -484,7 +482,6 @@ impl<'a> KeepMaskBuilder<'a> {
         recent_page: &Page,
         policy: PrunePolicy,
         archived_limit: usize,
-        is_manual_unread: &dyn Fn(&str) -> bool,
         expanded_parents: &mut dyn FnMut() -> HashSet<&'b str>,
     ) -> Vec<bool> {
         let Self { list, id_to_idx, mut protected, family_seeds, mut family_seed_ids } = self;
@@ -586,34 +583,25 @@ impl<'a> KeepMaskBuilder<'a> {
             protected[i] = true;
         }
         // Bound unread root pinning outside `SESSION_INDEX_LIMIT` (and within `policy.max_roots` on
-        // 0-tab parked servers), prioritizing manual unread marks before recency-ordered auto unread.
+        // 0-tab parked servers), the most recent first.
         let unread_cap = policy.max_roots.min(MAX_UNREAD_ROOT_PINS);
         let protected_unread = (0..len)
             .filter(|&i| {
-                protected[i]
-                    && list[i].parent.is_none()
-                    && ((!list[i].is_archived() && list[i].unread())
-                        || is_manual_unread(&list[i].id))
+                protected[i] && list[i].parent.is_none() && !list[i].is_archived() && list[i].unread()
             })
             .count();
         let unread_budget = unread_cap.saturating_sub(protected_unread);
         if unread_budget > 0 {
-            let mut unread_roots: Vec<(bool, usize)> = (0..len)
-                .filter_map(|i| {
-                    if protected[i] || list[i].parent.is_some() {
-                        return None;
-                    }
-                    let manual = is_manual_unread(&list[i].id);
-                    (manual || (!list[i].is_archived() && list[i].unread())).then_some((manual, i))
-                })
+            let mut unread_roots: Vec<usize> = (0..len)
+                .filter(|&i| !protected[i] && list[i].parent.is_none() && !list[i].is_archived() && list[i].unread())
                 .collect();
             if unread_roots.len() > unread_budget {
-                unread_roots.select_nth_unstable_by_key(unread_budget, |&(manual, i)| {
-                    (Reverse(manual), Reverse(recent_page.time(&list[i])), list[i].id.as_str(), i)
+                unread_roots.select_nth_unstable_by_key(unread_budget, |&i| {
+                    (Reverse(recent_page.time(&list[i])), list[i].id.as_str(), i)
                 });
                 unread_roots.truncate(unread_budget);
             }
-            for (_, i) in unread_roots {
+            for i in unread_roots {
                 protected[i] = true;
             }
         }

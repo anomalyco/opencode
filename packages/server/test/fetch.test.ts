@@ -522,6 +522,15 @@ it.live("serves the session view operation and missing-session error", () =>
       ),
     )
     expect(missing.status).toBe(404)
+
+    const unview = (sessionID: string) =>
+      Effect.promise(() =>
+        handler(
+          new Request(`http://opencode.local/api/experimental/session/${sessionID}/unview`, { method: "POST" }),
+        ),
+      )
+    expect((yield* unview(data.id)).status).toBe(204)
+    expect((yield* unview("ses_missing_view")).status).toBe(404)
   }),
 )
 

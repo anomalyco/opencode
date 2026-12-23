@@ -5265,6 +5265,60 @@
         }
       }
     },
+    "/api/experimental/session/{sessionID}/unview": {
+      "post": {
+        "tags": ["session"],
+        "operationId": "experimental.session.unview",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Clear when the session was last viewed, so it is unread until it is viewed again. Experimental: may change without compatibility guarantees.",
+        "summary": "Mark session unread"
+      }
+    },
     "/api/session/{sessionID}/message": {
       "get": {
         "tags": ["session"],
@@ -11502,6 +11556,7 @@
                     "session.metadata.updated",
                     "session.permissions",
                     "session.viewed",
+                    "session.unviewed",
                     "session.archived",
                     "session.unarchived",
                     "session.usage.updated",
@@ -11619,6 +11674,7 @@
                           "session.metadata.updated",
                           "session.permissions",
                           "session.viewed",
+                          "session.unviewed",
                           "session.archived",
                           "session.unarchived",
                           "session.usage.updated",
@@ -28846,6 +28902,9 @@
             "$ref": "#/components/schemas/session.viewed"
           },
           {
+            "$ref": "#/components/schemas/session.unviewed"
+          },
+          {
             "$ref": "#/components/schemas/session.archived"
           },
           {
@@ -32219,6 +32278,9 @@
           },
           {
             "$ref": "#/components/schemas/session.viewed"
+          },
+          {
+            "$ref": "#/components/schemas/session.unviewed"
           },
           {
             "$ref": "#/components/schemas/session.archived"
@@ -37452,6 +37514,55 @@
           "type": {
             "type": "string",
             "enum": ["session.unarchived"]
+          },
+          "durable": {
+            "type": "object",
+            "properties": {
+              "aggregateID": {
+                "type": "string"
+              },
+              "seq": {
+                "$ref": "#/components/schemas/Event.Seq"
+              },
+              "version": {
+                "$ref": "#/components/schemas/Event.VersionEncoded_c77c5abcb68d"
+              }
+            },
+            "required": ["aggregateID", "seq", "version"],
+            "additionalProperties": false
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              }
+            },
+            "required": ["sessionID"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "durable", "data"],
+        "additionalProperties": false
+      },
+      "session.unviewed": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.unviewed"]
           },
           "durable": {
             "type": "object",

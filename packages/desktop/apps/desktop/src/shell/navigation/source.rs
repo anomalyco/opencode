@@ -379,12 +379,11 @@ fn collect_server<'a>(
             } else {
                 let attention = family_attention_ids.contains(info.id.as_str());
                 let busy = !attention && busy_ids.contains(info.id.as_str());
-                let manual_unread = crate::session_menu::unread::manual(s, snap.server, &info.id);
                 if busy {
                     Status::Working
                 } else if attention {
                     Status::Approval
-                } else if in_sessions && !muted && (info.unread() || manual_unread) {
+                } else if in_sessions && !muted && info.unread() {
                     if info.outcome_str() == Some("failed") { Status::Failed } else { Status::Unread }
                 } else {
                     Status::Idle
@@ -395,7 +394,7 @@ fn collect_server<'a>(
         } else if in_sessions
             && !info.is_archived()
             && info.parent.is_none()
-            && (info.unread() || crate::session_menu::unread::manual(s, snap.server, &info.id))
+            && info.unread()
         {
             if crate::session_menu::preferences::muted(snap.server, &info.id) {
                 Status::Idle

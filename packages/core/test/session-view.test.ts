@@ -155,6 +155,36 @@ describe("Session.view", () => {
     }),
   )
 
+  it.effect("marks a viewed session unread until it is viewed again", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+      const created = yield* session.create({ location })
+      yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID: created.id })
+      const idle = (yield* session.get(created.id)).time.idle
+      if (!idle) return yield* Effect.die(new Error("Expected idle time"))
+      yield* session.view({ sessionID: created.id, idle: DateTime.toEpochMillis(idle) })
+
+      yield* session.unview(created.id)
+      yield* session.unview(created.id)
+      const unread = yield* session.get(created.id)
+      expect(unread.time.idle).toEqual(idle)
+      expect(unread.time.viewed).toBeUndefined()
+      expect(unread.time.updated).toEqual(created.time.updated)
+      expect(
+        (yield* db
+          .select({ type: EventTable.type })
+          .from(EventTable)
+          .where(eq(EventTable.aggregate_id, created.id))
+          .all()).filter((event) => event.type === Bus.versionedType(SessionEvent.Unviewed.type, 1)),
+      ).toHaveLength(1)
+
+      yield* session.view({ sessionID: created.id, idle: DateTime.toEpochMillis(idle) })
+      expect((yield* session.get(created.id)).time.viewed).toEqual(idle)
+    }),
+  )
+
   it.effect("replays viewed state into a fresh database", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service

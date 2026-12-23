@@ -697,6 +697,13 @@ pub fn experimental_session_log(input: &ExperimentalSessionLogInput) -> Call<Sse
     call
 }
 
+/// `POST /api/experimental/session/:sessionID/unview` (`unview`)
+pub fn experimental_session_unview(input: &ExperimentalSessionUnviewInput) -> Call<()> {
+    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404]);
+    call.path = format!("/api/experimental/session/{}/unview", call.param(&input.session_id));
+    call
+}
+
 /// `GET /api/session/:sessionID/message` (`list`)
 pub fn message_list(input: &MessageListInput) -> Call<MessageListOutput> {
     let mut call = Call::new("GET", String::new(), Reply::Json, 200, &[400, 401, 404, 500]);
@@ -2946,6 +2953,10 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 follow: field(input, "follow")?,
             })
             .cast())
+        })()),
+        "experimental.session.unview" => Some((|| {
+            Ok(experimental_session_unview(&ExperimentalSessionUnviewInput { session_id: field(input, "sessionID")? })
+                .cast())
         })()),
         "message.list" => Some((|| {
             Ok(message_list(&MessageListInput {

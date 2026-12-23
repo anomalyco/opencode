@@ -2,7 +2,7 @@
 //! (`packages/app/src/shell/navigation/hide.ts`, `opencode#67795`).
 
 use super::view_model::{NavSession, Status};
-use crate::{App, Route};
+use crate::App;
 
 /// Whether `(server, id)` is currently placed in Recent's Hidden section (`Zone::Hidden`),
 /// including subagents inheriting a hidden ancestor.
@@ -44,7 +44,7 @@ pub fn unhide(s: &mut App, server: &opencode_kit::servers::ServerKey, id: &str) 
     crate::session_menu::preferences::show_again(s, server, id);
 }
 
-/// Clears `hiddenUntilReply` for sessions that have replied and marks them unread unless selected.
+/// Clears `hiddenUntilReply` for sessions that have replied.
 pub fn prune_replied(s: &mut App) -> bool {
     if !crate::session_menu::preferences::has_hidden_until_reply() {
         return false;
@@ -67,16 +67,8 @@ pub fn prune_replied(s: &mut App) -> bool {
     if resurfaced.is_empty() {
         return false;
     }
-    let selected = match &*s.route {
-        Route::Session { server, id } => Some((server.clone(), id.clone())),
-        _ => None,
-    };
     for (srv, id) in resurfaced {
         crate::session_menu::preferences::show_again(s, &srv, &id);
-        // Compare by reference: no per-session `String` clones just to test equality.
-        if selected.as_ref().is_none_or(|(sel_srv, sel_id)| *sel_srv != srv || *sel_id != id) {
-            crate::session_menu::unread::set(s, &srv, &id, true);
-        }
     }
     let next_stamp = super::reply_prune_stamp(s);
     s.kernel.slots.untracked(&super::NEW_NAV).reply_prune_stamp.set(Some(next_stamp));

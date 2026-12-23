@@ -269,7 +269,13 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       if (route.data.type !== "session") return
       const sessionID = root(route.data.sessionID)
       const idle = data.session.get(sessionID)?.time.idle
-      if (idle === undefined || !isUnread(sessionID) || acknowledged.get(sessionID) === idle) return
+      if (idle === undefined) return
+      if (!isUnread(sessionID)) {
+        // It can be marked unread again without a new run.
+        acknowledged.delete(sessionID)
+        return
+      }
+      if (acknowledged.get(sessionID) === idle) return
       // Record before the request so event-driven re-runs don't re-post the same watermark.
       acknowledged.set(sessionID, idle)
       void client.api.session.view({ sessionID, idle }).then(

@@ -485,6 +485,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
       })
     case "session.created":
     case "session.viewed":
+    case "session.unviewed":
     case "session.archived":
     case "session.unarchived":
     case "session.usage.recorded":

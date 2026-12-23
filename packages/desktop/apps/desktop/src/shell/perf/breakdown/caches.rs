@@ -492,7 +492,6 @@ pub(super) fn menus_and_toasts_bytes(app: &App, seen_bytes: &mut HashSet<usize>)
     slots
         .try_untracked(&crate::session_menu::MENUS)
         .map_or(0, |m| m.estimated_bytes(seen_bytes, super::session_heap_bytes))
-        .saturating_add(crate::session_menu::unread::estimated_bytes())
         .saturating_add(crate::session_menu::preferences::estimated_bytes())
         .saturating_add(status_toast_bytes(rune::Tracked::untracked(&app.toast), seen_bytes))
         .saturating_add(rune::Tracked::untracked(&app.nav).estimated_bytes(seen_bytes))

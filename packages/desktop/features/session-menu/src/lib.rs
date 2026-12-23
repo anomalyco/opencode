@@ -27,7 +27,6 @@ mod markdown;
 pub mod preferences;
 pub mod rename;
 pub mod rename_dialog;
-pub mod unread;
 pub mod view;
 
 use opencode_kit::model::SessionInfo;
@@ -104,7 +103,6 @@ pub fn title_of(s: &SessionInfo) -> String {
 #[derive(Default)]
 pub struct Menus {
     pub(crate) exports: export::Exports,
-    pub(crate) unread_generation: u64,
     pub(crate) preferences_generation: u64,
     /// The menu showing now, so its row draws marked.
     pub on: Option<Target>,
@@ -179,11 +177,6 @@ impl Menus {
     /// Whether an export is currently running for `(server, id)`.
     pub fn exporting(&self, server: &ServerKey, id: &str) -> bool {
         self.exports.is_exporting(server, id)
-    }
-
-    /// Current manual-unread hydration generation observed by this window.
-    pub fn unread_generation(&self) -> u64 {
-        self.unread_generation
     }
 
     /// Current per-session preferences hydration generation observed by this window.
@@ -279,7 +272,7 @@ pub fn plugin_lines(host: &dyn SessionMenuHost, session_id: &str) -> Vec<Line> {
 
 /// Mark read / Mark unread row for `t`, without evaluating plugin menu predicates.
 pub fn read_toggle_line(host: &dyn SessionMenuHost, t: &Target) -> Option<Line> {
-    if host.menus().unread_generation == 0 || t.spot == Spot::Header {
+    if t.spot == Spot::Header {
         return None;
     }
     let here = t.server == host.active_server();
@@ -290,7 +283,8 @@ pub fn read_toggle_line(host: &dyn SessionMenuHost, t: &Target) -> Option<Line> 
     let read = if let Some(info) = known {
         let root = host.root_of(&info.id);
         let marks = host.session_marks(root);
-        (!marks.busy && !marks.attention && (marks.unread || info.idle.is_some())).then_some(marks.unread)
+        // The session on the page is viewed again at once, so it can't be marked unread.
+        (!marks.busy && !marks.attention && (marks.unread || (info.idle.is_some() && !host.showing(root)))).then_some(marks.unread)
     } else {
         host.checkout_read_menu(&t.server, &t.id)
     }?;
@@ -433,10 +427,10 @@ pub fn menu(lines: &[Line]) -> Menu {
     })
 }
 
-/// Ensures manual unread marks and per-session preferences are hydrated from the boot packet or
-/// full storage and synced into this window's `Menus` generations before reading menu rows.
+/// Ensures per-session preferences are hydrated from the boot packet or full storage and synced
+/// into this window's `Menus` generation before reading menu rows.
 pub fn hydrate(host: &mut dyn SessionMenuHost) -> bool {
-    unread::poll(host) | preferences::poll(host)
+    preferences::poll(host)
 }
 
 /// Opens `t`'s menu at `at`, marking its row until it closes. A Home row being renamed keeps
@@ -588,11 +582,11 @@ pub fn run(host: &mut dyn SessionMenuHost, t: &Target, id: &str, tx: &mut Tx) {
         "duplicate" => host.duplicate_session(&t.server, &t.id, tx),
         "read" | "unread" => {
             let _ = on_server(host, &t.server, |h| {
+                let root = h.root_of(&t.id).to_owned();
                 if id == "read" {
-                    unread::read(h, &t.id);
+                    h.mark_viewed(&root);
                 } else {
-                    let root = h.root_of(&t.id).to_owned();
-                    unread::set(h, &t.server, &root, true);
+                    h.write_server(opencode_kit::client::Write::Unview(root));
                 }
             });
         }
