@@ -117,6 +117,11 @@ pub struct TurnState {
     /// Background shells that will wake their session, with the inbox ID of their notice once it is queued.
     pub shells: HashMap<String, Option<String>>,
     pub asks: HashSet<String>,
+    /// Reasoning held once its message's text is underway, keyed by session, message and part ordinal, so no
+    /// thought lands between that message's chunks; the session's next non-delta update flushes it first.
+    pub thoughts: IndexMap<(SessionID, String, i64), String>,
+    /// The messages whose text has started, by session.
+    pub text_started: HashSet<(SessionID, String)>,
     pub finish: Option<SessionMessageAssistantFinish>,
     pub usage: Option<Usage>,
     pub step_error: Option<SessionStructuredError>,
@@ -253,15 +258,48 @@ pub fn fold<'a>(state: &mut TurnState, incoming: &'a Event, ctx: &'a TurnContext
     if child.is_none() && !state.started {
         return Folded::default();
     }
-    match child {
+    // Held reasoning flushes before the session's next non-delta update, never between its text chunks.
+    let mut flushed = if matches!(event, V2Event::SessionTextDelta(_) | V2Event::SessionReasoningDelta(_)) {
+        Vec::new()
+    } else {
+        flush_thoughts(state, session_id, ctx, child.as_ref())
+    };
+    let mut folded = match child {
         Some(child) => child_event(state, incoming, ctx, &child),
         None => root_event(state, incoming, ctx),
-    }
+    };
+    let rest = std::mem::take(&mut folded.outputs);
+    flushed.extend(rest);
+    folded.outputs = flushed;
+    folded
 }
 
 /// Whether work that outlives the turn, such as a background child or shell, can still wake the session.
 pub fn pending(state: &TurnState) -> bool {
     !state.open_children.is_empty() || !state.shells.is_empty()
+}
+
+/// Flushes the session's held reasoning as one chunk per part, in arrival order, ahead of the update that follows.
+fn flush_thoughts<'a>(
+    state: &mut TurnState,
+    session: &str,
+    ctx: &'a TurnContext,
+    child: Option<&Arc<child::Session>>,
+) -> Vec<Output<'a>> {
+    let held: Vec<(SessionID, String, i64)> =
+        state.thoughts.keys().filter(|(id, _, _)| id.as_str() == session).cloned().collect();
+    held.into_iter()
+        .flat_map(|key| {
+            let text = state.thoughts.shift_remove(&key).unwrap_or_default();
+            let (_, message, ordinal) = key;
+            let update = json!({
+                "sessionUpdate": "agent_thought_chunk",
+                "messageId": format!("{message}:reasoning:{ordinal}"),
+                "content": { "type": "text", "text": text },
+            });
+            route(ctx, child, Update { kind: Kind::Json(update), meta: Meta::default() })
+        })
+        .collect()
 }
 
 /// A background shell's notice wakes the session once delivered, so the shell stays pending until then. Only a
@@ -332,15 +370,20 @@ pub fn response(state: &TurnState, session_id: &str, terminal: Terminal) -> Valu
 
 // Child compactions are left to the background consumer.
 pub fn abandon<'a>(state: &mut TurnState, ctx: &'a TurnContext) -> Folded<'a> {
-    let mut outputs: Vec<Output> = std::mem::take(&mut state.tools)
+    let held: Vec<SessionID> = state.thoughts.keys().map(|(id, _, _)| id.clone()).collect();
+    let mut outputs: Vec<Output> = held
         .into_iter()
-        .flat_map(|((session_id, id), tool)| {
-            let metadata = Some(Cow::Owned(tool.metadata));
-            let id = Cow::Owned(id);
-            let update = tools::error_tool_update(id, &tool.name, &tool.input, &[], metadata, "Cancelled", &ctx.cwd);
-            route(ctx, state.children.get(session_id.as_str()), Kind::ToolCallUpdate(update).into())
+        .flat_map(|session| {
+            let child = state.children.get(session.as_str()).cloned();
+            flush_thoughts(state, session.as_str(), ctx, child.as_ref())
         })
         .collect();
+    outputs.extend(std::mem::take(&mut state.tools).into_iter().flat_map(|((session_id, id), tool)| {
+        let metadata = Some(Cow::Owned(tool.metadata));
+        let id = Cow::Owned(id);
+        let update = tools::error_tool_update(id, &tool.name, &tool.input, &[], metadata, "Cancelled", &ctx.cwd);
+        route(ctx, state.children.get(session_id.as_str()), Kind::ToolCallUpdate(update).into())
+    }));
     if let Some(started) = state.compactions.remove(&ctx.session_id)
         && let Some(update) =
             compaction::abandon(&started, compaction::uses_standard_updates(ctx.compaction, ctx.child_updates, false))
@@ -476,10 +519,19 @@ fn session_event<'a>(
         }
         V2Event::SessionTextDelta(delta) => {
             let data = &delta.data;
+            state.text_started.insert((delta.data.session_id.clone(), data.assistant_message_id.0.clone()));
             Kind::AgentMessageChunk(chunk(Id::Message(data.assistant_message_id.as_str()), &data.delta)).into()
         }
         V2Event::SessionReasoningDelta(delta) => {
             let data = &delta.data;
+            if state.text_started.contains(&(delta.data.session_id.clone(), data.assistant_message_id.0.clone())) {
+                state
+                    .thoughts
+                    .entry((delta.data.session_id.clone(), data.assistant_message_id.0.clone(), data.ordinal))
+                    .or_default()
+                    .push_str(&data.delta);
+                return Folded::default();
+            }
             Kind::AgentThoughtChunk(chunk(Id::Reasoning(data.assistant_message_id.as_str(), data.ordinal), &data.delta))
                 .into()
         }
