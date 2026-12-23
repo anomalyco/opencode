@@ -37,10 +37,18 @@ fn section_key(id: &str, fact: &str) -> String {
     format!("section:{id}/{fact}")
 }
 
-/// Whether the server's copy has anything about section `id`.
-fn knows(entries: &Entries, id: &str) -> bool {
+/// The session that `key` and its value put in section `id`, and its order there.
+fn member<'a>(key: &'a str, text: &str, id: &str) -> Option<(&'a str, String)> {
+    let session = SECTION.id(key)?;
+    let value = parse(text)?;
+    let inside = !is_off(&value) && value.get("group").and_then(Value::as_str) == Some(id);
+    inside.then(|| (session, order::of(&value, "order")))
+}
+
+/// Whether the server's copy has a fact about section `id`, or a session in it.
+fn has(entries: &Entries, id: &str) -> bool {
     let prefix = section_key(id, "");
-    entries.keys().any(|key| key.starts_with(&prefix))
+    entries.iter().any(|(key, text)| key.starts_with(&prefix) || member(key, text, id).is_some())
 }
 
 /// The newest copy of every fact whose key starts with `prefix`. Every device settles equal times
@@ -65,6 +73,14 @@ fn rank(value: &Map<String, Value>) -> (i64, String) {
     (time_of(value), value.get("value").map(Value::to_string).unwrap_or_default())
 }
 
+/// An edit that sets `key`'s value, later than every copy's.
+pub(crate) fn newer(copies: &Copies, key: String, value: Value, now: i64) -> Change {
+    let last = newest(copies, &key).get(key.as_str()).map_or(0, time_of);
+    let mut fields = Map::new();
+    fields.insert("value".to_owned(), value);
+    Change { key, fields: Some(fields), at: now.max(last.saturating_add(1)) }
+}
+
 fn fact<'a>(facts: &'a BTreeMap<&str, Map<String, Value>>, id: &str, name: &str) -> Option<&'a Value> {
     facts.get(section_key(id, name).as_str())?.get("value")
 }
@@ -74,12 +90,9 @@ fn members(copies: &Copies, id: &str) -> Vec<Item> {
     let mut found = Vec::new();
     for (server, entries) in copies {
         for (key, text) in entries {
-            let Some(session) = SECTION.id(key) else { continue };
-            let Some(value) = parse(text) else { continue };
-            if is_off(&value) || value.get("group").and_then(Value::as_str) != Some(id) {
-                continue;
+            if let Some((session, order)) = member(key, text, id) {
+                found.push(Item { server: server.clone(), id: session.to_owned(), order });
             }
-            found.push(Item { server: server.clone(), id: session.to_owned(), order: order::of(&value, "order") });
         }
     }
     sort(&mut found);
@@ -121,70 +134,21 @@ impl Edits<'_> {
         self.changes.push((server.to_owned(), change));
     }
 
-    /// Sets a fact about section `id` on every server that has the section and on `servers`. Its
-    /// time is later than every copy's.
-    fn set(&mut self, servers: &[&str], id: &str, fact: &str, value: Value, now: i64) {
-        let key = section_key(id, fact);
-        let last = newest(self.copies, SECTIONS).get(key.as_str()).map_or(0, time_of);
-        let mut fields = Map::new();
-        fields.insert("value".to_owned(), value);
-        let change = Change { key, fields: Some(fields), at: now.max(last.saturating_add(1)) };
-        let all: Vec<String> = self.copies.keys().cloned().collect();
-        for server in all {
-            if servers.contains(&server.as_str()) || knows(&self.copies[&server], id) {
-                self.add(&server, change.clone());
-            }
-        }
-    }
-
-    /// Gives `server` its copy of section `id`'s facts.
-    fn share(&mut self, server: &str, id: &str) {
-        let prefix = section_key(id, "");
-        let mut copied = Vec::new();
-        for (key, value) in newest(self.copies, SECTIONS) {
-            if key.starts_with(&prefix) {
-                copied.push(Change { key: key.to_owned(), at: time_of(&value), fields: Some(value) });
-            }
-        }
-        for change in copied {
-            self.add(server, change);
+    /// Sets a fact about section `id` on every server that has it.
+    fn set(&mut self, id: &str, fact: &str, value: Value, now: i64) {
+        let change = newer(self.copies, section_key(id, fact), value, now);
+        let servers: Vec<String> = self.copies.iter().filter(|(_, entries)| has(entries, id)).map(|(server, _)| server.clone()).collect();
+        for server in servers {
+            self.add(&server, change.clone());
         }
     }
 }
 
 /// The edits that turn the shared sections into `wanted`. A session that is in none of them, and a
 /// section that isn't one of them, stay as they are: see [`crate::Fact::take_back`] and [`delete`].
+/// A server that has a session in a section for the first time gets its facts from [`pass_on`].
 pub fn arrange_sections(copies: &mut Copies, wanted: &[Wanted], now: i64) -> Vec<ServerChange> {
     let mut edits = Edits { copies, changes: Vec::new() };
-    for section in wanted {
-        let mut servers: Vec<&str> = section.members.iter().map(|(server, _)| *server).collect();
-        servers.sort_unstable();
-        servers.dedup();
-        for server in &servers {
-            if edits.copies.get(*server).is_some_and(|entries| !knows(entries, section.id)) {
-                edits.share(server, section.id);
-            }
-        }
-        let facts = newest(edits.copies, SECTIONS);
-        let named = fact(&facts, section.id, "name").and_then(Value::as_str) == Some(section.name);
-        let deleted = fact(&facts, section.id, "deleted") == Some(&Value::Bool(true));
-        if !named {
-            edits.set(&servers, section.id, "name", section.name.into(), now);
-        }
-        if deleted {
-            edits.set(&servers, section.id, "deleted", false.into(), now);
-        }
-    }
-
-    let mut list = Vec::new();
-    for section in sections(edits.copies) {
-        list.push(Item { server: String::new(), id: section.id, order: section.order });
-    }
-    let order: Vec<(&str, &str)> = wanted.iter().map(|section| ("", section.id)).collect();
-    for item in arrange(&list, &order) {
-        edits.set(&[], &item.id, "order", item.order.into(), now);
-    }
-
     for section in wanted {
         let list = members(edits.copies, section.id);
         for item in arrange(&list, &section.members) {
@@ -196,13 +160,34 @@ pub fn arrange_sections(copies: &mut Copies, wanted: &[Wanted], now: i64) -> Vec
             edits.add(&item.server, change);
         }
     }
+
+    for section in wanted {
+        let facts = newest(edits.copies, SECTIONS);
+        let named = fact(&facts, section.id, "name").and_then(Value::as_str) == Some(section.name);
+        let deleted = fact(&facts, section.id, "deleted") == Some(&Value::Bool(true));
+        if !named {
+            edits.set(section.id, "name", section.name.into(), now);
+        }
+        if deleted {
+            edits.set(section.id, "deleted", false.into(), now);
+        }
+    }
+
+    let mut list = Vec::new();
+    for section in sections(edits.copies) {
+        list.push(Item { server: String::new(), id: section.id, order: section.order });
+    }
+    let order: Vec<(&str, &str)> = wanted.iter().map(|section| ("", section.id)).collect();
+    for item in arrange(&list, &order) {
+        edits.set(&item.id, "order", item.order.into(), now);
+    }
     edits.changes
 }
 
 /// Deletes section `id`. Its sessions still name it, which puts them back if this is undone.
 pub fn delete(copies: &mut Copies, id: &str, now: i64) -> Vec<ServerChange> {
     let mut edits = Edits { copies, changes: Vec::new() };
-    edits.set(&[], id, "deleted", true.into(), now);
+    edits.set(id, "deleted", true.into(), now);
     edits.changes
 }
 
@@ -213,8 +198,8 @@ pub fn pass_on(copies: &Copies) -> Vec<ServerChange> {
         let section = key.strip_prefix(SECTIONS).and_then(|rest| rest.rsplit_once('/')).map(|(id, _)| id);
         for (server, entries) in copies {
             let same = entries.get(key).and_then(|text| parse(text)).is_some_and(|there| rank(&there) == rank(&value));
-            // A section is only on the servers with one of its sessions; a setting is on all.
-            if same || section.is_some_and(|id| !knows(entries, id)) {
+            // A section is only on the servers that have it; a setting is on all.
+            if same || section.is_some_and(|id| !has(entries, id)) {
                 continue;
             }
             changes.push((server.clone(), Change { key: key.to_owned(), fields: Some(value.clone()), at: time_of(&value) }));

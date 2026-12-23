@@ -170,6 +170,7 @@ pub(crate) fn apply_hide(s: &mut App, server: &opencode_kit::servers::ServerKey,
             }
         }
     }
+    crate::shell::sidebar_sync::hide_changed(s, server, id);
     true
 }
 

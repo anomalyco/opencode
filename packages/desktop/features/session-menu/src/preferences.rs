@@ -342,7 +342,14 @@ fn dispatch_host(host: &mut dyn SessionMenuHost, op: StoreOp<'_>) {
         StoreOp::TouchPeers => host.touch_peers(),
         StoreOp::SendMute { server, id, on } => {
             let mut refused = false;
-            host.with_server(server, &mut |host| refused = !host.write_server(Write::Mute { session: id.to_owned(), on }));
+            host.with_server(server, &mut |host| {
+                let write = Write::Mute { session: id.to_owned(), on };
+                if marks_shared(server) {
+                    refused = !host.write_server(write);
+                } else {
+                    host.write_server_quiet(write);
+                }
+            });
             if refused {
                 mute_failed(host, server, id, on);
             }
@@ -443,7 +450,7 @@ pub fn muted_ids(server: &ServerKey) -> Vec<String> {
 }
 
 /// Whether `server` has the mutes and unread marks this app kept before it could.
-pub fn shared(server: &ServerKey) -> bool {
+pub fn marks_shared(server: &ServerKey) -> bool {
     PREFS.with_borrow(|state| match state {
         State::Waiting => false,
         State::Booted { prefs, .. } | State::BootedDirty { prefs, .. } | State::Ready { prefs, .. } => {
@@ -453,13 +460,13 @@ pub fn shared(server: &ServerKey) -> bool {
 }
 
 /// Notes that `server` has them now, without a [`SessionMenuHost`].
-pub fn set_shared_with(server: &ServerKey, on_op: &mut dyn FnMut(StoreOp<'_>)) {
+pub fn set_marks_shared_with(server: &ServerKey, on_op: &mut dyn FnMut(StoreOp<'_>)) {
     mutate_with(Event::Shared(server.as_str()), on_op);
 }
 
 /// Notes that `server` has them now.
-pub fn set_shared(host: &mut dyn SessionMenuHost, server: &ServerKey) {
-    set_shared_with(server, &mut |op| dispatch_host(host, op));
+pub fn set_marks_shared(host: &mut dyn SessionMenuHost, server: &ServerKey) {
+    set_marks_shared_with(server, &mut |op| dispatch_host(host, op));
 }
 
 /// Keeps what `server` said of session `id`'s mute without a [`SessionMenuHost`], invoking `on_op`
@@ -486,8 +493,12 @@ pub fn mute_landed(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str,
     mute_landed_with(server, id, mute, until, &mut |op| dispatch_host(host, op))
 }
 
-/// The server didn't take `id`'s mute (`on`) or unmute: it shows as it was.
+/// The server didn't take `id`'s mute (`on`) or unmute: it shows as it was. One from before mutes
+/// has nothing to say of them, and this app's own stays.
 pub fn mute_failed(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str, on: bool) {
+    if !marks_shared(server) {
+        return;
+    }
     mute_landed(host, server, id, if on { SessionMute::Off } else { SessionMute::On }, None);
 }
 
@@ -545,7 +556,7 @@ pub fn estimated_bytes() -> usize {
         for k in &prefs.muted {
             total = total.saturating_add(k.capacity());
         }
-        for k in prefs.hidden_until_reply.keys() {
+        for k in prefs.hidden_until_reply.keys().chain(prefs.muted_until.keys()) {
             total = total.saturating_add(k.capacity());
         }
         total

@@ -153,6 +153,7 @@ impl App {
     pub(crate) fn remove_server_tabs_everywhere(&mut self, key: &opencode_kit::servers::ServerKey, tx: &mut Tx) {
         self.remove_server_tabs(key, tx);
         crate::launch::saved_list::forget(key);
+        crate::shell::sidebar_sync::forget(key);
         crate::windows::sync_server_removed(&self.window.id, key);
     }
 

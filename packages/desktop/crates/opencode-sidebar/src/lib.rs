@@ -14,8 +14,9 @@ mod layout;
 mod order;
 mod sections;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub use hides::{Hide, hide, hides, knows_hide, replied, unhide};
@@ -29,16 +30,15 @@ pub const SPACE: &str = "sidebar";
 /// How long something taken back is remembered. Only a device offline for longer can undo it.
 const KEEP_REMOVED_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
-/// What one write request may carry (`Space.MaxChanges`, `Space.MaxValueBytes`).
+/// How many keys one write request may carry (`Space.MaxChanges`).
 const MAX_CHANGES: usize = 1024;
-const MAX_BYTES: usize = 1 << 20;
 
 /// One server's copy of the space.
 pub type Entries = BTreeMap<String, String>;
 
 /// An edit: the fields it changes, or `None` when the fact goes for good. It stays in this form
 /// until it is sent, so it is applied to the newest value and leaves other fields alone.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Change {
     pub key: String,
     pub fields: Option<Map<String, Value>>,
@@ -181,38 +181,22 @@ pub fn apply(entries: &mut Entries, change: &Change) {
 /// key's new value, or `None` to delete it. Also how many of `waiting` it covers. An edit that a
 /// newer one already replaced is covered but not sent.
 pub fn next_write(confirmed: &Entries, waiting: &[Change]) -> (Vec<(String, Option<String>)>, usize) {
-    let mut after = Entries::new();
-    let mut touched: Vec<&str> = Vec::new();
+    let mut after = confirmed.clone();
+    let mut touched: BTreeSet<&str> = BTreeSet::new();
     let mut covered = 0;
-    let mut bytes = 0;
     for change in waiting {
-        if !touched.contains(&change.key.as_str()) {
-            if touched.len() == MAX_CHANGES {
-                break;
-            }
-            touched.push(&change.key);
-            if let Some(text) = confirmed.get(&change.key) {
-                after.insert(change.key.clone(), text.clone());
-            }
-        }
-        let before = after.get(&change.key).cloned();
-        apply(&mut after, change);
-        // Counts every edit, so a request stays under the limit whichever value of a key it ends with.
-        bytes += after.get(&change.key).map_or(0, String::len);
-        if covered > 0 && bytes > MAX_BYTES {
-            match before {
-                Some(text) => after.insert(change.key.clone(), text),
-                None => after.remove(&change.key),
-            };
+        if touched.len() == MAX_CHANGES && !touched.contains(change.key.as_str()) {
             break;
         }
+        touched.insert(&change.key);
+        apply(&mut after, change);
         covered += 1;
     }
     let mut writes = Vec::new();
     for key in touched {
-        let value = after.remove(key);
-        if value.as_ref() != confirmed.get(key) {
-            writes.push((key.to_owned(), value));
+        let value = after.get(key);
+        if value != confirmed.get(key) {
+            writes.push((key.to_owned(), value.cloned()));
         }
     }
     (writes, covered)

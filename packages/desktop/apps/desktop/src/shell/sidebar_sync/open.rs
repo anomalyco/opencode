@@ -42,11 +42,6 @@ fn open(s: &App) -> Vec<PinRef> {
     tabs.filter(|tab| !tab.is_draft() && !starting(s, tab)).map(|tab| PinRef::new(tab.server.clone(), tab.id.as_str())).collect()
 }
 
-/// The servers the app lists. Removing one takes its tabs along, which closes them nowhere else.
-fn listed() -> Vec<ServerKey> {
-    runtime::listed().into_iter().map(|listed| listed.key).collect()
-}
-
 /// The window's tabs are up to date with the shared ones.
 pub(super) fn settle(s: &mut App) {
     if s.kernel.slots.untracked(&KNOWN).tabs.is_none() {
@@ -71,7 +66,7 @@ pub(super) fn collect(s: &mut App) {
     }
     let tabs = open(s);
     let known = s.kernel.slots.get_mut(&KNOWN).tabs.replace(tabs.clone());
-    let (now, window, listed) = (*s.now_ms, s.window.id.clone(), listed());
+    let (now, window) = (*s.now_ms, s.window.id.clone());
     with_shared(|shared| {
         shared.join_tabs(&tabs, now);
         let before = match shared.window.replace(window.clone()) {
@@ -81,7 +76,7 @@ pub(super) fn collect(s: &mut App) {
             // At the start there is nothing to compare with: the shared ones decide.
             None => return,
         };
-        shared.edit_tabs(&before, &tabs, &listed, now);
+        shared.edit_tabs(&before, &tabs, now);
     });
     settle(s);
 }
@@ -104,10 +99,10 @@ impl Shared {
         self.arrange(OPEN, &list, &pairs(&wanted), now);
     }
 
-    fn edit_tabs(&mut self, before: &[PinRef], after: &[PinRef], listed: &[ServerKey], now: i64) {
+    fn edit_tabs(&mut self, before: &[PinRef], after: &[PinRef], now: i64) {
         let mut list = self.list(OPEN);
         for tab in before {
-            if !after.contains(tab) && listed.contains(&tab.server) {
+            if !after.contains(tab) {
                 self.take_back(OPEN, &mut list, tab, now);
             }
         }
@@ -129,13 +124,7 @@ pub(super) fn follow(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     s.kernel.slots.get_mut(&KNOWN).shown = version;
-    let listed = listed();
-    let followed = with_shared(|shared| {
-        let servers: Vec<ServerKey> = shared.servers.keys().filter(|server| listed.contains(server)).cloned().collect();
-        let mut tabs = refs(&shared.list(OPEN));
-        tabs.retain(|tab| servers.contains(&tab.server));
-        (servers, tabs)
-    });
+    let followed = with_shared(|shared| (shared.servers.keys().cloned().collect::<Vec<ServerKey>>(), refs(&shared.list(OPEN))));
     let Some((servers, shared)) = followed else { return false };
     let mine: Vec<String> = s.tabs.iter().map(Tab::uid).collect();
     let own = s.tabs.iter().filter(|tab| tab.is_draft() || !servers.contains(&tab.server) || starting(s, tab));

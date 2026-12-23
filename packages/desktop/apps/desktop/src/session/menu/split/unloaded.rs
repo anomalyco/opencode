@@ -316,7 +316,7 @@ pub(super) fn session_write_replied(s: &mut App, data: &Value, error: Option<Wir
         }
         Some("share-marks") if ok => {
             let server = crate::servers::runtime::active(s).clone();
-            super::super::preferences::set_shared(s, &server);
+            super::super::preferences::set_marks_shared(s, &server);
         }
         _ => {}
     }

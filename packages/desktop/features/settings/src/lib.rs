@@ -675,9 +675,13 @@ pub fn close_settings(host: &mut dyn SettingsHost) {
 /// Changes preferences, persists only touched keys, and notifies sibling windows.
 pub fn change_settings(host: &mut dyn SettingsHost, f: impl FnOnce(&mut Settings)) {
     let before = host.settings().to_json();
+    let navigation = host.settings().new_navigation.clone();
     f(host.settings_mut());
     persist_settings_diff(host.persists(), &before, host.settings());
-    host.on_settings_changed(&before);
+    host.on_settings_changed();
+    if host.settings().new_navigation != navigation {
+        host.on_navigation_changed(&navigation);
+    }
 }
 
 pub(crate) fn persist_settings_diff(persists: bool, before: &Value, settings: &Settings) {

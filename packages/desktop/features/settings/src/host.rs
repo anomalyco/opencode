@@ -150,7 +150,7 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         s.terminal_font = index.min(crate::types::TERMINAL_FONTS.len() - 1);
         s.terminal_font_name = custom_name.to_owned();
         crate::persist_settings_diff(self.persists(), &before, self.settings());
-        self.on_settings_changed(&before);
+        self.on_settings_changed();
     }
     fn set_terminal_font(&mut self, index: usize, custom_name: &str, tx: &mut Tx) {
         tx.instant();
@@ -175,7 +175,7 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         let before = self.settings().to_json();
         self.settings_mut().renderer = renderer;
         crate::persist_settings_diff(self.persists(), &before, self.settings());
-        self.on_settings_changed(&before);
+        self.on_settings_changed();
     }
     /// Active rendering backend backing this window (`Cx::renderer_kind`).
     fn active_renderer(&self) -> rune::RendererKind {
@@ -428,9 +428,10 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     }
     /// Invoked after `toggle_settings` opens Settings (e.g. focuses `"settings"` over a session).
     fn on_toggle_settings_opened(&mut self, _tx: &mut Tx) {}
-    /// Invoked after persisted settings change, from `before` (`Settings::to_json`), so sibling
-    /// windows can sync live (`opencode#67759`).
-    fn on_settings_changed(&mut self, _before: &serde_json::Value) {}
+    /// Invoked after persisted settings change so sibling windows can sync live (`opencode#67759`).
+    fn on_settings_changed(&mut self) {}
+    /// Invoked after the navigation settings change; they were `before`.
+    fn on_navigation_changed(&mut self, _before: &crate::new_navigation::NavigationSettings) {}
     /// Opens the New navigation Row layout editor dialog (`settings-page.tsx:41-47`, `opencode#67795`).
     fn open_navigation_layout_editor(&mut self, _tx: &mut Tx) {}
     /// Whether this window is a dedicated popped-out Settings window (`platform.settingsWindow`).

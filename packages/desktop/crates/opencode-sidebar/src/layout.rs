@@ -4,10 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
-use crate::sections::newest;
-use crate::{Change, Copies, ServerChange, time_of};
+use crate::sections::{newer, newest};
+use crate::{Copies, ServerChange};
 
 pub(crate) const VIEW: &str = "view:";
 
@@ -22,12 +22,8 @@ pub fn settings(copies: &Copies) -> BTreeMap<String, Value> {
     found
 }
 
-/// Sets `name` on every server. Its time is later than every copy's.
+/// Sets `name` on every server.
 pub fn set_setting(copies: &Copies, name: &str, value: &Value, now: i64) -> Vec<ServerChange> {
-    let key = format!("{VIEW}{name}");
-    let last = newest(copies, VIEW).get(key.as_str()).map_or(0, time_of);
-    let mut fields = Map::new();
-    fields.insert("value".to_owned(), value.clone());
-    let change = Change { key, fields: Some(fields), at: now.max(last.saturating_add(1)) };
+    let change = newer(copies, format!("{VIEW}{name}"), value.clone(), now);
     copies.keys().map(|server| (server.clone(), change.clone())).collect()
 }

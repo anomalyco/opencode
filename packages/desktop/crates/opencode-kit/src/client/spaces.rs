@@ -14,22 +14,27 @@
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
 use rune_core::Waker;
 use rune_core::machine::{Attempt, Effects, Seq};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{EventHub, EventReceiver, Incoming, Server};
-use crate::async_task::spawn_async;
-use crate::wire_error::WireError;
+use crate::async_task::{sleep_async, spawn_async};
+
+/// How long a write that failed holds back the next one.
+const RETRY_AFTER: Duration = Duration::from_secs(5);
 
 /// What a space held when it was last read to the end, with the stream's changes since.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceCopy {
     pub entries: BTreeMap<String, String>,
     /// Where the next read starts.
     pub cursor: String,
-    /// The newest change heard.
+    /// The newest change heard since the last read.
+    #[serde(skip)]
     pub revision: u64,
 }
 
@@ -188,7 +193,8 @@ fn step(seq: &mut Seq, state: &mut State, event: Event) -> Effects<Effect> {
 /// What a request brought.
 enum Landed {
     Step(Event),
-    Written(SpaceWritten),
+    /// How a write went, with what it changed if the server took it.
+    Written(SpaceWritten, Option<Event>),
 }
 
 /// One space of one server, followed over that server's event stream.
@@ -201,8 +207,6 @@ pub struct Space {
     wake: Waker,
     seq: Seq,
     state: State,
-    /// A write is on its way.
-    writing: bool,
 }
 
 impl Space {
@@ -210,9 +214,7 @@ impl Space {
     /// one. `wake` is called when something came in for [`Space::poll`].
     pub fn open(server: Server, name: &'static str, copy: Option<SpaceCopy>, hub: &EventHub, wake: Waker) -> Space {
         let (answers, landed) = channel();
-        // Revisions only order what this run hears.
-        let copy = copy.map(|c| SpaceCopy { revision: 0, ..c });
-        Space { server, name, events: hub.subscribe_spaces(wake.clone()), answers, landed, wake, seq: Seq::new(), state: State::Waiting { copy }, writing: false }
+        Space { server, name, events: hub.subscribe_spaces(wake.clone()), answers, landed, wake, seq: Seq::new(), state: State::Waiting { copy } }
     }
 
     /// What the space holds, once it was read to the end.
@@ -225,31 +227,29 @@ impl Space {
         matches!(self.state, State::Live { .. })
     }
 
-    /// Whether a write is on its way: another waits for it, so they can't arrive in the wrong order.
-    pub fn writing(&self) -> bool {
-        self.writing
-    }
-
-    /// Sends `changes` in one request. How it went comes back from [`Space::poll`].
-    pub fn write(&mut self, changes: Vec<SpaceWrite>) {
-        self.writing = true;
+    /// Sends `changes` in one request. How it went comes back from [`Space::poll`], which the next
+    /// write waits for.
+    pub fn write(&self, changes: Vec<SpaceWrite>) {
         let body = json!({ "changes": changes.iter().map(|(key, value)| json!({ "space": self.name, "key": key, "value": value })).collect::<Vec<_>>() });
         let (server, answers, wake) = (self.server.clone(), self.answers.clone(), self.wake.clone());
         let started = spawn_async("opencode-space", async move {
-            let written = match server.write("POST", "/api/experimental/space/write", Some(body)).await {
+            let landed = match server.write("POST", "/api/experimental/space/write", Some(body)).await {
                 Ok(v) => {
                     let revision = v["spaces"][0]["revision"].as_u64().unwrap_or(0);
-                    answers.send(Landed::Step(Event::Wrote { changes, revision })).ok();
-                    SpaceWritten::Done
+                    Landed::Written(SpaceWritten::Done, Some(Event::Wrote { changes, revision }))
                 }
-                Err(e) => refused_or_lost(&e),
+                Err(e) if matches!(e.status(), Some(400 | 413 | 422)) => Landed::Written(SpaceWritten::Refused, None),
+                Err(_) => {
+                    sleep_async(RETRY_AFTER).await;
+                    Landed::Written(SpaceWritten::Lost, None)
+                }
             };
-            if answers.send(Landed::Written(written)).is_ok() {
+            if answers.send(landed).is_ok() {
                 wake();
             }
         });
         if started.is_err() {
-            self.answers.send(Landed::Written(SpaceWritten::Lost)).ok();
+            self.answers.send(Landed::Written(SpaceWritten::Lost, None)).ok();
         }
     }
 
@@ -268,8 +268,10 @@ impl Space {
             heard = true;
             match landed {
                 Landed::Step(event) => self.step(event),
-                Landed::Written(how) => {
-                    self.writing = false;
+                Landed::Written(how, event) => {
+                    if let Some(event) = event {
+                        self.step(event);
+                    }
                     written = Some(how);
                 }
             }
@@ -341,13 +343,6 @@ impl Space {
         if started.is_err() {
             self.answers.send(Landed::Step(failed)).ok();
         }
-    }
-}
-
-fn refused_or_lost(e: &WireError) -> SpaceWritten {
-    match e.status() {
-        Some(400 | 413 | 422) => SpaceWritten::Refused,
-        _ => SpaceWritten::Lost,
     }
 }
 

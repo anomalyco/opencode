@@ -666,7 +666,7 @@ pub fn session_write_replied(host: &mut dyn SessionMenuHost, data: &serde_json::
         }
         Some("share-marks") if ok => {
             let server = host.active_server();
-            preferences::set_shared(host, &server);
+            preferences::set_marks_shared(host, &server);
         }
         _ => {}
     }

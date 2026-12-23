@@ -49,11 +49,11 @@ fn save(s: &App) {
 }
 
 pub fn update(s: &mut App, f: impl FnOnce(&mut PinsDoc) -> bool) {
-    let before = crate::shell::sidebar_sync::before(s);
+    let before = crate::shell::sidebar_sync::on().then(|| state(s).doc.refs().cloned().collect::<Vec<_>>());
     if f(&mut state_mut(s).doc) {
         save(s);
         if let Some(before) = before {
-            crate::shell::sidebar_sync::changed(s, &before);
+            crate::shell::sidebar_sync::pins_changed(s, &before);
         }
     }
 }

@@ -9,7 +9,6 @@
 
 use opencode_kit::client::Write;
 use opencode_kit::model::{SessionInfo, SessionMute};
-use opencode_kit::servers::ServerKey;
 use serde_json::Value;
 
 use crate::App;
@@ -18,15 +17,9 @@ use crate::session_menu::{preferences, unread};
 /// Takes in what the active server says of the `sessions` it just sent. Until it has the marks this
 /// app has kept (`share`), a session it doesn't mark keeps the mark it has here.
 pub(crate) fn landed(s: &mut App, sessions: &[SessionInfo]) {
-    if !keeps_marks(sessions) {
-        return;
-    }
     let server = crate::servers::runtime::active(s).clone();
-    if !preferences::shared(&server) && kept(s, &server).is_some_and(|(muted, unread)| muted.is_empty() && unread.is_empty()) {
-        preferences::set_shared(s, &server);
-    }
-    let shared = preferences::shared(&server);
-    for info in sessions {
+    let shared = preferences::marks_shared(&server);
+    for info in sessions.iter().filter(|info| info.mute != SessionMute::Unknown) {
         if shared || info.mute == SessionMute::On {
             preferences::mute_landed(s, &server, &info.id, info.mute, info.muted_until());
         }
@@ -37,31 +30,24 @@ pub(crate) fn landed(s: &mut App, sessions: &[SessionInfo]) {
 }
 
 /// Sends the active server the marks this app kept before the server could, once
-/// (`preferences::set_shared` when they arrive). A try that failed goes again with the next session
-/// list.
+/// (`preferences::set_marks_shared` when they arrive). A try that failed goes again with the next
+/// session list.
 pub(crate) fn share(s: &mut App) {
     let server = crate::servers::runtime::active(s).clone();
-    if preferences::shared(&server) || !keeps_marks(&s.sessions) {
+    if preferences::marks_shared(&server) || s.sessions.iter().all(|info| info.mute == SessionMute::Unknown) {
         return;
     }
-    if let Some((muted, unread)) = kept(s, &server) {
-        s.write_quiet(Write::ShareMarks { muted, unread }).ok();
-    }
-}
-
-/// Whether the server that sent `sessions` keeps marks: one from before them says nothing of them.
-fn keeps_marks(sessions: &[SessionInfo]) -> bool {
-    sessions.iter().any(|info| info.mute != SessionMute::Unknown)
-}
-
-/// The sessions on `server` this app has muted and marked unread; `None` until they're read from
-/// storage, which the first session list can beat.
-fn kept(s: &mut App, server: &ServerKey) -> Option<(Vec<String>, Vec<String>)> {
     crate::session_menu::hydrate(s);
     if preferences::current_generation() == 0 || unread::current_generation() == 0 {
-        return None;
+        // Not read from storage yet, which the first session list can beat.
+        return;
     }
-    Some((preferences::muted_ids(server), unread::marked(server)))
+    let (muted, unread) = (preferences::muted_ids(&server), unread::marked(&server));
+    if muted.is_empty() && unread.is_empty() {
+        preferences::set_marks_shared(s, &server);
+        return;
+    }
+    s.write_quiet(Write::ShareMarks { muted, unread }).ok();
 }
 
 /// A mark changed on the active server (`session.mute.updated`, `session.unread.updated`), here or
@@ -75,8 +61,8 @@ pub(crate) fn changed(s: &mut App, ty: &str, data: &Value, id: &str) -> bool {
     preferences::mute_landed(s, &server, id, mute, data["mute"]["until"].as_i64())
 }
 
-/// Session `id` was viewed, here or in another app, which clears its mark on a server that keeps one.
+/// Session `id` was viewed, here or in another app, which clears its mark.
 pub(crate) fn viewed(s: &mut App, id: &str) -> bool {
     let server = crate::servers::runtime::active(s).clone();
-    preferences::shared(&server) && unread::landed(s, &server, id, false)
+    unread::landed(s, &server, id, false)
 }

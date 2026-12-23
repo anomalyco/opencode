@@ -19,16 +19,9 @@ fn digit(order: &str, at: usize) -> Option<usize> {
     DIGITS.iter().position(|d| d == byte)
 }
 
-/// Two digits that keep devices adding at the same place from picking the same order. Never `0`,
-/// which would leave no room before it.
-fn random_tail() -> [char; 2] {
-    let mut bytes = [0u8; 2];
-    // Without randomness two devices can pick the same order, and the session's ID settles it.
-    getrandom::fill(&mut bytes).ok();
-    bytes.map(|b| char::from(DIGITS[1 + usize::from(b) % (DIGITS.len() - 1)]))
-}
-
-/// An order after `low` and before `high`, which must sort in that order.
+/// An order after `low` and before `high`, which must sort in that order. Two devices can pick the
+/// same one: the ID settles it, and [`place`] makes room between them. Never ends in `0`, which
+/// would leave no room before it.
 fn between(low: Option<&str>, high: Option<&str>) -> String {
     let mut result = String::new();
     let mut top = high;
@@ -44,7 +37,6 @@ fn between(low: Option<&str>, high: Option<&str>) -> String {
                 _ => (from + to) / 2,
             };
             result.push(char::from(DIGITS[next]));
-            result.extend(random_tail());
             return result;
         }
         result.push(char::from(DIGITS[from]));

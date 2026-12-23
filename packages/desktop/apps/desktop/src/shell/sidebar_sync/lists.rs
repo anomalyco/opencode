@@ -30,11 +30,12 @@ impl Shared {
     /// Puts the items of followed servers in the order of `wanted` (server and ID), adding the new
     /// ones. `list` is the list as it is.
     pub(super) fn arrange(&mut self, fact: Fact, list: &[Item], wanted: &[(&str, &str)], now: i64) {
-        let wanted: Vec<(&str, &str)> = wanted.iter().copied().filter(|(server, _)| self.servers.contains_key(&ServerKey::new(server))).collect();
+        let copies = self.copies();
+        let wanted: Vec<(&str, &str)> = wanted.iter().copied().filter(|(server, _)| copies.contains_key(*server)).collect();
         let mut changes: BTreeMap<String, Vec<Change>> = BTreeMap::new();
         for item in opencode_sidebar::arrange(list, &wanted) {
-            let Some(joined) = self.servers.get(&ServerKey::new(&item.server)) else { continue };
-            let change = fact.put(&joined.shown(), &item.id, &item.order, now);
+            let Some(entries) = copies.get(&item.server) else { continue };
+            let change = fact.put(entries, &item.id, &item.order, now);
             changes.entry(item.server).or_default().push(change);
         }
         for (server, changes) in changes {

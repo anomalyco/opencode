@@ -309,12 +309,10 @@ fn resolve_session<'a>(s: &'a App, r: &PinRef, nav_order: &[&str], tabs: &pins::
 
 /// The title of a pinned session on a server other than the active one, from that server's list.
 fn other_server_title(s: &App, r: &PinRef) -> Option<String> {
-    let title = s.checkout.with_parked_nav(&r.server, |link, _, _, _, _| {
-        link.with_nav_data(|_, sessions, _, _, _, _, _, _| {
-            sessions.iter().find(|i| i.id.as_str() == r.session_id.as_str()).map(|i| i.title.to_string())
-        })
-    });
-    title.flatten().flatten()
+    crate::servers::runtime::with_parked_session_data(s, &r.server, |sessions, _| {
+        sessions.iter().find(|i| i.id.as_str() == r.session_id.as_str()).map(|i| i.title.to_string())
+    })
+    .flatten()
 }
 
 fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: VerticalPinCtx<'_>) -> El {

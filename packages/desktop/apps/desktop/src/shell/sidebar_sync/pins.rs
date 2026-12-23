@@ -13,14 +13,6 @@ fn pinned(s: &App) -> Vec<PinRef> {
     pins::state(s).doc.refs().cloned().collect()
 }
 
-/// The window is about to change its pins: the ones it has now, up to date. None when they don't
-/// sync.
-pub fn before(s: &mut App) -> Option<Vec<PinRef>> {
-    super::follow(s);
-    with_shared(|_| ())?;
-    Some(pinned(s))
-}
-
 /// The window changed its pins, which were `before`.
 pub fn changed(s: &App, before: &[PinRef]) {
     let after = pinned(s);
