@@ -60,7 +60,7 @@ pub async fn ask(input: &Input) -> Result<String, Failure> {
         call.raw_input = None;
     }
     call.locations = permission_locations(tool_name, fields, input, &input.cwd);
-    call.content = previews.into_iter().map(ToolCallContent::Diff).collect();
+    call.content = permission_content(ask.message.as_deref(), previews);
     let meta = Meta { child: input.child.clone(), ..Meta::default() };
     let mut options = vec![json!({ "optionId": "once", "kind": "allow_once", "name": "Allow once" })];
     if ask.save.as_ref().is_some_and(|save| !save.is_empty()) {
@@ -163,6 +163,17 @@ async fn completed_diff(file: &FileDiff, hunks: &[patch::Hunk], cwd: &str) -> Op
         old_text: Some(rebuilt),
         new_text,
     })
+}
+
+// A plugin's permission hook can explain why it asks; show that reason above any previews.
+fn permission_content(message: Option<&str>, previews: Vec<Diff>) -> Vec<ToolCallContent<'_>> {
+    message
+        .filter(|message| !message.is_empty())
+        .map(Cow::Borrowed)
+        .map(ToolCallContent::text)
+        .into_iter()
+        .chain(previews.into_iter().map(ToolCallContent::Diff))
+        .collect()
 }
 
 // Core trims the patch tool's diffs for display, which breaks `applyPatch`, so its previews come from its own hunks.
@@ -288,4 +299,23 @@ fn decode_file(value: &Value) -> Option<FileDiff> {
         patch: value.get("patch")?.as_str()?.to_owned(),
         status,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permission_content_prepends_non_empty_reason() {
+        let reason = json!({ "type": "content", "content": { "type": "text", "text": "Flagged by policy" } });
+        assert_eq!(
+            serde_json::to_value(permission_content(Some("Flagged by policy"), vec![])).unwrap(),
+            json!([reason])
+        );
+        let diff = Diff { path: "/a".into(), old_text: Some("old".into()), new_text: "new".into() };
+        let with_diff = serde_json::to_value(permission_content(Some("Flagged by policy"), vec![diff])).unwrap();
+        assert_eq!(with_diff, json!([reason, { "type": "diff", "path": "/a", "oldText": "old", "newText": "new" }]));
+        assert!(permission_content(Some(""), vec![]).is_empty());
+        assert!(permission_content(None, vec![]).is_empty());
+    }
 }
