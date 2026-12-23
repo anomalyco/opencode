@@ -1,10 +1,22 @@
 export * as ConsoleAccess from "./console-access.js"
 
-import { Effect, Option, type Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse, type HttpMethod } from "effect/http"
 import type { Credential } from "./credential.js"
 
 export const defaultServer = "https://opencode.ai/console"
+
+/** Console's 401 when the session behind the access token was revoked or expired. */
+export const Unauthorized = Schema.Struct({ _tag: Schema.Literal("Unauthorized") })
+
+export const signedOutMessage = "Reconnect OpenCode Console to continue"
+
+/** The Console session or refresh token was revoked or expired; only a new device login recovers. */
+export class SignedOutError extends Schema.TaggedError<SignedOutError>()("OpencodeConsole.SignedOut", {}) {
+  override get message() {
+    return `${signedOutMessage}.`
+  }
+}
 
 /** The OpenCode Console a credential signed in to. */
 export function server(value: Credential.Value) {
