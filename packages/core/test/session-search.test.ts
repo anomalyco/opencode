@@ -158,7 +158,7 @@ describe("SessionSearch", () => {
   )
 
   it.effect(
-    "ranks OR matches across titles and messages, caps 3 hits per session, and handles FTS syntax fallback",
+    "matches all words first with OR fallback, caps 3 hits per session, and handles FTS syntax fallback",
     () =>
       Effect.gen(function* () {
         const { search, addSession, addMessages, buildIndex } = yield* setup
@@ -176,11 +176,25 @@ describe("SessionSearch", () => {
         ])
         yield* buildIndex
 
-        const ranked = yield* search.search({ query: "walrus migration" })
+        // Plain multi-word queries match all terms first.
+        const allWords = yield* search.search({ query: "walrus migration" })
+        expect(allWords.results?.map((r) => r.sessionID)).toEqual([ses("a")])
+        expect(allWords.results?.[0]?.matches).toHaveLength(1)
+        expect(allWords.results?.[0]?.matches[0]).toMatchObject({ type: "title" })
+        expect(allWords.results?.[0]?.matches[0]?.messageID).toBeUndefined()
+
+        // Explicit OR matches any term, ranks title first, and caps 3 hits per session.
+        const ranked = yield* search.search({ query: "walrus OR migration" })
         expect(ranked.results?.map((r) => r.sessionID)).toEqual([ses("a"), ses("b")])
         expect(ranked.results?.[0]?.matches.length).toBe(3)
         expect(ranked.results?.[0]?.matches[0]).toMatchObject({ type: "title" })
-        expect(ranked.results?.[0]?.matches[0]?.messageID).toBeUndefined()
+
+        // Plain multi-word queries fall back to OR when no single document matches all terms.
+        const broadened = yield* search.search({ query: "walrus nonexistent" })
+        expect(broadened.results?.map((r) => r.sessionID)).toEqual([ses("a"), ses("b")])
+
+        // Explicit AND does not widen to OR on zero matches.
+        expect(yield* search.search({ query: "walrus AND nonexistent" })).toEqual({ results: [] })
 
         // Explicit phrase & prefix syntax work.
         const phrase = yield* search.search({ query: '"walrus migration"' })

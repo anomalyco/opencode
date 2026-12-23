@@ -199,9 +199,10 @@ const searchSessions = Effect.fnUntraced(function* (
   input: SearchInput & { readonly query: string },
 ): Effect.fn.Return<SearchOutput, IndexUnavailableError> {
   const folded = SessionSearchIndex.foldText(input.query)
-  const fallback = plainOrQuery(folded)
-  if (!fallback) return { results: [] }
+  const queryTerms = plainTerms(folded)
+  if (queryTerms.length === 0) return { results: [] }
 
+  const fallback = queryTerms.join(" OR ")
   const limit = clamp(input.limit ?? 5, 1, 20)
   const hitLimit = Math.min(400, Math.max(100, limit * 20))
   const filters = sessionConditions({
@@ -221,22 +222,24 @@ const searchSessions = Effect.fnUntraced(function* (
       ORDER BY score
       LIMIT ${hitLimit}
     `)
+  const unavailable = (error: unknown) =>
+    SessionSearchIndex.isQueryError(error)
+      ? Effect.fail(new IndexUnavailableError({ reason: "Session search index is unavailable." }))
+      : Effect.die(error)
 
-  const raw = hasFtsSyntax(folded) ? folded : fallback
-  const hits = yield* runMatch(raw).pipe(
+  const explicit = hasFtsSyntax(folded)
+  const primary = explicit ? folded : queryTerms.join(" AND ")
+  const first = yield* runMatch(primary).pipe(
     Effect.catch((error) => {
       if (!SessionSearchIndex.isQueryError(error)) return Effect.die(error)
-      if (raw !== fallback) {
-        return runMatch(fallback).pipe(
-          Effect.catch((retryError) => {
-            if (!SessionSearchIndex.isQueryError(retryError)) return Effect.die(retryError)
-            return Effect.fail(new IndexUnavailableError({ reason: "Session search index is unavailable." }))
-          }),
-        )
-      }
-      return Effect.fail(new IndexUnavailableError({ reason: "Session search index is unavailable." }))
+      if (!explicit || primary === fallback) return unavailable(error)
+      return runMatch(fallback).pipe(Effect.catch(unavailable))
     }),
   )
+  const hits =
+    first.length === 0 && !explicit && queryTerms.length > 1
+      ? yield* runMatch(fallback).pipe(Effect.catch(unavailable))
+      : first
 
   const grouped = new Map<Session.ID, string[]>()
   for (const hit of hits) {
@@ -601,13 +604,12 @@ function hasFtsSyntax(query: string) {
   return /["*]|\b(?:AND|OR|NOT)\b/.test(query)
 }
 
-function plainOrQuery(folded: string) {
-  const terms = folded.split(/\s+/).flatMap((raw) => {
+function plainTerms(folded: string) {
+  return folded.split(/\s+/).flatMap((raw) => {
     const cleaned = raw.replaceAll('"', "")
     if (!/[\p{L}\p{N}]/u.test(cleaned)) return []
     return [`"${cleaned}"`]
   })
-  return terms.length > 0 ? terms.join(" OR ") : undefined
 }
 
 /**
