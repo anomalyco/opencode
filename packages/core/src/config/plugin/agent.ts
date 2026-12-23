@@ -19,12 +19,13 @@ import type { ReadTool } from "../../tool/plugin/read.js"
 import type { EditTool } from "../../tool/plugin/edit.js"
 import { AbsolutePath } from "../../schema.js"
 
+const agentSources = ConfigMarkdown.sources("agent")
+const modeSources = ConfigMarkdown.sources("mode", "*.md")
 const legacySources = [
-  { pattern: "{agent,agents}/**/*.md", primary: false },
-  { pattern: "{mode,modes}/*.md", primary: true },
+  { pattern: agentSources.pattern, primary: false },
+  { pattern: modeSources.pattern, primary: true },
 ] as const
-// Keep in sync with the legacySources patterns and the name-strip regex in decode.
-const sourceDirectories = ["agent", "agents", "mode", "modes"] as const
+const sourceDirectories = [...agentSources.directories, ...modeSources.directories]
 const decodeAgent = SchemaParser.decodeUnknownResult(ConfigAgent.Info)
 const decodeLegacyAgent = SchemaParser.decodeUnknownResult(ConfigAgentV1.Info)
 const formatIssue = SchemaIssue.makeFormatterDefault()
@@ -161,7 +162,7 @@ const decode = Effect.fnUntraced(function* (
       : path
           .relative(file.directory, file.filepath)
           .replaceAll("\\", "/")
-          .replace(/^(agent|agents|mode|modes)\//, "")
+          .replace(new RegExp(`^(${sourceDirectories.join("|")})/`), "")
           .replace(/\.md$/, "")
   const body = markdown.content.trim()
   const keys = Object.keys(markdown.data)
