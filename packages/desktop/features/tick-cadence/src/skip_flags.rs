@@ -166,7 +166,7 @@ pub fn system_skip_flags(name: &'static str) -> u64 {
         | "diagram.poll" | "location_missing.poll"
         | "session_menu.poll_rename" | "session_menu.poll_delete" | "turn_diffs.poll"
         | "review.poll" | "plugin_host.inspector.poll" | "tab_hints.poll" | "tab_preview.poll"
-        | "sidebar-sections.poll" | "new_navigation.poll" | "inbox_model.poll"
+        | "sidebar-sections.poll" | "sidebar-sync.poll" | "new_navigation.poll" | "inbox_model.poll"
         | "session_status.poll" | "tab-groups.poll" | "sidebar-selection.poll"
         | "knobs.sync" | "panels.sync_composer" | "app.output_errors" | "inbox.outbox"
         | "session_viewed.poll" | "history.rewind" | "timeline.math"

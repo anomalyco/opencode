@@ -9,6 +9,7 @@
 mod old_groups;
 mod ops;
 pub mod sessions;
+mod shared;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -29,6 +30,8 @@ pub use ops::{
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use ops::{land, torn_out};
 pub(crate) use ops::{shown_items, viewport_bounds_from_items_y};
+pub use shared::adopt;
+pub(crate) use shared::{follow, follow_group_order, follow_tabs, update};
 
 use crate::App;
 use crate::tabs::Tab;
@@ -465,6 +468,7 @@ pub(crate) fn order_groups(s: &mut App, shown: &[String]) {
     if order != state(s).group_order {
         state_mut(s).group_order = order;
         save(s);
+        crate::shell::sidebar_sync::projects_ordered(s);
     }
 }
 
@@ -565,20 +569,6 @@ fn save(s: &App) {
     crate::windows::sync_sections(&s.window.id, &state(s).doc);
 }
 
-/// Another window changed the shared sections: this one shows `doc`, its tabs in the list's
-/// order. Whether anything changed.
-pub fn adopt(s: &mut App, doc: Doc) -> bool {
-    if state(s).doc == doc {
-        return false;
-    }
-    state_mut(s).doc = doc;
-    prune_live_rects(s);
-    let mut order: Vec<String> = s.tabs.iter().filter(|t| crate::tabs::pins::holds(s, t)).map(Tab::uid).collect();
-    order.extend(listed_uids(s));
-    arrange_tabs(s, &order, true);
-    true
-}
-
 fn prune_live_rects(s: &App) {
     let mut rects = s.kernel.slots.untracked(&LIVE).rects.borrow_mut();
     if rects.is_empty() {
@@ -594,12 +584,6 @@ fn prune_live_rects(s: &App) {
     if rects.capacity() > (len * 4).max(32) {
         rects.shrink_to((len * 2).max(16));
     }
-}
-
-pub(crate) fn update(s: &mut App, f: impl FnOnce(&mut Doc)) {
-    f(&mut state_mut(s).doc);
-    prune_live_rects(s);
-    save(s);
 }
 
 pub(crate) fn sync_seen(s: &mut App) {

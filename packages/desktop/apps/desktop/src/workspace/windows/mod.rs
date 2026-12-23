@@ -238,6 +238,16 @@ pub(crate) fn has_other_windows(exclude_id: &str) -> bool {
     registry::has_other_windows(exclude_id)
 }
 
+/// Whether `s` is the main window that opened first of those open. Drive's run has no window, only
+/// this app.
+pub(crate) fn is_first(s: &crate::App) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::launch::drive::requested() {
+        return true;
+    }
+    registry::is_first(&s.window.id)
+}
+
 /// Window `id` queued what it keeps for the quit; the last window to do so lands every window's
 /// rows in one transaction and waits for it.
 pub fn quit_saved(id: &str) {

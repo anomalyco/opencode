@@ -106,6 +106,9 @@ pub struct Settings {
     /// Experimental › Snooze tabs (`snoozeTabs`, Rune's own, off by default): a tab's menu puts it
     /// away for a while and it comes back on its own (`apps/desktop/src/shell/tabs/snooze`).
     pub snooze_tabs: Option<bool>,
+    /// Experimental › Sync sidebar (`syncSidebar`, Rune's own, off by default): the server keeps
+    /// the sidebar, the same in every app connected to it.
+    pub sync_sidebar: Option<bool>,
     /// Flatten Code Mode scripts into native rows (`newCodeModeTimeline`, default true, `opencode#67515`).
     pub new_code_mode_timeline: Option<bool>,
     /// Experimental › Media in the timeline (`general.transcriptMedia`, `opencode#68464`).
@@ -219,6 +222,7 @@ impl Default for Settings {
             readability: None,
             styled_menus: None,
             snooze_tabs: None,
+            sync_sidebar: None,
             new_code_mode_timeline: None,
             transcript_media: None,
             model_roles: None,
@@ -272,6 +276,7 @@ impl Settings {
             if let Some(on) = self.readability { m.insert("readability".into(), json!(on)); }
             if let Some(on) = self.styled_menus { m.insert("styledMenus".into(), json!(on)); }
             if let Some(on) = self.snooze_tabs { m.insert("snoozeTabs".into(), json!(on)); }
+            if let Some(on) = self.sync_sidebar { m.insert("syncSidebar".into(), json!(on)); }
             if let Some(on) = self.new_code_mode_timeline { m.insert("newCodeModeTimeline".into(), json!(on)); }
             if let Some(on) = self.transcript_media { m.insert("transcriptMedia".into(), json!(on)); }
             if let Some(on) = self.model_roles { m.insert("modelRoles".into(), json!(on)); }
@@ -375,6 +380,7 @@ impl Settings {
             readability: v["readability"].as_bool(),
             styled_menus: v["styledMenus"].as_bool(),
             snooze_tabs: v["snoozeTabs"].as_bool(),
+            sync_sidebar: v["syncSidebar"].as_bool(),
             new_code_mode_timeline: v["newCodeModeTimeline"].as_bool(),
             transcript_media: v["transcriptMedia"].as_bool(),
             model_roles: v["modelRoles"].as_bool(),
@@ -669,9 +675,13 @@ pub fn close_settings(host: &mut dyn SettingsHost) {
 /// Changes preferences, persists only touched keys, and notifies sibling windows.
 pub fn change_settings(host: &mut dyn SettingsHost, f: impl FnOnce(&mut Settings)) {
     let before = host.settings().to_json();
+    let navigation = host.settings().new_navigation.clone();
     f(host.settings_mut());
     persist_settings_diff(host.persists(), &before, host.settings());
     host.on_settings_changed();
+    if host.settings().new_navigation != navigation {
+        host.on_navigation_changed(&navigation);
+    }
 }
 
 pub(crate) fn persist_settings_diff(persists: bool, before: &Value, settings: &Settings) {

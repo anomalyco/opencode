@@ -31,7 +31,7 @@ pub(crate) fn shown_items(s: &App) -> Vec<Item> {
     grouped(s, model::items(&state(s).doc, &order))
 }
 
-fn canonical_items(s: &App) -> Vec<Item> {
+pub(super) fn canonical_items(s: &App) -> Vec<Item> {
     grouped(s, model::items(&state(s).doc, &super::unpinned_uids(s)))
 }
 
@@ -139,7 +139,7 @@ fn rearrange_dropping(s: &mut App, dropped: Option<&str>, f: impl FnOnce(&mut Ve
     let (mut doc, unpinned_order) = model::split(items);
     model::keep_unlisted(&mut doc, &state(s).doc, &listed, dropped);
     let full = full_tab_order(s, unpinned_order);
-    update(s, |d| *d = doc);
+    super::shared::update_removing(s, dropped, |d| *d = doc);
     arrange_tabs(s, &full, true);
 }
 
@@ -415,6 +415,7 @@ fn reorder_group(s: &mut App, id: &str, to: usize) {
         .collect();
     state_mut(s).group_order = model::merged_order(&state(s).group_order, &order);
     rearrange(s, |_| {});
+    crate::shell::sidebar_sync::projects_ordered(s);
 }
 
 /// Undo on a removed section's toast: the sections as they were, less tabs closed or pinned since.

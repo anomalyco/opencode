@@ -249,7 +249,17 @@ pub fn keep_unlisted(doc: &mut Doc, before: &Doc, listed: &[String], dropped: Op
         if unlisted.is_empty() { continue; }
         if let Some(set) = &mut in_doc { set.extend(unlisted.iter().cloned()); }
         if let Some(idx) = section_pos(doc, sec_pos.as_ref(), &sec.id) {
-            doc.sections[idx].members.extend(unlisted);
+            // Each after the member it followed, so its place in the section stays.
+            let members = &mut doc.sections[idx].members;
+            let mut at = 0;
+            for m in &sec.members {
+                if let Some(i) = members.iter().position(|x| x == m) {
+                    at = i + 1;
+                } else if unlisted.contains(m) {
+                    members.insert(at, m.clone());
+                    at += 1;
+                }
+            }
             continue;
         }
         let at = before.sections[..n].iter().rev().find_map(|p| section_pos(doc, sec_pos.as_ref(), &p.id)).map_or(0, |i| i + 1);
@@ -432,6 +442,17 @@ pub fn ungroup(items: &mut Vec<Item>, uids: &[String]) {
         }
     }
     *items = out;
+}
+
+/// Puts the sections in `doc`'s order, in the places sections stand in now.
+pub fn sort_sections(items: &mut [Item], doc: &Doc) {
+    let is_own = |it: &Item| matches!(it, Item::Section(s) if !is_group(&s.id));
+    let places: Vec<usize> = (0..items.len()).filter(|i| is_own(&items[*i])).collect();
+    let mut sections: Vec<Item> = places.iter().map(|i| items[*i].clone()).collect();
+    sections.sort_by_key(|it| doc.sections.iter().position(|s| it.is_section(&s.id)));
+    for (place, section) in places.into_iter().zip(sections) {
+        items[place] = section;
+    }
 }
 
 /// Section `id` moved to index `to` among the list's top-level items (`0..items.len()`).

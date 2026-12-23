@@ -6,6 +6,7 @@
 mod coalesce;
 mod fanout;
 mod filter;
+mod spaces;
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -21,6 +22,7 @@ pub use self::coalesce::{CoalesceOutcome, try_coalesce_delta, try_coalesce_strea
 pub use self::filter::SseStreamFilter;
 use self::coalesce::{ProgressPrep, is_coalesce_barrier, try_coalesce_stream_event_from};
 use self::fanout::{deliver_batch, deliver_one};
+use self::spaces::{SPACES, name_stream, note_connected};
 #[cfg(target_arch = "wasm32")]
 use super::web::{WebStreamHandle, start_events as start_web_events};
 #[cfg(not(target_arch = "wasm32"))]
@@ -63,6 +65,8 @@ enum Fan {
         subs: Vec<Sub>,
         inbox: Receiver<Incoming>,
         prep: ProgressPrep,
+        /// The open stream's `server.connected`, for a subscriber that comes later.
+        connected: Option<Box<Incoming>>,
     },
     /// Nowhere: the hub dropped, its inbox closed, and its socket closes on the shared poller.
     Closed,
@@ -400,7 +404,7 @@ impl Drop for Sub {
 impl Sub {
     fn wants(&self, m: &Incoming) -> bool {
         self.only.is_none_or(|ty| match m {
-            Incoming::Event { ty: t, .. } => t == ty,
+            Incoming::Event { ty: t, .. } => t == ty || (ty == SPACES && spaces::takes(t)),
             Incoming::Delta(delta) => delta.event_type() == ty,
             Incoming::StepStreamed(step) => step.event_type() == ty,
             Incoming::PartLifecycle(lc) => lc.event_type() == ty,
@@ -574,7 +578,7 @@ impl EventHub {
     pub fn start(server: Server, idle: Duration) -> EventHub {
         let (events, inbox) = channel();
         let base = server.base.clone();
-        let fan = Arc::new(Mutex::new(Fan::Open { subs: Vec::new(), inbox, prep: ProgressPrep::default() }));
+        let fan = Arc::new(Mutex::new(Fan::Open { subs: Vec::new(), inbox, prep: ProgressPrep::default(), connected: None }));
         let to = fan.clone();
         let wake: Waker = Arc::new(move || drain_fan(&to));
         #[cfg(target_arch = "wasm32")]
@@ -644,8 +648,9 @@ impl EventHub {
         let (wakes, dead, retired, dropped_sub) = {
             let mut guard = self.fan.lock().unwrap_or_else(|e| e.into_inner());
             match &mut *guard {
-                Fan::Open { subs, inbox, prep } => {
-                    let (wakes, dead, retired) = flush_inbox(subs, inbox, prep, false, &mut retired_raw);
+                Fan::Open { subs, inbox, prep, connected } => {
+                    let (mut wakes, dead, mut retired) = flush_inbox(subs, inbox, prep, connected, false, &mut retired_raw);
+                    name_stream(&sub, connected.as_deref(), &mut wakes, &mut retired);
                     subs.push(sub);
                     (wakes, dead, retired, None)
                 }
@@ -724,16 +729,18 @@ fn flush_inbox(
     subs: &mut Vec<Sub>,
     inbox: &Receiver<Incoming>,
     prep: &mut ProgressPrep,
+    connected: &mut Option<Box<Incoming>>,
     prepare_on_worker: bool,
     retired_raw: &mut Vec<Arc<str>>,
 ) -> (Wakes, Vec<Sub>, Vec<Incoming>) {
     let Ok(mut first) = inbox.try_recv() else {
         return (Wakes::None, Vec::new(), Vec::new());
     };
+    note_connected(connected, &first);
     if subs.is_empty() {
         let mut retired = Vec::new();
         retired.push(first);
-        retired.extend(inbox.try_iter());
+        retired.extend(inbox.try_iter().inspect(|m| note_connected(connected, m)));
         prep.track_dropped(&retired);
         return (Wakes::None, Vec::new(), retired);
     }
@@ -752,6 +759,7 @@ fn flush_inbox(
             let mut retired = Vec::new();
             batch.push_back(first);
             for m in std::iter::once(second).chain(inbox.try_iter()) {
+                note_connected(connected, &m);
                 match try_coalesce_stream_event(&mut batch, m) {
                     CoalesceOutcome::Coalesced(dropped) => retired.push(dropped),
                     CoalesceOutcome::Unchanged(mut m) => {
@@ -772,8 +780,8 @@ fn drain_fan(fan: &Mutex<Fan>) {
     let mut retired_raw = Vec::new();
     let (wakes, dead, retired) = {
         let mut guard = fan.lock().unwrap_or_else(|e| e.into_inner());
-        let Fan::Open { subs, inbox, prep } = &mut *guard else { return };
-        flush_inbox(subs, inbox, prep, true, &mut retired_raw)
+        let Fan::Open { subs, inbox, prep, connected } = &mut *guard else { return };
+        flush_inbox(subs, inbox, prep, connected, true, &mut retired_raw)
     };
     drop(retired_raw);
     drop(retired);

@@ -227,6 +227,7 @@ pub fn touch_project(host: &mut dyn ProjectsHost, id: &str) {
         (false, HashSet::new())
     };
     if !already_first || was_closed {
+        let before = was_closed.then(|| host.project_state().closed.to_vec());
         let st = host.project_state_mut();
         if !already_first {
             st.used.retain(|x| x != id);
@@ -236,6 +237,9 @@ pub fn touch_project(host: &mut dyn ProjectsHost, id: &str) {
             st.closed.retain(|x| x != id && !reopen_ids.contains(x));
         }
         save_used_projects(host);
+        if let Some(before) = before {
+            host.closed_projects_changed(&before);
+        }
     }
 }
 
@@ -257,6 +261,40 @@ pub fn save_used_projects(host: &mut dyn ProjectsHost) {
         let closed = m.entry("closedProjectIDs").or_insert_with(|| Value::Object(Map::new()));
         if let Some(closed) = closed.as_object_mut() {
             closed.insert(scope, json!(closed_ids));
+        }
+    });
+}
+
+/// Closes exactly `closed` on the active server, as another app left them. What was used there is
+/// back in the used list.
+pub fn set_closed_projects(host: &mut dyn ProjectsHost, closed: &[String]) {
+    let Some(base) = host.live_server().map(|s| s.base.clone()) else { return };
+    let follow = |used: &mut Vec<String>, before: &[String]| {
+        used.retain(|id| !closed.contains(id));
+        for id in before {
+            if !closed.contains(id) && !used.contains(id) {
+                used.push(id.clone());
+            }
+        }
+    };
+    let st = host.project_state_mut();
+    let before = std::mem::replace(&mut *st.closed, closed.to_vec());
+    follow(&mut st.used, &before);
+    if !host.persists() {
+        return;
+    }
+    // Stored on their own: until the server lists its projects, the lists above are empty.
+    let stored = load_closed_projects(host, &base);
+    let scope = used_projects_scope(host, &base);
+    storage_update_host(host, home::GLOBAL, "server", |m| {
+        if let Some(list) = m.get_mut("usedProjectIDs").and_then(|used| used.get_mut(&scope)) {
+            let mut used: Vec<String> = list.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect();
+            follow(&mut used, &stored);
+            *list = json!(used);
+        }
+        let all = m.entry("closedProjectIDs").or_insert_with(|| Value::Object(Map::new()));
+        if let Some(all) = all.as_object_mut() {
+            all.insert(scope, json!(closed));
         }
     });
 }
@@ -419,6 +457,7 @@ pub fn hide_project(host: &mut dyn ProjectsHost, id: &str, tx: &mut Tx) {
         .filter(|p| p.id == id || dir.as_deref().is_some_and(|d| opencode_servers::home::same_directory_key(&p.directory) == d))
         .map(|p| p.id.clone())
         .collect();
+    let before = host.project_state().closed.to_vec();
     {
         let st = host.project_state_mut();
         st.used.retain(|x| !drop_ids.contains(x) && x != id);
@@ -430,6 +469,7 @@ pub fn hide_project(host: &mut dyn ProjectsHost, id: &str, tx: &mut Tx) {
         st.home_menu_open = false;
     }
     save_used_projects(host);
+    host.closed_projects_changed(&before);
     if was_selected {
         home::focus(host, &active_server);
     }

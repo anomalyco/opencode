@@ -113,6 +113,10 @@ impl ProjectsHost for App {
         fn server_client(&self, conn: &ServerConn) -> Option<Server> = server_for;
     );
 
+    fn closed_projects_changed(&self, before: &[String]) {
+        crate::shell::sidebar_sync::projects_closed(self, before);
+    }
+
     fn set_project_active(&mut self, idx: usize, now: i64) {
         if Tracked::untracked(&self.projects).get(idx).is_none_or(|p| p.active == now) {
             return;
@@ -364,6 +368,7 @@ impl ProjectsHost for App {
 impl App {
     pub(crate) fn init_used_projects(&mut self, seed: ProjectSeed) {
         init_used_projects(self, seed);
+        crate::shell::sidebar_sync::projects_loaded(self);
     }
 
     pub(crate) fn touch_project(&mut self, id: &str) {

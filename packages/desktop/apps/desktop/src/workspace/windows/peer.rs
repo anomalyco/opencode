@@ -92,6 +92,12 @@ pub struct ServerPeer {
 }
 
 impl ServerPeer {
+    /// Follows space `name` of this server, from `copy` if one was kept, waking its windows.
+    pub fn space(&self, server: opencode_kit::client::Server, name: &'static str, copy: Option<opencode_kit::client::SpaceCopy>) -> opencode_kit::client::Space {
+        let wake = wake::make_waker(self.wakers.clone(), wake::WakePolicy::VisibleOrLeader);
+        opencode_kit::client::Space::open(server, name, copy, &self.stream.hub, wake)
+    }
+
     /// Reads this server's known sessions, running ids, and transcripts while its vault is at home.
     pub fn with_data<R>(
         &self,

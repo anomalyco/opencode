@@ -42,6 +42,7 @@ pub fn is_hidden_until_reply(session: &NavSession, hidden_at: Option<i64>) -> bo
 pub fn unhide(s: &mut App, server: &opencode_kit::servers::ServerKey, id: &str) {
     crate::session_menu::preferences::update(s, crate::session_menu::preferences::Kind::Hidden, server, id, false);
     crate::session_menu::preferences::show_again(s, server, id);
+    crate::shell::sidebar_sync::hide_changed(s, server, id);
 }
 
 /// Clears `hiddenUntilReply` for sessions that have replied and marks them unread unless selected.
@@ -61,7 +62,7 @@ pub fn prune_replied(s: &mut App) -> bool {
         if let Some(at) = ses.hidden_at
             && replied_since(ses, at)
         {
-            resurfaced.push((ses.server.clone(), ses.id.clone()));
+            resurfaced.push((ses.server.clone(), ses.id.clone(), at));
         }
     }
     if resurfaced.is_empty() {
@@ -71,7 +72,8 @@ pub fn prune_replied(s: &mut App) -> bool {
         Route::Session { server, id } => Some((server.clone(), id.clone())),
         _ => None,
     };
-    for (srv, id) in resurfaced {
+    for (srv, id, at) in resurfaced {
+        crate::shell::sidebar_sync::replied(&srv, &id, at);
         crate::session_menu::preferences::show_again(s, &srv, &id);
         // Compare by reference: no per-session `String` clones just to test equality.
         if selected.as_ref().is_none_or(|(sel_srv, sel_id)| *sel_srv != srv || *sel_id != id) {

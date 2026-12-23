@@ -277,6 +277,10 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
         let _ = write;
         false
     }
+    /// Projects of the active server were closed here, or used again. `before` were closed.
+    fn closed_projects_changed(&self, before: &[String]) {
+        let _ = before;
+    }
     /// Retries server health probes and offline launch reconnection.
     fn retry_servers(&mut self, tx: &mut Tx) {
         let _ = tx;

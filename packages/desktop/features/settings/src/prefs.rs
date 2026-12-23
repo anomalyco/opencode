@@ -199,6 +199,10 @@ impl crate::Settings {
         self.snooze_tabs.unwrap_or(false)
     }
 
+    pub fn sync_sidebar(&self) -> bool {
+        self.sync_sidebar.unwrap_or(false)
+    }
+
     /// Experimental › New Code Mode timeline (`general.newCodeModeTimeline`, `opencode#67515`):
     /// flatten Code Mode scripts into native timeline rows even when `full_codemode` is on (on by
     /// default unless turned off).

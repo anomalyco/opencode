@@ -430,6 +430,8 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn on_toggle_settings_opened(&mut self, _tx: &mut Tx) {}
     /// Invoked after persisted settings change so sibling windows can sync live (`opencode#67759`).
     fn on_settings_changed(&mut self) {}
+    /// Invoked after the navigation settings change; they were `before`.
+    fn on_navigation_changed(&mut self, _before: &crate::new_navigation::NavigationSettings) {}
     /// Opens the New navigation Row layout editor dialog (`settings-page.tsx:41-47`, `opencode#67795`).
     fn open_navigation_layout_editor(&mut self, _tx: &mut Tx) {}
     /// Whether this window is a dedicated popped-out Settings window (`platform.settingsWindow`).

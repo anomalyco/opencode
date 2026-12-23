@@ -75,6 +75,7 @@ pub(super) fn collect(app: &App, (custom_diff_bytes, tree_tls_bytes): (usize, us
         .saturating_add(crate::view::tab_strip::cache::estimated_bytes())
         .saturating_add(crate::view::stamps::estimated_bytes());
     push("app.shell.view_tls", view_tls);
+    push("app.shell.sidebar_sync", crate::shell::sidebar_sync::estimated_bytes());
     push("app.platform.web_fetch", opencode_platform::web_fetch::estimated_bytes());
     #[cfg(target_os = "windows")]
     push("app.sounds.decoded", crate::sounds::estimated_decoded_bytes());
