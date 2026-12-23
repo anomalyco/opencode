@@ -194,6 +194,20 @@ Log in with a specific authentication method.
 $ opencode auth login anthropic --method key
 ```
 
+Use `--answer key=value` to fill in a provider's login form. For GitHub Copilot on GitHub.com, set `deploymentType` to `github.com`.
+
+```bash
+$ opencode auth login github-copilot --answer deploymentType=github.com
+```
+
+For GitHub Enterprise, set `deploymentType` to `enterprise` and repeat `--answer` with your enterprise domain.
+
+```bash
+$ opencode auth login github-copilot \
+    --answer deploymentType=enterprise \
+    --answer enterpriseUrl=github.example.com
+```
+
 Log out of a saved account.
 
 ```bash
