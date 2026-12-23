@@ -515,27 +515,34 @@ fn estimate_virtual_height_ops(s: &dyn timeline_ops::TimelineOps, env: &Timeline
 #[inline]
 pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript>, lane: f32, header: Option<El>) -> El {
     let top = if header.is_some() { crate::style::HEADER_H } else { 0.0 };
-    timeline_inner(s, p, id, t, lane, top, header)
+    timeline_inner_ops(s, p, id, t, (lane, top, View::Interactive(header)))
 }
 
 /// The timeline with an explicit top header clearance `top` (`HEADER_H` when a stationary
 /// identity header sits above the viewport, else `0.0`).
 #[inline]
 pub fn timeline_with_top<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript>, lane: f32, top: f32) -> El {
-    timeline_inner(s, p, id, t, lane, top, None)
+    timeline_inner_ops(s, p, id, t, (lane, top, View::Interactive(None)))
 }
 
-#[inline]
-fn timeline_inner<S: TimelineHost>(
-    s: &S, p: &Pal, id: &str, t: Option<&Transcript>, lane: f32, top: f32, header: Option<El>,
-) -> El {
-    timeline_inner_ops(s, p, id, t, (lane, top, header))
+/// The host handles activation; the preview keeps its own virtual rows and scrollport.
+pub fn preview<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript>, lane: f32, top: f32) -> El {
+    timeline_inner_ops(s, p, id, t, (lane, top, View::Preview))
+}
+
+enum View {
+    Interactive(Option<El>),
+    Preview,
 }
 
 #[inline(never)]
 fn timeline_inner_ops(
-    s: &dyn timeline_ops::TimelineOps, p: &Pal, id: &str, t: Option<&Transcript>, (lane, top, header): (f32, f32, Option<El>),
+    s: &dyn timeline_ops::TimelineOps, p: &Pal, id: &str, t: Option<&Transcript>, (lane, top, view): (f32, f32, View),
 ) -> El {
+    let (header, interactive) = match view {
+        View::Interactive(header) => (header, true),
+        View::Preview => (None, false),
+    };
     let t = t.filter(|_| !s.ends().due(id));
     let (prep, stack_base) = chrome::prepare_timeline(
         p, id, (t.is_some(), lane, top, header.is_some()),
@@ -601,10 +608,9 @@ fn timeline_inner_ops(
             attach_retry: &|btn| s.attach_retry(btn, Rc::clone(&prep.session_id)),
         });
     }
-    s.attach_viewport_events(
-        chrome::timeline_viewport_shell(&prep.marks, prep.scroll_key, top, header, prep.more_above, prep.assistive, stack),
-        prep.session_id,
-    )
+    let stack = if interactive { stack } else { stack.inert() };
+    let viewport = chrome::timeline_viewport_shell(&prep.marks, prep.scroll_key, top, header, prep.more_above, prep.assistive, stack);
+    if interactive { s.attach_viewport_events(viewport, prep.session_id) } else { viewport }
 }
 
 /// Transcript `t`'s rows, top to bottom, projected afresh ([`rows`] keeps them while what they

@@ -8,6 +8,8 @@ use opencode_i18n::t;
 
 mod dock;
 mod keys;
+mod preview;
+pub(super) use preview::parked_composer;
 mod scroll;
 mod toolbar;
 pub(super) mod touch;
@@ -22,7 +24,7 @@ pub(crate) use scroll::{
     note_editor_scroll_narrow_flip, sync_editor_scroll,
 };
 pub(super) use dock::{
-    composer, composer_chrome_stamp_hash, composer_dock_hash, composer_dock_with, composer_retained,
+    composer, composer_chrome_stamp_hash, composer_dock_hash, composer_dock_with, composer_retained, dock_frame,
     composer_draft_body_hash, composer_launch_token, draft_title_hash, selected_model_badge,
 };
 
@@ -160,6 +162,17 @@ pub(super) fn queue_editing_for_session(app: &App, id: &str) -> bool {
 
 // ---------------------------------------------------------------------------------------------
 // Composer and status bar
+
+/// Desktop's composer/model.ts:113-120, for both live and parked documents.
+fn placeholder(shell: bool, follow_up: bool) -> String {
+    if shell {
+        t!("prompt.placeholder.shell", example = "git status")
+    } else if follow_up {
+        t!("ui.promptInput.placeholder.followUp", slash = "/", at = "@")
+    } else {
+        t!("ui.promptInput.placeholder.normal", slash = "/", at = "@")
+    }
+}
 
 fn sidebar_shows_draft_title(s: &App) -> bool {
     use crate::tabs::actions::NavSurface;
@@ -539,17 +552,9 @@ impl ComposerHost for App {
     fn composer_has_extra_payload(&self) -> bool {
         self.kernel.slots.get(&crate::quote::QUOTE).any()
     }
-    /// Desktop's (`composer/model.ts:113-120`): a shell example, a follow-up while the session
-    /// works or has prompts queued, else the question.
     fn composer_placeholder(&self) -> String {
         let queued = matches!(rune::Tracked::untracked(&self.route), Route::Session { id, .. } if self.inbox_for(id).is_some_and(|i| i.queued().next().is_some()));
-        if self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
-            t!("prompt.placeholder.shell", example = "git status")
-        } else if self.composer_busy() || queued {
-            t!("ui.promptInput.placeholder.followUp", slash = "/", at = "@")
-        } else {
-            t!("ui.promptInput.placeholder.normal", slash = "/", at = "@")
-        }
+        placeholder(self.composer_shell_mode(), self.composer_busy() || queued)
     }
     fn composer_ghost_text(&self) -> Option<(&str, &str)> {
         crate::plugin_host::services::composer_state::active_ghost_text(self)
@@ -601,6 +606,9 @@ impl ComposerHost for App {
     }
     fn composer_held_height(&self) -> Option<f32> {
         self.kernel.slots.get(&crate::suggestions::SUGGEST).state.held_height()
+    }
+    fn composer_viewport(&self, viewport: El) -> El {
+        super::splits::editor_viewport(viewport)
     }
     fn composer_on_change(&mut self, tx: &mut Tx) {
         // A commit can arrive before the sequence's focus poll ever sees the preedit.

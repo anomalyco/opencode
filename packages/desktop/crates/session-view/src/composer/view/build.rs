@@ -74,6 +74,7 @@ impl<S: ComposerHost> ComposerOps for S {
     fn composer_face_bare(&self) -> bool { <S as ComposerHost>::composer_face_bare(self) }
     fn composer_border_underlay(&self) -> bool { <S as ComposerHost>::composer_border_underlay(self) }
     fn build_editor_scroll(&self, p: &Pal, viewport: El, pad: El) -> El {
+        let viewport = self.composer_viewport(viewport);
         crate::scroller::scroller("editor-scroll")
             .bar(crate::scroller::Bar::Styled(crate::scroller::native_bar(p)))
             .build::<S>(p, viewport, pad)

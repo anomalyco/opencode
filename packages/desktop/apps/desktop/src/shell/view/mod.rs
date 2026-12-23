@@ -37,6 +37,7 @@ mod regions;
 mod rhythm_stories;
 mod safe_area;
 mod session;
+pub(crate) mod splits;
 mod settings_window;
 pub(crate) mod server_unavailable;
 pub(crate) mod sidebar;
@@ -466,7 +467,8 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     };
     let win_w = if side_mounted { measured_w } else { 0.0 };
     let home_needs_panel = s.home_shown();
-    let need_panel_sz = home_needs_panel
+    let split = splits::shown(s);
+    let need_panel_sz = home_needs_panel || split
         || (!s.settings_open() && matches!(*s.route, Route::Draft(_) | Route::Automations))
         || s.composer_ext.attach.drop.present();
     let panel_sz = if need_panel_sz {
@@ -572,10 +574,9 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
             ),
             Route::Home => home::connection(s, p),
             Route::Automations => automations_region(s, p, [panel_sz.0, panel_sz.1]),
-            Route::Session { id, .. } => session_page(s, p, id),
-            Route::Draft(_) => draft_region(s, p, panel_sz),
+            Route::Session { .. } | Route::Draft(_) => splits::page(s, p, panel_sz, covered),
         } });
-    let drop_overlay = crate::dropzone::overlay(s, p, panel_sz).clip_corners([10.0, 10.0, drop_bot_r, drop_bot_r]);
+    let drop_overlay = (!split).then(|| crate::dropzone::overlay(s, p, panel_sz).clip_corners([10.0, 10.0, drop_bot_r, drop_bot_r]));
     let page = col()
         .key("panel")
         .role("main")
@@ -585,9 +586,9 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
             side.menu.close();
         })
         .child(panel_body)
-        .child(drop_overlay);
+        .children(drop_overlay);
     #[cfg(not(target_arch = "wasm32"))]
-    let page = crate::dropzone::page(page);
+    let page = if split { page } else { crate::dropzone::page(page) };
     let panel = if area.inset_l + area.inset_r + area.inset_b > 0.0 || sb.narrow_bleed_x {
         surface(col().key("panel-frame").pl(area.inset_l).pr(area.inset_r).pb(sb.panel_pb)).child(page.grow(1.0).w_full().min_h(0.0))
     } else {
@@ -619,7 +620,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
         // Toggle review is pinned at the header's trailing edge and painted via `paint_order(1)`;
         // placing it after `main-content` keeps it out of Tab order ahead of left-side header
         // controls while leaving layout, stacking, and scroll-bar hover targeting unchanged.
-        .children(crate::panels::view::side_toggle(s, p).map(|toggle| {
+        .children((!split || crate::panels::view::toggle_in_strip(s)).then(|| crate::panels::view::side_toggle(s, p)).flatten().map(|toggle| {
             let toggle = match s.active_session_id() {
                 Some(id) if !crate::panels::view::toggle_in_strip(s) => {
                     rune_kit::ScrollBar::scroll_bar_hover(toggle, &format!("scroll-{id}"))
@@ -720,7 +721,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     let window = col().key("window-column").w_full().h_full().child(body).children(bottom.elements).children(touch_bar).pb(foot_clear);
     // The subagent activity list and its full-window dismiss layer mount on this column,
     // outside the page. It also owns the side and bottom panes, so drops there reach the prompt.
-    let window = crate::dropzone::screen(window, covered);
+    let window = crate::dropzone::screen(window, covered || split);
     let window = if p.bg_deep.a < 1.0 { window.fill(p.bg_deep) } else { window };
     crate::plugin_host::services::shaders::sync_statuses(s, cx);
     let window = crate::plugin_host::services::shaders::apply(s, opencode_plugin_spec::ShaderTarget::Window, window);

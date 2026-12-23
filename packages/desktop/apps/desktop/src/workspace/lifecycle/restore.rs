@@ -368,6 +368,7 @@ impl RestoreHost for App {
         }
     }
     fn parked_composer_modes(&self) -> Vec<(String, Mode)> { self.kernel.slots.get(&crate::add_menu::ADD_MENU).parked().map(|(k, m)| (k.to_owned(), m)).collect() }
+    fn visible_parked_drafts(&self) -> Vec<String> { crate::view::splits::visible_parked_drafts(self) }
 
     fn attach_files(&self) -> &[Attachment] { &self.composer_ext.attach.files }
     fn attach_paths(&self) -> &[PathAttachment] { &self.composer_ext.attach.paths }

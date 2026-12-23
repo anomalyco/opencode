@@ -282,9 +282,12 @@ pub trait PickerHost: Sized + 'static {
     /// session the first agent with its configured model. A model the server did not name
     /// runs with the effort it inherits (`selection-machine.ts` `selectVariant`).
     fn durable(&self) -> Selection {
+        self.durable_for(self.picker_running(), self.picker_agent_enabled())
+    }
+
+    fn durable_for(&self, info: Option<Selection>, agent_enabled: bool) -> Selection {
         let pk = self.pickers();
-        let info = self.picker_running();
-        let agent = pk.effective_agent(info.as_ref().map_or("", |i| i.agent.as_str()), self.picker_agent_enabled()).to_owned();
+        let agent = pk.effective_agent(info.as_ref().map_or("", |i| i.agent.as_str()), agent_enabled).to_owned();
         if let Some(model) = info.map(|i| i.model).filter(|m| !m.id.is_empty()) {
             return self.with_inherited(Selection { model, agent, effort: Effort::Chosen });
         }

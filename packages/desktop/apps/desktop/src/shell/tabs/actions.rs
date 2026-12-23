@@ -438,12 +438,12 @@ impl App {
         self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(id, session_view::composer::mode::Mode::Normal);
     }
 
-    /// Drops empty draft tabs (other than `keep`) and clears their parked/history entries.
+    /// Keep the selected draft and any empty drafts still open in other panes.
     fn prune_empty_drafts(&mut self, keep: Option<&str>) {
         let stale: Vec<String> = self.tabs.iter()
-            .filter(|t| t.is_draft() && keep != Some(t.id.as_str()) && !self.draft_has_content(&t.id))
-            .map(|t| t.id.clone())
-            .collect();
+            .filter(|t| t.is_draft() && keep != Some(t.id.as_str()))
+            .filter(|t| !crate::view::splits::holds_draft(self, &t.id) && !self.draft_has_content(&t.id))
+            .map(|t| t.id.clone()).collect();
         if stale.is_empty() { return; }
         self.tabs.retain(|t| !stale.iter().any(|id| t.is_draft() && t.id == *id));
         for id in stale { self.dispose_empty_draft_state(id); }

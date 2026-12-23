@@ -173,18 +173,20 @@ pub(super) fn controls_counted_inner(
         row().pin(Some(0.0), None, Some(0.0), Some(GAP)).px(DOCK_SIDE).center()
             .live_offset(look.lane_lift.smooth_with(opencode_ui::roll::SLIDE)).child(activity)
     };
-    let jump_lane = if has_pills {
+    // Multiple visible timelines can build their controls in the same memo scope.
+    let jump_lane = with_prefixed_key("jump-lane-", id, |key| if has_pills {
         let grp = with_prefixed_key("activity-pills-", id, |k| row().key(k).shrink().min_w(0.0).center_y().children(pills));
-        build_lane(Some(grp)).key("jump-lane")
+        build_lane(Some(grp)).key(key)
     } else {
-        rune::region_with("jump-lane", (id, look.id, quiet, align, dock_w.to_bits(), hover_none, inline_btn, inline_btn.then_some(btn_key)), || build_lane(None))
-    };
+        let inputs = (look.id, quiet, align, dock_w.to_bits(), hover_none, inline_btn, inline_btn.then_some(btn_key));
+        rune::region_with(key, inputs, || build_lane(None))
+    });
     let overlay = match placement {
-        styles::Placement::Floating { .. } => offset.map(|_| rune::region_with("jump-centre", btn_key, || {
+        styles::Placement::Floating { .. } => offset.map(|_| with_prefixed_key("jump-centre-", id, |key| rune::region_with(key, btn_key, || {
             row().pin(Some(0.0), None, Some(0.0), Some(styles::LIFT_DEFAULT))
                 .center().live_offset(look.centre_lift.smooth_with(opencode_ui::roll::SLIDE)).child(build_button())
-        })),
-        styles::Placement::ComposerRim { end_inset } => Some(rune::region_with("jump-dock-tab", (btn_key, dock_w.to_bits()), || {
+        }))),
+        styles::Placement::ComposerRim { end_inset } => Some(with_prefixed_key("jump-dock-tab-", id, |key| rune::region_with(key, (btn_key, dock_w.to_bits()), || {
             let (tab_slot, tab_bottom) = if rim_attached {
                 let pad_x = 8.0_f32.min(end_inset);
                 (el().key("jump-tab-clip").pt(12.0).px(pad_x).mr((end_inset - pad_x).max(0.0)).clip_soft(0.0).child(build_button()), 0.0)
@@ -193,7 +195,7 @@ pub(super) fn controls_counted_inner(
             };
             row().pin(Some(0.0), None, Some(0.0), Some(tab_bottom)).px(DOCK_SIDE).justify_center().items_end()
                 .child(row().w_full().max_w(dock_w).items_end().child(spacer()).child(tab_slot))
-        })),
+        }))),
     };
     (jump_lane, overlay)
 }

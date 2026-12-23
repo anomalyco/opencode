@@ -14,6 +14,7 @@ apps/desktop/src/plugin_host/native/browser/viewport.rs | ResizeNwse+ResizeNesw 
 apps/desktop/src/plugin_host/native/sidebar.rs | ResizeColumn | 1 | a plugin panel's sidebar edge: packages/ui/src/components/resize-handle.css:41 col-resize (session-review-v2.tsx:186)
 apps/desktop/src/plugin_host/ui/split_pane.rs | ResizeColumn+ResizeRow | 1 | a plugin split pane's resize divider: packages/ui/src/components/resize-handle.css:41,68 col-resize / row-resize
 apps/desktop/src/shell/view/sidebar.rs | ResizeColumn | 1 | the sidebar's edge: packages/ui/src/components/resize-handle.css:41 col-resize (packages/app/src/shell/shell.tsx:300)
+apps/desktop/src/shell/view/splits.rs | ResizeColumn+ResizeRow | 1 | chat dividers: packages/ui/src/components/resize-handle.css:41,68 col-resize / row-resize
 features/panels/src/view/mod.rs | ResizeColumn | 1 | the side panel's edge: packages/ui/src/components/resize-handle.css:41 col-resize (packages/app/src/runtime/plugin/side-region.tsx:143)
 features/panels/src/view/mod.rs | ResizeRow | 1 | the splitter between the side panel's two panes: packages/ui/src/components/resize-handle.css:68 row-resize (packages/app/src/session/screen.tsx:574)
 features/panels/src/dock.rs | ResizeRow | 1 | the bottom dock's (terminal's) top edge: packages/ui/src/components/resize-handle.css:68 row-resize (packages/app/src/session/screen.tsx:505)
