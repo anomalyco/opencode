@@ -1641,29 +1641,8 @@ export function Prompt(props: PromptProps) {
     return true
   }
 
-  async function pasteInputText(text: string, changed: () => boolean) {
-    const normalizedText = stripAnsiSequences(text).replace(/\r\n?/g, "\n")
+  function insertPastedText(normalizedText: string) {
     const pastedContent = normalizedText.trim()
-    const attachments = await resolvePastedAttachments(pastedContent, terminalEnvironment.platform, richMedia())
-    const oversized =
-      !attachments && richMedia() ? await oversizedPastedVideo(pastedContent, terminalEnvironment.platform) : undefined
-    if (changed()) return
-    if (oversized)
-      toast.show({
-        message: `${path.basename(oversized)} is over the attachment size limit, so its path was pasted as text`,
-        variant: "warning",
-      })
-    if (attachments) {
-      attachments.forEach((attachment) => {
-        if (attachment.type === "text") {
-          pasteText(attachment.content, `[SVG: ${attachment.filename || "image"}]`)
-          return
-        }
-        pasteAttachment(attachment)
-      })
-      return
-    }
-
     const lineCount = (pastedContent.match(/\n/g)?.length ?? 0) + 1
     if ((lineCount >= 3 || pastedContent.length > 150) && config.prompt?.paste !== "full") {
       const extmark = input.extmarks.getAllForTypeId(promptPartTypeId).find((extmark) => {
@@ -1680,6 +1659,46 @@ export function Prompt(props: PromptProps) {
     }
 
     input.insertText(normalizedText)
+  }
+
+  function pasteInputText(
+    text: string,
+    changed: () => boolean,
+    pending?: NonNullable<ReturnType<typeof resolvePastedAttachments>>,
+  ) {
+    const normalizedText = stripAnsiSequences(text).replace(/\r\n?/g, "\n")
+    const pastedContent = normalizedText.trim()
+    const resolved = pending ?? resolvePastedAttachments(pastedContent, terminalEnvironment.platform, richMedia())
+    if (resolved === undefined) {
+      if (changed()) return
+      insertPastedText(normalizedText)
+      return
+    }
+    return (async () => {
+      const attachments = await resolved
+      if (changed()) return
+      const oversized =
+        !attachments && richMedia()
+          ? await oversizedPastedVideo(pastedContent, terminalEnvironment.platform)
+          : undefined
+      if (changed()) return
+      if (oversized)
+        toast.show({
+          message: `${path.basename(oversized)} is over the attachment size limit, so its path was pasted as text`,
+          variant: "warning",
+        })
+      if (attachments) {
+        attachments.forEach((attachment) => {
+          if (attachment.type === "text") {
+            pasteText(attachment.content, `[SVG: ${attachment.filename || "image"}]`)
+            return
+          }
+          pasteAttachment(attachment)
+        })
+        return
+      }
+      insertPastedText(normalizedText)
+    })()
   }
 
   function pasteAttachment(file: { filename?: string; uri: string; path?: string }) {
@@ -2019,11 +2038,6 @@ export function Prompt(props: PromptProps) {
                   return
                 }
 
-                // Normalize line endings at the boundary
-                // Windows ConPTY/Terminal often sends CR-only newlines in bracketed paste
-                // Replace CRLF first, then any remaining CR
-                const normalizedText = decodePasteBytes(event.bytes).replace(/\r\n/g, "\n").replace(/\r/g, "\n")
-
                 // Windows Terminal <1.25 can surface image-only clipboard as an
                 // empty bracketed paste. Windows Terminal 1.25+ does not.
                 if (event.bytes.byteLength === 0) {
@@ -2031,11 +2045,27 @@ export function Prompt(props: PromptProps) {
                   return
                 }
 
-                // Once we cross an async boundary below, the terminal may perform its
-                // default paste unless we suppress it first and handle insertion ourselves.
+                // Suppress the default paste so we can handle insertion ourselves: immediately for plain text,
+                // or after the async attachment check when the paste may be a file attachment.
                 event.preventDefault()
 
-                void enqueuePaste((changed) => pasteInputText(normalizedText, changed))
+                // Normalize line endings at the boundary
+                // Windows ConPTY/Terminal often sends CR-only newlines in bracketed paste
+                // Replace CRLF first, then any remaining CR
+                const text = decodePasteBytes(event.bytes)
+                const normalizedText = stripAnsiSequences(text).replace(/\r\n?/g, "\n")
+                const pending = resolvePastedAttachments(
+                  normalizedText.trim(),
+                  terminalEnvironment.platform,
+                  richMedia(),
+                )
+                if (pending === undefined) {
+                  insertPastedText(normalizedText)
+                  return
+                }
+                void enqueuePaste(async (changed) => {
+                  await pasteInputText(text, changed, pending)
+                })
               }}
               ref={(r: TextareaRenderable) => {
                 input = r
