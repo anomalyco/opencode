@@ -3,7 +3,7 @@
 
 mod branches;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 #[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -15,8 +15,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 pub(crate) use branches::branch_dirs;
 
-use super::groups::{GroupsDoc, nav_key};
-use super::view_model::{NavDraft, NavProject, NavServer, NavSession, SharedSlice, Status, SubagentView, ViewInput};
+use super::nav_key;
+use super::view_model::{NavProject, NavServer, NavSession, SharedSlice, Status, SubagentView, UserSection, ViewInput};
 use crate::tabs::pins::{self, PinItem};
 use crate::{App, Route, TabStatus};
 
@@ -41,8 +41,6 @@ pub(crate) struct SessionCache {
     servers: FxHashMap<ServerKey, ServerSessionCache>,
     all_projects_key: Vec<(ServerKey, ProjectStamp)>,
     all_projects: Option<Rc<[NavProject]>>,
-    groups_ver: (u64, u64),
-    groups_doc: Option<Rc<GroupsDoc>>,
     subagents_ver: (u64, u64),
     subagents_map: Option<Rc<HashMap<String, SubagentView>>>,
     empty_subagents: Option<Rc<HashMap<String, SubagentView>>>,
@@ -92,9 +90,6 @@ impl SessionCache {
         let mut total = nav_projects_rc_bytes(self.all_projects.as_ref(), seen_bytes)
             .saturating_add(self.all_projects_key.capacity().saturating_mul(std::mem::size_of::<(ServerKey, ProjectStamp)>()))
             .saturating_add(self.servers.capacity().saturating_mul(std::mem::size_of::<ServerKey>() + std::mem::size_of::<ServerSessionCache>() + 1));
-        if let Some(doc) = &self.groups_doc {
-            total = total.saturating_add(super::groups_doc_rc_bytes(doc, seen_bytes));
-        }
         if let Some(map) = &self.subagents_map {
             total = total.saturating_add(super::subagents_rc_bytes(map, seen_bytes));
         }
@@ -172,6 +167,7 @@ fn resolve_project_in<'a>(
     proj_by_id: &FxHashMap<&'a str, &'a Project>,
     dir_cache: &mut FxHashMap<(&'a str, &'a str), Option<&'a Project>>,
 ) -> Option<&'a Project> {
+    if info.is_projectless() { return None; }
     let dir = path::trim(info.directory.trim());
     if !info.project.is_empty()
         && info.project != "global"
@@ -183,8 +179,15 @@ fn resolve_project_in<'a>(
     // Borrowed `(project, directory)` key: cache hits allocate nothing, misses insert once.
     *dir_cache.entry((info.project.as_str(), info.directory.as_str())).or_insert_with(|| {
         if !dir.is_empty() {
-            let at = |p: &&Project| path::same(path::trim(&p.directory), dir) || has_worktree_at(new_worktree, p, dir);
-            if let Some(p) = proj_by_id.get(info.project.as_str()).copied().filter(&at).or_else(|| projects.iter().find(&at)) {
+            let exact = |p: &&Project| path::same(path::trim(&p.directory), dir);
+            let worktree = |p: &&Project| has_worktree_at(new_worktree, p, dir);
+            if let Some(p) = proj_by_id
+                .get(info.project.as_str())
+                .copied()
+                .filter(|p| exact(p) || worktree(p))
+                .or_else(|| projects.iter().find(exact))
+                .or_else(|| projects.iter().find(worktree))
+            {
                 return Some(p);
             }
         }
@@ -240,11 +243,16 @@ fn collect_server<'a>(
     }
     let sc_projects = sc.projects.clone();
 
-    let open_on_server = match rune::Tracked::untracked(&s.route) {
-        Route::Session { server, id } if server == snap.server => Some(id.as_str()),
-        _ => None,
-    };
-    let need_index = !snap.running.is_empty()
+    let open_on_server = (!snap.closed.is_empty()).then(|| match rune::Tracked::untracked(&s.route) {
+        crate::Route::Session { server, id } if server == snap.server => Some(id.as_str()),
+        _ => match &s.kernel.slots.untracked(&super::NEW_NAV).placed {
+            super::Placed::Session { server, id } if server == snap.server => Some(id.as_str()),
+            super::Placed::Session { .. } | super::Placed::Nothing => None,
+        },
+    }).flatten();
+    let mut working_jobs = s.working_jobs_on(snap.server).peekable();
+    let need_index = working_jobs.peek().is_some()
+        || !snap.running.is_empty()
         || !snap.inboxes.is_empty()
         || !snap.pending.is_empty()
         || !snap.requests.is_empty()
@@ -266,6 +274,8 @@ fn collect_server<'a>(
         FxHashMap::with_capacity_and_hasher(snap.running.len(), Default::default());
     let mut busy_ids: FxHashSet<&str> =
         FxHashSet::with_capacity_and_hasher(snap.running.len().saturating_mul(2).saturating_add(4), Default::default());
+    let starts = crate::session::meta::status::working_starts(working_jobs, |id| index.root_of(id));
+    busy_ids.extend(starts.keys().copied());
     for rid in snap.running {
         busy_ids.insert(rid.as_str());
         busy_ids.insert(index.root_of(rid));
@@ -293,9 +303,18 @@ fn collect_server<'a>(
     let mut requests_by_id: FxHashMap<&str, (bool, bool)> = FxHashMap::default();
     let mut family_attention_ids: FxHashSet<&str> = FxHashSet::default();
     if !snap.requests.is_empty() {
-        let sent = s.kernel.slots.untracked(&crate::permission::PERMISSION_SENT);
+        let sent = s
+            .kernel
+            .slots
+            .untracked(&crate::permission::PERMISSION_SENT)
+            .for_server(snap.server);
+        let mut pending_by_id: FxHashMap<&str, &Pending> =
+            FxHashMap::with_capacity_and_hasher(snap.pending.len(), Default::default());
+        for p in snap.pending {
+            pending_by_id.entry(p.id()).or_insert(p);
+        }
         for (session, req_id) in snap.requests {
-            let (form, required) = match snap.pending.iter().find(|p| p.id() == req_id) {
+            let (form, required) = match pending_by_id.get(req_id.as_str()).copied() {
                 Some(Pending::Form { .. }) => (true, false),
                 Some(Pending::Permission { required, .. }) => (false, *required),
                 None => (!req_id.starts_with("per"), false),
@@ -325,7 +344,13 @@ fn collect_server<'a>(
             tabs_by_id.entry(tab.id.as_str()).or_insert(tab);
         }
     }
-    let is_closed = |pid: &str| !pid.is_empty() && snap.closed.iter().any(|c| c == pid);
+    let closed_ids: FxHashSet<&str> = if snap.closed.is_empty() {
+        FxHashSet::default()
+    } else {
+        snap.closed.iter().map(String::as_str).collect()
+    };
+    let is_closed =
+        |pid: &str| !closed_ids.is_empty() && !pid.is_empty() && closed_ids.contains(pid);
     let before_len = sessions.len();
     let archived_extra = snap.archived_extra.iter().filter(|a| index.get(&a.id).is_none());
 
@@ -340,8 +365,11 @@ fn collect_server<'a>(
             Status::Question
         } else if let Some(&tab) = tabs_by_id.get(info.id.as_str()) {
             let muted = crate::session_menu::preferences::muted(snap.server, &info.id);
+            // The open session counts as read only once it's marked read (`session_viewed::poll`, a
+            // frame after the click): treating it as read on open moved its row out of Unread
+            // inside the page switch, which lands at once.
             if snap.is_active {
-                match s.tab_status_of(tab) {
+                match s.status_from_marks_as(&tab.id, s.marks(&tab.id), false) {
                     Some(TabStatus::Attention) => Status::Approval,
                     Some(TabStatus::Busy) => Status::Working,
                     Some(TabStatus::Failed) if !muted => Status::Failed,
@@ -354,8 +382,6 @@ fn collect_server<'a>(
                 let manual_unread = crate::session_menu::unread::manual(s, snap.server, &info.id);
                 if busy {
                     Status::Working
-                } else if open_on_server == Some(info.id.as_str()) && !manual_unread {
-                    Status::Idle
                 } else if attention {
                     Status::Approval
                 } else if in_sessions && !muted && (info.unread() || manual_unread) {
@@ -364,10 +390,8 @@ fn collect_server<'a>(
                     Status::Idle
                 }
             }
-        } else if busy_ids.contains(info.id.as_str()) {
+        } else if busy_ids.contains(info.id.as_str()) || (snap.is_active && s.run_expected(&info.id)) {
             Status::Working
-        } else if open_on_server == Some(info.id.as_str()) && !crate::session_menu::unread::manual(s, snap.server, &info.id) {
-            Status::Idle
         } else if in_sessions
             && !info.is_archived()
             && info.parent.is_none()
@@ -385,10 +409,20 @@ fn collect_server<'a>(
         };
 
         let request_since = matches!(st, Status::Approval | Status::Question).then_some(info.updated);
-        let run_since = (st == Status::Working).then_some(info.updated);
+        // Running sorts by when the run started (`time.busy`), so a row keeps its place until it
+        // stops and starts again. Never `updated`: that moves with every change and would reorder.
+        let run_since = (st == Status::Working).then(|| {
+            crate::inbox_model::working_since(info)
+                .or_else(|| starts.get(info.id.as_str()).copied().flatten())
+                .or_else(|| info.busy.get())
+                .unwrap_or(info.created)
+        });
         let activity = snap.recent_page.time(info);
         let archived = info.is_archived();
-        let hidden = crate::session_menu::preferences::hidden(snap.server, &info.id);
+        // A timed hide holds until `hide::show_expired` clears it, so the row comes back on the
+        // list's springs rather than the moment the minute turns.
+        let hidden = crate::session_menu::preferences::hidden(snap.server, &info.id)
+            || crate::session_menu::preferences::hidden_until(snap.server, &info.id).is_some();
         let hidden_at = crate::session_menu::preferences::hidden_at(snap.server, &info.id);
         let running_children = running_by_parent.get(info.id.as_str()).copied().unwrap_or(0);
         let branch_str = snap.branches.get(snap.server, &info.directory);
@@ -441,23 +475,35 @@ fn collect_server<'a>(
             });
             map.get(p.id.as_str()).and_then(|&idx| list.get(idx))
         });
+        let projectless = info.is_projectless();
         let project_id: Option<Rc<str>> = nav_proj
             .map(|np| Rc::clone(&np.id))
             .or_else(|| project.map(|p| Rc::from(p.id.as_str())))
-            .or_else(|| (!info.project.is_empty() && info.project != "global").then(|| Rc::from(info.project.as_str())));
+            .or_else(|| (!projectless && !info.project.is_empty() && info.project != "global").then(|| Rc::from(info.project.as_str())));
         if project_id.as_deref().is_some_and(is_closed) && current_root_id != Some(info.id.as_str()) {
             continue;
         }
         let project_name: Rc<str> = nav_proj
             .map(|np| Rc::clone(&np.name))
             .or_else(|| project.map(|p| Rc::from(p.name.as_str())))
-            .unwrap_or_else(|| Rc::from(path::basename(&info.directory)));
+            .unwrap_or_else(|| Rc::from(if projectless {
+                opencode_i18n::t!("navigation.section.noProject")
+            } else {
+                path::basename(&info.directory)
+            }));
         let worktree: Option<Rc<str>> = project
             .filter(|p| !path::same(path::trim(&p.directory), path::trim(&info.directory)))
             .map(|_| Rc::from(info.directory.as_str()));
+        let (key, uid) = match sc.by_id.get(info.id.as_str()) {
+            Some(prev) => (Rc::clone(&prev.nav.key), Rc::clone(&prev.nav.uid)),
+            None => (
+                Rc::from(nav_key(snap.server, &info.id)),
+                Rc::from(crate::tabs::session_uid(snap.server, &info.id)),
+            ),
+        };
         let nav = Rc::new(NavSession {
-            key: Rc::from(nav_key(snap.server, &info.id)),
-            uid: Rc::from(crate::tabs::session_uid(snap.server, &info.id)),
+            key,
+            uid,
             server: snap.server.clone(),
             id: info.id.clone(),
             parent_id: info.parent.clone(),
@@ -486,17 +532,44 @@ fn collect_server<'a>(
     }
 }
 
+/// Shared navigation server-inclusion filter: excludes a disabled local sidecar, servers hidden
+/// from Home unless still listed as visible (all-hidden fallback), and signed-out servers.
+pub(super) struct ServerFilter {
+    local_disabled: bool,
+    hidden_servers: BTreeSet<ServerKey>,
+    visible_keys: FxHashSet<ServerKey>,
+}
+
+impl ServerFilter {
+    pub(super) fn new(s: &App) -> Self {
+        Self::with_visible(|| crate::servers::registry::visible(s).into_iter().map(|e| e.key()).collect())
+    }
+
+    fn with_visible(visible: impl FnOnce() -> FxHashSet<ServerKey>) -> Self {
+        let local_disabled = crate::servers::local_server_disabled();
+        let hidden_servers = crate::projects::home::hidden();
+        let visible_keys = if hidden_servers.is_empty() { FxHashSet::default() } else { visible() };
+        Self { local_disabled, hidden_servers, visible_keys }
+    }
+
+    pub(super) fn includes(&self, key: &ServerKey) -> bool {
+        !(key.is_sidecar() && self.local_disabled)
+            && !(self.hidden_servers.contains(key) && !self.visible_keys.contains(key))
+            && !crate::servers::runtime::signed_out(key)
+    }
+}
+
 fn resolve_selected_with(
     s: &App,
     here: &ServerKey,
     show_subagents: bool,
-    server_included: &dyn Fn(&ServerKey) -> bool,
+    server_filter: &ServerFilter,
 ) -> Option<String> {
     if s.settings_open() {
         return None;
     }
     match rune::Tracked::untracked(&s.route) {
-        Route::Session { server, id } if server_included(server) => {
+        Route::Session { server, id } if server_filter.includes(server) => {
             let target = if server == here {
                 if show_subagents && !s.session_untracked(id).is_some_and(|i| crate::view::is_automation(&i.title)) {
                     id.as_str()
@@ -512,7 +585,7 @@ fn resolve_selected_with(
             if rune::Tracked::untracked(&s.tabs)
                 .iter()
                 .find(|t| t.is_draft() && t.id == *id)
-                .is_none_or(|t| server_included(&t.server)) =>
+                .is_none_or(|t| server_filter.includes(&t.server)) =>
         {
             Some(format!("draft:{id}"))
         }
@@ -523,17 +596,9 @@ fn resolve_selected_with(
 /// Resolves only `ViewInput.selected` for the pure-selection fast path in `cached_view`.
 pub(super) fn resolve_selected(s: &App) -> Option<String> {
     let here = crate::servers::runtime::active(s);
-    let local_disabled = crate::servers::local_server_disabled();
-    let hidden_servers = crate::projects::home::hidden();
-    let visible_keys: FxHashSet<ServerKey> =
-        crate::servers::registry::visible(s).into_iter().map(|e| e.key()).collect();
-    let server_included = |key: &ServerKey| -> bool {
-        !(key.is_sidecar() && local_disabled)
-            && !(hidden_servers.contains(key) && !visible_keys.contains(key))
-            && !crate::servers::runtime::signed_out(key)
-    };
+    let server_filter = ServerFilter::new(s);
     let show_subagents = rune::Tracked::untracked(&s.settings).new_navigation.subagents;
-    resolve_selected_with(s, here, show_subagents, &server_included)
+    resolve_selected_with(s, here, show_subagents, &server_filter)
 }
 
 /// Builds a [`ViewInput`] from live [`App`] state across the active server and every visible,
@@ -542,15 +607,8 @@ pub(super) fn resolve_selected(s: &App) -> Option<String> {
 /// re-running O(|sessions| * |tabs|) status scans.
 pub fn collect_input(s: &App) -> ViewInput {
     let here = crate::servers::runtime::active(s).clone();
-    let local_disabled = crate::servers::local_server_disabled();
-    let hidden_servers = crate::projects::home::hidden();
     let visible_entries = crate::servers::registry::visible(s);
-    let visible_keys: FxHashSet<ServerKey> = visible_entries.iter().map(|e| e.key()).collect();
-    let server_included = |key: &ServerKey| -> bool {
-        !(key.is_sidecar() && local_disabled)
-            && !(hidden_servers.contains(key) && !visible_keys.contains(key))
-            && !crate::servers::runtime::signed_out(key)
-    };
+    let server_filter = ServerFilter::with_visible(|| visible_entries.iter().map(|e| e.key()).collect());
 
     // Deduplicate saved/registry server keys and exclude signed-out, hidden, or disabled servers
     // consistently across `ViewInput.servers`, collected sessions/projects, drafts, and pins.
@@ -560,7 +618,7 @@ pub fn collect_input(s: &App) -> ViewInput {
     let mut ordered_keys: Vec<ServerKey> = Vec::with_capacity(visible_entries.len());
     for entry in visible_entries {
         let key = entry.key();
-        if !server_included(&key) || !seen.insert(key.clone()) {
+        if !server_filter.includes(&key) || !seen.insert(key.clone()) {
             continue;
         }
         servers.push(NavServer { key: key.clone(), name: crate::servers::registry::label(&entry.conn) });
@@ -575,7 +633,7 @@ pub fn collect_input(s: &App) -> ViewInput {
     // key) so `ViewInput::same_as` stays stable across `with_server` rotations and server switches.
     let mut extras: Vec<ServerKey> = std::iter::once(&here)
         .chain(s.checkout.keys_untracked_ref())
-        .filter(|&k| server_included(k) && seen.insert(k.clone()))
+        .filter(|&k| server_filter.includes(k) && seen.insert(k.clone()))
         .cloned()
         .collect();
     extras.sort_unstable();
@@ -594,7 +652,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         let archived_extra: &[SessionInfo] = archives.get(key).map_or(&[], |a| a.list.as_slice());
         if *key == here {
             let projects_stamp: ProjectStamp = (
-                (rune::Tracked::id(&s.projects), rune::Tracked::version(&s.projects)),
+                crate::session_cost::projects_structural_version(s),
                 (
                     s.kernel.slots.cell_id(&crate::new_worktree::NEW_WORKTREE),
                     s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
@@ -620,7 +678,11 @@ pub fn collect_input(s: &App) -> ViewInput {
         }
         let collected = s.checkout.with_parked_nav(key, |link, closed, branches, new_worktree, nw_ver| {
             link.with_nav_data(|projects, raw_sessions, recent_page, running, requests, pending, inboxes, projects_ver| {
-                let projects_stamp: ProjectStamp = (projects_ver, nw_ver, sandboxes_ver);
+                let projects_stamp: ProjectStamp = (
+                    crate::session_cost::projects_structural_version_cell(projects_ver.0, projects_ver.1),
+                    nw_ver,
+                    sandboxes_ver,
+                );
                 let snap = ServerSnapshot {
                     server: key, projects, sessions: raw_sessions, archived_extra, recent_page,
                     running, requests, pending, inboxes, closed, branches, new_worktree,
@@ -660,20 +722,6 @@ pub fn collect_input(s: &App) -> ViewInput {
             built
         }
     };
-    let groups: Rc<GroupsDoc> = match &cache.groups_doc {
-        Some(doc) if cache.groups_ver == new_nav_ver => Rc::clone(doc),
-        Some(doc) if **doc == nav_state.groups.doc => {
-            let reused = Rc::clone(doc);
-            cache.groups_ver = new_nav_ver;
-            reused
-        }
-        _ => {
-            let built = Rc::new(nav_state.groups.doc.clone());
-            cache.groups_ver = new_nav_ver;
-            cache.groups_doc = Some(Rc::clone(&built));
-            built
-        }
-    };
     let subagents: Rc<HashMap<String, SubagentView>> = if !show_subagents {
         Rc::clone(cache.empty_subagents.get_or_insert_with(|| Rc::new(HashMap::new())))
     } else {
@@ -690,32 +738,16 @@ pub fn collect_input(s: &App) -> ViewInput {
     };
     drop(cache);
 
-    let drafts: Vec<NavDraft> = crate::view::inbox::draft_ids(s)
-        .into_iter()
-        .filter_map(|id| {
-            let t = s.tabs.iter().find(|t| t.is_draft() && t.id == id)?;
-            if !server_included(&t.server) { return None; }
-            // Single-line draft preview (`packages/app/src/shell/navigation/source.ts:146`).
-            let preview = crate::tabs::draft_title(s.draft_text(&t.id).as_deref());
-            Some(NavDraft {
-                key: format!("draft:{}", t.id).into_boxed_str(),
-                uid: t.uid().into_boxed_str(),
-                id: Box::from(t.id.as_str()),
-                server: t.server.clone(),
-                project_id: None,
-                preview: preview.into_boxed_str(),
-                updated: s.now_minute_ms(),
-            })
-        })
-        .collect();
+    let now = s.now_minute_ms();
+    let drafts = super::drafts::collect_drafts_with(s, now, |key| server_filter.includes(key));
 
     let mut pin_keys = Vec::new();
     for item in &pins::state(s).doc.items {
         match item {
-            PinItem::Session(r) if server_included(&r.server) => pin_keys.push(nav_key(&r.server, &r.session_id)),
+            PinItem::Session(r) if server_filter.includes(&r.server) => pin_keys.push(nav_key(&r.server, &r.session_id)),
             PinItem::Group(g) => {
                 for r in &g.sessions {
-                    if server_included(&r.server) {
+                    if server_filter.includes(&r.server) {
                         pin_keys.push(nav_key(&r.server, &r.session_id));
                     }
                 }
@@ -724,19 +756,31 @@ pub fn collect_input(s: &App) -> ViewInput {
         }
     }
 
-    let selected = resolve_selected_with(s, &here, show_subagents, &server_included);
+    let selected = resolve_selected_with(s, &here, show_subagents, &server_filter);
 
+    sessions.retain(|row| !crate::plugin_host::services::session::owners::is_hidden(s, &row.id));
+    for row in &mut sessions {
+        if let Some(badge) = crate::plugin_host::services::session::owners::badge_of(s, &row.id) {
+            let next = format!("{} [{badge}]", row.title);
+            Rc::make_mut(row).title = next.into_boxed_str();
+        }
+    }
     ViewInput {
         sessions: SharedSlice::from(sessions),
         drafts: SharedSlice::from(drafts),
         pins: SharedSlice::from(pin_keys),
-        groups,
         selected,
-        now: s.now_minute_ms(),
+        now,
         servers: SharedSlice::from(servers),
         projects,
         collapsed: nav_state.collapsed.share(),
-        expanded: nav_state.expanded.share(),
         subagents,
+        user_sections: crate::tabs::sections::state(s)
+            .doc
+            .sections
+            .iter()
+            .map(|x| UserSection { id: x.id.clone(), name: x.name.clone(), members: x.members.clone() })
+            .collect(),
+        group_order: crate::tabs::sections::state(s).group_order.iter().cloned().collect(),
     }
 }

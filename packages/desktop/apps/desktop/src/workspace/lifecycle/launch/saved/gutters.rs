@@ -6,6 +6,9 @@
 //!
 //! Kept in the app's saved state (the boot record) with the saved session list (`saved_list`).
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Mutex, PoisonError};
+
 use opencode_kit::json::lenient::{LenientString, seq_visitor, strict_drain_seq};
 use serde_json::json;
 
@@ -17,6 +20,44 @@ const KEY: &str = "rune.launch.gutters";
 /// More containers than a window shows at once; one keyed by a session (a timeline's own) is
 /// left out, so the list doesn't grow with the sessions opened.
 const MOST: usize = 32;
+
+/// Pure-`Send` pre-decoded `rune.launch.gutters` keys staged by `PrewarmedWindowBoot`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PrewarmedGutters(Vec<String>);
+
+#[cfg(not(target_arch = "wasm32"))]
+static PREWARMED_GUTTERS: Mutex<Option<PrewarmedGutters>> = Mutex::new(None);
+
+/// Pure-`Send` decode of `rune.launch.gutters` ahead of `App::new_window` with zero global or
+/// thread-local scroller side effects until [`restore`] runs on the UI thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn prewarm() -> Option<PrewarmedGutters> {
+    decode_gutters().map(PrewarmedGutters)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn stage_prewarmed(gutters: PrewarmedGutters) {
+    let mut guard = PREWARMED_GUTTERS.lock().unwrap_or_else(PoisonError::into_inner);
+    *guard = Some(gutters);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn clear_prewarmed() {
+    let mut guard = PREWARMED_GUTTERS.lock().unwrap_or_else(PoisonError::into_inner);
+    *guard = None;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn take_prewarmed() -> Option<Vec<String>> {
+    let mut guard = PREWARMED_GUTTERS.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.take().map(|p| p.0)
+}
+
+fn decode_gutters() -> Option<Vec<String>> {
+    let raw = crate::storage::text(GLOBAL, KEY)?;
+    let SavedGutters(keys) = serde_json::from_str::<SavedGutters>(&raw).ok()?;
+    Some(keys)
+}
 
 /// Streams up to [`MOST`] string keys from the persisted `rune.launch.gutters` JSON array
 /// without building an intermediate `serde_json::Value` DOM, draining any remaining entries.
@@ -39,10 +80,15 @@ seq_visitor!('de, SavedGutters, SavedGutters(Vec::new()), |seq| {
 /// Before the first frame: the containers that overflowed start with their gutter.
 pub(crate) fn restore(s: &App) {
     if !s.persists() {
+        #[cfg(not(target_arch = "wasm32"))]
+        clear_prewarmed();
         return;
     }
-    let Some(raw) = crate::storage::text(GLOBAL, KEY) else { return };
-    let Ok(SavedGutters(keys)) = serde_json::from_str(&raw) else { return };
+    #[cfg(not(target_arch = "wasm32"))]
+    let keys = take_prewarmed().or_else(decode_gutters);
+    #[cfg(target_arch = "wasm32")]
+    let keys = decode_gutters();
+    let Some(keys) = keys else { return };
     if !keys.is_empty() {
         session_view::scroller::expect_overflow(keys);
     }

@@ -35,12 +35,15 @@ fn paste_plain_shortcut() -> Option<Shortcut> {
 
 /// Customizes Rune's built-in field menu for the session composer while preserving spelling
 /// suggestions, Rune's Cut/Copy/Paste selection-aware enablement, and Spellcheck entries.
+#[inline]
 pub(super) fn build<S: ComposerHost>(s: &mut S, _ctx: &FieldMenuContext, base: PopupMenu) -> PopupMenu {
     let edit = s.composer_edit();
     let (undo_len, redo_len) = edit.history_len();
-    let can_undo = undo_len > 0 || edit.preedit().is_some();
-    let can_redo = redo_len > 0;
-    let has_text = !edit.text.is_empty();
+    build_menu(base, undo_len > 0 || edit.preedit().is_some(), redo_len > 0, !edit.text.is_empty())
+}
+
+#[inline(never)]
+fn build_menu(base: PopupMenu, can_undo: bool, can_redo: bool, has_text: bool) -> PopupMenu {
     let has_select_all = base.find("select-all").is_some();
 
     let mut out = PopupMenu::new();
@@ -112,14 +115,14 @@ pub(super) fn pick<S: ComposerHost>(s: &mut S, id: &str, _ctx: &FieldMenuContext
             // unprompted snap. A suggestion menu opening or closing still overrides with
             // tx.instant(), the same order PASTE_PLAIN_ID relies on.
             tx.animated();
-            s.composer_on_change(tx);
+            tx.with_input_cause(rune::InputCause::Undo, |tx| s.composer_on_change(tx));
         }
         REDO_ID => {
             let e = s.composer_edit_mut();
             e.redo();
             e.mark_edited();
             tx.animated();
-            s.composer_on_change(tx);
+            tx.with_input_cause(rune::InputCause::Redo, |tx| s.composer_on_change(tx));
         }
         #[cfg(not(target_arch = "wasm32"))]
         PASTE_ID => {
@@ -127,9 +130,26 @@ pub(super) fn pick<S: ComposerHost>(s: &mut S, id: &str, _ctx: &FieldMenuContext
         }
         PASTE_PLAIN_ID => {
             tx.read_clipboard(|s: &mut S, content, tx| {
-                if !content.text().is_empty() {
+                let text = content.text();
+                if !text.is_empty() {
+                    // Keep Paste Plain as an inline escape hatch for moderately large pastes, only
+                    // intercepting payloads large enough to freeze editor shaping.
+                    if text.len() > super::attachments::HARD_TEXT_PASTE_BYTES {
+                        match super::attachments::try_attach_pasted_text(s, text) {
+                            super::attachments::PasteOutcome::Attached => {
+                                tx.animated();
+                                tx.follow_edge();
+                                return;
+                            }
+                            super::attachments::PasteOutcome::Rejected => {
+                                tx.instant();
+                                return;
+                            }
+                            super::attachments::PasteOutcome::Unhandled => {}
+                        }
+                    }
                     let e = s.composer_edit_mut();
-                    e.paste(content.text());
+                    e.paste(text);
                     e.mark_edited();
                     tx.animated();
                     s.composer_on_change(tx);

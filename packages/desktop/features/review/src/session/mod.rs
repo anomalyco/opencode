@@ -1,20 +1,23 @@
 //! Per-session review state and hydration of summary and full diff payloads.
 
+mod file_text;
+
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use opencode_code_view::data::review::{
     PreparedDiffPayloads, PreparedFullPayloads, PreparedReview, ReviewFetchScope, ReviewFileMeta,
-    build_change_tree, collapsed_folders,
+    build_change_tree, collapsed_folders, inline_prepared_sharing_text,
 };
 use opencode_code_view::diff::ACTIVE_FULL_TEXT_BYTES;
 use opencode_code_view::prepared::drop_off_ui;
-use opencode_code_view::{DiffDocState, ExpandMode, SharedFileDiffs};
+use opencode_code_view::{DiffDocState, ExpandMode, PreparedDiffDoc, SharedFileDiffs};
 use rune::Tx;
-use rune_kit::diff::{DiffMode, FileDiff};
+use rune_kit::diff::{DiffMode, FileDiff, FileStatus};
 use rune_kit::{FileNode, TreeModel};
 
+pub(crate) use file_text::FileTextFailure;
 use crate::{
     Anchor, AppliedPrepared, CachedReview, CachedVcs, ChangeMode, DiffWidthMode,
     REVIEW_CACHE_MAX_BYTES, REVIEW_CACHE_MAX_LINES, SharedSlice, diff_bytes, folders, meta_lines,
@@ -107,8 +110,10 @@ impl DiffPayloads {
 
 pub struct SessionReview {
     pub mode: ChangeMode,
+    pub(crate) server_base: String,
     pub payloads: DiffPayloads,
     pub diffs: DiffDocState,
+    pub(crate) file_text_failures: FileTextFailure,
     /// Responsive rendered diff pane width band for this session (auto-unified below
     /// [`crate::SPLIT_MIN_PANE_W`] without mutating [`crate::ReviewPane::diff_mode`]).
     pub diff_width: DiffWidthMode,
@@ -141,8 +146,8 @@ pub struct SessionReview {
     pub(crate) meta_rev: u64,
     /// Monotonic revision bumped whenever `tree` structure or expansion changes.
     pub(crate) tree_rev: u64,
-    /// Cached hash of `tree`'s visible row ids in order, keyed by `(tree_rev, tree.visible_len())`.
-    tree_version_cache: std::cell::Cell<Option<(u64, usize, u64)>>,
+    /// Cached visible-id and diff-tree hashes keyed by `(tree_rev, tree.visible_len())`.
+    pub(crate) tree_version_cache: folders::TreeVersionCache,
     /// Single-slot cached result of Review sidebar path filtering, keyed by `(meta_rev, query)`.
     filtered_cache: std::cell::RefCell<Option<ReviewFilterCache>>,
     /// Moves with every change a reader can see: the plugin's renders read it.
@@ -160,7 +165,7 @@ struct ReviewFilterCache {
 impl Default for SessionReview {
     fn default() -> Self {
         Self {
-            mode: ChangeMode::Git, payloads: DiffPayloads::Empty, diffs: DiffDocState::default(),
+            mode: ChangeMode::Git, server_base: String::new(), payloads: DiffPayloads::Empty, diffs: DiffDocState::default(),
             diff_width: DiffWidthMode::Wide, deferred_pane_width: std::cell::Cell::new(None),
             seeded_pane_width: std::cell::Cell::new(None),
             meta: SharedSlice::default(), root_count: 0,
@@ -172,7 +177,7 @@ impl Default for SessionReview {
             meta_rev: 0, tree_rev: 0,
             tree_version_cache: std::cell::Cell::new(None),
             filtered_cache: std::cell::RefCell::new(None),
-            stamp: 0, last_used: 0,
+            stamp: 0, last_used: 0, file_text_failures: FileTextFailure::default(),
         }
     }
 }
@@ -188,6 +193,88 @@ fn drop_review_parts_off_ui(
     if !diffs.files().is_empty() || diffs.full_text_bytes() > 0 || !meta.is_empty() {
         drop_off_ui((diffs.into_send_drop(), meta, listed, tree, folders, narrow.into_send_drop()));
     }
+}
+
+fn hydrate_unchanged_narrow(
+    live_narrow: &mut mobile::NarrowReview,
+    live_diffs: &DiffDocState,
+    diffs: &PreparedDiffDoc,
+    prepared_narrow: &[(String, PreparedDiffDoc)],
+) -> bool {
+    let missing: Vec<(String, Arc<str>)> = live_narrow
+        .open_diffs()
+        .iter()
+        .filter(|(_, doc)| {
+            !doc.can_expand(0)
+                && doc
+                    .files()
+                    .first()
+                    .is_some_and(|f| f.status != FileStatus::Deleted && !f.binary && !f.hunks.is_empty())
+        })
+        .filter_map(|(path, _)| {
+            let idx = live_diffs.files().iter().position(|f| f.path() == path.as_str())?;
+            let text = live_diffs
+                .state
+                .attached_text(idx)
+                .or_else(|| {
+                    prepared_narrow
+                        .iter()
+                        .find(|(p, _)| p.as_str() == path.as_str())
+                        .and_then(|(_, d)| d.source_text(0))
+                })
+                .or_else(|| diffs.source_text(idx))?;
+            Some((path.clone(), Arc::clone(text)))
+        })
+        .collect();
+    let mut updated = false;
+    for (path, text) in missing {
+        if let Some(doc) = live_narrow.diff_mut(&path)
+            && doc.state.attached_text(0).is_none()
+        {
+            updated |= doc.attach_file_text(&path, &text);
+        }
+    }
+    updated
+}
+
+fn reconcile_narrow(
+    live_narrow: &mobile::NarrowReview,
+    had_meta: bool,
+    narrow: Vec<(String, PreparedDiffDoc)>,
+    incoming: &PreparedDiffDoc,
+) -> mobile::NarrowReview {
+    let live_open = live_narrow.open_paths();
+    if !had_meta && live_open.is_empty() {
+        return mobile::NarrowReview::from_prepared(narrow);
+    }
+    let files = incoming.files();
+    let desired: Vec<String> = live_open
+        .into_iter()
+        .filter(|path| files.iter().any(|f| f.path() == path.as_str()))
+        .collect();
+    if desired.len() == narrow.len() && desired.iter().zip(&narrow).all(|(a, (b, _))| a == b) {
+        return mobile::NarrowReview::from_prepared(narrow);
+    }
+    let mut available = HashMap::with_capacity(narrow.len());
+    let mut unused = Vec::new();
+    for (path, doc) in narrow {
+        if let Some(prev) = available.insert(path, doc) {
+            unused.push(prev);
+        }
+    }
+    let mut merged = Vec::with_capacity(desired.len());
+    for path in desired {
+        if let Some(doc) = available.remove(&path) {
+            merged.push((path, doc));
+        } else if let Some((idx, file)) = files.iter().enumerate().find(|(_, f)| f.path() == path.as_str()) {
+            merged.push((path, inline_prepared_sharing_text(file.clone(), incoming.source_text(idx).cloned())));
+        }
+    }
+    unused.extend(available.into_values());
+    if !unused.is_empty() {
+        drop_off_ui(unused);
+    }
+    mobile::NarrowReview::from_prepared(merged)
 }
 
 impl SessionReview {
@@ -226,18 +313,16 @@ impl SessionReview {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let rev = self.tree_rev;
         let len = self.tree.visible_len();
-        if let Some((r, l, ver)) = self.tree_version_cache.get()
-            && r == rev
-            && l == len
-        {
-            return ver;
-        }
+        let cached = self.tree_version_cache.get().filter(|c| c.rev == rev && c.visible_len == len);
+        if let Some(ver) = cached.and_then(|c| c.visible_ids) { return ver; }
         let mut h = DefaultHasher::new();
         for i in 0..len {
             self.tree.visible_id(i).hash(&mut h);
         }
         let ver = h.finish();
-        self.tree_version_cache.set(Some((rev, len, ver)));
+        self.tree_version_cache.set(Some(folders::CachedTreeVersions {
+            rev, visible_len: len, visible_ids: Some(ver), snapshot: cached.and_then(|c| c.snapshot),
+        }));
         ver
     }
 
@@ -274,14 +359,29 @@ impl SessionReview {
 
     /// Shows `path` in the preview, alone (Desktop's `SessionReviewFilePreviewV2`), and selects it
     /// in the tree, trimming inactive attached full-file texts and chunks above the single-file
-    /// active budget.
+    /// active budget. Switching to a different file while a change list is loaded clears any
+    /// older deferred focus target so an in-flight refresh does not snap back.
     pub fn show(&mut self, path: &str) {
+        if self.active_path.as_deref() != Some(path) && !self.listed.is_empty() {
+            self.clear_deferred_focus();
+        }
+        self.show_inner(path);
+    }
+
+    fn clear_deferred_focus(&mut self) {
+        self.pending_focus = None;
+        if let Load::Loading { focus } = &mut self.load { *focus = None; }
+    }
+
+    fn show_inner(&mut self, path: &str) {
         if self.mode != ChangeMode::Git {
             self.diffs.set_can_reload_working_tree(false);
         }
         if self.active_path.as_deref() != Some(path) || self.diffs.only().is_none() {
+            let next_only = self.diffs.file_index(path);
+            if self.diffs.only() != next_only { self.file_text_failures.clear(); }
             self.active_path = Some(path.to_owned());
-            self.diffs.show_only(self.diffs.file_index(path));
+            self.diffs.show_only(next_only);
             self.tree.select(path);
             self.stamp += 1;
         } else {
@@ -290,7 +390,8 @@ impl SessionReview {
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {
-        diff_bytes(self.diffs.files()).saturating_add(self.diffs.full_text_bytes()).saturating_add(self.narrow.retained_bytes())
+        diff_bytes(self.diffs.files()).saturating_add(self.diffs.full_text_bytes())
+            .saturating_add(self.narrow.retained_bytes()).saturating_add(self.file_text_failures.estimated_bytes())
     }
 
     pub(crate) fn has_full_texts(&self) -> bool { self.diffs.full_text_bytes() > 0 || self.narrow.has_full_texts() }
@@ -332,6 +433,28 @@ impl SessionReview {
         }
     }
 
+    /// Binds this entry to `server_base`, clearing retained state when switching servers or
+    /// moving from loaded fixture state (`""`) to a live server. Returns `true` if cleared.
+    pub(crate) fn bind_server(&mut self, server_base: &str) -> bool {
+        if self.server_base == server_base {
+            return false;
+        }
+        let had_state = !self.server_base.is_empty()
+            || self.load.loaded_revision().is_some()
+            || !self.diffs.files().is_empty()
+            || !self.meta.is_empty();
+        if had_state {
+            self.clear_for_mode_switch();
+            self.generation += 1;
+            self.branch_current = None; self.branch_default = None;
+        }
+        self.diff_width = DiffWidthMode::Wide;
+        self.deferred_pane_width.set(None); self.seeded_pane_width.set(None);
+        self.file_text_failures.clear();
+        self.server_base.clear(); self.server_base.push_str(server_base);
+        had_state
+    }
+
     /// Whether `self` already satisfies a read for `(mode, rev)` at `scope`.
     pub(crate) fn satisfies_read(&self, mode: ChangeMode, rev: u64, scope: ReviewFetchScope) -> bool {
         if self.mode != mode { return false; }
@@ -357,6 +480,7 @@ impl SessionReview {
         self.active_path = None;
         self.highlighted_filter_path = None;
         self.pending_focus = None;
+        self.file_text_failures.clear();
         self.payloads.step(DiffPayloadsEvent::Clear);
         self.load.restart();
         self.bump_meta_rev();
@@ -383,15 +507,17 @@ impl SessionReview {
         let (branch_current, branch_default) = branches;
         let (diff_mode, expand_mode, wrap) = view;
         let lines_ok = cacheable && meta_lines(&prepared.meta) <= REVIEW_CACHE_MAX_LINES;
+        let resolved_active = self.resolve_active_path(&prepared.tree, &prepared.listed, prepared.active_path.as_deref());
         let unchanged = self.payloads.is_full()
             && !self.narrow.wraps_otherwise(wrap)
-            && self.matches_summary(&prepared, mode, no_git, (&branch_current, &branch_default))
+            && self.matches_summary(&prepared, &resolved_active, mode, no_git, (&branch_current, &branch_default))
             && diffs.matches_state(&self.diffs, diff_mode, expand_mode);
         let can_reload = cacheable && mode == ChangeMode::Git;
         if unchanged {
             self.diffs.set_can_reload_working_tree(can_reload);
             let bytes = if lines_ok { diff_bytes(self.diffs.files()) } else { usize::MAX };
             let within_budget = lines_ok && bytes <= REVIEW_CACHE_MAX_BYTES;
+            if self.load.loaded_revision() != Some((mode, revision)) { self.file_text_failures.clear_failures(); }
             let load_focus = self.load.landed(mode, revision, no_git);
             let focus = self.pending_focus.take().or(load_focus);
             let cache = (within_budget && !skip_unchanged_cache).then(|| CachedReview {
@@ -400,17 +526,30 @@ impl SessionReview {
                 folders: std::mem::take(&mut prepared.folders),
                 count: prepared.count, bytes, no_git, branch_current, branch_default, seq: 0,
             });
+            let changed = hydrate_unchanged_narrow(&mut self.narrow, &self.diffs, &diffs, &narrow);
+            if changed {
+                self.file_text_failures.clear_failures();
+                self.stamp += 1;
+            }
             drop_off_ui((prepared, diffs, narrow));
-            return AppliedPrepared { changed: false, within_budget, reopen: Vec::new(), cache, focus };
+            return AppliedPrepared { changed, within_budget, reopen: Vec::new(), cache, focus };
         }
         self.branch_current.clone_from(&branch_current);
         self.branch_default.clone_from(&branch_default);
         let reopen: Vec<String> = prepared.folders.iter().filter(|p| self.tree.is_expanded(p)).cloned().collect();
         self.generation += 1;
+        self.file_text_failures.clear();
+        let mut next_narrow = reconcile_narrow(&self.narrow, !self.meta.is_empty(), narrow, &diffs);
+        next_narrow.set_wrap(wrap);
+        next_narrow.set_expand_mode(expand_mode);
         let mut next_diffs = diffs.into_state_reusing(existing_cache.map(|c| &c.files));
         next_diffs.carry_find_from(&self.diffs);
         next_diffs.set_mode(diff_mode);
         next_diffs.set_expand_mode(expand_mode);
+        let want_only = resolved_active.as_deref().and_then(|p| next_diffs.file_index(p));
+        if next_diffs.only() != want_only {
+            next_diffs.show_only(want_only);
+        }
         next_diffs.set_can_reload_working_tree(can_reload);
         next_diffs.trim_inactive_full_texts(ACTIVE_FULL_TEXT_BYTES);
         let bytes = if lines_ok { diff_bytes(next_diffs.files()) } else { usize::MAX };
@@ -420,12 +559,11 @@ impl SessionReview {
         self.root_count = prepared.count;
         let old_meta = std::mem::replace(&mut self.meta, SharedSlice::from(prepared.meta));
         let old_listed = std::mem::replace(&mut self.listed, SharedSlice::from(prepared.listed));
+        self.reconcile_tree(&mut prepared.tree, resolved_active.as_deref());
         let old_tree = std::mem::replace(&mut self.tree, prepared.tree);
         let old_diffs = std::mem::replace(&mut self.diffs, next_diffs);
-        let mut next_narrow = mobile::NarrowReview::from_prepared(narrow);
-        next_narrow.set_wrap(wrap);
         let old_narrow = std::mem::replace(&mut self.narrow, next_narrow);
-        self.active_path = prepared.active_path;
+        self.active_path = resolved_active;
         self.payloads.step(DiffPayloadsEvent::LandFull);
         self.bump_meta_rev();
         self.bump_tree_rev();
@@ -443,7 +581,7 @@ impl SessionReview {
 
     fn apply_summary(
         &mut self,
-        prepared: PreparedReview,
+        mut prepared: PreparedReview,
         mode: ChangeMode,
         revision: u64,
         no_git: bool,
@@ -456,8 +594,9 @@ impl SessionReview {
             return AppliedPrepared { changed: false, within_budget: true, reopen: Vec::new(), cache: None, focus: None };
         }
         let (branch_current, branch_default) = branches;
+        let resolved_active = self.resolve_active_path(&prepared.tree, &prepared.listed, prepared.active_path.as_deref());
         if self.payloads.is_summary_only()
-            && self.matches_summary(&prepared, mode, no_git, (&branch_current, &branch_default))
+            && self.matches_summary(&prepared, &resolved_active, mode, no_git, (&branch_current, &branch_default))
         {
             if let Some(focus) = self.load.landed(mode, revision, no_git) && self.pending_focus.is_none() {
                 self.pending_focus = Some(focus);
@@ -469,14 +608,21 @@ impl SessionReview {
         self.branch_default = branch_default;
         let reopen: Vec<String> = prepared.folders.iter().filter(|p| self.tree.is_expanded(p)).cloned().collect();
         self.generation += 1;
+        self.file_text_failures.clear();
         let old_diffs = self.take_diffs_preserving_find();
         let _ = self.narrow.release_heavy_diffs();
         let old_folders = std::mem::replace(&mut self.folders, prepared.folders.into_iter().map(|p| (p, folders::Listing::default())).collect());
         self.root_count = prepared.count;
         let old_meta = std::mem::replace(&mut self.meta, SharedSlice::from(prepared.meta));
         let old_listed = std::mem::replace(&mut self.listed, SharedSlice::from(prepared.listed));
+        for path in self.narrow.open_paths() {
+            if !self.listed.contains(&path) {
+                self.narrow.toggle(&self.diffs, &path, ExpandMode::Collapse);
+            }
+        }
+        self.reconcile_tree(&mut prepared.tree, resolved_active.as_deref());
         let old_tree = std::mem::replace(&mut self.tree, prepared.tree);
-        self.active_path = prepared.active_path;
+        self.active_path = resolved_active;
         self.payloads.step(DiffPayloadsEvent::LandSummary);
         self.bump_meta_rev();
         self.bump_tree_rev();
@@ -499,9 +645,24 @@ impl SessionReview {
         }
     }
 
+    fn resolve_active_path(&self, tree: &TreeModel<FileNode<Arc<ReviewFileMeta>>>, listed: &[String], prepared_active: Option<&str>) -> Option<String> {
+        let is_file = |p: &&str| tree.get(*p).is_some_and(|n| !n.dir);
+        self.active_path.as_deref().filter(is_file).or_else(|| prepared_active.filter(is_file)).map(str::to_owned).or_else(|| listed.first().cloned())
+    }
+
+    fn reconcile_tree(&self, tree: &mut TreeModel<FileNode<Arc<ReviewFileMeta>>>, resolved_active: Option<&str>) {
+        if !self.tree.is_empty() {
+            let live_collapsed = collapsed_folders(&self.tree);
+            tree.expand_all();
+            for id in &live_collapsed { tree.set_expanded(id, false); }
+        }
+        match resolved_active { Some(path) => tree.select(path), None => tree.clear_selection() }
+    }
+
     fn matches_summary(
         &self,
         prepared: &PreparedReview,
+        resolved_active: &Option<String>,
         mode: ChangeMode,
         no_git: bool,
         branches: (&Option<String>, &Option<String>),
@@ -513,7 +674,7 @@ impl SessionReview {
         };
         same_load
             && self.branch_current == *branches.0 && self.branch_default == *branches.1
-            && self.root_count == prepared.count && self.active_path == prepared.active_path
+            && self.root_count == prepared.count && self.active_path == *resolved_active
             && self.meta.as_ref() == prepared.meta.as_slice() && self.listed.as_ref() == prepared.listed.as_slice()
             && self.folders.len() == prepared.folders.len()
             && prepared.folders.iter().all(|p| matches!(self.folders.get(p), Some(folders::Listing::Unopened)) && !self.tree.is_expanded(p))
@@ -528,7 +689,7 @@ impl SessionReview {
         self.root_count = cached.count;
         self.folders = cached.folders.iter().map(|p| (p.clone(), folders::Listing::default())).collect();
         let can_reload = self.mode == ChangeMode::Git;
-        self.land_shared(Rc::clone(&cached.files), cached.meta.clone(), cached.listed.clone(), diff_mode, expand_mode, wrap, can_reload);
+        self.land_shared(Rc::clone(&cached.files), cached.meta.clone(), cached.listed.clone(), diff_mode, expand_mode, wrap, can_reload, Vec::new());
         let no_git = vcs.map_or(cached.no_git, |v| v.lacks_provider && cached.count == 0);
         // Revision 0 marks the hydrated state ready to paint immediately while keeping it older
         // than `ReviewPane.revision` (>= 1) so `ensure_session` still refreshes in the background.
@@ -542,6 +703,7 @@ impl SessionReview {
         self.branch_default = vcs.and_then(|v| v.branch_default.clone()).or_else(|| cached.branch_default.clone());
         self.root_count = cached.count;
         self.generation += 1;
+        self.file_text_failures.clear();
         let old_diffs = self.take_diffs_preserving_find();
         let _ = self.narrow.release_heavy_diffs();
         let old_folders = std::mem::replace(&mut self.folders, cached.folders.iter().map(|p| (p.clone(), folders::Listing::default())).collect());
@@ -573,25 +735,43 @@ impl SessionReview {
         self.stamp += 1;
     }
 
+    /// Appends newly expanded folder diffs while keeping existing attached full-file texts.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn append_files(&mut self, accepted: Vec<FileDiff>, meta: SharedSlice<Arc<ReviewFileMeta>>, listed: Vec<String>, diff_mode: DiffMode, expand_mode: ExpandMode, wrap: bool) {
+        let diff_texts = mobile::attached_diff_texts(&self.diffs, None);
+        let mut files = self.diffs.take_files();
+        files.extend(accepted);
+        files.shrink_to_fit();
+        let can_reload = self.mode == ChangeMode::Git;
+        self.land_shared(Rc::new(files), meta, SharedSlice::from(listed), diff_mode, expand_mode, wrap, can_reload, diff_texts);
+    }
+
     /// Takes a new list of changes: the tree keeps the folders the user closed, the preview keeps
     /// its file while it still changed, else shows the server's first (Desktop's `activeFile`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn land(&mut self, mut files: Vec<FileDiff>, meta: impl Into<SharedSlice<Arc<ReviewFileMeta>>>, listed: Vec<String>, diff_mode: DiffMode, expand_mode: ExpandMode, wrap: bool, live: bool) {
         files.shrink_to_fit();
         let can_reload = live && self.mode == ChangeMode::Git;
-        self.land_shared(Rc::new(files), meta.into(), SharedSlice::from(listed), diff_mode, expand_mode, wrap, can_reload);
+        self.land_shared(Rc::new(files), meta.into(), SharedSlice::from(listed), diff_mode, expand_mode, wrap, can_reload, Vec::new());
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn land_shared(&mut self, files: SharedFileDiffs, meta: SharedSlice<Arc<ReviewFileMeta>>, listed: SharedSlice<String>, diff_mode: DiffMode, expand_mode: ExpandMode, wrap: bool, can_reload: bool) {
+    fn land_shared(&mut self, files: SharedFileDiffs, meta: SharedSlice<Arc<ReviewFileMeta>>, listed: SharedSlice<String>, diff_mode: DiffMode, expand_mode: ExpandMode, wrap: bool, can_reload: bool, diff_texts: Vec<(String, Arc<str>)>) {
         let prev = self.active_path.take();
         let old_meta = std::mem::replace(&mut self.meta, meta);
         let next_tree = build_change_tree(&self.meta, &collapsed_folders(&self.tree));
         let old_tree = std::mem::replace(&mut self.tree, next_tree);
         self.add_folder_nodes();
+        let diff_texts = if diff_texts.is_empty() { mobile::attached_diff_texts(&self.diffs, Some(files.as_slice())) } else { diff_texts };
+        let narrow_texts = self.narrow.attached_texts_for(files.as_slice());
         self.diffs.set_mode(diff_mode);
-        let next_narrow = mobile::NarrowReview::from_paths(&self.narrow.open_paths(), &files);
         self.diffs.set_shared_files(files);
+        self.file_text_failures.clear();
+        for (path, text) in &diff_texts {
+            self.diffs.attach_file_text(path, text);
+        }
+        let mut next_narrow = mobile::NarrowReview::from_doc(&self.narrow.open_paths(), &self.diffs, expand_mode);
+        next_narrow.attach_preserved(&narrow_texts);
         let old_narrow = std::mem::replace(&mut self.narrow, next_narrow);
         self.narrow.set_wrap(wrap);
         self.diffs.set_expand_mode(expand_mode);
@@ -605,7 +785,7 @@ impl SessionReview {
         self.bump_tree_rev();
         let next = prev.filter(|p| self.tree.get(p).is_some_and(|n| !n.dir)).or_else(|| self.listed.first().cloned());
         match next {
-            Some(path) => self.show(&path),
+            Some(path) => self.show_inner(&path),
             None => {
                 self.diffs.show_only(None);
                 self.stamp += 1;

@@ -14,8 +14,8 @@ use crate::classify::{ProviderFailureInput, classify_provider_failure, reported_
 use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::mistral_content;
 use crate::protocols::shared::{
-    flatten_tools, json_number_f64, sends_prompt_cache_key, subtract_tokens, sum_tokens,
-    tool_call_from_json_text, wrapped_system_update,
+    can_finalize_tools, flatten_tools, json_number_f64, sends_prompt_cache_key, subtract_tokens,
+    sum_tokens, tool_call_from_json_text, wrapped_system_update,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -898,15 +898,15 @@ impl MistralParserState {
                 .with_body(Some(raw_str.to_owned()))
                 .with_code(reported_code(Some(raw_str), None)));
             }
-            let incomplete = matches!(reason, FinishReason::Length | FinishReason::ContentFilter);
-            if !incomplete && !self.pending_tools.is_empty() {
+            let finalize_tools = can_finalize_tools(reason);
+            if finalize_tools && !self.pending_tools.is_empty() {
                 return Err(AiError::invalid_output(
                     ADAPTER,
                     "Mistral Chat tool call delta is missing a name",
                     Some(raw_str.to_owned()),
                 ));
             }
-            if !incomplete && !self.tools.is_empty() {
+            if finalize_tools && !self.tools.is_empty() {
                 let tools = std::mem::take(&mut self.tools);
                 for (_, t) in tools {
                     self.completed_tools
@@ -1098,5 +1098,21 @@ mod tests {
             })
             .expect("tool call");
         assert_eq!(id, hash_mistral_tool_id("generated:0"));
+    }
+
+    #[test]
+    fn unrecognized_finish_reason_does_not_finalize_pending_tool_calls() {
+        let mut state = MistralParserState::default();
+        let delta = serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"abc123456","function":{"name":"lookup","arguments":r#"{"q":"a"}"#}}]}}]});
+        let done = serde_json::json!({"choices":[{"index":0,"delta":{},"finish_reason":"paused"}]});
+        let mut events = state.step(&delta, &delta.to_string()).unwrap();
+        events.extend(state.step(&done, &done.to_string()).unwrap());
+        events.extend(state.finalize().unwrap());
+        assert!(!events.iter().any(|e| matches!(e, StreamEvent::ToolCall(_))));
+        assert!(matches!(
+            events.last(),
+            Some(StreamEvent::Finish(f))
+                if f.finish.reason == FinishReason::Unknown && f.finish.raw.as_deref() == Some("paused")
+        ));
     }
 }

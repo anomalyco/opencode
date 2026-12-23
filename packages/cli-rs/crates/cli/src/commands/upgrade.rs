@@ -28,12 +28,15 @@ use version::Version;
 /// The target this binary was built for, and so the archive it updates from.
 const TARGET: &str = env!("OPENCODE_NATIVE_TARGET");
 /// The targets each release has an archive for (`release-cli-rs.yml`).
-const TARGETS: [&str; 5] = [
+const TARGETS: [&str; 8] = [
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
     "x86_64-apple-darwin",
     "aarch64-apple-darwin",
     "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
 ];
 const RELEASES: &str = "https://github.com/anomalyco/opencode/releases/download";
 const TAGS: &str = "https://api.github.com/repos/anomalyco/opencode/git/matching-refs/tags/cli-rs-v";

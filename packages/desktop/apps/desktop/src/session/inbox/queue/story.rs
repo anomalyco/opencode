@@ -24,6 +24,7 @@ const ROWS: [(&str, usize); 3] = [
 
 const KEYS: &[Trigger] = &[replay(open)];
 const SENDING_KEYS: &[Trigger] = &[replay(open_sending)];
+const QUOTE_KEYS: &[Trigger] = &[replay(open_quotes), Trigger::key('m', "More rows", more_quotes)];
 
 fn open(s: &mut App, _: &mut Play<App>) {
     s.finish_stream();
@@ -46,6 +47,23 @@ fn open_sending(s: &mut App, tx: &mut Play<App>) {
     hold_undo(s, &id, "msg_zzwidth0", ROWS[0].0);
 }
 
+/// Composer › Queue quotes: four queued prompts carrying quote, browser note and file-comment
+/// previews with their remaining counts and a path attachment; `m` adds three more rows so the
+/// queue scrolls, with a one-word comment, a quote alone and a long quote with a long comment.
+fn open_quotes(s: &mut App, _: &mut Play<App>) {
+    s.finish_stream();
+    let id = sid(s);
+    s.running.insert(id.clone());
+    s.queue_ops_mut().remove(&id);
+    s.queue_reveals().forget_session(&id);
+    s.inboxes.remove(&id);
+    super::scenes::seed_quotes(s, &id);
+}
+
+fn more_quotes(s: &mut App, _: &mut Play<App>) {
+    super::scenes::seed_more_quotes(s, &sid(s));
+}
+
 /// Asks for the Undo of `session`'s queued prompt `id` and drops the write the machine hands back.
 fn hold_undo(s: &mut App, session: &str, id: &str, text: &str) {
     let (current, base, now) = (rows(&*s, session), base_rows(&*s, session), *s.clock);
@@ -56,13 +74,14 @@ fn hold_undo(s: &mut App, session: &str, id: &str, text: &str) {
 rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
     crate::stories::Story::session("Composer/Queue row width", KEYS),
     crate::stories::Story::session("Composer/Queue row sending", SENDING_KEYS),
+    crate::stories::Story::session("Composer/Queue quotes", QUOTE_KEYS),
 ]);
 
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     // The `queue-3` scene with its first row held while its change is sent (a story's stage is
     // empty in a run without the storybook, so this is the one a headless release run can open).
     ("queue-sending", |s| {
-        scene(s, 3, false);
+        super::scenes::scene(s, 3, false);
         let crate::Route::Session { id, .. } = (*s.route).clone() else { return };
         hold_undo(s, &id, "msg_zzqueued0", "Then write up what changed in the PR description");
     }),
@@ -238,37 +257,52 @@ mod behind_story {
     ]);
 }
 
-/// The `queue*` scenes: the open session busy with `n` prompts queued, over the question dock
-/// when `ask`.
-pub fn scene(s: &mut App, n: usize, ask: bool) {
-    crate::scenes::busy_scene(s);
-    let crate::Route::Session { id, .. } = (*s.route).clone() else { return };
-    let words = ["Then write up what changed in the PR description", "And keep the retry budget as it is", "Bump the version and tag it"];
-    for k in 0..n {
-        let item = InboxItem { id: format!("msg_zzqueued{k}"), text: words[k % words.len()].into(), delivery: Delivery::Queue, files: Vec::new() };
-        s.inboxes.entry(id.clone()).or_default().upsert(item);
-    }
-    if ask {
-        let q = s.fixture_run.fixture["question"].clone();
-        s.apply_event("form.created", &q);
-    }
-}
+/// The last file is a cancellation, not a delivery. Add a second file to
+/// compare the row leaving by itself with the whole tray folding away.
+mod dismiss {
+    use super::*;
 
-rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
-    // Busy with prompts queued above the composer or above the question dock;
-    // `queue-question-morph` answers the question at 1.5 s and asks again at 2.5 s.
-    ("queue", |s| scene(s, 1, false)),
-    ("queue-3", |s| scene(s, 3, false)),
-    // SCALE's queue sizes (harness/scale `queued_prompts`): a long queue over the composer.
-    ("queue-5", |s| scene(s, 5, false)),
-    ("queue-25", |s| scene(s, 25, false)),
-    ("queue-50", |s| scene(s, 50, false)),
-    ("queue-question", |s| scene(s, 1, true)),
-    ("queue-question-3", |s| scene(s, 3, true)),
-    ("queue-question-morph", |s| {
-        scene(s, 1, true);
-        let q = s.fixture_run.fixture["question"].clone();
-        let replied = serde_json::json!({ "id": q["id"], "sessionID": q["sessionID"] });
-        *s.fixture_run.playback = [(1.5, "form.replied".into(), replied), (2.5, "form.created".into(), q)].into();
-    }),
-]);
+    fn open(s: &mut App, tx: &mut Play<App>) {
+        s.finish_stream();
+        let session = sid(s);
+        s.running.insert(session);
+        s.settings.smooth_timeline = Some(true);
+        s.settings.follow_up = crate::settings::FollowUp::Queue;
+        s.composer.focused = false;
+        tx.after(0.35, file);
+    }
+
+    fn file(s: &mut App, tx: &mut Play<App>) {
+        if !s.composer.text.is_empty() || !s.composer_ext.attach.files.is_empty() { return; }
+        s.composer_ext.attach.files.push(Attachment {
+            name: "backoff.csv".into(), mime: "text/csv".into(),
+            bytes: Arc::from(b"attempt,ms\n1,100\n2,200\n".as_slice()), media: None,
+        });
+        tx.animated();
+        tx.after(0.46, |s, tx| {
+            if s.composer.text.is_empty() && s.composer_ext.attach.files.iter().any(|f| f.name == "backoff.csv") {
+                s.send(tx);
+                s.composer.focused = false;
+            }
+        });
+    }
+
+    fn cancel(s: &mut App, tx: &mut Play<App>) {
+        if let Some(k) = s.composer_ext.attach.files.iter().position(|f| f.name == "backoff.csv") {
+            s.composer_ext.attach.files.remove(k);
+            tx.animated();
+            return;
+        }
+        let session = sid(s);
+        let newest = s.inbox_for(&session).and_then(|i| i.queued().last()).map(|row| row.id.clone());
+        if let Some(id) = newest { s.withdraw(&session, &id, tx); }
+    }
+
+    rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
+        crate::stories::Story::session("Timeline/Cancel queued file", &[
+            replay(open),
+            Trigger::key('f', "Queue a file", file),
+            Trigger::key('x', "Cancel newest", cancel),
+        ]),
+    ]);
+}

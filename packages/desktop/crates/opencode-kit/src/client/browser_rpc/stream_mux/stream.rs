@@ -9,7 +9,7 @@ use rune_core::time::Instant;
 
 use super::super::http::AbortHandle;
 use super::super::stream_wire::{FRAME_DATA_CHUNK_BYTES, Frame, ResetCode};
-use super::{ClientMux, ClientStreamState, MuxConfig, MuxState, OutboundFin, POLL_SLICE, StreamStatus};
+use super::{ClientMux, ClientStreamState, MuxConfig, MuxState, OutboundFin, StreamStatus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadOutcome {
@@ -71,6 +71,7 @@ impl MuxStream {
         ready: impl Fn(&ClientStreamState, &MuxConfig) -> bool,
     ) -> Result<MutexGuard<'_, MuxState>, String> {
         let id = self.inner.id;
+        let mut abort_lease = None;
         let mut g = self.inner.mux.lock();
         loop {
             if abort.is_aborted() {
@@ -88,7 +89,13 @@ impl MuxStream {
             if ready(s, &g.cfg) {
                 return Ok(g);
             }
-            g = self.inner.mux.cv.wait_timeout(g, POLL_SLICE).unwrap_or_else(PoisonError::into_inner).0;
+            if abort_lease.is_none() {
+                let Some(lease) = self.inner.mux.abort_waiter(abort) else {
+                    return Err("Browser tunnel write was cancelled.".into());
+                };
+                abort_lease = Some(lease);
+            }
+            g = self.inner.mux.cv.wait(g).unwrap_or_else(PoisonError::into_inner);
         }
     }
 
@@ -104,6 +111,7 @@ impl MuxStream {
         }
         let deadline = timeout.map(|t| Instant::now() + t);
         let id = self.inner.id;
+        let mut abort_lease = None;
         let mut g = self.inner.mux.lock();
         loop {
             if abort.is_aborted() {
@@ -163,11 +171,20 @@ impl MuxStream {
                     if now >= dl {
                         return Ok(ReadOutcome::TimedOut);
                     }
-                    dl.saturating_duration_since(now).min(POLL_SLICE)
+                    Some(dl.saturating_duration_since(now))
                 }
-                None => POLL_SLICE,
+                None => None,
             };
-            g = self.inner.mux.cv.wait_timeout(g, wait).unwrap_or_else(PoisonError::into_inner).0;
+            if abort_lease.is_none() {
+                let Some(lease) = self.inner.mux.abort_waiter(abort) else {
+                    return Err("Browser tunnel stream read was cancelled.".into());
+                };
+                abort_lease = Some(lease);
+            }
+            g = match wait {
+                Some(dur) => self.inner.mux.cv.wait_timeout(g, dur).unwrap_or_else(PoisonError::into_inner).0,
+                None => self.inner.mux.cv.wait(g).unwrap_or_else(PoisonError::into_inner),
+            };
         }
     }
 
@@ -192,6 +209,7 @@ impl MuxStream {
                     Some((ResetCode::LimitExceeded, err.clone())),
                 );
                 drop(g);
+                self.inner.mux.cv.notify_all();
                 let _ = self.inner.mux.poller.notify();
                 return Err(err);
             }
@@ -239,6 +257,7 @@ impl MuxStream {
         }
         let _ = self.inner.mux.poller.notify();
 
+        let mut abort_lease = None;
         let mut g = self.inner.mux.lock();
         loop {
             if abort.is_aborted() {
@@ -253,7 +272,13 @@ impl MuxStream {
             if g.is_closed() || s.status == StreamStatus::Closed {
                 return Err(s.error.clone().unwrap_or_else(|| g.close_reason()));
             }
-            g = self.inner.mux.cv.wait_timeout(g, POLL_SLICE).unwrap_or_else(PoisonError::into_inner).0;
+            if abort_lease.is_none() {
+                let Some(lease) = self.inner.mux.abort_waiter(abort) else {
+                    return Err("Browser tunnel stream close was cancelled.".into());
+                };
+                abort_lease = Some(lease);
+            }
+            g = self.inner.mux.cv.wait(g).unwrap_or_else(PoisonError::into_inner);
         }
     }
 

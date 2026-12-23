@@ -11,8 +11,9 @@ use rune_kit::Loader;
 use rune_theme_opencode::icons as ic;
 use session_view::dock::{Variant, button};
 
-use super::card::Source;
-use super::{CHOOSE, ROOT, Subject, WORKTREE};
+use super::card::{Card, Source};
+use super::sync::{Kind, RetryState};
+use super::{CHOOSE, PROJECT, RETRY, ROOT, Subject, WORKTREE};
 use crate::App;
 
 /// `location-title`: 13 on the base line height at 530.
@@ -32,7 +33,14 @@ pub(crate) fn panel(s: &App, p: &Pal) -> El {
     let Some((subject, card)) = super::current(s) else { return el() };
     // `light-dark(yellow-800, yellow-700)`.
     let yellow = opencode_ui::palette::token(p.dark, if p.dark { "yellow-700" } else { "yellow-800" }).unwrap_or(p.warning);
-    let description = t!("session.location.description");
+    let (title, description) = match subject.kind {
+        Kind::Session => (t!("session.location.unavailable"), t!("session.location.description").to_owned()),
+        Kind::Draft => {
+            let project = subject.project.as_deref().and_then(|id| s.project(id));
+            let name = crate::view::project_or_dir(project, &subject.directory);
+            (t!("home.project.missing.title"), t!("home.project.missing.description", name = name))
+        }
+    };
     let status = row()
         .key("location-status")
         .w_full()
@@ -47,17 +55,55 @@ pub(crate) fn panel(s: &App, p: &Pal) -> El {
                 .shrink()
                 .min_w(0.0)
                 .gap(4.0)
-                .child(text(t!("session.location.unavailable")).key("location-title").role("status").font(TITLE).color(p.text).wrap())
-                .child(text(subject.directory.clone()).key("location-path").font(PATH).color(p.faint).wrap_anywhere().selectable(true).selection_style(p.field_selection))
-                .child(text(description).key("location-description").font(COPY).color(p.muted).wrap()),
+                .child(text(title).key("location-title").role("status").font(TITLE).color(p.text).wrap())
+                .child(text(subject.directory.clone()).key("location-missing-path").font(PATH).color(p.faint).wrap_anywhere().selectable(true).selection_style(p.field_selection))
+                .child(text(description.clone()).key("location-description").font(COPY).color(p.muted).wrap()),
         );
     let body = col().key("location-body").w_full().padding(8.0).radius(10.0).fill(p.bg_base).elevate(p.raised).child(status);
 
+    // The tray (`location-footer`): `layer-01` with a 0.5 border, under the body's bottom edge so
+    // the body's shadow falls on it.
+    let footer = row()
+        .key("location-footer")
+        .w_full()
+        .mt(-TUCK)
+        .pt(16.0)
+        .pb(8.0)
+        .px(12.0)
+        .gap(8.0)
+        .flex_wrap()
+        .center_y()
+        .justify_end()
+        .corners([0.0, 0.0, 10.0, 10.0])
+        .fill(p.layer1)
+        .border_sides([0.5, 0.5, 0.5, 0.5], p.border)
+        .border_layout()
+        .paint_order(-1);
+    let footer = match subject.kind {
+        Kind::Session => session_actions(s, p, &subject, &card, footer),
+        Kind::Draft => draft_actions(s, p, footer),
+    };
+    let key = match subject.kind {
+        Kind::Session => "session-location-missing",
+        Kind::Draft => "draft-location-missing",
+    };
+    col()
+        .key(key)
+        .role("group")
+        .labelled_by("location-title")
+        .description(format!("{} {description}", subject.directory))
+        .w_full()
+        .max_w(dock_w())
+        .child(body)
+        .child(footer)
+}
+
+fn session_actions(s: &App, p: &Pal, subject: &Subject, card: &Card, footer: El) -> El {
     let git = subject.project.as_deref().is_some_and(opencode_kit::model::project_git);
     let live = !card.disabled();
     // Back to the project's own checkout, the likely move when it is another folder than this
     // one: it leads the tray, and Choose directory steps back to quiet.
-    let root = root(s, &subject);
+    let root = root(s, subject);
     let worktree = git.then(|| match card.pending() {
         Some(Source::Worktree) => moving(p, WORKTREE),
         _ => {
@@ -80,42 +126,32 @@ pub(crate) fn panel(s: &App, p: &Pal) -> El {
             if live { b.on_press(move |s: &mut App, tx: &mut Tx| super::move_to(s, dir.clone(), tx)) } else { b }
         }
     });
-    // The tray (`location-footer`): `layer-01` with a 0.5 border, under the body's bottom edge so
-    // the body's shadow falls on it (the Classic question's tray, `dock/question/classic.rs`).
-    let footer = row()
-        .key("location-footer")
-        .w_full()
-        .mt(-TUCK)
-        .pt(16.0)
-        .pb(8.0)
-        .px(12.0)
-        .gap(8.0)
-        .flex_wrap()
-        .center_y()
-        .justify_end()
-        .corners([0.0, 0.0, 10.0, 10.0])
-        .fill(p.layer1)
-        .border_sides([0.5, 0.5, 0.5, 0.5], p.border)
-        .border_layout()
-        .paint_order(-1)
-        .children(worktree)
-        .child(choose)
-        .children(back);
-    col()
-        .key("session-location-missing")
-        .role("group")
-        .labelled_by("location-title")
-        .description(format!("{} {description}", subject.directory))
-        .w_full()
-        .max_w(dock_w())
-        .child(body)
-        .child(footer)
+    footer.children(worktree).child(choose).children(back)
+}
+
+/// Draft recovery actions: keep "Choose project" enabled even while a retry runs so the user can
+/// always switch away from a stalled location, and offer "Try again" once connected.
+fn draft_actions(s: &App, p: &Pal, footer: El) -> El {
+    let choose = button(p, PROJECT, t!("session.new.project.trigger.tooltip"), Variant::Neutral, None, true)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            s.open_project_switcher();
+        });
+    let retry = match super::retry_state(s) {
+        RetryState::Checking => loading(p, RETRY, t!("dialog.server.add.checking")),
+        RetryState::Ready => button(p, RETRY, t!("common.retry"), Variant::Submit, None, true).on_press(super::retry),
+        RetryState::Unavailable => button(p, RETRY, t!("common.retry"), Variant::Submit, None, false),
+    };
+    footer.child(choose).child(retry)
 }
 
 /// A button while its move runs (`variant="loading"`): the loader, then "Moving session…", at
 /// `session_view::dock::button`'s 28 pt scale so the footer tray never jumps height.
 fn moving(p: &Pal, key: &str) -> El {
-    let label = t!("session.location.moving");
+    loading(p, key, t!("session.location.moving"))
+}
+
+fn loading(p: &Pal, key: &str, label: &'static str) -> El {
     row()
         .key(key.to_owned())
         .role("button")

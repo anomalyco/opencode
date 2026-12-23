@@ -38,6 +38,8 @@ impl Touched {
     pub const JOBS: Self = Self(1 << 7);
     /// An agent or model was selected.
     pub const SELECTED: Self = Self(1 << 8);
+    /// The session's indexed media assets changed.
+    pub const ASSETS: Self = Self(1 << 9);
 
     pub fn any(self, other: Self) -> bool {
         self.0 & other.0 != 0
@@ -274,6 +276,11 @@ impl<'a> Changes<'a> {
 
     pub fn location(&self, location: &Location) -> bool {
         self.location_parts(location, Parts(u16::MAX))
+    }
+
+    /// Any of `parts` of some location changed.
+    pub fn any_location_parts(&self, parts: Parts) -> bool {
+        self.dirty.all || self.dirty.locations.iter().any(|(_, of)| of.any(parts))
     }
 
     /// Any of `parts` of `location` changed.

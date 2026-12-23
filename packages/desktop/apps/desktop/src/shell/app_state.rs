@@ -71,6 +71,8 @@ pub struct ShellGestures {
     pub sidebar_drag: rune::Tracked<view::sidebar::Resize>,
     /// The open tab this window left for Home, independent of tab order or layout.
     pub(crate) home_return_tab: rune::Tracked<Option<String>>,
+    /// Home was opened on purpose, so the empty-window landing leaves it shown.
+    pub(crate) home_open: rune::Tracked<bool>,
 }
 
 /// Timeline presentation, animations, disclosures, hover state, and working indicator.

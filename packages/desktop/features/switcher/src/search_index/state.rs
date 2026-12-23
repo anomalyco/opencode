@@ -26,6 +26,9 @@ pub(super) enum Demand {
     Closed,
     /// A search surface is open, below `EAGER` roots (keep warm; do not schedule a worker build).
     Open,
+    /// An empty-query palette just opened on this frame with at least `EAGER` roots; keep any
+    /// existing index warm, skip snapshotting all roots on Frame 0, and wake once it can run.
+    DeferOpen,
     /// A search surface is open after frame 1 with at least `EAGER` roots (build/refresh eagerly).
     Eager,
 }
@@ -45,6 +48,8 @@ pub(super) enum Event {
 pub(super) enum Effect {
     Build,
     WakeAt(f64),
+    /// Defer an eager snapshot past the palette's opening frame and wake on the next tick.
+    WakeNext,
     /// The index went: cancel any in-flight build, clear cached answers, and drop the old index.
     Cancel(Option<Box<Built>>),
     /// Drop a replaced index outside the state transition.
@@ -88,7 +93,22 @@ impl State {
                 *self = State::Building { shown: Some(built), used: wall };
                 Some(Effect::Build)
             }
-            (mut state, Event::Poll { wall, demand: Demand::Open | Demand::Eager, .. }) => {
+            (State::Empty, Event::Poll { demand: Demand::DeferOpen, .. }) => Some(Effect::WakeNext),
+            (State::Ready { built, at, .. }, Event::Poll { version, now, wall, demand: Demand::DeferOpen }) if built.version != version => {
+                let due = at + SETTLE;
+                if now >= due {
+                    *self = State::Ready { built, at, used: wall };
+                    Some(Effect::WakeNext)
+                } else {
+                    *self = State::Settling { built, due, used: wall };
+                    Some(Effect::WakeAt(due))
+                }
+            }
+            (State::Settling { built, due, .. }, Event::Poll { now, wall, demand: Demand::DeferOpen, .. }) => {
+                *self = State::Settling { built, due, used: wall };
+                Some(if now >= due { Effect::WakeNext } else { Effect::WakeAt(due) })
+            }
+            (mut state, Event::Poll { wall, demand: Demand::Open | Demand::DeferOpen | Demand::Eager, .. }) => {
                 if let State::Building { used, .. } | State::Ready { used, .. } | State::Settling { used, .. } = &mut state {
                     *used = wall;
                 }

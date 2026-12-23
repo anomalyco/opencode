@@ -14,13 +14,16 @@
 //!   65 % of non-empty body cells match a strict numeric/metric grammar (skipped on an open
 //!   trailing table while `streaming` is true to prevent mid-stream column jitter).
 
+mod active_stream;
+mod open_table;
 mod stream_cache;
 
 use std::ops::Range;
 
+use open_table::{ColState, OpenTable, OpenTableInit, apply_sep_edits_at, fold_table_row};
 pub(crate) use stream_cache::{StreamRole, TableCacheKey, cache_bytes, rest_trim, with_enhanced_tables};
 
-const UNITS: &[&str] = &[
+pub(super) const UNITS: &[&str] = &[
     "KiB", "MiB", "GiB", "TiB", "KB", "MB", "GB", "TB", "ms", "µs", "us", "ns", "sec", "min",
     "hr", "px", "pt", "fps", "Hz",
 ];
@@ -138,17 +141,38 @@ enum SettleGate {
     Frozen,
 }
 
+struct ScanArgs {
+    streaming: bool,
+    verified: bool,
+    capture_open: bool,
+    start_cursor: usize,
+    start_settled: usize,
+    start_fence: FenceState,
+    start_settled_edits: usize,
+    start_validated: usize,
+}
+
+impl ScanArgs {
+    const fn fresh(streaming: bool, verified: bool, capture_open: bool) -> Self {
+        Self {
+            streaming,
+            verified,
+            capture_open,
+            start_cursor: 0,
+            start_settled: 0,
+            start_fence: FenceState::Open,
+            start_settled_edits: 0,
+            start_validated: 0,
+        }
+    }
+}
+
 struct ScanStep {
     settled_cursor: usize,
     settled_fence: FenceState,
     settled_edits_len: usize,
-}
-
-impl ScanStep {
-    #[inline]
-    fn has_unsettled_edits(&self, total_edits: usize) -> bool {
-        total_edits > self.settled_edits_len
-    }
+    validated_through: usize,
+    open_table: Option<OpenTable>,
 }
 
 fn extra_bytes(edits: &[Edit]) -> usize {
@@ -170,24 +194,24 @@ fn append_edited_slice(out: &mut String, src: &str, range_start: usize, range_en
     }
 }
 
-fn scan_from(src: &str, streaming: bool, start_cursor: usize, start_fence: FenceState, edits: &mut Vec<Edit>) -> ScanStep {
-    let mut fence = start_fence;
-    let mut cursor = start_cursor;
+fn scan_from(src: &str, args: ScanArgs, edits: &mut Vec<Edit>) -> ScanStep {
+    let mut fence = args.start_fence;
+    let mut cursor = args.start_cursor;
     let mut settle = SettleGate::Open;
-    let mut settled_cursor = start_cursor;
-    let mut settled_fence = start_fence;
-    let mut settled_edits_len = edits.len();
-    // Furthest byte offset inspected as lookahead (disqualifying separator or table terminator);
-    // `settled_cursor` only advances once `cursor >= validated_through` so replacing a lookahead
-    // line can never falsely match `settled_src`.
-    let mut validated_through = start_cursor;
-    let line_end_nl = |pos: usize| -> Option<usize> {
-        if pos >= src.len() {
-            return None;
-        }
-        let (start, _, next) = next_line(src, pos);
-        (next > start && src.as_bytes()[next - 1] == b'\n').then_some(next)
-    };
+    let mut settled_cursor = args.start_settled;
+    let mut settled_fence = args.start_fence;
+    let mut settled_edits_len = args.start_settled_edits;
+    // Furthest byte offset inspected as lookahead (disqualifying separator or table terminator).
+    // In unverified mode, `settled_cursor` only advances once `cursor >= validated_through` so
+    // replacing a lookahead line can never falsely match the retained prefix bytes. In verified
+    // (append-only epoch) mode, a `\n`-terminated lookahead line is immutable as long as
+    // `src.len() >= validated_through`, so `settled_cursor` may advance across consecutive pipe
+    // lines without stalling while `validated_through` guards against shorter rewinds.
+    let mut validated_through = args.start_validated.max(args.start_settled);
+    let mut open_table: Option<OpenTable> = None;
+    let mut sep_cells: Vec<Range<usize>> = Vec::new();
+    let mut h_cells: Vec<Range<usize>> = Vec::new();
+    let mut row_cells: Vec<Range<usize>> = Vec::new();
 
     while cursor < src.len() {
         let (h_start, h_end, h_next) = next_line(src, cursor);
@@ -214,26 +238,35 @@ fn scan_from(src: &str, streaming: bool, start_cursor: usize, start_fence: Fence
             if settle == SettleGate::Open {
                 if !line_has_nl {
                     settle = SettleGate::Frozen;
-                } else if cursor >= validated_through {
+                } else if args.verified || cursor >= validated_through {
                     settled_cursor = cursor;
                     settled_fence = fence;
                     settled_edits_len = edits.len();
+                    validated_through = validated_through.max(cursor);
                 }
             }
             continue;
         }
 
+        let h_has_pipe = contains_pipe(h_rest);
         let mut lookahead_pos: Option<usize> = None;
-        if h_next < src.len() && h_rest.contains('|') {
+        if h_next < src.len() && h_has_pipe {
             let (s_start, s_end, s_next) = next_line(src, h_next);
             let s_line = &src[s_start..s_end];
             if let Some(s_body_off) = matching_prefix_offset(s_line, h_prefix, h_indent) {
                 let s_body = &s_line[s_body_off..];
-                if let Some(sep_spans) = parse_sep_line(s_body, s_start + s_body_off) {
+                if let Some(mut cols) = parse_sep_line(s_body, s_start + s_body_off, &mut sep_cells) {
                     let h_body_off = h_prefix.len() + h_indent;
-                    let h_cells = cell_ranges(&h_line[h_body_off..], h_start + h_body_off);
-                    if h_cells.len() == sep_spans.len() {
-                        let mut body_rows: Vec<Vec<Range<usize>>> = Vec::new();
+                    cell_ranges_into(&h_line[h_body_off..], h_start + h_body_off, &mut h_cells);
+                    if h_cells.len() == cols.len() {
+                        let edits_before = edits.len();
+                        let mut header_edits_len = 0usize;
+                        let mut row_count = 0usize;
+                        let mut nl_rows = 0usize;
+                        let mut last_nl_start = s_next;
+                        let mut last_nl_end = s_next;
+                        let mut nl_scan_pos = s_next;
+                        let mut prev_row: Option<(usize, usize)> = None;
                         let mut scan = s_next;
                         while scan < src.len() {
                             let (r_start, r_end, r_next) = next_line(src, scan);
@@ -242,40 +275,86 @@ fn scan_from(src: &str, streaming: bool, start_cursor: usize, start_fence: Fence
                                 break;
                             };
                             let r_body = r_line[r_off..].trim_end();
-                            if r_body.is_empty() || !r_body.contains('|') || is_block_interrupt(r_body) {
+                            if r_body.is_empty() || !contains_pipe(r_body) || is_block_interrupt(r_body) {
                                 break;
                             }
-                            body_rows.push(cell_ranges(r_body, r_start + r_off));
+                            if row_count == 0 {
+                                collect_header_edits(src, &h_cells, edits);
+                                header_edits_len = edits.len() - edits_before;
+                            }
+                            if let Some((p_start, p_end)) = prev_row.take() {
+                                fold_table_row(
+                                    src,
+                                    h_prefix,
+                                    h_indent,
+                                    p_start,
+                                    p_end,
+                                    &mut cols,
+                                    edits,
+                                    &mut row_cells,
+                                );
+                            }
+                            if r_next > r_start && src.as_bytes()[r_next - 1] == b'\n' {
+                                nl_rows += 1;
+                                last_nl_start = r_start;
+                                last_nl_end = r_end;
+                                nl_scan_pos = r_next;
+                            }
+                            prev_row = Some((r_start, r_end));
+                            row_count += 1;
                             scan = r_next;
                         }
 
-                        if !body_rows.is_empty() {
-                            let edits_before = edits.len();
-                            let is_open_trailing = streaming && scan >= src.len();
-                            collect_header_edits(src, &h_cells, edits);
-                            if !is_open_trailing {
-                                for (ci, &(sep_start, sep_end, explicit)) in sep_spans.iter().enumerate() {
-                                    if !explicit && is_numeric_column(src, &body_rows, ci) {
-                                        let dash_end = src[sep_start..sep_end].trim_end().len() + sep_start;
-                                        edits.push(Edit { pos: dash_end, old_len: 0, rep: ":" });
-                                    }
+                        if row_count > 0 {
+                            let is_open_trailing = args.streaming && scan >= src.len();
+                            let sep_edits_len = if !is_open_trailing {
+                                if let Some((p_start, p_end)) = prev_row {
+                                    fold_table_row(
+                                        src,
+                                        h_prefix,
+                                        h_indent,
+                                        p_start,
+                                        p_end,
+                                        &mut cols,
+                                        edits,
+                                        &mut row_cells,
+                                    );
                                 }
-                            }
-                            let row_count = if is_open_trailing { body_rows.len().saturating_sub(1) } else { body_rows.len() };
-                            for cells in &body_rows[..row_count] {
-                                for cell in cells {
-                                    collect_unit_edits(src, cell.clone(), edits);
-                                }
-                            }
-                            edits[edits_before..].sort_by_key(|e| e.pos);
+                                apply_sep_edits_at(&cols, edits_before + header_edits_len, edits)
+                            } else {
+                                0
+                            };
                             cursor = scan;
                             if settle == SettleGate::Open {
-                                // Require the `\n`-terminated line closing this table to enter
-                                // `settled_src` before settling past this table.
-                                if let Some(term_end) = line_end_nl(scan) {
+                                // Require the `\n`-terminated line closing this table to be covered
+                                // before settling past this table.
+                                if let Some(term_end) = line_end_nl(src, scan) {
                                     validated_through = validated_through.max(term_end);
+                                    if args.verified {
+                                        settled_cursor = cursor;
+                                        settled_fence = FenceState::Open;
+                                        settled_edits_len = edits.len();
+                                    }
                                 } else {
                                     settle = SettleGate::Frozen;
+                                    if args.capture_open && args.streaming && nl_rows >= 1 {
+                                        open_table = Some(OpenTable::new(OpenTableInit {
+                                            h_start,
+                                            prefix_len: h_prefix.len(),
+                                            indent: h_indent,
+                                            base_edits_len: edits_before,
+                                            header_edits_len,
+                                            sep_edits_len,
+                                            sep_applied: !is_open_trailing,
+                                            cols,
+                                            scan_pos: nl_scan_pos,
+                                            last_row_start: last_nl_start,
+                                            last_row_end: last_nl_end,
+                                            last_row_included: !is_open_trailing
+                                                || scan > nl_scan_pos,
+                                        }));
+                                        break;
+                                    }
                                 }
                             }
                             continue;
@@ -289,26 +368,37 @@ fn scan_from(src: &str, streaming: bool, start_cursor: usize, start_fence: Fence
         if settle == SettleGate::Open {
             if !line_has_nl {
                 settle = SettleGate::Frozen;
-            } else if h_rest.contains('|') {
+            } else if h_has_pipe {
                 let dep = lookahead_pos.unwrap_or(h_next);
-                if let Some(dep_end) = line_end_nl(dep) {
+                if let Some(dep_end) = line_end_nl(src, dep) {
                     validated_through = validated_through.max(dep_end);
+                    if args.verified {
+                        settled_cursor = cursor;
+                        settled_fence = FenceState::Open;
+                        settled_edits_len = edits.len();
+                    }
                 } else {
                     settle = SettleGate::Frozen;
                 }
-            } else if cursor >= validated_through {
+            } else if args.verified || cursor >= validated_through {
                 settled_cursor = cursor;
                 settled_fence = FenceState::Open;
                 settled_edits_len = edits.len();
+                validated_through = validated_through.max(cursor);
             }
         }
     }
 
-    ScanStep { settled_cursor, settled_fence, settled_edits_len }
+    ScanStep { settled_cursor, settled_fence, settled_edits_len, validated_through, open_table }
 }
 
-fn next_line(src: &str, start: usize) -> (usize, usize, usize) {
-    match src[start..].find('\n') {
+#[inline]
+pub(super) fn contains_pipe(s: &str) -> bool {
+    memchr::memchr(b'|', s.as_bytes()).is_some()
+}
+
+pub(super) fn next_line(src: &str, start: usize) -> (usize, usize, usize) {
+    match memchr::memchr(b'\n', &src.as_bytes()[start..]) {
         Some(rel) => {
             let nl = start + rel;
             let end = if nl > start && src.as_bytes()[nl - 1] == b'\r' { nl - 1 } else { nl };
@@ -320,6 +410,14 @@ fn next_line(src: &str, start: usize) -> (usize, usize, usize) {
             (start, trimmed, end)
         }
     }
+}
+
+pub(super) fn line_end_nl(src: &str, pos: usize) -> Option<usize> {
+    if pos >= src.len() {
+        return None;
+    }
+    let (start, _, next) = next_line(src, pos);
+    (next > start && src.as_bytes()[next - 1] == b'\n').then_some(next)
 }
 
 /// Strips leading blockquote `>` prefixes (`> `, `>> `).
@@ -364,7 +462,7 @@ fn leading_spaces(s: &str) -> usize {
     s.bytes().take_while(|&c| c == b' ').count()
 }
 
-fn matching_prefix_offset(line: &str, expected_prefix: &str, expected_indent: usize) -> Option<usize> {
+pub(super) fn matching_prefix_offset(line: &str, expected_prefix: &str, expected_indent: usize) -> Option<usize> {
     let rest = line.strip_prefix(expected_prefix)?;
     let sp = leading_spaces(rest);
     if expected_prefix.is_empty() && expected_indent == 0 {
@@ -375,7 +473,7 @@ fn matching_prefix_offset(line: &str, expected_prefix: &str, expected_indent: us
     (sp >= expected_indent && sp - expected_indent <= 3).then_some(expected_prefix.len() + sp)
 }
 
-fn is_block_interrupt(s: &str) -> bool {
+pub(super) fn is_block_interrupt(s: &str) -> bool {
     let b = s.as_bytes();
     let Some(&first) = b.first() else { return false };
     match first {
@@ -414,7 +512,8 @@ fn is_unescaped(bytes: &[u8], idx: usize) -> bool {
 
 /// Splits a GFM table row into absolute byte ranges `(start..end)` per cell, respecting escaped
 /// pipes (`\|` vs `\\|`) and inline backtick code spans.
-fn cell_ranges(row: &str, base: usize) -> Vec<Range<usize>> {
+pub(super) fn cell_ranges_into(row: &str, base: usize, out: &mut Vec<Range<usize>>) {
+    out.clear();
     let trimmed = row.trim_end();
     let b = trimmed.as_bytes();
     let start_off = usize::from(b.first() == Some(&b'|'));
@@ -423,8 +522,6 @@ fn cell_ranges(row: &str, base: usize) -> Vec<Range<usize>> {
     } else {
         b.len()
     };
-
-    let mut out = Vec::new();
     let mut seg_start = start_off;
     let mut i = start_off;
     let mut code_ticks = 0usize;
@@ -447,7 +544,6 @@ fn cell_ranges(row: &str, base: usize) -> Vec<Range<usize>> {
         i += 1;
     }
     out.push(trim_range(trimmed, seg_start, end_off, base));
-    out
 }
 
 fn trim_range(s: &str, start: usize, end: usize, base: usize) -> Range<usize> {
@@ -457,19 +553,20 @@ fn trim_range(s: &str, start: usize, end: usize, base: usize) -> Range<usize> {
     (base + start + lead)..(base + end - trail)
 }
 
-/// Returns `(abs_start, abs_end, has_explicit_align)` per separator column if `line` is a valid
-/// GFM separator row with at least 2 columns.
-fn parse_sep_line(line: &str, base: usize) -> Option<Vec<(usize, usize, bool)>> {
+/// Returns one [`ColState`] per separator column if `line` is a valid GFM separator row with at
+/// least 2 columns, reusing `cells` as scratch storage.
+fn parse_sep_line(line: &str, base: usize, cells: &mut Vec<Range<usize>>) -> Option<Vec<ColState>> {
     let trimmed = line.trim_end();
-    if !trimmed.contains('|') || !trimmed.contains('-') {
+    let tb = trimmed.as_bytes();
+    if memchr::memchr(b'|', tb).is_none() || memchr::memchr(b'-', tb).is_none() {
         return None;
     }
-    let cells = cell_ranges(trimmed, base);
+    cell_ranges_into(trimmed, base, cells);
     if cells.len() < 2 {
         return None;
     }
     let mut out = Vec::with_capacity(cells.len());
-    for r in cells {
+    for r in &*cells {
         let rel = &trimmed[(r.start - base)..(r.end - base)];
         let left = rel.starts_with(':');
         let right = rel.ends_with(':');
@@ -478,7 +575,7 @@ fn parse_sep_line(line: &str, base: usize) -> Option<Vec<(usize, usize, bool)>> 
         if inner.is_empty() || !inner.bytes().all(|c| c == b'-') {
             return None;
         }
-        out.push((r.start, r.end, left || right));
+        out.push(ColState::new(r.end, left || right));
     }
     Some(out)
 }
@@ -486,7 +583,8 @@ fn parse_sep_line(line: &str, base: usize) -> Option<Vec<(usize, usize, bool)>> 
 /// Calls `f(abs_byte_index)` for every single ASCII `' '` inside `cell` that lies in plain text
 /// (skipping backtick code spans, `<...>` HTML tags, Markdown link `](...)` targets, and runs of
 /// multiple spaces).
-fn for_each_plain_space(src: &str, cell: Range<usize>, mut f: impl FnMut(usize)) {
+#[inline(never)]
+fn for_each_plain_space(src: &str, cell: Range<usize>, f: &mut dyn FnMut(usize)) {
     let s = &src[cell.clone()];
     let b = s.as_bytes();
     let mut i = 0;
@@ -558,8 +656,8 @@ fn collect_header_edits(src: &str, cells: &[Range<usize>], edits: &mut Vec<Edit>
     for r in cells {
         let cell = &src[r.clone()];
         let vis = visible_len(cell);
-        if vis > 0 && vis <= 16 && cell.contains(' ') {
-            for_each_plain_space(src, r.clone(), |pos| {
+        if vis > 0 && vis <= 16 && memchr::memchr(b' ', cell.as_bytes()).is_some() {
+            for_each_plain_space(src, r.clone(), &mut |pos| {
                 edits.push(Edit { pos, old_len: 1, rep: "\u{00A0}" });
             });
         } else {
@@ -568,9 +666,12 @@ fn collect_header_edits(src: &str, cells: &[Range<usize>], edits: &mut Vec<Edit>
     }
 }
 
-fn collect_unit_edits(src: &str, cell: Range<usize>, edits: &mut Vec<Edit>) {
+pub(super) fn collect_unit_edits(src: &str, cell: Range<usize>, edits: &mut Vec<Edit>) {
+    if memchr::memchr(b' ', &src.as_bytes()[cell.clone()]).is_none() {
+        return;
+    }
     let bytes = src.as_bytes();
-    for_each_plain_space(src, cell, |pos| {
+    for_each_plain_space(src, cell, &mut |pos| {
         if pos > 0 && bytes[pos - 1].is_ascii_digit() {
             let rest = &src[pos + 1..];
             if starts_with_unit(rest, &src[..pos]) {
@@ -600,104 +701,6 @@ fn starts_with_unit(rest: &str, before: &str) -> bool {
         return before[before.len() - num_start..].contains('.');
     }
     false
-}
-
-fn is_numeric_column(src: &str, rows: &[Vec<Range<usize>>], ci: usize) -> bool {
-    let mut non_empty = 0usize;
-    let mut num_like = 0usize;
-    let mut has_digit = false;
-
-    for cells in rows {
-        let Some(r) = cells.get(ci) else { continue };
-        let plain = strip_inline(&src[r.clone()]);
-        if plain.is_empty() {
-            continue;
-        }
-        if plain.chars().count() > 24 {
-            return false;
-        }
-        non_empty += 1;
-        if matches!(plain.as_str(), "—" | "–" | "-" | "n/a" | "N/A" | "never" | "none") {
-            num_like += 1;
-            continue;
-        }
-        if is_strict_numeric_metric(&plain) {
-            num_like += 1;
-            has_digit = true;
-        }
-    }
-    non_empty > 0 && has_digit && num_like * 100 >= non_empty * 65
-}
-
-/// Accepts compact numeric/metric values (`4,221`, `~2,074 (2.0k)`, `1,807–1,853 px`, `255 (35%)`,
-/// `5.09–6.85 ms`, `-64%`, `$1.84`, `2.06×`), rejecting prose (`1. Clone repo`, `3 days ago`),
-/// ISO dates (`2026-12-08`), CLI flags (`-O2`, `--port 8080`), HTML tags, and hex commit SHAs.
-fn is_strict_numeric_metric(s: &str) -> bool {
-    // Reject ISO-like dates or multi-hyphen tokens.
-    if s.bytes().filter(|&b| b == b'-').count() >= 2 {
-        return false;
-    }
-    // Strip an optional trailing parenthetical metric like ` (2.0k)` or ` (35%)`.
-    let main = match s.strip_suffix(')') {
-        Some(head) => match head.rsplit_once('(') {
-            Some((left, inner)) if !inner.is_empty() && is_simple_metric(inner.trim()) => left.trim_end(),
-            _ => return false,
-        },
-        None => s,
-    };
-    // Allow a single range/delta separator (`–`, `→`, `->`, or `-` between two numeric metrics).
-    for sep in ["–", "→", "->"] {
-        if let Some((a, b)) = main.split_once(sep) {
-            return is_simple_metric(a.trim()) && is_simple_metric(b.trim());
-        }
-    }
-    is_simple_metric(main)
-}
-
-fn is_simple_metric(s: &str) -> bool {
-    let mut rest = s.trim();
-    if rest.is_empty() {
-        return false;
-    }
-    // Leading sign / comparator / currency prefixes (at most 2, e.g. `~+` or `+$`).
-    for _ in 0..2 {
-        let mut chars = rest.chars();
-        if let Some(c) = chars.next()
-            && matches!(c, '+' | '-' | '−' | '~' | '≈' | '<' | '>' | '≤' | '≥' | '$' | '€' | '£')
-        {
-            rest = chars.as_str().trim_start();
-        } else {
-            break;
-        }
-    }
-    let b = rest.as_bytes();
-    if !b.first().is_some_and(u8::is_ascii_digit) {
-        return false;
-    }
-    let mut i = 0;
-    while i < b.len() && (b[i].is_ascii_digit() || matches!(b[i], b',' | b'.' | b'_')) {
-        i += 1;
-    }
-    // Reject trailing decimal dot like `1.` (`1. Clone repo`).
-    if i > 0 && b[i - 1] == b'.' {
-        return false;
-    }
-    let suffix = rest[i..].trim_start();
-    if suffix.is_empty() {
-        return true;
-    }
-    matches!(suffix, "%" | "x" | "×" | "k" | "K" | "M" | "G" | "T" | "s" | "B")
-        || UNITS.contains(&suffix)
-}
-
-fn strip_inline(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        if !matches!(ch, '`' | '*') {
-            out.push(ch);
-        }
-    }
-    out.trim().to_owned()
 }
 
 fn visible_len(s: &str) -> usize {

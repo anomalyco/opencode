@@ -9,7 +9,7 @@ pub const PACER: Knob = Knob::choice("Input pacer", &["Drip", "Off"], 0)
     .hints(&["Smooth leaky-bucket drip", "Render every delta immediately"]);
 
 /// Vertical bottom soft-edge feather height in points.
-pub const FEATHER: Knob = Knob::new("Feather", 0.0, 48.0, 24.0)
+pub const FEATHER: Knob = Knob::new("Feather", 0.0, 48.0, 14.0)
     .step(2.0)
     .about("Points the vertical bottom edge feathers over");
 

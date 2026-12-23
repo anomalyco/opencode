@@ -32,10 +32,15 @@ pub fn prepare(s: &App, cx: &Cx<App>) {
 
 /// A project's 16 pt icon, or its letter tile for `name` when the project isn't known.
 pub fn badge(s: &App, p: &Pal, project: Option<&Project>, name: &str) -> El {
+    badge_at(s, p, project, name, 16.0)
+}
+
+/// [`badge`] at `size` pt.
+pub fn badge_at(s: &App, p: &Pal, project: Option<&Project>, name: &str, size: f32) -> El {
     let pal = palette(p);
     match project {
-        Some(x) => s.appearance_state.icons.view(&pal, x, 16.0),
-        None => s.appearance_state.icons.view(&pal, project_icon::Project::named(name), 16.0),
+        Some(x) => s.appearance_state.icons.view(&pal, x, size),
+        None => s.appearance_state.icons.view(&pal, project_icon::Project::named(name), size),
     }
 }
 
@@ -61,7 +66,7 @@ pub fn session_avatar(s: &App, p: &Pal, project: Option<&Project>, name: &str, o
         let project = project.map(Into::into).unwrap_or_else(|| project_icon::Project::named(name));
         s.appearance_state.icons.unread_face(&palette(p), project)
     } else { badge(s, p, project, name) };
-    let mut avatar = el().key("badge").size(16.0, 16.0).child(face);
+    let mut avatar = el().key("badge").size(16.0, 16.0).a11y_hidden().child(face);
     if open {
         // `h-3 w-0.5 rounded-[2px] bg-v2-background-bg-layer-04`, 6 before the avatar, centred.
         avatar = avatar.child(el().key("open").absolute(-6.0, 2.0).size(2.0, 12.0).radius(2.0).fill(p.q.layer4));

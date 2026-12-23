@@ -67,7 +67,6 @@ export const Plugin = {
           execute: (input, context) => {
             return Effect.gen(function* () {
               const workingDirectory = yield* currentWorkingDirectory
-              if (input.limit === 0) return yield* new ToolFailure({ message: "Limit must be a positive integer" })
               if (Skill.isUri(input.path)) {
                 const parsed = Skill.parseAddress(input.path)
                 if (!parsed) return yield* new ToolFailure({ message: `File not found: ${input.path}` })
@@ -387,7 +386,7 @@ export const toModelContent = (
 ) => {
   if (output.type === "media")
     return [
-      { type: "text", text: `${mediaKind(output.mime)} read successfully` },
+      { type: "text", text: `${mediaKind(output.mime)} read successfully: ${path} [${output.mime}]` },
       {
         type: "file",
         uri: `data:${output.mime};base64,${Buffer.from(output.bytes).toString("base64")}`,

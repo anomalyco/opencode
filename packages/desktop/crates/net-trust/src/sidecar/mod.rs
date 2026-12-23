@@ -479,7 +479,7 @@ fn get_checked_hops(
     let mut current = url.to_owned();
     for hop in 0..=MAX_INDEX_REDIRECTS {
         let mut req = agent.get(&current).header("User-Agent", SIDECAR_USER_AGENT);
-        if from > 0 { req = req.header("Range", format!("bytes={from}-")); }
+        if from > 0 { req = req.header("Accept-Encoding", "identity").header("Range", format!("bytes={from}-")); }
         if let Some(limit) = deadline {
             let Some(rem) = limit.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero()) else {
                 return Err(CheckedFetchError::io(std::io::Error::new(ErrorKind::TimedOut, "sidecar manifest fetch timed out")));
@@ -528,7 +528,7 @@ pub fn fetch_small_checked(url: &str, timeout: Duration, trust: &SidecarTrust) -
 /// Issues a `GET` for `url`, attaching `Range: bytes={from}-` when `from > 0`.
 pub fn get_from(agent: &ureq::Agent, url: &str, from: u64) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
     let mut req = agent.get(url);
-    if from > 0 { req = req.header("Range", format!("bytes={from}-")); }
+    if from > 0 { req = req.header("Accept-Encoding", "identity").header("Range", format!("bytes={from}-")); }
     req.call()
 }
 

@@ -10,10 +10,6 @@ use std::path::{Path, PathBuf};
 /// Hex's download page, which picks the build for the computer it's opened on.
 pub const DOWNLOAD: &str = "https://anoma.ly/hex/";
 
-/// Whether the mic shows while Hex isn't installed, so a press offers Hex's download. Windows
-/// shows it; macOS keeps it hidden until Hex runs.
-pub const MIC_WITHOUT_HEX: bool = cfg!(windows);
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presence {
     /// No Hex on this computer (or, off Windows, none running).

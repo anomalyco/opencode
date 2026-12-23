@@ -70,7 +70,7 @@ fn mount_with(tabs: Value, animations: bool, running: &[&str]) -> support::Harne
     let config = json!({
         "animations": animations,
         "tabs": tabs,
-        "session": { "sidebar": "hide", "verbosity": "medium" },
+        "session": { "sidebar": "hide", "verbosity": "high" },
     });
     let deps = Deps {
         config: support::config(support::decode(&config.to_string())),

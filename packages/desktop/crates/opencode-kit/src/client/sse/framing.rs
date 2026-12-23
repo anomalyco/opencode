@@ -99,10 +99,20 @@ impl ChunkState {
 
     /// Feeds raw HTTP body bytes through the transfer decoder, passing decoded payload slices
     /// to `on_bytes` (`Ok(false)` stops immediately without error).
+    #[inline]
     pub(in crate::client) fn feed(
         &mut self,
-        mut input: &[u8],
+        input: &[u8],
         on_bytes: &mut impl FnMut(&[u8]) -> Result<bool, WireError>,
+    ) -> Result<ChunkStep, WireError> {
+        self.feed_in(input, on_bytes)
+    }
+
+    #[inline(never)]
+    fn feed_in(
+        &mut self,
+        mut input: &[u8],
+        on_bytes: &mut dyn FnMut(&[u8]) -> Result<bool, WireError>,
     ) -> Result<ChunkStep, WireError> {
         loop {
             match self {
@@ -256,10 +266,20 @@ impl SseLineBuffer {
 
     /// Splits `bytes` on `\n`, calling `on_line` for each complete line (with trailing `\r`
     /// stripped) and enforcing [`FRAME_LIMIT`] (`32 MiB`) per line.
+    #[inline]
     pub(in crate::client) fn feed(
         &mut self,
-        mut bytes: &[u8],
+        bytes: &[u8],
         on_line: &mut impl FnMut(&str) -> Result<bool, WireError>,
+    ) -> Result<bool, WireError> {
+        self.feed_in(bytes, on_line)
+    }
+
+    #[inline(never)]
+    fn feed_in(
+        &mut self,
+        mut bytes: &[u8],
+        on_line: &mut dyn FnMut(&str) -> Result<bool, WireError>,
     ) -> Result<bool, WireError> {
         while !bytes.is_empty() {
             match bytes.iter().position(|&b| b == b'\n') {
@@ -284,7 +304,7 @@ impl SseLineBuffer {
                         let raw = self.buf.strip_suffix(b"\r").unwrap_or(&self.buf);
                         let res = std::str::from_utf8(raw)
                             .map_err(invalid_utf8_err)
-                            .and_then(|line| on_line(line));
+                            .and_then(&mut *on_line);
                         let shrink = self.buf.capacity() > LINE_SHRINK_TRIGGER;
                         self.buf.clear();
                         if shrink { self.buf.shrink_to(LINE_SHRINK_FLOOR); }
@@ -306,7 +326,7 @@ impl SseLineBuffer {
     }
 }
 
-pub(in crate::client) use crate::client::{DeltaKind, PartLifecycleKind};
+pub(in crate::client) use crate::client::{DeltaKind, PartLifecycleKind, ToolEventKind};
 
 /// Zero-DOM borrowed representation of top-level `"location"` (`packages/schema/src/location.ts`).
 pub(in crate::client) struct BorrowedLocation<'a> {
@@ -327,8 +347,15 @@ pub(in crate::client) struct BorrowedDelta<'a> {
     pub delta: Cow<'a, str>,
 }
 
+/// Apply the same timestamp conversion to events parsed through the JSON fallback.
+pub(super) fn created_ms(value: &serde_json::Value) -> Option<i64> {
+    use serde::Deserialize;
+    fields::CreatedField::deserialize(value).ok()?.0
+}
+
 /// Zero-DOM borrowed representation of a standard `session.step.streamed` SSE frame.
 pub(in crate::client) struct BorrowedStepStreamed<'a> {
+    pub event_created: Option<i64>,
     pub location: Option<BorrowedLocation<'a>>,
     pub session_id: Cow<'a, str>,
     pub assistant_message_id: Cow<'a, str>,
@@ -363,15 +390,6 @@ pub(in crate::client) struct BorrowedUsageUpdated<'a> {
     pub session_id: Cow<'a, str>,
     pub cost: Option<serde_json::Number>,
     pub tokens: Option<crate::model::Tokens>,
-}
-
-/// Tool lifecycle SSE event kind decoded without a `serde_json::Value` DOM.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::client) enum ToolEventKind {
-    InputStarted,
-    Called,
-    Success,
-    Failed,
 }
 
 /// Zero-DOM borrowed representation of a standard `session.tool.input.started`,
@@ -417,21 +435,55 @@ pub(super) fn try_parse_borrowed(payload: &str) -> Option<BorrowedEvent<'_>> {
     serde_json::from_str::<BorrowedEvent<'_>>(payload).ok()
 }
 
+#[inline]
+fn is_fast_event_tail(tail: &[u8]) -> bool {
+    let Some(after) = tail.strip_prefix(b"session.") else {
+        return tail.starts_with(b"server.heartbeat\"");
+    };
+    match after.first().copied() {
+        Some(b't') => {
+            if let Some(rest) = after.strip_prefix(b"text.") {
+                rest.starts_with(b"delta\"")
+                    || rest.starts_with(b"started\"")
+                    || rest.starts_with(b"ended\"")
+            } else if let Some(rest) = after.strip_prefix(b"tool.") {
+                rest.starts_with(b"progress\"")
+                    || rest.starts_with(b"called\"")
+                    || rest.starts_with(b"success\"")
+                    || rest.starts_with(b"failed\"")
+                    || rest.starts_with(b"input.started\"")
+            } else {
+                false
+            }
+        }
+        Some(b'r') => after.strip_prefix(b"reasoning.").is_some_and(|rest| {
+            rest.starts_with(b"delta\"")
+                || rest.starts_with(b"started\"")
+                || rest.starts_with(b"ended\"")
+        }),
+        Some(b'u') => after.starts_with(b"usage.updated\""),
+        Some(b's') => after.starts_with(b"step.streamed\""),
+        _ => false,
+    }
+}
+
 fn has_fast_event_marker(s: &str) -> bool {
-    s.contains("\"session.text.delta\"")
-        || s.contains("\"session.reasoning.delta\"")
-        || s.contains("\"session.text.started\"")
-        || s.contains("\"session.text.ended\"")
-        || s.contains("\"session.reasoning.started\"")
-        || s.contains("\"session.reasoning.ended\"")
-        || s.contains("\"session.usage.updated\"")
-        || s.contains("\"session.step.streamed\"")
-        || s.contains("\"session.tool.input.started\"")
-        || s.contains("\"session.tool.progress\"")
-        || s.contains("\"session.tool.called\"")
-        || s.contains("\"session.tool.success\"")
-        || s.contains("\"session.tool.failed\"")
-        || s.contains("\"server.heartbeat\"")
+    // Shortest marker is `"server.heartbeat"` (18 bytes); any `"` at or past `limit` cannot start one.
+    const MIN_MARKER_LEN: usize = b"\"server.heartbeat\"".len();
+    let bytes = s.as_bytes();
+    if bytes.len() < MIN_MARKER_LEN {
+        return false;
+    }
+    let limit = bytes.len() - (MIN_MARKER_LEN - 1);
+    let mut pos = 0;
+    while let Some(off) = memchr::memchr(b'"', &bytes[pos..limit]) {
+        pos += off + 1;
+        let tail = &bytes[pos..];
+        if tail.first() == Some(&b's') && is_fast_event_tail(tail) {
+            return true;
+        }
+    }
+    false
 }
 
 fn may_be_fast_event(payload: &str) -> bool {

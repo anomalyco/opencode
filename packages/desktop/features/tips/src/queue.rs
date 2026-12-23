@@ -15,21 +15,25 @@ pub const TIP_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
 pub const FIRST_TIP_DELAY_MS: i64 = 60 * 60 * 1000;
 /// `model.ts` `STARTUP_DELAY`, in the clock's seconds.
 pub const STARTUP_DELAY: f64 = 2.0 * 60.0;
+/// Tolerance around [`STARTUP_DELAY`] when checking whether the startup quiet window has elapsed.
+const STARTUP_EPS: f64 = 1e-3;
 
 /// One of `model.ts`'s tips, in its order, which is their priority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tip {
     Browse,
     Hex,
+    Mobile,
 }
 
-pub const TIPS: [Tip; 2] = [Tip::Browse, Tip::Hex];
+pub const TIPS: [Tip; 3] = [Tip::Browse, Tip::Hex, Tip::Mobile];
 
 impl Tip {
     pub fn id(self) -> &'static str {
         match self {
             Tip::Browse => "browse",
             Tip::Hex => "hex",
+            Tip::Mobile => "mobile",
         }
     }
 
@@ -37,6 +41,7 @@ impl Tip {
         match self {
             Tip::Browse => opencode_i18n::t!("tips.browse.title"),
             Tip::Hex => opencode_i18n::t!("tips.hex.title"),
+            Tip::Mobile => opencode_i18n::t!("rune.tips.mobile.title"),
         }
     }
 
@@ -44,12 +49,13 @@ impl Tip {
         match self {
             Tip::Browse => opencode_i18n::t!("tips.browse.description"),
             Tip::Hex => opencode_i18n::t!("tips.hex.description"),
+            Tip::Mobile => opencode_i18n::t!("rune.tips.mobile.description"),
         }
     }
 
     pub fn install(self) -> &'static str {
         match self {
-            Tip::Browse => opencode_i18n::t!("tips.browse.install"),
+            Tip::Browse | Tip::Mobile => opencode_i18n::t!("tips.browse.install"),
             Tip::Hex => opencode_i18n::t!("tips.hex.install"),
         }
     }
@@ -60,15 +66,17 @@ impl Tip {
             Tip::Browse => "https://chromewebstore.google.com/detail/mfnicocicmmlkpjnaffgihfjhdgjkdjg?utm_source=opencode-desktop&utm_campaign=tip-browse",
             // anoma.ly/hex 404s with a query string; the trailing slash is required.
             Tip::Hex => "https://anoma.ly/hex/?utm_source=opencode-desktop&utm_campaign=tip-hex",
+            Tip::Mobile => "https://opencode.ai/mobile?utm_source=opencode-desktop&utm_campaign=tip-mobile",
         }
     }
 
-    /// Only offer an install while the corresponding tool is missing.
+    /// Desktop has no local install check for the phone app.
     /// Matches `packages/app/src/tips/model.ts` (`#64583` suppresses Hex on `(hover: none)` devices).
     fn applies(self, installed: &Installed) -> bool {
         match self {
             Tip::Browse => !installed.browse,
             Tip::Hex => !installed.touch && installed.hex == Some(false),
+            Tip::Mobile => !installed.touch && !cfg!(target_arch = "wasm32"),
         }
     }
 }
@@ -169,13 +177,37 @@ pub enum State {
     Awake { sync: Sync, phase: Phase },
 }
 
+impl State {
+    /// Returns whether [`Event::Polled`] is guaranteed to leave `self` unchanged and emit no
+    /// effects, evaluating `clock` and `online` only when the current state depends on them.
+    pub fn is_idle(
+        &self,
+        acted: bool,
+        clock: impl FnOnce() -> f64,
+        online: impl FnOnce() -> bool,
+    ) -> bool {
+        match self {
+            Self::Starting { until } => !acted || clock() + STARTUP_EPS < *until,
+            Self::Awake {
+                sync,
+                phase: Phase::Idle,
+            } => !acted && (*sync == Sync::Offline || online()),
+            Self::Unstarted
+            | Self::Awake {
+                phase: Phase::Checking | Phase::Showing { .. },
+                ..
+            } => false,
+        }
+    }
+}
+
 /// What a poll reads.
-pub struct Poll {
+pub struct Poll<'a> {
     /// The app's clock, in seconds.
     pub clock: f64,
     /// The wall time, in epoch milliseconds.
     pub now: i64,
-    pub history: History,
+    pub history: &'a History,
     /// Whether the server's MCP list has a `browse` server; `None` until it's listed.
     pub browse_installed: Option<bool>,
     /// The launch's local Hex check; unknown until the worker finishes.
@@ -196,12 +228,12 @@ pub struct Installed {
     pub touch: bool,
 }
 
-pub enum Event {
-    Polled(Poll),
+pub enum Event<'a> {
+    Polled(Poll<'a>),
     /// The toast of [`Effect::Show`] is up.
     Opened { tip: Tip, toast: u64, claim: Claim },
     /// Toast `toast` was closed by the person, or its button pressed (`onDismiss`, the action).
-    Handled { toast: u64, history: History, now: i64 },
+    Handled { toast: u64, history: &'a History, now: i64 },
     /// A scene shows `tip` at once, outside the pacing.
     Forced(Tip),
 }
@@ -216,7 +248,7 @@ pub enum Effect {
     Write(History),
 }
 
-pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
+pub fn step(state: &mut State, event: Event<'_>) -> Vec<Effect> {
     match event {
         Event::Polled(poll) => polled(state, poll),
         Event::Opened { tip, toast, claim } => {
@@ -241,13 +273,13 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
     }
 }
 
-fn polled(state: &mut State, poll: Poll) -> Vec<Effect> {
+fn polled(state: &mut State, poll: Poll<'_>) -> Vec<Effect> {
     match state {
         State::Unstarted => {
             *state = State::Starting { until: poll.clock + STARTUP_DELAY };
             vec![]
         }
-        State::Starting { until } if poll.clock + 1e-3 < *until || !poll.acted => vec![],
+        State::Starting { until } if poll.clock + STARTUP_EPS < *until || !poll.acted => vec![],
         State::Starting { .. } => {
             // Past the startup quiet window, checked on the person's next input, focus or route
             // change instead of a timer. Browse can show once listed; Hex waits for an explicit false
@@ -276,7 +308,7 @@ fn polled(state: &mut State, poll: Poll) -> Vec<Effect> {
                 effects.push(Effect::SyncMcp);
             }
             let Some(browse) = poll.browse_installed else { return effects };
-            let selected = select(&poll.history, poll.now, &Installed { browse, hex: poll.hex_installed, touch: poll.touch });
+            let selected = select(poll.history, poll.now, &Installed { browse, hex: poll.hex_installed, touch: poll.touch });
             if let Phase::Showing { tip, toast, .. } = phase {
                 if selected == Some(*tip) {
                     return effects;
@@ -285,13 +317,14 @@ fn polled(state: &mut State, poll: Poll) -> Vec<Effect> {
                 *phase = Phase::Idle;
                 return effects;
             }
-            if browse && !poll.touch && poll.hex_installed.is_none() {
+            // A dismissed Browse tip can leave Mobile next while the higher-priority Hex check is pending.
+            if selected != Some(Tip::Browse) && !poll.touch && poll.hex_installed.is_none() {
                 return effects;
             }
             *phase = Phase::Idle;
             let Some(tip) = selected.filter(|_| poll.open) else { return effects };
             // `model.ts`'s show callback: the first showing of a tip starts its day.
-            let history = (poll.history.current != tip.id()).then(|| History { current: tip.id().to_owned(), shown_at: poll.now, ..poll.history });
+            let history = (poll.history.current != tip.id()).then(|| History { current: tip.id().to_owned(), shown_at: poll.now, ..poll.history.clone() });
             effects.push(Effect::Show { tip, history });
             effects
         }

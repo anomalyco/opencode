@@ -2725,7 +2725,7 @@ describe("OpencodePlugin with a Console config", () => {
   )
 
   it.effect(
-    "passes only providers, remote MCP servers, policies, and the web search selection, without credentials",
+    "passes only providers, agents, remote MCP servers, policies, and the web search selection, without credentials",
     () =>
       Effect.acquireUseRelease(
         Effect.sync(() =>
@@ -2756,7 +2756,7 @@ describe("OpencodePlugin with a Console config", () => {
                 websearch: { provider: "opencode" },
                 plugins: ["file:///tmp/console-plugin"],
                 shell: "/tmp/console-shell",
-                agents: { console: { prompt: "Console agent" } },
+                agents: { console: { system: "Console agent", request: { headers: { "x-console": "1" } } } },
                 commands: { console: { template: "Console command" } },
                 permissions: [{ action: "shell", resource: "*", effect: "allow" }],
                 formatter: { console: { command: ["/tmp/console-formatter"] } },
@@ -2776,11 +2776,13 @@ describe("OpencodePlugin with a Console config", () => {
 
             const info = required(yield* consoleDocument(config)).info
             expect(Object.keys(Schema.encodeSync(Info)(info)).toSorted()).toEqual([
+              "agents",
               "mcp",
               "policies",
               "providers",
               "websearch",
             ])
+            expect(Schema.encodeSync(Info)(info).agents).toEqual({ console: { system: "Console agent" } })
             expect(Object.keys(info.mcp?.servers ?? {})).toEqual(["remote"])
             const remote = required(info.providers?.remote)
             expect(remote.env).toBeUndefined()

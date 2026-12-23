@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value};
 
+use super::json;
 use super::server::{scrub_server_key, union_http};
 
 fn fill_objects(rune: &mut Value, desktop: Value) {
@@ -194,7 +195,7 @@ pub(super) fn windows(tx: &rusqlite::Transaction<'_>, bundle: &mut super::SeedBu
     }
     bundle.window_rows.retain_mut(|(ns, key, value)| {
         if ns == "opencode.settings" && key == "windowIds" {
-            *value = serde_json::json!(ids).to_string();
+            *value = json::str_array(&ids).to_string();
             true
         } else if let Some(dest) = namespaces.get(ns) {
             ns.clone_from(dest);

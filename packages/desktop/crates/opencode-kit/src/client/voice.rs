@@ -152,13 +152,13 @@ fn with_directory(base: &str, directory: Option<&str>) -> String {
 impl Server {
     /// Lists live voice models (`GET /api/experimental/voice/models`), optionally scoped to
     /// `directory` so project `.opencode/opencode.jsonc` realtime configs are included.
-    pub fn voice_models(&self, directory: Option<&str>) -> Result<VoiceModels, WireError> {
+    pub async fn voice_models(&self, directory: Option<&str>) -> Result<VoiceModels, WireError> {
         let path = with_directory("/api/experimental/voice/models", directory);
-        self.get(&path).map(|v| parse_voice_models(&v))
+        self.get(&path).await.map(|v| parse_voice_models(&v))
     }
 
     /// Starts a live voice/vision session (`POST /api/experimental/voice/session`).
-    pub fn create_voice_session(
+    pub async fn create_voice_session(
         &self,
         req: &VoiceSessionRequest,
         directory: Option<&str>,
@@ -181,7 +181,7 @@ impl Server {
             body["session"] = session.clone();
         }
         let path = with_directory("/api/experimental/voice/session", directory);
-        let v = self.write_within("POST", &path, Some(body), VOICE_SESSION_TIMEOUT)?;
+        let v = self.write_within("POST", &path, Some(body), VOICE_SESSION_TIMEOUT).await?;
         Ok(parse_voice_transport(&v))
     }
 }

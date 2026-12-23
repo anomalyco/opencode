@@ -1,89 +1,36 @@
-//! Apply a section's collapse state and time window to its rows.
+//! Apply a section's collapse state to its rows.
 
 use std::rc::Rc;
 
-use opencode_feature_settings::new_navigation::{NavigationSettings, ShowWindow};
 use opencode_kit::model::SharedStr;
 use opencode_kit::servers::ServerKey;
 use rustc_hash::FxHashMap;
 
 use super::{
-    FamilyRequest, HiddenMark, NavSession, Row, Section, SectionKind, SessionEntry,
-    Spec, SpecEntries, Status, SubagentView, ViewInput,
+    DateSection, FamilyRequest, HiddenMark, NavSession, Row, Section, SectionHeading, SessionEntry, Spec, SpecEntries,
+    Status, ViewInput,
 };
-
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-
-/// The windows Show more widens through, in days (`SHOW_STEPS`, `view.ts`, `opencode#69404`).
-const SHOW_STEPS: [Option<i64>; 4] = [Some(1), Some(7), Some(30), None];
-
-pub fn show_window_days(settings: &NavigationSettings) -> Option<i64> {
-    match settings.show {
-        ShowWindow::Day => Some(1),
-        ShowWindow::Week => Some(7),
-        ShowWindow::Month => Some(30),
-        ShowWindow::Custom => Some(i64::from(settings.show_days)),
-        ShowWindow::All => None,
-    }
-}
-
-/// Where a section's time window starts, or `None` when it shows everything (`sectionSince`,
-/// `view.ts`, `opencode#69404`). Each Show more click widens to the next step that adds a row.
-fn section_since(
-    section_id: &str,
-    entries: &[SessionEntry],
-    input: &ViewInput,
-    settings: &NavigationSettings,
-    is_forced: &dyn Fn(usize, &NavSession) -> bool,
-) -> Option<i64> {
-    let base = show_window_days(settings)?;
-    let inside = |days: Option<i64>| -> usize {
-        entries
-            .iter()
-            .filter(|e| {
-                let s = &input.sessions[e.idx];
-                is_forced(e.idx, s)
-                    || days.is_none_or(|d| s.activity >= input.now.saturating_sub(d.saturating_mul(DAY_MS)))
-            })
-            .count()
-    };
-    let mut reveals: Vec<Option<i64>> = Vec::with_capacity(SHOW_STEPS.len());
-    for step in SHOW_STEPS {
-        let wider = step.is_none_or(|d| d > base);
-        if wider {
-            let prev = reveals.last().copied().unwrap_or(Some(base));
-            if inside(step) > inside(prev) {
-                reveals.push(step);
-            }
-        }
-    }
-    let clicks = input.expanded.get(section_id).copied().unwrap_or(0).min(reveals.len());
-    let days = if clicks == 0 { Some(base) } else { reveals[clicks - 1] };
-    days.map(|d| input.now.saturating_sub(d.saturating_mul(DAY_MS)))
-}
 
 pub(super) fn finish(
     item: Spec,
     input: &ViewInput,
-    settings: &NavigationSettings,
     requests: &FxHashMap<usize, FamilyRequest>,
     status_of: &dyn Fn(usize, &NavSession) -> Status,
     make_session_row: &dyn Fn(SessionEntry) -> Row,
-) -> (Section, bool) {
-    let collapsible = item.heading.is_some();
-    let collapsed = collapsible && input.collapsed.contains(&item.id);
+) -> Section {
+    // Today can't collapse: at midnight its sessions would slide into a collapsed Yesterday.
+    let collapsible = item.heading.is_some() && !matches!(item.heading, Some(SectionHeading::Date(DateSection::Today)));
+    // Hidden starts folded: its id in `collapsed` means it was opened.
+    let collapsed = collapsible && input.collapsed.contains(&item.id) != (item.kind == super::SectionKind::Hidden);
     let selected_key = input.selected.as_deref();
     let vhdr_key = format!("nav-vhdr-{}", item.id);
-    let vmore_key = format!("nav-vmore-{}", item.id);
-    let (more, rows, hidden_mark, unread, read, running, in_window) = match item.entries {
+    let (rows, hidden_mark, hidden_sessions, unread, read, running) = match item.entries {
         SpecEntries::Drafts(drafts) => {
-            let in_window = !drafts.is_empty();
-            let rows = drafts.into_iter().filter(|d| !collapsed || d.selected).map(Row::Draft).collect();
+            let rows = drafts.into_iter().filter(|d| !collapsed || selected_key == Some(d.draft.key.as_ref())).map(Row::Draft).collect();
             let empty_keys: Rc<[(ServerKey, SharedStr)]> = Rc::from([]);
-            (0, rows, None, Rc::clone(&empty_keys), empty_keys, 0, in_window)
+            (rows, None, Rc::clone(&empty_keys), Rc::clone(&empty_keys), empty_keys, 0)
         }
         SpecEntries::Sessions(entries) => {
-            let total = entries.len();
             let mut unread: Vec<(ServerKey, SharedStr)> = Vec::new();
             let mut read: Vec<(ServerKey, SharedStr)> = Vec::new();
             let mut running = 0usize;
@@ -96,91 +43,36 @@ pub(super) fn finish(
                     Status::Approval | Status::Question => {}
                 }
             }
-            let is_forced = |idx: usize, s: &NavSession| {
-                selected_key == Some(s.key.as_ref()) || requests.contains_key(&idx) || status_of(idx, s) == Status::Working
-            };
-            let mut keep = vec![false; total];
-            if collapsed {
-                for (pos, e) in entries.iter().enumerate() {
-                    keep[pos] = selected_key == Some(input.sessions[e.idx].key.as_ref());
-                }
-            } else if matches!(item.kind, SectionKind::Group | SectionKind::Main)
-                && let Some(since) = section_since(&item.id, &entries, input, settings, &is_forced)
-            {
-                for (pos, e) in entries.iter().enumerate() {
-                    let s = &input.sessions[e.idx];
-                    if s.activity >= since || is_forced(e.idx, s) {
-                        let mut cur = Some(pos);
-                        while let Some(p) = cur {
-                            if keep[p] { break; }
-                            keep[p] = true;
-                            cur = entries[p].parent_pos;
-                        }
-                    }
-                }
-                if !input.subagents.is_empty() {
-                    for (pos, e) in entries.iter().enumerate() {
-                        if !keep[pos]
-                            && let Some(ppos) = e.parent_pos
-                            && keep[ppos]
-                            && entries[ppos].subagents == Some(SubagentView::All)
-                        {
-                            keep[pos] = true;
-                        }
-                    }
-                }
-            } else {
-                keep.fill(true);
-            }
-
-            let mut kept_count = 0usize;
+            // A collapsed section keeps only the selected row, except the Running tray, which folds
+            // away entirely.
+            let keep_selected = item.kind != super::SectionKind::Working;
+            let mut rows = Vec::with_capacity(if collapsed { 1 } else { entries.len() });
             let mut hidden_mark = None;
-            for (pos, e) in entries.iter().enumerate() {
-                if keep[pos] {
-                    kept_count += 1;
-                } else if collapsed {
-                    let st = status_of(e.idx, &input.sessions[e.idx]);
-                    if requests.contains_key(&e.idx) {
-                        hidden_mark = Some(HiddenMark::Attention);
-                    } else if matches!(st, Status::Unread | Status::Failed) && hidden_mark != Some(HiddenMark::Attention) {
-                        hidden_mark = Some(HiddenMark::Unread);
-                    } else if st == Status::Working && hidden_mark.is_none() {
-                        hidden_mark = Some(HiddenMark::Working);
-                    }
-                }
-            }
-            let in_window = if !collapsed {
-                kept_count > 0
-            } else if matches!(item.kind, SectionKind::Group | SectionKind::Main)
-                && let Some(since) = section_since(&item.id, &entries, input, settings, &is_forced)
-            {
-                entries.iter().any(|e| {
-                    let s = &input.sessions[e.idx];
-                    s.activity >= since || is_forced(e.idx, s)
-                })
-            } else {
-                !entries.is_empty()
-            };
-            let mut rows = Vec::with_capacity(kept_count);
-            for (pos, mut e) in entries.into_iter().enumerate() {
-                if keep[pos] {
-                    if collapsed {
-                        e.subagents = None;
-                        e.more.clear();
-                    }
+            let mut hidden_sessions: Vec<(ServerKey, SharedStr)> = Vec::new();
+            for mut e in entries {
+                let ses = &input.sessions[e.idx];
+                if !collapsed {
                     rows.push(make_session_row(e));
+                    continue;
+                }
+                if keep_selected && selected_key == Some(ses.key.as_ref()) {
+                    e.subagents = None;
+                    e.more.clear();
+                    rows.push(make_session_row(e));
+                    continue;
+                }
+                hidden_sessions.push((ses.server.clone(), ses.id.clone()));
+                let st = status_of(e.idx, ses);
+                if requests.contains_key(&e.idx) {
+                    hidden_mark = Some(HiddenMark::Attention);
+                } else if matches!(st, Status::Unread | Status::Failed) && hidden_mark != Some(HiddenMark::Attention) {
+                    hidden_mark = Some(HiddenMark::Unread);
+                } else if st == Status::Working && hidden_mark.is_none() {
+                    hidden_mark = Some(HiddenMark::Working);
                 }
             }
-            (
-                if collapsed { 0 } else { total - kept_count },
-                rows,
-                hidden_mark,
-                Rc::from(unread),
-                Rc::from(read),
-                running,
-                in_window,
-            )
+            (rows, hidden_mark, Rc::from(hidden_sessions), Rc::from(unread), Rc::from(read), running)
         }
     };
-    (Section { id: item.id, vhdr_key, vmore_key, kind: item.kind, heading: item.heading, collapsed, more, rows, hidden_mark, unread, read, running }, in_window)
+    Section { id: item.id, vhdr_key, kind: item.kind, heading: item.heading, collapsible, collapsed, rows, hidden_mark, hidden_sessions, unread, read, running }
 }

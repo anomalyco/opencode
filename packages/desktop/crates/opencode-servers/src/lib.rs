@@ -7,7 +7,7 @@
 //! | [`controllers`] | `runtime/server/machine.ts` |
 //! | [`health`] | `runtime/server/health-machine.ts` |
 //! | [`plugin_server`] | `runtime/server/plugin-machine.ts` |
-//! | [`sidecar`] | `desktop/src/main/service/background-service-machine.ts` |
+//! | `sidecar` | `desktop/src/main/service/background-service-machine.ts` (native only) |
 //! | [`home`] | `home/machine.ts` |
 //! | [`home_load`] | `home/sessions/load-machine.ts` |
 //! | [`settings::step`] | `settings/servers/machine.ts` |
@@ -21,10 +21,12 @@ pub mod controllers;
 pub mod health;
 pub mod home;
 pub mod home_load;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod migration;
 pub mod plugin_server;
 pub mod registry;
 pub mod settings;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod sidecar;
 pub mod tabs;
 

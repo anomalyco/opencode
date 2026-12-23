@@ -2,9 +2,15 @@
 //! `script_notice`, and `projection::shape` (`sources_chip::hash_assistant_sources`) never
 //! decompress [`super::ColdStr`] payloads.
 
-use super::summary::WaitOutput;
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
+
+/// Proof carried from an upstream pass (e.g. `fast_env::unescape_swar_into`) that a string is
+/// pure ASCII with zero `0x1b` ESC, zero `b'\r'`, and exactly `lf_count` `b'\n'` bytes.
+#[derive(Clone, Copy)]
+pub(in crate::model) struct PlainAsciiScan {
+    pub(in crate::model) lf_count: usize,
+}
 
 /// Pre-extracted output summary facts stored inline in [`super::ToolSummary`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -15,30 +21,61 @@ pub(crate) struct OutputFacts {
     pub(crate) has_urls: bool,
     /// Matches the server's backgrounded `execute` placeholder (`Script <job_id> is still running;`).
     pub(crate) is_bg_placeholder: bool,
-    pub(crate) wait: WaitOutput,
     /// Number of `\n`-delimited lines in the cleaned, trimmed output (`0` when absent or omitted).
     pub(crate) clean_output_lines: u32,
     /// Non-zero structural hash of `## [title](url)` websearch result URLs (`0` when none).
     pub(crate) sources_hash: u64,
 }
 
-pub(crate) fn scan_output_facts(
+pub(super) fn scan_output_facts(
+    tool_name: &str,
     output: Option<&str>,
     job_id: Option<&str>,
     count_lines: bool,
+    pre: Option<PlainAsciiScan>,
 ) -> OutputFacts {
     let Some(raw) = output.filter(|s| !s.is_empty()) else {
         return OutputFacts::default();
     };
     let has_urls = raw.len() <= 8192 && has_url_in_output(raw);
-    let sources_hash = websearch_sources_hash(raw);
-    let cleaned = strip_ansi_cow(raw);
-    let trimmed = cleaned.trim();
+    let want_sources = tool_name.is_empty() || tool_name == "websearch";
+    let sources_hash = if want_sources { websearch_sources_hash(raw) } else { 0 };
+    // Neither ESC (0x1b) nor C1 CSI (U+009B) is Unicode whitespace, so trimming before scanning
+    // preserves all ANSI introducers and lets the common ANSI/CR-free path scan `raw` once.
+    let (cleaned, fused_lines) = if let Some(pre) = pre {
+        debug_assert!(
+            raw.is_ascii()
+                && !raw.as_bytes().contains(&0x1b)
+                && !raw.as_bytes().contains(&b'\r')
+                && raw.bytes().filter(|&b| b == b'\n').count() == pre.lf_count
+        );
+        let after_lead = raw.trim_start();
+        let trimmed = after_lead.trim_end();
+        let lines = if count_lines {
+            let lead_lf = raw.as_bytes()[..raw.len() - after_lead.len()].iter().filter(|&&b| b == b'\n').count();
+            let trail_lf = after_lead.as_bytes()[trimmed.len()..].iter().filter(|&&b| b == b'\n').count();
+            let breaks = pre.lf_count.saturating_sub(lead_lf + trail_lf);
+            Some(breaks.saturating_add(1).min(u32::MAX as usize) as u32)
+        } else {
+            None
+        };
+        (Cow::Borrowed(trimmed), lines)
+    } else if count_lines {
+        let raw_trimmed = raw.trim();
+        if let Some(breaks) = scan_no_ansi_lf_if_no_cr(raw_trimmed.as_bytes()) {
+            (Cow::Borrowed(raw_trimmed), Some(breaks.saturating_add(1).min(u32::MAX as usize) as u32))
+        } else {
+            (strip_ansi_cow(raw), None)
+        }
+    } else {
+        (strip_ansi_cow(raw), None)
+    };
+    let trimmed = if pre.is_some() || fused_lines.is_some() { &*cleaned } else { cleaned.trim() };
     let has_clean_output = !trimmed.is_empty() && trimmed != "undefined";
     let is_bg_placeholder = has_clean_output
         && job_id.is_some_and(|jid| !jid.is_empty() && is_bg_placeholder_str(jid, trimmed));
     let clean_output_lines = if has_clean_output && count_lines {
-        count_clean_lines(trimmed)
+        fused_lines.unwrap_or_else(|| count_clean_lines(trimmed))
     } else {
         0
     };
@@ -46,48 +83,9 @@ pub(crate) fn scan_output_facts(
         has_clean_output,
         has_urls,
         is_bg_placeholder,
-        wait: if has_clean_output { wait_output(trimmed) } else { WaitOutput::StatusOnly },
         clean_output_lines,
         sources_hash,
     }
-}
-
-// A wait claims its results instead of delivering separate notices (core/src/tool/plugin/wait.ts).
-// Discard only known bookkeeping. A prepared finish can arrive before we know the tool name.
-fn wait_output(text: &str) -> WaitOutput {
-    use WaitOutput::{FailedResult, Result, StatusOnly};
-    if !text.starts_with(['J', 'W', 'N', 'S']) { return Result; }
-    let text = text.strip_prefix("Wait ended early because a user message arrived.").unwrap_or(text).trim_start();
-    if text.is_empty() || text == "No background jobs are currently running." { return StatusOnly; }
-    let jobs = text.rsplit_once("\n\nStill running:\n").map_or(text, |(jobs, _)| jobs);
-    if (jobs.starts_with("Still running:\n") && jobs.lines().skip(1).all(|s| s.starts_with("- ")))
-        || (jobs.starts_with("Wait timed out after ") && jobs.ends_with(" with no jobs finished."))
-    {
-        return StatusOnly;
-    }
-    let Some(jobs) = jobs.strip_prefix("Job ") else { return Result };
-    let mut outcome = StatusOnly;
-    for job in jobs.split("\n\nJob ") {
-        if !job.contains('\n') && job.ends_with("): its result arrives as a <background-result> message.") {
-            continue;
-        }
-        outcome = Result;
-        let Some((header, body)) = job.split_once("):\n") else { continue };
-        let Some((id, status)) = header.split_once(" (") else { continue };
-        let state = status.split_once(", took ").map_or(status, |(state, _)| state);
-        if state == "error" || (state == "completed" && id.starts_with("sh_") && shell_failed(body)) {
-            return FailedResult;
-        }
-    }
-    outcome
-}
-
-// Background shell jobs complete even on failure; the final notice carries the exit code.
-fn shell_failed(body: &str) -> bool {
-    let last = body.trim_end().rsplit("\n\n").next().unwrap_or_default();
-    if last.starts_with("Command timed out") && last.contains("\nExit code: ") { return true; }
-    let Some(code) = last.strip_prefix("Exit code: ") else { return false };
-    code == "unknown" || code.split_ascii_whitespace().next().is_some_and(|s| s.parse::<i32>().is_ok_and(|n| n != 0))
 }
 
 fn is_bg_placeholder_str(job_id: &str, trimmed: &str) -> bool {
@@ -97,43 +95,106 @@ fn is_bg_placeholder_str(job_id: &str, trimmed: &str) -> bool {
         .is_some_and(|r| r.starts_with(" is still running;"))
 }
 
+/// Single-pass branchless `b'\n'` count over 240-byte chunks (`240 <= u8::MAX`), returning `None`
+/// on any `0x1b`, `0x9b` (`(b & 0x7f) == 0x1b`, conservatively treating non-CSI `0x9b` UTF-8
+/// continuation bytes via fallback), or `b'\r'` so the caller uses full ANSI/CRLF handling.
+fn scan_no_ansi_lf_if_no_cr(bytes: &[u8]) -> Option<usize> {
+    let mut total = 0usize;
+    let (chunks, rem) = bytes.as_chunks::<240>();
+    for chunk in chunks {
+        let mut lf = 0u8;
+        let mut special = 0u8;
+        for &b in chunk {
+            lf += u8::from(b == b'\n');
+            special |= u8::from((b & 0x7f) == 0x1b || b == b'\r');
+        }
+        if special != 0 { return None; }
+        total += usize::from(lf);
+    }
+    let mut lf = 0u8;
+    let mut special = 0u8;
+    for &b in rem {
+        lf += u8::from(b == b'\n');
+        special |= u8::from((b & 0x7f) == 0x1b || b == b'\r');
+    }
+    if special != 0 { return None; }
+    Some(total + usize::from(lf))
+}
+
+/// Counts `b'\n'` bytes in one branchless pass over 240-byte chunks (`240 <= u8::MAX`, so the
+/// scalar `u8` accumulator cannot overflow and auto-vectorizes with contiguous SIMD loads instead
+/// of strided lane gathers), returning `None` if any `b'\r'` appears to collapse `\r\n` pairs.
+fn count_lf_if_no_cr(bytes: &[u8]) -> Option<usize> {
+    let mut total = 0usize;
+    for chunk in bytes.chunks(240) {
+        let mut lf = 0u8;
+        let mut cr = 0u8;
+        for &b in chunk {
+            lf += u8::from(b == b'\n');
+            cr |= u8::from(b == b'\r');
+        }
+        if cr != 0 {
+            return None;
+        }
+        total += usize::from(lf);
+    }
+    Some(total)
+}
+
 fn count_clean_lines(s: &str) -> u32 {
     let bytes = s.as_bytes();
+    if let Some(breaks) = count_lf_if_no_cr(bytes) {
+        return breaks.saturating_add(1).min(u32::MAX as usize) as u32;
+    }
     let mut breaks = 0usize;
     let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\n' => {
-                breaks += 1;
-                i += 1;
-            }
-            b'\r' => {
-                breaks += 1;
-                i += if bytes.get(i + 1) == Some(&b'\n') { 2 } else { 1 };
-            }
-            _ => i += 1,
-        }
+    while let Some(off) = memchr::memchr2(b'\n', b'\r', &bytes[i..]) {
+        let at = i + off;
+        breaks += 1;
+        i = at + if bytes[at] == b'\r' && bytes.get(at + 1) == Some(&b'\n') { 2 } else { 1 };
     }
     breaks.saturating_add(1).min(u32::MAX as usize) as u32
 }
 
-fn strip_ansi_cow(text: &str) -> Cow<'_, str> {
-    if !text.contains(['\u{1b}', '\u{9b}']) {
-        return Cow::Borrowed(text);
+/// Finds the byte index of the first ASCII ESC (`\u{1b}`) or UTF-8 C1 CSI (`\u{9b}` = `0xC2 0x9B`).
+#[inline]
+fn find_ansi(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut pos = 0;
+    while let Some(off) = memchr::memchr2(0x1b, 0x9b, &bytes[pos..]) {
+        let i = pos + off;
+        if bytes[i] == 0x1b {
+            return Some(i);
+        }
+        if i > 0 && bytes[i - 1] == 0xc2 {
+            return Some(i - 1);
+        }
+        pos = i + 1;
     }
+    None
+}
+
+pub(super) fn strip_ansi_cow(text: &str) -> Cow<'_, str> {
+    let Some(first) = find_ansi(text) else {
+        return Cow::Borrowed(text);
+    };
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(['\u{1b}', '\u{9b}']) {
-        out.push_str(&rest[..at]);
-        let tail = &rest[at..];
-        match escape_len(tail) {
-            Some(n) => rest = &tail[n..],
+    out.push_str(&text[..first]);
+    let mut rest = &text[first..];
+    loop {
+        match escape_len(rest) {
+            Some(n) => rest = &rest[n..],
             None => {
-                let ch = tail.chars().next().map_or(1, char::len_utf8);
-                out.push_str(&tail[..ch]);
-                rest = &tail[ch..];
+                let ch = rest.chars().next().map_or(1, char::len_utf8);
+                out.push_str(&rest[..ch]);
+                rest = &rest[ch..];
             }
         }
+        let Some(at) = find_ansi(rest) else {
+            break;
+        };
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
     }
     out.push_str(rest);
     Cow::Owned(out)
@@ -250,7 +311,7 @@ fn trim_url_end(s: &str, scheme: usize) -> &str {
 
 fn has_url_in_output(text: &str) -> bool {
     let mut from = 0;
-    while let Some(at) = text[from..].find("http").map(|i| from + i) {
+    while let Some(at) = memchr::memmem::find(&text.as_bytes()[from..], b"http").map(|i| from + i) {
         let tail = &text[at..];
         let scheme = if tail.starts_with("https://") {
             8
@@ -289,7 +350,7 @@ fn websearch_page_parts(url: &str) -> Option<(&str, &str, Option<&str>)> {
 /// Deterministic structural hash of `## [title](url)` websearch results matching
 /// `session_view::sources_chip::hash_assistant_sources` (`0` when no headings are present).
 fn websearch_sources_hash(text: &str) -> u64 {
-    if !text.starts_with("## [") && !text.contains("\n## [") {
+    if !text.starts_with("## [") && memchr::memmem::find(text.as_bytes(), b"\n## [").is_none() {
         return 0;
     }
     let mut h = DefaultHasher::new();

@@ -23,13 +23,15 @@ use rune::{Tracked, Tx, Waker};
 pub use opencode_runtime::ContextFile;
 pub use reply_image::add_reply_image;
 pub use session_view::composer::attachments::{
-    MAX_BYTES, from_path, head, inputs, mime_for, name_of, native_mime, native_mime_for,
-    path_lines, push_unique, reconcile, remove_button,
+    MAX_BYTES, inputs, mime_for, name_of, native_mime, native_mime_for, path_lines, push_unique,
+    reconcile, remove_button,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use session_view::composer::attachments::{from_path, head};
 pub use session_view::images::{
     MediaStore, PreparedImage, identity, inline_images, prepare_images, view_image, viewer,
 };
-pub use handles::{PendingHandleEntry, PendingHandlePhase, PendingHandles};
+pub use handles::{PendingHandleEntry, PendingHandlePhase, PendingHandles, attach_handles};
 pub use transfer::{attach_path, cancel_upload, poll_uploads, stage_incompatible_audio, upload_clipboard};
 
 /// Active metadata for one in-flight remote upload, scoped to the [`ServerKey`] it started on so
@@ -166,6 +168,23 @@ impl AttachMut<'_> {
     }
 }
 
+impl<C> AttachQueue<C> {
+    /// Non-inline upload cards currently in flight for `(server, draft)`.
+    pub fn upload_cards_for<'a>(
+        &'a self,
+        server: &'a ServerKey,
+        draft: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a uploads::Upload> + 'a {
+        self.uploads.list().iter().filter(move |u| {
+            self.runner.runs.get(&u.attempt).is_some_and(|r| {
+                !matches!(&*r.source, transfer::UploadSource::Inline(_))
+                    && r.server == *server
+                    && r.draft.as_deref() == draft
+            })
+        })
+    }
+}
+
 impl<C> Attach<C> {
     /// An inline recording being staged already has a chip. The upload toast tracks its progress.
     pub fn upload_cards(&self) -> impl Iterator<Item = &uploads::Upload> {
@@ -240,6 +259,11 @@ impl<C> Attach<C> {
     /// Forwards [`MediaStore::transcript_ready`] to [`Self::store`].
     pub fn transcript_ready(&self, t: &Transcript) -> bool {
         self.store.transcript_ready(t)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn poll_transcript_layout(&self, t: &Transcript) -> bool {
+        self.store.poll_transcript_layout(t)
     }
 
     /// Forwards [`MediaStore::adopt`] to [`Self::store`].
@@ -357,8 +381,8 @@ pub trait AttachmentsHost: opencode_kernel::AppFeedback {
     }
 
     /// What the selected model reads natively besides text (images, PDFs, audio; `attachments.ts:75`).
-    fn attachment_input(&self) -> session_view::pickers::AttachmentInput {
-        session_view::pickers::AttachmentInput { image: true, pdf: true, audio: false }
+    fn attachment_input(&self) -> opencode_kit::model::AttachmentInput {
+        opencode_kit::model::AttachmentInput { image: true, pdf: true, audio: false }
     }
     /// Notifies the host that the draft changed (for example, ending prompt-history recall).
     fn on_draft_edited(&mut self) {}

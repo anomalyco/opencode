@@ -19,21 +19,29 @@ Decoupled Rust feature crates in a flat, parallel layer with zero cross-feature 
 | Path | Crate | Scope |
 | --- | --- | --- |
 | `features/annotations` | `opencode-feature-annotations` | Timeline/terminal quote toolbar, composer comment cards, floating quote-comment editor, and code/diff line comments |
+| `features/automations` | `opencode-feature-automations` | Automations screen, multi-server polling and mutation source, edit/delete dialogs, and schedule formatting |
+| `features/browser` | `opencode-feature-browser` | Embedded Chromium browser pane state, link routing, persistence, previews, extensions, prompts, and `experimental.browser` RPC driver |
+| `features/cold-pack` | `opencode-feature-cold-pack` | Incremental cooldown cold-chunk transcript packing driver, eligibility inspector (with `perf-monitor`-gated export timing/attribution), and near-top pagination/unpack state machines behind `ColdPackHost` (`cold_pack.rs` and `adapter.rs` stay in `apps/desktop`; `#![forbid(unsafe_code)]`) |
 | `features/composer-input` | `opencode-feature-composer-input` | Composer attachments, remote upload runner/toast, file dropzone overlay, suggestions state machine, history popover, slash commands, and prompt history |
 | `features/connect` | `opencode-feature-connect` | Provider and integration connect dialog, catalog sync, picker catalog reads, and ChatGPT plan welcome |
+| `features/diag` | `opencode-feature-diag` | Privacy-safe `.runecap` v1 diagnostic capture, offline time-travel viewer drawer, and live motion log (`tab_profile.rs` stays in `apps/desktop`; `#![forbid(unsafe_code)]`) |
 | `features/dictation` | `opencode-feature-dictation` | Hex voice dictation state machine, presence watcher, and composer toolbar controls |
 | `features/egg` | `opencode-feature-egg` | New-session wordmark Easter egg (lodger, 3D pin board, Brick Breaker, synthesized sounds; GPU/FFI unsafe allowlisted) |
+| `features/export-logs` | `opencode-feature-export-logs` | Anonymized diagnostic archive builder, log/trace redactor, PKZIP writer, and Export Logs state machine (`#![forbid(unsafe_code)]`) |
 | `features/files` | `opencode-feature-files` | Workspace file tree, file viewer, Markdown/HTML/table/Mermaid/image/video previews, inline-code link resolution, and file watcher |
 | `features/find` | `opencode-feature-find` | Session timeline Find (`Cmd/Ctrl+F`) state machine, incremental transcript search index, match highlighting, and find bar |
 | `features/history` | `opencode-feature-history` | Session timeline message navigation, Jump to message dialog, Rewind (`/undo`, `/redo`), and Fork from message dialog |
 | `features/inbox` | `opencode-feature-inbox` | Session prompt queue strip, drag/edit/rewrite state machines, durable prompt outbox, and delivery receipt checks |
 | `features/mcp` | `opencode-feature-mcp` | MCP server toggle state machine, MCPs dialog, and browser OAuth sign-in dialog |
+| `features/mcp-apps` | `opencode-feature-mcp-apps` | Experimental MCP Apps (`io.modelcontextprotocol/ui`) sandboxed loopback host, JSON-RPC 2.0 bridge, state machines, and inline/side-panel views (`#![forbid(unsafe_code)]`) |
 | `features/mentions` | `opencode-feature-mentions` | Composer `@` mentions popover, search state machine, badges, session chips, and wire encoding |
 | `features/narrow` | `opencode-feature-narrow` | Narrow-window (`< 768` px) layout mode, view switcher, tabs/More drawers, and draggable sheets |
 | `features/notifications` | `opencode-feature-notifications` | System notifications, actionable permission/question toasts, coordinator, and activation helpers |
 | `features/office` | `opencode-feature-office` | Word, Excel, and PowerPoint previews: lazy `opencode-office-engine` sidecar installer/manager, WGPU bitmap compositor, and spreadsheet grid (optional `office` feature; Windows Job Object unsafe allowlisted) |
 | `features/open-in` | `opencode-feature-open-in` | External editor/terminal detection, launching, preferred app persistence, and URL opening (OS FFI unsafe allowlisted) |
 | `features/panels` | `opencode-feature-panels` | Session side, split, and bottom panel strip, drag/resize/closing state machines, launchers, menus, and persistence |
+| `features/plugin-boot` | `opencode-feature-plugin-boot` | Staged plugin boot, on-demand deferred adoption, native pipelined compilation, `wasm32` single-flight `PageLater` pacing, and parent plugin-root watcher (with `perf-monitor`-gated `PluginRootWatcher::estimated_bytes`) behind `PluginBootHost` (`boot.rs` and `boot/adapter.rs` stay in `apps/desktop`; `#![forbid(unsafe_code)]`) |
+| `features/plugin-dormancy` | `opencode-feature-plugin-dormancy` | Plugin dormancy lifecycle, contribution-record matching, dormant app-half cache, periodic active-window sleep sweeps, page-scoped Settings wakes, and explicit per-window quiescent poll gating behind `PluginDormancyHost` (`dormant.rs`, `dormant/adapter.rs`, and thin `dormant_sweep.rs` / `poll_state.rs` facades stay in `apps/desktop`; `#![forbid(unsafe_code)]`) |
 | `features/projects` | `opencode-feature-projects` | Project tracking, Home across servers, session JSON import, sidebar organize/customize/recent state, and remote directory picker dialog |
 | `features/restore` | `opencode-feature-restore` | Window state restoration, composer drafts, blob attachments, timeline places, boot previews, offline transcript copies, and draft undo persistence |
 | `features/review` | `opencode-feature-review` | Review changes engine, untracked folder loader, narrow Changes view, focus anchoring, and shared file-panel chrome |
@@ -41,11 +49,13 @@ Decoupled Rust feature crates in a flat, parallel layer with zero cross-feature 
 | `features/settings` | `opencode-feature-settings` | Settings two-pane shell, preferences persistence, search index, and built-in settings pages |
 | `features/subagents` | `opencode-feature-subagents` | Running-work activity capsule, background shells state machine and output followers, and subagent reply bar |
 | `features/switcher` | `opencode-feature-switcher` | Command/file/session palette switcher, shared session search index, and project/worktree/branch switcher |
-| `features/tab-groups` | `opencode-feature-tab-groups` | Experimental side tab groups: saved `tabs.groups` state, server/project/manual grouping, 4-intent drag machine (with 220 ms dwell combine), and inline rename |
+| `features/tab-preview` | `opencode-feature-tab-preview` | Session-tab hover preview card, hover/scroll/floating state machines, tuning knobs, and native `PopupHost` bridge (with zero-sized `wasm32` stubs; `tab_preview.rs` and `adapter.rs` stay in `apps/desktop`; `#![forbid(unsafe_code)]`) |
 | `features/terminal-surface` | `opencode-feature-terminal-surface` | Ghostty-VT terminal pane, workspace tabs, persistence, shell integration, inline rename, find, links, and paste guard |
+| `features/tick-cadence` | `opencode-feature-tick-cadence` | Per-window poll cadence state machines (`PollCadence`, `IdleGates`, `BgServerCadence`, `BrowserDormancy`, `CadenceCertState`, `LineRevealQuiet`, `TimelineQuiet`, `SecondClock`, and `perf-monitor`-gated `PerfPollClock`), skip-flag classification, and preamble caching behind `TickCadenceHost` (`tick_cadence.rs` and `adapter*` stay in `apps/desktop`; `#![forbid(unsafe_code)]`) |
 | `features/timeline-extras` | `opencode-feature-timeline-extras` | Agent todo pill/list, permission/question reply state machines, live subagent step rows, auto-accept, and timeline capture helpers |
 | `features/tips` | `opencode-feature-tips` | Paced one-time onboarding tip queue state machine and persistence |
 | `features/updater` | `opencode-feature-updater` | Release feed, verification, and platform update engine for macOS, Windows, and Linux (OS FFI unsafe allowlisted) |
+| `features/windows` | `opencode-feature-windows` | Window registry, placement/Wayland scale fitting, storage, legacy `wasm32` browser migration, closed-window reopen archiving, deferred persistence, close policy, shown-session queries, and taskbar state machine behind `WindowsHost` / `WindowsEnv` (`mod.rs`, `adapter*`, `life.rs`, `open.rs`, `peer*`, `settings_sync.rs`, `tear*`, and `tray.rs` stay in `apps/desktop`; `#![forbid(unsafe_code)]`) |
 | `features/workspace-tools` | `opencode-feature-workspace-tools` | New-worktree branch picker, per-folder `rune` client MCP hub, Home session search, and local SQLite full-text message search |
 
 ### Tier 3: `crates/`
@@ -59,12 +69,14 @@ Shell kernel, UI foundation, headless runtime, platform utilities, and embeddabl
 | `crates/browser-pane` | `browser-pane` | Pure-Rust Rune client for the on-demand `OpenCode Browser Engine` CEF sidecar (behind the `engine` feature) |
 | `crates/browser-policy` | `browser-policy` | Shared browser URL policy, workspace `file://` confinement, address resolution, and CDP allow-list used by both `browser-pane` and `opencode-browser-engine` (`#![forbid(unsafe_code)]`) |
 | `crates/hex-client` | `hex-client` | Local HTTP/capture client for driving Hex voice dictation |
+| `crates/leveldb-ro` | `leveldb-ro` | Pure-Rust (`#![forbid(unsafe_code)]`) read-only LevelDB snapshot reader (`CURRENT`, `MANIFEST-*`, `.ldb`/`.sst` with Snappy via `snap`, `.log` WAL replay, prefix filtering, CRC32C) shared by `browser-pane` and `opencode-storage` |
 | `crates/office-protocol` | `office-protocol` | Versioned binary-framed stdio protocol and metadata types shared by `opencode-feature-office` and `opencode-office-engine` |
 | `crates/office-preview` | `office-preview` | Read-only Word, Excel, and PowerPoint layout and Vello display-list engine over BetterOffice (standalone sidecar dependency of `apps/office-engine`, excluded from root workspace) |
 | `crates/opencode-code-view` | `opencode-code-view` | Virtualized syntax-highlighted code and diff viewers plus review, delimited table, and label-find data models (built on `opencode-ui`, zero `session-view` dependency) |
 | `crates/opencode-i18n` | `opencode-i18n` | Desktop message catalogs and Rune strings with compile-time validated keys (`t!`, `plural!`, locale date/number formatting) |
 | `crates/opencode-kernel` | `opencode-kernel` | Shell kernel registries (`StateSlots`/`Slot`, `OverlayStack`/`OverlayDispatcher`, `LifecycleScheduler`, `CommandRegistry`), shared host traits (`AppEnv`, `AppFeedback`, `AppOverlays`), and `Feature<S>` (`#![forbid(unsafe_code)]`) |
 | `crates/opencode-kit` | `opencode-kit` | Reusable OpenCode HTTP/SSE/WS client, local `service.json` discovery, general server primitives (`servers/{key,probe,fs,link,sync}`), and session/transcript model (free of app-specific concepts) |
+| `crates/opencode-pickers` | `opencode-pickers` | Embeddable composer agent, model, preset, effort, speed, and project pickers plus `PickerHost`, catalog streaming cache, and chrome `knobs` (`#![forbid(unsafe_code)]`, built on `opencode-ui`, zero `session-view` or `rune-parts` dependency) |
 | `crates/opencode-platform` | `opencode-platform` | OS and WASM host utilities: `wall`, `telemetry`, `askpass`, `web_fetch`, `host` (`PlatformPaths`/`PlatformInfo`), and `storage` (`StoragePort`, zero `opencode-storage` dependency) (`#![forbid(unsafe_code)]`) |
 | `crates/opencode-plugin-runtime` | `opencode-plugin-runtime` | `App`-independent Psychoscript JS plugin runtime primitives (`askpass`, `boot`, `bytes`, `catalogs`, `chunk`, `console`, `contracts`, `contribs`, `dormant`, `flyout`, `hot`, `i18n`, `icons`, `js`, `machines`, `native_icons`, `open_path`, `power`, `qr`, `redraw`, `secrets`, `server_sources`, `sources`, `tasks`, `theme`, `ui_nodes`, `watcher`) |
 | `crates/opencode-plugin-spec` | `opencode-plugin-spec` | Engine-agnostic plugin contract (`contract.json`), TypeScript `.d.ts`/JSON-schema/Rust codegen, and host decoders (`#![forbid(unsafe_code)]`) |
@@ -75,7 +87,7 @@ Shell kernel, UI foundation, headless runtime, platform utilities, and embeddabl
 | `crates/opencode-ui` | `opencode-ui` | Bottom-layer UI design-system foundation: `palette`, `themes`, `style`, `dialog`, `scroller`, `odometer`, `sheet`, `popover`, `provider_mark`, `keymap`, `widgets`, `panel_chrome`, `popup`, `prompt_history`, `toast` (`#![forbid(unsafe_code)]`, zero `session-view` dependency) |
 | `crates/otlp-lite` | `otlp-lite` | Lightweight OTLP/HTTP trace exporter for local collectors |
 | `crates/project-icon` | `project-icon` | Procedural CPU-shaded project icons and custom icon loader |
-| `crates/rune-drive` | `rune-drive` | OpenCode Drive's simulation frontend endpoint (`OPENCODE_DRIVE`) for any `rune::Runtime`: a headless wall-clock host, the protocol's handshake and `ui.*` requests over WebSocket, the element tree as `ui.state`/`ui.snapshot`, and offscreen pixels as `ui.captureImage` (the image surface) |
+| `crates/rune-drive` | `rune-drive` | OpenCode Drive's simulation frontend endpoint (`OPENCODE_DRIVE`) for any `rune::Runtime`: a headless wall-clock host, the protocol's handshake and `ui.*` requests over WebSocket, the element tree as `ui.state`/`ui.snapshot`, and offscreen pixels as `ui.captureImage` (the image surface), plus optional native MP4 recording via manifest `recording` ({ video, fps }), `ui.recording.finish` ({ path, durationMs }) |
 | `crates/rune-parts` | `rune-parts` | Generative UI (```` ```ui ````) outline catalog, parser, checker, HTML renderer, and optional Rune `view` feature (`skills/rune-ui/SKILL.md`) |
 | `crates/session-view` | `session-view` | Embeddable virtualized session timeline built on `opencode-ui` (`TimelineHost` + composable sub-traits in `traits.rs`, `ViewState`, `examples/read_only.rs`; re-exports core `opencode-ui` modules for embedder compatibility; free of desktop shell assumptions) |
 | `crates/tar-zst` | `tar-zst` | Pure-Rust (`#![forbid(unsafe_code)]`) streaming `.tar.zst` unpacker (ustar/PAX/GNU plus strict sidecar bundle policy, bounded 8 MiB zstd window, traversal and symlink-chain confinement) shared by the updater, Windows setup, browser engine, and office engine |
@@ -112,7 +124,7 @@ apps/desktop/src/
 ├── shell/          # Window chrome, `app_state.rs` (App field clusters), appearance, commands, diag, input, menus, narrow, nav, panels, tabs, view
 ├── session/        # Composer, SSE/WS events, inbox/queue, session menu, meta, pages, timeline adapters
 ├── workspace/      # Lifecycle (launch, restore, storage, jobs, reconnect, rune_mcp, tips, new_worktree), projects, search, servers, system, windows
-├── surfaces/       # Thin host adapters for browser, code_view, egg, files, glitch, office, review, terminal, updater
+├── surfaces/       # Thin host adapters for browser, code_view, egg, files, glitch, mcp_apps, office, review, terminal, updater
 ├── dialogs/        # Thin host adapters for connect, mcp, model_picker, model_prefs, settings
 ├── plugin_host/    # Psychoscript JS plugin host split into `runtime/`, `ui/`, `bridge/`, `services/`, and `native/`
 └── stories/        # Storybook playground, scenes, demo playback, and standalone story modules (`stories` Cargo feature)
@@ -211,6 +223,7 @@ flowchart TB
     subgraph T3_TOP["Embeddable views &amp; surfaces"]
       SV["session-view"]
       CV["opencode-code-view"]
+      PK["opencode-pickers"]
       PR["opencode-plugin-runtime"]
       SURF["terminal · browser-pane · office-preview"]
     end
@@ -252,10 +265,13 @@ flowchart TB
   SV --> RT
   SV --> PARTS
   SV --> KIT
-  SV --> SEARCH
   CV --> UI
   CV --> SEARCH
   CV --> KIT
+  PK --> UI
+  PK --> SEARCH
+  PK --> KIT
+  PK --> I18N
   PR --> PLAT
   PR --> SPEC
   STOR --> KIT
@@ -288,9 +304,11 @@ pwsh scripts/guardrails.ps1   # Windows PowerShell
    - `opencode-runtime`: headless; no `session-view`, `terminal`, `browser-pane`, `office-preview`, or `opencode-storage`.
    - `opencode-ui`: pure UI foundation; no `session-view`, `opencode-storage`, `terminal`, `browser-pane`, `office-preview`, or `opencode-runtime`.
    - `opencode-code-view`: no `session-view`, `opencode-storage`, `terminal`, `browser-pane`, `office-preview`, or `opencode-runtime`.
-   - `opencode-search`: strictly headless; no `session-view`, `opencode-ui`, `opencode-code-view`, `opencode-storage`, `terminal`, `browser-pane`, `office-preview`, `opencode-runtime`, or transitive `rune` / `rune-*` crates.
+   - `opencode-pickers`: no `session-view`, `rune-parts`, `opencode-storage`, `terminal`, `browser-pane`, `office-preview`, or `opencode-runtime`.
+   - `session-view`: no `opencode-pickers`.
+   - `opencode-search`: strictly headless; no `session-view`, `opencode-ui`, `opencode-code-view`, `opencode-pickers`, `opencode-storage`, `terminal`, `browser-pane`, `office-preview`, `opencode-runtime`, or transitive `rune` / `rune-*` crates.
    - `opencode-plugin-runtime`: `App`-independent; no `session-view`, `opencode-storage`, `terminal`, `browser-pane`, or `office-preview`.
-3. **Core crate `#![forbid(unsafe_code)]` (Rule 3):** `crates/opencode-kernel`, `crates/opencode-platform`, `crates/opencode-plugin-spec`, `crates/opencode-runtime`, `crates/opencode-search`, and `crates/opencode-ui` must declare `#![forbid(unsafe_code)]` in `src/lib.rs` (outside comments).
+3. **Core crate `#![forbid(unsafe_code)]` (Rule 3):** `crates/opencode-kernel`, `crates/opencode-pickers`, `crates/opencode-platform`, `crates/opencode-plugin-spec`, `crates/opencode-runtime`, `crates/opencode-search`, and `crates/opencode-ui` must declare `#![forbid(unsafe_code)]` in `src/lib.rs` (outside comments).
 4. **`apps/desktop/src/` root breadth (Rule 4):** at most `10` tracked top-level `.rs` files in `apps/desktop/src/`; domains live in subfolders.
 5. **`struct App` effective field-count ratchet (Rule 5):** `pub struct App` in `apps/desktop/src/app.rs` is capped at `<= 94` effective fields (`APP_FIELD_CEILING = 94`; ceilings only go down), expanding plain field-cluster wrapper structs in `apps/desktop/src/shell/app_state.rs` (and any other `apps/desktop/src` struct holding `Tracked<...>` fields) so moving fields into wrappers cannot bypass the ceiling. New per-window feature state belongs in `opencode_kernel::StateSlots` or a Psychoscript JS plugin.
 6. **Unified web library (Rule 6):** verified from `cargo metadata` — `opencode-web` (`apps/web/Cargo.toml`) must have a direct normal dependency on `opencode-desktop` and must not duplicate any `features/*` dependencies.

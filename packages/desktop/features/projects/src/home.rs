@@ -15,7 +15,7 @@ mod navigation;
 mod polling;
 
 pub(crate) use navigation::note_project_opened;
-pub use navigation::{add, focus, note_project_open_failed, selected, selected_id, selection, server, show, toggle};
+pub use navigation::{add, focus, is_verifying, note_project_open_failed, note_worktrees_listed, selected, selected_directory, selected_id, selection, server, show, toggle};
 pub use polling::{list_view, poll, retry};
 
 use std::cell::RefCell;
@@ -92,16 +92,7 @@ enum Adding {
     #[default]
     Idle,
     Waiting { attempt: Attempt, server: ServerKey, directory: String },
-    Landed { attempt: Attempt, server: ServerKey, directory: String },
-}
-
-/// `home/projects/landing.tsx` restores once per visit. A slow or failed session open
-/// must not enqueue the same navigation on every poll.
-#[derive(Default, PartialEq)]
-enum Landing {
-    #[default]
-    Away,
-    Visited,
+    Landed { attempt: Attempt, server: ServerKey, project_id: String, directory: String },
 }
 
 /// A window's Home.
@@ -109,7 +100,6 @@ enum Landing {
 pub struct Home {
     pub last_project: Option<(ServerKey, String)>,
     pub browser: Browser,
-    landing: Landing,
     machine: machine::State,
     load: home_load::State,
     timers: [Armed; 3],
@@ -120,6 +110,12 @@ pub struct Home {
     seen: u64,
     /// `(full, topology)` stamps as of the last [`navigation::sync`]; `None` before the first sync.
     sync_stamp: Option<(u64, u64)>,
+    /// `(server, project_id)` pairs whose worktree listing failed while connected, skipped during
+    /// pending-inventory verification so cold-start restore advances without retrying in a loop.
+    worktrees_failed: BTreeSet<(ServerKey, String)>,
+    /// Most recent async worktree-list outcome matching the machine's in-flight `Listing` attempt,
+    /// drained on the next top-level [`navigation::sync`] (safe when notified from background polls).
+    worktrees_settled: Option<(Attempt, bool)>,
 }
 
 /// What every window shares, saved in Desktop's global keys.

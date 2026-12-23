@@ -91,9 +91,9 @@ mod imp {
         Session(..), Routed, Sessions, Model(..), Models, Resource(..), Store(..), MemoryStore(..),
         Editor(..), Popover(..), Flyout(..), Dialog(..), AnyDialog, Panel(..), SideWidth,
         StoredPanels(..), LayoutScroll(..), SplitPane(..), Narrow, Locale, ReducedMotion,
-        HostWindowCount, Tooltip(..), Server, Servers, Contract(..), Dev(..), Console, Perf, Diff(..),
+        HostWindowCount, Tooltip(..), Route, Shaders, Registry(..), ComposerAgent, ComposerSelection, ComposerEmpty, Server, Servers, Contract(..), Dev(..), Console, Perf, Diff(..),
         DiffMode, DiffTotals(..), DiffTree(..), DiffMeta(..), NarrowReview(..), Files(..),
-        FilesMissing(..), FilesTree(..), FilesDoc(..), Terminals(..), TerminalScreen(..), Sidebar,
+        FilesMissing(..), FilesTree(..), FilesTreeView(..), FilesDoc(..), Terminals(..), TerminalScreen(..), Sidebar,
         Plugin(..), Office(..), Updater, Browser, EmbedEngine, Embed(..), AuxWindow(..), AuxWindows(..),
         Image(..), Video(..), VideoHandle(..), VideoControls(..), Composer, ComposerText, Tabs,
         PeerSessions(..), AllSessions, TimelineTurns(..), TimelineActive, ComposerFocus, Comments(..),
@@ -366,7 +366,8 @@ mod imp {
     impl Report {
         /// Writes the `pluginDepStamps` JSON object. `selfNs` is exclusive time (it already excludes
         /// nested probes) and includes about two clock reads per call (`clockReadNs`).
-        pub(crate) fn write_json(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
+        #[inline(never)]
+        pub(crate) fn write_json(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
             use serde_json::json;
             let calls: u64 = self.rows.iter().map(|r| r.calls).sum();
             let self_ns: u64 = self.rows.iter().map(|r| r.self_ns).sum();
@@ -445,7 +446,7 @@ pub(crate) struct Report;
 #[cfg(all(feature = "perf-monitor", target_arch = "wasm32"))]
 impl Report {
     #[inline]
-    pub(crate) fn write_json(&self, _out: &mut impl std::io::Write) -> std::io::Result<()> {
+    pub(crate) fn write_json(&self, _out: &mut dyn std::io::Write) -> std::io::Result<()> {
         Ok(())
     }
 }

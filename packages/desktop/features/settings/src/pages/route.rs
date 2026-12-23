@@ -13,7 +13,6 @@ pub enum Page {
     Providers,
     Models,
     Roles,
-    Secrets,
     Extensions,
     Projects,
     Worktrees,
@@ -39,7 +38,6 @@ impl Page {
             Page::Providers => "providers",
             Page::Models => "models",
             Page::Roles => "roles",
-            Page::Secrets => "secrets",
             Page::Extensions => "extensions",
             Page::Projects => "projects",
             Page::Worktrees => "workspaces",
@@ -62,7 +60,6 @@ impl Page {
             "providers" => Page::Providers,
             "models" => Page::Models,
             "roles" => Page::Roles,
-            "secrets" => Page::Secrets,
             "extensions" | "plugins" => Page::Extensions,
             "projects" => Page::Projects,
             "workspaces" | "worktrees" => Page::Worktrees,
@@ -85,7 +82,6 @@ impl Page {
             Page::Providers => t!("settings.providers.title"),
             Page::Models => t!("settings.models.title"),
             Page::Roles => t!("settings.roles.title"),
-            Page::Secrets => t!("settings.tab.secrets"),
             Page::Extensions => t!("settings.tab.extensions"),
             Page::Projects => t!("settings.tab.projects"),
             Page::Worktrees => t!("settings.tab.workspaces"),
@@ -114,7 +110,7 @@ impl Page {
     pub fn per_server(&self) -> bool {
         matches!(
             self,
-            Page::Providers | Page::Models | Page::Roles | Page::Secrets | Page::Extensions | Page::Projects | Page::Worktrees | Page::Project(..)
+            Page::Providers | Page::Models | Page::Roles | Page::Extensions | Page::Projects | Page::Worktrees | Page::Project(..)
         )
     }
 
@@ -124,7 +120,6 @@ impl Page {
             Page::Providers => &ic::PROVIDERS,
             Page::Models => &ic::MODELS,
             Page::Roles => &ic::OUTLINE_BRAIN,
-            Page::Secrets => &ic::LOCK,
             Page::Extensions | Page::Plugin(_) => &ic::EXTENSIONS,
             Page::Projects => &ic::FOLDER,
             Page::Worktrees => &ic::OUTLINE_WORKTREE,

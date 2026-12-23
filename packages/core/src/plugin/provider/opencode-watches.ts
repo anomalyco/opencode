@@ -297,7 +297,7 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
       editor.add({
         name: "watch",
         description:
-          "Wake this session when a Slack thread or a GitHub pull request, issue, commit or Actions run gets a reply or changes status, or one of the workspace's MCP servers sends an event `events` lists. Slack and GitHub writes through OpenCode Console, `gh pr create` and `git push` are already watched, a pull request's checks included, so don't watch what you just made (the session is told if Console refuses). Use it for anything else, such as a deploy's Actions run, `gh workflow run` or a link the user shared. People often answer a Slack post in the channel rather than its thread, so after each top-level post the channel's new top-level messages are watched for 15 minutes too. The session wakes with the update, so don't poll.",
+          "Wake this session when a Slack thread or a GitHub pull request, issue, commit or Actions run gets a reply or changes status, or one of the workspace's MCP servers sends an event `events` lists. Slack and GitHub writes through OpenCode Console, `gh pr create` and `git push` are already watched, a pull request's checks included, so don't watch what you just made (the session is told if Console refuses). Use it for anything else, such as a deploy's Actions run, `gh workflow run` or a link the user shared. People often answer a Slack post in the channel rather than its thread, so after each top-level post the channel's new top-level messages are watched for 15 minutes too. The session wakes with the update, so don't poll. Calling `watch` again for the same target, or the same server, event and arguments, updates the existing watch and returns its ID with a renewed expiry instead of creating another. `unattended: true` on an existing watch applies immediately; the flag belongs to that watch ID, so omitting it or passing false on a later call leaves it unchanged.",
         input: Schema.Struct({
           target: Schema.optional(
             Schema.String.annotate({
@@ -322,7 +322,7 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
           unattended: Schema.optional(
             Schema.Boolean.annotate({
               description:
-                "For a session whose job is to keep handling a stream unattended, such as a router: its updates keep waking the session past 20 since the user's last prompt, though never more than 5 in 10 minutes",
+                "For a session whose job is to keep handling a stream unattended, such as a router: its updates keep waking the session past 20 since the user's last prompt, though never more than 5 in 10 minutes. On an existing watch, setting it applies immediately and it stays set for that watch; omitting it or passing false on a later call leaves the existing setting unchanged",
             }),
           ),
         }),

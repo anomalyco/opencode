@@ -22,6 +22,9 @@ pub trait QuoteHost: opencode_kernel::AppEnv {
     /// shell mode, non-session routes, or while Settings covers the window).
     fn quote_session(&self) -> Option<&str>;
 
+    /// Whether rendered Markdown file `(session, path)` is currently visible and rendered.
+    fn markdown_quote_visible(&self, _session: &str, _path: &str) -> bool { false }
+
     /// Whether the routed session is currently working (chooses Send vs Steer/Queue label).
     fn quote_session_busy(&self) -> bool {
         false

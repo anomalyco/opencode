@@ -8,6 +8,8 @@
 //! from starving interactive foreground actions or general plugin work. A browser has no threads:
 //! there the work runs on `rune::task`'s fibers.
 
+use opencode_kit::async_task::BoxFuture;
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::any::Any;
@@ -312,7 +314,7 @@ mod native {
             .stack_size(WORKER_STACK_BYTES)
             .spawn(move || work(pool))
         {
-            eprintln!("{prefix} {id} didn't start: {e}");
+            { use std::io::Write as _; writeln!(std::io::stderr(), "{prefix} {id} didn't start: {e}").ok(); }
             let (notify, stranded) = {
                 let mut inner = pool.state.lock().unwrap_or_else(PoisonError::into_inner);
                 match step_pool(&mut inner.pool, PoolEvent::SpawnFailed, pool.spec.max_workers) {
@@ -330,7 +332,7 @@ mod native {
             }
             if !stranded.is_empty() {
                 drop(stranded);
-                eprintln!("{prefix} job dropped: no worker");
+                { use std::io::Write as _; writeln!(std::io::stderr(), "{prefix} job dropped: no worker").ok(); }
             }
         }
     }
@@ -398,11 +400,15 @@ mod native {
             match next_action(pool, &mut state) {
                 WorkerAction::Run(job) => {
                     if let Err(payload) = catch_unwind(AssertUnwindSafe(job)) {
-                        eprintln!(
-                            "{} job panicked: {}",
-                            pool.spec.prefix,
-                            panic_message(payload.as_ref()),
-                        );
+                        {
+                            use std::io::Write as _;
+                            writeln!(
+                                std::io::stderr(),
+                                "{} job panicked: {}",
+                                pool.spec.prefix,
+                                panic_message(payload.as_ref()),
+                            ).ok();
+                        }
                     }
                 }
                 WorkerAction::CollectIdle => {
@@ -466,18 +472,24 @@ pub use native::{configure_on_idle, configure_thread_tag};
 
 /// Writes a plugin host log line from a worker: stderr can block (redirected to a file, it
 /// held the app's thread for hundreds of milliseconds), so the app's thread never writes it.
+/// On `wasm32`, `std::io::stderr()` discards all output, so the browser build drops `line`
+/// without spawning a background task.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn log(line: String) {
-    run(move || eprintln!("{line}"));
+    run(move || { use std::io::Write as _; writeln!(std::io::stderr(), "{line}").ok(); });
 }
+
+/// On `wasm32`, `std::io::stderr()` discards all output, so skip spawning a background task.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn log(_line: String) {}
 
 /// Runs background host work `job` on a worker: natively on the `plugin-worker` elastic pool;
 /// in a browser, which has no threads, on `rune::task`'s background lane (`spawn_background`),
 /// where plugin jobs wait without holding the page or touching the foreground-reserved JSPI fibers.
 pub fn run(job: impl FnOnce() + Send + 'static) {
     #[cfg(target_arch = "wasm32")]
-    if rune::task::spawn_background("plugin-job", job).is_err() {
-        eprintln!("plugin job dropped: no worker");
-    }
+    rune::task::spawn_background("plugin-job", job).ok();
     #[cfg(not(target_arch = "wasm32"))]
     {
         // Box the closure before acquiring the queue mutex so allocation never happens under lock.
@@ -491,9 +503,7 @@ pub fn run(job: impl FnOnce() + Send + 'static) {
 /// or slow health probes.
 pub fn run_foreground(job: impl FnOnce() + Send + 'static) {
     #[cfg(target_arch = "wasm32")]
-    if rune::task::spawn("plugin-job-fg", job).is_err() {
-        eprintln!("plugin job dropped: no worker");
-    }
+    rune::task::spawn("plugin-job-fg", job).ok();
     #[cfg(not(target_arch = "wasm32"))]
     {
         // Box the closure before acquiring the queue mutex so allocation never happens under lock.
@@ -512,4 +522,79 @@ pub fn run_health(job: impl FnOnce() + Send + 'static) {
         // Box the closure before acquiring the queue mutex so allocation never happens under lock.
         native::run_health(Box::new(job));
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn async_job(fut: BoxFuture<'static, ()>) -> native::Job {
+    Box::new(move || opencode_kit::async_task::block_on_fast(fut))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn run_async_boxed(fut: BoxFuture<'static, ()>) {
+    native::run(async_job(fut));
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+fn run_async_boxed(fut: BoxFuture<'static, ()>) {
+    opencode_kit::async_task::spawn_boxed_background("plugin-job", fut).ok();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn run_foreground_async_boxed(fut: BoxFuture<'static, ()>) {
+    native::run_foreground(async_job(fut));
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+fn run_foreground_async_boxed(fut: BoxFuture<'static, ()>) {
+    opencode_kit::async_task::spawn_boxed("plugin-job-fg", fut).ok();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn run_health_async_boxed(fut: BoxFuture<'static, ()>) {
+    native::run_health(async_job(fut));
+}
+
+/// Async counterpart of [`run`]: executes `fut` on the 8 MiB `plugin-worker` pool natively via
+/// `block_on_fast`, or via `spawn_boxed_background` on `wasm32` (omitting `+ Send` for `JsFuture`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_async<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) {
+    run_async_boxed(Box::pin(fut));
+}
+
+/// Async counterpart of [`run`] on `wasm32` (runs on `spawn_boxed_background`, no `+ Send`).
+#[cfg(target_arch = "wasm32")]
+pub fn run_async<F: std::future::Future<Output = ()> + 'static>(fut: F) {
+    run_async_boxed(Box::pin(fut));
+}
+
+/// Async counterpart of [`run_foreground`]: executes `fut` on the 8 MiB `plugin-fg` pool natively
+/// via `block_on_fast`, or via `spawn_boxed` on `wasm32`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_foreground_async<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) {
+    run_foreground_async_boxed(Box::pin(fut));
+}
+
+/// Async counterpart of [`run_foreground`] on `wasm32` (runs on `spawn_boxed`, no `+ Send`).
+#[cfg(target_arch = "wasm32")]
+pub fn run_foreground_async<F: std::future::Future<Output = ()> + 'static>(fut: F) {
+    run_foreground_async_boxed(Box::pin(fut));
+}
+
+/// Async counterpart of [`run_health`]: executes `fut` on the 8 MiB `health-probe` pool natively
+/// via `block_on_fast`, or delegates to [`run_async`] on `wasm32`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_health_async<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) {
+    run_health_async_boxed(Box::pin(fut));
+}
+
+/// Async counterpart of [`run_health`] on `wasm32` (delegates to [`run_async`]).
+#[cfg(target_arch = "wasm32")]
+pub fn run_health_async<F: std::future::Future<Output = ()> + 'static>(fut: F) {
+    run_async_boxed(Box::pin(fut));
 }

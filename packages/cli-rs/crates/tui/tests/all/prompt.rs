@@ -454,6 +454,10 @@ fn shell_mode_runs_the_command_and_its_keys_leave_it() {
     setup.wait_for("Build");
     setup.app.type_text("a!");
     assert_eq!(setup.textarea().text(), "a!");
+    // A `!` at the start of a prompt with text stays in it (#71150).
+    setup.app.press("ctrl+a");
+    setup.app.type_text("!");
+    assert_eq!(setup.textarea().text(), "!a!");
     setup.app.press("ctrl+c");
     assert_eq!(setup.textarea().text(), "");
 

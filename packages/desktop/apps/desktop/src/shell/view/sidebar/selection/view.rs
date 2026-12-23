@@ -12,13 +12,13 @@ use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
 
 use crate::App;
-use crate::view::INSTANT;
 
 use super::actions;
 use super::{SIDEBAR_SELECTION, clear, enabled, summary};
 
 const COUNT_FONT: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0).features("\"tnum\"");
 const MORE_KEY: &str = "sidebar-selection-more";
+const HIDE_KEY: &str = "sidebar-selection-hide";
 
 fn bar_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon, disabled: bool, active: bool) -> El {
     let mut b = el()
@@ -31,7 +31,6 @@ fn bar_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon, disabled: b
         .radius(4.0)
         .center()
         .focus_inset(p)
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(glyph, 16.0).color(if disabled {
             p.icon_faint
         } else if active {
@@ -87,13 +86,23 @@ pub(crate) fn bar(s: &App, p: &Pal) -> Option<El> {
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .truncate(),
+                .truncate_fade_width(super::super::section_head::FADE / COUNT_FONT.size),
         );
 
-    if !info.archivable.is_empty() {
+    if !info.hideable.is_empty() {
+        let hide_open = s.popup.open_at(HIDE_KEY);
         toolbar = toolbar.child(
-            bar_button(p, "sidebar-selection-archive", t!("common.archive"), &ic::ARCHIVE, false, false)
-                .on_press(|s: &mut App, tx: &mut Tx| actions::archive_selected(s, tx)),
+            bar_button(p, HIDE_KEY, t!("rune.navigation.rowAction.hide"), &crate::shell::navigation::EYE_OFF, false, hide_open)
+                .expanded(hide_open)
+                .menu_button(HIDE_KEY.to_owned(), |s: &mut App, tx: &mut Tx| {
+                    let menu = crate::shell::navigation::hide_menu(t!("rune.navigation.rowAction.hide"), true).above().align(Align::End).gap(6.0);
+                    tx.instant();
+                    popup::open_drawn(s, menu, PopupAnchor::Key(HIDE_KEY.to_owned()), tx, |s: &mut App, picked, tx| {
+                        if let Some(picked) = picked {
+                            actions::hide_selected(s, picked, tx);
+                        }
+                    });
+                }),
         );
     }
     if !info.regenerable.is_empty() {
@@ -135,7 +144,7 @@ pub(crate) fn open_bulk_menu(s: &mut App, anchor: PopupAnchor, above: bool, tx: 
         menu = menu.above().align(Align::End).gap(6.0);
     }
 
-    let has_leading = !info.pin_targets.is_empty() || !info.mute_targets.is_empty() || !info.hide_items.is_empty();
+    let has_leading = !info.pin_targets.is_empty() || !info.mute_targets.is_empty() || !info.hideable.is_empty();
     if !info.pin_targets.is_empty() {
         let label = if info.all_pinned { t!("sidebar.recent.unpin") } else { t!("sidebar.recent.pin") };
         menu = menu.item(Item::new("pin", label));
@@ -144,8 +153,9 @@ pub(crate) fn open_bulk_menu(s: &mut App, anchor: PopupAnchor, above: bool, tx: 
         let label = if info.all_muted { t!("sidebar.recent.unmute") } else { t!("sidebar.recent.mute") };
         menu = menu.item(Item::new("mute", label));
     }
-    if !info.hide_items.is_empty() {
-        menu = menu.item(Item::new("hide", t!("sidebar.recent.hide")));
+    if !info.hideable.is_empty() {
+        let hide = crate::shell::navigation::hide_menu(t!("rune.navigation.rowAction.hide"), false);
+        menu = menu.submenu("hide", t!("rune.navigation.rowAction.hide"), hide);
     }
 
     if has_leading && !info.sessions.is_empty() {
@@ -160,9 +170,7 @@ pub(crate) fn open_bulk_menu(s: &mut App, anchor: PopupAnchor, above: bool, tx: 
         } else if !info.mark_unread_targets.is_empty() {
             menu = menu.item(Item::new("unread", t!("session.markUnread")));
         }
-        if !info.archivable.is_empty() {
-            menu = menu.item(Item::new("archive", t!("common.archive")));
-        } else if !info.unarchivable.is_empty() {
+        if info.hideable.is_empty() && !info.unarchivable.is_empty() {
             menu = menu.item(Item::new("unarchive", t!("sidebar.inbox.unarchive")));
         }
     }
@@ -184,11 +192,10 @@ pub(crate) fn open_bulk_menu(s: &mut App, anchor: PopupAnchor, above: bool, tx: 
     let pick = |s: &mut App, picked: Option<&str>, tx: &mut Tx| match picked {
         Some("pin") => actions::toggle_pin_selected(s, tx),
         Some("mute") => actions::toggle_mute_selected(s, tx),
-        Some("hide") => actions::hide_selected(s, tx),
         Some("regen") => actions::regenerate_selected_titles(s, tx),
         Some("read") => actions::mark_selected_read(s, tx),
         Some("unread") => actions::mark_selected_unread(s, tx),
-        Some("archive") => actions::archive_selected(s, tx),
+        Some(hide) if hide.starts_with("hide:") => actions::hide_selected(s, hide, tx),
         Some("unarchive") => actions::unarchive_selected(s, tx),
         Some("close-tabs") => actions::close_selected_tabs(s, tx),
         Some("delete") => actions::confirm_delete_selected(s, tx),

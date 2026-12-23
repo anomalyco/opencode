@@ -1,9 +1,10 @@
 //! Per-window, per-server persistent `Live<f32>` word and action reveal channels for queue rows.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use opencode_kit::model::Inbox;
 use rune::{Anim, Curve, Easing, Live};
 
 use super::super::machine::Queue;
@@ -147,28 +148,73 @@ impl RowBindings {
     }
 }
 
+const RETAIN_INDEX_THRESHOLD: usize = 4;
+
 type SessionRevealMap = HashMap<String, Rc<RefCell<RowRevealEntry>>>;
+
+struct Dismissal {
+    session: String,
+    revision: u64,
+    remaining: Vec<String>,
+}
 
 /// Per-window, per-server persistent row reveal channels keyed by `(session, row_key)`.
 #[derive(Clone, Default)]
-pub struct RowReveals(Rc<RefCell<HashMap<String, SessionRevealMap>>>);
+pub struct RowReveals {
+    sessions: Rc<RefCell<HashMap<String, SessionRevealMap>>>,
+    dismissal: Rc<RefCell<Option<Dismissal>>>,
+}
 
 impl std::fmt::Debug for RowReveals {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let sessions = self.0.try_borrow().map_or(0, |m| m.len());
+        let sessions = self.sessions.try_borrow().map_or(0, |m| m.len());
         f.debug_struct("RowReveals").field("sessions", &sessions).finish()
     }
 }
 
 impl RowReveals {
+    // Paint can follow several layout/hover passes. Match without consuming
+    // the exit. A later inbox revision (even another empty tray) can't reuse
+    // it; the row IDs also catch optimistic changes before the next receipt.
+    pub(in crate::queue) fn dismiss(&self, session: &str, revision: u64, rows: Vec<QueueRow>) {
+        let remaining = rows.into_iter().map(|r| r.id).collect();
+        *self.dismissal.borrow_mut() = Some(Dismissal { session: session.to_owned(), revision, remaining });
+    }
+
+    pub(super) fn closing(&self, session: &str, revision: Option<u64>, rows: &[QueueRow]) -> bool {
+        self.closing_ids(session, revision, rows.iter().map(|r| r.id.as_str()))
+    }
+
+    pub(super) fn closing_plain(&self, session: &str, revision: Option<u64>, inbox: Option<&Inbox>) -> bool {
+        match inbox {
+            Some(inbox) => self.closing_ids(session, revision, inbox.queued().map(|i| i.id.as_str())),
+            None => self.closing_ids(session, revision, std::iter::empty()),
+        }
+    }
+
+    fn closing_ids<'a>(&self, session: &str, revision: Option<u64>, ids: impl Iterator<Item = &'a str>) -> bool {
+        let mut last = self.dismissal.borrow_mut();
+        let Some(d) = last.as_ref() else { return false };
+        if d.session == session && Some(d.revision) == revision && d.remaining.iter().map(String::as_str).eq(ids) {
+            return true;
+        }
+        *last = None;
+        false
+    }
+
     /// True when no session currently holds row reveal channels.
     pub fn is_empty(&self) -> bool {
-        self.0.borrow().is_empty()
+        self.sessions.borrow().is_empty() && self.dismissal.borrow().is_none()
     }
 
     /// Drops every row reveal channel stored for `session`.
     pub fn forget_session(&self, session: &str) {
-        let mut map = self.0.borrow_mut();
+        self.dismissal.borrow_mut().take_if(|d| d.session == session);
+        self.forget_rows(session);
+    }
+
+    fn forget_rows(&self, session: &str) {
+        let mut map = self.sessions.borrow_mut();
         if map.remove(session).is_some() {
             Self::trim_outer(&mut map);
         }
@@ -176,7 +222,8 @@ impl RowReveals {
 
     /// Retains only sessions satisfying `keep`.
     pub fn retain_sessions(&self, mut keep: impl FnMut(&str) -> bool) {
-        let mut map = self.0.borrow_mut();
+        self.dismissal.borrow_mut().take_if(|d| !keep(&d.session));
+        let mut map = self.sessions.borrow_mut();
         if map.is_empty() {
             return;
         }
@@ -194,26 +241,50 @@ impl RowReveals {
         }
     }
 
-    pub(in crate::queue) fn retain_session_rows(&self, session: &str, rows: &[QueueRow], ops: Option<&Queue>) {
-        if rows.is_empty() {
-            self.forget_session(session);
-            return;
+    fn prune_session(&self, session: &str, retain: impl FnOnce(&mut SessionRevealMap)) {
+        let mut map = self.sessions.borrow_mut();
+        let Some(by_row) = map.get_mut(session) else { return };
+        if !by_row.is_empty() {
+            retain(by_row);
         }
-        let mut map = self.0.borrow_mut();
-        let mut drop_session = false;
-        if let Some(by_row) = map.get_mut(session) {
-            let keep: Vec<String> = rows.iter().map(|r| row_key(ops, r)).collect();
-            by_row.retain(|rk, _| keep.iter().any(|live| live == rk));
-            if by_row.is_empty() {
-                drop_session = true;
-            } else if by_row.capacity() > by_row.len().saturating_mul(2).saturating_add(16) {
-                by_row.shrink_to(by_row.len());
-            }
-        }
-        if drop_session {
+        if by_row.is_empty() {
             map.remove(session);
             Self::trim_outer(&mut map);
+        } else if by_row.capacity() > by_row.len().saturating_mul(2).saturating_add(16) {
+            by_row.shrink_to(by_row.len());
         }
+    }
+
+    pub(in crate::queue) fn retain_session_rows(&self, session: &str, rows: &[QueueRow], ops: Option<&Queue>) {
+        if rows.is_empty() {
+            self.forget_rows(session);
+            return;
+        }
+        self.prune_session(session, |by_row| {
+            let keep: Vec<String> = rows.iter().map(|r| row_key(ops, r)).collect();
+            if by_row.len() > RETAIN_INDEX_THRESHOLD && keep.len() > RETAIN_INDEX_THRESHOLD {
+                let live: HashSet<&str> = keep.iter().map(String::as_str).collect();
+                by_row.retain(|rk, _| live.contains(rk.as_str()));
+            } else {
+                by_row.retain(|rk, _| keep.iter().any(|live| live == rk));
+            }
+        });
+    }
+
+    /// Like [`Self::retain_session_rows`] when `Queue` is absent or prunable (keys match `row_key_id(None, id)`).
+    pub(super) fn retain_session_plain(&self, session: &str, inbox: Option<&Inbox>) {
+        self.prune_session(session, |by_row| {
+            let Some(inbox) = inbox.filter(|i| i.queued().next().is_some()) else {
+                by_row.clear();
+                return;
+            };
+            if by_row.len() > RETAIN_INDEX_THRESHOLD && inbox.queued().nth(RETAIN_INDEX_THRESHOLD).is_some() {
+                let live: HashSet<&str> = inbox.queued().map(|i| i.id.as_str()).collect();
+                by_row.retain(|rk, _| rk.strip_prefix("queued-").is_some_and(|id| live.contains(id)));
+            } else {
+                by_row.retain(|rk, _| rk.strip_prefix("queued-").is_some_and(|id| inbox.queued().any(|i| i.id == id)));
+            }
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -242,7 +313,7 @@ impl RowReveals {
             )
         };
         let entry = {
-            let mut map = self.0.borrow_mut();
+            let mut map = self.sessions.borrow_mut();
             let by_row = map.entry(session.to_owned()).or_default();
             if let Some(existing) = by_row.get(row_key) {
                 Rc::clone(existing)

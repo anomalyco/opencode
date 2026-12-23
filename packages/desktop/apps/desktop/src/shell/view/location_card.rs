@@ -39,12 +39,18 @@ pub struct Location {
     clock: u64,
     changes: Changes,
     pub(super) recovery: Option<super::move_recovery::Recovery>,
+    recovery_gen: u64,
 }
 
 impl Location {
     fn next_tick(&mut self) -> u64 {
         self.clock = self.clock.wrapping_add(1);
         self.clock
+    }
+
+    pub(super) fn next_recovery_gen(&mut self) -> u64 {
+        self.recovery_gen = self.recovery_gen.wrapping_add(1);
+        self.recovery_gen
     }
 
     fn insert_branch(
@@ -85,21 +91,39 @@ impl Location {
         false
     }
 
-    pub(crate) fn active_reading_dir(&self) -> Option<&str> {
+    pub(crate) fn active_reading_key(&self) -> Option<(&ServerKey, &str)> {
         match &self.changes {
-            Changes::Reading(dir) => Some(dir.as_str()),
+            Changes::Reading(srv, dir) => Some((srv, dir.as_str())),
             _ => None,
         }
     }
 
-    pub(crate) fn has_server(&self, server: &ServerKey) -> bool {
-        self.branches.keys().any(|(srv, _)| srv == server)
+    pub(crate) fn active_reading_dir(&self) -> Option<&str> {
+        self.active_reading_key().map(|(_, dir)| dir)
     }
 
-    /// Drops all cached location-card branches belonging to removed server `server`.
-    pub(crate) fn forget_server(&mut self, server: &ServerKey) {
+    pub(crate) fn has_server(&self, server: &ServerKey) -> bool {
+        self.branches.keys().any(|(srv, _)| srv == server)
+            || self.changes.server() == Some(server)
+            || self.recovery.as_ref().is_some_and(|r| r.server == *server)
+    }
+
+    /// Drops all cached location-card state belonging to removed server `server`.
+    /// Returns `true` when an open move-recovery dialog for `server` was cleared so the caller
+    /// can close [`super::move_recovery::OVERLAY_ID`] on the overlay stack.
+    #[must_use]
+    pub(crate) fn forget_server(&mut self, server: &ServerKey) -> bool {
         self.branches.retain(|(srv, _), _| srv != server);
+        if self.changes.server() == Some(server) {
+            self.changes = Changes::Closed;
+        }
+        let was_recovery_open = if self.recovery.as_ref().is_some_and(|r| r.server == *server) {
+            self.recovery.take().is_some_and(|r| r.is_open())
+        } else {
+            false
+        };
         let _ = self.shrink_branches();
+        was_recovery_open
     }
 
     /// Untracked pre-check whether maintenance pruning would drop dead server/directory entries or slack.
@@ -110,10 +134,11 @@ impl Location {
     ) -> bool {
         let slack = (self.branches.is_empty() && self.branches.capacity() > 0)
             || self.branches.capacity() > self.branches.len().max(16).saturating_mul(2);
-        let reading = self.active_reading_dir().map(opencode_servers::home::same_directory_key);
+        let reading = self.active_reading_key().map(|(srv, dir)| (srv, opencode_servers::home::same_directory_key(dir)));
         slack
             || self.branches.keys().any(|(srv, norm)| {
-                !keep_server(srv) || (!keep_dir(srv, norm) && reading.as_deref() != Some(norm.as_str()))
+                !keep_server(srv)
+                    || (!keep_dir(srv, norm) && !reading.as_ref().is_some_and(|(rs, rd)| *rs == srv && rd == norm))
             })
     }
 
@@ -124,9 +149,10 @@ impl Location {
         keep_dir: &dyn Fn(&ServerKey, &str) -> bool,
     ) -> bool {
         let before = self.branches.len();
-        let reading = self.active_reading_dir().map(opencode_servers::home::same_directory_key);
+        let reading = self.active_reading_key().map(|(srv, dir)| (srv.clone(), opencode_servers::home::same_directory_key(dir)));
         self.branches.retain(|(srv, norm), _| {
-            keep_server(srv) && (keep_dir(srv, norm) || reading.as_deref() == Some(norm.as_str()))
+            keep_server(srv)
+                && (keep_dir(srv, norm) || reading.as_ref().is_some_and(|(rs, rd)| rs == srv && rd == norm))
         });
         let removed = self.branches.len() != before;
         let shrunk = self.shrink_branches();
@@ -149,20 +175,28 @@ impl Location {
                 .saturating_mul(size_of::<((ServerKey, String), BranchEntry)>().saturating_add(1))
                 .saturating_add(16)
         };
+        let mut add_srv = |srv: &ServerKey| {
+            if !srv.0.is_empty() && seen_bytes.insert(std::sync::Arc::as_ptr(&srv.0).cast::<()>().addr()) {
+                srv.0.len()
+            } else {
+                0
+            }
+        };
         let mut total = table;
         for ((srv, dir), entry) in &self.branches {
-            if !srv.0.is_empty() && seen_bytes.insert(std::sync::Arc::as_ptr(&srv.0).cast::<()>().addr()) {
-                total = total.saturating_add(srv.0.len());
-            }
             total = total
+                .saturating_add(add_srv(srv))
                 .saturating_add(dir.capacity())
                 .saturating_add(entry.branch.as_ref().map_or(0, String::capacity));
         }
-        if let Changes::Reading(dir) = &self.changes {
-            total = total.saturating_add(dir.capacity());
+        match &self.changes {
+            Changes::Closed => {}
+            Changes::Reading(srv, dir) | Changes::Ready(srv, dir, ..) | Changes::Failed(srv, dir) => {
+                total = total.saturating_add(add_srv(srv)).saturating_add(dir.capacity());
+            }
         }
         if let Some(rec) = &self.recovery {
-            total = total.saturating_add(rec.estimated_bytes());
+            total = total.saturating_add(add_srv(&rec.server)).saturating_add(rec.estimated_bytes());
         }
         total
     }
@@ -293,9 +327,18 @@ impl<'de> Deserialize<'de> for WireDiffSummaryEnvelope {
 enum Changes {
     #[default]
     Closed,
-    Reading(String),
-    Ready(usize, u32, u32),
-    Failed,
+    Reading(ServerKey, String),
+    Ready(ServerKey, String, usize, u32, u32),
+    Failed(ServerKey, String),
+}
+
+impl Changes {
+    fn server(&self) -> Option<&ServerKey> {
+        match self {
+            Self::Closed => None,
+            Self::Reading(srv, _) | Self::Ready(srv, ..) | Self::Failed(srv, _) => Some(srv),
+        }
+    }
 }
 
 /// Opens the location card for the routed session, and reads the branches it shows: its
@@ -308,22 +351,30 @@ pub(super) fn open_card(s: &mut App, tx: &mut Tx) {
     let crate::Route::Session { id, .. } = &*s.route else { return };
     let Some(info) = s.session(id).cloned() else { return };
     let session_dir = s.queue.starts.directory(&info.id).unwrap_or(&info.directory).to_owned();
+    if opencode_kit::path::is_scratch(&session_dir) {
+        return show(s, &info, tx);
+    }
+    let server = crate::servers::runtime::active(s).clone();
     // The changes row keeps the session's changes fresh while the card shows, and Move session
     // to lists the project's worktrees as they are now.
     if s.live() {
+        let srv_key = server.clone();
         let dir = session_dir.clone();
-        s.location.changes = Changes::Reading(dir.clone());
-        s.job(move |srv| {
+        s.location.changes = Changes::Reading(srv_key.clone(), dir.clone());
+        s.job_async(move |srv| async move {
             let path = format!("/api/vcs/diff?mode=working&context=0&location%5Bdirectory%5D={}", crate::switcher::encode(&dir));
             let answer = srv
                 .get_json_within_with(&path, VCS_TIMEOUT, parse_diff_summary_bytes)
+                .await
                 .ok()
-                .flatten()
-                .map_or(Changes::Failed, |(count, a, d)| Changes::Ready(count, a, d));
+                .flatten();
             Box::new(move |s: &mut App, tx: &mut Tx| {
-                if matches!(&s.location.changes, Changes::Reading(p) if p == &dir) {
-                    s.location.changes = answer;
-                    reshow(s, tx);
+                if matches!(&s.location.changes, Changes::Reading(k, p) if *k == srv_key && p == &dir) {
+                    s.location.changes = match answer {
+                        Some((count, a, d)) => Changes::Ready(srv_key.clone(), dir, count, a, d),
+                        None => Changes::Failed(srv_key.clone(), dir),
+                    };
+                    reshow(s, &srv_key, tx);
                 }
             }) as Apply
         });
@@ -335,7 +386,6 @@ pub(super) fn open_card(s: &mut App, tx: &mut Tx) {
         s.list_worktrees(&proj.id);
     }
     show(s, &info, tx);
-    let server = crate::servers::runtime::active(s).clone();
     let root = resolved.map(|p| p.directory);
     for dir in std::iter::once(session_dir).chain(root) {
         let key = branch_key(&server, &dir);
@@ -344,26 +394,29 @@ pub(super) fn open_card(s: &mut App, tx: &mut Tx) {
             continue;
         }
         let srv_key = server.clone();
-        s.job(move |srv| {
+        s.job_async(move |srv| async move {
             let path = format!("/api/vcs?location%5Bdirectory%5D={}", crate::switcher::encode(&dir));
             let vcs = srv
                 .get_json_within_with(&path, VCS_TIMEOUT, parse_vcs_bytes)
+                .await
                 .ok();
             Box::new(move |s: &mut App, tx: &mut Tx| {
                 let Some((branch, detached)) = vcs else { return };
                 s.sidebar_inbox.branches.updated_vcs(&srv_key, &dir, branch.clone(), detached);
                 let protected = open_card_keys(s);
                 s.location.insert_branch(branch_key(&srv_key, &dir), branch, &protected);
-                reshow(s, tx);
+                reshow(s, &srv_key, tx);
             }) as Apply
         });
     }
 }
 
 /// Draws the open card again with what it's learned.
-fn reshow(s: &mut App, tx: &mut Tx) {
+fn reshow(s: &mut App, server: &ServerKey, tx: &mut Tx) {
     if s.popup.open_at(TRIGGER)
-        && let crate::Route::Session { id, .. } = &*s.route
+        && let crate::Route::Session { id, server: route_server, .. } = &*s.route
+        && route_server == server
+        && *crate::servers::runtime::active(s) == *server
         && let Some(info) = s.session(id).cloned()
     {
         tx.instant();
@@ -376,10 +429,11 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
     let dir = s.queue.starts.directory(&info.id).unwrap_or(&info.directory).to_owned();
     let dir_key = branch_key(server, &dir);
     let project = s.project_for_session_in(info, &dir).cloned();
-    let name = project.as_ref().map_or_else(|| crate::view::project_or_dir(None, &dir), |p| p.name.clone());
+    let name = crate::view::project_or_dir(project.as_ref(), &dir);
     let sid = info.id.clone();
-    let git = project.as_ref().is_some_and(|p| opencode_kit::model::project_git(&p.id))
-        || s.location.branches.get(&dir_key).is_some_and(|e| e.branch.is_some());
+    let projectless = opencode_kit::path::is_scratch(&dir);
+    let git = !projectless && (project.as_ref().is_some_and(|p| opencode_kit::model::project_git(&p.id))
+        || s.location.branches.get(&dir_key).is_some_and(|e| e.branch.is_some()));
     let worktree = super::location::worktree_name(s, project.as_ref(), &dir);
     let child = info.parent.is_some();
 
@@ -390,6 +444,17 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
     }
     menu = menu.item(head);
 
+    if projectless && !child {
+        let projects = crate::projects::unique_projects(s);
+        let mut targets = Menu::new(t!("plugin.details.move.menu")).min_width(200.0);
+        for project in &projects {
+            targets = targets.item(Item::new(format!("move-to:{}", project.directory), project.name.clone())
+                .icon(&ic::FOLDER).enabled(!s.busy(&sid)));
+        }
+        if !projects.is_empty() {
+            menu = menu.submenu_icon("move-project", t!("plugin.details.move.menu"), &ic::FOLDER, targets);
+        }
+    }
     if worktree.is_some() || git {
         let (glyph, label) = match &worktree {
             Some(w) => (&ic::OUTLINE_WORKTREE, w.clone()),
@@ -429,14 +494,29 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
 
     // Session details' changes row (`session.location.menu`): picking it opens the review.
     if git {
-        menu = menu.item(changes_row(s, &sid));
+        menu = menu.item(changes_row(s, server, &dir, &sid));
     }
 
     menu = menu.separator();
-    if let crate::Source::Live { server, .. } = &*s.source
-        && !server.is_local()
-    {
-        menu = menu.item(Item::new("server", server.base.clone()).icon(&ic::SERVER).detail());
+    let servers = crate::servers::registry::list(s);
+    let current = servers
+        .iter()
+        .find(|e| e.key() == *server)
+        .or_else(|| servers.iter().find(|e| crate::servers::runtime::same_peer_key(&e.key(), server)));
+    let local = current.map_or_else(
+        || crate::servers::runtime::is_local_sidecar(server),
+        |e| e.conn.is_local_builtin(),
+    );
+    if servers.len() > 1 || !local {
+        let (label, hint) = match current {
+            Some(e) => (crate::servers::registry::label(&e.conn), crate::servers::registry::hint(&e.conn)),
+            None => (opencode_kit::servers::redact_url_userinfo(&crate::servers::runtime::label(server)).into_owned(), None),
+        };
+        let mut row = Item::new("server", label).icon(&ic::SERVER).detail();
+        if let Some(hint) = hint {
+            row = row.hint(hint);
+        }
+        menu = menu.item(row);
     }
     let mut folder = Menu::new(dir.clone()).item(Item::new("copy-path", t!("session.location.copyPath")).icon(&ic::OUTLINE_COPY));
     if matches!(&*s.source, crate::Source::Live { server, .. } if server.is_local()) {
@@ -446,19 +526,23 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
     if let Some((_, label)) = crate::open_in::current_non_finder(s) {
         folder = folder.item(Item::new("open-in", t!("plugin.file.open.ariaLabel", app = label)).icon(&ic::OUTLINE_ARROW_UP_RIGHT));
     }
-    menu = menu.submenu_path("path", dir.clone(), &ic::FOLDER, folder);
-    menu = menu.separator().item(Item::new("settings", t!("dialog.project.edit.title")).icon(&ic::SETTINGS_GEAR).enabled(project.is_some()));
+    if projectless {
+        menu = menu.submenu_icon("path", t!("desktop.dialog.files"), &ic::FOLDER, folder);
+    } else {
+        menu = menu.submenu_path("path", dir.clone(), &ic::FOLDER, folder)
+            .separator().item(Item::new("settings", t!("dialog.project.edit.title")).icon(&ic::SETTINGS_GEAR).enabled(project.is_some()));
+    }
 
+    menu = menu.tag(format!("session.location\0{sid}\0{dir}"));
     let project_id = project.as_ref().map(|p| p.id.clone());
     let root = project.as_ref().map(|p| p.directory.clone());
     popup::open_drawn(s, menu, TRIGGER, tx, move |s, picked, tx| match picked {
         Some("project") => {
             let server = crate::servers::runtime::active(s).clone();
-            if s.project_navigation() && let Some(proj) = project.as_ref() {
+            if let Some(proj) = project.as_ref() {
                 return super::home::browse::history(s, &server, proj, tx);
             }
-            crate::projects::home::show(s, &server, root.as_deref());
-            s.go_home(tx);
+            s.open_session_search(tx);
         }
         Some("copy-branch") => copied(s, branch.as_deref().unwrap_or_default(), tx),
         Some("open-terminal") => s.create_terminal_tab(None, tx),
@@ -487,24 +571,24 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
 }
 
 /// The changes row: "N Changed files" and its lines, "No changes", or "Loading changes…".
-fn changes_row(s: &App, sid: &str) -> Item {
+fn changes_row(s: &App, server: &ServerKey, dir: &str, sid: &str) -> Item {
     let item = |title: &str| Item::new("changes", title.to_owned()).icon(&ic::REVIEW);
     if s.live() {
-        return match s.location.changes {
-            Changes::Ready(0, ..) => item(t!("plugin.details.noChanges")),
-            Changes::Ready(n, a, d) => item(&opencode_i18n::plural!("ui.sessionTurn.diffs.changed", n)).diff(a, d),
-            Changes::Failed => item(t!("rune.review.readFailed")),
+        return match &s.location.changes {
+            Changes::Ready(k, p, 0, ..) if k == server && p == dir => item(t!("plugin.details.noChanges")),
+            Changes::Ready(k, p, n, a, d) if k == server && p == dir => {
+                let (n, a, d) = (*n, *a, *d);
+                item(&opencode_i18n::plural!("ui.sessionTurn.diffs.changed", n)).diff(a, d)
+            }
+            Changes::Failed(k, p) if k == server && p == dir => item(t!("rune.review.readFailed")),
             _ => item(t!("plugin.details.loadingChanges")),
         };
     }
-    match s.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid) {
-        Some(r) if r.load.ready() && r.meta.is_empty() => item(t!("plugin.details.noChanges")),
-        Some(r) if r.load.ready() => {
-            let (added, removed) = r.totals();
-            let n = r.meta.len();
-            item(&opencode_i18n::plural!("ui.sessionTurn.diffs.changed", n)).diff(added, removed)
-        }
-        _ => item(t!("plugin.details.loadingChanges")),
+    use crate::files::split::ReviewFixtureSummary as S;
+    match crate::files::split::ready_module(s).map_or(S::Loading, |m| (m.review_fixture_summary)(s, sid)) {
+        S::Empty => item(t!("plugin.details.noChanges")),
+        S::Ready { count, added, removed } => item(&opencode_i18n::plural!("ui.sessionTurn.diffs.changed", count)).diff(added, removed),
+        S::Loading => item(t!("plugin.details.loadingChanges")),
     }
 }
 
@@ -537,6 +621,7 @@ fn move_menu(s: &App, project: &opencode_kit::model::Project, dir: &str, info: &
 /// matching `packages/gui-plugins/src/details/workspace-menu.tsx:343-349`), or an existing
 /// worktree. A failure says so in a toast, or for a worktree it made, in the recovery dialog.
 fn move_session(s: &mut App, sid: &str, dir: &str, project: Option<&str>, root: Option<&str>, pick: &str) {
+    let server = crate::servers::runtime::active(s).clone();
     let (sid, dir) = (sid.to_owned(), dir.to_owned());
     let project = project.filter(|p| !p.is_empty()).map(str::to_owned);
     let root = root.filter(|r| !r.is_empty()).map(str::to_owned);
@@ -548,13 +633,13 @@ fn move_session(s: &mut App, sid: &str, dir: &str, project: Option<&str>, root: 
     if pick != "move-new" && target.is_none() {
         return;
     }
-    s.job(move |srv| {
+    s.job_async(move |srv| async move {
         let (project_id, moved) = match target {
-            Some(t) => (project.unwrap_or_default(), srv.move_session(&sid, &t).map(|_| None)),
+            Some(t) => (project.unwrap_or_default(), srv.move_session(&sid, &t).await.map(|_| None)),
             None => {
                 let resolved = match (project, root) {
                     (Some(pid), Some(canonical)) => Ok((pid, canonical)),
-                    (pid, canonical) => srv.resolve_location(&dir).map(|loc| {
+                    (pid, canonical) => srv.resolve_location(&dir).await.map(|loc| {
                         let pid = pid.unwrap_or(loc.project_id);
                         let from = canonical.unwrap_or(loc.canonical);
                         (pid, from)
@@ -562,7 +647,7 @@ fn move_session(s: &mut App, sid: &str, dir: &str, project: Option<&str>, root: 
                 };
                 match resolved {
                     Ok((pid, from)) => {
-                        let res = srv.create_worktree(&pid, &from, None).map(Some);
+                        let res = srv.create_worktree(&pid, &from, None).await.map(Some);
                         (pid, res)
                     }
                     Err(e) => (String::new(), Err(e)),
@@ -570,7 +655,7 @@ fn move_session(s: &mut App, sid: &str, dir: &str, project: Option<&str>, root: 
             }
         };
         Box::new(move |s: &mut App, _tx: &mut Tx| match moved {
-            Ok(Some(created)) => super::move_recovery::move_into(s, sid, project_id, created),
+            Ok(Some(created)) => super::move_recovery::move_into(s, server, sid, project_id, created),
             Ok(None) => {}
             Err(e) => crate::status_toast::fail(s, t!("plugin.details.move.failed"), e),
         }) as Apply
@@ -630,4 +715,16 @@ pub(crate) fn reveal(dir: &str) -> Result<(), String> {
         return Err("Path is not a local folder".into());
     }
     harness_log::reveal(&verified.path).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Reveal for project `proj` (Home's project menu, a project group's header): its folder in the
+/// file manager, or a toast saying why not.
+pub(crate) fn reveal_project(s: &mut App, proj: &opencode_kit::model::Project) {
+    let Err(e) = reveal_target(s, &proj.directory).and_then(|t| reveal(&t)) else { return };
+    if e == MISSING_DIR_ERR {
+        let name = super::project_or_dir(Some(proj), &proj.directory);
+        crate::status_toast::fail(s, t!("home.project.missing.title"), t!("home.project.missing.description", name = name));
+    } else {
+        crate::status_toast::fail(s, t!("common.requestFailed"), e);
+    }
 }

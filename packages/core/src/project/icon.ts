@@ -8,7 +8,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import type { EffectDrizzleSqlite } from "../database/drizzle.js"
 import type { Photon } from "../image/photon.js"
 import type { KV } from "../kv.js"
-import { ProjectTable } from "./sql.js"
+import { ProjectTable, visibleProject } from "./sql.js"
 import { ProjectSchema } from "./schema.js"
 
 export const DISCOVERY_VERSION = 2
@@ -230,7 +230,7 @@ export const refreshStale = Effect.fn("ProjectIcon.refreshStale")(function* (
   const rows = yield* db
     .select({ id: ProjectTable.id })
     .from(ProjectTable)
-    .where(and(isNull(ProjectTable.time_archived), ne(ProjectTable.id, ProjectSchema.ID.global)))
+    .where(and(visibleProject, isNull(ProjectTable.time_archived), ne(ProjectTable.id, ProjectSchema.ID.global)))
     .orderBy(desc(ProjectTable.time_active), asc(ProjectTable.id))
     .all()
     .pipe(Effect.orDie)
@@ -351,6 +351,8 @@ const collectCandidates = Effect.fnUntraced(function* (
     const entries =
       current.entries ?? (yield* fs.readDirectoryEntries(current.dir).pipe(Effect.orElseSucceed(markIncomplete(state))))
     if (!entries) continue
+    // A nested repository (or worktree, whose `.git` is a file) is a separate project: its icons are not ours.
+    if (current.depth > 0 && entries.some((entry) => entry.name === ".git")) continue
     const sorted = entries.toSorted((a, b) => a.name.localeCompare(b.name))
     const relDir = current.rel.toLowerCase()
     const parentName = relDir ? path.posix.basename(relDir) : ""

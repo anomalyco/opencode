@@ -18,6 +18,7 @@ rune.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune-json.workspace = true
 rune-update = { workspace = true, features = ["in-app", "tar-zst", "delta", "native-dialog"] }
 ureq = { workspace = true, features = ["rustls"] }
 url.workspace = true

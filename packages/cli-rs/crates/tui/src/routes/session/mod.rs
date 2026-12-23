@@ -10,13 +10,14 @@ pub mod messages;
 pub mod navigation;
 pub mod permission;
 pub mod queued;
+pub mod quiet;
 pub mod scroll;
 pub mod sidebar;
 pub mod tools;
 
 use opencode_api::generated::SessionMessageAssistantContentItem;
 use opencode_store::Task;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use super::RouteView;
 use messages::list::TAIL_ROWS;
@@ -47,6 +48,8 @@ pub struct Session {
     blocked_by_request: Rc<Cell<bool>>,
     /// The grammars of the first page are still to prewarm, once its read settles.
     prewarm: Cell<bool>,
+    /// The working children whose own children were listed, once each, so the footer counts every agent below.
+    discovered: RefCell<HashSet<SessionID>>,
 }
 
 impl Session {
@@ -84,6 +87,7 @@ impl Session {
         };
         let actions = actions::Actions::new(tui, &id, &scroll, &find, prompt_available);
         scroll.follow_submits(&prompt);
+        scroll.follow_chrome(&chrome);
         let queued = queued::Queued::new(tui, &id, prompt.weak());
         let rest = View::new(app)
             .column()
@@ -155,6 +159,7 @@ impl Session {
             child,
             blocked_by_request,
             prewarm: Cell::new(true),
+            discovered: RefCell::default(),
         }
     }
 }
@@ -170,6 +175,11 @@ impl RouteView for Session {
             form::quiet(tui, tui.data.session_sync(&self.id, true));
             form::quiet(tui, tui.data.message_sync(&self.id));
             form::quiet(tui, tui.data.pending_sync(&self.id));
+            // The children may have started others while the events were missed.
+            self.discovered.borrow_mut().clear();
+        }
+        if changes.all() || changes.any(Touched::INFO | Touched::STATUS | Touched::JOBS) {
+            crate::subagents::discover_working(tui, &self.id, &self.discovered);
         }
         if changes.has(&self.id, Touched::INFO) {
             crate::features::location::session(tui, &self.id);
@@ -198,6 +208,7 @@ impl RouteView for Session {
         self.chrome.sync(tui, changes, dock);
         let child = self.chrome.child();
         self.child.set(child);
+        self.prompt.set_disabled(next_blocked || child);
         if child {
             // A read-only child has no prompt; its strip stands where the prompt's footer would.
             self.prompt.root().visible(false);

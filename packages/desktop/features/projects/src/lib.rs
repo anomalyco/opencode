@@ -13,8 +13,9 @@ pub mod host;
 pub mod import;
 pub mod jobs;
 pub mod remote_picker;
-pub mod sidebar;
+mod seed;
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::{Deref, DerefMut};
@@ -30,7 +31,13 @@ use serde_json::{Map, Value, json};
 pub use host::{
     DefaultSelection, FileDialogDone, FolderDialogDone, ListedServer, ProjectsHost, TabSummary, on_server,
 };
-pub use jobs::{ProjectsJob, ProjectsReply, RemoteRequest, apply_reply, execute_import, execute_job, execute_local, execute_remote};
+#[cfg(not(target_arch = "wasm32"))]
+pub use jobs::execute_local;
+pub use jobs::{
+    ProjectsJob, ProjectsReply, RemoteRequest, apply_import_reply, apply_remote_reply, apply_reply,
+    execute_import, execute_job, execute_remote,
+};
+pub use seed::{ProjectSeed, SavedProjects, init_used_projects};
 
 use host::storage_update_host;
 
@@ -40,6 +47,8 @@ pub const REMOTE_PICKER_OVERLAY_ID: &str = "dialog.remote_picker";
 /// Window-scoped project/sidebar UI state (everything except per-server `used` project IDs).
 #[derive(Default)]
 pub struct ProjectsInner {
+    /// The folder whose registration owns the draft's location lookup.
+    registration: Registration,
     /// Whether Home's compact project filter popover is open.
     pub home_menu_open: bool,
     /// The narrow Home's projects dropdown's width: its popover takes it (`sameWidth`).
@@ -53,10 +62,37 @@ pub struct ProjectsInner {
     pub organize_collapsed: bool,
     pub organize_expanded: HashSet<String>,
     pub organize_order: BTreeMap<String, Vec<String>>,
-    /// The Customize sidebar's view, filters and Show more counts (`sidebar-customized.tsx`).
-    pub customize: sidebar::Customize,
-    /// The Recent sidebar's pins and Show more count (`recent-sessions.tsx`).
-    pub recent: sidebar::Recent,
+}
+
+#[derive(Default)]
+enum Registration {
+    #[default]
+    Idle,
+    Opening { server: ServerKey, directory: String },
+}
+
+enum RegistrationEvent<'a> {
+    Started { server: ServerKey, directory: String },
+    Finished { server: ServerKey, requested: &'a str },
+}
+
+impl ProjectsInner {
+    pub fn registering(&self, key: &ServerKey, dir: &str) -> bool {
+        matches!(&self.registration, Registration::Opening { server, directory } if server == key && path::same(directory, dir))
+    }
+
+    fn step_registration(&mut self, event: RegistrationEvent<'_>) {
+        match event {
+            RegistrationEvent::Started { server, directory } => self.registration = Registration::Opening { server, directory },
+            RegistrationEvent::Finished { server, requested } if self.registering(&server, requested) => self.registration = Registration::Idle,
+            RegistrationEvent::Finished { .. } => {}
+        }
+    }
+}
+
+pub fn registration_finished(host: &mut dyn ProjectsHost, requested: &str) {
+    let server = host.active_server();
+    host.project_state_mut().step_registration(RegistrationEvent::Finished { server, requested });
 }
 
 /// Per-server `used` project IDs and window-scoped sidebar/Home project state, split into two
@@ -150,39 +186,6 @@ pub fn load_closed_projects(host: &dyn ProjectsHost, server_base: &str) -> Vec<S
     list.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()
 }
 
-/// Seeds `project_state.used` from saved state, or from open tabs and loaded sessions.
-pub fn init_used_projects(host: &mut dyn ProjectsHost, saved: Option<Vec<String>>) {
-    let mut seen = HashSet::new();
-    let mut used = Vec::new();
-    fn push_all(seen: &mut HashSet<String>, used: &mut Vec<String>, ids: impl IntoIterator<Item = String>) {
-        for id in ids {
-            if !id.is_empty() && seen.insert(id.clone()) {
-                used.push(id);
-            }
-        }
-    }
-    if let Some(ids) = saved {
-        push_all(&mut seen, &mut used, ids);
-    } else {
-        let h: &dyn ProjectsHost = host;
-        let tab_ids = h.tabs().into_iter().filter_map(|t| {
-            h.session(&t.id)
-                .and_then(|s| project_for_session(h, s))
-                .or_else(|| project_at(h, &t.directory))
-                .map(|p| p.id.clone())
-        });
-        push_all(&mut seen, &mut used, tab_ids);
-        push_all(&mut seen, &mut used, h.sessions().iter().filter_map(|s| project_for_session(h, s).map(|p| p.id.clone())));
-        if used.is_empty() {
-            push_all(&mut seen, &mut used, h.projects().iter().map(|p| p.id.clone()));
-        }
-    }
-    let closed = host.live_server().map(|s| load_closed_projects(host, &s.base)).unwrap_or_default();
-    let st = host.project_state_mut();
-    *st.used = used;
-    *st.closed = closed;
-}
-
 /// Marks project `id` as used most recently by this client and saves the list in live mode.
 pub fn touch_project(host: &mut dyn ProjectsHost, id: &str) {
     if id.is_empty() {
@@ -192,22 +195,36 @@ pub fn touch_project(host: &mut dyn ProjectsHost, id: &str) {
     if let Some(idx) = host.projects().iter().position(|p| p.id == id)
         && host.projects()[idx].active < now
     {
-        host.projects_mut()[idx].active = now;
+        host.set_project_active(idx, now);
     }
-    let dir = host.project(id).map(|p| opencode_servers::home::same_directory_key(&p.directory));
-    let reopen_ids: HashSet<String> = host
-        .projects()
-        .iter()
-        .filter(|p| p.id == id || dir.as_deref().is_some_and(|d| opencode_servers::home::same_directory_key(&p.directory) == d))
-        .map(|p| p.id.clone())
-        .collect();
-    let (already_first, was_closed) = {
-        let used = Tracked::untracked(&host.project_state().used);
-        let closed = Tracked::untracked(&host.project_state().closed);
+    let (already_first, has_closed) = {
+        let state = host.project_state();
+        let used = Tracked::untracked(&state.used);
         (
             used.first().map(String::as_str) == Some(id) && !used[1..].iter().any(|x| x == id),
-            closed.iter().any(|x| x == id || reopen_ids.contains(x)),
+            !Tracked::untracked(&state.closed).is_empty(),
         )
+    };
+    let (was_closed, reopen_ids) = if has_closed {
+        let reopen_ids: HashSet<String> = if let Some(dir) = host
+            .project(id)
+            .map(|p| opencode_servers::home::same_directory_cow(&p.directory))
+        {
+            host.projects()
+                .iter()
+                .filter(|p| {
+                    p.id != id && opencode_servers::home::same_directory_cow(&p.directory) == dir
+                })
+                .map(|p| p.id.clone())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let closed = Tracked::untracked(&host.project_state().closed);
+        let was_closed = closed.iter().any(|x| x == id || reopen_ids.contains(x));
+        (was_closed, reopen_ids)
+    } else {
+        (false, HashSet::new())
     };
     if !already_first || was_closed {
         let st = host.project_state_mut();
@@ -249,11 +266,75 @@ pub fn is_project_closed(host: &dyn ProjectsHost, id: &str) -> bool {
     !id.is_empty() && host.project_state().closed.iter().any(|c| c == id)
 }
 
+/// Deterministic project recency order matching the server (`desc(time_active), asc(id)`),
+/// breaking ties on shared IDs (such as `"global"`) by normalized directory then raw path.
+#[inline]
+pub fn cmp_projects(a: &Project, b: &Project) -> Ordering {
+    cmp_projects_at(a, a.active, b, b.active)
+}
+
+/// Like [`cmp_projects`], comparing caller-supplied activity timestamps first (for example
+/// `latest_session.max(project.active)`) before falling back to `active`, `id`, and directory.
+#[inline]
+pub fn cmp_projects_at(a: &Project, a_active: i64, b: &Project, b_active: i64) -> Ordering {
+    b_active
+        .cmp(&a_active)
+        .then_with(|| b.active.cmp(&a.active))
+        .then_with(|| a.id.cmp(&b.id))
+        .then_with(|| {
+            let da = opencode_servers::home::same_directory_cow(&a.directory);
+            let db = opencode_servers::home::same_directory_cow(&b.directory);
+            str::cmp(&da, &db)
+        })
+        .then_with(|| a.directory.cmp(&b.directory))
+}
+
+/// Whether two [`Project`] rows represent the same project entry on a server.
+///
+/// Named/VCS projects match by `id`; shared `"global"` and empty-ID entries also compare by
+/// normalized directory so distinct folders never overwrite or alias each other.
+#[inline]
+pub fn same_project_entry(a: &Project, b: &Project) -> bool {
+    a.id == b.id
+        && ((!a.id.is_empty() && a.id != "global")
+            || opencode_servers::home::same_directory_cow(&a.directory)
+                == opencode_servers::home::same_directory_cow(&b.directory))
+}
+
+/// Matches `ACTIVATE_INTERVAL` (`60_000` ms) in `packages/core/src/project.ts`: the window in
+/// which the server throttles consecutive `Project.activate` writes.
+const ACTIVATE_INTERVAL_MS: i64 = 60_000;
+
+/// Keeps each incoming project's `active` timestamp monotonic with `existing` within
+/// [`ACTIVATE_INTERVAL_MS`] so throttled server `Project.activate` writes and stale metadata
+/// events do not snap a recently touched project backward, while larger drops (such as a client
+/// clock ahead of the server or a same-identity reset/recreation) reconcile to the server value.
+pub fn preserve_project_activity(existing: &[Project], incoming: &mut [Project]) {
+    if existing.is_empty() || incoming.is_empty() {
+        return;
+    }
+    for next in incoming {
+        if next.active <= 0 {
+            continue;
+        }
+        if let Some(prev_active) = existing
+            .iter()
+            .filter(|old| same_project_entry(old, next))
+            .map(|old| old.active)
+            .max()
+            && prev_active > next.active
+            && prev_active.saturating_sub(next.active) <= ACTIVATE_INTERVAL_MS
+        {
+            next.active = prev_active;
+        }
+    }
+}
+
 /// All projects on the server, most recently active first, one per directory
 /// (`projects.unique()` in `packages/app/src/runtime/server/runtime.tsx`).
 pub fn unique_projects(host: &dyn ProjectsHost) -> Vec<&Project> {
     let mut by_activity: Vec<&Project> = host.projects().iter().collect();
-    by_activity.sort_by_key(|p| std::cmp::Reverse(p.active));
+    by_activity.sort_by(|a, b| cmp_projects(a, b));
     let mut seen_dirs = HashSet::new();
     by_activity
         .into_iter()
@@ -299,18 +380,39 @@ pub fn other_projects(host: &dyn ProjectsHost) -> Vec<&Project> {
         .collect()
 }
 
+/// Returns Home's active checkout directory on `server` when it matches `project` or one of its
+/// known secondary checkouts/sandboxes (comparing by `same_directory_key`).
+fn selected_checkout_for_project(host: &dyn ProjectsHost, server: &ServerKey, project: &Project) -> Option<String> {
+    let sel = home::selection(host);
+    if sel.server.as_ref() != Some(server) {
+        return None;
+    }
+    let selected_dir = sel.directory?;
+    let sel_key = opencode_servers::home::same_directory_key(&selected_dir);
+    if opencode_servers::home::same_directory_key(&project.directory) == sel_key
+        || host.has_worktree_at(project, path::trim(selected_dir.trim()))
+        || opencode_kit::project::project_sandboxes(&project.id)
+            .iter()
+            .any(|d| opencode_servers::home::same_directory_key(d) == sel_key)
+    {
+        return Some(selected_dir);
+    }
+    None
+}
+
 /// Removes project `id` from this client's used list (`HomeProjects` Close); the server keeps it.
-/// Clears Home's selection back to all projects on the active server if the hidden project was
-/// selected.
+/// Clears Home's selection back to all projects on the active server if the hidden project (or one
+/// of its secondary checkouts) was selected.
 pub fn hide_project(host: &mut dyn ProjectsHost, id: &str, tx: &mut Tx) {
     tx.instant();
-    let dir = host.project(id).map(|p| opencode_servers::home::same_directory_key(&p.directory));
     let active_server = host.active_server();
-    let was_selected = dir.as_deref().is_some_and(|d| {
-        let sel = home::selection(host);
-        sel.server.as_ref() == Some(&active_server)
-            && sel.directory.as_deref().is_some_and(|sd| opencode_servers::home::same_directory_key(sd) == d)
-    });
+    let (dir, was_selected) = {
+        let h: &dyn ProjectsHost = host;
+        let project = h.project(id);
+        let dir = project.map(|p| opencode_servers::home::same_directory_key(&p.directory));
+        let was_selected = project.is_some_and(|p| selected_checkout_for_project(h, &active_server, p).is_some());
+        (dir, was_selected)
+    };
     let drop_ids: HashSet<String> = host
         .projects()
         .iter()
@@ -339,7 +441,12 @@ pub fn hide_project(host: &mut dyn ProjectsHost, id: &str, tx: &mut Tx) {
 pub fn toggle_home_project(host: &mut dyn ProjectsHost, id: &str, tx: &mut Tx) {
     tx.instant();
     let server = host.active_server();
-    if let Some(dir) = host.project(id).map(|p| p.directory.clone()) {
+    let dir = {
+        let h: &dyn ProjectsHost = host;
+        h.project(id)
+            .map(|p| selected_checkout_for_project(h, &server, p).unwrap_or_else(|| p.directory.clone()))
+    };
+    if let Some(dir) = dir {
         home::toggle(host, &server, &dir);
     }
     host.project_state_mut().home_menu_open = false;
@@ -356,7 +463,14 @@ pub fn clear_home_project(host: &mut dyn ProjectsHost, tx: &mut Tx) {
 /// Resolves the project that owns `dir`: exact root or worktree sandbox first, then longest
 /// containing project root.
 pub fn project_at<'a>(host: &'a dyn ProjectsHost, dir: &str) -> Option<&'a Project> {
-    project_exactly_at(host, dir, "").or_else(|| project_containing(host, dir))
+    if path::is_scratch(dir) { return None; }
+    project_exactly_at(host, dir, "").or_else(|| {
+        // An explicitly chosen nested repo shouldn't briefly wear its parent's name.
+        if host.project_state().state_untracked().registering(&host.active_server(), dir) {
+            return None;
+        }
+        project_containing(host, dir)
+    })
 }
 
 /// Resolves a session's project (`projectForSession` in Desktop): a project rooted exactly at
@@ -373,21 +487,28 @@ pub fn project_for_session<'a>(host: &'a dyn ProjectsHost, s: &SessionInfo) -> O
 /// (`packages/app/src/session/model.ts:129-135`, `session-identity-header.tsx:131-135`,
 /// `opencode#67144`): a `"global"` project only matches when its root equals `dir`.
 pub fn project_for_session_in<'a>(host: &'a dyn ProjectsHost, s: &SessionInfo, dir: &str) -> Option<&'a Project> {
+    if s.project.starts_with("scratch-") || path::is_scratch(dir) { return None; }
     let by_id = || (!s.project.is_empty() && s.project != "global").then(|| host.project(&s.project)).flatten();
     project_exactly_at(host, dir, &s.project)
         .or_else(by_id)
         .or_else(|| project_containing(host, dir))
 }
 
-/// The project rooted at `dir` or with it as a sandbox, preferring `id` when several are.
+/// The project rooted at `dir` (preferred) or with it as a sandbox/worktree, preferring `id` when several match.
 fn project_exactly_at<'a>(host: &'a dyn ProjectsHost, dir: &str, id: &str) -> Option<&'a Project> {
     let dir = path::trim(dir.trim());
     if dir.is_empty() {
         return None;
     }
-    // Its checkout, or one of its worktrees: a sandbox, or one the server's inventory lists.
-    let at = |p: &&Project| path::same(path::trim(&p.directory), dir) || host.has_worktree_at(p, dir);
-    host.project(id).filter(at).or_else(|| host.projects().iter().find(at))
+    // Prefer an explicit `id` match, then an exact checkout root, and only then a worktree/sandbox
+    // match so a more-recently-active project listing `dir` as a worktree cannot claim a folder
+    // registered as its own project.
+    let exact = |p: &&Project| path::same(path::trim(&p.directory), dir);
+    let worktree = |p: &&Project| host.has_worktree_at(p, dir);
+    host.project(id)
+        .filter(|p| exact(p) || worktree(p))
+        .or_else(|| host.projects().iter().find(exact))
+        .or_else(|| host.projects().iter().find(worktree))
 }
 
 fn project_containing<'a>(host: &'a dyn ProjectsHost, dir: &str) -> Option<&'a Project> {
@@ -422,6 +543,7 @@ fn open_project_dialog_mode(host: &mut dyn ProjectsHost, stay_in_settings: bool,
     let title: String = opencode_i18n::t!("command.project.open").into();
     let target = server.clone();
     let on_pick: remote_picker::OnPick = Rc::new(move |h, dir, tx| {
+        tx.instant();
         if h.active_server() != target {
             h.switch_server(&target);
         }
@@ -457,7 +579,9 @@ pub fn try_open_project_dir(host: &mut dyn ProjectsHost, raw_dir: &str, start_se
     }
     host.set_draft_dir(dir.clone());
     if host.is_live() && !host.is_stage() {
-        if host.write_server(Write::OpenProject { directory: dir, start_session }) {
+        if host.write_server(Write::OpenProject { directory: dir.clone(), start_session }) {
+            let server = host.active_server();
+            host.project_state_mut().step_registration(RegistrationEvent::Started { server, directory: dir });
             host.set_status("Opening project…".into());
             return true;
         }
@@ -487,11 +611,13 @@ pub fn apply_project_opened(
     host: &mut dyn ProjectsHost,
     requested: &str,
     location: LocationInfo,
-    projects: Vec<Project>,
+    mut projects: Vec<Project>,
     session: Option<SessionInfo>,
     tx: &mut Tx,
 ) {
     tx.instant();
+    registration_finished(host, requested);
+    preserve_project_activity(host.projects(), &mut projects);
     *host.projects_mut() = projects;
     let dir = clean_dir(if location.directory.is_empty() { &location.project_directory } else { &location.directory });
     let root = clean_dir(if location.canonical.is_empty() { &dir } else { &location.canonical });
@@ -503,14 +629,32 @@ pub fn apply_project_opened(
     } else {
         ensure_local_project(host, if root == "/" { &dir } else { &root }, Some(&location.project_id))
     };
-    if !dir.is_empty() {
+    // Register secondary checkouts (e.g. a second clone sharing the same Git project ID) on the
+    // project's checkout root rather than collapsing them onto the canonical primary worktree.
+    let checkout_root = if location.project_id != "global" && project_id != "global" {
+        let proj_dir = clean_dir(&location.project_directory);
+        if proj_dir.is_empty() || proj_dir == "/" { dir.clone() } else { proj_dir }
+    } else {
+        dir.clone()
+    };
+    if !dir.is_empty()
+        && !checkout_root.is_empty()
+        && host
+            .project(&project_id)
+            .is_some_and(|p| !path::same(path::trim(&p.directory), path::trim(&checkout_root)))
+    {
+        opencode_kit::project::add_project_sandbox(&project_id, checkout_root.clone());
+    }
+    // The picker already installed the draft. Only adopt a canonicalized path if the
+    // user is still on that folder; a late reply mustn't reset a later choice.
+    if !dir.is_empty() && dir != requested && path::same(host.draft_dir(), requested) {
         host.set_draft_dir(dir.clone());
     }
     let resolved = host
         .project(&project_id)
         .map_or_else(|| if root == "/" { dir.clone() } else { root.clone() }, |p| p.directory.clone());
     touch_project(host, &project_id);
-    home::note_project_opened(host, requested, &dir, &resolved, tx);
+    home::note_project_opened(host, requested, &checkout_root, &resolved, tx);
     let server_label = host
         .live_server()
         .map(|s| s.base.trim_start_matches("http://").to_owned())

@@ -84,6 +84,11 @@ pub trait Transport: Send + Sync {
     fn reconnect(&self) -> BoxFuture<'_, bool> {
         Box::pin(async { false })
     }
+
+    /// Restarts a managed background service and resolves once the replacement is healthy (`service.restart`).
+    fn restart(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Err("No managed background service to restart".to_owned()) })
+    }
 }
 
 /// An unread event stream whose status and content type have been checked.

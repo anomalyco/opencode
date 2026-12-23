@@ -117,6 +117,15 @@ fn capabilities(model_id: &str) -> ModelCaps {
             language_field: LanguageField::Language,
         };
     }
+    // OpenCode's jeff-asr answers verbose_json with word and segment times.
+    if model_id == "jeff-asr" {
+        return ModelCaps {
+            stream: true,
+            timestamps: TimestampSupport::SegmentAndWord,
+            diarize: false,
+            language_field: LanguageField::Language,
+        };
+    }
     if model_id.contains("diarize") {
         return ModelCaps {
             stream: true,

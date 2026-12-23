@@ -1,6 +1,8 @@
 export * as ClaudeIO from "./io.js"
 
 import type { Options } from "@anthropic-ai/claude-agent-sdk"
+import type { Transport } from "@modelcontextprotocol/client"
+import type { StdioServerParameters } from "@modelcontextprotocol/client/stdio"
 import { readdir, stat } from "node:fs/promises"
 import path from "node:path"
 import { which } from "../../../../util/which.js"
@@ -17,6 +19,8 @@ export interface Interface {
   readonly sessionExists: (sessionID: string, configDir?: string) => Promise<boolean>
   readonly fork: (sessionID: string, messageID: string, configDir?: string) => Promise<ClaudeFork.Result | undefined>
   readonly remove: (sessionID: string, configDir?: string) => Promise<void>
+  // Runs `claude` as an MCP server
+  readonly transport: (server: StdioServerParameters) => Promise<Transport>
 }
 
 export const real: Interface = {
@@ -48,6 +52,10 @@ export const real: Interface = {
   },
   remove: (sessionID, configDir) =>
     configDir ? inFolder(configDir, "remove", [sessionID]) : helpers.remove(sessionID),
+  transport: async (server) => {
+    const { StdioClientTransport } = await import("@modelcontextprotocol/client/stdio")
+    return new StdioClientTransport(server)
+  },
 }
 
 class WorkerUnavailableError extends Error {}

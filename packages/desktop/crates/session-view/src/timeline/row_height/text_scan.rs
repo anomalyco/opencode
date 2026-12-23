@@ -3,8 +3,8 @@
 //!
 //! Replaces 9 separate full-body substring passes and full-body `DefaultHasher` re-hashing on
 //! every streamed token with:
-//! - One fused byte pass over `body` for cold/settled rows (cached in a 512-entry LRU keyed by
-//!   `Assistant::part_gen`),
+//! - One fused byte pass over `body` for cold/settled rows (cached in a 4-way set-associative
+//!   8,192-slot LRU keyed by `Assistant::part_gen` with O(1) eviction),
 //! - An explicit `LiveState` machine (`step_live`) that consumes verified `(append_epoch, prev_len)`
 //!   proofs from `opencode_kit::model::Transcript::{text,reasoning}_append_proof` to advance
 //!   strictly over `&body[cursor.scanned_len..]` in `O(delta)` with `0 B` prefix copy, zero
@@ -18,7 +18,7 @@
 mod live;
 mod reply;
 use reply::Reply;
-pub(in crate::timeline) use reply::reply_facts;
+pub(in crate::timeline) use reply::{reply_facts, thought_facts};
 
 use std::cell::RefCell;
 use std::hash::DefaultHasher;
@@ -26,8 +26,8 @@ use std::num::NonZeroU64;
 
 use opencode_kit::model::TextAppendProof;
 
-use super::super::lru::{SessionLru, ensure_rest_hook};
-use super::text_scan_bytes::{advance_incremental, compute_full, compute_full_parts};
+use super::super::lru::ensure_rest_hook;
+use super::text_scan_bytes::{LineState, advance_incremental, compute_full, compute_full_parts};
 use live::{LiveEffect, LiveEvent, LiveState, step_live};
 
 pub(in crate::timeline) const FLAG_UI: u16 = 1 << 0;
@@ -42,8 +42,106 @@ pub(in crate::timeline) const FLAG_VIDEO: u16 = 1 << 8;
 pub(in crate::timeline) const FLAG_PIPE: u16 = 1 << 9;
 pub(in crate::timeline) const FLAG_INDENT_FENCE: u16 = 1 << 10;
 pub(in crate::timeline) const FLAG_SES_RAW: u16 = 1 << 11;
+/// Whether `group_hash::may_have_table` holds (`|` and `-` on the same line plus `\n`), or a chip
+/// rewrite may have introduced one on a pipe-containing reply. Shares bit 12 with
+/// `text_scan_bytes`'s private `MONO_INLINE_MATH` helper (stripped by `PUBLIC_MONO_MASK` before
+/// populating `TextScan::flags`).
+pub(in crate::timeline) const FLAG_TABLE: u16 = 1 << 12;
+/// Whether the body contains a bare CR (`\r` not followed by `\n`). Shares bit 13 with
+/// `text_scan_bytes`'s private `MONO_MATH_WORD` helper (stripped by `PUBLIC_MONO_MASK` before
+/// populating `TextScan::flags`).
+pub(super) const FLAG_BARE_CR: u16 = 1 << 13;
+// Bits 12..=14 are internal monotonic helpers in `text_scan_bytes::mono_flags` only.
+pub(in crate::timeline) const FLAG_DISPLAY_MATH: u16 = 1 << 15;
 
-const TEXT_SCAN_KEPT: usize = 512;
+/// 4-way set-associative slot count (`2048` sets × `4` ways) replacing the 512-entry O(N)-evict
+/// `SessionLru` so mounted settled rows across multiple large tabs do not thrash or scan on evict.
+const TEXT_SCAN_WAYS: usize = 4;
+const TEXT_SCAN_SLOTS: usize = 8192;
+const TEXT_SCAN_SETS: usize = TEXT_SCAN_SLOTS / TEXT_SCAN_WAYS;
+const TEXT_SCAN_SHIFT: u32 = u64::BITS - TEXT_SCAN_SETS.trailing_zeros();
+
+const _: () = {
+    assert!(TEXT_SCAN_WAYS.is_power_of_two());
+    assert!(TEXT_SCAN_SLOTS.is_power_of_two());
+    assert!(TEXT_SCAN_SLOTS >= TEXT_SCAN_WAYS);
+    assert!(TEXT_SCAN_SETS * TEXT_SCAN_WAYS == TEXT_SCAN_SLOTS);
+    assert!(TEXT_SCAN_SETS > 1);
+    assert!(TEXT_SCAN_SETS.is_power_of_two());
+};
+
+#[derive(Clone, Copy, Default)]
+struct TextScanSlot {
+    part_gen: u64,
+    hash: u64,
+    flags: u16,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<TextScanSlot>() <= 24);
+
+#[inline]
+fn scan_set_base(raw_gen: u64) -> usize {
+    (raw_gen.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> TEXT_SCAN_SHIFT) as usize * TEXT_SCAN_WAYS
+}
+
+struct TextScanCache {
+    slots: Vec<TextScanSlot>,
+}
+
+impl TextScanCache {
+    const fn new() -> Self {
+        Self { slots: Vec::new() }
+    }
+
+    fn lookup(&mut self, part_gen: NonZeroU64) -> Option<TextScan> {
+        let raw_gen = part_gen.get();
+        let base = scan_set_base(raw_gen);
+        let set = self.slots.get_mut(base..base + TEXT_SCAN_WAYS)?;
+        let way = set.iter().position(|slot| slot.part_gen == raw_gen)?;
+        let scan = TextScan {
+            flags: set[way].flags,
+            hash: set[way].hash,
+        };
+        if way != 0 {
+            set[..=way].rotate_right(1);
+        }
+        Some(scan)
+    }
+
+    fn insert(&mut self, part_gen: NonZeroU64, scan: TextScan) -> bool {
+        let need_hook = self.slots.is_empty();
+        if need_hook {
+            self.slots.resize_with(TEXT_SCAN_SLOTS, TextScanSlot::default);
+        }
+        let raw_gen = part_gen.get();
+        let base = scan_set_base(raw_gen);
+        let set = &mut self.slots[base..base + TEXT_SCAN_WAYS];
+        // Occupied entries stay packed at the front of each set, so an empty slot never precedes a duplicate.
+        let victim = set
+            .iter()
+            .position(|slot| slot.part_gen == raw_gen || slot.part_gen == 0)
+            .unwrap_or(TEXT_SCAN_WAYS - 1);
+        set[victim] = TextScanSlot {
+            part_gen: raw_gen,
+            hash: scan.hash,
+            flags: scan.flags,
+        };
+        if victim != 0 {
+            set[..=victim].rotate_right(1);
+        }
+        need_hook
+    }
+
+    fn clear(&mut self) {
+        self.slots.clear();
+        self.slots.shrink_to_fit();
+    }
+
+    fn cache_bytes(&self) -> usize {
+        self.slots.capacity().saturating_mul(size_of::<TextScanSlot>())
+    }
+}
 
 /// Cached content-flag bitmask and full-body hash for a `Part::Text`.
 #[derive(Clone, Copy)]
@@ -61,12 +159,17 @@ impl TextScan {
     /// Builds [`crate::style::MarkdownHints`] from this scan's pre-computed content flags.
     #[inline]
     pub(in crate::timeline) fn markdown_hints(self) -> crate::style::MarkdownHints {
+        let has_fence = self.has(FLAG_FENCE);
         crate::style::MarkdownHints {
             has_pipe: self.has(FLAG_PIPE),
             has_img: self.has(FLAG_IMG),
             has_link: self.has(FLAG_LINK),
             has_ses_raw: self.has(FLAG_SES_RAW),
-            has_fence: self.has(FLAG_FENCE),
+            has_fence,
+            // `FLAG_DISPLAY_MATH` also latches on `&`/`\`-escaped fence info tags (e.g. `merm&#97;id`),
+            // and `FLAG_BARE_CR` guards bare-CR line endings that `scan_fence_lines` does not split.
+            has_mermaid: self.has(FLAG_MERMAID)
+                || (has_fence && (self.has(FLAG_DISPLAY_MATH) || self.has(FLAG_BARE_CR))),
         }
     }
 }
@@ -77,7 +180,9 @@ struct IncrementalCursor {
     reply: Option<Box<Reply>>,
     hasher: DefaultHasher,
     mono_flags: u16,
-    settled_mermaid: bool,
+    settled_flags: u8,
+    table_state: u8,
+    line_state: LineState,
     last_nl: usize,
     scan: TextScan,
 }
@@ -88,13 +193,16 @@ impl IncrementalCursor {
     }
 
     fn from_full(body: &str) -> Self {
-        let (scan, hasher, mono_flags, settled_mermaid, last_nl) = compute_full_parts(body);
+        let (scan, hasher, mono_flags, settled_flags, line_state, table_state, last_nl) =
+            compute_full_parts(body);
         Self {
             scanned_len: body.len(),
             reply: None,
             hasher,
             mono_flags,
-            settled_mermaid,
+            settled_flags,
+            table_state,
+            line_state,
             last_nl,
             scan,
         }
@@ -111,7 +219,9 @@ impl IncrementalCursor {
             self.scanned_len,
             &mut self.hasher,
             &mut self.mono_flags,
-            &mut self.settled_mermaid,
+            &mut self.settled_flags,
+            &mut self.line_state,
+            &mut self.table_state,
             &mut self.last_nl,
         );
         self.scanned_len = body.len();
@@ -135,7 +245,7 @@ enum PacedEvent<'a> {
 }
 
 thread_local! {
-    static TEXT_SCANS: RefCell<SessionLru<NonZeroU64, TextScan, TEXT_SCAN_KEPT>> = RefCell::new(SessionLru::new());
+    static TEXT_SCANS: RefCell<TextScanCache> = const { RefCell::new(TextScanCache::new()) };
     static LIVE_SCAN: RefCell<LiveState> = const { RefCell::new(LiveState::Empty) };
     static PACED_SCAN: RefCell<PacedState> = const { RefCell::new(PacedState::Empty) };
 }
@@ -166,9 +276,9 @@ fn run_live_effect(effect: LiveEffect) {
         LiveEffect::None => {}
         LiveEffect::EnsureRestHook => ensure_rest_hook(),
         LiveEffect::Promote(g, scan) => {
-            TEXT_SCANS.with_borrow_mut(|m| {
-                m.insert_or_evict(g, scan);
-            });
+            if TEXT_SCANS.with_borrow_mut(|m| m.insert(g, scan)) {
+                ensure_rest_hook();
+            }
         }
     }
 }
@@ -194,7 +304,7 @@ pub(in crate::timeline) fn text_scan(
         run_live_effect(effect);
         return scan.unwrap_or_else(|| compute_full(body));
     }
-    if let Some(hit) = TEXT_SCANS.with_borrow_mut(|m| m.get_mut(&g).copied()) {
+    if let Some(hit) = TEXT_SCANS.with_borrow_mut(|m| m.lookup(g)) {
         return hit;
     }
     let (promoted, effect) =
@@ -203,7 +313,11 @@ pub(in crate::timeline) fn text_scan(
     if let Some(scan) = promoted {
         return scan;
     }
-    TEXT_SCANS.with_borrow_mut(|m| *m.get_or_insert_with(g, || compute_full(body)).0)
+    let scan = compute_full(body);
+    if TEXT_SCANS.with_borrow_mut(|m| m.insert(g, scan)) {
+        ensure_rest_hook();
+    }
+    scan
 }
 
 /// Like [`text_scan`], avoiding decompressing settled [`opencode_kit::model::ProseText`] on
@@ -216,7 +330,7 @@ pub(in crate::timeline) fn text_scan_prose(
 ) -> TextScan {
     if !live
         && let Some(g) = part_gen
-        && let Some(hit) = TEXT_SCANS.with_borrow_mut(|m| m.get_mut(&g).copied())
+        && let Some(hit) = TEXT_SCANS.with_borrow_mut(|m| m.lookup(g))
     {
         return hit;
     }
@@ -284,17 +398,13 @@ pub(in crate::timeline) fn with_reply<T>(
 }
 
 pub(super) fn rest_trim(has_active: bool, full_rest: bool) {
-    TEXT_SCANS.with(|c| {
-        if let Ok(mut m) = c.try_borrow_mut() {
-            m.trim_to(if !has_active {
-                0
-            } else if full_rest {
-                64
-            } else {
-                128
-            });
-        }
-    });
+    if full_rest || !has_active {
+        TEXT_SCANS.with(|c| {
+            if let Ok(mut m) = c.try_borrow_mut() {
+                m.clear();
+            }
+        });
+    }
     LIVE_SCAN.with(|c| {
         if let Ok(mut s) = c.try_borrow_mut() {
             let (_, effect) = step_live(&mut s, LiveEvent::Trim);
@@ -310,7 +420,7 @@ pub(super) fn rest_trim(has_active: bool, full_rest: bool) {
 
 pub(super) fn cache_bytes() -> usize {
     TEXT_SCANS
-        .with(|c| c.try_borrow().map_or(0, |m| m.table_bytes()))
+        .with(|c| c.try_borrow().map_or(0, |m| m.cache_bytes()))
         .saturating_add(PACED_SCAN.with(|c| c.try_borrow().map_or(0, |s| match &*s {
             PacedState::Verified { cursor, .. } => cursor.reply_bytes(),
             PacedState::Empty => 0,

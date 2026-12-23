@@ -26,7 +26,7 @@ pub mod wordmark;
 use std::cell::Cell;
 use std::time::Duration;
 
-use rune::Tx;
+use rune::{Tx, WakeKey};
 
 use input::Auto;
 pub use input::{
@@ -45,6 +45,10 @@ pub trait EggHost: opencode_kernel::AppEnv {
     fn is_draft_route(&self) -> bool;
     fn interface_sounds(&self) -> bool;
     fn focus_composer(&mut self);
+    /// Whether this window is currently presenting on the GPU renderer.
+    fn is_gpu_renderer(&self) -> bool {
+        gpu::on_gpu()
+    }
 }
 
 pub(crate) fn arg(name: &str) -> Option<String> {
@@ -63,6 +67,23 @@ pub struct Egg {
     /// The window is off screen (minimised, hidden or covered whole): Desktop's frame loops stop
     /// with `requestAnimationFrame`, and so do the egg's.
     pub off_screen: bool,
+    /// Logical-clock deadline bits currently armed under [`EGG_BLINK_WAKE_KEY`].
+    wake_due: Cell<Option<u64>>,
+}
+
+/// Even ASCII `WakeKey` (`b"egg_blk0"`, LSB `0`) for the idle lodger's next blink.
+const EGG_BLINK_WAKE_KEY: WakeKey = WakeKey::new(0x6567_675f_626c_6b30);
+
+fn sync_blink_wake(wake_due: &Cell<Option<u64>>, want: Option<f64>, now: f64, tx: &mut Tx) {
+    let want = want.filter(|due| due.is_finite()).map(|due| if due <= 0.0 { 0.0 } else { due });
+    let c = tx.clock();
+    let clock = if c.is_finite() && (!now.is_finite() || c > now) { c } else { now };
+    match (wake_due.get(), want) {
+        (None, None) => {}
+        (Some(_), None) => { wake_due.set(None); tx.cancel_wake(EGG_BLINK_WAKE_KEY); }
+        (Some(prev), Some(due)) if prev == due.to_bits() && clock.is_finite() && clock < due => {}
+        (_, Some(due)) => { wake_due.set(Some(due.to_bits())); tx.wake_at_key(EGG_BLINK_WAKE_KEY, due); }
+    }
 }
 
 /// Where things are on the page, in the new-session panel's points, as the last layout put them.
@@ -265,6 +286,18 @@ impl Live {
     fn spent(&self) -> bool {
         self.state == State::Hidden && self.lodger.c.eyes == 0.0 && !self.lodger.frames.is_running() && self.board.is_none() && self.game.is_none() && self.shimmer == Shimmer::Off && self.lodger.blink == lodger::Blink::Open
     }
+
+    fn moving(&self) -> bool {
+        self.lodger.frames.is_running() || self.board.as_ref().is_some_and(|b| b.frames.is_running()) || self.game.is_some() || self.lodger.blink != lodger::Blink::Open || self.shimmer != Shimmer::Off || self.auto != Auto::Off
+    }
+
+    fn expected_flat(&self, flat: bool) -> Flat {
+        match (flat, self.state == State::Hidden && self.shimmer == Shimmer::Off) {
+            (false, _) => Flat::None,
+            (true, true) => Flat::Page,
+            (true, false) => Flat::Egg,
+        }
+    }
 }
 
 impl Board {
@@ -298,11 +331,32 @@ pub fn poll(s: &mut dyn EggHost, now: f64, tx: &mut Tx) -> bool {
     if sound::tick(now) {
         tx.wake_after(Duration::ZERO);
     }
-    if s.egg().off_screen { return false; }
+    let egg = s.egg();
+    if egg.off_screen { sync_blink_wake(&egg.wake_due, None, now, tx); return false; }
     input::drive(s, tx);
-    if s.egg().live.is_none() { return false; }
+    let egg = s.egg();
+    let Some(live) = egg.live.as_deref() else { sync_blink_wake(&egg.wake_due, None, now, tx); return false; };
+    let flat = wordmark::flat_visible(live.state);
+    if started.is_none()
+        && !live.moving()
+        && !live.spent()
+        && live.geo.get() == live.applied
+        && !matches!(live.lodger.blink_timer, BlinkTimer::Due(due) if now >= due)
+        && !(matches!(live.state, State::Idle { .. }) && live.lodger.blink_timer == BlinkTimer::Off && !live.lodger.still)
+        && (egg.found || matches!(live.state, State::Hidden | State::Drag | State::Snap))
+        && live.sink.target() == if wordmark::drop_over(live.state) { 1.0 } else { 0.0 }
+        && live.flat_shown == flat
+        && live.page.flat == live.expected_flat(flat)
+        && live.asks.is_empty()
+        && live.cues.is_empty()
+    {
+        let want = match live.lodger.blink_timer { BlinkTimer::Due(due) => Some(due), BlinkTimer::Off => None };
+        sync_blink_wake(&egg.wake_due, want, now, tx);
+        gpu::set_animating(false);
+        return false;
+    }
     let egg = s.egg_mut();
-    let Some(live) = egg.live.as_deref_mut() else { return false };
+    let Some(live) = egg.live.as_deref_mut() else { sync_blink_wake(&egg.wake_due, None, now, tx); return false; };
     let page = live.page;
     let state = live.state;
     let geo = live.geo.get();
@@ -346,11 +400,7 @@ pub fn poll(s: &mut dyn EggHost, now: f64, tx: &mut Tx) -> bool {
     live.flat_shown = flat;
     if let Shimmer::Running { since } = live.shimmer && now - since >= SHIMMER { live.shimmer = Shimmer::Off; }
     live.lodger.end_blink(now);
-    live.page.flat = match (flat, live.state == State::Hidden && live.shimmer == Shimmer::Off) {
-        (false, _) => Flat::None,
-        (true, true) => Flat::Page,
-        (true, false) => Flat::Egg,
-    };
+    live.page.flat = live.expected_flat(flat);
     let mut focus = false;
     for a in live.asks.drain(..) {
         match a {
@@ -360,13 +410,15 @@ pub fn poll(s: &mut dyn EggHost, now: f64, tx: &mut Tx) -> bool {
     }
     // Asked for (and their numbers drawn) where they happened; played together at the frame's end.
     for s in live.cues.drain(..) { sound::play(s, now); }
-    let moving = live.lodger.frames.is_running() || live.board.as_ref().is_some_and(|b| b.frames.is_running()) || live.game.is_some() || live.lodger.blink != lodger::Blink::Open || live.shimmer != Shimmer::Off || live.auto != Auto::Off;
-    if moving { tx.wake_after(Duration::ZERO); } else if let BlinkTimer::Due(due) = live.lodger.blink_timer { tx.wake_at(due); }
+    let (moving, spent) = (live.moving(), live.spent());
+    let want = match live.lodger.blink_timer { BlinkTimer::Due(due) if !moving && !spent => Some(due), _ => None };
+    sync_blink_wake(&egg.wake_due, want, now, tx);
+    if moving { tx.wake_after(Duration::ZERO); }
     gpu::set_animating(moving);
     if let Some(t) = started { COST.with(|c| c.set([t.elapsed().as_secs_f64() * 1e6, c.get()[1]])); }
     trace(live, now);
     let changed = live.state != state || live.page != page;
-    if live.spent() {
+    if spent {
         egg.live = None;
         mark("gone", now);
         gpu::set_animating(false);
@@ -403,7 +455,7 @@ pub(crate) fn mark(what: &str, now: f64) {
         return;
     }
     let (heap, footprint) = memory_stats();
-    eprintln!("egg memory {what} t={now:.3} heap={heap} footprint={footprint}");
+    opencode_kernel::diag_eprintln!("egg memory {what} t={now:.3} heap={heap} footprint={footprint}");
 }
 
 /// `--egg-trace <file>`: one JSON line per frame of what the egg drew, as the harness reads

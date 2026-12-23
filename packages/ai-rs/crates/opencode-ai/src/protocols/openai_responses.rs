@@ -30,9 +30,10 @@ use crate::protocols::compaction::OpenAiResponsesCompaction;
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
 use crate::protocols::responses_reasoning::{Channel, ReasoningText};
 use crate::protocols::shared::{
-    adds_tools, apply_openai_request_ttl, effort_update, flatten_tools, json_number_f64,
-    mint_item_id, prompt_cache_key, reported_billing, resolve_effort_updates, subtract_tokens,
-    sum_tokens, tool_call_from_json_text, tool_result_text, tools_update, total_tokens,
+    adds_tools, apply_openai_request_ttl, can_finalize_tools, effort_update, flatten_tools,
+    json_number_f64, mint_item_id, prompt_cache_key, reported_billing, resolve_effort_updates,
+    subtract_tokens, sum_tokens, tool_call_from_json_text, tool_result_text, tools_update,
+    total_tokens,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -3144,7 +3145,13 @@ impl ResponsesParser {
         is_completed: bool,
     ) -> Result<()> {
         let response_obj = event_obj.get("response").and_then(Value::as_object);
+        let incomplete_reason = response_obj
+            .and_then(|r| r.get("incomplete_details"))
+            .and_then(|d| d.get("reason"))
+            .and_then(Value::as_str);
         if is_completed {
+            let finalize_tools =
+                can_finalize_tools(map_finish_reason(true, incomplete_reason, false));
             if let Some(Value::Array(output_items)) = response_obj.and_then(|r| r.get("output")) {
                 for (index, raw_item) in output_items.iter().enumerate() {
                     let Some(item_obj) = raw_item.as_object() else {
@@ -3162,7 +3169,8 @@ impl ResponsesParser {
                         ));
                     }
                     let recoverable = ty == "compaction"
-                        || ((ty == "function_call" || ty == "custom_tool_call")
+                        || (finalize_tools
+                            && (ty == "function_call" || ty == "custom_tool_call")
                             && self.tools.contains_key(&item_id));
                     if !recoverable {
                         continue;
@@ -3170,13 +3178,15 @@ impl ResponsesParser {
                     self.on_output_item_done(events, item_obj, Some(index as u64))?;
                 }
             }
-            // Flush any remaining pending tool calls when provider omitted output_item.done.
-            let remaining: Vec<String> = self.tool_order.clone();
-            for key in remaining {
-                if self.tools.get(&key).is_some_and(|t| t.is_custom) {
-                    self.close_custom_tool(events, &key, None);
+            if finalize_tools {
+                // Flush any remaining pending tool calls when provider omitted output_item.done.
+                let remaining: Vec<String> = self.tool_order.clone();
+                for key in remaining {
+                    if self.tools.get(&key).is_some_and(|t| t.is_custom) {
+                        self.close_custom_tool(events, &key, None);
+                    }
+                    self.finish_tool(events, &key, None);
                 }
-                self.finish_tool(events, &key, None);
             }
         }
 
@@ -3202,38 +3212,8 @@ impl ResponsesParser {
             }));
         }
 
-        let incomplete_reason = response_obj
-            .and_then(|r| r.get("incomplete_details"))
-            .and_then(|d| d.get("reason"))
-            .and_then(Value::as_str);
-
-        let mut finish_reason = match incomplete_reason {
-            None => {
-                if self.has_function_call {
-                    FinishReason::ToolCalls
-                } else if !is_completed {
-                    FinishReason::Unknown
-                } else {
-                    FinishReason::Stop
-                }
-            }
-            Some("max_output_tokens") => FinishReason::Length,
-            Some("content_filter") => FinishReason::ContentFilter,
-            Some("reasoning_deadline_exceeded") => {
-                if self.has_function_call {
-                    FinishReason::ToolCalls
-                } else {
-                    FinishReason::Stop
-                }
-            }
-            Some(_) => {
-                if self.has_function_call {
-                    FinishReason::ToolCalls
-                } else {
-                    FinishReason::Unknown
-                }
-            }
-        };
+        let mut finish_reason =
+            map_finish_reason(is_completed, incomplete_reason, self.has_function_call);
 
         let mut raw_reason = incomplete_reason.map(str::to_owned);
         if self.refused && finish_reason == FinishReason::Stop {
@@ -3699,6 +3679,40 @@ pub(crate) fn map_usage(
         native: Some(native),
         ..Usage::default()
     })
+}
+
+fn map_finish_reason(
+    is_completed: bool,
+    incomplete_reason: Option<&str>,
+    has_function_call: bool,
+) -> FinishReason {
+    match incomplete_reason {
+        None => {
+            if has_function_call {
+                FinishReason::ToolCalls
+            } else if !is_completed {
+                FinishReason::Unknown
+            } else {
+                FinishReason::Stop
+            }
+        }
+        Some("max_output_tokens") => FinishReason::Length,
+        Some("content_filter") => FinishReason::ContentFilter,
+        Some("reasoning_deadline_exceeded") => {
+            if has_function_call {
+                FinishReason::ToolCalls
+            } else {
+                FinishReason::Stop
+            }
+        }
+        Some(_) => {
+            if has_function_call {
+                FinishReason::ToolCalls
+            } else {
+                FinishReason::Unknown
+            }
+        }
+    }
 }
 
 fn content_filter_category(raw: Option<&Value>) -> Option<String> {

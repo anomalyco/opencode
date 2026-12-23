@@ -10,7 +10,7 @@ pub use opencode_feature_open_in::*;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kernel::{Feature, KernelBuilder, Slot};
 #[cfg(not(target_arch = "wasm32"))]
-use rune::{Align, Anim, PointerPress, el, icon, row};
+use rune::{Align, PointerPress, el, icon, row};
 use rune::{El, Tx};
 #[cfg(not(target_arch = "wasm32"))]
 use rune_kit::Loader;
@@ -268,13 +268,24 @@ impl App {
     /// Why session `sid`'s folder is refused for browser previews as too broad (`$HOME` or a
     /// filesystem/system/broad-home root), if any.
     #[cfg(not(target_arch = "wasm32"))]
+    #[allow(dead_code)]
     pub(crate) fn broad_workspace_refusal(&self, sid: Option<&str>) -> Option<browser_policy::Refusal> {
-        let dir = self.link_directory(sid?);
+        self.broad_workspace_refusal_for(None, sid, None)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn broad_workspace_refusal_for(
+        &self,
+        owner: Option<&opencode_kit::servers::ServerKey>,
+        sid: Option<&str>,
+        fallback_dir: Option<&str>,
+    ) -> Option<browser_policy::Refusal> {
+        let dir = self.browser_session_directory_for(owner, sid?, fallback_dir);
         if dir.is_empty() {
             return None;
         }
         use browser_policy::{LocalWorkspaceRoot, Refusal, WorkspaceRootSafety};
-        if self.session_server_is_local(sid) {
+        if self.session_server_is_local_for(owner, sid) {
             match self.pinned_sidecar_root_status(&dir) {
                 LocalWorkspaceRoot::Home => Some(Refusal::HomeWorkspace),
                 LocalWorkspaceRoot::Broad => Some(Refusal::BroadWorkspace),
@@ -294,11 +305,13 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn broad_workspace_refusal_for_path(
         &self,
+        owner: Option<&opencode_kit::servers::ServerKey>,
         sid: Option<&str>,
+        fallback_dir: Option<&str>,
         target: &str,
     ) -> Option<browser_policy::Refusal> {
-        let broad = self.broad_workspace_refusal(sid)?;
-        let dir = self.link_directory(sid?);
+        let broad = self.broad_workspace_refusal_for(owner, sid, fallback_dir)?;
+        let dir = self.browser_session_directory_for(owner, sid?, fallback_dir);
         if browser_policy::path_within_root_lex(target, &dir) {
             return Some(broad);
         }
@@ -442,7 +455,6 @@ pub fn button(s: &App, p: &Pal, key: &'static str, rel: &str) -> Option<El> {
         .center()
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .role("button")
         .label(opencode_i18n::t!("plugin.file.open.ariaLabel", app = label))
         .help(opencode_i18n::t!("plugin.file.open.ariaLabel", app = label))
@@ -462,7 +474,6 @@ pub fn button(s: &App, p: &Pal, key: &'static str, rel: &str) -> Option<El> {
         .fill(if open { p.pressed } else { rune::Color::TRANSPARENT })
         .hover(if open { rune::Color::TRANSPARENT } else { p.hover })
         .press(if open { rune::Color::TRANSPARENT } else { p.pressed })
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .role("button")
         .label_static(opencode_i18n::t!("plugin.file.open.menu"))
         .expanded(open)

@@ -407,7 +407,8 @@ pub fn bun_json(command: &mut std::process::Command, input: Option<&Value>) -> V
     drop(stdin);
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    serde_json::from_str(String::from_utf8_lossy(&output.stdout).lines().last().unwrap_or_default()).unwrap()
+    serde_json::from_str(String::from_utf8_lossy(&output.stdout).lines().last().unwrap_or_default())
+        .unwrap_or_else(|error| panic!("invalid oracle JSON: {error}\n{}", String::from_utf8_lossy(&output.stderr)))
 }
 
 pub fn component_info(extra: Value) -> Info {
@@ -674,7 +675,12 @@ impl<H: std::ops::Deref<Target = Harness>> Mounted for H {
 
 fn switch_theme(harness: &impl Mounted, remount: bool) {
     let tui = harness.tui();
-    assert!(tui.theme.borrow_mut().set(SWITCHED));
+    {
+        let mut theme = tui.theme.borrow_mut();
+        assert!(theme.has(SWITCHED));
+        // Switch without persisting `cli.json`, so an async reload cannot wipe in-memory `Deps.config`.
+        theme.config_name(SWITCHED);
+    }
     tui.theme_changed();
     if remount {
         tui.navigate(Route::clone(&tui.route()));

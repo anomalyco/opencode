@@ -20,24 +20,24 @@ mod files;
 mod lists;
 mod log;
 pub mod media;
+mod ops;
 pub(crate) mod plain;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod save;
 pub mod script;
-pub mod secret;
-
-use std::borrow::Cow;
-use std::hash::{Hash, Hasher};
+mod trigger_inner;
 
 use opencode_kit::model::{ToolPayload, ToolStatus, ToolSummary};
-use rune::{El, col, row, text};
+use rune::{El, col};
 
 use crate::TimelineHost;
 use crate::palette::Pal;
-use crate::style::{INSTANT, TOOL_CODE, UI};
+use crate::style::{TOOL_CODE, UI};
 
 pub(crate) use console::{
-    MAX_H as CONSOLE_MAX_H, current_output, current_output_len, script_console,
+    FinishedShellStamp, MAX_H as CONSOLE_MAX_H, ResolvedShellOutput, current_output,
+    current_output_len, finished_shell_stamp, lookup_finished_shell, resolve_shell_output,
+    script_console, shell_console, shell_event_key_visible,
 };
 mod activity;
 pub use activity::{CallActivity, owns_call};
@@ -45,7 +45,7 @@ pub use console::{console_open, follow as shell_follow};
 pub use details::{is_open as details_open, on_key as details_key, overlay as details_overlay};
 pub use execute::script_output_text;
 pub(crate) use execute::{
-    enter_viewable_pass, flat_output_prefix, has_error as execute_has_error, has_script_output,
+    enter_viewable_pass, error as execute_error, flat_output_prefix, has_error as execute_has_error, has_script_output,
     is_output_open as is_execute_output_open, shown_calls,
 };
 pub use files::{draws_card as file_draws_card, group as file_group, is_file_tool, shut_files};
@@ -53,7 +53,7 @@ pub(crate) use log::INLINE as LOG_INLINE;
 
 /// Approximate UI-thread heap bytes retained in tool-view TLS caches
 /// (`FLAT_CALLS_CACHE` + `OPEN_DIFFS` + `DIFF_PREP_CACHE` + `EDIT_COUNTS`/`CHAINED_COUNTS` +
-/// `VIEWABLE` + `LOG_CACHE` + `HIGHLIGHT_CACHE` + `MEDIA_META_CACHE` +
+/// `VIEWABLE` + `LOG_CACHE` + `HIGHLIGHT_CACHE` + `MEDIA_META_CACHE` + `DETAILS_CACHE` +
 /// `turns::codemode::cache::CACHE`).
 pub fn tls_cache_bytes() -> usize {
     execute::flat_calls_cache_bytes()
@@ -64,6 +64,7 @@ pub fn tls_cache_bytes() -> usize {
         .saturating_add(log::cache_bytes())
         .saturating_add(console::highlight_cache_bytes())
         .saturating_add(media::cache_bytes())
+        .saturating_add(details::cache_bytes())
         .saturating_add(crate::turns::codemode::cache_bytes())
 }
 
@@ -76,6 +77,10 @@ pub(crate) fn rest_trim(keep_sessions: Option<&[&str]>, full_rest: bool) {
     log::rest_trim(drop_all);
     console::rest_trim(drop_all);
     media::rest_trim(drop_all);
+    if drop_all {
+        details::clear_on_rest();
+        diff::clear_on_rest();
+    }
     crate::turns::codemode::rest_trim(drop_all);
 }
 
@@ -89,9 +94,11 @@ pub(crate) fn forget_sessions(session_ids: &[String]) {
     files::forget_sessions(session_ids);
     diff_cache::rest_trim(false);
 }
-pub(crate) use lists::{column_below, column_min};
+pub(crate) use lists::{column_below, column_layout, column_min};
 pub use lists::{read_group, skill_group, skill_name};
 pub use plain::strip_ansi;
+pub use trigger_inner::{Press, Trigger, body, still};
+pub(super) use trigger_inner::action_line;
 
 pub(crate) fn preview_words<S: TimelineHost>(p: &Pal, head: &str) -> El {
     log::visible::<S>(p, head, TOOL_CODE, p.muted, true, 20.0)
@@ -101,6 +108,11 @@ pub(crate) fn raw_output<S: TimelineHost>(s: &S, session: &str, id: &str) -> Opt
     console::with_call(s, session, id, |c| {
         console::current_output(s, &c).into_owned()
     })
+}
+
+#[inline]
+pub(crate) fn can_view_code<S: TimelineHost>(s: &S, session: &str, id: &str) -> bool {
+    execute::can_view_code(s, session, id)
 }
 
 /// Unchanged lines around each change in a diff of two texts: jsdiff's default, which Desktop's
@@ -145,7 +157,11 @@ impl<'a> Call<'a> {
 
     #[inline]
     pub fn is_script_error(&self) -> bool {
-        self.name == "execute" && self.summary().script_error
+        self.name == "execute" && self.summary().script_error()
+    }
+
+    pub(crate) fn script_failed(&self) -> bool {
+        self.name == "execute" && !self.is_stopped() && execute::has_error(self)
     }
 
     // Interrupted calls keep their own row (opencode#68000).
@@ -221,9 +237,9 @@ impl Display {
 }
 
 /// Whether call `c` shows open until pressed (`contentDefaultOpen`): a shell where Timeline
-/// detail expands shells, and a call failed where its category is hidden.
+/// detail expands shells, a failed script report, or a failure where its category is hidden.
 pub fn default_open<S: TimelineHost>(s: &S, c: &Call) -> bool {
-    chrome::default_open_in(s.timeline_detail(), c)
+    c.is_script_error() || chrome::default_open_in(s.timeline_detail(), c)
 }
 
 /// Whether `status` is still under way in a turn that is `live`.
@@ -239,53 +255,36 @@ pub fn key(id: &str) -> String {
 /// The key that holds part `part` of call `id` open: one file of a patch, a nested call of an
 /// execute, its output.
 pub fn sub_key(id: &str, part: impl std::fmt::Display) -> String {
-    format!("tool:{id}/{part}")
+    let mut buf = String::new();
+    write_sub_key(&mut buf, id, part);
+    buf
+}
+
+/// Writes `tool:{id}/{part}` into `buf`, clearing it first, and returns the formatted slice.
+pub(crate) fn write_sub_key(buf: &mut String, id: impl std::fmt::Display, part: impl std::fmt::Display) -> &str {
+    buf.clear();
+    std::fmt::Write::write_fmt(buf, format_args!("tool:{id}/{part}")).ok();
+    buf.as_str()
+}
+
+/// Writes the file-accordion disclosure key `tool:{id}/file:{shown}` into `buf`, clearing it first.
+pub(crate) fn write_file_disclosure_key<'a>(buf: &'a mut String, id: impl std::fmt::Display, shown: &str) -> &'a str {
+    write_sub_key(buf, id, format_args!("file:{shown}"))
+}
+
+/// Writes a script change's file-accordion disclosure key into `buf`, clearing it first.
+pub(crate) fn write_script_file_disclosure_key<'a>(
+    buf: &'a mut String, msg: &str, script: &str, index: usize, shown: &str,
+) -> &'a str {
+    write_file_disclosure_key(buf, script::ChangeId(msg, script, index), shown)
 }
 
 /// Whether call `c` shows a body below its 28 pt trigger line (so its visual foot sits at its
 /// box's bottom rather than 6 pt inside the trigger), with `after_changes` indicating whether a
 /// flat `execute` call's Output row moved after its script file changes (`opencode#66509`).
+#[inline]
 pub fn shows_body_with<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes: bool) -> bool {
-    let is_shell_msg = c.summary().shell_message;
-    let cx = if is_shell_msg {
-        Ctx { live: true, ..cx }
-    } else {
-        cx
-    };
-    if c.shows_error_card() {
-        return crate::disclosure::is_open(s, &key(c.id), default_open(s, c));
-    }
-    match c.name {
-        "wait" => Display::of(s, cx, c, true).open(),
-        "shell" if is_shell_msg => {
-            let (st, exit) = (c.summary().meta_status(), c.summary().exit());
-            let has_err = matches!(st, Some("timeout" | "killed"))
-                || (st == Some("exited") && exit.is_some_and(|e| e != 0));
-            has_err
-                || console::current_output_len(s, c) > log::INLINE
-                || Display::of(s, cx, c, true).open()
-        }
-        "shell" | "bash" => {
-            console::current_output_len(s, c) > log::INLINE || Display::of(s, cx, c, true).open()
-        }
-        "execute" => {
-            s.full_codemode(cx.session)
-                && !s.flatten_code_mode()
-                && execute::shows_flat_body(&as_flat_execute(c), after_changes)
-        }
-        "edit" | "multiedit" | "write" | "patch" | "apply_patch" => files::draws_card(c),
-        "websearch" => {
-            let opens = !busy(c.status, cx.live) && (output_len(c) > 8192 || websearch_has_urls(c));
-            Display::of(s, cx, c, opens).open()
-        }
-        name if media::media_tool(name).is_some() => media::shows_body(s, cx, c),
-        name if crate::turns::codemode::split_tool_namespace(name).is_some() => {
-            let sum = c.summary();
-            let opens = codemode::mcp_expandable(s, cx.session, sum, name, sum.repeat_count());
-            Display::of(s, cx, c, opens).open()
-        }
-        _ => false,
-    }
+    ops::shows_body_inner(s, cx, c, after_changes)
 }
 
 /// The row of call `c` inside its group, with what it shows open under it, built again only
@@ -301,6 +300,36 @@ pub fn view_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_chang
     view_in(s, p, cx, c, after_changes, 0.0)
 }
 
+#[inline(never)]
+fn render_route<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    cx: Ctx,
+    c: &Call,
+    route: ops::ToolRoute,
+    (after_changes, inset): (bool, f32),
+) -> El {
+    match route {
+        ops::ToolRoute::ErrorCard => error::card_in(s, p, cx.session, c, default_open(s, c), 28.0, inset),
+        ops::ToolRoute::ShellMessage => shell_message(s, p, cx, c),
+        ops::ToolRoute::Shell => console::shell(s, p, cx, c),
+        ops::ToolRoute::FlatExecute => execute::execute(s, p, cx, &as_flat_execute(c), after_changes),
+        ops::ToolRoute::ScriptTool => codemode::script_tool(s, p, cx, c),
+        ops::ToolRoute::CodemodeSearch => codemode::codemode_search_tool(s, p, cx, c),
+        ops::ToolRoute::CodemodeLlm => codemode::codemode_llm_tool(s, p, cx, c),
+        ops::ToolRoute::Files => files::group(s, p, cx, &[*c]),
+        ops::ToolRoute::RepeatedRead => codemode::repeated_read_tool(s, p, cx, c),
+        ops::ToolRoute::Read => lists::read(s, p, cx, c),
+        ops::ToolRoute::Search => lists::search(s, p, cx, c),
+        ops::ToolRoute::Webfetch => lists::webfetch(s, p, cx, c),
+        ops::ToolRoute::Websearch => lists::websearch(s, p, cx, c),
+        ops::ToolRoute::Skill => lists::skill_group(s, p, cx, &[*c]),
+        ops::ToolRoute::Media => media::tool(s, p, cx, c),
+        ops::ToolRoute::Mcp => codemode::mcp_tool(s, p, cx, c),
+        ops::ToolRoute::Generic => lists::generic(s, p, cx, c),
+    }
+}
+
 pub(crate) fn view_in<S: TimelineHost>(
     s: &S,
     p: &Pal,
@@ -311,78 +340,26 @@ pub(crate) fn view_in<S: TimelineHost>(
 ) -> El {
     // A shell command run from the composer runs whether or not its session does: its title
     // shimmers while the command runs (`SessionShellMessage` passes its own status).
-    let is_shell_msg = c.summary().shell_message;
-    let cx = if is_shell_msg {
-        Ctx { live: true, ..cx }
-    } else {
-        cx
-    };
-    let build = || {
-        if c.shows_error_card() {
-            return error::card_in(s, p, cx.session, c, default_open(s, c), 28.0, inset);
-        }
-        match c.name {
-            "wait" => console::job_result(s, p, cx, c),
-            "shell" if is_shell_msg => shell_message(s, p, cx, c),
-            "shell" | "bash" => console::shell(s, p, cx, c),
-            // Under `full_codemode`, keep scripts as one flat Execute block (`tool-display.tsx:84,102`,
-            // `opencode#67434`); a stopped flat script draws as completed rather than failed.
-            "execute" if s.full_codemode(cx.session) && !s.flatten_code_mode() => {
-                execute::execute(s, p, cx, &as_flat_execute(c), after_changes)
-            }
-            "execute" => codemode::script_tool(s, p, cx, c),
-            crate::turns::codemode::CODEMODE_SEARCH_TOOL => {
-                codemode::codemode_search_tool(s, p, cx, c)
-            }
-            crate::turns::codemode::CODEMODE_LLM_TOOL => codemode::codemode_llm_tool(s, p, cx, c),
-            "edit" | "multiedit" | "write" | "patch" | "apply_patch" => {
-                files::group(s, p, cx, &[*c])
-            }
-            "read" if c.summary().repeat_count().is_some() => {
-                codemode::repeated_read_tool(s, p, cx, c)
-            }
-            "read" => lists::read(s, p, cx, c),
-            "list" | "glob" | "grep" => lists::search(s, p, cx, c),
-            "webfetch" => lists::webfetch(s, p, cx, c),
-            "websearch" => lists::websearch(s, p, cx, c),
-            "skill" => lists::skill_group(s, p, cx, &[*c]),
-            name if media::media_tool(name).is_some() => media::tool(s, p, cx, c),
-            name if crate::turns::codemode::split_tool_namespace(name).is_some() => {
-                codemode::mcp_tool(s, p, cx, c)
-            }
-            _ => lists::generic(s, p, cx, c),
-        }
-    };
-    cached_with(
-        s,
-        p,
-        cx,
-        &[*c],
-        after_changes,
-        (0, inset.to_bits() as u64),
-        build,
-    )
+    let (cx, is_shell_msg) = ops::normalize_shell_ctx(cx, c);
+    cached_with(s, p, cx, &[*c], after_changes, (0, inset.to_bits() as u64), || {
+        render_route(s, p, cx, c, ops::classify_tool(s, cx, c, is_shell_msg), (after_changes, inset))
+    })
 }
 
 /// A shell command run from the composer (`SessionShellMessage`): its shell call, and under it
 /// the error card of a command that timed out, was cancelled or exited with another code than 0.
 fn shell_message<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
-    let call = col().key("shell-message");
-    let call = if Display::of(s, cx, c, true).open() {
-        call.self_start()
-    } else {
-        call.w_full()
-    };
-    let call = call.child(console::shell(s, p, cx, c));
+    let open = Display::of(s, cx, c, true).open();
+    let shell = console::shell(s, p, cx, c);
     let Some((id, err_payload)) = chrome::shell_message_error_payload(c) else {
-        return call;
+        return trigger_inner::shell_message_frame(shell, open, None);
     };
     let failed = Call::from_payload(&id, c.name, &ToolStatus::Error, &err_payload);
     // Desktop's card stays shut until pressed (`ToolErrorCard` without `defaultOpen`); the
     // command and its card are as wide as the wider of them.
     let wide = lists::column_min(s, cx.session, error::shut_width(s, cx.session, &failed));
-    call.min_w(wide)
-        .child(error::card_with(s, p, cx.session, &failed, false, 24.0))
+    let card = error::card_with(s, p, cx.session, &failed, false, 24.0);
+    trigger_inner::shell_message_frame(shell, open, Some((wide, card)))
 }
 
 /// `build` for `calls`, kept until one of them, the parts of them held open, their copy
@@ -420,6 +397,7 @@ pub(super) fn cached_tag<S: TimelineHost>(
     cached_with(s, p, cx, calls, false, tag, build)
 }
 
+#[inline]
 fn cached_with<S: TimelineHost>(
     s: &S,
     p: &Pal,
@@ -433,97 +411,13 @@ fn cached_with<S: TimelineHost>(
         return col();
     };
     // Media tool rows reflect live image decode, video/audio playback, job progress, and prose dedup state.
-    if calls.iter().any(|c| media::media_tool(c.name).is_some()) {
+    if ops::has_media_call(calls) {
         return build();
     }
     let _viewable_pass = execute::enter_viewable_pass();
-    let mut h = std::hash::DefaultHasher::new();
-    let full_codemode = s.full_codemode(cx.session);
-    let flatten = s.flatten_code_mode();
-    let flat = full_codemode && !flatten;
-    chrome::begin_cached_hash(
-        &mut h,
-        &chrome::CachedHashHeader {
-            cx,
-            p,
-            knobs: s.knobs(),
-            reduced_motion: s.reduced_motion(),
-            software_decorative_reduced: s.software_decorative_reduced(),
-            session_dir: s.session_directory(cx.session),
-            detail: s.timeline_detail(),
-            springing: crate::disclosure::springing(s),
-            full_codemode,
-            flatten,
-            after_changes,
-            tag,
-        },
-    );
-    let expanded = s.expanded();
-    let any_touched = !expanded.none_touched();
-    for c in calls {
-        (
-            c.id,
-            c.name,
-            std::mem::discriminant(c.status),
-            s.tool_row_action_version(c.id),
-        )
-            .hash(&mut h);
-        (c.summary().input.input_hash, c.summary().metadata_hash).hash(&mut h);
-        if flat && c.name == "execute" {
-            execute::shown_calls(s, c.id).hash(&mut h);
-        } else if flatten && let Some(sid) = c.summary().source_call_id() {
-            execute::can_view_code(s, cx.session, sid).hash(&mut h);
-        }
-        if let Some((id, _)) = console::follow(c, |_| false) {
-            (
-                true,
-                s.shell_output_version(),
-                s.shell_output(id).map(str::len),
-            )
-                .hash(&mut h);
-        } else {
-            false.hash(&mut h);
-        }
-        if any_touched {
-            chrome::hash_call_disclosures(&mut h, expanded, cx.session, c.id);
-        }
-        crate::copied::stamp_containing(s, c.id).hash(&mut h);
-    }
+    let version = ops::cached_version(s, p, cx, calls, (after_changes, tag));
     // The memo keys its root with its own id, so the row keeps its keys one level down.
-    rune::memo(format!("tm-{}", first.id), h.finish(), || {
-        col().w_full().child(build())
-    })
-}
-
-/// A trigger's words: Desktop's `TriggerTitle`.
-#[derive(Default)]
-pub struct Trigger {
-    /// Shimmers while the call runs.
-    pub title: Cow<'static, str>,
-    /// Desktop's compact tools (shell, execute): a medium title, 6 pt gaps and a 16 pt arrow
-    /// box. The rest set their title in the regular weight inside a group, 8 pt from the words
-    /// after it.
-    pub compact: bool,
-    pub subtitle: Option<String>,
-    pub console_command: bool,
-    pub args: Vec<String>,
-    /// "(3 matches)" after a dot, from a search's count.
-    pub matches: Option<String>,
-    /// The subtitle in the code font (a shell's command).
-    pub code: bool,
-    /// A link in the subtitle's place (a fetch's URL).
-    pub link: Option<El>,
-    /// A tag at the end of the line, and whether it reads as a failure: how a command ended when
-    /// it did not succeed (`timeline-next/tools/shell.tsx`'s `shellOutcome`).
-    pub tag: Option<(String, bool)>,
-}
-
-/// What a trigger does when pressed.
-pub enum Press {
-    /// Nothing: the call has nothing more to show.
-    None,
-    /// Opens and closes the call (or part of it) kept open under this key.
-    Toggle(String),
+    trigger_inner::memo_tool(first.id, version, build)
 }
 
 /// A call's trigger line: the trigger itself, keyed `tool-{id}` (its words, and the arrow when it
@@ -558,7 +452,11 @@ fn trigger_line<S: TimelineHost>(
     press: Press,
     action: Option<El>,
 ) -> (El, bool) {
-    let title_el = title(s, p, &t.title, UI, d);
+    let title_el = if d.busy() {
+        crate::working::shimmer(s, p, &t.title, UI).key("title")
+    } else {
+        trigger_inner::static_title(p, &t.title, UI)
+    };
     let toggles = matches!(press, Press::Toggle(_));
     let built = chrome::trigger_button_face(
         p,
@@ -579,8 +477,7 @@ fn trigger_line<S: TimelineHost>(
     };
     let code_act = source_execute_code_action(s, p, cx.session, c);
     let host = s.tool_row_action(p, cx.session, c);
-    let actions: Vec<El> = action.into_iter().chain(code_act).chain(host).collect();
-    chrome::finish_trigger_line(button, actions, built.decorated)
+    trigger_inner::finish_trigger_actions(button, [action, code_act, host], built.decorated)
 }
 
 pub(crate) fn as_flat_execute<'a>(c: &'a Call<'a>) -> Call<'a> {
@@ -594,25 +491,8 @@ pub(crate) fn as_flat_execute<'a>(c: &'a Call<'a>) -> Call<'a> {
     }
 }
 
-pub(super) fn action_line(line: El, button: El, actions: Vec<El>) -> El {
-    if actions.is_empty() {
-        line.child(button.grow(1.0))
-    } else {
-        line.justify_between()
-            .child(button)
-            .child(row().key("actions").gap(2.0).center_y().children(actions))
-    }
-}
-
-fn title<S: TimelineHost>(s: &S, p: &Pal, t: &str, font: rune::TextStyle, d: Display) -> El {
-    if d.busy() {
-        return crate::working::shimmer(s, p, t, font).key("title");
-    }
-    text(t.to_owned()).key("title").font(font).color(p.muted)
-}
-
 /// Hover-only `</>` button that opens `ExecuteDetails` for the parent `execute` script of a
-/// flattened row when `flatten_code_mode` is enabled (`ExecuteCodeAction`,
+/// flattened row when `flatten_code_mode` is enabled, or a script error in either timeline (`ExecuteCodeAction`,
 /// `packages/session-ui/src/timeline-next/tools/script.tsx:52-97`, `opencode#67515`).
 pub(super) fn source_execute_code_action<S: TimelineHost>(
     s: &S,
@@ -620,31 +500,12 @@ pub(super) fn source_execute_code_action<S: TimelineHost>(
     session: &str,
     c: &Call,
 ) -> Option<El> {
-    if !s.flatten_code_mode() {
-        return None;
-    }
-    if c.name == "execute" && !c.is_script_error() {
+    if !c.is_script_error() && (!s.flatten_code_mode() || c.name == "execute") {
         return None;
     }
     let source_id = c.summary().source_call_id()?;
     let viewable = execute::can_view_code(s, session, source_id);
     viewable.then(|| execute::view_code_button::<S>(p, session, source_id).ml(4.0))
-}
-
-/// A tool with nothing to open: its trigger line, the hover group its buttons follow.
-pub fn still(line: El) -> El {
-    col()
-        .w_full()
-        .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
-        .child(line)
-}
-
-/// What an open call shows, under its trigger: `rail` insets it 12, as Desktop insets a tool's
-/// content; a shell's console and a file's diff run full width.
-pub fn body(content: El, rail: bool, gap: f32) -> El {
-    let b = col().key("body").w_full().pt(gap).child(content);
-    if rail { b.pl(12.0) } else { b }
 }
 
 /// A trigger line, and `content` under it while open, folding open and shut; the whole tool is

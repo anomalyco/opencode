@@ -209,11 +209,16 @@ export const BifrostPlugin = define({
         )
         if (!root) return { connection, value: undefined, poll: false }
         const apiKey = named ? undefined : credential?.type === "key" ? credential.key : request.apiKey
-        // What a chat request sends once the hook below has moved the key: a header that carries the identity's token
-        // replaces the bearer token.
-        const bearer = named && !Identity.referenced(request.headers).has(named) ? auth.success.token : undefined
+        // What a chat request sends once the hook below has moved the key.
         const headers = {
-          ...(bearer ? Identity.bearer(auth.success.headers, bearer) : auth.success.headers),
+          ...(named && auth.success.token !== undefined
+            ? Identity.requestHeaders({
+                identity: named,
+                token: auth.success.token,
+                headers: request.headers,
+                filled: auth.success.headers,
+              })
+            : auth.success.headers),
           ...(apiKey ? { [keyHeader]: apiKey } : {}),
         }
         // An identity's token changes on every renewal, but the user it names stays the same.
@@ -221,7 +226,12 @@ export const BifrostPlugin = define({
         const key = `bifrost:${IntegrationConnection.key(connection) ?? "settings"}:${secret}:${fingerprint(JSON.stringify(request.headers))}:${root}`
         const previous = current?.key === key ? current : undefined
         const loaded = yield* cache
-          .get({ key, ...options, load: fetchModels(http, root, headers, ctx.app) })
+          .get({
+            key,
+            ...options,
+            load: fetchModels(http, root, headers, ctx.app),
+            keep: (error) => !(error instanceof Rejected),
+          })
           .pipe(Effect.result)
         // A rejected key asks for a new one in /connect; an unreachable gateway leaves the connection as it was.
         const refused = Result.isFailure(loaded) && loaded.failure instanceof Rejected ? loaded.failure : undefined
@@ -387,7 +397,7 @@ export const BifrostPlugin = define({
           const context = positive(item.context_length) ?? positive(item.max_input_tokens)
           if (context) model.limit.context = context
           const input = positive(item.max_input_tokens)
-          if (input && model.limit.input !== undefined) model.limit.input = input
+          if (input) model.limit.input = input
           const output = positive(item.max_output_tokens)
           if (output) model.limit.output = output
           if (cost) model.cost = [cost]

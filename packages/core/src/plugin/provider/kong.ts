@@ -13,10 +13,11 @@ import { IntegrationConnection } from "../../integration/connection.js"
 import { Model } from "../../model.js"
 import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
+import { gatewayURL } from "../../util/gateway-url.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
 import { configuredAPIKey, foldProvider } from "./configured.js"
-import { fingerprint, gatewayURL } from "./gateway.js"
+import { fingerprint } from "./gateway.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const providerID = Provider.ID.make("kong")
@@ -65,6 +66,16 @@ const decodeRefusal = Schema.decodeUnknownOption(
 const unreadBody = "request body doesn't contain valid prompts"
 const decodeMetadata = Schema.decodeUnknownOption(Schema.Struct({ baseURL: Schema.optional(Schema.String) }))
 
+/** Kong refused the key or token. */
+class Rejected extends Schema.TaggedError<Rejected>()("Kong.Rejected", {
+  status: Schema.Number,
+  reason: Schema.optional(Schema.String),
+}) {
+  override get message() {
+    return `Kong rejected the API key (HTTP ${this.status})${this.reason ? `: ${this.reason}` : ""}`
+  }
+}
+
 const baseURLField = Form.StringField.make({
   type: "string",
   key: "baseURL",
@@ -83,7 +94,7 @@ export const KongPlugin = define({
     const providers = yield* Provider.Service
     const identities = yield* Identity.Service
     const cache = yield* SharedCache.Service
-    const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
+    const http = yield* HttpClient.HttpClient
     const credentials = yield* Credential.Service
     const readConfigured = Effect.fnUntraced(function* () {
       const entries = Option.isSome(config) ? yield* config.value.entries() : []
@@ -186,7 +197,12 @@ export const KongPlugin = define({
         const token = resolved.success?.type === "key" ? resolved.success.key : undefined
         const apiKey = token ?? request.apiKey
         const headers = named
-          ? Identity.bearer(filled.success, token ?? "")
+          ? (Identity.requestHeaders({
+              identity: named,
+              token: token ?? "",
+              headers: request.headers,
+              filled: filled.success,
+            }) ?? {})
           : configured.package !== undefined && apiKey
             ? Identity.bearer(filled.success, apiKey)
             : { ...filled.success, ...(apiKey ? { [keyHeader]: apiKey } : {}) }
@@ -195,15 +211,29 @@ export const KongPlugin = define({
         const key = `kong:${IntegrationConnection.key(connection) ?? "settings"}:${secret}:${fingerprint(JSON.stringify(request.headers))}:${baseURL}`
         const previous = current?.key === key ? current : undefined
         const models = yield* cache
-          .get({ key, ...options, load: fetchModels(http, baseURL, headers, ctx.app) })
+          .get({
+            key,
+            ...options,
+            load: fetchModels(http, baseURL, headers, ctx.app),
+            keep: (error) => !(error instanceof Rejected),
+          })
           .pipe(Effect.result)
+        // A rejected key asks for a new one in /connect; an unreachable gateway leaves the connection as it was.
+        const refused = Result.isFailure(models) && models.failure instanceof Rejected ? models.failure : undefined
+        if (connection && !named && (Result.isSuccess(models) || refused))
+          yield* ctx.integration.connection.status({
+            integrationID,
+            connection,
+            status: refused ? { status: "needs_auth", message: refused.message } : undefined,
+          })
         return {
           connection,
           value: {
             key,
             baseURL,
-            // Most routes answer 400 or 404 here because nothing serves the list; their models come from config.
-            discovered: Result.isSuccess(models) ? models.success : (previous?.discovered ?? []),
+            // Most routes answer 400 or 404 here because nothing serves the list; their models come from config. A
+            // refused key's discovered models go, but configured ones stay so their requests show why.
+            discovered: Result.isSuccess(models) ? models.success : refused ? [] : (previous?.discovered ?? []),
           },
           poll: true,
         }
@@ -368,6 +398,14 @@ function fetchModels(
       ),
     )
     .pipe(
+      Effect.flatMap(
+        Effect.fnUntraced(function* (response) {
+          if (response.status !== 401 && response.status !== 403)
+            return yield* HttpClientResponse.filterStatusOk(response)
+          const body = Option.getOrUndefined(decodeRefusal(yield* response.text.pipe(Effect.orElseSucceed(() => ""))))
+          return yield* new Rejected({ status: response.status, reason: body?.message ?? body?.error?.message })
+        }),
+      ),
       Effect.flatMap(HttpClientResponse.schemaBodyJson(List)),
       Effect.map((list) => [
         ...new Set(list.data.flatMap((raw) => Option.toArray(decodeListed(raw)).map((item) => item.id))),
