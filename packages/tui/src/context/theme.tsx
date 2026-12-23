@@ -1,3 +1,5 @@
+import { existsSync, type FSWatcher } from "node:fs"
+import path from "node:path"
 import { CliRenderEvents, SyntaxStyle, type TerminalColors } from "@opentui/core"
 import { useRenderer } from "@opentui/solid"
 import {
@@ -10,6 +12,7 @@ import {
 import {
   allThemes,
   hasTheme,
+  isThemeSource,
   parseTheme,
   setCustomThemes,
   setSystemTheme,
@@ -35,6 +38,7 @@ import { useConfig, useNewDesigns } from "../config"
 import { useStorageOptional } from "./storage"
 import { DevTools } from "../devtools"
 import { configDirectories } from "../util/config-directories"
+import { safeWatch } from "../util/watch"
 
 const themePerformance = DevTools.register({ id: "theme-performance", title: "Theme performance" })
 export type ThemeError = { name: string; error: Error }
@@ -69,17 +73,78 @@ function createThemeErrors() {
 const themeErrors = createThemeErrors()
 
 export type ThemeSource = Readonly<{
-  discover(): Promise<Record<string, unknown>>
+  discover(previous?: Record<string, unknown>): Promise<Record<string, unknown>>
   subscribeRefresh?(refresh: () => void): () => void
+  subscribeFiles?(refresh: () => void): () => void
 }>
 
+const THEME_WATCH_DEBOUNCE_MS = 50
+
 export const createThemeSource = (config: string): ThemeSource => ({
-  async discover() {
-    return discoverThemes(configDirectories(config, process.cwd()))
+  async discover(previous) {
+    return discoverThemes(configDirectories(config, process.cwd()), {
+      previous,
+      onError: (name, error) => themeErrors.emit(name, error),
+    })
   },
   subscribeRefresh(refresh) {
     process.on("SIGUSR2", refresh)
     return () => process.off("SIGUSR2", refresh)
+  },
+  subscribeFiles(refresh) {
+    const directories = configDirectories(config, process.cwd())
+    const watchers = new Map<string, FSWatcher>()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let closed = false
+
+    const schedule = () => {
+      if (closed) return
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = undefined
+        if (closed) return
+        syncWatchers()
+        refresh()
+      }, THEME_WATCH_DEBOUNCE_MS)
+    }
+
+    const syncWatchers = () => {
+      const desired = new Set<string>()
+      for (const directory of directories) {
+        if (existsSync(directory)) desired.add(directory)
+        const themeDirectory = path.join(directory, "themes")
+        if (existsSync(themeDirectory)) desired.add(themeDirectory)
+      }
+      for (const [target, watcher] of watchers) {
+        if (desired.has(target)) continue
+        watcher.close()
+        watchers.delete(target)
+      }
+      for (const target of desired) {
+        if (watchers.has(target)) continue
+        const isThemeDirectory = path.basename(target) === "themes"
+        const watcher = safeWatch(target, (_event, filename) => {
+          if (filename === null) {
+            schedule()
+            return
+          }
+          if (isThemeDirectory) {
+            if (path.extname(filename) === ".json") schedule()
+            return
+          }
+          if (filename === "themes") schedule()
+        })
+        if (watcher) watchers.set(target, watcher)
+      }
+    }
+
+    syncWatchers()
+    return () => {
+      closed = true
+      if (timer) clearTimeout(timer)
+      for (const watcher of watchers.values()) watcher.close()
+      watchers.clear()
+    }
   },
 })
 
@@ -107,6 +172,7 @@ type Themes = {
   unlock(): void
   setMode(mode?: "dark" | "light", persist?: boolean): boolean
   set(theme: string): boolean
+  refresh(): Promise<void>
   afterPaint(): void
   onError(handler: ThemeErrorHandler): () => void
   readonly ready: boolean
@@ -171,13 +237,46 @@ const themeContext = createSimpleContext({
       if (mode === "system" && store.lock !== undefined) free(false)
     })
 
+    let lastCustomThemes: Record<string, unknown> = {}
+    let syncVersion = 0
+
+    function reconcileCustomThemes(next: Record<string, unknown>) {
+      const reconciled: Record<string, unknown> = {}
+      for (const [name, source] of Object.entries(next)) {
+        const previous = Object.hasOwn(lastCustomThemes, name) ? lastCustomThemes[name] : undefined
+        if (source === previous) {
+          reconciled[name] = source
+          continue
+        }
+        if (!isThemeSource(source)) {
+          themeErrors.emit(name, new Error(`Invalid theme "${name}"`))
+          if (previous !== undefined) reconciled[name] = previous
+          continue
+        }
+        try {
+          parseTheme(source, name, { newDesigns: newDesigns() })
+          reconciled[name] = source
+        } catch (error) {
+          themeErrors.emit(name, error)
+          if (previous !== undefined) reconciled[name] = previous
+        }
+      }
+      lastCustomThemes = reconciled
+      setCustomThemes(reconciled)
+    }
+
     function syncCustomThemes() {
+      const version = ++syncVersion
       return themes
-        .discover()
-        .then((themes) => {
-          setCustomThemes(themes)
+        .discover(lastCustomThemes)
+        .then((discovered) => {
+          if (disposed || version !== syncVersion) return
+          reconcileCustomThemes(discovered)
         })
-        .catch(() => setStore("active", "opencode"))
+        .catch((error) => {
+          if (disposed || version !== syncVersion) return
+          themeErrors.emit("themes", error)
+        })
     }
 
     onMount(() => {
@@ -295,6 +394,9 @@ const themeContext = createSimpleContext({
       )
     }
     const unsubscribeRefresh = themes.subscribeRefresh?.(refreshThemes)
+    const unsubscribeFiles = themes.subscribeFiles?.(() => {
+      void syncCustomThemes()
+    })
 
     onCleanup(() => {
       disposed = true
@@ -302,6 +404,7 @@ const themeContext = createSimpleContext({
       renderer.off(CliRenderEvents.PALETTE, handlePalette)
       renderer.removeInputHandler(handleThemeNotification)
       unsubscribeRefresh?.()
+      unsubscribeFiles?.()
       for (const timeout of themeRefreshTimeouts) clearTimeout(timeout)
       themeRefreshTimeouts.length = 0
     })
@@ -368,6 +471,7 @@ const themeContext = createSimpleContext({
           .catch(() => {})
         return true
       },
+      refresh: syncCustomThemes,
       afterPaint,
       onError: themeErrors.onError,
       get ready() {
