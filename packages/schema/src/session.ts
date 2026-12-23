@@ -69,8 +69,6 @@ export const Info = Schema.Struct({
    * as not muted, and nothing clears it. Absent only from servers that can't mute sessions.
    */
   mute: Schema.NullOr(Mute).pipe(optional),
-  /** Marked unread by hand. Viewing the session clears it. */
-  unread: Schema.Boolean.pipe(optional),
 }).annotate({ identifier: "Session.Info" })
 
 export const ListAnchor = Schema.Struct({

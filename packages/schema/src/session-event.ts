@@ -155,17 +155,6 @@ export const MuteUpdated = Event.durable({
 })
 export type MuteUpdated = typeof MuteUpdated.Type
 
-export const UnreadUpdated = Event.durable({
-  type: "session.unread.updated",
-  ...options,
-  schema: {
-    ...Base,
-    /** Marked unread by hand. A later `session.viewed` clears it too. */
-    unread: Schema.Boolean,
-  },
-})
-export type UnreadUpdated = typeof UnreadUpdated.Type
-
 // Replay-only: older releases allowed replacing completed assistant content.
 export const MessageContentUpdated = Event.durable({
   type: "session.message.content.updated",
@@ -712,7 +701,6 @@ export const Definitions = Event.inventory(
   Archived,
   Unarchived,
   MuteUpdated,
-  UnreadUpdated,
   UsageUpdated,
   Deleted,
   Forked,

@@ -687,7 +687,7 @@ test("revalidates after an event overtakes an active session read", async () => 
   }
 })
 
-test("updates a session's mute and unread mark from live events", () => {
+test("updates a session's mute from live events", () => {
   const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
   const api = OpenCode.make({
     baseUrl: "http://opencode.local",
@@ -722,18 +722,11 @@ test("updates a session's mute and unread mark from live events", () => {
   try {
     setup.data.session.remember(session(0))
     mute(1, { until: 5 })
-    emit({
-      id: "evt_unread",
-      created: 2,
-      type: "session.unread.updated",
-      durable: { aggregateID: "ses_refresh", seq: 2, version: 1 },
-      data: { sessionID: "ses_refresh", unread: true },
-    })
-    expect(setup.data.session.get("ses_refresh")).toMatchObject({ mute: { until: 5 }, unread: true })
-    mute(3, {})
+    expect(setup.data.session.get("ses_refresh")?.mute).toEqual({ until: 5 })
+    mute(2, {})
     expect(setup.data.session.get("ses_refresh")?.mute).toEqual({})
-    mute(4, null)
-    expect(setup.data.session.get("ses_refresh")).toMatchObject({ mute: null, unread: true })
+    mute(3, null)
+    expect(setup.data.session.get("ses_refresh")?.mute).toBeNull()
   } finally {
     setup.dispose()
   }

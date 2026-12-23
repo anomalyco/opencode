@@ -481,7 +481,6 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
             let res = server.set_muted(&session, on).await;
             return finish_session_write(SessionWriteTag::Mute { session, on }, ticket, res, &inbox_tx, &wake);
         }
-        Write::MarkUnread { session, on } => server.set_unread(&session, on).await.or(Ok(())),
         Write::Metadata { session, metadata } => server.set_metadata(&session, metadata).await,
         Write::Background { session, quiet } => server.background(&session).await.or_else(|e| if quiet { Ok(()) } else { Err(e) }),
         Write::Compact { session, id, model } => server.compact(&session, &id, model.as_ref()).await,

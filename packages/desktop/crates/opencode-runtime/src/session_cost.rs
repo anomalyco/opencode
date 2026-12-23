@@ -367,10 +367,9 @@ pub fn session_info_eq(a: &SessionInfo, b: &SessionInfo) -> bool {
         cold,
         browser,
         mute,
-        marked_unread,
     } = a;
-    // The marks aren't read from here once they have landed (`session::meta::marks`).
-    let _ = (outcome, cold, mute, marked_unread);
+    // The mute isn't read from here once it has landed (`session::meta::marks`).
+    let _ = (outcome, cold, mute);
     *id == b.id
         && *parent == b.parent
         && *project == b.project

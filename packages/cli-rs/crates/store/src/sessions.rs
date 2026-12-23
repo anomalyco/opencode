@@ -815,10 +815,6 @@ impl State {
         self.edit_info(&data.session_id, |info| info.mute = Some(data.mute.clone()));
     }
 
-    pub(crate) fn on_unread(&mut self, data: &SessionUnreadUpdatedData) {
-        self.edit_info(&data.session_id, |info| info.unread = Some(data.unread));
-    }
-
     pub(crate) fn on_revert_staged(&mut self, data: &SessionRevertStagedData, effects: &mut Vec<Effect>) {
         self.edit_info(&data.session_id, |info| info.revert = Some(data.revert.clone()));
         self.invalidate_assets(&data.session_id, effects);

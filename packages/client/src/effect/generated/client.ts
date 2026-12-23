@@ -595,7 +595,6 @@ const EndpointSessionUpdate = (raw: RawClient["server.session"]) => (input: Sess
         permissions: input["permissions"],
         archived: input["archived"],
         mute: input["mute"],
-        unread: input["unread"],
       },
     }).pipe(Effect.mapError(mapClientError)),
   )

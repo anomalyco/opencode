@@ -134,10 +134,9 @@ pub struct SessionInfo {
     pub outcome: SessionOutcome,
     /// Whether a desktop holds the session's browser.
     pub browser: BrowserGrant,
-    /// The server's mute and "Mark as unread" as of this read. They land in the
-    /// app's own marks (`session::meta::marks`), which later events keep current: ask those.
+    /// The server's mute as of this read. It lands in the app's own copy (`session::meta::marks`),
+    /// which later events keep current: ask that.
     pub mute: SessionMute,
-    pub marked_unread: bool,
 }
 
 impl Clone for SessionInfo {
@@ -160,13 +159,12 @@ impl Clone for SessionInfo {
             cold: self.cold.clone(),
             browser: self.browser,
             mute: self.mute,
-            marked_unread: self.marked_unread,
         }
     }
 }
 
 // 64-bit inline layout: 120 B align-8 fields (32 B inline-SSO `id` + 16 B `title` + 9 * 8 B)
-// + 22 B align-1 pack (`3 * 6 B` OptTimestamp + `outcome` + `browser` + `mute` + `marked_unread`) = 142 B -> 144 B inline
+// + 21 B align-1 pack (`3 * 6 B` OptTimestamp + `outcome` + `browser` + `mute`) = 141 B -> 144 B inline
 // with 0 B heap for `<= 30 B` session IDs (vs 136 B inline + 48–64 B heap `Arc<str>` previously;
 // 6 B `OptTimestamp` avoids growing inline size to 152 B).
 // `SessionRare` is heap-allocated only on sessions with `revert`, `custom_outcome`, `workspace_id`, or `fork_source`

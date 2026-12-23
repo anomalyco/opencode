@@ -75,7 +75,6 @@ const session = (
   time_compacting: 3,
   time_archived: null,
   mute: null,
-  unread: false,
   time_suspended: null,
   resume_attempts: 0,
   doorbell: false,
