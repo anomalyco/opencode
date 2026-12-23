@@ -575,7 +575,7 @@ function stream(hub: Hub) {
           )
         return Effect.succeed("closed" as const)
       }),
-      Effect.catch(() => Effect.succeed("closed" as const)),
+      Effect.orElseSucceed(() => "closed" as const),
     )
   }).pipe(Effect.scoped, Effect.provide(WebSocketConstructor.layer))
 }
