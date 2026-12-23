@@ -1,8 +1,9 @@
 //! Pipe processes on Windows.
 //!
-//! The child has no console (`CREATE_NO_WINDOW`), stdin on `NUL`, and stdout
-//! and stderr on one inheritable byte-mode named pipe that the daemon reads
-//! with overlapped I/O. The child is created suspended and joins a
+//! The child gets no console when the window policy hides it (the
+//! `CREATE_NO_WINDOW`/`SW_HIDE` pair), stdin on `NUL`, and stdout and stderr on
+//! one inheritable byte-mode named pipe that the daemon reads with overlapped
+//! I/O. The child is created suspended and joins a
 //! kill-on-close job before it runs, so
 //! `TerminateJobObject` reaches every descendant and a daemon crash takes the
 //! tree with it. No console signals are used: every `signal` is a hard kill of
@@ -211,14 +212,27 @@ fn terminate(handles: &Handles) -> io::Result<()> {
     Err(error)
 }
 
-/// Returns the process and job handles for a spawned tree.
+/// Returns the process and job handles for a spawned tree, with the window policy applied.
 fn spawn(
     id: TerminalId,
     request: &CreatePipe,
     job: Option<Job>,
     client: OwnedHandle,
 ) -> Result<Process> {
-    let created = create_process(request, &client)
+    let hide = child_should_hide(&request.program, &window_policy());
+    spawn_at(id, request, job, client, hide)
+}
+
+/// `spawn` with the hide decision given, so a test can pin the OS effect of each policy
+/// outcome without going through the process-wide policy static.
+fn spawn_at(
+    id: TerminalId,
+    request: &CreatePipe,
+    job: Option<Job>,
+    client: OwnedHandle,
+    hide: bool,
+) -> Result<Process> {
+    let created = create_process(request, &client, hide)
         .with_context(|| format!("failed to spawn {}", request.program))?;
     // The daemon's copy of the child's write end: holding it open would keep
     // the pipe from ever breaking.
@@ -299,13 +313,15 @@ impl Drop for Spawned {
 /// (passed to `CreateProcessW` below) stops the direct child from allocating a console, and
 /// `STARTF_USESHOWWINDOW`/`SW_HIDE` covers the paths where conhost is handed a show request
 /// anyway - without the explicit hide state it uses `SW_SHOWDEFAULT` and a console paints on
-/// the user's desktop. Both belong together; either alone has been observed to leak.
+/// the user's desktop. Both belong together on the hidden side; either alone has been observed
+/// to leak.
 ///
-/// `CREATE_NO_WINDOW` is unconditional: this path always captures output through the pipe,
-/// so a console for the child itself would be an empty flash, never something to watch. The
-/// show-state half is filtered by what the child actually is (see [`child_should_hide`]):
-/// `wShowWindow` is honored by GUI processes too, and hiding someone's notepad from a
-/// background shell command is a bug, not a feature.
+/// The pair applies exactly when [`child_should_hide`] says so, and nowhere else: with the
+/// policy asking for a shown child (`all`, the Settings switch off) the spawn carries neither
+/// flag, which is the pre-Layer-1 behavior the switch must be able to restore for debugging -
+/// including the console flash. Filtering is by what the child actually is, not by whether a
+/// console would be useful: `wShowWindow` is honored by GUI processes too, and hiding someone's
+/// notepad from a background shell command is a bug, not a feature.
 const SW_HIDE: u16 = 0;
 
 /// PE subsystems (optional header offset 68), the same values as IMAGE_SUBSYSTEM_*:
@@ -512,7 +528,11 @@ fn child_startup(stdin: HANDLE, stdout: HANDLE, stderr: HANDLE, hide: bool) -> S
     startup
 }
 
-fn create_process(request: &CreatePipe, client: &OwnedHandle) -> io::Result<Spawned> {
+fn create_process(
+    request: &CreatePipe,
+    client: &OwnedHandle,
+    hide_children: bool,
+) -> io::Result<Spawned> {
     let stdin = null_handle()?;
     // A child that closes one of stdout or stderr must still write to the
     // other, so stderr gets its own handle to the same pipe.
@@ -526,7 +546,6 @@ fn create_process(request: &CreatePipe, client: &OwnedHandle) -> io::Result<Spaw
     let mut command = command_line(&request.program, &request.args)?;
     let environment = environment_block(&request.env)?;
     let directory = wide(request.cwd.as_os_str())?;
-    let hide_children = child_should_hide(&request.program, &window_policy());
     let mut startup = child_startup(
         stdin.as_raw_handle(),
         client.as_raw_handle(),
@@ -536,8 +555,10 @@ fn create_process(request: &CreatePipe, client: &OwnedHandle) -> io::Result<Spaw
     startup.lpAttributeList = attributes.list();
     let mut info = PROCESS_INFORMATION::default();
     // SAFETY: every buffer and handle stays live through the call. The child
-    // gets no window and shares the output pipe through the handle list; it
-    // stays suspended until the caller has put it in its job.
+    // shares the output pipe through the handle list; it stays suspended until
+    // the caller has put it in its job. When hidden, it also gets the full
+    // no-window pair (see SW_HIDE above); when shown, ordinary creation flags
+    // so a console child really does paint its console.
     let created = unsafe {
         CreateProcessW(
             null(),
@@ -545,10 +566,10 @@ fn create_process(request: &CreatePipe, client: &OwnedHandle) -> io::Result<Spaw
             null(),
             null(),
             1,
-            CREATE_NO_WINDOW
-                | CREATE_SUSPENDED
+            CREATE_SUSPENDED
                 | CREATE_UNICODE_ENVIRONMENT
-                | EXTENDED_STARTUPINFO_PRESENT,
+                | EXTENDED_STARTUPINFO_PRESENT
+                | if hide_children { CREATE_NO_WINDOW } else { 0 },
             environment.as_ptr().cast(),
             directory.as_ptr(),
             (&raw const startup).cast(),
@@ -1456,6 +1477,81 @@ mod tests {
         assert!(
             child_should_hide("definitely-not-a-real-program-xyz", &policy),
             "unlisted unknowns keep the safe default"
+        );
+    }
+
+    /// `AttachConsole` is process-wide state; serialize probes across test threads.
+    static CONSOLE_PROBE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Whether the child has a console window on the user's desktop, probed by attaching
+    /// this process to its console and asking for the console's window. An attach can only
+    /// succeed if a console exists, so there are no false positives from outside; and
+    /// `GetConsoleWindow` tells the two kinds of console apart: `CREATE_NO_WINDOW` attaches
+    /// a headless console whose window is null, while an ordinary console has the painted
+    /// host window the whole switch is about. `patience` covers the gap between resume and
+    /// console creation; a hidden child spends it finding no window, so keep it short.
+    /// The probe detaches its own console first - a process may be attached to exactly one
+    /// console - and releases every attach before returning.
+    fn console_window_for(pid: u32, patience: std::time::Duration) -> bool {
+        use windows_sys::Win32::System::Console::{AttachConsole, FreeConsole, GetConsoleWindow};
+        let _guard = CONSOLE_PROBE.lock().unwrap_or_else(PoisonError::into_inner);
+        let deadline = Instant::now() + patience;
+        loop {
+            // SAFETY: FreeConsole is always callable, and at most one attach is
+            // live at a time; it is released before the probe returns or retries.
+            // GetConsoleWindow only reads the just-attached console's own state.
+            unsafe { FreeConsole() };
+            if unsafe { AttachConsole(pid) } != 0 {
+                let shown = !unsafe { GetConsoleWindow() }.is_null();
+                unsafe { FreeConsole() };
+                if shown {
+                    return true;
+                }
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// Spawns `cmd` (a console program, so `Auto` hides it and `ShowAll` shows it)
+    /// sitting in `ping`, and reports whether it got a console window. The job makes the
+    /// kill reach the whole tree, and the ping keeps the child alive while the probe runs.
+    fn console_child_gets_a_console(policy: &WindowPolicy) -> bool {
+        let request = test_request("cmd.exe", &["/d", "/c", "ping", "-n", "5", "127.0.0.1"]);
+        let OutputPipe { client, server } = output_pipe().unwrap();
+        let process = Arc::new(
+            spawn_at(
+                3,
+                &request,
+                Job::new(3),
+                client,
+                child_should_hide("cmd.exe", policy),
+            )
+            .unwrap(),
+        );
+        let seen = console_window_for(process.pid(), std::time::Duration::from_secs(2));
+        process.kill();
+        let _ = wait_exit(&process);
+        drop(server);
+        let _ = std::fs::remove_file(&request.output_path);
+        seen
+    }
+
+    /// The pair the Settings switch promises, told by the OS rather than by our own
+    /// flags: shown children really do paint a console (the flash the switch must be
+    /// able to bring back), hidden ones really get no console window at all (which is
+    /// what keeps them off the desktop).
+    #[test]
+    fn shown_console_children_get_a_console_and_hidden_ones_do_not() {
+        assert!(
+            console_child_gets_a_console(&WindowPolicy::ShowAll),
+            "the Settings switch off (policy `all`) must restore the ordinary console window, or the switch is a lie"
+        );
+        assert!(
+            !console_child_gets_a_console(&WindowPolicy::Auto),
+            "under the automatic rule a console child must have no console window: headless console, no flash"
         );
     }
 
