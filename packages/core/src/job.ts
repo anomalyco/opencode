@@ -680,14 +680,18 @@ export const make = Effect.gen(function* () {
   // "caller" saves a cancelled outbox row for its notice, "quiet" leaves no row and no entry because the caller
   // reports the cancel itself, and "teardown" (cancelSession) only stops the work.
   // Uninterruptible: once the entry says cancelled, the rest must run, or waiters hang and the work keeps going.
-  const cancelInternal = Effect.fnUntraced(function* (id: string, mode: "caller" | "quiet" | "teardown") {
+  const cancelInternal = Effect.fnUntraced(function* (
+    id: string,
+    mode: "caller" | "quiet" | "teardown",
+    generation?: number,
+  ) {
     const quiet = mode === "quiet"
     const completed_at = yield* Clock.currentTimeMillis
     const result = yield* SynchronizedRef.modifyEffect(
       state.jobs,
       Effect.fnUntraced(function* (jobs): Effect.fn.Return<readonly [FinishResult, Map<string, Active>]> {
         const job = jobs.get(id)
-        if (!job) return [{}, jobs]
+        if (!job || (generation !== undefined && job.generation !== generation)) return [{}, jobs]
         if (job.info.status !== "running") return [{ info: snapshot(job), generation: job.scope }, jobs]
         // Settling work is already reporting its outcome, so a quiet cancel can't keep it from notifying.
         if (quiet && job.settling) return [{ info: snapshot(job) }, jobs]
@@ -764,23 +768,36 @@ export const make = Effect.gen(function* () {
   )
 
   const cancelSession: Interface["cancelSession"] = Effect.fn("Job.cancelSession")(function* (sessionID, options) {
-    const ids = [...(yield* SynchronizedRef.get(state.jobs)).values()]
-      .filter((job) => job.info.status === "running" && matchesSession(job, sessionID))
-      .map((job) => job.info.id)
-    const cancelled = yield* Effect.forEach(ids, (id) => cancelInternal(id, options?.quiet ? "quiet" : "teardown"))
-    yield* db
-      .delete(JobTable)
-      .where(or(eq(JobTable.session_id, sessionID), eq(JobTable.child_session_id, sessionID)))
-      .run()
-      .pipe(Effect.orDie)
-    yield* SynchronizedRef.update(state.jobs, (jobs) => {
-      const next = new Map(jobs)
-      for (const [id, job] of jobs) {
-        if (matchesSession(job, sessionID)) next.delete(id)
+    const cancelled: Info[] = []
+    // A quiet cancel can leave a settling generation running while it finishes reporting.
+    const attempted = new Set<number>()
+    while (true) {
+      const pending = yield* SynchronizedRef.modifyEffect(
+        state.jobs,
+        Effect.fnUntraced(function* (jobs): Effect.fn.Return<readonly [Active[], Map<string, Active>]> {
+          const owned = [...jobs.values()].filter((job) => matchesSession(job, sessionID))
+          const running = owned.filter((job) => job.info.status === "running" && !attempted.has(job.generation))
+          if (running.length) return [running, jobs]
+
+          // Serialize the final empty check and both removals with create, which persists under this lock.
+          yield* db
+            .delete(JobTable)
+            .where(or(eq(JobTable.session_id, sessionID), eq(JobTable.child_session_id, sessionID)))
+            .run()
+            .pipe(Effect.orDie)
+          const next = new Map(jobs)
+          for (const job of owned) next.delete(job.info.id)
+          return [[], next]
+        }),
+      )
+      if (!pending.length) return cancelled
+      // Hooks can call back into the registry. Cancel outside the lock and recheck for new work.
+      for (const job of pending) {
+        attempted.add(job.generation)
+        const info = yield* cancelInternal(job.info.id, options?.quiet ? "quiet" : "teardown", job.generation)
+        if (info) cancelled.push(info)
       }
-      return next
-    })
-    return cancelled.filter((info): info is Info => info !== undefined)
+    }
   })
 
   const pendingBackground: Interface["pendingBackground"] = Effect.gen(function* () {
