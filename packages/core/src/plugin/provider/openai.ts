@@ -264,7 +264,8 @@ export const OpenAIPlugin = define({
     })
 
     yield* ctx.integration.transform((editor) => {
-      editor.method.update(browser(ctx.app))
+      // Temporary: Codex browser sign-in is listed ahead of Sign in with ChatGPT.
+      editor.method.update(browser(ctx.app), { first: true })
       editor.method.update(headless(ctx.app))
     })
     yield* load()
