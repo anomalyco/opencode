@@ -218,6 +218,11 @@ fn resolved_anchor_key(id: &str, raw_anchor: &str, vertical: bool) -> String {
 /// until scroll settles without mutating `Tracked<Preview>` unless an open card closes.
 pub fn preview_scroll_wheel(host: &mut dyn TabPreviewHost, tx: &mut Tx) {
     host.clear_hover_prefetch(tx);
+    if !host.allows_preview_untracked() {
+        tx.cancel_wake(PREVIEW_WAKE_KEY);
+        tx.live_only();
+        return;
+    }
     let now = tx.clock();
     let (wake_at, was_open) = {
         let p = host.preview_untracked();
@@ -291,6 +296,10 @@ pub fn preview_hover_at(
     inside: bool,
     tx: &mut Tx,
 ) {
+    if inside && !host.allows_preview_untracked() {
+        tx.live_only();
+        return;
+    }
     let now = tx.clock();
     expire_preview(host, now);
     let scroll_until = {
@@ -349,30 +358,37 @@ pub fn preview_hover_at(
 
 /// Dismisses any pending or open tab hover card (e.g. on window blur).
 pub fn clear_preview(host: &mut dyn TabPreviewHost, tx: &mut Tx) {
-    #[cfg(not(target_arch = "wasm32"))]
-    host.preview_untracked().clear_measure_cache();
-    let idle = {
-        let p = host.preview_untracked();
-        {
-            let mut g = p.scroll.borrow_mut();
-            if matches!(
-                step_scroll_hold(&mut g.hold, ScrollHoldEvent::Clear),
-                ScrollHoldEffect::Expired
-            ) {
-                tx.cancel_wake(PREVIEW_WAKE_KEY);
-            }
-        }
-        matches!(&*p.card.borrow(), Card::Away) && !matches!(p.state, State::Open { .. })
-    };
-    if idle {
-        floating::sync_previewed(host, None, tx);
-        return;
-    }
-    let now = tx.clock();
-    *host.preview_untracked().card.borrow_mut() = Card::Away;
-    if settle_preview(host, now, tx) {
+    if reset_preview(host, tx.clock(), tx) {
         tx.instant();
     }
+}
+
+/// Cancels all delayed opening and returns to a cold, away state without reusing the warm streak.
+fn reset_preview(host: &mut dyn TabPreviewHost, now: f64, tx: &mut Tx) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    host.preview_untracked().clear_measure_cache();
+    tx.cancel_wake(PREVIEW_WAKE_KEY);
+    let (open_tab, was_shown) = match &host.preview_untracked().state {
+        State::Open { tab, .. } => (Some(tab.clone()), preview_open(host, tab)),
+        _ => (None, false),
+    };
+    {
+        let p = host.preview_untracked();
+        let _ = step_scroll_hold(&mut p.scroll.borrow_mut().hold, ScrollHoldEvent::Clear);
+        *p.card.borrow_mut() = Card::Away;
+    }
+    if open_tab.is_some() || matches!(host.preview_untracked().state, State::Warm { .. }) {
+        let p = host.preview_mut();
+        if let Some(tab) = open_tab {
+            step(&mut p.state, Event::Closed(&tab), now);
+        }
+        if let State::Warm { attempt, .. } = &p.state {
+            let attempt = *attempt;
+            step(&mut p.state, Event::WarmExpired { attempt }, now);
+        }
+    }
+    floating::sync_previewed(host, None, tx);
+    was_shown
 }
 
 fn rest_preview_tab(host: &mut dyn TabPreviewHost, tab_id: &str, now: f64, tx: &mut Tx) -> bool {
@@ -439,6 +455,9 @@ fn expire_preview(host: &mut dyn TabPreviewHost, now: f64) {
 /// card is open (`createComputed` over `open() && !previewBlocked()`). Returns `true` when the
 /// visible `(tab, anchor)` changed.
 fn settle_preview(host: &mut dyn TabPreviewHost, now: f64, tx: &mut Tx) -> bool {
+    if !host.allows_preview_untracked() {
+        return reset_preview(host, now, tx);
+    }
     let (scroll_until, scroll_expired) = {
         let p = host.preview_untracked();
         let scroll_open = matches!(p.scroll.borrow().hold, ScrollHold::Open);
