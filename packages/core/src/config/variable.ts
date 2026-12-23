@@ -60,14 +60,14 @@ const substituteTokens = Effect.fnUntraced(function* (input: SubstituteInput) {
   let escaped = ""
   let cursor = 0
 
-  for (const match of input.text.matchAll(/\{(env|file):([^}]+)\}/g)) {
+  for (const match of input.text.matchAll(/\{file:((?:\{env:[^}]+\}|[^}])+)\}|\{env:([^}]+)\}/g)) {
     const token = match[0]
     const index = match.index
     const preceding = input.text.slice(cursor, index)
     raw += preceding
     escaped += preceding
 
-    if (match[1] === "env") {
+    if (match[2] !== undefined) {
       const value = (input.env?.[match[2]] ?? process.env[match[2]]) || ""
       raw += value
       escaped += JSON.stringify(value).slice(1, -1)
@@ -84,7 +84,7 @@ const substituteTokens = Effect.fnUntraced(function* (input: SubstituteInput) {
       continue
     }
 
-    const filePath = match[2]
+    const filePath = replaceEnv(match[1], input.env, false)
     const expandedPath = filePath.startsWith("~/") ? path.join(os.homedir(), filePath.slice(2)) : filePath
     const resolvedPath = path.resolve(configDir, expandedPath)
     input.references?.add(resolvedPath)
