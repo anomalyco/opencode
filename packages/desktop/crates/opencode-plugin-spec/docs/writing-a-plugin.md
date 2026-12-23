@@ -107,6 +107,7 @@ render: (view, props) => {
 - Wrap each render in [`view.Memo`](api.md#view) with a version that changes only when the output should. An unchanged frame then runs no JavaScript at all.
 - Colors are [semantic tokens](api.md#semantic-tokens) such as `"surface-1"` or `"status-danger"`. They follow the theme. Use `ui.hex("#RRGGBB")` only for a literal color.
 - Borders on `ui.box`, `ui.row`, and `ui.col` paint over the fill without taking layout space. Use [`ui.frame`](api.md#uiframeprops) when a container's border (or `borderSides`) should take room in layout, snapped to device pixels at every display scale as a CSS `border-box` border does.
+- To lay something out from a container's real size or position, give a `ui.frame` a `key` and `onLayout`. It reports `{ x, y, width, height }` in window points after the first layout, then whenever the frame moves or resizes. Redraw only when a value you use changed: `onLayout: view.Handler((ev) => { if (ev.width !== width) { width = ev.width; changed.Fire(); } })`.
 - Long lists go in [`ui.virtualList`](api.md#uivirtuallistprops), which uses 0-based indices (`0..count - 1`) and builds only the rows on screen.
 - Heavy views are [native nodes](api.md#native-nodes): `ui.terminalSurface`, `ui.browserSurface`, `ui.codeView`, `ui.diffView`, `ui.fileTree`, `ui.markdown` and `ui.genUi`. Get their handles from a service, such as `Terminal.Create` or `Workspace.OpenDocument`.
 

@@ -7,6 +7,7 @@ pub(crate) mod code_node;
 pub(crate) mod dep_stamps;
 pub(crate) mod dnd;
 pub(crate) mod editors;
+pub(crate) mod frame_layout;
 pub(crate) mod inspector;
 pub(crate) mod nodes;
 #[cfg(feature = "office")]

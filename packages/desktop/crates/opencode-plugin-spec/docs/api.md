@@ -1,4 +1,4 @@
-# OpenCode plugin API reference (contract 1.23)
+# OpenCode plugin API reference (contract 1.24)
 
 > Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit. For a walkthrough, read [Writing a plugin](writing-a-plugin.md).
 
@@ -6,7 +6,7 @@ Contents: [Versioning](#versioning) · [Modules and globals](#modules-and-global
 
 ## Versioning
 
-Contract versions are `MAJOR.MINOR`. This is contract `1.23`.
+Contract versions are `MAJOR.MINOR`. This is contract `1.24`.
 
 - A plugin names the contract it targets in plugin.toml: `contract = "1.0"`.
 - Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.
@@ -1562,6 +1562,7 @@ What a `UiEvent` reports.
 | `"key-up"` | A key went up while a `ui.surface` had keyboard focus. Since 1.14. |
 | `"drag"` | A pointer drag gesture updated on an element with `onDrag`. Since 1.15. |
 | `"link"` | An inline link inside `ui.rich` was activated (`href` holds its target). Since 1.15. |
+| `"layout"` | A `ui.frame` with `onLayout` was drawn at a new place or size. `x`, `y`, `width` and `height` hold it. Since 1.24. |
 
 ### DragPhase
 
@@ -2098,12 +2099,12 @@ What a handler receives.
 | `shift` | `boolean \| undefined` | Shift was held. |
 | `alt` | `boolean \| undefined` | Alt (Option) was held. |
 | `mod` | `boolean \| undefined` | The platform's command key was held: Ctrl, or Cmd on macOS. |
-| `x` | `number \| undefined` | Surface pointer/scroll x in logical element points. Since 1.14. |
-| `y` | `number \| undefined` | Surface pointer/scroll y in logical element points. Since 1.14. |
+| `x` | `number \| undefined` | Surface pointer/scroll x in logical element points. A `layout` event: the frame's left edge in window points. Since 1.14. |
+| `y` | `number \| undefined` | Surface pointer/scroll y in logical element points. A `layout` event: the frame's top edge in window points. Since 1.14. |
 | `nx` | `number \| undefined` | Normalized horizontal surface coordinate in `[0, 1]`. Since 1.14. |
 | `ny` | `number \| undefined` | Normalized vertical surface coordinate in `[0, 1]`. Since 1.14. |
-| `width` | `number \| undefined` | Surface width in logical points. Since 1.14. |
-| `height` | `number \| undefined` | Surface height in logical points. Since 1.14. |
+| `width` | `number \| undefined` | Surface width in logical points. A `layout` event: the frame's width. Since 1.14. |
+| `height` | `number \| undefined` | Surface height in logical points. A `layout` event: the frame's height. Since 1.14. |
 | `button` | `string \| undefined` | Pointer button name (`left`, `right`, `middle`, `back`, `forward`, `other`, `none`). Since 1.14. |
 | `buttons` | `number \| undefined` | Bitmask of pressed pointer buttons (1=left, 2=right, 4=middle, 8=back, 16=forward, 32=other). Since 1.14. |
 | `inside` | `boolean \| undefined` | True when the surface pointer/scroll point falls inside the fitted image content rect. Since 1.14. |
@@ -2324,6 +2325,7 @@ Also takes every field of [`UiBoxProps`](#uiboxprops).
 | `onContextMenu` | `UiHandler \| undefined` | Runs on secondary click (right-click) with window coordinates `{ x, y }`. Since 1.15. |
 | `stickyTop` | `number \| undefined` | Pins this frame to the top of its scroll viewport at the given point inset. Applies an opaque `bg-base` fill when `bg` is omitted. Since 1.22. |
 | `onFileDrop` | `UiHandler \| undefined` | Native desktop only: runs when external files are dropped onto this frame, delivering `{ paths, x, y }`. Since 1.22. |
+| `onLayout` | `UiHandler \| undefined` | Runs after the frame is first drawn and whenever it moves or changes size, with `{ x, y, width, height }` in logical window points, border and padding included. Runs at most once per redraw, never for an unchanged rect, and stops when the frame leaves. Scrolling moves a frame, so compare `width` and `height` before redrawing if only the size matters. Needs a `key` unique in the surface. Since 1.24. |
 
 ### UiTextProps
 

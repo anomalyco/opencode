@@ -242,6 +242,8 @@ pub(crate) struct PsychoscriptEngine {
     pub(crate) dnd_overlay: fn(&App, &Pal) -> Vec<El>,
     pub(crate) dnd_on_key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
     pub(crate) dnd_clear_plugin: fn(&mut App, &str),
+    pub(crate) frame_layout_poll: fn(&mut App, &mut Tx) -> bool,
+    pub(crate) frame_layout_clear_plugin: fn(&App, &str),
     pub(crate) split_pane_dep_version: fn(&App, &str) -> u64,
     pub(crate) split_pane_clear_plugin: fn(&mut App, &str),
     pub(crate) trim_code_node_cache: fn(bool) -> bool,
@@ -349,6 +351,8 @@ pub(crate) async fn load_psychoscript_engine() -> PsychoscriptEngine {
         dnd_overlay: ui::dnd::overlay_impl,
         dnd_on_key: ui::dnd::on_key_impl,
         dnd_clear_plugin: ui::dnd::clear_plugin,
+        frame_layout_poll: ui::frame_layout::poll_impl,
+        frame_layout_clear_plugin: ui::frame_layout::clear_plugin,
         split_pane_dep_version: ui::split_pane::dep_version_impl,
         split_pane_clear_plugin: ui::split_pane::clear_plugin,
         trim_code_node_cache: ui::code_node::trim_cache,
@@ -434,10 +438,10 @@ fn engine_needs_poll(app: &App) -> bool {
 }
 
 /// True when the engine chunk loader or lazy `plugin_prompt` split has an active request or
-/// in-flight/retrying download.
+/// in-flight/retrying download, or a `ui.frame` with `onLayout` was drawn somewhere new.
 #[inline]
 pub(crate) fn needs_poll(app: &App) -> bool {
-    engine_needs_poll(app) || ui::prompt_dialog::needs_poll()
+    engine_needs_poll(app) || ui::prompt_dialog::needs_poll() || ui::frame_layout::needs_poll(app)
 }
 
 /// True while the engine chunk is settled in `EnginePhase::Failed` (automatic background wakes
@@ -575,9 +579,12 @@ fn format_load_error(err: Option<&LazyError<SplitError>>) -> String {
 /// Polls `PSYCHOSCRIPT_ENGINE`, starting a deferred load/retry with the real `Tx` and notifying
 /// `Life::Loading` plugins when the chunk becomes ready or permanently fails.
 pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
-    let prompt_changed = ui::prompt_dialog::poll(app, tx);
+    let mut ui_changed = ui::prompt_dialog::poll(app, tx);
+    if ui::frame_layout::needs_poll(app) && let Some(eng) = ready(app) {
+        ui_changed |= (eng.frame_layout_poll)(app, tx);
+    }
     if !engine_needs_poll(app) {
-        return prompt_changed;
+        return ui_changed;
     }
     let settings_open = app.settings_open();
     let (changed, is_ready, became_ready, pending_inspector, failed) = {
@@ -645,7 +652,7 @@ pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         let _ = (err, stale, explicit);
     }
-    prompt_changed || changed || became_ready || opened_inspector || failed.is_some()
+    ui_changed || changed || became_ready || opened_inspector || failed.is_some()
 }
 
 /// Reloads the browser page via the active web-update hook or `window.location.reload()`.

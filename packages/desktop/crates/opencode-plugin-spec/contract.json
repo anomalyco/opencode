@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for TypeScript plugin declarations (plugins/opencode.d.ts), plugin.toml schema, API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use the canonical contract DSL; `integer` is a whole number (JS `number`), `buffer` maps to `Uint8Array`, and `*Async` methods return `Promise<T>`.",
-  "contract": "1.23",
+  "contract": "1.24",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -412,7 +412,8 @@
       { "value": "key-down", "since": "1.14", "doc": "A key went down while a `ui.surface` had keyboard focus." },
       { "value": "key-up", "since": "1.14", "doc": "A key went up while a `ui.surface` had keyboard focus." },
       { "value": "drag", "since": "1.15", "doc": "A pointer drag gesture updated on an element with `onDrag`." },
-      { "value": "link", "since": "1.15", "doc": "An inline link inside `ui.rich` was activated (`href` holds its target)." }
+      { "value": "link", "since": "1.15", "doc": "An inline link inside `ui.rich` was activated (`href` holds its target)." },
+      { "value": "layout", "since": "1.24", "doc": "A `ui.frame` with `onLayout` was drawn at a new place or size. `x`, `y`, `width` and `height` hold it." }
     ] },
     { "name": "DragPhase", "rust": true, "doc": "A pointer drag gesture's phase (`onDrag`).", "values": [
       { "value": "down", "doc": "The pointer pressed down to start the drag." },
@@ -681,12 +682,12 @@
       { "name": "shift", "type": "boolean?", "doc": "Shift was held." },
       { "name": "alt", "type": "boolean?", "doc": "Alt (Option) was held." },
       { "name": "mod", "type": "boolean?", "doc": "The platform's command key was held: Ctrl, or Cmd on macOS." },
-      { "name": "x", "type": "number?", "since": "1.14", "doc": "Surface pointer/scroll x in logical element points." },
-      { "name": "y", "type": "number?", "since": "1.14", "doc": "Surface pointer/scroll y in logical element points." },
+      { "name": "x", "type": "number?", "since": "1.14", "doc": "Surface pointer/scroll x in logical element points. A `layout` event: the frame's left edge in window points." },
+      { "name": "y", "type": "number?", "since": "1.14", "doc": "Surface pointer/scroll y in logical element points. A `layout` event: the frame's top edge in window points." },
       { "name": "nx", "type": "number?", "since": "1.14", "doc": "Normalized horizontal surface coordinate in `[0, 1]`." },
       { "name": "ny", "type": "number?", "since": "1.14", "doc": "Normalized vertical surface coordinate in `[0, 1]`." },
-      { "name": "width", "type": "number?", "since": "1.14", "doc": "Surface width in logical points." },
-      { "name": "height", "type": "number?", "since": "1.14", "doc": "Surface height in logical points." },
+      { "name": "width", "type": "number?", "since": "1.14", "doc": "Surface width in logical points. A `layout` event: the frame's width." },
+      { "name": "height", "type": "number?", "since": "1.14", "doc": "Surface height in logical points. A `layout` event: the frame's height." },
       { "name": "button", "type": "string?", "since": "1.14", "doc": "Pointer button name (`left`, `right`, `middle`, `back`, `forward`, `other`, `none`)." },
       { "name": "buttons", "type": "integer?", "since": "1.14", "doc": "Bitmask of pressed pointer buttons (1=left, 2=right, 4=middle, 8=back, 16=forward, 32=other)." },
       { "name": "inside", "type": "boolean?", "since": "1.14", "doc": "True when the surface pointer/scroll point falls inside the fitted image content rect." },
@@ -863,7 +864,8 @@
       { "name": "onKey", "type": "UiHandler?", "since": "1.7", "doc": "Runs as a key or chord `keys` names is pressed, with its name in `event.keyName`." },
       { "name": "onContextMenu", "type": "UiHandler?", "since": "1.15", "doc": "Runs on secondary click (right-click) with window coordinates `{ x, y }`." },
       { "name": "stickyTop", "type": "number?", "since": "1.22", "doc": "Pins this frame to the top of its scroll viewport at the given point inset. Applies an opaque `bg-base` fill when `bg` is omitted." },
-      { "name": "onFileDrop", "type": "UiHandler?", "since": "1.22", "doc": "Native desktop only: runs when external files are dropped onto this frame, delivering `{ paths, x, y }`." }
+      { "name": "onFileDrop", "type": "UiHandler?", "since": "1.22", "doc": "Native desktop only: runs when external files are dropped onto this frame, delivering `{ paths, x, y }`." },
+      { "name": "onLayout", "type": "UiHandler?", "since": "1.24", "doc": "Runs after the frame is first drawn and whenever it moves or changes size, with `{ x, y, width, height }` in logical window points, border and padding included. Runs at most once per redraw, never for an unchanged rect, and stops when the frame leaves. Scrolling moves a frame, so compare `width` and `height` before redrawing if only the size matters. Needs a `key` unique in the surface." }
     ] },
     { "name": "UiTextProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "Text styling: `ui.text`, `ui.rich`, and `ui.shimmer`.", "fields": [
       { "name": "size", "type": "number?", "doc": "Font size in points. Defaults to 13." },
