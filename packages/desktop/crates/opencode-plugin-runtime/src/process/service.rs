@@ -38,6 +38,7 @@ pub struct InboxQueue {
 fn event_bytes(event: &Event) -> usize {
     match event {
         Event::Output { text, .. } => text.len(),
+        Event::OutputBytes { bytes, .. } => bytes.len(),
         Event::Exit { error, .. } => error.len(),
     }
 }
@@ -51,6 +52,7 @@ pub struct Proc {
     pub detached: bool,
     pub control: Control,
     pub output: JsVal,
+    pub output_bytes: JsVal,
     pub exited: JsVal,
     pub waiters: Vec<Completer>,
 }
@@ -155,6 +157,13 @@ impl Procs {
                         Data::String(text),
                     ]),
                 )),
+                Event::OutputBytes { stream, bytes } => out.push((
+                    p.output_bytes.clone(),
+                    Data::List(vec![
+                        Data::String(if stream == 2 { "stderr" } else { "stdout" }.into()),
+                        Data::Bytes(bytes),
+                    ]),
+                )),
                 Event::Exit { code, error } => {
                     let (timed_out, killed) = stopped(Some(&p.control));
                     let exit = map([
@@ -252,7 +261,7 @@ impl binding::Service for ProcessHost {
         &self,
         _ctx: &mut HostCtx<'_>,
         spec: spec::ProcessSpec,
-        done: TypedCompleter<spec::ProcessOutput>,
+        done: TypedCompleter<Data>,
     ) -> JsResult<()> {
         let owner = Rc::downgrade(&self.procs);
         run(spec, done, &owner, (self.get_vm)());
@@ -294,6 +303,7 @@ fn spec_from_contract(s: spec::ProcessSpec, for_run: bool) -> Spec {
             .and_then(|t| Duration::try_from_secs_f64(t).ok()),
         encoding: s.encoding.map(|e| match e {
             spec::TextEncoding::Utf16le => Encoding::Utf16Le,
+            spec::TextEncoding::Bytes => Encoding::Bytes,
             _ => Encoding::Utf8,
         }),
         stderr_file: s.stderr_file.unwrap_or(false),
@@ -323,9 +333,12 @@ fn spawn(
     let detached = spec.detached;
     let sig_fn = script_signal.val(ctx);
     let output_val = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
+    let output_bytes_val = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
     let exited_val = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
     let output = JsVal::pin(ctx, output_val)
         .ok_or_else(|| JsError::runtime("Process.Spawn: failed to pin Output signal"))?;
+    let output_bytes = JsVal::pin(ctx, output_bytes_val)
+        .ok_or_else(|| JsError::runtime("Process.Spawn: failed to pin OutputBytes signal"))?;
     let exited = JsVal::pin(ctx, exited_val)
         .ok_or_else(|| JsError::runtime("Process.Spawn: failed to pin Exited signal"))?;
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -361,6 +374,26 @@ fn spawn(
                                 }
                             }
                         }
+                        Event::OutputBytes { stream, mut bytes } => {
+                            let avail = MAX_OUTPUT_BYTES.saturating_sub(q.bytes);
+                            if avail == 0 {
+                                Some(Event::OutputBytes { stream, bytes })
+                            } else {
+                                if bytes.len() > avail {
+                                    bytes.truncate(avail);
+                                    bytes.shrink_to_fit();
+                                }
+                                if !bytes.is_empty() {
+                                    q.bytes = q.bytes.saturating_add(bytes.len());
+                                    q.events.push((id, Event::OutputBytes { stream, bytes }));
+                                    has_pending.store(true, Ordering::Release);
+                                    wake = true;
+                                    None
+                                } else {
+                                    Some(Event::OutputBytes { stream, bytes })
+                                }
+                            }
+                        }
                         Event::Exit { code, mut error } => {
                             q.accepted.remove(&id);
                             truncate_bounded(&mut error, MAX_EXIT_ERROR_BYTES);
@@ -388,13 +421,15 @@ fn spawn(
             detached,
             control: control.clone(),
             output,
+            output_bytes,
             exited,
             waiters: Vec::new(),
         },
     );
-    let h = ctx.new_object(7);
+    let h = ctx.new_object(9);
     ctx.obj_set(h, handle_keys::KEY_ID, Val::num(id as f64));
     ctx.obj_set(h, handle_keys::KEY_OUTPUT, output_val);
+    ctx.obj_set(h, handle_keys::KEY_OUTPUT_BYTES, output_bytes_val);
     ctx.obj_set(h, handle_keys::KEY_EXITED, exited_val);
     let c = control.clone();
     method(ctx, h, handle_keys::KEY_RUNNING.as_str(), move |_, _| Ok(Val::bool(c.running())));
@@ -403,6 +438,12 @@ fn spawn(
         let text = arg_str(ctx, args, 0)?;
         let close = arg_opt_bool(args, 1)?.unwrap_or(false);
         Ok(Val::bool(c.write(text.as_bytes(), close)))
+    });
+    let c = control.clone();
+    method(ctx, h, handle_keys::KEY_WRITE_BYTES.as_str(), move |ctx, args| {
+        let bytes = crate::js::arg_bytes(ctx, args, 0)?;
+        let close = arg_opt_bool(args, 1)?.unwrap_or(false);
+        Ok(Val::bool(c.write(&bytes, close)))
     });
     let c = control;
     method(ctx, h, handle_keys::KEY_KILL.as_str(), move |_, _| {
@@ -425,53 +466,84 @@ fn spawn(
 /// `Process.RunAsync(spec)`: runs to the end, then resolves with a `ProcessOutput`.
 fn run(
     raw_spec: spec::ProcessSpec,
-    done: TypedCompleter<spec::ProcessOutput>,
+    done: TypedCompleter<Data>,
     owner: &Weak<Procs>,
     vm: u64,
 ) {
     let spec = spec_from_contract(raw_spec, true);
     let detached = spec.detached;
-    type RunOutput = Arc<Mutex<(String, String, Option<TypedCompleter<spec::ProcessOutput>>)>>;
-    let out: RunOutput = Arc::new(Mutex::new((String::new(), String::new(), Some(done))));
+    let is_bytes = spec.encoding == Some(Encoding::Bytes);
+    struct RunBuf {
+        stdout: String,
+        stderr: String,
+        stdout_b: Vec<u8>,
+        stderr_b: Vec<u8>,
+        done: Option<TypedCompleter<Data>>,
+    }
+    let out = Arc::new(Mutex::new(RunBuf {
+        stdout: String::new(),
+        stderr: String::new(),
+        stdout_b: Vec::new(),
+        stderr_b: Vec::new(),
+        done: Some(done),
+    }));
     let control: Arc<Mutex<Option<Control>>> = Arc::default();
     let held = control.clone();
     let launched = launch(spec, move |event| match event {
         Event::Output { stream: 2, text } => {
-            {
-                let lock = out.lock();
-                if let Ok(mut o) = lock {
-                    let limit = MAX_OUTPUT_BYTES.saturating_sub(o.0.len());
-                    push_bounded(&mut o.1, &text, limit);
-                }
+            let guard = out.lock();
+            if let Ok(mut o) = guard {
+                let limit = MAX_OUTPUT_BYTES.saturating_sub(o.stdout.len());
+                push_bounded(&mut o.stderr, &text, limit);
             }
-            drop(text);
         }
         Event::Output { text, .. } => {
-            {
-                let lock = out.lock();
-                if let Ok(mut o) = lock {
-                    let limit = MAX_OUTPUT_BYTES.saturating_sub(o.1.len());
-                    push_bounded(&mut o.0, &text, limit);
+            let guard = out.lock();
+            if let Ok(mut o) = guard {
+                let limit = MAX_OUTPUT_BYTES.saturating_sub(o.stderr.len());
+                push_bounded(&mut o.stdout, &text, limit);
+            }
+        }
+        Event::OutputBytes { stream, bytes } => {
+            let guard = out.lock();
+            if let Ok(mut o) = guard {
+                let used = o.stdout_b.len().saturating_add(o.stderr_b.len());
+                let avail = MAX_OUTPUT_BYTES.saturating_sub(used);
+                let take = bytes.len().min(avail);
+                if take > 0 {
+                    let dst = if stream == 2 { &mut o.stderr_b } else { &mut o.stdout_b };
+                    dst.extend_from_slice(&bytes[..take]);
                 }
             }
-            drop(text);
         }
         Event::Exit { code, mut error } => {
             truncate_bounded(&mut error, MAX_EXIT_ERROR_BYTES);
-            let (stdout, stderr, done) = {
+            let (stdout, stderr, stdout_b, stderr_b, done) = {
                 let Ok(mut o) = out.lock() else { return };
-                (std::mem::take(&mut o.0), std::mem::take(&mut o.1), o.2.take())
+                (
+                    std::mem::take(&mut o.stdout),
+                    std::mem::take(&mut o.stderr),
+                    std::mem::take(&mut o.stdout_b),
+                    std::mem::take(&mut o.stderr_b),
+                    o.done.take(),
+                )
             };
             if let Some(done) = done {
                 let (timed_out, _) = held.lock().ok().map_or((false, false), |c| stopped(c.as_ref()));
-                done.resolve(spec::ProcessOutput {
-                    ok: code == Some(0) && error.is_empty(),
-                    code,
-                    stdout,
-                    stderr,
-                    error: (!error.is_empty()).then_some(error),
-                    timed_out,
-                });
+                let mut fields = std::collections::BTreeMap::new();
+                fields.insert("ok".to_owned(), Data::Bool(code == Some(0) && error.is_empty()));
+                fields.insert("code".to_owned(), code.map_or(Data::Nil, Data::Integer));
+                fields.insert("stdout".to_owned(), Data::String(stdout));
+                fields.insert("stderr".to_owned(), Data::String(stderr));
+                if !error.is_empty() {
+                    fields.insert("error".to_owned(), Data::String(error));
+                }
+                fields.insert("timedOut".to_owned(), Data::Bool(timed_out));
+                if is_bytes {
+                    fields.insert("stdoutBytes".to_owned(), Data::Bytes(stdout_b));
+                    fields.insert("stderrBytes".to_owned(), Data::Bytes(stderr_b));
+                }
+                done.resolve(Data::Map(fields));
             }
         }
     });

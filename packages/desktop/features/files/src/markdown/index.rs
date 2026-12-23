@@ -71,6 +71,7 @@ const DIR_NONE: u8 = 0 << 1;
 const DIR_LTR: u8 = 1 << 1;
 const DIR_RTL: u8 = 2 << 1;
 const FLAG_SPLIT_FENCE: u8 = 1 << 3;
+pub(super) const FLAG_HAS_MATH: u8 = 1 << 4;
 
 #[inline]
 pub(super) fn uses_ref_defs_flag(flags: u8) -> bool {
@@ -177,15 +178,15 @@ impl HeadingEntry {
 #[derive(Clone)]
 pub(super) enum DocPlan {
     /// Low-cost document or unsegmentable fallback: flat `Markdown` path; `images` when its
-    /// source writes an image ([`writes_image`]).
-    Eager { headings: Rc<[HeadingEntry]>, images: bool },
+    /// source writes an image ([`writes_image`]), `math` when it may contain math.
+    Eager { headings: Rc<[HeadingEntry]>, images: bool, math: bool },
     /// Verified multi-block document: virtualized `El::virtual_rows`.
     Virtual(Rc<VirtualDoc>),
 }
 
 /// `Send` Markdown plan precomputed on the background `file-read` worker alongside `Prepared::new`.
 pub(super) enum RawDocPlan {
-    Eager { headings: Box<[HeadingEntry]>, images: bool },
+    Eager { headings: Box<[HeadingEntry]>, images: bool, math: bool },
     Virtual(Box<VirtualDoc>),
 }
 
@@ -223,6 +224,8 @@ pub(super) struct VirtualDoc {
     pub headings: Box<[HeadingEntry]>,
     /// Its source writes an image ([`writes_image`]), so its rows build again as pictures land.
     pub images: bool,
+    /// Its source may contain math (`rune_kit::math::may_have_math`).
+    pub math: bool,
 }
 
 impl VirtualDoc {
@@ -274,6 +277,23 @@ impl VirtualDoc {
     #[inline]
     pub(super) fn row_key(&self, row_idx: usize) -> String {
         format!("mdr-{:016x}-{row_idx}", self.pane_tag)
+    }
+
+    /// Stack-formats `"mdr-{pane_tag:016x}-{row_idx}"` matching [`Self::row_key`] with zero heap
+    /// allocation per virtual row.
+    #[inline]
+    pub(super) fn emit_row_key(&self, row_idx: usize, emit: &mut dyn FnMut(&str)) {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut prefix = [0u8; 21];
+        prefix[..4].copy_from_slice(b"mdr-");
+        let tag = self.pane_tag;
+        for (i, slot) in prefix[4..20].iter_mut().enumerate() {
+            *slot = HEX[((tag >> (60 - i * 4)) & 0xf) as usize];
+        }
+        prefix[20] = b'-';
+        if let Ok(p) = std::str::from_utf8(&prefix) {
+            opencode_ui::virtual_key::emit_index_key(p, row_idx, emit);
+        }
     }
 
     /// Parses `row_idx` back out of a row key or relative element path produced under [`Self::list_key`].
@@ -359,7 +379,7 @@ pub(crate) fn precompute_plan(sid: &str, path: &str, raw_text: &str) -> Prebuilt
     let split = frontmatter::split(raw_text);
     let src: &str = split.body.as_ref();
     let plan = if src.is_empty() || u32::try_from(src.len()).is_err() {
-        RawDocPlan::Eager { headings: Box::from([]), images: false }
+        RawDocPlan::Eager { headings: Box::from([]), images: false, math: false }
     } else {
         let full_blocks = parse_with(src, super::DIALECT);
         match try_build_virtual(sid, path, 0, 0, split.rest, &split.body, &full_blocks) {
@@ -367,6 +387,7 @@ pub(crate) fn precompute_plan(sid: &str, path: &str, raw_text: &str) -> Prebuilt
             None => RawDocPlan::Eager {
                 headings: scan_eager_headings(src, &full_blocks).into_boxed_slice(),
                 images: writes_image(src),
+                math: rune_kit::math::may_have_math(src),
             },
         }
     };
@@ -384,7 +405,7 @@ pub(super) fn build_plan(
 ) -> DocPlan {
     let src: &str = body.as_ref();
     if src.is_empty() || u32::try_from(src.len()).is_err() {
-        return DocPlan::Eager { headings: Rc::from([]), images: false };
+        return DocPlan::Eager { headings: Rc::from([]), images: false, math: false };
     }
     let full_blocks = parse_cached_with(src, super::DIALECT);
     let Some(vdoc) = try_build_virtual(sid, path, keys_rev, doc_rev, body_rest, body, &full_blocks)
@@ -392,6 +413,7 @@ pub(super) fn build_plan(
         return DocPlan::Eager {
             headings: Rc::from(scan_eager_headings(src, &full_blocks)),
             images: writes_image(src),
+            math: rune_kit::math::may_have_math(src),
         };
     };
     DocPlan::Virtual(Rc::new(vdoc))
@@ -657,5 +679,6 @@ fn assemble_virtual_doc(
         split_fences: split_fences.into_boxed_slice(),
         headings: headings.into_boxed_slice(),
         images: writes_image(src),
+        math: rune_kit::math::may_have_math(src),
     })
 }

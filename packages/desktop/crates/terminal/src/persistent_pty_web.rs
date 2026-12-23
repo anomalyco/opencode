@@ -1,8 +1,8 @@
 //! A persistent PTY attachment from a page: the same worker as natively (`Worker::step`, the
 //! connection and size machines), on a task of the page's event loop instead of a thread. The
-//! snapshot and the connect ticket are HTTP reads, made on `rune_core::task` work where a request
-//! waits without holding the page; the socket is the page's own `WebSocket`, whose listeners
-//! queue what arrives and wake the task (`SocketWait`).
+//! snapshot and the connect ticket are async HTTP reads awaited on that task without holding the
+//! page; the socket is the page's own `WebSocket`, whose listeners queue what arrives and wake the
+//! task (`SocketWait`).
 //!
 //! To keep browser `bfcache` unblocked, `pagehide` synchronously closes any open `WebSocket` and
 //! parks the worker in [`PageLifecycle::Suspended`]; `pageshow` transitions to
@@ -13,12 +13,15 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::future::{Future, poll_fn};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::task::Poll;
 use std::time::Duration;
 
+use opencode_kit::async_task::spawn_async;
 use opencode_kit::client::Server;
 use opencode_kit::persistent_pty::{PersistentPtySnapshot, attachment_id};
 use rune_core::Waker;
@@ -29,6 +32,7 @@ use wasm_bindgen::closure::Closure;
 use super::{Failure, Flow, Link, Worker, WsError, WsMsg, failed, fetch, finish};
 use crate::inbox::SocketWait;
 use crate::pty::{SessionStatus, SharedState, TerminalConfig, WorkerCmd};
+use crate::wasm::{self, FrameCap, LoadStatus};
 
 /// Hard bound on the browser WebSocket handshake (`PageWsPhase::Connecting`) so a stalled
 /// terminal connect fails cleanly instead of hanging forever.
@@ -38,6 +42,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// completing the WebSocket handshake so input/paste/resize/persist are preserved without
 /// unbounded memory growth.
 const MAX_BUFFERED_CMDS: usize = 256;
+
+/// Hard byte cap on WebSocket frames buffered while waiting for `terminal.wasm` to finish loading.
+const MAX_PRE_WORKER_WS_BYTES: usize = 8 * 1024 * 1024;
+const ENGINE_LOAD_FAILED: &str = "Failed to load terminal engine";
 
 /// Monotonic + wall-clock sample so OS/tab sleep cannot stretch the connect timeout indefinitely.
 #[derive(Clone, Copy)]
@@ -63,21 +71,48 @@ impl ClockSample {
     }
 }
 
-/// Decision for one iteration of the bounded `Connecting` handshake wait.
-enum ConnectStep {
-    Ready,
-    Suspended,
-    Failed,
-    Wait(Duration),
+/// Explicit phase while waiting for both the `WebSocket` handshake and lazy `terminal.wasm`.
+#[derive(Clone, Copy)]
+enum AttachReady {
+    Connecting { started: ClockSample },
+    WaitingModule,
 }
 
-fn connect_step(phase: PageWsPhase, remaining: Duration) -> ConnectStep {
-    match phase {
-        PageWsPhase::Open | PageWsPhase::ClosedAfterOpen => ConnectStep::Ready,
-        PageWsPhase::Suspended => ConnectStep::Suspended,
-        PageWsPhase::ClosedBeforeOpen => ConnectStep::Failed,
-        PageWsPhase::Connecting if remaining.is_zero() => ConnectStep::Failed,
-        PageWsPhase::Connecting => ConnectStep::Wait(remaining),
+enum ReadyStep {
+    Ready,
+    Suspended,
+    Failed((SessionStatus, bool)),
+    Wait(Option<Duration>),
+}
+
+impl AttachReady {
+    fn step(&mut self, ws: PageWsPhase, overflowed: bool, module: LoadStatus) -> ReadyStep {
+        if module == LoadStatus::Failed {
+            return ReadyStep::Failed((SessionStatus::Failed(ENGINE_LOAD_FAILED.into()), false));
+        }
+        if ws == PageWsPhase::Suspended {
+            return ReadyStep::Suspended;
+        }
+        if overflowed {
+            return ReadyStep::Failed(failed(Failure::Disconnected));
+        }
+        match *self {
+            Self::Connecting { started } => match ws {
+                PageWsPhase::Open | PageWsPhase::ClosedAfterOpen => {
+                    *self = Self::WaitingModule;
+                    if module == LoadStatus::Ready { ReadyStep::Ready } else { ReadyStep::Wait(None) }
+                }
+                PageWsPhase::ClosedBeforeOpen => ReadyStep::Failed(failed(Failure::Failed)),
+                PageWsPhase::Connecting => {
+                    let rem = CONNECT_TIMEOUT.saturating_sub(ClockSample::now().elapsed_since(started));
+                    if rem.is_zero() { ReadyStep::Failed(failed(Failure::Failed)) } else { ReadyStep::Wait(Some(rem)) }
+                }
+                PageWsPhase::Suspended => ReadyStep::Suspended,
+            },
+            Self::WaitingModule => {
+                if module == LoadStatus::Ready { ReadyStep::Ready } else { ReadyStep::Wait(None) }
+            }
+        }
     }
 }
 
@@ -87,24 +122,23 @@ fn connect_step(phase: PageWsPhase, remaining: Duration) -> ConnectStep {
 #[derive(Default)]
 struct BufferedCmds {
     queue: VecDeque<WorkerCmd>,
+    last_resize: Option<WorkerCmd>,
 }
 
 impl BufferedCmds {
     fn is_control(cmd: &WorkerCmd) -> bool {
-        matches!(
-            cmd,
-            WorkerCmd::Resize { .. } | WorkerCmd::SetTheme(_) | WorkerCmd::Persist(_) | WorkerCmd::Show(_)
-        )
+        matches!(cmd, WorkerCmd::SetTheme(_) | WorkerCmd::Persist(_) | WorkerCmd::Show(_))
     }
 
     fn push(&mut self, cmd: WorkerCmd) {
         match cmd {
             WorkerCmd::Nudge => return,
+            WorkerCmd::MouseMove(_) => {
+                self.queue.retain(|c| !matches!(c, WorkerCmd::MouseMove(_)));
+            }
             WorkerCmd::Resize { .. } => {
-                if let Some(slot) = self.queue.iter_mut().find(|c| matches!(c, WorkerCmd::Resize { .. })) {
-                    *slot = cmd;
-                    return;
-                }
+                self.last_resize = Some(cmd);
+                return;
             }
             WorkerCmd::SetTheme(_) => {
                 if let Some(slot) = self.queue.iter_mut().find(|c| matches!(c, WorkerCmd::SetTheme(_))) {
@@ -136,12 +170,24 @@ impl BufferedCmds {
         }
     }
 
+    /// Keeps the active worker's latest pane size across `pagehide` -> `pageshow` rebuilds.
+    fn preserve_worker_resize(&mut self, worker: &Worker<'_>) {
+        if let Some(cmd) = worker.latest_resize_cmd() {
+            self.last_resize.get_or_insert(cmd);
+        }
+    }
+
     /// Replays all buffered commands in strict FIFO order into `worker` once `socket` is open.
     fn replay_into(&mut self, worker: &mut Worker<'_>, socket: &mut impl Link) -> Flow {
-        if self.queue.is_empty() {
+        if self.last_resize.is_none() && self.queue.is_empty() {
             return Flow::Wait(None);
         }
         let (replay_tx, replay_rx) = channel();
+        if let Some(resize) = self.last_resize.take()
+            && replay_tx.send(resize).is_err()
+        {
+            return Flow::Wait(None);
+        }
         while let Some(cmd) = self.queue.pop_front() {
             if replay_tx.send(cmd).is_err() {
                 break;
@@ -316,14 +362,14 @@ async fn wait_while_suspended(
 }
 
 enum FetchOutcome {
-    Ready(Result<(PersistentPtySnapshot, String), SessionStatus>),
+    Ready(Result<(PersistentPtySnapshot, String), (SessionStatus, bool)>),
     Stale,
     Shutdown,
 }
 
 /// RAII guard registering the active `"terminal-snapshot"` abort tag with [`PageControl`] and
 /// aborting any in-flight `ureq_web` fetch on early exit (`pagehide` / `Stale` or
-/// `WorkerCmd::Shutdown`) so stale requests never pin a finite JSPI fiber or HTTP connection.
+/// `WorkerCmd::Shutdown`) so stale requests never pin an HTTP connection or in-flight task.
 struct FetchAbortGuard {
     tag: String,
     cancelled: Arc<AtomicBool>,
@@ -350,7 +396,7 @@ impl Drop for FetchAbortGuard {
 
 /// Fetches a fresh snapshot and one-use connect ticket stamped with `fetch_gen`, buffering
 /// incoming terminal commands and immediately aborting / discarding stale pre-suspension or
-/// shutdown requests via [`ureq_web::with_abort_tag`] and [`ureq_web::abort_tag`].
+/// shutdown requests via [`ureq_web::with_abort_tag_async`] and [`ureq_web::abort_tag`].
 #[allow(clippy::too_many_arguments)]
 async fn fetch_ticket(
     server: &Server,
@@ -366,23 +412,7 @@ async fn fetch_ticket(
     let tag = format!("terminal-snapshot:{id}:{fetch_gen}");
     let cancelled = Arc::new(AtomicBool::new(false));
     let mut abort_guard = FetchAbortGuard::new(tag.clone(), Arc::clone(&cancelled), control);
-    let (tx, rx) = channel();
-    let (srv, pty, read_id, read_wait) = (server.clone(), pty_id.to_owned(), id.to_owned(), Arc::clone(wait));
-    let started = rune_core::task::spawn("terminal-snapshot", move || {
-        if cancelled.load(Ordering::Acquire) {
-            read_wait.notify();
-            return;
-        }
-        let (fetched, aborted) = ureq_web::with_abort_tag(&tag, || fetch(&srv, &pty, &read_id, observer));
-        if !aborted && !cancelled.load(Ordering::Acquire) {
-            tx.send(fetched).ok();
-        }
-        read_wait.notify();
-    });
-    if started.is_err() {
-        abort_guard.completed = true;
-        return FetchOutcome::Ready(Err(failed(Failure::Failed)));
-    }
+    let mut fetch_fut = std::pin::pin!(ureq_web::with_abort_tag_async(&tag, fetch(server, pty_id, id, observer)));
     loop {
         if !buffered.drain_from(cmd_rx) {
             return FetchOutcome::Shutdown;
@@ -390,23 +420,33 @@ async fn fetch_ticket(
         if control.borrow().is_stale(fetch_gen) {
             return FetchOutcome::Stale;
         }
-        match rx.try_recv() {
-            Ok(fetched) => {
-                if control.borrow().is_stale(fetch_gen) {
-                    return FetchOutcome::Stale;
+        let next = {
+            let mut wait_fut = std::pin::pin!(wait.wait(None));
+            poll_fn(|cx| {
+                if let Poll::Ready(res) = fetch_fut.as_mut().poll(cx) {
+                    return Poll::Ready(Some(res));
                 }
-                abort_guard.completed = true;
-                return FetchOutcome::Ready(fetched);
-            }
-            Err(TryRecvError::Disconnected) => {
-                if control.borrow().is_stale(fetch_gen) {
-                    return FetchOutcome::Stale;
+                if wait_fut.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(None);
                 }
-                abort_guard.completed = true;
-                return FetchOutcome::Ready(Err(failed(Failure::Failed)));
-            }
-            Err(TryRecvError::Empty) => wait.wait(None).await,
+                Poll::Pending
+            })
+            .await
+        };
+        let Some((fetched, aborted)) = next else {
+            continue;
+        };
+        if !buffered.drain_from(cmd_rx) {
+            return FetchOutcome::Shutdown;
         }
+        if control.borrow().is_stale(fetch_gen) {
+            return FetchOutcome::Stale;
+        }
+        abort_guard.completed = true;
+        if aborted || cancelled.load(Ordering::Acquire) {
+            return FetchOutcome::Ready(Err(failed(Failure::Failed)));
+        }
+        return FetchOutcome::Ready(fetched);
     }
 }
 
@@ -422,7 +462,7 @@ pub(crate) fn start(
     shared: Arc<SharedState>,
     waker: Waker,
 ) {
-    wasm_bindgen_futures::spawn_local(async move {
+    drop(spawn_async("terminal-pty", async move {
         let control = Rc::new(RefCell::new(PageControl::default()));
         let _lifecycle_guard = PageLifecycleGuard::attach(&control, &wait);
         let mut buffered = BufferedCmds::default();
@@ -440,6 +480,8 @@ pub(crate) fn start(
                 ctrl.generation
             };
             let id = attachment_id();
+            // Load `terminal.wasm` (or retry after a prior failure) concurrently with the ticket.
+            let _ = wasm::ensure_loaded(&wait);
             let fetched = match fetch_ticket(
                 &server,
                 &pty_id,
@@ -469,15 +511,15 @@ pub(crate) fn start(
             if control.borrow().is_stale(fetch_gen) {
                 continue 'attach;
             }
-            let Some(mut worker) = Worker::new(&config, &snapshot, &shared, &waker, &id) else { return };
+            // Open immediately so the one-use connect ticket never expires while `terminal.wasm` loads.
             let Some(mut socket) = PageSocket::open(&url, wait.clone()) else {
                 if control.borrow().is_stale(fetch_gen) {
                     continue 'attach;
                 }
-                return worker.errored();
+                return finish(&shared, &waker, failed(Failure::Failed));
             };
             control.borrow_mut().set_active_socket(&socket);
-            let connect_started = ClockSample::now();
+            let mut ready_phase = AttachReady::Connecting { started: ClockSample::now() };
             loop {
                 if !buffered.drain_from(&cmd_rx) {
                     control.borrow_mut().clear_active_socket();
@@ -489,32 +531,39 @@ pub(crate) fn start(
                     drop(socket);
                     continue 'attach;
                 }
-                let remaining = CONNECT_TIMEOUT.saturating_sub(ClockSample::now().elapsed_since(connect_started));
-                match connect_step(socket.phase(), remaining) {
-                    ConnectStep::Ready => break,
-                    ConnectStep::Suspended => {
+                match ready_phase.step(socket.phase(), socket.overflowed(), wasm::status()) {
+                    ReadyStep::Ready => break,
+                    ReadyStep::Suspended => {
                         control.borrow_mut().clear_active_socket();
                         drop(socket);
                         continue 'attach;
                     }
-                    ConnectStep::Failed => {
+                    ReadyStep::Failed(status) => {
                         control.borrow_mut().clear_active_socket();
                         drop(socket);
                         if control.borrow().is_stale(fetch_gen) {
                             continue 'attach;
                         }
-                        return worker.errored();
+                        return finish(&shared, &waker, status);
                     }
-                    ConnectStep::Wait(remaining) => {
-                        wait.wait(Some(remaining)).await;
+                    ReadyStep::Wait(remaining) => {
+                        wasm::subscribe(&wait);
+                        wait.wait(remaining).await;
                     }
                 }
             }
-            finish(&shared, &waker, SessionStatus::Connected);
+            socket.release_pre_worker_cap();
+            let Some(mut worker) = Worker::new(&config, &snapshot, &shared, &waker, &id) else {
+                control.borrow_mut().clear_active_socket();
+                drop(socket);
+                return finish(&shared, &waker, (SessionStatus::Failed(ENGINE_LOAD_FAILED.into()), false));
+            };
+            finish(&shared, &waker, (SessionStatus::Connected, false));
             if let Flow::End(status) = buffered.replay_into(&mut worker, &mut socket) {
                 control.borrow_mut().clear_active_socket();
                 drop(socket);
                 if control.borrow().is_stale(fetch_gen) {
+                    buffered.preserve_worker_resize(&worker);
                     continue 'attach;
                 }
                 if let Some(status) = status {
@@ -524,6 +573,7 @@ pub(crate) fn start(
             }
             let end = loop {
                 if control.borrow().is_stale(fetch_gen) || socket.phase() == PageWsPhase::Suspended {
+                    buffered.preserve_worker_resize(&worker);
                     control.borrow_mut().clear_active_socket();
                     drop(socket);
                     continue 'attach;
@@ -538,6 +588,7 @@ pub(crate) fn start(
             control.borrow_mut().clear_active_socket();
             drop(socket);
             if control.borrow().is_stale(fetch_gen) {
+                buffered.preserve_worker_resize(&worker);
                 continue 'attach;
             }
             if let Some(status) = end {
@@ -545,7 +596,7 @@ pub(crate) fn start(
             }
             return;
         }
-    });
+    }));
 }
 
 /// Explicit browser `WebSocket` lifecycle machine (replaces `open`/`closed` booleans).
@@ -590,6 +641,7 @@ impl PageWsPhase {
 #[derive(Default)]
 struct State {
     phase: PageWsPhase,
+    cap: FrameCap,
     messages: VecDeque<WsMsg>,
 }
 
@@ -630,15 +682,48 @@ impl PageSocket {
             listener(|s, _| {
                 s.phase.step(PageWsEvent::Opened);
             }),
-            listener(|s, event| {
-                let Some(m) = event.dyn_ref::<web_sys::MessageEvent>() else { return };
-                let data = m.data();
-                let message = match data.as_string() {
-                    Some(text) => WsMsg::Text(text),
-                    None => WsMsg::Binary(js_sys::Uint8Array::new(&data).to_vec()),
-                };
-                s.messages.push_back(message);
-            }),
+            {
+                let (state, wait, ws_ref) = (state.clone(), wait.clone(), ws.clone());
+                Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+                    let Some(m) = event.dyn_ref::<web_sys::MessageEvent>() else { return };
+                    let data = m.data();
+                    let message = if let Some(buf) = data.dyn_ref::<js_sys::ArrayBuffer>() {
+                        WsMsg::Binary(js_sys::Uint8Array::new(buf).to_vec())
+                    } else if let Some(text) = data.as_string() {
+                        WsMsg::Text(text)
+                    } else {
+                        WsMsg::Binary(js_sys::Uint8Array::new(&data).to_vec())
+                    };
+                    let msg_len = match &message {
+                        WsMsg::Text(t) => t.len(),
+                        WsMsg::Binary(b) => b.len(),
+                        WsMsg::Close(_) => 0,
+                    };
+                    let mut overflowed = false;
+                    {
+                        let mut s = state.borrow_mut();
+                        match s.cap {
+                            FrameCap::Bounded { bytes } if bytes.saturating_add(msg_len) > MAX_PRE_WORKER_WS_BYTES => {
+                                s.cap = FrameCap::Overflowed;
+                                overflowed = true;
+                                if s.phase.step(PageWsEvent::Closed) {
+                                    s.messages.push_back(WsMsg::Close(None));
+                                }
+                            }
+                            FrameCap::Bounded { ref mut bytes } => {
+                                *bytes += msg_len;
+                                s.messages.push_back(message);
+                            }
+                            FrameCap::Overflowed => {}
+                            FrameCap::Unbounded => s.messages.push_back(message),
+                        }
+                    }
+                    if overflowed {
+                        close_ws_handle(&ws_ref);
+                    }
+                    wait.notify();
+                })
+            },
             // A close after an error says the rest (a dropped connection closes with 1006).
             listener(|_, _| {}),
             listener(|s, event| {
@@ -658,6 +743,17 @@ impl PageSocket {
 
     fn phase(&self) -> PageWsPhase {
         self.state.borrow().phase
+    }
+
+    fn overflowed(&self) -> bool {
+        self.state.borrow().cap == FrameCap::Overflowed
+    }
+
+    fn release_pre_worker_cap(&self) {
+        let mut s = self.state.borrow_mut();
+        if matches!(s.cap, FrameCap::Bounded { .. }) {
+            s.cap = FrameCap::Unbounded;
+        }
     }
 
     fn close(&self) {

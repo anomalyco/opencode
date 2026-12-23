@@ -6,8 +6,10 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use opencode_kit::json::__serde::de::Deserialize;
 use opencode_kit::servers::ServerKey;
 
+use crate::Menus;
 use crate::host::SessionMenuHost;
 
 pub const NAMESPACE: &str = "opencode.global.dat";
@@ -115,47 +117,96 @@ thread_local! {
     static MANUAL: RefCell<State> = const { RefCell::new(State::Waiting) };
 }
 
-fn read_marks(host: &dyn SessionMenuHost) -> Marks {
-    host.storage_read_json(NAMESPACE, KEY)
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default()
+fn ready_generation() -> Option<u64> {
+    MANUAL.with_borrow(|state| match state {
+        State::Ready { generation, .. } => Some(*generation),
+        _ => None,
+    })
+}
+
+fn parse_marks(value: Option<serde_json::Value>) -> Marks {
+    value.and_then(|v| Marks::deserialize(&v).ok()).unwrap_or_default()
+}
+
+enum Hydrate {
+    None(Option<u64>),
+    PromoteDirty,
+    ReadBoot,
+    ReadReady,
+}
+
+fn apply_hydrate(event: Event<'_>) -> Option<u64> {
+    MANUAL.with_borrow_mut(|state| {
+        state.step(event);
+        state.generation()
+    })
+}
+
+/// Writes `generation` as the observed manual-unread hydration generation on `menus`.
+pub fn set_generation(menus: &mut Menus, generation: u64) {
+    menus.unread_generation = generation;
+}
+
+/// Host-free manual-unread hydration that loads from the boot packet immediately and reconciles
+/// once full storage is ready; advances `*generation` and returns `true` when it changes.
+pub fn poll_with(
+    generation: &mut u64,
+    storage_ready: bool,
+    boot_readable: bool,
+    read_json: &mut dyn FnMut(&str, &str) -> Option<serde_json::Value>,
+) -> bool {
+    let action = MANUAL.with_borrow(|state| match state {
+        State::BootedDirty { .. } if storage_ready => Hydrate::PromoteDirty,
+        State::Waiting | State::Booted { .. } if storage_ready => Hydrate::ReadReady,
+        State::Waiting if boot_readable => Hydrate::ReadBoot,
+        _ => Hydrate::None(state.generation()),
+    });
+    // Drop the `MANUAL` borrow before invoking `read_json` so re-entrant readers (such as
+    // `has_manual` or `current_generation`) never hit a `RefCell` borrow panic; `State::step`
+    // preserves any re-entrant transition to `BootedDirty` or `Ready`.
+    let next = match action {
+        Hydrate::None(next) => next,
+        Hydrate::PromoteDirty => apply_hydrate(Event::HydrateReady(Marks::default())),
+        Hydrate::ReadBoot => {
+            apply_hydrate(Event::HydrateBoot(parse_marks(read_json(NAMESPACE, KEY))))
+        }
+        Hydrate::ReadReady => {
+            apply_hydrate(Event::HydrateReady(parse_marks(read_json(NAMESPACE, KEY))))
+        }
+    };
+    let Some(next) = next else {
+        return false;
+    };
+    if *generation == next {
+        return false;
+    }
+    *generation = next;
+    true
 }
 
 /// Hydrates manual unread marks from the boot packet immediately and reconciles once full storage
 /// is ready; returns `true` when this window's observed generation changed.
 pub fn poll(host: &mut dyn SessionMenuHost) -> bool {
-    if let Some(generation) = MANUAL.with_borrow(|state| match state {
-        State::Ready { generation, .. } => Some(*generation),
-        _ => None,
-    }) {
+    if let Some(generation) = ready_generation() {
         if host.menus().unread_generation == generation {
             return false;
         }
-        host.menus_mut().unread_generation = generation;
+        set_generation(host.menus_mut(), generation);
         return true;
     }
     let storage_ready = host.storage_ready();
     let boot_readable = storage_ready || host.storage_boot_readable();
-    let next = MANUAL.with_borrow_mut(|state| {
-        if storage_ready && !matches!(state, State::Ready { .. }) {
-            let marks = if matches!(state, State::BootedDirty { .. }) {
-                Marks::default()
-            } else {
-                read_marks(host)
-            };
-            state.step(Event::HydrateReady(marks));
-        } else if boot_readable && matches!(state, State::Waiting) {
-            state.step(Event::HydrateBoot(read_marks(host)));
-        }
-        state.generation()
-    });
-    let Some(generation) = next else {
-        return false;
-    };
-    if host.menus().unread_generation == generation {
+    let mut generation = host.menus().unread_generation;
+    let changed = poll_with(
+        &mut generation,
+        storage_ready,
+        boot_readable,
+        &mut |namespace: &str, key: &str| host.storage_read_json(namespace, key),
+    );
+    if !changed {
         return false;
     }
-    host.menus_mut().unread_generation = generation;
+    set_generation(host.menus_mut(), generation);
     true
 }
 
@@ -164,24 +215,93 @@ pub fn current_generation() -> u64 {
     MANUAL.with_borrow(|state| state.generation().unwrap_or(0))
 }
 
+/// Approximate heap bytes retained by the UI-thread manual-unread mark cache.
+pub fn estimated_bytes() -> usize {
+    MANUAL.with(|cell| {
+        let Ok(state) = cell.try_borrow() else {
+            return 0;
+        };
+        let marks = match &*state {
+            State::Waiting => return 0,
+            State::Booted { marks, .. }
+            | State::BootedDirty { marks, .. }
+            | State::Ready { marks, .. } => marks,
+        };
+        let mut total =
+            marks.len().saturating_mul(size_of::<(String, BTreeSet<String>)>().saturating_mul(2));
+        for (srv, set) in marks {
+            total = total
+                .saturating_add(srv.capacity())
+                .saturating_add(set.len().saturating_mul(size_of::<String>().saturating_mul(2)));
+            for sid in set {
+                total = total.saturating_add(sid.capacity());
+            }
+        }
+        total
+    })
+}
+
 /// Whether the manual unread marks have loaded (`manualReady`).
 pub fn ready(host: &dyn SessionMenuHost) -> bool {
     host.menus().unread_generation != 0
 }
 
+/// Whether `(server, id)` is manually marked unread in the thread-local cache, without checking a
+/// window's observed `unread_generation`.
+pub fn has_manual(server: &ServerKey, id: &str) -> bool {
+    MANUAL.with_borrow(|state| state.has(server.as_str(), id))
+}
+
 /// Whether `(server, id)` is manually marked unread.
 pub fn manual(host: &dyn SessionMenuHost, server: &ServerKey, id: &str) -> bool {
-    host.menus().unread_generation != 0 && MANUAL.with_borrow(|state| state.has(server.as_str(), id))
+    host.menus().unread_generation != 0 && has_manual(server, id)
+}
+
+/// Host side effects requested by [`set_with`] outside the `MANUAL` `RefCell` borrow.
+pub enum StoreOp<'a> {
+    Poll,
+    Write { namespace: &'static str, key: &'static str, value: &'a serde_json::Value },
+    TouchPeers,
+}
+
+/// Host side effects requested by [`read_with`] outside the `MANUAL` `RefCell` borrow.
+pub enum ReadOp<'a> {
+    Store(StoreOp<'a>),
+    MarkViewed(&'a str),
+}
+
+fn dispatch_host(host: &mut dyn SessionMenuHost, op: StoreOp<'_>) {
+    match op {
+        StoreOp::Poll => {
+            poll(host);
+        }
+        StoreOp::Write { namespace, key, value } => host.storage_write_json(namespace, key, value),
+        StoreOp::TouchPeers => host.touch_peers(),
+    }
+}
+
+/// Sets or clears the local manual-unread mark for `(server, root)` without a [`SessionMenuHost`],
+/// invoking `on_op` only after releasing the `MANUAL` `RefCell` borrow.
+pub fn set_with(server: &ServerKey, root: &str, on: bool, on_op: &mut dyn FnMut(StoreOp<'_>)) {
+    on_op(StoreOp::Poll);
+    let Some(value) = MANUAL.with_borrow_mut(|state| state.step(Event::Set(server.as_str(), root, on))) else {
+        return;
+    };
+    on_op(StoreOp::Write { namespace: NAMESPACE, key: KEY, value: &value });
+    on_op(StoreOp::Poll);
+    on_op(StoreOp::TouchPeers);
 }
 
 /// Sets or clears the local manual-unread mark for `(server, root)`.
 pub fn set(host: &mut dyn SessionMenuHost, server: &ServerKey, root: &str, on: bool) {
-    poll(host);
-    if let Some(value) = MANUAL.with_borrow_mut(|state| state.step(Event::Set(server.as_str(), root, on))) {
-        host.storage_write_json(NAMESPACE, KEY, &value);
-        poll(host);
-        host.touch_peers();
-    }
+    set_with(server, root, on, &mut |op| dispatch_host(host, op));
+}
+
+/// Marks `root` as read on `server` without a [`SessionMenuHost`], clearing any manual unread mark
+/// and emitting [`ReadOp::MarkViewed`] outside the `MANUAL` `RefCell` borrow.
+pub fn read_with(server: &ServerKey, root: &str, on_op: &mut dyn FnMut(ReadOp<'_>)) {
+    set_with(server, root, false, &mut |op| on_op(ReadOp::Store(op)));
+    on_op(ReadOp::MarkViewed(root));
 }
 
 /// Marks `id`'s root session as read on the currently checked-out server (clearing any manual
@@ -189,6 +309,8 @@ pub fn set(host: &mut dyn SessionMenuHost, server: &ServerKey, root: &str, on: b
 pub fn read(host: &mut dyn SessionMenuHost, id: &str) {
     let root = host.root_of(id).to_owned();
     let server = host.active_server();
-    set(host, &server, &root, false);
-    host.mark_viewed(&root);
+    read_with(&server, &root, &mut |op| match op {
+        ReadOp::Store(store) => dispatch_host(host, store),
+        ReadOp::MarkViewed(root_id) => host.mark_viewed(root_id),
+    });
 }

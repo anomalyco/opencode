@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import path from "node:path"
 import { Document, Info } from "@opencode/schema/config"
+import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { ConfigIdentityPlugin } from "@opencode/core/config/plugin/identity"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
@@ -11,6 +12,7 @@ import { Model } from "@opencode/core/model"
 import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
+import { make as makeAzurePlugin } from "@opencode/core/plugin/provider/azure"
 import { Provider } from "@opencode/core/provider"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionSchema } from "@opencode/core/session/schema"
@@ -20,6 +22,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Money } from "@opencode/schema/money"
 import { AI, ai } from "@opencode/ai/effect"
 import { DateTime, Effect, Exit, Schedule, Schema } from "effect"
+import { withEnv } from "./fixture/env"
 import { identityProvider, seconds } from "./fixture/oidc"
 import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
@@ -254,6 +257,104 @@ describe("Identity", () => {
     }),
   )
 
+  it.live("sends the identity's token to Amazon Bedrock without AWS credentials", () =>
+    withEnv(
+      {
+        AWS_BEARER_TOKEN_BEDROCK: "ambient-token",
+        AWS_ACCESS_KEY_ID: undefined,
+        AWS_SECRET_ACCESS_KEY: undefined,
+        AWS_SESSION_TOKEN: undefined,
+        AWS_PROFILE: undefined,
+        AWS_REGION: undefined,
+        AWS_DEFAULT_REGION: undefined,
+      },
+      () =>
+        Effect.gen(function* () {
+          const requests: { path: string; headers: Headers }[] = []
+          const server = Bun.serve({
+            port: 0,
+            fetch: (request) => {
+              requests.push({ path: new URL(request.url).pathname, headers: request.headers })
+              return Response.json({ error: { message: "captured" } }, { status: 400 })
+            },
+          })
+          yield* Effect.addFinalizer(() => Effect.promise(() => server.stop(true)))
+          yield* configure({
+            identities: {
+              corp: {
+                type: "command",
+                name: "Corp",
+                command: [process.execPath, "-e", "process.stdout.write('corp-token')"],
+              },
+            },
+            providers: {
+              "bedrock-gateway": {
+                identity: "corp",
+                package: "@opencode/ai/providers/amazon-bedrock",
+                settings: { baseURL: `${server.url.origin}/bedrock`, region: "us-west-2" },
+                models: { chat: { name: "Chat" } },
+              },
+            },
+          })
+          const selected = yield* (yield* Model.Service).get(Provider.ID.make("bedrock-gateway"), Model.ID.make("chat"))
+          if (!selected) throw new Error("Expected the configured model")
+          const resolved = yield* ModelResolver.Service.pipe(
+            Effect.flatMap((resolver) => resolver.resolveModel(selected)),
+            Effect.provide(ModelResolver.layer),
+          )
+          yield* ai.generate({ model: resolved.model, prompt: "Hello" }).pipe(Effect.provide(AI.layer), Effect.exit)
+          expect(requests).toHaveLength(1)
+          expect(requests[0]?.path).toBe("/bedrock/model/chat/converse-stream")
+          expect(requests[0]?.headers.get("authorization")).toBe("Bearer corp-token")
+          expect(requests[0]?.headers.get("x-amz-date")).toBeNull()
+          expect(requests[0]?.headers.get("x-amz-security-token")).toBeNull()
+        }),
+    ),
+  )
+
+  for (const key of [false, true])
+    it.live(`keeps Azure listed through the identity's sign-in ${key ? "with" : "without"} a saved key`, () =>
+      Effect.gen(function* () {
+        const idp = identityProvider()
+        yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+        const providers = yield* Provider.Service
+        yield* providers.transform((editor) => {
+          editor.update(Provider.ID.azure, (provider) => {
+            provider.package = "@opencode/ai/providers/azure/responses"
+          })
+          editor.models.update(Provider.ID.azure, Model.ID.make("gpt-5"), () => {})
+        })
+        if (key)
+          yield* (yield* Credential.Service).create({
+            integrationID: Integration.ID.make("azure"),
+            value: Credential.Key.make({ type: "key", key: "sk", metadata: { resourceName: "key-resource" } }),
+          })
+        // Nothing listens here, so the saved key lists no deployments.
+        yield* makeAzurePlugin({
+          resource: () => "http://127.0.0.1:1/openai",
+          management: "http://127.0.0.1:1",
+        }).effect(yield* PluginHost.make(yield* Plugin.Service, "test"))
+        yield* configure({
+          identities: oidc(idp.issuer).identities,
+          providers: { azure: { identity: "acme", settings: { resourceName: "contoso-ai" } } },
+        })
+        const listed = Effect.gen(function* () {
+          const available = (yield* providers.available()).some((provider) => provider.id === Provider.ID.azure)
+          const models = (yield* (yield* Model.Service).available()).filter(
+            (model) => model.providerID === Provider.ID.azure,
+          )
+          return { available, models: models.map((model): string => model.id) }
+        })
+
+        // Config names the provider, so it is listed before the sign-in too, and chat asks for one.
+        expect(yield* listed).toEqual({ available: true, models: ["gpt-5"] })
+        expect((yield* signIn(Integration.ID.make("azure"))).status.status).toBe("complete")
+        yield* providers.reload()
+        expect(yield* listed).toEqual({ available: true, models: ["gpt-5"] })
+        expect((yield* providers.get(Provider.ID.azure))?.settings?.resourceName).toBe("contoso-ai")
+      }),
+    )
+
   it.live("connects every provider that uses the identity with one sign-in, and renews its token", () =>
     Effect.gen(function* () {
       const idp = identityProvider()
@@ -367,6 +468,48 @@ describe("Identity", () => {
     }),
   )
 
+  it.live("asks each provider that uses the identity for a sign-in while nobody is signed in to it", () =>
+    Effect.gen(function* () {
+      const idp = identityProvider()
+      yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+      const integrations = yield* Integration.Service
+      yield* configure(oidc(idp.issuer))
+      const required = { status: { status: "needs_auth" as const, message: "Sign in with Acme SSO" } }
+
+      expect((yield* integrations.get(acmeAI))?.experimental).toEqual(required)
+      expect((yield* integrations.list()).find((integration) => integration.id === acmeAI)?.experimental).toEqual(
+        required,
+      )
+      yield* signIn()
+      expect((yield* integrations.get(acmeAI))?.experimental).toBeUndefined()
+
+      const [connection] = yield* connections(acmeAI)
+      if (connection?.type !== "credential") throw new Error("Expected the shared sign-in")
+      yield* integrations.connection.remove(connection.id)
+      expect((yield* integrations.get(acmeAI))?.experimental).toEqual(required)
+    }),
+  )
+
+  it.live("asks for no sign-in for a command identity, which needs none", () =>
+    Effect.gen(function* () {
+      const integrations = yield* Integration.Service
+      yield* integrations.transform((editor) => {
+        editor.update(gateway, (integration) => {
+          integration.name = "Gateway"
+        })
+        editor.method.update({ integrationID: gateway, method: { type: "key", label: "API key" } })
+      })
+      yield* configure({
+        identities: { acme: { type: "command", name: "Acme SSO", command: ["acme-token"] } },
+        providers: { gateway: { package: "@opencode/ai/providers/openai-compatible", identity: "acme" } },
+      })
+
+      // The command's token is what the provider sends, so a key entered in /connect would go unused.
+      expect(yield* integrations.get(gateway)).toMatchObject({ methods: [] })
+      expect((yield* integrations.get(gateway))?.experimental).toBeUndefined()
+    }),
+  )
+
   it.live("uses only a credential issued by the identity's issuer for its client", () =>
     Effect.gen(function* () {
       const idp = identityProvider()
@@ -443,13 +586,69 @@ describe("Identity", () => {
       yield* configure(oidc(idp.issuer, { token: "id" }))
       const identities = yield* Identity.Service
 
+      const bus = yield* Bus.Service
+      const updates = new Array<unknown>()
+      yield* bus.listen((event) =>
+        Effect.sync(() => (event.type === Credential.Event.Updated.type ? updates.push(event.data) : undefined)),
+      )
+
       idp.state.idExpiresIn = -10
       idp.state.idOnRefresh = false
       yield* signIn()
+      const selected = yield* saved()
+      updates.length = 0
       expect(yield* failure(identities.token("acme"))).toContain(
-        "The identity provider returned no ID token. Sign in to Acme SSO in /connect.",
+        "The sign-in expired. Sign in to Acme SSO in /connect.",
       )
       expect(idp.state.tokens.at(-1)?.get("grant_type")).toBe("refresh_token")
+      // Open clients learn that the connection now needs a new sign-in, and the refresh token is not tried again.
+      expect(updates).toEqual([{ integrationID: acme, credentialID: selected.id }])
+      expect(yield* connections(acmeAI)).toMatchObject([
+        { id: selected.id, status: { status: "needs_auth", message: "The sign-in expired" } },
+      ])
+      const tokens = idp.state.tokens.length
+      expect(yield* failure(identities.token("acme"))).toContain("The sign-in expired")
+      expect(idp.state.tokens).toHaveLength(tokens)
+    }),
+  )
+
+  it.live("renews an ID token that expires before its credential", () =>
+    Effect.gen(function* () {
+      const idp = identityProvider()
+      yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+      yield* configure(oidc(idp.issuer, { token: "id" }))
+      const identities = yield* Identity.Service
+      const credentials = yield* Credential.Service
+      const claims = (token: string) => JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString())
+
+      // Saved while the identity sent the access token, the credential outlives its ID token.
+      idp.state.idExpiresIn = -10
+      yield* signIn()
+      const selected = yield* saved()
+      yield* credentials.update(selected.id, { value: { ...selected.value, expires: Date.now() + 60 * 60 * 1000 } })
+
+      idp.state.idExpiresIn = 3600
+      expect(claims(yield* identities.token("acme"))).toMatchObject({ n: 2 })
+      expect(idp.state.tokens.at(-1)?.get("grant_type")).toBe("refresh_token")
+    }),
+  )
+
+  it.live("shows a sign-in without an ID token as needing a new one", () =>
+    Effect.gen(function* () {
+      const idp = identityProvider()
+      yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+      yield* configure(oidc(idp.issuer, { token: "id" }))
+      const credentials = yield* Credential.Service
+
+      // As an earlier release saved a refresh that brought no ID token.
+      yield* signIn()
+      const selected = yield* saved()
+      const { idToken: _, ...metadata } = selected.value.metadata ?? {}
+      yield* credentials.update(selected.id, { value: { ...selected.value, metadata } })
+
+      expect(yield* connections(acmeAI)).toMatchObject([
+        { id: selected.id, status: { status: "needs_auth", message: "The identity provider returned no ID token" } },
+      ])
     }),
   )
 
@@ -615,6 +814,33 @@ describe("Identity", () => {
       expect(broken).toContain("Could not get a token for Broken: the command exited with status 3")
       expect(broken).not.toContain("no session")
       expect(yield* failure(identities.token("missing"))).toContain('Identity "missing" isn\'t defined')
+    }),
+  )
+
+  it.live("refuses a command's token that is cut off, already expired or has an expiry it can't read", () =>
+    Effect.gen(function* () {
+      const print = (output: string) => [process.execPath, "-e", `process.stdout.write(${output})`]
+      const json = (expires_at: unknown) => print(JSON.stringify(JSON.stringify({ token: "t", expires_at })))
+      yield* configure({
+        identities: {
+          huge: { type: "command", name: "Huge", command: print(`"x".repeat(${1024 * 1024 + 1})`) },
+          expired: { type: "command", name: "Expired", command: json(Math.floor(Date.now() / 1000) - 60) },
+          expiredISO: { type: "command", name: "ExpiredISO", command: json("2020-01-01T00:00:00Z") },
+          unreadable: { type: "command", name: "Unreadable", command: json("soon") },
+          wrongType: { type: "command", name: "WrongType", command: json(true) },
+        },
+      })
+      const identities = yield* Identity.Service
+
+      expect(yield* failure(identities.token("huge"))).toContain(
+        "Could not get a token for Huge: the command printed more than 1 MiB",
+      )
+      for (const id of ["expired", "expiredISO"])
+        expect(yield* failure(identities.token(id))).toContain("the command printed a token that has already expired")
+      for (const id of ["unreadable", "wrongType"])
+        expect(yield* failure(identities.token(id))).toContain(
+          "the command printed an expires_at that is neither ISO 8601 nor Unix seconds",
+        )
     }),
   )
 

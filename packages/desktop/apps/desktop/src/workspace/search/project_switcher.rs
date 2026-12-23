@@ -1,16 +1,24 @@
 //! Desktop host adapter for `opencode_feature_switcher::project` (`features/switcher`).
 
-pub use opencode_feature_switcher::project::*;
+pub use opencode_feature_switcher::project::WorktreePick;
+
+use opencode_feature_switcher::project::{
+    ListedServer, ProjectSwitcher, ProjectSwitcherHost, ServerKind, apply_branch_answer,
+};
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
 use opencode_kit::model::Project;
 use opencode_kit::servers::ServerKey;
 use opencode_servers::ServerConn;
 use rune::machine::Attempt;
-use rune::{El, KeyEvent, Tx};
+use rune::{El, KeyEvent, Tracked, Tx};
 use session_view::palette::Pal;
 
 use crate::pickers::PickerHost as _;
-use crate::{App, Route};
+use super::split::{self, ProjectAction, Target};
+use crate::{App, Route, Source};
 
 pub(crate) static PROJECT_SWITCHER: opencode_kernel::Slot<ProjectSwitcher> = opencode_kernel::Slot::new();
 
@@ -39,6 +47,14 @@ impl ProjectSwitcherHost for App {
         App::project_worktrees(self, id, root)
     }
 
+    fn offers_scratch(&self) -> bool {
+        self.is_draft_route() && crate::start_location::no_project(self)
+    }
+
+    fn choose_scratch(&mut self, tx: &mut Tx) {
+        self.start_scratch(crate::start_location::Scratch::Pick, tx);
+    }
+
     fn is_draft_route(&self) -> bool {
         matches!(*self.route, Route::Draft(_))
     }
@@ -56,7 +72,10 @@ impl ProjectSwitcherHost for App {
     }
 
     fn auto_focus_composer(&mut self, tx: &mut Tx) {
-        if self.fixture_run.stage.is_none() && crate::auto_focus_composer(tx) {
+        if self.fixture_run.stage.is_none()
+            && !crate::location_missing::replaces_composer(self)
+            && crate::auto_focus_composer(tx)
+        {
             self.composer.focused = true;
         }
     }
@@ -97,6 +116,10 @@ impl ProjectSwitcherHost for App {
         App::set_draft_dir(self, directory);
     }
 
+    fn set_draft_project(&mut self, directory: String) {
+        App::set_draft_project(self, directory);
+    }
+
     fn note_existing_worktree(&mut self, project_id: &str, directory: String) {
         App::note_existing_worktree(self, project_id, directory);
     }
@@ -132,9 +155,9 @@ impl ProjectSwitcherHost for App {
             if !s.live() {
                 return false;
             }
-            s.job(move |srv| {
-                let result = srv.branches(&directory, &query).ok();
-                Box::new(move |s: &mut App, _| apply_branch_answer(s, attempt, result))
+            s.job_async(move |srv| async move {
+                let result = srv.branches(&directory, &query).await.ok();
+                Box::new(move |s: &mut App, _: &mut rune::Tx| apply_branch_answer(s, attempt, result)) as crate::jobs::Apply
             });
             true
         });
@@ -143,6 +166,65 @@ impl ProjectSwitcherHost for App {
 
     fn active_server(&self) -> ServerKey {
         crate::servers::runtime::active(self).clone()
+    }
+
+    fn listed_servers_stamp(&self, drilled_project: Option<&str>) -> Option<u64> {
+        let mut h = DefaultHasher::new();
+        let Source::Live { server, .. } = Tracked::untracked(&self.source) else {
+            false.hash(&mut h);
+            return Some(h.finish());
+        };
+        true.hash(&mut h);
+        server.base.as_str().hash(&mut h);
+        drilled_project.hash(&mut h);
+        [
+            crate::servers::version(),
+            crate::servers::local_server_version(),
+            crate::servers::runtime::version(),
+            crate::servers::runtime::sidecar_stamp(),
+            crate::plugin_host::server_sources::version(),
+            crate::projects::home::store_version(),
+            crate::servers::health::version(),
+            Tracked::id(self.checkout.tracked()),
+            self.checkout.version(),
+            self.checkout.home_data_stamp(),
+            Tracked::id(&self.projects),
+            Tracked::version(&self.projects),
+            Tracked::id(&self.project_state.used),
+            Tracked::version(&self.project_state.used),
+        ]
+        .hash(&mut h);
+        opencode_i18n::I18N.locale_untracked().hash(&mut h);
+        let drilled = drilled_project.is_some();
+        if drilled {
+            (
+                self.kernel.slots.cell_id(&crate::new_worktree::NEW_WORKTREE),
+                self.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
+                opencode_kit::project::project_sandboxes_version(),
+                Tracked::untracked(&self.sidebar_inbox.branches).version(),
+            )
+                .hash(&mut h);
+        }
+        let active = self.checkout.active_untracked();
+        let mut parked_extra = 0u64;
+        for key in self.checkout.keys_untracked_ref().skip(1) {
+            let unavailable = self.checkout.with_parked_nav(key, |link, _, branches, _, nw_cell| {
+                if link.parked_vault_cells().is_none() && !crate::servers::runtime::same_peer_key(active, key) {
+                    return true;
+                }
+                if drilled {
+                    let mut ph = DefaultHasher::new();
+                    (key, nw_cell, branches.version()).hash(&mut ph);
+                    parked_extra ^= ph.finish();
+                }
+                false
+            });
+            if unavailable != Some(false) {
+                return None;
+            }
+        }
+        parked_extra.hash(&mut h);
+        Some(h.finish())
     }
 
     fn read_listed_servers(&mut self, drilled_project: Option<&str>) -> Vec<ListedServer> {
@@ -212,7 +294,7 @@ impl ProjectSwitcherHost for App {
             let draft_id = tab.id.clone();
             tab.set_server(server.clone());
             crate::servers::runtime::switch(self, server);
-            App::set_draft_dir(self, directory);
+            App::set_draft_project(self, directory);
             self.save_tabs();
             crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
             return;
@@ -234,14 +316,16 @@ impl ProjectSwitcherHost for App {
         });
     }
 
-    fn before_project_switcher_open(&mut self) -> bool {
+    fn before_project_switcher_open(&mut self, return_focus: Option<String>) -> (bool, Option<String>) {
         // Carry the palette's focus origin across both Open and Dispatching: cancelling
-        // `NewSessionLocationDialog` returns focus to the composer (`palette.ts:210-219`,
-        // `dialog-machine.ts:20-27,167-181,229-253`, `new-session/location/dialog.tsx:52-64`,
-        // `new-session/screen.tsx:24,41-42`).
-        let restore = self.composer.focused
-            || self.kernel.slots.get(&crate::switcher::SWITCHER).restore_composer()
-            || self.composer_ext.pickers.open().is_some();
+        // `NewSessionLocationDialog` returns focus to the composer or original trigger
+        // (`palette.ts:210-219`, `dialog-machine.ts:20-27,167-181,229-253`,
+        // `new-session/location/dialog.tsx:52-64`, `new-session/screen.tsx:24,41-42`).
+        let restore = opencode_feature_switcher::merge_restore_origin(
+            self.kernel.slots.get(&crate::switcher::SWITCHER).restore_origin(),
+            self.composer.focused || self.composer_ext.pickers.open().is_some(),
+            return_focus,
+        );
         self.close_picker(false);
         self.close_switcher(false);
         self.project_state.home_menu_open = false;
@@ -252,7 +336,11 @@ impl ProjectSwitcherHost for App {
     }
 
     fn after_project_switcher_close(&mut self, restore_composer: bool) {
-        if restore_composer && self.has_composer() && self.fixture_run.stage.is_none() {
+        if restore_composer
+            && self.has_composer()
+            && !crate::location_missing::replaces_composer(self)
+            && self.fixture_run.stage.is_none()
+        {
             self.composer.focused = true;
         }
     }
@@ -270,32 +358,37 @@ impl ProjectSwitcherHost for App {
     }
 }
 
+/// Opens `project`'s worktree step on its own (`useWorktreeDialog`), queuing across split load.
+pub fn open_worktree_dialog(s: &mut App, project: &str, omit: String, tx: &mut Tx) {
+    split::project_action(s, ProjectAction::WorktreeDialog { project, omit }, tx);
+}
+
 impl App {
     pub fn toggle_project_switcher(&mut self, tx: &mut Tx) {
-        toggle(self, tx);
+        split::project_action(self, ProjectAction::Toggle, tx);
     }
 
     pub fn open_project_switcher(&mut self) {
-        open(self);
+        split::open_now(self, Target::Project);
     }
 
     pub fn open_project_worktrees(&mut self, project: &str, tx: &mut Tx) {
-        open_worktrees(self, project, tx);
+        split::project_action(self, ProjectAction::Worktrees(project), tx);
     }
 
     pub fn close_project_switcher(&mut self, restore: bool) {
-        close(self, restore);
+        split::close(self, restore, Target::Project);
     }
 
     pub fn drill_project_worktrees(&mut self, project_id: &str, tx: &mut Tx) {
-        drill_worktrees(self, project_id, tx);
+        split::project_action(self, ProjectAction::DrillWorktrees(project_id), tx);
     }
 
     pub fn project_switcher_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        key(self, ev, tx)
+        split::key(self, ev, tx, Target::Project)
     }
 
     pub(crate) fn open_git_location(&mut self, base: bool, tx: &mut Tx) {
-        open_git_location(self, base, tx);
+        split::project_action(self, ProjectAction::GitLocation(base), tx);
     }
 }

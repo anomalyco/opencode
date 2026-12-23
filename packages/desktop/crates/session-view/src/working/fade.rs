@@ -8,7 +8,7 @@
 //! - Reverse guard: leaving `Copy` uses `0 ms` delay (`90 ms EXIT`), while re-entering `Working`
 //!   waits `90 ms` when `Copy` was visible on the same run.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use rune::{Anim, AnimExt as _, Curve, Easing, Live, Tween, WakeKey};
 
@@ -39,7 +39,9 @@ pub(crate) struct Delivery {
     until: f64,
     pub(crate) count: Tween<f32>,
     pub(crate) soften: Tween<f32>,
-    pub(crate) card: Tween<f32>,
+    pub(crate) surface: Tween<f32>,
+    pub(crate) caption: Tween<f32>,
+    pub(crate) grow: Tween<f32>,
 }
 
 pub struct Fades {
@@ -59,6 +61,13 @@ pub struct Fades {
     /// Only the delivered prompt owns the status gate. Image matches also happen
     /// on undelivered steers and must not change that owner.
     launched: RefCell<String>,
+    /// Monotonic counter assigned to [`Self::live_bound`] entries when shared tracks change owner,
+    /// settle, are moved out, or are replaced by a new prompt launch.
+    live_gen: Cell<u64>,
+    /// Sessions whose last-built `TurnTail` bound a shared `Live<f32>` opacity/gate track, matched
+    /// `launched`, or displayed a `Phase::Leaving` lane: `(session, generation, invalidated)`.
+    /// Stays empty on settled tabs so resting shared-track overwrites never bust their region stamp.
+    live_bound: RefCell<Vec<(String, u64, bool)>>,
     attachments: RefCell<Attachments>,
 }
 
@@ -78,30 +87,40 @@ impl Default for Fades {
             footer: Fade::default(),
             pending_gate: Live::new(1.0),
             launched: RefCell::default(),
+            live_gen: Cell::new(0),
+            live_bound: RefCell::default(),
             attachments: RefCell::default(),
         }
     }
 }
 
 impl Fades {
-    /// Mirror the queue's CardFace timing. Tween starts at first attachment
-    /// and keeps its elapsed time across rebuilds, without an app timer.
+    /// Swap captions during takeoff. The localized count and filename share
+    /// a baseline, so let the count leave before the title comes into focus.
     pub fn deliver_files(&self, prompt: String, scale: f32, now: f64) {
         if !scale.is_finite() || scale <= 0.0 { return; }
         let duration = |seconds| std::time::Duration::from_secs_f64(seconds / f64::from(scale.max(1e-3)));
-        let exit = duration(0.100);
-        let enter = duration(0.125);
+        let exit = duration(0.060);
+        let enter = duration(0.120);
         let mut deliveries = self.deliveries.borrow_mut();
         deliveries.retain(|d| d.until > now);
         if deliveries.iter().any(|d| d.prompt.as_ref() == prompt.as_str()) { return; }
         // Bound even a burst delivered together while replaying the event stream.
-        if deliveries.len() == 16 { deliveries.remove(0); }
+        if deliveries.len() >= 16 {
+            deliveries.remove(0);
+        }
         deliveries.push(Delivery {
             prompt: prompt.into(),
-            until: now + enter.as_secs_f64(),
-            count: Tween::linear(1.0, 0.0, exit),
+            // The read precedes first paint. Retain the tracks through the launch
+            // so a commit near 120 ms cannot strip the last frame of live scale.
+            until: now + duration(f64::from(opencode_ui::roll::SLIDE.duration)).as_secs_f64(),
+            // Opacity is clamped to 0..1. Keep the count legible for 30 ms,
+            // then pass it to the caption (45–90 ms) on one moving surface.
+            count: Tween::linear(2.0, 0.0, exit),
             soften: Tween::linear(0.0, 1.5, exit),
-            card: Tween::linear(0.0, 1.0, enter),
+            surface: Tween::linear(0.0, 1.0, duration(0.045)),
+            caption: Tween::linear(-1.0, 1.0, duration(0.090)),
+            grow: Tween::linear(0.75, 1.0, enter),
         });
     }
 
@@ -112,14 +131,26 @@ impl Fades {
         }).ok()
     }
 
+    /// True while `id` still has an unexpired single-file delivery overlay; skips reading `now`
+    /// when no entry matches `id` and prunes expired entries once observed.
+    pub(crate) fn has_active_file_delivery(&self, id: &str, now: impl FnOnce() -> f64) -> bool {
+        let mut deliveries = self.deliveries.borrow_mut();
+        if !deliveries.iter().any(|d| d.prompt.as_ref() == id) { return false; }
+        let now = now();
+        deliveries.retain(|d| d.until > now);
+        deliveries.iter().any(|d| d.prompt.as_ref() == id)
+    }
+
     pub(super) fn take_tracks(&mut self) -> Self {
-        Self {
+        let taken = Self {
             working: std::mem::take(&mut self.working),
             interrupted: std::mem::take(&mut self.interrupted),
             footer: std::mem::take(&mut self.footer),
             activity: std::mem::take(&mut self.activity),
             ..Default::default()
-        }
+        };
+        self.invalidate_all_live();
+        taken
     }
 
     pub(super) fn activity_bytes(&self) -> usize {
@@ -147,19 +178,93 @@ impl Fades {
         })
     }
 
-    /// Narrow per-session fade state stamp (`0` when no lane fade belongs to `session`).
+    /// Narrow per-session fade state stamp (`0` when no relevant lane fade belongs to `session`).
+    ///
+    /// `working`, `interrupted`, and `footer` are single shared tracks overwritten by whichever
+    /// tab renders last. Settled tabs render with static opacity and never enter `live_bound`, so
+    /// resting `Phase::Out` and `Phase::In` overwrites keep their stamp at `0`. Once a session
+    /// builds a `TurnTail` that binds shared `Live<f32>` tracks, matches `launched`, or displays a
+    /// `Phase::Leaving` lane, its entry in `live_bound` keeps hashing its monotonic generation (plus
+    /// `Phase::In`) and is bumped once whenever another session uses the shared tracks or tracks
+    /// settle/launch/move, preventing stale cached opacity even across rapid A -> B -> A switches
+    /// where `session-content-A` captured `0` before the fade started.
     pub(super) fn session_stamp(&self, session: &str) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
+        let bound_gen = self.live_bound.borrow().iter().find_map(|(s, g, _)| (s == session).then_some(*g));
         let mut h = DefaultHasher::new();
         let mut any = false;
+        if let Some(g) = bound_gen {
+            any = true;
+            g.hash(&mut h);
+        }
+        let include_in = bound_gen.is_some();
         for (slot, fade) in [&self.working, &self.interrupted, &self.footer].into_iter().enumerate() {
             let st = fade.state.borrow();
-            if st.key.strip_prefix(session).is_some_and(|r| r.starts_with('\u{0}')) {
+            let relevant = matches!(st.phase, Phase::Leaving { .. })
+                || (include_in && st.phase == Phase::In);
+            if relevant && st.key.strip_prefix(session).is_some_and(|r| r.starts_with('\u{0}')) {
                 any = true;
                 (slot as u8, st.key.as_str(), std::mem::discriminant(&st.phase)).hash(&mut h);
             }
         }
-        if any { h.finish() } else { 0 }
+        if any { h.finish().max(1) } else { 0 }
+    }
+    /// Marks `session` as owning the shared fade tracks for this render and bumps every other
+    /// live-bound session once so its cached `TurnTail` rebuilds before reusing overwritten tracks.
+    pub(crate) fn note_track_owner(&self, session: &str) {
+        let mut bound = self.live_bound.borrow_mut();
+        if bound.is_empty() { return; }
+        let mut next = self.live_gen.get();
+        for (s, g, invalidated) in bound.iter_mut() {
+            if s == session {
+                *invalidated = false;
+            } else if !*invalidated {
+                next = next.checked_add(1).unwrap_or(1);
+                *g = next;
+                *invalidated = true;
+            }
+        }
+        self.live_gen.set(next);
+    }
+    /// Records whether `session`'s freshly built `TurnTail` depends on the shared live fade tracks.
+    pub(crate) fn set_live_bound(&self, session: &str, live: bool) {
+        let mut bound = self.live_bound.borrow_mut();
+        if live {
+            if let Some((_, _, invalidated)) = bound.iter_mut().find(|(s, _, _)| s == session) {
+                *invalidated = false;
+            } else {
+                let next = self.live_gen.get().checked_add(1).unwrap_or(1);
+                self.live_gen.set(next);
+                bound.push((session.to_owned(), next, false));
+            }
+        } else if let Some(ix) = bound.iter().position(|(s, _, _)| s == session) {
+            bound.swap_remove(ix);
+        }
+    }
+    fn invalidate_all_live(&self) {
+        let mut bound = self.live_bound.borrow_mut();
+        if bound.is_empty() { return; }
+        let mut next = self.live_gen.get();
+        for (_, g, invalidated) in bound.iter_mut() {
+            if !*invalidated {
+                next = next.checked_add(1).unwrap_or(1);
+                *g = next;
+                *invalidated = true;
+            }
+        }
+        self.live_gen.set(next);
+    }
+    pub(super) fn has_session(&self, session: &str) -> bool {
+        self.live_bound.borrow().iter().any(|(s, _, _)| s == session)
+    }
+    pub(super) fn has_prunable_sessions(&self, keep: &dyn Fn(&str) -> bool) -> bool {
+        self.live_bound.borrow().iter().any(|(s, _, _)| !keep(s))
+    }
+    pub(super) fn retain_sessions(&mut self, keep: &dyn Fn(&str) -> bool) -> bool {
+        let bound = self.live_bound.get_mut();
+        let before = bound.len();
+        bound.retain(|(s, _, _)| keep(s));
+        bound.len() != before
     }
     /// Whether a fade has finished leaving by `now` and waits for [`Self::settle`].
     pub fn due(&self, now: f64) -> bool {
@@ -184,12 +289,15 @@ impl Fades {
     /// Ends the fades that are out by `now`. True when one did, so the lane builds again.
     pub fn settle(&mut self, now: f64) -> bool {
         // The lane releases its label after the adjacent hint finishes leaving.
-        self.working.settle(now) | self.interrupted.settle(now) | self.footer.settle(now)
+        let settled = self.working.settle(now) | self.interrupted.settle(now) | self.footer.settle(now);
+        if settled { self.invalidate_all_live(); }
+        settled
     }
     /// Prompt `prompt`'s bubble launches into the timeline: the gate `Tx::launch_gated` holds
     /// at 0 until it lands, noting the prompt so its own turn's lane waits for it ([`Self::launched`]).
     pub fn launch(&self, prompt: &str) -> Live<f32> {
         prompt.clone_into(&mut self.launched.borrow_mut());
+        self.invalidate_all_live();
         self.pending_gate.clone()
     }
     pub fn launched(&self, prompt: &str) -> bool {

@@ -21,8 +21,13 @@ export type Status<Error = AIError> =
       readonly totalWindows?: number
       readonly renderedSeconds?: number
       readonly etaSeconds?: number
-      /** Provider-defined render phase (e.g. `"refining"`) and refinement step progress. */
+      /** Provider-defined queue position and estimated queue wait time while queued. */
+      readonly queuePosition?: number
+      readonly queueWaitSeconds?: number
+      /** Provider-defined render phase (e.g. `"refining"`), step, and refinement step progress. */
       readonly phase?: string
+      readonly step?: number
+      readonly totalSteps?: number
       readonly refineStep?: number
       readonly refineTotal?: number
       /** Progressive previews safe to play while the final result is still rendering. */

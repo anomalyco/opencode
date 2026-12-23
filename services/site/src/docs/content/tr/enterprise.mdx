@@ -178,6 +178,7 @@ OpenCode kimlik bilgisini bir kez kaydeder ve komutu yeniden çalıştırmaz. An
 
 - Yapılandırma yalnızca geliştirici oturum açmışken uygulanır. `opencode auth logout https://ai.company.example`
   yapılandırmayı kaldırır; geliştirici yeniden oturum açtıktan sonraki ilk başarılı alma işleminde geri gelir.
+  Etkileşimli terminal yoksa `opencode auth list` çıktısındaki hesabın etiketini veya kimlik bilgisi kimliğini de verin.
 - OpenCode her oturum açma işleminden sonra uzak yapılandırmayı alır; manifesti ve uzak yapılandırmayı yaklaşık her
   10 dakikada bir yeniden alır.
 - Yenileme başarısız olursa OpenCode'un en son çözümlediği yapılandırma geçerli kalır.
@@ -289,6 +290,9 @@ denetler. Her OpenID Connect sağlayıcısı çalışır; aşağıdaki [Okta](#o
 Bunu diğer yapılandırmalar gibi sistem yapılandırma dosyasında veya MDM ile (bkz. [Dağıtım](#deploy)) ya da
 manifestinizin `config` alanında (bkz. [Yapılandırmayı alan adınızdan sunma](#serve-config-from-your-domain)) dağıtın.
 
+Azure ve Vertex kimlik gerektirmez; bkz. [Azure](/providers#azure) ve [Vertex](/providers#vertex). Yine de
+bunlarda bir kimlik belirtebilirsiniz.
+
 ### Oturum açma
 
 - `/connect` içinde kimliği kullanan her sağlayıcı yalnızca **Sign in with Acme SSO** seçeneğini sunar. Bu kimliği
@@ -345,6 +349,7 @@ bu değer yoksa 5 dakika tutar.
 
 ```jsonc
 {
+  "experimental": { "portkey": true },
   "providers": {
     "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
   },
@@ -664,12 +669,15 @@ Makinede yapılandırılmış sunucular için sistem dosyasında `mcp.use` değe
 
 ## Sürümler
 
-| Eylem                                                                          | Gereken        |
-| ------------------------------------------------------------------------------ | -------------- |
-| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3          |
-| `websearch.use`                                                                | 2.2.6          |
-| Yerleşik tarayıcı için `tool.use`                                               | 2.4.0          |
-| `experimental.tool.auto`, `experimental.permission.save`                       | 2.4.4          |
-| `experimental.server.pair`                                                     | Sonraki sürüm  |
+| Özellik                                                                                                                              | Gereken       |
+| ------------------------------------------------------------------------------------------------------------------------------------ | ------------- |
+| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use`                                                       | 2.2.3         |
+| `websearch.use`                                                                                                                      | 2.2.6         |
+| Yerleşik tarayıcı için `tool.use`                                                                                                    | 2.4.0         |
+| `experimental.tool.auto`, `experimental.permission.save`                                                                             | 2.4.4         |
+| `experimental.server.pair`                                                                                                           | 2.4.6         |
+| `identities` ile [Kurumsal oturum açma](#company-sign-in)                                                                            | 2.6.0         |
+| [LiteLLM](#litellm) ve [Kong AI Gateway](#kong-ai-gateway)                                                                           | 2.6.0         |
+| `experimental.portkey` ve `experimental.bifrost` bayrakları arkasında [Portkey](/providers#portkey) ve [Bifrost](/providers#bifrost) | 2.6.0         |
 
-Daha eski istemciler bu ifadeleri yok sayar.
+Daha eski istemciler bu ifadeleri ve ayarları yok sayar.

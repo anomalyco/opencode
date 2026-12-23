@@ -4,27 +4,36 @@
 //! each shows and does itself: its view, plugins, notifications and sounds (each claimed
 //! once per event, [`Claim`]), its own sends and stops.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use opencode_kit::client::{Incoming, Request};
+use opencode_kit::client::{
+    Incoming, Request, StreamDelta, StreamPartLifecycle, StreamStep, StreamUsageUpdated,
+};
 use opencode_kit::model::Transcript;
 use rune::Tx;
 use serde_json::Value;
 
 use crate::{App, Route, Source, pickers, servers};
 
+mod adopt;
 mod child_summary;
 mod edits;
 pub mod incoming;
 mod invalidate;
+mod lifecycle;
 mod react;
 pub mod stream;
 mod tool_progress;
 
 pub(crate) use edits::TranscriptEdits;
-pub(crate) use tool_progress::{RawPreparedTool, RawToolProgress, rc_heard_bytes};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use tool_progress::PluginWantsStamp;
+pub(crate) use tool_progress::{EventDataWants, RawPreparedTool, RawToolProgress};
+#[cfg(feature = "perf-monitor")]
+pub(crate) use tool_progress::rc_heard_bytes;
 
 /// A stream message after `apply_shared`, for each window's `react`.
 pub enum Heard {
@@ -48,13 +57,27 @@ pub(crate) enum TailChange {
 pub(crate) static TAIL_CHANGE: opencode_kernel::Slot<TailChange> = opencode_kernel::Slot::new();
 
 pub struct StreamEvent {
-    pub ty: String,
+    pub ty: Cow<'static, str>,
+    pub session_id: Box<str>,
+    pub hub_at: Option<rune::time::Instant>,
     pub data: Arc<Value>,
     /// Deferred raw `session.tool.progress` payload materialized lazily only on windows that listen.
     pub raw_progress: Option<Box<RawToolProgress>>,
     /// Deferred lossless `session.tool.{called,success,failed}` wire payload materialized lazily
     /// only on windows where a running/dormant plugin or fixture recorder listens.
     pub prepared_tool: Option<Box<RawPreparedTool>>,
+    /// Deferred zero-DOM `session.text.delta` / `session.reasoning.delta` payload materialized
+    /// lazily only on windows where a running/dormant plugin or fixture recorder listens.
+    pub raw_delta: Option<Box<StreamDelta>>,
+    /// Deferred zero-DOM `session.step.streamed` payload materialized lazily only on windows where
+    /// a running/dormant plugin or fixture recorder listens.
+    pub raw_step: Option<Box<StreamStep>>,
+    /// Deferred zero-DOM `session.{text,reasoning}.{started,ended}` payload materialized lazily
+    /// only on windows where a running/dormant plugin or fixture recorder listens.
+    pub raw_part_lifecycle: Option<Box<StreamPartLifecycle>>,
+    /// Deferred zero-DOM `session.usage.updated` payload materialized lazily only on windows
+    /// where a running/dormant plugin or fixture recorder listens.
+    pub raw_usage: Option<Box<StreamUsageUpdated>>,
     pub done: Done,
     /// The notification and the sound the event calls for, which one window posts or plays.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -96,6 +119,8 @@ pub struct Done {
     pub inbox_notice: bool,
     /// The delivered item occupied the queue, not a Pending row in the transcript.
     pub queued_delivery: bool,
+    /// Revision immediately after cancelling a queued row, before later events in this batch.
+    pub queue_cancel_rev: Option<u64>,
     /// The timeline row and face a queued delivery mounts (`u-{id}`/`u-{id}/bubble`, or
     /// `ui-{id}`/`ui-{id}/attachments` for files alone), read while the inbox still held the
     /// item so the flight and the tray's room hand off to the row that actually mounts.
@@ -166,21 +191,22 @@ fn reply_request_id<'a>(ty: &str, data: &'a Value) -> &'a str {
 impl App {
     /// A stream message into the server's copy for this window alone (fixtures, direct replies).
     pub(crate) fn apply_shared(&mut self, m: Incoming) -> Heard {
-        let keep_meta = self.wants_tool_progress_meta();
-        let keep_tool_data = self.wants_tool_event_data();
-        self.apply_shared_for_peer(m, keep_meta, keep_tool_data)
+        let keep = self.event_data_wants_cached();
+        self.apply_shared_for_peer(m, keep)
     }
 
-    /// A stream message into the server's copy, once (`windows::peer::heard`), keeping raw
-    /// `session.tool.progress` metadata when `keep_tool_progress_meta` is true and lossless tool
-    /// event wire data when `keep_tool_event_data` is true for any peer window.
-    pub(crate) fn apply_shared_for_peer(
-        &mut self,
-        m: Incoming,
-        keep_tool_progress_meta: bool,
-        keep_tool_event_data: bool,
-    ) -> Heard {
+    /// A stream message into the server's copy, once (`windows::peer::heard`), retaining compact
+    /// deferred payloads for zero-DOM events only when at least one peer window listens.
+    pub(crate) fn apply_shared_for_peer(&mut self, m: Incoming, keep: EventDataWants) -> Heard {
         match m {
+            Incoming::Delta(delta) => self.apply_delta_shared(delta, keep.delta_data),
+            Incoming::StepStreamed(step) => self.apply_step_streamed_shared(step, keep.step_data),
+            Incoming::PartLifecycle(lc) => {
+                self.apply_part_lifecycle_shared(lc, keep.part_lifecycle_data)
+            }
+            Incoming::UsageUpdated(usage) => {
+                self.apply_usage_updated_shared(usage, keep.usage_data)
+            }
             Incoming::ToolProgress {
                 session_id,
                 assistant_message_id,
@@ -195,19 +221,29 @@ impl App {
                 location,
                 raw_metadata,
                 prepared,
-                keep_tool_progress_meta,
+                keep.tool_progress_meta,
             ),
-            Incoming::ToolEvent(ev) => self.apply_tool_event_shared(ev, keep_tool_event_data),
+            Incoming::ToolEvent(ev) => self.apply_tool_event_shared(ev, keep.tool_event_data),
             Incoming::Event { ty, mut data } => {
                 let done = self.apply_event_shared(&ty, &data);
                 if ty == "session.tool.progress" {
-                    tool_progress::strip_tool_progress_metadata(&mut data, keep_tool_progress_meta);
+                    tool_progress::strip_tool_progress_metadata(&mut data, keep.tool_progress_meta);
                 }
+                let session_id = Box::from(data["sessionID"].as_str().unwrap_or(""));
+                let hub_at = (ty == "session.text.delta")
+                    .then(|| opencode_kit::client::heard_at(&data))
+                    .flatten();
                 Heard::Event(StreamEvent {
-                    ty,
+                    ty: Cow::Owned(ty),
+                    session_id,
+                    hub_at,
                     data: Arc::new(data),
                     raw_progress: None,
                     prepared_tool: None,
+                    raw_delta: None,
+                    raw_step: None,
+                    raw_part_lifecycle: None,
+                    raw_usage: None,
                     done,
                     notice: Cell::default(),
                     sound: Cell::default(),
@@ -226,6 +262,7 @@ impl App {
     }
 
     /// An event this window alone hears (e.g. fixture playback): both steps here.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
     pub(crate) fn apply_event(&mut self, ty: &str, data: &Value) -> bool {
         let Heard::Event(e) = self.apply_shared(Incoming::Event { ty: ty.to_owned(), data: data.clone() }) else { return false };
         self.react(&e)
@@ -239,23 +276,32 @@ impl App {
 
     fn apply_transcript_event(&mut self, ty: &str, data: &Value, sid: &str, now: i64) -> (bool, bool) {
         let is_running = rune::Tracked::untracked(&self.running).contains(sid);
-        let Some(((applied, reread), child_summary)) = self.transcript_edits.edit_event_with_gap(&mut self.transcripts, sid, ty, data, is_running, |t, gapped| {
+        let Some(((applied, reread, structural), child_summary)) = self.transcript_edits.edit_event_with_gap(&mut self.transcripts, sid, ty, data, is_running, |t, gapped| {
+            let (len_before, cold_before) = (t.messages.len(), t.cold_chunks().len());
             let (dirty, reread) = match gapped {
                 Some(gapped) => t.apply_caught_from(ty, data, now, gapped),
                 None => (t.apply_from(ty, data, now), false),
             };
-            (dirty, (dirty.is_some(), reread))
+            let structural = t.messages.len() != len_before || t.cold_chunks().len() != cold_before;
+            (dirty, (dirty.is_some(), reread, structural))
         }) else {
             return (false, false);
         };
         if reread { self.reload_session(sid); }
+        let child_summary = child_summary && (ty != "session.tool.progress" || structural);
         (applied, child_summary)
     }
 
     fn apply_event_shared(&mut self, ty: &str, data: &Value) -> Done {
         let sid = data["sessionID"].as_str().unwrap_or("");
         let now = *self.now_ms;
-        if matches!(ty, "session.text.delta" | "session.reasoning.delta" | "session.tool.progress") {
+        if matches!(
+            ty,
+            "session.text.delta"
+                | "session.reasoning.delta"
+                | "session.step.streamed"
+                | "session.tool.progress"
+        ) {
             let (transcript, child_summary) = self.apply_transcript_event(ty, data, sid, now);
             return Done { transcript, child_summary, ..Done::default() };
         }
@@ -270,7 +316,9 @@ impl App {
             };
             let waiting = |i: &opencode_kit::model::Inbox, id: &str| i.waiting_notices().any(|n| n.id == id) || i.compaction.as_deref() == Some(id);
             let delivered = |of: fn(&opencode_kit::model::Inbox, &str) -> bool| ty == "session.inbox.delivered" && in_inbox(&self.inboxes, of);
-            done.queued_delivery = delivered(|i, id| i.queued().any(|item| item.id == id));
+            let queued = |i: &opencode_kit::model::Inbox, id: &str| i.queued().any(|item| item.id == id);
+            done.queued_delivery = delivered(queued);
+            let cancelled = ty == "session.inbox.cancelled" && in_inbox(&self.inboxes, queued);
             if done.queued_delivery && let Some(id) = data["inboxID"].as_str() {
                 let item = self.inboxes.get(sid).and_then(|i| i.items.iter().find(|i| i.id == id));
                 done.queued_face = item.and_then(crate::queue::delivered_ends);
@@ -279,16 +327,30 @@ impl App {
             let compaction_delivery = delivered(|i, id| i.compaction.as_deref() == Some(id));
             let had_waiting = in_inbox(&self.inboxes, waiting);
             done.inbox = self.apply_inbox(ty, data, sid);
+            if cancelled && done.inbox {
+                done.queue_cancel_rev = self.inboxes.get(sid).map(|i| i.revision());
+            }
             done.inbox_notice = done.inbox && (had_waiting || in_inbox(&self.inboxes, waiting));
             self.prune_empty_inbox(sid);
             if done.steer_delivery || done.queued_delivery || compaction_delivery {
                 done.status |= self.resume_delivery(sid, data["inboxID"].as_str(), now);
+            }
+            if ty == "session.inbox.delivered" && let Some(id) = data["inboxID"].as_str().filter(|id| !id.is_empty()) {
+                crate::stop::send_settled(self, sid, id);
+            } else if ty == "session.inbox.cancelled" && let Some(id) = data["inboxID"].as_str().filter(|id| !id.is_empty()) {
+                crate::stop::send_failed(self, sid, id);
             }
         }
         if ty.starts_with("session.revert.") && !sid.is_empty() { (done.revert, done.reread_inbox) = self.apply_revert(ty, data, sid); }
         done.selected = self.apply_selected(ty, data, sid);
         done.info = done.selected.as_ref().is_some_and(|s| s.has_durable) | self.apply_created(ty, data, sid, now) | self.apply_archive(ty, data, sid);
         if ty == "session.deleted" && !sid.is_empty() {
+            if rune::Tracked::untracked(&self.stops).has(sid)
+                || rune::Tracked::untracked(&self.stops).has_idle_send(sid, None)
+            {
+                self.stops.clear_idle_send(sid, None);
+                self.stops.forget(sid);
+            }
             let (removed, deleted, deleted_parent) = self.apply_deleted(sid);
             (done.info, done.deleted, done.deleted_parent) = (done.info | removed, deleted, deleted_parent);
         }
@@ -321,6 +383,12 @@ impl App {
         {
             done.status |= self.resume_delivery(sid, data["messageID"].as_str(), now);
         }
+        if !sid.is_empty()
+            && matches!(ty, "session.user.message" | "session.prompted")
+            && let Some(id) = data["messageID"].as_str().filter(|id| !id.is_empty())
+        {
+            crate::stop::send_settled(self, sid, id);
+        }
         if ty == "session.renamed" && let Some(title) = data["title"].as_str() && let Some(idx) = self.session_index(sid)
             && rune::Tracked::untracked(&self.sessions)[idx].title.as_ref() != title
         {
@@ -332,6 +400,11 @@ impl App {
         if ty == "session.moved" && let Some(directory) = data["location"]["directory"].as_str() && let Some(idx) = self.session_index(sid) {
             let cur = &rune::Tracked::untracked(&self.sessions)[idx];
             let (dir_diff, proj) = (cur.directory != directory, data["projectID"].as_str().filter(|p| !p.is_empty() && *p != cur.project));
+            let workspace = data["location"]["workspaceID"].as_str();
+            if cur.workspace_id() != workspace {
+                self.sessions[idx].set_workspace_id(workspace.map(Box::from));
+                done.info = true;
+            }
             if dir_diff { self.sessions[idx].directory = opencode_kit::model::intern_directory(directory); done.info = true; }
             if let Some(project) = proj { self.sessions[idx].project = opencode_kit::model::intern_project(project); done.info = true; }
         }
@@ -341,8 +414,21 @@ impl App {
             if rune::Tracked::untracked(&self.sessions)[idx].browser != next { self.write_session_meta_at(idx, |s| s.browser = next); }
         }
         if crate::recent_page::reloads_on(ty, data) { self.schedule_recent_reload(); }
-        if ty == "project.updated" && let Some(updated) = opencode_kit::model::parse_project(data) {
-            match self.projects.iter_mut().find(|p| p.id == updated.id && updated.id != "global") {
+        // A fork is a new root (`projectFork`, `packages/core/src/session/projector.ts`, stores no
+        // parent; `parentID` names the source), so it lands like a root `session.created`, through
+        // the Recent reload. This window's own fork lands through `fork::settled` instead.
+        if ty == "session.forked" && !sid.is_empty() && self.session_index(sid).is_none() {
+            let source = data["parentID"].as_str();
+            let own = self.kernel.slots.try_untracked(&crate::fork::FORK).and_then(|f| f.forking_session());
+            if source.is_none() || own != source { self.schedule_recent_reload(); }
+        }
+        if ty == "worktree.resolved" && self.apply_worktree_resolved(data) {
+            done.info = true;
+            done.project = true;
+        }
+        if ty == "project.updated" && let Some(mut updated) = opencode_kit::model::parse_project(data) {
+            crate::projects::preserve_project_activity(rune::Tracked::untracked(&self.projects), std::slice::from_mut(&mut updated));
+            match self.projects.iter_mut().find(|p| crate::projects::same_project_entry(p, &updated)) {
                 Some(p) => *p = updated,
                 None => self.projects.push(updated),
             }
@@ -369,7 +455,6 @@ impl App {
     // project the same run, including its Working age and terminal markers.
     fn start_execution(&mut self, sid: &str, started: i64) -> bool {
         self.stops.active_sync.note_execution(sid, true);
-        crate::rewind::take_back::forget(self, sid);
         let mut changed = false;
         if let Some(idx) = self.session_index(sid) {
             let busy = opencode_kit::model::OptTimestamp::some(started);
@@ -410,7 +495,6 @@ impl App {
             // (packages/client/src/solid/data.ts). Some synthetic messages have no visible notice.
             "session.synthetic" if !sid.is_empty() => {
                 if self.stops.has(sid) { return self.resume_delivery(sid, None, event_ms(data, *self.now_ms)); }
-                crate::rewind::take_back::forget(self, sid);
                 false
             }
             "session.step.started" if !sid.is_empty() && !self.stops.pending(sid)
@@ -421,8 +505,17 @@ impl App {
             t if is_execution_ended(t) || t == "session.idle" => {
                 self.stops.active_sync.note_execution(sid, false);
                 let was = rune::Tracked::untracked(&self.running).contains(sid) && self.running.remove(sid);
+                if was
+                    && rune::Tracked::untracked(&self.stops).idle_send(sid).is_some_and(|pid| {
+                        !matches!(
+                            rune::Tracked::untracked(&self.unsent).state(pid),
+                            Some(crate::send_failed::State::Sending | crate::send_failed::State::Accepted),
+                        )
+                    })
+                {
+                    self.stops.clear_idle_send(sid, None);
+                }
                 crate::stop::confirmed(self, sid);
-                crate::rewind::take_back::run_ended(self, sid);
                 if is_shutdown_interrupt(ty, data) { return was; }
                 if let Some(idx) = self.session_index(sid) {
                     let idle = opencode_kit::model::OptTimestamp::some(event_ms(data, *self.now_ms));
@@ -554,7 +647,7 @@ impl App {
             return false;
         }
         let created = event_ms(data, now);
-        self.sessions.push(opencode_kit::model::SessionInfo {
+        self.push_session(opencode_kit::model::SessionInfo {
             id: opencode_kit::model::SharedStr::new(sid),
             parent: opencode_kit::model::intern_parent(parent),
             project: opencode_kit::model::intern_project(data["projectID"].as_str().unwrap_or("")),

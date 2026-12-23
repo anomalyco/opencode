@@ -5,15 +5,17 @@ import type { Options } from "@anthropic-ai/claude-agent-sdk"
 import os from "node:os"
 import path from "node:path"
 import { ToolHooks } from "../tools/hooks.js"
+import { ToolNames } from "../tools/names.js"
 import type { PendingTools } from "../tools/pending.js"
 import { ToolServer } from "../tools/server.js"
 import type { ClaudeIO } from "./io.js"
 
-// Claude Code features that duplicate opencode's. opencode's version wins (specs/v2/claude-agent-provider.md, "Turned Off").
 const ISOLATION_ENV = {
   CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
   CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
   DISABLE_AUTO_COMPACT: "1",
+  // Even with auto-compaction disabled, this caps the capacity Claude reports in rawMaxTokens.
+  CLAUDE_CODE_AUTO_COMPACT_WINDOW: undefined,
   CLAUDE_CODE_ENABLE_AWAY_SUMMARY: "0",
   ENABLE_TOOL_SEARCH: "false",
   CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1",
@@ -26,6 +28,9 @@ const ISOLATION_ENV = {
   CLAUDE_CODE_POLISHED_DEWDROP: "drop",
   // The SDK's default `sdk-ts` label uses the 5-hour plan limit about 1.8x faster (anthropics/claude-code#97074)
   CLAUDE_CODE_ENTRYPOINT: "opencode",
+  // Claude Code turns its scratchpad off only for sdk-* entrypoints, so the label above turns it back on;
+  // disable it explicitly so Claude uses OpenCode's temporary directory instruction instead.
+  CLAUDE_CODE_DISABLE_ARTIFACT: "1",
   // Skips OAuth, so the subscription would not be used
   CLAUDE_CODE_SIMPLE: undefined,
   // A shell-level effort override would take precedence over OpenCode's live effort settings.
@@ -133,7 +138,14 @@ export async function session(input: {
   if (input.maxOutputTokens !== undefined) {
     options.env = { ...options.env, CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(input.maxOutputTokens) }
   }
-  if (input.tools.length > 0) options.mcpServers = { opencode: await ToolServer.make(input.tools, input.pending) }
+  if (input.tools.length > 0) {
+    options.mcpServers = { opencode: await ToolServer.make(input.tools, input.pending) }
+    options.toolAliases = {}
+    for (const tool of input.tools) {
+      const name = ToolNames.short(tool.name)
+      if (!name.startsWith(ToolNames.PREFIX)) options.toolAliases[name] = ToolNames.PREFIX + name
+    }
+  }
   if (input.resume !== undefined) {
     options.resume = input.resume
     return options

@@ -806,6 +806,47 @@ async fn loop_stops_at_length_without_running_tool_calls() {
 }
 
 #[tokio::test]
+async fn loop_stops_at_content_filter_and_unknown_without_running_tool_calls() {
+    for reason in [FinishReason::ContentFilter, FinishReason::Unknown] {
+        let script = ScriptedModel::new();
+        script.push(vec![
+            StreamEvent::ToolCall(ToolCallEvent {
+                id: "call-1".into(),
+                name: "read_file".into(),
+                namespace: None,
+                input: json!({ "path": "a.txt" }),
+                provider_executed: None,
+                native: None,
+            }),
+            finish_ev(reason, None),
+        ]);
+
+        let client = Client::default_http();
+        let events: Vec<StreamEvent> = client
+            .agent_loop(Request::prompt(script.model(), "Read.").tools([read_file_tool()]))
+            .options(LoopOptions::new())
+            .await
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+            .await;
+
+        assert_eq!(script.requests().len(), 1);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, StreamEvent::ToolResult(_)))
+                .count(),
+            0
+        );
+        let Some(StreamEvent::Finish(f)) = events.last() else {
+            panic!("expected finish");
+        };
+        assert_eq!(f.finish.reason, reason);
+    }
+}
+
+#[tokio::test]
 async fn loop_forces_caller_tool_choice_on_first_step_only() {
     let script = ScriptedModel::new();
     script.push(tool_call_events(

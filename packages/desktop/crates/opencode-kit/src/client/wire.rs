@@ -1,128 +1,20 @@
 //! What goes over the connection's channels: reads asked of the fetch thread (`Request`),
 //! writes for the write thread (`Write`), and what comes back to the app (`Incoming`).
 
+mod stream_events;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde_json::Value;
 
+pub use stream_events::{
+    DeltaKind, EventLocation, PartLifecycleKind, PreparedToolEvent, StreamDelta,
+    StreamPartLifecycle, StreamStep, StreamUsageUpdated, ToolEventKind,
+};
 use super::Prompt;
-use crate::model::{self, Delivery, EnvSecretScope, Message, ModelRef, Pending, SessionInfo};
+use crate::model::{self, Delivery, Message, ModelRef, Pending, SessionInfo};
 use crate::wire_error::WireError;
-
-/// Wire `eventLocation` payload (`packages/schema/src/location.ts:9-12`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EventLocation {
-    pub directory: String,
-    pub workspace_id: Option<String>,
-}
-
-impl EventLocation {
-    pub fn heap_bytes(&self) -> usize {
-        self.directory
-            .capacity()
-            .saturating_add(self.workspace_id.as_ref().map_or(0, String::capacity))
-    }
-
-    fn to_value(&self) -> Value {
-        let mut loc = serde_json::Map::with_capacity(1 + usize::from(self.workspace_id.is_some()));
-        loc.insert("directory".to_owned(), Value::String(self.directory.clone()));
-        if let Some(ws) = &self.workspace_id {
-            loc.insert("workspaceID".to_owned(), Value::String(ws.clone()));
-        }
-        Value::Object(loc)
-    }
-}
-
-/// Worker-prepared SSE `session.tool.called` / `session.tool.success` / `session.tool.failed`
-/// event carrying pre-scanned summaries, pre-compressed `ColdStr` fields, and parsed
-/// `Vec<Attachment>` so the UI thread installs `ToolPayload` in O(1) without `Value` DOMs or
-/// UI-thread compression.
-pub struct PreparedToolEvent {
-    pub session_id: String,
-    pub assistant_message_id: String,
-    pub id: String,
-    pub location: Option<EventLocation>,
-    /// Lossless original wire JSON `"data"` slice preserved for lazy materialization when a
-    /// running/dormant plugin or fixture recorder subscribes; dropped immediately when unused.
-    pub raw_data: Option<Arc<str>>,
-    pub payload: model::PreparedToolPayload,
-}
-
-impl PreparedToolEvent {
-    #[inline]
-    pub fn event_type(&self) -> &'static str {
-        self.payload.event_type()
-    }
-
-    /// Builds the minimal JSON `data` object needed by UI-thread event reactions (`agent_rows`,
-    /// `speech`, `files::watch`, `react_live`) without decompressing large `ColdStr` payloads.
-    pub fn lightweight_event_data(&self) -> Value {
-        let mut map = serde_json::Map::with_capacity(6);
-        map.insert("sessionID".to_owned(), Value::String(self.session_id.clone()));
-        map.insert(
-            "assistantMessageID".to_owned(),
-            Value::String(self.assistant_message_id.clone()),
-        );
-        map.insert("id".to_owned(), Value::String(self.id.clone()));
-        if let Some(name) = self.payload.wire_name() {
-            map.insert("name".to_owned(), Value::String(name.to_owned()));
-        }
-        if let Some(loc) = &self.location {
-            map.insert("eventLocation".to_owned(), loc.to_value());
-        }
-        match &self.payload {
-            model::PreparedToolPayload::Called(called) => {
-                let input = called.lightweight_input_value();
-                if !input.is_null() {
-                    map.insert("input".to_owned(), input);
-                }
-            }
-            model::PreparedToolPayload::Finished(finish) => {
-                if finish.ok && finish.mutates_files_meta {
-                    let mut meta = serde_json::Map::with_capacity(1);
-                    meta.insert("filediff".to_owned(), Value::Object(serde_json::Map::new()));
-                    map.insert("metadata".to_owned(), Value::Object(meta));
-                }
-            }
-        }
-        Value::Object(map)
-    }
-
-    /// Lazily materializes the exact lossless wire JSON `data` object (plus `eventLocation`)
-    /// from `raw_data` only when a subscribing plugin or fixture recorder listens.
-    pub fn materialize_full_data(&self) -> Option<Value> {
-        let raw = self.raw_data.as_deref()?;
-        let mut val = crate::json::from_str::<Value>(raw).ok()?;
-        if let Some(loc) = &self.location
-            && let Some(obj) = val.as_object_mut()
-        {
-            obj.insert("eventLocation".to_owned(), loc.to_value());
-        }
-        Some(val)
-    }
-
-    /// Deduplicated heap bytes owned by `arc` across queues and multi-window `Heard` buffers.
-    pub fn heap_bytes_dedup(arc: &Arc<Self>, seen: &mut HashSet<usize>) -> usize {
-        if !seen.insert(Arc::as_ptr(arc) as usize) {
-            return 0;
-        }
-        let raw_bytes = arc.raw_data.as_ref().map_or(0, |r| {
-            if seen.insert(Arc::as_ptr(r).cast::<()>() as usize) {
-                r.len()
-            } else {
-                0
-            }
-        });
-        std::mem::size_of::<Self>()
-            .saturating_add(arc.session_id.capacity())
-            .saturating_add(arc.assistant_message_id.capacity())
-            .saturating_add(arc.id.capacity())
-            .saturating_add(arc.location.as_ref().map_or(0, EventLocation::heap_bytes))
-            .saturating_add(raw_bytes)
-            .saturating_add(arc.payload.heap_bytes())
-    }
-}
 
 /// Outcome of `GET /api/experimental/flag` (`packages/client/src/solid/data.ts:244-252`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,7 +23,9 @@ pub enum FlagsOutcome {
     Loaded { canonical: Option<String>, flags: std::collections::BTreeMap<String, bool> },
     /// Older server answered 404/405/501 without `LocationNotFoundError`: every flag is off.
     Unsupported,
-    /// Transient transport/5xx/malformed/location error: caller should retry rather than cache empty.
+    /// Directory is absent on the server (404 `LocationNotFoundError`): park without backoff polling.
+    LocationNotFound,
+    /// Transient transport/5xx/malformed error: caller should retry rather than cache empty.
     Failed,
 }
 
@@ -143,26 +37,35 @@ pub enum Incoming {
     Inbox { session: String, since: u64, result: Result<Vec<Value>, WireError> },
     /// Every worktree, and those of them OpenCode made (`managed`).
     Worktrees { project: String, directories: Vec<String>, managed: Vec<String> },
-    Branches { directory: String, search: String, result: Result<Vec<String>, WireError> },
+    /// `Request::Worktrees` failed for `project`.
+    WorktreesFailed { project: String, error: WireError },
+    Branches { directory: String, search: String, generation: u64, result: Result<Vec<String>, WireError> },
     InterruptAcknowledged { session: String, attempt: u32, interrupted: bool },
     WorktreeCreated { project: String },
     RequestReplied(String),
-    /// Outcome of saving an environment secret and replying to its `env-secret` form.
-    SecretFormSettled { form: String, name: String, error: Option<WireError> },
     PromptAccepted { session: String, id: String },
     /// Every direct subagent session of `parent` (the reply to `Request::Children`).
     Children { parent: String, sessions: Vec<SessionInfo> },
     Messages { session: String, messages: Vec<Message> },
     Event { ty: String, data: Value },
-    /// Zero-DOM `session.tool.progress` SSE fast path carrying raw JSON `metadata` in one
-    /// contiguous `Arc<str>` alongside its event-owned pre-scanned `PreparedToolProgress`
+    /// Zero-DOM `session.text.delta` / `session.reasoning.delta` SSE fast path.
+    Delta(StreamDelta),
+    /// Zero-DOM `session.step.streamed` SSE fast path.
+    StepStreamed(StreamStep),
+    /// Zero-DOM `session.{text,reasoning}.{started,ended}` SSE fast path.
+    PartLifecycle(StreamPartLifecycle),
+    /// Zero-DOM `session.usage.updated` SSE fast path.
+    UsageUpdated(StreamUsageUpdated),
+    /// Zero-DOM `session.tool.progress` SSE fast path carrying optional raw JSON `metadata` in one
+    /// contiguous `Arc<str>` (omitted when no consumer requests raw metadata and the tool name was
+    /// known for `prepared`) alongside its event-owned pre-scanned `PreparedToolProgress`
     /// (coalesced and dropped together with zero global cache retention).
     ToolProgress {
         session_id: String,
         assistant_message_id: String,
         id: String,
         location: Option<EventLocation>,
-        raw_metadata: Arc<str>,
+        raw_metadata: Option<Arc<str>>,
         prepared: Option<Arc<model::PreparedToolProgress>>,
     },
     /// Worker-prepared `session.tool.called` / `session.tool.success` / `session.tool.failed`
@@ -195,8 +98,8 @@ pub enum Incoming {
         permissions: Result<Vec<Pending>, WireError>,
         forms: Result<Vec<Pending>, WireError>,
     },
-    /// A session this app just created (its first prompt is already sent).
-    Created(SessionInfo),
+    /// A session this app just created, paired with its initiating prompt id on `Write::Start`.
+    Created(SessionInfo, Option<String>),
     /// The event stream is back after a drop: anything may have changed in the gap.
     Reconnected,
     /// The event stream opened for the first time (`server.connected`): the server is alive for as
@@ -209,8 +112,8 @@ pub enum Incoming {
     /// The server's project list (`/api/project`).
     Projects(Vec<model::Project>),
     /// The folder the server was started in, its default location (the reply to
-    /// `Request::DefaultDirectory`).
-    DefaultDirectory(String),
+    /// `Request::DefaultDirectory`, carrying its request sequence number).
+    DefaultDirectory(u64, String),
     /// Resolved UI feature flags for `directory` (the reply to `Request::Flags`).
     /// `req` is the id the request carried.
     Flags { directory: Option<String>, req: u64, outcome: FlagsOutcome },
@@ -244,11 +147,13 @@ impl Incoming {
                 raw_metadata,
                 prepared,
             } => {
-                let meta = if seen.insert(Arc::as_ptr(raw_metadata).cast::<()>() as usize) {
-                    raw_metadata.len()
-                } else {
-                    0
-                };
+                let meta = raw_metadata.as_ref().map_or(0, |r| {
+                    if seen.insert(Arc::as_ptr(r).cast::<()>() as usize) {
+                        r.len()
+                    } else {
+                        0
+                    }
+                });
                 let prep = prepared.as_ref().map_or(0, |p| {
                     if seen.insert(Arc::as_ptr(p) as usize) {
                         std::mem::size_of::<model::PreparedToolProgress>()
@@ -265,11 +170,15 @@ impl Incoming {
                     .saturating_add(meta)
                     .saturating_add(prep)
             }
+            Self::Delta(delta) => delta.heap_bytes(),
+            Self::StepStreamed(step) => step.heap_bytes(),
+            Self::PartLifecycle(lc) => lc.heap_bytes_dedup(seen),
+            Self::UsageUpdated(usage) => usage.heap_bytes(),
             Self::ToolEvent(ev) => PreparedToolEvent::heap_bytes_dedup(ev, seen),
             Self::Event { ty, data } => {
                 ty.capacity().saturating_add(crate::json::value_heap_bytes_capped(data, 65_536))
             }
-            Self::Status(s) | Self::LookupMissing(s) | Self::RequestReplied(s) | Self::DefaultDirectory(s) => {
+            Self::Status(s) | Self::LookupMissing(s) | Self::RequestReplied(s) | Self::DefaultDirectory(_, s) => {
                 s.capacity()
             }
             Self::SessionWrite { data, .. } => crate::json::value_heap_bytes_capped(data, 65_536),
@@ -314,8 +223,6 @@ pub enum TicketKind {
     Inbox,
     /// `Write::View`, reporting a session viewed.
     View,
-    /// `Write::TakeBack`, after a Stop that came before the model answered.
-    TakeBack,
 }
 
 pub enum Request {
@@ -324,8 +231,8 @@ pub enum Request {
     /// The server's project list (`/api/project`).
     Projects,
     /// The server's default location (`GET /api/location` with no directory), replied as
-    /// `Incoming::DefaultDirectory`; a failed read stays quiet.
-    DefaultDirectory,
+    /// `Incoming::DefaultDirectory` with the same sequence number (empty string on failure).
+    DefaultDirectory(u64),
     /// Resolved UI feature flags for `directory` (`GET /api/experimental/flag`,
     /// `packages/protocol/src/groups/flag.ts`), replied as `Incoming::Flags`.
     /// `req` identifies the request, so overlapping fetches for one directory stay apart.
@@ -345,7 +252,7 @@ pub enum Request {
     Worktrees { project: String, root: String },
     /// The branches at `directory` matching `search` (`GET /api/vcs/branch`, 50 at most). The
     /// reply is `Incoming::Branches`.
-    Branches { directory: String, search: String },
+    Branches { directory: String, search: String, generation: u64 },
     /// Every direct subagent session of a session, page after page (`GET /api/session?parentID=`,
     /// as Desktop's `listChildren`), replied as `Incoming::Children`: a root's cost counts them.
     Children(String),
@@ -359,18 +266,6 @@ pub enum Write {
     Permission { session: String, request: String, decision: String },
     Form { session: String, form: String, answer: Value, directory: Option<String> },
     CancelForm { session: String, form: String, directory: Option<String> },
-    /// Stores a write-only environment secret via `PUT /api/experimental/secret` and replies
-    /// `{ status: "saved", scope }` to the waiting `env-secret` form without ever putting the
-    /// secret value in the form reply or any event.
-    SaveSecretForm {
-        name: String,
-        value: String,
-        scope: EnvSecretScope,
-        project_id: Option<String>,
-        session: String,
-        form: String,
-        directory: Option<String>,
-    },
     /// Stop: interrupts the session's run, which goes on with the steers waiting
     /// (`Server::stop`). `Incoming::InterruptAcknowledged` follows.
     Interrupt(String),
@@ -425,9 +320,6 @@ pub enum Write {
     RevertClear(String),
     /// Commits a staged revert (`POST /api/session/:id/revert/commit`).
     RevertCommit(String),
-    /// Takes the unanswered prompt `message` back after a Stop, as Desktop's `revert.takeBack`
-    /// does: waits for the run to settle, stages the revert without its files, commits it.
-    TakeBack { session: String, message: String },
     /// Sends `prompt` while `session` has a staged revert, committing the revert after the agent
     /// switch and before the model switch and admission, as Desktop's `composer/submit.ts` does.
     SendFromRevert { session: String, prompt: Prompt },
@@ -469,8 +361,7 @@ impl Write {
             | Self::Background { session, .. }
             | Self::Permission { session, .. }
             | Self::Form { session, .. }
-            | Self::CancelForm { session, .. }
-            | Self::SaveSecretForm { session, .. } => WriteLane::Control(session.clone()),
+            | Self::CancelForm { session, .. } => WriteLane::Control(session.clone()),
             Self::Tracked { write, .. } => write.lane(),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Gated { write, .. } => write.lane(),
@@ -482,7 +373,6 @@ impl Write {
         match self {
             Self::Prompt { session, .. } | Self::Permission { session, .. }
             | Self::Form { session, .. } | Self::CancelForm { session, .. }
-            | Self::SaveSecretForm { session, .. }
             | Self::Send { session, .. }
             | Self::StartAs { session, .. } | Self::Cancel { session, .. }
             | Self::Deliver { session, .. } | Self::Shell { session, .. }
@@ -490,7 +380,6 @@ impl Write {
             | Self::Metadata { session, .. } | Self::Background { session, .. }
             | Self::Compact { session, .. }
             | Self::RevertStage { session, .. } | Self::SendFromRevert { session, .. }
-            | Self::TakeBack { session, .. }
             | Self::Fork { session, .. } | Self::StartInNewWorktree { session, .. }
             | Self::Interrupt(session) | Self::Delete(session) | Self::Archive(session)
             | Self::Unarchive(session) | Self::RevertClear(session)

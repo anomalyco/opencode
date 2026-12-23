@@ -1282,6 +1282,68 @@ fn openrouter_fits_reasoning_budget_filters_invalid_options_and_omits_scalar_rea
 }
 
 #[tokio::test]
+async fn openrouter_replays_tool_call_details_with_a_scalar_reasoning_field() {
+    let model = openrouter::OpenRouter::from_env()
+        .api_key("fixture")
+        .model_with(
+            "deepseek/deepseek-v4-pro",
+            ModelDefinition::default().compatibility(opencode_ai::Compatibility {
+                reasoning_field: Some("reasoning_content".into()),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let details = json!([
+        { "type": "reasoning.text", "text": "Think", "index": 0 },
+        { "type": "reasoning.encrypted", "data": "opaque", "index": 1 }
+    ]);
+    let call = json!({ "id": "call_1", "type": "function", "function": { "name": "lookup", "arguments": "{}" } });
+    let (client, _) = MockTransport::fixed_sse(
+        vec![
+            chat_frame(
+                json!({ "reasoning": "Think", "reasoning_details": details, "reasoning_opaque": "other" }),
+                None,
+            ),
+            chat_frame(json!({ "tool_calls": [call] }), Some("tool_calls")),
+        ],
+        true,
+    );
+    let response = client
+        .generate(Request::prompt(model.clone(), "Look it up").tool(lookup_tool()))
+        .await
+        .unwrap();
+    let replay = client
+        .compile_request(&Request::messages(
+            model,
+            [
+                Message::assistant(AssistantMessage::new(vec![
+                    AssistantContentPart::Reasoning(ReasoningPart::new("Plain")),
+                    AssistantContentPart::Text(TextPart::new("Answer")),
+                ])),
+                Message::user("Look it up"),
+                Message::assistant(response.message),
+                Message::tool(ToolResultPart::new(
+                    "call_1",
+                    "lookup",
+                    ToolResultValue::text("Done"),
+                )),
+            ],
+        ))
+        .unwrap();
+    assert_eq!(
+        replay.body["messages"][0],
+        json!({ "role": "assistant", "content": "Answer" })
+    );
+    assert_eq!(
+        replay.body["messages"][2],
+        json!({
+            "role": "assistant", "content": null, "tool_calls": [call],
+            "reasoning": "Think", "reasoning_details": details
+        })
+    );
+}
+
+#[tokio::test]
 async fn openrouter_preserves_native_finish_reason_and_classifies_stream_error() {
     let prov = openrouter::OpenRouter::from_env().api_key("fixture");
     let (mock, _) = MockTransport::fixed_sse(

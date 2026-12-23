@@ -22,48 +22,67 @@ pub fn named(id: &str) -> Option<&'static Icon> {
     provider_icons::named(id)
 }
 
+#[inline]
+fn strip_prefix_ascii_ci<'a>(bytes: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    let (head, rest) = bytes.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(rest)
+}
+
+#[inline]
+fn starts_with_ascii_ci(bytes: &[u8], prefix: &[u8]) -> bool {
+    strip_prefix_ascii_ci(bytes, prefix).is_some()
+}
+
+#[inline]
+fn eq_any_ascii_ci(tok: &str, candidates: &[&str]) -> bool {
+    candidates.iter().any(|c| tok.eq_ignore_ascii_case(c))
+}
+
 /// Infers the downstream model maker's `provider_icons` id from `model_id` (case-insensitive
 /// family token match, left-to-right so distilled names like `deepseek-r1-distill-llama-70b` keep
 /// their primary maker). Every returned id is a verified key in `provider_icons::named`.
 pub fn downstream_maker(model_id: &str) -> Option<&'static str> {
-    let lower = model_id.trim_end_matches('/').to_ascii_lowercase();
-    let last_seg = lower.bytes().filter(|&b| b == b'/').count();
+    let trimmed = model_id.trim_end_matches('/');
+    let last_seg = trimmed.bytes().filter(|&b| b == b'/').count();
     let mut prev = "";
-    for (seg_idx, seg) in lower.split('/').enumerate() {
+    for (seg_idx, seg) in trimmed.split('/').enumerate() {
         for (tok_idx, tok) in seg.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).enumerate() {
-            let is_o_series =
-                matches!(tok, "o1" | "o3" | "o4") && ((seg_idx == last_seg && tok_idx == 0) || prev == "openai");
-            if tok.starts_with("gemini") || tok.starts_with("gemma") {
+            let bytes = tok.as_bytes();
+            let is_o_series = eq_any_ascii_ci(tok, &["o1", "o3", "o4"])
+                && ((seg_idx == last_seg && tok_idx == 0) || prev.eq_ignore_ascii_case("openai"));
+            if starts_with_ascii_ci(bytes, b"gemini") || starts_with_ascii_ci(bytes, b"gemma") {
                 return Some("google");
             }
-            if tok.starts_with("claude") || matches!(tok, "opus" | "sonnet" | "haiku" | "fable" | "mythos") {
+            if starts_with_ascii_ci(bytes, b"claude")
+                || eq_any_ascii_ci(tok, &["opus", "sonnet", "haiku", "fable", "mythos"])
+            {
                 return Some("anthropic");
             }
-            if tok.starts_with("gpt") || matches!(tok, "chatgpt" | "codex") || is_o_series {
+            if starts_with_ascii_ci(bytes, b"gpt") || eq_any_ascii_ci(tok, &["chatgpt", "codex"]) || is_o_series {
                 return Some("openai");
             }
-            if tok.starts_with("deepseek") {
+            if starts_with_ascii_ci(bytes, b"deepseek") {
                 return Some("deepseek");
             }
-            if tok.starts_with("kimi") || matches!(tok, "moonshot" | "moonshotai") {
+            if starts_with_ascii_ci(bytes, b"kimi") || eq_any_ascii_ci(tok, &["moonshot", "moonshotai"]) {
                 return Some("moonshotai");
             }
-            if tok == "glm" || tok.strip_prefix("glm").is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_digit())) {
+            if strip_prefix_ascii_ci(bytes, b"glm").is_some_and(|rest| rest.iter().all(u8::is_ascii_digit)) {
                 return Some("zhipuai");
             }
-            if tok.starts_with("minimax") {
+            if starts_with_ascii_ci(bytes, b"minimax") {
                 return Some("minimax");
             }
-            if tok.starts_with("grok") {
+            if starts_with_ascii_ci(bytes, b"grok") {
                 return Some("xai");
             }
-            if matches!(tok, "mistral" | "devstral" | "codestral" | "ministral" | "pixtral" | "magistral") {
+            if eq_any_ascii_ci(tok, &["mistral", "devstral", "codestral", "ministral", "pixtral", "magistral"]) {
                 return Some("mistral");
             }
-            if tok.starts_with("qwen") || tok == "qwq" {
+            if starts_with_ascii_ci(bytes, b"qwen") || tok.eq_ignore_ascii_case("qwq") {
                 return Some("alibaba");
             }
-            if tok.starts_with("llama") {
+            if starts_with_ascii_ci(bytes, b"llama") {
                 return Some("meta");
             }
             prev = tok;
@@ -111,6 +130,35 @@ fn is_gateway(id: &str) -> bool {
         )
 }
 
+fn named_non_synthetic(id: &str) -> Option<&'static Icon> {
+    // Desktop never draws its `synthetic` mark for a provider (`provider-icon.ts:15`, `provider-group.tsx:33`).
+    if id == "synthetic" { None } else { named(id) }
+}
+
+fn lookup_icon(id: &str) -> Option<&'static Icon> {
+    if id.is_empty() {
+        return None;
+    }
+    if id == "google-ai-plan" { Some(&GOOGLE_AI_PLAN) } else { named_non_synthetic(id) }
+}
+
+fn lookup_vendor_icon(vendor: &str) -> Option<&'static Icon> {
+    if !vendor.bytes().any(|b| b.is_ascii_uppercase()) {
+        return if is_gateway(vendor) { None } else { lookup_icon(vendor) };
+    }
+    if vendor.len() <= 64 {
+        let mut buf = [0u8; 64];
+        for (dst, &src) in buf.iter_mut().zip(vendor.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        // Lowercasing ASCII bytes preserves UTF-8 validity.
+        let lower = std::str::from_utf8(&buf[..vendor.len()]).unwrap_or(vendor);
+        return if is_gateway(lower) { None } else { lookup_icon(lower) };
+    }
+    let lower = vendor.to_ascii_lowercase();
+    if is_gateway(&lower) { None } else { lookup_icon(&lower) }
+}
+
 /// Resolves the provider logo to show for `provider_id`, or `None` when it has none of its own
 /// (`packages/app/src/providers/provider-icon.ts` `providerIconID`, `opencode#68460`).
 /// Tries an explicit `vendor/` prefix in `model_id` first (`anthropic/claude-opus-4` on a gateway
@@ -119,29 +167,21 @@ fn is_gateway(id: &str) -> bool {
 /// `canonical`, `canonical` without `-token-plan`, `provider_id` without `console-`, and `maker`
 /// as a fallback for custom or unbranded providers.
 pub fn icon_for(provider_id: &str, canonical: Option<&str>, model_id: Option<&str>) -> Option<&'static Icon> {
-    let vendor_lower = model_id
-        .and_then(|m| m.split_once('/').map(|(v, _)| v.to_ascii_lowercase()))
-        .filter(|v| !is_gateway(v));
-    let maker = model_id.and_then(downstream_maker);
-    let canonical_base = canonical.and_then(|c| c.strip_suffix("-token-plan"));
+    if let Some(icon) = model_id.and_then(|m| m.split_once('/')).and_then(|(v, _)| lookup_vendor_icon(v)) {
+        return Some(icon);
+    }
+    let gateway = is_gateway(provider_id);
+    if gateway
+        && let Some(icon) = model_id.and_then(downstream_maker).and_then(lookup_icon)
+    {
+        return Some(icon);
+    }
     let bare = provider_id.strip_prefix("console-").unwrap_or(provider_id);
-    let candidates = if is_gateway(provider_id) {
-        [vendor_lower.as_deref(), maker, canonical, canonical_base, Some(bare)]
-    } else {
-        [vendor_lower.as_deref(), canonical, canonical_base, Some(bare), maker]
-    };
-    candidates
-        .into_iter()
-        .flatten()
-        // Desktop never draws its `synthetic` mark for a provider (`provider-icon.ts:15`).
-        .filter(|id| !id.is_empty() && *id != "synthetic")
-        .find_map(|id| {
-            if id == "google-ai-plan" {
-                Some(&GOOGLE_AI_PLAN)
-            } else {
-                named(id)
-            }
-        })
+    canonical
+        .and_then(lookup_icon)
+        .or_else(|| canonical.and_then(|c| c.strip_suffix("-token-plan")).and_then(lookup_icon))
+        .or_else(|| lookup_icon(bare))
+        .or_else(|| if gateway { None } else { model_id.and_then(downstream_maker).and_then(lookup_icon) })
 }
 
 pub fn mark(key: &str) -> &'static Icon {
@@ -150,11 +190,16 @@ pub fn mark(key: &str) -> &'static Icon {
     if id == "google-ai-plan" || bare == "google-ai-plan" {
         return &GOOGLE_AI_PLAN;
     }
-    [id, bare, &bare.replace('-', ""), bare.split('-').next().unwrap_or(bare)]
-        .into_iter()
-        // Desktop never draws its `synthetic` mark for a provider (`provider-group.tsx:33`).
-        .filter(|id| *id != "synthetic")
-        .find_map(named)
+    named_non_synthetic(id)
+        .or_else(|| if bare != id { named_non_synthetic(bare) } else { None })
+        .or_else(|| {
+            if !bare.contains('-') {
+                return None;
+            }
+            let compact = bare.replace('-', "");
+            named_non_synthetic(&compact)
+        })
+        .or_else(|| bare.split_once('-').and_then(|(head, _)| named_non_synthetic(head)))
         .unwrap_or(&CUSTOM)
 }
 

@@ -1132,6 +1132,9 @@ export function Prompt(props: PromptProps) {
           bind: "!",
           title: "Shell mode",
           group: "Prompt",
+          // The layer's enabled state can lag behind a burst of typed keys, so check the live input at dispatch:
+          // only a `!` typed into an empty prompt enters shell mode.
+          enabled: () => input?.plainText === "" && input.visualCursor.offset === 0,
           run: () => {
             setStore("placeholder", randomIndex(shell().length))
             setStore("mode", "shell")

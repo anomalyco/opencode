@@ -1,6 +1,7 @@
 {
   lib,
   stdenvNoCC,
+  stdenv,
   callPackage,
   bun,
   nodejs,
@@ -77,7 +78,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
           ++ lib.optional stdenvNoCC.hostPlatform.isDarwin sysctl
         )
       } ${lib.optionalString stdenvNoCC.hostPlatform.isLinux ''
-        --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ wayland ]}
+        --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ wayland stdenv.cc.cc ]}
       ''}
 
     ln -s opencode $out/bin/opencode2

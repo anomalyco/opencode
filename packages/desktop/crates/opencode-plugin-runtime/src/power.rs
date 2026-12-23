@@ -13,7 +13,6 @@
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -32,7 +31,7 @@ const DEFAULT_REASON: &str = "Keep screen active";
 #[derive(Debug, PartialEq, Eq)]
 enum Blocker {
     Released,
-    Held { locks: BTreeSet<u64> },
+    Held { locks: Vec<u64> },
 }
 
 enum Event {
@@ -50,14 +49,16 @@ impl Blocker {
     fn step(self, event: Event) -> (Blocker, Option<Effect>) {
         match (self, event) {
             (Blocker::Released, Event::Acquire { id, reason }) => {
-                (Blocker::Held { locks: BTreeSet::from([id]) }, Some(Effect::Hold(reason)))
+                (Blocker::Held { locks: vec![id] }, Some(Effect::Hold(reason)))
             }
             (Blocker::Held { mut locks }, Event::Acquire { id, .. }) => {
-                locks.insert(id);
+                if !locks.contains(&id) {
+                    locks.push(id);
+                }
                 (Blocker::Held { locks }, None)
             }
             (Blocker::Held { mut locks }, Event::Release(id)) => {
-                locks.remove(&id);
+                locks.retain(|&x| x != id);
                 if locks.is_empty() {
                     (Blocker::Released, Some(Effect::Let))
                 } else {

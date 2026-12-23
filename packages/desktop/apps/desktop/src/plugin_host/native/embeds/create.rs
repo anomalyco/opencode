@@ -3,64 +3,53 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use opencode_plugin_runtime::js::{Completer, Data, DirectArgs, HostCtx, JsResult, arg_opt_decode};
-use rune::Tx;
-
+use super::host::EmbedsHost;
+#[cfg(not(target_arch = "wasm32"))]
+use super::machine::{BridgeWait, PendingInbound};
 use super::machine::{MAX_EMBEDS_PER_PLUGIN, validate_embed_url, validate_inline_html};
 use super::{
-    EMBEDS, EmbedEntry, EmbedPhase, EmbedTarget, UNAVAILABLE_MSG, bridge, caller_identity, defer_to_owner,
+    EmbedDocMeta, EmbedEntry, EmbedPhase, EmbedTarget, HtmlInjection, UNAVAILABLE_MSG, bridge,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use super::{EmbedDocMeta, HtmlInjection};
-use crate::App;
-use crate::plugin_host::services::with_app;
 
-pub(super) fn create_async(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
-    let opts: opencode_plugin_spec::EmbedCreateOptions =
-        arg_opt_decode(ctx, args, 0, "Embeds.CreateAsync")?;
-    let (plugin_id, vm_id) = caller_identity(ctx)?;
+pub(super) struct CreateRequest {
+    target: EmbedTarget,
+    title: String,
+    width: f32,
+    height: f32,
+    background_color: Option<opencode_plugin_spec::ColorSpec>,
+    initial_css: Option<String>,
+}
+
+pub(super) fn validate_request(
+    opts: opencode_plugin_spec::EmbedCreateOptions,
+) -> Result<CreateRequest, String> {
     let target = if let Some(html) = opts.html.as_deref() {
-        validate_inline_html(html)
+        validate_inline_html(html)?
     } else if let Some(url) = opts.url.as_deref() {
-        validate_embed_url(url)
+        validate_embed_url(url)?
     } else {
-        Ok(EmbedTarget::Url("about:blank".to_owned()))
-    };
-    let target = match target {
-        Ok(t) => t,
-        Err(err) => {
-            done.reject(err);
-            return Ok(());
-        }
+        EmbedTarget::Url("about:blank".to_owned())
     };
     if let Some(css) = opts.css.as_deref()
         && css.len() > bridge::MAX_EMBED_CSS_BYTES
     {
-        done.reject(format!("Initial CSS exceeds maximum size of {} bytes.", bridge::MAX_EMBED_CSS_BYTES));
-        return Ok(());
+        return Err(format!(
+            "Initial CSS exceeds maximum size of {} bytes.",
+            bridge::MAX_EMBED_CSS_BYTES
+        ));
     }
-    let title = opts.title.unwrap_or_default();
-    let width = opts.width.unwrap_or(640.0).clamp(1.0, 8192.0) as f32;
-    let height = opts.height.unwrap_or(420.0).clamp(1.0, 8192.0) as f32;
-    let background_color = opts.background_color;
-    let initial_css = opts.css.filter(|s| !s.is_empty());
-    with_app("Embeds.CreateAsync", |app| {
-        defer_to_owner(app, move |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            match create_in_app(s, Rc::from(plugin_id), vm_id, target, title, width, height, background_color, initial_css) {
-                Ok(embed_id) => {
-                    crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
-                    done.complete(Data::String(embed_id));
-                }
-                Err(err) => done.reject(err),
-            }
-        });
-        Ok(())
+    Ok(CreateRequest {
+        target,
+        title: opts.title.unwrap_or_default(),
+        width: opts.width.unwrap_or(640.0).clamp(1.0, 8192.0) as f32,
+        height: opts.height.unwrap_or(420.0).clamp(1.0, 8192.0) as f32,
+        background_color: opts.background_color,
+        initial_css: opts.css.filter(|s| !s.is_empty()),
     })
 }
 
 fn insert_unavailable(
-    s: &mut App,
+    host: &mut dyn EmbedsHost,
     plugin_id: Rc<str>,
     vm_id: Option<u64>,
     target: &EmbedTarget,
@@ -68,7 +57,7 @@ fn insert_unavailable(
     background_color: Option<opencode_plugin_spec::ColorSpec>,
     initial_css: Option<String>,
 ) -> String {
-    let embeds = s.kernel.slots.get_mut(&EMBEDS);
+    let embeds = host.embeds_mut();
     let embed_id = embeds.alloc_id();
     let phase = EmbedPhase::Unavailable {
         url: target.display_url().to_owned(),
@@ -79,85 +68,42 @@ fn insert_unavailable(
     embed_id
 }
 
-#[allow(clippy::too_many_arguments)]
-fn create_in_app(
-    s: &mut App,
+pub(super) fn create_in_host(
+    host: &mut dyn EmbedsHost,
     plugin_id: Rc<str>,
     vm_id: Option<u64>,
-    target: EmbedTarget,
-    title: String,
-    width: f32,
-    height: f32,
-    background_color: Option<opencode_plugin_spec::ColorSpec>,
-    initial_css: Option<String>,
+    req: CreateRequest,
 ) -> Result<String, String> {
+    let CreateRequest { target, title, width, height, background_color, initial_css } = req;
     // Reject if the plugin was stopped or reloaded while CreateAsync was queued.
-    let still_live = s.plugins.list.iter().any(|pl| {
-        pl.half.id == plugin_id && pl.running() && pl.script().and_then(|sc| sc.vm_id()) == vm_id
-    });
-    if !still_live {
+    if !host.has_vm_live(&plugin_id, vm_id) {
         return Err("Plugin unloaded before embed could be created.".to_owned());
     }
-    if s.kernel.slots.get(&EMBEDS).count_live_for(&plugin_id) >= MAX_EMBEDS_PER_PLUGIN {
+    if host.embeds().count_live_for(&plugin_id) >= MAX_EMBEDS_PER_PLUGIN {
         return Err(format!("Plugin reached the maximum of {MAX_EMBEDS_PER_PLUGIN} active embeds."));
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        if s.browser_unsupported() {
-            return Ok(insert_unavailable(s, plugin_id, vm_id, &target, title, background_color, initial_css));
-        }
-        let embed_id = s.kernel.slots.get_mut(&EMBEDS).alloc_id();
-        let initial_url = match &target {
-            EmbedTarget::Url(u) => u.as_str(),
-            EmbedTarget::Html { .. } => "about:blank",
-        };
-        let plugin_name = s
-            .plugins
-            .list
-            .iter()
-            .find(|pl| pl.half.id == plugin_id)
-            .map(|pl| pl.manifest.name.as_str())
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or(&plugin_id)
-            .to_owned();
-        let tab_id = if s.use_mock_browser() {
-            let id = s.workspace_panes.browser.host.insert_mock_tab(
-                initial_url,
-                &title,
-                browser_pane::EngineStatus::Ready,
-            );
-            s.workspace_panes.browser.host.set_mock_history(id, false, false);
-            id
-        } else {
-            s.workspace_panes.browser.host.open_tab_with_context(
-                initial_url,
-                Vec::new(),
-                browser_pane::ContextKind::Private,
-                false,
-                true,
-            )
-        };
-        s.workspace_panes.browser.host.set_tab_driver(tab_id, browser_pane::TabDriver::plugin(&plugin_name));
-        let scale = crate::windows::view_scale(s);
-        s.workspace_panes.browser.host.embed_resize(tab_id, width, height, scale);
-        let doc = EmbedDocMeta::new(target.display_url().to_owned(), title);
-        let inline = target.inline_html().map(str::to_owned);
-        let phase = if s.use_mock_browser() {
-            EmbedPhase::Ready { tab_id, doc, inline_html: inline }
-        } else {
-            EmbedPhase::Loading { tab_id, doc, html: HtmlInjection::from_inline(inline) }
-        };
-        let embeds = s.kernel.slots.get_mut(&EMBEDS);
-        embeds.tab_to_embed.insert(tab_id, embed_id.clone());
-        embeds.entries.insert(embed_id.clone(), new_entry(plugin_id, vm_id, phase, background_color, initial_css));
-        s.sync_visible_browser_tabs();
-        Ok(embed_id)
+    if host.browser_unsupported() {
+        return Ok(insert_unavailable(host, plugin_id, vm_id, &target, title, background_color, initial_css));
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (width, height);
-        Ok(insert_unavailable(s, plugin_id, vm_id, &target, title, background_color, initial_css))
-    }
+    let embed_id = host.embeds_mut().alloc_id();
+    let initial_url = match &target {
+        EmbedTarget::Url(u) => u.as_str(),
+        EmbedTarget::Html { .. } => "about:blank",
+    };
+    let plugin_name = host.plugin_display_name(&plugin_id);
+    let tab_id = host.open_embed_tab(initial_url, &title, &plugin_name, width, height);
+    let doc = EmbedDocMeta::new(target.display_url().to_owned(), title);
+    let inline = target.inline_html().map(str::to_owned);
+    let phase = if host.use_mock_browser() {
+        EmbedPhase::Ready { tab_id, doc, inline_html: inline }
+    } else {
+        EmbedPhase::Loading { tab_id, doc, html: HtmlInjection::from_inline(inline) }
+    };
+    let embeds = host.embeds_mut();
+    embeds.tab_to_embed.insert(tab_id, embed_id.clone());
+    embeds.entries.insert(embed_id.clone(), new_entry(plugin_id, vm_id, phase, background_color, initial_css));
+    host.sync_visible_browser_tabs();
+    Ok(embed_id)
 }
 
 fn new_entry(
@@ -181,6 +127,8 @@ fn new_entry(
         #[cfg(not(target_arch = "wasm32"))]
         synced_ready: false,
         #[cfg(not(target_arch = "wasm32"))]
-        next_msg_poll: None,
+        bridge_wait: BridgeWait::AwaitingSync,
+        #[cfg(not(target_arch = "wasm32"))]
+        pending_inbound: PendingInbound::default(),
     }
 }

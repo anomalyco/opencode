@@ -214,6 +214,13 @@ const EXEC_SHEET_VARIANTS: &[(&str, usize)] = &[
     ("Long independent scroll", 3),
     ("Failed error", 4),
     ("Running", 5),
+    ("Minified allSettled", 6),
+    ("Text, one call, Code open", 7),
+    ("Logs only", 8),
+    ("Failed call, Calls open", 9),
+    ("Large array (virtualized)", 10),
+    ("Long text (virtualized)", 11),
+    ("Windows CRLF output", 12),
 ];
 
 const EXEC_SHEET_KEYS: &[Trigger] = &[replay(|s, _| execute_sheet_variant(s, *s.fixture_run.variant))];
@@ -483,6 +490,7 @@ rune_register::register!(crate::stories::scenes::SCENE_LIST: crate::stories::sce
     ("tools-execute-code-long", |s| execute_sheet_variant(s, 3)),
     ("tools-execute-code-error", |s| execute_sheet_variant(s, 4)),
     ("tools-execute-code-running", |s| execute_sheet_variant(s, 5)),
+    ("tools-execute-code-minified", |s| execute_sheet_variant(s, 6)),
     ("tools-shell-long", |s| {
         tour(s, Some("c-call_shell_tour"), &["tool:call_shell_tour"]);
         long_command(s);

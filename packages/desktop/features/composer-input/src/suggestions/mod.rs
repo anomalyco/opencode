@@ -10,14 +10,16 @@ pub mod history;
 pub mod machine;
 pub mod popover;
 
+use std::borrow::Cow;
+
 use rune::{Key, KeyEvent, TextEdit, Tx};
 use session_view::composer::history::Entry;
 
 use crate::prompt_history::PromptHistory;
 use machine::{Effect, Event, Pick, Popover, Saved};
 
-pub use history::history_rows;
-pub use popover::{PopoverRow, PopoverSpec, boundary, max_height, popup, suggest_search};
+pub use history::{history_ids, history_rows};
+pub use popover::{boundary, max_height, suggest_search};
 
 #[derive(Default)]
 pub struct Suggest {
@@ -91,9 +93,10 @@ pub trait SuggestionsHost {
         let _ = query;
         true
     }
-    /// Slash commands whose argument completes as a directory (their `slashComplete`).
-    fn directory_commands(&self) -> Vec<String> {
-        Vec::new()
+    /// Whether slash command `name` completes its argument as a directory (its `slashComplete`).
+    fn is_directory_command(&self, name: &str) -> bool {
+        let _ = name;
+        false
     }
     /// Synchronizes the directory search with the open list's query, or closes it.
     fn sync_directory_search(&mut self, tx: &mut Tx) {
@@ -135,36 +138,75 @@ fn history_index(id: &str) -> Option<usize> {
 /// characters; open, single spaces join words (and one may trail), so multi-word session titles
 /// stay searchable. The `@` starts the text or follows whitespace.
 pub fn mention_trigger(before: &str, open: bool) -> Option<(usize, &str)> {
-    let at = before.rfind('@')?;
-    if before[..at].chars().next_back().is_some_and(|c| !c.is_whitespace()) {
-        return None;
+    if !open {
+        let token = before.rsplit_once(char::is_whitespace).map_or(before, |(_, tail)| tail);
+        let rest = token.strip_prefix('@')?;
+        if rest.contains('@') {
+            return None;
+        }
+        return Some((before.len() - token.len(), rest));
     }
-    let query = &before[at + 1..];
-    let ok = if open {
-        !query.starts_with(' ') && !query.contains("  ") && query.chars().all(|c| c == ' ' || !c.is_whitespace())
-    } else {
-        !query.chars().any(char::is_whitespace)
-    };
-    ok.then_some((at, query))
+    let mut prev_space = false;
+    for (at, ch) in before.char_indices().rev() {
+        if ch == '@' {
+            if prev_space || before[..at].chars().next_back().is_some_and(|c| !c.is_whitespace()) {
+                return None;
+            }
+            return Some((at, &before[at + 1..]));
+        }
+        if ch == ' ' {
+            if prev_space {
+                return None;
+            }
+            prev_space = true;
+        } else if ch.is_whitespace() {
+            return None;
+        } else {
+            prev_space = false;
+        }
+    }
+    None
+}
+
+/// Pre-computed suggestion IDs that [`suggest_with_ids`] may reuse during its post-step refresh
+/// when stepping leaves the open list, its query, and directory staleness unchanged.
+#[derive(Clone, Copy)]
+enum ReusedIds<'a> {
+    None,
+    All(&'a [String]),
+    /// `id` was just verified against the active history list, so if the highlight stays
+    /// `Active::Chosen(id)`, `Event::Results` is a no-op without building the full ID list.
+    HistoryMember(&'a str),
 }
 
 /// Steps the machine and carries out what it asks; whether it took the key.
 pub fn suggest(host: &mut dyn SuggestionsHost, event: Event<'_>, tx: &mut Tx) -> bool {
+    suggest_with_ids(host, event, ReusedIds::None, tx)
+}
+
+fn suggest_with_ids(host: &mut dyn SuggestionsHost, event: Event<'_>, reused_ids: ReusedIds<'_>, tx: &mut Tx) -> bool {
     if machine::is_noop(&host.suggest().state, &event) {
         return false;
     }
     let was = host.suggest().state.is_open();
+    let before = match reused_ids {
+        ReusedIds::None => None,
+        ReusedIds::All(_) | ReusedIds::HistoryMember(_) => ListIdentity::of(host),
+    };
     let step = machine::step(&mut host.suggest_mut().state, event);
     let open = host.suggest().state.is_open();
     // The lists come, go and refilter in the frame of the key that did it.
     if was || open {
         tx.instant();
     }
+    let mut list_mutated = false;
     for effect in step.effects {
+        list_mutated |= !matches!(effect, Effect::Preview(_) | Effect::Reveal(_));
         apply_suggestion(host, effect, tx);
     }
-    if open {
-        refresh_suggestions(host, tx);
+    if was || host.suggest().state.is_open() {
+        let (reused, before) = if list_mutated { (ReusedIds::None, None) } else { (reused_ids, before.as_ref()) };
+        refresh_suggestions_with_ids(host, reused, before, tx);
     }
     step.handled
 }
@@ -174,15 +216,21 @@ fn apply_suggestion(host: &mut dyn SuggestionsHost, effect: Effect, tx: &mut Tx)
         Effect::AddText(t) => host.composer_mut().insert(t),
         Effect::RemoveTextBefore(t) => {
             let composer = host.composer_mut();
-            let caret = composer.range().1;
+            let caret = composer.text.floor_char_boundary(composer.range().1.min(composer.text.len()));
             if composer.text[..caret].ends_with(t) {
-                composer.set_selection(caret - t.len(), caret);
+                let start = composer.text.floor_char_boundary(caret.saturating_sub(t.len()));
+                composer.set_selection(start, caret);
                 composer.insert("");
             }
         }
         Effect::SetText(text) => put_end(&Entry { text, pills: Vec::new() }, host.composer_mut()),
         Effect::Mention(key) => host.pick_mention(&key),
-        Effect::Command { id, menu } => host.pick_command(&id, menu, tx),
+        Effect::Command { id, menu } => {
+            host.pick_command(&id, menu, tx);
+            if !host.suggest().state.is_open() && directory_argument(&host.composer().text, host).is_some() {
+                suggest_input(host, tx);
+            }
+        }
         Effect::FocusEditor => {
             host.suggest_mut().search.focused = false;
             if host.auto_focus_composer(tx) {
@@ -256,8 +304,17 @@ pub fn suggestion_ids(host: &dyn SuggestionsHost) -> Vec<String> {
         Popover::Context(list) => host.mention_suggestion_ids(&list.query),
         Popover::CommandInline(_) | Popover::CommandMenu(_) => host.slash_suggestion_ids(),
         Popover::Directory { list, .. } if !host.directory_stale(&list.query) => host.directory_suggestion_ids(&list.query),
-        Popover::History { list, .. } => history_rows(host, &list.query).into_iter().map(|(id, _)| id).collect(),
+        Popover::History { list, .. } => history_ids(host, &list.query),
         Popover::Closed | Popover::Browsing { .. } | Popover::Directory { .. } => Vec::new(),
+    }
+}
+
+/// Whether `id` is among the rows the keys can currently highlight, checking history entries by
+/// index without cloning prompt text or building the full history ID list.
+pub fn has_suggestion_id(host: &dyn SuggestionsHost, id: &str) -> bool {
+    match &host.suggest().state {
+        Popover::History { list, .. } => history::has_history_id(host, &list.query, id),
+        _ => suggestion_ids(host).iter().any(|x| x == id),
     }
 }
 
@@ -265,15 +322,56 @@ pub fn suggestion_ids(host: &dyn SuggestionsHost) -> Vec<String> {
 /// (`popover.results`), the `@` searches follow the query, and a mention with a space
 /// that finds nothing ends, so `@` can still start prose.
 pub fn refresh_suggestions(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
+    refresh_suggestions_with_ids(host, ReusedIds::None, None, tx);
+}
+
+/// Syncs searches and applies `reused_ids` when `before` still matches the open list, query,
+/// and directory staleness after syncing (otherwise rebuilds via [`suggestion_ids`]), then
+/// auto-closes an empty whitespace `@` mention query.
+fn refresh_suggestions_with_ids(
+    host: &mut dyn SuggestionsHost,
+    reused_ids: ReusedIds<'_>,
+    before: Option<&ListIdentity>,
+    tx: &mut Tx,
+) {
     host.sync_mention_search(tx);
     host.sync_directory_search(tx);
     if !host.suggest().state.is_open() {
         return;
     }
-    let ids = suggestion_ids(host);
-    let step = machine::step(&mut host.suggest_mut().state, Event::Results(&ids));
-    for effect in step.effects {
-        apply_suggestion(host, effect, tx);
+    let unchanged = before.is_some_and(|id| id.matches(host));
+    let skip_results = unchanged
+        && matches!(
+            reused_ids,
+            ReusedIds::HistoryMember(id)
+                if matches!(
+                    &host.suggest().state,
+                    Popover::History { list, .. } if matches!(&list.active, machine::Active::Chosen(a) if a.as_str() == id)
+                )
+        );
+    if !skip_results {
+        let first_history;
+        let ids: Option<Cow<'_, [String]>> = match (reused_ids, &host.suggest().state) {
+            (ReusedIds::All(ids), _) if unchanged => Some(Cow::Borrowed(ids)),
+            // `machine::results` for `Popover::History` keeps any active row that still matches
+            // (both `First` and `Chosen`) and otherwise selects the first match.
+            (_, Popover::History { list, .. })
+                if list.active.id().is_some_and(|id| history::has_history_id(host, &list.query, id)) =>
+            {
+                None
+            }
+            (_, Popover::History { list, .. }) => {
+                first_history = history::first_history_id(host, &list.query);
+                Some(Cow::Borrowed(first_history.as_slice()))
+            }
+            _ => Some(Cow::Owned(suggestion_ids(host))),
+        };
+        if let Some(ids) = ids {
+            let step = machine::step(&mut host.suggest_mut().state, Event::Results(&ids));
+            for effect in step.effects {
+                apply_suggestion(host, effect, tx);
+            }
+        }
     }
     let auto_close = matches!(
         &host.suggest().state,
@@ -286,47 +384,82 @@ pub fn refresh_suggestions(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
     }
 }
 
+/// Stack-backed short UTF-8 buffer so `suggest_input` releases the immutable borrow on
+/// `host.composer()` without heap-allocating active `@` / `/` / `/cd` tokens.
+enum SmallStr {
+    Inline { len: usize, buf: [u8; 128] },
+    Heap(String),
+}
+
+impl SmallStr {
+    fn new(s: &str) -> Self {
+        if s.len() <= 128 {
+            let mut buf = [0u8; 128];
+            buf[..s.len()].copy_from_slice(s.as_bytes());
+            Self::Inline { len: s.len(), buf }
+        } else {
+            Self::Heap(s.to_owned())
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Inline { len, buf } => std::str::from_utf8(&buf[..*len]).unwrap_or(""),
+            Self::Heap(s) => s.as_str(),
+        }
+    }
+}
+
 /// The composer's text changed by typing (`input.changed`).
 pub fn suggest_input(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
     let is_context_open = matches!(host.suggest().state, Popover::Context(_));
     let (context_match, command, directory) = {
         let composer = host.composer();
-        let caret = composer.range().1.min(composer.text.len());
+        let caret = composer.text.floor_char_boundary(composer.range().1.min(composer.text.len()));
         let before = &composer.text[..caret];
-        let context_match = if before.contains('@') {
-            mention_trigger(before, is_context_open)
-                .filter(|(at, _)| !composer.pills().any(|(r, _)| r.start <= *at && *at < r.end))
-                .map(|(_, q)| q.to_owned())
-        } else {
-            None
-        };
-        let (command, directory) = if let Some(rest) = composer.text.strip_prefix('/') {
+        let context_match: Option<&str> = mention_trigger(before, is_context_open)
+            .filter(|(at, _)| !composer.pills().any(|(r, _)| r.start <= *at && *at < r.end))
+            .map(|(_, q)| q);
+        let (command, directory): (Option<&str>, Option<(&str, &str)>) = if let Some(rest) = composer.text.strip_prefix('/') {
             if rest.find(char::is_whitespace).is_some() {
-                (None, directory_argument(&composer.text, &host.directory_commands()))
+                (None, directory_argument(&composer.text, host))
             } else {
-                (Some(rest.to_owned()), None)
+                (Some(rest), None)
             }
         } else {
             (None, None)
         };
-        (context_match, command, directory)
+        let (closed, open) = if is_context_open {
+            (None, context_match)
+        } else {
+            (context_match, None)
+        };
+        let ev = Event::Input { context: closed, context_open: open, command, directory };
+        if machine::is_noop(&host.suggest().state, &ev) {
+            return;
+        }
+        (
+            context_match.map(SmallStr::new),
+            command.map(SmallStr::new),
+            directory.map(|(c, q)| (SmallStr::new(c), SmallStr::new(q))),
+        )
     };
     // The `/` list offers the commands a plugin enables.
     if command.is_some() {
         host.on_command_trigger();
     }
     let (closed, open) = if is_context_open {
-        (None, context_match.as_deref())
+        (None, context_match.as_ref().map(SmallStr::as_str))
     } else {
-        (context_match.as_deref(), None)
+        (context_match.as_ref().map(SmallStr::as_str), None)
     };
     suggest(
         host,
         Event::Input {
             context: closed,
             context_open: open,
-            command: command.as_deref(),
-            directory: directory.as_ref().map(|(command, query)| (command.as_str(), query.as_str())),
+            command: command.as_ref().map(SmallStr::as_str),
+            directory: directory.as_ref().map(|(c, q)| (c.as_str(), q.as_str())),
         },
         tx,
     );
@@ -334,14 +467,56 @@ pub fn suggest_input(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
 
 /// The command and typed argument when the draft is `/name rest` and `name` completes as a
 /// directory (`input.changed`, Desktop's `directoryCommands`).
-fn directory_argument(text: &str, commands: &[String]) -> Option<(String, String)> {
+fn directory_argument<'a>(text: &'a str, host: &dyn SuggestionsHost) -> Option<(&'a str, &'a str)> {
     let rest = text.strip_prefix('/')?;
     let space = rest.find(char::is_whitespace)?;
     let name = &rest[..space];
-    if !commands.iter().any(|command| command == name) {
+    if !host.is_directory_command(name) {
         return None;
     }
-    Some((name.to_owned(), rest[space..].trim_start().to_owned()))
+    Some((name, rest[space..].trim_start()))
+}
+
+/// Snapshot of the open popover's list kind, query, and directory staleness (excluding `active`)
+/// used to verify a transition did not invalidate pre-computed IDs before reusing them.
+enum ListIdentity {
+    Context(SmallStr),
+    CommandInline(SmallStr),
+    CommandMenu(SmallStr),
+    Directory { command: SmallStr, query: SmallStr, stale: bool },
+    History(SmallStr),
+}
+
+impl ListIdentity {
+    fn of(host: &dyn SuggestionsHost) -> Option<Self> {
+        match &host.suggest().state {
+            Popover::Context(list) => Some(Self::Context(SmallStr::new(&list.query))),
+            Popover::CommandInline(list) => Some(Self::CommandInline(SmallStr::new(&list.query))),
+            Popover::CommandMenu(list) => Some(Self::CommandMenu(SmallStr::new(&list.query))),
+            Popover::Directory { command, list } => Some(Self::Directory {
+                command: SmallStr::new(command),
+                query: SmallStr::new(&list.query),
+                stale: host.directory_stale(&list.query),
+            }),
+            Popover::History { list, .. } => Some(Self::History(SmallStr::new(&list.query))),
+            Popover::Closed | Popover::Browsing { .. } => None,
+        }
+    }
+
+    fn matches(&self, host: &dyn SuggestionsHost) -> bool {
+        match (self, &host.suggest().state) {
+            (Self::Context(q), Popover::Context(list))
+            | (Self::CommandInline(q), Popover::CommandInline(list))
+            | (Self::CommandMenu(q), Popover::CommandMenu(list))
+            | (Self::History(q), Popover::History { list, .. }) => q.as_str() == list.query.as_str(),
+            (Self::Directory { command, query, stale }, Popover::Directory { command: c, list }) => {
+                command.as_str() == c.as_str()
+                    && query.as_str() == list.query.as_str()
+                    && *stale == host.directory_stale(&list.query)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// The composer's keys while a list is open (`onKeyDown`); PageUp and PageDown, which the
@@ -352,18 +527,30 @@ pub fn suggest_key(host: &mut dyn SuggestionsHost, ev: &KeyEvent, tx: &mut Tx) -
         return false;
     }
     let key = keys(ev, tx);
-    let ids = suggestion_ids(host);
     let composing = host.composer().is_composing();
-    if suggest(host, Event::Key { key, ids: &ids, composing }, tx) {
+    let handled = if matches!(key, machine::Key::Step(_)) {
+        // Build `ids` before syncing searches so `handled` matches pre-sync membership;
+        // `suggest_with_ids` reuses `&ids` only if list, query, and directory staleness hold.
+        let ids = suggestion_ids(host);
+        suggest_with_ids(host, Event::Key { key, ids: &ids, composing }, ReusedIds::All(&ids), tx)
+    } else {
+        // `machine::key_down` reads `ids` only for `Key::Step(_)`.
+        suggest(host, Event::Key { key, ids: &[], composing }, tx)
+    };
+    if handled {
         return true;
     }
     let plain = !(ev.mods.shift || ev.mods.alt || ev.mods.ctrl || ev.mods.cmd);
     plain && matches!(ev.key, Key::PageUp | Key::PageDown)
 }
 
-/// ↑ and ↓ recall sent prompts (`history.step`); Shift+↑ on an empty draft opens the
-/// history list (`history.open`).
-pub fn history_key(host: &mut dyn SuggestionsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+#[inline(never)]
+fn history_key_in(
+    host: &mut dyn SuggestionsHost,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+    open: fn(&mut Tx),
+) -> bool {
     let (up, down) = (ev.key == Key::Up, ev.key == Key::Down);
     if !(up || down) || ev.mods.alt || ev.mods.ctrl || ev.mods.cmd || !host.composer().focused || !host.has_composer() {
         return false;
@@ -376,7 +563,7 @@ pub fn history_key(host: &mut dyn SuggestionsHost, ev: &KeyEvent, tx: &mut Tx) -
         return false;
     }
     if ev.mods.shift {
-        return up && open_history(host, tx);
+        return up && open_history(host, tx, open);
     }
     let browsing = matches!(host.suggest().state, Popover::Browsing { .. });
     if host.suggest().state.is_open() {
@@ -401,21 +588,36 @@ pub fn history_key(host: &mut dyn SuggestionsHost, ev: &KeyEvent, tx: &mut Tx) -
     stepped
 }
 
+/// ↑ and ↓ recall sent prompts (`history.step`); Shift+↑ on an empty draft opens the
+/// history list (`history.open`).
+#[inline]
+pub fn history_key<H: SuggestionsHost + 'static>(host: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    history_key_in(host, ev, tx, |tx: &mut Tx| {
+        tx.read_layout("composer", |host: &mut H, rect, tx| apply_open_history(host, rect, tx));
+    })
+}
+
 /// Shift+↑: the history list over an empty draft, its newest entry previewed.
-fn open_history(host: &mut dyn SuggestionsHost, tx: &mut Tx) -> bool {
+fn open_history(host: &dyn SuggestionsHost, tx: &mut Tx, schedule: fn(&mut Tx)) -> bool {
     if host.suggest().state.is_open() || host.prompts().entries(host.shell_mode()).is_empty() || !host.composer().text.is_empty() {
         return false;
     }
-    let saved = {
-        let composer = host.composer();
-        Saved { entry: Entry::of(composer), caret: composer.focus }
-    };
-    let height = rune::memo::layout_size("composer").map(|[_, h]| h);
+    // Hold the empty editor's height while previewing a prompt. Read it
+    // before this key commits so typing and sending need no feedback pass.
+    schedule(tx);
+    true
+}
+
+#[inline(never)]
+fn apply_open_history(host: &mut dyn SuggestionsHost, rect: Option<[f32; 4]>, tx: &mut Tx) {
+    let composer = host.composer();
+    let saved = Saved { entry: Entry::of(composer), caret: composer.focus };
+    let height = rect.map(|r| r[3].round()).filter(|h| h.is_finite() && *h > 0.0);
     let s = host.suggest_mut();
     s.search = TextEdit::new("");
     s.search.focused = true;
     host.composer_mut().focused = false;
-    suggest(host, Event::HistoryOpen { first: "history:0".into(), saved, height }, tx)
+    suggest(host, Event::HistoryOpen { first: "history:0".into(), saved, height }, tx);
 }
 
 /// The + menu's Commands (`commands.open`).
@@ -429,7 +631,7 @@ pub fn open_commands(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
 pub fn open_context(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
     let needs_space = {
         let composer = host.composer();
-        let start = composer.range().0.min(composer.text.len());
+        let start = composer.text.floor_char_boundary(composer.range().0.min(composer.text.len()));
         composer.text[..start]
             .chars()
             .next_back()
@@ -478,17 +680,30 @@ pub fn suggest_edited(host: &mut dyn SuggestionsHost) {
 
 /// The search field of the commands menu or the history list changed (`popover.query`).
 pub fn suggest_query(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
-    let query = host.suggest().search.text.clone();
-    suggest(host, Event::Query(&query), tx);
+    let query = SmallStr::new(&host.suggest().search.text);
+    suggest(host, Event::Query(query.as_str()), tx);
 }
 
 /// The pointer moved over a row (`popover.active`); a stale row isn't offered.
 pub fn suggest_pointed(host: &mut dyn SuggestionsHost, id: &str, tx: &mut Tx) {
-    if host.suggest().state.active() == Some(id) || !suggestion_ids(host).iter().any(|x| x == id) {
+    if host.suggest().state.active() == Some(id) {
         tx.live_only();
         return;
     }
-    suggest(host, Event::Pointed(id), tx);
+    if matches!(host.suggest().state, Popover::History { .. }) {
+        if !has_suggestion_id(host, id) {
+            tx.live_only();
+            return;
+        }
+        suggest_with_ids(host, Event::Pointed(id), ReusedIds::HistoryMember(id), tx);
+        return;
+    }
+    let ids = suggestion_ids(host);
+    if !ids.iter().any(|x| x == id) {
+        tx.live_only();
+        return;
+    }
+    suggest_with_ids(host, Event::Pointed(id), ReusedIds::All(&ids), tx);
 }
 
 /// A row's press (`popover.select`).
@@ -520,11 +735,19 @@ fn keys(ev: &KeyEvent, tx: &Tx) -> machine::Key {
     if ev.key != Key::Escape && opencode_ui::keymap::Bind::Stop.matches_tx(ev, tx) {
         return K::Cancel;
     }
+    let bare_enter = ev.key == Key::Enter
+        && ev.mods == rune::Mods::default()
+        && !tx.key_modifier_state().hyper()
+        && !tx.key_modifier_state().xkb_meta();
+    let accepts = bare_enter
+        || opencode_ui::keymap::Bind::PROMPT
+            .into_iter()
+            .any(|b| b != opencode_ui::keymap::Bind::Newline && b.matches_tx(ev, tx));
     match &ev.key {
         Key::Escape => K::Escape,
         Key::Backspace => K::Backspace,
         Key::Tab => K::Tab,
-        Key::Enter if !ev.mods.cmd && !ev.mods.ctrl => K::Enter,
+        _ if accepts => K::Enter,
         _ => K::Other,
     }
 }

@@ -118,6 +118,7 @@ impl Lines {
 pub(in crate::timeline) struct Facts {
     pub(in crate::timeline) code: bool,
     pub(in crate::timeline) release_floor: bool,
+    pub(in crate::timeline) tail: rhythm::TailKind,
     pub(in crate::timeline) trim: f32,
     pub(in crate::timeline) urls: u64,
 }
@@ -127,7 +128,7 @@ impl Reply {
         self.len == len && self.offset == 0
     }
 
-    fn facts(&mut self, body: &str) -> Facts {
+    fn facts_for(&mut self, body: &str, thought: bool) -> Facts {
         // Only LF seals a line. A trailing CR, URL token or closing fence
         // can change meaning with the next byte.
         if self.len != body.len() {
@@ -142,25 +143,49 @@ impl Reply {
             self.len = body.len();
         }
         let end = &self.current;
+        let last = body[end.last.clone()].trim();
+        let open_fence = end.trim_fence.is_some();
+        let tail = rhythm::tail_kind(last, open_fence);
+        let trim = if thought {
+            rhythm::thought_tail_trim(tail)
+        } else {
+            rhythm::tail_trim(tail)
+        };
         Facts {
             code: matches!(end.code, Code::Closed { .. }),
             release_floor: matches!(end.code, Code::Closed { diagram: true } | Code::AfterDiagram),
-            trim: rhythm::bottom_trim(body[end.last.clone()].trim(), end.trim_fence.is_some()),
+            tail,
+            trim,
             urls: self.urls.hash,
         }
     }
 }
 
-pub(in crate::timeline) fn reply_facts(body: &str, epoch: Option<u64>) -> Facts {
+fn facts_impl(body: &str, epoch: Option<u64>, thought: bool) -> Facts {
     // Ordinary settled prose needs only its last line, not a line-by-line fold.
     if epoch.is_none() && !body.contains("```") && !body.contains("~~~") && !body.contains("://") {
         let last = body.trim_end().lines().next_back().unwrap_or("").trim();
+        let tail = rhythm::tail_kind(last, false);
+        let trim = if thought {
+            rhythm::thought_tail_trim(tail)
+        } else {
+            rhythm::tail_trim(tail)
+        };
         return Facts {
             code: false,
             release_floor: false,
-            trim: rhythm::bottom_trim(last, false),
+            tail,
+            trim,
             urls: 0,
         };
     }
-    super::with_reply(epoch, body.len(), |reply| reply.facts(body))
+    super::with_reply(epoch, body.len(), |reply| reply.facts_for(body, thought))
+}
+
+pub(in crate::timeline) fn reply_facts(body: &str, epoch: Option<u64>) -> Facts {
+    facts_impl(body, epoch, false)
+}
+
+pub(in crate::timeline) fn thought_facts(body: &str, epoch: Option<u64>) -> Facts {
+    facts_impl(body, epoch, true)
 }

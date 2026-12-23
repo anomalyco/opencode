@@ -30,11 +30,13 @@ fn stats(context: &Context, args: &StatsArgs) -> error::Result<()> {
         bail!("--days, --year, and --all cannot be combined");
     }
     let range = Range::new(args, Zone::Local, time::now_ms());
+    // An empty project filters nothing, as when it is omitted.
+    let project = args.project.as_deref().filter(|project| !project.is_empty());
     let details = args.models || args.tools || args.cost || args.full;
     let stats = block_on(async {
         let server = connect(context).await?;
         let url = &server.endpoint().url;
-        let project = match args.project.as_deref() {
+        let project = match project {
             Some(".") => {
                 let location = async {
                     let input = LocationGetInput { location: Some(here()?) };
@@ -68,7 +70,7 @@ fn stats(context: &Context, args: &StatsArgs) -> error::Result<()> {
     }
     let info: SessionStatsInfo =
         serde_json::from_value(data.clone()).map_err(|error| err!("MalformedResponse: {error}"))?;
-    let scope = match args.project.as_deref() {
+    let scope = match project {
         None => "all projects",
         Some(".") => "current project",
         Some(_) => "selected project",

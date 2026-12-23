@@ -39,7 +39,7 @@ pub(super) fn shell(s: &App, cx: &mut Cx<App>) -> El {
                 .px(96.0)
                 .center()
                 .fill(p.bg_deep)
-                .window_drag()
+                .window_drag_thresholded()
                 .child(label)
         } else {
             let h = titlebar_height(zoom) / zoom;
@@ -52,7 +52,7 @@ pub(super) fn shell(s: &App, cx: &mut Cx<App>) -> El {
                 .pr(chrome().caption_w)
                 .center_y()
                 .fill(p.bg_deep)
-                .window_drag()
+                .window_drag_thresholded()
                 .child(label)
         }
     });

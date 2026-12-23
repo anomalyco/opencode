@@ -10,23 +10,61 @@ use crate::review::{ChangeMode, SessionReview};
 fn bundled_review_running(app: &App) -> bool {
     app.plugins
         .running()
-        .any(|(_, p)| p.tier == crate::plugin_host::Tier::Bundled && p.manifest.id == "review")
+        .any(|(_, p)| p.half.is_builtin_or_override("review"))
 }
 
-/// Whether the bundled `review` plugin is active (running or dormant, not disabled or shadowed
-/// by a third-party plugin), so cold sessions read its saved change mode even while it sleeps.
+/// Whether the bundled `review` plugin (or its explicit override) is active (running or dormant,
+/// not disabled or shadowed by a third-party plugin), so cold sessions read its saved change mode.
 fn bundled_review_listed(app: &App) -> bool {
     app.plugins
         .listed()
-        .any(|(_, p)| p.tier == crate::plugin_host::Tier::Bundled && p.manifest.id == "review")
+        .any(|(_, p)| p.half.is_builtin_or_override("review"))
 }
 
-pub(super) fn session_review<'a>(app: &'a App, sid: &str) -> Option<&'a SessionReview> {
-    app.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid)
+pub(super) fn live_review_base_of(source: &crate::Source) -> Option<&str> {
+    match source {
+        crate::Source::Live { server, .. } => Some(server.base.as_str()),
+        crate::Source::Fixture => None,
+    }
 }
 
-pub(super) fn with_review_mut(app: &mut App, sid: &str, f: impl FnOnce(&mut SessionReview)) {
-    if let Some(sr) = app.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(sid) {
+pub(super) struct ServerOrigin {
+    key: Option<opencode_kit::servers::ServerKey>,
+    base: Option<String>,
+}
+
+impl ServerOrigin {
+    pub(super) fn capture(app: &App) -> Self {
+        let base = app.live_server_ref().map(|s| s.base.clone());
+        let key = base.is_some().then(|| app.checkout.active_untracked().clone());
+        Self { key, base }
+    }
+
+    pub(super) fn matches(&self, app: &App) -> bool {
+        let cur_base = live_review_base_of(rune::Tracked::untracked(&app.source));
+        if cur_base.map(|s| s.trim_end_matches('/')) != self.base.as_deref().map(|s| s.trim_end_matches('/')) {
+            return false;
+        }
+        match &self.key {
+            Some(key) => {
+                crate::servers::runtime::same_peer_key(key, app.checkout.active_untracked())
+                    && !matches!(
+                        rune::Tracked::untracked(&app.route),
+                        crate::Route::Session { server, .. } if !crate::servers::runtime::same_peer_key(server, key)
+                    )
+            }
+            None => true,
+        }
+    }
+}
+
+pub(crate) fn session_review<'a>(app: &'a App, sid: &str) -> Option<&'a SessionReview> {
+    app.kernel.slots.get(&crate::review::REVIEW).session_for(sid, live_review_base_of(&app.source))
+}
+
+pub(crate) fn with_review_mut(app: &mut App, sid: &str, f: impl FnOnce(&mut SessionReview)) {
+    let live_base = live_review_base_of(&app.source);
+    if let Some(sr) = app.kernel.slots.get_mut(&crate::review::REVIEW).session_for_mut(sid, live_base) {
         f(sr);
     }
 }
@@ -47,12 +85,32 @@ fn saved_review_mode(app: &App, sid: &str) -> ChangeMode {
 
 /// The source the bundled Review keeps for session `sid` in its store, when it kept one.
 fn stored_mode(app: &App, sid: &str) -> Option<ChangeMode> {
+    use std::borrow::Cow;
+
     use crate::plugin_host::{services::store, stores};
-    let ns = opencode_storage::plugin_namespace("review");
+
+    // Matches `opencode_storage::plugin_namespace("review")` without allocating.
+    const REVIEW_NS: &str = "plugin.review";
+
+    // Wrap `Cow<'a, str>` in a newtype so `serde_derive`'s `#[serde(borrow)]` routes through
+    // `borrow_cow_str` (it only special-cases direct `Cow` fields, not `Option<Cow<...>>`).
+    #[derive(serde::Deserialize)]
+    struct BorrowedMode<'a>(#[serde(borrow)] Cow<'a, str>);
+
+    #[derive(serde::Deserialize)]
+    struct StoredReviewMode<'a> {
+        #[serde(borrow, default)]
+        mode: Option<BorrowedMode<'a>>,
+    }
+
     let key = stores::key("session", &store::scope_session(app, sid));
-    store::session_text("review", &ns, "session", sid, &key)
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|v| ChangeMode::parse(v.get("mode")?.as_str()?))
+    let text = store::session_text("review", REVIEW_NS, "session", sid, &key)?;
+    if !text.trim_ascii_start().starts_with('{') {
+        return None;
+    }
+    let stored: StoredReviewMode<'_> = serde_json::from_str(&text).ok()?;
+    let mode = stored.mode?;
+    ChangeMode::parse(&mode.0)
 }
 
 /// [`stored_mode`] for the review engine (`ReviewHost::saved_mode`): reads the bundled Review's
@@ -65,11 +123,13 @@ pub(crate) fn stored_review_mode(app: &App, sid: &str) -> Option<ChangeMode> {
 /// the navigation update, before its label asks for the count. Don't start an inactive VM
 /// or apply the bundled plugin's store schema to a third-party panel.
 pub(crate) fn prepare_route(app: &mut App, sid: &str) {
-    if !app.review_shown() {
-        return;
-    }
+    if !app.review_shown() { return; }
+    crate::files::split::prepare_route(app, sid);
+}
+
+pub(crate) fn prepare_route_impl(app: &mut App, sid: &str) {
+    if !app.review_shown() { return; }
     if !bundled_review_running(app) {
-        // Other providers keep their own choice of source and their existing refresh timing.
         if app.side_open() {
             app.kernel.slots.get_mut(&crate::review::REVIEW).refresh.step(crate::review::RefreshEvent::Immediate);
         }
@@ -79,10 +139,11 @@ pub(crate) fn prepare_route(app: &mut App, sid: &str) {
     app.set_session_change_mode(sid, mode);
 }
 
-/// Hydrates or refreshes `sid`'s built-in Review synchronously when the Review panel opens or
-/// reopens (`Request::OpenPanel`/`TogglePanel`), eliminating the one-frame delay before firing
-/// `/api/vcs/diff` and refreshing cached diffs in the background as Desktop's `side.opened` does.
 pub(crate) fn open_review(app: &mut App, sid: &str) {
+    crate::files::split::open_review(app, sid);
+}
+
+pub(crate) fn open_review_impl(app: &mut App, sid: &str) {
     if !bundled_review_running(app) {
         app.refresh_review_on_open(sid);
         return;
@@ -107,7 +168,7 @@ pub(super) fn sources(app: &App, id: &str) -> &'static [ChangeMode] {
     if review.waits(id) || (app.live() && app.session_untracked(id).is_none_or(|s| s.directory.is_empty())) {
         return &[];
     }
-    let has_branch = review.sessions.get(id).is_some_and(|sr| {
+    let has_branch = review.session_for(id, live_review_base_of(&app.source)).is_some_and(|sr| {
         matches!(
             (&sr.branch_current, &sr.branch_default),
             (Some(cur), Some(def)) if !cur.is_empty() && !def.is_empty() && cur != def

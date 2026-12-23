@@ -3,7 +3,7 @@
 use opencode_code_view::KeyMatch;
 use opencode_kit::client::Server;
 use opencode_kit::wire_error::WireError;
-use opencode_ui::keymap::Bind;
+use opencode_ui::keymap::{Bind, is_bare_escape};
 use opencode_ui::popup::Menu;
 use rune::{DragItem, El, KeyEvent, PopupAnchor, Tx};
 use rune_kit::diff::FileStatus;
@@ -18,16 +18,29 @@ pub struct FilesKeyMatch;
 
 impl KeyMatch for FilesKeyMatch {
     fn is_find(&self, ev: &KeyEvent, tx: &Tx) -> bool {
-        Bind::Find.matches_tx(ev, tx)
+        !is_bare_escape(ev, tx) && Bind::Find.matches_tx(ev, tx)
     }
 
     fn is_copy_selection(&self, ev: &KeyEvent, tx: &Tx) -> bool {
-        Bind::CopySelection.matches_tx(ev, tx)
+        !is_bare_escape(ev, tx) && Bind::CopySelection.matches_tx(ev, tx)
     }
 }
 
 /// Callback invoked when a popup/context menu closes with the picked item ID (or `None` when dismissed).
 pub type MenuPick = Box<dyn FnOnce(&mut dyn FilesHost, Option<&str>, &mut Tx)>;
+
+/// Selection update emitted by a rendered Markdown file view.
+pub enum MarkdownSelection<'a> {
+    Cleared,
+    Dragging,
+    Selected {
+        text: std::borrow::Cow<'a, str>,
+        truncated: bool,
+        backward: bool,
+        ident: Vec<(String, std::ops::Range<usize>)>,
+        marks: Vec<rune::TextMark>,
+    },
+}
 
 /// One external application entry offered by the host's "Open in" menus.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +68,7 @@ pub enum FilesJob {
     /// Checks whether workspace path `target` exists inside `directory` by listing its parent folder.
     CheckCodePath {
         session_id: String,
+        server_base: String,
         doc_path: String,
         code: String,
         directory: String,
@@ -63,6 +77,7 @@ pub enum FilesJob {
     /// Resolves a clicked relative inline-code path against `/api/fs/find` in `directory`.
     ResolveCodeLink {
         session_id: String,
+        server_base: String,
         directory: String,
         path: String,
         code: String,
@@ -74,6 +89,7 @@ pub enum FilesJob {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolvedCodeLink {
     File(String),
+    Directory(String),
     Picker(String),
 }
 
@@ -82,12 +98,16 @@ pub enum ResolvedCodeLink {
 pub enum FilesReply {
     CodePathChecked {
         session_id: String,
+        server_base: String,
+        directory: String,
         doc_path: String,
         code: String,
         exists: bool,
     },
     CodeLinkResolved {
         session_id: String,
+        server_base: String,
+        directory: String,
         code: String,
         lines: Option<(u32, u32)>,
         target: Option<ResolvedCodeLink>,
@@ -115,6 +135,18 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
 
     /// Working directory of session `sid`, if loaded.
     fn session_directory(&self, sid: &str) -> Option<&str>;
+    /// Active session ID only when the routed session belongs to the currently checked-out server
+    /// (outside live mode, equivalent to [`opencode_kernel::AppEnv::active_session_id`]).
+    fn checked_out_active_session_id(&self) -> Option<&str> {
+        self.active_session_id()
+    }
+    /// Live `(server_base, directory)` for session `sid`, checking the checked-out server first
+    /// and then unambiguous parked server halves (`None` when absent, empty, or ambiguous).
+    fn session_live_dir_key(&self, sid: &str) -> Option<(String, String)> {
+        let base = self.live_server()?.base.clone();
+        let dir = self.session_directory(sid).filter(|d| !d.is_empty())?;
+        Some((base, dir.to_owned()))
+    }
     /// Pinned physical local working directory of session `sid` (resolved once on first encounter
     /// for local servers so symlinked/junction-aliased workspaces work without re-resolving
     /// aliases later). On remote servers, returns the remote directory unchanged.
@@ -152,6 +184,41 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     /// pictures land and decode.
     fn markdown_pictures(&self) -> Option<crate::markdown::Pictures> {
         None
+    }
+
+    /// Opens a rendered Markdown file's image in the app's image lightbox (`MEDIA_LIGHTBOX`).
+    fn open_markdown_image(
+        &mut self,
+        id: &str,
+        name: &str,
+        directory: Option<&str>,
+        src: &str,
+        image: rune::Image,
+        tx: &mut Tx,
+    ) {
+        let _ = (id, name, directory, src, image, tx);
+    }
+
+    /// This window's math client, held while a rendered Markdown preview contains math so
+    /// background rasterizations are not discarded while every other window rests.
+    fn math_client(&self) -> Option<&rune_kit::math::Client> {
+        None
+    }
+
+    /// The open file diagram's scoped id. Reply diagrams have no file id.
+    fn open_diagram_id(&self) -> Option<u64> {
+        None
+    }
+
+    /// Opens a Mermaid diagram full size from its keyed file card.
+    fn open_diagram(
+        &mut self,
+        id: u64,
+        source: std::rc::Rc<str>,
+        style: std::rc::Rc<rune_kit::MarkdownStyle>,
+        tx: &mut Tx,
+    ) {
+        let _ = (id, source, style, tx);
     }
 
     /// Live OpenCode server handle when connected, or `None` in fixture mode.
@@ -192,10 +259,17 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         harness_log::open_url(tx, url);
     }
     /// Routes a web or app-scheme link clicked in chat or a rendered file through browser URL
-    /// policy and `Settings > Browser` (`Open links in`).
+    /// policy.
     fn route_web_link(&mut self, sid: Option<&str>, url: &str, from_file: bool, tx: &mut Tx) {
         let _ = (sid, from_file);
         self.open_external(url, tx);
+    }
+
+    /// Opens the link menu for web link `url` right-clicked in a rendered file; false, with no
+    /// menu, when the host has none for it.
+    fn web_link_menu(&mut self, url: &str, press: rune::PointerPress, tx: &mut Tx) -> bool {
+        let _ = (url, press, tx);
+        false
     }
 
     /// Whether opening files in external local apps is available on this host.
@@ -287,6 +361,18 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn files_tree_shown_session(&self) -> Option<String> {
         None
     }
+    /// Returns whether `sid`'s workspace file tree is currently visible on screen (built-in Files
+    /// panel or any visible third-party plugin `ui.fileTree`).
+    fn files_tree_shown_for(&self, sid: &str) -> bool {
+        self.files_tree_shown_session().as_deref() == Some(sid)
+    }
+    /// Appends every distinct session ID whose workspace file tree is currently visible on screen
+    /// (built-in Files panel and any visible third-party plugin `ui.fileTree`).
+    fn files_tree_shown_sessions(&self, out: &mut Vec<String>) {
+        if let Some(sid) = self.files_tree_shown_session() {
+            out.push(sid);
+        }
+    }
     /// Returns `(opened_tab_ids, active_tab_id)` of concrete `file:` tabs (excluding `file:open`)
     /// in session `sid`'s side panel strip, for the narrow Files view.
     fn session_open_file_tabs(&self, sid: &str) -> (Vec<String>, Option<String>) {
@@ -354,23 +440,17 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let _ = (p, sid, directory, path);
         None
     }
-    /// Returns the certified `RetainedLayerId` when `(sid, path)` is the window's single
-    /// designated `PoseOnly` Files HTML scroll owner right now (`None` otherwise).
-    fn html_pose_layer_id(&self, p: &Pal, sid: &str, path: &str) -> Option<rune::present::RetainedLayerId> {
+    /// Returns a host-provided live browser preview for HTML file `(sid, path)`, when the host
+    /// lends the Files viewer a real embedded browser. `None` falls back to the inert static HTML
+    /// preview.
+    fn browser_file_viewer(&self, p: &Pal, sid: &str, path: &str) -> Option<El> {
         let _ = (p, sid, path);
         None
     }
-    /// Returns the certified `RetainedLayerId` when the narrow Files view's selected source file
-    /// `(sid, path)` is the window's single designated `PoseOnly` scroll owner right now (`None`
-    /// otherwise, and always for docked or plugin `ui.codeView` tabs).
-    fn code_pose_layer_id(
-        &self,
-        p: &Pal,
-        sid: &str,
-        path: &str,
-    ) -> Option<rune::present::RetainedLayerId> {
-        let _ = (p, sid, path);
-        None
+    /// Returns whether `(sid, path)` is the window's single designated `PoseOnly` Files HTML scroll
+    /// owner right now.
+    fn html_owns_pose(&self, _sid: &str, _path: &str) -> bool {
+        false
     }
     /// Returns the host's inline PDF viewer element for `(sid, path)`, if supported.
     fn pdf_file_viewer(
@@ -397,7 +477,8 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let _ = sid;
     }
 
-    /// Whether workspace-relative `path` should open as a live page in the embedded browser pane.
+    /// Whether workspace-relative `path` can open as a live page in the embedded browser pane
+    /// through the viewer's explicit Open in browser action.
     fn opens_as_page(&self, path: &str) -> bool {
         let _ = path;
         false
@@ -427,11 +508,6 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn try_open_outside_html(&mut self, _sid: &str, _path: &str, _tx: &mut Tx) -> bool {
         false
     }
-    /// Opens `href` as an isolated `artifact://` preview tab if it targets an artifact on the active server.
-    fn try_open_artifact_link(&mut self, sid: &str, href: &str) -> bool {
-        let _ = (sid, href);
-        false
-    }
 
     /// Ensures session `sid`'s review diff metadata is loaded (called when opening a file link).
     fn ensure_session_review(&mut self, sid: &str) {
@@ -448,4 +524,11 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn spawn_job(&mut self, job: FilesJob) {
         let _ = job;
     }
+
+    /// Selection update from rendered Markdown file `(sid, path)` in viewport `scroll_key`.
+    fn on_markdown_selection_change(&mut self, _sid: &str, _path: &str, _scroll_key: &str, _selection: MarkdownSelection<'_>, _tx: &mut Tx) {}
+    /// Whether `selected` prose from rendered Markdown file `(sid, path)` may be quoted now.
+    fn can_quote_markdown_selection(&self, _sid: &str, _path: &str, _selected: &str) -> bool { false }
+    /// Quotes `selected` prose from rendered Markdown file `(sid, path)` into the composer.
+    fn quote_markdown_selection(&mut self, _sid: &str, _path: &str, _selected: &str, _tx: &mut Tx) {}
 }

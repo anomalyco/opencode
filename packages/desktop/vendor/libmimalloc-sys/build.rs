@@ -11,6 +11,12 @@ fn main() {
         "v3"
     };
 
+    // rune-desktop: scope file watches to this build script and the selected mimalloc version so
+    // Cargo tracks vendored C edits alongside `cc`'s `rerun-if-env-changed` directives without
+    // scanning the unused version tree.
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=c_src/mimalloc/{version}");
+
     let cargo_manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set");
     let include_root = Path::new(&cargo_manifest_dir)
         .join("c_src")
@@ -54,8 +60,12 @@ fn main() {
         let wrapper =
             PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR not set")).join("mimalloc-static.cc");
         let include = static_source.to_string_lossy().replace('\\', "/");
-        fs::write(&wrapper, format!("#include \"{include}\"\n"))
-            .expect("failed to write mimalloc C++ wrapper");
+        // rune-desktop: skip rewriting the wrapper when unchanged to preserve its mtime.
+        let content = format!("#include \"{include}\"\n");
+        if fs::read(&wrapper).ok().as_deref() != Some(content.as_bytes()) {
+            fs::write(&wrapper, content)
+                .unwrap_or_else(|e| panic!("failed to write mimalloc C++ wrapper: {}", e));
+        }
         build.file(wrapper);
     } else {
         build.file(&static_source);
@@ -128,6 +138,7 @@ fn main() {
         // Embrace the atomic capability library across various platforms.
         // For instance, on certain platforms, llvm has relocated the atomic of the arm32 architecture to libclang_rt.builtins.a
         // while some use libatomic.a, and others use libatomic_ops.a.
+        println!("cargo:rerun-if-env-changed=DEP_ATOMIC");
         let atomic_name = env::var("DEP_ATOMIC").unwrap_or("atomic".to_owned());
         println!("cargo:rustc-link-lib={}", atomic_name);
     }

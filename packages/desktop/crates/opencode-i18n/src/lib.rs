@@ -31,6 +31,8 @@ pub mod names;
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
+mod web_dense;
+#[cfg(target_arch = "wasm32")]
 pub use web::on_loaded;
 
 pub use intl::plural_category;
@@ -42,6 +44,15 @@ pub use rune_i18n::PluralCategory;
 pub use rune_i18n::PluralKey;
 pub use rune_i18n::parts;
 pub use rune_i18n::render;
+
+/// Relative paths (`i18n/<id>.spans`, `i18n/<id>.txt`) of the externalized non-English locale
+/// files emitted by `build.rs`, or empty when all locales are embedded in the binary.
+#[cfg(bundle_assets)]
+pub const BUNDLED_SHARE_FILES: &[&str] = bundle::SHARE_FILES;
+/// Relative paths (`i18n/<id>.spans`, `i18n/<id>.txt`) of the externalized non-English locale
+/// files emitted by `build.rs`, or empty when all locales are embedded in the binary.
+#[cfg(not(bundle_assets))]
+pub const BUNDLED_SHARE_FILES: &[&str] = &[];
 
 /// The translator every view reads.
 pub static I18N: rune_i18n::I18n = rune_i18n::I18n::new(&CATALOG);
@@ -101,7 +112,7 @@ macro_rules! plural_key {
 /// The message for a key named at run time (a plugin asking for one of the app's), in the
 /// current locale; `None` when the catalog has no such key.
 pub fn lookup(key: &str) -> Option<&'static str> {
-    rune_i18n::find(KEYS, key).map(|_| I18N.text(Key::named(KEYS, key)))
+    CATALOG.find_key(key).map(|k| I18N.text(k))
 }
 
 /// The plural message for a base key named at run time (a plugin asking for one of the app's),
@@ -160,10 +171,14 @@ pub fn detect() -> &'static str {
 
 /// The index of the locale that best matches the system's preferred languages, else `en`'s:
 /// what Desktop's `Intl` calls without a locale (`toLocaleTimeString(undefined)`) format in,
-/// whatever language is chosen.
+/// whatever language is chosen. Cached on the first call for the lifetime of the process,
+/// matching [`date::week_start`].
 pub fn system_locale() -> usize {
-    let languages = rune_i18n::system_languages();
-    I18N.negotiate(languages.iter().map(String::as_str))
+    static LOCALE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LOCALE.get_or_init(|| {
+        let languages = rune_i18n::system_languages();
+        I18N.negotiate(languages.iter().map(String::as_str))
+    })
 }
 
 /// Which way a locale's text and the whole window run.
@@ -209,8 +224,9 @@ pub fn set_direction(dir: Direction) {
 }
 
 /// `items` as the locale's long conjunction (`a, b, and c`, `a, b und c`), as Desktop's `list`.
+#[inline]
 pub fn list<S: AsRef<str>>(items: &[S]) -> String {
-    intl::list(items)
+    intl::list_inner(items.len(), &|i: usize| items[i].as_ref())
 }
 
 /// `n` with the locale's digits and grouping, as `Intl.NumberFormat(locale).format(n)`.

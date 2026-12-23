@@ -46,6 +46,7 @@ pub fn connection_changed(tui: &Tui, state: &State) {
             tui.app.set_timeout(MIGRATION_POLL, move |_| poll_migration(&weak));
         }
         crate::features::location::connected_again(tui);
+        crate::features::quick_switch::read_pins(tui);
     }
     if connected {
         if let Some(view) = overlays.reconnecting.take() {

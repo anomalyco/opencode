@@ -23,6 +23,7 @@ import { withEnv } from "../fixture/env"
 import { advance, drain } from "../lib/clock"
 import { eventually } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
+import { chatHeaders, identityHeaders, pick } from "./chat-request"
 import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
@@ -38,7 +39,7 @@ const listed = [
     id: "openai/gpt-4o",
     normalized_name: "Gpt 4O",
     context_length: 128_000,
-    max_input_tokens: 128_000,
+    max_input_tokens: 111_616,
     max_output_tokens: 16_384,
     pricing: { prompt: "0.0000025000", completion: "0.0000100000", input_cache_read: "0.0000012500" },
   },
@@ -232,6 +233,20 @@ const chatHooks = Effect.gen(function* () {
 })
 
 describe("BifrostPlugin", () => {
+  // Discovery can't reach the gateway, as for one that is down or a proxy before its sign-in, so the provider has no
+  // name of its own yet.
+  it.effect("names the provider config lists after its integration before discovery succeeds", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const providers = yield* Provider.Service
+        yield* configure({ bifrost: { settings: { baseURL: "http://127.0.0.1:9" } } })
+        yield* install()
+        yield* ConfigProviderPlugin.Plugin.effect(yield* PluginHost.make(yield* Plugin.Service, "test"))
+        expect((yield* providers.available()).find((provider) => provider.id === providerID)?.name).toBe("Bifrost")
+      }),
+    ),
+  )
+
   it.effect("is registered", () =>
     Effect.sync(() => expect(ProviderPlugins.map((item) => item.id)).toContain("opencode.provider.bifrost")),
   )
@@ -289,7 +304,8 @@ describe("BifrostPlugin", () => {
           name: "GPT-4o (openai)",
           family: "gpt",
           capabilities: { tools: true, input: ["text", "image"], output: ["text"], temperature: true },
-          limit: { context: 128_000, output: 16_384 },
+          // models.dev has no input limit for it, so Bifrost's applies.
+          limit: { context: 128_000, input: 111_616, output: 16_384 },
           // Bifrost's prices, which its budgets use; no cache write price, so it is the input price.
           cost: [{ input: 2.5, output: 10, cache: { read: 1.25, write: 2.5 } }],
           time: { released: 1_715_558_400_000 },
@@ -530,6 +546,29 @@ describe("BifrostPlugin", () => {
     ),
   )
 
+  for (const headers of identityHeaders("corp-jwt"))
+    it.live(`sends chat's identity headers in discovery with ${Object.keys(headers.configured)[0]}`, () =>
+      withEnv(unset, () =>
+        Effect.gen(function* () {
+          const bifrost = yield* gateway
+          const plugin = yield* Plugin.Service
+          yield* configureIdentity({
+            identity: "corp",
+            settings: { baseURL: bifrost.origin },
+            headers: headers.configured,
+          })
+          yield* install()
+          yield* ConfigProviderPlugin.Plugin.effect(yield* PluginHost.make(plugin, "test"))
+          yield* discoveredModel("openai/gpt-4o")
+
+          const names = ["authorization", "x-corp-token", "x-bf-vk"]
+          const chat = pick(yield* chatHeaders(providerID, "openai/gpt-4o"), names)
+          expect(chat).toEqual(headers.sent)
+          expect(pick(bifrost.state.headers[0], names)).toEqual(chat)
+        }),
+      ),
+    )
+
   it.live(
     "offers only the identity's sign-in and drops the models while it is signed out, keeping configured ones",
     () =>
@@ -588,7 +627,7 @@ describe("BifrostPlugin", () => {
         const settings = (apiKey: string) => ({
           bifrost: {
             settings: { baseURL: bifrost.origin, apiKey },
-            models: { "openai/gpt-4o": { name: "Pinned", limit: { output: 1_000 } }, "hand-listed": {} },
+            models: { "openai/gpt-4o": { name: "Pinned", limit: { input: 100_000, output: 1_000 } }, "hand-listed": {} },
           },
         })
         yield* configure(settings("sk-bf-config"))
@@ -601,7 +640,7 @@ describe("BifrostPlugin", () => {
         expect(bifrost.state.headers[0]?.get("x-bf-vk")).toBe("sk-bf-config")
         expect(yield* models.get(providerID, Model.ID.make("openai/gpt-4o"))).toMatchObject({
           name: "Pinned",
-          limit: { context: 128_000, output: 1_000 },
+          limit: { context: 128_000, input: 100_000, output: 1_000 },
         })
         expect(yield* modelIDs).toContain("hand-listed")
 
@@ -632,6 +671,33 @@ describe("BifrostPlugin", () => {
         yield* advance(() => bifrost.state.urls.length - sent >= 4)
         yield* drain
         expect(yield* modelIDs).toEqual(before)
+      }),
+    ),
+  )
+
+  it.effect("asks for a new key when Bifrost revokes one that worked", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const bifrost = yield* gateway
+        const integrations = yield* Integration.Service
+        yield* configure()
+        yield* connect("sk-bf-team", bifrost.origin)
+        yield* install()
+        yield* discoveredModel("openai/gpt-4o")
+
+        bifrost.state.reply = { status: 401, body: { type: "access_not_found", error: { message: "access not found" } } }
+        yield* TestClock.adjust("10 minutes")
+        const integration = yield* eventually(integrations.get(integrationID), (value) =>
+          Boolean(value?.connections.some((connection) => "status" in connection && connection.status !== undefined)),
+        )
+        expect(integration?.connections[0]).toMatchObject({
+          status: { status: "needs_auth", message: "Bifrost rejected the virtual key (HTTP 401): access not found" },
+        })
+        expect(yield* eventually(modelIDs, (ids) => ids.length === 0)).toEqual([])
+
+        bifrost.state.reply = undefined
+        yield* connect("sk-bf-new", bifrost.origin)
+        yield* discoveredModel("openai/gpt-4o")
       }),
     ),
   )

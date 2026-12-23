@@ -372,12 +372,33 @@ describe("ai.video.status / result / cancel", () => {
     }),
   )
 
-  it.effect("fails cancel as unsupported without sending a request, since xAI has no cancel endpoint", () =>
+  it.effect("sends DELETE /videos/:id on cancel and treats expired with phase=cancelled as cancelled", () =>
     Effect.gen(function* () {
-      const error = yield* ai.video.cancel(model, "req_1").pipe(Effect.flip)
-      expect(error.reason._tag).toBe("Unsupported")
-      expect(error.message).toContain("cancel")
-    }).pipe(Effect.provide(layer(() => Effect.die("cancel reached the network")))),
+      const calls: Array<Call> = []
+      yield* ai.video.cancel(model, "req_1").pipe(
+        Effect.provide(
+          layer((input) =>
+            Effect.gen(function* () {
+              yield* observe(calls, input)
+              return json(input, { request_id: "req_1", status: "expired", phase: "cancelled" })
+            }),
+          ),
+        ),
+      )
+      expect(calls).toHaveLength(1)
+      expect(calls[0]!.method).toBe("DELETE")
+      expect(calls[0]!.url).toContain("/videos/req_1")
+
+      const cancelled = yield* ai.video
+        .status(model, "req_1")
+        .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { status: "expired", phase: "cancelled" })))))
+      expect(cancelled).toEqual({ status: "cancelled" })
+
+      const expired = yield* ai.video
+        .status(model, "req_1")
+        .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { status: "expired" })))))
+      expect(expired).toEqual({ status: "expired" })
+    }),
   )
 })
 

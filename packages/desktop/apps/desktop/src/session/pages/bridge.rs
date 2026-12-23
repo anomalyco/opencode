@@ -71,6 +71,7 @@ impl super::State {
     }
 
     /// Disjoint container/metadata heap bytes of held reconnect bridges (excluding message bodies).
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn bridge_overhead_bytes(&self) -> usize {
         let bucket = size_of::<String>() + size_of::<Held>() + 1;
         let mut total = self.bridges.capacity().saturating_mul(bucket);
@@ -252,6 +253,15 @@ impl App {
             });
             t.bump_structural_rev();
         }
+        if replace {
+            // Clear detached/returning scroll state before `merge_joined` so it cannot settle or
+            // land against an evicted row.
+            let was_far = rune::Tracked::untracked(&self.timeline_fx.ends).is_far_untracked(&id);
+            self.timeline_fx.ends.forget(&id);
+            if was_far {
+                let _ = session_view::TimelineHost::invalidate_jump_controls(self, &id);
+            }
+        }
         let first_id = messages.first().map(|m| m.id().to_owned());
         self.merge_joined(&newest, Some(OwnedMessages::Raw(messages)), false, tx);
         if replace {
@@ -359,21 +369,46 @@ impl App {
             },
             None => loaded.messages.len(),
         };
-        let echoes = &self.composer_ext.attach.echoes;
-        let is_echo = |mid: &str| echoes.iter().any(|(s, eid, _)| s.as_str() == id && eid.as_str() == mid);
-        let pre_gap = &loaded.messages[..hot_end];
-        if !loaded.has_cold() && !pre_gap.iter().any(|m| !is_echo(m.id())) {
+        let has_cold = loaded.has_cold();
+        if !has_cold && hot_end == 0 {
             return false;
         }
+        // `hot_index_of` stores the first (minimum) index per ID, so `i < hot_end` matches
+        // `loaded.messages[..hot_end].iter().any(|o| o.id() == mid)` even with duplicate IDs.
         if fetched.iter().any(|m| {
-            loaded.cold.contains_id(m.id()) || pre_gap.iter().any(|o| o.id() == m.id())
+            let mid = m.id();
+            (has_cold && loaded.cold.contains_id(mid))
+                || (hot_end > 0 && loaded.hot_index_of(mid).is_some_and(|i| i < hot_end))
         }) {
             return false;
         }
-        if loaded.has_cold() || anchor.is_some() {
+        if has_cold {
             return true;
         }
-        let oldest_ts = pre_gap.iter().filter(|m| !is_echo(m.id())).filter_map(message_created_ms).min();
+        let echoes = &self.composer_ext.attach.echoes;
+        let is_echo = |mid: &str| {
+            echoes
+                .iter()
+                .any(|(s, eid, _)| s.as_str() == id && eid.as_str() == mid)
+        };
+        let pre_gap = &loaded.messages[..hot_end];
+        if anchor.is_some() {
+            return pre_gap.iter().any(|m| !is_echo(m.id()));
+        }
+        let mut has_real = false;
+        let mut oldest_ts: Option<i64> = None;
+        for m in pre_gap {
+            if is_echo(m.id()) {
+                continue;
+            }
+            has_real = true;
+            if let Some(ts) = message_created_ms(m) {
+                oldest_ts = Some(oldest_ts.map_or(ts, |o| o.min(ts)));
+            }
+        }
+        if !has_real {
+            return false;
+        }
         let first_ts = fetched.iter().find_map(message_created_ms);
         oldest_ts.zip(first_ts).is_none_or(|(o, f)| o <= f)
     }

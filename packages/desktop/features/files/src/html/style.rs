@@ -105,23 +105,24 @@ pub(super) fn is_skipped_tag(tag: &str) -> bool {
     )
 }
 
+fn strip_ascii_suffix_ci<'a>(val: &'a str, suffix: &str) -> Option<&'a str> {
+    let (head, tail) = val.split_at_checked(val.len().checked_sub(suffix.len())?)?;
+    tail.eq_ignore_ascii_case(suffix).then_some(head)
+}
+
 fn strip_important(val: &str) -> &str {
     let trimmed = val.trim();
-    if trimmed.len() >= 10 && trimmed[trimmed.len() - 10..].eq_ignore_ascii_case("!important") {
-        trimmed[..trimmed.len() - 10].trim_end()
-    } else {
-        trimmed
-    }
+    strip_ascii_suffix_ci(trimmed, "important")
+        .and_then(|head| head.trim_end().strip_suffix('!'))
+        .map_or(trimmed, str::trim_end)
 }
 
 fn parse_px(val: &str) -> Option<f32> {
     let val = val.trim();
     let px = if val == "0" {
         0.0
-    } else if val.len() >= 2 && val[val.len() - 2..].eq_ignore_ascii_case("px") {
-        val[..val.len() - 2].trim().parse::<f32>().ok()?
     } else {
-        return None;
+        strip_ascii_suffix_ci(val, "px")?.trim().parse::<f32>().ok()?
     };
     (px.is_finite() && px >= 0.0).then(|| px.min(MAX_MARGIN))
 }

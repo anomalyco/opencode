@@ -39,6 +39,7 @@ pub(crate) static PANEL_ROOT_CACHE: Slot<PanelRootCache> = Slot::new();
 
 impl PanelRootCache {
     /// Approximate heap bytes retained by the cache table and boxed session-ID keys.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn retained_bytes(&self) -> usize {
         let cache = self.0.borrow();
         let mut total = cache

@@ -626,6 +626,12 @@ async fn load_pages(
             if !all {
                 break;
             }
+            if next.is_some() {
+                let (session, token) = (session.clone(), page.token);
+                if !remote.call(move |data| data.read(|state| state.owns_older(&session, token))).await? {
+                    return Ok(false);
+                }
+            }
         }
         let (session, keep) = (session.clone(), keep.clone());
         let moved = remote.call(move |data| {
@@ -981,7 +987,7 @@ impl Data {
 
     /// Cancels a running job, interrupting the work it started; a finished job stays finished.
     pub fn job_cancel(&self, id: &str) -> impl Future<Output = Result<(), Error>> + Send + 'static {
-        let (client, input) = (self.client().clone(), ExperimentalJobCancelInput { id: id.to_owned() });
+        let (client, input) = (self.client().clone(), ExperimentalJobCancelInput { id: id.to_owned(), quiet: None });
         async move { client.experimental_job_cancel(&input).await.map_err(Error::new) }
     }
 

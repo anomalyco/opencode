@@ -117,30 +117,67 @@ size() {
 
 # Uploads files to opencode.ai/files/bin/<version>/ and prints the update-server file map.
 upload_files() {
-  local credentials=false
+  if [ "$#" -eq 0 ]; then
+    printf '{}\n'
+    return 0
+  fi
+  local file
   for file in "$@"; do
     test -s "$file" || die "Missing release file: $file"
-    local name type
-    name=$(basename "$file")
-    case "$name" in
-      *.tar.gz) type=application/gzip ;;
-      *.tar.zst) type=application/zstd ;;
-      *.zip) type=application/zip ;;
-      *) type=application/octet-stream ;;
-    esac
-    if dry_run; then
-      echo "dry-run upload: bin/$OPENCODE_VERSION/$name" >&2
-    else
-      if [ "$credentials" = false ]; then
-        r2_credentials
-        credentials=true
+  done
+  if ! dry_run; then
+    r2_credentials
+  fi
+  local tmp_dir idx=0 failed=false pid jq_rc=0
+  local -a pids=() out_files=()
+  tmp_dir=$(mktemp -d) || die "Failed to create temporary directory for R2 uploads"
+  [ -n "$tmp_dir" ] && [ -d "$tmp_dir" ] || die "Failed to create temporary directory for R2 uploads"
+  for file in "$@"; do
+    out_files+=("$tmp_dir/$idx.json")
+    (
+      local name type sha_out file_sha file_size
+      name=$(basename "$file")
+      case "$name" in
+        *.tar.gz) type=application/gzip ;;
+        *.tar.zst) type=application/zstd ;;
+        *.zip) type=application/zip ;;
+        *) type=application/octet-stream ;;
+      esac
+      sha_out=$(sha256 "$file") || die "Failed to compute sha256 for $name"
+      file_sha=$(printf '%s\n' "$sha_out" | awk '{print tolower($1)}')
+      case "$file_sha" in
+        ''|*[!0123456789abcdef]*) die "Invalid sha256 for $name: $file_sha" ;;
+      esac
+      [ "${#file_sha}" -eq 64 ] || die "Invalid sha256 length for $name: $file_sha"
+      file_size=$(size "$file") || die "Failed to compute size for $name"
+      case "$file_size" in
+        ''|*[!0123456789]*) die "Invalid file size for $name: $file_size" ;;
+      esac
+      [ "$file_size" -gt 0 ] || die "Empty release file: $name"
+      if dry_run; then
+        echo "dry-run upload: bin/$OPENCODE_VERSION/$name" >&2
+      else
+        upload_file "$file" "$name" "$type" "$file_size" "$file_sha" || die "Upload failed: $name"
       fi
-      upload_file "$file" "$name" "$type" || die "Upload failed: $name"
+      jq -n --arg name "$name" --arg url "https://opencode.ai/files/bin/$OPENCODE_VERSION/$name" \
+        --arg sha256 "$file_sha" --argjson size "$file_size" \
+        '{($name): {url: $url, sha256: $sha256, size: $size}}' > "$tmp_dir/$idx.json" || die "Failed to write manifest entry for $name"
+    ) &
+    pids+=("$!")
+    idx=$((idx + 1))
+    if [ "${#pids[@]}" -ge 6 ]; then
+      for pid in ${pids[@]+"${pids[@]}"}; do wait "$pid" || failed=true; done
+      pids=()
     fi
-    jq -n --arg name "$name" --arg url "https://opencode.ai/files/bin/$OPENCODE_VERSION/$name" \
-      --arg sha256 "$(sha256 "$file" | cut -c1-64)" --argjson size "$(size "$file")" \
-      '{($name): {url: $url, sha256: $sha256, size: $size}}'
-  done | jq -s 'add'
+  done
+  for pid in ${pids[@]+"${pids[@]}"}; do wait "$pid" || failed=true; done
+  if [ "$failed" != false ]; then
+    rm -rf "$tmp_dir"
+    die "One or more R2 uploads failed"
+  fi
+  jq -s 'add' ${out_files[@]+"${out_files[@]}"} || jq_rc=$?
+  rm -rf "$tmp_dir"
+  [ "$jq_rc" -eq 0 ] || die "Failed to merge R2 upload manifest (jq exit $jq_rc)"
 }
 
 # Verifies an existing R2 object's ContentLength and Metadata.sha256 against the local file.
@@ -154,15 +191,28 @@ check_uploaded_object() {
 }
 
 # Uploads one file to R2 with If-None-Match: * (never overwriting an existing key) and verifies the stored object's
-# ContentLength and Metadata.sha256: upload_file <file> <name> <type>.
+# ContentLength and Metadata.sha256: upload_file <file> <name> <type> [want_size] [want_sha].
 # PUT retries are separated from HEAD verification so a transient HEAD blip never re-runs PUT into a 412.
 # HTTP 412 / PreconditionFailed succeeds idempotently only when HEAD proves both ContentLength and Metadata.sha256
 # match the local file; any content mismatch or missing sha256 metadata fails immediately without retrying.
 upload_file() {
   local key="bin/$OPENCODE_VERSION/$2" endpoint="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com"
-  local want_size want_sha attempt head_attempt err rc head_rc uploaded=false
-  want_size=$(size "$1")
-  want_sha=$(sha256 "$1" | cut -c1-64)
+  local want_size=${4:-} want_sha=${5:-} sha_out attempt head_attempt err rc head_rc uploaded=false
+  if [ -z "$want_size" ]; then
+    want_size=$(size "$1") || return 1
+  fi
+  if [ -z "$want_sha" ]; then
+    sha_out=$(sha256 "$1") || return 1
+    want_sha=$(printf '%s\n' "$sha_out" | awk '{print tolower($1)}')
+  fi
+  case "$want_size" in
+    ''|*[!0123456789]*) echo "::error::Invalid file size for $2: $want_size" >&2; return 1 ;;
+  esac
+  [ "$want_size" -gt 0 ] || { echo "::error::Empty release file for $2" >&2; return 1; }
+  case "$want_sha" in
+    ''|*[!0123456789abcdef]*) echo "::error::Invalid sha256 for $2: $want_sha" >&2; return 1 ;;
+  esac
+  [ "${#want_sha}" -eq 64 ] || { echo "::error::Invalid sha256 length for $2: $want_sha" >&2; return 1; }
 
   for attempt in 1 2 3; do
     err=""

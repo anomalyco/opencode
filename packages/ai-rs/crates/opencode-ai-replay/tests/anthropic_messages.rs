@@ -1323,6 +1323,39 @@ async fn maps_finish_reasons_refusal_details_nullable_usage_and_streamed_tools()
         assert_eq!(r.finish.detail.as_deref(), expected_detail);
     }
 
+    // schema_enforcement_failed fails with retryable Provider(IncompleteStream) and never emits unclosed tool calls
+    let schema_fail_body = sse_events(&[
+        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
+        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "call_open", "name": "lookup", "input": {} } }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "schema_enforcement_failed" }, "usage": { "output_tokens": 2 } }),
+        json!({ "type": "message_stop" }),
+    ]);
+    let (client, _) = client_with_sse(schema_fail_body);
+    let mut stream = client.stream(base_request()).await.unwrap();
+    let mut saw_tool_call = false;
+    let mut err = None;
+    while let Some(item) = futures_util::StreamExt::next(&mut stream).await {
+        match item {
+            Ok(StreamEvent::ToolCall(_) | StreamEvent::ToolInputError(_)) => saw_tool_call = true,
+            Ok(_) => {}
+            Err(e) => {
+                err = Some(e);
+                break;
+            }
+        }
+    }
+    let err = err.expect("expected schema_enforcement_failed error");
+    assert!(err.is_retryable());
+    assert!(matches!(
+        err.reason(),
+        AiErrorReason::Provider {
+            problem: ProviderProblem::IncompleteStream,
+            ..
+        }
+    ));
+    assert_eq!(err.code(), Some("schema_enforcement_failed"));
+    assert!(!saw_tool_call);
+
     // model_context_window_exceeded -> Length, pause_turn -> Stop
     for (raw, expected) in [
         ("model_context_window_exceeded", FinishReason::Length),
@@ -1377,33 +1410,59 @@ async fn maps_finish_reasons_refusal_details_nullable_usage_and_streamed_tools()
     assert_eq!(nat["output_tokens_details"]["start_detail"], "preserved");
     assert_eq!(nat["output_tokens_details"]["terminal_detail"], "preserved");
 
-    // Streamed tool call with partial JSON delta previews + orphaned delta ignored + settled at message_stop
-    let tools_body = sse_events(&[
-        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
-        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "call_1", "name": "lookup" } }),
-        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"query\"" } }),
-        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": ":\"weather\"}" } }),
-        json!({ "type": "content_block_delta", "index": 9, "delta": { "type": "input_json_delta", "partial_json": "{\"orphan\":1}" } }),
-        json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 1 } }),
-        json!({ "type": "message_stop" }),
-    ]);
-    let (client, _) = client_with_sse(tools_body);
-    let mut stream = client.stream(base_request()).await.unwrap();
-    let mut events = Vec::new();
-    while let Some(ev) = stream.next().await {
-        events.push(ev.unwrap());
+    // Streamed tool call with partial JSON delta previews + orphaned delta ignored + unclosed tool discarded at message_stop
+    for (stop_reason, expected_reason, second_delta) in [
+        ("tool_use", FinishReason::ToolCalls, Some(":\"weather\"}")),
+        ("max_tokens", FinishReason::Length, None),
+        ("refusal", FinishReason::ContentFilter, None),
+    ] {
+        let mut frames = vec![
+            json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "call_1", "name": "lookup" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"query\"" } }),
+        ];
+        if let Some(delta) = second_delta {
+            frames.push(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": delta } }));
+        }
+        frames.extend([
+            json!({ "type": "content_block_delta", "index": 9, "delta": { "type": "input_json_delta", "partial_json": "{\"orphan\":1}" } }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": stop_reason }, "usage": { "output_tokens": 1 } }),
+            json!({ "type": "message_stop" }),
+        ]);
+        let (client, _) = client_with_sse(sse_events(&frames));
+        let mut stream = client.stream(base_request()).await.unwrap();
+        let mut events = Vec::new();
+        while let Some(ev) = stream.next().await {
+            events.push(ev.unwrap());
+        }
+        let deltas: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::ToolInputDelta(d) => Some(d),
+                _ => None,
+            })
+            .collect();
+        if second_delta.is_some() {
+            assert_eq!(deltas.len(), 2);
+            assert_eq!(deltas[0].input, Some(json!({})));
+            assert_eq!(deltas[1].input, Some(json!({ "query": "weather" })));
+        } else {
+            assert_eq!(deltas.len(), 1);
+            assert_eq!(deltas[0].input, Some(json!({})));
+        }
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            StreamEvent::ToolInputEnd(_)
+                | StreamEvent::ToolCall(_)
+                | StreamEvent::ToolInputError(_)
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            StreamEvent::Finish(f)
+                if f.finish.reason == expected_reason
+                    && f.finish.raw.as_deref() == Some(stop_reason)
+        )));
     }
-    let deltas: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            StreamEvent::ToolInputDelta(d) => Some(d),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(deltas.len(), 2);
-    assert_eq!(deltas[0].input, Some(json!({})));
-    assert_eq!(deltas[1].input, Some(json!({ "query": "weather" })));
-    assert!(events.iter().any(|e| matches!(e, StreamEvent::ToolCall(c) if c.id == "call_1" && c.input["query"] == "weather")));
 
     // Malformed server tool input is terminal InvalidOutput
     let bad_server_tool = sse_events(&[
@@ -1728,6 +1787,10 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
         ("anthropic/claude-fable-5.1", true),
         ("claude-fable-5-1@default", true),
         ("claude-fable-5-1@20260901", true),
+        ("claude-opus-5-6", true),
+        ("claude-sonnet-5-6", true),
+        ("claude-opus-5-6@default", true),
+        ("anthropic/claude-opus-5.6", true),
         ("claude-sonnet-6", true),
         ("claude-opus-5-20260901", false),
         ("claude-opus-4-8", false),
@@ -1802,6 +1865,35 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
             compiled.http_request.headers["anthropic-beta"],
             expected_beta
         );
+    }
+
+    // thinking-display-titles-2026-12-01 is emitted only when display is "titles"
+    for (id, display, expected) in [
+        (
+            "claude-opus-5-6",
+            "titles",
+            "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01,thinking-display-titles-2026-12-01",
+        ),
+        (
+            "claude-opus-5-6",
+            "summarized",
+            "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01",
+        ),
+        (
+            "claude-opus-4-8",
+            "titles",
+            "interleaved-thinking-2025-05-14,thinking-display-titles-2026-12-01",
+        ),
+    ] {
+        let compiled = client
+            .compile_request(
+                &Request::prompt(anthropic_model(id), "Hello").provider_options(
+                    AnthropicOptions::new()
+                        .thinking(AnthropicThinking::adaptive().display(display)),
+                ),
+            )
+            .unwrap();
+        assert_eq!(compiled.http_request.headers["anthropic-beta"], expected);
     }
 }
 

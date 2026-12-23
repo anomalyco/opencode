@@ -4,6 +4,7 @@
 //! meanwhile are committed kill-safe as they were before the update (`Storage::commit_soon`); the
 //! journal holds their newest text from the start and takes it in when it's mapped.
 
+use std::io::Write as _;
 use std::time::{Duration, Instant};
 
 use rusqlite::{Transaction, TransactionBehavior};
@@ -120,7 +121,7 @@ impl Writer {
     /// This run has no journal: the keys go to the database alone, and the next launch reserves
     /// it again (a place this run left half made is made again).
     fn no_journal(&mut self, why: String) {
-        eprintln!("opencode-storage: couldn't reserve the draft journal after the first frame ({why}); this run keeps drafts without it, and the next launch tries again");
+        writeln!(std::io::stderr(), "opencode-storage: couldn't reserve the draft journal after the first frame ({why}); this run keeps drafts without it, and the next launch tries again").ok();
         self.reservation = Reservation::Unavailable;
         journal::decided();
     }

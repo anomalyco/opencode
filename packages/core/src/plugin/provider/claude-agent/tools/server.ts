@@ -16,7 +16,7 @@ export async function make(
   const definitions = tools.map(
     (tool): Tool => ({
       name: ToolNames.short(tool.name),
-      description: ToolNames.description(tool),
+      description: tool.description,
       inputSchema: tool.inputSchema as Tool["inputSchema"],
       // Claude serializes non-read-only tools, so each handler takes the ID from the preceding hook.
       annotations: { readOnlyHint: false },

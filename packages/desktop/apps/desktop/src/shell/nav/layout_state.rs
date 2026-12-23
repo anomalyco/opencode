@@ -22,45 +22,46 @@ pub static PEEK: Slot<SidebarPeekState> = Slot::new();
 pub(crate) struct PeekInput {
     pointer: Cell<PeekPointer>,
     dwell: Cell<f64>,
-    flight_seq: Cell<u64>,
     pub(crate) queued: RefCell<Vec<PeekEvent>>,
+    last_edge: Cell<bool>,
+    last_corridor: Cell<bool>,
+    last_held: Cell<bool>,
 }
 
-pub(crate) static PEEK_INPUT: Slot<PeekInput> = Slot::new();
-
-/// Safety fallback timeout for a docked sidebar `SIDEBAR_SPRING` flight when `on_anim_complete`
-/// never fires (e.g. window hidden or element unmounted); normal settle runs immediately on the
-/// spring's completion callback.
-pub const SIDEBAR_FLIGHT_FALLBACK_SECS: f64 = 1.0;
-
-/// Defers `.a11y_hidden()` on `sidebar-inner` until a docked close spring settles while `.inert()`
-/// clears keyboard focus, Tab stops, and pointer hits immediately on Frame 0, keeping synchronous
-/// Windows UIA `StructureChanged` subtree teardown off the toggle-start frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum SidebarA11yDefer {
-    #[default]
-    Idle,
-    Deferring { token: u64, until: f64 },
-}
-
-impl SidebarA11yDefer {
-    #[inline]
-    pub fn is_deferring(self) -> bool {
-        matches!(self, Self::Deferring { .. })
+impl PeekInput {
+    pub(crate) fn replace_edge(&self, inside: bool) -> bool {
+        self.last_edge.replace(inside) != inside
     }
 
-    #[inline]
-    pub fn due(self) -> Option<f64> {
-        match self {
-            Self::Deferring { until, .. } => Some(until),
-            Self::Idle => None,
+    pub(crate) fn replace_corridor(&self, inside: bool) -> bool {
+        self.last_corridor.replace(inside) != inside
+    }
+
+    pub(crate) fn replace_held(&self, held: bool) -> bool {
+        self.last_held.replace(held) != held
+    }
+
+    fn note_event(&self, event: &PeekEvent) {
+        match *event {
+            PeekEvent::Edge { inside, held, .. } => {
+                self.last_edge.set(inside);
+                self.last_held.set(held);
+            }
+            PeekEvent::Corridor { inside, held } => {
+                self.last_corridor.set(inside);
+                self.last_held.set(held);
+            }
+            PeekEvent::Disabled => {
+                self.last_edge.set(false);
+                self.last_corridor.set(false);
+                self.last_held.set(false);
+            }
+            _ => {}
         }
     }
 }
 
-/// Dedicated kernel slot for docked-sidebar close `.a11y_hidden()` deferral so only the closed
-/// `sidebar` wrapper subscribes when settling.
-pub static SIDEBAR_A11Y_DEFER: Slot<SidebarA11yDefer> = Slot::new();
+pub(crate) static PEEK_INPUT: Slot<PeekInput> = Slot::new();
 
 pub use opencode_feature_settings::TabLayout;
 
@@ -297,6 +298,11 @@ impl App {
         *self.kernel.slots.get(&PEEK)
     }
 
+    /// Reads the collapsed sidebar's hover-peek state without subscribing the caller to `PEEK`.
+    pub(crate) fn peek_state_untracked(&self) -> SidebarPeekState {
+        *self.kernel.slots.untracked(&PEEK)
+    }
+
     /// Sets the sidebar hover-peek state directly (used by scenes), touching the slot only on change.
     pub fn set_peek_state(&mut self, next: SidebarPeekState) {
         if *self.kernel.slots.untracked(&PEEK) != next {
@@ -308,6 +314,7 @@ impl App {
     /// sample and reach the machine as a `Pointer`, bumping `PEEK` only when its state changes.
     pub fn peek_event(&mut self, event: PeekEvent, now: f64) {
         let input = self.kernel.slots.untracked(&PEEK_INPUT);
+        input.note_event(&event);
         let mut pointer = input.pointer.get();
         let event = pointer.heard(event);
         input.pointer.set(pointer);
@@ -320,31 +327,17 @@ impl App {
         }
     }
 
-    /// Settings' Interface layout: saves the choice and starts the switch. It ends a tab drag,
-    /// a rename and the peek first, so nothing is mid-gesture while the tabs fly.
-    pub fn set_tab_layout(&mut self, layout: TabLayout, tx: &mut Tx) {
-        if self.settings.tab_layout != layout {
-            self.change_settings(|s| s.tab_layout = layout);
-        }
-        self.sync_tab_layout(tx);
-    }
-
-    /// Reconciles the shell layout and Consolidated Tabs/List snapshot with current settings.
+    /// Reconciles the shell layout with Settings' Layout and Tab position, and starts the switch.
+    /// It ends a tab drag, a rename and the peek first, so nothing is mid-gesture while the tabs fly.
     pub fn sync_tab_layout(&mut self, tx: &mut Tx) {
-        crate::model_prefs::ensure_layout_stores(self, tx);
-        crate::tabs::navigation_switch::sync(self, tx);
-        let prev = self.layout.motion.target();
+        crate::model_prefs::ensure_layout_stores(self);
         let layout = self.settings.effective_tab_layout();
         if !self.layout.motion.switch(layout, *self.clock) {
             return;
         }
-        if prev == TabLayout::Inbox && layout != TabLayout::Inbox {
-            self.ensure_routed_session_tab();
-        }
         self.gestures.tab_drag.cancel();
         self.finish_rename(true);
         self.peek_event(PeekEvent::Disabled, *self.clock);
-        self.clear_sidebar_deferral();
         tx.animated();
         // The tabs and Home, Search and New session fly between the titlebar and the sidebar,
         // which clip them at either end; they fly above both.
@@ -372,78 +365,12 @@ impl App {
         if !self.shows_sidebar() {
             return;
         }
-        self.kernel.slots.untracked(&PEEK_INPUT).queued.borrow_mut().push(event);
+        let input = self.kernel.slots.untracked(&PEEK_INPUT);
+        input.note_event(&event);
+        input.queued.borrow_mut().push(event);
         tx.wake_after(Duration::ZERO);
     }
 
-    /// Whether `.a11y_hidden()` on closed `sidebar-inner` is deferred until the docked close
-    /// spring settles (subscribing the caller to `SIDEBAR_A11Y_DEFER`).
-    pub fn sidebar_a11y_deferred(&self) -> bool {
-        if rune::Tracked::untracked(&self.fixture_run.stage).is_some()
-            || *rune::Tracked::untracked(&self.appearance_state.reduced_motion)
-        {
-            return false;
-        }
-        self.kernel.slots.get(&SIDEBAR_A11Y_DEFER).is_deferring()
-    }
-
-    /// Non-zero `AnimExt::completion` token for the active docked-sidebar `SIDEBAR_SPRING` flight
-    /// while the close defers hiding the sidebar accessibility tree.
-    pub fn sidebar_flight_token(&self) -> u64 {
-        if rune::Tracked::untracked(&self.fixture_run.stage).is_some()
-            || *rune::Tracked::untracked(&self.appearance_state.reduced_motion)
-        {
-            return 0;
-        }
-        if let SidebarA11yDefer::Deferring { token, .. } = *self.kernel.slots.get(&SIDEBAR_A11Y_DEFER) {
-            return token;
-        }
-        0
-    }
-
-    /// A stale completion from a reversed spring must not hide a reopened sidebar.
-    pub fn on_sidebar_flight_settled(&mut self, token: u64) {
-        if token == 0 {
-            return;
-        }
-        if matches!(
-            *self.kernel.slots.untracked(&SIDEBAR_A11Y_DEFER),
-            SidebarA11yDefer::Deferring { token: cur, .. } if cur == token
-        ) {
-            *self.kernel.slots.get_mut(&SIDEBAR_A11Y_DEFER) = SidebarA11yDefer::Idle;
-        }
-    }
-
-    fn clear_sidebar_deferral(&mut self) {
-        if !matches!(*self.kernel.slots.untracked(&SIDEBAR_A11Y_DEFER), SidebarA11yDefer::Idle) {
-            *self.kernel.slots.get_mut(&SIDEBAR_A11Y_DEFER) = SidebarA11yDefer::Idle;
-        }
-    }
-
-    /// A docked close defers the accessibility teardown until the spring finishes.
-    pub(crate) fn on_docked_sidebar_toggled(&mut self, tx: &mut Tx) {
-        let now_open = *rune::Tracked::untracked(&self.sidebar_open);
-        let reduced = *rune::Tracked::untracked(&self.appearance_state.reduced_motion);
-        let dragging = matches!(
-            *rune::Tracked::untracked(&self.gestures.sidebar_drag),
-            crate::view::sidebar::Resize::Dragging(_)
-        ) || self.kernel.slots.untracked(&crate::panels::SIDE).chat_resize.dragging();
-        if now_open
-            || reduced
-            || dragging
-            || rune::Tracked::untracked(&self.fixture_run.stage).is_some()
-            || !self.shows_sidebar()
-        {
-            self.clear_sidebar_deferral();
-            return;
-        }
-        let until = *self.clock + SIDEBAR_FLIGHT_FALLBACK_SECS;
-        let seq = &self.kernel.slots.untracked(&PEEK_INPUT).flight_seq;
-        let token = seq.get().wrapping_add(1).max(1);
-        seq.set(token);
-        *self.kernel.slots.get_mut(&SIDEBAR_A11Y_DEFER) = SidebarA11yDefer::Deferring { token, until };
-        tx.wake_after(Duration::from_secs_f64(SIDEBAR_FLIGHT_FALLBACK_SECS + 0.01));
-    }
 }
 
 /// Runs out the machines' deadlines on the poll clock, and wakes for the next one.
@@ -465,6 +392,16 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         let cx = PeekCx { dwell, at_edge: pointer.at_edge };
         next_peek.on(event, now, cx);
     }
+    if next_peek.open() || pointer.held {
+        let now_held = crate::view::sidebar::peek_held(s);
+        if now_held != pointer.held {
+            let event = PeekEvent::Corridor { inside: pointer.in_corridor, held: now_held };
+            input.note_event(&event);
+            let event = pointer.heard(event);
+            let cx = PeekCx { dwell, at_edge: pointer.at_edge };
+            next_peek.on(event, now, cx);
+        }
+    }
     input.pointer.set(pointer);
     if due(next_peek.due()) {
         let _ = next_peek.tick(now, pointer.can_start_edge(), pointer.keep_open());
@@ -474,21 +411,12 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         *s.kernel.slots.get_mut(&PEEK) = next_peek;
     }
 
-    let prev_a11y = *s.kernel.slots.untracked(&SIDEBAR_A11Y_DEFER);
-    let a11y_changed = due(prev_a11y.due());
-    let next_a11y = if a11y_changed {
-        *s.kernel.slots.get_mut(&SIDEBAR_A11Y_DEFER) = SidebarA11yDefer::Idle;
-        SidebarA11yDefer::Idle
-    } else {
-        prev_a11y
-    };
-
-    if let Some(at) = [s.layout.motion.due(), next_peek.due(), next_a11y.due()]
+    if let Some(at) = [s.layout.motion.due(), next_peek.due()]
         .into_iter()
         .flatten()
         .reduce(f64::min)
     {
         tx.wake_after(Duration::from_secs_f64((at - now).max(0.0)));
     }
-    motion_changed || peek_changed || a11y_changed
+    motion_changed || peek_changed
 }

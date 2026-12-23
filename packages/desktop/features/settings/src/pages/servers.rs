@@ -11,16 +11,21 @@ pub mod unavailable;
 use std::collections::HashMap;
 
 use opencode_i18n::t;
+use opencode_kit::json::__serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use opencode_kit::json::lenient::{
+    KeyStr, SeqItem, StrictIgnored, StrictLenientBool, StrictLenientStr, StrictLenientString,
+    StrictOptSeq, lenient_arms, strict_drain_map, strict_drain_seq, strict_map,
+};
 use opencode_kit::servers::ServerKey;
 use opencode_servers::ServerConn;
 use opencode_servers::health::{Health, Indicator, indicator, is_unauthorized};
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::popup::{self, Item, Menu, PopupHost};
+use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets::{self, BODY_MED};
 use rune::{Align, El, Tx, col, el, icon, row, rule, text};
 use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
-use serde_json::Value;
 
 use super::{ghost_menu_button, header_with, page_with, select_cb};
 use crate::host::{HttpServer, SettingsHost};
@@ -83,16 +88,113 @@ pub fn load(s: &mut dyn SettingsHost) {
     }
 }
 
-/// The shell the global config sets: the last document's before the first folder's.
-pub fn global_shell(entries: &[Value]) -> String {
-    let end = entries.iter().position(|e| e["type"] == "directory").unwrap_or(entries.len());
-    entries[..end]
-        .iter()
-        .filter(|e| e["type"] == "document")
-        .filter_map(|e| e["info"]["shell"].as_str())
-        .next_back()
-        .unwrap_or_default()
-        .to_owned()
+struct WireShell(Option<(String, String, bool)>);
+
+impl SeqItem for WireShell {
+    type Out = (String, String, bool);
+    fn into_out(self) -> Option<Self::Out> {
+        self.0
+    }
+}
+
+strict_map!('de, WireShell, WireShell(None), |map| {
+    let (mut path, mut name, mut acceptable) = (None, None, None);
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "path" => path = map.next_value::<StrictLenientString>()?.0,
+            "name" => name = map.next_value::<StrictLenientString>()?.0,
+            "acceptable" => acceptable = map.next_value::<StrictLenientBool>()?.0,
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+    Ok(WireShell(path.zip(name).map(|(p, n)| (p, n, acceptable.unwrap_or(true)))))
+});
+
+/// Streams `GET /api/config/shell` JSON bytes directly into `(path, name, acceptable)` rows without
+/// building a `serde_json::Value` DOM.
+pub fn parse_shells_bytes(bytes: &[u8]) -> Result<Option<Vec<(String, String, bool)>>, String> {
+    opencode_kit::json::from_slice::<StrictOptSeq<WireShell>>(bytes)
+        .map(|r| r.0)
+        .map_err(|e| e.to_string())
+}
+
+struct WireShellInfo(Option<String>);
+
+strict_map!('de, WireShellInfo, WireShellInfo(None), |map| {
+    let mut shell = None;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        if &*k == "shell" {
+            shell = map.next_value::<StrictLenientString>()?.0;
+        } else {
+            map.next_value::<StrictIgnored>()?;
+        }
+    }
+    Ok(WireShellInfo(shell))
+});
+
+enum WireShellConfigEntry {
+    Directory,
+    Document(Option<String>),
+    Other,
+}
+
+strict_map!('de, WireShellConfigEntry, WireShellConfigEntry::Other, |map| {
+    let mut ty = None;
+    let mut shell = None;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "type" => ty = map.next_value::<StrictLenientStr<'de>>()?.0,
+            "info" => shell = map.next_value::<WireShellInfo>()?.0,
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+    Ok(match ty.as_deref() {
+        Some("directory") => WireShellConfigEntry::Directory,
+        Some("document") => WireShellConfigEntry::Document(shell),
+        _ => WireShellConfigEntry::Other,
+    })
+});
+
+struct WireGlobalShell(Option<String>);
+
+impl<'de> Deserialize<'de> for WireGlobalShell {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(WireGlobalShell, WireGlobalShell(None));
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<WireGlobalShell, A::Error> {
+                strict_drain_map(map)?;
+                Ok(WireGlobalShell(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<WireGlobalShell, A::Error> {
+                let mut last: Option<String> = None;
+                while let Some(entry) = seq.next_element::<WireShellConfigEntry>()? {
+                    match entry {
+                        WireShellConfigEntry::Directory => {
+                            strict_drain_seq(seq)?;
+                            break;
+                        }
+                        WireShellConfigEntry::Document(Some(shell)) => last = Some(shell),
+                        WireShellConfigEntry::Document(None) | WireShellConfigEntry::Other => {}
+                    }
+                }
+                Ok(WireGlobalShell(Some(last.unwrap_or_default())))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// Streams `GET /api/config` JSON bytes directly into the global shell value without building a
+/// `serde_json::Value` DOM (returning `None` for non-array roots).
+pub fn parse_global_shell_bytes(bytes: &[u8]) -> Result<Option<String>, String> {
+    opencode_kit::json::from_slice::<WireGlobalShell>(bytes)
+        .map(|r| r.0)
+        .map_err(|e| e.to_string())
 }
 
 /// `createShellOptions`: Auto first, then each shell by its name (its path where two share one),
@@ -171,13 +273,20 @@ fn servers_single_sections(p: &Pal, conn_row: El, shell_rows: Option<Vec<El>>) -
 #[inline(never)]
 fn servers_multi_card(s: &dyn SettingsHost, p: &Pal, server: &Server, ready: bool, row: El) -> El {
     let selected = &s.settings_pages().server.key;
-    let row = if ready {
-        let target = if server.key == *selected { "settings-shell".to_owned() } else { format!("settings-shell:{}", server.key) };
-        super::revealable(s, p, &target, 20.0, row)
-    } else {
+    let row = if !ready {
         row
+    } else if server.key == *selected {
+        super::revealable(s, p, "settings-shell", 20.0, row)
+    } else {
+        with_prefixed_key("settings-shell:", server.key.as_str(), |target| {
+            super::revealable(s, p, target, 20.0, row)
+        })
     };
-    col().key(format!("settings-server-{}", server.key)).role("region").label(server.name.clone()).w_full().child(card(p, vec![row]))
+    with_prefixed_key("settings-server-", server.key.as_str(), |k| col().key(k))
+        .role("region")
+        .label(server.name.clone())
+        .w_full()
+        .child(card(p, vec![row]))
 }
 
 #[inline(never)]
@@ -219,8 +328,9 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
 fn shell_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, target: &str) -> Vec<El> {
     let st = s.settings_pages().servers.shells.get(&server.key).cloned().unwrap_or_default();
     let key = server.key.clone();
-    let anchor = format!("settings-shell-select-{}", server.key);
-    let control = select_cb(s, p, &anchor, t!("settings.general.row.shell.title"), options(&st), &st.current, move |s, value, _| set_shell(s, &key, value));
+    let control = with_prefixed_key("settings-shell-select-", server.key.as_str(), |anchor| {
+        select_cb(s, p, anchor, t!("settings.general.row.shell.title"), options(&st), &st.current, move |s, value, _| set_shell(s, &key, value))
+    });
     super::rows(s, p, 20.0, vec![(target, setting(p, target, t!("settings.general.row.shell.title"), t!("settings.general.row.shell.description"), control))])
 }
 
@@ -248,12 +358,12 @@ fn status_badge(p: &Pal, key: &'static str, label: &'static str) -> El {
 fn plugin_server_row_wrap(s: &dyn SettingsHost, p: &Pal, server_key: &ServerKey, rec_name: &str, hidden: bool) -> El {
     let drawn = s.plugin_server_row(p, server_key.as_str()).unwrap_or_else(|| text(rec_name.to_owned()).font(BODY_MED.lh(16.0)).color(p.text));
     let drawn = if hidden { drawn.opacity(0.6) } else { drawn };
-    col().key(format!("settings-server-row-{server_key}")).w_full().py(20.0).child(drawn)
+    with_prefixed_key("settings-server-row-", server_key.as_str(), |k| col().key(k)).w_full().py(20.0).child(drawn)
 }
 
 #[inline(never)]
 fn http_server_row_wrap(server_key: &ServerKey, inner: El) -> El {
-    col().key(format!("settings-server-row-{server_key}")).w_full().py(20.0).child(inner)
+    with_prefixed_key("settings-server-row-", server_key.as_str(), |k| col().key(k)).w_full().py(20.0).child(inner)
 }
 
 fn connection_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, shell_menu: bool) -> El {
@@ -264,7 +374,7 @@ fn connection_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server:
         Kind::Http(http) => {
             let key = ServerConn::http_server(&http.url).map_or_else(|| ServerKey::new(&http.url), |c| c.key());
             let health = s.server_health(&key);
-            let open = s.popup().open_at(&format!("settings-server-menu-{}", http.url));
+            let open = with_prefixed_key("settings-server-menu-", &http.url, |k| s.popup().open_at(k));
             http_server_row_wrap(&server.key, http_row_with::<H>(p, http, health.as_ref(), shell_key, open, hidden))
         }
         Kind::Own { .. } => own_row::<H>(s, p, server, shell_key, hidden),
@@ -323,6 +433,13 @@ fn build_server_menu(s: &dyn SettingsHost, server_key: &ServerKey, http_url: Opt
             menu = menu.item(Item::new("disable-local", t!("rune.server.menu.disableLocal")));
         }
     }
+    let plugin_items = s.server_row_menu_items(server_key.as_str());
+    if !plugin_items.is_empty() {
+        menu = menu.separator();
+        for (key, title, enabled) in plugin_items {
+            menu = menu.item(Item::new(format!("plugin:{key}"), title).enabled(enabled));
+        }
+    }
     if http_url.is_some() {
         menu = menu.separator().item(Item::new("remove", format!("{}…", t!("dialog.server.menu.remove"))));
     }
@@ -345,6 +462,7 @@ fn handle_server_menu_pick(
 ) {
     match picked {
         Some(p) if handle_shell_pick(s, p, shell_key, opts, tx) => {}
+        Some(p) if let Some(item_key) = p.strip_prefix("plugin:") => s.run_server_row_menu_item(item_key, server_key.as_str(), tx),
         Some("show") => {
             tx.instant();
             s.set_server_hidden(server_key, false, tx);
@@ -373,13 +491,14 @@ fn handle_server_menu_pick(
 fn server_dots<H: SettingsHost + PopupHost + 'static>(
     p: &Pal,
     anchor: String,
+    label: &str,
     server_key: ServerKey,
     http_url: Option<String>,
     shell_key: Option<ServerKey>,
     open: bool,
 ) -> El {
     let anchor_open = anchor.clone();
-    crate::dots_menu_button::<H>(p, anchor, 20.0, open, move |s: &mut H, tx: &mut Tx| {
+    popup::dots_menu_button::<H>(p, anchor, format!("{}: {label}", t!("common.moreOptions")), 20.0, open, move |s: &mut H, tx: &mut Tx| {
         if let Some(key) = &shell_key
             && !s.settings_pages().servers.shells.contains_key(key)
         {
@@ -442,7 +561,7 @@ fn own_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Serve
     let disabled = s.local_server_disabled();
     let forced = s.local_server_forced_disabled();
     let open = s.popup().open_at("settings-server-menu");
-    let dots = server_dots::<H>(p, "settings-server-menu".to_owned(), server.key.clone(), None, shell_key, open);
+    let dots = server_dots::<H>(p, "settings-server-menu".to_owned(), &server.name, server.key.clone(), None, shell_key, open);
     let enable = (disabled && s.can_toggle_local_server()).then(|| {
         let mut btn = widgets::button(t!("rune.server.menu.enableLocal"), ButtonVariant::Neutral)
             .size(rune_kit::ButtonSize::Small)
@@ -480,14 +599,14 @@ fn http_row_frame(p: &Pal, server: &HttpServer, health: Option<&Health>, hidden:
 fn http_row_with<H: SettingsHost + PopupHost + 'static>(p: &Pal, server: &HttpServer, health: Option<&Health>, shell_key: Option<ServerKey>, open: bool, hidden: bool) -> El {
     let anchor = format!("settings-server-menu-{}", server.url);
     let server_key = ServerConn::http_server(&server.url).map_or_else(|| ServerKey::new(&server.url), |c| c.key());
-    let dots = server_dots::<H>(p, anchor, server_key, Some(server.url.clone()), shell_key, open);
+    let dots = server_dots::<H>(p, anchor, server.name.as_deref().unwrap_or(&server.url), server_key, Some(server.url.clone()), shell_key, open);
     let authenticate = is_unauthorized(health).then(|| {
         let url = server.url.clone();
-        widgets::button(t!("server.action.authenticate"), ButtonVariant::Neutral)
+        let btn = widgets::button(t!("server.action.authenticate"), ButtonVariant::Neutral)
             .size(rune_kit::ButtonSize::Small)
             .on_press(move |s: &mut H, tx: &mut Tx| open_edit_http(s, &url, tx))
-            .build(&kit(p))
-            .key(format!("settings-server-authenticate-{}", server.url))
+            .build(&kit(p));
+        with_prefixed_key("settings-server-authenticate-", &server.url, |k| btn.key(k))
     });
     http_row_frame(p, server, health, hidden, authenticate, dots)
 }

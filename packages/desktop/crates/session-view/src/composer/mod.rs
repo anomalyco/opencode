@@ -4,16 +4,17 @@
 
 pub mod attachments;
 mod field_menu;
+mod pills;
 mod view;
 pub use opencode_runtime::composer_mode as mode;
 pub use opencode_ui::prompt_history as history;
-pub use view::{composer, composer_in, request_dock};
+pub use opencode_ui::widgets::{submit_button, submit_ink, submit_surface};
+pub use view::{composer, composer_in, composer_with_region, request_dock};
 
 use opencode_kit::client::PathAttachment;
 use opencode_kit::model::Attachment;
 use rune::{
-    Color, El, KeyEvent, MotionIntent, Shadow, Spring, SpringPair, TextEdit, TextStyle,
-    Transition, Tx, col, el, icon, row, spacer, text,
+    El, KeyEvent, Spring, SpringPair, TextEdit, TextStyle, Transition, Tx, col, el, icon, spacer,
 };
 use rune_theme_opencode::icons as ic;
 
@@ -39,27 +40,295 @@ fn preview_origin(drawn: Option<([f32; 4], f32)>) -> &'static str {
     }
 }
 
-pub fn launch_queued(from: &str, target: String, tx: &mut Tx) {
+pub fn launch_queued(from: &str, target: String, landed: rune::Live<f32>, tx: &mut Tx) {
     if from == DICTATION_HEARD {
-        tx.read_presented_erased(from, move |_, drawn, tx| tx.launch(preview_origin(drawn), target));
+        tx.read_presented_erased(from, move |_, drawn, tx| tx.launch_gated(preview_origin(drawn), target, landed));
     } else {
-        tx.launch(from, target);
+        tx.launch_gated(from, target, landed);
     }
+}
+
+fn plain_line(text: &str) -> bool {
+    text.len() <= 54 && !text.trim().is_empty() && !text.contains(['\r', '\n'])
+        && !crate::user_markdown::scan_str(text).is_active()
+        && opencode_kit::mention::session_tokens(text).is_empty()
+        && opencode_kit::mention::plain_session_ids(text).is_empty()
+}
+
+mod ops {
+    use opencode_kit::client::PathAttachment;
+    use opencode_kit::model::{Attachment, Inbox, Transcript};
+    use rune::{TextEdit, Tx};
+
+    use super::{ComposerHost, attachments};
+    use crate::TimelineHost;
+    use crate::jump::Ends;
+    use crate::working::Working;
+
+    pub(super) type LayoutRead = Box<dyn FnOnce(&mut dyn LandOps, Option<[f32; 4]>, &mut Tx)>;
+    pub(super) type PresentedRead =
+        Box<dyn FnOnce(&mut dyn LandOps, Option<([f32; 4], f32)>, &mut Tx)>;
+
+    pub(super) trait LandOps: 'static {
+        fn ends(&self) -> &Ends;
+        fn return_to_end(&mut self, session: &str);
+        fn watch_glide(&self, session: &str, tx: &mut Tx);
+        fn inbox_for(&self, session: &str) -> Option<&Inbox>;
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
+        fn session_revert(&self, session: &str) -> Option<&str>;
+        fn working_state(&self) -> &Working;
+        fn smooth_timeline(&self) -> bool;
+        fn smooth_scroll(&self) -> bool;
+        fn reduced_motion(&self) -> bool;
+        fn read_layout(&self, tx: &mut Tx, key: String, f: LayoutRead);
+        fn read_presented(&self, tx: &mut Tx, key: String, f: PresentedRead);
+        fn launch_prompt(&mut self, session: &str, local: &str, from: &str, tx: &mut Tx);
+    }
+
+    const _: Option<&dyn LandOps> = None;
+
+    impl<S: TimelineHost> LandOps for S {
+        fn ends(&self) -> &Ends { <S as TimelineHost>::ends(self) }
+        fn return_to_end(&mut self, session: &str) { crate::jump::return_to_end(self, session); }
+        fn watch_glide(&self, session: &str, tx: &mut Tx) { crate::jump::watch_glide(self, session, tx); }
+        fn inbox_for(&self, session: &str) -> Option<&Inbox> {
+            <S as TimelineHost>::inbox_for(self, session)
+        }
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) {
+            let _ = <S as TimelineHost>::with_transcript(self, session, f);
+        }
+        fn session_revert(&self, session: &str) -> Option<&str> {
+            <S as TimelineHost>::session_revert(self, session)
+        }
+        fn working_state(&self) -> &Working { <S as TimelineHost>::working_state(self) }
+        fn smooth_timeline(&self) -> bool { <S as TimelineHost>::smooth_timeline(self) }
+        fn smooth_scroll(&self) -> bool { <S as TimelineHost>::smooth_scroll(self) }
+        fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
+        fn read_layout(&self, tx: &mut Tx, key: String, f: LayoutRead) {
+            tx.read_layout(key, move |s: &mut S, rect, tx| f(s, rect, tx));
+        }
+        fn read_presented(&self, tx: &mut Tx, key: String, f: PresentedRead) {
+            tx.read_presented(key, move |s: &mut S, drawn, tx| f(s, drawn, tx));
+        }
+        fn launch_prompt(&mut self, session: &str, local: &str, from: &str, tx: &mut Tx) {
+            attachments::launch_prompt(self, session, local, from, tx);
+        }
+    }
+
+    pub(super) trait ComposerOps: 'static {
+        fn composer_edit(&self) -> &TextEdit;
+        fn composer_edit_mut(&mut self) -> &mut TextEdit;
+        fn composer_busy(&self) -> bool;
+        fn composer_stop(&mut self, tx: &mut Tx);
+        fn composer_attachments(&self) -> &[Attachment];
+        fn composer_paste_attachment(&mut self, attachment: Attachment) -> bool;
+        fn composer_accepts_images(&self) -> bool;
+        fn composer_stage_pasted_image(
+            &mut self,
+            mime: &str,
+            ext: &str,
+            bytes: &[u8],
+        ) -> Option<attachments::PasteOutcome>;
+        fn composer_stage_pasted_text(&mut self, text: &str) -> Option<attachments::PasteOutcome>;
+        fn composer_paste_rejected(&mut self, title: &str, description: &str);
+        fn composer_paste_files(&mut self, files: &[std::path::PathBuf]) -> bool;
+        fn composer_path_attachments(&self) -> &[PathAttachment];
+        fn composer_has_extra_payload(&self) -> bool;
+        fn composer_shell_mode(&self) -> bool;
+        fn composer_dictating(&self) -> bool;
+        fn composer_on_change(&mut self, tx: &mut Tx);
+        fn transcript_source_id(&self) -> u64;
+        fn active_session_id(&self) -> Option<&str>;
+        fn clock(&self) -> f64;
+    }
+
+    const _: Option<&dyn ComposerOps> = None;
+
+    impl<S: ComposerHost> ComposerOps for S {
+        fn composer_edit(&self) -> &TextEdit { <S as ComposerHost>::composer_edit(self) }
+        fn composer_edit_mut(&mut self) -> &mut TextEdit {
+            <S as ComposerHost>::composer_edit_mut(self)
+        }
+        fn composer_busy(&self) -> bool { <S as ComposerHost>::composer_busy(self) }
+        fn composer_stop(&mut self, tx: &mut Tx) { <S as ComposerHost>::composer_stop(self, tx); }
+        fn composer_attachments(&self) -> &[Attachment] {
+            <S as ComposerHost>::composer_attachments(self)
+        }
+        fn composer_paste_attachment(&mut self, attachment: Attachment) -> bool {
+            <S as ComposerHost>::composer_paste_attachment(self, attachment)
+        }
+        fn composer_accepts_images(&self) -> bool {
+            <S as ComposerHost>::composer_accepts_images(self)
+        }
+        fn composer_stage_pasted_image(
+            &mut self,
+            mime: &str,
+            ext: &str,
+            bytes: &[u8],
+        ) -> Option<attachments::PasteOutcome> {
+            <S as ComposerHost>::composer_stage_pasted_image(self, mime, ext, bytes)
+        }
+        fn composer_stage_pasted_text(&mut self, text: &str) -> Option<attachments::PasteOutcome> {
+            <S as ComposerHost>::composer_stage_pasted_text(self, text)
+        }
+        fn composer_paste_rejected(&mut self, title: &str, description: &str) {
+            <S as ComposerHost>::composer_paste_rejected(self, title, description);
+        }
+        fn composer_paste_files(&mut self, files: &[std::path::PathBuf]) -> bool {
+            <S as ComposerHost>::composer_paste_files(self, files)
+        }
+        fn composer_path_attachments(&self) -> &[PathAttachment] {
+            <S as ComposerHost>::composer_path_attachments(self)
+        }
+        fn composer_has_extra_payload(&self) -> bool {
+            <S as ComposerHost>::composer_has_extra_payload(self)
+        }
+        fn composer_shell_mode(&self) -> bool { <S as ComposerHost>::composer_shell_mode(self) }
+        fn composer_dictating(&self) -> bool { <S as ComposerHost>::composer_dictating(self) }
+        fn composer_on_change(&mut self, tx: &mut Tx) {
+            <S as ComposerHost>::composer_on_change(self, tx);
+        }
+        fn transcript_source_id(&self) -> u64 { <S as TimelineHost>::transcript_source_id(self) }
+        fn active_session_id(&self) -> Option<&str> {
+            <S as TimelineHost>::active_session_id(self)
+        }
+        fn clock(&self) -> f64 { <S as TimelineHost>::clock(self) }
+    }
+}
+
+// Virtual rows may be unmounted, including a steer that has just moved into
+// the transcript. Measure plain words directly. A badge can display a title
+// of any width, so only trust the actual laid-out bubble for rich content.
+#[inline(never)]
+fn prior_width(s: &dyn ops::LandOps, session: &str, local: &str, tx: &mut Tx) -> std::rc::Rc<std::cell::Cell<f32>> {
+    use opencode_kit::model::{Message, NoticeKind};
+    let widest = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+    let mut include = |id: &str, text: Option<&str>| {
+        if id == local || !widest.get().is_finite() { return; }
+        if crate::timeline::attachments::any(id) || !opencode_kit::model::user_comments(id).is_empty() {
+            widest.set(f32::INFINITY);
+            return;
+        }
+        if let Some(text) = text.filter(|v| plain_line(v))
+            && opencode_kit::mention::user_mentions(id).is_empty()
+        {
+            let w = crate::fold::one_line_bubble(text, crate::style::bubble_max() - 24.0);
+            widest.set(widest.get().max(w.unwrap_or(f32::INFINITY)));
+            return;
+        }
+        let width = widest.clone();
+        s.read_layout(tx, format!("u-{id}/bubble"), Box::new(move |_, rect, tx| {
+            tx.live_only();
+            let one_line = crate::style::bubble_font(true).line_px() + 16.5;
+            let w = rect.filter(|r| r[2] > 0.0 && r[3] > 0.0 && r[3] <= one_line)
+                .map_or(f32::INFINITY, |r| r[2]);
+            width.set(width.get().max(w));
+        }));
+    };
+    if let Some(inbox) = s.inbox_for(session) {
+        for item in inbox.steering() {
+            if !item.files.is_empty() { widest.set(f32::INFINITY); break; }
+            include(&item.id, Some(&item.text));
+        }
+    }
+    s.visit_transcript(session, &mut |t| {
+        for msg in t.messages[..t.visible_len(s.session_revert(session))].iter().rev() {
+            // A job report can fold into the turn between two delivered
+            // prompts. Keep looking through it, without inflating cold text.
+            match msg {
+                Message::User { id, text } => include(id, text.as_live_str()),
+                Message::Notice(n) if !matches!(n.kind, NoticeKind::Idle(_)) => continue,
+                _ => break,
+            }
+        }
+    });
+    widest
+}
+
+/// Read the source and the actual Jump button (including localized pill styles)
+/// before the commit clears the editor. Both use window coordinates.
+#[inline]
+pub fn land_steer<S: TimelineHost>(s: &mut S, session: &str, local: &str, text: &str, tx: &mut Tx) {
+    land_steer_inner(s, session, local, text, tx);
+}
+
+#[inline(never)]
+fn land_steer_inner(s: &mut dyn ops::LandOps, session: &str, local: &str, text: &str, tx: &mut Tx) {
+    if s.ends().at_end(session) || !s.smooth_timeline() || !s.smooth_scroll() || s.reduced_motion()
+        || s.ends().recall.marks(session).has_activity_lane()
+        || !plain_line(text)
+    {
+        return land_inner(s, session, local, "prompt", tx);
+    }
+    tx.animated();
+    tx.motion(opencode_ui::roll::SLIDE);
+    tx.follow_edge();
+    let scroll = format!("scroll-{session}");
+    let prior = prior_width(s, session, local, tx);
+    let was_far = s.ends().is_far_untracked(session);
+    s.return_to_end(session);
+    s.watch_glide(session, tx);
+    let words = text.to_owned();
+    let local = local.to_owned();
+    let left = std::rc::Rc::new(std::cell::Cell::new(None));
+    let start = left.clone();
+    s.read_presented(tx, "prompt".to_owned(), Box::new(move |_, drawn, tx| {
+        tx.live_only();
+        // Align the editor's 16 pt text inset with the bubble's 12 pt inset.
+        start.set(drawn.map(|(r, _)| r[0] + 4.0));
+    }));
+    let edge = std::rc::Rc::new(std::cell::Cell::new(None));
+    let jump = edge.clone();
+    s.read_presented(tx, "jump-latest".to_owned(), Box::new(move |_, drawn, tx| {
+        tx.live_only();
+        jump.set(drawn.filter(|(_, alpha)| *alpha > 0.0).map(|(r, _)| r[0]));
+    }));
+    s.read_layout(tx, scroll.clone(), Box::new(move |_, rect, tx| {
+        let Some((r, w)) = rect.and_then(|r| {
+            let w = crate::fold::one_line_bubble(&words, crate::fold::text_width(r[2], false))?;
+            Some((r, w))
+        }) else {
+            return tx.scroll_to(scroll, 0.0, f32::MAX);
+        };
+        tx.scroll_to_glide(scroll, 0.0, f32::MAX, rune::ScrollGlide::new()
+            .spring(Spring::new(0.225, 0.0)).pre_jump(false));
+        let Some(x) = left.get() else { return };
+        // The launch bends toward the right. Keep its initial turn clear of Jump.
+        if opencode_i18n::direction() == opencode_i18n::Direction::Rtl
+            || rune::Direction::of(&words) == Some(rune::Direction::Rtl) { return; }
+        if let Some(button) = edge.get() {
+            if x + w + 8.0 > button { return; }
+        } else if was_far { return; }
+        let row = crate::fold::row_width(r[2]);
+        let right = r[0] + (r[2] + row) * 0.5;
+        // A wider bubble even two rows back can cross the bend.
+        let travel = row.min(right - x) - w;
+        if travel > 0.0 && prior.get() <= travel * 0.72 {
+            tx.launch_rising("prompt", format!("u-{local}/bubble"), 106.0);
+        }
+    }));
 }
 
 /// Follow the timeline to its end (packages/app/src/session/timeline/virtualizer.tsx).
 /// While catching up, let the new row rise with the scroll rather than launching
 /// toward a mounted but off-screen destination behind the composer.
+#[inline]
 pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, tx: &mut Tx) {
+    land_inner(s, session, local, from, tx);
+}
+
+#[inline(never)]
+fn land_inner(s: &mut dyn ops::LandOps, session: &str, local: &str, from: &str, tx: &mut Tx) {
     let at_end = s.ends().at_end(session);
     let smooth = s.smooth_timeline() && !s.reduced_motion();
     let smooth_scroll = s.smooth_scroll() && !s.reduced_motion();
     if !at_end {
         let target = format!("scroll-{session}");
+        s.return_to_end(session);
         if smooth_scroll {
+            s.watch_glide(session, tx);
             tx.scroll_to(target, 0.0, f32::MAX);
         } else {
-            s.ends_mut().set_at_end(session, true);
             tx.scroll_to_y(target, f32::MAX);
         }
     }
@@ -75,19 +344,25 @@ pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, 
         tx.unclipped_flights();
         if from == DICTATION_HEARD {
             let (session, local) = (session.to_owned(), local.to_owned());
-            tx.read_presented(from, move |s: &mut S, drawn, tx| {
-                attachments::launch_prompt(s, &session, &local, preview_origin(drawn), tx);
-            });
+            s.read_presented(tx, from.to_owned(), Box::new(move |s, drawn, tx| {
+                s.launch_prompt(&session, &local, preview_origin(drawn), tx);
+            }));
         } else {
-            attachments::launch_prompt(s, session, local, from, tx);
+            s.launch_prompt(session, local, from, tx);
         }
     }
 }
 
 /// Like [`land`], but keeps a scrolled-up timeline where it is instead of jumping to the end.
+#[inline]
 pub fn land_in_place<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, tx: &mut Tx) {
+    land_in_place_inner(s, session, local, from, tx);
+}
+
+#[inline(never)]
+fn land_in_place_inner(s: &mut dyn ops::LandOps, session: &str, local: &str, from: &str, tx: &mut Tx) {
     if s.ends().at_end(session) {
-        land(s, session, local, from, tx);
+        land_inner(s, session, local, from, tx);
     } else if s.smooth_timeline() && !s.reduced_motion() {
         tx.animated();
         tx.motion(opencode_ui::roll::SLIDE);
@@ -129,40 +404,6 @@ pub fn is_stop_shortcut(ev: &KeyEvent) -> bool { crate::keymap::Bind::Stop.match
 /// `is_stop_shortcut`, following keyboard layout and physical-key fallback on non-Latin layouts
 /// (`packages/app/src/shell/commands/keymap.ts`, `opencode#66179`).
 pub fn is_stop_shortcut_tx(ev: &KeyEvent, tx: &Tx) -> bool { crate::keymap::Bind::Stop.matches_tx(ev, tx) }
-
-/// Ghost toolbar button around any label: `button-v2` ghost-muted at size normal
-/// (`button.css:41-44, 247-283`), 28 tall with 6 pt corners and 11 in from its start. The chevron
-/// (`editor.tsx:1108`, `-ms-0.5 -me-1` on the 6 pt gap) sits 4 after the label and 7 in from the
-/// end, in `icon-icon-muted` (`icon-icon-base` while `open`). Its keyboard ring sits 2 inside it
-/// (`editor.css:70-73`).
-pub fn ghost_with(p: &Pal, key: &str, label: El, chevron: bool, open: bool) -> El {
-    let room = chevron;
-    row()
-        .key(key)
-        .role("button")
-        .h(28.0)
-        .pl(11.0)
-        .pr(if room { 7.0 } else { 11.0 })
-        .gap(4.0)
-        .center_y()
-        .radius(6.0)
-        .hover(p.hover)
-        .press(p.pressed)
-        .hover_motion(crate::style::INSTANT, crate::style::INSTANT)
-        .focus_inset(p)
-        .child(label)
-        .children(room.then(|| icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(if open { p.icon } else { p.icon_muted }).opacity_motion(crate::style::INSTANT)))
-}
-
-/// The `/` between a provider and its model (`slash.css`): the neighbouring text's size and
-/// the page's 440 (`var(--font-weight-normal)` is never set), `icon-icon-faint`, 6 pt of space
-/// to its ink on each side.
-pub fn slash(p: &Pal, gap: f32) -> El {
-    // The margins less the glyph's side bearings (`margin-inline: -0.25px -0.34px`).
-    text("/").font(SLASH).color(p.icon_faint).ml((gap - 0.5).max(0.0) - 0.25).mr((gap - 0.5).max(0.0) - 0.34)
-}
-
-const SLASH: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 
 /// Default `+` attach button at the start of the toolbar (`⌘U`). The pickers start 4 after it
 /// (`ms-1`), the toolbar's 2 pt gap and its own 2.
@@ -258,7 +499,22 @@ pub trait ComposerHost: TimelineHost {
     fn composer_paste_attachment(&mut self, _attachment: Attachment) -> bool { false }
     /// Whether the currently selected model accepts inline image attachments.
     fn composer_accepts_images(&self) -> bool { true }
-    /// Surfaces a toast when a pasted image is rejected (size limit or non-vision model).
+    /// Stages pathless clipboard image bytes as an uploaded path attachment when the selected model
+    /// cannot read images inline; returning `None` falls back to [`Self::composer_paste_rejected`].
+    fn composer_stage_pasted_image(
+        &mut self,
+        _mime: &str,
+        _ext: &str,
+        _bytes: &[u8],
+    ) -> Option<attachments::PasteOutcome> {
+        None
+    }
+    /// Stages large pasted clipboard text as an uploaded `pasted-text-N.txt` path attachment so
+    /// oversized pastes do not block editor shaping; returning `None` falls back to inline paste.
+    fn composer_stage_pasted_text(&mut self, _text: &str) -> Option<attachments::PasteOutcome> {
+        None
+    }
+    /// Surfaces a toast when a pasted image is rejected (size limit, or non-vision host without staging).
     fn composer_paste_rejected(&mut self, _title: &str, _description: &str) {}
     /// Files pasted from the clipboard (Finder's ⌘C); true when the host attached them.
     fn composer_paste_files(&mut self, _files: &[std::path::PathBuf]) -> bool { false }
@@ -273,14 +529,19 @@ pub trait ComposerHost: TimelineHost {
     /// The upload card's cancel.
     fn composer_cancel_upload(&mut self, _id: &str) {}
     fn composer_quote_chips(&self, _p: &Pal) -> Vec<El> { Vec::new() }
-    fn composer_secret_chips(&self, _p: &Pal) -> Vec<El> { Vec::new() }
-    fn composer_secret_editor(&self, _p: &Pal) -> Option<El> { None }
     fn composer_has_extra_payload(&self) -> bool { false }
 
     /// The key of the suggestion row the composer's popover highlights (`@`, `/`), which the
     /// prompt names as its active descendant while focus stays in it.
     fn composer_active_option(&self) -> Option<String> { None }
-    fn composer_placeholder(&self) -> String { opencode_i18n::t!("ui.promptInput.placeholder.normal", slash = "/", at = "@") }
+    /// The key of the currently open composer suggestion listbox (`"mentions"`, `"directory"`, or
+    /// `"commands"`) while focus belongs to the prompt, even when the popup has zero matches.
+    fn composer_active_popup(&self) -> Option<&'static str> {
+        None
+    }
+    fn composer_placeholder(&self) -> String {
+        opencode_i18n::t!("ui.promptInput.placeholder.normal", slash = "/", at = "@")
+    }
     /// Optional inline plugin ghost text `(text, kind)` (`"suggestion" | "hint" | "status"`),
     /// hidden while IME composing and rendered without shifting composer layout height.
     fn composer_ghost_text(&self) -> Option<(&str, &str)> { None }
@@ -319,12 +580,14 @@ pub trait ComposerHost: TimelineHost {
     fn composer_toolbar_trailing(&self, _p: &Pal, _scope: &str) -> Vec<El> {
         Vec::new()
     }
-    fn composer_below_toolbar(&self, _p: &Pal) -> Option<El> { None }
+    fn composer_before_editor(&self, _p: &Pal) -> Option<El> { None }
     /// The height the composer holds while previews of other sizes replace its draft (Desktop's
     /// history list keeps the height it opened over, `editor.tsx:249`).
     fn composer_held_height(&self) -> Option<f32> { None }
     fn composer_on_change(&mut self, tx: &mut Tx) { tx.follow_edge(); }
-    fn composer_set_hovered(&mut self, _hovered: bool) {}
+    /// Called when the prompt caret or selection changes without text mutation (and immediately
+    /// after [`Self::composer_on_change`] when an edit also moves the caret).
+    fn composer_on_selection(&mut self, _tx: &mut Tx) {}
     fn composer_on_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool { false }
     /// Right-click on an inline mention pill inside the composer (`El::on_pill_secondary`).
     fn composer_on_pill_secondary(&mut self, _id: &str, _press: rune::PointerPress, _tx: &mut Tx) -> bool { false }
@@ -332,7 +595,11 @@ pub trait ComposerHost: TimelineHost {
 
 /// Whether the composer holds something to send: words (whitespace doesn't count), or files,
 /// paths and quotes outside shell mode.
-pub fn ready<S: ComposerHost>(s: &S) -> bool {
+#[inline]
+pub fn ready<S: ComposerHost>(s: &S) -> bool { ready_inner(s) }
+
+#[inline(never)]
+fn ready_inner(s: &dyn ops::ComposerOps) -> bool {
     let has_extra = !s.composer_attachments().is_empty()
         || !s.composer_path_attachments().is_empty()
         || s.composer_has_extra_payload();
@@ -340,8 +607,12 @@ pub fn ready<S: ComposerHost>(s: &S) -> bool {
 }
 
 /// Whether Send shows as Stop: the open session is busy and there's nothing to send.
-pub fn stopping<S: ComposerHost>(s: &S) -> bool {
-    s.composer_busy() && !ready(s) && !s.composer_dictating()
+#[inline]
+pub fn stopping<S: ComposerHost>(s: &S) -> bool { stopping_inner(s) }
+
+#[inline(never)]
+fn stopping_inner(s: &dyn ops::ComposerOps) -> bool {
+    s.composer_busy() && !ready_inner(s) && !s.composer_dictating()
 }
 
 /// Match packages/app/src/composer/editor/editor.tsx's 400 ms double-click
@@ -361,28 +632,45 @@ thread_local! {
 
 /// Capture the mounted button, then resolve its session at press time. Send
 /// synchronously promotes a draft into the session the second click will see.
-pub fn submit_id<S: ComposerHost>(s: &S, scope: &str) -> u64 {
+#[inline]
+pub fn submit_id<S: ComposerHost>(s: &S, scope: &str) -> u64 { submit_id_inner(s, scope) }
+
+#[inline(never)]
+fn submit_id_inner(s: &dyn ops::ComposerOps, scope: &str) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
     (std::ptr::from_ref(s.composer_edit()), s.transcript_source_id(), scope).hash(&mut hash);
     hash.finish()
 }
 
-fn submit_target<S: ComposerHost>(s: &S, surface: u64) -> u64 {
+#[inline(never)]
+fn submit_target(s: &dyn ops::ComposerOps, surface: u64) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
     (surface, s.active_session_id()).hash(&mut hash);
     hash.finish()
 }
 
+#[inline]
 pub fn record_send_click<S: ComposerHost>(s: &S, surface: u64, tx: &Tx) {
+    record_send_click_inner(s, surface, tx);
+}
+
+#[inline(never)]
+fn record_send_click_inner(s: &dyn ops::ComposerOps, surface: u64, tx: &Tx) {
     SUBMIT_STOP_GUARD.set(match tx.press_point() {
         Some(point) => StopGuard::Sent { surface: submit_target(s, surface), at: s.clock(), point },
         None => StopGuard::Ready,
     });
 }
 
+#[inline]
 pub fn stop_from_click<S: ComposerHost>(s: &mut S, surface: u64, tx: &mut Tx) {
+    stop_from_click_inner(s, surface, tx);
+}
+
+#[inline(never)]
+fn stop_from_click_inner(s: &mut dyn ops::ComposerOps, surface: u64, tx: &mut Tx) {
     // Consume once. Rune pairs clicks within four window points. Keyboard and
     // accessibility activation have no press point and always reach Stop.
     if let StopGuard::Sent { surface: sent, at, point } = SUBMIT_STOP_GUARD.take()
@@ -394,55 +682,4 @@ pub fn stop_from_click<S: ComposerHost>(s: &mut S, surface: u64, tx: &mut Tx) {
         return;
     }
     s.composer_stop(tx);
-}
-
-/// Desktop's composer submit (`editor.tsx:1483-1497`): `icon-button-v2` in the `submit`
-/// variant at `size-7 rounded-md`, as `submit.css` paints it. `bg-icon-button-contrast` under
-/// the top-lit `--submit-highlight` (white at 20%, 60% on dark's light fill), ringed and
-/// lifted by `--v2-elevation-button-contrast` (`theme.css:358-361,507-510`); hover and press
-/// lay `--submit-hover` and `overlay-contrast-pressed` over it. Without anything to send it
-/// is disabled: the same button at 40% (`submit.css:74-80`), with no hover.
-pub fn submit_button(p: &Pal, live: bool) -> El {
-    submit_surface(el().key("submit").role("button").size(28.0, 28.0).radius(6.0).center(), p, live)
-}
-
-/// Foreground ink for [`submit_button`] / [`submit_surface`] against `surface`: blends to 40%
-/// when disabled, matching `.opacity(0.4)` without allocating an isolated GPU layer.
-pub fn submit_ink(p: &Pal, surface: Color, live: bool) -> Color {
-    if live { p.q.submit_text } else { crate::palette::over(surface, p.q.submit_text, 0.4) }
-}
-
-/// Button-v2 submit elevation, including the disabled 40% alpha colors, for icon and labelled buttons.
-pub fn submit_surface(base: El, p: &Pal, live: bool) -> El {
-    let a = if live { 1.0 } else { 0.4 };
-    let dim = |c: Color| c.alpha(c.a * a);
-    let shadow = |y: f32, blur: f32, spread: f32, color: Color, inset: bool| Shadow { y, blur, spread, color: dim(color), inset, ..Shadow::default() };
-    let (white, black) = (Color::WHITE, Color::BLACK);
-    let elevation = if p.dark {
-        vec![
-            shadow(1.0, 2.0, 0.0, black.alpha(0.4), false),
-            shadow(0.0, 0.0, 0.5, p.q.submit_ring, false),
-            shadow(-0.5, 0.0, 0.0, white.alpha(0.3), false),
-        ]
-    } else {
-        vec![
-            shadow(1.0, 1.5, 0.0, black.alpha(0.2), false),
-            shadow(0.0, 0.0, 0.5, p.q.submit_ring, false),
-            shadow(1.0, 2.0, 0.0, white.alpha(0.14), true),
-            shadow(-1.0, 2.0, 0.0, black.alpha(0.06), true),
-        ]
-    };
-    let b = elevation
-        .into_iter()
-        .fold(base.fill(dim(p.q.submit)), El::box_shadow)
-        .gradient(white.alpha((if p.dark { 0.6 } else { 0.2 }) * a), white.alpha(0.0))
-        .motion(Spring::NONE)
-        .motion_intent(MotionIntent::CUT);
-    if !live {
-        // Disabled, so neither clickable nor a Tab stop (`editor.tsx:1548`), under the not-allowed cursor
-        // (`packages/ui/src/actions/submit.css:79`; Desktop's cursor reset leaves `:disabled` alone).
-        return b.disabled(true).focusable(false).hit().cursor(rune::Cursor::NotAllowed);
-    }
-    let (hover, pressed) = if p.dark { (black.alpha(0.08), black.alpha(0.4)) } else { (white.alpha(0.12), white.alpha(0.24)) };
-    b.hover(hover).press(pressed).focus_default(p)
 }

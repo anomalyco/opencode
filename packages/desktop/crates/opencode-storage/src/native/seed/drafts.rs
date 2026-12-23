@@ -2,14 +2,15 @@
 //! prompt history (`opencode.global.dat:prompt-history{,-shell}`) into Rune's `draft_doc` and
 //! `prompt-history.v1` documents.
 
+use super::json;
 use super::legacy::OfficialState;
 use super::workspace::workspace_namespace_candidates;
 
 use base64::Engine as _;
 use opencode_kit::model::PromptComment;
+use rune_sha::Sha256;
 use rusqlite::{Connection, OptionalExtension};
-use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
+use serde_json::{Map, Value};
 
 pub(super) const MAX_SEED_DOC_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const MAX_SEED_BLOB_BYTES: usize = 16 * 1024 * 1024;
@@ -344,7 +345,7 @@ fn convert_prompt_parts(
                     text.push_str(c);
                     let end = text.len();
                     if let Some(id) = rune_pill_id(kind, part) && start < end {
-                        pills.push(json!([start, end, id]));
+                        pills.push(Value::Array(vec![Value::from(start), Value::from(end), Value::String(id)]));
                     }
                 }
             }
@@ -352,7 +353,7 @@ fn convert_prompt_parts(
                 let (Some(name), Some(mime), Some(path)) = (part["filename"].as_str(), part["mime"].as_str(), part["path"].as_str()) else {
                     continue;
                 };
-                paths.push(json!({ "name": name, "mime": mime, "path": path }));
+                paths.push(json::str_obj(&[("name", name), ("mime", mime), ("path", path)]));
             }
             "image" => {
                 let name = part["filename"].as_str().unwrap_or("image").to_owned();
@@ -363,7 +364,7 @@ fn convert_prompt_parts(
                     .or_else(|| blob_id.starts_with("media:").then_some(blob_id))
                     .filter(|s| s.starts_with("media:"));
                 if let Some(media) = media_ref {
-                    files.push(json!({ "name": name, "mime": mime, "media": media }));
+                    files.push(json::obj(&mut [("name", Value::String(name)), ("mime", Value::String(mime)), ("media", Value::from(media))]));
                     continue;
                 }
                 let data_url = part["dataUrl"]
@@ -396,7 +397,12 @@ fn convert_prompt_parts(
                 *blob_budget -= bytes.len();
                 let size = bytes.len();
                 blobs_out.push((id.clone(), bytes));
-                files.push(json!({ "name": name, "mime": mime, "size": size, "blob": { "id": id } }));
+                files.push(json::obj(&mut [
+                    ("name", Value::String(name)),
+                    ("mime", Value::String(mime)),
+                    ("size", Value::from(size)),
+                    ("blob", json::pair("id", Value::String(id))),
+                ]));
             }
             _ => {}
         }
@@ -444,7 +450,7 @@ pub(super) fn convert_composer_value(
                 item["selection"]["startLine"].as_u64(),
                 item["selection"]["endLine"].as_u64(),
             ) {
-                context.push(json!({ "path": path, "start": start, "end": end }));
+                context.push(json::obj(&mut [("path", Value::from(path)), ("start", Value::from(start)), ("end", Value::from(end))]));
             }
         } else if let Some(comment) = parse_context_comment(item) {
             if let Ok(v) = serde_json::to_value(comment) {
@@ -466,19 +472,19 @@ pub(super) fn convert_composer_value(
 
     if !has_rich {
         return match (shell, p.text.trim().is_empty()) {
-            (true, _) => Ok(Some(json!({ "text": p.text, "mode": "shell" }).to_string())),
+            (true, _) => Ok(Some(json::obj(&mut [("text", Value::String(p.text)), ("mode", Value::from("shell"))]).to_string())),
             (false, true) => Ok(None),
-            (false, false) => Ok(Some(json!(p.text).to_string())),
+            (false, false) => Ok(Some(Value::String(p.text).to_string())),
         };
     }
 
     let mut obj = Map::new();
-    obj.insert("text".into(), json!(p.text));
+    obj.insert("text".into(), Value::String(p.text));
     if shell {
-        obj.insert("mode".into(), json!("shell"));
+        obj.insert("mode".into(), Value::from("shell"));
     }
     if let Some(c) = caret {
-        obj.insert("caret".into(), json!(c));
+        obj.insert("caret".into(), Value::from(c));
     }
     if !p.pills.is_empty() {
         obj.insert("pills".into(), Value::Array(p.pills));
@@ -523,12 +529,12 @@ pub(super) fn convert_prompt_history(official: &Connection, has_blobs: bool, not
                     text.push_str(c);
                     let end = text.len();
                     if let Some(id) = rune_pill_id(kind, part) && start < end {
-                        pills.push(json!([start, end, id]));
+                        pills.push(Value::Array(vec![Value::from(start), Value::from(end), Value::String(id)]));
                     }
                 }
             }
             if !text.trim().is_empty() {
-                out.push(json!({ "text": text, "pills": pills }));
+                out.push(json::obj(&mut [("text", Value::String(text)), ("pills", Value::Array(pills))]));
             }
         }
         out
@@ -538,5 +544,5 @@ pub(super) fn convert_prompt_history(official: &Connection, has_blobs: bool, not
     if normal.is_empty() && shell.is_empty() {
         return None;
     }
-    Some(json!({ "normal": normal, "shell": shell }).to_string())
+    Some(json::obj(&mut [("normal", Value::Array(normal)), ("shell", Value::Array(shell))]).to_string())
 }

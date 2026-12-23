@@ -14,6 +14,7 @@ pub(super) use settled::sealed_row;
 
 
 use opencode_kit::model::{CompactionStatus, Message, Transcript};
+use opencode_ui::virtual_key::with_stack_key_parts;
 use rune::{El, col, el, row, text};
 
 use super::parts::{footer_top, last_reply_text, settled_hover, sources_of};
@@ -143,9 +144,9 @@ fn render_turn_media<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: usi
         return None;
     }
     let range = crate::media::turn::turn_range(t, reply);
-    let last_text = last_reply_text(&t.messages[reply]).filter(|p| p.may_have_tick()).map_or(std::borrow::Cow::Borrowed(""), opencode_kit::model::ProseText::as_cow);
+    let last_text = last_reply_text(&t.messages[reply]).filter(|p| p.may_have_inline_media() || s.reply_index(&t.session).is_some()).map_or(std::borrow::Cow::Borrowed(""), opencode_kit::model::ProseText::as_cow);
     let tid = crate::media::turn::turn_id(t, reply);
-    let media = crate::media::turn::turn_gallery_media(tid, &t.messages[range], &last_text, &cfg, s.timeline_detail())?;
+    let media = crate::media::turn::gallery_for_turn(tid, &t.messages[range], &last_text, &cfg, s.timeline_detail(), s.reply_index(&t.session))?;
     crate::media::gallery::turn_gallery(s, p, &t.session, &media, &cfg, crate::style::content_w().max(0.0))
 }
 
@@ -188,6 +189,7 @@ pub(super) fn tail_state<S: TimelineHost>(
 pub(super) struct Lane {
     pub state: TurnTailState,
     pub working: bool,
+    pub thought_row: bool,
     pub copy: bool,
     pub mask: Option<[bool; 3]>,
     pub words: &'static str,
@@ -195,16 +197,51 @@ pub(super) struct Lane {
     pub retry: Option<(String, String)>,
 }
 
-/// A grouped thought can acquire ink before the label dwell expires. The poll
-/// timer and the lane must agree on the first frame the row owns that ink.
+/// Whether `turns::fold_turn` projects a trailing live `Block::Thought` under `Placement::Separate`:
+/// either a nonblank trailing reasoning part, or a blank/uncompleted one that is literally the final
+/// part of the active uncompleted, unhalted assistant step (a blank reasoning followed by an empty
+/// text part or hidden/stopped-empty tool is skipped by `turns::fold_turn`).
+fn separate_thought_row(messages: &[Message], detail: &crate::detail::Detail, executing: bool) -> bool {
+    use opencode_kit::model::{NoticeKind, Part};
+    if crate::working::walk_trailing_thoughts(messages, detail, executing, |_, _, body, _| body.is_blank()) {
+        return true;
+    }
+    for m in messages.iter().rev() {
+        match m {
+            Message::Assistant(a) => {
+                return !crate::turns::step_halted(a)
+                    && a.completed.is_none()
+                    && matches!(
+                        a.parts.last(),
+                        Some(Part::Reasoning { text, completed, .. }) if completed.is_none() || text.is_blank()
+                    );
+            }
+            Message::Notice(n)
+                if !matches!(n.kind, NoticeKind::Idle(_))
+                    && (crate::detail::notice_placement(n, detail) == crate::detail::Placement::Hidden
+                        || super::echoes_user_shell(n, messages)) => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Whether a projected trailing live `Block::Thought` owns the status slot for `t`. A grouped
+/// thought can acquire ink before the label dwell expires; the poll timer and the lane must agree
+/// on the first frame the row actually exists.
 pub(crate) fn thought_row<S: TimelineHost>(s: &S, t: &Transcript, busy: bool, activity: Option<LiveActivity>) -> bool {
     let session = t.session.as_str();
+    if !busy || s.working_label_for(session).is_some() || s.session_revert(session).is_some() {
+        return false;
+    }
     let settings = s.timeline_detail();
     match settings.placement(crate::detail::Category::Thinking) {
-        crate::detail::Placement::Separate => activity == Some(LiveActivity::Thinking),
-        crate::detail::Placement::Grouped if busy && s.working_label_for(session).is_none()
-            && s.subagents_awaited(session) == 0 && s.session_revert(session).is_none()
-            && !matches!(activity, Some(LiveActivity::Retrying | LiveActivity::WaitingUser(_))) =>
+        crate::detail::Placement::Separate => {
+            activity == Some(LiveActivity::Thinking)
+                && separate_thought_row(&t.messages, &settings, s.is_session_executing(session))
+        }
+        crate::detail::Placement::Grouped
+            if !matches!(activity, Some(LiveActivity::Retrying | LiveActivity::WaitingUser(_))) =>
         {
             crate::working::walk_trailing_thoughts(&t.messages, &settings, s.is_session_executing(session), |_, _, body, _| body.is_blank())
         }
@@ -212,30 +249,135 @@ pub(crate) fn thought_row<S: TimelineHost>(s: &S, t: &Transcript, busy: bool, ac
     }
 }
 
+struct StatusRowArgs<'a> {
+    session: &'a str,
+    turn_key: &'a str,
+    activity: &'a Activity,
+    working: bool,
+    drawn: bool,
+    delay_in: bool,
+    hint: Option<El>,
+    landing: bool,
+    fades: Option<&'a Fades>,
+}
+
+struct FooterArgs<'a> {
+    reply: Option<usize>,
+    sources: Option<&'a crate::sources_chip::Chip>,
+    interrupted: bool,
+    shown: bool,
+    tracks: Option<&'a Fades>,
+    mask: Option<[bool; 3]>,
+    y: f32,
+}
+
+mod ops {
+    use opencode_kit::model::{Message, Transcript};
+    use rune::El;
+
+    use super::{
+        FooterArgs, MessageFooterInfo, StatusRowArgs, render_turn_media, settled, sources_of, status_row, tail_state,
+        thought_row,
+    };
+    use crate::TimelineHost;
+    use crate::palette::Pal;
+    use crate::run_state::{LiveActivity, SessionRunState, TurnTailState};
+    use crate::sources_chip::Chip;
+
+    pub(super) trait TailOps: 'static {
+        fn run_state(&self, session: &str) -> SessionRunState;
+        fn line_hold(&self) -> &crate::line_reveal::Hold;
+        fn working_state(&self) -> &crate::working::Working;
+        fn tail_state(&self, session: &str, run: SessionRunState, flags: (bool, bool), anchor: &Message) -> TurnTailState;
+        fn thought_row(&self, t: &Transcript, busy: bool, activity: Option<LiveActivity>) -> bool;
+        fn session_revert(&self, session: &str) -> Option<&str>;
+        fn open_retry_copy(&self, t: &Transcript, revert: Option<&str>) -> Option<(String, String)>;
+        fn working_status(&self, run: SessionRunState) -> &'static str;
+        fn active_session_id(&self) -> Option<&str>;
+        fn reduced_motion(&self) -> bool;
+        fn software_decorative_reduced(&self) -> bool;
+        fn smooth_timeline(&self) -> bool;
+        fn turn_tail_extra(&self, p: &Pal, session: &str, turn: &str) -> Option<El>;
+        fn status_row(&self, p: &Pal, args: StatusRowArgs<'_>) -> El;
+        fn sources_of(&self, t: &Transcript, index: usize) -> Option<Chip>;
+        fn settled_footer(&self, p: &Pal, t: &Transcript, args: FooterArgs<'_>) -> El;
+        fn message_footer_version(&self) -> u64;
+        fn message_footer(&self, p: &Pal, info: &MessageFooterInfo<'_>) -> Vec<El>;
+        fn render_turn_media(&self, p: &Pal, t: &Transcript, reply: usize) -> Option<El>;
+    }
+
+    const _: Option<&dyn TailOps> = None;
+
+    impl<S: TimelineHost> TailOps for S {
+        fn run_state(&self, session: &str) -> SessionRunState { <S as TimelineHost>::run_state(self, session) }
+        fn line_hold(&self) -> &crate::line_reveal::Hold { <S as TimelineHost>::line_hold(self) }
+        fn working_state(&self) -> &crate::working::Working { <S as TimelineHost>::working_state(self) }
+        fn tail_state(
+            &self, session: &str, run: SessionRunState, (raw_busy, settling): (bool, bool), anchor: &Message,
+        ) -> TurnTailState {
+            tail_state(self, session, run, raw_busy, settling, anchor)
+        }
+        fn thought_row(&self, t: &Transcript, busy: bool, activity: Option<LiveActivity>) -> bool {
+            thought_row(self, t, busy, activity)
+        }
+        fn session_revert(&self, session: &str) -> Option<&str> { <S as TimelineHost>::session_revert(self, session) }
+        fn open_retry_copy(&self, t: &Transcript, revert: Option<&str>) -> Option<(String, String)> {
+            crate::run_state::open_retry(t, revert).map(|r| crate::turn_errors::retry_copy_for(self, r))
+        }
+        fn working_status(&self, run: SessionRunState) -> &'static str { crate::working::status(self, run) }
+        fn active_session_id(&self) -> Option<&str> { <S as TimelineHost>::active_session_id(self) }
+        fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
+        fn software_decorative_reduced(&self) -> bool { <S as TimelineHost>::software_decorative_reduced(self) }
+        fn smooth_timeline(&self) -> bool { <S as TimelineHost>::smooth_timeline(self) }
+        fn turn_tail_extra(&self, p: &Pal, session: &str, turn: &str) -> Option<El> {
+            <S as TimelineHost>::turn_tail_extra(self, p, session, turn)
+        }
+        fn status_row(&self, p: &Pal, a: StatusRowArgs<'_>) -> El {
+            status_row(self, p, a.session, a.turn_key, a.activity, a.working, a.drawn, a.delay_in, a.hint, a.landing, a.fades)
+        }
+        fn sources_of(&self, t: &Transcript, index: usize) -> Option<Chip> { sources_of(self, t, index) }
+        fn settled_footer(&self, p: &Pal, t: &Transcript, a: FooterArgs<'_>) -> El {
+            settled::footer(self, p, t, a.reply, a.sources, a.interrupted, a.shown, true, a.tracks, a.mask, a.y)
+        }
+        fn message_footer_version(&self) -> u64 { <S as TimelineHost>::message_footer_version(self) }
+        fn message_footer(&self, p: &Pal, info: &MessageFooterInfo<'_>) -> Vec<El> {
+            <S as TimelineHost>::message_footer(self, p, info)
+        }
+        fn render_turn_media(&self, p: &Pal, t: &Transcript, reply: usize) -> Option<El> {
+            render_turn_media(self, p, t, reply)
+        }
+    }
+}
+
+#[inline]
 pub(super) fn lane_state<S: TimelineHost>(
     s: &S, t: &Transcript, tk: &str, reply: Option<usize>, anchor: usize, detail: &super::TurnTailDetail,
+) -> Lane {
+    lane_state_inner(s, t, tk, reply, anchor, detail)
+}
+
+#[inline(never)]
+fn lane_state_inner(
+    s: &dyn ops::TailOps, t: &Transcript, tk: &str, reply: Option<usize>, anchor: usize, detail: &super::TurnTailDetail,
 ) -> Lane {
     let session = t.session.as_str();
     let run = s.run_state(session);
     let draining = reply.is_some_and(|i| s.line_hold().is_draining(session, t.messages[i].id()));
     let settling = s.working_state().is_settling(session, &detail.run);
-    let state = tail_state(s, session, run, detail.busy || draining, settling, &t.messages[anchor]);
+    let state = s.tail_state(session, run, (detail.busy || draining, settling), &t.messages[anchor]);
     let interrupted = state == TurnTailState::Interrupted;
     let copy = reply.is_some() && state.status().is_none() && !draining && !settling
         && run != crate::run_state::SessionRunState::Stopping;
-    let thought_row = thought_row(s, t, detail.busy, state.status());
+    let thought_row = s.thought_row(t, detail.busy, state.status());
     let compacting = state.status() == Some(LiveActivity::Working) && live_compaction(t, s.session_revert(session));
     let working = state.status().is_some() && !thought_row && !compacting;
-    let heading = match state.status() {
-        Some(activity @ (LiveActivity::Thinking | LiveActivity::WaitingBackground)) if working => {
-            s.working_state().steady.borrow().heading(session, activity).map(str::to_owned)
-        }
-        _ => None,
-    };
-    let retry = (state.status() == Some(LiveActivity::Retrying))
-        .then(|| crate::run_state::open_retry(t, s.session_revert(session)).map(|r| crate::turn_errors::retry_copy_for(s, r)))
+    let heading = (working && state.status() == Some(LiveActivity::Thinking))
+        .then(|| s.working_state().steady.borrow().heading(session, LiveActivity::Thinking).map(str::to_owned))
         .flatten();
-    let words = crate::working::status(s, run);
+    let retry = (state.status() == Some(LiveActivity::Retrying))
+        .then(|| s.open_retry_copy(t, s.session_revert(session)))
+        .flatten();
+    let words = s.working_status(run);
     let mask = (s.active_session_id() == Some(session)).then(|| {
         let w = s.working_state();
         let f = &w.fades;
@@ -244,9 +386,10 @@ pub(super) fn lane_state<S: TimelineHost>(
         f.working.show_working(tk, working, now, quiet, thought_row && s.smooth_timeline());
         f.interrupted.show(tk, interrupted, now, quiet);
         f.footer.show(tk, copy, now, quiet);
+        f.note_track_owner(session);
         f.visible_mask(tk)
     });
-    Lane { state, working, copy, mask, words, heading, retry }
+    Lane { state, working, thought_row, copy, mask, words, heading, retry }
 }
 
 /// A nonblank trailing thought owns a measured Thought row, even when grouped.
@@ -255,7 +398,7 @@ pub(crate) fn grouped_live_thoughts<'a, S: TimelineHost>(
 ) -> Option<crate::working::LiveThoughts<'a>> {
     if !turn_running || !is_thinking
         || detail.placement(crate::detail::Category::Thinking) != crate::detail::Placement::Grouped
-        || s.session_revert(&t.session).is_some() || s.subagents_awaited(&t.session) > 0
+        || s.session_revert(&t.session).is_some()
     {
         return None;
     }
@@ -264,22 +407,34 @@ pub(crate) fn grouped_live_thoughts<'a, S: TimelineHost>(
 
 /// Both the memo key and the row must agree on static opacity vs a Live binding.
 pub(super) fn live_tracks<S: TimelineHost>(s: &S, session: &str, f: &Fades, on: bool, landing: bool) -> bool {
+    live_tracks_ops(s, session, f, on, landing)
+}
+
+fn live_tracks_ops(s: &dyn ops::TailOps, session: &str, f: &Fades, on: bool, landing: bool) -> bool {
     !(s.reduced_motion() || s.software_decorative_reduced())
         && (on || landing || !f.resting() || s.working_state().has_session_state(session))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[inline]
 pub(super) fn turn_tail<S: TimelineHost>(
     s: &S, p: &Pal, t: &Transcript, row_key: &str, detail: &super::TurnTailDetail, reply: Option<usize>, anchor: usize,
 ) -> (El, TailFold) {
+    turn_tail_inner(s, p, t, row_key, detail, (reply, anchor))
+}
+
+#[inline(never)]
+fn turn_tail_inner(
+    s: &dyn ops::TailOps, p: &Pal, t: &Transcript, row_key: &str, detail: &super::TurnTailDetail,
+    (reply, anchor): (Option<usize>, usize),
+) -> (El, TailFold) {
     let session = t.session.as_str();
-    let tk = format!("{session}\0{}", detail.run);
-    let state = lane_state(s, t, &tk, reply, anchor, detail);
+    let run: &str = &detail.run;
+    let state = with_stack_key_parts(&[session, "\0", run], |tk| lane_state_inner(s, t, tk, reply, anchor, detail));
     let live = state.state.status().is_some();
     let interrupted = state.state == TurnTailState::Interrupted;
     let fades = state.mask.map(|_| &s.working_state().fades);
     let landing = fades.is_some_and(|f| row_key.strip_prefix("tail-").is_some_and(|turn| f.launched(turn)));
-    let tail_fold = if landing && reply.is_none()
+    let tail_fold = if !state.thought_row && landing && reply.is_none()
         && (detail.prompt_lead != super::rhythm::PromptLead::None || detail.tail >= super::rhythm::L - crate::working::LANE_TEXT_TOP - 0.5)
         && s.smooth_timeline() && !s.reduced_motion()
     {
@@ -292,7 +447,14 @@ pub(super) fn turn_tail<S: TimelineHost>(
         if state.working {
             *f.activity.borrow_mut() = std::mem::take(&mut activity);
         }
-        let hint = status_hint(s, p, session, row_key, &f.activity.borrow());
+        let hint = {
+            let act = f.activity.borrow();
+            if matches!(*act, Activity::Label { retry: Some(_), .. }) {
+                None
+            } else {
+                row_key.strip_prefix("tail-").and_then(|turn| s.turn_tail_extra(p, session, turn))
+            }
+        };
         // Keep the anchor until the label and its hint have both left.
         if !state.working && !drawn && hint.is_none() {
             *f.activity.borrow_mut() = Activity::Empty;
@@ -301,21 +463,34 @@ pub(super) fn turn_tail<S: TimelineHost>(
     });
     let hint_absent = hint.is_none();
     let frozen = fades.map(|f| f.activity.borrow());
-    let status = status_row(s, p, session, row_key, frozen.as_deref().unwrap_or(&activity), state.working, drawn, delay, hint, landing, fades);
+    let status = s.status_row(p, StatusRowArgs {
+        session, turn_key: row_key, activity: frozen.as_deref().unwrap_or(&activity),
+        working: state.working, drawn, delay_in: delay, hint, landing, fades,
+    });
     let status = if reply.is_some() && !live { status.ride_bottom(f32::MAX) } else { status };
-    let tracks = fades.filter(|f| live_tracks(s, session, f, live, landing));
-    let sources = reply.filter(|_| !interrupted).and_then(|i| sources_of(s, t, i));
+    let tracks = fades.filter(|f| live_tracks_ops(s, session, f, live, landing));
+    if let Some(f) = fades {
+        let uses_live = landing || !f.resting() || tracks.is_some()
+            || live_tracks_ops(s, session, f, state.working || drawn, landing);
+        f.set_live_bound(session, uses_live);
+    }
+    let sources = reply.filter(|_| !interrupted).and_then(|i| s.sources_of(t, i));
     let (y, height) = geometry(t, reply, sources.is_some(), interrupted, detail.tail);
-    let lane_h = if reply.is_none() && !interrupted && !drawn && hint_absent { 0.0 } else { height };
+    // Collapse layout height as soon as a live thought row takes over so `TurnTail` shrinks on the
+    // same frame the incoming `th-` row grows instead of holding `height` during the `Working` exit
+    // fade; `drawn` still keeps `status_pair` mounted until the fade settles.
+    let lane_h = if reply.is_none() && !interrupted && (!drawn || state.thought_row) && hint_absent { 0.0 } else { height };
     let copy_id = t.messages[reply.unwrap_or(anchor)].id();
-    let footer = settled::footer(s, p, t, reply, sources.as_ref(), interrupted, state.copy, true, tracks, state.mask, y);
+    let footer = s.settled_footer(p, t, FooterArgs {
+        reply, sources: sources.as_ref(), interrupted, shown: state.copy, tracks, mask: state.mask, y,
+    });
     let lane = el().w_full().h(lane_h).frame_motion(INSTANT).opacity_motion(INSTANT)
-        .hover_group_shared(settled_hover(copy_id)).hover_group_focus().hover_motion(INSTANT, INSTANT)
+        .hover_group_shared(settled_hover(copy_id)).hover_group_focus()
         .child(status).child(footer);
     let plugin_footer = if s.message_footer_version() != 0 {
         turn_footer_info(t, reply.unwrap_or(anchor), !live).map_or_else(Vec::new, |info| s.message_footer(p, &info))
     } else { Vec::new() };
-    let media = reply.filter(|_| state.copy && !interrupted).and_then(|i| render_turn_media(s, p, t, i));
+    let media = reply.filter(|_| state.copy && !interrupted).and_then(|i| s.render_turn_media(p, t, i));
     (wrap_tail(lane, media, plugin_footer), tail_fold)
 }
 
@@ -351,57 +526,51 @@ fn status_hint<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, ac
 /// 5s · what failed", faint, cut to the lane's width, the whole message in a tooltip above it.
 /// The countdown moves in place (`turn_errors::poll` wakes for each second).
 fn retry_note(p: &Pal, message: &str, info: &str) -> El {
-    let line = crate::tools::plain::one_line_owned(message.to_owned());
+    let line = rune::text::collapse_whitespace(message);
     row().key("retry").h(crate::working::H).gap(4.0).center_y().shrink().min_w(0.0).role("status")
-        .hit().cursor(rune::Cursor::Help).help(message.to_owned()).help_above()
-        .child(text(info.to_owned()).key("info").font(UI.features("\"tnum\"")).color(p.faint))
+        .hit().cursor(rune::Cursor::Help).help(message).help_above()
+        .child(text(info).key("info").font(UI.features("\"tnum\"")).color(p.faint))
         .child(text("\u{00b7}").key("sep").font(UI).color(p.faint))
         .child(text(line).key("what").font(UI).color(p.faint).shrink().min_w(0.0).truncate_fade())
 }
 
-/// The lane's row, as official's `StatusLane` lays it out (`timeline-status-lane`: flex, centred,
-/// 8 apart): Working's `words`, then what the host puts beside them (the background hint),
-/// centred on the 16 pt line at `LANE_TEXT_TOP`. A fading hint keeps the words' width on
-/// its own turn. A retry's countdown stands where the hint would. The lane of
-/// the turn a launched prompt opens (`landing`) waits, unseen, until that prompt's bubble lands.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn status_row<S: TimelineHost>(
-    s: &S, p: &Pal, session: &str, turn_key: &str, activity: &Activity, working: bool, drawn: bool,
-    delay_in: bool, hint: Option<El>, landing: bool, fades: Option<&crate::working::Fades>,
+fn status_row_inner(
+    p: &Pal, session: &str, turn_key: &str, activity: &Activity, working: bool,
+    delay_in: bool, hint: Option<El>, fades: Option<&Fades>, launch: Option<&Fades>,
+    wipe: Option<&Fades>, pair: Option<(El, El)>, tracks: bool, quiet: bool,
 ) -> El {
     use crate::working::{H, LANE, ROW_TOP};
-    let quiet = s.reduced_motion() || s.software_decorative_reduced();
     let (words, heading, retry) = match activity {
         Activity::Label { words, heading, retry } => (*words, heading.as_deref(), retry.as_ref()),
         Activity::Empty => ("", None, None),
     };
-    let launch = fades.filter(|_| landing && !quiet);
-    let wipe = launch.filter(|_| s.smooth_timeline() && opencode_i18n::direction() != opencode_i18n::Direction::Rtl);
     // Sealed and live tails can share a run. Their drums must never share a reel.
-    let drum = format!("{session}\0{turn_key}");
-    let word = crate::working::row(s, p, session, working, words, fades.map(|_| drum.as_str())).key("working");
-    let word_el = crate::working::reveal(s, wipe, words, word);
-    let heading_text = heading.unwrap_or_default();
-    let heading_el = crate::working::heading_row_edge(
-        s, p, &drum, heading_text, 8.0, crate::working::HEADING_STAGGER, opencode_ui::roll::EDGE_X,
-    ).key("thought-heading");
     let mut status_pair = row().key("status-pair").h(H).center_y().gap(0.0);
-    if !heading_text.is_empty() || retry.is_some() { status_pair = status_pair.shrink().min_w(0.0); }
-    if !quiet { status_pair = status_pair.animate_layout().animated_changes().motion(opencode_ui::roll::SLIDE); }
-    status_pair = status_pair.child(word_el);
-    let mut extra = row().key("status-extra").h(H).center_y().shrink().min_w(0.0).child(heading_el);
-    if let Some((message, info)) = retry {
-        extra = extra.child(retry_note(p, message, info).ml(8.0));
+    if let Some((word_el, heading_el)) = pair {
+        if heading.is_some_and(|h| !h.is_empty()) || retry.is_some() { status_pair = status_pair.shrink().min_w(0.0); }
+        if !quiet { status_pair = status_pair.animate_layout().animated_changes().motion(opencode_ui::roll::SLIDE); }
+        status_pair = status_pair.child(word_el);
+        let mut extra = row().key("status-extra").h(H).center_y().shrink().min_w(0.0)
+            .transition(rune::Transition::none()).instant_entrances().child(heading_el);
+        if let Some((message, info)) = retry {
+            extra = extra.child(retry_note(p, message, info).ml(8.0));
+        }
+        if let Some(f) = wipe { extra = extra.live_opacity(f.binding_pending()); }
+        status_pair = status_pair.child(extra);
+    } else {
+        // Keep the zero-opacity binding mounted so Working can fade back
+        // after a thought or footer. Only the hidden reels are finished.
+        with_stack_key_parts(&["status/", session, "\0", turn_key], opencode_ui::drum::forget);
+        with_stack_key_parts(&["heading/", session, "\0", turn_key], opencode_ui::drum::forget);
+        status_pair = status_pair.instant_changes();
     }
-    if let Some(f) = wipe { extra = extra.live_opacity(f.binding_pending()); }
-    status_pair = status_pair.child(extra);
     if !working { status_pair = status_pair.inert().a11y_hidden(); }
     // The tail is already keyed by prompt. Matching across turns would carry
     // the old status over a delivered steer while its own footer fades.
     let status_pair = match fades {
-        Some(f) if live_tracks(s, session, f, working || drawn, landing) => {
-            status_pair.live_opacity(f.working.binding_working(delay_in))
-        }
+        Some(f) if tracks => status_pair.live_opacity(f.working.binding_working(delay_in)),
         _ => status_pair.opacity(if working { 1.0 } else { 0.0 }).opacity_motion(INSTANT),
     };
     let hint = hint.map(|hint| {
@@ -432,4 +601,37 @@ fn status_row<S: TimelineHost>(
         status = status.live_opacity(f.binding_pending());
     }
     status
+}
+
+/// The lane's row, as official's `StatusLane` lays it out (`timeline-status-lane`: flex, centred,
+/// 8 apart): Working's `words`, then what the host puts beside them (the background hint),
+/// centred on the 16 pt line at `LANE_TEXT_TOP`. A fading hint keeps the words' width on
+/// its own turn. A retry's countdown stands where the hint would. The lane of
+/// the turn a launched prompt opens (`landing`) waits, unseen, until that prompt's bubble lands.
+#[allow(clippy::too_many_arguments)]
+fn status_row<S: TimelineHost>(
+    s: &S, p: &Pal, session: &str, turn_key: &str, activity: &Activity, working: bool, drawn: bool,
+    delay_in: bool, hint: Option<El>, landing: bool, fades: Option<&Fades>,
+) -> El {
+    let quiet = s.reduced_motion() || s.software_decorative_reduced();
+    let launch = fades.filter(|_| landing && !quiet);
+    let wipe = launch.filter(|_| s.smooth_timeline() && opencode_i18n::direction() != opencode_i18n::Direction::Rtl);
+    let pair = (working || drawn || hint.is_some()).then(|| {
+        let (words, heading_text) = match activity {
+            Activity::Label { words, heading, .. } => (*words, heading.as_deref().unwrap_or_default()),
+            Activity::Empty => ("", ""),
+        };
+        with_stack_key_parts(&[session, "\0", turn_key], |drum| {
+            let word = crate::working::row(s, p, session, working, words, fades.map(|_| drum)).key("working");
+            // The pair owns the fade, including when its contents return.
+            let word_el = crate::working::reveal(s, wipe, words, word)
+                .transition(rune::Transition::none()).instant_entrances();
+            let heading_el = crate::working::heading_row_edge(
+                s, p, drum, heading_text, 8.0, crate::working::HEADING_STAGGER, opencode_ui::roll::EDGE_X,
+            ).key("thought-heading");
+            (word_el, heading_el)
+        })
+    });
+    let tracks = fades.is_some_and(|f| live_tracks(s, session, f, working || drawn, landing));
+    status_row_inner(p, session, turn_key, activity, working, delay_in, hint, fades, launch, wipe, pair, tracks, quiet)
 }

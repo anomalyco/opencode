@@ -15,7 +15,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::Launcher;
+use crate::{APPS, Launcher};
 
 /// A console process (`subl.exe`, CLI shims) starts without flashing a console window.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -28,7 +28,7 @@ impl Launcher for Win {
         apps.iter().copied().filter(|app| resolve(app, |k| std::env::var_os(k)).is_some()).collect()
     }
 
-    fn open(&self, path: &str, app: Option<&str>) -> Result<(), String> {
+    fn open(&self, path: &str, root: Option<&str>, app: Option<&str>) -> Result<(), String> {
         // Verify local fixed drive, non-subst-UNC, and zero reparse points BEFORE touching disk
         // or launching any external application.
         let verified = browser_policy::verify_local_path(path).map_err(|e| e.to_string())?;
@@ -55,8 +55,12 @@ impl Launcher for Win {
                 start(Command::new("explorer.exe").arg(&clean))
             }
             Some(app) => {
+                if !APPS.iter().any(|a| a.open_with == app) {
+                    return Err("Unknown external application".into());
+                }
                 let exe = resolve(app, |k| std::env::var_os(k)).ok_or_else(|| format!("{app} isn't installed"))?;
-                if harness_log::record("openIn", &[("path", &clean), ("app", app)]) {
+                let root = crate::verified_root(root, &clean);
+                if crate::record_open(&clean, root.as_deref(), app) {
                     return Ok(());
                 }
                 if is_powershell(&exe) {
@@ -78,8 +82,8 @@ impl Launcher for Win {
                 if rune::is_headless() {
                     return Ok(());
                 }
-                // `clean` is guaranteed by `verify_local_path` to begin with `<drive>:\` (never `-`).
-                start_editor(&exe, &clean, &dir)
+                // `clean` and `root` are guaranteed by `verify_local_path` to begin with `<drive>:\` (never `-`).
+                start_editor(&exe, root.as_deref(), &clean, &dir)
             }
         }
     }
@@ -170,14 +174,15 @@ fn start(cmd: &mut Command) -> Result<(), String> {
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// Launches an editor executable on verified path `clean` with working directory `dir`.
+/// Launches an editor executable on verified path `clean` (inside verified folder `root`, which
+/// it opens as the project) with working directory `dir`.
 /// Strips `ELECTRON_RUN_AS_NODE` (which breaks `Code.exe`/`Cursor.exe` when OpenCode was started
 /// from an editor terminal), prefers Zed's GUI binary over `bin\Zed.exe`, and suppresses console
 /// flashes for CLI wrappers.
-fn start_editor(exe: &Path, clean: &str, dir: &Path) -> Result<(), String> {
+fn start_editor(exe: &Path, root: Option<&str>, clean: &str, dir: &Path) -> Result<(), String> {
     let exe = prefer_gui_exe(exe);
     let mut cmd = Command::new(&exe);
-    cmd.arg(clean).current_dir(dir).env_remove("ELECTRON_RUN_AS_NODE");
+    cmd.args(root).arg(clean).current_dir(dir).env_remove("ELECTRON_RUN_AS_NODE");
     if is_cli_wrapper(&exe) {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }

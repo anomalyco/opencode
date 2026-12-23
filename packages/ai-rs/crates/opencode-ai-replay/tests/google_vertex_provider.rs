@@ -478,6 +478,41 @@ async fn sends_mistral_requests_through_vertex_stream_raw_predict_without_cache_
     let body: Value = serde_json::from_str(&req.body_text).unwrap();
     assert_eq!(body["model"], "mistral-large-2411");
     assert!(body.get("prompt_cache_key").is_none());
+
+    // Delegated MistralChatProtocol suppresses truncated tool calls instead of coercing them to {}.
+    let truncated_t = CaptureTransport::fixed_sse(format!(
+        "{}data: [DONE]\n\n",
+        sse_events(&[
+            json!({
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "abc123456",
+                            "function": { "name": "lookup", "arguments": "{\"q\":\"par" }
+                        }]
+                    }
+                }]
+            }),
+            json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "length" }] }),
+        ])
+    ));
+    let truncated_res = client_with(truncated_t)
+        .generate(Request::prompt(
+            google_vertex::GoogleVertex::builder()
+                .access_token("vertex-token")
+                .location("us-central1")
+                .project("vertex-project")
+                .build()
+                .model_with("mistral-large-2411", ModelDefinition::api("mistral-chat"))
+                .unwrap(),
+            "Call lookup.",
+        ))
+        .await
+        .unwrap();
+    assert!(truncated_res.message.tool_calls().is_empty());
+    assert_eq!(truncated_res.finish.reason, FinishReason::Length);
 }
 
 #[test]

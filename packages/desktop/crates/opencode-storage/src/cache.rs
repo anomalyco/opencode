@@ -244,7 +244,11 @@ impl Cache {
     pub fn mark_doc_dirty(&mut self, key: &str) -> u64 {
         self.write_gen = self.write_gen.wrapping_add(1).max(1);
         let seq = self.write_gen;
-        self.dirty_docs.insert(key.to_owned(), seq);
+        if let Some(slot) = self.dirty_docs.get_mut(key) {
+            *slot = seq;
+        } else {
+            self.dirty_docs.insert(key.to_owned(), seq);
+        }
         if matches!(self.doc_guards.get(key), Some(DocGuard::JustLoaded)) {
             self.doc_guards.remove(key);
         }
@@ -292,7 +296,15 @@ impl Cache {
     pub fn mark_state_dirty(&mut self, name: &str, key: &str) -> u64 {
         self.write_gen = self.write_gen.wrapping_add(1).max(1);
         let seq = self.write_gen;
-        self.dirty_state.entry(name.to_owned()).or_default().insert(key.to_owned(), seq);
+        if let Some(keys) = self.dirty_state.get_mut(name) {
+            if let Some(slot) = keys.get_mut(key) {
+                *slot = seq;
+            } else {
+                keys.insert(key.to_owned(), seq);
+            }
+        } else {
+            self.dirty_state.entry(name.to_owned()).or_default().insert(key.to_owned(), seq);
+        }
         seq
     }
 
@@ -474,6 +486,10 @@ impl Cache {
         const GLOBAL: &str = "opencode.global.dat";
         let Some(Namespace::Loaded { rows, .. }) = self.state.get_mut(GLOBAL) else { return 0 };
         let dirty = self.dirty_state.get(GLOBAL);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut existing_sums = self.state_sums.get_mut(GLOBAL);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut new_sums = HashMap::new();
         let mut freed = 0usize;
         for (key, val) in rows {
             if !is_cold_boot_row(GLOBAL, key) || dirty.is_some_and(|m| m.contains_key(key)) {
@@ -483,11 +499,20 @@ impl Cache {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     let sum = (text.len(), twox_hash::XxHash3_64::oneshot(text.as_bytes()));
-                    self.state_sums.entry(GLOBAL.to_owned()).or_default().insert(key.clone(), sum);
+                    let sums = existing_sums.as_deref_mut().unwrap_or(&mut new_sums);
+                    if let Some(slot) = sums.get_mut(key) {
+                        *slot = sum;
+                    } else {
+                        sums.insert(key.clone(), sum);
+                    }
                 }
                 freed = freed.saturating_add(text.len());
                 *val = StateVal::Stored;
             }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !new_sums.is_empty() {
+            self.state_sums.insert(GLOBAL.to_owned(), new_sums);
         }
         freed
     }
@@ -527,7 +552,15 @@ impl Cache {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let sum = (text.len(), twox_hash::XxHash3_64::oneshot(text.as_bytes()));
-            self.state_sums.entry(name.to_owned()).or_default().insert(key.to_owned(), sum);
+            if let Some(sums) = self.state_sums.get_mut(name) {
+                if let Some(slot) = sums.get_mut(key) {
+                    *slot = sum;
+                } else {
+                    sums.insert(key.to_owned(), sum);
+                }
+            } else {
+                self.state_sums.entry(name.to_owned()).or_default().insert(key.to_owned(), sum);
+            }
         }
         let freed = text.len();
         *val = StateVal::Stored;

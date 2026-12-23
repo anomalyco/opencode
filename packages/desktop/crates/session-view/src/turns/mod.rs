@@ -16,7 +16,7 @@
 //! and while the turn runs the thoughts it ends on read as Thinking until something else shows.
 
 mod blocks;
-mod heights;
+pub(crate) mod heights;
 mod label_settle;
 mod labels;
 pub mod codemode;
@@ -29,10 +29,12 @@ pub use codemode::{output_after_from_script, script_output_for_blocks, script_ou
 pub use heights::press_group;
 pub(crate) use label_settle::{group_settling, has_due_settle, next_settle_due, note_live_slice, settle_due};
 pub use labels::{Label, label};
+pub(crate) use labels::{fit_cache_bytes, rest_trim_fit_cache};
 pub use view::{group, group_disclosure_key, group_step_path};
 pub(crate) use view::planned_group;
 
 use opencode_kit::model::{Assistant, Attachment, Notice, Part, ProseText, ReasoningText, ToolFileSummary, ToolPayload, ToolStatus, ToolSummary};
+use opencode_ui::virtual_key::format_u64;
 
 use crate::activity::{events, rules};
 use crate::detail::{Category, Detail, Placement};
@@ -171,8 +173,6 @@ pub enum Block<'a> {
     Subagent { key: String, step: Step<'a>, at: Loc },
     /// A question call, once answered, dismissed or failed (`question_row`).
     Question { id: &'a str, status: &'a ToolStatus, payload: &'a ToolPayload, at: Loc },
-    /// A `request_secret` call, rendered inline while pending and once settled (`tools::secret`).
-    Secret { id: &'a str, status: &'a ToolStatus, payload: &'a ToolPayload, at: Loc },
     /// Thoughts on a row of their own, one after another with nothing between (`groupContent`'s
     /// `thought`): Thinking separately, or (`live`) the row that stands at the end of a running
     /// turn in place of the status line (`TimelineRow.Thinking`): the thought the model is
@@ -194,12 +194,17 @@ pub(crate) fn all_thoughts(group: &[Step]) -> bool {
 /// notice's own, or the activity group's it opens when notices fold into one (`fold_with`). A
 /// waiting notice becomes the delivered row under the same key, so delivery keeps its row.
 pub fn notice_row_key(n: &Notice, detail: &Detail) -> String {
-    match events::notice_event(n) {
-        Some(ev) if ev.kind == events::Kind::Subagent => format!("a-{}", n.id),
-        Some(_) => format!("c-ev-{}", n.id),
-        None if crate::detail::notice_folds(n, detail) => format!("c-{}", n.id),
-        None => format!("n-{}", n.id),
-    }
+    let prefix = match events::notice_event(n) {
+        Some(ev) if ev.kind == events::Kind::Subagent => "a-",
+        Some(_) => "c-ev-",
+        None if crate::detail::notice_folds(n, detail) => "c-",
+        None => "n-",
+    };
+    [prefix, n.id.as_str()].concat()
+}
+
+fn prefixed_step_key(prefix: &str, id: &str, scope: (&str, usize), loc: Loc) -> String {
+    if id.is_empty() { [prefix, fallback_step_id(scope, loc).as_str()].concat() } else { [prefix, id].concat() }
 }
 
 struct GroupAccum<'a, 'd> {
@@ -224,7 +229,7 @@ impl<'a, 'd> GroupAccum<'a, 'd> {
                 thought_row_key(&self.group, &self.at, self.scope)
             } else {
                 let loc = self.at.first().copied().unwrap_or(Loc { entry: 0, part: 0, kind: LocKind::Direct });
-                seeded.unwrap_or_else(|| format!("c-{}", fallback_step_id(self.scope, loc)))
+                seeded.unwrap_or_else(|| prefixed_step_key("c-", "", self.scope, loc))
             };
             self.out.push(Block::Group { key, steps: std::mem::take(&mut self.group), at: std::mem::take(&mut self.at) });
         }
@@ -238,11 +243,11 @@ impl<'a, 'd> GroupAccum<'a, 'd> {
     }
 
     /// An events block joins the one before it only while nothing came between.
-    fn push_event(&mut self, key: String, step: Step<'a>, loc: Loc) {
+    fn push_event(&mut self, step: Step<'a>, loc: Loc, key: impl FnOnce(&Step<'a>) -> String) {
         let notice = matches!(step, Step::Notice(_));
         match self.out.last_mut() {
             Some(Block::Events { steps, at: locs, .. }) if events_of_notices(steps) == notice => { steps.push(step); locs.push(loc); }
-            _ => self.out.push(Block::Events { key, steps: vec![step], at: vec![loc] }),
+            _ => { let key = key(&step); self.out.push(Block::Events { key, steps: vec![step], at: vec![loc] }); }
         }
     }
 
@@ -264,37 +269,35 @@ impl<'a, 'd> GroupAccum<'a, 'd> {
     }
 
     /// Places one direct or flattened tool step according to `self.detail` (`turnRows`, `opencode#67341`).
-    fn place_tool(&mut self, (mi, pi): (usize, usize), step: Step<'a>, loc_kind: LocKind) {
+    fn place_tool(&mut self, (mi, pi): (usize, usize), step: Step<'a>, loc_kind: LocKind, group_id: Option<&str>) {
         let Some(t) = step.tool_ref() else { return };
         let sum = t.summary();
         let rule = rules::rule_summary(t.name, sum);
         if rule.hidden { return; }
         let loc = Loc { entry: mi as u32, part: pi as u32, kind: loc_kind };
-        let id = if t.id.is_empty() { fallback_step_id(self.scope, loc) } else { t.id.to_owned() };
         let failed = rules::failed_summary(t.name, t.status, sum);
-        // Claimed results replace standalone notices, even when the Tools group is hidden.
-        let placement = if t.name == "wait" {
-            let claimed = *t.status == ToolStatus::Completed && sum.wait_output() != opencode_kit::model::WaitOutput::StatusOnly;
-            if !claimed && !failed { return; }
-            Placement::Separate
-        } else {
-            self.detail.placement(rule.category)
-        };
+        let placement = self.detail.placement(rule.category);
         if rule.category == Category::Subagents {
             if placement != Placement::Hidden {
+                let key = prefixed_step_key("a-", t.id, self.scope, loc);
                 self.flush();
-                self.out.push(Block::Subagent { key: format!("a-{id}"), step, at: loc });
+                self.out.push(Block::Subagent { key, step, at: loc });
             }
             return;
         }
         match placement {
             Placement::Hidden => {}
             Placement::Grouped if rule.layout != rules::Layout::Event || !failed => {
-                self.push_grouped(|| format!("c-{id}"), step, loc);
+                if self.key.is_none() {
+                    self.key = Some(group_id.map_or_else(|| prefixed_step_key("c-", t.id, self.scope, loc), |gid| ["c-", gid].concat()));
+                }
+                self.group.push(step);
+                self.at.push(loc);
             }
             _ if rule.layout == rules::Layout::Event => {
+                let scope = self.scope;
                 self.flush();
-                self.push_event(format!("c-ev-{id}"), step, loc);
+                self.push_event(step, loc, |st| prefixed_step_key("c-ev-", st.tool_ref().map_or("", |t| t.id), scope, loc));
             }
             _ => {
                 self.flush();
@@ -302,11 +305,11 @@ impl<'a, 'd> GroupAccum<'a, 'd> {
                 match self.out.last_mut() {
                     Some(Block::Calls { kind: k, steps, at: locs, .. })
                         if *k == kind && (kind == Calls::Files || (kind == Calls::Reads && steps.first().map(source_call_id) == Some(source_call_id(&step)))) =>
-                    {
-                        steps.push(step);
-                        locs.push(loc);
+                    { steps.push(step); locs.push(loc); }
+                    _ => {
+                        let key = prefixed_step_key("p-", step.tool_ref().map_or("", |t| t.id), self.scope, loc);
+                        self.out.push(Block::Calls { key, kind, steps: vec![step], at: vec![loc] });
                     }
-                    _ => self.out.push(Block::Calls { key: format!("p-{id}"), kind, steps: vec![step], at: vec![loc] }),
                 }
             }
         }
@@ -320,11 +323,14 @@ impl<'a, 'd> GroupAccum<'a, 'd> {
         let placement = self.detail.placement(Category::Edit);
         if placement == Placement::Hidden { return; }
         for (k, file) in rules::script_change_summaries(name, status, payload.summary()) {
-            let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Change(k as u32) };
-            let stem = if !msg.is_empty() || !id.is_empty() { format!("{msg}-{id}-f{k}") } else { fallback_step_id(self.scope, loc) };
+            let (loc, scope) = (Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Change(k as u32) }, self.scope);
+            let make_key = |prefix: &str| if !msg.is_empty() || !id.is_empty() {
+                let mut buf = [0u8; 20];
+                [prefix, msg, "-", id, "-f", format_u64(k as u64, &mut buf)].concat()
+            } else { prefixed_step_key(prefix, "", scope, loc) };
             let step = Step::Change { msg, script: id, index: k, file, payload };
             if placement == Placement::Grouped {
-                if self.key.is_none() { self.key = Some(format!("c-{stem}")); }
+                if self.key.is_none() { self.key = Some(make_key("c-")); }
                 self.group.push(step);
                 self.at.push(loc);
                 continue;
@@ -332,7 +338,7 @@ impl<'a, 'd> GroupAccum<'a, 'd> {
             self.flush();
             match self.out.last_mut() {
                 Some(Block::Calls { kind: Calls::Files, steps, at: locs, .. }) => { steps.push(step); locs.push(loc); }
-                _ => self.out.push(Block::Calls { key: format!("p-{stem}"), kind: Calls::Files, steps: vec![step], at: vec![loc] }),
+                _ => self.out.push(Block::Calls { key: make_key("p-"), kind: Calls::Files, steps: vec![step], at: vec![loc] }),
             }
         }
     }
@@ -361,11 +367,11 @@ pub fn ends_in_thought(messages: &[opencode_kit::model::Message], detail: &Detai
 /// A row of thoughts' key: its first thought's, with a deterministic `(session, loc)` fallback.
 fn thought_row_key(steps: &[Step], locs: &[Loc], scope: (&str, usize)) -> String {
     match steps.first() {
-        Some(Step::Thought { msg, index, .. }) if !msg.is_empty() => format!("th-{msg}-{index}"),
-        _ => {
-            let loc = locs.first().copied().unwrap_or(Loc { entry: 0, part: 0, kind: LocKind::Thought(0) });
-            format!("th-{}", fallback_step_id(scope, loc))
+        Some(Step::Thought { msg, index, .. }) if !msg.is_empty() => {
+            let mut buf = [0u8; 20];
+            ["th-", *msg, "-", format_u64(*index as u64, &mut buf)].concat()
         }
+        _ => prefixed_step_key("th-", "", scope, locs.first().copied().unwrap_or(Loc { entry: 0, part: 0, kind: LocKind::Thought(0) })),
     }
 }
 
@@ -379,7 +385,7 @@ fn fallback_step_id((session, entry_base): (&str, usize), loc: Loc) -> String {
         LocKind::FlattenedCall(n) => format!("{entry}-{}-fc{n}", loc.part),
         LocKind::FlattenedError => format!("{entry}-{}-fe", loc.part),
     };
-    if session.is_empty() { tag } else { format!("{session}:{tag}") }
+    if session.is_empty() { tag } else { [session, ":", tag.as_str()].concat() }
 }
 
 /// Folds consecutive assistant messages (a turn's steps) as Desktop's timeline does, by the
@@ -458,15 +464,13 @@ pub(crate) fn fold_turn<'a>(
                 if let Some(ev) = events::notice_event(n) {
                     if ev.kind == events::Kind::Subagent {
                         acc.flush();
-                        let row_key = if n.id.is_empty() { format!("a-{}", fallback_step_id(scope, loc)) } else { notice_row_key(n, detail) };
-                        acc.out.push(Block::Subagent { key: row_key, step: Step::Notice(n), at: loc });
+                        acc.out.push(Block::Subagent { key: prefixed_step_key("a-", &n.id, scope, loc), step: Step::Notice(n), at: loc });
                     } else if !ev.failed && launched(&acc.group, &ev) {
                         acc.group.push(Step::Notice(n));
                         acc.at.push(loc);
                     } else {
                         acc.flush();
-                        let row_key = if n.id.is_empty() { format!("c-ev-{}", fallback_step_id(scope, loc)) } else { notice_row_key(n, detail) };
-                        acc.push_event(row_key, Step::Notice(n), loc);
+                        acc.push_event(Step::Notice(n), loc, |_| prefixed_step_key("c-ev-", &n.id, scope, loc));
                     }
                     continue;
                 }
@@ -475,10 +479,7 @@ pub(crate) fn fold_turn<'a>(
                 // `joins` in `packages/session-ui/src/timeline-next/projection.ts:952-970`) so
                 // consecutive silent wakes fold into one `N Notices` row.
                 if all_thoughts(&acc.group) { acc.flush(); }
-                if acc.key.is_none() {
-                    let id = if n.id.is_empty() { fallback_step_id(scope, loc) } else { n.id.clone() };
-                    acc.key = Some(format!("c-{id}"));
-                }
+                if acc.key.is_none() { acc.key = Some(prefixed_step_key("c-", &n.id, scope, loc)); }
                 acc.group.push(Step::Notice(n));
                 acc.at.push(loc);
                 continue;
@@ -502,13 +503,14 @@ pub(crate) fn fold_turn<'a>(
                     // An empty text part shows nothing, live or not: its row arrives with its first words.
                     if text.is_blank() { continue; }
                     ends_on_thought = false;
-                    let (loc, placement, key) = text_placement_and_key(scope, &commentary, detail, &a.id, (mi, pi, n));
+                    let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct };
+                    let placement = text_placement(&commentary, detail, mi, pi);
                     match placement {
                         Placement::Hidden => {}
-                        Placement::Grouped => acc.push_grouped(|| key, Step::Text { body: text }, loc),
+                        Placement::Grouped => acc.push_grouped(|| text_key(scope, &a.id, loc, placement, n), Step::Text { body: text }, loc),
                         Placement::Separate => {
                             acc.flush();
-                            acc.out.push(Block::Text { key, body: text, msg: mi, part: pi, live: is_last });
+                            acc.out.push(Block::Text { key: text_key(scope, &a.id, loc, placement, n), body: text, msg: mi, part: pi, live: is_last });
                         }
                     }
                 }
@@ -518,7 +520,11 @@ pub(crate) fn fold_turn<'a>(
                     ends_on_thought = live_thinking_shows(detail);
                     if !ends_on_thought { continue; }
                     let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Thought(n as u32) };
-                    let msg_stem = if a.id.is_empty() { fallback_step_id(scope, loc) } else { a.id.clone() };
+                    let seed_key = || {
+                        let mut buf = [0u8; 20];
+                        let s = format_u64(n as u64, &mut buf);
+                        if a.id.is_empty() { ["c-", fallback_step_id(scope, loc).as_str(), "-", s].concat() } else { ["c-", a.id.as_str(), "-", s].concat() }
+                    };
                     let step = Step::thought(&a.id, n, text, *started, completed.get());
                     // The thought the model is writing stands at the end of the turn, even before
                     // its first words (`textShows`, `stepEvent`'s `reasoning`), after the finished
@@ -539,13 +545,11 @@ pub(crate) fn fold_turn<'a>(
                     if text.is_blank() {
                         // It still seeds the activity group's key, as it did while it ran, so
                         // the group a call after it opens is the row its Thinking stood on.
-                        if grouped && acc.group.is_empty() && acc.key.is_none() {
-                            acc.key = Some(format!("c-{msg_stem}-{n}"));
-                        }
+                        if grouped && acc.group.is_empty() && acc.key.is_none() { acc.key = Some(seed_key()); }
                         continue;
                     }
                     match detail.placement(Category::Thinking) {
-                        Placement::Grouped => acc.push_grouped(|| format!("c-{msg_stem}-{n}"), step, loc),
+                        Placement::Grouped => acc.push_grouped(seed_key, step, loc),
                         // A thought right after a row of thoughts joins it (`projection.ts:956-988`).
                         _ if acc.group.is_empty() && matches!(acc.out.last(), Some(Block::Thought { live: false, at: locs, .. }) if locs.last().is_some_and(|l| l.entry >= tail_floor)) => {
                             if let Some(Block::Thought { steps, at: locs, .. }) = acc.out.last_mut() {
@@ -564,13 +568,14 @@ pub(crate) fn fold_turn<'a>(
                     let (id, name, status, files, payload) = (&*t.id, t.name.as_str(), &t.status, t.files(), &t.payload);
                     if name == "execute" && let Some(flat_parts) = codemode::shared_execute_parts(id, status, payload, files, script_diffs, execute_block) {
                         ends_on_thought = false;
-                        let (calls, errors): (Vec<_>, Vec<_>) = flat_parts.iter().cloned().partition(|p| !p.id.ends_with(":error"));
-                        for p in calls {
-                            let loc_kind = p.id.rsplit(":call:").next().and_then(|s| s.parse::<u32>().ok()).map_or(LocKind::Direct, LocKind::FlattenedCall);
-                            acc.place_tool((mi, pi), Step::Synthetic(p), loc_kind);
+                        for p in flat_parts.iter() {
+                            let loc_kind = p.id.rsplit_once(":call:").and_then(|(_, s)| s.parse().ok())
+                                .map_or(LocKind::FlattenedError, LocKind::FlattenedCall);
+                            // A leading report inherits the first call's running disclosure key.
+                            let seed = flat_parts.get(1).filter(|_| loc_kind == LocKind::FlattenedError).map(|call| call.id.as_str());
+                            acc.place_tool((mi, pi), Step::Synthetic(p.clone()), loc_kind, seed);
                         }
                         if script_diffs { acc.place_changes((mi, pi), (&a.id, id, name, status, payload)); }
-                        for p in errors { acc.place_tool((mi, pi), Step::Synthetic(p), LocKind::FlattenedError); }
                         continue;
                     }
                     let sum = payload.summary();
@@ -578,29 +583,23 @@ pub(crate) fn fold_turn<'a>(
                     if rule.hidden { continue; }
                     if rules::stopped_summary(status, sum) && sum.input.empty_input {
                         // Reserve the original slot even when its first call no longer paints.
-                        if acc.key.is_none() && name != "wait" && !rule.alone && rule.category != Category::Subagents
+                        if acc.key.is_none() && !rule.alone && rule.category != Category::Subagents
                             && detail.placement(rule.category) == Placement::Grouped
                         {
-                            let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct };
-                            let stem = if id.is_empty() { fallback_step_id(scope, loc) } else { id.to_owned() };
-                            acc.key = Some(format!("c-{stem}"));
+                            acc.key = Some(prefixed_step_key("c-", id, scope, Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct }));
                         }
                         if script_diffs { acc.place_changes((mi, pi), (&a.id, id, name, status, payload)); }
                         continue;
                     }
                     ends_on_thought = false;
                     if rule.alone {
-                        let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct };
-                        if rule.name == "request_secret" {
+                        if !matches!(status, ToolStatus::Pending | ToolStatus::Running) {
                             acc.flush();
-                            acc.out.push(Block::Secret { id, status, payload, at: loc });
-                        } else if !matches!(status, ToolStatus::Pending | ToolStatus::Running) {
-                            acc.flush();
-                            acc.out.push(Block::Question { id, status, payload, at: loc });
+                            acc.out.push(Block::Question { id, status, payload, at: Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct } });
                         }
                         continue;
                     }
-                    acc.place_tool((mi, pi), Step::Tool { id, name, status, files, payload }, LocKind::Direct);
+                    acc.place_tool((mi, pi), Step::Tool { id, name, status, files, payload }, LocKind::Direct, None);
                     if script_diffs { acc.place_changes((mi, pi), (&a.id, id, name, status, payload)); }
                 }
             }
@@ -626,22 +625,15 @@ pub(crate) fn fold_turn<'a>(
 /// out of the activity group. A run an idle marker closed is settled; the turn's last run is
 /// settled once the turn is (`settled`). Sorted, for `binary_search`.
 #[inline]
-fn text_placement_and_key(
-    scope: (&str, usize),
-    commentary: &[(usize, usize)],
-    detail: &Detail,
-    a_id: &str,
-    (mi, pi, n): (usize, usize, usize),
-) -> (Loc, Placement, String) {
-    let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct };
-    let stem = if a_id.is_empty() { fallback_step_id(scope, loc) } else { a_id.to_owned() };
-    let placement = if commentary.binary_search(&(mi, pi)).is_ok() {
-        detail.placement(Category::Commentary)
-    } else {
-        Placement::Separate
-    };
-    let (prefix, sep) = if placement == Placement::Separate { ("t", "-") } else { ("c", "-t") };
-    (loc, placement, format!("{prefix}-{stem}{sep}{n}"))
+fn text_placement(commentary: &[(usize, usize)], detail: &Detail, mi: usize, pi: usize) -> Placement {
+    if commentary.binary_search(&(mi, pi)).is_ok() { detail.placement(Category::Commentary) } else { Placement::Separate }
+}
+
+fn text_key(scope: (&str, usize), a_id: &str, loc: Loc, placement: Placement, n: usize) -> String {
+    let (prefix, sep) = if placement == Placement::Separate { ("t-", "-") } else { ("c-", "-t") };
+    let mut buf = [0u8; 20];
+    let s = format_u64(n as u64, &mut buf);
+    if a_id.is_empty() { [prefix, fallback_step_id(scope, loc).as_str(), sep, s].concat() } else { [prefix, a_id, sep, s].concat() }
 }
 
 /// Returns `(entry_offset, part_index, row_key)` of the last non-blank `Part::Text` in `entries`
@@ -660,9 +652,9 @@ pub(crate) fn last_separate_text(
             let Part::Text { text } = part else { continue };
             rem -= 1;
             if text.is_blank() { continue; }
-            let (_, placement, key) = text_placement_and_key(scope, &comm, detail, &a.id, (mi, pi, rem));
+            let placement = text_placement(&comm, detail, mi, pi);
             if placement == Placement::Separate {
-                return Some((mi, pi, key));
+                return Some((mi, pi, text_key(scope, &a.id, Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct }, placement, rem)));
             }
         }
     }
@@ -739,7 +731,6 @@ pub fn tool_title(name: &str) -> &str {
         "subagent" | "task" => t!("ui.tool.agent.default"),
         "shell" | "bash" => t!("ui.tool.shell"),
         "execute" => t!("ui.tool.execute"),
-        "wait" => t!("rune.session.jobResult"),
         "edit" => t!("ui.messagePart.title.edit"),
         "write" => t!("ui.messagePart.title.write"),
         "patch" | "apply_patch" => t!("ui.tool.patch"),

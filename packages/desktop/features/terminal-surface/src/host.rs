@@ -1,3 +1,4 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -75,6 +76,11 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
 
     /// Live OpenCode server handle when connected, or `None` in fixture mode.
     fn live_server(&self) -> Option<&Server>;
+    /// Whether the currently checked-out server matches the window's active route (`false` during
+    /// temporary background server checkouts such as `with_server`).
+    fn is_checked_out_server_routed(&self) -> bool {
+        true
+    }
     /// Whether this window may create, control, or close PTYs (`false` in `--read-only` / observer mode).
     fn allows_terminal_input(&self) -> bool {
         true
@@ -83,6 +89,10 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
     /// Whether the host window has lost OS focus (for `?1004` focus-out reports).
     fn is_window_blurred(&self) -> bool {
         false
+    }
+    /// Background browser tabs suspend automatic terminal retries while hidden.
+    fn terminal_window_visible(&self) -> bool {
+        true
     }
     /// Whether the session composer currently owns keyboard focus.
     fn is_composer_focused(&self) -> bool {
@@ -100,10 +110,6 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
 
     /// Live look-and-feel knobs (`TERM_FONT`, `TERM_SIZE`).
     fn knobs(&self) -> &Knobs;
-    /// Configured `(font_choice_index, custom_font_name)` from appearance settings.
-    fn terminal_font(&self) -> (usize, &str) {
-        (3, "")
-    }
     /// Default dark/light appearance before the first frame paints.
     fn terminal_dark_default(&self) -> bool {
         false
@@ -130,21 +136,15 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
         &[]
     }
     /// Directory where shell-integration helper scripts (such as `bash.sh`) may be written on local hosts.
+    #[cfg(not(target_arch = "wasm32"))]
     fn shell_integration_dir(&self) -> Option<PathBuf> {
         None
     }
     /// Reads an environment variable for local shell integration (`WSLENV`, `SHELL`).
+    #[cfg(not(target_arch = "wasm32"))]
     fn env_var(&self, name: &str) -> Option<String> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            #[allow(clippy::disallowed_methods)]
-            std::env::var(name).ok()
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = name;
-            None
-        }
+        #[allow(clippy::disallowed_methods)]
+        std::env::var(name).ok()
     }
     /// On `wasm32`, loads bundled terminal font faces on demand when a terminal first attaches.
     fn fetch_terminal_fonts_if_wasm(&self) {}
@@ -154,16 +154,12 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
         let _ = (ns, key);
         None
     }
-    /// Writes a JSON value to host persistence.
-    fn write_json(&self, ns: &str, key: &str, value: &Value) {
-        let _ = (ns, key, value);
-    }
     /// Triggers async loading of storage namespace `ns` (`plugin.terminal`).
     fn load_storage_namespace(&self, ns: &str) {
         let _ = ns;
     }
     /// Returns every `(key, json_text)` row of namespace `ns` once loaded; `None` while pending.
-    fn storage_items(&self, ns: &str) -> Option<Vec<(String, String)>> {
+    fn storage_items(&self, ns: &str) -> Option<Vec<(String, Arc<str>)>> {
         let _ = ns;
         None
     }
@@ -242,8 +238,10 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
         let _ = sid;
         false
     }
-    /// Estimated `(pane_width, pane_height)` in logical points before first layout.
-    fn terminal_pane_estimate(&self) -> (f32, f32) {
+    /// Estimated `(pane_width, pane_height)` in logical points before first layout for
+    /// `session_id`, falling back to the foreground session when `None`.
+    fn terminal_pane_estimate(&self, session_id: Option<&str>) -> (f32, f32) {
+        let _ = session_id;
         (480.0, 744.0 / self.zoom().max(0.5))
     }
     /// Moves shell focus into the side pane (blurring composer) and updates active pane focus

@@ -5,11 +5,11 @@
 //! small burst of newly created subagent/session rows arriving over SSE.
 
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use opencode_kit::model::{OptParentId, SessionInfo};
+use opencode_kit::model::{OptParentId, SessionInfo, SharedStr};
 use opencode_kit::servers::ServerKey;
-use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{EndpointKey, RuneMcpHost};
 
@@ -28,8 +28,8 @@ pub(super) struct BaseEntry {
     parent: OptParentId,
 }
 
-/// Maps each session ID to its [`BaseEntry`].
-pub(super) type ParentsMap = FxHashMap<Arc<str>, BaseEntry>;
+/// Maps each session ID to its [`BaseEntry`] (inline-SSO [`SharedStr`] keys, 0 B heap for `<= 30 B`).
+pub(super) type ParentsMap = HashMap<SharedStr, BaseEntry>;
 
 /// Incremental per-session delta against [`KnownParents::base`], supporting both added/re-parented
 /// rows (`Set`) and small removals (`Removed` tombstones) without rebuilding the full base map.
@@ -40,14 +40,14 @@ enum ParentOverlay {
 }
 
 /// Indexed overlay entry pairing a dense `0..MAX_OVERLAY` bit position (for `diff`'s `u64` seen
-/// mask) with its [`ParentOverlay`] state for O(1) `FxHashMap` lookups.
+/// mask) with its [`ParentOverlay`] state for O(1) `HashMap` lookups.
 #[derive(Clone)]
 struct OverlayEntry {
     bit: u8,
     state: ParentOverlay,
 }
 
-type ParentOverlayMap = FxHashMap<Arc<str>, OverlayEntry>;
+type ParentOverlayMap = HashMap<SharedStr, OverlayEntry>;
 
 /// Immutable shared snapshot of `(session_id -> parent_id)` pairs with a small indexed
 /// incremental overlay so spawning, re-parenting, or pruning a few sessions does not clone and
@@ -127,7 +127,7 @@ struct ScanScratch {
     /// Reusable slice-index scratch buffer for incremental overlay additions/re-parents (at most `MAX_OVERLAY`).
     pending: Vec<usize>,
     /// Reusable key scratch buffer for tombstoned `base` removals (at most `MAX_OVERLAY`; cleared on commit).
-    removed: Vec<Arc<str>>,
+    removed: Vec<SharedStr>,
 }
 
 #[derive(Default)]
@@ -173,7 +173,7 @@ impl ParentsCache {
         }
     }
 
-    fn retain_servers(&mut self, keep: &FxHashSet<ServerKey>, retired: &mut Vec<ParentsMap>) {
+    fn retain_servers(&mut self, keep: &HashSet<ServerKey>, retired: &mut Vec<ParentsMap>) {
         let mut i = 0;
         while i < self.entries.len() {
             if keep.contains(&self.entries[i].server) {
@@ -202,7 +202,7 @@ pub(super) fn resolve(
     host: &dyn RuneMcpHost,
     server: &ServerKey,
     endpoint: EndpointKey,
-    keep: Option<&FxHashSet<ServerKey>>,
+    keep: Option<&HashSet<ServerKey>>,
     retired: &mut Vec<ParentsMap>,
 ) -> (KnownParents, bool) {
     let version = host.sessions_version();
@@ -225,12 +225,11 @@ pub(super) fn resolve(
             Diff::Overlay { has_base_override, has_base_removal } => {
                 let total = scratch.pending.len() + scratch.removed.len();
                 let overlay = (total > 0).then(|| {
-                    let mut map: ParentOverlayMap =
-                        FxHashMap::with_capacity_and_hasher(total, Default::default());
+                    let mut map: ParentOverlayMap = HashMap::with_capacity(total);
                     let mut bit: u8 = 0;
                     for &i in &scratch.pending {
                         map.insert(
-                            sessions[i].id.clone_arc(),
+                            sessions[i].id.clone(),
                             OverlayEntry { bit, state: ParentOverlay::Set(sessions[i].parent.clone()) },
                         );
                         bit += 1;
@@ -378,7 +377,7 @@ fn diff(cached: &KnownParents, sessions: &[SessionInfo], scratch: &mut ScanScrat
         {
             for (k, ov_entry) in prev_ov.iter() {
                 if matches!(ov_entry.state, ParentOverlay::Removed)
-                    && let Some(base_entry) = base.get(k.as_ref())
+                    && let Some(base_entry) = base.get(k)
                 {
                     let idx = base_entry.index;
                     let word = idx >> 6;
@@ -387,7 +386,7 @@ fn diff(cached: &KnownParents, sessions: &[SessionInfo], scratch: &mut ScanScrat
                         seen_ov |= 1u64 << ov_entry.bit;
                         scratch.seen[word] |= bit;
                         matched_prev_removed += 1;
-                        scratch.removed.push(Arc::clone(k));
+                        scratch.removed.push(k.clone());
                     }
                 }
             }
@@ -399,7 +398,7 @@ fn diff(cached: &KnownParents, sessions: &[SessionInfo], scratch: &mut ScanScrat
                 let word = idx >> 6;
                 let bit = 1u64 << (idx & 63);
                 if scratch.seen[word] & bit == 0 {
-                    scratch.removed.push(Arc::clone(k));
+                    scratch.removed.push(k.clone());
                     if scratch.removed.len() == removed_base {
                         break;
                     }
@@ -423,10 +422,10 @@ fn diff(cached: &KnownParents, sessions: &[SessionInfo], scratch: &mut ScanScrat
 
 /// Builds a new parent map with exact capacity and last-write-wins semantics on duplicate IDs.
 fn build(sessions: &[SessionInfo]) -> KnownParents {
-    let mut map: ParentsMap = FxHashMap::with_capacity_and_hasher(sessions.len(), Default::default());
+    let mut map: ParentsMap = HashMap::with_capacity(sessions.len());
     for info in sessions {
         let next_idx = map.len();
-        match map.entry(info.id.clone_arc()) {
+        match map.entry(info.id.clone()) {
             Entry::Occupied(mut e) => e.get_mut().parent = info.parent.clone(),
             Entry::Vacant(e) => {
                 e.insert(BaseEntry { index: next_idx, parent: info.parent.clone() });
@@ -445,7 +444,7 @@ pub(super) fn collect_retirable(known: KnownParents, retired: &mut Vec<ParentsMa
     }
 }
 
-pub(super) fn resolve_root<'a>(sid: &'a str, parents: &FxHashMap<&'a str, Option<&'a str>>) -> &'a str {
+pub(super) fn resolve_root<'a>(sid: &'a str, parents: &HashMap<&'a str, Option<&'a str>>) -> &'a str {
     let mut cur = sid;
     for _ in 0..32 {
         match parents.get(cur).copied().flatten() {
@@ -456,7 +455,7 @@ pub(super) fn resolve_root<'a>(sid: &'a str, parents: &FxHashMap<&'a str, Option
     cur
 }
 
-pub(super) fn fetch_chain(
+pub(super) async fn fetch_chain(
     server: &opencode_kit::client::Server,
     sid: &str,
     cache: &Mutex<super::router::ParentCache>,
@@ -465,7 +464,8 @@ pub(super) fn fetch_chain(
     let mut cur = sid.to_owned();
     for _ in 0..8 {
         let key = (ep.clone(), cur.clone());
-        if let Some(cached) = super::lock(cache).get(&key).cloned() {
+        let cached = super::lock(cache).get(&key).cloned();
+        if let Some(cached) = cached {
             match cached {
                 Some(next) => {
                     cur = next;
@@ -474,7 +474,7 @@ pub(super) fn fetch_chain(
                 None => break,
             }
         }
-        let Ok(v) = server.get_timeout(&format!("/api/session/{cur}"), std::time::Duration::from_millis(750)) else {
+        let Ok(v) = server.get_timeout(&format!("/api/session/{cur}"), std::time::Duration::from_millis(750)).await else {
             break;
         };
         let data = v.get("data").unwrap_or(&v);

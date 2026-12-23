@@ -1,5 +1,6 @@
 //! Cached side-region projection from panel providers and stored per-session tabs.
 
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -32,8 +33,12 @@ pub fn resolve_side_region(host: &dyn PanelsHost) -> Option<Rc<ResolvedRegion>> 
     let view_sid = host.active_session_id();
     let view_dir = view_sid.and_then(|id| host.session_directory(id));
     let root_dir = if root_sid == view_sid { view_dir } else { root_sid.and_then(|id| host.session_directory(id)) };
-    let view_proj = view_sid.map(|id| host.session_project_id(id));
-    let root_proj = if root_sid == view_sid { None } else { root_sid.map(|id| host.session_project_id(id)) };
+    let view_proj = view_sid.and_then(|id| host.session_project_id_str(id));
+    let root_proj = if root_sid == view_sid {
+        view_proj
+    } else {
+        root_sid.and_then(|id| host.session_project_id_str(id))
+    };
     (
         host.plugin_surfaces_version(),
         opencode_i18n::locale().id(),
@@ -82,15 +87,31 @@ fn resolve_side_region_now(host: &dyn PanelsHost) -> Option<ResolvedRegion> {
     // `layout.tabs(panelKey)` beside `panelInput(view)` (`session-layout.ts`, `panels.tsx`).
     let session_id = host.panel_session_id()?.to_owned();
     let view_session = host.active_session_id()?.to_owned();
+    Some(resolve_side_region_for(host, session_id, view_session, true))
+}
+
+/// Resolves `session_id`'s strip and entries for `view_session` without touching the foreground
+/// region cache; when `include_launchers` is false, skips launcher enumeration and wide-mode
+/// queries so background lookups do not wake dormant plugins or inspect foreground menu state.
+pub(super) fn resolve_side_region_for(
+    host: &dyn PanelsHost,
+    session_id: String,
+    view_session: String,
+    include_launchers: bool,
+) -> ResolvedRegion {
     // A subagent whose own record a launch hasn't read yet works where its root does.
     let directory = host.session_directory(&view_session).or_else(|| host.session_directory(&session_id)).unwrap_or_default().to_owned();
-    let project_id = Some(host.session_project_id(&view_session)).filter(|p| !p.is_empty()).unwrap_or_else(|| host.session_project_id(&session_id));
-    let empty_tabs = SessionTabs::default();
-    let stored = host
-        .side()
-        .sessions
-        .get(&session_id)
-        .map_or(&empty_tabs, |s| &s.tab_state.tabs);
+    let project_id = host
+        .session_project_id_str(&view_session)
+        .filter(|p| !p.is_empty())
+        .or_else(|| host.session_project_id_str(&session_id).filter(|p| !p.is_empty()))
+        .unwrap_or_default()
+        .to_owned();
+    let stored = if let Some(s) = host.side().sessions.get(&session_id) {
+        &s.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
 
     let providers = all_panels(host);
     let mut entries = Vec::new();
@@ -100,6 +121,7 @@ fn resolve_side_region_now(host: &dyn PanelsHost) -> Option<ResolvedRegion> {
         let open_ids: Vec<String> = stored
             .all
             .iter()
+            .filter(|k| host.side_tab_on_active_server(k))
             .filter_map(|k| k.strip_prefix(p.plugin).and_then(|rest| rest.strip_prefix(':')).map(str::to_owned))
             .collect();
         let ctx = PanelSessionCtx {
@@ -109,9 +131,14 @@ fn resolve_side_region_now(host: &dyn PanelsHost) -> Option<ResolvedRegion> {
             project_id: &project_id,
             open_ids: &open_ids,
         };
-        launchers.extend(p.launcher_entries(host, &ctx).into_iter().map(|(desc, launch)| (p.plugin, desc, launch)));
+        if include_launchers {
+            launchers.extend(p.launcher_entries(host, &ctx).into_iter().map(|(desc, launch)| (p.plugin, desc, launch)));
+        }
         for tab in p.list(host, &ctx) {
             let key = panel_key(p.plugin, &tab.id);
+            if !host.side_tab_on_active_server(&key) {
+                continue;
+            }
             let pane = if tab.pinned {
                 SessionPane::Side
             } else if stored.all.contains(&key) {
@@ -120,7 +147,7 @@ fn resolve_side_region_now(host: &dyn PanelsHost) -> Option<ResolvedRegion> {
                 .all
                 .iter()
                 .rev()
-                .find(|k| k.strip_prefix(p.plugin).is_some_and(|rest| rest.starts_with(':')))
+                .find(|k| host.side_tab_on_active_server(k) && k.strip_prefix(p.plugin).is_some_and(|rest| rest.starts_with(':')))
             {
                 session_tab_pane(stored, sib)
             } else {
@@ -134,15 +161,32 @@ fn resolve_side_region_now(host: &dyn PanelsHost) -> Option<ResolvedRegion> {
     // Strip order: pinned first, then stored `first` tabs, then regular stored tabs.
     let mut strip: Vec<ResolvedEntry> = Vec::with_capacity(entries.len());
     strip.extend(entries.iter().filter(|e| e.tab.pinned).cloned());
+    let unpinned_index: Option<HashMap<&str, usize>> = (entries.len() > 16).then(|| {
+        let mut map = HashMap::with_capacity(entries.len());
+        for (idx, entry) in entries.iter().enumerate() {
+            if !entry.tab.pinned {
+                map.entry(entry.key.as_str()).or_insert(idx);
+            }
+        }
+        map
+    });
     for want_first in [true, false] {
         for key in &stored.all {
-            if let Some(entry) = entries.iter().find(|e| e.key == *key && !e.tab.pinned)
+            if !host.side_tab_on_active_server(key) {
+                continue;
+            }
+            let found = match &unpinned_index {
+                Some(index) => index.get(key.as_str()).map(|&idx| &entries[idx]),
+                None => entries.iter().find(|e| e.key == *key && !e.tab.pinned),
+            };
+            if let Some(entry) = found
                 && entry.tab.first == want_first
             {
                 strip.push(entry.clone());
             }
         }
     }
+    drop(unpinned_index);
 
     let active = if let Some(act) = stored.active.as_deref()
         && strip.iter().any(|e| e.key == act)
@@ -181,9 +225,9 @@ fn resolve_side_region_now(host: &dyn PanelsHost) -> Option<ResolvedRegion> {
         .as_deref()
         .and_then(|k| strip.iter().find(|e| e.key == k))
         .map_or(SessionPane::Side, |e| e.pane);
-    let wide = side_wide(host);
+    let wide = include_launchers && side_wide(host);
 
-    Some(ResolvedRegion {
+    ResolvedRegion {
         session_id,
         view_session,
         directory,
@@ -194,5 +238,5 @@ fn resolve_side_region_now(host: &dyn PanelsHost) -> Option<ResolvedRegion> {
         active_pane,
         wide,
         launchers,
-    })
+    }
 }

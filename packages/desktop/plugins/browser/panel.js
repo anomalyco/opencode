@@ -29,6 +29,7 @@ const panel = {};
 
 // The new tab page lists this many of the newest visits.
 const RECENT = 5;
+const EMPTY_VISITS = Object.freeze([]);
 
 // `text-13-regular` at `--line-height-compact`, as bar.css sets the field and its rows.
 const TEXT = Object.freeze({ size: 13, weight: "regular", lineHeight: 16, tracking: -0.04, noWrap: true });
@@ -311,8 +312,13 @@ function field(env, view, tab, bar, zoom, fieldWidth) {
     if (bar.editing) {
         rowProps.border = "border-focus";
         rowProps.borderWidth = 1;
-    } else {
-        rowProps.hover = "surface-2";
+        return ui.row(rowProps, items);
+    }
+    rowProps.hover = "surface-2";
+    if (page !== "") {
+        rowProps.direction = "row";
+        rowProps.onContextMenu = (ev) => env.act("address.menu", tab, ev);
+        return ui.frame(rowProps, items);
     }
     return ui.row(rowProps, items);
 }
@@ -379,7 +385,7 @@ function bar(env, view, tab, state, width, url, canExternal, showExt, fieldBaseW
             () => {
                 env.act("extensions", tab);
             },
-            { pressed: env.extMenuOpen != null && env.extMenuOpen(), menuTrigger: env.menuTrigger }
+            { expanded: env.extMenuOpen != null && env.extMenuOpen() }
         ));
     }
     const inspectExtra = { pressed: tab.Inspecting(), keybind: "browser.inspect" };
@@ -407,8 +413,7 @@ function bar(env, view, tab, state, width, url, canExternal, showExt, fieldBaseW
             env.act("options", tab, width);
         },
         {
-            pressed: env.optionsOpen(),
-            menuTrigger: env.menuTrigger,
+            expanded: env.optionsOpen(),
         }
     ));
     return ui.col({ key: "browser-bar-frame", w: "full" }, [
@@ -734,7 +739,9 @@ panel.render = function (env, view, props) {
     if (tab == null) {
         return ui.col({ key: "browser-pane", w: "full", h: "full", fill: "bg-base" }, []);
     }
-    const state = address.view(env.state(), tab.Id, env.epoch(tab), env.visits());
+    const addrState = env.state();
+    const editing = addrState.edit.status === "editing" && addrState.edit.tab === tab.Id;
+    const state = address.view(addrState, tab.Id, env.epoch(tab), editing ? env.visits() : EMPTY_VISITS);
     const engine = env.Browser.Engine().state;
     const held = env.revealGuarded(tab);
     const items = [];
@@ -901,7 +908,9 @@ panel.render = function (env, view, props) {
 
 // Browser address bar at the top of the side panel's New tab view (`packages/gui-plugins/src/browser/new-tab.tsx`, opencode#66818).
 panel.newTabBar = function (env, view, width, onEdit, onFocus, onGo, onForget) {
-    const barState = address.view(env.state(), address.NEW_TAB_ID, address.BLANK_EPOCH, env.visits());
+    const addrState = env.state();
+    const editing = addrState.edit.status === "editing" && addrState.edit.tab === address.NEW_TAB_ID;
+    const barState = address.view(addrState, address.NEW_TAB_ID, address.BLANK_EPOCH, editing ? env.visits() : EMPTY_VISITS);
     const rightW = 2 * 28 + 4;
     const fieldW = Math.max(40, width - 24 - 92 - 8 - 8 - rightW);
     const fieldItems = [];

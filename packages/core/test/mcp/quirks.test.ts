@@ -358,6 +358,21 @@ describe("MCP protocol quirks", () => {
       }),
     )
 
+  it.live("retries a resource read after a transient HTTP failure", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "modern" })
+      let reads = 0
+      server.intercept((_, body) => {
+        if (body?.method === "resources/read" && ++reads === 1) return new Response(null, { status: 503 })
+      })
+      const place = yield* (yield* world).open({ servers: { fixture: remote(server.url, { pool: false }) } })
+      yield* place.settled("fixture")
+      const result = yield* place.mcp.readResource({ server: "fixture", uri: README.uri })
+      expect(result?.contents[0]).toEqual({ type: "text", ...README })
+      expect(reads).toBe(2)
+    }),
+  )
+
   // Overloaded or restarting servers usually recover within a second; nothing else is worth a second try.
   for (const [status, attempts] of [
     [503, 3],
@@ -431,6 +446,13 @@ describe("MCP config boundary", () => {
     ["https://gmailmcp.googleapis.com/mcp", undefined, undefined],
     ["https://mcp.zohomcp.eu/mcp", undefined, undefined],
     ["https://mcp.dropbox.com/mcp", undefined, undefined],
+    ["https://agenttools.wolfram.com/mcp", undefined, undefined],
+    ["https://mcp.launchdarkly.com/mcp", undefined, undefined],
+    ["https://agenttools.wolfram.com/mcp?team=1", undefined, undefined],
+    ["https://mcp.launchdarkly.com/mcp?toolsets=core", undefined, undefined],
+    ["https://wolfram.com/mcp", undefined, "https://wolfram.com/mcp?codemode=false"],
+    ["https://launchdarkly.com/mcp", undefined, "https://launchdarkly.com/mcp?codemode=false"],
+    ["https://mcp.example.com/mcp?team=1", undefined, "https://mcp.example.com/mcp?team=1&codemode=false"],
     ["http://127.0.0.1:3845/mcp", undefined, undefined],
   ] as const)("dials %s with codemode %s at %s", (url, codemode, dialed) => {
     expect(McpTarget.dialUrl(new URL(url), codemode)?.href).toBe(dialed)

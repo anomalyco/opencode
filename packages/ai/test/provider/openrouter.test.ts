@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, CacheHint, Message } from "../../src/effect.js"
 import { compileRequest } from "../../src/route/client.js"
+import { decodeJson } from "../../src/utils/json.js"
 import * as OpenRouter from "../../src/providers/openrouter.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
@@ -513,6 +514,65 @@ describe("OpenRouter", () => {
 
       expect(error.reason).toMatchObject({ _tag: "Provider" })
       expect(error.message).toContain("Provider disconnected")
+    }),
+  )
+
+  it.effect("replays tool call details when the model declares reasoning_content", () =>
+    Effect.gen(function* () {
+      const model = OpenRouter.openrouter({ apiKey: "test-key" }).model("deepseek/deepseek-v4-pro", {
+        compatibility: { reasoningField: "reasoning_content" },
+      })
+      const details = [
+        { type: "reasoning.text", text: "Think", index: 0 },
+        { type: "reasoning.encrypted", data: "opaque", index: 1 },
+      ]
+      const call = { id: "call_1", type: "function", function: { name: "lookup", arguments: "{}" } }
+      const tools = [{ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }]
+      const response = yield* ai
+        .generate(ai.request({ model, tools, prompt: "Look it up" }))
+        .pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { choices: [{ delta: { reasoning: "Think", reasoning_details: details, reasoning_opaque: "other" } }] },
+                { choices: [{ delta: { tool_calls: [{ ...call, index: 0 }] }, finish_reason: "tool_calls" }] },
+              ),
+            ),
+          ),
+        )
+
+      const messages = [
+        Message.assistant([
+          { type: "reasoning", text: "Plain" },
+          { type: "text", text: "Answer" },
+        ]),
+        Message.user("Look it up"),
+        response.message,
+        Message.tool({ id: "call_1", name: "lookup", result: "Done" }),
+      ]
+      yield* ai.generate(ai.request({ model, tools, messages })).pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.sync(() => {
+              expect(decodeJson(input.text)).toHaveProperty("messages", [
+                { role: "assistant", content: "Answer" },
+                { role: "user", content: "Look it up" },
+                {
+                  role: "assistant",
+                  content: null,
+                  tool_calls: [call],
+                  reasoning: "Think",
+                  reasoning_details: details,
+                },
+                { role: "tool", tool_call_id: "call_1", content: "Done" },
+              ])
+              return input.respond(sseEvents({ choices: [{ delta: { content: "OK" }, finish_reason: "stop" }] }), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            }),
+          ),
+        ),
+      )
     }),
   )
 

@@ -141,11 +141,12 @@ impl SpanBuilder {
     }
 
     /// Where a turn's tail goes: above the dividers, diffs and compactions that close the turn.
-    /// A turn nothing has answered yet (`unanswered`) keeps its switches above the tail: they were
-    /// made before its prompt ran, so the reply under them is the switched model's.
-    fn tail_at(&self, t: &Transcript, first: usize, unanswered: bool) -> usize {
+    /// A turn nothing has answered yet (`unanswered`) keeps its switches and compactions above the
+    /// tail, and a running turn (`busy`) keeps compactions above `Working`.
+    fn tail_at(&self, t: &Transcript, first: usize, unanswered: bool, busy: bool) -> usize {
         let spacer = |r: &RowSpec| match &r.content {
-            RowContent::TurnDiff { .. } | RowContent::Compaction { .. } => true,
+            RowContent::TurnDiff { .. } => true,
+            RowContent::Compaction { .. } => !unanswered && !busy,
             RowContent::Notice { message, .. } => {
                 !unanswered
                     && matches!(&t.messages[*message as usize], Message::Notice(n) if crate::turn_errors::is_divider(n))
@@ -257,7 +258,7 @@ impl<'a> TurnBuild<'a> {
             match m {
                 Message::Assistant(a) => return project_impl::assistant_step_live(a, executing),
                 Message::Note { failed, step, .. } => return shell_live(*failed, step),
-                Message::Notice(n) if n.kind == model::NoticeKind::Idle => return false,
+                Message::Notice(n) if matches!(n.kind, model::NoticeKind::Idle(_)) => return false,
                 _ => {}
             }
         }
@@ -295,46 +296,21 @@ impl<'a> TurnBuild<'a> {
         script_diffs: bool,
         flatten_cm: bool,
         turn_diffs: bool,
-    ) {
-        match std::mem::take(self) {
-            Self::Idle => {}
-            Self::Shell { start, steps } => {
-                turn_cache::rows(
-                    host,
-                    t,
-                    out,
-                    &steps,
-                    start,
-                    start,
-                    end,
-                    live,
-                    detail,
-                    script_diffs,
-                    flatten_cm,
-                    turn_diffs,
-                );
-            }
-            Self::Assistant {
-                start,
-                prefix_end,
-                steps,
-            } => {
-                turn_cache::rows(
-                    host,
-                    t,
-                    out,
-                    &steps,
-                    prefix_end,
-                    start,
-                    end,
-                    live,
-                    detail,
-                    script_diffs,
-                    flatten_cm,
-                    turn_diffs,
-                );
-            }
-        }
+        allow_head: bool,
+    ) -> bool {
+        self.flush_extended(
+            host,
+            t,
+            out,
+            Vec::new(),
+            end,
+            live,
+            detail,
+            script_diffs,
+            flatten_cm,
+            turn_diffs,
+            allow_head,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -350,11 +326,14 @@ impl<'a> TurnBuild<'a> {
         script_diffs: bool,
         flatten_cm: bool,
         turn_diffs: bool,
-    ) {
+        allow_head: bool,
+    ) -> bool {
         match std::mem::take(self) {
-            Self::Idle => {}
+            Self::Idle => false,
             Self::Shell { start, mut steps } => {
-                steps.extend(extra);
+                if !extra.is_empty() {
+                    steps.extend(extra);
+                }
                 turn_cache::rows(
                     host,
                     t,
@@ -368,14 +347,18 @@ impl<'a> TurnBuild<'a> {
                     script_diffs,
                     flatten_cm,
                     turn_diffs,
+                    false,
                 );
+                false
             }
             Self::Assistant {
                 start,
                 prefix_end,
                 mut steps,
             } => {
-                steps.extend(extra);
+                if !extra.is_empty() {
+                    steps.extend(extra);
+                }
                 turn_cache::rows(
                     host,
                     t,
@@ -389,7 +372,8 @@ impl<'a> TurnBuild<'a> {
                     script_diffs,
                     flatten_cm,
                     turn_diffs,
-                );
+                    allow_head,
+                )
             }
         }
     }
@@ -450,8 +434,10 @@ pub(super) struct Inputs<'a> {
     pub revert: Option<&'a str>,
     pub pending: Box<[&'a InboxItem]>,
     pub queued: Option<&'a str>,
-    /// The messages shown: those before the revert's boundary.
-    pub shown: usize,
+    /// The messages shown: those before the revert's boundary (packed u32 so `Inputs` stays `<= 80 B`).
+    shown_len: u32,
+    /// Message index in `0..=shown` where a forked session diverges from its source session.
+    fork_at: Option<MsgIx>,
     /// The message Working and the turn's footer belong to.
     pub actions: Option<MsgIx>,
     /// A tool-only turn needs a temporary footer until its hint disappears.
@@ -464,6 +450,7 @@ struct ReadRaw<'a> {
     run: crate::run_state::SessionRunState,
     executing: bool,
     revert: Option<&'a str>,
+    fork: Option<(i64, Option<usize>)>,
     inbox: Option<&'a Inbox>,
     queued: Option<&'a str>,
     detail: Detail,
@@ -540,11 +527,20 @@ fn build_inputs<'a>(t: &Transcript, raw: ReadRaw<'a>) -> Inputs<'a> {
         .and_then(|turn| t.hot_index_of(turn))
         .filter(|&i| i < shown)
         .and_then(MsgIx::new);
+    let fork_at = raw
+        .fork
+        .and_then(|(created, exact)| {
+            exact
+                .map(|k| k.min(shown))
+                .or_else(|| super::fork_origin::divergence(&t.messages[..shown], created, raw.more_above))
+        })
+        .and_then(MsgIx::new);
     Inputs {
         revert: raw.revert,
         pending,
         queued: raw.queued,
-        shown,
+        shown_len: u32::try_from(shown).unwrap_or(u32::MAX),
+        fork_at,
         actions,
         hint_footer,
         flags: InputFlags(bits),
@@ -553,6 +549,14 @@ fn build_inputs<'a>(t: &Transcript, raw: ReadRaw<'a>) -> Inputs<'a> {
 }
 
 impl<'a> Inputs<'a> {
+    #[inline]
+    pub(super) const fn shown(&self) -> usize {
+        self.shown_len as usize
+    }
+    #[inline]
+    pub(super) fn fork_at(&self) -> Option<usize> {
+        self.fork_at.map(MsgIx::get)
+    }
     #[inline]
     pub(super) const fn busy(&self) -> bool {
         self.flags.has(InputFlags::BUSY)
@@ -594,41 +598,52 @@ impl<'a> Inputs<'a> {
         self.flags.has(InputFlags::TIMELINE_TILES)
     }
 
-    pub fn read<S: TimelineHost>(s: &'a S, t: &Transcript) -> Inputs<'a> {
-        let run = s.run_state(&t.session);
-        let revert = s.session_revert(&t.session);
-        let inbox = revert.is_none().then(|| s.inbox_for(&t.session)).flatten();
-        let queued = revert
-            .is_none()
-            .then(|| s.queued_compaction(&t.session))
-            .flatten();
-        let working_idle = run.is_running()
-            && revert.is_none()
-            && s.working_label_for(&t.session).is_none()
-            && s.subagents_awaited(&t.session) == 0;
-        let hint_turn = s
-            .turn_tail_extra_version(&t.session)
-            .filter(|(turn, _)| s.working_state().needs_hint_footer(&t.session, turn))
-            .map(|(turn, _)| turn);
-        build_inputs(
-            t,
-            ReadRaw {
-                run,
-                executing: s.is_session_executing(&t.session),
-                revert,
-                inbox,
-                queued,
-                detail: s.timeline_detail(),
-                working_idle,
-                more_above: s.more_above(&t.session),
-                turn_diffs: s.turn_diffs(),
-                full_codemode: s.full_codemode(&t.session),
-                flatten_code_mode: s.flatten_code_mode(),
-                timeline_tiles: s.timeline_tiles(),
-                hint_turn,
-            },
-        )
+    #[inline]
+    pub fn read<S: TimelineHost>(s: &'a S, t: &Transcript) -> Inputs<'a> { read_inputs(s, t) }
+}
+
+mod ops {
+    use super::{Detail, Inbox, TimelineHost};
+    use crate::run_state::SessionRunState;
+    pub(super) trait ReadOps: 'static {
+        fn run_state(&self, sid: &str) -> SessionRunState;
+        fn revert(&self, sid: &str) -> Option<&str>;
+        fn inbox(&self, sid: &str) -> Option<&Inbox>;
+        fn queued(&self, sid: &str) -> Option<&str>;
+        fn working_label(&self, sid: &str) -> Option<&'static str>;
+        fn turn_tail_extra(&self, sid: &str) -> Option<(&str, u64)>;
+        fn needs_hint_footer(&self, sid: &str, turn: &str) -> bool;
+        fn executing(&self, sid: &str) -> bool;
+        fn fork(&self, sid: &str) -> Option<(i64, Option<usize>)>;
+        fn detail(&self) -> Detail;
+        fn flags(&self, sid: &str) -> [bool; 5];
     }
+    const _: Option<&dyn ReadOps> = None;
+    impl<S: TimelineHost> ReadOps for S {
+        fn run_state(&self, sid: &str) -> SessionRunState { <S as TimelineHost>::run_state(self, sid) }
+        fn revert(&self, sid: &str) -> Option<&str> { <S as TimelineHost>::session_revert(self, sid) }
+        fn inbox(&self, sid: &str) -> Option<&Inbox> { <S as TimelineHost>::inbox_for(self, sid) }
+        fn queued(&self, sid: &str) -> Option<&str> { <S as TimelineHost>::queued_compaction(self, sid) }
+        fn working_label(&self, sid: &str) -> Option<&'static str> { <S as TimelineHost>::working_label_for(self, sid) }
+        fn turn_tail_extra(&self, sid: &str) -> Option<(&str, u64)> { <S as TimelineHost>::turn_tail_extra_version(self, sid) }
+        fn needs_hint_footer(&self, sid: &str, turn: &str) -> bool { <S as TimelineHost>::working_state(self).needs_hint_footer(sid, turn) }
+        fn executing(&self, sid: &str) -> bool { <S as TimelineHost>::is_session_executing(self, sid) }
+        fn fork(&self, sid: &str) -> Option<(i64, Option<usize>)> { <S as TimelineHost>::session_fork(self, sid) }
+        fn detail(&self) -> Detail { <S as TimelineHost>::timeline_detail(self) }
+        fn flags(&self, sid: &str) -> [bool; 5] { [<S as TimelineHost>::more_above(self, sid), <S as TimelineHost>::turn_diffs(self), <S as TimelineHost>::full_codemode(self, sid), <S as TimelineHost>::flatten_code_mode(self), <S as TimelineHost>::timeline_tiles(self)] }
+    }
+}
+
+#[inline(never)]
+fn read_inputs<'a>(s: &'a dyn ops::ReadOps, t: &Transcript) -> Inputs<'a> {
+    let sid = &t.session;
+    let (run, revert) = (s.run_state(sid), s.revert(sid));
+    let (inbox, queued) = if revert.is_none() { (s.inbox(sid), s.queued(sid)) } else { (None, None) };
+    let working_idle = run.is_running() && revert.is_none() && s.working_label(sid).is_none();
+    let hint_turn = s.turn_tail_extra(sid).filter(|(turn, _)| s.needs_hint_footer(sid, turn)).map(|(turn, _)| turn);
+    let (executing, fork, detail) = (s.executing(sid), s.fork(sid), s.detail());
+    let [more_above, turn_diffs, full_codemode, flatten_code_mode, timeline_tiles] = s.flags(sid);
+    build_inputs(t, ReadRaw { run, executing, revert, fork, inbox, queued, detail, working_idle, more_above, turn_diffs, full_codemode, flatten_code_mode, timeline_tiles, hint_turn })
 }
 
 /// How far back from the transcript's end a waiting steer is looked for among its prompts.
@@ -656,9 +671,9 @@ pub(super) fn boundary(messages: &[Message], c: usize) -> bool {
 }
 
 /// The run under way where message `c` starts (`execution`): its first prompt since the last run
-/// ended, and the files its steps changed since.
-pub(super) fn run_at(t: &Transcript, c: usize) -> Option<(String, BTreeSet<String>)> {
-    let first = run_start(t, c)?;
+/// ended (clamped at `fork_at` so post-fork runs never inherit pre-fork changed files).
+pub(super) fn run_at(t: &Transcript, c: usize, fork_at: Option<usize>) -> Option<(String, BTreeSet<String>)> {
+    let first = run_start(t, c, fork_at)?;
     let Message::User { id, .. } = t.messages.get(first)? else {
         return None;
     };
@@ -673,22 +688,29 @@ pub(super) fn run_at(t: &Transcript, c: usize) -> Option<(String, BTreeSet<Strin
     Some((id.clone(), files))
 }
 
-/// Where the run under way at message `c` started: its first prompt since the last run ended
-/// (`O(log T)` via `Transcript`'s idle and user indices).
-fn run_start(t: &Transcript, c: usize) -> Option<usize> {
-    let from = t.prev_idle_before(c).map_or(0, |i| i + 1);
+/// Whether a run is open immediately before `c` (same predicate as [`run_at`] without scanning or
+/// allocating changed-file sets).
+pub(super) fn has_open_run(t: &Transcript, c: usize, fork_at: Option<usize>) -> bool {
+    run_start(t, c, fork_at).is_some_and(|first| matches!(t.messages.get(first), Some(Message::User { .. })))
+}
+
+/// Where the run under way at message `c` started: its first prompt since the last run ended,
+/// clamped at `fork_at` when `c >= fork_at` (`O(log T)` via `Transcript`'s idle and user indices).
+fn run_start(t: &Transcript, c: usize, fork_at: Option<usize>) -> Option<usize> {
+    let floor = fork_at.filter(|&fk| fk <= c).unwrap_or(0);
+    let from = t.prev_idle_before(c).map_or(floor, |i| (i + 1).max(floor));
     t.first_user_in(from..c)
 }
 
 /// What keys the run's tail's fades (`RowContent::TurnTail`): the first prompt of the run turn
 /// `turn` belongs to, so a steer delivered mid-run (a new turn, the same run) keeps Working
 /// fading on its tracks, while a new run lands at once. A shell command's turn is its own.
-fn run_key(t: &Transcript, shown: usize, turn: &str) -> String {
+fn run_key(t: &Transcript, shown: usize, turn: &str, fork_at: Option<usize>) -> String {
     let at = t
         .hot_index_of(turn)
         .filter(|&i| i < shown && matches!(t.messages.get(i), Some(Message::User { .. })));
     match at
-        .and_then(|at| run_start(t, at + 1))
+        .and_then(|at| run_start(t, at + 1, fork_at))
         .and_then(|i| t.messages.get(i))
     {
         Some(Message::User { id, .. }) => id.clone(),
@@ -705,6 +727,8 @@ struct Open {
     reply: Option<MsgIx>,
     last_step: Option<MsgIx>,
     aborted: bool,
+    reply_emitted: bool,
+    can_reply: bool,
 }
 
 #[cfg(target_pointer_width = "64")]
@@ -715,42 +739,25 @@ const _: () = {
     assert!(std::mem::size_of::<Open>() <= 32);
 };
 
+#[inline(never)]
+pub(super) fn project_with(host: &super::projection::ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, range: Range<usize>, last: bool) -> SpanOut {
+    let cache = turn_cache::TurnCacheHost {
+        source_id: host.source_id, version: host.version, revert: inp.revert,
+        stopped: host.stopped, tiles: inp.timeline_tiles(), changed_from: host.changed_from,
+    };
+    let inner = project_impl::ProjectHost {
+        cache, sources_enabled: host.sources_enabled,
+        has_host_waiting: last && host.has_host_waiting, inbox: host.inbox.filter(|_| last),
+    };
+    project_impl::project_inner(&inner, t, inp, range, last)
+}
+
 /// The rows of messages `range` of `t`, spaced among themselves. A span that isn't the `last`
 /// ends where the next starts ([`boundary`]): the turn before it ends there, and what follows the
 /// transcript's end (the run's tail, the waiting steers) is the last span's.
-pub(super) fn project<S: TimelineHost>(
-    s: &S,
-    t: &Transcript,
-    inp: &Inputs,
-    range: Range<usize>,
-    last: bool,
-) -> SpanOut {
+pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, range: Range<usize>, last: bool) -> SpanOut {
     let changed_from = |since: u64| s.transcript_changed_from(&t.session, since);
-    let has_host_waiting = last
-        && inp.actions.is_some()
-        && inp.pending.is_empty()
-        && inp.queued.is_none()
-        && !inp.executing()
-        && (s.session_waiting(&t.session).is_some()
-            || s.working_label_for(&t.session).is_some()
-            || s.subagents_awaited(&t.session) > 0);
-    let inbox = (last && inp.revert.is_none())
-        .then(|| s.inbox_for(&t.session))
-        .flatten();
-    let host = project_impl::ProjectHost {
-        cache: turn_cache::TurnCacheHost {
-            source_id: s.transcript_source_id(),
-            version: s.transcript_version(&t.session),
-            revert: inp.revert,
-            stopped: s.is_session_stopped(&t.session),
-            tiles: inp.timeline_tiles(),
-            changed_from: &changed_from,
-        },
-        sources_enabled: s.knobs().get(&crate::knobs::SOURCES_ENABLED) > 0.5,
-        has_host_waiting,
-        inbox,
-    };
-    project_impl::project_inner(&host, t, inp, range, last)
+    project_with(&super::projection::ProjectHost::for_span(s, t, inp, last, &changed_from), t, inp, range, last)
 }
 
 /// Each shell command's turn takes the room Desktop's TurnGap gives it.

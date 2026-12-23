@@ -721,6 +721,21 @@ describe("Mistral Chat", () => {
         Effect.flip,
       )
       expect(lateContent.message).toContain("content after the finish reason")
+
+      const unknownFinish = yield* generateResponse(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              chunk({
+                tool_calls: [{ index: 0, id: "abc123456", function: { name: "lookup", arguments: '{"q":"a"}' } }],
+              }),
+              chunk({}, "paused"),
+            ),
+          ),
+        ),
+      )
+      expect(unknownFinish.toolCalls).toEqual([])
+      expect(unknownFinish.finish).toEqual({ reason: "unknown", raw: "paused" })
     }),
   )
 

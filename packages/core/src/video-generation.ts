@@ -122,6 +122,12 @@ const encode = Schema.encodeSync(Job)
 const decodeID = Schema.decodeUnknownOption(VideoID)
 
 function formatVideoMessage(status: Extract<VideoStatus, { status: "running" }>): string | undefined {
+  if (status.queuePosition !== undefined && status.queuePosition > 0) {
+    const parts = [`Queued (#${Math.round(status.queuePosition)})`]
+    if (status.queueWaitSeconds !== undefined && status.queueWaitSeconds > 0)
+      parts.push(`~${Math.round(status.queueWaitSeconds)}s wait`)
+    return parts.join(" · ")
+  }
   const refining = status.phase?.toLowerCase() === "refining"
   if (refining) {
     if (status.refineStep !== undefined && status.refineTotal !== undefined)
@@ -132,12 +138,15 @@ function formatVideoMessage(status: Extract<VideoStatus, { status: "running" }>)
   if (status.renderedSeconds !== undefined) parts.push(`${Math.round(status.renderedSeconds)}s rendered`)
   if (status.window !== undefined && status.totalWindows !== undefined)
     parts.push(`Window ${Math.round(status.window)}/${Math.round(status.totalWindows)}`)
+  if (status.step !== undefined && status.totalSteps !== undefined && status.totalSteps > 0)
+    parts.push(`Step ${Math.round(status.step)}/${Math.round(status.totalSteps)}`)
   if (parts.length > 0) return parts.join(" · ")
   if (status.phase) return status.phase.charAt(0).toUpperCase() + status.phase.slice(1)
   return undefined
 }
 
 export function toJobProgress(status: Extract<VideoStatus, { status: "running" }>): JobProgress | undefined {
+  const queued = status.queuePosition !== undefined && status.queuePosition > 0
   const refining = status.phase?.toLowerCase() === "refining"
   let progress = status.progress
   let total: number | undefined
@@ -148,15 +157,19 @@ export function toJobProgress(status: Extract<VideoStatus, { status: "running" }
     } else if (status.window !== undefined && status.totalWindows !== undefined && status.totalWindows > 0) {
       progress = status.window
       total = status.totalWindows
+    } else if (status.step !== undefined && status.totalSteps !== undefined && status.totalSteps > 0) {
+      progress = status.step
+      total = status.totalSteps
     }
   }
   const message = formatVideoMessage(status)
+  const phase = status.phase ?? (queued ? "queued" : undefined)
   const previews = status.previewUrls && status.previewUrls.length > 0 ? status.previewUrls : undefined
   const out: JobProgress = {
     ...(progress === undefined ? {} : { progress }),
     ...(total === undefined ? {} : { total }),
     ...(message === undefined ? {} : { message }),
-    ...(status.phase === undefined ? {} : { phase: status.phase }),
+    ...(phase === undefined ? {} : { phase }),
     ...(status.etaSeconds === undefined ? {} : { etaSeconds: status.etaSeconds }),
     ...(previews === undefined ? {} : { previews }),
   }

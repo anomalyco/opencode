@@ -22,6 +22,7 @@ const integration = (registered: string[]) =>
           get: () => undefined,
           update: (id) => void registered.push(id),
           remove: () => {},
+          identity: () => {},
           method: { list: () => [], update: () => {}, remove: () => {} },
         })
         return { dispose: Effect.void }
@@ -212,6 +213,78 @@ describe("MCP identities", () => {
         },
       )
       expect((yield* place.integrations.get(provider))?.connections).toEqual([])
+    }),
+  )
+
+  it.live("follows a change to its identity's definition, reconnecting only when its own config changes", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "modern" })
+      server.intercept((request) =>
+        request.headers.get("authorization") === "Bearer t1" ? undefined : new Response(null, { status: 401 }),
+      )
+      const servers = { jira: remote(server.url, { oauth: undefined, identity: "vault" }) }
+      const command = { type: "command", command: token("t1") }
+      const place = yield* (yield* world).open({
+        integration: "real",
+        identities: { vault: { ...command, name: "Old" } },
+        servers,
+      })
+      expect(yield* place.settled("jira")).toEqual({ status: "connected" })
+      const initializations = server.seen.initializations
+      const methods = place.mcp.servers().pipe(
+        Effect.map((list) => list.find((item) => item.name === "jira")?.integrationID),
+        Effect.flatMap((id) => (id ? place.integrations.get(id) : Effect.undefined)),
+        Effect.map((info) => info?.methods.flatMap((method) => ("label" in method ? [method.label] : [])) ?? []),
+      )
+      expect(yield* methods).toEqual([])
+
+      // Becoming an `oidc` identity, it offers that identity's sign-in.
+      const oidc = { type: "oidc", issuer: "https://sso.acme.test", client_id: "opencode" }
+      yield* place.configure({ identities: { vault: { ...oidc, name: "Old" } }, servers })
+      expect(yield* until("the sign-in", methods, (labels) => labels.length > 0)).toEqual(["Sign in with Old"])
+
+      // Renamed, it offers the sign-in under the new name.
+      yield* place.configure({ identities: { vault: { ...oidc, name: "New" } }, servers })
+      expect(yield* until("the rename", methods, (labels) => labels[0] !== "Sign in with Old")).toEqual([
+        "Sign in with New",
+      ])
+
+      // Back to a command identity, it offers no sign-in at all.
+      yield* place.configure({ identities: { vault: { ...command, name: "New" } }, servers })
+      expect(yield* until("no sign-in", methods, (labels) => labels.length === 0)).toEqual([])
+      expect((yield* place.mcp.servers()).find((item) => item.name === "jira")?.integrationID).toBeUndefined()
+
+      // Its own config never changed, so it was never reconnected.
+      expect(yield* place.status("jira")).toEqual({ status: "connected" })
+      expect(server.seen.initializations).toBe(initializations)
+    }),
+  )
+
+  it.live("retries a server waiting for sign-in when its identity changes", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "modern" })
+      server.intercept((request) =>
+        request.headers.get("authorization") === "Bearer t1" ? undefined : new Response(null, { status: 401 }),
+      )
+      const servers = { jira: remote(server.url, { oauth: undefined, identity: "vault" }) }
+      const oidc = { type: "oidc", issuer: "https://sso.acme.test", client_id: "opencode" }
+      const place = yield* (yield* world).open({ identities: { vault: { ...oidc, name: "Old" } }, servers })
+      expect(yield* place.settled("jira")).toMatchObject({ error: expect.stringContaining("Sign in to Old") })
+
+      yield* place.configure({ identities: { vault: { ...oidc, name: "New" } }, servers })
+      expect(
+        yield* until(
+          "the rename",
+          place.status("jira"),
+          (status) => status?.status === "needs_auth" && status.error.includes("New"),
+        ),
+      ).toMatchObject({ error: expect.stringContaining("Sign in to New") })
+
+      // A command identity needs no sign-in, so the server connects with its token.
+      yield* place.configure({ identities: { vault: { type: "command", name: "New", command: token("t1") } }, servers })
+      expect(yield* until("the token", place.status("jira"), (status) => status?.status === "connected")).toEqual({
+        status: "connected",
+      })
     }),
   )
 })

@@ -6,11 +6,12 @@
 
 use opencode_kit::client::{Prompt, Write};
 use opencode_kit::model::{self, SessionInfo};
-use rune::{El, Key, KeyEvent, TextStyle, Tx, col, el, icon, row, text};
+use rune::{El, Key, KeyEvent, TextStyle, Tx, col, el, icon, row, text, text_static};
 use rune_theme_opencode::icons as ic;
 use session_view::focus::FocusExt;
 use session_view::palette::Pal;
-use session_view::style::{INSTANT, activity_ring_sized, activity_ring_static};
+use session_view::style::{activity_ring_sized, activity_ring_static};
+use session_view::virtual_key::{with_prefixed_key, with_u64_key};
 
 use crate::{SubagentModel, SubagentsHost, open_parent, run_clock, run_time, subtree_running};
 
@@ -101,7 +102,6 @@ fn build_back_shell(p: &Pal, show_esc: bool) -> El {
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .child(text(opencode_i18n::t!("session.child.backToParent")).font(BACK).color(p.faint))
         // The key shows only in a window at least 640 wide (`hidden sm:block`, `subagent-bar.tsx:110`).
         .children(show_esc.then(|| session_view::keycap::cap(p, opencode_i18n::t!("common.key.esc"), session_view::keycap::Size::Sm, session_view::keycap::Tone::Row).key("esc")))
@@ -154,7 +154,7 @@ fn build_status_line(host: &dyn SubagentsHost, p: &Pal, id: &str, back: El) -> O
     let sep = |s: El, n: &mut usize, min_w: &mut f32| -> El {
         let out = if *n > 0 {
             *min_w += 6.0 + dot_w + 6.0;
-            s.child(words("\u{b7}".into()).key(format!("dot-{n}")))
+            s.child(with_u64_key("dot-", *n as u64, |k| text_static("\u{b7}").key(k)).font(BAR).color(p.faint).single_line())
         } else {
             s
         };
@@ -163,9 +163,9 @@ fn build_status_line(host: &dyn SubagentsHost, p: &Pal, id: &str, back: El) -> O
     };
     if let Some(st) = status {
         let ms = run_ms(host, info, running);
-        summary = sep(summary, &mut count, &mut min_w).child(text(st.to_owned()).font(BAR).color(tone).single_line().key("status"));
+        summary = sep(summary, &mut count, &mut min_w).child(text_static(st).font(BAR).color(tone).single_line().key("status"));
         min_w += bar_w(st);
-        summary = sep(summary, &mut count, &mut min_w).child(run_time(format!("bar-time-{id}"), ms, BAR, p.faint));
+        summary = sep(summary, &mut count, &mut min_w).child(with_prefixed_key("bar-time-", id, |k| run_time(k, ms, BAR, p.faint)));
         min_w += bar_w(&crate::elapsed(ms));
     }
     if let Some(name) = session_view::activity::events::agent_name(Some(&info.agent)) {

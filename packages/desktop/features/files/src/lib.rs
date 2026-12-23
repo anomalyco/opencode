@@ -5,6 +5,8 @@
 #![forbid(unsafe_code)]
 
 mod cache_budget;
+mod download;
+mod search;
 mod sweep;
 pub mod code_paths;
 pub mod content;
@@ -33,21 +35,21 @@ pub mod viewer;
 pub mod watch;
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::time::Duration;
 
 use opencode_code_view::CodeDocState;
-use rune::{Latest, TextEdit, Waker};
+use rune::{TextEdit, Waker};
 use rune_kit::{FileNode, TreeModel};
 
 use data::build_workspace_tree;
 
+pub use search::Search;
 pub use sweep::{FilesSweepMode, hibernate_sessions, sweep_files};
 pub use code_paths::{
     CodePaths, PathCheck, check_code_paths, open_code_path, open_file_picker, reply_code_links,
 };
 pub use host::{
-    FilesHost, FilesJob, FilesKeyMatch, FilesReply, MenuPick, OpenInCurrent, OpenInMenuOption,
-    ResolvedCodeLink,
+    FilesHost, FilesJob, FilesKeyMatch, FilesReply, MarkdownSelection, MenuPick, OpenInCurrent,
+    OpenInMenuOption, ResolvedCodeLink,
 };
 pub use links::{Link, ReplyFileClick, click_reply_link, link_directory, open_link, open_reply_link};
 pub use markdown::{
@@ -82,10 +84,14 @@ pub struct SessionFiles {
     /// Recently opened paths, oldest first (at most 30; the oldest drops off the front in O(1)).
     pub recent: VecDeque<String>,
     pub highlighted_filter_path: Option<String>,
-    /// The server's search for the filter's query.
+    /// The server's search for the filter's query, its request sequence, and ask/clear revision.
     pub search: Search,
+    pub(crate) search_seq: u64,
+    pub(crate) search_rev: u64,
     /// Single-slot cached result of sidebar filtered-file ranking.
     filtered_cache: std::cell::RefCell<Option<FilteredCacheEntry>>,
+    /// Cached non-placeholder visible row indices and `visible_ids_version` for `tree`.
+    visible_tree_cache: std::cell::RefCell<Option<VisibleTreeCache>>,
     pub pending_jump: HashMap<String, (u32, u32)>,
     /// Files a link asked for, opened once they load.
     pub link_opens: HashMap<String, LinkOpen>,
@@ -119,6 +125,8 @@ pub struct SessionFiles {
     pub videos: HashMap<String, video::FileVideo>,
     /// Loaded PDF metadata and bounded bytes for inline browser-pane PDF preview.
     pub pdfs: HashMap<String, pdf::FilePdf>,
+    /// Paths whose inline preview exceeded the read budget (still downloadable via the toolbar).
+    pub(crate) too_large: HashSet<String>,
     /// Root workspace directory listing lifecycle (`packages/app/src/workspaces/files/tree-machine.ts`).
     pub tree_load: TreeLoad,
     /// Throttled refresh lifecycle for an already-loaded workspace tree.
@@ -135,70 +143,16 @@ pub struct SessionFiles {
     pub narrow: narrow::NarrowFiles,
 }
 
-/// The server's search for the files a filter names, as Desktop's
-/// `gui-plugins/src/file/search-machine.ts` (`FileSearchState`): idle, searching a query (the
-/// last results stay listed meanwhile, as its `previous`), or that query's results.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Search {
-    #[default]
-    Idle,
-    Searching { query: String, previous: Vec<String> },
-    Ready { query: String, files: Vec<String> },
-}
-
-impl Search {
-    /// The query asked last, answered or not.
-    pub fn asked(&self) -> Option<&str> {
-        match self {
-            Search::Idle => None,
-            Search::Searching { query, .. } | Search::Ready { query, .. } => Some(query),
-        }
-    }
-
-    /// The files found: the last answer, while the next query loads too.
-    pub fn found(&self) -> &[String] {
-        match self {
-            Search::Idle => &[],
-            Search::Searching { previous, .. } => previous,
-            Search::Ready { files, .. } => files,
-        }
-    }
-
-    /// Asks for query; false when it was asked already.
-    pub(crate) fn ask(&mut self, query: &str) -> bool {
-        if self.asked() == Some(query) {
-            return false;
-        }
-        let previous = std::mem::take(self).found().to_vec();
-        *self = Search::Searching { query: query.to_owned(), previous };
-        true
-    }
-
-    /// The answer to query; an answer to an earlier query is stale. True when it landed.
-    pub(crate) fn answered(&mut self, query: &str, files: Vec<String>) -> bool {
-        if !matches!(self, Search::Searching { query: q, .. } if q == query) {
-            return false;
-        }
-        *self = Search::Ready { query: query.to_owned(), files };
-        true
-    }
-}
+type VisibleTreeCache = (u64, usize, std::rc::Rc<[usize]>, u64);
 
 /// Single-slot cached result of sidebar filtered-file ranking on [`SessionFiles`].
 struct FilteredCacheEntry {
     query: String,
     dir_ver: (usize, u64),
-    search_stamp: u64,
+    search_rev: (u64, u64, u8),
     locale_id: &'static str,
     keys_version: u64,
     list: std::rc::Rc<[String]>,
-}
-
-fn search_stamp(search: &Search) -> u64 {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut h = DefaultHasher::new();
-    search.hash(&mut h);
-    h.finish()
 }
 
 /// Where a link asked to land in the file it opens.
@@ -221,7 +175,10 @@ impl Default for SessionFiles {
             recent: VecDeque::new(),
             highlighted_filter_path: None,
             search: Search::Idle,
+            search_seq: 0,
+            search_rev: 0,
             filtered_cache: std::cell::RefCell::new(None),
+            visible_tree_cache: std::cell::RefCell::new(None),
             pending_jump: HashMap::new(),
             link_opens: HashMap::new(),
             md: HashMap::new(),
@@ -241,6 +198,7 @@ impl Default for SessionFiles {
             script_loaded: HashSet::new(),
             videos: HashMap::new(),
             pdfs: HashMap::new(),
+            too_large: HashSet::new(),
             tree_load: TreeLoad::Idle,
             tree_refresh: TreeRefresh::Idle,
             tree_load_gen: 0,
@@ -293,6 +251,7 @@ impl SessionFiles {
         }
         self.evicted_previews.remove(path);
         self.evicted_docs.remove(path);
+        self.too_large.remove(path);
         self.doc_last_used.remove(path);
         self.code_paths.remove(path);
         let had_pdf = self.pdfs.remove(path).is_some();
@@ -377,7 +336,6 @@ impl SessionFiles {
     pub fn shown_html(&self, path: &str) -> Option<&std::sync::Arc<html::Page>> {
         markdown::shows_rendered(self, path).then(|| self.html.get(path)).flatten()
     }
-
     /// Whether `viewer::code_area_on` renders `path` through `CodeViewer` rather than any built-in
     /// preview or media stage (HTML, table, diagram, image, video, PDF, or rendered Markdown).
     pub fn shows_source(&self, path: &str) -> bool {
@@ -403,28 +361,30 @@ impl SessionFiles {
         })
     }
 
-    pub fn local_files(&self, q: &str, limit: usize) -> Vec<String> {
-        self.dir_binding.query(q, limit)
+    pub fn local_files(&self, q: &str, limit: usize) -> Vec<String> { self.dir_binding.query(q, limit) }
+
+    pub(crate) fn ask_search(&mut self, query: &str) -> bool {
+        if !self.search.ask(query) { return false; }
+        self.search_rev = self.search_rev.wrapping_add(1);
+        true
     }
 
-    pub(crate) fn clear_filtered_cache(&mut self) {
-        *self.filtered_cache.get_mut() = None;
-    }
+    pub(crate) fn clear_filtered_cache(&mut self) { *self.filtered_cache.get_mut() = None; self.search_rev = self.search_rev.wrapping_add(1); }
 
     /// Cached filtered file paths for `query`, keyed on `(trimmed query, dir_binding.version(),
-    /// search stamp)` so redraws and selection changes reuse one `Rc<[String]>` without re-ranking.
-    pub fn filtered_files_cached(&self, query: &str) -> std::rc::Rc<[String]> {
-        self.filtered_files_cached_versioned(query).0
-    }
+    /// search rev/seq/phase)` so redraws reuse one `Rc<[String]>` without re-hashing `Search`.
+    pub fn filtered_files_cached(&self, query: &str) -> std::rc::Rc<[String]> { self.filtered_files_cached_versioned(query).0 }
 
     pub(crate) fn filtered_files_cached_versioned(&self, query: &str) -> (std::rc::Rc<[String]>, u64) {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let q = query.trim();
         let dir_ver = self.dir_binding.version();
-        let s_stamp = search_stamp(&self.search);
+        // Only `ask_search` enters `Searching` (bumping `search_rev`); `data.rs`, `path_index.rs`,
+        // and `sweep.rs` only transition to `Ready` (from `Searching`) or `Idle`, changing `phase`.
+        let s_rev = (self.search_rev, self.search_seq, self.search.phase());
         let locale_id = opencode_i18n::locale().id();
         if let Some(hit) = self.filtered_cache.borrow().as_ref().filter(|c| {
-            c.dir_ver == dir_ver && c.search_stamp == s_stamp && c.locale_id == locale_id && c.query == q
+            c.dir_ver == dir_ver && c.search_rev == s_rev && c.locale_id == locale_id && c.query == q
         }) {
             return (std::rc::Rc::clone(&hit.list), hit.keys_version);
         }
@@ -435,9 +395,7 @@ impl SessionFiles {
             std::rc::Rc::from(local)
         } else {
             for f in local {
-                if !pool.contains(&f) {
-                    pool.push(f);
-                }
+                if !pool.contains(&f) { pool.push(f); }
             }
             std::rc::Rc::from(data::rank_file_query(&pool, q))
         };
@@ -447,7 +405,7 @@ impl SessionFiles {
         *self.filtered_cache.borrow_mut() = Some(FilteredCacheEntry {
             query: q.to_owned(),
             dir_ver,
-            search_stamp: s_stamp,
+            search_rev: s_rev,
             locale_id,
             keys_version,
             list: std::rc::Rc::clone(&list),
@@ -475,6 +433,25 @@ impl SessionFiles {
         }
     }
 
+    /// Cached non-placeholder visible row indices and [`view::visible_ids_version`] for `tree`,
+    /// invalidated whenever `tree_rev` or `tree.visible_len()` changes.
+    pub fn visible_tree_rows(&self) -> (std::rc::Rc<[usize]>, u64) {
+        let rev = self.tree_rev;
+        let vis_len = self.tree.visible_len();
+        if let Some((r, len, indices, ver)) = self.visible_tree_cache.borrow().as_ref()
+            && *r == rev
+            && *len == vis_len
+        {
+            return (std::rc::Rc::clone(indices), *ver);
+        }
+        let indices: std::rc::Rc<[usize]> = (0..vis_len)
+            .filter(|&i| self.tree.row(i).is_some_and(|(n, _)| n.data != Some(true)))
+            .collect();
+        let ver = view::visible_ids_version(&self.tree, Some(&indices));
+        *self.visible_tree_cache.borrow_mut() = Some((rev, vis_len, std::rc::Rc::clone(&indices), ver));
+        (indices, ver)
+    }
+
     pub fn rebuild_tree(&mut self) {
         let selected: Vec<String> = self.tree.selected().map(str::to_owned).collect();
         self.tree = build_workspace_tree(&self.known_files, &self.known_dirs, &self.expanded_dirs);
@@ -484,15 +461,24 @@ impl SessionFiles {
                 if first { self.tree.select(&id); first = false; } else { self.tree.set_selected(&id, true); }
             }
         }
+        *self.visible_tree_cache.get_mut() = None;
+        self.tree_rev = self.tree_rev.wrapping_add(1);
+    }
+
+    /// Toggles `dir_path` in place when `known_files`/`known_dirs` (and placeholders) are unchanged,
+    /// keeping a selected descendant selected across collapse (matching `rebuild_tree`).
+    pub(crate) fn set_dir_expanded(&mut self, dir_path: &str, open: bool) {
+        let reselect = (!open).then(|| self.tree.cursor().filter(|&id| self.tree.is_selected(id) && std::iter::successors(self.tree.parent(id), |&p| self.tree.parent(p)).any(|p| p == dir_path))).flatten().map(str::to_owned);
+        self.tree.set_expanded(dir_path, open);
+        if let Some(id) = reselect && !self.tree.is_selected(&id) { self.tree.select(&id); }
+        *self.visible_tree_cache.get_mut() = None;
         self.tree_rev = self.tree_rev.wrapping_add(1);
     }
 
     pub fn push_recent(&mut self, path: &str) {
         self.recent.retain(|p| p != path);
         self.recent.push_back(path.to_owned());
-        if self.recent.len() > 30 {
-            self.recent.pop_front();
-        }
+        if self.recent.len() > 30 { self.recent.pop_front(); }
     }
 }
 
@@ -506,8 +492,10 @@ pub(crate) struct DirBatch {
     pub dir_key: Option<path_index::DirKey>,
     pub generation: u64,
     pub is_refresh: bool,
+    pub missing_location: bool,
     pub results: Vec<(String, Option<DirEntries>)>,
 }
+pub(crate) struct FindBatch { pub dir_key: path_index::DirKey, pub session_id: String, pub seq: u64, pub query: String, pub found: Vec<String> }
 
 pub struct FilesPane {
     pub(crate) replies: code_paths::Replies,
@@ -520,13 +508,20 @@ pub struct FilesPane {
     /// once the last open tab for that directory closes.
     pub(crate) shared_dirs: HashMap<path_index::DirKey, std::rc::Weak<std::cell::RefCell<path_index::SharedDir>>>,
     pub empty_doc: CodeDocState,
+    /// Shared empty session returned when a session is absent or its binding changed.
+    empty_session: SessionFiles,
     pub filter: TextEdit,
     pub wrap: markdown::WrapPrefs,
-    /// Each file's reads (`content`).
+    /// How wide rendered Markdown and HTML run, the same for every file.
+    pub read_width: markdown::ReadWidth,
+    /// Each file's reads (`content`), and each spawned read attempt's originating server base URL.
     pub reads: content::Reads,
+    pub(crate) read_servers: HashMap<u64, String>,
     /// Authenticated remote video downloads (`Authorization` header -> `TempMediaFile`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) auth_videos: video::AuthVideoDownloads,
+    /// In-flight byte-preserving file downloads from the artifact preview menu.
+    pub(crate) downloads: download::FileDownloads,
     /// The server watches the open files hold (`watch`).
     pub watches: watch::Watches,
     /// The active file tab last transitioned to (settled immediately, even for unwatched paths).
@@ -543,17 +538,18 @@ pub struct FilesPane {
     pub(crate) shown_visible: Vec<(String, String)>,
     /// The session on screen last, so one that comes to show reads what changed meanwhile.
     pub(crate) shown_session: Option<String>,
-    /// The session (and live `DirKey`, if any) whose workspace file tree was visible last, so
+    /// The sessions (and live `DirKey`, if any) whose workspace file trees were visible last, so
     /// reopening, switching back, server moves, or `/cd` trigger a reload or throttled refresh.
-    pub(crate) shown_tree: Option<(String, Option<path_index::DirKey>)>,
+    pub(crate) shown_trees: Vec<(String, Option<path_index::DirKey>)>,
     /// Completed directory listings and refresh batches from background workers.
-    pub(crate) dir_results: (
-        std::sync::mpsc::Sender<DirBatch>,
-        std::sync::mpsc::Receiver<DirBatch>,
-    ),
+    pub(crate) dir_results: (std::sync::mpsc::Sender<DirBatch>, std::sync::mpsc::Receiver<DirBatch>),
     /// In-flight `spawn_dir_batch` workers not yet drained from `dir_results` (1:1 via `DirBatchGuard`).
     pub(crate) pending_dir_batches: std::cell::Cell<usize>,
-    pub(crate) find_fetch: Latest<(String, String, Vec<String>)>,
+    /// Active per-session debounced or running file searches, pruned once settled or forgotten.
+    pub(crate) find_fetches: HashMap<String, data::FindFetch>,
+    pub(crate) find_seq: u64,
+    /// Active-session `(session_id, trimmed_query)` search deferred while route side effects settle.
+    pub(crate) deferred_search: Option<(String, String)>,
     /// Shared image decoder cache, created lazily and cleared once zero live images remain.
     pub(crate) images: Option<std::sync::Arc<rune::ImageCache>>,
     /// Monotonic MRU counter assigned to `FileImage::last_used`.
@@ -566,7 +562,7 @@ pub struct FilesPane {
     /// Evicted images rendered by a live pane and queued for reload on the next `poll_files`.
     pub(crate) pending_mounted_images: std::cell::RefCell<Vec<(String, String)>>,
     /// Open patchless script file rows rendered unloaded and queued for read on the next `poll_files`.
-    pub(crate) pending_script_reads: std::cell::RefCell<Vec<(String, String)>>,
+    pub(crate) pending_script_reads: std::cell::RefCell<Vec<(String, String, path_index::DirKey)>>,
     /// Active-session open script fallback docs pinned against immediate self-eviction (at most 4;
     /// cleared on session switch so background script docs evict under hidden-tab budgets).
     pub(crate) mounted_script_pins: std::cell::RefCell<VecDeque<(String, String)>>,
@@ -598,11 +594,15 @@ impl Default for FilesPane {
             media: Default::default(),
             spoken_match: None,
             empty_doc: CodeDocState::default(),
+            empty_session: SessionFiles::default(),
             filter: TextEdit::new(""),
             wrap: markdown::WrapPrefs::default(),
+            read_width: markdown::ReadWidth::default(),
             reads: Default::default(),
+            read_servers: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             auth_videos: Default::default(),
+            downloads: Default::default(),
             watches: Default::default(),
             shown: None,
             shown_watched: None,
@@ -611,10 +611,12 @@ impl Default for FilesPane {
             deferred_trims: std::cell::Cell::new(poll::TrimDeferred::None),
             shown_visible: Vec::new(),
             shown_session: None,
-            shown_tree: None,
+            shown_trees: Vec::new(),
             dir_results: std::sync::mpsc::channel(),
             pending_dir_batches: std::cell::Cell::new(0),
-            find_fetch: Latest::default().debounce(Duration::from_millis(100)),
+            find_fetches: HashMap::new(),
+            find_seq: 0,
+            deferred_search: None,
             images: None,
             image_seq: 0,
             doc_seq: 0,
@@ -633,6 +635,30 @@ impl Default for FilesPane {
 }
 
 impl FilesPane {
+    /// Shared empty session, avoiding per-frame `SessionFiles::default()` construction.
+    pub fn empty_session(&self) -> &SessionFiles {
+        &self.empty_session
+    }
+
+    /// Returns `sid`'s session files, or the shared empty session when absent.
+    pub fn session_or_empty(&self, sid: &str) -> &SessionFiles {
+        self.sessions.get(sid).unwrap_or(&self.empty_session)
+    }
+
+    /// Returns the trimmed query deferred for `sid`, if any.
+    pub fn deferred_search_query(&self, sid: &str) -> Option<&str> {
+        self.deferred_search.as_ref().filter(|(s, _)| s == sid).map(|(_, q)| q.as_str())
+    }
+    /// Whether `(sid, query)` is queued in `deferred_search` awaiting route settle.
+    pub fn has_deferred_search(&self, sid: &str, query: &str) -> bool { self.deferred_search_query(sid) == Some(query) }
+    pub(crate) fn clear_deferred_search(&mut self, sid: &str) {
+        if self.deferred_search_query(sid).is_some() { self.deferred_search = None; }
+    }
+    /// Clears `deferred_search` only when it still matches `(sid, expected_query)`.
+    pub fn clear_deferred_search_if(&mut self, sid: &str, expected_query: &str) {
+        if self.has_deferred_search(sid, expected_query) { self.deferred_search = None; }
+    }
+
     pub fn reply_version(&self, sid: &str) -> u64 {
         self.replies.version(sid)
     }
@@ -654,7 +680,7 @@ impl FilesPane {
     /// Whether [`FilesPane`] last observed an actually visible Files or Code View surface
     /// (a concrete visible file tab, active file tab, or visible workspace file tree).
     pub fn has_shown_surface(&self) -> bool {
-        !self.shown_visible.is_empty() || self.shown.is_some() || self.shown_tree.is_some()
+        !self.shown_visible.is_empty() || self.shown.is_some() || !self.shown_trees.is_empty()
     }
 
     /// Releases per-file buffers, pins, unused image decoder cache, and cached Markdown virtual
@@ -676,13 +702,16 @@ impl FilesPane {
 
     /// Queues an asynchronous read for an expanded patchless script file row on the next
     /// `poll_files` tick without mutating `Tracked` state during view construction.
-    pub fn queue_script_read(&self, sid: &str, path: String) {
+    pub fn queue_script_read(&self, sid: &str, path: String, server_base: Option<&str>, directory: &str) {
+        let origin = match server_base {
+            Some(base) if !base.trim_end_matches('/').is_empty() => path_index::DirKey::live(base, directory),
+            Some(_) => return,
+            None => path_index::DirKey::fixture(directory),
+        };
         let mut pending = self.pending_script_reads.borrow_mut();
-        if pending.len() < 32 && !pending.iter().any(|(s, p)| s == sid && p == &path) {
-            pending.push((sid.to_owned(), path));
-            if let Some(w) = &self.waker {
-                w();
-            }
+        if pending.len() < 32 && !pending.iter().any(|(s, p, o)| s == sid && p == &path && o == &origin) {
+            pending.push((sid.to_owned(), path, origin));
+            if let Some(w) = &self.waker { w(); }
         }
     }
 
@@ -718,7 +747,7 @@ impl FilesPane {
         drop(pins);
         let mut pending = self.pending_script_reads.borrow_mut();
         if !pending.is_empty() {
-            pending.retain(|(s, p)| !(s == sid && p == path));
+            pending.retain(|(s, p, _)| !(s == sid && p == path));
         }
     }
 
@@ -731,7 +760,7 @@ impl FilesPane {
         drop(pins);
         let mut pending = self.pending_script_reads.borrow_mut();
         if !pending.is_empty() {
-            pending.retain(|(s, _)| s != sid);
+            pending.retain(|(s, _, _)| s != sid);
         }
     }
 
@@ -744,7 +773,7 @@ impl FilesPane {
     pub fn set_waker(&mut self, waker: Waker) {
         opencode_code_view::register_syntax_waker(waker.clone());
         self.reads.set_waker(waker.clone());
-        self.find_fetch.set_waker(waker.clone());
+        self.find_fetches.values().for_each(|entry| entry.fetch.set_waker(waker.clone()));
         self.waker = Some(waker);
     }
 }

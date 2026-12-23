@@ -66,16 +66,17 @@ fn row_of(i: &Integration, name: String, connections: &[&Connection]) -> Row {
         id: i.id.clone(),
         name,
         account: connections.first().map(|c| c.label.clone()),
-        needs_sign_in: connections.first().is_some_and(|c| c.status.is_some()),
+        // The integration's own status covers a sign-in nobody has made yet, which has no connection.
+        needs_sign_in: connections.first().is_some_and(|c| c.status.is_some()) || i.status.is_some(),
         disabled: i.connect_methods().is_empty() && i.accounts().is_empty(),
     }
 }
 
 pub fn groups(host: &dyn ConnectHost) -> Vec<(&'static str, Vec<Row>)> {
     let open = host.connect().dialog();
-    let query = open.map_or(String::new(), |o| o.search.text.trim().to_owned());
+    let query = open.map_or("", |o| o.search.text.trim());
     let fold = ui::search_fold();
-    let list = catalog::integrations(host, crate::connect_dir(host)).unwrap_or_default();
+    let list = catalog::dialog_integrations(host).unwrap_or_default();
     let listed: Vec<&Integration> = list
         .iter()
         .map(|i| &**i)
@@ -105,7 +106,7 @@ pub fn groups(host: &dyn ConnectHost) -> Vec<(&'static str, Vec<Row>)> {
         .filter(|i| !listed_under(&i.id).is_some_and(|parent| listed.iter().any(|l| l.id == parent)))
         .filter_map(|i| {
             let of = members(&i.id);
-            let found = of.iter().any(|m| fold.contains(&format!("{} {}", m.id, m.name), &query));
+            let found = query.is_empty() || of.iter().any(|m| fold.contains(&format!("{} {}", m.id, m.name), query));
             found.then(|| row_of(i, i.name.clone(), &of.iter().flat_map(|m| m.connections.iter()).collect::<Vec<_>>()))
         })
         .collect();    let connected = |r: &Row| r.account.is_some();
@@ -148,21 +149,27 @@ pub(crate) fn enter_group(host: &mut dyn ConnectHost) {
 pub fn picker_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let ids = rows(host);
     let Some(open) = host.connect_mut().dialog_mut() else { return false };
-    match ev.key {
-        Key::Down | Key::Up if !ids.is_empty() => {
-            let at = open.active.as_ref().and_then(|a| ids.iter().position(|i| i == a));
-            let n = ids.len();
-            let next = match (at, ev.key == Key::Down) {
-                (None, true) => 0,
-                (None, false) => n - 1,
-                (Some(i), true) => (i + 1) % n,
-                (Some(i), false) => (i + n - 1) % n,
-            };
-            open.active = Some(ids[next].clone());
-            tx.instant();
-            tx.scroll_into_view_in("connect-list", format!("provider-{}", ids[next]));
-            true
+    if open.search.is_composing() {
+        return false;
+    }
+    if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
+        if ids.is_empty() {
+            return false;
         }
+        let at = open.active.as_ref().and_then(|a| ids.iter().position(|i| i == a));
+        let n = ids.len();
+        let next = match (at, step > 0) {
+            (None, true) => 0,
+            (None, false) => n - 1,
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+        };
+        open.active = Some(ids[next].clone());
+        tx.instant();
+        tx.scroll_into_view_in("connect-list", format!("provider-{}", ids[next]));
+        return true;
+    }
+    match ev.key {
         Key::Enter => {
             let Some(id) = open.active.clone() else { return false };
             pick(host, &id, tx);
@@ -194,7 +201,7 @@ fn pick(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
 }
 
 fn close_on_backdrop(host: &mut dyn ConnectHost, authorizing: bool, tx: &mut Tx) {
-    if crate::steps::accounts::close_menu(host, tx.by_keys(), tx) {
+    if crate::steps::close_menu(host, tx.by_keys(), tx) {
         return;
     }
     if !authorizing {

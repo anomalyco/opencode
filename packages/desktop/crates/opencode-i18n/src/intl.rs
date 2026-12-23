@@ -3,11 +3,23 @@
 //! Desktop's own Electron. Chromium's ICU data is cut down, so some locales write these as en-US
 //! or root does there, and so do these.
 
+use std::fmt::{self, Write};
+
 use crate::{PluralCategory, t};
 
 /// `n` with the locale's digits, grouping and minus.
 pub fn integer(n: i64) -> String {
-    signed(n < 0, local(&group(&n.unsigned_abs().to_string())))
+    // `u64::MAX` is 20 decimal digits (`18_446_744_073_709_551_615`).
+    let mut buf = [0u8; 20];
+    let mut abs = n.unsigned_abs();
+    let mut start = buf.len();
+    loop {
+        start -= 1;
+        buf[start] = b'0' + (abs % 10) as u8;
+        abs /= 10;
+        if abs == 0 { break; }
+    }
+    std::str::from_utf8(&buf[start..]).map_or_else(|_| n.to_string(), |w| format_number(n < 0, w, "", 0))
 }
 
 /// `n` rounded half away from zero to at most `max_fraction` fraction digits, trailing zeros
@@ -23,8 +35,18 @@ pub fn fraction_digits(n: f64, min_fraction: u8, max_fraction: u8) -> String {
         return n.to_string();
     }
     // The shortest digits that read back as `n`, as Intl rounds from.
-    let shortest = n.abs().to_string();
-    let (whole, fraction) = shortest.split_once('.').unwrap_or((&shortest, ""));
+    let mut raw = StackBuf([0u8; 32], 0);
+    let overflow;
+    let shortest: &[u8] = if write!(raw, "{}", n.abs()).is_ok() {
+        &raw.0[..raw.1]
+    } else {
+        overflow = n.abs().to_string();
+        overflow.as_bytes()
+    };
+    let (whole, fraction): (&[u8], &[u8]) = match shortest.iter().position(|&b| b == b'.') {
+        Some(dot) => (&shortest[..dot], &shortest[dot + 1..]),
+        None => (shortest, b"".as_slice()),
+    };
     let keep = fraction.len().min(max_fraction as usize);
     let digit_len = whole.len() + keep;
     let mut stack = [0u8; 32];
@@ -35,10 +57,10 @@ pub fn fraction_digits(n: f64, min_fraction: u8, max_fraction: u8) -> String {
         heap.resize(digit_len + 1, 0);
         heap.as_mut_slice()
     };
-    buf[1..1 + whole.len()].copy_from_slice(whole.as_bytes());
-    buf[1 + whole.len()..].copy_from_slice(&fraction.as_bytes()[..keep]);
+    buf[1..1 + whole.len()].copy_from_slice(whole);
+    buf[1 + whole.len()..].copy_from_slice(&fraction[..keep]);
     let mut start = 1;
-    if fraction.as_bytes().get(keep).is_some_and(|&b| b >= b'5') {
+    if fraction.get(keep).is_some_and(|&b| b >= b'5') {
         let mut carry = true;
         for d in buf[1..].iter_mut().rev() {
             if *d == b'9' {
@@ -61,19 +83,8 @@ pub fn fraction_digits(n: f64, min_fraction: u8, max_fraction: u8) -> String {
     };
     let (whole, fraction) = text.split_at(point);
     let trimmed = fraction.trim_end_matches('0');
-    let fraction = format!("{trimmed:0<width$}", width = (min_fraction as usize).max(trimmed.len()));
-    let body = if fraction.is_empty() {
-        group(whole)
-    } else {
-        format!("{}{}{fraction}", group(whole), t!("intl.number.decimal"))
-    };
-    signed(n < 0.0, local(&body))
-}
-
-/// `items` as `Intl.ListFormat(locale, { style: "long", type: "conjunction" })` joins them.
-#[inline]
-pub fn list<S: AsRef<str>>(items: &[S]) -> String {
-    list_inner(items.len(), &|i: usize| items[i].as_ref())
+    let trailing_zeros = (min_fraction as usize).saturating_sub(trimmed.len());
+    format_number(n < 0.0, whole, trimmed, trailing_zeros)
 }
 
 fn starts_with_i_sound(last: &str) -> bool {
@@ -85,7 +96,8 @@ fn starts_with_i_sound(last: &str) -> bool {
     }
 }
 
-fn list_inner<'a>(len: usize, at: &dyn Fn(usize) -> &'a str) -> String {
+/// `items` as `Intl.ListFormat(locale, { style: "long", type: "conjunction" })` joins them.
+pub(crate) fn list_inner<'a>(len: usize, at: &dyn Fn(usize) -> &'a str) -> String {
     match len {
         0 => return String::new(),
         1 => return at(0).to_owned(),
@@ -153,46 +165,96 @@ fn category(table: &str, n: u64) -> PluralCategory {
     }
 }
 
-/// ASCII digits split into the locale's groups (`1,234,567`, Indian `12,34,567`), unless there
-/// are too few to group (Spanish leaves `1234`).
-fn group(digits: &str) -> String {
-    let (primary, secondary) = match t!("intl.number.grouping").split_once(',') {
+/// Fixed-capacity UTF-8 scratch buffer so common `f64::Display` outputs stay off the heap.
+struct StackBuf([u8; 32], usize);
+impl fmt::Write for StackBuf {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let end = self.1.checked_add(s.len()).ok_or(fmt::Error)?;
+        self.0.get_mut(self.1..end).ok_or(fmt::Error)?.copy_from_slice(s.as_bytes());
+        self.1 = end;
+        Ok(())
+    }
+}
+
+struct Grouping { sep: &'static str, head: usize, first: usize, secondary: usize, count: usize }
+
+/// Plans left-to-right grouping (`1,234,567`, Indian `12,34,567`) for `len` ASCII whole digits,
+/// or `None` when too short (Spanish leaves `1234`) or grouping is empty/zero.
+fn grouping_plan(len: usize) -> Option<Grouping> {
+    let spec = t!("intl.number.grouping");
+    let (primary, secondary): (usize, usize) = match spec.split_once(',') {
         Some((p, s)) => (p.parse().unwrap_or(3), s.parse().unwrap_or(3)),
-        None => {
-            let p = t!("intl.number.grouping").parse().unwrap_or(3);
-            (p, p)
-        }
+        None => { let p = spec.parse().unwrap_or(3); (p, p) }
     };
     let min: usize = t!("intl.number.minGrouping").parse().unwrap_or(1);
-    if digits.len() < primary + min {
-        return digits.to_owned();
-    }
-    let separator = t!("intl.number.group");
-    let (head, tail) = digits.split_at(digits.len() - primary);
-    let mut groups = vec![tail];
-    let mut rest = head;
-    while rest.len() > secondary {
-        let (before, last) = rest.split_at(rest.len() - secondary);
-        groups.push(last);
-        rest = before;
-    }
-    groups.push(rest);
-    groups.reverse();
-    groups.join(separator)
+    if primary == 0 || secondary == 0 || len < primary.saturating_add(min) { return None; }
+    let sep = t!("intl.number.group");
+    if sep.is_empty() { return None; }
+    let head = len - primary;
+    let count = if head == 0 { 1 } else { head.div_ceil(secondary) };
+    let first = if head == 0 { 0 } else { head - (count - 1) * secondary };
+    Some(Grouping { sep, head, first, secondary, count })
 }
 
-/// ASCII digits in the locale's own.
-fn local(text: &str) -> String {
-    let digits: Vec<char> = t!("intl.number.digits").chars().collect();
-    if digits.len() != 10 || digits[0] == '0' {
-        return text.to_owned();
-    }
-    text.chars().map(|c| c.to_digit(10).map_or(c, |d| digits[d as usize])).collect()
+/// The locale's ten decimal digits (`0`–`9`), or `None` when it keeps ASCII digits.
+fn locale_digits() -> Option<[char; 10]> {
+    let raw = t!("intl.number.digits");
+    // Latin (`0123456789`) and any table starting with `0` stay ASCII, matching `date.rs`.
+    if raw.starts_with('0') { return None; }
+    let mut chars = raw.chars();
+    let mut local = ['0'; 10];
+    for slot in &mut local { *slot = chars.next()?; }
+    chars.next().is_none().then_some(local)
 }
 
-fn signed(negative: bool, body: String) -> String {
-    if !negative {
-        return body;
+/// Appends ASCII decimal digits (`0`–`9`), remapping through `table` for non-Latin scripts.
+fn push_digits(out: &mut String, digits: &str, table: Option<&[char; 10]>) {
+    let Some(local) = table else { out.push_str(digits); return; };
+    for &byte in digits.as_bytes() { out.push(local[usize::from(byte - b'0')]); }
+}
+
+/// Formats ASCII `whole` and `fraction` digits plus `trailing_zeros` with the active locale's
+/// grouping, decimal point, digits, and sign into one pre-sized `String`.
+fn format_number(negative: bool, whole: &str, fraction: &str, trailing_zeros: usize) -> String {
+    let affixes = if negative {
+        t!("intl.number.negative")
+            .split_once("{{value}}")
+            .filter(|(pre, suf)| !pre.contains("{{") && !suf.contains("{{"))
+    } else {
+        Some(("", ""))
+    };
+    let (prefix, suffix) = affixes.unwrap_or(("", ""));
+    let digits = locale_digits();
+    let grouping = grouping_plan(whole.len());
+    let has_fraction = !fraction.is_empty() || trailing_zeros > 0;
+    let decimal = if has_fraction { t!("intl.number.decimal") } else { "" };
+    let total_digits = whole.len() + fraction.len() + trailing_zeros;
+    let digit_bytes = digits.map_or(total_digits, |table| {
+        total_digits * table.into_iter().map(char::len_utf8).max().unwrap_or(1)
+    });
+    let sep_bytes = grouping.as_ref().map_or(0, |g| g.count * g.sep.len());
+    let mut out = String::with_capacity(prefix.len() + digit_bytes + sep_bytes + decimal.len() + suffix.len());
+    out.push_str(prefix);
+    if let Some(g) = grouping {
+        push_digits(&mut out, &whole[..g.first], digits.as_ref());
+        let mut cursor = g.first;
+        while cursor < g.head {
+            out.push_str(g.sep);
+            push_digits(&mut out, &whole[cursor..cursor + g.secondary], digits.as_ref());
+            cursor += g.secondary;
+        }
+        out.push_str(g.sep);
+        push_digits(&mut out, &whole[g.head..], digits.as_ref());
+    } else {
+        push_digits(&mut out, whole, digits.as_ref());
     }
-    t!("intl.number.negative", value = body)
+    if has_fraction {
+        out.push_str(decimal);
+        push_digits(&mut out, fraction, digits.as_ref());
+        let zero = digits.map_or('0', |table| table[0]);
+        for _ in 0..trailing_zeros { out.push(zero); }
+    }
+    out.push_str(suffix);
+    if affixes.is_none() { return t!("intl.number.negative", value = out); }
+    out
 }

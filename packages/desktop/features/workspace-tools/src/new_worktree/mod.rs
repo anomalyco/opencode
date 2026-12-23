@@ -4,7 +4,9 @@
 //! (`POST /api/worktree` from the project's checkout, `workspaces/create.ts`) and then the
 //! session in it (`new-session/composer-adapter.ts`).
 
+mod reclaim;
 mod typeahead;
+mod view;
 
 use std::collections::{HashMap, HashSet};
 
@@ -12,23 +14,10 @@ use opencode_kit::client::{Prompt, Request, Write};
 use opencode_kit::model::{Project, project_git, project_sandboxes, set_project_sandboxes};
 use opencode_kit::path;
 use opencode_search::query::{Highlight, HighlightEvent};
-use opencode_ui::dialog as dlg;
-use opencode_ui::focus::FocusExt as _;
 use opencode_ui::keymap::Bind;
-use opencode_ui::palette::{Elevate as _, Pal};
-use opencode_ui::style::UI;
-use rune::{Align, Color, El, Key, KeyEvent, Side, TextEdit, Transition, Tx, col, el, icon, row, text};
-use rune_theme_opencode::icons as ic;
+use rune::{Key, KeyEvent, TextEdit, Tx};
 
-/// Which checkout Settings › Worktree says a new draft of the current project uses
-/// (`workspaces.worktree`); a draft in the server's default directory uses its folder.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DraftWorktree {
-    #[default]
-    Default,
-    New,
-    LastUsed,
-}
+pub use self::view::{picker, trigger};
 
 /// Object-safe host boundary for new-worktree draft selection, worktree inventory, and the branch picker.
 pub trait NewWorktreeHost {
@@ -41,15 +30,16 @@ pub trait NewWorktreeHost {
     fn draft_dir(&self) -> &str;
     /// Updates the draft directory (`App::set_draft_dir`).
     fn set_draft_dir(&mut self, directory: String);
+    /// Set the source of a new worktree without remembering it as a checkout choice.
+    fn update_draft_dir(&mut self, directory: String);
     /// Project owning the active draft, if any.
     fn draft_project(&self) -> Option<&Project>;
 
-    fn projects(&self) -> &[Project];
     fn project(&self, id: &str) -> Option<&Project>;
-    fn project_at(&self, dir: &str) -> Option<&Project>;
     fn touch_project(&mut self, id: &str);
 
     fn checkout_branch(&self, _dir: &str) -> Option<&str> { None }
+    fn enqueue_branch_dir(&mut self, _directory: String) {}
     fn settings_open(&self) -> bool { false }
     fn project_switcher_open(&self) -> bool { false }
     fn is_stage(&self) -> bool { false }
@@ -58,10 +48,6 @@ pub trait NewWorktreeHost {
     fn open_git_location(&mut self, base: bool, tx: &mut Tx);
     fn mark_worktree_onboarding_used(&mut self) {}
     fn invalidate_session_search(&mut self) {}
-
-    fn draft_worktree(&self) -> DraftWorktree { DraftWorktree::Default }
-    fn last_used_destination(&self, _project_id: &str) -> Option<&str> { None }
-    fn set_last_used_destination(&mut self, _project_id: String, _place: &str) {}
 
     /// Dispatches a server read request (`Worktrees`, `Projects`, `Branches`) when live.
     fn send_request(&self, req: Request);
@@ -233,6 +219,13 @@ impl BranchPicker {
         self.is_open() || self.typeahead.pending()
     }
 
+    fn close(&mut self) {
+        self.popover = Popover::Closed;
+        self.search = TextEdit::new("");
+        self.active.clear();
+        let _ = self.typeahead.step(typeahead::Event::Closed);
+    }
+
     /// The rows, and whether they are stale (dimmed while a query the rows don't match waits).
     fn rows(&self) -> (Vec<String>, bool) {
         (self.typeahead.shown.clone(), self.typeahead.stale)
@@ -257,6 +250,12 @@ fn draft_git(host: &dyn NewWorktreeHost) -> bool {
     host.draft_project().is_some_and(|p| project_git(&p.id)) || host.checkout_branch(host.draft_dir()).is_some()
 }
 
+/// The checkout a new worktree's base branch comes from: the draft project's checkout, falling
+/// back to the draft folder (`start_write` creates new worktrees from the project checkout).
+pub fn source_dir(host: &dyn NewWorktreeHost) -> &str {
+    host.draft_project().map_or_else(|| host.draft_dir(), |p| p.directory.as_str())
+}
+
 /// The branch the open draft's new worktree starts from, once one is picked.
 pub fn draft_base(host: &dyn NewWorktreeHost) -> Option<&str> {
     let id = host.draft_id()?;
@@ -273,13 +272,9 @@ pub fn set_draft_base(host: &mut dyn NewWorktreeHost, base: Option<String>) {
 /// New worktree in the location dialog: the session will start in a new worktree of
 /// `project`, from its checkout's current branch.
 pub fn choose_new_worktree(host: &mut dyn NewWorktreeHost, project: &str, directory: String) {
-    host.set_draft_dir(directory);
+    host.update_draft_dir(directory);
     host.mark_worktree_onboarding_used();
-    if let Some(id) = host.draft_id().map(str::to_owned) {
-        host.new_worktree_mut().drafts.insert(id, None);
-    }
-    let dir = host.draft_dir().to_owned();
-    note_destination(host, &dir, "workspace");
+    mark_new_worktree(host);
     host.touch_project(project);
 }
 
@@ -322,9 +317,7 @@ fn cycle_location(host: &mut dyn NewWorktreeHost, project: &str, root: String) {
         .cloned();
     // A new target closes the picker (`retarget`).
     if host.new_worktree().picker.is_open() {
-        let picker = &mut host.new_worktree_mut().picker;
-        picker.popover = Popover::Closed;
-        picker.search.focused = false;
+        host.new_worktree_mut().picker.close();
     }
     match (place, existing) {
         (Place::Checkout, _) => choose_new_worktree(host, project, root),
@@ -350,26 +343,9 @@ pub fn note_existing_worktree(host: &mut dyn NewWorktreeHost, project: &str, dir
     host.new_worktree_mut().existing.insert(project.to_owned(), dir);
 }
 
-/// Remembers where a session of the project at `dir` last started (`workspaces.lastUsed`).
-pub fn note_destination(host: &mut dyn NewWorktreeHost, dir: &str, place: &str) {
-    let Some(id) = host.project_at(dir).map(|p| p.id.clone()) else { return };
-    if host.last_used_destination(&id) != Some(place) {
-        host.set_last_used_destination(id, place);
-    }
-}
-
-/// A new draft starts where Settings › Worktree says: its folder, a new worktree, or wherever
-/// its project's last session started.
-pub fn apply_default_destination(host: &mut dyn NewWorktreeHost) {
-    let Some(id) = host.draft_id().map(str::to_owned) else { return };
-    let dir = host.draft_dir().to_owned();
-    let Some(project_id) = host.project_at(&dir).map(|p| p.id.clone()) else { return };
-    let new = match host.draft_worktree() {
-        DraftWorktree::New => true,
-        DraftWorktree::Default => false,
-        DraftWorktree::LastUsed => host.last_used_destination(&project_id) == Some("workspace"),
-    };
-    if new {
+/// Mark the open draft to create a worktree when the first prompt is sent.
+pub fn mark_new_worktree(host: &mut dyn NewWorktreeHost) {
+    if let Some(id) = host.draft_id().map(str::to_owned) {
         host.new_worktree_mut().drafts.insert(id, None);
     }
 }
@@ -459,26 +435,36 @@ pub fn worktree_updated(host: &dyn NewWorktreeHost, project: &str) {
     host.send_request(Request::Projects);
 }
 
-pub fn branches_listed(host: &mut dyn NewWorktreeHost, directory: &str, search: &str, branches: Option<Vec<String>>) -> bool {
+pub fn branches_listed(
+    host: &mut dyn NewWorktreeHost,
+    directory: &str,
+    search: &str,
+    generation: u64,
+    branches: Option<Vec<String>>,
+) -> bool {
     let picker = &mut host.new_worktree_mut().picker;
-    if directory != picker.directory {
+    if !picker.is_open()
+        || directory != picker.directory
+        || !picker.typeahead.accepts_reply(search, generation, branches.is_some())
+    {
         return false;
     }
-    picker.typeahead.step(typeahead::Event::Answered { query: search, items: branches.clone() });
+    picker.typeahead.step(typeahead::Event::Answered { query: search, generation, items: branches.clone() });
     if search.is_empty() && let Some(list) = branches {
         picker.typeahead.step(typeahead::Event::Synced(&list));
         picker.listed = Some(list);
     }
     let keys: Vec<&str> = picker.typeahead.shown.iter().map(String::as_str).collect();
     picker.active.step(HighlightEvent::Rows(&keys));
-    picker.is_open()
+    true
 }
 
 /// Opens the branch picker on the open draft's checkout.
 pub fn open_branch_picker(host: &mut dyn NewWorktreeHost, tx: &mut Tx) {
     tx.instant();
-    let directory = host.draft_dir().to_owned();
-    let (initial, effects) = {
+    let directory = source_dir(host).to_owned();
+    host.enqueue_branch_dir(directory.clone());
+    let effects = {
         let picker = &mut host.new_worktree_mut().picker;
         // A new checkout drops the last one's list (`retarget`).
         if picker.directory != directory {
@@ -490,15 +476,10 @@ pub fn open_branch_picker(host: &mut dyn NewWorktreeHost, tx: &mut Tx) {
         picker.search.focused = true;
         picker.active.clear();
         let initial = picker.listed.clone();
-        let effects = picker.typeahead.step(typeahead::Event::Opened { initial: initial.as_deref(), failed: false, now: tx.clock() });
-        (initial, effects)
+        picker.typeahead.step(typeahead::Event::Opened { initial: initial.as_deref(), failed: false, now: tx.clock() })
     };
     host.set_composer_focused(false);
     branch_effects(host, effects, tx);
-    // Every open revalidates the list, keeping the last on screen meanwhile (`branch-machine.ts:159-172`).
-    if initial.is_some() {
-        ask_branches(host, String::new());
-    }
 }
 
 pub fn close_branch_picker(host: &mut dyn NewWorktreeHost, tx: &mut Tx) {
@@ -507,11 +488,7 @@ pub fn close_branch_picker(host: &mut dyn NewWorktreeHost, tx: &mut Tx) {
 
 fn close_branch_picker_for(host: &mut dyn NewWorktreeHost, why: Close, tx: &mut Tx) {
     tx.instant();
-    {
-        let picker = &mut host.new_worktree_mut().picker;
-        picker.popover = Popover::Closed;
-        picker.search.focused = false;
-    }
+    host.new_worktree_mut().picker.close();
     if why == Close::Keys && !host.is_stage() {
         host.set_composer_focused(true);
     }
@@ -536,14 +513,15 @@ fn branch_effects(host: &dyn NewWorktreeHost, effects: rune::machine::Effects<ty
     for effect in effects {
         match effect {
             typeahead::Effect::WakeAt(due) => tx.wake_at(due),
-            typeahead::Effect::Request(query) => ask_branches(host, query),
+            typeahead::Effect::Request { query, generation } => ask_branches(host, query, generation),
         }
     }
 }
 
 /// Asks the server for the checkout's branches matching `search`.
-fn ask_branches(host: &dyn NewWorktreeHost, search: String) {
-    host.send_request(Request::Branches { directory: host.new_worktree().picker.directory.clone(), search });
+fn ask_branches(host: &dyn NewWorktreeHost, search: String, generation: u64) {
+    let directory = host.new_worktree().picker.directory.clone();
+    host.send_request(Request::Branches { directory, search, generation });
 }
 
 fn branch_rows(host: &dyn NewWorktreeHost) -> Vec<String> {
@@ -571,17 +549,26 @@ fn choose_branch(host: &mut dyn NewWorktreeHost, branch: String, tx: &mut Tx) {
 }
 
 fn branch_picker_key(host: &mut dyn NewWorktreeHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if host.new_worktree().picker.search.is_composing() {
+        return false;
+    }
     let rows = branch_rows(host);
     let at = active_branch(host, &rows).and_then(|a| rows.iter().position(|r| *r == a));
-    let step = |d: isize| at.map_or(0, |i| (i as isize + d).rem_euclid(rows.len().max(1) as isize) as usize);
-    match ev.key {
-        Key::Escape => close_branch_picker(host, tx),
-        Key::Down | Key::Up if !rows.is_empty() => {
-            tx.instant();
-            let i = step(if ev.key == Key::Down { 1 } else { -1 });
-            tx.scroll_into_view_in("branch-picker-scroll", format!("branch-{}", rows[i]));
-            host.new_worktree_mut().picker.active.set(rows[i].clone());
+    if ev.key == Key::Escape {
+        close_branch_picker(host, tx);
+        return true;
+    }
+    if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
+        if rows.is_empty() {
+            return false;
         }
+        tx.instant();
+        let i = opencode_ui::popover::cycle(rows.len(), at, step);
+        tx.scroll_into_view_in("branch-picker-scroll", format!("branch-{}", rows[i]));
+        host.new_worktree_mut().picker.active.set(rows[i].clone());
+        return true;
+    }
+    match ev.key {
         Key::Enter => {
             // The user's choice never rests on a row the pending query hasn't confirmed.
             if let Some(i) = at.filter(|&i| rows[i] == CHECKOUT || !host.new_worktree().picker.typeahead.stale) {
@@ -632,99 +619,15 @@ fn close_branch_picker_outside(host: &mut dyn NewWorktreeHost, tx: &mut Tx) {
     close_branch_picker_for(host, Close::Outside, tx);
 }
 
-fn trigger_shell(host: &dyn NewWorktreeHost, p: &Pal, current: &str) -> El {
-    let open = host.new_worktree().picker.is_open();
-    let branch = draft_base(host).unwrap_or(current);
-    let el = row()
-        .key(TRIGGER).role("button").label_static(opencode_i18n::t!("rune.branch.choose")).expanded(open)
-        .focus_inset(p)
-        .hover_group().h(28.0).max_w(220.0).shrink().min_w(0.0).px(6.0).gap(6.0).center_y().radius(4.0)
-        .fill(if open { p.pressed } else { Color::TRANSPARENT })
-        .hover(if open { Color::TRANSPARENT } else { p.hover })
-        .child(icon(&ic::BRANCH_OUT, 16.0).color(p.icon_muted))
-        .child(text(opencode_i18n::t!("session.new.workspace.fromBranch", branch = branch)).font(UI).color(if open { p.text } else { p.muted }).group_color(p.text).truncate_fade())
-        .child(icon(&ic::CHEVRON_DOWN, 14.0).ml(-2.0).color(p.icon_muted));
-    if open {
-        return el;
-    }
-    // Two commands, each with its shortcut: Choose worktree, then Choose branch (official
-    // `new-session/workspace/selector.tsx` `BaseBranchPicker`, opencode#66097).
-    el.help(opencode_i18n::t!("session.location.worktree")).help_keys(Bind::LocationSelect.keycaps())
-        .help_row(opencode_i18n::t!("command.session.branch.choose")).help_keys(Bind::BranchChoose.keycaps())
-}
-
-/// The branch beside a new worktree (`selector.tsx:159-176`): `from <branch>` after the
-/// branch-out glyph and before a small chevron, muted until the pointer is over it or its
-/// picker is open, its 4 pt corners lit with the hover overlay (the pressed one while open).
-pub fn trigger<H: NewWorktreeHost + 'static>(s: &H, p: &Pal, current: &str) -> El {
-    trigger_shell(s, p, current).on_press(|s: &mut H, tx: &mut Tx| toggle_branch_picker(s, tx))
-}
-
-fn picker_row_shell(p: &Pal, b: &str, active: Option<&str>, stale: bool, selected: Option<&str>, checkout_branch: &str) -> El {
-    let checkout = b == CHECKOUT;
-    let title = if checkout { opencode_i18n::t!("session.new.workspace.useMainCheckout") } else { b };
-    row()
-        .key(format!("branch-{b}")).role("option").label(title.to_owned())
-        .w_full().h(28.0).px(8.0).gap(8.0).center_y().radius(4.0)
-        .fill(if active == Some(b) { p.hover } else { Color::TRANSPARENT })
-        // Rows the pending query hasn't confirmed (`opacity-50`).
-        .opacity(if stale { 0.5 } else { 1.0 })
-        .child(if checkout { text(title.to_owned()).font(UI).color(p.text).truncate() }
-            else { text(title.to_owned()).font(UI).color(p.text).shrink().min_w(0.0).truncate() })
-        .children(checkout.then(|| text(checkout_branch.to_owned()).font(UI).color(p.muted).shrink().min_w(0.0).truncate()))
-        .child(rune::spacer())
-        .children((selected == Some(b)).then(|| icon(&ic::CHECK, 14.0).color(p.icon_muted)))
-}
-
-/// The open picker under its trigger, and the layer that closes it.
-pub fn picker<H: NewWorktreeHost + 'static>(s: &H, p: &Pal) -> Option<[El; 2]> {
-    let host: &dyn NewWorktreeHost = s;
-    if !host.new_worktree().picker.is_open() || host.draft_id().is_none() {
-        return None;
-    }
-    let picker = &host.new_worktree().picker;
-    let rows = branch_rows(host);
-    let stale = picker.typeahead.stale;
-    let active = active_branch(host, &rows);
-    let checkout_branch = host.checkout_branch(host.draft_dir()).unwrap_or("");
-    let selected = draft_base(host).map(str::to_owned).or_else(|| host.checkout_branch(host.draft_dir()).map(str::to_owned));
-    // The search row: 32 tall, 12 in and 8 from the end, the glyph 8 before the field.
-    let input = dlg::compact_search_field_colored(&picker.search, p, "branch-picker-input", opencode_i18n::t!("session.new.workspace.branch.search.placeholder"), p.faint)
-        .on_edit(|s: &mut H| &mut s.new_worktree_mut().picker.search)
-        .on_input_change(|s: &mut H, tx: &mut Tx| branch_search_changed(s, tx))
-        .on_input_key(|s: &mut H, ev, tx| branch_picker_key(s, ev, tx));
-    let clear = (!picker.search.text.is_empty()).then(|| {
-        dlg::compact_icon_button(p, "branch-picker-clear", opencode_i18n::t!("ui.list.clearFilter"), icon(&ic::CIRCLE_XMARK, 14.0).color(p.icon_faint))
-            .focus_inset(p)
-            .on_press(|s: &mut H, tx: &mut Tx| clear_branch_search(s, tx))
-    });
-    let search = dlg::compact_search_row("branch-picker-search", dlg::SearchRowMetrics { h: 32.0, pl: 12.0, pr: 8.0, gap: 8.0 }, icon(&ic::MAGNIFYING_GLASS, 14.0).color(p.icon_muted), input, clear);
-    let mut list = col().key("branch-picker-rows").w_full().padding(4.0);
-    let list_h = 8.0 + if rows.is_empty() { 36.0 } else { 28.0 * rows.len() as f32 };
-    if rows.is_empty() {
-        let words = if picker.typeahead.failed() { opencode_i18n::t!("rune.branch.loadFailed") } else { opencode_i18n::t!("palette.empty") };
-        list = list.child(row().key("branch-picker-empty").h(36.0).mx(4.0).px(8.0).py(4.0).center_y().child(text(words).font(UI).color(p.faint)));
-    }
-    for b in &rows {
-        let (pick, hover) = (b.clone(), b.clone());
-        list = list.child(
-            picker_row_shell(p, b, active.as_deref(), stale, selected.as_deref(), checkout_branch)
-                .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| hover_branch(s, &hover, inside, tx))
-                .on_press(move |s: &mut H, tx: &mut Tx| choose_branch(s, pick.clone(), tx)),
-        );
-    }
-    // `w-[243px] rounded-lg bg-layer-01`, `--v2-elevation-floating`, 4 pt under the trigger.
-    let surface = col()
-        .key("branch-picker").role("dialog").label_static(opencode_i18n::t!("rune.branch.choose"))
-        .w(243.0).radius(8.0).fill(p.layer1).elevate(p.floating).clip_soft(0.0)
-        .transition(Transition::none()).motion(rune::Spring::NONE)
-        .on_press(|_: &mut H| {})
-        .child(search)
-        .child(el().key("branch-picker-divider").h(0.5).w_full().fill(p.border))
-        // The location dialog's `MenuScroll` (`new-session/location/dialog.tsx:335`).
-        .child(opencode_ui::scroller::scroller("branch-picker-scroll").bar(opencode_ui::scroller::Bar::MenuScroll).build::<H>(p, col().w_full().h(list_h.min(224.0)), list));
-    let scrim = el()
-        .key("branch-picker-scrim").absolute(0.0, 0.0).w_full().h_full().transition(Transition::none())
-        .on_background_press(|s: &mut H, tx: &mut Tx| close_branch_picker_outside(s, tx));
-    Some([scrim, surface.anchored_fit(TRIGGER.to_owned(), Side::Bottom, Align::Start, 4.0)])
+/// Display state for the new-worktree trigger when no explicit base branch is selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TriggerBranch<'a> {
+    /// Initial VCS lookup is in flight within the placeholder grace period.
+    Pending,
+    /// Initial VCS lookup exceeded the placeholder delay; render the skeleton pill.
+    Skeleton,
+    /// Settled on a branch name or concrete ref (such as `HEAD`).
+    Branch(&'a str),
+    /// Settled without a branch and not detached (lookup failed or non-git).
+    Unresolved,
 }

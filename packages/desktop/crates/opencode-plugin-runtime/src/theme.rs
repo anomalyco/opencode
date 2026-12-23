@@ -1,4 +1,13 @@
+#![forbid(unsafe_code)]
 //! Contract semantic color tokens and elevation shadows mapped onto `opencode-ui`'s palette.
+
+mod color;
+mod resolve;
+mod tokens;
+mod v1;
+
+#[cfg(target_arch = "wasm32")]
+use std::cell::Cell;
 
 use opencode_ui::palette::{pal, token};
 use rune::Color;
@@ -83,140 +92,117 @@ pub fn palette(name: &str, dark: bool) -> Option<Color> {
     })
 }
 
-/// Resolves a plugin `ThemeVariant` (`seeds`, `palette`, `overrides`, `v2Overrides`) into
-/// OpenCode theme tokens suitable for `opencode_ui::themes::register`.
+#[cfg(target_arch = "wasm32")]
+type ResolveVariantFn =
+    fn(&opencode_plugin_spec::ThemeVariant, bool) -> serde_json::Map<String, serde_json::Value>;
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static RESOLVE_HOOK: Cell<Option<ResolveVariantFn>> = const { Cell::new(None) };
+}
+
+/// Installs the deferred `theme::{resolve, v1, color, tokens}` hook on `wasm32` (idempotent).
+///
+/// Gated strictly on `target_arch = "wasm32"` because this crate has no `build.rs` check-cfg for
+/// split web builds. `opencode-desktop` calls this inside the lazy `theme_catalog` split chunk on
+/// split web builds, and synchronously before first variant resolution on unsplit web builds.
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+#[inline(never)]
+pub fn install_resolve_hook() {
+    if RESOLVE_HOOK.get().is_none() {
+        RESOLVE_HOOK.set(Some(resolve_theme_variant_impl));
+    }
+}
+
+/// Returns `true` once [`install_resolve_hook`] has installed the `wasm32` variant resolver.
+#[cfg(target_arch = "wasm32")]
+pub fn is_resolve_ready() -> bool {
+    RESOLVE_HOOK.get().is_some()
+}
+
+/// Resolves a custom or plugin `ThemeVariant` (`seeds`, `palette`, `overrides`, `v2Overrides`)
+/// into OpenCode theme tokens suitable for `opencode_ui::themes::register`, matching
+/// `packages/ui/src/theme/{resolve,v2/resolve}.ts` and `apps/desktop/tools/themes.ts`.
+///
+/// On `wasm32`, returns an empty map until `install_resolve_hook` has run; split web callers
+/// should check `is_resolve_ready` first and defer resolution until `theme_catalog` loads.
 pub fn resolve_theme_variant(
     variant: &opencode_plugin_spec::ThemeVariant,
     dark: bool,
 ) -> serde_json::Map<String, serde_json::Value> {
-    use serde_json::{Map, Value};
-    let mut out = Map::new();
-    let mut put = |k: &str, v: &str| {
-        if rune::color::hex(v).is_some() {
-            out.insert(k.to_owned(), Value::String(v.to_owned()));
-        }
+    #[cfg(target_arch = "wasm32")]
+    {
+        RESOLVE_HOOK.get().map_or_else(serde_json::Map::new, |hook| hook(variant, dark))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        resolve_theme_variant_impl(variant, dark)
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn resolve_theme_variant_impl(
+    variant: &opencode_plugin_spec::ThemeVariant,
+    dark: bool,
+) -> serde_json::Map<String, serde_json::Value> {
+    let colors = if let Some(p) = &variant.palette {
+        resolve::parse_colors(&resolve::RawColors {
+            compact: true,
+            neutral: &p.neutral,
+            ink: Some(&p.ink),
+            primary: &p.primary,
+            accent: p.accent.as_deref(),
+            success: &p.success,
+            warning: &p.warning,
+            error: &p.error,
+            info: &p.info,
+            interactive: p.interactive.as_deref(),
+            diff_add: p.diff_add.as_deref(),
+            diff_delete: p.diff_delete.as_deref(),
+        })
+    } else if let Some(s) = &variant.seeds {
+        resolve::parse_colors(&resolve::RawColors {
+            compact: false,
+            neutral: &s.neutral,
+            ink: None,
+            primary: &s.primary,
+            accent: None,
+            success: &s.success,
+            warning: &s.warning,
+            error: &s.error,
+            info: &s.info,
+            interactive: Some(&s.interactive),
+            diff_add: Some(&s.diff_add),
+            diff_delete: Some(&s.diff_delete),
+        })
+    } else {
+        None
     };
-    let mix = |a: &str, b: &str, t: f32| -> Option<String> {
-        let ca = rune::color::hex(a)?.to_oklab();
-        let cb = rune::color::hex(b)?.to_oklab();
-        let c = Color::from_oklab([
-            ca[0] + (cb[0] - ca[0]) * t,
-            ca[1] + (cb[1] - ca[1]) * t,
-            ca[2] + (cb[2] - ca[2]) * t,
-            ca[3] + (cb[3] - ca[3]) * t,
-        ]);
-        Some(c.hex())
-    };
-
-    if let Some(seeds) = &variant.seeds {
-        let surface_step = if dark { "#ffffff" } else { "#000000" };
-        put("background-bg-base", &seeds.neutral);
-        if let Some(deep) = mix(&seeds.neutral, "#000000", if dark { 0.25 } else { 0.04 }) {
-            put("background-bg-deep", &deep);
-        }
-        if let Some(l1) = mix(&seeds.neutral, surface_step, if dark { 0.04 } else { 0.03 }) {
-            put("background-bg-layer-01", &l1);
-        }
-        if let Some(l2) = mix(&seeds.neutral, surface_step, if dark { 0.08 } else { 0.06 }) {
-            put("background-bg-layer-02", &l2);
-        }
-        if let Some(l3) = mix(&seeds.neutral, surface_step, if dark { 0.12 } else { 0.10 }) {
-            put("background-bg-layer-03", &l3);
-        }
-        put("background-bg-accent", &seeds.primary);
-        put("icon-icon-accent", &seeds.primary);
-        put("border-border-focus", &seeds.primary);
-        put("text-text-accent", &seeds.interactive);
-        put("icon-interactive-base", &seeds.interactive);
-        put("state-fg-success", &seeds.success);
-        put("state-border-success", &seeds.success);
-        put("state-fg-warning", &seeds.warning);
-        put("state-border-warning", &seeds.warning);
-        put("state-fg-danger", &seeds.error);
-        put("state-border-danger", &seeds.error);
-        put("state-fg-info", &seeds.info);
-        put("state-border-info", &seeds.info);
-        put("syntax-diff-add", &seeds.diff_add);
-        put("syntax-diff-delete", &seeds.diff_delete);
-    }
-
-    if let Some(pal) = &variant.palette {
-        let surface_step = if dark { "#ffffff" } else { "#000000" };
-        put("background-bg-base", &pal.neutral);
-        if let Some(deep) = mix(&pal.neutral, "#000000", if dark { 0.25 } else { 0.04 }) {
-            put("background-bg-deep", &deep);
-        }
-        if let Some(l1) = mix(&pal.neutral, surface_step, if dark { 0.04 } else { 0.03 }) {
-            put("background-bg-layer-01", &l1);
-        }
-        if let Some(l2) = mix(&pal.neutral, surface_step, if dark { 0.08 } else { 0.06 }) {
-            put("background-bg-layer-02", &l2);
-        }
-        if let Some(l3) = mix(&pal.neutral, surface_step, if dark { 0.12 } else { 0.10 }) {
-            put("background-bg-layer-03", &l3);
-        }
-        put("text-text-base", &pal.ink);
-        put("text-strong", &pal.ink);
-        put("text-stronger", &pal.ink);
-        put("icon-icon-base", &pal.ink);
-        if let Some(muted) = mix(&pal.ink, &pal.neutral, 0.35) {
-            put("text-text-muted", &muted);
-            put("text-base", &muted);
-            put("icon-icon-muted", &muted);
-        }
-        if let Some(faint) = mix(&pal.ink, &pal.neutral, 0.58) {
-            put("text-text-faint", &faint);
-            put("text-weak", &faint);
-            put("icon-icon-faint", &faint);
-        }
-        let accent = pal.accent.as_deref().unwrap_or(&pal.primary);
-        let interactive = pal.interactive.as_deref().unwrap_or(accent);
-        put("background-bg-accent", accent);
-        put("icon-icon-accent", accent);
-        put("border-border-focus", accent);
-        put("text-text-accent", interactive);
-        put("icon-interactive-base", interactive);
-        put("state-fg-success", &pal.success);
-        put("state-border-success", &pal.success);
-        put("state-fg-warning", &pal.warning);
-        put("state-border-warning", &pal.warning);
-        put("state-fg-danger", &pal.error);
-        put("state-border-danger", &pal.error);
-        put("state-fg-info", &pal.info);
-        put("state-border-info", &pal.info);
-        if let Some(add) = &pal.diff_add {
-            put("syntax-diff-add", add);
-        }
-        if let Some(del) = &pal.diff_delete {
-            put("syntax-diff-delete", del);
-        }
-    }
-
-    if let Some(overrides) = &variant.overrides {
-        for (k, v) in overrides {
-            let key = k.strip_prefix("--").unwrap_or(k);
-            put(key, v);
-        }
-    }
-    if let Some(v2) = &variant.v2_overrides {
-        for (k, v) in v2 {
-            let key = k
-                .strip_prefix("--v2-")
-                .or_else(|| k.strip_prefix("--"))
-                .unwrap_or(k);
-            put(key, v);
-        }
+    let pairs = resolve::resolve_pairs(
+        colors,
+        variant.overrides.as_ref(),
+        variant.v2_overrides.as_ref(),
+        dark,
+    );
+    let mut out = serde_json::Map::with_capacity(pairs.len());
+    for (k, v) in pairs {
+        out.insert(k, serde_json::Value::String(v));
     }
     out
 }
 
 /// The contract's elevation shadow presets (`raised`, `floating`, `overlay`).
+///
+/// `Pal` stores elevations back-to-front (`[far, near, ring, top]`), while `rune-psychoscript`
+/// expects CSS front-to-back order and reverses the slice when applying `El::box_shadow`.
 pub fn shadows(name: &str, dark: bool) -> Option<Vec<rune::Shadow>> {
     let p = pal(dark);
-    Some(match name {
-        "raised" => p.raised.to_vec(),
-        "floating" => p.floating.to_vec(),
-        "overlay" => p.overlay.to_vec(),
+    let preset = match name {
+        "raised" => p.raised,
+        "floating" => p.floating,
+        "overlay" => p.overlay,
         _ => return None,
-    })
+    };
+    Some(preset.into_iter().rev().collect())
 }

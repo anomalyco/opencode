@@ -11,21 +11,23 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{El, Icon, Span, Tx, col, el, icon, row, text};
+use rune::{El, Icon, Span, Tx, el, icon, row, text};
 use rune_kit::diff::{FileDiff, Line, LineKind};
 use rune_kit::syntax::{Highlight, SyntaxTheme};
 use rustc_hash::FxHasher;
 
 mod band;
 mod keys;
+mod render;
 
-use band::{DiffEntry, band_el, band_memo_hash, is_color_span_eligible, max_unwrapped_cols, plan_entries, push_expanded_color_spans};
+pub(super) use band::{DiffEntry, clear_on_rest};
+use band::{is_color_span_eligible, single_line_color_text};
 use keys::{StackRowKey, fmt_line_no};
-use super::diff_cache::{GapSpan, Item, PreparedDiff, file_gaps};
+use super::diff_cache::{DiffLineHighlights, GapSpan, Item, PreparedDiff, file_gaps};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{CODE, INSTANT, UI, readable};
+use crate::style::{CODE, UI, readable};
 
 static EXPAND_GAP: Icon = Icon {
     name: "timeline-diff-expand-gap",
@@ -44,7 +46,8 @@ static COLLAPSE_GAP: Icon = Icon {
 /// unchanged lines around each change while keeping source-backed lines for expandable gaps.
 /// Normal narrow-context patches, pure-add/pure-delete files, and bare `@@ ` hunks stay intact.
 pub(super) fn parse_patch(path: &str, added: bool, deleted: bool, patch: &str) -> FileDiff {
-    let trimmed = patch.trim_start();
+    let clean = rune_kit::diff::strip_ansi(patch);
+    let trimmed = clean.trim_start();
     let parsed = if trimmed.starts_with("@@ ") {
         let old_hdr = if added {
             Cow::Borrowed("/dev/null")
@@ -61,7 +64,7 @@ pub(super) fn parse_patch(path: &str, added: bool, deleted: bool, patch: &str) -
             .into_iter()
             .next()
     } else {
-        rune_kit::diff::parse_folded(patch, super::TEXT_CONTEXT)
+        rune_kit::diff::parse_folded(&clean, super::TEXT_CONTEXT)
             .into_iter()
             .next()
     };
@@ -80,7 +83,7 @@ pub(super) fn parse_patch(path: &str, added: bool, deleted: bool, patch: &str) -
 }
 
 /// Pierre's row height (`--diffs-line-height`).
-const ROW: f32 = 24.0;
+pub(super) const ROW: f32 = 24.0;
 /// Pierre's tab size (`--diffs-tab-size`).
 const TAB: &str = "  ";
 
@@ -138,6 +141,16 @@ struct Look {
     /// Newly created file (`[data-slot="accordion-item"][data-type="add"]`, `timeline-next.css:89-96`):
     /// renders plain syntax-highlighted code on neutral `code_bg` without green addition fills or bars.
     plain_add: bool,
+    assistive: bool,
+}
+
+fn line_a11y_label(kind: LineKind, plain_add: bool, number: Option<u32>, code: &str) -> String {
+    let (line, code) = (number.unwrap_or(0), code.trim());
+    match kind {
+        LineKind::Added if !plain_add => opencode_i18n::t!("rune.a11y.diff.added", line = line, code = code),
+        LineKind::Removed => opencode_i18n::t!("rune.a11y.diff.removed", line = line, code = code),
+        _ => opencode_i18n::t!("rune.a11y.diff.line", line = line, code = code),
+    }
 }
 
 thread_local! {
@@ -153,14 +166,14 @@ fn code_ch(font: rune::TextStyle) -> f32 {
 }
 
 impl Look {
-    fn new(p: &Pal, fd: &FileDiff, plain_add: bool) -> Look {
+    fn new(p: &Pal, fd: &FileDiff, plain_add: bool, lang: Option<&str>, assistive: bool) -> Look {
         let font = CODE.lh(ROW);
         let ch = code_ch(font);
         let most = fd.last_line().max(1);
         // Numbers sit 2ch in (room for the bar), right-aligned in at least 3ch; code starts 2ch on.
         let digits = most.checked_ilog10().map_or(1, |d| d as usize + 1).max(3);
         let numbers = ch * (2.0 + digits as f32);
-        let theme = syntax(p);
+        let theme = p.syntax.syntax_for_lang(SyntaxTheme::from_kit(&crate::palette::kit(p)), p.diff_add, p.diff_del, lang);
         let pal_stamp = pal_stamp(p, &theme, ch, numbers);
         Look {
             p: *p,
@@ -171,12 +184,13 @@ impl Look {
             numbers,
             pal_stamp,
             plain_add,
+            assistive,
         }
     }
 
     /// Line `l` with syntax `highlights` from its line's start (unkeyed root so callers attach a
     /// stack-formatted key or wrap in `rune::memo` without replacing an existing root key).
-    fn line_el(&self, l: &Line, highlights: &[Highlight], bottom_r: f32) -> El {
+    fn line_el(&self, l: &Line, highlights: DiffLineHighlights<'_>, bottom_r: f32) -> El {
         let p = &self.p;
         let (fill, ink, bar, number) = match l.kind {
             LineKind::Added if self.plain_add => (None, p.faint, None, l.new),
@@ -191,13 +205,9 @@ impl Look {
         };
         let (font, ch) = (self.font, self.ch);
         let code_txt = if word.is_none() && is_color_span_eligible(&self.theme, l.text.len(), highlights) {
-            let mut shown = String::with_capacity(l.text.len());
-            let mut cspans = Vec::with_capacity(highlights.len());
-            push_expanded_color_spans(&l.text, highlights, &self.theme, &mut shown, &mut cspans);
-            let t = if cspans.is_empty() { text(shown) } else { text(shown).color_spans_shared(Rc::from(cspans)) };
-            t.font(font).color(p.syntax.parameter).wrap_anywhere()
+            single_line_color_text(&l.text, highlights, &self.theme).font(font).color(p.syntax.parameter).wrap_anywhere()
         } else {
-            let mut spans = self.theme.spans(highlights, 0);
+            let mut spans = highlights.to_spans(&self.theme);
             if let Some(word) = word {
                 spans.extend(l.changes.iter().map(|r| Span::new(r.start, r.end).bg(word.0, 0.0).color(word.1)));
             }
@@ -207,20 +217,23 @@ impl Look {
         };
         let mut num_buf = [0u8; 16];
         let num_str = number.map_or("", |n| fmt_line_no(n, &mut num_buf));
+        let mut gutter = row().key("n").w(self.numbers).h(ROW).justify_end().center_y()
+            .child(text(num_str).font(font).color(ink));
+        if self.assistive { gutter = gutter.a11y_hidden(); }
         let mut line = row()
             .w_full()
             .min_h(ROW)
             .items_start()
-            .child(
-                row().key("n").w(self.numbers).h(ROW).justify_end().center_y()
-                    .child(text(num_str).font(font).color(ink)),
-            )
+            .child(gutter)
             .child(readable(p, code_txt).grow(1.0).min_w(0.0).pl(2.0 * ch).pr(ch));
+        if self.assistive {
+            line = line.role("listitem").label(line_a11y_label(l.kind, self.plain_add, number, &l.text));
+        }
         // Pierre lights an unchanged line under the pointer (`lineHoverHighlight: "both"`); a
         // changed one it mixes toward its own fill, which leaves it as it is.
         line = match fill {
             Some(f) => line.fill(f),
-            None => line.hover(p.diff.hover).hover_motion(INSTANT, INSTANT),
+            None => line.hover(p.diff.hover),
         };
         if let Some(b) = bar {
             let bar_el = if bottom_r > 0.0 {
@@ -233,62 +246,76 @@ impl Look {
         if bottom_r > 0.0 { line.corners([0.0, 0.0, bottom_r, bottom_r]) } else { line }
     }
 
-    fn context_line_el(&self, line_text: &str, number: Option<u32>, highlights: &[Highlight]) -> El {
+    fn context_line_el(
+        &self,
+        line_text: &str,
+        number: Option<u32>,
+        highlights: DiffLineHighlights<'_>,
+    ) -> El {
         let p = &self.p;
         let (font, ch) = (self.font, self.ch);
         let code_txt = if is_color_span_eligible(&self.theme, line_text.len(), highlights) {
-            let mut shown = String::with_capacity(line_text.len());
-            let mut cspans = Vec::with_capacity(highlights.len());
-            push_expanded_color_spans(line_text, highlights, &self.theme, &mut shown, &mut cspans);
-            let t = if cspans.is_empty() { text(shown) } else { text(shown).color_spans_shared(Rc::from(cspans)) };
-            t.font(font).color(p.syntax.parameter).wrap_anywhere()
+            single_line_color_text(line_text, highlights, &self.theme).font(font).color(p.syntax.parameter).wrap_anywhere()
         } else {
-            let spans = self.theme.spans(highlights, 0);
+            let spans = highlights.to_spans(&self.theme);
             let (shown, spans) = expand_tabs(line_text, spans);
             text(shown).font(font).color(p.syntax.parameter).spans(spans).span_radius(3.0).wrap_anywhere()
         };
         let mut num_buf = [0u8; 16];
         let num_str = number.map_or("", |n| fmt_line_no(n, &mut num_buf));
-        row()
+        let mut gutter = row().key("n").w(self.numbers).h(ROW).justify_end().center_y()
+            .child(text(num_str).font(font).color(p.faint));
+        if self.assistive { gutter = gutter.a11y_hidden(); }
+        let line = row()
             .w_full()
             .min_h(ROW)
             .items_start()
-            .child(
-                row().key("n").w(self.numbers).h(ROW).justify_end().center_y()
-                    .child(text(num_str).font(font).color(p.faint)),
-            )
+            .child(gutter)
             .child(readable(p, code_txt).grow(1.0).min_w(0.0).pl(2.0 * ch).pr(ch))
-            .hover(p.diff.hover)
-            .hover_motion(INSTANT, INSTANT)
+            .hover(p.diff.hover);
+        if self.assistive {
+            line.role("listitem").label(line_a11y_label(LineKind::Context, false, number, line_text))
+        } else { line }
     }
 
     fn gap_el<S: TimelineHost>(&self, gap: GapSpan, gap_key: String, expanded: bool) -> El {
         let p = &self.p;
         let hidden = gap.len;
         let (shown, a11y, glyph) = if expanded {
-            let s = if hidden == 1 { "Hide 1 unchanged line".to_owned() } else { format!("Hide {hidden} unchanged lines") };
-            (s.clone(), s, &COLLAPSE_GAP)
+            let s: Cow<'static, str> = if hidden == 1 {
+                Cow::Borrowed("Hide 1 unchanged line")
+            } else {
+                Cow::Owned(format!("Hide {hidden} unchanged lines"))
+            };
+            let words = text(s.as_ref());
+            (words, s, &COLLAPSE_GAP)
         } else {
-            let s = if hidden == 1 { "… 1 unchanged line".to_owned() } else { format!("… {hidden} unchanged lines") };
-            (s, opencode_i18n::t!("rune.diff.showHidden", count = hidden), &EXPAND_GAP)
+            let s: Cow<'static, str> = if hidden == 1 {
+                Cow::Borrowed("… 1 unchanged line")
+            } else {
+                Cow::Owned(format!("… {hidden} unchanged lines"))
+            };
+            (text(s), Cow::Owned(opencode_i18n::t!("rune.diff.showHidden", count = hidden)), &EXPAND_GAP)
         };
-        row()
+        let btn = row()
             .w_full()
             .h(ROW)
             .center_y()
             .fill(p.diff.separator)
             .hover(p.diff.hover)
-            .hover_motion(INSTANT, INSTANT)
-            .role("button")
-            .label(a11y)
-            .expanded(expanded)
+            .role("button");
+        let btn = match a11y {
+            Cow::Borrowed(s) => btn.label_static(s),
+            Cow::Owned(s) => btn.label(s),
+        };
+        btn.expanded(expanded)
             .focus_default(p)
             .on_press(move |s: &mut S, tx: &mut Tx| {
                 tx.instant(); let sid = s.active_session_id().map(str::to_owned);
                 if expanded { s.expanded_mut().remove_for(sid.as_deref(), &gap_key); } else { s.expanded_mut().insert_for(sid.as_deref(), gap_key.clone()); }
             })
             .child(row().key("n").w(self.numbers).h(ROW).center().child(icon(glyph, 14.0).color(p.faint)))
-            .child(text(shown).key("words").font(UI.lh(ROW)).color(p.faint).pl(2.0 * self.ch).pr(self.ch))
+            .child(shown.key("words").font(UI.lh(ROW)).color(p.faint).pl(2.0 * self.ch).pr(self.ch))
     }
 
     fn separator_el(&self) -> El {
@@ -316,38 +343,73 @@ pub(super) fn matches_card_gap(key: &str, card_prefix: &str) -> bool {
     valid && parts.next().is_some() && parts.next().is_some() && parts.next().is_some() && parts.next().is_none()
 }
 
+/// Total expanded unchanged-line count currently open under `card_prefix` (for `sweeps_end`).
+pub(super) fn open_gap_lines(expanded: &crate::disclosure::Disclosures, card_prefix: &str) -> usize {
+    if expanded.none_touched() { return 0; }
+    expanded.iter().filter(|k| matches_card_gap(k, card_prefix)).filter_map(|k| {
+        let (a, b) = k.strip_prefix(card_prefix)?.split(':').nth(1)?.split_once('-')?;
+        Some(b.parse::<usize>().ok()?.saturating_sub(a.parse::<usize>().ok()?))
+    }).sum()
+}
+
 fn gap_key_for(gap_prefix: &str, gap: GapSpan, patch_hash: u64) -> String {
     let suffix = StackRowKey::gap_suffix(gap, patch_hash);
     format!("{gap_prefix}:{}", suffix.as_str())
 }
 
-fn gap_is_open<S: TimelineHost>(s: &S, gap_prefix: &str, gap: GapSpan, patch_hash: u64) -> bool {
+mod ops {
+    use crate::TimelineHost;
+    use crate::disclosure::Disclosures;
+
+    pub(super) trait DiffOps: 'static {
+        fn expanded(&self) -> &Disclosures;
+        fn assistive(&self) -> bool;
+        fn media_store_id(&self) -> u64;
+    }
+
+    const _: Option<&dyn DiffOps> = None;
+
+    impl<S: TimelineHost> DiffOps for S {
+        fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
+        fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
+        fn media_store_id(&self) -> u64 { <S as TimelineHost>::media_store(self).id() }
+    }
+}
+
+#[inline(never)]
+fn gap_is_open(
+    s: &dyn ops::DiffOps,
+    gap_prefix: &str,
+    gap: GapSpan,
+    patch_hash: u64,
+) -> bool {
     let suffix = StackRowKey::gap_suffix(gap, patch_hash);
     s.expanded()
         .get_parts(gap_prefix, ":", suffix.as_str())
         .is_some_and(crate::disclosure::Disclosure::is_open)
 }
 
-fn resolve_items<S: TimelineHost>(
-    s: &S,
+#[inline(never)]
+fn resolve_items(
+    s: &dyn ops::DiffOps,
     prepared: &PreparedDiff,
     gap_prefix: &str,
-) -> (Option<Rc<[Item]>>, u64) {
+) -> (Option<Rc<[Item]>>, u64, usize) {
     let gaps = prepared.gaps();
     if gaps.is_empty() || s.expanded().none_touched() {
-        return (None, 0);
+        return (None, 0, 0);
     }
     let patch_hash = prepared.rows_version();
-    let mut any_open = false;
+    let mut open_count = 0usize;
     let mut expand_h = FxHasher::default();
     for g in gaps {
         if g.len > 0 && gap_is_open(s, gap_prefix, *g, patch_hash) {
-            any_open = true;
+            open_count += 1;
             g.index.hash(&mut expand_h);
         }
     }
-    if !any_open {
-        return (None, 0);
+    if open_count == 0 {
+        return (None, 0, 0);
     }
     let mut items = Vec::with_capacity(prepared.items().len());
     for &item in prepared.items() {
@@ -366,7 +428,7 @@ fn resolve_items<S: TimelineHost>(
             other => items.push(other),
         }
     }
-    (Some(Rc::from(items)), expand_h.finish() | 1)
+    (Some(Rc::from(items)), expand_h.finish() | 1, open_count)
 }
 
 struct VirtualItems {
@@ -389,174 +451,44 @@ impl VirtualItems {
 /// scoping expandable unchanged-line disclosures under the enclosing file card, and a per-card
 /// `scope` identifying this mounted diff instance so virtualized row memos never collide across
 /// cards sharing a [`PreparedDiff`].
+#[inline]
 pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, scope: u64, bottom_r: f32) -> El {
-    let look = Look::new(p, &fd, plain_add);
-    let prepared = super::diff_cache::prepare(&fd, language(&fd));
-    let (expanded, expand_stamp) = resolve_items(s, &prepared, gap_prefix);
-    let items: &[Item] = expanded.as_deref().unwrap_or_else(|| prepared.items());
-    let card_key = StackRowKey::card_root(scope);
-    let max_cols = max_unwrapped_cols(card_key.as_str(), &look);
-    // Code reads left to right in any window: numbers and bars at the left.
-    let mut out = col().key(card_key.as_str()).dir(rune::Direction::Ltr).w_full().fill(p.code_bg);
-    if bottom_r > 0.0 { out = out.corners([0.0, 0.0, bottom_r, bottom_r]); }
-    if items.len() > VIRTUAL {
-        let entries: Rc<[DiffEntry]> = plan_entries(items, &fd, &prepared, &look.theme, max_cols).into();
-        let rows = VirtualItems { prepared, expanded, expand_stamp };
-        return virtual_view::<S>(look, fd, rows, entries, max_cols, Rc::from(gap_prefix), scope, bottom_r, out);
-    }
-    let build_inline = || {
-        let entries = plan_entries(items, &fd, &prepared, &look.theme, max_cols);
-        let (patch_hash, last_idx) = (prepared.rows_version(), entries.len().saturating_sub(1));
-        let mut inner = col().w_full();
-        for (idx, entry) in entries.into_iter().enumerate() {
-            let row_r = if idx == last_idx { bottom_r } else { 0.0 };
-            match entry {
-                DiffEntry::Band { start, len } => {
-                    let key = StackRowKey::unscoped_band(items[start], len);
-                    inner = inner.child(band_el(&look, &fd, &prepared, &items[start..start + len], row_r).key(key.as_str()));
-                }
-                DiffEntry::Single(item_idx) => {
-                    let item = items[item_idx];
-                    let key = StackRowKey::unscoped(item);
-                    let row_el = match item {
-                        Item::Separator(_) => look.separator_el(),
-                        Item::Gap(gi) | Item::GapCollapse(gi) => {
-                            let gap = prepared.gaps()[gi];
-                            look.gap_el::<S>(gap, gap_key_for(gap_prefix, gap, patch_hash), matches!(item, Item::GapCollapse(_)))
-                        }
-                        Item::GapLine(gi, off) => {
-                            let gap = prepared.gaps()[gi];
-                            let (old_no, new_no) = (gap.old_start.saturating_add(off as u32), gap.new_start.saturating_add(off as u32));
-                            let highlights = prepared.gap_line_highlights(gi, &fd, off);
-                            look.context_line_el(fd.context_line(old_no, new_no).unwrap_or(""), Some(new_no), highlights)
-                        }
-                        Item::Line(hi, li) => {
-                            let h = &fd.hunks[hi];
-                            let highlights = prepared.hunk_line_highlights(hi, h, li);
-                            look.line_el(&h.lines[li], highlights, row_r)
-                        }
-                    };
-                    let row_el = if row_r > 0.0 && !matches!(item, Item::Line(..)) { row_el.corners([0.0, 0.0, row_r, row_r]) } else { row_el };
-                    inner = inner.child(row_el.key(key.as_str()));
-                }
-            }
-        }
-        inner
-    };
-    if prepared.was_cached() {
-        let (mut bk, mut mh, gaps) = (StackRowKey::new(), FxHasher::default(), prepared.gaps());
-        bk.push_bytes(b"d"); bk.push_hex(scope); bk.push_bytes(b"-b");
-        for &item in items {
-            match item {
-                Item::Line(hi, li) => { let l = &fd.hunks[hi].lines[li]; (0u8, hi, li, if l.kind == LineKind::Removed { l.old } else { l.new }, l.changes.as_slice()).hash(&mut mh); }
-                Item::Gap(gi) | Item::GapCollapse(gi) => (1u8, gi, gaps[gi]).hash(&mut mh),
-                Item::GapLine(gi, off) => (2u8, gi, off, gaps[gi].new_start.saturating_add(off as u32)).hash(&mut mh),
-                Item::Separator(hi) => (3u8, hi).hash(&mut mh),
-            }
-        }
-        let ver = (prepared.id(), expand_stamp, mh.finish(), look.pal_stamp, look.plain_add, max_cols, opencode_i18n::locale().id(), gap_prefix, bottom_r.to_bits());
-        out.child(rune::memo(bk.as_str(), ver, build_inline))
-    } else { out.child(build_inline()) }
+    render::view_inner(
+        s, p, fd, gap_prefix, (plain_add, scope, bottom_r),
+        &|look, gap, key, expanded| look.gap_el::<S>(gap, key, expanded),
+        &virtual_view::<S>,
+    )
 }
 
-/// [`view`]'s rows and coalesced bands built by index, reused across view rebuilds via
-/// [`PreparedDiff`]. Single-row virtual keys borrow static ASCII keys without per-row heap
-/// allocation, while `rune::memo` IDs stay per-card scoped via `StackRowKey`.
-#[allow(clippy::too_many_arguments)]
-fn virtual_view<S: TimelineHost>(look: Look, fd: Rc<FileDiff>, rows: VirtualItems, entries: Rc<[DiffEntry]>, max_cols: usize, gap_prefix: Rc<str>, scope: u64, bottom_r: f32, out: El) -> El {
+#[inline]
+fn virtual_view<S: TimelineHost>(a: render::VirtualViewArgs) -> El {
+    let render::VirtualViewArgs { look, fd, rows, entries, max_cols, gap_prefix, scope, bottom_r, out } = a;
     let count = entries.len();
-    let last_idx = count.saturating_sub(1);
     let patch_hash = rows.prepared.rows_version();
-    let version = (patch_hash, scope, rows.expand_stamp, max_cols, bottom_r.to_bits());
-    let prepared_id = rows.prepared.id();
-    let memoize_rows = rows.prepared.was_cached();
-    let keys_prepared = Arc::clone(&rows.prepared);
-    let keys_expanded = rows.expanded.clone();
-    let keys_entries = Rc::clone(&entries);
-    let heights_entries = Rc::clone(&entries);
+    let a11y_locale = look.assistive.then(|| opencode_i18n::locale().id());
+    let version = (patch_hash, scope, rows.expand_stamp, look.assistive, a11y_locale, max_cols, bottom_r.to_bits());
+    let cfg = render::VirtualRowCfg {
+        last_idx: count.saturating_sub(1),
+        patch_hash,
+        a11y_locale,
+        prepared_id: rows.prepared.id(),
+        memoize_rows: rows.prepared.was_cached(),
+        max_cols,
+        scope,
+        bottom_r,
+    };
+    let (keys_prepared, keys_expanded, keys_entries, heights_entries) =
+        (Arc::clone(&rows.prepared), rows.expanded.clone(), Rc::clone(&entries), Rc::clone(&entries));
     out.growth(rune::GrowthSpec::default())
-        .virtual_rows(
+        .virtual_rows_key_with(
             count,
             ROW,
-            move |_: &S, i| {
-                let items = keys_expanded.as_deref().unwrap_or_else(|| keys_prepared.items());
-                match keys_entries[i] {
-                    DiffEntry::Single(idx) => {
-                        let item = items[idx];
-                        super::diff_cache::static_virtual_row_key(&keys_prepared, item)
-                            .unwrap_or_else(|| Cow::Owned(StackRowKey::unscoped(item).as_str().to_owned()))
-                    }
-                    DiffEntry::Band { start, len } => {
-                        Cow::Owned(StackRowKey::unscoped_band(items[start], len).as_str().to_owned())
-                    }
-                }
-            },
-            move |_: &S, i| {
-                let items = rows.slice();
-                let row_r = if i == last_idx { bottom_r } else { 0.0 };
-                match entries[i] {
-                    DiffEntry::Band { start, len } if memoize_rows => {
-                        let slice = &items[start..start + len];
-                        let key = StackRowKey::scoped_band(scope, slice[0], len);
-                        let bh = band_memo_hash(slice, &fd, &rows.prepared);
-                        rune::memo(key.as_str(), (prepared_id, start, len, bh, look.pal_stamp, look.plain_add, max_cols, row_r.to_bits()), || {
-                            band_el(&look, &fd, &rows.prepared, slice, row_r)
-                        })
-                    }
-                    DiffEntry::Band { start, len } => band_el(&look, &fd, &rows.prepared, &items[start..start + len], row_r),
-                    DiffEntry::Single(idx) => {
-                        let item = items[idx];
-                        let round_non_line = |el: El| if row_r > 0.0 { el.corners([0.0, 0.0, row_r, row_r]) } else { el };
-                        match item {
-                            Item::Separator(hi) if memoize_rows => {
-                                let key = StackRowKey::scoped(scope, item);
-                                rune::memo(key.as_str(), (prepared_id, hi, look.pal_stamp, row_r.to_bits()), || round_non_line(look.separator_el()))
-                            }
-                            Item::Separator(_) => round_non_line(look.separator_el()),
-                            Item::Gap(gi) | Item::GapCollapse(gi) if memoize_rows => {
-                                let (expanded, gap) = (matches!(item, Item::GapCollapse(_)), rows.prepared.gaps()[gi]);
-                                let (key, locale) = (StackRowKey::scoped(scope, item), opencode_i18n::locale().id());
-                                rune::memo(key.as_str(), (prepared_id, gi, gap, expanded, look.pal_stamp, locale, &*gap_prefix, row_r.to_bits()), || {
-                                    round_non_line(look.gap_el::<S>(gap, gap_key_for(&gap_prefix, gap, patch_hash), expanded))
-                                })
-                            }
-                            Item::Gap(gi) | Item::GapCollapse(gi) => {
-                                let gap = rows.prepared.gaps()[gi];
-                                round_non_line(look.gap_el::<S>(gap, gap_key_for(&gap_prefix, gap, patch_hash), matches!(item, Item::GapCollapse(_))))
-                            }
-                            Item::GapLine(gi, off) if memoize_rows => {
-                                let gap = rows.prepared.gaps()[gi];
-                                let (old_no, new_no) = (gap.old_start.saturating_add(off as u32), gap.new_start.saturating_add(off as u32));
-                                let key = StackRowKey::scoped(scope, item);
-                                rune::memo(key.as_str(), (prepared_id, gi, off, look.pal_stamp, new_no, row_r.to_bits()), || {
-                                    let highlights = rows.prepared.gap_line_highlights(gi, &fd, off);
-                                    round_non_line(look.context_line_el(fd.context_line(old_no, new_no).unwrap_or(""), Some(new_no), highlights))
-                                })
-                            }
-                            Item::GapLine(gi, off) => {
-                                let gap = rows.prepared.gaps()[gi];
-                                let (old_no, new_no) = (gap.old_start.saturating_add(off as u32), gap.new_start.saturating_add(off as u32));
-                                let highlights = rows.prepared.gap_line_highlights(gi, &fd, off);
-                                round_non_line(look.context_line_el(fd.context_line(old_no, new_no).unwrap_or(""), Some(new_no), highlights))
-                            }
-                            Item::Line(hi, li) if memoize_rows => {
-                                let (h, l) = (&fd.hunks[hi], &fd.hunks[hi].lines[li]);
-                                let number = if l.kind == LineKind::Removed { l.old } else { l.new };
-                                let key = StackRowKey::scoped(scope, item);
-                                rune::memo(key.as_str(), (prepared_id, hi, li, look.pal_stamp, look.plain_add, number, l.changes.as_slice(), row_r.to_bits()), || {
-                                    let highlights = rows.prepared.hunk_line_highlights(hi, h, li);
-                                    look.line_el(l, highlights, row_r)
-                                })
-                            }
-                            Item::Line(hi, li) => {
-                                let h = &fd.hunks[hi];
-                                let highlights = rows.prepared.hunk_line_highlights(hi, h, li);
-                                look.line_el(&h.lines[li], highlights, row_r)
-                            }
-                        }
-                    }
-                }
-            },
+            move |_: &S, i, emit| render::emit_virtual_key(&keys_prepared, keys_expanded.as_deref(), &keys_entries, i, emit),
+            move |_: &S, i| render::build_virtual_row(
+                &render::VirtualRowCtx { look: &look, fd: &fd, rows: &rows, entries: &entries, gap_prefix: &gap_prefix, cfg },
+                i,
+                &|l, g, k, e| l.gap_el::<S>(g, k, e),
+            ),
         )
         .virtual_rows_version(version)
         .virtual_row_heights(move |_: &S, i| match heights_entries[i] {

@@ -135,6 +135,7 @@ export async function markdownContext(
   const releases = page?.changelog || page?.releases ? (await loadChangelog()).releases : []
   return {
     t: translator(locale),
+    locale,
     route: (path) => route(locale, path),
     consoleRoute: (path) => consoleRoute(locale, path),
     changelog: page?.changelog?.(releases, query),

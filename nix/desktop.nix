@@ -15,6 +15,7 @@
   copyDesktopItems,
   makeDesktopItem,
   darwin,
+  cctools,
   alsa-lib,
   at-spi2-core,
   cairo,
@@ -378,6 +379,8 @@ rustPlatform.buildRustPackage (finalAttrs: {
   ]
   ++ lib.optionals stdenv.hostPlatform.isDarwin [
     darwin.autoSignDarwinBinariesHook
+    # zig's ghostty-vt step shells out to libtool.
+    cctools.libtool
   ];
 
   buildInputs = [ sqlite zstd ] ++ lib.optionals stdenv.hostPlatform.isLinux linuxRuntimeLibs;
@@ -395,6 +398,8 @@ rustPlatform.buildRustPackage (finalAttrs: {
   env = {
     OPENCODE_RUNE_VERSION = finalAttrs.version;
     OPENCODE_RUNE_BUILD_CHANNEL = "stable";
+    # Match the bundled CLI's prod channel without moving existing service config or TUI state.
+    OPENCODE_RUNE_SERVICE_FILE = "service-prod.json";
     # Use thin LTO + 16 CGUs so local Nix builds don't require fat-LTO's ~10+ GB single-rustc RAM.
     CARGO_PROFILE_RELEASE_LTO = "thin";
     CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16";

@@ -182,7 +182,7 @@ function hydratePreviewImages(env, rm, rawImages) {
             if (imageId) rm.previewIds.push(imageId);
         }
         out.push({
-            name: im.name || "image",
+            name: im.name || "",
             mime: im.mime || "image",
             bytes: im.bytes || 0,
             width: im.width || 0,
@@ -201,7 +201,7 @@ function applyLoadedPart(env, rm, part, res) {
     if (res && res.ok) {
         const hasImgs = Array.isArray(res.images) && res.images.length > 0;
         const previews = hasImgs ? hydratePreviewImages(env, rm, res.images) : (releaseRawPreviews(env, rm), []);
-        const text = res.text !== undefined && res.text !== "" ? res.text : (hasImgs ? "" : "(empty)");
+        const text = res.text !== undefined && res.text !== "" ? res.text : "";
         const sections = Array.isArray(res.sections) && res.sections.length > 0 ? res.sections : null;
         const toolView = views.computeToolView(sections);
         const entry = { text, sections, toolView, meta: res.meta || part.meta || "", chars: res.chars || part.chars || 0, hasImgs };
@@ -215,7 +215,7 @@ function applyLoadedPart(env, rm, part, res) {
         rm.partState = { idx: part.idx, status: "ready", text: entry.text, sections, toolView, meta: entry.meta, chars: entry.chars, images: previews };
     } else {
         releaseRawPreviews(env, rm);
-        rm.partState = { idx: part.idx, status: "error", text: "", sections: null, toolView: null, meta: "", chars: 0, images: [], error: (res && res.error) || "Could not load part." };
+        rm.partState = { idx: part.idx, status: "error", text: "", sections: null, toolView: null, meta: "", chars: 0, images: [], error: (res && res.error) || "" };
     }
 }
 
@@ -297,7 +297,10 @@ function openRawModal(env, sid, targetItem) {
         if (!idxRes || !idxRes.ok) {
             env.state.rawOpening = 0;
             S.bump(env);
-            env.Toast.Error("Could not open raw context", (idxRes && idxRes.error) || "Request failed.");
+            env.Toast.Error(
+                env.I18n.T("rawModal.error.openTitle"),
+                idxRes && idxRes.error ? analyze.formatError(env, idxRes.error) : env.I18n.T("rawModal.error.requestFailed")
+            );
             return;
         }
         const items = Array.isArray(idxRes.items) ? idxRes.items : [];
@@ -351,13 +354,13 @@ function closeRawModal(env) {
 
 function rawDialog(env, view) {
     const rm = env.state.rawModal;
+    const localeId = env.I18n.Locale().id;
     if (!rm || !rm.data) {
         return ui.col({ w: "full", h: "full", center: true }, [
-            ui.text("No session selected.", { ...S.SUB, color: "text-faint" }),
+            ui.text(env.I18n.T("rawModal.noSession"), { ...S.SUB, color: "text-faint" }),
         ]);
     }
     const pal = palette.resolve(env.Theme);
-    const localeId = env.I18n.Locale().id;
     const data = rm.data;
     const allItems = Array.isArray(data.items) ? data.items : [];
     const totalTok = data.totalEstTok || 0;
@@ -369,18 +372,18 @@ function rawDialog(env, view) {
 
     const railNode = view.Memo(
         `rm-rail-${rm.filter}`,
-        `${rm.seq}:${rm.filter}:${pal.key}:${curSelRow}:${curHovRow}:${rm.scrollToRow ?? -1}`,
+        `${rm.seq}:${rm.filter}:${pal.key}:${localeId}:${curSelRow}:${curHovRow}:${rm.scrollToRow ?? -1}`,
         () => {
             if (railEntries.length === 0) {
                 return ui.box({ w: 276, shrink: false, h: "full", py: 32, center: true }, [
-                    ui.text("No parts in this section.", { ...S.SUB, color: "text-faint" }),
+                    ui.text(env.I18n.T("rawModal.noParts"), { ...S.SUB, color: "text-faint" }),
                 ]);
             }
             const renderRailRow = (ri) => {
                 const ent = railEntries[ri];
                 if (!ent) return ui.box({ w: "full", h: 32 });
                 if (ent.kind === "header") {
-                    const sLabel = ent.slot === "system" ? "System" : ent.slot === "tools" ? "Tools" : "Messages";
+                    const sLabel = env.I18n.T(ent.slot === "system" ? "category.system" : ent.slot === "tools" ? "rawModal.slot.tools" : "category.messages");
                     return ui.row(
                         { key: ent.key, w: "full", h: ent.first ? 28 : 40, pt: ent.first ? 0 : 12, pb: 2, px: 8, align: "center", justify: "between", shrink: false },
                         S.compact([
@@ -392,11 +395,12 @@ function rawDialog(env, view) {
                 const it = ent.item;
                 const isSel = it.idx === rm.selectedIdx;
                 const isHov = it.idx === S.hoverId(rm.hover);
+                const title = analyze.itemLabel(env, it);
                 return ui.row(
                     {
                         key: ent.key,
                         role: "button",
-                        label: it.title,
+                        label: title,
                         w: "full",
                         h: 32,
                         px: 8,
@@ -413,7 +417,7 @@ function rawDialog(env, view) {
                     },
                     [
                         ui.box({ w: 5, h: 5, radius: 1.5, fill: palette.cat(pal, it.cat).dotHex, opacity: isSel || isHov ? 1 : 0.52, shrink: false }),
-                        ui.text(it.title, { size: 12.5, tracking: -0.02, weight: isSel ? "medium" : "regular", color: isSel ? "text-chrome" : "text-muted", truncate: true, shrink: true, minW: 0, grow: 1 }),
+                        ui.text(title, { size: 12.5, tracking: -0.02, weight: isSel ? "medium" : "regular", color: isSel ? "text-chrome" : "text-muted", truncate: true, shrink: true, minW: 0, grow: 1 }),
                         S.rText(it.estTok > 0 ? analyze.fmtTok(it.estTok) : "\u2014", 36, { size: 11, tabular: true, weight: isSel ? "medium" : "regular", color: isSel ? "text-chrome" : "text-faint", opacity: isSel ? 1 : 0.78, noWrap: true }),
                     ]
                 );
@@ -429,7 +433,7 @@ function rawDialog(env, view) {
                     gap: 1,
                     count: railEntries.length,
                     estimatedRowHeight: 32,
-                    version: `${rm.seq}:${rm.filter}:${railEntries.length}:${pal.key}`,
+                    version: `${rm.seq}:${rm.filter}:${railEntries.length}:${pal.key}:${localeId}`,
                     rowVersions: rc.rowVersions,
                     rowKey: (ri) => (railEntries[ri] ? railEntries[ri].key : String(ri)),
                     renderRow: renderRailRow,
@@ -457,39 +461,41 @@ function rawDialog(env, view) {
                 : toolView
                     ? `rm-body-${ps.idx}-${tMode}`
                     : `rm-body-${ps.idx}`;
-    const bodyVer = `${rm.seq}:${sel ? sel.idx : -1}:${ps ? rm.partRev : 0}:${tMode}:${isSwapping ? 1 : 0}:${imgSample.sig}:${pal.key}`;
+    const bodyVer = `${rm.seq}:${sel ? sel.idx : -1}:${ps ? rm.partRev : 0}:${tMode}:${isSwapping ? 1 : 0}:${imgSample.sig}:${pal.key}:${localeId}`;
     const readerBody = view.Memo(bodyKey, bodyVer, () => {
+        const I18n = env.I18n;
         const bodyAlpha = isSwapping ? 0.45 : 1;
         const monoText = (txt, color) => ui.text(txt, { size: 12, mono: true, lineHeight: 20, wrap: true, selectable: true, color, opacity: bodyAlpha });
+        const fmtOrEmpty = (raw) => (raw ? analyze.formatBody(env, raw) : I18n.T("rawModal.empty"));
         if (!sel) {
-            return ui.box({ w: "full", grow: 1, center: true }, [ui.text("Select a part to inspect.", { ...S.SUB, color: "text-faint" })]);
+            return ui.box({ w: "full", grow: 1, center: true }, [ui.text(I18n.T("rawModal.selectPart"), { ...S.SUB, color: "text-faint" })]);
         }
         if (!ps) {
-            return ui.box({ w: "full", grow: 1, center: true }, [ui.text("Loading\u2026", { ...S.SUB, color: "text-faint" })]);
+            return ui.box({ w: "full", grow: 1, center: true }, [ui.text(I18n.T("rawModal.loading"), { ...S.SUB, color: "text-faint" })]);
         }
         if (ps.status === "error") {
-            return ui.box({ w: "full", grow: 1, center: true, px: 28 }, [ui.text(ps.error || "Unavailable.", { ...S.SUB, color: "text-muted", wrap: true })]);
+            return ui.box({ w: "full", grow: 1, center: true, px: 28 }, [ui.text(ps.error ? analyze.formatError(env, ps.error) : I18n.T("rawModal.error.loadPart"), { ...S.SUB, color: "text-muted", wrap: true })]);
         }
-        const imgCards = views.buildImagePreviews(S, ps.images, imgSample.states, bodyAlpha);
+        const imgCards = views.buildImagePreviews(env, S, ps.images, imgSample.states, bodyAlpha);
         if (toolView) {
             let contentNodes;
             if (tMode === "input") {
-                contentNodes = [monoText(toolView.inp || "(empty)", "text-chrome")];
+                contentNodes = [monoText(fmtOrEmpty(toolView.inp), "text-chrome")];
             } else if (tMode === "output") {
-                contentNodes = S.compact([monoText(toolView.out || "(empty)", "text-chrome"), ...imgCards]);
+                contentNodes = S.compact([monoText(fmtOrEmpty(toolView.out), "text-chrome"), ...imgCards]);
             } else if (tMode === "error" && toolView.err) {
-                contentNodes = [monoText(toolView.err, "status-danger")];
+                contentNodes = [monoText(analyze.formatBody(env, toolView.err), "status-danger")];
             } else {
                 contentNodes = [
-                    ui.col({ w: "full", gap: 8 }, [ui.text("Input", { size: 11, weight: "medium", color: "text-faint", opacity: bodyAlpha }), monoText(toolView.inp || "(empty)", "text-chrome")]),
+                    ui.col({ w: "full", gap: 8 }, [ui.text(I18n.T("rawModal.section.input"), { size: 11, weight: "medium", color: "text-faint", opacity: bodyAlpha }), monoText(fmtOrEmpty(toolView.inp), "text-chrome")]),
                     ui.box({ w: "full", h: 0.5, fill: "border-weak", opacity: bodyAlpha, my: 4 }),
-                    ui.col({ w: "full", gap: 8 }, [ui.text("Output", { size: 11, weight: "medium", color: "text-faint", opacity: bodyAlpha }), monoText(toolView.out || "(empty)", "text-muted")]),
+                    ui.col({ w: "full", gap: 8 }, [ui.text(I18n.T("rawModal.section.output"), { size: 11, weight: "medium", color: "text-faint", opacity: bodyAlpha }), monoText(fmtOrEmpty(toolView.out), "text-muted")]),
                     ...imgCards,
                 ];
                 if (toolView.err) {
                     contentNodes.push(
                         ui.box({ w: "full", h: 0.5, fill: "border-weak", opacity: bodyAlpha, my: 4 }),
-                        ui.col({ w: "full", gap: 8 }, [ui.text("Error", { size: 11, weight: "medium", color: "status-danger", opacity: bodyAlpha }), monoText(toolView.err, "status-danger")])
+                        ui.col({ w: "full", gap: 8 }, [ui.text(I18n.T("rawModal.section.error"), { size: 11, weight: "medium", color: "status-danger", opacity: bodyAlpha }), monoText(analyze.formatBody(env, toolView.err), "status-danger")])
                     );
                 }
             }
@@ -508,14 +514,16 @@ function rawDialog(env, view) {
                 contentNodes
             );
         }
+        const plainBody = ps.text ? analyze.formatBody(env, ps.text) : (imgCards.length === 0 ? I18n.T("rawModal.empty") : "");
         return ui.col(
             { key: `rp-body-${ps.idx}`, w: "full", grow: 1, minH: 0, scrollY: true, px: 24, py: 18, gap: 14 },
-            S.compact([ps.text && monoText(ps.text, "text-chrome"), ...imgCards])
+            S.compact([plainBody && monoText(plainBody, "text-chrome"), ...imgCards])
         );
     });
 
     const stickyBar = toolView
-        ? view.Memo("rm-sticky-bar", `${rm.seq}:${rm.partRev}:${tMode}:${rm.toolScrollSec}:${pal.key}`, () => {
+        ? view.Memo("rm-sticky-bar", `${rm.seq}:${rm.partRev}:${tMode}:${rm.toolScrollSec}:${pal.key}:${localeId}`, () => {
+            const I18n = env.I18n;
             const secTab = (key, id, label, tok, danger) => {
                 const active = tMode === id;
                 const scrollHere = id !== "all" && tMode === "all" && rm.toolScrollSec === id;
@@ -531,10 +539,10 @@ function rawDialog(env, view) {
             };
             return ui.row({ w: "full", h: 32, px: 18, gap: 4, align: "center", shrink: false }, [
                 ui.row({ gap: 2, align: "center" }, S.compact([
-                    secTab("ts-all", "all", "All", 0, false),
-                    secTab("ts-in", "input", "Input", toolView.inTok, false),
-                    secTab("ts-out", "output", "Output", toolView.outTok, false),
-                    toolView.err && secTab("ts-err", "error", "Error", toolView.errTok, true),
+                    secTab("ts-all", "all", I18n.T("rawModal.filter.all"), 0, false),
+                    secTab("ts-in", "input", I18n.T("rawModal.section.input"), toolView.inTok, false),
+                    secTab("ts-out", "output", I18n.T("rawModal.section.output"), toolView.outTok, false),
+                    toolView.err && secTab("ts-err", "error", I18n.T("rawModal.section.error"), toolView.errTok, true),
                 ])),
             ]);
         })
@@ -545,56 +553,68 @@ function rawDialog(env, view) {
             "rm-reader-hdr",
             `${rm.seq}:${sel.idx}:${ps ? rm.partRev : 0}:${tMode}:${pal.key}:${localeId}`,
             () => {
+                const I18n = env.I18n;
                 const selSt = palette.cat(pal, sel.cat);
                 const hasPrev = sel.idx > 0;
                 const hasNext = sel.idx < allItems.length - 1;
-                const copyText = toolView
+                const rawCopy = toolView
                     ? (tMode === "input" ? toolView.inp : tMode === "output" ? toolView.out : tMode === "error" ? toolView.err : ps.text)
                     : (ps && ps.text) || "";
+                const copyText = rawCopy ? analyze.formatBody(env, rawCopy) : "";
                 const copyDisabled = !(ps && ps.status === "ready" && copyText);
                 const copyAlpha = copyDisabled ? 0.42 : 1;
                 const ch = (ps && ps.chars) || sel.chars || 0;
-                const selSubShort = S.compact([sel.wire, sel.estTok > 0 ? `~${S.fmtNum(env, sel.estTok)} tok` : "request-time"]).join(" \u00b7 ");
+                const selSubShort = S.compact([
+                    sel.wire,
+                    sel.estTok > 0 ? I18n.T("rawModal.approxTokens", { tokens: S.fmtNum(env, sel.estTok) }) : I18n.T("rawModal.requestTime"),
+                ]).join(" \u00b7 ");
+                const selTitle = analyze.itemLabel(env, sel);
                 const selSubHelp = S.compact([
-                    ch > 0 ? `${S.fmtNum(env, ch)} chars` : "",
-                    totalTok > 0 ? `offset ~${S.fmtNum(env, sel.offsetTok)} tok` : "",
-                    (ps && ps.meta) || sel.meta || "",
+                    ch > 0 ? I18n.T("rawModal.chars", { count: Math.round(ch) }) : "",
+                    totalTok > 0 ? I18n.T("rawModal.offsetTokens", { tokens: S.fmtNum(env, sel.offsetTok) }) : "",
+                    analyze.formatMeta(env, (ps && ps.meta) || sel.meta || "", sel.ref),
                 ]).join(" \u00b7 ");
                 const stepBtn = (key, label, glyph, enabled, delta) => views.pillBtn(
                     view,
                     { key, label, w: 26, disabled: !enabled, onPress: () => selectPartFromNav(env, rm, allItems[sel.idx + delta]) },
                     [ui.text(glyph, { size: 15, color: "text-muted", opacity: enabled ? 1 : 0.25 })]
                 );
+                const copyLabelKey = !toolView || tMode === "all"
+                    ? "action.copy"
+                    : tMode === "input" ? "rawModal.copyInput" : tMode === "output" ? "rawModal.copyOutput" : "rawModal.copyError";
+                const copiedKey = !toolView || tMode === "all"
+                    ? "rawModal.copiedPart"
+                    : tMode === "input" ? "rawModal.copiedInput" : tMode === "output" ? "rawModal.copiedOutput" : "rawModal.copiedError";
                 return ui.row(
                     { w: "full", h: 60, pl: 24, pr: 15, gap: 12, align: "center", justify: "between", shrink: false },
                     [
                         ui.col({ grow: 1, shrink: true, minW: 0, gap: 3 }, [
                             ui.row({ gap: 8, align: "center" }, S.compact([
                                 selSt && ui.icon(S.CAT_ICON[sel.cat] || "file-document", { size: 13, color: selSt.iconHex }),
-                                ui.text(sel.title, { size: 13.5, tracking: -0.03, weight: "medium", color: "text-chrome", truncate: true, shrink: true, minW: 0 }),
+                                ui.text(selTitle, { size: 13.5, tracking: -0.03, weight: "medium", color: "text-chrome", truncate: true, shrink: true, minW: 0 }),
                             ])),
                             ui.text(selSubShort, { size: 11, tabular: true, color: "text-faint", truncate: true, shrink: true, minW: 0, help: selSubHelp || undefined }),
                         ]),
                         ui.row({ gap: 4, align: "center", shrink: false }, [
-                            stepBtn("rp-prev", "Previous part", "\u2039", hasPrev, -1),
-                            stepBtn("rp-next", "Next part", "\u203a", hasNext, 1),
+                            stepBtn("rp-prev", I18n.T("rawModal.prevPart"), "\u2039", hasPrev, -1),
+                            stepBtn("rp-next", I18n.T("rawModal.nextPart"), "\u203a", hasNext, 1),
                             views.pillBtn(
                                 view,
                                 {
                                     key: "rp-copy",
-                                    label: toolView && tMode !== "all" ? `Copy ${tMode}` : "Copy",
+                                    label: I18n.T(copyLabelKey),
                                     px: 9,
                                     gap: 5,
                                     disabled: copyDisabled,
                                     onPress: () => {
                                         if (env.state.rawModal !== rm || !copyText) return;
                                         env.System.CopyText(copyText);
-                                        env.Toast.Info(toolView && tMode !== "all" ? `Copied ${tMode}` : "Copied part", sel.title);
+                                        env.Toast.Info(env.I18n.T(copiedKey), selTitle);
                                     },
                                 },
                                 [
                                     ui.icon("copy", { size: 12, color: "icon-weak", opacity: copyAlpha }),
-                                    ui.text("Copy", { size: 11.5, tracking: -0.01, color: "text-muted", opacity: copyAlpha, noWrap: true }),
+                                    ui.text(I18n.T("action.copy"), { size: 11.5, tracking: -0.01, color: "text-muted", opacity: copyAlpha, noWrap: true }),
                                 ]
                             ),
                         ]),
@@ -604,12 +624,13 @@ function rawDialog(env, view) {
         )
         : null;
 
-    const dlgHeader = view.Memo("rm-dlg-hdr", pal.key, () =>
-        ui.dialogHeader({ title: "Raw context", closeLabel: "Close", wrapTitle: false })
+    const dlgHeader = view.Memo("rm-dlg-hdr", `${pal.key}:${localeId}`, () =>
+        ui.dialogHeader({ title: env.I18n.T("rawModal.title"), closeLabel: env.I18n.T("action.close"), wrapTitle: false })
     );
 
-    const filterBar = view.Memo("rm-filter-bar", `${rm.seq}:${rm.filter}:${pal.key}`, () => {
-        const summaryText = `${allItems.length} parts \u00b7 ${data.measuredPrompt > 0 ? analyze.fmtTok(data.measuredPrompt) : `~${analyze.fmtTok(totalTok)}`}`;
+    const filterBar = view.Memo("rm-filter-bar", `${rm.seq}:${rm.filter}:${pal.key}:${localeId}`, () => {
+        const I18n = env.I18n;
+        const summaryText = `${I18n.T("rawModal.partCount", { count: allItems.length })} \u00b7 ${data.measuredPrompt > 0 ? analyze.fmtTok(data.measuredPrompt) : `~${analyze.fmtTok(totalTok)}`}`;
         const filterTab = (key, id, label, keepSelection) => {
             const active = rm.filter === id;
             return views.pillBtn(
@@ -632,10 +653,10 @@ function rawDialog(env, view) {
         };
         return ui.row({ w: "full", h: 28, align: "center", justify: "between", gap: 12, shrink: false }, [
             ui.row({ gap: 2, align: "center" }, [
-                filterTab("rm-f-all", "all", "All", true),
-                filterTab("rm-f-sys", "system", "System", false),
-                filterTab("rm-f-tls", "tools", "Tools", false),
-                filterTab("rm-f-msg", "messages", "Messages", true),
+                filterTab("rm-f-all", "all", I18n.T("rawModal.filter.all"), true),
+                filterTab("rm-f-sys", "system", I18n.T("category.system"), false),
+                filterTab("rm-f-tls", "tools", I18n.T("rawModal.slot.tools"), false),
+                filterTab("rm-f-msg", "messages", I18n.T("category.messages"), true),
             ]),
             ui.text(summaryText, { size: 11, tabular: true, color: "text-faint", opacity: 0.8, noWrap: true }),
         ]);
@@ -646,7 +667,7 @@ function rawDialog(env, view) {
         ui.col({ w: "full", grow: 1, minH: 0, px: 24, pt: 2, pb: 22, gap: 16 }, [
             filterBar,
             ui.col({ w: "full", grow: 1, minH: 0, gap: 16 }, [
-                views.buildOrderTape(S, env, view, pal, rm, allItems, totalTok, hovIdx, hoverHandler, selectPartFromNav),
+                views.buildOrderTape(S, env, view, pal, localeId, rm, allItems, totalTok, hovIdx, hoverHandler, selectPartFromNav),
                 ui.row({ w: "full", grow: 1, minH: 0, gap: 18 }, [
                     railNode,
                     ui.col(

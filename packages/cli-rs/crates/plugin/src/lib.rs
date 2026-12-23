@@ -173,8 +173,12 @@ pub trait Host: 'static {
     fn navigate(&self, _id: &str, _route: &abi::Route) {}
     /// Sends `fetch` with the host's own client and current transport, and calls `reply` on the UI thread with the
     /// JSON body or the error. Called outside every plugin callback.
-    fn fetch(&self, _fetch: abi::Fetch, reply: Box<dyn FnOnce(Result<serde_json::Value, String>)>) {
+    fn fetch(&self, _fetch: abi::Fetch, reply: Reply) {
         reply(Err("this host has no server".to_owned()));
+    }
+    /// Like [`Host::fetch`], but keeps the HTTP error response when the host has it.
+    fn fetch_response(&self, fetch: abi::Fetch, reply: Reply<FetchError>) {
+        self.fetch(fetch, Box::new(move |result| reply(result.map_err(FetchError::from))));
     }
     /// Shows `dialog` of activation `generation` of plugin `id` ([`abi::Host::dialog`]). The dialog belongs to that
     /// activation: a host shows it only while [`Registry::live`] says so, runs its action only then, and ends it in
@@ -307,7 +311,20 @@ pub trait Host: 'static {
 }
 
 /// What a host request of a plugin calls with its result on the UI thread: a fetch's or a program's.
-pub type Reply = Box<dyn FnOnce(Result<serde_json::Value, String>)>;
+pub type Reply<E = String> = Box<dyn FnOnce(Result<serde_json::Value, E>)>;
+
+/// The ABI's text plus the HTTP response, when available, for the generated TypeScript client.
+pub struct FetchError {
+    pub message: String,
+    pub response: Option<(u16, serde_json::Value)>,
+}
+
+impl From<String> for FetchError {
+    fn from(message: String) -> Self {
+        Self { message, response: None }
+    }
+}
+
 /// What [`Host::on_deltas`] calls with the deltas.
 pub type Deltas = Rc<dyn Fn(&[abi::types::V2Event])>;
 

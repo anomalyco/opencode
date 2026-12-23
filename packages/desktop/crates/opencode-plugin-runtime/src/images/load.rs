@@ -143,10 +143,10 @@ pub enum Source {
 
 impl Source {
     /// Reads the bytes (on the store's worker).
-    pub fn read(self) -> Result<Vec<u8>, String> {
+    pub async fn read(self) -> Result<Vec<u8>, String> {
         match self {
-            Source::Web(url) => opencode_platform::web_fetch::get(&url),
-            Source::Server { server, path } => server.get_bytes(&path).map_err(|e| e.to_string()),
+            Source::Web(url) => opencode_platform::web_fetch::get(&url).await,
+            Source::Server { server, path } => server.get_bytes(&path).await.map_err(|e| e.to_string()),
             Source::Data(url) => data_url(&url),
             Source::File(path) => read_file_bounded(&path),
             Source::WorkspaceFile { root, path } => read_workspace_file_bounded(&root, &path),
@@ -156,6 +156,7 @@ impl Source {
 }
 
 /// Maximum local image file size read for a plugin image (32 MiB).
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_FILE_IMAGE_BYTES: u64 = 32 << 20;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -175,14 +176,21 @@ fn read_workspace_file_bounded(_root: &str, _rel: &str) -> Result<Vec<u8>, Strin
     Err("workspace image loading is unavailable on wasm32".into())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_file_bounded(path: &std::path::Path) -> Result<Vec<u8>, String> {
     let meta = std::fs::metadata(path).map_err(|e| fail(format_args!("{}: {e}", path.display())))?;
     check_image_file(&meta, path.display())?;
     read_checked_file(path, meta.len())
 }
 
+#[cfg(target_arch = "wasm32")]
+fn read_file_bounded(_path: &std::path::Path) -> Result<Vec<u8>, String> {
+    Err("file image loading is unavailable on wasm32".into())
+}
+
 /// Refuses a non-regular file (checked before `open`, so a FIFO or device never blocks the read)
 /// and one over the size limit; `label` names it in the error.
+#[cfg(not(target_arch = "wasm32"))]
 fn check_image_file(meta: &std::fs::Metadata, label: impl std::fmt::Display) -> Result<(), String> {
     if !meta.is_file() {
         return Err(fail(format_args!("{label}: not a regular file")));
@@ -195,6 +203,7 @@ fn check_image_file(meta: &std::fs::Metadata, label: impl std::fmt::Display) -> 
 
 /// Reads `path`, already checked by [`check_image_file`] at `len` bytes, with one `stat` in all:
 /// the buffer is sized from that check and the read stays bounded if the file grew since.
+#[cfg(not(target_arch = "wasm32"))]
 fn read_checked_file(path: &std::path::Path, len: u64) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
     let file = std::fs::File::open(path).map_err(|e| fail(format_args!("{}: {e}", path.display())))?;

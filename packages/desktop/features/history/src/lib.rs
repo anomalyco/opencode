@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+mod bytes;
 pub mod fork;
 pub mod message_nav;
 pub mod rewind;
