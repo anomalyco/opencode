@@ -2006,3 +2006,86 @@ fn keys_typed_as_a_dialog_opens_wait_for_the_focus_its_first_tree_asks_for() {
     let ahead = || calls(&log).into_iter().filter_map(|call| call.get("ahead").cloned()).collect::<Vec<_>>();
     pipe.until("the field heard the keys", || ahead().last() == Some(&json!("ab")));
 }
+
+#[test]
+fn a_replaced_slot_claim_lifts_its_root_layout() {
+    let Some(config) = config() else { return };
+    let render_footer = |claim: &str, root_prop: &str| {
+        let root = opencode_util::temp::tempdir().unwrap();
+        let plugin = root.path().join("config/plugins/grow");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("package.json"), r#"{"name":"grow","type":"module"}"#).unwrap();
+        std::fs::write(
+            plugin.join("tui.tsx"),
+            format!(
+                r#"/** @jsxImportSource @opentui/solid */
+import {{ Plugin }} from "@opencode/plugin/tui"
+
+export default Plugin.define({{
+  id: "example.grow",
+  setup(ctx) {{
+    return ctx.ui.slot({{
+      {claim}: "prompt.footer.status",
+      render: () => (
+        <box flexDirection="row" {root_prop} gap={{1}}>
+          <box flexGrow={{1}}>
+            <text>left content</text>
+          </box>
+          <text>RIGHT</text>
+        </box>
+      ),
+    }})
+  }},
+}})
+"#
+            ),
+        )
+        .unwrap();
+        let server = support::Fake::new(|seen| support::base(seen, support::DIRECTORY));
+        let deps = Deps { route: Route::Home, ..support::deps(Arc::new(server)) };
+        let harness = support::mount(140, 30, deps);
+        let external = External { config_dir: root.path().join("config"), cwd: root.path().to_path_buf() };
+        external_with(&harness.tui, external, Some(config.clone()));
+        let pipe = Pipe { harness, root };
+        pipe.active("example.grow");
+        let row = pipe.harness.wait_for("RIGHT");
+        pipe.settle();
+        let screen = pipe.harness.app.text();
+        screen
+            .lines()
+            .find(|line| line.contains("RIGHT"))
+            .unwrap_or_else(|| panic!("{claim} {root_prop}: missing RIGHT row:\n{screen}\n(first wait: {row})"))
+            .to_owned()
+    };
+
+    let mut right_cols = Vec::new();
+    for root_prop in [r#"flexGrow={1}"#, r#"width="100%""#] {
+        let footer = render_footer("replace", root_prop);
+        assert!(
+            footer.contains("shift+tab agents") && footer.contains("ctrl+p commands"),
+            "{root_prop}: hints missing from footer row:\n{footer}"
+        );
+        let left = footer.find("left content").unwrap();
+        let right = footer.find("RIGHT").unwrap();
+        let hints = footer.find("shift+tab agents").unwrap();
+        assert!(
+            footer.contains("RIGHT  shift+tab agents"),
+            "{root_prop}: RIGHT should be pinned next to the hints (left={left}, right={right}, hints={hints}):\n{footer}"
+        );
+        assert!(
+            right > left + "left content".len() + 10,
+            "{root_prop}: expected spacer gap between left content and RIGHT (left={left}, right={right}, hints={hints}):\n{footer}"
+        );
+        right_cols.push(right);
+    }
+    assert_eq!(right_cols[0], right_cols[1], "flexGrow and width=100% should align RIGHT identically");
+
+    let appended = render_footer("append", r#"flexGrow={1}"#);
+    assert!(
+        appended.contains("left content")
+            && appended.contains("RIGHT")
+            && appended.contains("shift+tab agents")
+            && appended.contains("ctrl+p commands"),
+        "append claim broke footer row:\n{appended}"
+    );
+}

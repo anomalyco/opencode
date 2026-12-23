@@ -976,7 +976,7 @@ export function context(base: Base, carrier: Carrier) {
       const before = rendering
       rendering = { pending: false, keys: entry.keys }
       try {
-        const tree = serialize(entry.root, reading)
+        const tree = serialize(entry.root, reading, place.type === "slot")
         for (const dropped of [...reading.dropped, ...missing]) unsupported(dropped)
         missing.clear()
         // TS renders a route into a column that fills the page, so a `flexGrow` box in it fills the page's height, and

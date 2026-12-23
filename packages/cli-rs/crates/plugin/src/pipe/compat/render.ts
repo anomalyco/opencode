@@ -543,15 +543,32 @@ export interface Reading {
 
 // A render's nodes are children of the slot's parent in TS, as `<Slot>` is a fragment. The host puts them in the
 // mount's own box; when every one is absolute that box is absolute too, and fills the slot's parent, so they sit where
-// TS puts them.
-export function serialize(root: VNode, reading: Reading): Json {
+// TS puts them. For a single slot node, lift its outer layout onto that box so grow, width, and margin act on the
+// slot's parent instead of being trapped inside the wrapper.
+export function serialize(root: VNode, reading: Reading, slot = false): Json {
   const children = nodes(root.children, reading)
   const absolute = children.length > 0 && children.every((child) => child.layout?.absolute)
-  return compact({
-    type: "box",
-    layout: absolute ? { absolute: { top: 0, right: 0, bottom: 0, left: 0 } } : undefined,
-    children,
+  if (absolute) {
+    return compact({
+      type: "box",
+      layout: { absolute: { top: 0, right: 0, bottom: 0, left: 0 } },
+      children,
+    })
+  }
+  const child = slot && children.length === 1 ? children[0] : undefined
+  if (!child?.layout) return compact({ type: "box", children })
+  const source = child.layout
+  const layout = {
+    ...source,
+    ...(source.shrink === undefined && (source.grow || source.width?.percent !== undefined) ? { shrink: true } : {}),
+  }
+  const inner = compact({
+    grow: source.grow || source.height !== undefined || source.min_height !== undefined ? true : undefined,
+    shrink: source.max_height !== undefined ? true : undefined,
   })
+  if (Object.keys(inner).length) child.layout = inner
+  else delete child.layout
+  return compact({ type: "box", layout, children })
 }
 
 // A claim returns one complete tree or declines; unsupported content falls back to the host.

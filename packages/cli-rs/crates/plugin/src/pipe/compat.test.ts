@@ -2020,3 +2020,58 @@ test("a dialog of the plugin's own the host refuses is closed for it", async () 
   ctx.ui.dialog.set({ size: "large" })
   expect(surfaceKeys(fake).length).toBe(before)
 })
+
+test("a slot lifts its single child's layout onto the wrapper box", () => {
+  const fake = host()
+  const ctx = plugin("t.slot-layout", fake)
+  ctx.ui.slot({
+    replace: "prompt.footer.status",
+    render: () => h("box", { flexDirection: "row", flexGrow: 1, children: h("text", { children: "grow" }) }),
+  })
+  ctx.ui.slot({
+    replace: "prompt.footer.status",
+    render: () => h("box", { flexDirection: "row", width: "100%", children: h("text", { children: "full" }) }),
+  })
+  ctx.ui.slot({
+    replace: "prompt.footer.status",
+    render: () => h("box", { flexDirection: "row", width: "50%", flexShrink: 0, children: h("text", { children: "half" }) }),
+  })
+  ctx.ui.slot({
+    append: "sidebar.content",
+    render: () => h("box", { marginLeft: 2, children: h("text", { children: "margin" }) }),
+  })
+  ctx.ui.slot({
+    append: "app",
+    render: () => h("box", { position: "absolute", bottom: 0, left: 0, children: h("text", { children: "abs" }) }),
+  })
+  ctx.ui.router.register({
+    name: "page",
+    render: () => h("box", { width: "50%", marginLeft: 2, children: h("text", { children: "route" }) }),
+  })
+
+  const grow = view(fake, 0, "a").draw()
+  expect([grow.layout, grow.children[0].layout]).toEqual([{ grow: true, shrink: true }, { grow: true }])
+
+  const full = view(fake, 1, "a").draw()
+  expect([full.layout, full.children[0].layout]).toEqual([{ width: { percent: 100 }, shrink: true }, undefined])
+
+  const half = view(fake, 2, "a").draw()
+  expect([half.layout, half.children[0].layout]).toEqual([{ width: { percent: 50 }, shrink: false }, undefined])
+
+  const margin = view(fake, 3, "a").draw()
+  expect([margin.layout, margin.children[0].layout]).toEqual([
+    { margin: { top: 0, right: 0, bottom: 0, left: 2 } },
+    undefined,
+  ])
+
+  const abs = view(fake, 4, "a").draw()
+  expect(abs.layout).toEqual({ absolute: { top: 0, right: 0, bottom: 0, left: 0 } })
+  expect(abs.children[0].layout).toEqual({ absolute: { bottom: 0, left: 0 } })
+
+  const route = fake.surfaces.find((surface: Json) => surface.place.type === "route")
+  const page = route.view({ mount: { surface: "page", key: "a", generation: 1 }, input: { width: 40, height: 10 } })
+  expect([page.layout, page.children[0].layout]).toEqual([
+    { grow: true },
+    { width: { percent: 50 }, margin: { top: 0, right: 0, bottom: 0, left: 2 } },
+  ])
+})
