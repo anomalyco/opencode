@@ -57,6 +57,7 @@ export function TerminalPane(props: {
   let lastIntermediateRender = 0
   let terminalTheme: Uint8Array | undefined
   let waitingSize: { size: TerminalSize; resolve: () => void } | undefined
+  let queryTail = ""
 
   const setCanonicalSize = (value: TerminalSize) => {
     canonicalSize = value
@@ -109,7 +110,13 @@ export function TerminalPane(props: {
           output.push(next.data)
           stream.shift()
         }
-        terminal.write(output.length === 1 ? output[0] : Buffer.concat(output))
+        const chunk = output.length === 1 ? output[0]! : Buffer.concat(output)
+        if (restored && size) {
+          const scanned = scanTerminalSizeQueries(queryTail + Buffer.from(chunk).toString("latin1"), size)
+          queryTail = scanned.tail
+          for (const reply of scanned.replies) sendInput(Buffer.from(reply))
+        }
+        terminal.write(chunk)
         continue
       }
       if (item.type === "resize") {
@@ -117,6 +124,7 @@ export function TerminalPane(props: {
         if (!sameSize(canonicalSize, terminalSize)) return
         stream.shift()
         if (item.checkpoint) {
+          queryTail = ""
           terminal.write(Buffer.concat([Buffer.from("\x1bc"), Buffer.from(item.checkpoint)]))
           applyTerminalTheme()
         }
@@ -317,6 +325,36 @@ export function TerminalPane(props: {
 
 function sameSize(first: TerminalSize | undefined, second: TerminalSize | undefined) {
   return !!first && !!second && first.cols === second.cols && first.rows === second.rows
+}
+
+const DEFAULT_CELL_WIDTH = 8
+const DEFAULT_CELL_HEIGHT = 16
+const SIZE_QUERY_PATTERN = /\x1b\[(14|16|18)t/g
+
+/**
+ * EmbeddedTerminalRenderable does not answer XTWINOPS size queries (`CSI 14/16/18 t`),
+ * which leaves programs like `tdf` blocked waiting on a pixel-size reply.
+ */
+export function scanTerminalSizeQueries(text: string, terminalSize: TerminalSize) {
+  const replies: string[] = []
+  for (const match of text.matchAll(SIZE_QUERY_PATTERN)) {
+    const code = match[1]
+    if (code === "14") {
+      replies.push(`\x1b[4;${terminalSize.rows * DEFAULT_CELL_HEIGHT};${terminalSize.cols * DEFAULT_CELL_WIDTH}t`)
+      continue
+    }
+    if (code === "16") {
+      replies.push(`\x1b[6;${DEFAULT_CELL_HEIGHT};${DEFAULT_CELL_WIDTH}t`)
+      continue
+    }
+    replies.push(`\x1b[8;${terminalSize.rows};${terminalSize.cols}t`)
+  }
+  const trailing = text.slice(-5)
+  const partialIndex = trailing.lastIndexOf("\x1b")
+  const tail = partialIndex !== -1 && /^\x1b(?:\[(?:1(?:4|6|8)?)?)?$/.test(trailing.slice(partialIndex))
+    ? trailing.slice(partialIndex)
+    : ""
+  return { replies, tail }
 }
 
 export function terminalPalette(theme: ResolvedThemeTokens, mode: "light" | "dark", background: RGBA) {
