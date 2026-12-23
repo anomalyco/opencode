@@ -17,6 +17,7 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use opencode_plugin_abi::{HostRequest, Request};
+use opencode_util::path::Flavor;
 use opentui::keymap::Disposer;
 use opentui::prelude::*;
 
@@ -148,7 +149,7 @@ impl Config {
         server: &Server,
         bundled: Option<PathBuf>,
     ) -> Option<Self> {
-        let home = var("HOME").map(PathBuf::from);
+        let home = home_dir(Flavor::NATIVE, &var);
         let path = var("PATH").unwrap_or_default();
         let opencode =
             |binary: &Path| outside(binary, &directory, home.as_deref()).then(|| Self::opencode(binary)).flatten();
@@ -240,7 +241,7 @@ fn semver(text: &str) -> Option<(u64, u64, u64)> {
 /// `name` on the `PATH`.
 pub fn find(name: &str) -> Option<PathBuf> {
     let directory = std::env::current_dir().ok()?;
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = home_dir(Flavor::NATIVE, |name| std::env::var_os(name));
     find_in(name, &std::env::var_os("PATH")?, &directory, home.as_deref())
 }
 
@@ -259,6 +260,17 @@ fn found_in(name: &str, path: &std::ffi::OsStr, directory: &Path, home: Option<&
         .map(|dir| dir.join(&file))
         .filter(|path| path.is_file() && outside(path, directory, home))
         .collect()
+}
+
+/// The user's home directory: `HOME`, but on Windows `USERPROFILE` first, as `opencode_local::paths::home` has it.
+/// Windows does not set `HOME`, and one set there may be a POSIX path it cannot resolve (`/c/Users/name`) or another
+/// directory. Empty values count as unset.
+fn home_dir(flavor: Flavor, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let names: &[&str] = match flavor {
+        Flavor::Posix => &["HOME"],
+        Flavor::Windows => &["USERPROFILE", "HOME"],
+    };
+    names.iter().find_map(|name| var(name).filter(|value| !value.is_empty())).map(PathBuf::from)
 }
 
 /// Whether `path` is outside the project in `directory`; a home directory is no project.
@@ -3342,6 +3354,44 @@ mod tests {
         assert_eq!(find(&[Path::new("bin"), Path::new("")], None), None);
         assert_eq!(find(&[&project.join("bin")], None), None);
         assert_eq!(find(&[&project.join("bin")], Some(&project)), Some(project.join("bin").join(&file)));
+    }
+
+    #[test]
+    fn bun_under_the_home_directory_is_found_from_it() {
+        let root = opencode_util::temp::tempdir().unwrap();
+        let home = root.path().join("home");
+        let shims = home.join("scoop").join("shims");
+        let bun = shims.join(format!("bun{}", std::env::consts::EXE_SUFFIX));
+        std::fs::create_dir_all(&shims).unwrap();
+        std::fs::write(&bun, "").unwrap();
+        let find = |directory: &Path, vars: &[(&str, &Path)]| {
+            let var = |name: &str| match name {
+                "PATH" => Some(shims.clone().into_os_string()),
+                _ => vars.iter().find(|(key, _)| *key == name).map(|(_, value)| value.as_os_str().to_owned()),
+            };
+            Config::find(var, directory.to_path_buf(), &Server::Remote, None).map(|config| config.bun)
+        };
+        // Windows itself sets only `USERPROFILE`; a `HOME` beside it may be a path Windows cannot resolve.
+        let posix = Path::new("/c/Users/name");
+        let set: &[&[(&str, &Path)]] = if cfg!(windows) {
+            &[&[("USERPROFILE", &home), ("HOME", posix)], &[("USERPROFILE", &home)], &[("HOME", &home)]]
+        } else {
+            &[&[("HOME", &home)]]
+        };
+        for vars in set {
+            assert_eq!(find(&home, vars), Some(bun.clone()), "{vars:?}");
+            // A project inside the home directory is still one.
+            assert_eq!(find(&home.join("scoop"), vars), None, "{vars:?}");
+        }
+        // Without a home directory that resolves, the directory is a project.
+        assert_eq!(find(&home, &[]), None);
+        assert_eq!(find(&home, &[("HOME", posix)]), None);
+        // The Windows order, on every platform.
+        let windows = |profile: &'static str| {
+            home_dir(Flavor::Windows, move |name| Some(if name == "HOME" { "/c/Users/name" } else { profile }.into()))
+        };
+        assert_eq!(windows(r"C:\Users\name"), Some(PathBuf::from(r"C:\Users\name")));
+        assert_eq!(windows(""), Some(posix.to_path_buf()));
     }
 
     #[test]
