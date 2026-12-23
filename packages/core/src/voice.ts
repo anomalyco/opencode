@@ -73,6 +73,16 @@ export const layer = Layer.effect(
           Effect.map((info) => info?.connections.find((item) => item.type === "env" || methods.includes(item.method))),
         )
 
+    // Where an engine's sessions start: its provider with the server's key or, for GPT-Live without an OpenAI key,
+    // OpenCode's hosted GPT-Live with the server's OpenCode Console connection, whose sign-in works as well as a key.
+    const source = Effect.fnUntraced(function* (engine: RealtimeEngine) {
+      const connection = yield* findConnection(engine.provider)
+      if (connection) return { provider: engine.provider, connection }
+      if (engine.id !== "openai-live") return undefined
+      const hosted = yield* findConnection(openCodeLive.provider, ["key", "oauth"])
+      return hosted && { provider: openCodeLive.provider, connection: hosted }
+    })
+
     // Each engine's voice models from the provider that would start them, newest first, along with custom or local
     // realtime models configured with a `realtime` protocol. A local OpenAI key never shadows OpenCode Console's
     // realtime models: Console's explicitly configured realtime models stay available (with Console OAuth or key) and
@@ -81,33 +91,13 @@ export const layer = Layer.effect(
       const catalog = yield* modelsDev.get()
       const realtime = yield* modelService.available(["realtime"])
       const offeredModels = new Set<Model.Info>()
-      const catalogByID = new Map<string, (typeof catalog)[number]>(catalog.map((item) => [item.info.id, item]))
-      const voicesCache = new Map<string, NonNullable<(typeof catalog)[number]["voices"]>>()
-      const voicesFor = (provider: string, api: string) => {
-        const key = `${provider}\0${api}`
-        const cached = voicesCache.get(key)
-        if (cached) return cached
-        const voices = (catalogByID.get(provider)?.voices ?? []).filter((voice) => voice.api === api)
-        voicesCache.set(key, voices)
-        return voices
-      }
       const builtIns = yield* Effect.forEach(Realtime.engines, (engine) =>
         Effect.gen(function* () {
-          // Where an engine's sessions start: its provider with the server's key or, for GPT-Live without an OpenAI key,
-          // OpenCode's hosted GPT-Live with the server's OpenCode Console connection, whose sign-in works as well as a key.
-          const connection = yield* findConnection(engine.provider)
-          const hostedConnection =
-            connection === undefined && engine.id === "openai-live"
-              ? yield* findConnection(openCodeLive.provider, ["key", "oauth"])
-              : undefined
-          const found =
-            connection !== undefined
-              ? { provider: engine.provider, connection }
-              : engine.id === "openai-live" && hostedConnection
-                ? { provider: openCodeLive.provider, connection: hostedConnection }
-                : undefined
+          const found = yield* source(engine)
           const provider = found?.provider ?? engine.provider
-          const voices = voicesFor(provider, engine.api)
+          const voices = (catalog.find((item) => item.info.id === provider)?.voices ?? []).filter(
+            (voice) => voice.api === engine.api,
+          )
           const matched = realtime.filter(
             (model) => model.providerID === provider && voices.some((voice) => voice.id === model.modelID),
           )
@@ -122,8 +112,7 @@ export const layer = Layer.effect(
             const targetConnection = override ? override.connection : found?.connection
             const transports = resolveTransports(engine, model)
             const available =
-              transports.length > 0 &&
-              (targetConnection !== undefined || (model !== undefined && hasDirectAccess(model)))
+              transports.length > 0 && (targetConnection !== undefined || (model !== undefined && hasDirectAccess(model)))
             return {
               engine,
               provider: targetProvider,
@@ -141,10 +130,11 @@ export const layer = Layer.effect(
               : matched.map((model) => offer({ model: model.id, name: model.name }, model))
 
           if (engine.id !== "openai-live" || provider === openCodeLive.provider) return primary
-          const hosted =
-            connection === undefined ? hostedConnection : yield* findConnection(openCodeLive.provider, ["key", "oauth"])
+          const hosted = yield* findConnection(openCodeLive.provider, ["key", "oauth"])
           if (!hosted) return primary
-          const hostedVoices = voicesFor(openCodeLive.provider, engine.api)
+          const hostedVoices = (catalog.find((item) => item.info.id === openCodeLive.provider)?.voices ?? []).filter(
+            (voice) => voice.api === engine.api,
+          )
           const hostedMatched = realtime
             .filter(
               (model) =>
@@ -153,10 +143,11 @@ export const layer = Layer.effect(
                 hostedVoices.some((voice) => voice.id === model.modelID),
             )
             .map((model) =>
-              offer({ model: `${openCodeLive.provider}/${model.id}`, name: model.name }, model, {
-                provider: openCodeLive.provider,
-                connection: hosted,
-              }),
+              offer(
+                { model: `${openCodeLive.provider}/${model.id}`, name: model.name },
+                model,
+                { provider: openCodeLive.provider, connection: hosted },
+              ),
             )
           return [...primary, ...hostedMatched]
         }),
@@ -178,8 +169,7 @@ export const layer = Layer.effect(
             const hasCredential =
               auth === "none" ||
               configuredKey(model) !== undefined ||
-              (connection !== undefined &&
-                (auth !== "direct" || connection.type === "env" || connection.method === "key"))
+              (connection !== undefined && (auth !== "direct" || connection.type === "env" || connection.method === "key"))
             return {
               engine,
               provider: model.providerID,
