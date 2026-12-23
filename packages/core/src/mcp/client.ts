@@ -63,18 +63,10 @@ import {
   RequestInterruptedError,
   SessionExpiredError,
   SkillMismatchError,
+  toError,
 } from "./errors.js"
 
-export {
-  ConnectError,
-  EventStreamRejectedError,
-  EventStreamTerminatedError,
-  NeedsAuthError,
-  ReplyLostError,
-  RequestInterruptedError,
-  SessionExpiredError,
-  SkillMismatchError,
-}
+export { ConnectError, EventStreamTerminatedError, NeedsAuthError, SkillMismatchError }
 
 const DEFAULT_STARTUP_TIMEOUT = 30_000
 const DEFAULT_CATALOG_TIMEOUT = 30_000
@@ -87,7 +79,6 @@ export const ProbeTimeout = Context.Reference<number>("@opencode/McpClient/Probe
 })
 // SEP-2243 HeaderMismatch; the SDK does not export the constant.
 const HEADER_MISMATCH = -32020
-const toError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
 
 // JSON object members and required are unordered, but arrays such as enum and anyOf retain their rendered order.
 const canonicalize = (value: unknown): unknown => {
