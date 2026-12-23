@@ -260,25 +260,22 @@ pub(crate) fn summarize(s: &App, selected_keys: &[String], items: &[SelectableIt
     let regenerating_all = !regenerable.is_empty()
         && regenerable.iter().all(|t| menus.generating(&t.server, &t.session_id));
 
-    let unread_ready = menus.unread_generation() > 0;
     let mut unread = Vec::new();
     let mut mark_unread_targets = Vec::new();
-    if unread_ready {
-        for target in &sessions {
-            let state = if &target.server == here {
-                s.session(&target.session_id).and_then(|info| {
-                    let root = s.root_of(&info.id);
-                    let marks = s.session_marks(root);
-                    (!marks.busy && !marks.attention && (marks.unread || info.idle.is_some())).then_some(marks.unread)
-                })
-            } else {
-                s.checkout.read_menu(&target.server, &target.session_id)
-            };
-            match state {
-                Some(true) => unread.push(target.clone()),
-                Some(false) => mark_unread_targets.push(target.clone()),
-                None => {}
-            }
+    for target in &sessions {
+        let state = if &target.server == here {
+            s.session(&target.session_id).and_then(|info| {
+                let root = s.root_of(&info.id);
+                let marks = s.session_marks(root);
+                (!marks.busy && !marks.attention && (marks.unread || (info.idle.is_some() && !crate::session_viewed::showing(s, root)))).then_some(marks.unread)
+            })
+        } else {
+            s.checkout.read_menu(&target.server, &target.session_id)
+        };
+        match state {
+            Some(true) => unread.push(target.clone()),
+            Some(false) => mark_unread_targets.push(target.clone()),
+            None => {}
         }
     }
 

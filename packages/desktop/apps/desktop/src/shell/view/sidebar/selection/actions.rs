@@ -60,7 +60,7 @@ pub(crate) fn mark_selected_read(s: &mut App, tx: &mut Tx) {
     for target in targets {
         let id = target.session_id;
         crate::servers::runtime::with_server(s, &target.server, |s| {
-            crate::session_menu::unread::read(s, &id);
+            crate::session_viewed::mark(s, &id);
         });
     }
 }
@@ -72,11 +72,9 @@ pub(crate) fn mark_selected_unread(s: &mut App, tx: &mut Tx) {
     }
     tx.instant();
     for target in targets {
-        let srv = target.server;
         let id = target.session_id;
-        crate::servers::runtime::with_server(s, &srv, |s| {
-            let root = s.root_of(&id).to_owned();
-            crate::session_menu::unread::set(s, &srv, &root, true);
+        crate::servers::runtime::with_server(s, &target.server, |s| {
+            crate::session_viewed::unmark(s, &id);
         });
     }
 }

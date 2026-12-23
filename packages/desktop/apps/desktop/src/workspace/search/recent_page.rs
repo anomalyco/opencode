@@ -68,6 +68,7 @@ impl App {
     /// disconnected) unless open in a tab or active route, which are re-verified via `Lookup`,
     /// then pruning excess stale unreferenced rows above `MAX_RETAINED_SESSIONS`.
     pub(crate) fn sessions_listed(&mut self, mut list: Vec<SessionInfo>) {
+        crate::session_viewed::landed(self, &list);
         let now = Instant::now();
         let here = crate::servers::runtime::active(self).clone();
         let tabs = &self.tabs;
@@ -176,14 +177,6 @@ impl App {
                 self.kernel.slots.cell_id(&crate::subagents::SHELLS),
                 self.kernel.slots.version(&crate::subagents::SHELLS),
             ),
-            (
-                self.kernel.slots.cell_id(&crate::session_menu::MENUS),
-                self.kernel
-                    .slots
-                    .try_untracked(&crate::session_menu::MENUS)
-                    .map_or(0, |m| m.unread_generation()),
-            ),
-            crate::session_menu::unread::current_generation(),
         )
             .hash(&mut h);
         let transcripts = Tracked::untracked(&self.transcripts);
@@ -328,11 +321,6 @@ impl App {
             return None;
         }
         let other_shown = crate::windows::other_windows_shown(win_id, here);
-        let has_manual_unread = self
-            .kernel
-            .slots
-            .try_untracked(&crate::session_menu::MENUS)
-            .is_some_and(|m| m.unread_generation() != 0);
         let recent_page = Tracked::untracked(&self.recent_page);
         let tabs = Tracked::untracked(&self.tabs);
         let route = Tracked::untracked(&self.route);
@@ -434,7 +422,6 @@ impl App {
             recent_page,
             policy,
             arch_limit,
-            |id| has_manual_unread && crate::session_menu::unread::manual(self, here, id),
             || crate::shell::navigation::subagents::expanded(self, here).collect(),
         ))
     }

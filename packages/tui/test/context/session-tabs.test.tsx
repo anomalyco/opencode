@@ -724,6 +724,21 @@ test("views a selected unread session only while focused", async () => {
     await wait(() => setup.tabs.status("first").unread === undefined)
     expect(setup.views).toEqual(["first"])
     expect(setup.viewWatermarks).toEqual([2])
+
+    // Marked unread from another client, then opened again without a new run.
+    setup.route.navigate({ type: "home" })
+    setup.setSessionTime("first", { idle: 2 })
+    setup.emit({
+      id: "evt_unviewed_first",
+      created: 4,
+      type: "session.unviewed",
+      durable: { aggregateID: "first", seq: 3, version: 1 },
+      data: { sessionID: "first" },
+    })
+    await wait(() => setup.tabs.status("first").unread === "activity")
+    setup.route.navigate({ type: "session", sessionID: "first" })
+    await wait(() => setup.views.length === 2)
+    expect(setup.viewWatermarks).toEqual([2, 2])
   } finally {
     await setup.destroy()
   }

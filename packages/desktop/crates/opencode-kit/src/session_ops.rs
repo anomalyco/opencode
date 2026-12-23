@@ -75,6 +75,11 @@ impl Server {
         self.write("POST", &format!("/api/session/{session}/view"), Some(serde_json::json!({ "idle": idle }))).await.map(|_| ())
     }
 
+    /// Marks `session` unread by clearing when it was last viewed (`POST /api/experimental/session/:id/unview`).
+    pub async fn unview(&self, session: &str) -> Result<(), WireError> {
+        self.write("POST", &format!("/api/experimental/session/{session}/unview"), None).await.map(|_| ())
+    }
+
     /// Replaces `session`'s metadata (`PATCH /api/session/:id` with `{ metadata }`).
     pub async fn set_metadata(&self, session: &str, metadata: Value) -> Result<(), WireError> {
         self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "metadata": metadata }))).await.map(|_| ())

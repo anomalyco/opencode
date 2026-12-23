@@ -833,9 +833,13 @@ fn acknowledge(tui: &Tui) {
         let session = state.root(id);
         let info = state.session(session)?;
         let idle = info.time.idle?;
-        let unseen = info.time.viewed.is_none_or(|viewed| idle > viewed);
+        if info.time.viewed.is_some_and(|viewed| idle <= viewed) {
+            // It can be marked unread again without a new run.
+            tabs.acknowledged.borrow_mut().remove(session);
+            return None;
+        }
         let acknowledged = tabs.acknowledged.borrow().get(session) == Some(&idle);
-        (unseen && !acknowledged).then(|| (session.to_owned(), idle))
+        (!acknowledged).then(|| (session.to_owned(), idle))
     }) else {
         return;
     };

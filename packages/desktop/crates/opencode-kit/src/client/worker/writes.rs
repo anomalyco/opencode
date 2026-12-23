@@ -475,6 +475,7 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
             return finish_session_write(SessionWriteTag::Unarchive(session), ticket, res, &inbox_tx, &wake);
         }
         Write::View { session, idle } => server.view(&session, idle).await,
+        Write::Unview(session) => server.unview(&session).await,
         Write::Metadata { session, metadata } => server.set_metadata(&session, metadata).await,
         Write::Background { session, quiet } => server.background(&session).await.or_else(|e| if quiet { Ok(()) } else { Err(e) }),
         Write::Compact { session, id, model } => server.compact(&session, &id, model.as_ref()).await,

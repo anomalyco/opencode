@@ -74,7 +74,6 @@ pub(crate) struct CoreServerStamp {
     permission_sent: CellVer,
     menus: CellVer,
     project_sandboxes_ver: u64,
-    unread_gen: u64,
 }
 
 impl CoreServerStamp {
@@ -94,7 +93,6 @@ impl CoreServerStamp {
             permission_sent: shared.permission_sent,
             menus: shared.menus,
             project_sandboxes_ver: opencode_kit::model::project_sandboxes_version(),
-            unread_gen: shared.unread_gen,
         }
     }
 }

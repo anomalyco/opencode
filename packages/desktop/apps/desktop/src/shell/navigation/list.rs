@@ -75,8 +75,8 @@ pub fn poll_viewed(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 /// Last of the shell's reactions, once a frame, after every update: when the list's rows moved since the last frame and the page
-/// didn't switch, the move rides the list's springs, whatever moved them (a manual unread mark
-/// cleared on open, a session loading). A page switch lands at once, its moves with it.
+/// didn't switch, the move rides the list's springs, whatever moved them (an unread session
+/// opened, one loading). A page switch lands at once, its moves with it.
 pub fn settle_moves(s: &mut App, tx: &mut Tx) -> bool {
     // Drop the previous snapshot while another surface is active or the sidebar is hidden so
     // off-screen moves never trigger a stale animation when re-opening (and don't retain the old

@@ -109,6 +109,8 @@ import type {
   ExperimentalSessionInstructionsEntryRemoveOutput,
   ExperimentalSessionLogInput,
   ExperimentalSessionLogOutput,
+  ExperimentalSessionUnviewInput,
+  ExperimentalSessionUnviewOutput,
   MessageListInput,
   MessageListOutput,
   ModelListInput,
@@ -1300,6 +1302,17 @@ export function make(options: ClientOptions) {
               successStatus: 200,
               declaredStatuses: [400, 401, 404],
               empty: false,
+            },
+            requestOptions,
+          ),
+        unview: (input: ExperimentalSessionUnviewInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSessionUnviewOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/unview`,
+              successStatus: 204,
+              declaredStatuses: [400, 401, 404],
+              empty: true,
             },
             requestOptions,
           ),

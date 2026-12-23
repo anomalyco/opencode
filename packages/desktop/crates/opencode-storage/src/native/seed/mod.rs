@@ -340,7 +340,7 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
     }
 
     // 3. Validated global rows (`server`, `home.servers`, `model`, `review-panel-v2`, `sidebar.*`,
-    //    `session.preferences`, `navigation.*`, `tips.queue`, dismissals, `notification.manual-unread`).
+    //    `session.preferences`, `navigation.*`, `tips.queue`, dismissals).
     let globals = collect_global_rows(&state, now_ms, &mut global_budget, &mut notes)?;
     global_rows.extend(globals.rows);
     if let Some(def_url) = native_settings["defaultServerUrl"].as_str().and_then(strip_url_userinfo) {

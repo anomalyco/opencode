@@ -412,7 +412,7 @@ fn reconcile_alerts(s: &mut App, server: &ServerKey, mut baseline: GapBaseline, 
                         return None;
                     }
                     let failed = info.outcome_str() == Some("failed");
-                    let unread = info.unread() || crate::session_menu::unread::manual(s, &srv, &info.id);
+                    let unread = info.unread();
                     let done = match baseline.sessions.get(info.id.as_str()) {
                         Some(b) => b.running || b.idle != info.idle || (!b.failed && failed),
                         None => info.idle.get().is_some_and(|ms| (ms.max(0) as u64) > baseline.watermark_ms),

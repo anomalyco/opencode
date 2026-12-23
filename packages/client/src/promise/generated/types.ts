@@ -1643,6 +1643,16 @@ export type SessionViewed = {
   data: { sessionID: SessionID; idle: number }
 }
 
+export type SessionUnviewed = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.unviewed"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: { sessionID: SessionID }
+}
+
 export type SessionArchived = {
   id: EventID
   created: number
@@ -3496,6 +3506,7 @@ export type SessionEventDurable =
   | SessionMetadataUpdated
   | SessionPermissions
   | SessionViewed
+  | SessionUnviewed
   | SessionArchived
   | SessionUnarchived
   | SessionDeleted
@@ -3555,6 +3566,7 @@ export type V2Event =
   | SessionMetadataUpdated
   | SessionPermissions
   | SessionViewed
+  | SessionUnviewed
   | SessionArchived
   | SessionUnarchived
   | SessionUsageUpdated
@@ -4686,6 +4698,10 @@ export type ExperimentalSessionLogInput = {
 
 export type ExperimentalSessionLogOutput = SessionLogItem
 
+export type ExperimentalSessionUnviewInput = { readonly sessionID: string }
+
+export type ExperimentalSessionUnviewOutput = void
+
 export type MessageListInput = {
   readonly sessionID: string
   readonly limit?: number | undefined
@@ -5223,6 +5239,7 @@ export type EventSubscribeInput = {
         | "session.metadata.updated"
         | "session.permissions"
         | "session.viewed"
+        | "session.unviewed"
         | "session.archived"
         | "session.unarchived"
         | "session.usage.updated"

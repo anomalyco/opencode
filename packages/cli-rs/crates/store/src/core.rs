@@ -534,6 +534,7 @@ impl State {
                 effects,
             ),
             V2Event::SessionViewed(event) => self.revalidate(&event.data.session_id, effects),
+            V2Event::SessionUnviewed(event) => self.revalidate(&event.data.session_id, effects),
             V2Event::SessionRevertStaged(event) => self.on_revert_staged(&event.data, effects),
             V2Event::SessionRevertCleared(event) => self.on_revert_cleared(&event.data.session_id, effects),
             V2Event::SessionRevertCommitted(event) => self.on_revert_committed(&event.data, effects),

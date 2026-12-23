@@ -49,6 +49,8 @@ pub(crate) struct ActionRow<'a> {
     pub activity: i64,
     pub pinned: bool,
     pub unread: bool,
+    /// The session on the page, which can't be marked unread.
+    pub current: bool,
     /// Neither archived nor shown again from the archive: Hide applies.
     pub hideable: bool,
     /// In the Hidden section: Hide's button shows it again instead.
@@ -56,7 +58,7 @@ pub(crate) struct ActionRow<'a> {
 }
 
 impl<'a> ActionRow<'a> {
-    pub(super) fn of(sr: &'a SessionRow) -> Self {
+    pub(super) fn of(sr: &'a SessionRow, current: bool) -> Self {
         Self {
             server: &sr.session.server,
             id: sr.session.id.as_str(),
@@ -64,6 +66,7 @@ impl<'a> ActionRow<'a> {
             activity: sr.session.activity,
             pinned: sr.pinned,
             unread: sr.status == Status::Unread,
+            current,
             hideable: !sr.archived && !sr.session.archived,
             unhide: ArchiveAction::for_row(sr) == ArchiveAction::ShowAgain,
         }
@@ -73,7 +76,8 @@ impl<'a> ActionRow<'a> {
 fn action_visible(row: &ActionRow<'_>, act: RowAction) -> bool {
     match act {
         RowAction::HideUntilReply => row.hideable || row.unhide,
-        RowAction::Pin | RowAction::MarkRead => true,
+        RowAction::MarkRead => row.unread || !row.current,
+        RowAction::Pin => true,
     }
 }
 
@@ -156,9 +160,9 @@ pub(crate) fn apply_hide(s: &mut App, server: &opencode_kit::servers::ServerKey,
         "reply" => {
             let live = live_activity(s, server, id, activity);
             // Hiding until the next reply settles the current run as read. Only a new terminal
-            // idle mark (activity > hidden_at) or a request brings the session back, as unread.
+            // idle mark (activity > hidden_at) or a request brings the session back.
             crate::servers::runtime::with_server(s, server, |s| {
-                crate::session_menu::unread::read(s, id);
+                crate::session_viewed::mark(s, id);
             });
             crate::session_menu::preferences::hide_until_reply(s, server, id, live);
         }
@@ -173,10 +177,10 @@ pub(crate) fn apply_hide(s: &mut App, server: &opencode_kit::servers::ServerKey,
     true
 }
 
-pub(super) fn inline_actions(p: &Pal, sr: &SessionRow, actions: &[RowAction], always_show: bool, lane_h: f32) -> Option<El> {
+pub(super) fn inline_actions(p: &Pal, sr: &SessionRow, current: bool, actions: &[RowAction], always_show: bool, lane_h: f32) -> Option<El> {
     // Pin out of flow at the end of the first line, the last button centred on the status column,
     // so 22 pt buttons never grow the row or move the columns they cover.
-    let pinned = action_bar(p, &ActionRow::of(sr), actions)?.pin(None, Some((lane_h - ACTION_BTN) * 0.5), Some(-STATUS_OVERHANG), None);
+    let pinned = action_bar(p, &ActionRow::of(sr, current), actions)?.pin(None, Some((lane_h - ACTION_BTN) * 0.5), Some(-STATUS_OVERHANG), None);
     Some(if always_show { pinned } else { pinned.group_opacity(0.0, 1.0) })
 }
 

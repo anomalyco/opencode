@@ -39,7 +39,6 @@ struct TaskbarStamp {
     settings: u64,
     projects: u64,
     menus: u64,
-    unread_gen: u64,
     prefs_gen: u64,
     plugin_badge: u32,
 }
@@ -138,7 +137,7 @@ impl App {
                     (attention, false)
                 } else {
                     root_info.map_or((false, false), |r| {
-                        (self.session_unread(server, root), r.outcome_str() == Some("failed"))
+                        (self.session_unread(root), r.outcome_str() == Some("failed"))
                     })
                 };
                 (Some(root), attention, unread, busy, failed)
@@ -203,7 +202,6 @@ impl App {
             settings: Tracked::version(&self.settings),
             projects: Tracked::version(&self.projects),
             menus: self.kernel.slots.version(&crate::session_menu::MENUS),
-            unread_gen: crate::session_menu::unread::current_generation(),
             prefs_gen: crate::session_menu::preferences::current_generation(),
             plugin_badge: crate::plugin_host::services::app_meta::plugin_badge_count(),
         }

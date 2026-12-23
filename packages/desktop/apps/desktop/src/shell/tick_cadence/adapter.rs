@@ -286,10 +286,7 @@ pub(crate) fn capture_bg_ui_stamp(s: &App) -> BgUiStamp {
         menus_ver: sl
             .try_tracked(&crate::session_menu::MENUS)
             .map_or(0, Tracked::version),
-        menu_gens: (
-            crate::session_menu::unread::current_generation(),
-            crate::session_menu::preferences::current_generation(),
-        ),
+        menu_prefs_gen: crate::session_menu::preferences::current_generation(),
         permissions_ver: sl
             .try_tracked(&crate::permission::PERMISSION_SENT)
             .map_or(0, Tracked::version),

@@ -78,6 +78,11 @@ export const make = Effect.fn("Session.make")(function* () {
       return
     yield* bus.publish(SessionEvent.Viewed, { sessionID, idle: input.idle })
   })
+  const unview = Effect.fn("Session.unview")(function* (sessionID: SessionSchema.ID) {
+    const session = yield* get(sessionID)
+    if (session.time.viewed === undefined) return
+    yield* bus.publish(SessionEvent.Unviewed, { sessionID })
+  })
   const rename = Effect.fn("Session.rename")(function* (sessionID: SessionSchema.ID, input: { title: string }) {
     yield* get(sessionID)
     yield* bus.publish(SessionEvent.Renamed, { sessionID, title: input.title })
@@ -359,6 +364,7 @@ export const make = Effect.fn("Session.make")(function* () {
     get,
     message,
     view,
+    unview,
     rename,
     archive,
     unarchive,
@@ -385,6 +391,7 @@ export const make = Effect.fn("Session.make")(function* () {
     const get = operations.get.bind(undefined, sessionID)
     const message = operations.message.bind(undefined, sessionID)
     const view = operations.view.bind(undefined, sessionID)
+    const unview = operations.unview.bind(undefined, sessionID)
     const rename = operations.rename.bind(undefined, sessionID)
     const archive = operations.archive.bind(undefined, sessionID)
     const unarchive = operations.unarchive.bind(undefined, sessionID)
@@ -414,6 +421,7 @@ export const make = Effect.fn("Session.make")(function* () {
       get,
       message,
       view,
+      unview,
       rename,
       archive,
       unarchive,

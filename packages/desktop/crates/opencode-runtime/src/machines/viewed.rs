@@ -19,7 +19,7 @@ const MAX_VIEWED_BUMP_CELLS: usize = 128;
 pub enum Viewing {
     #[default]
     Nothing,
-    /// Routed to `(server, session)`, but the window isn't focused or manual unread marks aren't loaded.
+    /// Routed to `(server, session)`, but the window isn't focused.
     Waiting { server: ServerKey, session: String },
     /// Viewed; `pending_root` holds the root waiting for its post-open read once loads settle.
     Viewed { server: ServerKey, session: String, pending_root: Option<String> },
@@ -83,13 +83,12 @@ impl Viewing {
         &self,
         target: Option<(&ServerKey, &str)>,
         focused: bool,
-        ready: bool,
         same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
     ) -> bool {
         match (self, target) {
             (Viewing::Nothing, None) => true,
             (Viewing::Viewed { server, session, .. }, Some(t)) => Self::same(server, session, t, &same_peer),
-            (Viewing::Waiting { server, session }, Some(t)) => Self::same(server, session, t, &same_peer) && !(focused && ready),
+            (Viewing::Waiting { server, session }, Some(t)) => Self::same(server, session, t, &same_peer) && !focused,
             _ => false,
         }
     }
@@ -99,7 +98,6 @@ impl Viewing {
         &mut self,
         target: Option<(&ServerKey, &str)>,
         focused: bool,
-        ready: bool,
         same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
     ) -> bool {
         let Some((server, session)) = target else {
@@ -108,7 +106,7 @@ impl Viewing {
         };
         match self {
             Viewing::Viewed { server: sv, session: s, .. } if Self::same(sv, s, (server, session), &same_peer) => false,
-            _ if focused && ready => {
+            _ if focused => {
                 *self = Viewing::Viewed { server: server.clone(), session: session.to_owned(), pending_root: None };
                 true
             }
@@ -146,6 +144,8 @@ pub enum Event {
     Failed { attempt: u32, not_found: bool, now: i64 },
     Due { now: i64 },
     Connected,
+    /// Marked unread: the same watermark can be viewed again.
+    Unviewed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,6 +164,10 @@ impl Report {
             (Report::Failed { idle, .. }, Event::View { idle: next }) => self.report(idle.max(next)),
             (_, Event::View { idle }) => self.report(idle),
             (Report::Failed { idle, .. }, Event::Connected) => self.report(idle),
+            (_, Event::Unviewed) => {
+                *self = Report::Unreported { attempt: self.attempt() };
+                None
+            }
             (Report::Reporting { idle, attempt, .. }, Event::Succeeded { attempt: a }) if a == attempt => {
                 *self = Report::Reported { idle, attempt };
                 None
@@ -273,6 +277,11 @@ impl ReportStore {
         let is_due = entry.due().is_some();
         self.adjust_pending_retry(was_due, is_due);
         (key, effect)
+    }
+
+    /// Whether `root`'s view is on its way to the server.
+    pub fn reporting(&self, server: &ServerKey, root: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+        self.entries.iter().any(|((srv, r), report)| r == root && same_peer(srv, server) && matches!(report, Report::Reporting { .. }))
     }
 
     pub fn remove(&mut self, key: &(ServerKey, String)) {

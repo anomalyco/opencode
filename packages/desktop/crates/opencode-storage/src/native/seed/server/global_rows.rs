@@ -1,6 +1,6 @@
 //! Collects the supported global settings and navigation rows within their migration budget.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use serde_json::{Map, Value};
 
@@ -94,13 +94,6 @@ pub(in super::super) fn collect_global_rows(
         && let Some(clean) = sanitize_nullable_timestamp(&raw, "resetAt", now_ms.saturating_add(MAX_FREE_LIMIT_AHEAD_MS))
     {
         push_global_row(&mut rows, budget, notes, "free-limit", clean);
-    }
-
-    // `notification.manual-unread`: Electron stores `Persist.serverGlobal` (`{ sessions: [...] }`
-    // unprefixed for local and `<scope>\0notification.manual-unread` for remotes). Rune expects
-    // `Record<ServerKey, string[]>` with local keyed as `"sidecar"` (`features/session-menu/src/unread.rs`).
-    if let Some(unread) = collect_manual_unread(state, notes)? {
-        push_global_row(&mut rows, budget, notes, "notification.manual-unread", unread);
     }
 
     let list_snapshot = read_global_row(state, "navigation.list-snapshot", MAX_GLOBAL_ROW_BYTES, notes)?
@@ -491,26 +484,6 @@ fn sanitize_nullable_timestamp(raw: &str, key: &str, max_ms: i64) -> Option<Stri
         other => Value::from(as_finite_i64(other).filter(|ms| (0..=max_ms).contains(ms))?),
     };
     Some(single_field_json(key, val))
-}
-
-fn collect_manual_unread(state: &OfficialState<'_>, notes: &mut Vec<String>) -> Result<Option<String>, String> {
-    let entries = state.list_server_global("notification.manual-unread", MAX_GLOBAL_ROW_BYTES, notes)?;
-    if entries.is_empty() {
-        return Ok(None);
-    }
-    let mut marks: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (scope, raw) in entries {
-        let Ok(v) = serde_json::from_str::<Value>(&raw) else { continue };
-        let Some(arr) = v.get("sessions").and_then(Value::as_array) else { continue };
-        let Some(server_key) = (if scope == "local" { Some("sidecar".to_owned()) } else { scrub_server_key(&scope) }) else { continue };
-        marks.entry(server_key).or_default().extend(arr.iter().filter_map(nonempty_str).take(MAX_SESSIONS_LIST).map(str::to_owned));
-    }
-    marks.retain(|_, s| !s.is_empty());
-    let map: Map<String, Value> = marks
-        .into_iter()
-        .map(|(srv, sids)| (srv, Value::Array(sids.into_iter().map(Value::String).collect())))
-        .collect();
-    Ok((!map.is_empty()).then(|| Value::Object(map).to_string()))
 }
 
 fn as_finite_i64(v: &Value) -> Option<i64> {

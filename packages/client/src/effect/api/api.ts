@@ -787,6 +787,17 @@ export type ExperimentalSessionLogOutput =
           readonly id: Event.ID
           readonly created: number
           readonly metadata?: { readonly [x: string]: unknown } | undefined
+          readonly type: "session.unviewed"
+          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
+          readonly location?:
+            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
+            | undefined
+          readonly data: { readonly sessionID: Session.ID }
+        }
+      | {
+          readonly id: Event.ID
+          readonly created: number
+          readonly metadata?: { readonly [x: string]: unknown } | undefined
           readonly type: "session.archived"
           readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
           readonly location?:
@@ -1508,6 +1519,12 @@ export type ExperimentalSessionLogOperation<E = never> = (
   input: ExperimentalSessionLogInput,
 ) => Stream.Stream<ExperimentalSessionLogOutput, E>
 
+export type ExperimentalSessionUnviewInput = { readonly sessionID: Session.ID }
+export type ExperimentalSessionUnviewOutput = void
+export type ExperimentalSessionUnviewOperation<E = never> = (
+  input: ExperimentalSessionUnviewInput,
+) => Effect.Effect<ExperimentalSessionUnviewOutput, E>
+
 export interface ExperimentalSessionApi<E = never> {
   readonly stats: ExperimentalSessionStatsOperation<E>
   readonly import: ExperimentalSessionImportOperation<E>
@@ -1525,6 +1542,7 @@ export interface ExperimentalSessionApi<E = never> {
     }
   }
   readonly log: ExperimentalSessionLogOperation<E>
+  readonly unview: ExperimentalSessionUnviewOperation<E>
 }
 
 export type MessageListInput = {
@@ -2242,6 +2260,7 @@ export type EventSubscribeInput = {
         | "session.metadata.updated"
         | "session.permissions"
         | "session.viewed"
+        | "session.unviewed"
         | "session.archived"
         | "session.unarchived"
         | "session.usage.updated"

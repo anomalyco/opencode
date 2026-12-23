@@ -1,6 +1,6 @@
 //! Validated global `opencode.global.dat` migration: remote HTTP servers (scrubbed), added/used
 //! projects & ordering, homepage collapsed servers, model favorites/recents/visibility/variants,
-//! sidebar/navigation/inbox state, session preferences, manual unread marks, tips, and dismissals.
+//! sidebar/navigation/inbox state, session preferences, tips, and dismissals.
 
 mod global_rows;
 

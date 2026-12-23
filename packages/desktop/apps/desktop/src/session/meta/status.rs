@@ -41,7 +41,6 @@ pub struct Marks {
 /// and `family_queued`.
 pub(crate) struct MarksSnapshot<'a> {
     app: &'a App,
-    active_server: &'a opencode_kit::servers::ServerKey,
     requests_by_root: FxHashMap<&'a str, (Option<&'a str>, Option<&'a str>)>,
     busy_roots: FxHashSet<&'a str>,
     working_jobs: FxHashMap<&'a str, Option<i64>>,
@@ -75,8 +74,7 @@ impl<'a> MarksSnapshot<'a> {
             attention,
             busy,
             unread: attention
-                || self.app.session_untracked(root_id).is_some_and(SessionInfo::unread)
-                || crate::session_menu::unread::manual(self.app, self.active_server, root_id),
+                || self.app.session_untracked(root_id).is_some_and(SessionInfo::unread),
         }
     }
 
@@ -209,7 +207,7 @@ impl App {
         }
         let _ = self.kernel.slots.get(&crate::subagents::WORKING_JOBS);
         let working_jobs = working_starts(self.working_jobs_on(active_server), |id| self.root_of(id));
-        MarksSnapshot { app: self, active_server, requests_by_root, busy_roots, working_jobs, queued_by_root }
+        MarksSnapshot { app: self, requests_by_root, busy_roots, working_jobs, queued_by_root }
     }
 
     /// List marks include detached work. Keep family_busy and session_busy about execution:
@@ -230,8 +228,8 @@ impl App {
     }
 
     /// Both live menus and parked tab snapshots use this decision.
-    pub(crate) fn session_unread(&self, server: &opencode_kit::servers::ServerKey, id: &str) -> bool {
-        crate::session_menu::unread::manual(self, server, id) || self.session_untracked(id).is_some_and(|info| info.unread())
+    pub(crate) fn session_unread(&self, id: &str) -> bool {
+        self.session_untracked(id).is_some_and(|info| info.unread())
     }
 
     /// `id`'s marks, across its family.
@@ -250,7 +248,7 @@ impl App {
         Marks {
             attention,
             busy,
-            unread: attention || self.session_untracked(id).is_some_and(SessionInfo::unread) || crate::session_menu::unread::manual(self, crate::servers::runtime::active(self), id),
+            unread: attention || self.session_untracked(id).is_some_and(SessionInfo::unread),
         }
     }
 

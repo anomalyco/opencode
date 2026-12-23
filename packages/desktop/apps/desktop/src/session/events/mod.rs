@@ -535,6 +535,7 @@ impl App {
                 }
                 true
             }
+            "session.unviewed" => crate::session_viewed::unviewed(self, sid),
             "session.viewed" => {
                 let Some(idx) = self.session_index(sid) else { return false };
                 let incoming = opencode_kit::model::OptTimestamp::from_option(data["idle"].as_i64());

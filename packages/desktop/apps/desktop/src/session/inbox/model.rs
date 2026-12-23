@@ -139,7 +139,7 @@ impl App {
             InboxStatus::Input
         } else if busy() || job.is_some() {
             InboxStatus::Working
-        } else if session.unread() || crate::session_menu::unread::manual(self, crate::servers::runtime::active(self), root) {
+        } else if session.unread() {
             if session.outcome_str() == Some("failed") { InboxStatus::Failed } else { InboxStatus::Done }
         } else if let count @ 1.. = queued() {
             InboxStatus::Queued(count)

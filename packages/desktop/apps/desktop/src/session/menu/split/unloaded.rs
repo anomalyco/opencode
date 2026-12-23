@@ -1,7 +1,7 @@
 //! Lightweight Frame-0 / unloaded `session_menu` helpers compiled strictly under
 //! `all(target_arch = "wasm32", rune_wasm_split)`.
 //!
-//! Keeps manual-unread lookups, `session_write_replied` handling for archive/unarchive,
+//! Keeps `session_write_replied` handling for archive/unarchive,
 //! synchronous menu-line builders used by `row_actions` / `pinned_area` / `sections::menu`, and
 //! gesture-sensitive immediate menu actions (`copy:*`, `read`/`unread`, `mute-toggle`,
 //! `audio-toggle`, `open`, `open-background`, `unarchive`) working without forming a
@@ -18,11 +18,6 @@ use serde_json::Value;
 
 use super::super::MENUS;
 use crate::App;
-
-pub(super) fn manual_unread(s: &App, server: &ServerKey, id: &str) -> bool {
-    s.kernel.slots.get(&MENUS).unread_generation() != 0
-        && opencode_feature_session_menu::unread::has_manual(server, id)
-}
 
 fn item(id: &'static str, title: impl Into<String>, enabled: bool) -> Line {
     Line::Item(Item { id, title: title.into(), enabled, danger: false })
@@ -59,7 +54,7 @@ fn on_server_app<R>(s: &mut App, server: &ServerKey, f: impl FnOnce(&mut App) ->
 }
 
 pub(super) fn read_toggle_line(s: &App, t: &Target) -> Option<Line> {
-    if s.kernel.slots.get(&MENUS).unread_generation() == 0 || t.spot == Spot::Header {
+    if t.spot == Spot::Header {
         return None;
     }
     let here = t.server == *crate::servers::runtime::active(s);
@@ -70,7 +65,8 @@ pub(super) fn read_toggle_line(s: &App, t: &Target) -> Option<Line> {
     let read = if let Some(info) = known {
         let root = App::root_of(s, &info.id);
         let marks = s.marks(root);
-        (!marks.busy && !marks.attention && (marks.unread || info.idle.is_some())).then_some(marks.unread)
+        // The session on the page is viewed again at once, so it can't be marked unread.
+        (!marks.busy && !marks.attention && (marks.unread || (info.idle.is_some() && !crate::session_viewed::showing(s, root)))).then_some(marks.unread)
     } else {
         s.checkout.read_menu(&t.server, &t.id)
     }?;
@@ -285,10 +281,9 @@ pub(super) fn try_run_immediate(s: &mut App, t: &Target, id: &str, tx: &mut Tx) 
         "read" | "unread" => {
             let _ran = on_server_app(s, &t.server, |app| {
                 if id == "read" {
-                    super::super::unread::read(app, &t.id);
+                    crate::session_viewed::mark(app, &t.id);
                 } else {
-                    let root = App::root_of(app, &t.id).to_owned();
-                    super::super::unread::set(app, &t.server, &root, true);
+                    crate::session_viewed::unmark(app, &t.id);
                 }
             });
             true

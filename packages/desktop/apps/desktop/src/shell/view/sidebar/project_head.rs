@@ -170,6 +170,6 @@ pub(crate) fn hide_all(s: &mut App, keys: &[(ServerKey, SharedStr)], picked: &st
 /// Marks each of `keys` read, here and on its server.
 pub(crate) fn mark_read(s: &mut App, keys: &[(ServerKey, SharedStr)]) {
     for (server, id) in keys {
-        let _ = crate::servers::runtime::with_server(s, server, |s| crate::session_menu::unread::read(s, id));
+        let _ = crate::servers::runtime::with_server(s, server, |s| crate::session_viewed::mark(s, id));
     }
 }

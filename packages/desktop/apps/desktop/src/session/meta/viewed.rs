@@ -126,6 +126,42 @@ pub fn mark(s: &mut App, id: &str) {
     }
 }
 
+/// Marks `id`'s root unread. The row changes when the server says so (`session.unviewed`).
+pub fn unmark(s: &mut App, id: &str) {
+    let root = s.root_of(id).to_owned();
+    s.write(Write::Unview(root));
+}
+
+/// Whether the page shows `root`'s family on the checked-out server.
+pub fn showing(s: &App, root: &str) -> bool {
+    matches!(&*s.route, Route::Session { server, id } if server == crate::servers::runtime::active(s) && s.root_of(id) == root)
+}
+
+/// The server cleared when `root` was last viewed: it's unread until it's viewed again.
+pub(crate) fn unviewed(s: &mut App, root: &str) -> bool {
+    dispatch(s, root, Event::Unviewed);
+    let Some(idx) = s.session_index(root) else { return false };
+    if rune::Tracked::untracked(&s.sessions)[idx].viewed.is_none() {
+        return false;
+    }
+    set_viewed_at(s, idx, opencode_kit::model::OptTimestamp::NONE);
+    true
+}
+
+/// Takes in from fresh reads the sessions marked unread while this app wasn't connected. A read
+/// from before this app's own report, still on its way, says nothing.
+pub(crate) fn landed(s: &mut App, read: &[SessionInfo]) {
+    let server = crate::servers::runtime::active(s).clone();
+    for info in read {
+        if info.viewed.is_none()
+            && s.session_untracked(&info.id).is_some_and(|old| old.viewed.is_some())
+            && !REPORTS.with_borrow(|reports| reports.reporting(&server, &info.id, same_peer_key))
+        {
+            unviewed(s, &info.id);
+        }
+    }
+}
+
 /// A report's `Incoming::Settled`.
 pub fn settled(s: &mut App, root: &str, attempt: u32, result: Result<Option<SessionInfo>, WireError>) {
     let event = match result {
@@ -172,7 +208,7 @@ pub(crate) fn forget_server(app: &mut App, server: &ServerKey) {
         Viewing::Waiting { server: sv, .. } | Viewing::Viewed { server: sv, .. } => same_peer_key(sv, server),
     });
     if clear_viewing {
-        let _ = app.kernel.slots.get_mut(&VIEWING).step(None, false, false, same_peer_key);
+        let _ = app.kernel.slots.get_mut(&VIEWING).step(None, false, same_peer_key);
     }
     REPORTS.with_borrow_mut(|reports| {
         reports.forget_server(server, same_peer_key);
@@ -278,21 +314,20 @@ pub fn poll_retries(s: &mut App, tx: &mut Tx) {
     sync_retry_wake(s, now, window_due, tx);
 }
 
-/// Each frame in the window: marks the routed session viewed while the window is focused, and
-/// clears its manual unread mark once it's first seen (`MarkSessionViewed`).
+/// Each frame in the window: marks the routed session viewed while the window is focused
+/// (`MarkSessionViewed`).
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     poll_retries(s, tx);
     let current = crate::servers::runtime::current();
     // The browser build gets no window focus events; its page is the window.
     // Settings covers the routed session, so leave it unread until Settings closes.
     let focused = (cfg!(target_arch = "wasm32") || s.window.focused) && !s.settings_open() && !s.window.is_settings();
-    let ready = crate::session_menu::unread::ready(s);
     let (has_session, needs_step, unread) = {
         let session = match &*s.route {
             Route::Session { server, id } if same_peer_key(server, &current) => Some((server, id.as_str())),
             _ => None,
         };
-        let needs_step = !s.kernel.slots.untracked(&VIEWING).matches(session, focused, ready, same_peer_key);
+        let needs_step = !s.kernel.slots.untracked(&VIEWING).matches(session, focused, same_peer_key);
         let unread = match session {
             Some((_, id)) if focused => s.session(s.root_of(id)).is_some_and(SessionInfo::unread),
             _ => false,
@@ -304,13 +339,13 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     if !has_session {
-        return (needs_step || pending) && s.kernel.slots.get_mut(&VIEWING).step(None, focused, ready, same_peer_key);
+        return (needs_step || pending) && s.kernel.slots.get_mut(&VIEWING).step(None, focused, same_peer_key);
     }
     let (server, id) = match &*s.route {
         Route::Session { server, id } => (server.clone(), id.clone()),
         _ => unreachable!(),
     };
-    let opened = needs_step && s.kernel.slots.get_mut(&VIEWING).step(Some((&server, &id)), focused, ready, same_peer_key);
+    let opened = needs_step && s.kernel.slots.get_mut(&VIEWING).step(Some((&server, &id)), focused, same_peer_key);
     if !focused {
         return opened;
     }
@@ -346,9 +381,6 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         }
     }
     let cleared_open = pending && s.kernel.slots.get_mut(&VIEWING).take_pending(&server, &id, &root, same_peer_key);
-    if cleared_open {
-        crate::session_menu::unread::set(s, &current, &root, false);
-    }
     let unread = if cleared_open { s.session(&root).is_some_and(SessionInfo::unread) } else { unread };
     if unread {
         mark(s, &id);
