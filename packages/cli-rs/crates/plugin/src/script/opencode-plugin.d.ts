@@ -1485,7 +1485,6 @@ declare module "opencode:plugin" {
       model_speeds?: boolean
       full_codemode?: boolean
       codemode_repl?: boolean
-      codemode_shell_timeout?: boolean
       codemode_agents?: boolean
       machines?: boolean
       home_memory?: boolean
