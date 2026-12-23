@@ -29,6 +29,8 @@
 #   OPENCODE_RUNE_KEEP_SYMBOLS   (1 ships the exe with its symbol names and writes no dSYM)
 #   OPENCODE_RUNE_BUNDLE_CLI     (0 skips bundling Contents/Resources/opencode-cli + opencode-cli.version from npm;
 #                                 default 1, matching official Desktop)
+#   OPENCODE_OFFLINE_ENGINES_DIR (optional folder from scripts/offline-engines.mjs fetch; ships the browser and
+#                                 Office engines in the bundle for machines without internet)
 #   OPENCODE_RUNE_LAYERS         (1 ships part of the app's code as a library in Contents/Frameworks beside a
 #                                 smaller exe (apps/desktop/layers/layers.txt), so the first launch of a new
 #                                 build waits for the largest file and not for all the code; so does a pull
@@ -740,6 +742,13 @@ if [ "${OPENCODE_RUNE_BUNDLE_ASSETS:-1}" = 1 ]; then
     cp "$ROOT/plugins/$f" "$APP/Contents/Resources/plugin-types/$f"
     [ -s "$APP/Contents/Resources/plugin-types/$f" ] || { echo "missing plugin-types/$f" >&2; exit 1; }
   done
+fi
+# Optional offline package: the browser and Office engines, which the app installs from without
+# internet. Copied before signing, so the bundle's seal covers them.
+if [ -n "${OPENCODE_OFFLINE_ENGINES_DIR:-}" ]; then
+  offline_target=$([ "$target_triple" = "x86_64-apple-darwin" ] && echo macos-x64 || echo macos-arm64)
+  bash "$ROOT/scripts/guardrails/run-js.sh" "$ROOT/scripts/offline-engines.mjs" stage \
+    --target "$offline_target" --from "$OPENCODE_OFFLINE_ENGINES_DIR" --dest "$APP/Contents/Resources/offline-engines"
 fi
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"
 cp "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"

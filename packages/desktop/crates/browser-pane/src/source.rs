@@ -13,7 +13,8 @@ use std::time::Duration;
 
 pub(crate) use net_trust::sidecar::SidecarTrust as Trust;
 use net_trust::sidecar::{
-    CheckedFetchError, debug_env_string, is_local_source, is_loopback_or_local_url, resolve_relative_url,
+    CheckedFetchError, Prefer, beside_index, bundled_index, debug_env_string, is_local_source, is_loopback_or_local_url,
+    mirror, pick, resolve_relative_url,
 };
 use rune::time::Instant;
 use serde_json::Value;
@@ -28,7 +29,8 @@ const MAX_HISTORY_LOOKBACK: u64 = 16;
 const HISTORY_DEADLINE: Duration = Duration::from_secs(10);
 
 /// The index's URL: `https://`, `http://` (loopback only, unless the trust rule is a publisher or
-/// hashes), or `file:`. Set when the app is built (`OPENCODE_BROWSER_ENGINE_SOURCE`).
+/// hashes), or `file:`. Set when the app is built (`OPENCODE_BROWSER_ENGINE_SOURCE`); the same
+/// variable set when the app runs names a mirror (`net_trust::sidecar::mirror`).
 pub const SOURCE: &str = match option_env!("OPENCODE_BROWSER_ENGINE_SOURCE") {
     Some(s) => s,
     None => DEV_SOURCE,
@@ -156,10 +158,14 @@ pub(crate) struct Release {
     pub payload: Payload,
 }
 
-/// The engine source and trust rule in force: the build's, or in debug builds the env overrides.
+/// The offline package's folder for this engine (`net_trust::sidecar::bundled_index`).
+const BUNDLED: &str = "browser";
+
+/// The engine source and trust rule in force: a mirror or the build's source, and the build's trust
+/// rule. Only debug builds take the rule from the environment: a mirror's archives have to pass it.
 fn inputs() -> (String, String) {
     (
-        debug_env_string("OPENCODE_BROWSER_ENGINE_SOURCE").unwrap_or_else(|| SOURCE.to_owned()),
+        mirror("OPENCODE_BROWSER_ENGINE_SOURCE").unwrap_or_else(|| SOURCE.to_owned()),
         debug_env_string("OPENCODE_BROWSER_ENGINE_TRUST").unwrap_or_else(|| TRUST.to_owned()),
     )
 }
@@ -180,7 +186,7 @@ fn cef_trust() -> Option<Trust> {
 /// Whether this build has both a source and a trust rule to download an engine.
 pub(crate) fn configured() -> bool {
     let (source, trust) = inputs();
-    TARGET != "unsupported" && !source.trim().is_empty() && !trust.trim().is_empty()
+    TARGET != "unsupported" && !trust.trim().is_empty() && (!source.trim().is_empty() || bundled_index(BUNDLED).is_some())
 }
 
 /// Whether the source is on this machine (a development build's stand-in, or a `file:` index).
@@ -201,7 +207,7 @@ fn parse_target_artifact(source: &str, target: &Value, trust: &Trust) -> Result<
         return Err(Fault::Corrupt);
     }
     let sha256 = trust.validate_sha256(sha256).ok_or(Fault::Untrusted(Distrust::Rule))?;
-    let resolved = resolve_relative_url(source, url);
+    let resolved = beside_index(source, url).unwrap_or_else(|| resolve_relative_url(source, url));
     // Never let a remote index redirect an archive download to a local file:/UNC or loopback URL.
     if (resolved.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:"))
         && !source.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")))
@@ -257,13 +263,19 @@ fn parse_envelope(index: &Value) -> Option<Envelope<'_>> {
 
 /// Reads the index and picks this platform's release: preferring the atomic split pair
 /// (`<TARGET>-cef` + `<TARGET>-wrapper`) when configured and present, with fallback to `<TARGET>`.
-pub(crate) fn latest() -> Result<Release, Fault> {
+///
+/// A mirror is the only source read; otherwise the offline package's index is read too (`pick`).
+pub(crate) fn latest(prefer: Prefer) -> Result<Release, Fault> {
     let (source, trust) = inputs();
-    let source = source.trim();
+    let bundled = if mirror("OPENCODE_BROWSER_ENGINE_SOURCE").is_some() { None } else { bundled_index(BUNDLED) };
+    pick(bundled.as_deref(), source.trim(), prefer, |index| latest_from(index, &trust))
+}
+
+fn latest_from(source: &str, trust: &str) -> Result<Release, Fault> {
     if source.is_empty() || trust.trim().is_empty() {
         return Err(Fault::NotPublished);
     }
-    let trust = Trust::parse(&trust).ok_or(Fault::Untrusted(Distrust::Rule))?;
+    let trust = Trust::parse(trust).ok_or(Fault::Untrusted(Distrust::Rule))?;
     if !trust.allows_url(source) {
         return Err(Fault::Untrusted(Distrust::Rule));
     }
