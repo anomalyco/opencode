@@ -298,6 +298,10 @@ export const OpenAIPlugin = define({
         // subscription covers usage, so hide the rest and zero the cost.
         models.update(model.providerID, model.id, (draft) => {
           const apiID = draft.modelID ?? draft.id
+          if (draft.type === "realtime") {
+            draft.settings = { ...draft.settings, baseURL: configured?.baseURL ?? "https://api.openai.com/v1" }
+            return
+          }
           if (plan.current) {
             if (!plan.current.has(draft.id)) {
               draft.enabled = false

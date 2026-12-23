@@ -325,10 +325,12 @@ export const ChatGPTPlugin = define({
         info: updated.provider,
         // The account's own list decides, like GitHub Copilot's; the models.dev list, then the built-in one, stand in
         // until it loads.
-        models: Array.from(item.models.values()).filter((model) =>
-          account.current
-            ? OpenAISubscriptionModels.allowed(account.current, model)
-            : (plan.current ?? fallbackModels).has(model.id),
+        models: Array.from(item.models.values()).filter(
+          (model) =>
+            model.type === "realtime" ||
+            (account.current
+              ? OpenAISubscriptionModels.allowed(account.current, model)
+              : (plan.current ?? fallbackModels).has(model.id)),
         ),
         sourceConnection: source,
       })
