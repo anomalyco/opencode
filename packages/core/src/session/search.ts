@@ -199,8 +199,8 @@ const searchSessions = Effect.fnUntraced(function* (
   input: SearchInput & { readonly query: string },
 ): Effect.fn.Return<SearchOutput, IndexUnavailableError> {
   const folded = SessionSearchIndex.foldText(input.query)
-  const fallback = plainOrQuery(folded)
-  if (!fallback) return { results: [] }
+  const queryTerms = plainTerms(folded)
+  if (queryTerms.length === 0) return { results: [] }
 
   const limit = clamp(input.limit ?? 5, 1, 20)
   const hitLimit = Math.min(400, Math.max(100, limit * 20))
@@ -221,12 +221,13 @@ const searchSessions = Effect.fnUntraced(function* (
       ORDER BY score
       LIMIT ${hitLimit}
     `)
-
-  const raw = hasFtsSyntax(folded) ? folded : fallback
+  const explicit = hasFtsSyntax(folded)
+  const raw = explicit ? folded : queryTerms.join(" AND ")
   const hits = yield* runMatch(raw).pipe(
     Effect.catch((error) => {
       if (!SessionSearchIndex.isQueryError(error)) return Effect.die(error)
-      if (raw !== fallback) {
+      const fallback = queryTerms.join(" OR ")
+      if (explicit && raw !== fallback) {
         return runMatch(fallback).pipe(
           Effect.catch((retryError) => {
             if (!SessionSearchIndex.isQueryError(retryError)) return Effect.die(retryError)
@@ -601,13 +602,12 @@ function hasFtsSyntax(query: string) {
   return /["*]|\b(?:AND|OR|NOT)\b/.test(query)
 }
 
-function plainOrQuery(folded: string) {
-  const terms = folded.split(/\s+/).flatMap((raw) => {
+function plainTerms(folded: string) {
+  return folded.split(/\s+/).flatMap((raw) => {
     const cleaned = raw.replaceAll('"', "")
     if (!/[\p{L}\p{N}]/u.test(cleaned)) return []
     return [`"${cleaned}"`]
   })
-  return terms.length > 0 ? terms.join(" OR ") : undefined
 }
 
 /**
