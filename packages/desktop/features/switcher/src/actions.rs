@@ -36,6 +36,13 @@ pub fn open_command_search(host: &mut dyn SwitcherHost, tx: &mut Tx) {
 /// ⌘P, `file.open`: the same palette ⌘K opens over a session (`use-session-commands.tsx`).
 pub fn open_file_search(host: &mut dyn SwitcherHost, tx: &mut Tx) {
     tx.instant();
+    if host.unified_search() {
+        if host.active_session_id().is_some() {
+            close_with_tx(host, false, tx);
+            host.run_command("file.browse", tx);
+        }
+        return;
+    }
     if let Some(sid) = host.active_session_id().map(str::to_owned) {
         host.ensure_workspace_files(&sid);
     }
@@ -65,15 +72,38 @@ pub fn open_mode(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus: 
     open_mode_inner(host, mode, return_focus, None);
 }
 
-fn open_mode_inner(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus: Option<String>, tx: Option<&mut Tx>) {
+fn open_mode_inner(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus: Option<String>, mut tx: Option<&mut Tx>) {
     let unified = host.unified_search();
+    let want_cmd = unified && mode == SwitcherMode::Commands;
+    let target_mode = if unified && matches!(mode, SwitcherMode::All | SwitcherMode::Commands | SwitcherMode::QuickOpen) {
+        SwitcherMode::Sessions
+    } else {
+        mode
+    };
     let (was_open, carried) = match &host.switcher().phase {
         SwitcherPhase::Open { restore_composer, restore_focus, .. } => {
             if unified && mode == SwitcherMode::QuickOpen {
                 crate::scope::open_pick(host, tx);
                 return;
             }
-            if host.switcher().mode == mode && host.switcher().pick.is_none() {
+            let sw = host.switcher();
+            let in_cmd = sw.is_command_mode(unified);
+            if sw.mode == target_mode && sw.pick.is_none() && in_cmd == want_cmd {
+                return;
+            }
+            // In unified mode, stay in `Sessions` and toggle the leading `>` so remote snapshots stay intact.
+            if unified && sw.mode == target_mode && target_mode == SwitcherMode::Sessions {
+                let now = tx.as_ref().map_or_else(|| host.clock(), |t| t.clock());
+                let prev_pick = host.switcher_mut().pick.take();
+                if want_cmd {
+                    crate::scope::set_input(host.switcher_mut(), ">", 1);
+                } else if in_cmd {
+                    crate::scope::set_input(host.switcher_mut(), "", 0);
+                } else if let Some(pick) = prev_pick {
+                    let restored = if pick.saved.trim_start().starts_with('>') { "" } else { pick.saved.as_str() };
+                    crate::scope::set_input(host.switcher_mut(), restored, restored.len());
+                }
+                crate::scope::reset_list(host, now, tx.as_deref_mut());
                 return;
             }
             (true, Some((*restore_composer, restore_focus.clone())))
@@ -89,25 +119,24 @@ fn open_mode_inner(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus
     let restore_focus = restore_focus.filter(|k| !crate::is_switcher_input(k));
     let now = host.clock();
     let open_frame = host.view_runs();
-    let (actual_mode, initial_pick) = if unified && mode == SwitcherMode::QuickOpen {
-        (SwitcherMode::Sessions, Some(crate::scope::Pick { return_to: None, target: SwitcherMode::Sessions, saved: String::new() }))
-    } else {
-        (mode, None)
-    };
+    let actual_mode = target_mode;
+    let initial_pick = (unified && mode == SwitcherMode::QuickOpen)
+        .then(|| crate::scope::Pick { return_to: None, target: SwitcherMode::Sessions, saved: String::new() });
     {
         let sw = host.switcher_mut();
         let prev_pick = sw.pick.take();
+        let was_cmd = sw.is_command_mode(unified);
         sw.phase = SwitcherPhase::Open { restore_composer, restore_focus: restore_focus.clone(), pointer: None };
         sw.mode = actual_mode;
         sw.pick = initial_pick;
         *sw.order.get_mut() = Default::default();
-        // Another tab searches what's typed, in the project it was narrowed to (`tabs.rs`); a
-        // search that opens starts empty, over every project.
-        if !was_open || !unified {
+        if want_cmd {
+            crate::scope::set_input(sw, ">", 1);
+        } else if !was_open || !unified || was_cmd {
             sw.search = TextEdit::new("");
         } else if let Some(pick) = prev_pick {
-            let len = pick.saved.len();
-            crate::scope::set_input(sw, &pick.saved, len);
+            let restored = if pick.saved.trim_start().starts_with('>') { "" } else { pick.saved.as_str() };
+            crate::scope::set_input(sw, restored, restored.len());
         }
         if !was_open {
             sw.filter = None;
@@ -125,7 +154,7 @@ fn open_mode_inner(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus
         let prev_open_armed = matches!(sw.open_frame, OpenFrame::PendingArmed { .. });
         sw.remotes = remotes;
         sw.remote_seeds = remote_seeds;
-        sw.open_frame = if actual_mode == SwitcherMode::Commands {
+        sw.open_frame = if actual_mode == SwitcherMode::Commands || want_cmd {
             OpenFrame::Ready
         } else {
             OpenFrame::PendingUnarmed { view_run: open_frame }
@@ -311,8 +340,11 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
 /// ⌘K and ⇧⌘P toggle "Search everything", ⇧⌘F "Search sessions" and ⌘P,
 /// over a session, "Search everything" again; while open, the list's keys.
 pub fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if Bind::CommandSearch.matches_tx(ev, tx) {
-        if host.switcher().is_open() && host.switcher().mode == SwitcherMode::Commands && host.switcher().pick.is_none() {
+    let unified = host.unified_search();
+    if Bind::CommandSearch.matches_tx(ev, tx) || (unified && Bind::Palette.matches_tx(ev, tx) && ev.mods.shift) {
+        let sw = host.switcher();
+        let already = sw.is_open() && sw.pick.is_none() && if unified { sw.is_command_mode(true) } else { sw.mode == SwitcherMode::Commands };
+        if already {
             close_with_tx(host, true, tx);
         } else {
             open_command_search(host, tx);
@@ -320,7 +352,7 @@ pub fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if Bind::FileOpen.matches_tx(ev, tx) && host.active_session_id().is_some() && !host.settings_open() {
-        if host.switcher().is_open() && host.switcher().mode == SwitcherMode::All && host.switcher().pick.is_none() {
+        if !unified && host.switcher().is_open() && host.switcher().mode == SwitcherMode::All && host.switcher().pick.is_none() {
             tx.instant();
             close_with_tx(host, true, tx);
         } else {
@@ -335,7 +367,14 @@ pub fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if !bind.matches_tx(ev, tx) {
             continue;
         }
-        if host.switcher().is_open() && host.switcher().mode == mode && host.switcher().pick.is_none() {
+        let sw = host.switcher();
+        if unified {
+            if sw.is_open() && sw.mode == SwitcherMode::Sessions && sw.pick.is_none() && !sw.is_command_mode(true) {
+                close_with_tx(host, true, tx);
+            } else {
+                open_session_search(host, tx);
+            }
+        } else if sw.is_open() && sw.mode == mode && sw.pick.is_none() {
             close_with_tx(host, true, tx);
         } else if mode == SwitcherMode::All {
             open_file_search(host, tx);
@@ -357,9 +396,6 @@ pub fn nav(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if !ev.mods.shift {
             run_active(host, tx);
         }
-        return true;
-    }
-    if crate::tabs::key(host, ev, tx) {
         return true;
     }
     if let Some(mv) = move_for(ev, tx) {

@@ -94,6 +94,7 @@ struct MatchesStamp {
     remotes_hash: u64,
     filter_hash: u64,
     picking: bool,
+    command: bool,
 }
 
 /// Per-switcher cache of ranked [`matches_for`] results and [`crate::order::Order::present`] output,
@@ -151,6 +152,7 @@ fn matches_stamp(host: &dyn SwitcherHost) -> Option<MatchesStamp> {
             fh.finish()
         },
         picking: crate::scope::picking(host),
+        command: sw.is_command_mode(host.unified_search()),
     })
 }
 
@@ -385,9 +387,9 @@ pub fn merged_roots_for<'a>(host: &'a dyn SwitcherHost, extra: &'a [SessionInfo]
 }
 
 /// The session whose folder the palette searches for files: Desktop lists files only where
-/// the palette opens over a session (`DialogCommandPalette`), not on Home.
+/// the palette opens over a session (`DialogCommandPalette`), not on Home or in unified search.
 pub(crate) fn files_session(host: &dyn SwitcherHost) -> Option<&str> {
-    if host.switcher().mode == SwitcherMode::All && !crate::scope::picking(host) { host.active_session_id() } else { None }
+    if !host.unified_search() && host.switcher().mode == SwitcherMode::All && !crate::scope::picking(host) { host.active_session_id() } else { None }
 }
 
 fn cached_matches_with_stamp(host: &dyn SwitcherHost, q: &str, stamp: Option<MatchesStamp>) -> Arc<[Entry]> {
@@ -476,10 +478,10 @@ pub(crate) fn empty(host: &dyn SwitcherHost) -> shown::Empty {
 /// A search for the typed query is still out: the server's sessions (live, after its pause)
 /// or the folder's files.
 pub(crate) fn searching(host: &dyn SwitcherHost) -> bool {
-    if crate::scope::picking(host) {
+    let sw = host.switcher();
+    if crate::scope::picking(host) || sw.is_command_mode(host.unified_search()) {
         return false;
     }
-    let sw = host.switcher();
     let q = sw.query();
     // A source that hasn't heard the typed query yet is about to search it.
     let sessions = asks_sessions(host, q) && (sw.sessions.query() != Some(q) || sw.sessions.loading());
@@ -497,9 +499,11 @@ pub(crate) fn searching(host: &dyn SwitcherHost) -> bool {
 /// no query), or narrowed to a project (whose older sessions may not be loaded).
 pub(crate) fn asks_sessions(host: &dyn SwitcherHost, q: &str) -> bool {
     let mode = host.switcher().mode;
+    let unified = host.unified_search();
     mode != SwitcherMode::Commands
-        && !(mode == SwitcherMode::QuickOpen && host.unified_search())
+        && !(mode == SwitcherMode::QuickOpen && unified)
         && !crate::scope::picking(host)
+        && !host.switcher().is_command_mode(unified)
         && host.live_server().is_some()
         && (!q.is_empty() || mode == SwitcherMode::Archived || (mode == SwitcherMode::Sessions && host.unified_search()) || crate::scope::active(host).is_some())
 }
@@ -517,6 +521,16 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
         chord: c.chord,
         ..row(format!("command:{}", c.id), Action::Command(c.id), c.title.clone(), c.description.clone(), commands_group)
     };
+    if let Some(cq) = sw.command_query(host.unified_search()) {
+        let q_lower = lower_query(cq);
+        let query = LowerQuery::new(&q_lower);
+        let match_all = cq.is_empty() || query.matches(commands_group);
+        let cmds = all
+            .iter()
+            .filter(|c| c.id != COMMAND_SEARCH_ID && c.id != "file.open" && (match_all || query.matches(&c.title) || query.matches(&c.description)))
+            .map(command);
+        return if cq.is_empty() { cmds.collect() } else { cmds.chain(settings_entries(host, cq, &q_lower)).collect() };
+    }
     if sw.mode == SwitcherMode::Commands {
         let trimmed = q.trim();
         let query = LowerQuery::new(trimmed);

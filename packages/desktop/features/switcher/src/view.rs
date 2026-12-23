@@ -4,6 +4,9 @@
 
 use opencode_i18n::t;
 use opencode_ui::dialog as dlg;
+use opencode_ui::focus::FocusExt as _;
+use opencode_ui::keycap;
+use opencode_ui::keymap::{Bind, caps as keymap_caps};
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::{UI, UI_SMALL, touch_controls};
 use opencode_ui::virtual_key::{format_u64, with_prefixed_key, with_stack_key_parts};
@@ -16,7 +19,6 @@ mod memo;
 mod parts;
 mod scope;
 mod snippet;
-mod tabs;
 
 use memo::memo_row;
 use snippet::{SNIPPET_H, SnippetQuery, snippet};
@@ -66,8 +68,7 @@ fn stacked(s: &dyn SwitcherHost, e: &Entry) -> bool {
 fn header_height(host: &dyn SwitcherHost) -> f32 {
     if host.unified_search() {
         let search_h = UNIFIED_SEARCH_H.max(entry_height(false) - 4.0);
-        let below = if tabs::visible(host) { tabs::height(host) } else { UNIFIED_PAD_Y };
-        UNIFIED_PAD_Y + search_h + below + 1.0 + 2.0
+        UNIFIED_PAD_Y * 2.0 + search_h + 1.0 + 2.0
     } else {
         dlg::COMPACT_HEAD_H + entry_height(false) - dlg::COMPACT_ROW_H
     }
@@ -108,8 +109,8 @@ trait SwitcherDialogOps {
     fn wire_modal(&self, card: El) -> El;
     fn back_button(&self, p: &Pal) -> El;
     fn clear_button(&self, p: &Pal) -> El;
-    /// The type tabs and right-side project filter under the field (`tabs.rs`).
-    fn type_tabs(&self, p: &Pal) -> El;
+    fn scope_trigger(&self, p: &Pal) -> Option<El>;
+    fn commands_button(&self, p: &Pal) -> El;
 }
 
 const _: Option<&dyn SwitcherDialogOps> = None;
@@ -155,8 +156,32 @@ impl<H: SwitcherPalette> SwitcherDialogOps for H {
             .on_press(|s: &mut H, tx: &mut Tx| crate::clear_query(s, tx))
     }
 
-    fn type_tabs(&self, p: &Pal) -> El {
-        tabs::strip(self, p)
+    fn scope_trigger(&self, p: &Pal) -> Option<El> {
+        scope::trigger(self, p)
+    }
+
+    fn commands_button(&self, p: &Pal) -> El {
+        let mut caps = Bind::CommandSearch.keycaps();
+        if caps.is_empty() {
+            caps = Bind::Palette.keybind().chords().get(1).copied().map(keymap_caps).unwrap_or_default();
+        }
+        row()
+            .key("switcher-commands-trigger")
+            .role("button")
+            .label_static(t!("command.commands.search"))
+            .help(t!("command.commands.search"))
+            .help_keys(caps)
+            .size(24.0, 24.0)
+            .center()
+            .radius(6.0)
+            .hover(p.hover)
+            .press(p.pressed)
+            .preserve_focus_on_press(true)
+            .focus_inset(p)
+            .transition(Transition::none())
+            .motion(Spring::NONE)
+            .child(keycap::cap(p, ">", keycap::Size::Sm, keycap::Tone::Quiet))
+            .on_press(|s: &mut H, tx: &mut Tx| crate::open_command_search(s, tx))
     }
 }
 
@@ -189,10 +214,12 @@ pub fn dialog<H: SwitcherPalette>(s: &H, p: &Pal, w: f32, max_h: f32) -> El {
 
 #[inline(never)]
 fn dialog_inner(host: &dyn SwitcherHost, p: &Pal, w: f32, max_h: f32, ops: &dyn SwitcherDialogOps) -> El {
+    let unified = host.unified_search();
+    let is_cmd = host.switcher().is_command_mode(unified);
     let q = host.switcher().query();
     let rows = entries_cached(host);
     let lit_key = active(host, &rows);
-    let fulltext = crate::fulltext_rows_cached(host, q);
+    let fulltext = crate::fulltext_rows_cached(host, if is_cmd { "" } else { q });
     let sq = SnippetQuery::new(q, &fulltext);
     // Use the row already ranked for this frame; polling just to rediscover it used to run the
     // entire search a second time. Asked once per lit row (`prefetch`), not on every view.
@@ -200,14 +227,12 @@ fn dialog_inner(host: &dyn SwitcherHost, p: &Pal, w: f32, max_h: f32, ops: &dyn 
     if let Some(Action::Session(id)) = lit_key.as_deref().and_then(|key| rows.iter().find(|e| e.key == key)).map(|e| &e.action) {
         crate::prefetch(host, id);
     }
-    let unified = host.unified_search();
     let explicit_pick = crate::scope::explicit_pick(host);
     let can_back = host.switcher().pick.as_ref().is_some_and(|pk| pk.return_to.is_some());
-    // One field for every tab of the unified dialog: the tab under it says what it searches.
     let placeholder = if explicit_pick {
         t!("session.new.project.search")
     } else if unified {
-        t!("common.search.placeholder")
+        t!("home.sessions.search.placeholder")
     } else {
         dialog_placeholder(host)
     };
@@ -230,7 +255,27 @@ fn dialog_inner(host: &dyn SwitcherHost, p: &Pal, w: f32, max_h: f32, ops: &dyn 
         dlg::SearchRowMetrics { h: entry_height(false) - 4.0, ..dlg::COMPACT_SEARCH_ROW }
     };
     let leading = if unified && can_back { ops.back_button(p) } else { dlg::compact_search_icon(p) };
-    let trailing = (unified && !host.switcher().search.text.is_empty()).then(|| ops.clear_button(p));
+    let trailing = if unified {
+        let show_clear = !host.switcher().search.text.is_empty();
+        let scope = ops.scope_trigger(p);
+        let show_cmd = !explicit_pick && !is_cmd && !show_clear;
+        let mut items = Vec::with_capacity(4);
+        if show_clear {
+            items.push(ops.clear_button(p));
+        }
+        if show_clear && scope.is_some() {
+            items.push(el().key("switcher-scope-divider").mx(2.0).w(1.0).h(16.0).fill(p.border_muted).a11y_hidden());
+        }
+        if let Some(trigger) = scope {
+            items.push(trigger);
+        }
+        if show_cmd {
+            items.push(ops.commands_button(p));
+        }
+        (!items.is_empty()).then(|| row().key("switcher-trail").gap(4.0).center_y().shrink().children(items))
+    } else {
+        None
+    };
     let field = dlg::compact_search_row("switcher-field", search_metrics, leading, input, trailing);
 
     let mut results = col().key("switcher-results").w_full().px(6.0).pb(6.0);
@@ -252,7 +297,8 @@ fn dialog_inner(host: &dyn SwitcherHost, p: &Pal, w: f32, max_h: f32, ops: &dyn 
             && last
             && !archived_only
             && !inline_pick
-            && (explicit_pick || matches!(mode, SwitcherMode::Commands | SwitcherMode::Sessions | SwitcherMode::Archived | SwitcherMode::QuickOpen));
+            && !(is_cmd && group != t!("palette.group.commands"))
+            && (explicit_pick || is_cmd || matches!(mode, SwitcherMode::Commands | SwitcherMode::Sessions | SwitcherMode::Archived | SwitcherMode::QuickOpen));
         // Keep sticky section headings outside `RetainedRegion` so Rune's retained splicer never
         // rejects section row splices with `UnsupportedSubtree`.
         let mut section = section_shell(p, group, bare, last, section_pb);
@@ -284,7 +330,6 @@ fn dialog_inner(host: &dyn SwitcherHost, p: &Pal, w: f32, max_h: f32, ops: &dyn 
     // `MenuScroll`: the thumb shows while the list scrolls (`search-list.tsx:311`).
     let scroll = ops.scroll(p, scroll_box(host, scroll_h, placeholder), results);
     if unified {
-        let show_tabs = tabs::visible(host);
         let card = col()
             .key("switcher")
             .role("dialog")
@@ -297,8 +342,7 @@ fn dialog_inner(host: &dyn SwitcherHost, p: &Pal, w: f32, max_h: f32, ops: &dyn 
             .clip_soft(0.0)
             .transition(Transition::none())
             .motion(Spring::NONE)
-            .child(col().key("switcher-search").w_full().pt(UNIFIED_PAD_Y).px(6.0).pb(if show_tabs { 0.0 } else { UNIFIED_PAD_Y }).child(field))
-            .children(show_tabs.then(|| ops.type_tabs(p)))
+            .child(col().key("switcher-search").w_full().py(UNIFIED_PAD_Y).px(6.0).child(field))
             .child(rune::hairline(p.border).key("switcher-divider").w_full().mb(2.0))
             .child(scroll.shrink().min_h(0.0));
         return ops.wire_modal(card);
@@ -332,10 +376,12 @@ fn build_section_rows_inner(host: &dyn SwitcherHost, p: &Pal, spec: SectionSpec,
         return out;
     };
     let end = rows[i..].iter().position(|e| e.group != target_group).map_or(rows.len(), |n| i + n);
+    let unified = host.unified_search();
+    let is_cmd = host.switcher().is_command_mode(unified);
     let q = host.switcher().query();
-    let highlight_q = crate::scope::pick_query(host).unwrap_or(q);
+    let highlight_q = crate::scope::pick_query(host).or_else(|| host.switcher().command_query(unified)).unwrap_or(q);
     let lit_key = active(host, &rows);
-    let fulltext = crate::fulltext_rows_cached(host, q);
+    let fulltext = crate::fulltext_rows_cached(host, if is_cmd { "" } else { q });
     let sq = SnippetQuery::new(q, &fulltext);
     let size = end - i;
     let mut layout: Vec<(f32, bool, bool)> = Vec::with_capacity(size);

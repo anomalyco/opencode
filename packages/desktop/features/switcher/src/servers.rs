@@ -528,7 +528,8 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
     let mut seeds_due = None;
     let phase = host.switcher().remote_seeds;
     if !matches!(phase, RemoteSeeds::Ready) {
-        let typed = !host.switcher().query().is_empty();
+        let sw = host.switcher();
+        let typed = !sw.is_command_mode(host.unified_search()) && !sw.query().is_empty();
         match phase {
             RemoteSeeds::Ready => {}
             RemoteSeeds::RecentUnarmed { open_frame } if !typed && now.is_finite() => {
@@ -555,7 +556,7 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
         }
     }
     let h: &dyn SwitcherHost = host;
-    let picking = crate::scope::picking(h);
+    let paused = crate::scope::picking(h) || h.switcher().is_command_mode(h.unified_search());
     let q = h.switcher().query();
     let mut landed: Vec<(usize, Reply<SessionInfo>)> = Vec::new();
     let mut needs_mut = false;
@@ -567,7 +568,7 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
         if !needs_mut && r.source.next_due().is_some_and(|due| now + 1e-9 >= due) {
             needs_mut = true;
         }
-        if !needs_mut && !picking && r.source.query() != Some(q) {
+        if !needs_mut && !paused && r.source.query() != Some(q) {
             needs_mut = true;
         }
     }
@@ -644,7 +645,7 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
         let fx = search::step(&mut seq, &mut r.source, search::Event::Tick { now });
         run(r, fx, project);
         // `search::step` ignores same-query `Event::Query` even when `!ask`.
-        if !picking && r.source.query() != Some(q.as_str()) {
+        if !paused && r.source.query() != Some(q.as_str()) {
             let ask = ask_base && ok && filter.as_ref().is_none_or(|f| f.server == r.server);
             let wait = !q.is_empty() && crate::parse_session_id(&q).is_none();
             let fx = search::step(&mut seq, &mut r.source, search::Event::Query { query: q.clone(), ask, wait, now });
