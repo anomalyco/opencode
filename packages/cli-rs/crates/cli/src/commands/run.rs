@@ -247,7 +247,12 @@ fn wait_fd_ready(fd: std::os::fd::BorrowedFd<'_>, grace: std::time::Duration) ->
 
 #[cfg(windows)]
 fn wait_handle_ready(handle: std::os::windows::io::BorrowedHandle<'_>, grace: std::time::Duration) -> bool {
-    const ERROR_INVALID_HANDLE: i32 = 6;
+    use opencode_util::win::HandleKind;
+    match opencode_util::win::handle_kind(handle) {
+        HandleKind::Disk => return true,
+        HandleKind::Pipe => {}
+        HandleKind::Other => return false,
+    }
     let deadline = std::time::Instant::now() + grace;
     loop {
         match opencode_util::win::pipe_available(handle) {
@@ -258,9 +263,12 @@ fn wait_handle_ready(handle: std::os::windows::io::BorrowedHandle<'_>, grace: st
                 }
                 std::thread::sleep(remaining.min(std::time::Duration::from_millis(10)));
             }
-            // Detached/GUI Windows processes may inherit no valid stdin handle.
-            Err(error) if error.raw_os_error() == Some(ERROR_INVALID_HANDLE) => return false,
-            Ok(_) | Err(_) => return true,
+            Ok(_) => return true,
+            // `PeekNamedPipe` only returns `ERROR_BROKEN_PIPE` after buffered bytes are drained, so a
+            // closed empty pipe has nothing left to read. Any other error (e.g. a Winsock socket that
+            // `GetFileType` also classifies as `FILE_TYPE_PIPE`, or an unconnected/unreadable pipe)
+            // must not fall through to a blocking `read_stdin()`.
+            Err(_) => return false,
         }
     }
 }
@@ -367,18 +375,26 @@ mod tests {
         let (rx, _tx) = std::io::pipe().unwrap();
         assert!(!wait_handle_ready(rx.as_handle(), Duration::from_millis(50)));
 
-        // Pipe with data is ready immediately.
+        // Pipe with data is ready immediately (including after the writer closes).
         let (rx, mut tx) = std::io::pipe().unwrap();
         tx.write_all(b"ctx").unwrap();
         assert!(wait_handle_ready(rx.as_handle(), Duration::from_millis(50)));
-
-        // Closed empty pipe is ready immediately (ERROR_BROKEN_PIPE).
-        let (rx, tx) = std::io::pipe().unwrap();
         drop(tx);
         assert!(wait_handle_ready(rx.as_handle(), Duration::from_millis(50)));
+
+        // Closed empty pipe resolves immediately without waiting for `grace` or triggering a read.
+        let (rx, tx) = std::io::pipe().unwrap();
+        drop(tx);
+        let started = std::time::Instant::now();
+        assert!(!wait_handle_ready(rx.as_handle(), Duration::from_secs(5)));
+        assert!(started.elapsed() < Duration::from_secs(1));
 
         // Regular file bypasses polling unconditionally.
         let file = std::fs::File::open(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
         assert!(wait_handle_ready(file.as_handle(), Duration::ZERO));
+
+        // Character device (`NUL`) is not treated as ready for a blocking read.
+        let nul = std::fs::File::open("NUL").unwrap();
+        assert!(!wait_handle_ready(nul.as_handle(), Duration::from_secs(5)));
     }
 }
