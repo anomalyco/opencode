@@ -21,7 +21,7 @@ const defaults = {
 }
 
 /** `ttl` is how long the provider keeps a cache entry after the request that last sent it. */
-type Settings = typeof defaults & { interval: Duration.Duration; ttl: Duration.Duration }
+type Settings = typeof defaults & { auto: boolean; interval: Duration.Duration; ttl: Duration.Duration }
 
 /** Whether a session is warmed after a request, and why not. */
 type Decision = Data.TaggedEnum<{
@@ -46,7 +46,7 @@ export const Plugin = define({
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
     const resolver = yield* ModelResolver.Service
-    const capabilities = new Map<string, ModelResolver.Resolved["model"]["capabilities"]>()
+    const models = new Map<string, ModelResolver.Resolved["model"]>()
     // A model's or provider's `cache.warming` overrides the top-level `warming`.
     const decide = Effect.fn("WarmingPlugin.decide")(function* (event: SessionHooks["context"]) {
       // Warming must never fail the request it hooks, so an unreadable catalog falls back to the top-level setting.
@@ -67,12 +67,11 @@ export const Plugin = define({
       }
       const auto = settings.interval === "auto"
       const key = `${event.model.providerID}/${event.model.id}`
-      if (auto && selected && !capabilities.has(key)) {
+      if (auto && selected && !models.has(key)) {
         const resolved = yield* resolver.resolveModel(selected).pipe(Effect.orElseSucceed(() => undefined))
-        if (resolved) capabilities.set(key, resolved.model.capabilities)
+        if (resolved) models.set(key, resolved.model)
       }
-      const resolvedCache = auto ? capabilities.get(key)?.cache : undefined
-      const explicit = resolvedCache === false ? undefined : resolvedCache?.explicit
+      const explicit = auto ? explicitCache(models.get(key)) : undefined
       if (auto && !explicit) return Decision.NoExplicitCache()
       const { duration } = settings
       const ttl = parseTTL(cache?.ttl) ?? (typeof explicit === "object" ? shortestTTL(explicit.ttl) : undefined)
@@ -89,7 +88,7 @@ export const Plugin = define({
       // Without a cache.ttl, an explicit interval longer than five minutes implies a cache that lasts at least that long.
       if (valid)
         return Decision.Warm({
-          settings: { ...settings, interval, ttl: ttl ?? Duration.max(fallbackTTL, interval) },
+          settings: { ...settings, auto, interval, ttl: ttl ?? Duration.max(fallbackTTL, interval) },
         })
       return Decision.InvalidInterval({ interval, duration })
     })
@@ -112,7 +111,7 @@ export const Plugin = define({
         const now = yield* Clock.currentTimeMillis
         if (now >= expires) return
         const request = running.get(sessionID)
-        if (!request && now >= sent + Duration.toMillis(settings.ttl)) return
+        if (settings.auto && !request && now >= sent + Duration.toMillis(settings.ttl)) return
         if (request) {
           // Ping as soon as the request ends, unless it outlasted the cache: then a ping would only write a new one,
           // so the next real request starts warming again.
@@ -256,6 +255,19 @@ function text(event: SessionHooks["context"]) {
 }
 
 const units = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 }
+
+function explicitCache(model: ModelResolver.Resolved["model"] | undefined) {
+  const cache = model?.capabilities?.cache
+  const explicit = cache === false ? undefined : cache?.explicit
+  if (
+    model?.api.name === "converse" &&
+    typeof explicit === "object" &&
+    explicit.targets &&
+    !explicit.targets.includes("tools")
+  )
+    return undefined
+  return explicit
+}
 
 function parseTTL(ttl: Provider.CacheTTL | undefined) {
   const match = ttl?.match(/^([\d.]+)(ms|s|m|h|d)$/)

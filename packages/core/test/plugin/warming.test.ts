@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import type { LanguageModel } from "@opencode/ai/effect"
+import { amazonBedrock } from "@opencode/ai/providers/amazon-bedrock"
 import { anthropic } from "@opencode/ai/providers/anthropic"
 import { openai } from "@opencode/ai/providers/openai"
 import type { SessionContext } from "@opencode/plugin/effect/session"
@@ -252,10 +253,23 @@ describe("WarmingPlugin interval", () => {
 
   it.effect("warms implicit-cache models with an explicit interval", () =>
     Effect.gen(function* () {
-      const warming = yield* run({ interval: "4 minutes" }, undefined, [], Duration.zero, openai().model("gpt-test"))
+      const warming = yield* run({ interval: "10 minutes" }, undefined, [], Duration.zero, openai().model("gpt-test"))
+      yield* warming.turn
+      for (const minutes of [10, 20]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([10, 20])
+    }),
+  )
+
+  it.effect("skips Converse models whose cache targets exclude tools", () =>
+    Effect.gen(function* () {
+      const converse: LanguageModel = {
+        ...amazonBedrock({ apiKey: "fixture" }).model("opaque-arn"),
+        capabilities: { cache: { explicit: { targets: ["system", "messages"] } } },
+      }
+      const warming = yield* run(true, undefined, [], Duration.zero, converse)
       yield* warming.turn
       for (const minutes of [4, 8]) yield* warming.at(minutes)
-      expect(warming.warms).toEqual([4, 8])
+      expect(warming.warms).toEqual([])
     }),
   )
 
