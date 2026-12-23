@@ -5,6 +5,7 @@ import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql, type SQ
 import { DateTime, Effect, Layer, Option, Schema, Stream } from "effect"
 import path from "path"
 import { Config } from "../config.js"
+import { Experimental } from "../config/experimental.js"
 import { Database } from "../database/database.js"
 import { DatabaseBatch } from "../database/batch.js"
 import { Bus } from "../bus.js"
@@ -362,7 +363,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
 const partRowsEnabled = Effect.gen(function* () {
   const config = yield* Effect.serviceOption(Config.Service)
   if (Option.isNone(config)) return true
-  return Config.latest(yield* config.value.entries(), "experimental")?.part_rows !== false
+  return Experimental.latest(yield* config.value.entries(), "part_rows") !== false
 })
 
 type MessageRow = typeof SessionMessageTable.$inferSelect

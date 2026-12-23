@@ -148,12 +148,13 @@ describe("Flag.resolve", () => {
     ])
   })
 
-  test("reads experimental from the highest-priority document that sets it, as before", () => {
+  test("a project overrides only the experimental flags it sets", () => {
     const flags = Flag.resolve({
-      entries: [document({ full_codemode: true }), document({ subagent_depth: 2 }), document()],
+      entries: [document({ media_blob: true, todo: true }), document({ subagent_depth: 2, todo: false }), document({})],
       channel: "latest",
     })
-    expect([flags.full_codemode.enabled, flags.full_codemode.source]).toEqual([false, "default"])
+    expect(flags.media_blob).toEqual({ enabled: true, source: "config" })
+    expect(flags.todo).toEqual({ enabled: false, source: "config" })
   })
 
   test("OPENCODE_FLAGS=all turns every flag on, and a -key in the same list still wins", () => {
