@@ -3,6 +3,7 @@
 use super::*;
 use std::borrow::Cow;
 use std::fmt;
+use std::sync::RwLock;
 
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
@@ -13,7 +14,7 @@ use crate::json::lenient::{Atom, KeyStr, drain_seq, lenient_arms, map_visitor, s
 #[derive(Default)]
 pub(crate) struct WireFileFields<'de> {
     pub(crate) ty: Option<Cow<'de, str>>,
-    pub(crate) text: Option<String>,
+    pub(crate) text: Option<Cow<'de, str>>,
     pub(crate) mime: Option<Cow<'de, str>>,
     pub(crate) name: Option<Cow<'de, str>>,
     pub(crate) description: Option<Cow<'de, str>>,
@@ -117,7 +118,7 @@ impl<'de> de::Deserialize<'de> for WireOptFileFields<'de> {
                 while let Some(k) = map.next_key::<KeyStr<'de>>()? {
                     match &*k {
                         "type" => out.ty = map.next_value::<Atom<'de>>()?.into_cow(),
-                        "text" => out.text = map.next_value::<Atom<'de>>()?.into_string(),
+                        "text" => out.text = map.next_value::<Atom<'de>>()?.into_cow(),
                         "mime" => out.mime = map.next_value::<Atom<'de>>()?.into_cow(),
                         "name" => out.name = map.next_value::<Atom<'de>>()?.into_cow(),
                         "description" => out.description = map.next_value::<Atom<'de>>()?.into_cow(),
@@ -380,22 +381,30 @@ struct UserFileEntry {
     phase: OrphanPhase,
 }
 
+static USER_FILE_STORE: OnceLock<RwLock<HashMap<String, UserFileEntry>>> = OnceLock::new();
+static USER_FILE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static EMPTY_FILES: OnceLock<Arc<[Attachment]>> = OnceLock::new();
+
 /// User messages' files, by message id. `Message::User` has no field for them, so apps that
 /// build one as a literal keep compiling; `parse_message` fills this and apps read it.
-fn user_file_store() -> &'static Mutex<HashMap<String, UserFileEntry>> {
-    static STORE: OnceLock<Mutex<HashMap<String, UserFileEntry>>> = OnceLock::new();
-    STORE.get_or_init(Default::default)
+fn user_file_store() -> &'static RwLock<HashMap<String, UserFileEntry>> {
+    USER_FILE_STORE.get_or_init(Default::default)
+}
+
+fn empty_files() -> Arc<[Attachment]> {
+    Arc::clone(EMPTY_FILES.get_or_init(|| Arc::from([])))
 }
 
 /// Returns `true` when `USER_FILES` currently holds at least one entry.
 pub fn has_user_files() -> bool {
-    !user_file_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty()
+    USER_FILE_COUNT.load(Ordering::Acquire) > 0
 }
 
 /// Approximate heap bytes retained by the global `USER_FILES` store, deduplicating shared
 /// `Arc<[u8]>` payloads against `seen_bytes`.
 pub fn user_files_bytes(seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
-    let store = user_file_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(lock) = USER_FILE_STORE.get() else { return 0 };
+    let store = lock.read().unwrap_or_else(PoisonError::into_inner);
     let mut total = store
         .capacity()
         .saturating_mul(std::mem::size_of::<String>() + std::mem::size_of::<UserFileEntry>() + 1);
@@ -426,7 +435,10 @@ pub fn user_files_bytes(seen_bytes: &mut std::collections::HashSet<usize>) -> us
 /// returning evicted attachment slices so callers can drop multi-MiB blobs outside the lock and
 /// off the UI thread.
 pub(crate) fn retain_user_files_detached(keep: &dyn Fn(&str) -> bool) -> Vec<Arc<[Attachment]>> {
-    let mut store = user_file_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if USER_FILE_COUNT.load(Ordering::Acquire) == 0 {
+        return Vec::new();
+    }
+    let mut store = user_file_store().write().unwrap_or_else(PoisonError::into_inner);
     let evicted: Vec<Arc<[Attachment]>> = store
         .extract_if(|id, entry| {
             if keep(id) {
@@ -438,6 +450,7 @@ pub(crate) fn retain_user_files_detached(keep: &dyn Fn(&str) -> bool) -> Vec<Arc
         })
         .map(|(_, entry)| entry.files)
         .collect();
+    USER_FILE_COUNT.store(store.len(), Ordering::Release);
     if store.capacity() > store.len().saturating_mul(2).saturating_add(64) {
         store.shrink_to_fit();
     }
@@ -449,7 +462,10 @@ pub(crate) fn retain_user_files_detached(keep: &dyn Fn(&str) -> bool) -> Vec<Arc
 /// on a later grace sweep (callers enforce the inter-sweep delay). Returns whether any entry
 /// remains in `GraceOnce` awaiting confirmation, plus evicted attachment slices for off-UI drops.
 pub fn retain_user_files_grace_detached(keep: &dyn Fn(&str) -> bool) -> (bool, Vec<Arc<[Attachment]>>) {
-    let mut store = user_file_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if USER_FILE_COUNT.load(Ordering::Acquire) == 0 {
+        return (false, Vec::new());
+    }
+    let mut store = user_file_store().write().unwrap_or_else(PoisonError::into_inner);
     if store.is_empty() {
         return (false, Vec::new());
     }
@@ -464,6 +480,7 @@ pub fn retain_user_files_grace_detached(keep: &dyn Fn(&str) -> bool) -> (bool, V
         })
         .map(|(_, entry)| entry.files)
         .collect();
+    USER_FILE_COUNT.store(store.len(), Ordering::Release);
     if store.capacity() > store.len().saturating_mul(2).saturating_add(64) {
         store.shrink_to_fit();
     }
@@ -479,24 +496,27 @@ pub fn retain_user_files_grace_detached(keep: &dyn Fn(&str) -> bool) -> (bool, V
 /// shows beside its words, held outside the transcript. A projection of the timeline that read
 /// them keeps while it holds.
 pub fn prompt_extras_generation() -> u64 {
-    EXTRAS.load(std::sync::atomic::Ordering::Relaxed)
+    EXTRAS.load(Ordering::Acquire)
 }
 
 static EXTRAS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Records that a prompt's extras changed ([`prompt_extras_generation`]).
 pub(crate) fn extras_changed() {
-    EXTRAS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    EXTRAS.fetch_add(1, Ordering::AcqRel);
 }
 
 /// The files on user message `id` (empty when it has none).
 pub fn user_files(id: &str) -> Arc<[Attachment]> {
+    if USER_FILE_COUNT.load(Ordering::Acquire) == 0 {
+        return empty_files();
+    }
     user_file_store()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
         .get(id)
         .map(|entry| entry.files.clone())
-        .unwrap_or_else(|| Arc::from([]))
+        .unwrap_or_else(empty_files)
 }
 
 /// Records the files on user message `id`, as a local echo of a sent prompt has them.
@@ -513,15 +533,42 @@ pub(super) fn record_user_files(id: &str, list: &Value) {
 
 /// Inline attachment keys by UTF-16 mention start.
 pub fn user_file_mentions(id: &str) -> HashMap<usize, String> {
-    let store = user_file_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if USER_FILE_COUNT.load(Ordering::Acquire) == 0 {
+        return HashMap::new();
+    }
+    let store = user_file_store().read().unwrap_or_else(PoisonError::into_inner);
     let Some(entry) = store.get(id) else { return HashMap::new() };
     entry.mentions.iter().map(|&(start, index)| {
         (start, crate::prompt::inline_attachment_key(&entry.files[index]))
     }).collect()
 }
 
+/// Seeds `USER_FILES` for `id` from a cached preview or copy without downgrading an already-loaded
+/// entry. Previews omit inline bytes above `preview::INLINE_MAX` and drop file-mention offsets,
+/// so a late or concurrent preview decode must never overwrite live bytes parsed from the server
+/// or a local send echo (`opencode#72415`).
+pub(super) fn restore_user_files(id: &str, files: Vec<Attachment>) {
+    if files.is_empty() {
+        return;
+    }
+    let mut store = user_file_store().write().unwrap_or_else(PoisonError::into_inner);
+    if let Some(old) = store.get_mut(id)
+        && !old.files.is_empty()
+    {
+        old.phase = OrphanPhase::Live;
+        return;
+    }
+    store.insert(id.to_owned(), UserFileEntry { files: files.into(), mentions: Vec::new(), phase: OrphanPhase::Live });
+    USER_FILE_COUNT.store(store.len(), Ordering::Release);
+    drop(store);
+    extras_changed();
+}
+
 pub(super) fn store_user_files(id: &str, files: Vec<Attachment>, mentions: Vec<(usize, usize)>) {
-    let mut store = user_file_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if files.is_empty() && USER_FILE_COUNT.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let mut store = user_file_store().write().unwrap_or_else(PoisonError::into_inner);
     // A cached page and its refresh describe the same immutable prompt. Preserve the bytes'
     // identity so clients can keep already-decoded images while the refresh is parsed, and clear
     // any pending `GraceOnce` mark so an in-flight refresh is never dropped on the next sweep.
@@ -535,9 +582,15 @@ pub(super) fn store_user_files(id: &str, files: Vec<Attachment>, mentions: Vec<(
         return;
     }
     if files.is_empty() {
-        if store.remove(id).is_some() { extras_changed(); }
+        if store.remove(id).is_some() {
+            USER_FILE_COUNT.store(store.len(), Ordering::Release);
+            drop(store);
+            extras_changed();
+        }
     } else {
         store.insert(id.to_owned(), UserFileEntry { files: files.into(), mentions, phase: OrphanPhase::Live });
+        USER_FILE_COUNT.store(store.len(), Ordering::Release);
+        drop(store);
         extras_changed();
     }
 }

@@ -23,7 +23,7 @@ pub(crate) enum Steady {
         session: String,
         shown: LiveActivity,
         since: f64,
-        /// The current thought title or background job summary, stamped with the label.
+        /// The current thought title, stamped with the label.
         heading: Option<String>,
     },
     /// Holding `shown` (since `since`) while `next` (steady since `first`) waits for settle and
@@ -88,7 +88,14 @@ fn same(a: LiveActivity, b: LiveActivity) -> bool {
             && a.words() == b.words())
 }
 
+#[inline]
 pub(crate) fn step(state: &mut Steady, event: Event<'_>, heading_for: impl FnOnce(LiveActivity) -> Option<String>) -> Effects {
+    let mut heading_for = Some(heading_for);
+    step_in(state, event, &mut |activity| heading_for.take().and_then(|f| f(activity)))
+}
+
+#[inline(never)]
+fn step_in(state: &mut Steady, event: Event<'_>, heading_for: &mut dyn FnMut(LiveActivity) -> Option<String>) -> Effects {
     let Event::Seen { active, now, timing, separate, thought_folded } = event;
     let Some((session, raw)) = active else {
         let changed = !matches!(state, Steady::Idle);
@@ -132,7 +139,7 @@ pub(crate) fn step(state: &mut Steady, event: Event<'_>, heading_for: impl FnOnc
         }
     };
     // The label and its detail settle together. A thought may lose its title
-    // while held; a wait with no remaining jobs must clear its detail.
+    // while held; other activities carry no heading.
     let (heading, changed) = match heading_for(shown) {
         None if old_shown == shown && shown == LiveActivity::Thinking => (old_heading, false),
         next => {

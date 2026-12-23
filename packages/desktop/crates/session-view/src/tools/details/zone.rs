@@ -5,12 +5,12 @@ use std::rc::Rc;
 
 use rune::{Color, Direction, El, Shadow, col, el};
 
-use super::lines::{LineLayout, build_lines, build_oversized_preview, oversized_banner};
-use super::tree::{TreeLine, build_tree_lines};
+use super::lines::{LineLayout, PreparedLines, build_oversized_preview};
+use super::tree::TreeLine;
 use super::{LINE_H, OVERSIZED_BANNER_H, PAD_Y};
 use crate::TimelineHost;
 use crate::palette::Pal;
-use crate::scroller::{Bar, GUTTER as BAR_GUTTER, native_bar, scroller};
+use crate::scroller::GUTTER as BAR_GUTTER;
 use crate::style::{HOVER_FADE, hover_none};
 
 /// Calibrated Editor Sheet surface tokens across Default (`oc-2`) and custom themes. Every zone
@@ -76,16 +76,17 @@ pub(super) struct ZoneSpec<'a> {
     pub(super) id: &'a str,
     pub(super) part: &'static str,
     pub(super) region_label: &'static str,
-    pub(super) copy_text: &'a str,
+    pub(super) copy_text: Rc<str>,
     pub(super) copy_label: &'static str,
     pub(super) is_error: bool,
+    pub(super) lines: Option<&'a PreparedLines>,
 }
 
 pub(super) struct OversizedZone {
     pub(super) session: String,
     pub(super) call_id: String,
-    pub(super) first: String,
-    pub(super) last: String,
+    pub(super) first: Rc<str>,
+    pub(super) last: Rc<str>,
     pub(super) bytes: usize,
 }
 
@@ -100,31 +101,136 @@ pub(super) enum ZoneContent<'a> {
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<ZoneContent<'_>>() == 48);
 
-pub(super) fn zone<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, spec: ZoneSpec<'_>, content: ZoneContent<'_>) -> El {
+struct LinesCall<'a> {
+    raw: &'a str,
+    lang: Option<(&'static str, usize)>,
+    ink: Option<Color>,
+    layout: LineLayout,
+    cached: Option<&'a PreparedLines>,
+    a11y_label: Option<&'static str>,
+}
+
+struct TriplePressArgs {
+    copy_key: String,
+    copied: Rc<str>,
+    copy_right: f32,
+    gutter_w: f32,
+    overflows_y: bool,
+    overflows_x: bool,
+}
+
+#[inline(never)]
+fn zone_press_in_bounds(rect: [f32; 4], copy_right: f32, gutter_w: f32, overflows: (bool, bool)) -> bool {
+    let [x, y, w, h] = rect;
+    let inside = (0.0..=w).contains(&x) && (0.0..=h).contains(&y);
+    let on_copy_btn = x >= w - (copy_right + 26.0) && y <= 32.0;
+    let on_v_bar = overflows.0 && x >= w - BAR_GUTTER;
+    let on_h_bar = overflows.1 && x >= gutter_w && y >= h - BAR_GUTTER;
+    inside && !on_copy_btn && !on_v_bar && !on_h_bar
+}
+
+mod ops {
+    use std::rc::Rc;
+
+    use rune::El;
+
+    use super::super::lines::{LineLayout, build_lines, oversized_banner};
+    use super::super::tree::{TreeLine, build_tree_lines};
+    use super::{LinesCall, OversizedZone, TriplePressArgs, zone_press_in_bounds};
+    use crate::TimelineHost;
+    use crate::palette::Pal;
+    use crate::scroller::{Bar, native_bar, scroller};
+
+    pub(super) trait ZoneOps: 'static {
+        fn is_copied(&self, key: &str) -> bool;
+        fn assistive(&self) -> bool;
+        fn build_lines(&self, p: &Pal, a: LinesCall<'_>) -> (El, f32);
+        fn build_tree(&self, p: &Pal, lines: &Rc<[TreeLine]>, layout: LineLayout, a11y_label: Option<&'static str>) -> (El, f32);
+        fn oversized_banner(&self, p: &Pal, ov: &OversizedZone, layout: LineLayout) -> El;
+        fn wire_triple_press(&self, viewport: El, a: TriplePressArgs) -> El;
+        fn build_scroller(&self, p: &Pal, key: String, gutter_w: f32, viewport: El, body: El) -> El;
+        fn copy_button(&self, p: &Pal, key: String, done: bool, label: &'static str, copied: Rc<str>) -> El;
+    }
+
+    const _: Option<&dyn ZoneOps> = None;
+
+    impl<S: TimelineHost> ZoneOps for S {
+        fn is_copied(&self, key: &str) -> bool { crate::copied::is_copied(self, key) }
+        fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
+        fn build_lines(&self, p: &Pal, a: LinesCall<'_>) -> (El, f32) {
+            build_lines::<S>(p, a.raw, a.lang, a.ink, a.layout, a.cached, a.a11y_label)
+        }
+        fn build_tree(&self, p: &Pal, lines: &Rc<[TreeLine]>, layout: LineLayout, a11y_label: Option<&'static str>) -> (El, f32) {
+            build_tree_lines::<S>(p, lines, layout, a11y_label)
+        }
+        fn oversized_banner(&self, p: &Pal, ov: &OversizedZone, layout: LineLayout) -> El {
+            oversized_banner::<S>(p, &ov.session, &ov.call_id, ov.bytes, layout)
+        }
+        fn wire_triple_press(&self, viewport: El, a: TriplePressArgs) -> El {
+            viewport.on_any_press(move |s: &mut S, btn, pe, tx| {
+                if !zone_press_in_bounds(
+                    [pe.x, pe.y, pe.w, pe.h],
+                    a.copy_right,
+                    a.gutter_w,
+                    (a.overflows_y, a.overflows_x),
+                ) {
+                    tx.live_only();
+                    return;
+                }
+                crate::copied::observe_zone_press(s, &a.copy_key, btn, [pe.window_x, pe.window_y], &a.copied, tx);
+            })
+        }
+        fn build_scroller(&self, p: &Pal, key: String, gutter_w: f32, viewport: El, body: El) -> El {
+            scroller(key)
+                .scroll_xy()
+                .horizontal_track_offset(gutter_w)
+                .bar(Bar::Styled(native_bar(p)))
+                .build::<S>(p, viewport, body)
+        }
+        fn copy_button(&self, p: &Pal, key: String, done: bool, label: &'static str, copied: Rc<str>) -> El {
+            let glyph = crate::copied::glyph(self, &key, 14.0, if done { p.success } else { p.icon_muted });
+            crate::copied::icon_button_with::<S>(
+                p,
+                "copy",
+                key,
+                done,
+                label,
+                true,
+                glyph,
+                move |_| Some(copied.as_ref().to_owned()),
+            )
+            .hover_group_focus()
+        }
+    }
+}
+
+#[inline(never)]
+fn zone_inner(s: &dyn ops::ZoneOps, p: &Pal, sp: &SheetPal, spec: ZoneSpec<'_>, content: ZoneContent<'_>) -> El {
     let f = zone_faces(p, sp, &spec);
     let copy_key = format!("copy-execute-{}-{}", spec.id, spec.part);
-    let done = crate::copied::is_copied(s, &copy_key);
+    let done = s.is_copied(&copy_key);
 
+    let a11y_label = s.assistive().then_some(spec.region_label);
     let (top_banner, scroll_body, viewport_max_h, overflows_x, allow_triple) = match content {
         ZoneContent::Plain(raw) => {
-            let (rows, min_w) = build_lines::<S>(p, raw, None, None, f.layout);
+            let (rows, min_w) = s.build_lines(p, LinesCall { raw, lang: None, ink: None, layout: f.layout, cached: spec.lines, a11y_label });
             (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
         }
         ZoneContent::Syntax { raw, lang, limit } => {
-            let (rows, min_w) = build_lines::<S>(p, raw, Some((lang, limit)), None, f.layout);
+            let (rows, min_w) = s.build_lines(p, LinesCall { raw, lang: Some((lang, limit)), ink: None, layout: f.layout, cached: spec.lines, a11y_label });
             (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
         }
         ZoneContent::Ink { raw, color } => {
-            let (rows, min_w) = build_lines::<S>(p, raw, None, Some(color), f.layout);
+            let (rows, min_w) = s.build_lines(p, LinesCall { raw, lang: None, ink: Some(color), layout: f.layout, cached: spec.lines, a11y_label });
             (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
         }
         ZoneContent::Tree(lines) => {
-            let (rows, min_w) = build_tree_lines::<S>(p, lines, f.layout);
+            let (rows, min_w) = s.build_tree(p, lines, f.layout, a11y_label);
             (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
         }
         ZoneContent::Oversized(ov) => {
-            let banner = oversized_banner::<S>(p, &ov.session, &ov.call_id, ov.bytes, f.layout);
-            let (rows, min_w) = build_oversized_preview(p, &ov.first, &ov.last, f.layout);
+            let banner = s.oversized_banner(p, &ov, f.layout);
+            let (rows, min_w) = build_oversized_preview(p, &ov.first, &ov.last, f.layout, a11y_label);
             let vp_h = (spec.max_h - OVERSIZED_BANNER_H).max(LINE_H + 2.0 * PAD_Y);
             (Some(banner), rows, vp_h, min_w - spec.dialog_w > 0.5, false)
         }
@@ -132,35 +238,34 @@ pub(super) fn zone<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, spec: ZoneSpe
 
     let mut viewport = viewport_face(viewport_max_h, spec.region_label);
     if allow_triple {
-        let (copy_key, copied) = (copy_key.clone(), spec.copy_text.to_owned());
-        let (copy_right, overflows_y, gutter_w) = (f.copy_right, f.overflows_y, spec.gutter_w);
-        viewport = viewport.on_any_press(move |s: &mut S, btn, pe, tx| {
-            let inside = (0.0..=pe.w).contains(&pe.x) && (0.0..=pe.h).contains(&pe.y);
-            let on_copy_btn = pe.x >= pe.w - (copy_right + 26.0) && pe.y <= 32.0;
-            let on_v_bar = overflows_y && pe.x >= pe.w - BAR_GUTTER;
-            let on_h_bar = overflows_x && pe.x >= gutter_w && pe.y >= pe.h - BAR_GUTTER;
-            if !inside || on_copy_btn || on_v_bar || on_h_bar {
-                tx.live_only();
-                return;
-            }
-            crate::copied::observe_zone_press(s, &copy_key, btn, [pe.window_x, pe.window_y], &copied, tx);
-        });
+        viewport = s.wire_triple_press(
+            viewport,
+            TriplePressArgs {
+                copy_key: copy_key.clone(),
+                copied: Rc::clone(&spec.copy_text),
+                copy_right: f.copy_right,
+                gutter_w: spec.gutter_w,
+                overflows_y: f.overflows_y,
+                overflows_x,
+            },
+        );
     }
 
-    let scrolled = scroller(format!("execute-scroll-{}-{}", spec.id, spec.part))
-        .scroll_xy()
-        .horizontal_track_offset(spec.gutter_w)
-        .bar(Bar::Styled(native_bar(p)))
-        .build::<S>(p, viewport, scroll_body);
-
-    let glyph = crate::copied::glyph(s, &copy_key, 14.0, if done { p.success } else { p.icon_muted });
-    let button = crate::copied::icon_button::<S>(
-        p, "copy", copy_key, done, spec.copy_label, true, glyph, spec.copy_text.to_owned(),
-    )
-    .hover_group_focus();
-
+    let scrolled = s.build_scroller(
+        p,
+        format!("execute-scroll-{}-{}", spec.id, spec.part),
+        spec.gutter_w,
+        viewport,
+        scroll_body,
+    );
+    let button = s.copy_button(p, copy_key, done, spec.copy_label, spec.copy_text);
     let holder = copy_holder(&f, done, button);
     zone_frame(spec.part, f, top_banner, scrolled, holder)
+}
+
+#[inline]
+pub(super) fn zone<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, spec: ZoneSpec<'_>, content: ZoneContent<'_>) -> El {
+    zone_inner(s, p, sp, spec, content)
 }
 
 /// The surface a zone paints with, from its spec: row layout, band colour, the gutter rail and

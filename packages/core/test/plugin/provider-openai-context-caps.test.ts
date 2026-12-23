@@ -144,6 +144,38 @@ describe("OpenAIContextCapsPlugin", () => {
       expect(yield* limit("gpt-6.1-sol-fast")).toEqual(current)
     }),
   )
+
+  it.effect("does not restore a removed model or clone untouched models", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      const providerID = Provider.ID.make("openrouter")
+      const removed = Model.ID.make("openai/gpt-6.2-sol")
+      const untouched = Model.ID.make("google/gemini-4-neon")
+      yield* catalog.transform((catalog) => {
+        catalog.models.update(providerID, removed, (model) => {
+          model.family = Model.Family.make("gpt-sol")
+          model.limit = full
+          model.cost = [base, { ...base, tier: { type: "context", size: 272_000 }, input: price(4) }]
+        })
+        catalog.models.update(providerID, untouched, (model) => {
+          model.family = Model.Family.make("gemini")
+          model.limit = full
+        })
+      })
+      const registry = yield* Model.Service
+      yield* registry.transform((models) => {
+        models.remove(providerID, removed)
+      })
+      const plugin = yield* Plugin.Service
+      yield* OpenAIContextCapsPlugin.effect(yield* PluginHost.make(plugin, "test"))
+
+      expect(yield* registry.get(providerID, removed)).toBeUndefined()
+      const before = yield* registry.get(providerID, untouched)
+      expect(before).toBeDefined()
+      yield* registry.reload()
+      expect(yield* registry.get(providerID, untouched)).toBe(before)
+    }),
+  )
 })
 
 describe("ClaudeContextCapsPlugin", () => {
@@ -180,6 +212,37 @@ describe("ClaudeContextCapsPlugin", () => {
         { context: 1_000_000, output: 64_000 },
       ])
       expect(SessionCompaction.calculateCeiling(capped, undefined)).toBe(367_200)
+    }),
+  )
+
+  it.effect("does not restore a removed model or clone untouched models", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      const providerID = Provider.ID.make("openrouter")
+      const removed = Model.ID.make("anthropic/claude-sonnet-5")
+      const untouched = Model.ID.make("anthropic/claude-haiku-5")
+      yield* catalog.transform((catalog) => {
+        catalog.models.update(providerID, removed, (model) => {
+          model.family = Model.Family.make("claude-sonnet")
+          model.limit = { context: 1_000_000, input: 1_000_000, output: 64_000 }
+        })
+        catalog.models.update(providerID, untouched, (model) => {
+          model.family = Model.Family.make("claude-haiku")
+          model.limit = { context: 200_000, output: 64_000 }
+        })
+      })
+      const registry = yield* Model.Service
+      yield* registry.transform((models) => {
+        models.remove(providerID, removed)
+      })
+      const plugin = yield* Plugin.Service
+      yield* ClaudeContextCapsPlugin.effect(yield* PluginHost.make(plugin, "test"))
+
+      expect(yield* registry.get(providerID, removed)).toBeUndefined()
+      const before = yield* registry.get(providerID, untouched)
+      expect(before).toBeDefined()
+      yield* registry.reload()
+      expect(yield* registry.get(providerID, untouched)).toBe(before)
     }),
   )
 })

@@ -11,7 +11,7 @@ use crate::asks::Pending;
 use crate::changes::{Log, Touched};
 use crate::location::{Location, LocationData};
 use crate::reads::{ReadKey, ReadState};
-use crate::sessions::{SessionKey, Sessions};
+use crate::sessions::{SessionKey, SessionMove, Sessions};
 
 /// A store error. Shared, because one keyed read answers every caller.
 pub type Error = Arc<opencode_api::error::Error>;
@@ -64,6 +64,8 @@ pub struct State {
     next_token: u64,
     /// Status events received while a `session.active` snapshot is in flight, by connection.
     pub(crate) active_updates: Option<(u64, StatusUpdates)>,
+    /// Moves received while each session or family read is in flight, by read ticket token.
+    pub(crate) session_reads: HashMap<u64, HashMap<SessionID, SessionMove>>,
     /// Inbox IDs of optimistic admissions the server has not acknowledged.
     pub(crate) outbox: HashSet<String>,
     pub(crate) deletion_epoch: u64,

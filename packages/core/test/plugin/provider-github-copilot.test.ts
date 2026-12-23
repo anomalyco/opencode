@@ -3,7 +3,7 @@ import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
 import { Location } from "@opencode/core/location"
 import { describe, expect, test } from "bun:test"
-import { Deferred, Effect, Fiber } from "effect"
+import { Deferred, Effect, Fiber, Layer } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { Model } from "@opencode/core/model"
@@ -18,7 +18,7 @@ import {
   GithubCopilotPlugin,
   utilityTitle,
 } from "@opencode/core/plugin/provider/github-copilot"
-import { Message, SystemPart } from "@opencode/ai/effect"
+import { AI, ai, Media, Message, SystemPart } from "@opencode/ai/effect"
 import { Provider } from "@opencode/core/provider"
 import { Integration } from "@opencode/core/integration"
 import { Credential } from "@opencode/core/credential"
@@ -654,6 +654,11 @@ describe("GithubCopilotPlugin", () => {
           model.package = "@opencode/ai/providers/openai/responses"
           model.compatibility = { supportsEffortUpdates: true }
         })
+        editor.models.update(Provider.ID.githubCopilot, Model.ID.make("gpt-image-2.5-flare"), (model) => {
+          model.type = "image"
+          model.package = "@opencode/ai/providers/openai-compatible/images"
+          model.capabilities = { tools: false, input: ["text", "image"], output: ["image"] }
+        })
       })
       yield* addPlugin()
       const route = Effect.fn(function* (id: string) {
@@ -694,6 +699,23 @@ describe("GithubCopilotPlugin", () => {
       )
       expect(luna.api.name).toBe("responses")
       expect(luna.capabilities?.reasoning?.updates).toBe(true)
+
+      const app = yield* App.Service
+      expect(yield* models.get(Provider.ID.githubCopilot, Model.ID.make("gpt-image-2.5-flare"))).toBeUndefined()
+      const image = required(
+        (yield* models.available(["image"])).find(
+          (model) =>
+            model.providerID === Provider.ID.githubCopilot && model.id === Model.ID.make("gpt-image-2.5-flare"),
+        ),
+      )
+      expect({ package: image.package, baseURL: image.settings?.baseURL }).toEqual({
+        package: "@opencode/ai/providers/openai-compatible/images",
+        baseURL: "https://api.githubcopilot.com/v1",
+      })
+      expect(image.headers).toEqual({
+        "User-Agent": App.useragent(app),
+        "X-GitHub-Api-Version": "2026-08-01",
+      })
     }),
   )
 
@@ -1149,5 +1171,137 @@ describe("GithubCopilotPlugin", () => {
         required(yield* models.get(Provider.ID.make("custom-copilot"), Model.ID.make("gpt-5-chat-latest"))).enabled,
       ).toBe(true)
     }),
+  )
+
+  it.effect(
+    "exposes discovered Copilot image models, sends /v1 image requests with Copilot headers, and keeps Auto on chat",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* App.Service
+        const providers = yield* Provider.Service
+        const models = yield* Model.Service
+        const resolver = yield* ModelResolver.Service
+        const hooks = yield* PluginHooks.Service
+        const state = { listed: false }
+        const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+        const api = HttpClient.make((request) =>
+          Effect.sync(() => {
+            if (request.url.endsWith("/copilot_internal/user"))
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({ endpoints: { api: "https://api.business.githubcopilot.com/" } }),
+              )
+            if (request.url.endsWith("/meta")) return HttpClientResponse.fromWeb(request, Response.json({}))
+            if (request.url.endsWith("/models")) {
+              state.listed = true
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  data: [
+                    {
+                      model_picker_enabled: false,
+                      auto: true,
+                      id: "gpt-image-2.5-flare",
+                      name: "GPT Image 2.5 Flare",
+                      version: "gpt-image-2.5-flare",
+                      supported_endpoints: ["/v1/images/generations", "/v1/images/edits"],
+                      billing: { auto_discount: 0.1 },
+                      capabilities: {
+                        type: "image",
+                        family: "gpt-image-2.5-flare",
+                        limits: { max_prompt_tokens: 32_000 },
+                        supports: {},
+                      },
+                    },
+                    {
+                      model_picker_enabled: true,
+                      auto: true,
+                      is_chat_fallback: true,
+                      id: "gpt-5",
+                      name: "GPT-5",
+                      version: "gpt-5",
+                      supported_endpoints: ["/responses"],
+                      capabilities: {
+                        type: "chat",
+                        family: "gpt-5",
+                        limits: { max_output_tokens: 1000, max_prompt_tokens: 8000 },
+                        supports: { tool_calls: true },
+                      },
+                    },
+                  ],
+                }),
+              )
+            }
+            // Even if the Auto router returns an image model ID, Auto must fall back to a chat model.
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                session_token: "token-img",
+                expires_at: 4_000_000_000,
+                selected_model: { id: "gpt-image-2.5-flare" },
+              }),
+            )
+          }),
+        )
+
+        yield* connect()
+        yield* providers.transform((editor) => {
+          editor.models.update(Provider.ID.githubCopilot, Model.ID.make("gpt-image-2.5-flare"), (model) => {
+            model.type = "image"
+            model.headers = { "X-GitHub-Api-Version": "2026-09-01" }
+          })
+        })
+        yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, api))
+        yield* advance(() => state.listed)
+        yield* drain
+
+        const ref = Model.Ref.make({ providerID: Provider.ID.githubCopilot, id: Model.ID.make("gpt-image-2.5-flare") })
+        expect(yield* models.get(ref.providerID, ref.id)).toBeUndefined()
+        expect((yield* models.available()).some((model) => model.id === ref.id)).toBe(false)
+        expect((yield* models.available(["image"])).map((model) => model.id)).toContain(ref.id)
+
+        const resolved = required(yield* resolver.resolveImage(ref))
+        const captured: Array<{ url: string; headers: Record<string, string>; bodyTag: string }> = []
+        const capture = HttpClient.make((request) =>
+          Effect.sync(() => {
+            captured.push({ url: request.url, headers: { ...request.headers }, bodyTag: request.body._tag })
+            return HttpClientResponse.fromWeb(request, Response.json({ data: [{ b64_json: png }] }))
+          }),
+        )
+        const runtime = Layer.fresh(AI.layer).pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, capture)))
+
+        const generated = yield* ai.image.generate({ model: resolved, prompt: "red dot" }).pipe(Effect.provide(runtime))
+        expect(generated.images).toHaveLength(1)
+        expect(captured[0]).toMatchObject({
+          url: "https://api.business.githubcopilot.com/v1/images/generations",
+          bodyTag: "Uint8Array",
+          headers: {
+            authorization: "Bearer token",
+            "user-agent": App.useragent(app),
+            "x-github-api-version": "2026-09-01",
+          },
+        })
+
+        yield* ai.image
+          .generate({ model: resolved, prompt: "make it blue", images: [Media.base64(png, "image/png")] })
+          .pipe(Effect.provide(runtime))
+        expect(captured[1]).toMatchObject({
+          url: "https://api.business.githubcopilot.com/v1/images/edits",
+          bodyTag: "FormData",
+          headers: {
+            authorization: "Bearer token",
+            "user-agent": App.useragent(app),
+            "x-github-api-version": "2026-09-01",
+          },
+        })
+
+        const resolvedAuto = yield* hooks.trigger("session", "experimental.model.resolve", {
+          sessionID: Session.ID.make("ses_auto"),
+          agent: Agent.ID.make("build"),
+          kind: "primary",
+          model: Model.Ref.make({ providerID: Provider.ID.githubCopilot, id: Model.ID.make("auto") }),
+        })
+        expect(resolvedAuto.model.id).toBe(Model.ID.make("gpt-5"))
+      }).pipe(Effect.provide(ModelResolver.layer)),
   )
 })

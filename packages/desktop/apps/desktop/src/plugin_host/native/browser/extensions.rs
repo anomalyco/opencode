@@ -16,12 +16,13 @@ use browser_extensions::review::{InstallEffect, InstallEvent};
 use browser_extensions::sources::{list_browser_extensions, list_chromium_sources};
 use browser_extensions::{ExtensionSource, InstallFailure, ProfileExtension, StoredExtension};
 use opencode_plugin_runtime::js::{
-    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_bool, arg_opt_bool,
-    arg_opt_str, arg_str, arg_val, async_method, data_to_val, json_to_data, json_to_val, map,
-    method, val_to_data,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Key, Val, arg_bool, arg_opt_bool,
+    arg_opt_str, arg_str, arg_val, async_method, decode_data, json_into_data, json_to_val, map,
+    method, record, val_to_data,
 };
 use rune::{FileDialogOptions, Tx};
 
+use super::super::opt_str_val;
 use super::{App, Dep, app_later, cx, is_builtin_user, with_app};
 use crate::surfaces::browser::extensions::{
     BROWSER_EXTENSIONS, CHROME_STORE_VERSION, ExtInstallCore, cached_ext_list, failure_code_str,
@@ -71,16 +72,10 @@ fn lock_core(core: &Arc<Mutex<ExtInstallCore>>) -> MutexGuard<'_, ExtInstallCore
 }
 
 fn decode_stored(ctx: &HostCtx<'_>, val: Val) -> Vec<StoredExtension> {
-    let Ok(data) = val_to_data(ctx, val) else {
+    let Ok(Data::List(items)) = val_to_data(ctx, val) else {
         return Vec::new();
     };
-    let json = data.to_json();
-    let Some(arr) = json.as_array() else {
-        return Vec::new();
-    };
-    arr.iter()
-        .filter_map(|item| serde_json::from_value::<StoredExtension>(item.clone()).ok())
-        .collect()
+    items.iter().filter_map(|item| decode_data::<StoredExtension>(item).ok()).collect()
 }
 
 fn to_js_json(ctx: &mut HostCtx<'_>, val: &impl serde::Serialize) -> Val {
@@ -92,8 +87,24 @@ fn records_json(stored: &[StoredExtension]) -> serde_json::Value {
     serde_json::to_value(stored).unwrap_or_else(|_| serde_json::Value::Array(Vec::new()))
 }
 
+fn set_key_str(ctx: &mut HostCtx<'_>, obj: Val, key: Key, value: &str) {
+    let val = ctx.new_str(value);
+    ctx.obj_set(obj, key, val);
+}
+
+fn set_key_opt_str(ctx: &mut HostCtx<'_>, obj: Val, key: Key, value: Option<&str>) {
+    let val = opt_str_val(ctx, value);
+    ctx.obj_set(obj, key, val);
+}
+
 fn ok_records_val(ctx: &mut HostCtx<'_>, records: &serde_json::Value) -> Val {
-    data_to_val(ctx, &map([("ok", Data::Bool(true)), ("records", json_to_data(records))]))
+    const KEY_OK: Key = Key::new("ok");
+    const KEY_RECORDS: Key = Key::new("records");
+    let obj = ctx.new_object(2);
+    ctx.obj_set(obj, KEY_OK, Val::bool(true));
+    let val = json_to_val(ctx, records);
+    ctx.obj_set(obj, KEY_RECORDS, val);
+    obj
 }
 
 fn failed_data(reason: InstallFailure) -> Data {
@@ -135,7 +146,7 @@ fn finish_stage_result(
             }
             map([
                 ("type", Data::String("review".into())),
-                ("review", json_to_data(&review_json)),
+                ("review", json_into_data(review_json)),
             ])
         }
         Err((reason, message)) => {
@@ -227,7 +238,9 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
         let enabled = arg_bool(args, 1)?;
         let mut stored = decode_stored(ctx, arg_val(args, 2));
         let Some(rec) = stored.iter_mut().find(|r| r.id == ext_id) else {
-            return Ok(data_to_val(ctx, &map([("ok", Data::Bool(false))])));
+            return Ok(record(ctx, 1, |r| {
+                r.bool("ok", false);
+            }));
         };
         rec.enabled = enabled;
         let records = records_json(&stored);
@@ -249,7 +262,9 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
         let ext_id = arg_str(ctx, args, 0)?;
         let mut stored = decode_stored(ctx, arg_val(args, 1));
         let Some(rec) = stored.iter().position(|r| r.id == ext_id).map(|pos| stored.remove(pos)) else {
-            return Ok(data_to_val(ctx, &map([("ok", Data::Bool(false))])));
+            return Ok(record(ctx, 1, |r| {
+                r.bool("ok", false);
+            }));
         };
         let records = records_json(&stored);
         app_later("Browser.ExtRemove", move |s, _| {
@@ -279,15 +294,32 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
     });
 
     ext_method(ctx, obj, "ExtActions", |ctx, args| {
+        const KEY_ID: Key = Key::new("id");
+        const KEY_NAME: Key = Key::new("name");
+        const KEY_TITLE: Key = Key::new("title");
+        const KEY_ICON: Key = Key::new("icon");
+        const KEY_BADGE: Key = Key::new("badge");
+        const KEY_BADGE_COLOR: Key = Key::new("badgeColor");
+        const KEY_BADGE_TEXT_COLOR: Key = Key::new("badgeTextColor");
+        const KEY_ENABLED: Key = Key::new("enabled");
+        const KEY_POPUP: Key = Key::new("popup");
+        const KEY_OPTIONS: Key = Key::new("options");
         cx::read(Dep::Browser);
         let stored = decode_stored(ctx, arg_val(args, 0));
-        let items: Vec<serde_json::Value> = with_app("Browser.ExtActions", |app| {
+        with_app("Browser.ExtActions", |app| {
             let profiles = cached_ext_list(app, &stored);
-            let live = app.workspace_panes.browser.host.extension_actions().to_vec();
-            let mut out = Vec::new();
+            let live = app.workspace_panes.browser.host.extension_actions();
+            let mut rows = Vec::new();
             for rec in stored.iter().filter(|r| r.enabled) {
                 let Some(desc) = profiles.iter().find(|p| p.id == rec.id) else { continue };
                 let act = live.iter().find(|a| a.ext_id == rec.id);
+                rows.push((rec, desc, act));
+            }
+            rows.sort_unstable_by(|a, b| {
+                cmp_ignore_ascii_case(&a.1.name, &b.1.name).then_with(|| a.0.id.cmp(&b.0.id))
+            });
+            let out = ctx.new_array(rows.len());
+            for (rec, desc, act) in rows {
                 let title = act.map(|a| a.title.as_str()).filter(|s| !s.is_empty()).unwrap_or(&desc.name);
                 let icon = act.and_then(|a| a.icon.as_deref()).filter(|s| !s.is_empty()).or(desc.icon.as_deref());
                 let badge = act.map(|a| a.badge_text.as_str()).filter(|s| !s.is_empty());
@@ -299,26 +331,21 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
                 let actionable = act.is_some_and(|a| a.popup.is_some() || a.enabled)
                     || popup.is_some()
                     || options.is_some();
-                out.push(serde_json::json!({
-                    "id": rec.id,
-                    "name": desc.name,
-                    "title": title,
-                    "icon": icon,
-                    "badge": badge,
-                    "badgeColor": badge_bg,
-                    "badgeTextColor": badge_fg,
-                    "enabled": enabled && actionable,
-                    "popup": popup,
-                    "options": options,
-                }));
+                let item = ctx.new_object(10);
+                set_key_str(ctx, item, KEY_ID, &rec.id);
+                set_key_str(ctx, item, KEY_NAME, &desc.name);
+                set_key_str(ctx, item, KEY_TITLE, title);
+                set_key_opt_str(ctx, item, KEY_ICON, icon);
+                set_key_opt_str(ctx, item, KEY_BADGE, badge);
+                set_key_opt_str(ctx, item, KEY_BADGE_COLOR, badge_bg);
+                set_key_opt_str(ctx, item, KEY_BADGE_TEXT_COLOR, badge_fg);
+                ctx.obj_set(item, KEY_ENABLED, Val::bool(enabled && actionable));
+                set_key_opt_str(ctx, item, KEY_POPUP, popup);
+                set_key_opt_str(ctx, item, KEY_OPTIONS, options);
+                ctx.array_push(out, item);
             }
-            out.sort_unstable_by(|a, b| {
-                cmp_ignore_ascii_case(a["name"].as_str().unwrap_or(""), b["name"].as_str().unwrap_or(""))
-                    .then_with(|| a["id"].as_str().unwrap_or("").cmp(b["id"].as_str().unwrap_or("")))
-            });
             Ok(out)
-        })?;
-        Ok(to_js_json(ctx, &items))
+        })
     });
 
     ext_method(ctx, obj, "ExtClick", |ctx, args| {
@@ -329,12 +356,19 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
             let host = &mut s.workspace_panes.browser.host;
             let has_action = host.extension_actions().iter().any(|a| a.ext_id == ext_id);
             if !has_action
-                && let Some(url) =
-                    options_url.filter(|u| u.starts_with(&format!("chrome-extension://{ext_id}/")))
+                && let Some(url) = options_url.filter(|u| {
+                    u.strip_prefix("chrome-extension://")
+                        .and_then(|r| r.strip_prefix(ext_id.as_str()))
+                        .is_some_and(|r| r.starts_with('/'))
+                })
             {
                 let new_id = host.open_extension_page_tab(&url);
-                if let Some(sid) = s.active_session_id().map(str::to_owned) {
-                    s.workspace_panes.browser.session_tabs.entry(sid).or_default().push(new_id);
+                let routed = match &*s.route {
+                    crate::Route::Session { server, id } => Some((server.clone(), id.clone())),
+                    _ => None,
+                };
+                if let Some(key) = routed {
+                    s.workspace_panes.browser.session_tabs.entry(key).or_default().push(new_id);
                 }
                 s.workspace_panes.browser.host.focus_tab(new_id);
                 return;
@@ -489,8 +523,8 @@ fn approve_review(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) 
                 let recs_json = records_json(&stored);
                 done.complete(map([
                     ("type", Data::String("installed".into())),
-                    ("extension", json_to_data(&ext_json)),
-                    ("records", json_to_data(&recs_json)),
+                    ("extension", json_into_data(ext_json)),
+                    ("records", json_into_data(recs_json)),
                 ]));
             }
             Err(reason) => {

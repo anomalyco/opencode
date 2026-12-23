@@ -18,12 +18,13 @@ use opencode_kit::client::Server;
 use rune_core::Waker;
 
 use crate::compress::{self, Compress};
-use crate::core::VtCore;
+use crate::VtCore;
 use crate::inbox::{Inbox, SocketWait};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::persistent_pty::run_persistent_worker;
 use crate::publish::{self, FOREGROUND_ECHO_WINDOW, Handoff, PressureMode, Publish, Urgency};
 pub(crate) use crate::pty_worker::{DirtyKind, apply_worker_cmd};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::pty_worker::run_stream_worker;
 use crate::theme::TerminalTheme;
 use crate::types::{KeyInput, MouseInput, MouseKind, ScrollOp, SelectionOp, TerminalSnapshot, VtEvent};
@@ -127,8 +128,8 @@ pub(crate) enum WorkerCmd {
     LinkAt { col: u16, row: u16, reply: Sender<Option<String>> },
     /// The selection as HTML.
     SelectionHtml(Sender<Option<String>>),
-    /// Drop the scrollback, keeping the screen.
-    ClearScrollback,
+    /// Clear the visible primary screen (keeping the active prompt row) and scrollback.
+    ClearScreen,
     /// A stream's program wrote this.
     Output(Vec<u8>),
     /// A stream's program exited.
@@ -167,6 +168,17 @@ impl<T> Lock<T> {
     }
 }
 
+/// `Lock<Vec<VtEvent>>` with a `has_events` gate synced on guard drop while locked (covers `persistent_pty.rs`).
+pub(crate) struct EventQueue { inner: Lock<Vec<VtEvent>>, has_events: AtomicBool }
+pub(crate) struct EventGuard<'a>(MutexGuard<'a, Vec<VtEvent>>, &'a AtomicBool);
+impl std::ops::Deref for EventGuard<'_> { type Target = Vec<VtEvent>; fn deref(&self) -> &Vec<VtEvent> { &self.0 } }
+impl std::ops::DerefMut for EventGuard<'_> { fn deref_mut(&mut self) -> &mut Vec<VtEvent> { &mut self.0 } }
+impl Drop for EventGuard<'_> { fn drop(&mut self) { let has = !self.0.is_empty(); self.1.store(has, if has { Ordering::Release } else { Ordering::Relaxed }); } }
+impl EventQueue {
+    pub(crate) fn lock(&self) -> EventGuard<'_> { EventGuard(self.inner.lock(), &self.has_events) }
+    pub(crate) fn try_lock(&self) -> Option<EventGuard<'_>> { self.inner.try_lock().map(|g| EventGuard(g, &self.has_events)) }
+}
+
 pub(crate) struct SharedState {
     pub(crate) snapshot: Lock<Arc<TerminalSnapshot>>,
     pub(crate) handoff: Handoff,
@@ -175,9 +187,11 @@ pub(crate) struct SharedState {
     /// When the UI last read the snapshot (ns on the monotonic clock).
     pub(crate) read_at: AtomicU64,
     pub(crate) status: Lock<SessionStatus>,
+    pub(crate) retryable_failure: AtomicBool,
     pub(crate) selected_text: Lock<Option<String>>,
-    pub(crate) events: Lock<Vec<VtEvent>>,
+    pub(crate) events: EventQueue,
     pub(crate) pending_mouse_move: Lock<Option<(u64, MouseInput)>>,
+    pub(crate) has_pending_mouse_move: AtomicBool,
     pub(crate) mouse_move_gen: AtomicU64,
     pub(crate) cursor: AtomicI64,
     pub(crate) revealed: AtomicBool,
@@ -188,14 +202,23 @@ impl SharedState {
     fn new(snapshot: Arc<TerminalSnapshot>, status: SessionStatus, cursor: i64, revealed: bool) -> SharedState {
         SharedState {
             snapshot: Lock::new(snapshot), handoff: Handoff::default(), generation: AtomicU64::new(0),
-            read_at: AtomicU64::new(0), status: Lock::new(status), selected_text: Lock::new(None),
-            events: Lock::new(Vec::new()), pending_mouse_move: Lock::new(None), mouse_move_gen: AtomicU64::new(0), cursor: AtomicI64::new(cursor),
+            read_at: AtomicU64::new(0), status: Lock::new(status), retryable_failure: AtomicBool::new(false), selected_text: Lock::new(None),
+            events: EventQueue { inner: Lock::new(Vec::new()), has_events: AtomicBool::new(false) },
+            pending_mouse_move: Lock::new(None), has_pending_mouse_move: AtomicBool::new(false), mouse_move_gen: AtomicU64::new(0), cursor: AtomicI64::new(cursor),
             revealed: AtomicBool::new(revealed), worker_cache_bytes: AtomicUsize::new(0),
         }
     }
 
     pub(crate) fn set_status(&self, status: SessionStatus) {
-        *self.status.lock() = status;
+        self.set_status_with_retryable(status, false);
+    }
+
+    pub(crate) fn set_status_with_retryable(&self, status: SessionStatus, retryable: bool) {
+        let mut slot = self.status.lock();
+        self.retryable_failure
+            .store(retryable && matches!(status, SessionStatus::Failed(_)), Ordering::Release);
+        *slot = status;
+        drop(slot);
         self.generation.fetch_add(1, Ordering::Release);
     }
 
@@ -204,7 +227,9 @@ impl SharedState {
     pub(crate) fn take_pending_mouse_move(&self, expected_seq: u64) -> Option<MouseInput> {
         let mut slot = self.pending_mouse_move.lock();
         if slot.is_some_and(|(seq, _)| seq == expected_seq) {
-            slot.take().map(|(_, mouse)| mouse)
+            let taken = slot.take().map(|(_, mouse)| mouse);
+            self.has_pending_mouse_move.store(false, Ordering::Relaxed);
+            taken
         } else {
             None
         }
@@ -252,6 +277,7 @@ pub struct TerminalSession {
 }
 
 impl TerminalSession {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn spawn_stream(
         config: TerminalConfig,
         restore: Option<RestoreState>,
@@ -269,6 +295,22 @@ impl TerminalSession {
             .spawn(move || run_stream_worker(config, restore, rx, worker_shared, waker))
             .map_err(|e| format!("failed to spawn terminal worker: {e}"))?;
 
+        Ok((Self { shared, inbox: inbox.clone() }, StreamHandle { inbox }))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn spawn_stream(
+        config: TerminalConfig,
+        restore: Option<RestoreState>,
+        waker: Waker,
+    ) -> Result<(Self, StreamHandle), String> {
+        let (tx, rx) = mpsc::channel();
+        let wait = Arc::new(SocketWait::new().map_err(|e| format!("failed to start terminal worker: {e}"))?);
+        let inbox = Inbox::socket(tx, wait.clone());
+        let blank = Arc::new(TerminalSnapshot::blank(config.cols.max(1), config.rows.max(1), &config.theme));
+        let cursor = restore.as_ref().and_then(|r| r.cursor).unwrap_or(0);
+        let shared = Arc::new(SharedState::new(blank, SessionStatus::Connected, cursor, false));
+        crate::wasm::start_stream(config, restore, rx, wait, shared.clone(), waker);
         Ok((Self { shared, inbox: inbox.clone() }, StreamHandle { inbox }))
     }
 
@@ -338,6 +380,11 @@ impl TerminalSession {
         self.shared.status.lock().clone()
     }
 
+    /// Whether the session ended with a retryable transport failure (`Disconnected` or `Failed`).
+    pub fn is_retryable_failure(&self) -> bool {
+        self.shared.retryable_failure.load(Ordering::Acquire)
+    }
+
     pub fn revealed(&self) -> bool {
         self.shared.revealed.load(Ordering::Acquire)
     }
@@ -351,6 +398,7 @@ impl TerminalSession {
     }
 
     pub fn drain_events(&self) -> Vec<VtEvent> {
+        if !self.shared.events.has_events.load(Ordering::Acquire) { return Vec::new(); }
         std::mem::take(&mut *self.shared.events.lock())
     }
 
@@ -359,10 +407,12 @@ impl TerminalSession {
     }
 
     fn flush_pending_mouse_move(&self) {
+        if !self.shared.has_pending_mouse_move.load(Ordering::Acquire) { return; }
         let pending = {
             let mut slot = self.shared.pending_mouse_move.lock();
             let taken = slot.take().map(|(_, mouse)| mouse);
             if taken.is_some() {
+                self.shared.has_pending_mouse_move.store(false, Ordering::Relaxed);
                 let _ = self.next_mouse_move_seq();
             }
             taken
@@ -386,22 +436,13 @@ impl TerminalSession {
         if mouse.kind == MouseKind::Move {
             let (flushed, notify_seq) = {
                 let mut slot = self.shared.pending_mouse_move.lock();
-                match *slot {
-                    None => {
-                        let seq = self.next_mouse_move_seq();
-                        *slot = Some((seq, mouse));
-                        (None, Some(seq))
-                    }
-                    Some((seq, prev)) if prev.button == mouse.button => {
-                        *slot = Some((seq, mouse));
-                        (None, None)
-                    }
-                    Some((_, prev)) => {
-                        let seq = self.next_mouse_move_seq();
-                        *slot = Some((seq, mouse));
-                        (Some(prev), Some(seq))
-                    }
-                }
+                let out = match *slot {
+                    None => { let seq = self.next_mouse_move_seq(); *slot = Some((seq, mouse)); (None, Some(seq)) }
+                    Some((seq, prev)) if prev.button == mouse.button => { *slot = Some((seq, mouse)); (None, None) }
+                    Some((_, prev)) => { let seq = self.next_mouse_move_seq(); *slot = Some((seq, mouse)); (Some(prev), Some(seq)) }
+                };
+                self.shared.has_pending_mouse_move.store(true, Ordering::Release);
+                out
             };
             if let Some(prev) = flushed {
                 self.inbox.send(WorkerCmd::Mouse(prev));
@@ -459,19 +500,32 @@ impl TerminalSession {
     }
 
     fn ask_worker<T>(&self, cmd: impl FnOnce(Sender<T>) -> WorkerCmd) -> Option<T> {
+        // A page's worker runs on the thread that would wait for it (`persistent_pty_web.rs` /
+        // `wasm/mod.rs`), so it cannot reply inline and `recv_timeout` panics on `wasm32`.
+        if cfg!(target_arch = "wasm32") {
+            return None;
+        }
         let (tx, rx) = mpsc::channel();
         self.inbox.send(cmd(tx)).then_some(())?;
         rx.recv_timeout(SHOW_WAIT).ok()
     }
 
-    /// The OSC 8 link of a viewport cell, asked of the worker (a click's wait: microseconds).
+    /// The OSC 8 link of a viewport cell from the latest published snapshot (synchronous on both
+    /// native and `wasm32`), falling back to the worker on native only when the table truncated.
     pub fn hyperlink_at(&self, col: u16, row: u16) -> Option<String> {
-        self.ask_worker(|reply| WorkerCmd::LinkAt { col, row, reply }).flatten()
+        let snap = self.peek();
+        if let Some(uri) = snap.hyperlink_at(col, row) {
+            return Some(uri.to_owned());
+        }
+        if snap.hyperlinks.as_ref().is_some_and(|h| h.truncated) {
+            return self.ask_worker(|reply| WorkerCmd::LinkAt { col, row, reply }).flatten();
+        }
+        None
     }
 
-    /// Drops the scrollback in this window's view, keeping the screen (ED 3).
-    pub fn clear_scrollback(&self) {
-        self.inbox.send(WorkerCmd::ClearScrollback);
+    /// Clears the visible primary screen (keeping the active prompt row) and scrollback.
+    pub fn clear_screen(&self) {
+        self.inbox.send(WorkerCmd::ClearScreen);
     }
 
     /// The selection as HTML, its colours inline.
@@ -508,6 +562,7 @@ fn instant_ns(at: Instant) -> u64 {
     (at.saturating_duration_since(epoch()).as_nanos() as u64).max(1)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn bootstrap_initial(
     config: &TerminalConfig,
     restore: Option<&RestoreState>,
@@ -679,7 +734,7 @@ impl Screen {
     /// the hold timed out (1 s stalls redrawing a full screen at 60 Hz).
     pub(crate) fn feed(&mut self, mut bytes: &[u8], shared: &SharedState, waker: &Waker) {
         const END: &[u8] = b"\x1b[?2026l";
-        while let Some(at) = find_frame_end(bytes, END) {
+        while let Some(at) = memchr::memmem::find(bytes, END) {
             let (frame, rest) = bytes.split_at(at + END.len());
             self.core.feed(frame);
             if !self.core.render_held() {
@@ -726,16 +781,4 @@ impl Screen {
         }
         reply.send(()).ok();
     }
-}
-
-fn find_frame_end(bytes: &[u8], end: &[u8]) -> Option<usize> {
-    let mut from = 0;
-    while let Some(i) = bytes[from..].iter().position(|&b| b == 0x1b) {
-        let at = from + i;
-        if bytes[at..].starts_with(end) {
-            return Some(at);
-        }
-        from = at + 1;
-    }
-    None
 }

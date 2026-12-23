@@ -14,6 +14,7 @@ import { readFile, realpath, stat } from "node:fs/promises"
 import { fileURLToPath, pathToFileURL } from "url"
 import type { ConfigPluginSource } from "../config/plugin/source.js"
 import type { Generation } from "../plugin.js"
+import { readGuiFiles } from "./gui.js"
 import { PluginPromise } from "./promise.js"
 import { Config } from "../config.js"
 import { ManagedPolicy } from "../managed-policy.js"
@@ -27,11 +28,12 @@ export const make = Effect.fn("PluginModule.make")(function* () {
   const runPromise = yield* FiberSet.makeRuntimePromise()
   const changes = yield* PubSub.unbounded<void>()
   const watched = new Set<string>()
-  const watch = Effect.fn("PluginModule.watch")(function* (file: string) {
-    if (watched.has(file)) return
-    watched.add(file)
+  const watch = Effect.fn("PluginModule.watch")(function* (file: string, ignore?: readonly string[]) {
+    const key = ignore?.length ? `${file}\0${ignore.join(",")}` : file
+    if (watched.has(key)) return
+    watched.add(key)
     const ready = yield* Deferred.make<void>()
-    const target = yield* Effect.promise(() => watchTarget(file))
+    const target = yield* Effect.promise(() => watchTarget(file, ignore))
     const updates = yield* watcher.subscribe(target, Deferred.succeed(ready, undefined))
     yield* updates.pipe(
       Stream.runForEach(() => PubSub.publish(changes, undefined)),
@@ -83,9 +85,11 @@ export function source(target: string, version?: string): Source {
 
 // A missing dependency may have missing parents too. Watch the nearest existing
 // ancestor recursively so creating the rest of the path can trigger recovery.
-function watchTarget(file: string): Promise<Watcher.WatchInput> {
+const IGNORED_GUI_DIRS = [".git", "node_modules", "target"]
+
+function watchTarget(file: string, ignore?: readonly string[]): Promise<Watcher.WatchInput> {
   return stat(file).then(
-    (info) => ({ path: file, type: info.isDirectory() ? "directory" : "file" }),
+    (info) => (info.isDirectory() ? { path: file, type: "directory", ...(ignore?.length ? { ignore } : {}) } : { path: file, type: "file" }),
     (cause) => {
       if (path.dirname(file) === file) throw cause
       return watchTarget(path.dirname(file))
@@ -118,7 +122,7 @@ export class LoadError extends Schema.TaggedError<LoadError>()("PluginModule.Loa
 const load = Effect.fn("PluginModule.load")(function* (
   operation: Extract<ConfigPluginSource.Operation, { type: "add" }>,
   sources: ReturnType<typeof createPluginSources>,
-  watch: (file: string) => Effect.Effect<void>,
+  watch: (file: string, ignore?: readonly string[]) => Effect.Effect<void>,
   options?: { readonly install?: boolean },
 ) {
   const local = path.isAbsolute(operation.target)
@@ -194,7 +198,7 @@ const loadGui = Effect.fn("PluginModule.loadGui")(function* (
   options: Record<string, unknown>,
   revision: string,
   local: boolean,
-  watch: (file: string) => Effect.Effect<void>,
+  watch: (file: string, ignore?: readonly string[]) => Effect.Effect<void>,
 ) {
   if (entry.format === "legacy-cjs") {
     yield* Effect.logWarning(
@@ -223,9 +227,10 @@ const loadGui = Effect.fn("PluginModule.loadGui")(function* (
     })
     return undefined
   }
-  // A local plugin's `plugin.toml` is outside the server entry's import graph: watch it and hash its bytes so edits
-  // reload the GUI without restarting the server entry. (Rune Desktop watches local plugin folders directly on disk.)
-  if (local) yield* watch(resolved.manifest)
+  // A local plugin's `./gui-experimental` folder is outside the server entry's import graph: watch its directory and
+  // hash kept files so web and remote clients receive `plugin.updated` on any GUI file edit without restarting the
+  // server entry.
+  if (local) yield* watch(resolved.directory, IGNORED_GUI_DIRS)
   const manifestHash = local
     ? yield* Effect.promise(() => readFile(resolved.manifest).then(Hash.sha256, () => undefined))
     : undefined
@@ -236,6 +241,7 @@ const loadGui = Effect.fn("PluginModule.loadGui")(function* (
     })
     return undefined
   }
+  const guiFiles = local ? yield* Effect.promise(() => readGuiFiles(resolved.directory)) : undefined
   // The GUI receives the same options as the server entry; they cross to the app, so they must be JSON.
   const guiOptions = yield* Schema.decodeUnknownEffect(GuiOptions)(options).pipe(
     Effect.mapError(
@@ -245,7 +251,7 @@ const loadGui = Effect.fn("PluginModule.loadGui")(function* (
   return {
     directory: resolved.directory,
     manifest: resolved.manifest,
-    revision: Hash.sha256(JSON.stringify([revision, manifestHash])),
+    revision: Hash.sha256(JSON.stringify([revision, manifestHash, guiFiles])),
     options: guiOptions,
   } satisfies GuiBundle
 })

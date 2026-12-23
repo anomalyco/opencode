@@ -1,9 +1,10 @@
 export * as Host from "./host.js"
 
-import { existsSync, readFileSync, statSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { Option, Schema } from "effect"
+import { containsDirectory } from "@opencode/util/path"
 import { importModule, resolveModule } from "@opencode/util/runtime-import"
 
 export interface Target {
@@ -29,7 +30,8 @@ export interface Entrypoints {
   readonly rpc?: string
   /**
    * The `./gui-experimental` GUI entrypoint: either a Psychoscript `plugin.toml` manifest (or `plugin.toml` in a
-   * local directory without `exports`) or a legacy prebuilt CommonJS bundle (`gui-experimental.cjs` / `.js`).
+   * local directory without `exports`, excluding contract `2.x` native TUI manifests) or a legacy prebuilt CommonJS
+   * bundle (`gui-experimental.cjs` / `.js`).
    */
   readonly gui?: GuiEntrypoint
   /** Diagnostic message when a declared `./gui-experimental` export or local GUI entry is invalid or unsupported. */
@@ -116,11 +118,16 @@ function resolveGui(
       const gui = classifyGui(file)
       return gui ? { gui } : { guiError: `Unsupported ./gui-experimental target: ${file}` }
     }
-    const file = entry(["plugin.toml", "gui-experimental.cjs", "gui-experimental.js"])
+    const manifest = entry(["plugin.toml"])
+    const file =
+      manifest && !isNativeTuiManifest(manifest, target.directory)
+        ? manifest
+        : entry(["gui-experimental.cjs", "gui-experimental.js"])
     if (file) {
       const gui = classifyGui(file)
       return gui ? { gui } : { guiError: `Invalid GUI entrypoint: ${file}` }
     }
+    if (manifest) return {}
     const localManifest = path.join(target.directory, "plugin.toml")
     const info = statSync(localManifest, { throwIfNoEntry: false })
     if (info && !info.isFile()) return { guiError: `plugin.toml is not a file: ${localManifest}` }
@@ -144,6 +151,46 @@ function classifyGui(file: string): GuiEntrypoint | undefined {
   }
   if (/\.c?js$/.test(pathname)) {
     return { format: "legacy-cjs", file }
+  }
+  return undefined
+}
+
+// Matches `opencode_plugin::source::SOURCES` in packages/cli-rs.
+const MAX_NATIVE_MANIFEST_BYTES = 1024 * 1024
+
+// Mirrors `opencode_plugin::source::carrier` in packages/cli-rs (which leaves 1.x manifests to Desktop):
+// a conventional root `plugin.toml` declaring contract 2.x belongs to the native TUI script carrier, not Desktop GUI.
+function isNativeTuiManifest(file: string, root: string): boolean {
+  try {
+    const pathname = fileURLToPath(file)
+    if (path.basename(pathname) !== "plugin.toml") return false
+    const realManifest = realpathSync(pathname)
+    if (!containsDirectory(realpathSync(root), realManifest)) return false
+    const info = statSync(realManifest, { throwIfNoEntry: false })
+    if (!info?.isFile() || info.size > MAX_NATIVE_MANIFEST_BYTES) return false
+    const contract = manifestValue(readFileSync(realManifest, "utf8"), "contract")
+    return contract !== undefined && /^2\.\d+$/.test(contract)
+  } catch {
+    return false
+  }
+}
+
+// Reads a top-level string key before the first `[table]` header, allowing single or double quotes and a trailing
+// `#` comment. Matches `opencode_plugin::source::manifest_value`.
+function manifestValue(text: string, key: string): string | undefined {
+  for (const raw of text.split("\n")) {
+    const line = raw.trim()
+    if (line.startsWith("#")) continue
+    if (line.startsWith("[")) return undefined
+    const eq = line.indexOf("=")
+    if (eq < 0 || line.slice(0, eq).trim() !== key) continue
+    const value = line.slice(eq + 1).trimStart()
+    const quote = value[0]
+    if (quote !== '"' && quote !== "'") return undefined
+    const end = value.indexOf(quote, 1)
+    if (end < 0) return undefined
+    const rest = value.slice(end + 1).trimStart()
+    return rest === "" || rest.startsWith("#") ? value.slice(1, end) : undefined
   }
   return undefined
 }

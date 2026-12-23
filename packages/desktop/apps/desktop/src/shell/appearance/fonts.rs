@@ -9,14 +9,28 @@
 //! `rune::text::add_static_font`, and `wasm32` fetches the four cuts on demand via
 //! `rune::web::font_url_now` while preserving `FACE_WEIGHTS` overrides across every window.
 
+#![forbid(unsafe_code)]
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use opencode_feature_settings::{Settings, matches_font_name};
 use rune::Tx;
+use rune_knobs::Knob;
 
-use crate::settings::Settings;
-
+pub(crate) use super::adapter::{
+    ensure_fonts_for_knobs as ensure_for_knobs, ensure_fonts_for_settings as ensure_for_settings,
+};
 use super::{CODE_FONTS, FACE_WEIGHTS, UI_FONTS};
+
+/// Target-specific optional `CommitMono` asset provider supplied by the desktop adapter.
+#[derive(Clone, Copy)]
+pub(super) struct CommitMonoSource {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) faces: fn() -> &'static [&'static [u8]],
+    #[cfg(target_arch = "wasm32")]
+    pub(super) late_urls: &'static [&'static str],
+}
 
 /// Explicit lifecycle state for on-demand registration/fetching of bundled `CommitMono` faces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,11 +83,11 @@ pub(crate) fn is_commit_mono_url(url: &str) -> bool {
     url.contains("CommitMono")
 }
 
-/// Returns `true` when `name` matches Commit Mono (`"CommitMono"` or `"Commit Mono"`,
-/// ASCII case-insensitive, ignoring surrounding whitespace and CSS quotes).
+/// Returns `true` when `name` matches Commit Mono (ignoring ASCII case, whitespace, and
+/// surrounding CSS quotes).
 fn is_commit_mono_name(name: &str) -> bool {
-    let name = name.trim().trim_matches(['"', '\'']).trim();
-    name.eq_ignore_ascii_case("commitmono") || name.eq_ignore_ascii_case("commit mono")
+    let name = name.trim().trim_matches(['"', '\'']);
+    matches_font_name(name, "Commit Mono")
 }
 
 /// Returns `true` when a built-in preset's primary CSS family is Commit Mono.
@@ -105,14 +119,14 @@ fn uses_commit_mono(settings: &Settings) -> bool {
 
 /// Returns `true` when the `Terminal font` knob resolves to Commit Mono (`0`), matching
 /// `terminal_font_style` (including clamping and builds without the `knobs` feature).
-fn knobs_use_commit_mono(knobs: &rune_knobs::Knobs) -> bool {
-    knobs.get(&crate::terminal::TERM_FONT).round() as u8 == 0
+fn knobs_use_commit_mono(knobs: &rune_knobs::Knobs, term_font: &Knob) -> bool {
+    knobs.get(term_font).round() as u8 == 0
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn load_commit_mono_faces(mut tx: Option<&mut Tx>) -> bool {
+fn load_commit_mono_faces(source: CommitMonoSource, mut tx: Option<&mut Tx>) -> bool {
     let mut registered_any = false;
-    for &bytes in crate::commit_mono_fonts() {
+    for &bytes in (source.faces)() {
         let families = if let Some(tx) = tx.as_deref_mut() {
             tx.add_static_font(bytes)
         } else {
@@ -124,9 +138,9 @@ fn load_commit_mono_faces(mut tx: Option<&mut Tx>) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn load_commit_mono_faces(_tx: Option<&mut Tx>) -> bool {
+fn load_commit_mono_faces(source: CommitMonoSource, _tx: Option<&mut Tx>) -> bool {
     let mut fetched_any = false;
-    for &url in crate::LATE_FONTS {
+    for &url in source.late_urls {
         if is_commit_mono_url(url) {
             rune::web::font_url_now(url);
             fetched_any = true;
@@ -136,7 +150,7 @@ fn load_commit_mono_faces(_tx: Option<&mut Tx>) -> bool {
 }
 
 /// Registers (native) or fetches on demand (`wasm32`) all bundled `CommitMono` cuts once.
-fn register_commit_mono(tx: Option<&mut Tx>) {
+fn register_commit_mono(source: CommitMonoSource, tx: Option<&mut Tx>) {
     if LOADED.load(Ordering::Acquire) {
         return;
     }
@@ -145,7 +159,7 @@ fn register_commit_mono(tx: Option<&mut Tx>) {
         return;
     }
     rune::text::set_face_weights(FACE_WEIGHTS);
-    let registered_any = load_commit_mono_faces(tx);
+    let registered_any = load_commit_mono_faces(source, tx);
     if step(&mut state, CommitMonoEvent::Finished { registered_any })
         == CommitMonoEffect::PublishLoaded
     {
@@ -154,17 +168,26 @@ fn register_commit_mono(tx: Option<&mut Tx>) {
 }
 
 /// Ensures `CommitMono` is registered/fetched if `settings` selects it for UI, code, or terminal text.
-pub(crate) fn ensure_for_settings(settings: &Settings, tx: Option<&mut Tx>) {
+pub(super) fn ensure_for_settings_with(
+    settings: &Settings,
+    source: CommitMonoSource,
+    tx: Option<&mut Tx>,
+) {
     if LOADED.load(Ordering::Acquire) || !uses_commit_mono(settings) {
         return;
     }
-    register_commit_mono(tx);
+    register_commit_mono(source, tx);
 }
 
 /// Ensures `CommitMono` is registered/fetched if the `Terminal font` knob resolves to Commit Mono (`0`).
-pub(crate) fn ensure_for_knobs(knobs: &rune_knobs::Knobs, tx: Option<&mut Tx>) {
-    if LOADED.load(Ordering::Acquire) || !knobs_use_commit_mono(knobs) {
+pub(super) fn ensure_for_knobs_with(
+    knobs: &rune_knobs::Knobs,
+    term_font: &Knob,
+    source: CommitMonoSource,
+    tx: Option<&mut Tx>,
+) {
+    if LOADED.load(Ordering::Acquire) || !knobs_use_commit_mono(knobs, term_font) {
         return;
     }
-    register_commit_mono(tx);
+    register_commit_mono(source, tx);
 }

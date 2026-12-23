@@ -3,6 +3,7 @@
 use cef::{BrowserHost, ImplBrowserHost, KeyEvent, KeyEventType, sys};
 
 use crate::handlers::{ascii_vk, mac_key_code, native_key_code};
+use crate::with_synthetic_current_event;
 
 struct NamedKey {
     vk: i32,
@@ -79,7 +80,7 @@ pub fn send_key(
                     unmodified_character: unmod,
                     ..Default::default()
                 };
-                host.send_key_event(Some(&raw_down));
+                with_synthetic_current_event(|| host.send_key_event(Some(&raw_down)));
                 for &unit in units {
                     // Windows CEF reads the UTF-16 character from `windows_key_code` (as in
                     // `WM_CHAR`), whereas Linux CEF maps `windows_key_code` through
@@ -94,7 +95,7 @@ pub fn send_key(
                         unmodified_character: if units.len() == 1 { unmod } else { unit },
                         ..Default::default()
                     };
-                    host.send_key_event(Some(&chr));
+                    with_synthetic_current_event(|| host.send_key_event(Some(&chr)));
                 }
             } else {
                 let up = KeyEvent {
@@ -106,7 +107,7 @@ pub fn send_key(
                     unmodified_character: unmod,
                     ..Default::default()
                 };
-                host.send_key_event(Some(&up));
+                with_synthetic_current_event(|| host.send_key_event(Some(&up)));
             }
         }
         return;
@@ -133,7 +134,7 @@ pub fn send_key(
         unmodified_character: key_char,
         ..Default::default()
     };
-    host.send_key_event(Some(&ev));
+    with_synthetic_current_event(|| host.send_key_event(Some(&ev)));
     if down && let Some(c) = spec.char_event {
         let chr = KeyEvent {
             type_: KeyEventType::from(sys::cef_key_event_type_t::KEYEVENT_CHAR),
@@ -144,6 +145,6 @@ pub fn send_key(
             unmodified_character: c,
             ..Default::default()
         };
-        host.send_key_event(Some(&chr));
+        with_synthetic_current_event(|| host.send_key_event(Some(&chr)));
     }
 }

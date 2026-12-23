@@ -1,9 +1,10 @@
-//! Write-behind coalescing buffers for the `wasm32` storage backend (`state`, `windows`,
+//! Write-behind coalescing buffers for the `wasm32` storage backend (`state`,
 //! `docs`, `previews`, `caches`) with per-key `QuotaExceededError` isolation and a synchronous
 //! `localStorage` emergency draft journal for `pagehide` / `visibilitychange` durability.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
+use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -15,9 +16,9 @@ use wasm_bindgen::JsValue;
 use crate::cache::{Doc, PostLoadGuard};
 use crate::machine::draft_gc::DraftGcEvent;
 use crate::machine::write_behind::{self as wb, WriteBehindEffect, WriteBehindEvent};
-use crate::{FlushReason, Loaded, WindowFrame};
+use crate::{FlushReason, Loaded};
 
-use super::idb::{BatchOutcome, Idb, QueuedIdb, bytes, classify_js_error, get, put, write_batch_isolated};
+use super::idb::{BatchOutcome, Idb, QueuedIdb, bytes, classify_js_error, get_batch, put, write_batch_isolated};
 
 pub(super) fn pack_tagged(tag: i64, data: &[u8]) -> JsValue {
     let mut b = tag.to_le_bytes().to_vec();
@@ -32,7 +33,7 @@ pub(super) fn unpack_tagged(v: &JsValue) -> Option<(i64, Vec<u8>)> {
     }
     Some((i64::from_le_bytes(b[..8].try_into().unwrap_or([0; 8])), b[8..].to_vec()))
 }
-use super::{FRAMES, Web, gc_event, later, lock_cache, now_ms};
+use super::{Web, gc_event, later, lock_cache, now_ms};
 
 pub(super) type StateKey = (String, String);
 pub(super) type Value = Option<Arc<str>>;
@@ -43,7 +44,6 @@ pub(super) type TaggedValue = Option<(i64, Arc<[u8]>)>;
 /// Coalescing delays on `wasm32`: `pagehide` and `visibilitychange` flush immediately.
 pub(super) const STATE_MS: u64 = 2_000;
 pub(super) const DOCS_MS: u64 = 3_000;
-pub(super) const WINDOWS_MS: u64 = 2_000;
 pub(super) const PREVIEWS_MS: u64 = 5_000;
 pub(super) const CACHES_MS: u64 = 5_000;
 
@@ -53,7 +53,6 @@ const MAX_JOURNAL_BYTES: usize = 512 * 1024;
 
 pub(super) fn has_any_pending(web: &Web) -> bool {
     wb::has_pending(&web.state)
-        || wb::has_pending(&web.windows)
         || wb::has_pending(&web.docs)
         || wb::has_pending(&web.previews)
         || wb::has_pending(&web.caches)
@@ -65,11 +64,58 @@ pub(super) fn flush_all(web: &Rc<RefCell<Web>>, reason: FlushReason) -> usize {
     }
     let mut rows = 0;
     rows += state_event(web, WriteBehindEvent::FlushRequested);
-    rows += windows_event(web, WriteBehindEvent::FlushRequested);
     rows += docs_event(web, WriteBehindEvent::FlushRequested);
     rows += previews_event(web, WriteBehindEvent::FlushRequested);
     rows += caches_event(web, WriteBehindEvent::FlushRequested);
     rows
+}
+
+/// Exact UTF-8 byte length of a JSON-encoded string under `serde_json`'s `CompactFormatter`
+/// (control bytes `0x00..=0x1F`, `"`, and `\\` are escaped; non-ASCII UTF-8 passes through verbatim).
+fn json_str_wire_len(s: &str) -> usize {
+    let extra = s.bytes().fold(0usize, |acc, b| {
+        acc.saturating_add(match b {
+            b'"' | b'\\' | 0x08..=0x0A | 0x0C | 0x0D => 1,
+            0x00..=0x07 | 0x0B | 0x0E..=0x1F => 5,
+            _ => 0,
+        })
+    });
+    s.len().saturating_add(2).saturating_add(extra)
+}
+
+/// Exact UTF-8 byte length of `serde_json::to_string(v)` without allocating.
+/// Callers pass values decoded by `serde_json::from_str`, so nesting depth is already bounded.
+fn json_val_wire_len(v: &JsonValue) -> usize {
+    match v {
+        JsonValue::Null => 4,
+        JsonValue::Bool(true) => 4,
+        JsonValue::Bool(false) => 5,
+        JsonValue::String(s) => json_str_wire_len(s),
+        JsonValue::Number(n) => {
+            struct CountWriter(usize);
+            impl fmt::Write for CountWriter {
+                fn write_str(&mut self, s: &str) -> fmt::Result {
+                    self.0 = self.0.saturating_add(s.len());
+                    Ok(())
+                }
+            }
+            let mut w = CountWriter(0);
+            let Ok(()) = fmt::write(&mut w, format_args!("{n}")) else { return 0 };
+            w.0
+        }
+        JsonValue::Array(a) => a.iter().fold(
+            2usize.saturating_add(a.len().saturating_sub(1)),
+            |acc, item| acc.saturating_add(json_val_wire_len(item)),
+        ),
+        JsonValue::Object(m) => m.iter().fold(
+            2usize.saturating_add(m.len().saturating_sub(1)),
+            |acc, (k, val)| {
+                acc.saturating_add(json_str_wire_len(k))
+                    .saturating_add(1)
+                    .saturating_add(json_val_wire_len(val))
+            },
+        ),
+    }
 }
 
 /// Synchronously snapshots all currently buffered or in-flight `Cmd::Doc` entries into
@@ -93,22 +139,23 @@ fn snapshot_draft_journal(web: &Rc<RefCell<Web>>) {
         .flatten()
         .and_then(|raw| serde_json::from_str::<Map<String, JsonValue>>(&raw).ok())
         .unwrap_or_default();
-    let mut approx_bytes: usize = map.iter().map(|(k, v)| k.len() + v.to_string().len()).sum();
+    let mut approx_bytes: usize = map.iter().fold(0usize, |acc, (k, v)| {
+        acc.saturating_add(k.len()).saturating_add(json_val_wire_len(v))
+    });
     for (k, v) in pending {
-        let is_tombstone = v.is_none();
+        let old_size = map.get(&k).map_or(0, |old| k.len().saturating_add(json_val_wire_len(old)));
+        let new_size = k.len().saturating_add(v.as_deref().map_or(4, json_str_wire_len));
+        let next_bytes = approx_bytes
+            .saturating_sub(old_size)
+            .saturating_add(new_size);
+        if v.is_some() && next_bytes > MAX_JOURNAL_BYTES {
+            continue;
+        }
+        approx_bytes = next_bytes;
         let val = match v {
             Some(text) => JsonValue::String(text.to_string()),
             None => JsonValue::Null,
         };
-        let old_size = map.get(&k).map_or(0, |old| k.len() + old.to_string().len());
-        let new_size = k.len() + val.to_string().len();
-        let next_bytes = approx_bytes
-            .saturating_sub(old_size)
-            .saturating_add(new_size);
-        if !is_tombstone && next_bytes > MAX_JOURNAL_BYTES {
-            continue;
-        }
-        approx_bytes = next_bytes;
         map.insert(k, val);
     }
     if let Ok(encoded) = serde_json::to_string(&map)
@@ -323,44 +370,39 @@ pub(super) fn load_state(web: &Rc<RefCell<Web>>, names: Vec<String>, done: Optio
 }
 
 pub(super) fn load_docs(web: &Rc<RefCell<Web>>, keys: Vec<String>, done: Option<Loaded>) {
-    let left = Rc::new(RefCell::new((keys.len(), Vec::<String>::new(), done)));
-    if keys.is_empty()
-        && let Some(done) = left.borrow_mut().2.take()
-    {
-        done();
+    if keys.is_empty() {
+        if let Some(done) = done {
+            done();
+        }
+        return;
     }
-    for key in keys {
-        let (cache, left) = (web.borrow().cache.clone(), left.clone());
-        let k = key.clone();
-        get(web, "documents", &key, move |v| {
-            let mut pinned = false;
-            if let Some(text) = v.as_string() {
-                let mut c = lock_cache(&cache);
-                if matches!(c.docs.get(&k), Some(Doc::Stored)) {
-                    c.pin_doc_load(&k);
-                    c.docs.insert(k.clone(), Doc::Present(text.into()));
-                    pinned = true;
+    let cache = web.borrow().cache.clone();
+    get_batch(web, "documents", keys, move |keys, vals| {
+        let mut pinned = Vec::new();
+        if let Some(vals) = vals {
+            let mut c = lock_cache(&cache);
+            for (key, v) in keys.into_iter().zip(vals.iter()) {
+                if matches!(c.docs.get(&key), Some(Doc::Stored))
+                    && let Some(text) = v.as_string()
+                {
+                    c.pin_doc_load(&key);
+                    if let Some(slot) = c.docs.get_mut(&key) {
+                        *slot = Doc::Present(text.into());
+                    }
+                    pinned.push(key);
                 }
             }
-            let (finished_done, finished_pins) = {
-                let mut l = left.borrow_mut();
-                if pinned {
-                    l.1.push(k);
-                }
-                l.0 -= 1;
-                if l.0 == 0 { (l.2.take(), std::mem::take(&mut l.1)) } else { (None, Vec::new()) }
-            };
-            if let Some(done) = finished_done {
-                done();
+        }
+        if let Some(done) = done {
+            done();
+        }
+        if !pinned.is_empty() {
+            let mut c = lock_cache(&cache);
+            for key in &pinned {
+                c.finish_doc_load(key);
             }
-            if !finished_pins.is_empty() {
-                let mut c = lock_cache(&cache);
-                for key in &finished_pins {
-                    c.finish_doc_load(key);
-                }
-            }
-        });
-    }
+        }
+    });
 }
 
 pub(super) fn ls_set_classified(web: &Rc<RefCell<Web>>, key: &str, value: Option<&str>) -> Result<(), (String, bool)> {
@@ -459,64 +501,6 @@ fn write_state_isolated(web: &Rc<RefCell<Web>>, batch: &IndexMap<StateKey, State
     } else {
         LsOutcome::AllOk
     }
-}
-
-pub(super) fn windows_event(web: &Rc<RefCell<Web>>, event: WriteBehindEvent<String, Option<WindowFrame>>) -> usize {
-    let effects: Vec<_> = {
-        let mut w = web.borrow_mut();
-        let Web { seq, windows, .. } = &mut *w;
-        wb::step(seq, windows, event, WINDOWS_MS).into_iter().collect()
-    };
-    let mut written = 0;
-    for effect in effects {
-        match effect {
-            WriteBehindEffect::ArmTimer { attempt, delay_ms } => {
-                let again = web.clone();
-                later(delay_ms, move || { windows_event(&again, WriteBehindEvent::TimerFired { attempt }); });
-            }
-            WriteBehindEffect::WriteBatch { attempt, batch } => {
-                written += batch.len();
-                let mut entries: Vec<(&String, &Option<WindowFrame>)> = batch.iter().collect();
-                entries.sort_by_key(|(_, f)| u8::from(f.is_some()));
-                let mut succeeded = HashSet::new();
-                let mut quota_err: Option<String> = None;
-                let mut transient_err: Option<String> = None;
-                for (id, frame) in entries {
-                    let ls_key = [FRAMES, ":", id.as_str()].concat();
-                    let json = frame.map(|f| f.to_json().to_string());
-                    match ls_set_classified(web, &ls_key, json.as_deref()) {
-                        Ok(()) => { succeeded.insert(id.clone()); }
-                        Err((msg, true)) => {
-                            web_sys::console::warn_1(&format!("opencode-storage: skipping {ls_key} after quota error: {msg}").into());
-                            if quota_err.is_none() { quota_err = Some(msg); }
-                        }
-                        Err((msg, false)) => {
-                            if transient_err.is_none() { transient_err = Some(msg); }
-                        }
-                    }
-                }
-                let next = if let Some(error) = transient_err {
-                    crate::note_write(Some((error.clone(), false)));
-                    if !succeeded.is_empty() {
-                        let _ = windows_event(web, WriteBehindEvent::Drop(Box::new(move |k, _| succeeded.contains(k))));
-                    }
-                    WriteBehindEvent::WriteFailed { attempt, error }
-                } else if let Some(msg) = quota_err {
-                    crate::note_write(Some((msg, true)));
-                    WriteBehindEvent::WriteSucceeded { attempt }
-                } else {
-                    crate::note_write(None);
-                    WriteBehindEvent::WriteSucceeded { attempt }
-                };
-                written += windows_event(web, next);
-            }
-            WriteBehindEffect::ReportError(e) => {
-                web_sys::console::warn_1(&format!("opencode-storage: window write failed, retrying: {e}").into());
-            }
-            WriteBehindEffect::CancelTimer | WriteBehindEffect::RejectClosed => {}
-        }
-    }
-    written
 }
 
 pub(super) fn docs_event(web: &Rc<RefCell<Web>>, event: WriteBehindEvent<String, DocValue>) -> usize {

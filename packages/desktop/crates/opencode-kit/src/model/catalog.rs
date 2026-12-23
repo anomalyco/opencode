@@ -1,6 +1,7 @@
 //! Provider model catalog metadata and native attachment capabilities.
 
 use std::fmt;
+use std::num::NonZeroU16;
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -332,6 +333,8 @@ pub struct Model {
     /// provider's id when the server names it nothing better. Shared per provider.
     pub group: ModelGroupName,
     pub variants: ModelVariants,
+    /// One-based index into the shared list. Models with the same levels can differ here.
+    default_variant: Option<NonZeroU16>,
     /// When the server says the model was released (epoch milliseconds, 0 when it gives no
     /// date): the picker lists the newest release first.
     pub released: i64,
@@ -380,6 +383,7 @@ impl Model {
             name: name.into(),
             group: group.into(),
             variants: ModelVariants::EMPTY,
+            default_variant: None,
             released: 0,
             colon,
             inputs: ModelInputs::EMPTY,
@@ -460,7 +464,37 @@ impl Model {
     #[inline]
     pub fn with_variants(mut self, variants: ModelVariants) -> Self {
         self.variants = variants;
+        self.default_variant = None;
         self
+    }
+
+    pub fn with_default_variant(mut self, id: Option<&str>) -> Self {
+        self.default_variant = id
+            .filter(|id| !super::is_default_effort(id))
+            .and_then(|id| self.variants.iter().position(|v| v == id))
+            .and_then(|i| NonZeroU16::new(u16::try_from(i + 1).ok()?));
+        self
+    }
+
+    pub fn default_variant(&self) -> Option<&str> {
+        let index = usize::from(self.default_variant?.get()) - 1;
+        self.variants.get(index).map(String::as_str)
+    }
+
+    /// The preset picker excludes legacy placeholders without changing the classic catalog.
+    pub fn effort_levels(&self) -> impl Iterator<Item = &str> {
+        self.variants.iter().map(String::as_str).filter(|v| !super::is_default_effort(v))
+    }
+
+    /// Resolve a saved choice against the levels the provider still offers.
+    pub fn resolve_effort(&self, selected: Option<&str>) -> Option<&str> {
+        selected.and_then(|id| self.effort_levels().find(|v| *v == id))
+            .or_else(|| self.starting_effort())
+    }
+
+    /// Never invent a level for a model with no known default and no Medium.
+    pub fn starting_effort(&self) -> Option<&str> {
+        self.default_variant().or_else(|| self.variants.iter().any(|v| v == "medium").then_some("medium"))
     }
 
     #[inline]

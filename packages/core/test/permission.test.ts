@@ -890,6 +890,43 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("keeps evaluating allow and deny rules after closing prompts", () =>
+    Effect.gen(function* () {
+      yield* setup([
+        { action: "read", resource: "*", effect: "allow" },
+        { action: "read", resource: "private", effect: "deny" },
+      ])
+      const service = yield* Permission.Service
+      yield* service.close
+      yield* service.assert(assertion())
+      expect(yield* service.allows(assertion())).toBe(true)
+      const denied = assertion({ resources: ["private"] })
+      expect(yield* service.allows(denied)).toBe(false)
+      expect(yield* service.assert(denied).pipe(Effect.flip)).toBeInstanceOf(Permission.BlockedError)
+    }),
+  )
+
+  it.effect("cancels pending and new prompts on location shutdown", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const { service, fiber } = yield* waitForRequest()
+      yield* service.close
+      const pending = yield* Fiber.await(fiber)
+      const late = yield* service.assert(assertion()).pipe(Effect.exit)
+      for (const exit of [pending, late]) {
+        expect(exit._tag).toBe("Failure")
+        if (exit._tag === "Failure")
+          expect(
+            exit.cause.reasons.some(
+              (reason) => Cause.isDieReason(reason) && reason.defect instanceof Permission.CancelledError,
+            ),
+          ).toBe(true)
+      }
+      expect(yield* service.list()).toEqual([])
+      expect(yield* service.ask(assertion())).toMatchObject({ effect: "deny" })
+    }),
+  )
+
   it.effect("defects when an asked permission is declined", () =>
     Effect.gen(function* () {
       yield* setup()

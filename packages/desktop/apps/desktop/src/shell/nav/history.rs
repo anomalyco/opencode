@@ -6,7 +6,9 @@
 //! with `replace`), so going back into Settings reopens the page it was left on.
 
 use crate::pickers::PickerHost as _;
-use rune::{KeyEvent, MenuItem, Tx};
+#[cfg(not(target_arch = "wasm32"))]
+use rune::MenuItem;
+use rune::{KeyEvent, Tx};
 
 use crate::keymap::Bind;
 use crate::settings::pages::Page;
@@ -25,6 +27,10 @@ impl Place {
     /// The same entry, whichever Settings page it shows.
     fn same(&self, other: &Place) -> bool {
         self.settings.is_some() && other.settings.is_some() || (self.route == other.route && self.settings == other.settings)
+    }
+
+    fn is_home(&self) -> bool {
+        self.route == Route::Home && self.settings.is_none()
     }
 }
 
@@ -78,22 +84,54 @@ impl History {
         matches!(self.cursor, Cursor::Idle(i) if self.stack.get(i).is_some_and(|cur| cur.route == *route && cur.settings == *settings))
     }
 
+    /// Whether `Route::Home` with Settings closed must still be observed (leaving a Settings
+    /// entry or settling a traversal to Home or away from Settings).
+    fn tracks_home(&self) -> bool {
+        if self.stack.get(self.index()).is_some_and(|p| p.settings.is_some()) {
+            return true;
+        }
+        matches!(
+            self.cursor,
+            Cursor::Traversing { source, target }
+                if self.stack.get(target).is_some_and(Place::is_home)
+                    || self.stack.get(source).is_some_and(|p| p.settings.is_some())
+        )
+    }
+
     /// Where the app is now.
     fn observe(&mut self, now: Place) {
         if let Cursor::Traversing { source, target } = self.cursor {
-            self.cursor = Cursor::Idle(if self.stack[target].same(&now) { target } else { source });
+            let resolved = if self.stack.get(target).is_some_and(|p| p.same(&now)) { target } else { source };
+            self.cursor = Cursor::Idle(resolved.min(self.stack.len().saturating_sub(1)));
         }
         if self.stack.is_empty() {
-            self.stack.push(now);
+            if !now.is_home() {
+                self.stack.push(now);
+            }
             self.cursor = Cursor::Idle(0);
             return;
         }
-        let index = self.index();
+        let index = self.index().min(self.stack.len() - 1);
         if self.stack[index].same(&now) {
             self.stack[index] = now;
             return;
         }
+        if now.is_home() {
+            // Landing on Home without settling a traversal to a stored Home entry never records
+            // Home; when leaving Settings over Home, drop it and any trailing Home placeholder.
+            if self.stack[index].settings.is_some() && self.stack[index].route == Route::Home {
+                self.stack.truncate(index);
+                while self.stack.last().is_some_and(Place::is_home) {
+                    self.stack.pop();
+                }
+                self.cursor = Cursor::Idle(self.stack.len().saturating_sub(1));
+            }
+            return;
+        }
         self.stack.truncate(index + 1);
+        while self.stack.last().is_some_and(Place::is_home) {
+            self.stack.pop();
+        }
         self.stack.push(now);
         if self.stack.len() > MAX {
             self.stack.remove(0);
@@ -107,6 +145,11 @@ impl History {
             Event::Location(now) => { self.observe(now); return None; }
             Event::Forward => self.index() + 1,
             Event::Back(None) => self.index().checked_sub(1)?,
+            Event::Back(Some(to)) if self.stack.is_empty() => {
+                self.stack.push(to);
+                self.cursor = Cursor::Traversing { source: 0, target: 0 };
+                return self.stack.first().cloned();
+            }
             Event::Back(Some(to)) => match self.index().checked_sub(1) {
                 Some(i) => { self.stack[i] = to; i }
                 None => { self.stack.insert(0, to); source += 1; 0 }
@@ -155,7 +198,7 @@ pub fn bracket(ev: &KeyEvent, tx: &Tx) -> Option<bool> {
 impl App {
     /// Notes where the app is, so a move made since the last look joins the history.
     pub fn sync_history(&mut self) {
-        if *self.route == Route::Home {
+        if *self.route == Route::Home && !self.settings_open() && !self.nav.tracks_home() {
             return;
         }
         let page = self.settings_open().then(|| self.kernel.slots.get(&crate::settings::SETTINGS_PAGES).page.clone());
@@ -169,13 +212,15 @@ impl App {
     /// Opens the entry before (or after) this one. False when there's nowhere to go.
     pub fn navigate(&mut self, forward: bool, tx: &mut Tx) -> bool {
         self.sync_history();
-        let dest = if self.settings_open() && self.project_navigation() {
-            self.restore_project_tab().map(|tab| Place { route: tab.route(), settings: None })
+        let dest = if !forward && self.settings_open() {
+            (self.nav.index() == 0 && *self.route == Route::Home)
+                .then_some(Place { route: Route::Home, settings: None })
         } else {
             None
         };
         let Some(to) = self.nav.step(if forward { Event::Forward } else { Event::Back(dest) }) else { return false };
         tx.instant();
+        crate::start_location::cancel_pending_new_session(self);
         self.cancel_open(tx);
         self.close_picker(false);
         match to.route {
@@ -183,7 +228,7 @@ impl App {
                 crate::servers::runtime::switch(self, &server);
                 self.open(&id, tx);
             }
-            route => *self.route = route,
+            route => { *self.route = route; crate::surfaces::split::on_navigation(self); }
         }
         match (to.settings, self.settings_open()) {
             (Some(page), _) => {
@@ -197,24 +242,26 @@ impl App {
         true
     }
 
-    /// A tab is closed or sessions are deleted: their pages leave the history.
+    /// A tab is closed or sessions are deleted: their pages on the active server leave the history.
     pub fn forget_history(&mut self, gone: impl Fn(&App, &str) -> bool) {
         self.sync_history();
+        let active = crate::servers::runtime::active(self).clone();
         let ids: Vec<String> = self
             .nav
             .stack
             .iter()
             .filter_map(|p| match &p.route {
-                Route::Session { id, server } if server == crate::servers::runtime::active(self) && gone(self, id) => Some(id.clone()),
+                Route::Session { id, server } if *server == active && gone(self, id) => Some(id.clone()),
                 _ => None,
             })
             .collect();
-        self.nav.forget(|p| matches!(&p.route, Route::Session { id, .. } if ids.contains(id)));
+        self.nav.forget(|p| matches!(&p.route, Route::Session { id, server } if *server == active && ids.contains(id)));
     }
 }
 
 /// The Go menu's Back and Forward (`keys_first`, so focused fields, modals and `on_key` see
 /// ⌘[ and ⌘] before the menu item).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn menu_items() -> Vec<MenuItem<App>> {
     use crate::menubar::keyed;
     vec![

@@ -400,6 +400,7 @@ export function make(
               resolveResourceName(model.settings, resourceName) ?? resourceName,
             )
             if (baseURL === model.settings.baseURL) continue
+            if (!models.get(item.provider.id, model.id)) continue
             models.update(item.provider.id, model.id, (draft) => {
               if (typeof draft.settings?.baseURL === "string") draft.settings.baseURL = baseURL
             })

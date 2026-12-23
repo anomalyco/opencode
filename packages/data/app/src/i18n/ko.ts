@@ -138,7 +138,7 @@ export const dict = {
   "home.noRetentionTitle": "유지율 데이터 없음",
   "home.noRetentionDescription": "한 주의 재방문 데이터가 완전히 확보되면 유지율이 표시됩니다.",
   "home.comparisonsTitle": "모델 비교",
-  "home.comparisonsDescription": "리더보드에서 인기 있는 모델 조합입니다.",
+  "home.comparisonsDescription": "모든 OpenCode 제품의 사용량을 기준으로 비교합니다.",
   "table.rank": "순위",
   "newModels.releasedBy": "{{author}}, {{date}} 출시",
   "newModels.released": "{{date}} 출시",
@@ -153,7 +153,7 @@ export const dict = {
   "retention.aria": "{{model}}, 주간 유지율 {{rate}}, 대상 사용자 주 {{users}}",
   "compare.detail.topTwo": "최근 사용량 기준 상위 2개",
   "compare.detail.leaderChallenger": "선두 대 도전자",
-  "compare.detail.adjacent": "리더보드 인접 순위",
+  "compare.detail.adjacent": "2위와 3위 비교",
   "compare.detail.topAlternative": "최상위 모델의 대안",
   "lab.title": "{{lab}} AI 모델 사용량 및 순위 | OpenCode 데이터",
   "lab.description":

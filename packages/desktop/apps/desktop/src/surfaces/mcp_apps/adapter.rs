@@ -1,0 +1,363 @@
+//! Desktop host adapter implementing `McpAppsHost`, `McpAppsFeature`, panel provider bridges, and
+//! concrete `App` entry-point wrappers for `opencode-feature-mcp-apps` (native and `wasm32`).
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use browser_pane::{BrowserHost, EngineStatus, Fault};
+    use opencode_feature_mcp_apps::host::{EngineProgressKeys, McpAppsHost, QuietHostCells};
+    use opencode_feature_mcp_apps::{McpApps, panel, poll, state, view};
+    use opencode_feature_panels::{
+        CloseButtonMode, PanelRegistration, PanelSessionCtx, PanelTabDesc, PanelViewCtx,
+        SessionPane,
+    };
+    use opencode_kernel::{Feature, KernelBuilder, Slot};
+    use opencode_kit::client::Server;
+    use opencode_kit::servers::ServerKey;
+    use opencode_ui::palette::Pal;
+    use rune::{El, TextStyle, Tracked, Tx};
+    use rune_theme_opencode::icons as ic;
+
+    use crate::App;
+
+    pub static MCP_APPS: Slot<McpApps> = Slot::new();
+
+    /// Kernel feature registration for MCP Apps.
+    pub struct McpAppsFeature;
+
+    impl Feature<App> for McpAppsFeature {
+        fn id(&self) -> &'static str {
+            "feature.mcp_apps"
+        }
+
+        fn register(&self, builder: &mut KernelBuilder<App>) {
+            builder.register_slot(&MCP_APPS);
+            builder.add_setup("mcp_apps.waker", |s, w| {
+                s.kernel.slots.get_mut(&MCP_APPS).set_waker(w);
+            });
+            builder
+                .schedule(
+                    crate::tick::stage::REACT_PANELS,
+                    "mcp_apps.poll",
+                    |s, _, tx| poll::poll(s, tx),
+                )
+                .after("files.poll");
+        }
+    }
+
+    impl McpAppsHost for App {
+        fn mcp_apps_untracked(&self) -> &McpApps {
+            self.kernel.slots.untracked(&MCP_APPS)
+        }
+
+        fn try_mcp_apps_untracked(&self) -> Option<&McpApps> {
+            self.kernel.slots.try_untracked(&MCP_APPS)
+        }
+
+        fn mcp_apps_mut(&mut self) -> &mut McpApps {
+            self.kernel.slots.get_mut(&MCP_APPS)
+        }
+
+        fn quiet_host_cells(&self) -> QuietHostCells {
+            let slots = &self.kernel.slots;
+            QuietHostCells {
+                mcp_apps: (slots.cell_id(&MCP_APPS), slots.version(&MCP_APPS)),
+                browser: (
+                    Tracked::id(&self.workspace_panes.browser),
+                    Tracked::version(&self.workspace_panes.browser),
+                ),
+                checkout: (
+                    Tracked::id(self.checkout.tracked()),
+                    self.checkout.version(),
+                ),
+                source: (Tracked::id(&self.source), Tracked::version(&self.source)),
+                flags: slots
+                    .try_tracked(&crate::session::meta::flags::FLAGS)
+                    .map_or((0, 0), |t| (Tracked::id(t), Tracked::version(t))),
+                sessions_lineage: crate::session_cost::sessions_lineage_version(self),
+                tabs: (Tracked::id(&self.tabs), Tracked::version(&self.tabs)),
+            }
+        }
+
+        fn browser_host_untracked(&self) -> &BrowserHost {
+            &Tracked::untracked(&self.workspace_panes.browser).host
+        }
+
+        fn browser_host_mut(&mut self) -> &mut BrowserHost {
+            &mut self.workspace_panes.browser.host
+        }
+
+        fn use_mock_browser(&self) -> bool {
+            App::use_mock_browser(self)
+        }
+
+        fn start_browser_install(&mut self) {
+            App::start_browser_install(self);
+        }
+
+        fn sync_visible_browser_tabs(&mut self) {
+            App::sync_visible_browser_tabs(self);
+        }
+
+        fn is_embed_tab(&self, tab_id: u64) -> bool {
+            crate::plugin_host::native::embeds::is_embed_tab(self, tab_id)
+        }
+
+        fn engine_progress_card(
+            &self,
+            p: &Pal,
+            status: &EngineStatus,
+            keys: EngineProgressKeys,
+        ) -> Option<El> {
+            crate::surfaces::browser::view::engine_progress_card(
+                p,
+                status,
+                crate::surfaces::browser::view::ProgressKeys {
+                    card: keys.card,
+                    mb: keys.mb,
+                    track: keys.track,
+                    fill: keys.fill,
+                },
+                || None,
+            )
+        }
+
+        fn engine_fault_text(&self, fault: &Fault) -> String {
+            crate::surfaces::browser::view::fault_text(fault)
+        }
+
+        fn surface_instance_id(
+            &self,
+            kind: u8,
+            plugin: &str,
+            item: &str,
+            node_key: Option<&str>,
+        ) -> u64 {
+            crate::surfaces::browser::view::surface_instance_id(kind, plugin, item, node_key)
+        }
+
+        fn active_server(&self) -> &ServerKey {
+            crate::servers::runtime::active(self)
+        }
+
+        fn live_server_for_key(&self, server: &ServerKey) -> Option<Server> {
+            crate::servers::runtime::live_server_for_key(self, server)
+        }
+
+        fn session_dir(&self, server: &ServerKey, session: &str) -> Option<String> {
+            if *crate::servers::runtime::active(self) == *server
+                && let Some(info) = self.session_untracked(session)
+                && !info.directory.is_empty()
+            {
+                return Some(info.directory.clone());
+            }
+            self.route_session_dir(server, session).map(str::to_owned)
+        }
+
+        fn mcp_apps_enabled(&self, session: &str) -> bool {
+            crate::session::meta::flags::mcp_apps(self, session)
+        }
+
+        fn mcp_apps_disabled(&self, session: &str) -> bool {
+            crate::session::meta::flags::mcp_apps_disabled(self, session)
+        }
+
+        fn app_version(&self) -> String {
+            crate::updater::display_version(self)
+        }
+
+        fn open_external_url(&mut self, tx: &mut Tx, url: &str) {
+            crate::open_in::open_external(tx, url);
+        }
+
+        fn side_panel_open(&self) -> bool {
+            opencode_feature_panels::side_open(self)
+        }
+
+        fn side_tab_visible(&self, key: &str) -> bool {
+            opencode_feature_panels::side_tab_visible(self, key)
+        }
+
+        fn show_side_tab(&mut self, session: &str, key: &str) {
+            opencode_feature_panels::show_side_tab(self, session, key, Some(SessionPane::Side));
+        }
+
+        fn close_side_tab(&mut self, session: &str, key: &str, tx: &mut Tx) {
+            opencode_feature_panels::close_side_tab_for_session(self, session, key, true, tx);
+        }
+
+        fn toggle_side_panel(&mut self, tx: &mut Tx) {
+            opencode_feature_panels::toggle_side_region(self, tx);
+        }
+
+        fn bump_panels_scope(&mut self) {
+            crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
+        }
+
+        fn dark_untracked(&self) -> bool {
+            Tracked::untracked(&self.plugins).dark.get()
+        }
+
+        fn panel_scale_untracked(&self) -> f32 {
+            Tracked::untracked(&self.plugins).panel_scale.get()
+        }
+
+        fn view_scale(&self) -> f32 {
+            crate::windows::view_scale(self)
+        }
+
+        fn parent_visible(&self) -> bool {
+            !self.window.hidden
+                && !Tracked::untracked(&self.workspace_panes.browser)
+                    .visibility
+                    .window
+                    .is_hidden()
+                && !App::settings_open(self)
+        }
+
+        fn ime_blocked_by_focus(&self) -> bool {
+            self.composer.focused || crate::plugin_host::field_focused(self)
+        }
+
+        fn loading_shimmer(&self, p: &Pal, label: &str, font: TextStyle) -> El {
+            session_view::working::shimmer(self, p, label, font)
+        }
+    }
+
+    pub fn panel_registration() -> PanelRegistration {
+        PanelRegistration::new(panel::PLUGIN, panel::PANEL_ORDER, SessionPane::Side, true)
+            .with_default_width(panel::PANEL_DEFAULT_WIDTH)
+    }
+
+    pub fn panel_list(app: &App, ctx: &PanelSessionCtx<'_>) -> Vec<PanelTabDesc> {
+        panel::list_panel_tabs(app, ctx.session_id, ctx.open_ids)
+            .into_iter()
+            .map(|tab| {
+                let mut desc = PanelTabDesc::new(tab.id, tab.title).icon(&ic::LAYOUT_RIGHT);
+                desc.closable = CloseButtonMode::Standard;
+                desc
+            })
+            .collect()
+    }
+
+    pub fn panel_render(app: &App, p: &Pal, ctx: &PanelViewCtx<'_>) -> El {
+        panel::render_panel(app, p, ctx.session_id, &ctx.tab.id)
+    }
+
+    pub fn panel_version(app: &App) -> u64 {
+        panel::panel_version(app)
+    }
+
+    pub fn panel_tab_on_active_server(app: &App, tab_id: &str) -> bool {
+        panel::panel_tab_on_active_server(app, tab_id)
+    }
+
+    pub fn panel_closed(app: &mut App, session: &str, tab: &str, tx: &mut Tx) {
+        panel::panel_closed(app, session, tab, tx);
+    }
+
+    pub fn stamp(app: &App, session: &str) -> u64 {
+        state::stamp(app, session)
+    }
+
+    pub fn render(
+        app: &App,
+        p: &Pal,
+        session: &str,
+        call: &session_view::tools::Call<'_>,
+    ) -> Option<El> {
+        view::render_inline(app, p, session, call)
+    }
+
+    pub fn height(app: &App, session: &str, call: &session_view::tools::Call<'_>) -> f32 {
+        view::estimate_height(app, session, call)
+    }
+
+    pub fn is_empty(app: &App) -> bool {
+        state::is_empty(app)
+    }
+
+    pub fn has_pending_work(app: &App) -> bool {
+        state::has_pending_work(app)
+    }
+
+    pub fn is_mcp_app_tab(app: &App, tab_id: u64) -> bool {
+        state::is_mcp_app_tab(app, tab_id)
+    }
+
+    pub fn active_visible_tab_ids(app: &App) -> Vec<u64> {
+        state::active_visible_tab_ids(app)
+    }
+
+    pub fn on_engine_tab_closed(app: &mut App, tab_id: u64) -> bool {
+        state::on_engine_tab_closed(app, tab_id)
+    }
+
+    pub fn close_all(app: &mut App) {
+        state::close_all(app);
+    }
+
+    pub fn forget_session_on(app: &mut App, server: &ServerKey, sid: &str) {
+        state::forget_session_on(app, server, sid);
+    }
+
+    pub fn on_flag_disabled(app: &mut App, server: &ServerKey, tx: &mut Tx) {
+        state::on_flag_disabled(app, server, tx);
+    }
+
+    pub fn on_rest(app: &mut App) {
+        state::on_rest(app);
+    }
+
+    pub fn on_ime(app: &mut App, ime: &rune::Ime) -> bool {
+        state::on_ime(app, ime)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::{
+    MCP_APPS, McpAppsFeature, active_visible_tab_ids, close_all, forget_session_on,
+    has_pending_work, height, is_empty, is_mcp_app_tab, on_engine_tab_closed, on_flag_disabled,
+    on_ime, on_rest, panel_closed, panel_list, panel_registration, panel_render,
+    panel_tab_on_active_server, panel_version, render, stamp,
+};
+
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use opencode_feature_mcp_apps::{McpApps, web as stubs};
+    use opencode_kernel::{Feature, KernelBuilder, Slot};
+
+    use crate::App;
+
+    pub static MCP_APPS: Slot<McpApps> = Slot::new();
+
+    pub struct McpAppsFeature;
+
+    impl Feature<App> for McpAppsFeature {
+        fn id(&self) -> &'static str {
+            "feature.mcp_apps"
+        }
+
+        fn register(&self, builder: &mut KernelBuilder<App>) {
+            builder.register_slot(&MCP_APPS);
+        }
+    }
+
+    pub fn has_pending_work(_app: &App) -> bool {
+        stubs::has_pending_work()
+    }
+
+    pub fn panel_version(_app: &App) -> u64 {
+        stubs::panel_version()
+    }
+
+    pub fn on_rest(_app: &mut App) {
+        stubs::on_rest();
+    }
+
+    pub fn on_ime(_app: &mut App, _ime: &rune::Ime) -> bool {
+        stubs::on_ime()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub use web::{MCP_APPS, McpAppsFeature, has_pending_work, on_ime, on_rest, panel_version};

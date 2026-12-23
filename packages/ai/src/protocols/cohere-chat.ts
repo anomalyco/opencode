@@ -311,13 +311,11 @@ const step = Effect.fnUntraced(function* (state: State, event: Event) {
           }),
         })
       }
-      const pending = yield* ToolStream.finishAll(ADAPTER, state.tools)
-      events.push(...pending.events)
       const lifecycle = Lifecycle.finish(state.lifecycle, events, {
         ...finish,
         usage: event.delta.usage && mapUsage(event.delta.usage),
       })
-      return [{ tools: pending.tools, lifecycle, finished: true }, events] as const
+      return [{ tools: ToolStream.empty(), lifecycle, finished: true }, events] as const
     }
     default:
       return [state, events] as const

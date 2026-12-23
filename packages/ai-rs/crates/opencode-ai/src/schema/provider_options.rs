@@ -1803,6 +1803,8 @@ pub enum VideoProviderOptions {
     Seedance(Box<crate::protocols::seedance_video::SeedanceVideoOptions>),
     /// Typed options for `OpenRouter`.
     OpenRouter(crate::protocols::openrouter_video::OpenRouterVideoOptions),
+    /// Typed options for `Meta`.
+    Meta(crate::protocols::meta_video::MetaVideoOptions),
 }
 
 #[cfg(feature = "video")]
@@ -1814,6 +1816,7 @@ impl VideoProviderOptions {
             Self::MiniMax(_) => protocol_id == "minimax-video",
             Self::Seedance(_) => protocol_id == "seedance-video",
             Self::OpenRouter(_) => protocol_id == "openrouter-video",
+            Self::Meta(_) => protocol_id == "meta-video",
         };
         if valid {
             return Ok(());
@@ -1828,6 +1831,7 @@ impl VideoProviderOptions {
             Self::MiniMax(o) => serialize_options(o),
             Self::Seedance(o) => serialize_options(o.as_ref()),
             Self::OpenRouter(o) => serialize_options(o),
+            Self::Meta(o) => serialize_options(o),
         }
     }
 }
@@ -1862,6 +1866,12 @@ impl From<crate::protocols::seedance_video::SeedanceVideoOptions> for VideoProvi
 impl From<crate::protocols::openrouter_video::OpenRouterVideoOptions> for VideoProviderOptions {
     fn from(o: crate::protocols::openrouter_video::OpenRouterVideoOptions) -> Self {
         Self::OpenRouter(o)
+    }
+}
+#[cfg(feature = "video")]
+impl From<crate::protocols::meta_video::MetaVideoOptions> for VideoProviderOptions {
+    fn from(o: crate::protocols::meta_video::MetaVideoOptions) -> Self {
+        Self::Meta(o)
     }
 }
 

@@ -16,8 +16,10 @@ mod create;
 mod document;
 mod render;
 
+pub(crate) use self::create::create_impl;
 pub(super) use self::create::{from_files_spec, from_patch_spec};
 pub use self::render::view;
+pub(crate) use self::render::render_impl;
 
 const MAX_DOCS_PER_PLUGIN: usize = 64;
 const MAX_RETAINED_BYTES_PER_PLUGIN: usize = 16 * 1024 * 1024;
@@ -91,7 +93,7 @@ impl CustomDiffEntry {
     }
 }
 
-fn drop_entries_off_ui(entries: Vec<CustomDiffEntry>) {
+pub(super) fn drop_entries_off_ui(entries: Vec<CustomDiffEntry>) {
     if entries.is_empty() {
         return;
     }
@@ -109,7 +111,7 @@ fn shrink_entries_map(entries: &mut FxHashMap<u64, CustomDiffEntry>) {
     }
 }
 
-fn shrink_pending_vec(pending: &mut Vec<CustomDiffEntry>) {
+pub(super) fn shrink_pending_vec(pending: &mut Vec<CustomDiffEntry>) {
     if pending.is_empty() {
         pending.shrink_to_fit();
     } else if pending.capacity() > pending.len().max(4).saturating_mul(2) {
@@ -131,6 +133,10 @@ fn remove_signal(app: &App, plugin: &str, id: u64) {
 /// Moves any custom diff documents created during a VM turn into `CUSTOM_DIFFS.entries`,
 /// enforcing per-plugin document count and retained byte caps.
 pub fn flush_pending(app: &mut App) {
+    if let Some(m) = crate::files::split::ready_module(app) { (m.custom_diff_flush)(app); }
+}
+
+pub(crate) fn flush_pending_impl(app: &mut App) {
     let drained = {
         let mut p = app.kernel.slots.untracked(&CUSTOM_DIFFS).pending.borrow_mut();
         if p.is_empty() {
@@ -180,6 +186,11 @@ pub fn flush_pending(app: &mut App) {
 
 /// Reaps custom diff documents owned by `plugin` whose VM id differs from `keep_vm`.
 pub fn reap_plugin(app: &mut App, plugin: &str, keep_vm: Option<u64>) {
+    crate::files::split::reap_pending_custom_diffs(app, plugin, keep_vm);
+    if let Some(m) = crate::files::split::ready_module(app) { (m.custom_diff_reap)(app, plugin, keep_vm); }
+}
+
+pub(crate) fn reap_plugin_impl(app: &mut App, plugin: &str, keep_vm: Option<u64>) {
     let mut removed_ids = Vec::new();
     let mut dropped: Vec<CustomDiffEntry> = Vec::new();
     {
@@ -223,11 +234,23 @@ pub fn reap_plugin(app: &mut App, plugin: &str, keep_vm: Option<u64>) {
 }
 
 pub fn focus_path(app: &mut App, plugin: &str, id: u64, path: &str) {
-    flush_pending(app);
-    if let Some(entry) = app.kernel.slots.get_mut(&CUSTOM_DIFFS).entries.get_mut(&id)
-        && entry.plugin == plugin
-        && let Some(idx) = entry.diffs.file_index(path)
-    {
+    crate::files::split::custom_diff_focus(app, plugin, id, path);
+}
+
+pub(crate) fn focus_path_impl(app: &mut App, plugin: &str, id: u64, path: &str) {
+    flush_pending_impl(app);
+    let Some(idx) = app
+        .kernel
+        .slots
+        .untracked(&CUSTOM_DIFFS)
+        .entries
+        .get(&id)
+        .filter(|e| e.plugin == plugin)
+        .and_then(|e| e.diffs.file_index(path))
+    else {
+        return;
+    };
+    if let Some(entry) = app.kernel.slots.get_mut(&CUSTOM_DIFFS).entries.get_mut(&id) {
         entry.active_path = Some(path.to_owned());
         entry.diffs.show_only(Some(idx));
         entry.stamp += 1;
@@ -235,6 +258,11 @@ pub fn focus_path(app: &mut App, plugin: &str, id: u64, path: &str) {
 }
 
 pub fn close_doc(app: &mut App, plugin: &str, id: u64) {
+    crate::files::split::close_pending_custom_diff(app, plugin, id);
+    if let Some(m) = crate::files::split::ready_module(app) { (m.custom_diff_close)(app, plugin, id); }
+}
+
+pub(crate) fn close_doc_impl(app: &mut App, plugin: &str, id: u64) {
     let mut dropped: Vec<CustomDiffEntry> = Vec::new();
     {
         let mut pending = app.kernel.slots.untracked(&CUSTOM_DIFFS).pending.borrow_mut();
@@ -271,6 +299,10 @@ pub fn close_doc(app: &mut App, plugin: &str, id: u64) {
 
 /// Dependency version for `Dep::CustomDiff(id)`.
 pub fn version(app: &App, id: u64) -> u64 {
+    crate::files::split::ready_module(app).map_or_else(|| crate::files::split::pending_custom_diff_version(app, id), |m| (m.custom_diff_version)(app, id))
+}
+
+pub(crate) fn version_impl(app: &App, id: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
     let store = app.kernel.slots.get(&CUSTOM_DIFFS);
@@ -297,6 +329,10 @@ pub fn version(app: &App, id: u64) -> u64 {
 
 /// Returns a hash of all custom diffs' stamps for `plugin_watched_stamp` when subscribed.
 pub fn watched_stamp(app: &App) -> u64 {
+    crate::files::split::ready_module(app).map_or_else(|| crate::files::split::pending_custom_diff_watched_stamp(app), |m| (m.custom_diff_watched_stamp)(app))
+}
+
+pub(crate) fn watched_stamp_impl(app: &App) -> u64 {
     use std::hash::{Hash, Hasher};
     let slots = &app.kernel.slots;
     let store = slots.untracked(&CUSTOM_DIFFS);
@@ -323,18 +359,48 @@ pub fn watched_stamp(app: &App) -> u64 {
 /// Dependency version for `FileTreeModel:Version`, returning `0` and skipping `Dep::CustomDiff`
 /// when `id` does not belong to `plugin`.
 pub fn version_owned(app: &App, plugin: &str, id: u64) -> u64 {
-    if with_owned_entry(app, plugin, id, |_| ()).is_none() {
+    let owned = crate::files::split::ready_module(app).map_or_else(|| crate::files::split::has_pending_custom_diff(app, plugin, id), |m| (m.custom_diff_is_owned)(app, plugin, id));
+    if !owned {
         return 0;
     }
     cx::read(Dep::CustomDiff(id));
     version(app, id)
 }
 
-/// File paths of custom diff `id` if owned by `plugin`, or `None` when unowned/closed.
+pub(crate) fn is_owned_impl(app: &App, plugin: &str, id: u64) -> bool {
+    with_owned_entry(app, plugin, id, |_| ()).is_some()
+}
+
 pub fn file_paths_owned(app: &App, plugin: &str, id: u64) -> Option<Vec<String>> {
+    crate::files::split::ready_module(app).map_or_else(|| crate::files::split::pending_custom_diff_paths(app, plugin, id), |m| (m.custom_diff_file_paths_owned)(app, plugin, id))
+}
+
+pub(crate) fn file_paths_owned_impl(app: &App, plugin: &str, id: u64) -> Option<Vec<String>> {
+    with_owned_entry(app, plugin, id, |e| e.diffs.files().iter().map(|f| f.path().to_owned()).collect())
+}
+
+pub(crate) fn totals_impl(app: &App, plugin: &str, id: u64) -> (usize, usize, usize) {
     with_owned_entry(app, plugin, id, |e| {
-        e.diffs.files().iter().map(|f| f.path().to_owned()).collect()
-    })
+        let (mut a, mut d) = (0usize, 0usize);
+        for f in e.diffs.files() { a = a.saturating_add(f.additions()); d = d.saturating_add(f.deletions()); }
+        (e.diffs.files().len(), a, d)
+    }).unwrap_or((0, 0, 0))
+}
+
+pub(crate) fn files_impl(app: &App, plugin: &str, id: u64) -> Vec<crate::files::split::CustomDiffFileRow> {
+    with_owned_entry(app, plugin, id, |e| {
+        e.diffs.files().iter().map(|f| crate::files::split::CustomDiffFileRow {
+            path: f.path().to_owned(), status: f.status, additions: f.additions(), deletions: f.deletions(),
+        }).collect()
+    }).unwrap_or_default()
+}
+
+pub(crate) fn stamp_impl(app: &App, plugin: &str, id: u64) -> u64 {
+    with_owned_entry(app, plugin, id, |e| e.stamp).unwrap_or(0)
+}
+
+pub(crate) fn active_path_impl(app: &App, plugin: &str, id: u64) -> Option<String> {
+    with_owned_entry(app, plugin, id, |e| e.active_path.clone()).flatten()
 }
 
 /// File paths of custom diff `id` owned by `plugin` (for `ui.fileTree`).

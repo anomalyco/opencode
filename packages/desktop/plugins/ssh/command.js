@@ -376,12 +376,18 @@ function trim(s) {
     return s.trim();
 }
 
+function stripRegistrations(text) {
+    return text
+        .replace(/OPENCODE_SSH_REGISTRATION_BEGIN[\s\S]*?OPENCODE_SSH_REGISTRATION_END/g, "")
+        .replace(/OPENCODE_SSH_REGISTRATION_BEGIN[\s\S]*$/, "");
+}
+
 // What a failed command said, without the service's private registration.
 command.failureDetail = function failureDetail(code, stdout, stderr) {
-    let out = stdout.replace(/OPENCODE_SSH_REGISTRATION_BEGIN[\s\S]*?OPENCODE_SSH_REGISTRATION_END/g, "");
-    out = out.replace(/OPENCODE_SSH_REGISTRATION_BEGIN[\s\S]*$/, "");
+    const out = stripRegistrations(stdout);
+    const err = stripRegistrations(stderr);
     const parts = [];
-    for (const p of [trim(stderr), trim(out)]) {
+    for (const p of [trim(err), trim(out)]) {
         if (p.length > 0) {
             parts.push(p);
         }
@@ -390,6 +396,22 @@ command.failureDetail = function failureDetail(code, stdout, stderr) {
         return '{"exitCode":' + (code !== null && code !== undefined ? String(code) : "null") + "}";
     }
     return parts.join("\n");
+};
+
+// Safe error detail for the UI: strips registration blocks and drops bare exit codes.
+command.diagnosticDetail = function diagnosticDetail(detail) {
+    if (typeof detail !== "string") {
+        return null;
+    }
+    const text = trim(stripRegistrations(detail).replace(/\r\n?/g, "\n"));
+    if (text.length === 0 || /^\{"exitCode":(?:-?\d+|null)\}$/.test(text)) {
+        return null;
+    }
+    return text;
+};
+
+command.isPortInUse = function isPortInUse(detail) {
+    return typeof detail === "string" && /\bEADDRINUSE\b|already in use/i.test(detail);
 };
 
 const DUMP_REGISTRATIONS =

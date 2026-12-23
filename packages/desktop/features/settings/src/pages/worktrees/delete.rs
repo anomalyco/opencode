@@ -7,6 +7,8 @@
 
 use std::collections::BTreeSet;
 
+use opencode_kit::servers::ServerKey;
+
 /// How long a deleted row takes to collapse (`WORKSPACE_COLLAPSE_MS`).
 pub const COLLAPSE_MS: i64 = 150;
 /// How long one worktree's check and removal may run (`WORKSPACE_DELETE_TIMEOUT_MS`).
@@ -17,12 +19,15 @@ pub const INSPECT_TIMEOUT_MS: i64 = 15_000;
 /// A worktree to delete (`WorkspaceTarget`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
+    pub server: ServerKey,
     pub key: String,
     pub directory: String,
     /// Project ID used for `remove_worktree_force` and `list_worktrees`.
     pub project: String,
     /// Project checkout directory path used to check whether the main checkout still exists (`opencode#67891`).
     pub project_worktree: String,
+    /// Whether any non-archived session was linked to this worktree when targeted.
+    pub linked: bool,
 }
 
 /// What the confirmation asked for (`WorkspaceDeleteScope`).
@@ -88,7 +93,7 @@ pub struct Machine {
     pub phase: Phase,
     issued: u64,
     /// Rows that finished collapsing, hidden until the inventory drops them.
-    pub removed: BTreeSet<String>,
+    pub removed: BTreeSet<(ServerKey, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -104,13 +109,13 @@ pub enum Event {
     DeleteSkipped { attempt: u64, reason: Skip },
     DeleteTimedOut { attempt: u64 },
     CollapseCompleted { attempt: u64 },
-    InventorySynced { keys: Vec<String> },
+    InventorySynced { server: ServerKey, keys: Vec<String> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     /// Starts the check's timeout and reads git status and sessions.
-    InspectRun { attempt: u64, directory: String, project_worktree: String, active: Option<String> },
+    InspectRun { attempt: u64, target: Target, active: Option<String> },
     InspectStop { attempt: u64 },
     /// Starts the attempt's timeout, then checks (unless forced) and removes the worktree.
     DeleteRun { attempt: u64, target: Target, force: bool, active: Option<String> },
@@ -132,12 +137,12 @@ impl Machine {
         matches!(self.phase, Phase::ConfirmingMany { .. } | Phase::ConfirmingOne { .. })
     }
 
-    /// Whether row `key` shows Deleting, and whether it is collapsing (`workspaceRowView`).
-    pub fn row(&self, key: &str) -> (bool, bool) {
+    /// Whether row `key` on `server` shows Deleting, and whether it is collapsing (`workspaceRowView`).
+    pub fn row(&self, server: &ServerKey, key: &str) -> (bool, bool) {
         match &self.phase {
-            Phase::Deleting(run) if run.current.key == key => (true, false),
-            Phase::Collapsing(run) if run.current.key == key => (true, true),
-            _ if self.removed.contains(key) => (true, true),
+            Phase::Deleting(run) if run.current.server == *server && run.current.key == key => (true, false),
+            Phase::Collapsing(run) if run.current.server == *server && run.current.key == key => (true, true),
+            _ if self.removed.iter().any(|(srv, k)| srv == server && k == key) => (true, true),
             _ => (false, false),
         }
     }
@@ -159,9 +164,9 @@ impl Machine {
 
 /// `transitionWorkspaceDelete`.
 pub fn step(state: Machine, event: Event) -> (Machine, Vec<Effect>) {
-    if let Event::InventorySynced { keys } = &event {
+    if let Event::InventorySynced { server, keys } = &event {
         let mut state = state;
-        state.removed.retain(|k| keys.contains(k));
+        state.removed.retain(|(srv, k)| srv != server || keys.contains(k));
         return (state, Vec::new());
     }
     if let Event::DeleteSucceeded { attempt, target } = &event {
@@ -181,7 +186,7 @@ pub fn step(state: Machine, event: Event) -> (Machine, Vec<Effect>) {
                 }
                 let check = attempt + 1;
                 let target = targets[0].clone();
-                let effect = Effect::InspectRun { attempt: check, directory: target.directory.clone(), project_worktree: target.project_worktree.clone(), active: active.clone() };
+                let effect = Effect::InspectRun { attempt: check, target: target.clone(), active: active.clone() };
                 (Machine { phase: Phase::ConfirmingOne { attempt, active, target, preflight: Preflight::Checking { attempt: check } }, issued: check, removed }, vec![effect])
             }
             _ => (Machine { phase: Phase::Idle, issued, removed }, Vec::new()),
@@ -210,7 +215,7 @@ pub fn step(state: Machine, event: Event) -> (Machine, Vec<Effect>) {
         Phase::Collapsing(run) => match event {
             Event::CollapseCompleted { attempt } if attempt == run.attempt => {
                 let mut removed = removed;
-                removed.insert(run.current.key.clone());
+                removed.insert((run.current.server.clone(), run.current.key.clone()));
                 let target = run.current.clone();
                 let (next, mut effects) = advance(issued, removed, run);
                 effects.insert(0, Effect::Finalize { target });
@@ -224,7 +229,7 @@ pub fn step(state: Machine, event: Event) -> (Machine, Vec<Effect>) {
 #[allow(clippy::too_many_arguments)]
 fn confirming_one(
     issued: u64,
-    removed: BTreeSet<String>,
+    removed: BTreeSet<(ServerKey, String)>,
     attempt: u64,
     active: Option<String>,
     target: Target,
@@ -250,7 +255,7 @@ fn confirming_one(
         }
         (Preflight::Failed, Event::InspectRetried { attempt: a }) if a == attempt => {
             let check = issued + 1;
-            let effect = Effect::InspectRun { attempt: check, directory: target.directory.clone(), project_worktree: target.project_worktree.clone(), active: active.clone() };
+            let effect = Effect::InspectRun { attempt: check, target: target.clone(), active: active.clone() };
             let (m, _) = keep(check, removed, Preflight::Checking { attempt: check });
             (m, vec![effect])
         }
@@ -263,7 +268,7 @@ fn confirming_one(
 
 fn start(
     issued: u64,
-    removed: BTreeSet<String>,
+    removed: BTreeSet<(ServerKey, String)>,
     force: bool,
     active: Option<String>,
     current: Target,
@@ -275,7 +280,7 @@ fn start(
     (Machine { phase: Phase::Deleting(Run { attempt, force, active, current, queue, confirmed }), issued: attempt, removed }, vec![effect])
 }
 
-fn advance(issued: u64, removed: BTreeSet<String>, run: Run) -> (Machine, Vec<Effect>) {
+fn advance(issued: u64, removed: BTreeSet<(ServerKey, String)>, run: Run) -> (Machine, Vec<Effect>) {
     let mut queue = run.queue.into_iter();
     match queue.next() {
         Some(current) => start(issued, removed, run.force, run.active, current, queue.collect(), None),
@@ -283,7 +288,7 @@ fn advance(issued: u64, removed: BTreeSet<String>, run: Run) -> (Machine, Vec<Ef
     }
 }
 
-fn skip(issued: u64, removed: BTreeSet<String>, run: Run, reason: Skip) -> (Machine, Vec<Effect>) {
+fn skip(issued: u64, removed: BTreeSet<(ServerKey, String)>, run: Run, reason: Skip) -> (Machine, Vec<Effect>) {
     let attempt = run.attempt;
     let (next, effects) = advance(issued, removed, run);
     let mut all = vec![Effect::DeleteTimerStop { attempt }, Effect::ToastSkipped { reason }];

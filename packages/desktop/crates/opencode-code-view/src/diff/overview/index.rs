@@ -6,9 +6,11 @@ use std::ops::Range;
 
 use rune_kit::diff::{DiffMode, Line, LineKind, LineRef, Side};
 
-use super::{BUCKETS, BandKind, MAX_TICKS, OverviewBand, OverviewTick, row_to_bucket, row_to_tick_bucket};
+use super::{BUCKETS, BandKind, MAX_TICKS, OverviewBand, OverviewTick, ops, row_to_bucket, row_to_tick_bucket};
 use crate::diff::state::DiffDocState;
-use crate::notes::LineNotes;
+
+pub(super) type SavedCommentsVersion<'a> = &'a mut dyn FnMut(&str) -> u64;
+pub(super) type CommentedLines<'a> = &'a mut dyn FnMut(&str) -> Vec<(Side, u32)>;
 
 const BIT_ADD: u8 = 1;
 const BIT_DEL: u8 = 2;
@@ -61,22 +63,26 @@ fn band_kind_from_mask(mask: u8) -> Option<BandKind> {
 }
 
 fn visible_file_range(doc: &DiffDocState) -> Range<usize> {
-    let n = doc.files().len();
-    match doc.only() {
+    let n = ops::files(&doc.state).len();
+    match ops::only(&doc.state) {
         Some(f) if f < n => f..f + 1,
         Some(_) => 0..0,
         None => 0..n,
     }
 }
 
-pub(super) fn compute_key<S>(s: &S, doc: &DiffDocState, notes: Option<&dyn LineNotes<S>>) -> OverviewKey {
-    let comments_rev = match notes {
-        Some(n) => {
+#[inline(never)]
+pub(super) fn compute_key(
+    doc: &DiffDocState,
+    saved_comments_version: Option<SavedCommentsVersion<'_>>,
+) -> OverviewKey {
+    let comments_rev = match saved_comments_version {
+        Some(version) => {
             let mut h = DefaultHasher::new();
-            let files = doc.files();
+            let files = ops::files(&doc.state);
             for f in visible_file_range(doc) {
-                if !doc.collapsed(f) {
-                    (f, n.saved_comments_version(s, files[f].path())).hash(&mut h);
+                if !ops::collapsed(&doc.state, f) {
+                    (f, version(ops::file_path(&files[f]))).hash(&mut h);
                 }
             }
             h.finish()
@@ -84,11 +90,11 @@ pub(super) fn compute_key<S>(s: &S, doc: &DiffDocState, notes: Option<&dyn LineN
         None => 0,
     };
     OverviewKey {
-        files_ptr: doc.files_ptr(),
-        keys_rev: doc.keys_rev(),
-        mode: doc.mode(),
-        only: doc.only(),
-        find_rev: doc.find_rev(),
+        files_ptr: ops::files_ptr(&doc.state),
+        keys_rev: ops::keys_rev(&doc.state),
+        mode: ops::mode(&doc.state),
+        only: ops::only(&doc.state),
+        find_rev: ops::find_rev(doc),
         comments_rev,
     }
 }
@@ -138,7 +144,7 @@ impl ChangeRun {
         let mut lo = usize::MAX;
         let mut hi = 0usize;
         for lr in [self.first_del, self.last_del, self.first_add, self.last_add].into_iter().flatten() {
-            if let Some(r) = doc.row_of_line(file, lr.side, lr.line) {
+            if let Some(r) = ops::row_of_line(&doc.state, file, lr.side, lr.line) {
                 lo = lo.min(r);
                 hi = hi.max(r);
             }
@@ -147,13 +153,13 @@ impl ChangeRun {
     }
 }
 
-pub(super) fn build_index<S>(
-    s: &S,
+#[inline(never)]
+pub(super) fn build_index(
     doc: &DiffDocState,
-    notes: Option<&dyn LineNotes<S>>,
+    commented_lines: Option<CommentedLines<'_>>,
     key: OverviewKey,
 ) -> OverviewIndex {
-    let total = doc.row_count();
+    let total = ops::row_count(&doc.state);
     if total == 0 {
         return OverviewIndex { key, row_count: 0, bands: Vec::new(), comments: Vec::new(), finds: Vec::new() };
     }
@@ -162,7 +168,7 @@ pub(super) fn build_index<S>(
     let mut add_counts = [0u16; BUCKETS];
     let mut del_counts = [0u16; BUCKETS];
     let mut anchor_rows = [u32::MAX; BUCKETS];
-    let files = doc.files();
+    let files = ops::files(&doc.state);
     let range = visible_file_range(doc);
 
     let mut flush_run = |f: usize, run: &ChangeRun| {
@@ -188,7 +194,7 @@ pub(super) fn build_index<S>(
     };
 
     for f in range.clone() {
-        if doc.collapsed(f) {
+        if ops::collapsed(&doc.state, f) {
             continue;
         }
         for hunk in &files[f].hunks {
@@ -236,13 +242,13 @@ pub(super) fn build_index<S>(
     bands.shrink_to_fit();
 
     let mut comment_slots = [u32::MAX; MAX_TICKS];
-    if let Some(n) = notes {
+    if let Some(lines) = commented_lines {
         for f in range.clone() {
-            if doc.collapsed(f) {
+            if ops::collapsed(&doc.state, f) {
                 continue;
             }
-            for (side, line) in n.commented_lines(s, files[f].path()) {
-                if let Some(row) = doc.row_of_line(f, side, line) {
+            for (side, line) in lines(ops::file_path(&files[f])) {
+                if let Some(row) = ops::row_of_line(&doc.state, f, side, line) {
                     let tb = row_to_tick_bucket(row, total);
                     comment_slots[tb] = comment_slots[tb].min(row as u32);
                 }
@@ -255,12 +261,12 @@ pub(super) fn build_index<S>(
     let mut find_slots = [u32::MAX; MAX_TICKS];
     let mut find_active = [false; MAX_TICKS];
     let mut last_hit: Option<(usize, Side, u32)> = None;
-    for (f, side, line, active) in doc.find_hit_lines() {
-        if !range.contains(&f) || doc.collapsed(f) || (last_hit == Some((f, side, line)) && !active) {
-            continue;
+    ops::for_each_find_hit(doc, |f, side, line, active| {
+        if !range.contains(&f) || ops::collapsed(&doc.state, f) || (last_hit == Some((f, side, line)) && !active) {
+            return;
         }
         last_hit = Some((f, side, line));
-        if let Some(row) = doc.row_of_line(f, side, line) {
+        if let Some(row) = ops::row_of_line(&doc.state, f, side, line) {
             let tb = row_to_tick_bucket(row, total);
             if active {
                 find_active[tb] = true;
@@ -269,7 +275,7 @@ pub(super) fn build_index<S>(
                 find_slots[tb] = find_slots[tb].min(row as u32);
             }
         }
-    }
+    });
     let mut finds = compact_ticks(&find_slots, Some(&find_active));
     finds.shrink_to_fit();
 

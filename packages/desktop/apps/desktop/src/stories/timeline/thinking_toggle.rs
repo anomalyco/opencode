@@ -78,7 +78,7 @@ fn user_msg(id: &str, text: &str) -> Message {
 }
 
 fn idle_msg(id: &str) -> Message {
-    Message::Notice(Notice { id: id.into(), kind: NoticeKind::Idle })
+    Message::Notice(Notice { id: id.into(), kind: NoticeKind::Idle(None) })
 }
 
 fn reasoning_part(text: &str, started: i64, completed: Option<i64>) -> Part {

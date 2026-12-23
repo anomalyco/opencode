@@ -6,7 +6,26 @@
 
 use super::*;
 use crate::tabs::sections::drag::{DragState, Settling};
+use crate::tabs::sections::model::Item;
 use crate::tabs::sections::{self as sec, model};
+use opencode_ui::virtual_key::with_prefixed_key;
+
+/// How a pill answers the pointer: `Live` in the list; `Held` is a drag's card, fixed in the look
+/// its row had under the pointer when picked up, so picking up and letting go change nothing in it;
+/// `Still` is any other card in the drag overlay, at rest.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Look {
+    Live,
+    Held,
+    Still,
+}
+
+impl Look {
+    /// `e` at `rest` opacity, or `hovered` while the pointer is over its row.
+    pub(super) fn swap(self, e: El, rest: f32, hovered: f32) -> El {
+        if self == Look::Held { e.opacity(hovered) } else { e.group_opacity(rest, hovered) }
+    }
+}
 
 /// Whether the sidebar sections surface is onscreen (story stage, docked open, or hover-peek open).
 /// Closing the sidebar or leaving hover-peek immediately hides the overlay preview and restores
@@ -59,6 +78,20 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
     let nav_order = s.nav_order();
     let show_hints = crate::tab_hints::shown(s);
     let mut cards = Vec::new();
+    let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
+    // A tab's card across the list: as wide as its row, indented in a project's group. The list hides
+    // the row in one frame and shows it again in one, so its card can't fade (every element's default):
+    // nothing would be drawn in its place meanwhile.
+    let tab_card = |uid: &str, bare: bool| {
+        let indent = if bare { super::super::section_head::GROUP_INDENT } else { 0.0 };
+        with_prefixed_key("sec-preview-tab-", uid, |k| el().key(k))
+            .absolute(if rtl { x } else { x + indent }, 0.0)
+            .unmirrored()
+            .w((items_w - indent).max(0.0))
+            .motion(super::GLIDE)
+            .mount_whole()
+            .transition(rune::Transition::none())
+    };
 
     match &st.drag {
         DragState::Dragging { lead, uids, items, end, dy, .. } => {
@@ -66,15 +99,15 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
             let Some(lead_pos) = before.tab(lead) else { return Vec::new() };
             let lead_y = origin_y + lead_pos.pill[0] + *dy;
             let count = (uids.len() > 1).then_some(uids.len());
+            // The cards keep the look of the row picked up, wherever they pass; letting go changes it.
+            let bare = bare(items, lead);
             for u in uids.iter().filter(|u| *u != lead) {
                 if let Some(tab) = s.tab(u) {
-                    let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, false, None);
+                    let pos = before.tab(u);
+                    let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, Look::Still, false, None, bare);
                     cards.push(
-                        el().key(format!("sec-preview-tab-{u}"))
-                            .absolute(x, 0.0)
-                            .unmirrored()
-                            .w(items_w)
-                            .h(super::ROW_H)
+                        tab_card(u, bare)
+                            .h(pos.map_or(super::ROW_H, |r| r.pill[1] - r.pill[0]))
                             .opacity(0.0)
                             .opacity_motion(Spring::NONE)
                             .offset(0.0, lead_y + 3.0)
@@ -85,13 +118,10 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
                 }
             }
             if let Some(tab) = s.tab(lead) {
-                let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, true, count);
+                let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, Look::Held, true, count, bare);
                 cards.push(
-                    el().key(format!("sec-preview-tab-{lead}"))
-                        .absolute(x, 0.0)
-                        .unmirrored()
-                        .w(items_w)
-                        .h(super::ROW_H)
+                    tab_card(lead, bare)
+                        .h(lead_pos.pill[1] - lead_pos.pill[0])
                         .opacity(1.0)
                         .opacity_motion(Spring::NONE)
                         .offset(0.0, lead_y)
@@ -106,7 +136,7 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
             let Some(span) = before.block_span(id) else { return Vec::new() };
             if let Some(card) = section_card(s, p, id, &nav_order, show_hints, true) {
                 cards.push(
-                    card.key(format!("sec-preview-sec-{id}"))
+                    with_prefixed_key("sec-preview-sec-", id, |k| card.key(k))
                         .absolute(x, 0.0)
                         .unmirrored()
                         .w(items_w)
@@ -118,7 +148,8 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
         }
         DragState::Dropped { settling: Some(settling), .. } | DragState::Landed { settling, .. } => {
             let style = super::look::section_style(s);
-            let current = model::measure(&sec::shown_items(s), style);
+            let shown = sec::shown_items(s);
+            let current = model::measure(&shown, style);
             match settling {
                 Settling::Tabs { lead, uids } => {
                     for u in uids.iter().filter(|u| *u != lead).chain(std::iter::once(lead)) {
@@ -129,13 +160,11 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
                             continue;
                         }
                         let Some(tab) = s.tabs.get(tab_idx) else { continue };
-                        let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, false, None);
-                        let wrap = el()
-                            .key(format!("sec-preview-tab-{u}"))
-                            .absolute(x, 0.0)
-                            .unmirrored()
-                            .w(items_w)
-                            .h(super::ROW_H)
+                        let bare = bare(&shown, u);
+                        let look = if u == lead { Look::Held } else { Look::Still };
+                        let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, look, false, None, bare);
+                        let wrap = tab_card(u, bare)
+                            .h(pos.pill[1] - pos.pill[0])
                             .opacity(1.0)
                             .opacity_motion(Spring::NONE)
                             .offset(0.0, origin_y + pos.pill[0])
@@ -153,7 +182,7 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
                     }
                     if let Some(card) = section_card(s, p, id, &nav_order, show_hints, false) {
                         cards.push(
-                            card.key(format!("sec-preview-sec-{id}"))
+                            with_prefixed_key("sec-preview-sec-", id, |k| card.key(k))
                                 .absolute(x, 0.0)
                                 .unmirrored()
                                 .w(items_w)
@@ -174,6 +203,7 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
     vec![
         el().key("sec-drag-layer")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .transition(rune::Transition::none())
             .inert()
             .a11y_hidden()
             .raise()
@@ -189,7 +219,12 @@ fn section_card(
     show_hints: bool,
     lifted: bool,
 ) -> Option<El> {
-    let section = sec::state(s).doc.get(id)?;
+    // A project's group isn't in the doc: it's laid out from the tabs' projects.
+    let found = sec::shown_items(s).into_iter().find_map(|it| match it {
+        Item::Section(sec) if sec.id == id => Some(sec),
+        _ => None,
+    })?;
+    let section = &found;
     let shown = sec::shown(s);
     let tab_indices: Vec<usize> = section
         .members
@@ -200,22 +235,39 @@ fn section_card(
         .radius(6.0)
         .fill(p.bg_deep)
         .motion(super::GLIDE)
-        .child(super::header::preview_header(s, p, section, &tab_indices, lifted));
+        .mount_whole()
+        .transition(rune::Transition::none())
+        .child(super::header::preview_header(s, p, section, &tab_indices));
     if !section.collapsed {
+        let grouped = model::is_group(id);
+        let style = super::look::section_style(s);
         let rows = tab_indices.iter().filter_map(|&i| {
             let tab = s.tabs.get(i)?;
             Some(
-                el().key(format!("row-{}", tab.uid()))
+                with_prefixed_key("row-", tab.uid_str(), |k| el().key(k))
                     .w_full()
-                    .h(super::SLOT_H)
+                    .h(style.slot_h(tab.uid_str(), grouped))
                     .py(super::REACH)
-                    .child(super::row::preview_tab(s, p, tab, nav_order, show_hints, false, None)),
+                    .child(super::row::preview_tab(s, p, tab, nav_order, show_hints, Look::Still, false, None, grouped)),
             )
         });
-        block = block.child(col().key("rows").w_full().pt(super::REACH).children(rows));
+        block = block.child(super::rows_column(super::REACH, grouped.then_some(p.border_muted)).key("rows").children(rows));
     }
     if lifted {
         block = block.elevate(p.floating);
     }
     Some(block)
+}
+
+/// Whether tab `uid` sits under a project's group in `items`, whose header already shows its avatar.
+fn bare(items: &[Item], uid: &str) -> bool {
+    let mut grouped = false;
+    for it in items {
+        let Item::Section(s) = it else { continue };
+        if s.members.iter().any(|m| m == uid) {
+            return model::is_group(&s.id);
+        }
+        grouped |= model::is_group(&s.id);
+    }
+    grouped
 }

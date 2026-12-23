@@ -107,8 +107,18 @@ pub(crate) struct Session {
     pub(crate) job_tree: Option<HashSet<String>>,
     /// The job read of the tree in flight, with the job events that overtook it.
     pub(crate) job_read: Option<Overlay<JobInfo>>,
+    /// Highest `durable.seq` seen on a compaction settlement, so replays cannot duplicate or settle the next one.
+    pub(crate) compaction_seq: Option<i64>,
     /// Live events add no rows while no transcript is loaded or read: a subagent nobody opened, or an evicted session.
     pub(crate) unfollowed: bool,
+}
+
+/// Location fields applied by `session.moved` while a session or family read is in flight.
+#[derive(Clone)]
+pub(crate) struct SessionMove {
+    location: LocationPublicRef,
+    project_id: ProjectID,
+    subpath: Option<RelativePath>,
 }
 
 /// Where a session stands between this client's creation of it and its deletion.
@@ -234,6 +244,7 @@ impl Session {
             compacting,
             job_tree,
             job_read,
+            compaction_seq,
             unfollowed: _,
         } = self;
         matches!(life, Life::Known)
@@ -257,6 +268,7 @@ impl Session {
             && compacting.is_none()
             && job_tree.is_none()
             && job_read.is_none()
+            && compaction_seq.is_none()
     }
 }
 
@@ -537,12 +549,15 @@ impl State {
         self.end_transcript(key);
         let session = &mut self.sessions[key];
         session.reads.invalidate();
+        session.reads[SessionRead::Messages].forget();
         for item in &session.pending {
             self.outbox.remove(item.id());
         }
         session.info = None;
         session.status = None;
+        session.message_load = None;
         session.head_read = None;
+        session.compaction_seq = None;
         session.transcript = None;
         (session.cursor, session.cursor_asc, session.newer) = (None, false, None);
         (session.cuts, session.reattaching, session.window_read) = (Vec::new(), false, 0);
@@ -589,16 +604,17 @@ impl State {
             || session.message_load.is_some()
             || session.cursor.is_some()
             || session.newer.is_some()
-            || matches!(session.reads[SessionRead::Messages], ReadState::Done);
+            || session.reads[SessionRead::Messages].has();
         if session.life.unacknowledged() || !held {
             return;
         }
         self.end_transcript(key);
         let session = &mut self.sessions[key];
         session.unfollowed = true;
-        session.reads[SessionRead::Messages].invalidate();
+        session.reads[SessionRead::Messages].forget();
         session.message_load = None;
         session.head_read = None;
+        session.compaction_seq = None;
         (session.cursor, session.cursor_asc, session.newer) = (None, false, None);
         (session.cuts, session.reattaching, session.window_read) = (Vec::new(), false, 0);
         session.anchored = Anchor::None;
@@ -739,13 +755,23 @@ impl State {
 
     pub(crate) fn on_moved(&mut self, event: &SessionMoved) {
         let data = &event.data;
+        let location = LocationPublicRef { directory: data.location.directory.clone() };
+        if !self.session_reads.is_empty() {
+            let moved = SessionMove {
+                location: location.clone(),
+                project_id: data.project_id.clone(),
+                subpath: data.subpath.clone(),
+            };
+            for moves in self.session_reads.values_mut() {
+                moves.insert(data.session_id.clone(), moved.clone());
+            }
+        }
         let Some(current) = self.session(&data.session_id) else { return };
         let previous = SessionMessageLocationSwitchedPrevious {
             location: current.location.clone(),
             project_id: Some(current.project_id.clone()),
             subpath: current.subpath.clone(),
         };
-        let location = LocationPublicRef { directory: data.location.directory.clone() };
         self.edit_info(&data.session_id, |info| {
             info.location = location.clone();
             info.project_id = data.project_id.clone();
@@ -826,7 +852,6 @@ impl State {
             Outcome::Failed(error) => (SessionInfoOutcome::Failed, Some(error.clone())),
             Outcome::Interrupted { .. } => (SessionInfoOutcome::Interrupted, None),
         };
-        self.end_subagent_jobs(id);
         // Mirror the projected idle marker so turn boundaries match before the next read.
         let row = SessionMessageIdle {
             id: from_event(event_id),
@@ -847,6 +872,7 @@ impl State {
 
     /// Begins a read of the info of the session of `ticket`, and of its children for [`SessionRead::Family`].
     pub(crate) fn begin_session_read(&mut self, ticket: Ticket) -> Info {
+        self.session_reads.insert(ticket.token, HashMap::new());
         let id = self.sessions[ticket.session()].id.clone();
         let children = matches!(ticket.key, ReadKey::Session(_, SessionRead::Family));
         Info { ticket, id, children, started: self.deletion_epoch }
@@ -861,6 +887,7 @@ impl State {
         evicts: bool,
         effects: &mut Vec<Effect>,
     ) {
+        let moves = self.session_reads.remove(&read.ticket.token).unwrap_or_default();
         let (info, children) = match result {
             Ok(found) => found,
             Err(error) => {
@@ -879,9 +906,14 @@ impl State {
                 self.revalidate(&id, effects);
             }
         }
-        for session in std::iter::once(info).chain(children) {
+        for mut session in std::iter::once(info).chain(children) {
             if self.deleted_since(&session.id, read.started) {
                 continue;
+            }
+            if let Some(moved) = moves.get(&session.id) {
+                session.location = moved.location.clone();
+                session.project_id = moved.project_id.clone();
+                session.subpath = moved.subpath.clone();
             }
             self.remember(session);
         }

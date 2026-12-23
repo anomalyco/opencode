@@ -15,16 +15,20 @@ use opencode_i18n::t;
 /// The tab strip's key, whose width at the last layout the tabs share.
 const STRIP: &str = "tab-strip";
 
+/// Floor step (pt) for overflowing strip widths so most 1 pt resize ticks relayout without rebuilding.
+const STRIP_BUCKET_PT: f32 = 8.0;
+
 /// The width Desktop keeps for the traffic lights before top tabs (`macTrafficLightsBaseWidth`).
 const LIGHTS_W: f32 = 74.0;
 
 /// Matched-flight ids for the controls that move between the titlebar and the sidebar.
+pub(crate) const NAV_HOME: &str = "shell-nav-home";
 pub(crate) const NAV_SEARCH: &str = "shell-nav-search";
 pub(crate) const NAV_NEW: &str = "shell-nav-new";
 pub(crate) const NAV_AUTOMATIONS: &str = "shell-nav-automations";
 
 /// Memoized narrow titlebar tabs trigger while the tabs drawer is closed, keyed on active tab
-/// identity/title/status/avatar, visible tab count, palette, readability, scale, touch, and locale.
+/// identity/title/status/avatar, Home state, visible tab count, palette, readability, scale, touch, and locale.
 fn narrow_tabs_trigger(s: &App, p: &Pal) -> El {
     use crate::narrow::NarrowHost as _;
     use std::hash::{DefaultHasher, Hash, Hasher};
@@ -34,6 +38,7 @@ fn narrow_tabs_trigger(s: &App, p: &Pal) -> El {
     }
     let _ = &*s.appearance_state.icons;
     let current = s.current_tab();
+    let home = current.is_none() && s.home_shown();
     let count = s.tab_count();
     let mut h = DefaultHasher::new();
     (
@@ -47,6 +52,7 @@ fn narrow_tabs_trigger(s: &App, p: &Pal) -> El {
         ),
         count,
         current.as_deref(),
+        home,
     )
         .hash(&mut h);
     if let Some(t) = current.as_deref().and_then(|uid| s.tab(uid)) {
@@ -81,7 +87,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     }
     let insets = cx.chrome_insets();
     let top = chrome.layout == TabLayout::Horizontal;
-    let mut bar = WindowTitlebar::from_insets(insets)
+    let bar = WindowTitlebar::from_insets(insets)
         .key("titlebar")
         .height(chrome.row_h)
         .top_padding(chrome.row_pad)
@@ -91,9 +97,8 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         // (`titlebar.tsx:192`), as the traffic lights stay on the left.
         .direction(ui_direction());
     // Desktop's app menu is Windows' and Linux's (`windows-menu.tsx`); a browser has none.
-    if !cfg!(any(target_os = "macos", target_arch = "wasm32")) {
-        bar = bar.leading(crate::app_menu::button(s, p).motion(GLIDE));
-    }
+    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+    let bar = bar.leading(crate::app_menu::button(s, p).motion(GLIDE));
     // A narrow window's row holds one trigger for the tabs' drawer, `px-2` (`titlebar.tsx:755`),
     // and the titlebar items' row 6 after it (`gap-1.5`).
     if chrome.narrow {
@@ -105,10 +110,15 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         }
         // Along the foot, its controls sit in the row's top 36, 8 clear of the window's edge.
         if chrome.bottom {
-            let row = built.key("titlebar-foot").height(chrome.row_h - 8.0).top_padding(0.0).build(&crate::palette::kit(p));
+            let row = built
+                .key("titlebar-foot")
+                .height(chrome.row_h - 8.0)
+                .top_padding(0.0)
+                .build(&crate::palette::kit(p))
+                .window_drag_thresholded();
             return Some(col().key("titlebar").w_full().h(chrome.row_h).child(row));
         }
-        return Some(built.build(&crate::palette::kit(p)));
+        return Some(built.build(&crate::palette::kit(p)).role("group").window_drag_thresholded());
     }
     if !top {
         // Stationary titlebar toggle swaps immediately (`packages/app/src/shell/titlebar/titlebar.tsx:810`).
@@ -126,47 +136,54 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         } else {
             toggle_button(s, p, false, false)
         };
-        return Some(bar.leading(toggle).build(&crate::palette::kit(p)));
+        let mut built = bar.leading(toggle);
+        if let Some(items) = crate::plugin_host::titlebar_items(s, p) {
+            let items = match ui_direction() {
+                rune::Direction::Rtl => items.ml(12.0),
+                _ => items.mr(12.0),
+            };
+            built = built.trailing(items);
+        }
+        return Some(built.build(&crate::palette::kit(p)).role("group").window_drag_thresholded());
     }
     // `-me-0.5`: the first tab's avatar 10 from Search, past the row's gap and the tab's own inset (#63108).
-    let proto = s.settings.navigation_prototype();
-    let settings = nav_button(p, "nav-settings", t!("sidebar.settings"), &ic::SETTINGS_GEAR, s.settings_open())
-        .help(t!("sidebar.settings")).help_keys(crate::keymap::Bind::Settings.keycaps())
-        .on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx));
-    let nav = row().key("titlebar-nav").gap(2.0).mr(-2.0).center_y()
-        .child(search_button(p)).child(automations_button(s, p)).child(settings);
+    let settings_open = s.settings_open();
+    let route = rune::Tracked::untracked(&s.route);
+    let home_open = *route == Route::Home && *s.gestures.home_open && !settings_open;
+    let auto_open = *route == Route::Automations && !settings_open;
+    let nav_ver = (
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        opencode_i18n::locale().id(),
+        crate::keymap::overrides::version(),
+        home_open,
+        auto_open,
+        s.search_label(),
+    );
+    let nav = rune::memo("titlebar-nav", nav_ver, || {
+        row()
+            .gap(2.0)
+            .mr(-2.0)
+            .center_y()
+            .no_window_drag()
+            .child(home_button(p, home_open))
+            .child(search_button(p, s.search_label()))
+            .child(automations_button(p, auto_open))
+    });
     let pinned_bar = super::sidebar::pinned_area::horizontal(s, p);
-    // Under Settings › Group tabs each project's or server's tabs stand together, the tabs with
-    // no project after them (`grouped.horizontal()`, `titlebar.tsx:922`), a 16 × 1 divider
-    // between two groups (`tab-strip.tsx:1060-1068`).
-    let (visible_indices, sections) = if s.settings.new_navigation_enabled() {
-        crate::shell::navigation::tabs::horizontal_strip_indices(s, p)
-    } else {
-        let mut sections = super::tab_strip::Sections::default();
-        let visible_indices: Vec<usize> = match crate::tabs::auto_groups::groups(s) {
-            Some(groups) => groups.iter().filter(|g| !g.tabs.is_empty()).fold(vec![], |mut shown, g| {
-                if !shown.is_empty() {
-                    let line = el().key("auto-group-divider").size(1.0, 16.0).fill(p.border_muted).a11y_hidden();
-                    sections.push_break(format!("divider-{}", g.key), shown.len(), line, 1.0);
-                }
-                shown.extend(&g.tabs);
-                shown
-            }),
-            None if proto => s.tabs.iter().enumerate().filter(|(_, t)| s.tab_in_strip(t) && !crate::tabs::pins::holds(s, t)).map(|(i, _)| i).collect(),
-            None => (0..s.tabs.len()).filter(|&i| s.tab_in_strip(&s.tabs[i])).collect(),
-        };
-        (visible_indices, sections)
-    };
-    // The strip's width matters only while the tabs can't all have their full 224 pt: below
-    // that the tabs share it. Read through `layout_with`, a resize where every tab keeps its
-    // full width runs no view; the strip only lays out again.
+    let (visible_indices, sections) = crate::shell::navigation::tabs::horizontal_strip_indices(s);
+    // Floor-quantize overflowing strip widths to 8 pt steps so the budget never exceeds the
+    // real width (or crowds `+` / trailing controls) and most resize ticks stay relayout-only;
+    // reject negative widths, and keep width 0 as `Some(0.0)` so tabs shrink instead of jumping to full width.
     // A divider takes its point and one more gap of the row.
     let fits = full_strip_w(visible_indices.len()) + sections.breaks.len() as f32 * 7.0;
-    let viewport = cx.layout_with(STRIP, move |r| (r[2] < fits).then_some(r[2])).flatten();
+    let viewport = cx.layout_with(STRIP, move |r| {
+        let w = r[2];
+        (w.is_finite() && w >= 0.0 && w < fits).then(|| if w >= STRIP_BUCKET_PT { (w / STRIP_BUCKET_PT).floor() * STRIP_BUCKET_PT } else { 0.0 })
+    }).flatten();
     let strip = super::tab_strip::tab_strip_filtered(s, p, STRIP, TabOrientation::Horizontal, viewport, Some(new_button(p)), &visible_indices, sections);
     let bar = bar.leading(nav);
     let mut bar = match pinned_bar {
-        Some(pins) => bar.leading(pins),
+        Some(pins) => bar.leading(pins.no_window_drag()),
         None => bar,
     };
     if let Some(items) = crate::plugin_host::titlebar_items(s, p) {
@@ -176,7 +193,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         };
         bar = bar.trailing(items);
     }
-    Some(bar.tabs(strip).build(&crate::palette::kit(p)))
+    Some(bar.tabs(strip).build(&crate::palette::kit(p)).role("group").window_drag_thresholded())
 }
 
 /// Points before the row's first control: `ps-3.5` on Windows, `ps-[sidebar-inset - 2]` beside
@@ -209,22 +226,30 @@ fn nav_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon, pressed: bo
         // `ghost-muted`'s `:active` brightens the icon to `icon-base`; its pressed wash loses to the
         // hover rule, whose `:not([data-expanded])` makes it the more specific, so the hover wash stays.
         .press_color(p.icon)
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(glyph, 16.0).color(if pressed { p.icon } else { p.icon_muted }));
     if pressed { b.fill(p.pressed) } else { b }
 }
 
-fn automations_button(s: &App, p: &Pal) -> El {
-    let open = *s.route == Route::Automations && !s.settings_open();
+fn automations_button(p: &Pal, open: bool) -> El {
     nav_button(p, "automations", t!("automations.title"), &crate::automations::CLOCK, open)
         .help(t!("automations.title"))
         .matched(NAV_AUTOMATIONS).matched_crop().motion(GLIDE)
         .on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx))
 }
 
-fn search_button(p: &Pal) -> El {
-    nav_button(p, "search", t!("command.session.search"), &ic::MAGNIFYING_GLASS, false)
-        .help(t!("command.session.search")).help_keys(crate::keymap::Bind::SessionSearch.keycaps())
+fn home_button(p: &Pal, open: bool) -> El {
+    let label = t!("home.title");
+    nav_button(p, "home", label, &super::sidebar::pinned_area::SESSIONS_STACK, open)
+        .help(label).help_keys(crate::keymap::Bind::Home.keycaps())
+        .matched(NAV_HOME).matched_crop().motion(GLIDE)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            s.toggle_home(tx);
+        })
+}
+
+fn search_button(p: &Pal, label: &'static str) -> El {
+    nav_button(p, "search", label, &ic::MAGNIFYING_GLASS, false)
+        .help(label).help_keys(crate::keymap::Bind::SessionSearch.keycaps())
         .matched(NAV_SEARCH).matched_crop().motion(GLIDE)
         .on_press(|s: &mut App, tx: &mut Tx| {
             s.close_settings();
@@ -246,7 +271,6 @@ fn new_button(p: &Pal) -> El {
         .hover(p.hover)
         // As `nav_button`: pressed, the icon brightens and the hover wash stays.
         .press_color(p.icon)
-        .hover_motion(INSTANT, INSTANT)
         .help(t!("command.session.new")).help_keys(crate::keymap::Bind::TabNew.keycaps())
         .matched(NAV_NEW).matched_crop().motion(GLIDE)
         .preserve_focus_on_press(true)

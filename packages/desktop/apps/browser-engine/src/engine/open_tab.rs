@@ -198,6 +198,8 @@ impl EngineManager {
             agent_driven,
             document: 0,
             audible: false,
+            playback: crate::wire::Playback::Idle,
+            muted: false,
         }));
         #[cfg(target_os = "macos")]
         crate::handlers::clear_macos_tab_accepted_frame(tab_id);
@@ -335,6 +337,8 @@ impl EngineManager {
             prompts.clone(),
             Some(TabNativeBridge {
                 tab_id,
+                media_gate: media_gate.clone(),
+                events: self.events.clone(),
                 is_preview,
                 host_clipboard: native_host_clipboard,
                 context_ready: context_ready.clone(),
@@ -398,6 +402,7 @@ impl EngineManager {
         let arm_now = agent_driven || is_preview || ext_deferred;
         // Only consume preserved hibernated download generations after browser creation succeeds.
         let prior_download_gens = self.hibernated_downloads.remove(&tab_id).unwrap_or_default();
+        let had_awake = self.has_awake_tabs();
         self.tabs.insert(
             tab_id,
             ManagedTab {
@@ -429,6 +434,9 @@ impl EngineManager {
             self.send_color_scheme(&t.host, dark);
         }
         self.on_tab_opened(tab_id, focused, is_popup);
+        if !had_awake && self.has_awake_tabs() {
+            self.cookies.flush_on_wake(&self.contexts);
+        }
         if !isolated && !is_preview && !is_popup {
             self.notify_ext_tab_opened(tab_id, &initial_url, width_pt, height_pt, focused, ext_open_request_id, agent_driven);
         }

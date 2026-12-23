@@ -309,35 +309,46 @@ export const GithubCopilotPlugin = define({
       if (!item) return
       const loaded = discovered.current
       const url = loaded.baseURL ?? (typeof login.settings.baseURL === "string" ? login.settings.baseURL : baseURL())
+      // Generate.image runs outside a session and skips the `http.request` hook, so image models carry the
+      // same client and API-version headers directly; ModelResolver supplies the bearer token.
+      const imageHeaders = {
+        "User-Agent": App.useragent(ctx.app),
+        "X-GitHub-Api-Version": apiVersion,
+      }
       if (loaded.models) {
         // Until the account's tiers are known, offer the standard ones and let Copilot's router check them.
         const router = CopilotModels.autoModel(url, loaded.models, loaded.tiers ?? CopilotModels.standardTiers)
+        const derived = Array.from(
+          CopilotModels.derive(url, loaded.models, Array.from(item.models.values())).values(),
+        ).map((model) =>
+          model.type === "image" ? { ...model, headers: Provider.mergeHeaders(imageHeaders, model.headers) } : model,
+        )
         evt.add({
           info: item.provider,
-          models: [
-            ...CopilotModels.derive(url, loaded.models, Array.from(item.models.values())).values(),
-            ...(router ? [router] : []),
-          ],
+          models: [...derived, ...(router ? [router] : [])],
           sourceConnection: loaded.connection,
         })
         return
       }
-      // Without the live model list, the models.dev package says which Copilot API serves
-      // each model: Anthropic means Messages, OpenAI means Responses, and anything else
+      // Without the live model list, the models.dev type and package say which Copilot API serves
+      // each model: image means Images, Anthropic means Messages, OpenAI means Responses, and anything else
       // falls back to the model ID.
       for (const id of item.models.keys()) {
         evt.models.update(item.provider.id, id, (model) => {
           const route = CopilotModels.routeFor(
             model.modelID ?? model.id,
-            model.package === "@opencode/ai/providers/anthropic"
-              ? "messages"
-              : model.package === "@opencode/ai/providers/openai"
-                ? "responses"
-                : undefined,
+            model.type === "image"
+              ? "images"
+              : model.package === "@opencode/ai/providers/anthropic"
+                ? "messages"
+                : model.package === "@opencode/ai/providers/openai"
+                  ? "responses"
+                  : undefined,
             url,
           )
           model.package = route.package
           model.settings = Provider.mergeOverlay(model.settings, { baseURL: route.baseURL })
+          if (route.endpoint === "images") model.headers = Provider.mergeHeaders(imageHeaders, model.headers)
           // models.dev lists PDF input for Gemini, which Copilot serves only on /chat/completions, and that API
           // rejects PDF parts.
           if (route.endpoint === "chat")
@@ -413,7 +424,8 @@ export const GithubCopilotPlugin = define({
           Effect.option,
         )
       const now = yield* Clock.currentTimeMillis
-      if (Option.isSome(picked) && loaded.models.has(picked.value.selected_model.id))
+      const pickedModel = Option.isSome(picked) ? loaded.models.get(picked.value.selected_model.id) : undefined
+      if (Option.isSome(picked) && pickedModel && CopilotModels.isChat(pickedModel))
         return {
           model: picked.value.selected_model.id,
           account: loaded.token,
@@ -432,7 +444,7 @@ export const GithubCopilotPlugin = define({
               : `Copilot Auto could not select tier '${tier}'`,
           ),
         )
-      const models = Array.from(loaded.models.values())
+      const models = Array.from(loaded.models.values()).filter(CopilotModels.isChat)
       const fallback =
         models.find((model) => model.is_chat_fallback) ?? models.find((model) => model.billing?.auto_discount)
       // An Auto-only model needs the session token from the router, not a direct request.
@@ -489,7 +501,10 @@ export const GithubCopilotPlugin = define({
             .get({ agentID: Agent.ID.make("title") })
             .pipe(Effect.orElseSucceed(() => undefined))
           if (agent?.data.model) return
-          const model = utilityTitleModels.find((id) => loaded.models?.has(id))
+          const model = utilityTitleModels.find((id) => {
+            const candidate = loaded.models?.get(id)
+            return candidate !== undefined && CopilotModels.isChat(candidate)
+          })
           if (!model) return
           evt.result = yield* utilityTitle(
             { baseURL: loaded.baseURL, token: loaded.token, model, app: ctx.app, fetch: outbound },

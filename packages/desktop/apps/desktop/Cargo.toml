@@ -17,16 +17,21 @@ path = "src/main.rs"
 test = false
 
 [features]
-default = ["knobs", "office", "perf-monitor", "stories"]
+default = ["embed-plugins", "knobs", "office", "perf-monitor", "stories"]
+# Precompiles built-in plugin JS/TS modules and wasm32 host chunks to `.psbc` in `build.rs`.
+# Local native debug builds (and local non-packaged release/perf builds with
+# `OPENCODE_RUNE_DISK_BUILTINS=1`) omit it via `--no-default-features` so Cargo skips the host-side
+# `rune-psychoscript` / `oxc_*` / `serde_json` build and loads plugins directly from `plugins/` on disk.
+embed-plugins = ["dep:opencode-plugin-spec", "dep:rune-psychoscript", "dep:rune-toml", "dep:serde_json"]
 # Word, Excel and PowerPoint previews (`office`): lazy-downloaded standalone `opencode-office-engine`
 # sidecar and WGPU bitmap compositor. A build without it shows Office files as binary.
 office = ["dep:opencode-feature-office"]
 # Live GPU performance monitor panel and trace export (`rune-perf-monitor`).
-perf-monitor = ["dep:rune-perf-monitor"]
+perf-monitor = ["dep:rune-perf-monitor", "opencode-feature-browser/perf-monitor", "opencode-feature-cold-pack/perf-monitor", "opencode-feature-diag/perf-monitor", "opencode-feature-export-logs/perf-monitor", "opencode-feature-mcp-apps/perf-monitor", "opencode-feature-plugin-boot/perf-monitor", "opencode-feature-tab-preview/perf-monitor", "opencode-feature-tick-cadence/perf-monitor"]
 # Standalone storybook modules under `stories/{composer,shell,timeline}/`.
-stories = []
+stories = ["opencode-feature-automations/stories"]
 # The embedded browser's engine. Enabled on macOS, Windows and Linux below.
-browser = ["browser-pane/engine"]
+browser = ["browser-pane/engine", "opencode-feature-export-logs/browser"]
 # Harness builds: the browser engine install's injected faults (OPENCODE_BROWSER_FAULT_DISK_FULL).
 browser-faults = ["browser-pane/faults"]
 # Measuring builds: heap dumps by allocation site, with the GPU's allocations, each plugin VM's
@@ -47,17 +52,25 @@ browser-policy = { path = "../../crates/browser-policy" }
 harness-log = { path = "../../crates/harness-log" }
 opencode-code-view = { path = "../../crates/opencode-code-view" }
 opencode-feature-annotations = { path = "../../features/annotations" }
+opencode-feature-automations = { path = "../../features/automations" }
+opencode-feature-browser = { path = "../../features/browser" }
+opencode-feature-cold-pack = { path = "../../features/cold-pack" }
 opencode-feature-composer-input = { path = "../../features/composer-input" }
 opencode-feature-connect = { path = "../../features/connect" }
+opencode-feature-diag = { path = "../../features/diag" }
 opencode-feature-files = { path = "../../features/files" }
 opencode-feature-find = { path = "../../features/find" }
 opencode-feature-history = { path = "../../features/history" }
 opencode-feature-inbox = { path = "../../features/inbox" }
 opencode-feature-mcp = { path = "../../features/mcp" }
+opencode-feature-mcp-apps = { path = "../../features/mcp-apps" }
 opencode-feature-mentions = { path = "../../features/mentions" }
 opencode-feature-narrow = { path = "../../features/narrow" }
+opencode-feature-notifications = { path = "../../features/notifications" }
 opencode-feature-office = { path = "../../features/office", optional = true }
 opencode-feature-panels = { path = "../../features/panels" }
+opencode-feature-plugin-boot = { path = "../../features/plugin-boot" }
+opencode-feature-plugin-dormancy = { path = "../../features/plugin-dormancy" }
 opencode-feature-projects = { path = "../../features/projects" }
 opencode-feature-restore = { path = "../../features/restore" }
 opencode-feature-review = { path = "../../features/review" }
@@ -65,12 +78,15 @@ opencode-feature-session-menu = { path = "../../features/session-menu" }
 opencode-feature-settings = { path = "../../features/settings" }
 opencode-feature-subagents = { path = "../../features/subagents" }
 opencode-feature-switcher = { path = "../../features/switcher" }
-opencode-feature-tab-groups = { path = "../../features/tab-groups" }
+opencode-feature-tab-preview = { path = "../../features/tab-preview" }
 opencode-feature-terminal-surface = { path = "../../features/terminal-surface" }
+opencode-feature-tick-cadence = { path = "../../features/tick-cadence" }
 opencode-feature-timeline-extras = { path = "../../features/timeline-extras" }
 opencode-feature-tips = { path = "../../features/tips" }
+opencode-feature-windows = { path = "../../features/windows" }
 opencode-feature-workspace-tools = { path = "../../features/workspace-tools" }
 opencode-kernel = { path = "../../crates/opencode-kernel" }
+opencode-pickers = { path = "../../crates/opencode-pickers" }
 opencode-platform = { path = "../../crates/opencode-platform" }
 opencode-servers = { path = "../../crates/opencode-servers" }
 opencode-i18n = { path = "../../crates/opencode-i18n" }
@@ -83,19 +99,22 @@ opencode-plugin-runtime = { path = "../../crates/opencode-plugin-runtime" }
 opencode-plugin-spec = { path = "../../crates/opencode-plugin-spec" }
 project-icon = { path = "../../crates/project-icon" }
 rune-knobs.workspace = true
+rune-notify.workspace = true
 rune-parts = { path = "../../crates/rune-parts", features = ["view"] }
-# The plugins (`plugin_host`), run on PsychoScript (JS). Precompiled-bytecode runtime only on
-# wasm32 (drops all 15 oxc_* crates from app_bg.wasm); native desktop re-enables `compiler` below.
-rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "serde"] }
+# The plugins (`plugin_host`) run on PsychoScript (JS). `compiler` stays on for wasm32 so web
+# can compile `./gui-experimental` packages fetched via `?include=files`; `engine.rs` splits
+# `Script`/`Compiled` behind `#[rune::split("psychoscript")]` (note: `rune split` keeps shared
+# `oxc_*` helpers exported from `main` when reachable across the boundary).
+rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }
 rune-register.workspace = true
-rune.workspace = true
-rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }
+rune = { workspace = true, features = ["split"] }
+rune-kit = { workspace = true, features = ["markdown", "mermaid", "math", "chart"] }
 rune-perf-monitor = { workspace = true, optional = true }
+rune-sha.workspace = true
 rune-theme-opencode.workspace = true
 rustc-hash.workspace = true
 serde_json.workspace = true
 serde = { version = "1", features = ["derive"] }
-sha2 = "0.10"
 session-view = { path = "../../crates/session-view" }
 terminal = { path = "../../crates/terminal" }
 
@@ -106,28 +125,28 @@ terminal = { path = "../../crates/terminal" }
 rune-drive = { path = "../../crates/rune-drive" }
 browser-extensions = { path = "../../crates/browser-extensions" }
 browser-pane = { path = "../../crates/browser-pane" }
-crc32fast = "1"
-flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # Random ids and passwords for plugins (System:RandomId, the askpass token).
 getrandom = "0.4"
 hex-client = { path = "../../crates/hex-client" }
 jpeg-encoder = { version = "0.6", default-features = false, features = ["std"] }
-png = "0.18"
-zune-core = { version = "0.5", default-features = false, features = ["std"] }
-zune-jpeg = { version = "0.5", default-features = false, features = ["std", "x86", "neon"] }
 opencode-feature-dictation = { path = "../../features/dictation" }
 opencode-feature-egg = { path = "../../features/egg" }
-opencode-feature-notifications = { path = "../../features/notifications" }
+opencode-feature-export-logs = { path = "../../features/export-logs" }
 opencode-feature-open-in = { path = "../../features/open-in" }
 opencode-feature-updater = { path = "../../features/updater" }
 procwatch.workspace = true
-rune = { workspace = true, features = ["accessibility", "avif", "bmp", "dbus", "gif", "icc", "ico", "jpeg", "keys-overlay", "metal-backend", "native-file-dialog", "png", "svg", "svg-raster", "tooling", "webp", "x11"] }
+# `wgsl-compiler` stays on across all native desktop targets for runtime custom WGSL shaders
+# (`office` `blit.wgsl`, `egg` `egg.wgsl`/`pins.wgsl`, and desktop plugin `Shaders`);
+# `metal-backend`/`metal-wgsl-compiler` (macOS), `dbus` (Linux), and `x11` (Linux/BSD) live in
+# their target-OS sections below.
+rune = { workspace = true, features = ["aat", "accessibility", "autohint", "avif", "bmp", "gif", "icc", "ico", "jpeg", "keys-overlay", "native-file-dialog", "png", "svg", "svg-raster", "svg-text", "tooling", "tt-hinting", "webp", "wgsl-compiler"] }
+rune-codecs.workspace = true
+rune-deflate.workspace = true
+rune-jpeg.workspace = true
 rune-mac.workspace = true
-rune-notify.workspace = true
-rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }
 ureq = { workspace = true, features = ["rustls"] }
 # The build's identity everywhere; its install, uninstall and update registration on Windows.
-win-install = { path = "../../crates/win-install" }
+win-install = { path = "../../crates/win-install", default-features = false }
 
 # `mimalloc` stays the global allocator on Linux (and other non-Apple Unix targets); Windows uses
 # `std::alloc::System` backed by `SegmentHeap` (`apps/desktop/assets/windows/app.manifest`, #2685),
@@ -135,6 +154,8 @@ win-install = { path = "../../crates/win-install" }
 # 16 KiB-scavenging heap with AppKit/CoreText/Metal instead of pinning 64 KiB–4 MiB mimalloc slices.
 [target.'cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))'.dependencies]
 mimalloc = { version = "0.1", default-features = false }
+# X11 windowing, clipboard, and XWayland overlay support on Linux and the BSDs.
+rune = { workspace = true, features = ["x11"] }
 
 # Browser (`wasm32`) equivalents used by desktop's own cross-target modules (ureq-web, audio
 # playback, page sign-out, and wasm_js getrandom). `apps/desktop/src/lib.rs` embeds Inter and
@@ -150,38 +171,38 @@ web-sys = { version = "0.3", features = ["EventTarget", "HtmlAudioElement", "Htm
 
 [target.'cfg(target_os = "macos")'.dependencies]
 browser-pane = { path = "../../crates/browser-pane", features = ["engine"] }
-# Ogg and Opus audio tracks in videos, which AVPlayer can't play (Rune decodes them), and
-# `wgpu-metal-fallback` so `RUNE_GPU_BACKEND=wgpu` stays available without a rebuild.
-rune = { workspace = true, features = ["ogg-audio", "wgpu-metal-fallback"] }
+# Direct native Metal backend and runtime WGSL->MSL compiler, Ogg and Opus audio tracks in videos
+# (which AVPlayer can't play; Rune decodes them), and `wgpu-metal-fallback` so
+# `RUNE_GPU_BACKEND=wgpu` stays available without a rebuild.
+rune = { workspace = true, features = ["metal-backend", "metal-wgsl-compiler", "ogg-audio", "wgpu-metal-fallback"] }
 libc = "0.2"
-
-# sha2 0.10 hashes in software on aarch64 unless `asm` is on; with it SHA-256 uses the Arm SHA2 instructions
-# (the browser engine's archive, an update's, the plugins'). macOS only: sha2-asm does not build with MSVC.
-[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
-sha2 = { version = "0.10", features = ["asm"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 browser-pane = { path = "../../crates/browser-pane", features = ["engine"] }
-# OpenGL/GLES fallback and `RUNE_GPU_BACKEND=gl`/`gles` on Linux machines without hardware Vulkan.
-rune = { workspace = true, features = ["gles"] }
+# D-Bus desktop services (portals, tray, global shortcuts, Secret Service) plus OpenGL/GLES
+# fallback and `RUNE_GPU_BACKEND=gl`/`gles` on Linux machines without hardware Vulkan.
+rune = { workspace = true, features = ["dbus", "gles"] }
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 browser-pane = { path = "../../crates/browser-pane", features = ["engine"] }
 # Windows Media Foundation and WASAPI playback, probing, thumbnails, audio I/O, and recording.
 rune = { workspace = true, features = ["windows-media"] }
+win-install = { path = "../../crates/win-install", default-features = false, features = ["runtime"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 # The exe's icon, version and manifest resources on Windows.
 win-install = { path = "../../crates/win-install", default-features = false, features = ["resources"] }
 # Built-in plugin manifest types + TOML parser for emitting pre-parsed JSON manifests at build time.
-opencode-plugin-spec = { path = "../../crates/opencode-plugin-spec" }
-toml_edit = { version = "0.25", default-features = false, features = ["parse", "serde"] }
-# The built-in plugins' `locales/*.json`, read into one table each at build time.
-serde_json.workspace = true
+# Optional (gated behind `embed-plugins`) under their canonical names so `rune-psychoscript` and
+# `serde_json` stay `workspace = true` (Cargo disallows `package = "..."` alongside `workspace = true`).
+opencode-plugin-spec = { path = "../../crates/opencode-plugin-spec", optional = true }
+rune-toml = { workspace = true, optional = true }
+# The built-in plugins' `locales/*.json` and wasm32 pack index (`embed_plugins.rs`, `web_plugins.rs`).
+serde_json = { workspace = true, optional = true }
 # Precompiles built-in plugin JS modules and host JS chunks to `.psbc` bytecode at build time (zero-GUI feature set).
-rune-psychoscript = { workspace = true, default-features = false, features = ["compiler"] }
+rune-psychoscript = { workspace = true, default-features = false, features = ["compiler"], optional = true }
 
 [lints]
 workspace = true

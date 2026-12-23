@@ -2,7 +2,7 @@
 //! (`packages/app/src/runtime/server/machine.ts`, `runtime.tsx:62-138`): the app's own server
 //! (`"sidecar"`), the servers added by address (`servers.json`) and plugins' ready servers, each
 //! listed with a controller ([`opencode_kit::servers::controllers`]) and its one shared copy of
-//! the session data and event stream ([`ServerPeer`]), shared while listed and torn down when
+//! the session data and event stream ([`SharedServerPeer`]), shared while listed and torn down when
 //! its last member window leaves.
 //!
 //! A window holds a half of its own for each server ([`Half`]: its reads' and writes' channels,
@@ -28,16 +28,29 @@ use opencode_servers::health::Health;
 use opencode_servers::{ServerConn, controllers};
 use rune::machine::Attempt;
 use rune::{Tracked, Tx};
+use rustc_hash::FxHashMap;
 
 mod refit;
 
-pub use self::refit::{bind, leave_all, moved};
+pub(super) use self::refit::{bind_host, leave_all_host, moved_host};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use super::adapter::{all_cache_refs, live_server_for_key, same_cache_refs, visit_parked_stores};
+pub(crate) use super::adapter::{
+    runtime_drop_peer as drop_peer, runtime_keep_peer as keep_peer, runtime_peer as peer,
+    with_parked_browser_rpc_data, with_parked_session_data, with_server_no_snap,
+};
+pub use super::adapter::{
+    runtime_active as active, runtime_bind as bind, runtime_desired as desired,
+    runtime_enter as enter, runtime_leave as leave, runtime_leave_all as leave_all,
+    runtime_list_saved as list_saved,
+    runtime_moved as moved, runtime_poll as poll, runtime_poll_background as poll_background,
+    runtime_switch as switch, with_server,
+};
 use super::half::{Listing, Meta};
 pub use super::half::{Boot, Checkout, Half, InboxRx};
+use super::host::{Readiness, RouteKind, ServerRuntimeHost, SharedServerPeer};
 use super::snap;
-pub(crate) use super::snap::{CellVer, CoreServerStamp, LinkStatusKind, active_link_status_kind, active_server_semantic_stamp, cell, servers_semantic_digest, snaps_digest};
-use crate::windows::peer::{self, ServerPeer};
-use crate::{App, Route, Source};
+pub(crate) use super::snap::{LinkStatusKind, active_link_status_kind, active_server_semantic_stamp, servers_semantic_digest, snaps_digest};
 
 /// A listed server, as windows connect to it.
 #[derive(Clone)]
@@ -58,8 +71,9 @@ pub struct Listed {
 struct Runtime {
     controllers: controllers::State,
     listed: Vec<Listed>,
-    /// Each listed server's copy and stream while at least one window remains a member.
-    peers: HashMap<ServerKey, Rc<ServerPeer>>,
+    /// Each listed server's copy and stream while at least one window remains a member. Keyed by
+    /// app-owned server keys, so Fx.
+    peers: FxHashMap<ServerKey, Rc<dyn SharedServerPeer>>,
     /// Whether live server management has started (local sidecar or remote-only mode).
     live: bool,
     /// The app's own server, as launch found it.
@@ -79,6 +93,8 @@ thread_local! {
     static RUNTIME: RefCell<Runtime> = RefCell::default();
     /// The server the running turn is checked out on (`Route::here`, `Tab::session`).
     static CURRENT: RefCell<ServerKey> = RefCell::new(ServerKey::sidecar());
+    /// Monotonic count of checkout swaps (including temporary `with_server` checkouts).
+    static SWAP_GEN: Cell<u64> = const { Cell::new(0) };
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -119,7 +135,27 @@ fn same_endpoint(a: &Server, b: &Server) -> bool {
 }
 fn strip_scheme(url: &str) -> String { url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned() }
 
+/// Above this length, exact `ServerKey` scans switch to a SipHash `HashMap`/`HashSet`.
+const INDEX_THRESHOLD: usize = 8;
+
+/// First-occurrence SipHash index for exact `ServerKey` lookups (never `FxHash` on user/plugin keys).
+fn key_index<T>(items: &[T], key_of: impl Fn(&T) -> ServerKey) -> HashMap<ServerKey, usize> {
+    let mut index = HashMap::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        index.entry(key_of(item)).or_insert(idx);
+    }
+    index
+}
+
 fn sort_listed(listed: &mut [Listed], inputs: &[(ServerConn, String)]) {
+    if listed.len() <= 1 {
+        return;
+    }
+    if inputs.len() > INDEX_THRESHOLD {
+        let order = key_index(inputs, |(c, _)| c.key());
+        listed.sort_by_key(|l| order.get(&l.key).copied());
+        return;
+    }
     let order: Vec<ServerKey> = inputs.iter().map(|(c, _)| c.key()).collect();
     listed.sort_by_key(|l| order.iter().position(|k| *k == l.key));
 }
@@ -148,9 +184,7 @@ pub fn set_sidecar(server: &Server) {
 pub fn bind_remote_only() {
     RUNTIME.with_borrow_mut(|r| {
         r.live = true;
-        if r.sidecar.take().is_some() {
-            r.sidecar_gen = r.sidecar_gen.wrapping_add(1);
-        }
+        if r.sidecar.take().is_some() { r.sidecar_gen = r.sidecar_gen.wrapping_add(1); }
         r.registry_stamp = None;
     });
 }
@@ -158,9 +192,7 @@ pub fn bind_remote_only() {
 /// Clears the app's own local sidecar server when local server is disabled at runtime.
 pub fn clear_sidecar() {
     RUNTIME.with_borrow_mut(|r| {
-        if r.sidecar.take().is_some() {
-            r.sidecar_gen = r.sidecar_gen.wrapping_add(1);
-        }
+        if r.sidecar.take().is_some() { r.sidecar_gen = r.sidecar_gen.wrapping_add(1); }
         r.registry_stamp = None;
     });
 }
@@ -181,23 +213,24 @@ pub fn listed() -> Vec<Listed> { RUNTIME.with_borrow(|r| r.listed.clone()) }
 pub fn version() -> u64 { RUNTIME.with_borrow(|r| r.version) }
 /// Changes whenever the sidecar's endpoint or credentials do, even before `sync` runs.
 pub(crate) fn sidecar_stamp() -> u64 { RUNTIME.with_borrow(|r| r.sidecar_gen) }
-pub(super) fn with_runtime_listed<R>(f: impl FnOnce(&[Listed], Option<&Server>) -> R) -> R { RUNTIME.with_borrow(|r| f(&r.listed, r.sidecar.as_ref())) }
+pub(crate) fn with_runtime_listed<R>(f: impl FnOnce(&[Listed], Option<&Server>) -> R) -> R { RUNTIME.with_borrow(|r| f(&r.listed, r.sidecar.as_ref())) }
+pub(crate) fn swap_gen() -> u64 { SWAP_GEN.with(Cell::get) }
 
 /// True when a managed local sidecar published a newer endpoint version that
 /// `servers::runtime::poll` has not yet consumed (lock-free atomic + TLS read).
 pub(crate) fn has_unconsumed_sidecar_publication() -> bool {
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        super::sidecar::managed()
-            && super::sidecar::published_version() != RUNTIME.with_borrow(|r| r.sidecar_published)
-    }
+    { (super::adapter::server_env().sidecar_published_version)().is_some_and(|pv| pv != RUNTIME.with_borrow(|r| r.sidecar_published)) }
     #[cfg(target_arch = "wasm32")]
-    {
-        false
-    }
+    { false }
 }
+#[inline]
+fn same_peer_ptr(a: &Rc<dyn SharedServerPeer>, b: &Rc<dyn SharedServerPeer>) -> bool {
+    std::ptr::addr_eq(Rc::as_ptr(a).cast::<()>(), Rc::as_ptr(b).cast::<()>())
+}
+
 impl Runtime {
-    fn peer_ref(&self, key: &ServerKey) -> Option<&Rc<ServerPeer>> {
+    fn peer_ref(&self, key: &ServerKey) -> Option<&Rc<dyn SharedServerPeer>> {
         if let Some(p) = self.peers.get(key) { return Some(p); }
         #[cfg(target_arch = "wasm32")]
         {
@@ -210,34 +243,73 @@ impl Runtime {
         None
     }
 }
-pub(crate) fn peer(key: &ServerKey) -> Option<Rc<ServerPeer>> { RUNTIME.with_borrow(|r| r.peer_ref(key).cloned()) }
-
-/// Weak handles to every `Pages` prefetch cache in this window (active and parked servers).
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn all_cache_refs(s: &App) -> Vec<crate::session_pages::CacheRef> {
-    let _ = &*s.checkout.state;
-    s.pages.cache_ref().into_iter().chain(s.checkout.slot.parked.iter().filter_map(|(_, _, h)| Tracked::untracked(&h.pages).cache_ref())).collect()
-}
-
-/// True when `refs` already matches the exact set of `Pages` pools in this window (avoids
-/// reallocating `Open::pages` on every turn).
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn same_cache_refs(s: &App, refs: &[crate::session_pages::CacheRef]) -> bool {
-    let _ = &*s.checkout.state;
-    let mut pools = std::iter::once(&*s.pages).chain(s.checkout.slot.parked.iter().map(|(_, _, h)| Tracked::untracked(&h.pages))).filter(|p| p.has_pool());
-    refs.iter().all(|r| pools.next().is_some_and(|p| p.same_pool(r))) && pools.next().is_none()
-}
+pub(super) fn peer_host(key: &ServerKey) -> Option<Rc<dyn SharedServerPeer>> { RUNTIME.with_borrow(|r| r.peer_ref(key).cloned()) }
 
 /// Visits user message ids held by every parked server half's `Pages` cache and local transcripts.
-pub(crate) fn visit_parked_user_message_ids(s: &App, visit: &mut impl FnMut(&str)) {
-    let _ = &*s.checkout.state;
-    for (_, _, h) in &s.checkout.slot.parked {
-        Tracked::untracked(&h.pages).visit_user_message_ids(visit);
-        Tracked::untracked(&h.store).visit_local_user_message_ids(visit);
+pub(crate) fn visit_parked_user_message_ids(host: &dyn ServerRuntimeHost, visit: &mut impl FnMut(&str)) {
+    let checkout = host.checkout();
+    let _ = &*checkout.state;
+    for (_, _, h) in &checkout.slot.parked {
+        h.data.visit_user_message_ids(visit);
     }
 }
 
-/// Whether `a` and `b` resolve to the same shared `ServerPeer` (alias-aware on `wasm32`).
+/// Canonical outbox URL base on `wasm32` (`canonical_endpoint_url`, falling back to trimming
+/// trailing `/`); trims trailing `/` on native where endpoints are not case/port-aliased.
+pub(crate) fn canonical_outbox_base(url: &str) -> String {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(ca) = super::registry::canonical_endpoint_url(url) {
+        return ca;
+    }
+    url.trim_end_matches('/').to_owned()
+}
+
+/// Canonical outbox key for `key`, plus the canonical base URL (`Some`) strictly when it resolves
+/// to `"sidecar"` (used for the `"sidecar:<base>"` suffix and settlement markers). Non-sidecar
+/// HTTP connections stay on `key.as_str().trim_end_matches('/')` so distinct-auth aliases remain
+/// isolated and retain their pre-upgrade keys.
+pub(crate) fn canonical_outbox_endpoint(key: &ServerKey, fallback_base: &str) -> (ServerKey, Option<String>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    { (key.clone(), key.is_sidecar().then(|| canonical_outbox_base(fallback_base))) }
+    #[cfg(target_arch = "wasm32")]
+    RUNTIME.with_borrow(|r| {
+        let canon = r.canonical_peer_key(key);
+        if canon.is_sidecar() {
+            let url = r.listed.iter().find(|l| l.key.is_sidecar()).map(|l| l.server.base.as_str())
+                .or_else(|| r.sidecar.as_ref().map(|s| s.base.as_str()))
+                .unwrap_or(fallback_base);
+            return (canon.clone(), Some(canonical_outbox_base(url)));
+        }
+        let resolved = r.listed.iter().find(|l| l.key == *canon)
+            .and_then(|t| r.listed.iter().find(|o| super::registry::same_server_endpoint(&o.server, &t.server)))
+            .map_or_else(|| canon.clone(), |o| o.key.clone());
+        (resolved, None)
+    })
+}
+
+/// Collects trimmed URLs of saved `servers.json` entries targeting `server`'s endpoint with
+/// identical `auth_header()` credentials, plus whether any entry targets it with different auth.
+pub(crate) fn same_auth_saved_urls(server: &Server) -> (Vec<String>, bool) {
+    let mut urls = Vec::new();
+    let mut conflict = false;
+    let _ = super::any(|entry| {
+        if !same_endpoint_base(&entry.url, &server.base) { return false; }
+        let resolved = match entry.password.as_deref().filter(|p| !p.is_empty()) {
+            Some(pw) => Server::anonymous(&entry.url).with_basic_auth(entry.username.as_deref(), pw),
+            None => Server::anonymous(&entry.url),
+        };
+        if resolved.auth_header() != server.auth_header() {
+            conflict = true;
+        } else {
+            let clean = entry.url.trim_end_matches('/');
+            if !clean.is_empty() && !urls.iter().any(|u| u == clean) { urls.push(clean.to_owned()); }
+        }
+        false
+    });
+    (urls, conflict)
+}
+
+/// Whether `a` and `b` resolve to the same shared peer (alias-aware on `wasm32`).
 pub(crate) fn same_peer_key(a: &ServerKey, b: &ServerKey) -> bool {
     if a == b { return true; }
     #[cfg(not(target_arch = "wasm32"))]
@@ -245,7 +317,7 @@ pub(crate) fn same_peer_key(a: &ServerKey, b: &ServerKey) -> bool {
     #[cfg(target_arch = "wasm32")]
     RUNTIME.with_borrow(|r| {
         r.canonical_peer_key(a) == r.canonical_peer_key(b)
-            || matches!((r.peer_ref(a), r.peer_ref(b)), (Some(pa), Some(pb)) if Rc::ptr_eq(pa, pb))
+            || matches!((r.peer_ref(a), r.peer_ref(b)), (Some(pa), Some(pb)) if same_peer_ptr(pa, pb))
             || matches!((r.listed.iter().find(|l| l.key == *a), r.listed.iter().find(|l| l.key == *b)),
                 (Some(la), Some(lb)) if super::registry::same_server_endpoint(&la.server, &lb.server))
     })
@@ -258,7 +330,7 @@ pub(crate) fn visit_other_peer_user_message_ids(active: &ServerKey, visit: &mut 
         let active_peer = r.peer_ref(active);
         for (k, peer) in &r.peers {
             #[cfg(target_arch = "wasm32")]
-            if k == r.canonical_peer_key(active) || active_peer.is_some_and(|ap| Rc::ptr_eq(ap, peer)) { continue; }
+            if k == r.canonical_peer_key(active) || active_peer.is_some_and(|ap| same_peer_ptr(ap, peer)) { continue; }
             #[cfg(not(target_arch = "wasm32"))]
             if k == active { continue; }
             peer.visit_user_message_ids(visit);
@@ -267,21 +339,21 @@ pub(crate) fn visit_other_peer_user_message_ids(active: &ServerKey, visit: &mut 
 }
 
 /// A window started `key`'s copy and stream: shared while `key` is listed and has members.
-pub(crate) fn keep_peer(key: &ServerKey, peer: &Rc<ServerPeer>) {
+pub(super) fn keep_peer_host(key: &ServerKey, peer: Rc<dyn SharedServerPeer>) {
     RUNTIME.with_borrow_mut(|r| {
         if !r.listed.iter().any(|l| l.key == *key) { return; }
         #[cfg(target_arch = "wasm32")]
         let store_key = r.canonical_peer_key(key).clone();
         #[cfg(not(target_arch = "wasm32"))]
         let store_key = key.clone();
-        r.peers.insert(store_key, peer.clone());
+        r.peers.insert(store_key, peer);
     });
 }
 
 /// Drops `peer` when its last member window leaves, matching by pointer identity so a stale peer
 /// never evicts a replacement peer and `wasm32` alias keys always match.
-pub(crate) fn drop_peer(peer: &Rc<ServerPeer>) {
-    RUNTIME.with_borrow_mut(|r| r.peers.retain(|_, p| !Rc::ptr_eq(p, peer)));
+pub(super) fn drop_peer_host(peer: &Rc<dyn SharedServerPeer>) {
+    RUNTIME.with_borrow_mut(|r| r.peers.retain(|_, p| !same_peer_ptr(p, peer)));
 }
 
 /// What panels and lists call server `key` (`servers.label`, `registry.tsx:325-331`): its name;
@@ -300,14 +372,6 @@ pub fn label(key: &ServerKey) -> String {
     strip_scheme(key.as_str())
 }
 
-/// What tells server `key` apart where tabs of several servers mix (`servers.tag`,
-/// `registry.tsx:357-359`): its name, while more than one server is listed and it isn't the
-/// app's own local server.
-pub fn tag(key: &ServerKey) -> Option<String> {
-    let all = RUNTIME.with_borrow(|r| r.listed.len());
-    opencode_servers::registry::server_tag(all, is_local_sidecar(key), || label(key))
-}
-
 /// Server `key`'s health (`global.servers.health[key]`).
 pub fn health(key: &ServerKey) -> Option<Health> { super::health::get(key) }
 /// Whether server `key` refused our credentials (`selectServerSignedOut`).
@@ -315,9 +379,9 @@ pub fn signed_out(key: &ServerKey) -> bool { RUNTIME.with_borrow(|r| r.controlle
 
 /// Lists the app's servers anew (`servers.synced`): the controllers start a connection for each
 /// new server, end the ones gone, and start again for an HTTP server with new credentials.
-fn sync(s: &App) {
+fn sync(host: &dyn ServerRuntimeHost) {
     let srv_ver = super::version();
-    let src_ver = crate::plugin_host::server_sources::version();
+    let src_ver = (super::adapter::server_env().server_sources_version)();
     let local_ver = super::local_server_version();
     let Some((reg_stamp, own)) = RUNTIME.with_borrow(|r| {
         let stamp = (srv_ver, src_ver, r.sidecar_gen, local_ver);
@@ -326,7 +390,7 @@ fn sync(s: &App) {
         return;
     };
     // The servers with an endpoint: a plugin's server that isn't ready has nothing to connect to.
-    let inputs: Vec<(ServerConn, String)> = super::registry::list(s).into_iter().filter(|e| e.conn.http().is_some()).map(|e| (e.conn, e.name)).collect();
+    let inputs: Vec<(ServerConn, String)> = super::registry::list_host(host).into_iter().filter(|e| e.conn.http().is_some()).map(|e| (e.conn, e.name)).collect();
     RUNTIME.with_borrow_mut(|r| {
         if r.sidecar_gen == reg_stamp.2 && super::local_server_version() == reg_stamp.3 {
             r.registry_stamp = Some(reg_stamp);
@@ -339,9 +403,15 @@ fn sync(s: &App) {
         apply(r, fx, own.as_ref());
         // A server that keeps its controller may still move (the sidecar, a plugin's port): its
         // connection follows, and the copy starts again on the new address.
+        let listed_idx = (r.listed.len() > INDEX_THRESHOLD && inputs.len() > 1)
+            .then(|| key_index(&r.listed, |l| l.key.clone()));
         for (conn, name) in &inputs {
             let key = conn.key();
-            let Some(l) = r.listed.iter_mut().find(|l| l.key == key) else { continue };
+            let pos = match &listed_idx {
+                Some(map) => map.get(&key).copied(),
+                None => r.listed.iter().position(|l| l.key == key),
+            };
+            let Some(l) = pos.and_then(|idx| r.listed.get_mut(idx)) else { continue };
             let server = server_for(conn, own.as_ref());
             if !same_endpoint(&server, &l.server) {
                 r.peers.remove(&key);
@@ -359,6 +429,8 @@ fn sync(s: &App) {
 /// Runs the controllers' effects: a disposed server leaves the listing and drops its copy (one
 /// that refused our credentials stays, signed out); a created one joins it.
 fn apply(r: &mut Runtime, fx: rune::machine::Effects<controllers::Effect>, own: Option<&Server>) {
+    let mut input_idx: Option<HashMap<ServerKey, usize>> = None;
+    let mut creates = 0usize;
     for effect in fx {
         match effect {
             // One that refused our credentials stays listed, signed out (Home's lock, the tab's
@@ -372,7 +444,13 @@ fn apply(r: &mut Runtime, fx: rune::machine::Effects<controllers::Effect>, own: 
                 }
             }
             controllers::Effect::Create { key, attempt, conn } => {
-                let name = r.inputs.iter().find(|(c, _)| c.key() == key).map(|(_, n)| n.clone()).unwrap_or_default();
+                creates = creates.saturating_add(1);
+                let pos = if r.inputs.len() > INDEX_THRESHOLD && creates > 1 {
+                    input_idx.get_or_insert_with(|| key_index(&r.inputs, |(c, _)| c.key())).get(&key).copied()
+                } else {
+                    r.inputs.iter().position(|(c, _)| c.key() == key)
+                };
+                let name = pos.and_then(|idx| r.inputs.get(idx)).map(|(_, n)| n.clone()).unwrap_or_default();
                 r.listed.retain(|l| l.key != key);
                 r.listed.push(Listed { key: key.clone(), attempt, server: server_for(&conn, own), conn, name, signed_out: false });
                 controllers::step(&mut r.controllers, controllers::Event::ControllerCreated { key, attempt });
@@ -414,387 +492,285 @@ fn server_for(conn: &ServerConn, own: Option<&Server>) -> Server {
 /// The server the window works against now. Subscribes the enclosing `rune::region` to
 /// `s.checkout.state` (which is bumped on permanent switches, never on temporary `with_server`
 /// checkouts) while returning the currently checked-out `ServerKey`.
-pub fn active(s: &App) -> &ServerKey {
-    let _ = &*s.checkout.state;
-    &s.checkout.slot.active
+pub(super) fn active_host(host: &dyn ServerRuntimeHost) -> &ServerKey {
+    let checkout = host.checkout();
+    let _ = &*checkout.state;
+    &checkout.slot.active
 }
 
+/// Resolves the canonical [`ServerKey`] owning session `sid`: open tab, active route, active
+/// store, then parked stores and cached `known` snapshots for listed or tabbed servers only.
 #[cfg(not(target_arch = "wasm32"))]
-fn parked_half<'a>(s: &'a App, key: &ServerKey) -> Option<&'a Half> {
-    s.checkout.slot.parked.iter().find(|(k, ..)| k == key).map(|(_, _, h)| h)
+pub fn server_for_session(host: &dyn ServerRuntimeHost, sid: &str) -> Option<ServerKey> {
+    if let Some(key) = host.active_or_tab_session_server(sid) { return Some(key); }
+    let checkout = host.checkout();
+    let _ = &*checkout.state;
+    let alive = |k: &ServerKey| with_runtime_listed(|l, _| l.iter().any(|e| e.key == *k)) || host.has_tab_on_server(k);
+    if let Some((k, ..)) = checkout.slot.parked.iter().find(|(k, _, h)| h.data.has_session(sid) && alive(k)) {
+        return Some(k.clone());
+    }
+    checkout.state.snaps.iter().find_map(|(k, m)| (m.get(sid).is_some_and(|sn| sn.known) && alive(k)).then(|| k.clone()))
 }
 
-/// Resolves the canonical `ServerKey` that owns session `sid` across the checked-out server and
-/// parked servers' snapshots (returns `None` when `sid` is unknown to the window).
+/// Alias for [`server_for_session`] kept for internal callers.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn server_for_session(s: &App, sid: &str) -> Option<ServerKey> {
-    if let Some(tab) = s.tabs.iter().find(|t| t.id == sid && t.kind == crate::tabs::TabKind::Session) {
-        return Some(tab.server.clone());
-    }
-    if s.session(sid).is_some() {
-        return Some(active(s).clone());
-    }
-    s.checkout.state.snaps.iter().find_map(|((key, id), snap)| (id == sid && snap.known).then(|| key.clone()))
-}
+pub(crate) fn session_server_key(host: &dyn ServerRuntimeHost, sid: &str) -> Option<ServerKey> { server_for_session(host, sid) }
 
-/// Resolves the [`ServerKey`] that owns session `sid` (checking open tabs, active route, active
-/// store, and parked server stores — never silently substituting `active` for a parked session).
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn session_server_key(s: &App, sid: &str) -> Option<ServerKey> {
-    if let Some(key) = server_for_session(s, sid) {
-        return Some(key);
-    }
-    if let Route::Session { id, server } = &*s.route && id == sid {
-        return Some(server.clone());
-    }
-    let _ = &*s.checkout.state;
-    if s.sessions.iter().any(|x| x.id == sid) {
-        return Some(s.checkout.slot.active.clone());
-    }
-    s.checkout.slot.parked.iter().find(|(_, _, h)| Tracked::untracked(&h.store).has_session(sid)).map(|(k, ..)| k.clone())
-}
-
-/// Returns the live [`Server`] handle for `key` if checked out or parked and not signed out.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn live_server_for_key(s: &App, key: &ServerKey) -> Option<Server> {
-    if signed_out(key) {
-        return None;
-    }
-    let _ = &*s.checkout.state;
-    let source = if *key == s.checkout.slot.active { &*s.source } else { &*parked_half(s, key)?.source };
-    match source {
-        Source::Live { server, .. } => Some(server.clone()),
-        _ => None,
-    }
-}
-
-/// Reads a parked server's `sessions` and `running` without swapping checkouts or subscribing.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn with_parked_session_data<R>(
-    s: &App,
-    key: &ServerKey,
-    f: impl FnOnce(&[opencode_kit::model::SessionInfo], &std::collections::HashSet<String>) -> R,
-) -> Option<R> {
-    parked_half(s, key).and_then(|half| Tracked::untracked(&half.store).with_server_data(f))
-}
-
-/// Reads a parked server's browser-RPC activity cells (`synced`, `running`, `inboxes`, `pending`,
-/// `requests`) without swapping checkouts or subscribing.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn with_parked_browser_rpc_data<R>(
-    s: &App,
-    key: &ServerKey,
-    f: impl FnOnce(
-        bool,
-        &std::collections::HashSet<String>,
-        &std::collections::HashMap<String, opencode_kit::model::Inbox>,
-        &[opencode_kit::model::Pending],
-        &std::collections::HashSet<(String, String)>,
-    ) -> R,
-) -> Option<R> {
-    parked_half(s, key).and_then(|half| Tracked::untracked(&half.store).with_browser_rpc_data(f))
+/// Unique [`ServerKey`] owning `sid` across active, parked, and cached `known` sessions (`same_peer_key`), or `None` if absent/ambiguous.
+pub(crate) fn unique_session_server_key(host: &dyn ServerRuntimeHost, sid: &str) -> Option<ServerKey> {
+    let mut found = None::<ServerKey>;
+    let mut seen = |k: &ServerKey| match &found { None => { found = Some(k.clone()); true } Some(p) => same_peer_key(p, k) };
+    let alive = |k: &ServerKey| with_runtime_listed(|l, _| l.iter().any(|e| e.key == *k)) || host.has_tab_on_server_untracked(k);
+    let checkout = host.checkout();
+    if host.has_session_untracked(sid) && !seen(&checkout.slot.active) { return None; }
+    if checkout.slot.parked.iter().any(|(k, _, h)| h.data.has_session_untracked(sid) && alive(k) && !seen(k)) { return None; }
+    if Tracked::untracked(&checkout.state).snaps.iter().any(|(k, m)| m.get(sid).is_some_and(|sn| sn.known) && alive(k) && !seen(k)) { return None; }
+    found
 }
 
 /// True when any server half other than `except` still targets `base`.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn other_server_uses_base(s: &App, except: &ServerKey, base: &str) -> bool {
-    let slot = &s.checkout.slot;
+pub(crate) fn other_server_uses_base(host: &dyn ServerRuntimeHost, except: &ServerKey, base: &str) -> bool {
+    let slot = &host.checkout().slot;
     (slot.active != *except && slot.meta.base == base)
         || slot.parked.iter().any(|(k, meta, _)| k != except && meta.base == base)
 }
 
-impl App {
-    /// The server the window works against, when it isn't the app's own (a plugin's `<plugin>:<id>`,
-    /// an added server's address): what plugins see as the current server.
-    pub fn server_key(&self) -> Option<String> {
-        let here = active(self);
-        (!here.is_sidecar()).then(|| here.as_str().to_owned())
-    }
+/// Exact copyable stamp of every input read by [`desired`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DesiredStamp { pub(crate) route: (u64, u64), pub(crate) draft_tabs: (u64, u64), pub(crate) home: (u64, u64), pub(crate) settings_open: bool, pub(crate) settings_pages: (u64, u64), pub(crate) runtime_ver: u64 }
+/// Exact copyable stamp of every input read by `windows::sync_shown`.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShownStamp { pub(crate) window: (u64, u64), pub(crate) tabs: (u64, u64), pub(crate) desired: DesiredStamp, pub(crate) checkout: (u64, u64), pub(crate) swap_gen: u64, pub(crate) pages: (u64, u64), pub(crate) focus_gen: u64 }
+/// Per-window steady-turn stamps stored in `StateSlots` (adds zero fields to `App`).
+#[derive(Default)]
+pub(crate) struct TurnStamp { enter: Cell<Option<(DesiredStamp, u64, u64, u64)>>, #[cfg(not(target_arch = "wasm32"))] pub(crate) shown: Cell<Option<ShownStamp>> }
+pub(crate) static TURN_STAMP: opencode_kernel::Slot<TurnStamp> = opencode_kernel::Slot::new();
+
+pub(crate) fn desired_stamp(host: &dyn ServerRuntimeHost) -> DesiredStamp {
+    let settings_open = host.settings_open_untracked();
+    let (settings_pages, runtime_ver) = if settings_open { (host.settings_pages_cell(), version()) } else { ((0, 0), 0) };
+    let (route, kind) = host.route_stamp_untracked();
+    let draft_tabs = if kind == RouteKind::Draft { host.tabs_cell() } else { (0, 0) };
+    let home = if kind == RouteKind::Session { (0, 0) } else { host.home_state_cell() };
+    DesiredStamp { route, draft_tabs, home, settings_open, settings_pages, runtime_ver }
 }
 
 /// The server the window's page is on: Settings' own on its per-server pages, else a session's,
 /// a draft tab's, else Home's.
-pub fn desired(s: &App) -> ServerKey {
+pub(super) fn desired_host(host: &dyn ServerRuntimeHost) -> ServerKey {
     // Settings' per-server pages work with Settings' own server while it's listed.
-    let sp = s.kernel.slots.get(&crate::settings::SETTINGS_PAGES);
-    if s.settings_open() && sp.page.per_server() && listed().iter().any(|l| l.key == sp.server.key) {
-        return sp.server.key.clone();
+    if let Some(key) = host.settings_per_server_key() && with_runtime_listed(|l, _| l.iter().any(|e| e.key == key)) {
+        return key;
     }
-    match &*s.route {
-        Route::Session { server, .. } => server.clone(),
-        Route::Draft(id) => s.tabs.iter().find(|t| t.id == *id).map_or_else(|| crate::projects::home::server(s), |t| t.server.clone()),
-        Route::Home | Route::Automations => crate::projects::home::server(s),
-    }
+    host.route_desired_server()
 }
 
 /// `App::turn_scope`: the turn starts checked out on the page's server.
-pub fn enter(s: &mut App) {
-    let want = desired(s);
-    let switched = want != s.checkout.slot.active && s.live();
-    if switched {
-        peer::enter(s); snap::snap(s); peer::leave(s);
-        swap_to(s, &want, true);
+pub(super) fn enter_host(host: &mut dyn ServerRuntimeHost) {
+    let mut switched = None;
+    if host.is_live_untracked() {
+        let stamp = {
+            let h: &dyn ServerRuntimeHost = &*host;
+            let co = h.checkout();
+            (desired_stamp(h), Tracked::id(co.tracked()), co.version(), swap_gen())
+        };
+        if host.turn_stamp_slot_mut().enter.get() != Some(stamp) {
+            let want = desired_host(host);
+            if want != host.checkout().slot.active {
+                host.peer_enter(); snap::snap(host); host.peer_leave();
+                swap_to(host, &want, true);
+                host.turn_stamp_slot().enter.set(None);
+                switched = Some(want);
+            } else { host.turn_stamp_slot().enter.set(Some(stamp)); }
+        }
     }
-    set_current(&s.checkout.slot.active);
-    peer::enter(s);
-    #[cfg(not(target_arch = "wasm32"))]
-    if switched && is_local_sidecar(&want) { crate::plugin_host::retry_sidecar_plugins_if_failed(s, &want); }
+    set_current(&host.checkout().slot.active);
+    host.peer_enter();
+    if let Some(want) = switched { host.retry_sidecar_plugins_if_failed(&want); }
 }
 
 /// `App::turn_scope`: the turn ends; the copy goes back.
-pub fn leave(s: &mut App) {
-    crate::windows::sync_shown(s);
-    peer::leave(s);
+pub(super) fn leave_host(host: &mut dyn ServerRuntimeHost) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if host.has_window_id_untracked() { let _ = host.turn_stamp_slot_mut(); }
+    host.sync_shown();
+    host.peer_leave();
 }
 
 /// The window works against `key` from now on, mid-turn (a tab or a session of another server
 /// opens).
-pub fn switch(s: &mut App, key: &ServerKey) {
-    if *key == s.checkout.slot.active || !s.live() { return; }
-    crate::plugin_host::dormant::bump_goal_epoch(s);
-    s.pages.set_active(None); snap::snap(s); peer::leave(s);
-    swap_to(s, key, true); set_current(key); peer::enter(s);
-    #[cfg(not(target_arch = "wasm32"))]
-    if is_local_sidecar(key) { crate::plugin_host::retry_sidecar_plugins_if_failed(s, key); }
+pub(super) fn switch_host(host: &mut dyn ServerRuntimeHost, key: &ServerKey) {
+    if *key == host.checkout().slot.active || !host.is_live() { return; }
+    host.prepare_server_switch(); snap::snap(host); host.peer_leave();
+    swap_to(host, key, true); set_current(key); host.peer_enter(); host.finish_server_switch();
+    host.retry_sidecar_plugins_if_failed(key);
 }
 
-/// Restores the window's prior server checkout when `with_server_inner` exits or unwinds.
-struct RestoreCheckout<'a> {
-    s: &'a mut App,
-    back: ServerKey,
-    run_snap: bool,
+/// Temporarily checks out `key` for `with_server`, returning the prior active key to restore.
+pub(super) fn begin_temp_checkout(host: &mut dyn ServerRuntimeHost, key: &ServerKey) -> ServerKey {
+    let back = host.checkout().slot.active.clone();
+    host.peer_leave(); swap_to(host, key, false); set_current(key); host.peer_enter();
+    back
 }
 
-impl Drop for RestoreCheckout<'_> {
-    fn drop(&mut self) {
-        if self.s.checkout.slot.active == self.back {
-            return;
-        }
-        if self.run_snap && !std::thread::panicking() {
-            snap::snap(self.s);
-        }
-        peer::leave(self.s);
-        swap_to(self.s, &self.back, false);
-        set_current(&self.back);
-        peer::enter(self.s);
-    }
-}
-
-/// Runs `f` checked out on `key`, then checks the window's own server out again. None when the
-/// window has no half of `key`.
-pub fn with_server<R>(s: &mut App, key: &ServerKey, f: impl FnOnce(&mut App) -> R) -> Option<R> {
-    with_server_inner(s, key, true, f)
-}
-
-/// Like [`with_server`], skipping `snap::snap` on exit for read-only lookups and eviction sweeps
-/// that never mutate tab/inbox snapshot inputs.
-pub(crate) fn with_server_no_snap<R>(s: &mut App, key: &ServerKey, f: impl FnOnce(&mut App) -> R) -> Option<R> {
-    with_server_inner(s, key, false, f)
-}
-
-fn with_server_inner<R>(s: &mut App, key: &ServerKey, run_snap: bool, f: impl FnOnce(&mut App) -> R) -> Option<R> {
-    if *key == s.checkout.slot.active {
-        return Some(f(s));
-    }
-    if !s.checkout.slot.parked.iter().any(|(k, ..)| k == key) {
-        return None;
-    }
-    let back = s.checkout.slot.active.clone();
-    peer::leave(s);
-    swap_to(s, key, false);
-    set_current(key);
-    peer::enter(s);
-    let guard = RestoreCheckout { s, back, run_snap };
-    let r = f(guard.s);
-    drop(guard);
-    Some(r)
+/// Restores `back` when `with_server` exits or unwinds, snapping unless suppressed or panicking.
+pub(super) fn end_temp_checkout(host: &mut dyn ServerRuntimeHost, back: &ServerKey, run_snap: bool) {
+    if host.checkout().slot.active == *back { return; }
+    if run_snap && !std::thread::panicking() { snap::snap(host); }
+    host.peer_leave(); swap_to(host, back, false); set_current(back); host.peer_enter();
 }
 
 /// Moves the window's fields to `key`'s half (made for it when the window has none), parking the
 /// checked-out one. Nothing may be checked out of a peer. Permanent switches (`touch_old == true`)
-/// park outgoing media/picker caches and bump `s.checkout.state` while preserving outgoing `Half`
+/// park outgoing media/picker caches and bump `checkout.state` while preserving outgoing `Half`
 /// and `ServerData` `Tracked` cell versions so cold per-session memos survive cross-server cycles.
-/// Temporary `with_server` swaps (`touch_old == false`) mutate only `s.checkout.slot`.
-fn swap_to(s: &mut App, key: &ServerKey, touch_old: bool) {
-    let pos = s.checkout.slot.parked.iter().position(|(k, ..)| k == key);
+/// Temporary `with_server` swaps (`touch_old == false`) mutate only `checkout.slot`.
+fn swap_to(host: &mut dyn ServerRuntimeHost, key: &ServerKey, touch_old: bool) {
+    let pos = host.checkout().slot.parked.iter().position(|(k, ..)| k == key);
     let created = pos.is_none();
     let (meta, mut half) = match pos {
-        Some(at) => {
-            let (_, meta, half) = s.checkout.slot.parked.remove(at);
-            (meta, half)
-        }
-        None => new_half(s, key, true),
+        Some(at) => { let (_, meta, half) = host.checkout_mut().slot.parked.remove(at); (meta, half) }
+        None => new_half(host, key, true),
     };
-    peer::stash(s);
-    half.swap(s);
+    host.peer_stash();
+    half.swap(host);
     if touch_old { half.park_outgoing(); }
-    peer::unstash(s);
-    let slot = &mut s.checkout.slot;
+    host.peer_unstash();
+    let slot = &mut host.checkout_mut().slot;
     let old_meta = std::mem::replace(&mut slot.meta, meta);
     let old = std::mem::replace(&mut slot.active, key.clone());
     match pos {
         Some(at) if at <= slot.parked.len() => slot.parked.insert(at, (old, old_meta, half)),
         _ => slot.parked.push((old, old_meta, half)),
     }
-    if touch_old || created { s.checkout.touch(); }
+    SWAP_GEN.with(|g| g.set(g.get().wrapping_add(1)));
+    if touch_old || created { host.checkout().touch(); }
 }
 
 /// A half for server `key`: connected to its listing, or, while it isn't listed (a tab's plugin
 /// server still starting), offline until it is. `adopt`: it reads nothing of its own yet, so it
 /// starts in the server's live copy, if there is one.
-fn new_half(s: &mut App, key: &ServerKey, adopt: bool) -> (Meta, Half) {
+fn new_half(host: &mut dyn ServerRuntimeHost, key: &ServerKey, adopt: bool) -> (Meta, Half) {
     // A restored page's server may be listed before the window's first poll lists it.
-    if !listed().iter().any(|l| l.key == *key) { sync(s); }
+    if !with_runtime_listed(|l, _| l.iter().any(|e| e.key == *key)) { sync(host); }
+    let allow_send = host.allow_send_untracked();
     // A server that refused our credentials gets no connection until it takes them again.
-    let listed = listed().into_iter().find(|l| l.key == *key && !l.signed_out);
-    let allow_send = matches!(*Tracked::untracked(&s.source), Source::Live { allow_send: true, .. });
-    let (meta, server) = match &listed {
-        Some(l) => (Meta { listing: Listing::Listed(l.attempt), base: l.server.base.clone(), auth: l.server.auth_header().map(str::to_owned) }, l.server.clone().with_scope(key.as_str())),
-        None if key.is_sidecar() => (Meta::default(), own_server().unwrap_or_else(|| Server::new(opencode_kit::client::DEFAULT_SERVER)).with_scope(key.as_str())),
-        None => (Meta::default(), Server::new(&format!("http://{}.invalid", key.as_str().replace([':', '/'], "-"))).with_remote_files().with_scope(key.as_str())),
-    };
-    let phase = if listed.is_some() { crate::launch::Phase::Waiting { beta_tabs: false, fallback_fixture: false } } else { crate::launch::Phase::Unlisted };
-    s.launch.set_phase(key.as_str(), phase);
-    crate::tick::ensure_wrapped_inbox_wake(s);
-    let wake = s.launch.inbox_wake.clone().or_else(|| (*s.waker).clone());
-    let store = Tracked::new(Box::new(peer(key).filter(|_| adopt).map(|p| peer::member(p, wake)).unwrap_or_default()));
-    (meta, Half {
-        source: Tracked::new(Source::Live { server, requests: None, writes: None, allow_send }),
-        store, media: Tracked::default(), inbox: Tracked::default(), pages: Tracked::default(),
-        opening: Tracked::default(), jobs: Default::default(), request_reads: Tracked::default(),
-        used: Tracked::default(), closed: Tracked::default(), pickers: Tracked::default(), branches: Tracked::default(),
-        new_worktree: Tracked::default(),
-    })
+    let (meta, server, is_listed) = with_runtime_listed(|l, own| match l.iter().find(|e| e.key == *key && !e.signed_out) {
+        Some(l) => (Meta { listing: Listing::Listed(l.attempt), base: l.server.base.clone(), auth: l.server.auth_header().map(str::to_owned) }, l.server.clone().with_scope(key.as_str()), true),
+        None if key.is_sidecar() => (Meta::default(), own.cloned().unwrap_or_else(|| Server::new(opencode_kit::client::DEFAULT_SERVER)).with_scope(key.as_str()), false),
+        None => (Meta::default(), Server::new(&format!("http://{}.invalid", key.as_str().replace([':', '/'], "-"))).with_remote_files().with_scope(key.as_str()), false),
+    });
+    let adopted = peer_host(key).filter(|_| adopt);
+    (meta, host.build_new_half(key, server, allow_send, is_listed, adopted))
 }
 
 #[inline]
-pub(crate) fn parked_count(s: &App) -> usize { s.checkout.slot.parked.len() }
+pub(crate) fn parked_count(host: &dyn ServerRuntimeHost) -> usize { host.checkout().slot.parked.len() }
 #[inline]
-pub(crate) fn has_waiting_server(s: &App) -> bool {
-    s.checkout.state_untracked().boot == Boot::Ready && Tracked::untracked(&s.launch).has_waiting()
+pub(crate) fn has_waiting_server(host: &dyn ServerRuntimeHost) -> bool {
+    host.checkout().state_untracked().boot == Boot::Ready && host.launch_has_waiting_untracked()
 }
-fn is_server_waiting(s: &App, key: &ServerKey) -> bool {
-    s.checkout.state_untracked().boot == Boot::Ready
-        && Tracked::untracked(&s.launch).phase(key.as_str()).is_some_and(|p| matches!(p, crate::launch::Phase::Waiting { .. }))
-}
-
-fn start_waiting(s: &mut App, tx: &mut Tx) {
-    crate::tick::ensure_wrapped_inbox_wake(s);
-    s.open_outbox();
-    crate::launch::start(s, tx);
+fn is_server_waiting(host: &dyn ServerRuntimeHost, key: &ServerKey) -> bool {
+    host.checkout().state_untracked().boot == Boot::Ready && host.launch_is_waiting_untracked(key.as_str())
 }
 
-static BG_SERVER_CURSOR: opencode_kernel::Slot<Cell<usize>> = opencode_kernel::Slot::new();
+pub(super) static BG_SERVER_CURSOR: opencode_kernel::Slot<Cell<usize>> = opencode_kernel::Slot::new();
+
+/// Before a window's first frame: it gets its half of every other listed server, with what each
+/// last listed, so the frame groups their tabs and sessions as it will once they answer. They
+/// connect from the window's first poll (`Boot::Ready`).
+pub(super) fn list_saved_host(host: &mut dyn ServerRuntimeHost) {
+    if !host.is_live() { return; }
+    sync(host);
+    if refit::refit(host) { host.checkout_mut().state.synced = version(); }
+}
 
 /// `poll`: the listing's changes reach the window's halves and a waiting active server starts.
-pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    if !s.live() {
-        return false;
-    }
+pub(super) fn poll_host(host: &mut dyn ServerRuntimeHost, tx: &mut Tx) -> bool {
+    let _ = snap::prune_closed_snaps(host);
+    if !host.is_live() { return false; }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if super::sidecar::managed() {
-            let pv = super::sidecar::published_version();
-            if pv != RUNTIME.with_borrow(|r| r.sidecar_published) {
-                RUNTIME.with_borrow_mut(|r| r.sidecar_published = pv);
-                if let Some(actual) = super::sidecar::current() { set_sidecar(&actual); }
-            }
+        let env = super::adapter::server_env();
+        if let Some(pv) = (env.sidecar_published_version)() && pv != RUNTIME.with_borrow(|r| r.sidecar_published) {
+            RUNTIME.with_borrow_mut(|r| r.sidecar_published = pv);
+            if let Some(actual) = (env.sidecar_current)() { set_sidecar(&actual); }
         }
-        super::sidecar::poll_notice(s, tx);
+        host.poll_sidecar_notice(tx);
     }
-    sync(s);
-    if s.checkout.state_untracked().synced != version() && refit::refit(s) {
-        s.checkout.state.synced = version();
-    }
-    if is_server_waiting(s, &s.checkout.slot.active) {
-        start_waiting(s, tx);
-    }
+    sync(host);
+    if host.checkout().state_untracked().synced != version() && refit::refit(host) { host.checkout_mut().state.synced = version(); }
+    let active_waiting = { let h: &dyn ServerRuntimeHost = &*host; is_server_waiting(h, &h.checkout().slot.active) };
+    if active_waiting { host.start_waiting_server(tx); }
     false
 }
 
 /// `poll_background`: runs after `tick.stream` (so the active server drains first) and polls
 /// parked servers in persistent round-robin order within the shared frame stream-slice budget.
-pub fn poll_background(s: &mut App, tx: &mut Tx) -> bool {
-    if !s.live() {
-        return false;
-    }
+pub(super) fn poll_background_host(host: &mut dyn ServerRuntimeHost, tx: &mut Tx) -> bool {
+    if !host.is_live() { return false; }
     let mut changed = false;
-    let parked_len = s.checkout.slot.parked.len();
+    let parked_len = host.checkout().slot.parked.len();
     if parked_len == 0 {
-        crate::tick::cancel_bg_servers_wake(s, tx);
+        host.cancel_bg_servers_wake(tx);
     } else {
-        let now = *s.clock;
-        let throttled = crate::tick::can_throttle(s);
-        let any_waiting = s.checkout.state_untracked().boot == Boot::Ready
-            && Tracked::untracked(&s.launch).has_waiting();
+        let (now, throttled, any_waiting) = (host.clock(), host.can_throttle(), has_waiting_server(host));
         // Cadence-first skip: inside an active 100 ms Throttled/Dragging window or clean
         // Quiescent state with unchanged `parked_wake_seq` & `BgUiStamp`, skip probing parked
         // halves completely (zero per-frame O(n) scans).
-        if !any_waiting && crate::tick::bg_servers_in_throttle_window(s, now, tx) {
-            return s.sidebar_inbox.state_untracked().redraw;
+        if !any_waiting && host.bg_servers_in_throttle_window(now, tx) {
+            return host.sidebar_inbox_redraw_untracked();
         }
-        let entry_wake_seq = crate::tick::parked_wake_seq(s);
-        let now_ms = *s.now_ms;
-        let now_inst = rune::time::Instant::now();
-        let mut ready_mask = 0u64;
-        let mut merged = if throttled { crate::tick::ParkedReadiness::Idle } else { crate::tick::ParkedReadiness::ReadyNow };
+        let (entry_wake_seq, now_ms, now_inst) = (host.parked_wake_seq(), host.now_ms(), rune::time::Instant::now());
+        let (mut ready_mask, mut merged) = (0u64, if throttled { Readiness::Idle } else { Readiness::ReadyNow });
         if throttled {
-            for (i, (k, _, half)) in s.checkout.slot.parked.iter().enumerate() {
-                let r = if is_server_waiting(s, k) {
-                    crate::tick::ParkedReadiness::ReadyNow
-                } else {
-                    half.parked_readiness(s, k, now, now_ms, now_inst)
-                };
+            let h: &dyn ServerRuntimeHost = &*host;
+            for (i, (k, _, half)) in h.checkout().slot.parked.iter().enumerate() {
+                let r = if is_server_waiting(h, k) { Readiness::ReadyNow } else { h.parked_half_readiness(half, k, now, now_ms, now_inst) };
                 if r.is_ready() && i < 64 { ready_mask |= 1u64 << i; }
                 merged = merged.merge(r);
             }
         }
-        let cert_wake_seq = if crate::tick::parked_wake_seq(s) == entry_wake_seq { entry_wake_seq } else { entry_wake_seq.wrapping_sub(1) };
-        let poll_bg = crate::tick::should_poll_bg_servers(s, now, now_inst, merged, cert_wake_seq, tx);
+        let cert_wake_seq = if host.parked_wake_seq() == entry_wake_seq { entry_wake_seq } else { entry_wake_seq.wrapping_sub(1) };
+        let poll_bg = host.should_poll_bg_servers(now, now_inst, merged, cert_wake_seq, tx);
         if poll_bg || any_waiting {
-            let start = s.kernel.slots.get_or_default_untracked(&BG_SERVER_CURSOR).get() % parked_len;
+            let start = host.bg_server_cursor_slot().get() % parked_len;
             let mut next_cursor = start;
             for offset in 0..parked_len {
                 let i = (start + offset) % parked_len;
                 let (waiting, needs_bg) = {
-                    let Some((k, _, half)) = s.checkout.slot.parked.get(i) else { break };
-                    let waiting = is_server_waiting(s, k);
+                    let h: &dyn ServerRuntimeHost = &*host;
+                    let co = h.checkout();
+                    let Some((k, _, half)) = co.slot.parked.get(i) else { break };
+                    let waiting = is_server_waiting(h, k);
                     let ready = !throttled || waiting
-                        || if i < 64 { (ready_mask & (1u64 << i)) != 0 } else { half.parked_readiness(s, k, now, now_ms, now_inst).is_ready() };
-                    (waiting, ((poll_bg && ready) || waiting) && *k != s.checkout.slot.active)
+                        || if i < 64 { (ready_mask & (1u64 << i)) != 0 } else { h.parked_half_readiness(half, k, now, now_ms, now_inst).is_ready() };
+                    (waiting, ((poll_bg && ready) || waiting) && *k != co.slot.active)
                 };
                 if !waiting && !needs_bg { continue; }
-                let Some(key) = s.checkout.slot.parked.get(i).map(|(k, ..)| k.clone()) else { break };
-                if waiting { with_server(s, &key, |s| start_waiting(s, tx)); }
-                if needs_bg && key != s.checkout.slot.active {
-                    let had_budget = !crate::incoming::stream_slice_exhausted(s);
-                    changed |= with_server_inner(s, &key, false, |s| background(s, &key, tx)).unwrap_or(false);
+                let Some(key) = host.checkout().slot.parked.get(i).map(|(k, ..)| k.clone()) else { break };
+                if waiting { host.start_waiting_on_server(&key, tx); }
+                if needs_bg && key != host.checkout().slot.active {
+                    let had_budget = !host.stream_slice_exhausted();
+                    changed |= host.poll_background_on_server(&key, tx);
                     if had_budget { next_cursor = (i + 1) % parked_len; }
                 }
             }
-            s.kernel.slots.get_or_default_untracked(&BG_SERVER_CURSOR).set(next_cursor);
-            if poll_bg { crate::tick::rearm_parked_stops(s, tx); }
+            host.bg_server_cursor_slot().set(next_cursor);
+            if poll_bg { host.rearm_parked_stops(tx); }
         }
     }
-    changed || s.sidebar_inbox.state_untracked().redraw
+    changed || host.sidebar_inbox_redraw_untracked()
 }
 
 /// A server the window isn't checked out on: runs every system marked `.per_server(...)` in the
 /// global resolved schedule order, and snapshots only when tracked inputs changed or no snapshot
 /// exists yet. True when its tabs' marks, titles, or inbox branches changed.
-fn background(s: &mut App, key: &ServerKey, tx: &mut Tx) -> bool {
-    let before_tab = snap::tab_stamp(s);
-    let before_inbox = (snap::cell(s.sidebar_inbox.state_tracked()), snap::cell(&s.sidebar_inbox.branches));
-    let scheduler = s.kernel.scheduler.clone();
-    // `servers.background` already runs under the `POLL_BG_SERVERS` umbrella span in `tick::poll`.
-    let redraw = match crate::shell::perf::active_span_handle(s) {
-        Some(spans) => scheduler.run_per_server_timed(s, *s.clock, tx, &mut |_, name, s, now, tx, run| {
-            let t0 = rune::time::now();
-            let r = run(s, now, tx);
-            spans.record_system_sample(name, t0.elapsed());
-            r
-        }),
-        None => scheduler.run_per_server(s, *s.clock, tx),
-    };
-    snap::snap_background(s, key, before_tab, before_inbox, redraw) || redraw
+pub(super) fn background(host: &mut dyn ServerRuntimeHost, key: &ServerKey, tx: &mut Tx) -> bool {
+    let before_tab = snap::tab_stamp(host);
+    let before_inbox = host.sidebar_inbox_cells();
+    let redraw = host.run_per_server_systems(tx);
+    snap::snap_background(host, key, before_tab, before_inbox) || redraw
 }

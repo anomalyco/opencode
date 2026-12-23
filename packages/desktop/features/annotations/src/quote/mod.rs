@@ -7,10 +7,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 use opencode_kit::model::{PromptComment, Quote};
-use rune::{SelectionChange, TextEdit, Tx, Waker};
+use rune::{SelectionChange, TextEdit, Tx, WakeKey, Waker};
 
 /// About 5k tokens: a longer selection says so and can't be quoted.
 pub const MAX_LEN: usize = 20_000;
+/// Unique even ASCII `WakeKey` (`b"quo_tbr0"`, LSB `0`) for quote toolbar selection-settle timers.
+const QUOTE_TOOLBAR_WAKE_KEY: WakeKey = WakeKey::new(0x7175_6f5f_7462_7230);
 
 pub use session_view::user_parts::OUTLINE_QUOTE;
 
@@ -80,7 +82,9 @@ pub struct Quotes {
     /// Where the offered selection stands, for the editor that replaces the toolbar.
     pub(crate) placed: RefCell<Option<comment::Anchor>>,
     /// The comment field's `@` file search.
-    pub(crate) mention_fetch: rune::Latest<(rune::machine::Attempt, Option<Vec<String>>)>,
+    pub(crate) mention_fetch: opencode_kit::async_task::AsyncLatest<(rune::machine::Attempt, Option<Vec<String>>)>,
+    /// Currently armed quote-comment `@` mention wake deadline (avoids re-arming unchanged wakes).
+    pub(crate) mention_wake: Cell<Option<f64>>,
 }
 
 /// A comment waiting in the composer: a quote, or a comment on lines of a file.
@@ -152,8 +156,7 @@ impl Quotes {
             .saturating_add(self.more.capacity().saturating_mul(size_of::<String>() + 1))
             .saturating_add(self.more.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
             .saturating_add(self.spare.text.capacity());
-        for item in &self.items {
-            total = total.saturating_add(marks_b(&item.source));
+        let item_b = |item: &Pending| {
             let c_bytes = match &item.comment {
                 PromptComment::Quote(q) => q
                     .text
@@ -179,7 +182,10 @@ impl Quotes {
                     .saturating_add(opt_cap(&n.live_subject))
                     .saturating_add(opt_cap(&n.live_href)),
             };
-            total = total.saturating_add(c_bytes);
+            marks_b(&item.source).saturating_add(c_bytes)
+        };
+        for item in &self.items {
+            total = total.saturating_add(item_b(item));
         }
         match &self.comment {
             machine::Comment::Closed => {}
@@ -190,12 +196,15 @@ impl Quotes {
                     .saturating_add(anchor.as_ref().map_or(0, anchor_b))
                     .saturating_add(mention_b(&field.mention));
             }
-            machine::Comment::Sending { draft, anchor, field, prompt, .. } => {
+            machine::Comment::Sending { draft, anchor, field, prompt, session, server, item, .. } => {
                 total = total
                     .saturating_add(draft.text.capacity())
                     .saturating_add(anchor.as_ref().map_or(0, anchor_b))
                     .saturating_add(mention_b(&field.mention))
-                    .saturating_add(opt_cap(prompt));
+                    .saturating_add(opt_cap(prompt))
+                    .saturating_add(opt_cap(session))
+                    .saturating_add(opt_cap(server))
+                    .saturating_add(item.as_deref().map_or(0, |p| size_of::<Pending>().saturating_add(item_b(p))));
             }
         }
         let origin_b = |o: &Origin| match o {
@@ -255,11 +264,19 @@ impl Quotes {
     }
 
     fn step(&mut self, event: machine::Event<'_>, tx: &mut Tx) {
+        let was_settling = self.toolbar.settle_due().is_some();
+        let mut armed = false;
         for effect in machine::step(&mut self.seq, &mut self.toolbar, event) {
             match effect {
-                machine::Effect::WakeAt(due) => tx.wake_at(due),
+                machine::Effect::WakeAt(due) => {
+                    tx.wake_at_key(QUOTE_TOOLBAR_WAKE_KEY, due);
+                    armed = true;
+                }
                 machine::Effect::Read => {}
             }
+        }
+        if was_settling && !armed && self.toolbar.settle_due().is_none() {
+            tx.cancel_wake(QUOTE_TOOLBAR_WAKE_KEY);
         }
     }
 
@@ -283,17 +300,60 @@ impl Quotes {
         }
     }
 
+    fn sending_key(&self) -> Option<u64> {
+        match &self.comment {
+            machine::Comment::Sending { key, .. } => Some(*key),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn item(&self, key: u64) -> Option<&Pending> {
+        self.items
+            .iter()
+            .find(|q| q.key == key)
+            .or_else(|| self.comment.sending_item().filter(|q| q.key == key))
+    }
+
+    /// Moves `key` out of `items` into the active [`machine::Comment::Sending`] state so direct
+    /// readers of `items` cannot display, remove, or persist an in-flight quote across tab or
+    /// server switches.
+    pub(crate) fn stash_sending(&mut self, key: u64) {
+        if self.sending_key() != Some(key) || self.comment.sending_item().is_some() {
+            return;
+        }
+        if let Some(pos) = self.items.iter().position(|q| q.key == key) {
+            let item = self.items.remove(pos);
+            self.comment.set_sending_item(item);
+        }
+    }
+
+    /// Re-inserts a previously stashed [`Pending`] quote in `key` order when not already present.
+    pub(crate) fn restore_item(&mut self, item: Pending) {
+        if !self.items.iter().any(|q| q.key == item.key) {
+            let at = self.items.iter().position(|q| q.key > item.key).unwrap_or(self.items.len());
+            self.items.insert(at, item);
+        }
+    }
+
     /// The comments to send, leaving the composer without them. A comment typed in the open
-    /// editor goes with its quote ([`Self::keep_typed`]).
+    /// editor goes with its quote ([`Self::keep_typed`]). Any item currently in
+    /// [`machine::Comment::Sending`] is moved out of `items` into `comment` so `items` never
+    /// retains an in-flight quote across tab or server switches.
     pub fn take(&mut self) -> Vec<PromptComment> {
         self.keep_typed();
-        self.comment = machine::Comment::Closed;
+        if let Some(sending) = self.sending_key() {
+            self.stash_sending(sending);
+            self.items.retain(|q| q.key != sending);
+        } else {
+            self.comment = machine::Comment::Closed;
+        }
         std::mem::take(&mut self.items).into_iter().map(|q| q.comment).collect()
     }
 
     /// The comments the next send carries, a comment typed in the open editor with its quote.
     pub fn quotes(&self) -> Vec<PromptComment> {
-        self.items.iter().map(|q| self.with_typed(q)).collect()
+        let sending = self.sending_key();
+        self.items.iter().filter(|q| sending != Some(q.key)).map(|q| self.with_typed(q)).collect()
     }
 
     /// What the open editor's draft says when it differs from its quote's saved comment: words
@@ -330,13 +390,17 @@ impl Quotes {
     }
 
     pub fn any(&self) -> bool {
-        !self.items.is_empty()
+        let sending = self.sending_key();
+        self.items.iter().any(|q| sending != Some(q.key))
     }
 
     /// Changes when the cards change: one added or removed, or a comment saved (its editor
     /// closes), for the draft's saved copy (`restore::draft_doc`).
     pub fn revision(&self) -> (usize, u64, Option<u64>) {
-        (self.items.len(), self.next, self.comment.key())
+        let sending = self.sending_key();
+        let count = self.items.iter().filter(|q| sending != Some(q.key)).count();
+        let open = self.comment.key().filter(|k| sending != Some(*k));
+        (count, self.next, open)
     }
 }
 
@@ -544,8 +608,11 @@ pub fn dismiss(host: &mut dyn QuoteHost, tx: &mut Tx) -> bool {
 /// (`createTimelineQuoteHighlight`, `selectQuoteHighlightKey`).
 pub fn marks(host: &dyn QuoteHost) -> Vec<rune::TextMark> {
     let q = host.quotes();
+    if q.comment.sending() && !editor::same_sending_context(host, &q.comment) {
+        return Vec::new();
+    }
     let key = q.comment.key().filter(|_| host.quote_session().is_some());
-    key.and_then(|k| q.items.iter().find(|item| item.key == k)).map(|item| item.source.clone()).unwrap_or_default()
+    key.and_then(|k| q.item(k)).map(|item| item.source.clone()).unwrap_or_default()
 }
 
 /// Typing in the composer leaves the timeline's selection behind, as a page's selection moves

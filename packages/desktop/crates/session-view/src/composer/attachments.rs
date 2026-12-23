@@ -33,7 +33,7 @@ pub fn native_mime(path: &Path) -> Option<&'static str> {
 /// Like [`native_mime`], filtered to modalities the selected model reads natively
 /// (`packages/app/src/composer/attachments/attachments.ts` `native`), extended to audio that
 /// the server can forward (`packages/core/src/session/model-request.ts` `unsupportedMedia`).
-pub fn native_mime_for(path: &Path, input: crate::pickers::AttachmentInput) -> Option<&'static str> {
+pub fn native_mime_for(path: &Path, input: opencode_kit::model::AttachmentInput) -> Option<&'static str> {
     match native_mime(path)? {
         "application/pdf" if input.pdf => Some("application/pdf"),
         m if m.starts_with("image/") && input.image => Some(m),
@@ -60,6 +60,7 @@ pub fn name_of(path: &Path) -> String {
 }
 
 /// Reads up to 4 KB from `path` for MIME sniffing.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn head(path: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let mut buf = Vec::with_capacity(4096);
@@ -70,6 +71,7 @@ pub fn head(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// Loads a native media file small enough to travel inline.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn from_path(path: &Path) -> Result<Attachment, String> {
     let name = name_of(path);
     let mime = native_mime(path).ok_or_else(|| format!("{name} doesn't go inline"))?;
@@ -112,23 +114,83 @@ impl FallbackText {
     }
 
     /// Inserts the saved text (or rich HTML, preserving Rune mention pills) at the caret.
-    pub fn apply<S: ComposerHost>(self, s: &mut S, tx: &mut Tx) {
-        let edit = s.composer_edit_mut();
-        match self.html.as_deref().filter(|_| edit.is_rich() && !edit.is_secure()) {
-            Some(html) if self.own_pills => {
-                edit.paste_html_with_pills(html, &self.text);
+    #[inline]
+    pub fn apply<S: ComposerHost>(self, s: &mut S, tx: &mut Tx) { self.apply_inner(s, tx); }
+
+    #[inline(never)]
+    fn apply_inner(self, s: &mut dyn super::ops::ComposerOps, tx: &mut Tx) {
+        if s.composer_shell_mode() {
+            let edit = s.composer_edit_mut();
+            edit.paste(&self.text);
+            edit.mark_edited();
+        } else {
+            match try_attach_pasted_text_inner(s, &self.text) {
+                PasteOutcome::Attached => {
+                    tx.animated();
+                    tx.follow_edge();
+                    return;
+                }
+                PasteOutcome::Rejected => {
+                    tx.instant();
+                    return;
+                }
+                PasteOutcome::Unhandled => {}
             }
-            Some(html) => {
-                edit.paste_html(html, &self.text);
-            }
-            None => {
-                edit.paste(&self.text);
+            if self.own_pills
+                && let Some(html) = self.html.as_deref()
+                && super::pills::paste_own_pills(s, html, &self.text)
+            {
+                s.composer_edit_mut().mark_edited();
+            } else {
+                let edit = s.composer_edit_mut();
+                match self.html.as_deref().filter(|_| edit.is_rich() && !edit.is_secure()) {
+                    Some(html) if self.own_pills => {
+                        edit.paste_html_with_pills(html, &self.text);
+                    }
+                    Some(html) => {
+                        edit.paste_html(html, &self.text);
+                    }
+                    None => {
+                        edit.paste(&self.text);
+                    }
+                }
+                edit.mark_edited();
             }
         }
-        edit.mark_edited();
         tx.animated();
         s.composer_on_change(tx);
     }
+}
+
+/// Byte threshold above which pasted text attaches as `pasted-text-N.txt` instead of inserting inline.
+pub const LARGE_TEXT_PASTE_BYTES: usize = 16 * 1024;
+/// Line threshold above which pasted text attaches as `pasted-text-N.txt` instead of inserting inline.
+pub const LARGE_TEXT_PASTE_LINES: usize = 200;
+/// Hard byte cap above which even explicit Paste Plain or offline/blocked pastes will not insert
+/// inline into `TextEdit`, preventing megabyte-scale editor freezes.
+pub const HARD_TEXT_PASTE_BYTES: usize = 512 * 1024;
+
+/// Whether pasted clipboard text should be staged as a file attachment instead of inserted into
+/// the composer's `TextEdit`, preventing editor shaping freezes on massive pastes.
+pub fn is_large_text_paste(text: &str) -> bool {
+    text.len() > LARGE_TEXT_PASTE_BYTES
+        || memchr::memchr_iter(b'\n', text.as_bytes())
+            .nth(LARGE_TEXT_PASTE_LINES - 1)
+            .is_some()
+}
+
+/// Stages oversized clipboard text as a `pasted-text-N.txt` attachment outside shell mode.
+#[inline]
+pub fn try_attach_pasted_text<S: ComposerHost>(s: &mut S, text: &str) -> PasteOutcome {
+    try_attach_pasted_text_inner(s, text)
+}
+
+#[inline(never)]
+fn try_attach_pasted_text_inner(s: &mut dyn super::ops::ComposerOps, text: &str) -> PasteOutcome {
+    if s.composer_shell_mode() || !is_large_text_paste(text) {
+        return PasteOutcome::Unhandled;
+    }
+    s.composer_stage_pasted_text(text).unwrap_or(PasteOutcome::Unhandled)
 }
 
 /// Supported inline image clipboard format names across Linux (MIME), macOS (UTI), and Windows
@@ -177,10 +239,28 @@ pub fn valid_image_bytes(mime: &str, bytes: &[u8]) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasteOutcome {
     Attached,
-    /// Rejected with a user-visible toast (e.g. >20 MiB or non-vision model); do not fall through
-    /// to another image decoder or double-toast.
+    /// Rejected (silently when attachments are blocked, or with a user-visible toast such as >20 MiB
+    /// inline, oversized or unavailable upload, or a host that does not stage images for non-vision
+    /// models); do not fall through to another image decoder or double-toast.
     Rejected,
     Unhandled,
+}
+
+fn image_extension<'a>(mime: &str, ext: &'a str) -> &'a str {
+    match mime.split(';').next().unwrap_or_default().trim() {
+        m if m.eq_ignore_ascii_case("image/png") => "png",
+        m if m.eq_ignore_ascii_case("image/jpeg") || m.eq_ignore_ascii_case("image/jpg") => "jpg",
+        m if m.eq_ignore_ascii_case("image/webp") => "webp",
+        m if m.eq_ignore_ascii_case("image/gif") => "gif",
+        _ => {
+            let trimmed = ext.trim().trim_start_matches('.');
+            if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                trimmed
+            } else {
+                "png"
+            }
+        }
+    }
 }
 
 /// Picks the lowest unused `pasted-image-N.<ext>` name across `existing`.
@@ -201,7 +281,10 @@ pub fn next_pasted_name(kind: &str, ext: &str, taken: impl Fn(&str) -> bool) -> 
 }
 
 /// Attaches decoded or raw clipboard image bytes as the lowest unused `pasted-image-N.<ext>`,
-/// enforcing the 20 MiB inline limit and the selected model's vision support with a clear toast.
+/// staging them as an uploaded path attachment when the selected model cannot read images inline
+/// (falling back to a rejection toast when the host cannot stage them) and enforcing the 20 MiB
+/// inline limit otherwise.
+#[inline]
 pub fn try_attach_pasted_image<S: ComposerHost>(
     s: &mut S,
     mime: &str,
@@ -211,9 +294,24 @@ pub fn try_attach_pasted_image<S: ComposerHost>(
     if s.composer_shell_mode() {
         return PasteOutcome::Unhandled;
     }
-    let bytes: std::sync::Arc<[u8]> = bytes.into();
-    if bytes.is_empty() {
+    try_attach_pasted_image_inner(s, mime, ext, bytes.into())
+}
+
+#[inline(never)]
+fn try_attach_pasted_image_inner(
+    s: &mut dyn super::ops::ComposerOps,
+    mime: &str,
+    ext: &str,
+    bytes: std::sync::Arc<[u8]>,
+) -> PasteOutcome {
+    if s.composer_shell_mode() || bytes.is_empty() {
         return PasteOutcome::Unhandled;
+    }
+    let accepts = s.composer_accepts_images();
+    if !accepts
+        && let Some(outcome) = s.composer_stage_pasted_image(mime, image_extension(mime, ext), &bytes)
+    {
+        return outcome;
     }
     if bytes.len() > MAX_BYTES {
         let title = opencode_i18n::t!("rune.attach.failed");
@@ -221,7 +319,7 @@ pub fn try_attach_pasted_image<S: ComposerHost>(
         s.composer_paste_rejected(title, &desc);
         return PasteOutcome::Rejected;
     }
-    if !s.composer_accepts_images() {
+    if !accepts {
         let title = opencode_i18n::t!("rune.attach.failed");
         s.composer_paste_rejected(title, "The selected model does not support image attachments.");
         return PasteOutcome::Rejected;
@@ -240,6 +338,7 @@ pub fn try_attach_pasted_image<S: ComposerHost>(
 }
 
 /// Attaches decoded or raw clipboard image bytes as the lowest unused `pasted-image-N.<ext>`.
+#[inline]
 pub fn attach_pasted_image<S: ComposerHost>(
     s: &mut S,
     mime: &str,
@@ -251,7 +350,16 @@ pub fn attach_pasted_image<S: ComposerHost>(
 
 /// Synchronously attaches files or a pre-decoded PNG image from `content`, reporting whether an
 /// attachment landed or was explicitly rejected.
+#[inline]
 pub fn paste_immediate_outcome<S: ComposerHost>(s: &mut S, content: &ClipboardContent) -> PasteOutcome {
+    paste_immediate_outcome_inner(s, content)
+}
+
+#[inline(never)]
+fn paste_immediate_outcome_inner(
+    s: &mut dyn super::ops::ComposerOps,
+    content: &ClipboardContent,
+) -> PasteOutcome {
     if s.composer_shell_mode() {
         return PasteOutcome::Unhandled;
     }
@@ -259,23 +367,122 @@ pub fn paste_immediate_outcome<S: ComposerHost>(s: &mut S, content: &ClipboardCo
         return PasteOutcome::Attached;
     }
     let Some(img) = content.image() else { return PasteOutcome::Unhandled };
-    try_attach_pasted_image(s, "image/png", "png", img.png())
+    let png = img.png();
+    if png.is_empty() {
+        return PasteOutcome::Unhandled;
+    }
+    try_attach_pasted_image_inner(s, "image/png", "png", png.into())
 }
 
 /// Synchronously attaches files or a pre-decoded PNG image from `content`.
+#[inline]
 pub fn paste_immediate<S: ComposerHost>(s: &mut S, content: &ClipboardContent) -> bool {
-    paste_immediate_outcome(s, content) == PasteOutcome::Attached
+    paste_immediate_outcome_inner(s, content) == PasteOutcome::Attached
 }
 
-/// Pastes files or an image from the clipboard into the host's composer attachments.
-pub fn paste<S: ComposerHost>(s: &mut S, content: &ClipboardContent, tx: &mut Tx) -> bool {
-    // Word, Excel and other Office apps add RTF and a rendered image beside the text; let the
-    // text field paste the text instead of attaching the rendered image (`opencode#68197`).
+#[inline(never)]
+fn paste_sync(
+    s: &mut dyn super::ops::ComposerOps,
+    content: &ClipboardContent,
+    tx: &mut Tx,
+) -> Option<bool> {
     // Shell mode (`!`) accepts only text, never binary or file attachments.
-    if s.composer_shell_mode() || is_rich_text_paste(content) {
+    if s.composer_shell_mode() {
+        return Some(false);
+    }
+    // Word, Excel and other Office apps add RTF and a rendered image beside the text; skip
+    // file/image interception (`opencode#68197`), but still stage oversized text as a file.
+    if is_rich_text_paste(content) {
+        return Some(match try_attach_pasted_text_inner(s, content.text()) {
+            PasteOutcome::Attached => {
+                tx.follow_edge();
+                true
+            }
+            PasteOutcome::Rejected => {
+                tx.instant();
+                true
+            }
+            PasteOutcome::Unhandled => false,
+        });
+    }
+    match paste_immediate_outcome_inner(s, content) {
+        PasteOutcome::Attached => {
+            tx.follow_edge();
+            Some(true)
+        }
+        PasteOutcome::Rejected => {
+            tx.instant();
+            Some(true)
+        }
+        PasteOutcome::Unhandled => None,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn finish_clipboard_image(
+    s: &mut dyn super::ops::ComposerOps,
+    mime: &str,
+    ext: &str,
+    data: Option<Vec<u8>>,
+    fallback: Option<FallbackText>,
+    tx: &mut Tx,
+) {
+    if !s.composer_shell_mode()
+        && let Some(bytes) = data.filter(|b| has_image_magic(mime, b))
+    {
+        match try_attach_pasted_image_inner(s, mime, ext, bytes.into()) {
+            PasteOutcome::Attached => {
+                tx.animated();
+                tx.follow_edge();
+            }
+            PasteOutcome::Rejected => tx.instant(),
+            PasteOutcome::Unhandled => {
+                if let Some(fb) = fallback {
+                    fb.apply_inner(s, tx);
+                }
+            }
+        }
+    } else if let Some(fb) = fallback {
+        fb.apply_inner(s, tx);
+    }
+}
+
+#[inline(never)]
+fn paste_own_pills(
+    s: &mut dyn super::ops::ComposerOps,
+    content: &ClipboardContent,
+    tx: &mut Tx,
+) -> bool {
+    if s.composer_shell_mode() || !content.has_own_pills() {
         return false;
     }
-    match paste_immediate_outcome(s, content) {
+    let Some(html) = content.html() else { return false };
+    let before_fp = s.composer_edit().text_fingerprint();
+    if !super::pills::paste_own_pills(s, html, content.text()) {
+        return false;
+    }
+    s.composer_edit_mut().mark_edited();
+    if s.composer_edit().text_fingerprint() == before_fp {
+        s.composer_on_change(tx);
+    }
+    true
+}
+
+/// Pastes files, images, oversized text, or app-owned mention pills from the clipboard into the host's composer.
+pub fn paste<S: ComposerHost>(s: &mut S, content: &ClipboardContent, tx: &mut Tx) -> bool {
+    if let Some(handled) = paste_sync(s, content, tx) {
+        return handled || paste_own_pills(s, content, tx);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((raw_fmt, mime, ext)) = clipboard_image_format(content.offered_types()) {
+        let fallback = FallbackText::from_content(content);
+        tx.read_clipboard_format(raw_fmt, move |s: &mut S, data, tx| {
+            finish_clipboard_image(s, mime, ext, data, fallback, tx);
+        });
+        return true;
+    }
+    match try_attach_pasted_text_inner(s, content.text()) {
         PasteOutcome::Attached => {
             tx.follow_edge();
             return true;
@@ -286,34 +493,7 @@ pub fn paste<S: ComposerHost>(s: &mut S, content: &ClipboardContent, tx: &mut Tx
         }
         PasteOutcome::Unhandled => {}
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some((raw_fmt, mime, ext)) = clipboard_image_format(content.offered_types()) {
-        let fallback = FallbackText::from_content(content);
-        tx.read_clipboard_format(raw_fmt, move |s: &mut S, data, tx| {
-            if !s.composer_shell_mode()
-                && let Some(bytes) = data.filter(|b| has_image_magic(mime, b))
-            {
-                match try_attach_pasted_image(s, mime, ext, bytes) {
-                    PasteOutcome::Attached => {
-                        tx.animated();
-                        tx.follow_edge();
-                    }
-                    PasteOutcome::Rejected => tx.instant(),
-                    PasteOutcome::Unhandled => {
-                        if let Some(fb) = fallback {
-                            fb.apply(s, tx);
-                        }
-                    }
-                }
-            } else if let Some(fb) = fallback {
-                fb.apply(s, tx);
-            }
-        });
-        return true;
-    }
-    #[cfg(target_arch = "wasm32")]
-    let _ = tx;
-    false
+    paste_own_pills(s, content, tx)
 }
 
 /// Deduplicating push helper for a host's `Vec<Attachment>`; returns `true` if inserted.
@@ -327,24 +507,30 @@ pub fn push_unique(list: &mut Vec<Attachment>, a: Attachment) -> bool {
 
 /// A direct send has already appended its user message. A busy send or edited
 /// steer only exists in the inbox, even though it flies to the same bubble key.
-fn transcript_prompt<S: crate::TimelineHost>(s: &S, session: &str, local: &str) -> Option<(bool, bool)> {
-    s.with_transcript(session, |t| match t.messages.iter().rev().find(|m| matches!(m, Message::User { .. } | Message::Note { .. })) {
-        Some(Message::User { id, text }) if id == local => Some((!text.is_blank(), t.messages.len() == 1)),
-        _ => None,
-    }).flatten()
+#[inline(never)]
+fn transcript_prompt(s: &dyn super::ops::LandOps, session: &str, local: &str) -> Option<(bool, bool)> {
+    let mut found = None;
+    s.visit_transcript(session, &mut |t| {
+        found = match t.messages.iter().rev().find(|m| matches!(m, Message::User { .. } | Message::Note { .. })) {
+            Some(Message::User { id, text }) if id == local => Some((!text.is_blank(), t.messages.len() == 1)),
+            _ => None,
+        };
+    });
+    found
 }
 
 /// The first prompt starts in the middle of the window. Start Working's wipe
 /// once the bubble has cleared the lane, not at the end of its spring tail.
 /// The launch still releases the gate if either element disappears.
-fn reveal_when_clear<S: crate::TimelineHost>(tx: &mut Tx, prompt: String) {
+#[inline(never)]
+fn reveal_when_clear(s: &dyn super::ops::LandOps, tx: &mut Tx, prompt: String) {
     let bottom = std::rc::Rc::new(std::cell::Cell::new(None));
     let drawn_bottom = bottom.clone();
-    tx.read_presented(format!("u-{prompt}/bubble"), move |_: &mut S, drawn, tx| {
+    s.read_presented(tx, format!("u-{prompt}/bubble"), Box::new(move |_, drawn, tx| {
         tx.live_only();
         drawn_bottom.set(drawn.map(|([_, y, _, h], _)| y + h));
-    });
-    tx.read_presented(format!("tail-{prompt}/lane/status"), move |s: &mut S, drawn, tx| {
+    }));
+    s.read_presented(tx, format!("tail-{prompt}/lane/status"), Box::new(move |s, drawn, tx| {
         tx.live_only();
         let fades = &s.working_state().fades;
         if !fades.launched(&prompt) || fades.pending_gate.get() != 0.0 { return; }
@@ -352,13 +538,25 @@ fn reveal_when_clear<S: crate::TimelineHost>(tx: &mut Tx, prompt: String) {
         if edge + 4.0 <= top {
             fades.pending_gate.set(1.0);
         } else {
-            reveal_when_clear::<S>(tx, prompt);
+            reveal_when_clear(s, tx, prompt);
         }
-    });
+    }));
 }
 
+#[inline]
 pub(super) fn launch_prompt<S: crate::TimelineHost>(
     s: &mut S,
+    session: &str,
+    local: &str,
+    from: &str,
+    tx: &mut Tx,
+) {
+    launch_prompt_inner(s, session, local, from, tx);
+}
+
+#[inline(never)]
+fn launch_prompt_inner(
+    s: &dyn super::ops::LandOps,
     session: &str,
     local: &str,
     from: &str,
@@ -370,9 +568,7 @@ pub(super) fn launch_prompt<S: crate::TimelineHost>(
         .is_some_and(|i| !i.text.trim().is_empty()));
     let refs = opencode_kit::mention::user_path_attachments(local);
     let files = opencode_kit::model::user_files(local);
-    let has_bubble = has_text
-        || !opencode_kit::model::user_comments(local).is_empty()
-        || (refs.is_empty() && files.is_empty() && opencode_kit::model::user_secrets(local).is_empty());
+    let has_bubble = has_text || !opencode_kit::model::user_comments(local).is_empty() || (refs.is_empty() && files.is_empty());
     let fades = &s.working_state().fades;
     if files.iter().any(|f| f.is_image()) { fades.launch_attachments(local); }
     // Pending owns its own presence fade. Only a real opening flight can hold Working.
@@ -381,10 +577,10 @@ pub(super) fn launch_prompt<S: crate::TimelineHost>(
     if prompt == Some((true, true)) && refs.is_empty() && files.is_empty() && from == "prompt" {
         // Read the first flight frame after the send has committed.
         let prompt = local.to_owned();
-        tx.read_presented(from, move |_: &mut S, _, tx| {
+        s.read_presented(tx, from.to_owned(), Box::new(move |s, _, tx| {
             tx.live_only();
-            reveal_when_clear::<S>(tx, prompt);
-        });
+            reveal_when_clear(s, tx, prompt);
+        }));
     }
     let mut launch = |source: String, target: String| {
         if let Some(gate) = &gate {

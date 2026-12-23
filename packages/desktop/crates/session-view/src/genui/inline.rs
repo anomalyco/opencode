@@ -5,6 +5,7 @@ use std::marker::PhantomData;
 use std::ops::Range;
 
 use rune::{Color, El, TextStyle, col, text};
+#[cfg(not(target_arch = "wasm32"))]
 use rune_kit::markdown;
 use rune_parts::Node;
 use rune_parts::view::{PartsResolver, outline as draw};
@@ -61,8 +62,14 @@ pub fn pieces<'a>(body: &'a str, src_at: usize, nodes: &[Node]) -> Vec<(usize, &
 }
 
 /// Matches of `query` in one part's words, as they draw.
-pub(super) fn find(words: &str, query: &str) -> Vec<Vec<Range<usize>>> {
-    markdown::find_with(words, query, super::folded(), crate::style::REPLY_DIALECT)
+pub(super) fn find(
+    words: &str,
+    query: &str,
+    #[cfg(target_arch = "wasm32")] find_md: super::MarkdownFindFn,
+) -> Vec<Vec<Range<usize>>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let find_md = markdown::find_with;
+    find_md(words, query, super::folded(), crate::style::REPLY_DIALECT)
 }
 
 /// Words that need Markdown to draw as written; the rest draw as plain text, which is cheaper.
@@ -103,8 +110,8 @@ impl<S: TimelineHost> PartsResolver for Resolver<'_, S> {
         let p = self.p;
         let marks = self.marks_for(src);
         if rich(src) {
-            let marks: Vec<_> = marks.into_iter().map(|(i, m, on)| (m, markdown_mark_in(p, self.row_key, i, on))).collect();
-            return col().w_full().child(markdown_styled::<S, _>(p, src, self.fade, false, markdown_style(p, color, self.width).body_font(font), marks, Vec::new(), None, &[], None, None));
+            let hl: Vec<_> = marks.iter().map(|(i, m, on)| (m.as_slice(), markdown_mark_in(p, self.row_key, *i, *on))).collect();
+            return col().w_full().child(markdown_styled::<S>(p, src, self.fade, false, markdown_style(p, color, self.width).body_font(font), &hl, Vec::new(), None, &[], None, None));
         }
         let hl = marks.into_iter().filter_map(|(i, m, on)| Some(text_mark_in(p, m.first()?.clone(), self.row_key, i, on)));
         let t = text(src.to_owned()).font(font).color(color).wrap().text_highlights(hl);

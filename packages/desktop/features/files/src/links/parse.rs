@@ -77,9 +77,12 @@ fn parse_range(s: &str) -> Option<(u32, u32)> {
     Some((a, b.parse::<u32>().ok()?.max(a)))
 }
 
-/// `a/./b/../c` → `a/c`; leading `..` stay on a relative path and drop at `/`.
+/// `a/./b/../c` → `a/c`; leading `..` stay on a relative path and drop at `/` (or a drive root
+/// `C:/`). Root paths keep their trailing `/`.
 pub(super) fn collapse(path: &str) -> String {
     let abs = is_absolute(path);
+    let b = path.as_bytes();
+    let drive_root = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/';
     let mut out: Vec<&str> = Vec::new();
     for seg in path.split('/') {
         match seg {
@@ -99,7 +102,13 @@ pub(super) fn collapse(path: &str) -> String {
         }
     }
     let joined = out.join("/");
-    if path.starts_with('/') { format!("/{joined}") } else { joined }
+    if path.starts_with('/') {
+        format!("/{joined}")
+    } else if drive_root && out.len() == 1 {
+        format!("{joined}/")
+    } else {
+        joined
+    }
 }
 
 /// Percent-decodes `s`; a malformed escape stays as written.

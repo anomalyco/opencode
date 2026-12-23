@@ -24,11 +24,12 @@ use crate::tabs::{ClosedSideTab, SessionTabState, SessionTabs, session_pane_tab,
 use crate::{Launch, PanelLauncherDesc, PanelRegistration, PanelTabDesc, SessionPane};
 
 pub use actions::{
-    adopt_child_strip, begin_keeping_keyboard, close_side_tab, dismiss_side_new_tab, end_keeping_keyboard, finish_show_pane_tab,
+    adopt_child_strip, begin_keeping_keyboard, close_side_tab, close_side_tab_for_session, dismiss_side_new_tab, end_keeping_keyboard, finish_show_pane_tab,
     hide_side_tab, keeping_keyboard, move_side_tab, open_side_new_tab, open_side_tab, open_side_tab_for_session,
     press_side_toggle, promote_preview_tab, reopen_closed_side_tab, routed_unlisted, select_side_tab, show_pane_tab, show_side_tab,
     sync_empty_side, toggle_bottom_region, toggle_side_region,
 };
+pub(crate) use actions::shut_side_region_left_empty;
 pub use resolve::{peek_resolved_side_region, resolve_side_region};
 
 /// `PANE_HEIGHT_MIN` (`side-region.tsx`): each pane of a split side region keeps this much.
@@ -271,6 +272,10 @@ pub struct SideState {
     /// Side/bottom region keyboard focus and composer-shortcut quiet state machine.
     pub focus: SideFocus,
     pub active_pane_focus: SessionPane,
+    /// `(session_id, focus_key)` captured when opening the side region to restore on close.
+    pub(crate) side_return_focus: Option<(String, String)>,
+    /// `(session_id, focus_key)` captured when opening the bottom dock to restore on close.
+    pub(crate) bottom_return_focus: Option<(String, String)>,
     /// A tab is opening for someone other than the user ([`keeping_keyboard`]), carrying the
     /// saved keyboard focus snapshot until completion.
     pub background_open: BackgroundOpen,
@@ -292,12 +297,17 @@ pub struct SideState {
     /// Last idle `side-column` height plus `bottom_reserve`, so bottom-dock drags compute the
     /// exact proportional split height live without registering a raw `layout_with` read.
     pub(crate) col_base_h: Cell<Option<f32>>,
+    /// Available vertical budget (`cx.window_height() - top - col_bottom`) recorded when
+    /// `col_drag_h` was last measured, so horizontal drags reuse it without reading `layout_with`.
+    pub(crate) col_drag_win_h: Cell<Option<f32>>,
     pub(crate) side_handle_anchor_x: Cell<Option<f32>>,
     pub(crate) split_handle_anchor_h: Cell<Option<f32>>,
     pub bottom_drag_w: Cell<Option<f32>>,
     pub(crate) bottom_drag_h: Cell<Option<f32>>,
     /// One side panel open state shared across sessions while `sharedSidePanel` is on (#64950).
     pub shared_open: Option<bool>,
+    /// Last completed chat divider drag in this window, used until a session has its own size.
+    pub(crate) default_session_width: Option<f32>,
     /// Sessions that mounted the side region while `shared_open` was true (transient, for smooth close).
     pub shared_mounted: HashSet<String>,
     pub sessions: HashMap<String, SessionSideState>,
@@ -378,6 +388,7 @@ impl SideState {
         let prev_adding = self.adding.len();
         self.adding.retain(|n| n.session_id != sid);
         changed |= self.adding.len() != prev_adding;
+        changed |= self.prune_chosen_new_tab();
         if self.closing.session() == Some(sid) {
             self.closing = closing::State::Idle;
             changed = true;
@@ -413,8 +424,16 @@ impl SideState {
         self.shared_mounted.retain(|id| kept(id));
         self.adding.retain(|n| kept(&n.session_id));
         changed |= self.shared_mounted.len() != prev_m || self.adding.len() != prev_a;
+        changed |= self.prune_chosen_new_tab();
         self.shrink_transient_maps();
         changed
+    }
+
+    pub(crate) fn prune_chosen_new_tab(&mut self) -> bool {
+        let prev = self.chosen_new_tab.len();
+        let adding = &self.adding;
+        self.chosen_new_tab.retain(|_, id| adding.iter().any(|n| n.id == *id));
+        self.chosen_new_tab.len() != prev
     }
 
     fn shrink_transient_maps(&mut self) {
@@ -442,16 +461,19 @@ impl Default for SideState {
             pane_drag: Default::default(),
             focus: SideFocus::default(),
             active_pane_focus: SessionPane::Side,
+            side_return_focus: None,
+            bottom_return_focus: None,
             background_open: BackgroundOpen::Idle,
             close_guard: CloseTabGuard::Disarmed,
             closing: Default::default(),
             menu: SideMenu::Closed,
             strips: Rc::default(),
-            width_holds: Default::default(), tabbar_drag_w: Default::default(), body_drag_w: Cell::new(None), split_drag_h: Cell::new(None), col_drag_h: Cell::new(None), col_base_h: Cell::new(None), side_handle_anchor_x: Cell::new(None), split_handle_anchor_h: Cell::new(None), bottom_drag_w: Cell::new(None), bottom_drag_h: Cell::new(None),
+            width_holds: Default::default(), tabbar_drag_w: Default::default(), body_drag_w: Cell::new(None), split_drag_h: Cell::new(None), col_drag_h: Cell::new(None), col_base_h: Cell::new(None), col_drag_win_h: Cell::new(None), side_handle_anchor_x: Cell::new(None), split_handle_anchor_h: Cell::new(None), bottom_drag_w: Cell::new(None), bottom_drag_h: Cell::new(None),
             resolved: Default::default(),
             resolved_gen: Cell::new(0),
             tabs_stamp: Cell::new(None),
             shared_open: None,
+            default_session_width: None,
             shared_mounted: HashSet::new(),
             sessions: HashMap::new(),
             closed_order: Vec::new(),
@@ -640,13 +662,29 @@ pub fn live_new_tabs<'a>(
 /// Where tab `key` is in `session`: 0 not in the strip, 1 listed, 2 its pane's shown tab
 /// with the pane hidden, 3 on screen (Desktop's `layout.state`).
 pub fn tab_state(host: &dyn PanelsHost, session: &str, key: &str) -> u64 {
-    let Some(st) = host.side().sessions.get(host.panel_root(session)) else { return 0 };
+    if !host.side_tab_on_active_server(key) {
+        return 0;
+    }
+    let root = host.panel_root(session);
+    let Some(st) = host.side().sessions.get(root) else { return 0 };
     let tabs = &st.tab_state.tabs;
     if !tabs.all.iter().any(|k| k == key) {
         return 0;
     }
     let pane = session_tab_pane(tabs, key);
-    if session_pane_tab(tabs, pane) != Some(key) {
+    let shown_tab = session_pane_tab(tabs, pane);
+    let is_shown = if shown_tab.is_some_and(|k| !host.side_tab_on_active_server(k))
+        && host.panel_session_id() == Some(root)
+    {
+        peek_resolved_side_region(host.side())
+            .filter(|r| r.session_id == root)
+            .and_then(|r| r.pane_active(pane, tabs))
+            .as_deref()
+            == Some(key)
+    } else {
+        shown_tab == Some(key)
+    };
+    if !is_shown {
         return 1;
     }
     let shown = match pane {
@@ -659,16 +697,37 @@ pub fn tab_state(host: &dyn PanelsHost, session: &str, key: &str) -> u64 {
 /// The tab pane `pane` of the routed session shows, if any.
 pub fn pane_shown_tab(host: &dyn PanelsHost, pane: SessionPane) -> Option<String> {
     let reg = resolve_side_region(host)?;
-    let empty = SessionTabs::default();
-    let stored = host.side().sessions.get(&reg.session_id).map_or(&empty, |s| &s.tab_state.tabs);
+    let stored = if let Some(s) = host.side().sessions.get(&reg.session_id) {
+        &s.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     reg.pane_active(pane, stored)
 }
 
 /// Whether `key` is its pane's shown tab and that pane is on screen (Desktop's `"visible"`).
 pub fn side_tab_visible(host: &dyn PanelsHost, key: &str) -> bool {
+    if !host.side_tab_on_active_server(key) {
+        return false;
+    }
     let Some(sid) = host.panel_session_id() else { return false };
     let Some(st) = host.side().sessions.get(sid) else { return false };
-    let pane = session_tab_pane(&st.tab_state.tabs, key);
-    let open = if pane == SessionPane::Bottom { st.bottom_open } else { session_side_open(host, sid) };
-    open && pane_shown_tab(host, pane).as_deref() == Some(key)
+    let tabs = &st.tab_state.tabs;
+    let pane = session_tab_pane(tabs, key);
+    let open = if pane == SessionPane::Bottom {
+        st.bottom_open
+    } else {
+        session_side_open(host, sid)
+    };
+    if !open {
+        return false;
+    }
+    // `resolve_side_region_for` only inserts tabs absent from `tabs.all` when `tab.pinned`, and
+    // pinned tabs always live in `SessionPane::Side`. Keep `Side` going through `pane_shown_tab`
+    // so `plugin_surfaces_version()` and `read.read()` tracked subscriptions remain intact for
+    // every `PanelsHost`.
+    if pane != SessionPane::Side && !tabs.all.iter().any(|k| k == key) {
+        return false;
+    }
+    pane_shown_tab(host, pane).as_deref() == Some(key)
 }

@@ -1,283 +1,167 @@
-//! Automations screen (packages/app/src/automations/, opencode#66393 + #66635 + #66899).
+//! Desktop host adapter for `opencode-feature-automations` (`features/automations`).
 //!
-//! Shows where automations run (folder, project) and which session they wake, with
-//! run now/pause/resume/delete controls, session links, and New automation draft creation.
+//! Lightweight constants (`CLOCK`, `DELETE_OVERLAY_ID`) stay eager; the screen, dialogs, polling
+//! source, `State` slot, and `Cron` humanizer (`describe_cron`) sit behind
+//! `#[rune::split("automations")]` in [`split`]. `format::pending_trigger_label` formats `At`,
+//! `Every`, and `Event` synchronously and routes `Cron` through a chunk-installed hook on split
+//! `wasm32`.
 
-#![forbid(unsafe_code)]
+// `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
+// `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
+#![deny(unsafe_code)]
 
-mod delete_dialog;
-mod detail;
-mod fold;
-pub mod format;
-mod list;
-mod parts;
-pub mod pill;
+mod adapter;
+pub(crate) mod split;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-mod samples;
-pub mod source;
+pub(super) mod story;
+
+use rune::Tx;
+
+use crate::App;
+
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-mod story;
-pub mod view;
+pub(crate) use adapter::AUTOMATIONS;
+pub use adapter::AutomationsFeature;
+pub use opencode_feature_automations::{CLOCK, DELETE_OVERLAY_ID};
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+use opencode_feature_automations::{ask_delete, detail, edit, fold, parts, samples};
 
-use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+/// Split-aware Automations screen view facade.
+pub mod view {
+    use rune::El;
+    use session_view::palette::Pal;
 
-use opencode_kernel::{CommandEntry, EscapeLayer, Feature, KernelBuilder, OverlayRegistration, Slot};
-use opencode_kit::servers::ServerKey;
-use rune::{Icon, TextEdit, Tx};
+    use crate::App;
 
-use crate::{App, Route};
-
-use source::{BgResult, MutatePhase, Operation, ServerState};
-
-pub const DELETE_OVERLAY_ID: &str = "automations.delete";
-
-/// clock icon from packages/ui/src/icons/catalog.ts (opencode#66393).
-pub static CLOCK: Icon = Icon {
-    name: "clock",
-    view: 16.0,
-    body: r#"<path d="M14.5 8C14.5 11.5899 11.5899 14.5 8 14.5C4.41015 14.5 1.5 11.5899 1.5 8C1.5 4.41015 4.41015 1.5 8 1.5C11.5899 1.5 14.5 4.41015 14.5 8Z" stroke="currentColor"/><path d="M8 4.5V8L10.5 9.75" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum DeleteModal {
-    #[default]
-    Closed,
-    Confirm {
-        key: String,
-        server: ServerKey,
-        id: String,
-        name: String,
-    },
+    /// Renders the Automations screen directly on native/unsplit web, or via a lazy view on split web.
+    pub fn page(s: &App, p: &Pal, panel_sz: [f32; 2]) -> El {
+        super::split::render_page(s, p, panel_sz)
+    }
 }
 
-pub struct State {
-    pub servers: BTreeMap<ServerKey, ServerState>,
-    pub fixture_mode: bool,
-    pub query: TextEdit,
-    pub selected: Option<String>,
-    pub show_done: bool,
-    /// The long prompts, code and outputs the reader opened in the inspector.
-    pub folds: fold::Folds,
-    pub mutate: MutatePhase,
-    pub delete_modal: DeleteModal,
-    pub results: Arc<Mutex<Vec<BgResult>>>,
-    /// Lock-free flag set after pushing into `results` so idle polls skip locking the mutex.
-    pub has_results: Arc<AtomicBool>,
-    /// Armed refresh timer for background/open polling (interior mutability avoids dirtying the
-    /// tracked slot on idle polls).
-    pub wake: std::cell::Cell<source::PollWake>,
-    /// Last checked input version stamp gating open and background Automations polling.
-    pub poll_stamp: std::cell::Cell<Option<source::PollStamp>>,
-}
+/// Trigger schedule formatter used synchronously by the permission approval dock.
+///
+/// Re-exports `opencode_feature_automations::format::pending_trigger_label` directly on native and
+/// unsplit web builds. On split `wasm32` builds, `At`, `Every`, and `Event` format inline while
+/// `Cron` delegates to the `automations` chunk once loaded so `describe_cron` stays out of
+/// `shared.wasm` (falling back to the raw cron expression and trimmed timezone while unloaded).
+pub mod format {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    use std::cell::Cell;
 
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            servers: BTreeMap::new(),
-            fixture_mode: false,
-            query: TextEdit::default(),
-            selected: None,
-            show_done: false,
-            folds: fold::Folds::default(),
-            mutate: MutatePhase::Idle,
-            delete_modal: DeleteModal::Closed,
-            results: Arc::new(Mutex::new(Vec::new())),
-            has_results: Arc::new(AtomicBool::new(false)),
-            wake: std::cell::Cell::new(source::PollWake::Idle),
-            poll_stamp: std::cell::Cell::new(None),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    use opencode_i18n::t;
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    use opencode_kit::model::AutomationTrigger;
+
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    pub use opencode_feature_automations::format::pending_trigger_label;
+
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    thread_local! {
+        static CRON_LABEL: Cell<Option<fn(&AutomationTrigger) -> String>> =
+            const { Cell::new(None) };
+    }
+
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(super) fn install_cron_label(formatter: fn(&AutomationTrigger) -> String) {
+        CRON_LABEL.set(Some(formatter));
+    }
+
+    /// Formats an unpersisted automation trigger synchronously for the permission approval dock.
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub fn pending_trigger_label(trigger: &AutomationTrigger) -> String {
+        match trigger {
+            AutomationTrigger::At { at, tz } => {
+                let date = match tz {
+                    Some(tz) => format!("{at} {tz}"),
+                    None => at.clone(),
+                };
+                t!("automations.trigger.at", date = date)
+            }
+            AutomationTrigger::Every { every, .. } => {
+                let interval = every.strip_prefix("1 ").unwrap_or(every.as_str());
+                t!("automations.trigger.every", interval = interval)
+            }
+            AutomationTrigger::Cron { cron, tz } => {
+                if let Some(formatter) = CRON_LABEL.get() {
+                    return formatter(trigger);
+                }
+                let tz = tz.as_deref().unwrap_or_default().trim();
+                if tz.is_empty() {
+                    cron.clone()
+                } else {
+                    format!("{cron} {tz}")
+                }
+            }
+            AutomationTrigger::Event {
+                server,
+                event,
+                args,
+            } => {
+                let label = t!("automations.trigger.event", event = event, server = server);
+                if let Some(args) = args
+                    && !args.is_empty()
+                {
+                    let detail = args
+                        .iter()
+                        .map(|(k, v)| format!("{k}={v}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return format!("{label} ({detail})");
+                }
+                label
+            }
         }
     }
 }
 
-pub(crate) static AUTOMATIONS: Slot<State> = Slot::new();
+/// Split-aware Automations data-source hooks (no-ops until the split chunk initializes `AUTOMATIONS`).
+pub mod source {
+    use opencode_kit::servers::ServerKey;
 
-/// Navigates to /automations or back to the prior tab / Home when already there
-/// (shell/tabs/tabs.tsx:872-892).
+    use crate::App;
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+    pub(super) use opencode_feature_automations::source::{entries, entry_key, seed_fixture};
+
+    /// Drops cached automations and open dialogs for `server` when the Automations chunk is loaded.
+    pub fn forget_server(s: &mut App, server: &ServerKey, permanent: bool) {
+        super::split::forget_server(s, server, permanent);
+    }
+
+    /// Invalidates cached `/automation` command availability for `server` when the chunk is loaded.
+    pub fn invalidate_commands(
+        s: &mut App,
+        server: &ServerKey,
+        directory: Option<&str>,
+        refresh_list: bool,
+    ) {
+        super::split::invalidate_commands(s, server, directory, refresh_list);
+    }
+}
+
+/// Navigates to `/automations` (loading the split chunk on demand) or back to the prior tab / Home.
 pub fn toggle(s: &mut App, tx: &mut Tx) {
-    s.close_settings();
-    if *s.route == Route::Automations {
-        if let Some(uid) = s.gestures.home_return_tab.take()
-            && s.tabs.iter().any(|tab| tab.uid() == uid && s.tab_visible(tab))
-        {
-            s.select_tab(&uid, tx);
-            return;
-        }
-        s.go_home(tx);
-        return;
-    }
-    if let Some(cur) = s.current_tab() {
-        *s.gestures.home_return_tab = Some(cur);
-    }
-    *s.route = Route::Automations;
-    tx.instant();
+    split::toggle(s, tx);
 }
 
-/// Opens /automations directly (used by Home's utility nav, home/route.tsx:44).
+/// Opens `/automations` directly, loading the split chunk on demand on split web builds.
 pub fn open(s: &mut App, tx: &mut Tx) {
-    s.close_settings();
-    if let Some(cur) = s.current_tab() {
-        *s.gestures.home_return_tab = Some(cur);
-    }
-    *s.route = Route::Automations;
-    tx.instant();
+    split::open(s, tx);
 }
 
-/// Opens the session referenced by an automation (model.ts:openSession).
-pub fn open_session(s: &mut App, server: &ServerKey, session_id: &str, tx: &mut Tx) {
-    if *server != *crate::servers::runtime::active(s) {
-        crate::servers::runtime::switch(s, server);
-    }
-    s.open(session_id, tx);
+/// Opens `/automations` focused on automation `id`, preserving the selection across lazy chunk load.
+pub fn open_by_id(s: &mut App, id: &str, tx: &mut Tx) {
+    split::open_by_id(s, id, tx);
 }
 
-const MAX_FIX_OUTPUT: usize = 2000;
-
-/// Opens a new draft tab placed in the automation target's server & directory, pre-filled with
-/// `/automation <placeholder>` and selecting the placeholder so typing replaces it immediately
-/// (`packages/app/src/automations/model.ts:160-170`, `opencode#67373`).
-pub fn open_new_automation(s: &mut App, prompt: Option<&str>, tx: &mut Tx) {
-    let all = source::entries(s);
-    let filtered = source::filtered_entries(s, &all);
-    let selected = source::selected_entry(s, &filtered);
-    let Some((server, directory)) = source::draft_target(s, selected) else { return };
-    if server != *crate::servers::runtime::active(s) {
-        crate::servers::runtime::switch(s, &server);
-    }
-    s.new_session_in(&directory, tx);
-    crate::new_worktree::forget_new_worktree(s);
-    let prefix = "/automation ";
-    let placeholder = prompt.unwrap_or_else(|| opencode_i18n::t!("automations.placeholder"));
-    let text = if placeholder.starts_with(prefix) { placeholder.to_owned() } else { format!("{prefix}{placeholder}") };
-    let start = prefix.len().min(text.len());
-    let end = text.len();
-    s.composer.text = text;
-    s.composer.anchor = start;
-    s.composer.focus = end;
-    s.composer.focused = true;
-    tx.focus("prompt", false);
-}
-
-/// Opens a new draft tab in `entry`'s server & directory pre-filled with a prompt to fix the
-/// failing automation (`packages/app/src/automations/model.ts:171-181`, `opencode#67373`).
-pub fn fix_in_session(s: &mut App, entry: &source::Entry, tx: &mut Tx) {
-    let row = &entry.row;
-    let output = row.last_output.as_deref().map(str::trim).filter(|o| !o.is_empty());
-    let prompt = match output {
-        Some(out) => {
-            let count = out.chars().count();
-            let tail: String = if count > MAX_FIX_OUTPUT {
-                out.chars().skip(count - MAX_FIX_OUTPUT).collect()
-            } else {
-                out.to_owned()
-            };
-            opencode_i18n::t!("automations.fixPromptWithError", name = row.name, id = row.id, error = tail)
-        }
-        None => opencode_i18n::t!("automations.fixPrompt", name = row.name, id = row.id),
-    };
-    if entry.server != *crate::servers::runtime::active(s) {
-        crate::servers::runtime::switch(s, &entry.server);
-    }
-    s.new_session_in(&row.directory, tx);
-    crate::new_worktree::forget_new_worktree(s);
-    s.composer.text = prompt;
-    s.composer.anchor = s.composer.text.len();
-    s.composer.focus = s.composer.text.len();
-    s.composer.focused = true;
-    tx.focus("prompt", false);
-}
-
+/// Returns `true` when the delete-automation confirmation modal is open.
 pub fn delete_modal_open(s: &App) -> bool {
-    !matches!(s.kernel.slots.get(&AUTOMATIONS).delete_modal, DeleteModal::Closed)
+    split::delete_modal_open(s)
 }
 
-pub fn ask_delete(s: &mut App, key: String, server: ServerKey, id: String, name: String) {
-    s.kernel.slots.get_mut(&AUTOMATIONS).delete_modal = DeleteModal::Confirm { key, server, id, name };
-}
-
-pub fn cancel_delete(s: &mut App, tx: &mut Tx) -> bool {
-    let open = !matches!(s.kernel.slots.get(&AUTOMATIONS).delete_modal, DeleteModal::Closed);
-    if open {
-        s.kernel.slots.get_mut(&AUTOMATIONS).delete_modal = DeleteModal::Closed;
-        tx.instant();
-    }
-    open
-}
-
-pub fn confirm_delete(s: &mut App, key: &str, server: &ServerKey, id: &str, tx: &mut Tx) {
-    let entry = source::entries(s).into_iter().find(|e| e.key == key && e.server == *server && e.row.id == id);
-    s.kernel.slots.get_mut(&AUTOMATIONS).delete_modal = DeleteModal::Closed;
-    if let Some(entry) = entry {
-        source::mutate(s, &entry, Operation::Delete, tx);
-    }
-}
-
-pub struct AutomationsFeature;
-
-impl Feature<App> for AutomationsFeature {
-    fn id(&self) -> &'static str {
-        "feature.automations"
-    }
-
-    fn register(&self, builder: &mut KernelBuilder<App>) {
-        builder.register_slot(&AUTOMATIONS);
-        builder.add_command(
-            CommandEntry::<App>::from_key(
-                "automations.open",
-                opencode_i18n::key!("automations.title"),
-                crate::commands::order::AUTOMATIONS,
-                toggle,
-            )
-            .section("view"),
-        );
-        builder.register_overlay(
-            OverlayRegistration::<App>::new(DELETE_OVERLAY_ID)
-                .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    delete_dialog::view(s, p, cx)
-                })
-                .with_dismiss(|s, tx| { cancel_delete(s, tx); }),
-        );
-        builder.register_overlay(
-            OverlayRegistration::<App>::new(pill::OVERLAY_ID)
-                .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    if let Route::Session { id, .. } = &*s.route
-                        && let Some(panel) = pill::panel(s, p, id)
-                    {
-                        let dismiss = rune::el()
-                            .key("automation-pill-dismiss")
-                            .absolute(0.0, 0.0)
-                            .w_full()
-                            .h_full()
-                            .transition(rune::Transition::none())
-                            .on_background_press(|s: &mut App, tx: &mut Tx| {
-                                tx.instant();
-                                pill::close(s);
-                            });
-                        vec![dismiss, panel]
-                    } else {
-                        Vec::new()
-                    }
-                })
-                .above("overlay.subagents"),
-        );
-        builder.register_escape_layer(
-            EscapeLayer::<App>::new(
-                "escape.automations_pill",
-                crate::overlays::escape_band::PAGE_POPOVER,
-                pill::shown,
-                |s, _, tx| {
-                    tx.instant();
-                    pill::close(s);
-                },
-            )
-            .after("escape.activity"),
-        );
-        builder.schedule(crate::tick::stage::REACT_SHELL, "automations.poll", |s, now, tx| {
-            let changed = source::poll(s, now, tx);
-            pill::sync(s) || changed
-        });
-    }
+/// Returns `true` when the edit-automation modal is open.
+pub fn edit_modal_open(s: &App) -> bool {
+    split::edit_modal_open(s)
 }

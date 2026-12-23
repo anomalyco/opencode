@@ -16,6 +16,10 @@
 //! immediately; already-mounted views holding a cloned `OwnedIcon` (`Arc`) keep rendering safely
 //! until frame teardown and free deterministically on drop.
 
+#[cfg(not(target_arch = "wasm32"))] mod prewarm;
+mod theme;
+
+use std::borrow::Borrow;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -23,16 +27,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use rune::{
-    DynamicIconCache, DynamicIconError, DynamicIconId, DynamicIconLimits, Icon, IconSource,
-    OwnedIcon,
+    DynamicIconCache, DynamicIconError, DynamicIconId, DynamicIconLimits, IconSource, OwnedIcon,
 };
 
-/// Desktop's `terminal` icon (`additional-icons.ts`): a prompt in a box.
-pub static TERMINAL_ICON: Icon = Icon {
-    name: "terminal-tab",
-    view: 20.0,
-    body: r#"<path d="M6.5 8L8.64286 10L6.5 12M10.9286 12H13.5M2 18H18V2H2V18Z" stroke="currentColor" stroke-linecap="square" fill="none"/>"#,
+#[cfg(target_arch = "wasm32")]
+pub use theme::register_theme_icon_lookup;
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub use theme::{
+    ThemeIconLoadState, has_theme_icon_lookup, has_theme_icon_request, register_theme_icon_waker,
+    set_theme_icon_load_state, take_theme_icon_request,
 };
+#[cfg(not(target_arch = "wasm32"))] pub use prewarm::rest_generation;
+#[cfg(not(target_arch = "wasm32"))] pub(crate) use prewarm::prewarm_static_files_at;
+pub use theme::{CLOCK_ICON, TERMINAL_ICON, lookup_all_theme_icons, panel_icon};
 
 /// Hard cap on distinct icon files one plugin may register.
 pub const MAX_ICONS_PER_PLUGIN: usize = 64;
@@ -60,7 +68,48 @@ const EPHEMERAL_ICON_LIMITS: DynamicIconLimits = DynamicIconLimits {
 /// Per-thread `resolve` lookup cache capacity.
 const MAX_TLS_RESOLVED: usize = 128;
 
-type ResolvedCache = (u64, Vec<(Box<str>, Box<str>, IconSource)>);
+#[derive(Eq, PartialEq, Hash)]
+struct ResolvedKey(Box<str>, Box<str>);
+
+trait ResolvedKeyRef {
+    fn parts(&self) -> (&str, &str);
+}
+
+impl PartialEq for dyn ResolvedKeyRef + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn ResolvedKeyRef + '_ {}
+
+impl Hash for dyn ResolvedKeyRef + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let (plugin, name) = self.parts();
+        plugin.hash(state);
+        name.hash(state);
+    }
+}
+
+impl ResolvedKeyRef for ResolvedKey {
+    fn parts(&self) -> (&str, &str) {
+        (&self.0, &self.1)
+    }
+}
+
+impl ResolvedKeyRef for (&str, &str) {
+    fn parts(&self) -> (&str, &str) {
+        *self
+    }
+}
+
+impl<'a> Borrow<dyn ResolvedKeyRef + 'a> for ResolvedKey {
+    fn borrow(&self) -> &(dyn ResolvedKeyRef + 'a) {
+        self
+    }
+}
+
+type ResolvedCache = (u64, HashMap<ResolvedKey, IconSource>);
 
 thread_local! {
     static RESOLVED: RefCell<ResolvedCache> = RefCell::default();
@@ -73,6 +122,8 @@ struct Pool {
     plugin_icons: DynamicIconCache,
     /// `plugin -> name -> DynamicIconId` for active plugin-declared icons (non-empty `plugin` only).
     named: HashMap<String, HashMap<String, DynamicIconId>>,
+    /// Last clean `(count, SipHash)` input per plugin for the `replace_plugin` unchanged fast path.
+    plugin_hashes: HashMap<String, (usize, u64)>,
     /// Dedicated bounded LRU cache for host-named icons (`plugin == ""`, e.g. pairing QR codes).
     host_icons: DynamicIconCache,
     /// `name -> DynamicIconId` for host-named icons (`plugin == ""`).
@@ -87,6 +138,7 @@ impl Default for Pool {
             strings: BTreeSet::new(),
             plugin_icons: DynamicIconCache::new(DynamicIconLimits::DEFAULT),
             named: HashMap::new(),
+            plugin_hashes: HashMap::new(),
             host_icons: DynamicIconCache::new(HOST_ICON_LIMITS),
             host_named: HashMap::new(),
             ephemeral_icons: DynamicIconCache::new(EPHEMERAL_ICON_LIMITS),
@@ -166,6 +218,7 @@ impl Pool {
         if let Some(old_id) = prev {
             self.plugin_icons.remove(old_id);
         }
+        self.plugin_hashes.remove(plugin);
         let (id, evicted) = self
             .insert_plugin_owned(owned)
             .map_err(|err| err.to_string())?;
@@ -218,8 +271,11 @@ impl Pool {
 
     fn prune_evicted_plugin_names(&mut self) {
         let cache = &self.plugin_icons;
-        self.named.retain(|_, entries| {
+        let hashes = &mut self.plugin_hashes;
+        self.named.retain(|plugin, entries| {
+            let before = entries.len();
             entries.retain(|_, id| cache.contains(*id));
+            if entries.len() != before { hashes.remove(plugin); }
             !entries.is_empty()
         });
     }
@@ -230,14 +286,9 @@ impl Pool {
     }
 
     fn maybe_shrink(&mut self) {
-        let named_cap = self.named.len().saturating_mul(2).max(8);
-        if self.named.capacity() > named_cap {
-            self.named.shrink_to(named_cap);
-        }
-        let host_cap = self.host_named.len().saturating_mul(2).max(8);
-        if self.host_named.capacity() > host_cap {
-            self.host_named.shrink_to(host_cap);
-        }
+        shrink_map(&mut self.named);
+        shrink_map(&mut self.plugin_hashes);
+        shrink_map(&mut self.host_named);
     }
 
     fn resolve_plugin(&mut self, plugin: &str, name: &str) -> Option<OwnedIcon> {
@@ -246,6 +297,7 @@ impl Pool {
             return Some(icon);
         }
         if let Some(entries) = self.named.get_mut(plugin) {
+            self.plugin_hashes.remove(plugin);
             entries.remove(name);
             if entries.is_empty() {
                 self.named.remove(plugin);
@@ -279,6 +331,11 @@ static POOL: Mutex<Option<Pool>> = Mutex::new(None);
 /// Moves whenever a plugin or host names, withdraws, or evicts a named dynamic icon so per-thread
 /// [`resolve`] caches drop stale [`OwnedIcon`] references.
 static NAMED: AtomicU64 = AtomicU64::new(0);
+
+fn shrink_map<K: Eq + Hash, V>(map: &mut HashMap<K, V>) {
+    let cap = map.len().saturating_mul(2).max(8);
+    if map.capacity() > cap { map.shrink_to(cap); }
+}
 
 fn pool() -> MutexGuard<'static, Option<Pool>> {
     POOL.lock().unwrap_or_else(|e| e.into_inner())
@@ -325,17 +382,22 @@ pub fn estimated_bytes() -> usize {
         for name in p.host_named.keys() {
             total = total.saturating_add(name.capacity());
         }
+        total = total.saturating_add(p.plugin_hashes.capacity().saturating_mul(std::mem::size_of::<(String, (usize, u64))>() + 1));
+        for k in p.plugin_hashes.keys() { total = total.saturating_add(k.capacity()); }
     }
+    #[cfg(not(target_arch = "wasm32"))] { total = total.saturating_add(prewarm::estimated_bytes()); }
     RESOLVED.with(|cell| {
         if let Ok(resolved) = cell.try_borrow() {
             total = total.saturating_add(
                 resolved
                     .1
                     .capacity()
-                    .saturating_mul(std::mem::size_of::<(Box<str>, Box<str>, IconSource)>()),
+                    .saturating_mul(std::mem::size_of::<(ResolvedKey, IconSource)>() + 1),
             );
-            for (plugin, name, _) in &resolved.1 {
-                total = total.saturating_add(plugin.len()).saturating_add(name.len());
+            for key in resolved.1.keys() {
+                total = total
+                    .saturating_add(key.0.len())
+                    .saturating_add(key.1.len());
             }
         }
     });
@@ -343,7 +405,7 @@ pub fn estimated_bytes() -> usize {
 }
 
 fn clear_tls_resolved() {
-    let named = NAMED.load(Ordering::Relaxed);
+    let named = NAMED.load(Ordering::Acquire);
     RESOLVED.with_borrow_mut(|(at, seen)| {
         *at = named;
         seen.clear();
@@ -448,17 +510,43 @@ pub fn intern_icon(plugin: &str, name: &str, body: &str, view: f32) -> Option<Dy
 /// [`MAX_ICONS_PER_PLUGIN`] and [`MAX_ICON_BYTES_PER_PLUGIN`], logs every refusal in debug builds,
 /// and returns rejected `(name, reason)` entries for the plugin console.
 pub fn replace_plugin(plugin: &str, entries: &[(&str, &str)]) -> Vec<(String, String)> {
+    let fingerprint = (!entries.is_empty()).then(|| {
+        let mut h = DefaultHasher::new();
+        entries.hash(&mut h);
+        (entries.len(), h.finish())
+    });
+    let cached = fingerprint.is_some_and(|fp| {
+        let mut guard = pool();
+        let Some(pool) = guard.as_mut() else { return false };
+        if pool.plugin_hashes.get(plugin) != Some(&fp) { return false; }
+        let Some(prev) = pool.named.get(plugin).filter(|m| m.len() == entries.len()) else { return false };
+        let icons = &mut pool.plugin_icons;
+        entries.iter().all(|&(name, _)| prev.get(name).is_some_and(|&id| icons.get(id).is_some()))
+    });
+    if cached {
+        #[cfg(not(target_arch = "wasm32"))] prewarm::discard(entries);
+        return Vec::new();
+    }
     let mut rejected = Vec::new();
     let mut sanitized: Vec<(&str, crate::svg::SanitizedIcon)> = Vec::new();
+    let mut by_name: Option<HashMap<&str, usize>> = (entries.len() > 16)
+        .then(|| HashMap::with_capacity(entries.len().min(MAX_ICONS_PER_PLUGIN)));
     for &(name, svg) in entries {
-        let existing = sanitized.iter().position(|(n, _)| *n == name);
+        let existing = by_name.as_ref().map_or_else(
+            || sanitized.iter().position(|(n, _)| *n == name),
+            |map| map.get(name).copied(),
+        );
         if existing.is_none() && sanitized.len() >= MAX_ICONS_PER_PLUGIN {
             let why = format!("plugin exceeds {MAX_ICONS_PER_PLUGIN} icon limit");
             log_rejected(plugin, name, &why);
             rejected.push((name.to_owned(), why));
             continue;
         }
-        match crate::svg::sanitize(svg) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let outcome = prewarm::take(svg).unwrap_or_else(|| crate::svg::sanitize(svg));
+        #[cfg(target_arch = "wasm32")]
+        let outcome = crate::svg::sanitize(svg);
+        match outcome {
             Ok(clean) => {
                 #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
                 if clean.animated && clean.is_color {
@@ -472,6 +560,9 @@ pub fn replace_plugin(plugin: &str, entries: &[(&str, &str)]) -> Vec<(String, St
                     if let Some(idx) = existing {
                         sanitized[idx].1 = clean;
                     } else {
+                        if let Some(map) = by_name.as_mut() {
+                            map.insert(name, sanitized.len());
+                        }
                         sanitized.push((name, clean));
                     }
                 }
@@ -486,6 +577,7 @@ pub fn replace_plugin(plugin: &str, entries: &[(&str, &str)]) -> Vec<(String, St
         let mut guard = pool();
         let pool = guard.get_or_insert_with(Pool::default);
         let mut prev_map = pool.named.remove(plugin).unwrap_or_default();
+        pool.plugin_hashes.remove(plugin);
         let mut next_map: HashMap<String, DynamicIconId> = HashMap::with_capacity(sanitized.len());
         let mut to_insert: Vec<(&str, OwnedIcon)> = Vec::new();
         let mut used_bytes = 0usize;
@@ -555,6 +647,9 @@ pub fn replace_plugin(plugin: &str, entries: &[(&str, &str)]) -> Vec<(String, St
             next_map.retain(|_, id| pool.plugin_icons.contains(*id));
         }
         if !next_map.is_empty() {
+            if let Some(fp) = fingerprint && rejected.is_empty() && !evicted_any && next_map.len() == entries.len() {
+                pool.plugin_hashes.insert(plugin.to_owned(), fp);
+            }
             pool.named.insert(plugin.to_owned(), next_map);
         }
         if removed_any || evicted_any {
@@ -573,40 +668,38 @@ pub fn replace_plugin(plugin: &str, entries: &[(&str, &str)]) -> Vec<(String, St
 /// immediately removing their entries from [`DynamicIconCache`] and trimming excess capacity.
 /// Mounted views holding cloned [`OwnedIcon`] handles keep rendering until frame teardown.
 pub fn clear_plugin(plugin: &str) {
-    let removed = {
+    {
         let mut guard = pool();
-        if let Some(pool) = guard.as_mut()
-            && let Some(prev) = pool.named.remove(plugin)
-        {
-            for id in prev.into_values() {
-                pool.plugin_icons.remove(id);
-            }
-            pool.plugin_icons.trim();
-            pool.maybe_shrink();
-            true
-        } else {
-            false
+        let Some(pool) = guard.as_mut() else { return };
+        pool.plugin_hashes.remove(plugin);
+        let Some(prev) = pool.named.remove(plugin) else { return };
+        for id in prev.into_values() {
+            pool.plugin_icons.remove(id);
         }
-    };
-    if removed {
-        bump_named();
+        pool.plugin_icons.trim();
+        pool.maybe_shrink();
     }
+    bump_named();
 }
 
 /// Trims backing table capacity in all dynamic icon caches with `shrink_to` hysteresis and
 /// releases per-thread resolved [`OwnedIcon`] clones on idle rest.
 pub fn trim() {
-    {
+    let drained_hashes = {
         let mut guard = pool();
-        if let Some(pool) = guard.as_mut() {
+        guard.as_mut().map(|pool| {
             pool.prune_evicted_plugin_names();
             pool.prune_evicted_host_names();
             pool.plugin_icons.trim();
             pool.host_icons.trim();
             pool.ephemeral_icons.trim();
+            let hashes = std::mem::take(&mut pool.plugin_hashes);
             pool.maybe_shrink();
-        }
-    }
+            hashes
+        })
+    };
+    drop(drained_hashes);
+    #[cfg(not(target_arch = "wasm32"))] prewarm::clear_on_trim();
     clear_tls_resolved();
 }
 
@@ -638,44 +731,26 @@ pub fn resolve(plugin: &str, name: &str) -> IconSource {
     }
     // A render resolves the same few names many times: each thread remembers them until a
     // plugin or host names, withdraws, or evicts a named dynamic icon.
-    let named = NAMED.load(Ordering::Relaxed);
+    let named = NAMED.load(Ordering::Acquire);
     let hit = RESOLVED.with_borrow_mut(|(at, seen)| {
         if *at != named {
             *at = named;
             seen.clear();
         }
-        seen.iter()
-            .find(|(p, n, _)| **n == *name && **p == *plugin)
-            .map(|(_, _, icon)| icon.clone())
+        seen.get(&(plugin, name) as &dyn ResolvedKeyRef).cloned()
     });
     if let Some(icon) = hit {
         return icon;
     }
     let found = resolve_fresh(plugin, name);
-    if NAMED.load(Ordering::Relaxed) == named {
+    if NAMED.load(Ordering::Acquire) == named {
         RESOLVED.with_borrow_mut(|(_, seen)| {
             if seen.len() < MAX_TLS_RESOLVED {
-                seen.push((plugin.into(), name.into(), found.clone()));
+                seen.insert(ResolvedKey(plugin.into(), name.into()), found.clone());
             }
         });
     }
     found
-}
-
-/// Fallback icon lookup for standard panel icon names (matching `opencode-feature-panels`'s
-/// `icon_by_name`).
-pub fn panel_icon(name: &str) -> &'static Icon {
-    use rune_theme_opencode::icons as ic;
-    match name {
-        "globe" => &ic::GLOBE,
-        // Desktop's `terminal` icon: the prompt in its box, as the terminal tabs draw it.
-        "terminal" => &TERMINAL_ICON,
-        "console" => &ic::CONSOLE,
-        "review" => &ic::REVIEW,
-        "code" => &ic::CODE_LINES,
-        "file-tree" => &ic::FILE_TREE,
-        _ => &ic::FOLDER,
-    }
 }
 
 fn resolve_fresh(plugin: &str, name: &str) -> IconSource {
@@ -707,23 +782,7 @@ fn resolve_fresh(plugin: &str, name: &str) -> IconSource {
     }
     IconSource::Static(
         crate::native_icons::named(name)
-            .or_else(|| theme_icon(name))
+            .or_else(|| theme::theme_icon(name))
             .unwrap_or_else(|| panel_icon(name)),
     )
-}
-
-/// Desktop's icon named `name`, from a map built on first use.
-fn theme_icon(name: &str) -> Option<&'static Icon> {
-    static BY_NAME: std::sync::OnceLock<HashMap<&'static str, &'static Icon>> =
-        std::sync::OnceLock::new();
-    BY_NAME
-        .get_or_init(|| {
-            rune_theme_opencode::icons::ALL
-                .iter()
-                .rev()
-                .map(|i| (i.name, *i))
-                .collect()
-        })
-        .get(name)
-        .copied()
 }

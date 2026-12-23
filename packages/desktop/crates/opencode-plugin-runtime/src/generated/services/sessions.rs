@@ -2,7 +2,7 @@
 //! Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 
 #![forbid(unsafe_code)]
-#![allow(dead_code, unused_imports)]
+#![allow(dead_code, unused_imports, clippy::too_many_arguments)]
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -30,6 +30,8 @@ pub const KEY_GET: Key = Key::new("Get");
 pub const KEY_LIST: Key = Key::new("List");
 pub const KEY_ROUTED: Key = Key::new("Routed");
 pub const KEY_OPEN: Key = Key::new("Open");
+pub const KEY_SET_OWNER: Key = Key::new("SetOwner");
+pub const HALVES_SET_OWNER: &[spec::Half] = &[spec::Half::Window];
 
 /// Typed host implementation trait for `Sessions`.
 pub trait Service: 'static {
@@ -41,6 +43,8 @@ pub trait Service: 'static {
     fn routed(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Option<spec::Session>>>;
     /// The sessions of open tabs.
     fn open(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::Session>>>;
+    /// Marks a session as owned by this plugin. `hideFromList` hides the row from sidebar and tab lists, `badge` appends a label to the row title, and `icon` is stored for future sidebar icon support. Pass `null` to clear.
+    fn set_owner(&self, ctx: &mut HostCtx<'_>, session_id: String, spec: Option<spec::SessionOwnerSpec>) -> JsResult<()>;
 }
 
 /// Registers all `Sessions` methods on `obj` using static keys after checking `half`.
@@ -61,8 +65,15 @@ pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, s
     method(ctx, obj, KEY_ROUTED.as_str(), move |ctx, _args| {
         Ok(svc_2.routed(ctx)?.into_val(ctx))
     });
+    let svc_3 = Rc::clone(&svc);
     method(ctx, obj, KEY_OPEN.as_str(), move |ctx, _args| {
-        Ok(svc.open(ctx)?.into_val(ctx))
+        Ok(svc_3.open(ctx)?.into_val(ctx))
+    });
+    method(ctx, obj, KEY_SET_OWNER.as_str(), move |ctx, args| {
+        check_method_half(SERVICE, KEY_SET_OWNER.as_str(), HALVES, HALVES_SET_OWNER, half)?;
+        let p0 = arg_str(ctx, args, 0)?;
+        let p1 = arg_opt_record::<spec::SessionOwnerSpec>(ctx, args, 1, "SessionOwnerSpec")?;
+        Ok(svc.set_owner(ctx, p0, p1)?.encode_val(ctx))
     });
     Ok(())
 }

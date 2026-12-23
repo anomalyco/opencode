@@ -680,7 +680,9 @@ cloudflareWorkersAI({ accountId }).decision("@cf/cloudflare/clef")
 cloudflareAIGateway({ accountId }).decision("typesafe/jev")
 ```
 
-OpenAI and Vercel AI Gateway use OpenAI's `/v1/decisions` API. Google uses `google-decisions` (`google().decision(...)`).
+OpenAI, Azure OpenAI and Vercel AI Gateway use OpenAI's `/v1/decisions` API. On Azure, pass the deployment name to
+`azure({ resourceName }).decision(deploymentName)`. Google and Vertex AI use `google-decisions`, for example
+`googleVertex({ project, location: "global" }).decision("gemini-decision-2")`.
 TypeSafe, OpenCode, OpenRouter, Baseten, DigitalOcean and `openaiCompatible({ baseURL })` use System One (`/systemone`),
 and Cloudflare sends the System One body through `/ai/run`.
 
@@ -1472,7 +1474,7 @@ same and emits `generation-progress` events, then one `video` event per video an
 To manage the job yourself, `start` submits it and returns `{ id }` at once, and the caller decides when to read its
 `status`, fetch its `result`, or `cancel` it. Every call after `start` takes the model and the job's `id`, the
 provider's job ID as a string you can store and read back from another process, so recovering after a restart is the
-same call as a normal status read. Models come from the video APIs of the `xai`, `openrouter`, `volcengine`, `byteplus`, `minimax`, `google`, and
+same call as a normal status read. Models come from the video APIs of the `xai`, `openrouter`, `volcengine`, `byteplus`, `minimax`, `google`, `meta`, and
 `opencode` providers (`provider.video(id)` and so on). `duration` must be a positive finite number (`> 0`), else the
 request fails with `InvalidRequest` before sending.
 

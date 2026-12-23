@@ -11,7 +11,7 @@ use opencode_kit::client::{PathAttachment, Prompt, Server, Write};
 use opencode_kit::model::{Attachment, Delivery, Inbox, InboxItem, Message, ModelRef, PromptComment, Transcript};
 use opencode_kit::wire_error::WireError;
 use rune::TextEdit;
-use rune::task::Queue;
+use opencode_kit::async_task::{AsyncLatest, AsyncQueue};
 use opencode_ui::prompt_history::Entry;
 
 pub mod machine;
@@ -89,7 +89,7 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
     /// Whether the live server connection permits sending prompts (`allow_send`).
     fn live_allow_send(&self) -> bool { false }
     /// Live server write channel sender, if connected and writable.
-    fn live_writer(&self) -> Option<Queue<Write>> { None }
+    fn live_writer(&self) -> Option<AsyncQueue<Write>> { None }
     /// Queues a write directly on the host (used by local non-journaled retry).
     fn write(&mut self, write: Write) -> bool;
     /// Builds the write used to send `prompt` to `session`.
@@ -124,8 +124,6 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
     fn add_composer_path(&mut self, path: PathAttachment);
     /// Appends a quote comment to the composer.
     fn push_composer_quote(&mut self, _: PromptComment) {}
-    /// Restores attached environment secrets into the composer after a failed send.
-    fn restore_composer_secrets(&mut self, _: Vec<opencode_kit::model::AttachedSecret>) {}
     /// Drops any pending local mention echo entries associated with message `id`.
     fn retain_echoes_without(&mut self, _: &str) {}
     /// Removes a rejected/restored prompt from recall history (`removeHistoryEntry`, `model.ts:306`).
@@ -138,13 +136,11 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
     fn on_send_result(&mut self, _id: &str, _result: SendResult) {}
     /// Whether `session` currently has a live run under way (`App::busy`).
     fn is_session_busy(&self, _session: &str) -> bool { false }
-    /// Whether `session`'s queue state machine currently has a rewrite/mutation in flight.
-    /// While true, [`pump_outbox`] waits before sending another prompt for `session` so new
-    /// admissions cannot race with an active `rewrite_queue`.
+    /// Whether `session`'s queue state machine has a rewrite/mutation in flight; while true,
+    /// [`pump_outbox`] waits so new admissions cannot race with an active `rewrite_queue`.
     fn is_queue_busy(&self, _session: &str) -> bool { false }
-    /// Notified when a queue-first prompt (`Alt+Enter`, `#63109`) is admitted to `session`'s
-    /// server inbox so it moves ahead of existing queued prompts (after any still-queued `after`
-    /// anchors). `force` is true when `session`'s inbox has not yet been synced from the server.
+    /// Notified when a queue-first prompt (`Alt+Enter`, `#63109`) is admitted after `after`
+    /// anchors; `force` is true when `session`'s inbox has not yet been synced from the server.
     fn on_admitted_first(&mut self, _session: &str, _id: &str, _after: Vec<String>, _force: bool) {}
 }
 
@@ -215,7 +211,7 @@ pub(crate) enum Retry {
 #[derive(Default)]
 struct ReceiptCheck {
     phase: Check,
-    receipts: rune::Latest<receipt::Batch>,
+    receipts: AsyncLatest<receipt::Batch>,
     /// Set to `true` only after `receipts` publishes a result and before waking the window, so
     /// in-flight receipt HTTP requests never cause parked servers to spin while awaiting a reply.
     ready: Arc<AtomicBool>,
@@ -233,7 +229,8 @@ pub enum OutboxReadiness {
 pub struct Log {
     pub(crate) store: store::Store,
     pub(crate) retry: Retry,
-    pub(crate) sent: Vec<Sent>,
+    sent: Vec<Sent>,
+    index: HashMap<String, usize>,
     checks: HashMap<String, ReceiptCheck>,
     pub(crate) restores: Vec<Arc<crate::queue::restore::RestoreFence>>,
     pub(crate) listened_token: std::cell::Cell<Option<u64>>,
@@ -310,6 +307,7 @@ impl Log {
                 self.sent.remove(i);
             }
         }
+        self.reindex();
     }
 
     pub fn state(&self, id: &str) -> Option<State> {
@@ -317,15 +315,15 @@ impl Log {
     }
 
     pub fn get(&self, id: &str) -> Option<&Sent> {
-        self.sent.iter().find(|s| s.id == id)
+        self.index.get(id).and_then(|&i| self.sent.get(i))
     }
 
     pub fn durable(&self, id: &str) -> Option<&Sent> {
-        self.sent.iter().find(|s| s.journaled && s.id == id && s.phase != Phase::Accepted)
+        self.get(id).filter(|s| s.journaled && s.phase != Phase::Accepted)
     }
 
     pub fn journaled(&self, id: &str) -> bool {
-        self.sent.iter().any(|s| s.id == id && s.journaled)
+        self.get(id).is_some_and(|s| s.journaled)
     }
 
     /// Each poll: a prompt sending longer than [`SLOW_SEND`] says so (`view::footer`); when the
@@ -380,8 +378,7 @@ impl Log {
 
     /// Takes prompt `id` out of the outbox, its row with it.
     pub fn take(&mut self, id: &str) -> Option<Sent> {
-        let at = self.sent.iter().position(|s| s.id == id)?;
-        let mut s = self.sent.remove(at);
+        let mut s = self.remove_entry(id)?;
         self.forget(&mut s);
         Some(s)
     }
@@ -479,7 +476,7 @@ impl Sent {
 /// Steps prompt `id`'s machine and carries out what it says.
 pub fn step_send(host: &mut dyn SendFailedHost, id: &str, event: Event) -> bool {
     let (before, after, effects) = {
-        let Some(s) = host.unsent_mut().sent.iter_mut().find(|s| s.id == id) else { return false };
+        let Some(s) = host.unsent_mut().get_mut(id) else { return false };
         let before = s.result();
         let effects = machine::step(s, event);
         let after = s.result();
@@ -611,9 +608,9 @@ fn start_checks(host: &mut dyn SendFailedHost, again: bool) {
         });
         check.phase = Check::Checking { again: false };
         check.ready = ready;
-        check.receipts = rune::Latest::new(notify);
-        check.receipts.request(ask, move |ask| {
-            receipt::read_batch(&|path| server.read_media_refs(path), &session, ask, pending)
+        check.receipts = AsyncLatest::new(notify);
+        check.receipts.request(ask, move |ask| async move {
+            receipt::read_batch(&server, &session, ask, pending).await
         });
     }
 }
@@ -736,7 +733,7 @@ pub fn admitted_send(host: &mut dyn SendFailedHost, id: &str) -> bool {
 
 /// A server cancellation is final. Delete the journal row and local echo now,
 /// so even a pending Missing receipt has no send left to retry.
-pub(crate) fn drop_cancelled(host: &mut dyn SendFailedHost, session: &str, id: &str) -> bool {
+pub fn drop_cancelled(host: &mut dyn SendFailedHost, session: &str, id: &str) -> bool {
     let log = host.unsent_untracked();
     if id.is_empty() || log.get(id).is_some_and(|s| s.session != session) {
         return false;

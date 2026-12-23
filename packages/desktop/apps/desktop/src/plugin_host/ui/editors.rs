@@ -298,6 +298,51 @@ pub fn set_selection(plugin: &str, index: usize, anchor: usize, focus: usize) ->
     changed
 }
 
+pub(crate) fn utf8_to_utf16(text: &str, byte_idx: usize) -> usize {
+    let clamped = text.floor_char_boundary(byte_idx.min(text.len()));
+    text[..clamped].encode_utf16().count()
+}
+
+pub(crate) fn utf16_to_utf8(text: &str, u16_idx: usize) -> usize {
+    let mut seen = 0usize;
+    for (byte_idx, ch) in text.char_indices() {
+        let next = seen + ch.len_utf16();
+        if u16_idx <= seen || u16_idx < next {
+            return byte_idx;
+        }
+        seen = next;
+    }
+    text.len()
+}
+
+pub fn selection_utf16(plugin: &str, index: usize) -> (usize, usize) {
+    with(|e| {
+        e.borrow().get(plugin, index).map(|edit| {
+            let (start, stop) = edit.range();
+            (utf8_to_utf16(&edit.text, start), utf8_to_utf16(&edit.text, stop))
+        })
+    })
+    .flatten()
+    .unwrap_or((0, 0))
+}
+
+pub fn set_selection_utf16(plugin: &str, index: usize, anchor: usize, focus: usize) -> bool {
+    let changed = with(|e| {
+        let mut editors = e.borrow_mut();
+        let Some(edit) = editors.get_mut_existing(plugin, index) else { return false };
+        let a = utf16_to_utf8(&edit.text, anchor);
+        let b = utf16_to_utf8(&edit.text, focus);
+        let before = (edit.anchor, edit.focus);
+        edit.set_selection(a, b);
+        before != (edit.anchor, edit.focus)
+    })
+    .unwrap_or(false);
+    if changed {
+        bump();
+    }
+    changed
+}
+
 pub fn insert(plugin: &str, index: usize, text: &str) -> bool {
     let changed = with(|e| {
         let mut editors = e.borrow_mut();
@@ -377,6 +422,40 @@ pub fn plugin_focused(app: &App, plugin: &str) -> bool {
 /// What an edit of field `index` of `plugin` changes.
 pub fn get_mut<'a>(app: &'a mut App, plugin: &str, index: usize) -> &'a mut TextEdit {
     app.plugins.editors.get_mut().get_or_insert_mut(plugin, index)
+}
+
+/// Applies text/selection/focus synced back from an auxiliary plugin window's shadow editor.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sync_from_aux(
+    app: &mut App,
+    plugin: &str,
+    index: usize,
+    text: &str,
+    anchor: usize,
+    focus: usize,
+    focused: bool,
+) -> bool {
+    let Some(edit) = app.plugins.editors.get_mut().get_mut_existing(plugin, index) else {
+        return false;
+    };
+    let text_changed = edit.text != text;
+    let a = text.floor_char_boundary(anchor.min(text.len()));
+    let b = text.floor_char_boundary(focus.min(text.len()));
+    let sel_changed = edit.anchor != a || edit.focus != b;
+    let focus_changed = edit.focused != focused;
+    if !text_changed && !sel_changed && !focus_changed {
+        return false;
+    }
+    if text_changed {
+        edit.text.clear();
+        edit.text.push_str(text);
+    }
+    if text_changed || sel_changed {
+        edit.set_selection(a, b);
+    }
+    edit.focused = focused;
+    bump();
+    text_changed
 }
 
 pub fn text_in(app: &App, plugin: &str, index: usize) -> String {

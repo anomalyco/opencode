@@ -3,6 +3,7 @@ import type { LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import type { SDKAssistantMessage, SDKMessage, SDKRateLimitEvent } from "@anthropic-ai/claude-agent-sdk"
 import { AIError } from "@opencode/ai/effect"
 import { ConvertClaudeStream } from "@opencode/core/plugin/provider/claude-agent/language-model/convert-claude-stream"
+import { toSessionError } from "@opencode/core/session/to-session-error"
 import { Recorder } from "../lib/recorder"
 
 function assistant() {
@@ -101,6 +102,9 @@ describe("terminal errors", () => {
     expect(waiting.message).toStartWith("Claude Code subscription limit reached (five hour). Resets at ")
     expect(waiting.retryAfterMs).toBeGreaterThan((hour - 60) * 1000)
     expect(waiting.retryAfterMs).toBeLessThanOrEqual(hour * 1000)
+    // Plugins read the refused window and its reset from the session error instead of the message text.
+    const body = toSessionError(waiting).response?.body
+    expect(JSON.parse(body ?? "")).toEqual({ status: "rejected", rateLimitType: "five_hour", resetsAt: now + hour })
 
     // A window that has already reset leaves nothing to wait for.
     expect(spent({ resetsAt: now - hour, assistantError: true, result: "Weekly limit reached." }).retryAfterMs).toBe(0)
@@ -109,6 +113,7 @@ describe("terminal errors", () => {
     const unknown = spent({ assistantError: true, result: "Weekly limit reached." })
     expect(unknown.message).toBe("Weekly limit reached.")
     expect(unknown.retryAfterMs).toBeUndefined()
+    expect(toSessionError(unknown).response).toBeUndefined()
   })
   test("empty successes after API retries report the terminal HTTP status", () => {
     for (const status of [500, 529]) {

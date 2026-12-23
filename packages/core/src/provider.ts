@@ -4,13 +4,23 @@ import { Context, Effect, Layer, Option, Schema, Stream, Struct } from "effect"
 import { Provider } from "@opencode/schema/provider"
 import { Model } from "@opencode/schema/model"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { HttpTimeout, type LanguageModel } from "@opencode/ai/effect"
+import {
+  HttpTimeout,
+  type DecisionModel,
+  type EmbeddingModel,
+  type ImageModel,
+  type LanguageModel,
+  type SpeechModel,
+  type TranscriptionModel,
+  type VideoModel,
+} from "@opencode/ai/effect"
 import { Npm } from "@opencode/util/npm"
 import type { DeepMutable } from "./schema.js"
 import { importModule, resolveModule } from "@opencode/util/runtime-import"
 import { Bus } from "./bus.js"
 import { Integration } from "./integration.js"
 import { State } from "./state.js"
+import { providerAccess } from "./integration/access.js"
 import { IntegrationConnection } from "./integration/connection.js"
 import { Credential } from "@opencode/schema/credential"
 import { Location } from "./location.js"
@@ -34,7 +44,10 @@ export const builtinPackages: ReadonlySet<string> = ProviderPackages.all
 
 /** What a provider package path exports: `model(modelID, settings)`. */
 export interface Package {
-  readonly model: (modelID: string, settings: Readonly<Record<string, unknown>>) => LanguageModel
+  readonly model: (
+    modelID: string,
+    settings: Readonly<Record<string, unknown>>,
+  ) => LanguageModel | ImageModel | VideoModel | DecisionModel | EmbeddingModel | TranscriptionModel | SpeechModel
 }
 
 export const loadPackage = Effect.fn("Provider.loadPackage")(function* (input: string, npm?: Npm.Interface) {
@@ -319,7 +332,7 @@ const layer = Layer.effect(
         const revision = integrations.revision()
         const records = state.get()
         // Connection presence decides availability; resolving OAuth tokens belongs to execution.
-        const connections = yield* integrations.list()
+        const connections = yield* providerAccess.get(integrations) ?? integrations.list()
         // Either fold can disable a plugin that also contributed to the other domain.
         if (revision !== integrations.revision() || records !== state.get()) continue
         const byID = new Map(connections.map((integration) => [integration.id, integration]))
@@ -404,6 +417,10 @@ const importPackage = Effect.fn("Provider.importPackage")(function* (
       if (existing) return existing
       const loaded = load()
       packages.set(entrypoint, loaded)
+      // Forget a failed load so a later call retries instead of reusing the rejection.
+      loaded.catch(() => {
+        if (packages.get(entrypoint) === loaded) packages.delete(entrypoint)
+      })
       return loaded
     },
     catch: (cause) => new LoadError({ package: specifier, cause }),

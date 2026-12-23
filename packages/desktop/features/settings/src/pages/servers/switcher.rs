@@ -1,5 +1,5 @@
 //! `SettingsServerSwitcher` (`settings/servers/switcher.tsx`): on the pages that show one
-//! server's settings, while Settings lists more than one server, the outline button with the
+//! server's settings, while Settings lists more than one server, the ghost button with the
 //! server's health, "Server" and its name.
 
 use opencode_i18n::t;
@@ -34,7 +34,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Option<El>
     let mark = super::status_indicator(p, selected.availability.health().as_ref());
     let name = selected.name.clone();
     let open = s.popup().open_at("settings-server-switcher");
-    let trigger = widgets::button(format!("{} {name}", t!("settings.server.switcher.label")), ButtonVariant::Outline)
+    let trigger = widgets::button(format!("{} {name}", t!("settings.server.switcher.label")), ButtonVariant::Ghost)
         .size(rune_kit::ButtonSize::Small)
         .expanded(open)
         .label_with(move |font, color| {
@@ -51,6 +51,9 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Option<El>
         .build(&kit(p))
         .menu_button("settings-server-switcher", |s: &mut H, tx: &mut Tx| open_menu(s, tx))
         .px(6.0)
+        // Offset the extra 4 pt of ghost padding (6 pt vs 2 pt on trailing 20×20 icon buttons) so
+        // the trailing chevron aligns vertically with them.
+        .mr(-4.0)
         .max_w(240.0)
         .key("settings-server-switcher");
     Some(trigger)
