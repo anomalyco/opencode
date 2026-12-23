@@ -50,6 +50,10 @@ pub trait SuggestionsHost {
         None
     }
 
+    /// Requests the next older transcript page for the session when the ↑ walk nears its
+    /// window's end; hosts without server history ignore it.
+    fn request_older_history(&mut self, _tx: &mut Tx) {}
+
     /// Whether the composer is currently in shell (`!`) mode.
     fn shell_mode(&self) -> bool {
         false
@@ -586,6 +590,16 @@ fn history_key_in(
     }
     let scope = host.prompt_scope();
     let entries = host.prompts().entries(scope.as_deref(), host.shell_mode()).len();
+    let want_older = up
+        && !host.shell_mode()
+        && match &host.suggest().state {
+            Popover::Browsing { index, .. } => *index + 1 == 40 || *index + 1 >= entries,
+            Popover::Closed => entries == 0,
+            _ => false,
+        };
+    if want_older {
+        host.request_older_history(tx);
+    }
     let draft = {
         let composer = host.composer();
         Saved { entry: Entry::of(composer), caret }

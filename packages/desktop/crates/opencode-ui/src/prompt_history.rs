@@ -55,6 +55,13 @@ impl HistoryList {
         self.entries.push_front(entry);
         self.full_hashes.push_front(full_hash);
         self.entries.truncate(MAX);
+        self.full_hashes.truncate(MAX);
+        self.trim_to_budget(max_bytes);
+    }
+
+    /// Drops the oldest tail until the retained newest prefix fits `max_bytes`, always keeping
+    /// at least the first entry. `full_hashes` is trimmed in lockstep.
+    fn trim_to_budget(&mut self, max_bytes: usize) {
         let mut used = 0usize;
         let mut keep = 0usize;
         for item in &self.entries {
@@ -288,6 +295,39 @@ impl<Scope: Clone + PartialEq> PromptHistory<Scope> {
         true
     }
 
+    /// Appends `entries` (newest-first within the batch) as history older than everything stored,
+    /// skipping blank texts and texts already in the list, then re-caps count and bytes by
+    /// dropping the oldest tail. Returns true when any pushed entry survives the caps.
+    pub fn add_older(&mut self, entries: &[Entry], shell: bool) -> bool {
+        let list = self.list_mut(shell);
+        let mut pushed: Vec<String> = Vec::new();
+        for entry in entries {
+            if entry.text.trim().is_empty() {
+                continue;
+            }
+            if list.entries.iter().any(|e| e.text == entry.text) {
+                continue;
+            }
+            let full_hash = (entry.byte_len() > MAX_ENTRY_BYTES).then(|| hash_entry(entry));
+            let (entry, trimmed) = cap_entry_tracked(entry.clone());
+            let full_hash = trimmed.then_some(full_hash).flatten();
+            if entry.text.trim().is_empty() {
+                continue;
+            }
+            let text = entry.text.clone();
+            list.entries.push_back(entry);
+            list.full_hashes.push_back(full_hash);
+            pushed.push(text);
+        }
+        if pushed.is_empty() {
+            return false;
+        }
+        list.entries.truncate(MAX);
+        list.full_hashes.truncate(MAX);
+        list.trim_to_budget(max_bytes_for(shell));
+        list.entries.iter().any(|e| pushed.iter().any(|p| *p == e.text))
+    }
+
     /// Removes entries matching `entry` (`removeHistoryEntry`, `entry.ts:67-76`), used when a
     /// failed send restores its draft back into the composer. Returns `true` if the list changed.
     pub fn remove(&mut self, entry: &Entry, shell: bool) -> bool {
@@ -351,5 +391,82 @@ pub fn arrow_up(ev: &KeyEvent) -> Option<bool> {
         Key::Up => Some(true),
         Key::Down => Some(false),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(text: &str) -> Entry {
+        Entry { text: text.to_owned(), pills: Vec::new() }
+    }
+
+    fn format_entry(text: &str) -> Entry {
+        Entry { text: text.to_owned(), pills: Vec::new() }
+    }
+
+    #[test]
+    fn add_older_merges_dedupes_and_recaps() {
+        let mut h = PromptHistory::<()>::default();
+        assert!(h.add(entry("newest local"), false));
+        // A batch arrives newest-first; it appends behind the local entry.
+        assert!(h.add_older(&[entry("mid server"), entry("old server")], false));
+        let texts: Vec<&str> = h.entries(false).iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, vec!["newest local", "mid server", "old server"]);
+        // Re-delivering the same batch changes nothing.
+        assert!(!h.add_older(&[entry("mid server"), entry("old server")], false));
+        // Blanks are skipped.
+        assert!(!h.add_older(&[entry("   ")], false));
+        assert_eq!(h.entries(false).len(), 3);
+    }
+
+    #[test]
+    fn add_older_dedupes_within_the_batch() {
+        let mut h = PromptHistory::<()>::default();
+        assert!(h.add_older(&[entry("first"), entry("second"), entry("first")], false));
+        let texts: Vec<&str> = h.entries(false).iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, vec!["first", "second"]);
+    }
+
+    #[test]
+    fn add_older_drops_the_oldest_tail_at_the_count_cap() {
+        let mut h = PromptHistory::<()>::default();
+        for i in 0..MAX - 1 {
+            assert!(h.add(format_entry(&format!("local {i}")), false));
+        }
+        // 199 local + 5 older = 204; the cap keeps the newest 200, evicting the batch tail.
+        let batch: Vec<Entry> = (0..5).map(|i| format_entry(&format!("older {i}"))).collect();
+        assert!(h.add_older(&batch, false));
+        assert_eq!(h.entries(false).len(), MAX);
+        let expected = format!("local {}", MAX - 2);
+        assert_eq!(h.entries(false).front().map(|e| e.text.as_str()), Some(expected.as_str()));
+        assert_eq!(h.entries(false).back().map(|e| e.text.as_str()), Some("older 0"));
+        assert!(h.entries(false).iter().any(|e| e.text == "local 0"));
+        assert!(!h.entries(false).iter().any(|e| e.text == "older 1" || e.text == "older 4"));
+    }
+
+    #[test]
+    fn add_older_reports_false_when_a_full_window_swallows_the_batch() {
+        let mut h = PromptHistory::<()>::default();
+        for i in 0..MAX {
+            assert!(h.add(format_entry(&format!("local {i}")), false));
+        }
+        let snapshot: Vec<String> = h.entries(false).iter().map(|e| e.text.clone()).collect();
+        assert!(!h.add_older(&[entry("older a"), entry("older b")], false));
+        let after: Vec<String> = h.entries(false).iter().map(|e| e.text.clone()).collect();
+        assert_eq!(after, snapshot);
+    }
+
+    #[test]
+    fn add_older_drops_the_oldest_tail_at_the_byte_budget() {
+        let mut h = PromptHistory::<()>::default();
+        let base = "x".repeat(MAX_ENTRY_BYTES - 8);
+        let batch = [entry(&format!("{base}aaa")), entry(&format!("{base}bbb")), entry(&format!("{base}ccc"))];
+        assert!(h.add_older(&batch, false));
+        // 3 x 1 MiB exceeds the 2 MiB normal budget; the oldest tail entry is dropped.
+        assert_eq!(h.entries(false).len(), 2);
+        assert_eq!(h.entries(false).front().map(|e| e.text.ends_with("aaa")), Some(true));
+        assert_eq!(h.entries(false).back().map(|e| e.text.ends_with("bbb")), Some(true));
     }
 }

@@ -51,7 +51,7 @@ pub struct PromptHistory {
 enum Phase {
     /// Not yet: the prompts sent meanwhile (oldest first) go on top of them once they are.
     /// `asked`: their read is on its way.
-    Waiting { sent: Vec<Sent>, asked: bool },
+    Waiting { sent: Vec<Sent>, server_pending: Vec<(Option<String>, Vec<Entry>, bool)>, asked: bool },
     /// In memory: every send saves.
     Read,
     /// A run that keeps nothing.
@@ -76,7 +76,11 @@ impl PromptHistory {
             legacy: Inner::default(),
             empty: Inner::default(),
             pending: VecDeque::new(),
-            phase: if persists { Phase::Waiting { sent: Vec::new(), asked: false } } else { Phase::Off },
+            phase: if persists {
+                Phase::Waiting { sent: Vec::new(), server_pending: Vec::new(), asked: false }
+            } else {
+                Phase::Off
+            },
         };
         h.hydrate(None);
         h
@@ -106,7 +110,7 @@ impl PromptHistory {
                 return;
             }
         };
-        let Phase::Waiting { sent, .. } = std::mem::replace(&mut self.phase, Phase::Read) else { return };
+        let Phase::Waiting { sent, server_pending, .. } = std::mem::replace(&mut self.phase, Phase::Read) else { return };
         if let Some(text) = text {
             let (sessions, order, legacy) = parse_document(&text);
             self.sessions = sessions;
@@ -116,6 +120,9 @@ impl PromptHistory {
         let mut changed = false;
         for Sent { scope, entry, shell } in sent {
             changed |= self.add_in(scope.as_deref(), entry, shell);
+        }
+        for (scope, batch, shell) in server_pending {
+            changed |= self.merge_server(scope.as_deref(), batch, shell);
         }
         if changed {
             self.save();
@@ -171,6 +178,43 @@ impl PromptHistory {
         if composer.text.is_empty() && !entry.text.is_empty() {
             self.add(scope, entry, shell);
         }
+    }
+
+    /// Merges one delivered transcript page's user-message texts (oldest-first, as the
+    /// transcript orders them) into `scope`'s session bucket as older history. Blanks are
+    /// skipped; while storage hydrates the batches queue and flush in arrival order once the
+    /// saved lists land. Returns true when a list changed.
+    pub fn note_server_messages(&mut self, scope: Option<&str>, texts: &[String], shell: bool) -> bool {
+        let batch: Vec<Entry> = texts
+            .iter()
+            .rev()
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| Entry { text: t.clone(), pills: Vec::new() })
+            .collect();
+        if batch.is_empty() {
+            return false;
+        }
+        if let Phase::Waiting { server_pending, .. } = &mut self.phase {
+            server_pending.push((scope.map(str::to_owned), batch, shell));
+            return false;
+        }
+        let changed = self.merge_server(scope, batch, shell);
+        if changed && matches!(self.phase, Phase::Read) {
+            self.save();
+        }
+        changed
+    }
+
+    fn merge_server(&mut self, scope: Option<&str>, batch: Vec<Entry>, shell: bool) -> bool {
+        let Some(scope) = scope else {
+            return self.legacy.add_older(&batch, shell);
+        };
+        let changed = self.sessions.entry(scope.to_owned()).or_default().add_older(&batch, shell);
+        if changed {
+            self.touch(scope);
+            self.enforce_budget(Some(scope));
+        }
+        changed
     }
 
     /// Every stored list (legacy first, then each session, normal and shell), for byte accounting.
@@ -408,6 +452,53 @@ mod tests {
     }
 
     #[test]
+    fn note_server_messages_merges_borders_and_legacy() {
+        let mut h = PromptHistory::load(false);
+        h.add(Some("ses_a"), entry("local newest"), false);
+        // Pages arrive oldest-first; the newest text of a page ends up right behind the
+        // stored tail, and each later (older) page lands behind the previous one.
+        let batch1: Vec<String> = vec!["s1".to_owned(), "s2".to_owned()];
+        assert!(h.note_server_messages(Some("ses_a"), &batch1, false));
+        let batch2: Vec<String> = vec!["s0".to_owned()];
+        assert!(h.note_server_messages(Some("ses_a"), &batch2, false));
+        let texts: Vec<&str> = h.entries(Some("ses_a"), false).iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, vec!["local newest", "s2", "s1", "s0"]);
+        assert!(!h.note_server_messages(Some("ses_a"), &batch1, false), "re-delivery is a no-op");
+        assert!(h.entries(Some("ses_b"), false).is_empty());
+        assert!(h.note_server_messages(None, &["hidden".to_owned()], false));
+        assert!(h.entries(None, false).is_empty(), "legacy never surfaces");
+    }
+
+    #[test]
+    fn note_server_messages_skips_blank_texts() {
+        let mut h = PromptHistory::load(false);
+        let blanks: Vec<String> = vec!["   ".to_owned(), "".to_owned()];
+        assert!(!h.note_server_messages(Some("ses_a"), &blanks, false));
+        assert!(h.entries(Some("ses_a"), false).is_empty());
+    }
+
+    #[test]
+    fn note_server_messages_buffers_while_waiting_and_flushes_in_arrival_order() {
+        let mut h = PromptHistory::load(false);
+        h.phase = Phase::Waiting { sent: Vec::new(), server_pending: Vec::new(), asked: false };
+        let batch1: Vec<String> = vec!["s1".to_owned(), "s2".to_owned()];
+        assert!(!h.note_server_messages(Some("ses_a"), &batch1, false), "buffered batches report no change");
+        let batch2: Vec<String> = vec!["s0".to_owned()];
+        assert!(!h.note_server_messages(Some("ses_a"), &batch2, false));
+        assert!(h.entries(Some("ses_a"), false).is_empty(), "nothing lands while hydrating");
+        let Phase::Waiting { server_pending, .. } = std::mem::replace(&mut h.phase, Phase::Read) else {
+            unreachable!()
+        };
+        let mut changed = false;
+        for (scope, batch, shell) in server_pending {
+            changed |= h.merge_server(scope.as_deref(), batch, shell);
+        }
+        assert!(changed);
+        let texts: Vec<&str> = h.entries(Some("ses_a"), false).iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, vec!["s2", "s1", "s0"]);
+    }
+
+    #[test]
     fn stash_pending_files_on_drain_and_stays_bounded() {
         let mut h = PromptHistory::load(false);
         h.stash_pending(entry("cmd one"), false);
@@ -489,5 +580,59 @@ mod e2e_flow_tests {
         assert!(pressured.entries(Some("ses_old"), false).is_empty());
         assert!(!pressured.entries(Some("ses_mid"), false).is_empty());
         assert!(!pressured.entries(Some("ses_fresh"), false).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod server_window_e2e_tests {
+    use super::*;
+
+    fn entry(text: &str) -> Entry {
+        Entry { text: text.to_owned(), pills: Vec::new() }
+    }
+
+    fn texts(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// End-to-end flow: local sends front the window; successive server batches (newest page
+    /// first, then older) append behind in arrival order with dedupe; blanks skip; the legacy
+    /// scope stays hidden; and the 200-entry cap holds after a merge into a full window.
+    #[test]
+    fn end_to_end_sliding_window_merge_flow() {
+        let mut h = PromptHistory::load(false);
+        h.add(Some("ses_a"), entry("local older"), false);
+        h.add(Some("ses_a"), entry("local newest"), false);
+
+        // Open-page delivery: the newest server batch (oldest-first on the wire).
+        assert!(h.note_server_messages(Some("ses_a"), &texts(&["srv 3", "srv 2", "srv 1"]), false));
+        // Next older page.
+        assert!(h.note_server_messages(Some("ses_a"), &texts(&["srv 0", "srv -1"]), false));
+        // Newest-first: the latest local send sits at the front, batches append behind in
+        // arrival order, each wire page landing reversed (newest of the page first).
+        let order: Vec<&str> = h.entries(Some("ses_a"), false).iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(order, vec!["local newest", "local older", "srv 1", "srv 2", "srv 3", "srv -1", "srv 0"]);
+
+        // Re-delivered page (reconnect) is a no-op.
+        assert!(!h.note_server_messages(Some("ses_a"), &texts(&["srv 1"]), false));
+        // Blanks never enter.
+        assert!(!h.note_server_messages(Some("ses_a"), &texts(&["  "]), false));
+        // Other sessions and the legacy scope are untouched / hidden.
+        assert!(h.entries(Some("ses_b"), false).is_empty());
+        assert!(h.note_server_messages(None, &texts(&["ancient"]), false));
+        assert!(h.entries(None, false).is_empty());
+
+        // Cap: a full 200-entry window plus an older batch stays at MAX.
+        let mut full = PromptHistory::load(false);
+        for i in 0..200 {
+            let text = format!("p {i}");
+            full.add(Some("ses_c"), entry(&text), false);
+        }
+        assert_eq!(full.entries(Some("ses_c"), false).len(), 200);
+        full.note_server_messages(Some("ses_c"), &texts(&["older x", "older y"]), false);
+        // A full window stays at MAX after the merge: the oldest tail is what the count cap
+        // re-trims, so the window never grows past 200.
+        assert_eq!(full.entries(Some("ses_c"), false).len(), 200);
+        assert!(full.entries(Some("ses_c"), false).iter().any(|e| e.text == "p 0"));
     }
 }

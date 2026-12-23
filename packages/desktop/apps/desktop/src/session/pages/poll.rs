@@ -9,6 +9,7 @@
 
 use std::time::Duration;
 
+use opencode_kit::model::Message;
 use rune::Tracked;
 use rune::time::Instant;
 
@@ -282,6 +283,15 @@ impl crate::App {
         }
     }
 
+    /// Copies a delivered transcript page's user messages into that session's ↑ history window.
+    fn note_history_messages(&mut self, session: &str, messages: &[Message]) -> bool {
+        let texts = history_texts_from(messages);
+        if texts.is_empty() {
+            return false;
+        }
+        self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).note_server_messages(Some(session), &texts, false)
+    }
+
     pub fn poll_pages(&mut self, tx: &mut rune::Tx) -> bool {
         let route_ver = Tracked::version(&self.route);
         let tabs_ver = Tracked::version(&self.tabs);
@@ -380,6 +390,7 @@ impl crate::App {
                         // below, so a later tab visit can reuse it without reading again.
                         changed |= self.judge_sends_by_page(&owned.page.key.id, owned.messages());
                         self.check_sends();
+                        changed |= self.note_history_messages(&owned.page.key.id, owned.messages());
                         let want_adopt = self.route == crate::Route::here(owned.page.key.id.clone())
                             || self.opening.as_ref().is_some_and(|o| o.id == owned.page.key.id)
                             || self.transcripts.contains_key(&owned.page.key.id)
@@ -410,6 +421,7 @@ impl crate::App {
                         }
                         changed |= self.judge_sends_by_page(&owned.page.key.id, owned.messages());
                         self.check_sends();
+                        changed |= self.note_history_messages(&owned.page.key.id, owned.messages());
                         let want_adopt = self.route == crate::Route::here(owned.page.key.id.clone())
                             || self.opening.as_ref().is_some_and(|o| o.id == owned.page.key.id)
                             || self.transcripts.contains_key(&owned.page.key.id)
@@ -597,5 +609,37 @@ impl crate::App {
             .cold_pack_probe
             .set(next_probe);
         changed | older_changed | pack_changed
+    }
+}
+
+/// The user messages' text of a delivered page, oldest first, blanks skipped, raw text kept.
+fn history_texts_from(messages: &[Message]) -> Vec<String> {
+    messages
+        .iter()
+        .filter_map(|m| match m {
+            Message::User { text, .. } => {
+                let cow = text.as_cow();
+                (!cow.trim().is_empty()).then(|| cow.into_owned())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use opencode_kit::model::{Message, ProseText};
+
+    use super::history_texts_from;
+
+    #[test]
+    fn history_texts_take_user_messages_oldest_first_and_skip_blanks() {
+        let messages = vec![
+            Message::User { id: "m1".to_owned(), text: ProseText::live("first".to_owned()) },
+            Message::User { id: "m2".to_owned(), text: ProseText::live("   ".to_owned()) },
+            Message::User { id: "m3".to_owned(), text: ProseText::live("third".to_owned()) },
+        ];
+        assert_eq!(history_texts_from(&messages), vec!["first".to_owned(), "third".to_owned()]);
+        assert!(history_texts_from(&[]).is_empty());
     }
 }
