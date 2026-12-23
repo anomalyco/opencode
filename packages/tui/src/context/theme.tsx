@@ -250,7 +250,11 @@ const themeContext = createSimpleContext({
         }
         if (!isThemeSource(source)) {
           themeErrors.emit(name, new Error(`Invalid theme "${name}"`))
-          if (previous !== undefined) reconciled[name] = previous
+          if (previous !== undefined) {
+            reconciled[name] = previous
+            continue
+          }
+          if (alias(store.active) === name) setStore("active", "opencode")
           continue
         }
         try {
@@ -258,7 +262,11 @@ const themeContext = createSimpleContext({
           reconciled[name] = source
         } catch (error) {
           themeErrors.emit(name, error)
-          if (previous !== undefined) reconciled[name] = previous
+          if (previous !== undefined) {
+            reconciled[name] = previous
+            continue
+          }
+          if (alias(store.active) === name) setStore("active", "opencode")
         }
       }
       lastCustomThemes = reconciled
