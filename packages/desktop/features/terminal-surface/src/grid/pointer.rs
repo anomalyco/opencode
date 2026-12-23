@@ -177,6 +177,9 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
         .map_or((false, 0), |t| (tab_is_already_focused(host, input, t, tx), t.retained.row_offset.get()));
     let mut needs_outer = !already_focused;
     if needs_outer {
+        // A press in a split pane's terminal gives that terminal the keyboard, not the
+        // workspace's previously active one (which may be shown in the other pane).
+        side_ops::select_tab(host, &input.ws_key, &input.tab_id);
         ops::focus_terminal_surface(host);
     }
     let (lx, ly, col, row) = input.cell_with_offset(d.x, d.y, row_offset);

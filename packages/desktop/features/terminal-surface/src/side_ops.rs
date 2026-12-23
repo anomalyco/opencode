@@ -98,24 +98,31 @@ pub fn surface<H: TerminalSurfaceHost + 'static>(
 pub fn on_focus(host: &mut dyn TerminalSurfaceHost, session_id: &str, tab_id: &str, restored: bool) {
     let wk = ops::terminal_workspace_key_for_session(host, session_id);
     persist::ensure_terminal_workspace_hydrated(host, &wk);
-    let needs_select = host
-        .terminal_untracked()
-        .workspaces
-        .get(&wk)
-        .is_some_and(|ws| ws.tabs.iter().any(|t| t.id == tab_id) && ws.active.as_deref() != Some(tab_id));
-    if needs_select {
-        if let Some(ws) = host.terminal_mut().workspaces.get_mut(&wk) {
-            ws.tabs.iter().for_each(|t| t.retained.clear_held_keys());
-            ws.active = Some(tab_id.to_owned());
-        }
-        #[cfg(target_arch = "wasm32")]
-        crate::split_bridge::cancel_on_tab_change(&wk);
-        let _ = touch_keys::reset_ctrl_latch(host);
-        persist::queue_terminal_save(host);
-    }
+    select_tab(host, &wk, tab_id);
     if !restored {
         ops::focus_terminal_surface(host);
     }
+}
+
+/// Makes `tab_id` workspace `wk`'s active terminal, the one `ops::focus_terminal_surface` gives
+/// the keyboard to (and so the pane showing it).
+pub(crate) fn select_tab(host: &mut dyn TerminalSurfaceHost, wk: &str, tab_id: &str) {
+    let needs_select = host
+        .terminal_untracked()
+        .workspaces
+        .get(wk)
+        .is_some_and(|ws| ws.tabs.iter().any(|t| t.id == tab_id) && ws.active.as_deref() != Some(tab_id));
+    if !needs_select {
+        return;
+    }
+    if let Some(ws) = host.terminal_mut().workspaces.get_mut(wk) {
+        ws.tabs.iter().for_each(|t| t.retained.clear_held_keys());
+        ws.active = Some(tab_id.to_owned());
+    }
+    #[cfg(target_arch = "wasm32")]
+    crate::split_bridge::cancel_on_tab_change(wk);
+    let _ = touch_keys::reset_ctrl_latch(host);
+    persist::queue_terminal_save(host);
 }
 
 pub fn poll_panel(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
