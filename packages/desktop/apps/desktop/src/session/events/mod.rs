@@ -249,7 +249,16 @@ impl App {
                     sound: Cell::default(),
                 })
             }
-            Incoming::Opened => { crate::reconnect::request_active(self, false); Heard::Message(Box::new(Incoming::Opened)) }
+            Incoming::Opened => {
+                crate::reconnect::request_active(self, false);
+                // The saved launch list stands in until the server answers; fetching the
+                // session index on first open too (not only on reconnect) is what makes
+                // sessions the server lists but this client never opened show up, instead
+                // of just the saved rows. `request_shared` collapses duplicate in-flight
+                // reads, so a launch whose Tier-0 reads already landed asks nothing extra.
+                crate::reconnect::request_shared(self);
+                Heard::Message(Box::new(Incoming::Opened))
+            }
             // Arm per-server stream gaps before any post-resync delta in the same batch is applied
             // (crucial when deliberate lifecycle resyncs reopen at 0 ms without `Incoming::StreamDown`).
             Incoming::Reconnected => {

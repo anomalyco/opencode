@@ -663,6 +663,11 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::Opened => {
             reconnect::request_active(s, false);
+            // Mirror `apply_shared_for_peer`'s first-open fetch: the session index and
+            // projects are read on open, not only on reconnect, so server-listed sessions
+            // this client never opened are not hidden behind the saved launch list.
+            // `request_shared` collapses duplicate in-flight reads.
+            reconnect::request_shared(s);
             return message(s, Incoming::Opened, tx);
         }
         Incoming::Active { ids, epoch } => {
