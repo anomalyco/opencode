@@ -277,7 +277,7 @@ describe("ChatGPTPlugin", () => {
     }),
   )
 
-  it.effect("lists Codex browser ahead of token sharing, then Codex headless", () =>
+  it.effect("lists the Codex browser and headless methods ahead of token sharing", () =>
     Effect.gen(function* () {
       yield* addPlugin()
       yield* addLegacyPlugin()
@@ -288,8 +288,8 @@ describe("ChatGPTPlugin", () => {
         ),
       ).toEqual([
         Integration.MethodID.make("chatgpt-browser"),
-        Integration.MethodID.make("chatgpt-token-sharing"),
         Integration.MethodID.make("chatgpt-headless"),
+        Integration.MethodID.make("chatgpt-token-sharing"),
       ])
     }),
   )
