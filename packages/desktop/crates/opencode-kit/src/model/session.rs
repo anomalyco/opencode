@@ -40,7 +40,7 @@ impl SessionOutcome {
     }
 }
 
-/// Whether the server says a session is muted (`experimental.mute`).
+/// Whether the server says a session is muted (`mute`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SessionMute {
     /// It doesn't say: a server from before mutes, or a row saved on this device.
@@ -62,7 +62,7 @@ pub struct SessionRare {
     pub fork_source: OptParentId,
     /// Remote placement, even when the server itself runs locally.
     pub workspace_id: Option<Box<str>>,
-    /// When a mute ends by itself (`experimental.mute.until`).
+    /// When a mute ends by itself (`mute.until`).
     pub muted_until: OptTimestamp,
 }
 
@@ -134,7 +134,7 @@ pub struct SessionInfo {
     pub outcome: SessionOutcome,
     /// Whether a desktop holds the session's browser.
     pub browser: BrowserGrant,
-    /// The server's mute and "Mark as unread" (`experimental`) as of this read. They land in the
+    /// The server's mute and "Mark as unread" as of this read. They land in the
     /// app's own marks (`session::meta::marks`), which later events keep current: ask those.
     pub mute: SessionMute,
     pub marked_unread: bool,

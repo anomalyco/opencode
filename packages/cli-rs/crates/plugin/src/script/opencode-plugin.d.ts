@@ -3700,10 +3700,8 @@ declare module "opencode:plugin" {
     metadata?: SessionMetadata
     permissions?: PermissionRuleset
     revert?: SessionRevert
-    experimental?: {
-      mute: SessionMute | null
-      unread: boolean
-    }
+    mute?: SessionMute | null
+    unread?: boolean
     location: LocationPublicRef
   }
 
@@ -6081,10 +6079,8 @@ declare module "opencode:plugin" {
         metadata?: SessionMetadata | null
         permissions?: PermissionRuleset | null
         archived?: boolean | null
-        experimental?: {
-          mute?: SessionMute | null
-          unread?: boolean | null
-        } | null
+        mute?: SessionMute | null
+        unread?: boolean | null
       }) => Promise<void>
       view: (input: {
         sessionID: string

@@ -1,6 +1,6 @@
 //! "Mark as unread", scoped to the server and root session. The server's viewed watermark cannot
 //! go backwards (`shell/notifications/notification.tsx`), so it keeps the mark on its own
-//! (`experimental.unread`) and this is the app's copy: a mark set here goes to the server, and what
+//! (`unread`) and this is the app's copy: a mark set here goes to the server, and what
 //! the server says lands here (`session::meta::marks`). Windows share
 //! the set; SQLite saves it through the existing state writer and `opencode.global.dat` is part
 //! of the in-memory boot packet, so first-frame context menus hydrate without waiting on stage B.

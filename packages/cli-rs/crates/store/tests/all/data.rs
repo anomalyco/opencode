@@ -367,22 +367,25 @@ async fn revalidates_after_an_event_overtakes_an_active_session_read() {
 async fn updates_a_sessions_mute_and_unread_mark_from_live_events() {
     let data = data(handler(|req: Req| async move { panic!("unexpected request: {}", req.path) }), Options::default());
     data.remember(info(session(0)));
-    let experimental = || data.read(|state| state.session(&id(SESSION)).unwrap().experimental.clone().unwrap());
+    let marks = || {
+        data.read(|state| {
+            let info = state.session(&id(SESSION)).unwrap();
+            (info.mute.clone(), info.unread)
+        })
+    };
     let mute = |event: &str, created: u64, mute: Value| {
         emit(&data, durable("session.mute.updated", event, created, json!({ "sessionID": SESSION, "mute": mute })));
     };
 
     mute("evt_timed", 1, json!({ "until": 5 }));
     emit(&data, durable("session.unread.updated", "evt_unread", 2, json!({ "sessionID": SESSION, "unread": true })));
-    let timed = Some(SessionMute { until: Some(5) });
-    assert_eq!(experimental(), SessionInfoExperimental { mute: timed, unread: true });
+    assert_eq!(marks(), (Some(Some(SessionMute { until: Some(5) })), Some(true)));
 
     mute("evt_muted", 3, json!({}));
-    let muted = Some(SessionMute { until: None });
-    assert_eq!(experimental(), SessionInfoExperimental { mute: muted, unread: true });
+    assert_eq!(marks(), (Some(Some(SessionMute { until: None })), Some(true)));
 
     mute("evt_unmuted", 4, Value::Null);
-    assert_eq!(experimental(), SessionInfoExperimental { mute: None, unread: true });
+    assert_eq!(marks(), (Some(None), Some(true)));
 }
 
 #[tokio::test(flavor = "local")]

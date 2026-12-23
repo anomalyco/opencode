@@ -1,6 +1,6 @@
 //! Per-session preferences the Recent sidebar sets (`shell/state/session-preferences.ts`):
 //! Hide takes a session out of Recent, Mute stops its notifications and its unread dot. The server
-//! keeps mutes (`experimental.mute`), and this is the app's copy: a mute set here goes to the server,
+//! keeps mutes (`mute`), and this is the app's copy: a mute set here goes to the server,
 //! and what the server says lands here (`session::meta::marks`). Kept in
 //! `opencode.global.dat`'s `session.preferences` as Desktop keeps it, `{ hidden, muted }`, each a
 //! list of `${server}\u{0}${sessionID}` keys (`recentSessionKey`), so a session hidden or muted in

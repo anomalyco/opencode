@@ -64,16 +64,13 @@ export const Info = Schema.Struct({
   /** Evaluated after the agent's rules; the last matching rule wins. */
   permissions: Permission.Ruleset.pipe(optional),
   revert: Revert.pipe(optional),
-  /** Experimental: may change without compatibility guarantees. Servers without these fields leave it out. */
-  experimental: Schema.Struct({
-    mute: Schema.NullOr(Mute).annotate({
-      description:
-        "Silences the session's notifications on every client. null when not muted. A mute whose `until` has passed counts as not muted; nothing clears it.",
-    }),
-    unread: Schema.Boolean.annotate({
-      description: "Marked unread by hand. Viewing the session clears it.",
-    }),
-  }).pipe(optional),
+  /**
+   * Silences the session's notifications on every client; null when not muted. A mute whose `until` has passed counts
+   * as not muted, and nothing clears it. Absent only from servers that can't mute sessions.
+   */
+  mute: Schema.NullOr(Mute).pipe(optional),
+  /** Marked unread by hand. Viewing the session clears it. */
+  unread: Schema.Boolean.pipe(optional),
 }).annotate({ identifier: "Session.Info" })
 
 export const ListAnchor = Schema.Struct({

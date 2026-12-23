@@ -382,13 +382,13 @@ describe("PushWatcher", () => {
         yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID })
       })
 
-      sessions.set(parentID, { ...parent, experimental: { mute: {}, unread: false } })
+      sessions.set(parentID, { ...parent, mute: {} })
       yield* finish(parentID)
       yield* ask("per_muted")
       yield* finish(idleID)
       yield* waitUntil(Effect.sync(() => boxes.length === 1))
 
-      sessions.set(parentID, { ...parent, experimental: { mute: { until: 1 }, unread: false } })
+      sessions.set(parentID, { ...parent, mute: { until: 1 } })
       yield* ask("per_ended")
       yield* waitUntil(Effect.sync(() => boxes.length === 2))
 

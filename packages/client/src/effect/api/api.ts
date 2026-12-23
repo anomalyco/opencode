@@ -202,9 +202,8 @@ export type SessionUpdateInput = {
   readonly metadata?: Session.Metadata | undefined
   readonly permissions?: Permission.Ruleset | undefined
   readonly archived?: boolean | undefined
-  readonly experimental?:
-    | { readonly mute?: Session.Mute | null | undefined; readonly unread?: boolean | undefined }
-    | undefined
+  readonly mute?: Session.Mute | null | undefined
+  readonly unread?: boolean | undefined
 }
 export type SessionUpdateOutput = void
 export type SessionUpdateOperation<E = never> = (input: SessionUpdateInput) => Effect.Effect<SessionUpdateOutput, E>

@@ -647,10 +647,10 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
           yield* sessions.setPermissions({ sessionID: input.sessionID, permissions: input.permissions })
         if (input.archived !== undefined)
           yield* (input.archived ? sessions.archive : sessions.unarchive)(input.sessionID)
-        if (input.experimental?.mute !== undefined)
-          yield* sessions.setMute({ sessionID: input.sessionID, mute: input.experimental.mute })
-        if (input.experimental?.unread !== undefined)
-          yield* sessions.setUnread({ sessionID: input.sessionID, unread: input.experimental.unread })
+        if (input.mute !== undefined)
+          yield* sessions.setMute({ sessionID: input.sessionID, mute: input.mute })
+        if (input.unread !== undefined)
+          yield* sessions.setUnread({ sessionID: input.sessionID, unread: input.unread })
       }),
       move: sessions.move,
       synthetic: sessions.synthetic,

@@ -1146,17 +1146,12 @@ export function createData(config: CreateDataInput) {
         return
       case "session.mute.updated":
         if (store.session.info[event.data.sessionID])
-          setStore("session", "info", event.data.sessionID, "experimental", (value) => ({
-            unread: value?.unread ?? false,
-            mute: event.data.mute,
-          }))
+          // Set through the record: a path to `mute` would merge into it and keep an old `until`.
+          setStore("session", "info", event.data.sessionID, { mute: event.data.mute })
         return
       case "session.unread.updated":
         if (store.session.info[event.data.sessionID])
-          setStore("session", "info", event.data.sessionID, "experimental", (value) => ({
-            mute: value?.mute ?? null,
-            unread: event.data.unread,
-          }))
+          setStore("session", "info", event.data.sessionID, { unread: event.data.unread })
         return
       case "session.moved": {
         const move = {

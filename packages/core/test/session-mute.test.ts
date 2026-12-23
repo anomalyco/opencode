@@ -35,23 +35,23 @@ describe("Session.setMute", () => {
     Effect.gen(function* () {
       const session = yield* Session.Service
       const created = yield* session.create({ location })
-      expect(created.experimental).toEqual({ mute: null, unread: false })
+      expect(created).toMatchObject({ mute: null, unread: false })
       expect(isMuted(created, 0)).toBe(false)
 
       yield* session.setMute({ sessionID: created.id, mute: { until: 1_000 } })
       const timed = yield* session.get(created.id)
-      expect(timed.experimental?.mute).toEqual({ until: 1_000 })
+      expect(timed.mute).toEqual({ until: 1_000 })
       expect(isMuted(timed, 999)).toBe(true)
       expect(isMuted(timed, 1_000)).toBe(false)
       expect(timed.time.updated).toEqual(created.time.updated)
 
       yield* session.setMute({ sessionID: created.id, mute: {} })
       const muted = yield* session.get(created.id)
-      expect(muted.experimental?.mute).toEqual({})
+      expect(muted.mute).toEqual({})
       expect(isMuted(muted, Number.MAX_SAFE_INTEGER)).toBe(true)
 
       yield* session.setMute({ sessionID: created.id, mute: null })
-      expect((yield* session.get(created.id)).experimental?.mute).toBeNull()
+      expect((yield* session.get(created.id)).mute).toBeNull()
     }),
   )
 })
@@ -72,7 +72,7 @@ describe("Session.setUnread", () => {
       yield* session.setUnread({ sessionID: created.id, unread: true })
       yield* session.setUnread({ sessionID: created.id, unread: true })
       const unread = yield* session.get(created.id)
-      expect(unread.experimental?.unread).toBe(true)
+      expect(unread.unread).toBe(true)
       expect(unread.time.updated).toEqual(created.time.updated)
       expect(
         (yield* db
@@ -84,7 +84,7 @@ describe("Session.setUnread", () => {
 
       yield* view
       const viewed = yield* session.get(created.id)
-      expect(viewed.experimental?.unread).toBe(false)
+      expect(viewed.unread).toBe(false)
       expect(viewed.time.viewed).toEqual(idle)
     }),
   )

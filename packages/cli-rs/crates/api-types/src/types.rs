@@ -781,13 +781,6 @@ pub struct SessionMute {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct SessionInfoExperimental {
-    #[serde(default)]
-    pub mute: Option<SessionMute>,
-    pub unread: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SessionInfo {
     pub id: SessionID,
     #[serde(rename = "parentID", default, skip_serializing_if = "Option::is_none")]
@@ -816,8 +809,10 @@ pub struct SessionInfo {
     pub permissions: Option<PermissionRuleset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revert: Option<SessionRevert>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub mute: Option<Option<SessionMute>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub experimental: Option<SessionInfoExperimental>,
+    pub unread: Option<bool>,
     pub location: LocationPublicRef,
 }
 
@@ -901,14 +896,6 @@ pub struct SessionSwitchModelInput {
     pub model: ModelRef,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct SessionUpdateInputExperimental {
-    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
-    pub mute: Option<Option<SessionMute>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unread: Option<bool>,
-}
-
 /// Input of `Client::session_update`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionUpdateInput {
@@ -917,7 +904,8 @@ pub struct SessionUpdateInput {
     pub metadata: Option<SessionMetadata>,
     pub permissions: Option<PermissionRuleset>,
     pub archived: Option<bool>,
-    pub experimental: Option<SessionUpdateInputExperimental>,
+    pub mute: Option<Option<SessionMute>>,
+    pub unread: Option<bool>,
 }
 
 literal_enum! {

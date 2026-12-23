@@ -2924,7 +2924,8 @@ export type SessionInfo = {
   metadata?: SessionMetadata
   permissions?: PermissionRuleset
   revert?: SessionRevert
-  experimental?: { mute: SessionMute | null; unread: boolean }
+  mute?: SessionMute | null
+  unread?: boolean
   location: LocationPublicRef
 }
 
@@ -4145,9 +4146,8 @@ export type SessionUpdateInput = {
     | ReadonlyArray<{ readonly action: string; readonly resource: string; readonly effect: "allow" | "deny" | "ask" }>
     | undefined
   readonly archived?: boolean | undefined
-  readonly experimental?:
-    | { readonly mute?: { readonly until?: number } | null | undefined; readonly unread?: boolean | undefined }
-    | undefined
+  readonly mute?: { readonly until?: number } | null | undefined
+  readonly unread?: boolean | undefined
 }
 
 export type SessionUpdateOutput = void
@@ -4639,7 +4639,8 @@ export type ExperimentalSessionImportInput = {
         readonly more?: true
       }>
     }
-    readonly experimental?: { readonly mute: { readonly until?: number } | null; readonly unread: boolean }
+    readonly mute?: { readonly until?: number } | null
+    readonly unread?: boolean
     readonly location: { readonly directory: string }
   }
   readonly messages: ReadonlyArray<JsonValue>

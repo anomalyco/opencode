@@ -812,11 +812,11 @@ impl State {
     }
 
     pub(crate) fn on_mute(&mut self, data: &SessionMuteUpdatedData) {
-        self.edit_info(&data.session_id, |info| info.experimental.get_or_insert_default().mute = data.mute.clone());
+        self.edit_info(&data.session_id, |info| info.mute = Some(data.mute.clone()));
     }
 
     pub(crate) fn on_unread(&mut self, data: &SessionUnreadUpdatedData) {
-        self.edit_info(&data.session_id, |info| info.experimental.get_or_insert_default().unread = data.unread);
+        self.edit_info(&data.session_id, |info| info.unread = Some(data.unread));
     }
 
     pub(crate) fn on_revert_staged(&mut self, data: &SessionRevertStagedData, effects: &mut Vec<Effect>) {
