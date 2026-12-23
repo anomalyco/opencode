@@ -1,8 +1,34 @@
-//! Resolves the server binary from `OPENCODE_TS_BIN`, the bundled `opencode` beside the client, or `PATH`, in that
-//! order.
+//! Resolves the server binary from `OPENCODE_TS_BIN`, the bundled `opencode-server` / `opencode` beside the client,
+//! or `PATH`, in that order, skipping any entry that refers to this executable.
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+
+use opencode_util::bundle;
+
+/// No distinct TypeScript companion binary could be resolved.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error(
+        "Refusing to run {0} as the companion server because it is this executable. Install opencode-server or set \
+         {var} to the TypeScript opencode binary.",
+        var = TsCommand::VAR
+    )]
+    SelfExecutable(String),
+    #[error(
+        "Could not find a distinct opencode-server or opencode binary beside this executable or on PATH (only this \
+         executable was found). Install opencode-server or set {var} to the TypeScript opencode binary.",
+        var = TsCommand::VAR
+    )]
+    OnlySelf,
+    #[error(
+        "Could not find opencode-server or opencode beside this executable or on PATH. Install opencode-server or set \
+         {var} to the TypeScript opencode binary.",
+        var = TsCommand::VAR
+    )]
+    NotFound,
+}
 
 /// The program that runs the TypeScript CLI, with the arguments that come before a command.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,41 +41,68 @@ impl TsCommand {
     /// The variable that names the TypeScript binary.
     pub const VAR: &str = "OPENCODE_TS_BIN";
 
-    pub fn from_env() -> Self {
+    pub fn from_env() -> Result<Self, Error> {
         Self::from_vars(|name| std::env::var_os(name))
     }
 
-    /// `OPENCODE_TS_BIN` (one executable path; an empty value counts as unset), else the `opencode`
-    /// installed beside this executable ([`opencode_util::bundle::server`]), else `opencode`, found on
-    /// `PATH` when it runs. On Windows `opencode` is looked up here, through `PATHEXT`, because
-    /// `Command` finds only `opencode.exe` and npm installs an `opencode.cmd` shim.
-    pub fn from_vars(var: impl Fn(&str) -> Option<OsString>) -> Self {
-        Self::resolve(var, cfg!(windows), opencode_util::bundle::server())
+    /// `OPENCODE_TS_BIN` (one executable path; an empty value counts as unset), else the companion
+    /// installed beside this executable ([`bundle::server`]), else `opencode-server` or `opencode` on `PATH`.
+    /// Entries referring to this executable are skipped so delegating or starting a server cannot self-exec.
+    pub fn from_vars(var: impl Fn(&str) -> Option<OsString>) -> Result<Self, Error> {
+        Self::resolve(var, cfg!(windows), bundle::server(), bundle::executable())
     }
 
-    /// `from_vars` as it runs on Windows when `windows` is set, so tests on other systems reach the lookup,
-    /// with `bundled` as the binary beside this executable.
-    pub fn resolve(var: impl Fn(&str) -> Option<OsString>, windows: bool, bundled: Option<PathBuf>) -> Self {
+    /// `from_vars` with explicit `windows` mode, `bundled` sibling, and `current_exe` so tests can exercise the
+    /// lookup without mutating the process environment.
+    pub fn resolve(
+        var: impl Fn(&str) -> Option<OsString>,
+        windows: bool,
+        bundled: Option<PathBuf>,
+        current_exe: Option<&Path>,
+    ) -> Result<Self, Error> {
+        let is_self = |candidate: &Path| current_exe.is_some_and(|exe| bundle::same_file(candidate, exe));
         if let Some(program) = var(Self::VAR).filter(|program| !program.is_empty()) {
-            return Self::new(program);
+            if is_self(Path::new(&program)) {
+                return Err(Error::SelfExecutable(program.to_string_lossy().into_owned()));
+            }
+            return Ok(Self::new(program));
         }
+        let saw_self = Cell::new(false);
         if let Some(bundled) = bundled {
-            return Self::new(bundled);
+            if !is_self(&bundled) {
+                return Ok(Self::new(bundled));
+            }
+            saw_self.set(true);
         }
-        let found = if windows {
-            var("PATH").and_then(|path| {
-                search(
-                    &path,
-                    var("PATHEXT").as_deref(),
-                    "opencode",
-                    |path| path.is_file(),
-                    |path| std::fs::read_to_string(path).ok(),
-                )
-            })
-        } else {
-            None
+        let accept = |candidate: &Path| {
+            if is_self(candidate) {
+                saw_self.set(true);
+                return false;
+            }
+            true
         };
-        Self::new(found.map_or_else(|| "opencode".into(), PathBuf::into_os_string))
+        let found = var("PATH").and_then(|path| {
+            let pathext = var("PATHEXT");
+            bundle::NAMES.into_iter().find_map(|name| {
+                if windows {
+                    search_matching(
+                        &path,
+                        pathext.as_deref(),
+                        name,
+                        |candidate| candidate.is_file(),
+                        |candidate| std::fs::read_to_string(candidate).ok(),
+                        accept,
+                    )
+                } else {
+                    search_unix(&path, name, accept)
+                }
+            })
+        });
+        match found {
+            Some(found) => Ok(Self::new(found)),
+            None if saw_self.get() => Err(Error::OnlySelf),
+            None => Err(Error::NotFound),
+        }
     }
 
     pub fn new(program: impl Into<OsString>) -> Self {
@@ -86,6 +139,19 @@ pub fn search(
     exists: impl Fn(&Path) -> bool,
     read: impl Fn(&Path) -> Option<String>,
 ) -> Option<PathBuf> {
+    search_matching(path, pathext, name, exists, read, |_| true)
+}
+
+// Resolves each shim against `exists` before calling `accept`, so a `.cmd` shim pointing to `current_exe` is
+// rejected as a whole rather than falling back to the shim file itself.
+fn search_matching(
+    path: &std::ffi::OsStr,
+    pathext: Option<&std::ffi::OsStr>,
+    name: &str,
+    exists: impl Fn(&Path) -> bool,
+    read: impl Fn(&Path) -> Option<String>,
+    accept: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
     let pathext = pathext.map_or_else(|| ".COM;.EXE;.BAT;.CMD".to_owned(), |ext| ext.to_string_lossy().into_owned());
     let extensions: Vec<&str> = std::iter::once(".exe")
         .chain(pathext.split(';').filter(|ext| !ext.is_empty() && !ext.eq_ignore_ascii_case(".exe")))
@@ -100,24 +166,53 @@ pub fn search(
             _ => dirs.last_mut().expect("one directory at least").push(c),
         }
     }
-    let found = dirs
-        .iter()
+    dirs.iter()
         .filter(|dir| !dir.is_empty())
         .flat_map(|dir| {
             extensions.iter().map(move |ext| Path::new(dir).join(format!("{name}{}", ext.to_ascii_lowercase())))
         })
-        .find(|candidate| exists(candidate))?;
-    let shim = found.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
-    let target = shim
-        .then(|| read(&found))
-        .flatten()
-        .and_then(|text| {
-            let dir = found.parent().unwrap_or(Path::new("")).to_path_buf();
-            let target = shim_target(&text)?;
-            Some(target.split(['\\', '/']).filter(|part| !part.is_empty()).fold(dir, |dir, part| dir.join(part)))
+        .filter(|candidate| exists(candidate))
+        .map(|found| {
+            let shim =
+                found.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
+            shim.then(|| read(&found))
+                .flatten()
+                .and_then(|text| {
+                    let dir = found.parent().unwrap_or(Path::new("")).to_path_buf();
+                    let target = shim_target(&text)?;
+                    Some(
+                        target.split(['\\', '/']).filter(|part| !part.is_empty()).fold(dir, |dir, part| dir.join(part)),
+                    )
+                })
+                .filter(|target| exists(target))
+                .unwrap_or(found)
         })
-        .filter(|target| exists(target));
-    Some(target.unwrap_or(found))
+        .find(|resolved| accept(resolved))
+}
+
+fn search_unix(path: &std::ffi::OsStr, name: &str, accept: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    #[cfg(unix)]
+    let dirs = std::env::split_paths(path).collect::<Vec<_>>();
+    #[cfg(not(unix))]
+    let dirs = path.to_string_lossy().split(':').map(PathBuf::from).collect::<Vec<_>>();
+    dirs.into_iter()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.join(name))
+        .find(|candidate| is_executable(candidate) && accept(candidate))
+}
+
+fn is_executable(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else { return false };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    true
 }
 
 /// The `.exe` an npm `cmd-shim` runs, relative to the shim's directory: the first quoted word of the line that passes
@@ -156,14 +251,14 @@ mod tests {
         let from = |value: Option<&str>| {
             TsCommand::from_vars(|name| (name == "OPENCODE_TS_BIN").then_some(value).flatten().map(OsString::from))
         };
-        assert_eq!(from(None).program, "opencode");
-        assert_eq!(from(Some("")).program, "opencode");
-        assert_eq!(from(Some("/x/opencode")).program, "/x/opencode");
+        assert_eq!(from(None).unwrap_err(), Error::NotFound);
+        assert_eq!(from(Some("")).unwrap_err(), Error::NotFound);
+        assert_eq!(from(Some("/x/opencode")).unwrap().program, "/x/opencode");
         // Expected (the bundled layout): the bundled binary comes after the variable and before `PATH`.
         let path = |name: &str| (name == "PATH").then(|| OsString::from("/usr/bin"));
         for windows in [false, true] {
             let with = |var: &dyn Fn(&str) -> Option<OsString>| {
-                TsCommand::resolve(var, windows, Some(PathBuf::from("/lib/oc/opencode"))).program
+                TsCommand::resolve(var, windows, Some(PathBuf::from("/lib/oc/opencode")), None).unwrap().program
             };
             assert_eq!(with(&path), "/lib/oc/opencode");
             assert_eq!(
@@ -243,7 +338,9 @@ mod tests {
             },
             true,
             None,
-        );
+            None,
+        )
+        .unwrap();
         assert_eq!(ts.program, dir.path().join("opencode.cmd"));
         let command = ts.with(&["serve", "--stdio", "a b"]);
         let output = std::process::Command::new(&command[0]).args(&command[1..]).output().unwrap();
@@ -257,5 +354,53 @@ mod tests {
         let found =
             search(std::ffi::OsStr::new("C:\\x;\"tool;cache\";D:\\y"), None, "opencode", |path| path == shim, |_| None);
         assert_eq!(found, Some(shim));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_skips_current_exe_on_path_and_errors_when_only_self_exists() {
+        let dir = opencode_util::temp::tempdir().unwrap();
+        let (first, second) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let self_exe = dir.path().join("self-bin");
+        write_script(&self_exe, "#!/bin/sh\n");
+        std::os::unix::fs::symlink(&self_exe, first.join("opencode")).unwrap();
+        let resolve = |entries: &[&Path], ts_bin: Option<&Path>| {
+            let path = std::env::join_paths(entries).unwrap();
+            TsCommand::resolve(
+                |name| match name {
+                    "PATH" => Some(path.clone()),
+                    TsCommand::VAR => ts_bin.map(Into::into),
+                    _ => None,
+                },
+                false,
+                None,
+                Some(&self_exe),
+            )
+        };
+        assert_eq!(resolve(&[&first], None).unwrap_err(), Error::OnlySelf);
+        assert!(matches!(resolve(&[], Some(&first.join("opencode"))).unwrap_err(), Error::SelfExecutable(_)));
+        write_script(&second.join("opencode"), "#!/bin/sh\n");
+        assert_eq!(resolve(&[&first, &second], None).unwrap().program, second.join("opencode"));
+        write_script(&second.join("opencode-server"), "#!/bin/sh\n");
+        assert_eq!(resolve(&[&first, &second], None).unwrap().program, second.join("opencode-server"));
+    }
+
+    #[test]
+    fn windows_resolve_skips_shim_targeting_current_exe() {
+        let dir = opencode_util::temp::tempdir().unwrap();
+        let (npm, other) = (dir.path().join("npm"), dir.path().join("other"));
+        let self_exe = npm.join("node_modules").join("@opencode").join("cli").join("bin").join("opencode.exe");
+        std::fs::create_dir_all(self_exe.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(&self_exe, "MZ").unwrap();
+        std::fs::write(npm.join("opencode.cmd"), EXE_SHIM).unwrap();
+        let path = format!("{};{}", npm.display(), other.display());
+        let run =
+            || TsCommand::resolve(|name| (name == "PATH").then(|| path.clone().into()), true, None, Some(&self_exe));
+        assert_eq!(run().unwrap_err(), Error::OnlySelf);
+        std::fs::write(other.join("opencode.exe"), "MZ").unwrap();
+        assert_eq!(run().unwrap().program, other.join("opencode.exe"));
     }
 }

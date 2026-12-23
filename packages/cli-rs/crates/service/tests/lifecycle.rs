@@ -732,7 +732,7 @@ fn channel_build(fixture: &Fixture, mode: &str) -> (Options, PathBuf, PathBuf) {
             other.display()
         ),
     );
-    let ts = TsCommand::from_vars(|name| (name == TsCommand::VAR).then(|| program.clone().into()));
+    let ts = TsCommand::from_vars(|name| (name == TsCommand::VAR).then(|| program.clone().into())).unwrap();
     let mut options = Options::new(fixture.registration.clone(), root.to_owned(), &ts);
     options.timing = one_contender();
     (options, other, spawns)

@@ -39,7 +39,7 @@ pub struct Missing {
 /// Discovers a ready, compatible service. `env_channel` is `OPENCODE_CHANNEL`. Among the scanned
 /// registrations it prefers the service of the TypeScript binary [`TsCommand::from_env`] resolves.
 pub async fn discover(transport: &dyn Transport, paths: &Paths, env_channel: Option<&str>) -> Result<Found, Missing> {
-    discover_with(transport, paths, env_channel, &Owner::new(TsCommand::from_env())).await
+    discover_with(transport, paths, env_channel, &Owner::optional(TsCommand::from_env().ok())).await
 }
 
 /// [`discover`], preferring the service `owner` runs among the scanned registrations.
@@ -75,7 +75,7 @@ pub async fn discover_with(
 
 /// Identifies the server binary by executable path, falling back to its reported version when no process matches.
 pub struct Owner {
-    command: TsCommand,
+    command: Option<TsCommand>,
     process_executable: Box<dyn Fn(u32) -> Option<PathBuf> + Send + Sync>,
 }
 
@@ -84,9 +84,14 @@ impl Owner {
         Self::with_lookup(command, process_executable)
     }
 
+    /// Like [`Owner::new`], leaving no preferred owner when no companion binary could be resolved.
+    pub fn optional(command: Option<TsCommand>) -> Self {
+        Self { command, process_executable: Box::new(process_executable) }
+    }
+
     /// `lookup` gives the executable a process runs, as [`process_executable`] does.
     pub fn with_lookup(command: TsCommand, lookup: impl Fn(u32) -> Option<PathBuf> + Send + Sync + 'static) -> Self {
-        Self { command, process_executable: Box::new(lookup) }
+        Self { command: Some(command), process_executable: Box::new(lookup) }
     }
 
     // The first of `ready` (newest first, at least two) that this binary runs, else the newest.
@@ -95,21 +100,21 @@ impl Owner {
             Some(index) => Some(index),
             None => self.position_by_version(&ready).await,
         };
-        if let Some(index) = index {
-            log::info!("service discovery prefers {} run by {:?}", ready[index].file.display(), self.command.program);
+        if let (Some(index), Some(command)) = (index, &self.command) {
+            log::info!("service discovery prefers {} run by {:?}", ready[index].file.display(), command.program);
         }
         ready.swap_remove(index.unwrap_or(0))
     }
 
     fn position_by_executable(&self, ready: &[Found]) -> Option<usize> {
-        let executable = resolve(&self.command.program)?;
+        let executable = resolve(&self.command.as_ref()?.program)?;
         ready.iter().position(|found| {
             (self.process_executable)(found.service.registration.pid).is_some_and(|path| path == executable)
         })
     }
 
     async fn position_by_version(&self, ready: &[Found]) -> Option<usize> {
-        let version = binary_version(&self.command).await?;
+        let version = binary_version(self.command.as_ref()?).await?;
         ready.iter().position(|found| found.service.version.as_deref() == Some(version.as_str()))
     }
 }
