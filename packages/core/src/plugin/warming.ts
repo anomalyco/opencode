@@ -9,6 +9,7 @@ import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { Cause, Clock, Data, Deferred, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
 import { Config } from "../config.js"
 import { LocationServiceMap } from "../location-service-map.js"
+import { ModelResolver } from "../model-resolver.js"
 import { resolveModel } from "./optimize.js"
 
 const decodeWarming = Schema.decodeUnknownOption(ConfigWarming.Warming)
@@ -27,6 +28,8 @@ type Decision = Data.TaggedEnum<{
   Warm: { readonly settings: Settings }
   /** Neither the top-level `warming` nor the model's `cache.warming` turns it on. */
   Off: {}
+  /** `"auto"` timing only makes sense when the provider supports explicit prompt-cache markers. */
+  NoExplicitCache: {}
   /** `"auto"` timing on a cache that lasts at least `duration`, so no ping is needed before the window closes. */
   CacheOutlivesWindow: {}
   /** An explicit interval that isn't positive and shorter than a finite `duration`. */
@@ -42,10 +45,13 @@ export const Plugin = define({
   id: "opencode.warming",
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
+    const resolver = yield* ModelResolver.Service
+    const capabilities = new Map<string, ModelResolver.Resolved["model"]["capabilities"]>()
     // A model's or provider's `cache.warming` overrides the top-level `warming`.
     const decide = Effect.fn("WarmingPlugin.decide")(function* (event: SessionHooks["context"]) {
       // Warming must never fail the request it hooks, so an unreadable catalog falls back to the top-level setting.
-      const cache = (yield* resolveModel(ctx, event).pipe(Effect.orElseSucceed(() => undefined)))?.settings?.cache
+      const selected = yield* resolveModel(ctx, event).pipe(Effect.orElseSucceed(() => undefined))
+      const cache = selected?.settings?.cache
       const local = cache?.warming === undefined ? undefined : Option.getOrUndefined(decodeWarming(cache.warming))
       if (cache?.warming !== undefined && local === undefined)
         yield* Effect.logWarning("invalid cache.warming setting; using the top-level warming setting", {
@@ -59,17 +65,22 @@ export const Plugin = define({
         ...(typeof global === "object" ? global : {}),
         ...(typeof local === "object" ? local : {}),
       }
+      const auto = settings.interval === "auto"
+      const key = `${event.model.providerID}/${event.model.id}`
+      if (auto && selected && !capabilities.has(key)) {
+        const resolved = yield* resolver.resolveModel(selected).pipe(Effect.orElseSucceed(() => undefined))
+        if (resolved) capabilities.set(key, resolved.model.capabilities)
+      }
+      const resolvedCache = auto ? capabilities.get(key)?.cache : undefined
+      const explicit = resolvedCache === false ? undefined : resolvedCache?.explicit
+      if (auto && !explicit) return Decision.NoExplicitCache()
       const { duration } = settings
-      const ttl = parseTTL(cache?.ttl)
+      const ttl = parseTTL(cache?.ttl) ?? (typeof explicit === "object" ? shortestTTL(explicit.ttl) : undefined)
       // "auto" pings at 90% of the cache's lifetime, so it lands before the cache expires.
       const interval =
         settings.interval === "auto" ? (ttl ? Duration.times(ttl, 0.9) : fallbackInterval) : settings.interval
       // The full TTL can cover the window even when the 90% interval falls inside it.
-      if (
-        settings.interval === "auto" &&
-        Duration.isFinite(duration) &&
-        Duration.isGreaterThanOrEqualTo(ttl ?? interval, duration)
-      )
+      if (auto && Duration.isFinite(duration) && Duration.isGreaterThanOrEqualTo(ttl ?? fallbackTTL, duration))
         return Decision.CacheOutlivesWindow()
       const valid =
         Duration.isFinite(duration) &&
@@ -89,8 +100,8 @@ export const Plugin = define({
     // its context or compaction hook, because `session.step.started` waits for the first response chunk, until an end
     // event completes and removes its entry.
     const running = new Map<Session.ID, Deferred.Deferred<void>>()
-    // Sessions already told their cache outlives the window; the check runs on every request.
-    const outlived = new Set<Session.ID>()
+    // Sessions already told why automatic warming is skipped; the checks still run on every request.
+    const skipped = new Map<Session.ID, "CacheOutlivesWindow" | "NoExplicitCache">()
 
     // The interval counts from when the latest request or ping was sent, since that is when the cache's lifetime starts.
     const warm = Effect.fnUntraced(function* (sessionID: Session.ID, settings: Settings, sent: number) {
@@ -98,8 +109,10 @@ export const Plugin = define({
       while (true) {
         const due = Math.min(sent + Duration.toMillis(settings.interval), expires)
         yield* Effect.sleep(Duration.millis(due - (yield* Clock.currentTimeMillis)))
-        if ((yield* Clock.currentTimeMillis) >= expires) return
+        const now = yield* Clock.currentTimeMillis
+        if (now >= expires) return
         const request = running.get(sessionID)
+        if (!request && now >= sent + Duration.toMillis(settings.ttl)) return
         if (request) {
           // Ping as soon as the request ends, unless it outlasted the cache: then a ping would only write a new one,
           // so the next real request starts warming again.
@@ -137,17 +150,29 @@ export const Plugin = define({
         const session = yield* ctx.session.get({ sessionID: event.sessionID }).pipe(Effect.orDie)
         if (session.parentID) return
         if (session.time.archived) {
-          outlived.delete(event.sessionID)
+          skipped.delete(event.sessionID)
           return yield* FiberMap.remove(loops, event.sessionID)
         }
         if (tracked && !running.has(event.sessionID)) running.set(event.sessionID, yield* Deferred.make<void>())
         const stop = FiberMap.remove(loops, event.sessionID)
+        const skip = (reason: "CacheOutlivesWindow" | "NoExplicitCache") =>
+          Effect.gen(function* () {
+            yield* stop
+            if (skipped.get(event.sessionID) === reason) return
+            skipped.set(event.sessionID, reason)
+            yield* Effect.logInfo(
+              reason === "CacheOutlivesWindow"
+                ? "not warming: the prompt cache outlives the warming window"
+                : "not warming: the model does not support explicit prompt caching",
+              { sessionID: event.sessionID, model: event.model },
+            )
+          })
         yield* Decision.$match(yield* decide(event), {
           Warm: ({ settings }) =>
             Effect.gen(function* () {
               // Our own ping runs these hooks too. Once generate exposes request metadata, tag it instead.
               if (text(event) === settings.prompt) return
-              outlived.delete(event.sessionID)
+              skipped.delete(event.sessionID)
               if (!(yield* FiberMap.has(loops, event.sessionID)))
                 yield* Effect.logInfo("scheduled session warming", {
                   sessionID: event.sessionID,
@@ -166,16 +191,8 @@ export const Plugin = define({
               interval: decision.interval,
               duration: decision.duration,
             }).pipe(Effect.andThen(stop)),
-          CacheOutlivesWindow: () =>
-            Effect.gen(function* () {
-              yield* stop
-              if (outlived.has(event.sessionID)) return
-              outlived.add(event.sessionID)
-              yield* Effect.logInfo("not warming: the prompt cache outlives the warming window", {
-                sessionID: event.sessionID,
-                model: event.model,
-              })
-            }),
+          CacheOutlivesWindow: () => skip("CacheOutlivesWindow"),
+          NoExplicitCache: () => skip("NoExplicitCache"),
         })
       })
     yield* ctx.session.hook("context", hook(true))
@@ -212,8 +229,12 @@ export const Plugin = define({
               const self = LocationServiceMap.canonical(ctx.location)
               if (destination.directory === self.directory && destination.workspaceID === self.workspaceID) return
             }
-            if (event.type === "session.archived" || event.type === "session.deleted" || event.type === "session.moved") {
-              outlived.delete(sessionID)
+            if (
+              event.type === "session.archived" ||
+              event.type === "session.deleted" ||
+              event.type === "session.moved"
+            ) {
+              skipped.delete(sessionID)
               yield* FiberMap.remove(loops, sessionID)
               if (event.type === "session.archived") return
             }
@@ -239,4 +260,12 @@ const units = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 }
 function parseTTL(ttl: Provider.CacheTTL | undefined) {
   const match = ttl?.match(/^([\d.]+)(ms|s|m|h|d)$/)
   if (match) return Duration.millis(Number(match[1]) * units[match[2] as keyof typeof units])
+}
+
+function shortestTTL(ttls: ReadonlyArray<Provider.CacheTTL> | undefined) {
+  return ttls?.reduce<Duration.Duration | undefined>((shortest, ttl) => {
+    const parsed = parseTTL(ttl)
+    if (!parsed) return shortest
+    return shortest ? Duration.min(shortest, parsed) : parsed
+  }, undefined)
 }

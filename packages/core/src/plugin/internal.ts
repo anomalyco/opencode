@@ -54,6 +54,7 @@ import { KV } from "../kv.js"
 import { Location } from "../location.js"
 import { Machines } from "../machine/machines.js"
 import { ModelsDev } from "../models-dev.js"
+import { ModelResolver } from "../model-resolver.js"
 import { Mcp } from "../mcp/index.js"
 import { Npm } from "@opencode/util/npm"
 import { Permission } from "../permission.js"
@@ -151,6 +152,7 @@ const nodes = [
   CodeModeRepl.node,
   Provider.node,
   Model.node,
+  ModelResolver.node,
   Command.node,
   Config.node,
   Credential.node,

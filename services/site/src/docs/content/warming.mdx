@@ -16,11 +16,11 @@ Enable warming in any [OpenCode configuration file](/config):
 }
 ```
 
-With this configuration, OpenCode warms a recently active session just before
-its prompt cache expires: at 90% of the model's
-[`cache.ttl`](/models#cache-lifetime), or every four minutes when the model
-has none. It continues until 30 minutes have passed since the latest
-non-warming request.
+With this configuration, OpenCode warms a recently active session when its
+model supports explicit prompt caching. It warms at 90% of the model's
+[`cache.ttl`](/models#cache-lifetime) or shortest declared cache lifetime,
+or every four minutes when neither is available, until 30 minutes have passed
+since the latest non-warming request.
 
 ## Options
 
@@ -41,7 +41,7 @@ window:
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `prompt` | Keep-alive instruction | Appended as a transient user message for each warming request. The default asks the model to do no work, use no tools, and reply with `OK`. |
-| `interval` | `"auto"` | Idle time before the next warming request. `"auto"` uses 90% of the model's `cache.ttl`, or four minutes without one. |
+| `interval` | `"auto"` | Idle time before the next warming request. `"auto"` requires explicit prompt caching and uses 90% of `cache.ttl`, the shortest declared cache lifetime, or four minutes. A duration string works with any model. |
 | `duration` | `"30 minutes"` | Warming window measured from the latest non-warming model request. |
 
 Omitted object fields keep their defaults. For example, this changes only the
@@ -59,8 +59,11 @@ interval:
 
 By default, `interval` is `"auto"`, which warms just before each model's
 prompt cache expires. OpenCode uses 90% of the model's
-[`cache.ttl`](/models#cache-lifetime) setting, so a `"5m"` cache is warmed
-every 4.5 minutes. Models without a `cache.ttl` are warmed every four minutes.
+[`cache.ttl`](/models#cache-lifetime) setting, or the shortest lifetime its
+explicit cache declares when that setting is absent. It uses four minutes when
+neither is available, so a `"5m"` cache is warmed every 4.5 minutes. Models
+without explicit prompt caching are skipped. Set `interval` to a duration to
+warm them.
 
 ```jsonc title="opencode.jsonc"
 {
@@ -71,7 +74,7 @@ every 4.5 minutes. Models without a `cache.ttl` are warmed every four minutes.
 }
 ```
 
-A cache that lasts longer than `duration`, such as `"1h"` with the 30-minute
+A cache that lasts at least as long as `duration`, such as `"1h"` with the 30-minute
 default, is not warmed, since it outlives the warming window anyway. OpenCode
 logs this once per session. Raise `duration` to warm it.
 
@@ -133,9 +136,9 @@ extend the active window.
 ```
 
 Any new non-warming model activity, including a compaction, resets both timers.
-An explicit interval as long as or longer than the duration is rejected with a
-warning, and an `"auto"` interval that long skips warming because the cache
-outlives the window.
+An `interval` duration as long as or longer than `duration` is rejected with
+a warning. An `"auto"` interval skips warming when the cache lifetime, or five
+minutes without one, is at least `duration`.
 
 ```text
 00:00  normal model request
@@ -203,9 +206,9 @@ costs, count against rate limits, and fail like other model requests.
 - Longer durations allow more warming requests.
 - Enable warming only when its provider-side benefit is worth the added usage.
 
-For example, on a model without a `cache.ttl` the defaults allow up to seven
-warming attempts during one uninterrupted 30-minute window: at minutes 4, 8,
-12, 16, 20, 24, and 28.
+For example, on a model with explicit prompt caching and no cache lifetime,
+the defaults allow up to seven warming attempts during one uninterrupted
+30-minute window at minutes 4, 8, 12, 16, 20, 24, and 28.
 
 ## Disabling
 

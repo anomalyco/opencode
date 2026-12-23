@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { ai, CacheHint, Media, Message, ToolCallPart } from "../../src/effect.js"
 import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
@@ -9,6 +9,20 @@ import { languageModel } from "../lib/model.js"
 const bedrock = AmazonBedrock.amazonBedrock({ apiKey: "fixture" })
 
 describe("Bedrock Converse cache policy", () => {
+  test("advertises explicit caching only for supported Claude models", () => {
+    expect(bedrock.model("us.anthropic.claude-sonnet-4-5-20250929-v1:0").capabilities?.cache).toMatchObject({
+      explicit: true,
+    })
+    for (const id of [
+      "meta.llama3-3-70b-instruct-v1:0",
+      "amazon.nova-lite-v1:0",
+      "anthropic.claude-3-haiku-20240307-v1:0",
+    ]) {
+      const cache = bedrock.model(id).capabilities?.cache
+      expect(cache === false ? undefined : cache?.explicit).toBeUndefined()
+    }
+  })
+
   for (const id of [
     "deepseek.r1-v1:0",
     "meta.llama3-3-70b-instruct-v1:0",
