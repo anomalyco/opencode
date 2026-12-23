@@ -150,7 +150,7 @@ describe("SessionSearch", () => {
 
       const listed = yield* search.search()
       expect(listed.sessions?.map((item) => item.sessionID)).toEqual([ses("a")])
-      expect(listed.next).toBeNull()
+      expect(listed.next).toBeUndefined()
 
       const failed = yield* search.search({ query: "alpha" }).pipe(Effect.flip)
       expect(failed._tag).toBe("SessionSearch.IndexUnavailableError")
@@ -270,7 +270,7 @@ describe("SessionSearch", () => {
       expect(page1.next).toBe(2)
       const page2 = yield* search.search({ limit: 2, offset: 2 })
       expect(page2.sessions?.map((s) => s.sessionID)).toEqual([ses("old")])
-      expect(page2.next).toBeNull()
+      expect(page2.next).toBeUndefined()
 
       // Search includes subagent sessions by default; subagents: false hides them.
       const withChildren = yield* search.search({ query: "narwhal", directory: "/work/app" })
