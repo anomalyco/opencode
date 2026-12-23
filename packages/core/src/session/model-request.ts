@@ -10,6 +10,7 @@ import {
   type MediaPart,
   Message,
   SystemPart,
+  type ToolDefinition,
   ToolMessage,
   type ToolResultPart,
   UserMessage,
@@ -455,6 +456,8 @@ export interface Interface {
   readonly compaction: (input: Input) => Effect.Effect<Prepared<SessionCompaction>>
   readonly generate: (input: Input) => Effect.Effect<Prepared<SessionGenerate>>
   readonly title: (input: Input) => Effect.Effect<Prepared<SessionTitle>>
+  /** Post-hook tool definitions from the most recent primary request for this session, if any. */
+  readonly lastTools: (sessionID: SessionSchema.ID) => ReadonlyArray<ToolDefinition> | undefined
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionModelRequest") {}
@@ -475,6 +478,7 @@ export const layer = Layer.effect(
     const app = yield* App.Service
     const flags = Option.getOrUndefined(yield* Effect.serviceOption(Flag.Service))
     const mediaLimits = Option.getOrUndefined(yield* Effect.serviceOption(MediaLimit.Service))
+    const sentTools = new Map<SessionSchema.ID, ReadonlyArray<ToolDefinition>>()
     const prepare = Effect.fn("SessionModelRequest.prepare")(function* <
       S extends SessionRequest & { tools?: Definitions },
     >(kind: SessionRequestKind, input: Input, shape: (draft: SessionRequest, tools: Definitions) => Effect.Effect<S>) {
@@ -533,6 +537,7 @@ export const layer = Layer.effect(
       ) as GenerationOptionsFields
       const native = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
       const affinity = SessionAffinity.get(session)
+      const requestTools = Array.from(hooked, ([name, t]) => ({ ...t, name }))
       const base = ai.request({
         model: model.model,
         http: {
@@ -563,12 +568,13 @@ export const layer = Layer.effect(
           ),
           mediaLimits?.bounds(session.id, model),
         ),
-        tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
+        tools: requestTools,
         ...generation,
         native: Object.keys(native).length === 0 ? undefined : native,
       })
 
       const prepared = yield* provider(scope, session.projectID, base)
+      if (kind === "primary") sentTools.set(session.id, requestTools)
       // HTTP hooks wrap every HTTP request, including the WebSocket fallback path. The route decides
       // which transport actually carries the request, so both hook families are always offered.
       const interceptor: SessionModelTransport.Interceptor | undefined =
@@ -698,6 +704,7 @@ export const layer = Layer.effect(
       compaction: (input) => prepare("compaction", input, agentHook("compaction", input.agent)),
       generate: (input) => prepare("generate", input, agentHook("generate", input.agent)),
       title: (input) => prepare("title", input, (draft) => hooks.trigger("session", "title", draft)),
+      lastTools: (sessionID) => sentTools.get(sessionID),
     })
   }),
 )

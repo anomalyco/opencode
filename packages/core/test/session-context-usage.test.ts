@@ -1,6 +1,11 @@
 import { describe, expect, spyOn } from "bun:test"
+import { ToolDefinition } from "@opencode/ai/effect"
+import { ChatCompletions } from "@opencode/ai/apis"
+import { Money } from "@opencode/schema/money"
+import { Session } from "@opencode/schema/session"
 import { SessionContextUsage as SessionContextUsageSchema } from "@opencode/schema/session-context-usage"
 import { Agent } from "@opencode/core/agent"
+import { App } from "@opencode/core/app"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Instructions } from "@opencode/core/instructions/index"
@@ -16,7 +21,11 @@ import { SessionContext } from "@opencode/core/session/context"
 import { SessionContextUsage } from "@opencode/core/session/context-usage"
 import { routeSystemUpdate } from "@opencode/core/session/context-usage-classify"
 import { SessionMessage } from "@opencode/core/session/message"
+import { SessionModelRequest } from "@opencode/core/session/model-request"
+import { SessionModelTransport } from "@opencode/core/session/model-transport"
+import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionSchema } from "@opencode/core/session/schema"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
 import {
   BlobRefTable,
   InstructionBlobTable,
@@ -28,12 +37,13 @@ import { SessionStored } from "@opencode/core/session/stored"
 import type { Tool } from "@opencode/core/tool"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
-import { DateTime, Effect, Layer, Schema } from "effect"
+import { Context, DateTime, Effect, Layer, Schema } from "effect"
+import { languageModel } from "../../ai/test/lib/model"
 import { testEffect } from "./lib/effect"
 
 const directory = AbsolutePath.make("/project")
 const project = { id: Project.ID.global, directory, canonical: directory }
-const itDb = testEffect(AppNodeBuilder.build(LayerNode.group([Database.node])))
+const itDb = testEffect(AppNodeBuilder.build(LayerNode.group([Database.node, PluginHooks.node])))
 const sid = (name: string) => SessionSchema.ID.make(`ses_${name}`)
 const mid = (name: string) => SessionMessage.ID.make(`msg_${name}`)
 const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64")
@@ -43,6 +53,23 @@ const mockGlobal = Layer.succeed(Global.Service, {
   home: "/home/dev",
   config: "/home/dev/.config/opencode",
 } as Global.Interface)
+const transport = SessionModelTransport.Service.of({
+  context: () => Context.empty(),
+  close: () => Effect.void,
+  closeAll: Effect.void,
+})
+const model = SessionRunnerModel.resolved(
+  languageModel({
+    id: "gpt-5.5",
+    provider: "test",
+    api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
+  }),
+  {
+    capabilities: { tools: true, input: ["text"], output: ["text"] },
+    cost: [],
+    limit: { context: 200_000, output: 32_000 },
+  },
+)
 
 const seedSession = (db: Database.Interface["db"], id: SessionSchema.ID) =>
   Effect.gen(function* () {
@@ -399,7 +426,7 @@ describe("SessionContextUsage", () => {
           render: { initial: (v) => v, changed: (_p, v) => v },
         })
         const mockCtx = Layer.mock(SessionContext.Service, {
-          request: {} as SessionContext.Interface["request"],
+          request: { lastTools: () => undefined } as unknown as SessionContext.Interface["request"],
           select: (id) =>
             Effect.succeed({
               session: { id } as SessionSchema.Info,
@@ -543,5 +570,98 @@ describe("SessionContextUsage", () => {
         ])
         expect(usage.media.count).toBe(4)
       }),
+  )
+
+  itDb.effect("reports the post-hook tool list in Tool definitions", () =>
+    Effect.gen(function* () {
+      const { db } = yield* Database.Service
+      const hooks = yield* PluginHooks.Service
+      const sessionID = sid("slim_hook_tools")
+      yield* seedSession(db, sessionID)
+
+      let hideAll = false
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          delete event.tools.skill
+          event.tools.execute!.description = "Run JS (edited)"
+          event.tools.invented = { description: "Invented", input: { type: "object" } }
+          if (hideAll) delete event.tools.execute
+        }),
+      )
+      const requests = yield* SessionModelRequest.Service.pipe(
+        Effect.provide(SessionModelRequest.layer),
+        Effect.provideService(SessionModelTransport.Service, transport),
+        Effect.provideService(App.Service, App.make()),
+      )
+      const definitions = [
+        new ToolDefinition({ name: "execute", description: "Run JS", inputSchema: { type: "object" } }),
+        new ToolDefinition({ name: "skill", description: "Load skill", inputSchema: { type: "object" } }),
+      ]
+      const tools = { definitions, execute: () => Effect.die("unused tool execution") }
+      const session = Session.Info.make({
+        id: sessionID,
+        projectID: Project.ID.global,
+        agent: Agent.ID.make("build"),
+        cost: Money.USD.zero,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
+        location: Location.Ref.make({ directory }),
+      })
+      const input = {
+        session,
+        agent: Agent.ID.make("build"),
+        model,
+        tools,
+        system: [],
+        messages: [],
+      }
+      const prepared = yield* requests.primary(input)
+      expect(prepared.request.tools.map((t) => (t.type === "tool" ? t.name : undefined))).toEqual(["execute"])
+
+      const env = Layer.mergeAll(
+        Layer.mock(SessionContext.Service, {
+          request: requests,
+          select: () =>
+            Effect.succeed({
+              session,
+              agent: {
+                id: Agent.ID.make("build"),
+                info: { id: Agent.ID.make("build"), name: "build", permissions: [] } as unknown as Agent.Info,
+              } as SessionContext.Selection["agent"],
+              instructions: Instructions.empty,
+              tools: tools as unknown as Tool.Snapshot,
+            }),
+        }),
+        Layer.succeed(Location.Service, Location.Service.of({ directory, project })),
+        mockGlobal,
+      )
+
+      const [usage, raw] = yield* Effect.all([
+        SessionContextUsage.get({ sessionID, includeText: true }),
+        SessionContextUsage.raw({ sessionID, includePrompt: true }),
+      ]).pipe(Effect.provide(env))
+
+      expect(usage.prompt.tools.map((t) => t.label)).toEqual(["execute"])
+      expect(usage.buckets.find((b) => b.id === "cm_catalog")?.items[0]?.label).toBe("Tool definitions (1)")
+      const toolsPart = raw.parts.find((p) => p.slot === "tools")!
+      expect(toolsPart.title).toBe("Tool definitions (1)")
+      expect(toolsPart.text).toContain("Run JS (edited)")
+      expect(toolsPart.text).not.toContain("skill")
+      expect(toolsPart.text).not.toContain("invented")
+      expect(toolsPart.chars).toBe(toolsPart.text!.length)
+
+      yield* requests.title(input)
+      expect(requests.lastTools(sessionID)?.map((t) => t.name)).toEqual(["execute"])
+
+      hideAll = true
+      yield* requests.primary(input)
+      const [empty, emptyRaw] = yield* Effect.all([
+        SessionContextUsage.get({ sessionID }),
+        SessionContextUsage.raw({ sessionID }),
+      ]).pipe(Effect.provide(env))
+      expect(empty.prompt.tools).toEqual([])
+      expect(empty.buckets.some((b) => b.id === "cm_catalog")).toBe(false)
+      expect(emptyRaw.parts.some((p) => p.slot === "tools")).toBe(false)
+    }),
   )
 })
