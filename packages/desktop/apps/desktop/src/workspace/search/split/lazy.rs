@@ -274,11 +274,7 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape && open { dismiss(s, tx, Target::Switcher); return true; }
     if Bind::CommandSearch.matches_tx(ev, tx) { return toggle(s, tx, SwitcherMode::Commands); }
     if Bind::FileOpen.matches_tx(ev, tx) && s.active_session_id().is_some() && !s.settings_open() {
-        if s.settings.unified_search() {
-            s.open_file_search(tx);
-            return true;
-        }
-        return toggle(s, tx, SwitcherMode::All);
+        return toggle(s, tx, if s.settings.unified_search() { SwitcherMode::Sessions } else { SwitcherMode::All });
     }
     if mode.is_some() && Bind::QuickOpen.matches_tx(ev, tx) { return toggle(s, tx, SwitcherMode::QuickOpen); }
     if Bind::Palette.matches_tx(ev, tx) {

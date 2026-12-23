@@ -387,9 +387,16 @@ pub fn merged_roots_for<'a>(host: &'a dyn SwitcherHost, extra: &'a [SessionInfo]
 }
 
 /// The session whose folder the palette searches for files: Desktop lists files only where
-/// the palette opens over a session (`DialogCommandPalette`), not on Home or in unified search.
+/// the palette opens over a session (`DialogCommandPalette`), not on Home.
 pub(crate) fn files_session(host: &dyn SwitcherHost) -> Option<&str> {
-    if !host.unified_search() && host.switcher().mode == SwitcherMode::All && !crate::scope::picking(host) { host.active_session_id() } else { None }
+    let sw = host.switcher();
+    let unified = host.unified_search();
+    let mode_ok = if unified { sw.mode == SwitcherMode::Sessions } else { sw.mode == SwitcherMode::All };
+    if mode_ok && !crate::scope::picking(host) && !sw.is_command_mode(unified) {
+        host.active_session_id()
+    } else {
+        None
+    }
 }
 
 fn cached_matches_with_stamp(host: &dyn SwitcherHost, q: &str, stamp: Option<MatchesStamp>) -> Arc<[Entry]> {
@@ -527,7 +534,7 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
         let match_all = cq.is_empty() || query.matches(commands_group);
         let cmds = all
             .iter()
-            .filter(|c| c.id != COMMAND_SEARCH_ID && c.id != "file.open" && (match_all || query.matches(&c.title) || query.matches(&c.description)))
+            .filter(|c| c.id != COMMAND_SEARCH_ID && (match_all || query.matches(&c.title) || query.matches(&c.description)))
             .map(command);
         return if cq.is_empty() { cmds.collect() } else { cmds.chain(settings_entries(host, cq, &q_lower)).collect() };
     }
@@ -551,7 +558,8 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
         let archived_group = opencode_i18n::t!("sidebar.inbox.section.archived");
         let active = searched_sessions(host, q, active_group, Listed::Active, session_index::session_matches(host, q, active_group, Listed::Active));
         let archived = searched_sessions(host, q, archived_group, Listed::Archived, session_index::session_matches(host, q, archived_group, Listed::Archived));
-        return crate::scope::new_session(host, q, active_group).into_iter().chain(active).chain(archived).collect();
+        let files = if q.is_empty() { recent_files(host) } else { found_files(host, q) };
+        return crate::scope::new_session(host, q, active_group).into_iter().chain(active).chain(archived).chain(files).collect();
     }
     let archived = sw.mode == SwitcherMode::Archived;
     let group = match () {

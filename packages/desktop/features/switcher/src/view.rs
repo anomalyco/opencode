@@ -232,7 +232,7 @@ fn dialog_inner(host: &dyn SwitcherHost, p: &Pal, w: f32, max_h: f32, ops: &dyn 
     let placeholder = if explicit_pick {
         t!("session.new.project.search")
     } else if unified {
-        t!("home.sessions.search.placeholder")
+        t!("common.search.placeholder")
     } else {
         dialog_placeholder(host)
     };
@@ -292,10 +292,12 @@ fn dialog_inner(host: &dyn SwitcherHost, p: &Pal, w: f32, max_h: f32, ops: &dyn 
         let group = rows[i].group;
         let end = rows[i..].iter().position(|e| e.group != group).map_or(rows.len(), |n| i + n);
         let last = end == rows.len();
-        let archived_only = unified && mode == SwitcherMode::Sessions && group == t!("sidebar.inbox.section.archived");
+        let other_group = unified
+            && mode == SwitcherMode::Sessions
+            && (group == t!("sidebar.inbox.section.archived") || group == t!("palette.group.files"));
         let bare = i == 0
             && last
-            && !archived_only
+            && !other_group
             && !inline_pick
             && !(is_cmd && group != t!("palette.group.commands"))
             && (explicit_pick || is_cmd || matches!(mode, SwitcherMode::Commands | SwitcherMode::Sessions | SwitcherMode::Archived | SwitcherMode::QuickOpen));

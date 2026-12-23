@@ -24,6 +24,11 @@ pub fn open_with_tx(host: &mut dyn SwitcherHost, mode: SwitcherMode, tx: &mut Tx
 
 pub fn open_session_search(host: &mut dyn SwitcherHost, tx: &mut Tx) {
     tx.instant();
+    if host.unified_search()
+        && let Some(sid) = host.active_session_id().map(str::to_owned)
+    {
+        host.ensure_workspace_files(&sid);
+    }
     open_with_tx(host, SwitcherMode::Sessions, tx);
 }
 
@@ -36,13 +41,6 @@ pub fn open_command_search(host: &mut dyn SwitcherHost, tx: &mut Tx) {
 /// ⌘P, `file.open`: the same palette ⌘K opens over a session (`use-session-commands.tsx`).
 pub fn open_file_search(host: &mut dyn SwitcherHost, tx: &mut Tx) {
     tx.instant();
-    if host.unified_search() {
-        if host.active_session_id().is_some() {
-            close_with_tx(host, false, tx);
-            host.run_command("file.browse", tx);
-        }
-        return;
-    }
     if let Some(sid) = host.active_session_id().map(str::to_owned) {
         host.ensure_workspace_files(&sid);
     }
@@ -352,7 +350,11 @@ pub fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if Bind::FileOpen.matches_tx(ev, tx) && host.active_session_id().is_some() && !host.settings_open() {
-        if !unified && host.switcher().is_open() && host.switcher().mode == SwitcherMode::All && host.switcher().pick.is_none() {
+        let sw = host.switcher();
+        let already = sw.is_open()
+            && sw.pick.is_none()
+            && if unified { sw.mode == SwitcherMode::Sessions && !sw.is_command_mode(true) } else { sw.mode == SwitcherMode::All };
+        if already {
             tx.instant();
             close_with_tx(host, true, tx);
         } else {

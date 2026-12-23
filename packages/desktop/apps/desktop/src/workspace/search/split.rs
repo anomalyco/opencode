@@ -382,7 +382,7 @@ fn switcher_open_untracked(s: &App) -> bool {
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn key_opens_closed_switcher(s: &App, ev: &KeyEvent, tx: &Tx) -> bool {
     Bind::CommandSearch.matches_tx(ev, tx)
-        || (!s.settings.unified_search() && Bind::FileOpen.matches_tx(ev, tx) && s.active_session_id().is_some() && !s.settings_open())
+        || (Bind::FileOpen.matches_tx(ev, tx) && s.active_session_id().is_some() && !s.settings_open())
         || Bind::Palette.matches_tx(ev, tx)
         || Bind::SessionSearch.matches_tx(ev, tx)
 }

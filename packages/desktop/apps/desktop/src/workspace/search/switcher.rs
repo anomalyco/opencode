@@ -637,16 +637,7 @@ impl App {
         split::open_mode(self, SwitcherMode::QuickOpen, tx);
     }
 
-    pub fn open_file_search(&mut self, tx: &mut Tx) {
-        if self.settings.unified_search() {
-            if self.active_session_id().is_some() {
-                self.close_switcher(false);
-                self.run_command("file.browse", tx);
-            }
-            return;
-        }
-        split::open_mode(self, SwitcherMode::All, tx);
-    }
+    pub fn open_file_search(&mut self, tx: &mut Tx) { split::open_mode(self, SwitcherMode::All, tx); }
     pub fn open_archived_search(&mut self, tx: &mut Tx) { split::open_mode(self, SwitcherMode::Archived, tx); }
     pub fn close_switcher(&mut self, restore: bool) { split::close(self, restore, Target::Switcher); }
     pub fn switcher_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool { split::key(self, ev, tx, Target::Switcher) }
