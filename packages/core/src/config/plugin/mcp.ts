@@ -1,5 +1,6 @@
 export * as ConfigMcpPlugin from "./mcp.js"
 
+import type { EventDomain } from "@opencode/plugin/effect/event"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Document, type Entry } from "@opencode/schema/config"
 import type { ServerConfig } from "@opencode/schema/mcp"
@@ -29,13 +30,21 @@ function apply(mcp: Mcp.Interface, loaded: { readonly entries: readonly Entry[] 
   })
 }
 
+const observe = Effect.fnUntraced(function* (config: Config.Interface, event: EventDomain, mcp: Mcp.Interface) {
+  const loaded = yield* ConfigEntryObserver.observe(
+    config,
+    event,
+    mcp.reload().pipe(Effect.catchCause((cause) => Effect.logError("failed to reload MCP config", { cause }))),
+  )
+  yield* apply(mcp, loaded)
+})
+
 export const Plugin = define({
   id: "opencode.config.mcp",
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
     const mcp = yield* Mcp.Service
-    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, mcp.reload())
-    yield* apply(mcp, loaded)
+    yield* observe(config, ctx.event, mcp)
   }),
 })
 
@@ -45,22 +54,8 @@ export const register = Effect.fn("ConfigMCPPlugin.register")(function* (
 ) {
   const config = yield* Config.Service
   const mcp = yield* Mcp.Service
-  const loaded = { entries: [] as Entry[] }
-
-  yield* events.pipe(
-    Stream.filter((event) => event.type === "config.updated"),
-    Stream.runForEach(() =>
-      config.entries().pipe(
-        Effect.tap((entries) => Effect.sync(() => (loaded.entries = entries))),
-        Effect.andThen(mcp.reload()),
-        Effect.catchCause((cause) => Effect.logError("failed to reload MCP config", { cause })),
-      ),
-    ),
-    Effect.ignore,
-    Effect.forkScoped({ startImmediately: true }),
-  )
-
-  // Subscribe before the initial load so updates racing it trigger a rebuild.
-  loaded.entries = yield* config.entries()
-  yield* apply(mcp, loaded)
+  const subscribe = ({ types }: { readonly types?: ReadonlyArray<string> } = {}) =>
+    events.pipe(Stream.filter((item) => !types || types.some((type) => type === item.type)))
+  // The observer only uses the subscription as a trigger, so a raw test stream can stand in for the event domain.
+  yield* observe(config, { subscribe } as EventDomain, mcp)
 })
