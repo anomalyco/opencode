@@ -26,12 +26,14 @@ pub const FLAGS: &[&str] = &[
     "mcp_apps",
     "no_project",
     "sidebar_multi_select",
+    "remote_gui_plugins",
 ];
 
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.
 pub const OPT_IN_ONLY: &[&str] = &[
     "todo",
     "model_speeds",
+    "remote_gui_plugins",
 ];
 
 /// Flags that stay off outside local and dev builds, whatever turns them on.

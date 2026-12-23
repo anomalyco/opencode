@@ -548,14 +548,6 @@ pub struct PluginListOutput {
 pub struct PluginGuiInput {
     pub location: Option<LocationQueryInput>,
     pub id: PluginID,
-    pub include: Option<String>,
-    pub revision: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct PluginGuiFile {
-    pub path: String,
-    pub content: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -564,10 +556,6 @@ pub struct PluginGuiBundle {
     pub manifest: String,
     pub revision: String,
     pub options: IndexMap<String, serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub files: Option<Vec<PluginGuiFile>>,
-    #[serde(rename = "filesError", default, skip_serializing_if = "Option::is_none")]
-    pub files_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -594,6 +582,13 @@ pub struct PluginCheckOutput {
 pub struct PluginUpdateInput {
     pub location: Option<LocationQueryInput>,
     pub targets: Vec<String>,
+}
+
+/// Input of `Client::experimental_plugin_gui_bundle`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalPluginGuiBundleInput {
+    pub plugin_id: PluginID,
+    pub location: Option<LocationQueryInput>,
 }
 
 literal_enum! {
@@ -14913,6 +14908,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub no_project: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_multi_select: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_gui_plugins: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_generate: Option<ConfigEntryDocumentInfoExperimentalVideoGenerate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

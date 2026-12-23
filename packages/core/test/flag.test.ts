@@ -38,6 +38,7 @@ const every = (
   ...Record.map(ConfigFlag.registry, () => state),
   todo: { enabled: false, source: "default" },
   model_speeds: { enabled: false, source: "default" },
+  remote_gui_plugins: { enabled: false, source: "default" },
   opencode_api: local,
 })
 
@@ -53,7 +54,7 @@ describe("Flag.resolve", () => {
     )
   })
 
-  test.each(["todo", "model_speeds"] as const)(
+  test.each(["todo", "model_speeds", "remote_gui_plugins"] as const)(
     "%s is opt-in only: on only when named in OPENCODE_FLAGS or experimental.%s",
     (key) => {
       expect(Flag.resolve({ entries: [], channel: "dev", overrides: "all" })[key]).toEqual({

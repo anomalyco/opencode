@@ -71,12 +71,6 @@ pub fn plugin_gui(input: &PluginGuiInput) -> Call<PluginGuiOutput> {
         call.query("location", value);
     }
     call.query("id", &input.id);
-    if let Some(value) = &input.include {
-        call.query("include", value);
-    }
-    if let Some(value) = &input.revision {
-        call.query("revision", value);
-    }
     call
 }
 
@@ -101,6 +95,16 @@ pub fn plugin_update(input: &PluginUpdateInput) -> Call<()> {
         call.query("location", value);
     }
     call.field("targets", &input.targets);
+    call
+}
+
+/// `GET /api/experimental/plugin/:pluginID/gui/bundle` (`gui.bundle`)
+pub fn experimental_plugin_gui_bundle(input: &ExperimentalPluginGuiBundleInput) -> Call<bytes::Bytes> {
+    let mut call = Call::new("GET", String::new(), Reply::Binary, 200, &[400, 401, 404]);
+    call.path = format!("/api/experimental/plugin/{}/gui/bundle", call.param(&input.plugin_id));
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
     call
 }
 
@@ -2586,13 +2590,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         })()),
         "plugin.list" => Some((|| Ok(plugin_list(&PluginListInput { location: field(input, "location")? }).cast()))()),
         "plugin.gui" => Some((|| {
-            Ok(plugin_gui(&PluginGuiInput {
-                location: field(input, "location")?,
-                id: field(input, "id")?,
-                include: field(input, "include")?,
-                revision: field(input, "revision")?,
-            })
-            .cast())
+            Ok(plugin_gui(&PluginGuiInput { location: field(input, "location")?, id: field(input, "id")? }).cast())
         })()),
         "plugin.check" => Some((|| {
             Ok(plugin_check(&PluginCheckInput { location: field(input, "location")?, target: field(input, "target")? })
@@ -2602,6 +2600,13 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(plugin_update(&PluginUpdateInput {
                 location: field(input, "location")?,
                 targets: field(input, "targets")?,
+            })
+            .cast())
+        })()),
+        "experimental.plugin.gui.bundle" => Some((|| {
+            Ok(experimental_plugin_gui_bundle(&ExperimentalPluginGuiBundleInput {
+                plugin_id: field(input, "pluginID")?,
+                location: field(input, "location")?,
             })
             .cast())
         })()),
