@@ -16,6 +16,17 @@ describe("util.filetype", () => {
     expect(parsers.parsers.some((parser) => languages.every((language) => language === parser.filetype))).toBe(true)
   })
 
+  test("maps bare filenames and uppercase extensions to registered parsers", () => {
+    const languages = ["Makefile", "src/makefile", "analysis.R", "analysis.r"].map(filetype)
+    expect(languages).toEqual(["makefile", "makefile", "r", "r"])
+    expect(filetype("COMPONENT.TSX")).toBe("typescript")
+    expect(
+      languages.every((language) =>
+        parsers.parsers.some((parser) => parser.filetype === language || parser.aliases?.includes(language)),
+      ),
+    ).toBe(true)
+  })
+
   test("uses none for missing filenames", () => {
     expect(filetype()).toBe("none")
     expect(filetype("")).toBe("none")
