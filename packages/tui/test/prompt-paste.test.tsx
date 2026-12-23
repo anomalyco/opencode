@@ -43,6 +43,16 @@ async function promptApp(seed?: PromptInfo) {
   return { setup, prompted: prompted.promise, text: () => setup.renderer.currentFocusedEditor?.plainText }
 }
 
+test("a key in the same input write as a paste lands after the pasted text", async () => {
+  // Reproduces #53160: a keystroke batched into the same terminal write as a bracketed paste
+  // must be inserted after the pasted text, not before it.
+  const { setup, text } = await promptApp()
+  await using _ = setup
+  setup.renderer.stdin.emit("data", Buffer.from("\x1b[200~AAA\x1b[201~B"))
+  await setup.waitFor(() => (text()?.length ?? 0) === 4)
+  expect(text()).toBe("AAAB")
+})
+
 test.each(["whole", "fragment"])("undo submits the restored %s paste chip", async (kind) => {
   const { setup, prompted, text } = await promptApp()
   await using _ = setup
