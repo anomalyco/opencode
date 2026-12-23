@@ -262,7 +262,7 @@ pub fn channel_of(file: &Path) -> String {
     let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     match name.strip_prefix("service-").and_then(|rest| rest.strip_suffix(".json")) {
         Some(channel) => channel.to_owned(),
-        None => channel::DEFAULT.to_owned(),
+        None => "latest".to_owned(),
     }
 }
 
@@ -392,9 +392,10 @@ mod tests {
         let found = discover_with(&live, &paths, None, &owner).await.unwrap();
         assert_eq!(found.channel, "oc-next");
         // A preferred channel still wins over the TS binary's service.
-        register(&paths, "service.json", 1004, 300);
+        let default = channel::filename(channel::DEFAULT);
+        register(&paths, &default, 1004, 300);
         let live = server([ready(1001), ready(2002), ready(1004)]);
-        assert_eq!(discover_with(&live, &paths, None, &owner).await.unwrap().channel, "latest");
+        assert_eq!(discover_with(&live, &paths, None, &owner).await.unwrap().channel, channel_of(Path::new(&default)));
     }
 
     #[cfg(unix)]
@@ -428,12 +429,16 @@ mod tests {
     async fn prefers_the_env_channel_then_the_default_channel() {
         let dir = opencode_util::temp::tempdir().unwrap();
         let paths = paths(dir.path());
-        register(&paths, "service.json", 1001, 50);
+        let default = channel::filename(channel::DEFAULT);
+        register(&paths, &default, 1001, 50);
         register(&paths, "service-oc-x.json", 1002, 100);
         register(&paths, "service-oc-new.json", 1003, 0);
-        let all = server([ready(1001), ready(1002), ready(1003)]);
+        if default != "service.json" {
+            register(&paths, "service.json", 1004, 50);
+        }
+        let all = server([ready(1001), ready(1002), ready(1003), ready(1004)]);
         assert_eq!(found(&all, &paths, Some("oc-x")).await.unwrap(), "oc-x");
-        assert_eq!(found(&all, &paths, None).await.unwrap(), "latest");
+        assert_eq!(found(&all, &paths, None).await.unwrap(), channel_of(Path::new(&default)));
         // `dev` shares `service.json`.
         assert_eq!(found(&all, &paths, Some("dev")).await.unwrap(), "latest");
     }
