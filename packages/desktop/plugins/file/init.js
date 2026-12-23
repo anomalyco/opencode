@@ -11,24 +11,40 @@ const panel = require("./panel");
 const PANEL = "main";
 
 // `raw` outside `dir` as the absolute path Files reads it by, `..` resolved (`../notes.md`,
-// `/tmp/out.log`, `C:\notes.md`); null for a UNC or drive-relative path. The host checks it again.
+// `/tmp/out.log`, `C:\notes.md`); null for a UNC or drive-relative path, for a relative one
+// against a folder that isn't rooted locally (a UNC share), and for the folder itself or a
+// root. The host checks it again.
 function outsidePath(raw, dir) {
     const norm = raw.replace(/\\/g, "/");
-    const rooted = (norm.startsWith("/") && !norm.startsWith("//")) || /^[A-Za-z]:\//.test(norm);
-    if (!rooted && (norm.startsWith("//") || /^[A-Za-z]:/.test(norm) || dir === "")) {
+    if (norm.trim() === "") {
         return null;
     }
-    const full = rooted ? norm : `${dir.replace(/\\/g, "/").replace(/\/+$/, "")}/${norm}`;
-    const root = full.startsWith("/") ? "/" : full.slice(0, 3);
+    const rooted = (norm.startsWith("/") && !norm.startsWith("//")) || /^[A-Za-z]:\//.test(norm);
+    const folder = normalize(dir.replace(/\\/g, "/"));
+    if (!rooted && (norm.startsWith("//") || /^[A-Za-z]:/.test(norm) || folder == null)) {
+        return null;
+    }
+    const path = normalize(rooted ? norm : `${folder.replace(/\/$/, "")}/${norm}`);
+    return path == null || path === folder || path.endsWith("/") ? null : path;
+}
+
+// `path` (`/` separators) with `.` and `..` resolved under its root, `/` or `C:/` (`C:` too);
+// null for one with no such root (UNC, drive-relative, relative). The root alone stays `/` or `C:/`.
+function normalize(path) {
+    const drive = /^[A-Za-z]:(\/|$)/.test(path);
+    if (!drive && (!path.startsWith("/") || path.startsWith("//"))) {
+        return null;
+    }
+    const root = drive ? `${path.slice(0, 2)}/` : "/";
     const parts = [];
-    for (const part of full.slice(root.length).split("/")) {
+    for (const part of path.slice(drive ? 2 : 1).split("/")) {
         if (part === "..") {
             parts.pop();
         } else if (part !== "" && part !== ".") {
             parts.push(part);
         }
     }
-    return parts.length > 0 ? root + parts.join("/") : null;
+    return root + parts.join("/");
 }
 
 module.exports = plugin.defineWindow((ctx) => {

@@ -99,14 +99,16 @@ fn resolve_confined_session_path(
         },
     };
     let dir = app.session(effective_sid).map(|i| i.directory.clone()).unwrap_or_default();
-    // `outside` (built-in callers only) also takes an absolute path outside the folder, which the
-    // Files viewer reads through the server by its own folder, as the timeline's View file does.
-    let path = crate::tool_open::relative(raw_path, &dir)
-        .filter(|rel| crate::tool_open::within(app, &dir, rel))
-        .or_else(|| if outside { crate::tool_open::outside(raw_path) } else { None });
+    // `outside` (built-in callers only) also opens a file outside the folder by its absolute path
+    // (a symlink out of it too), which Files reads through the server as View file does.
+    let path = match crate::tool_open::relative(raw_path, &dir) {
+        Some(rel) if crate::tool_open::within(app, &dir, &rel) => Some(rel),
+        Some(rel) if outside => crate::tool_open::outside(&opencode_kit::path::absolute(&dir, &rel)),
+        _ if outside => crate::tool_open::outside(raw_path),
+        _ => None,
+    };
     let why = if outside { "is not a file path" } else { "is outside the session folder" };
-    let path = path.ok_or_else(|| JsError::runtime(format!("{what}: path '{raw_path}' {why}")))?;
-    Ok((effective_sid.to_owned(), dir, path))
+    Ok((effective_sid.to_owned(), dir, path.ok_or_else(|| JsError::runtime(format!("{what}: path '{raw_path}' {why}")))?))
 }
 
 /// Contract-bound body of `Workspace.OpenFile(sessionId, path, options?)`.
