@@ -633,7 +633,7 @@ mod tests {
     async fn invalid_service_config_fails_resolve_while_server_and_standalone_ignore_it() {
         let dir = opencode_util::temp::tempdir().unwrap();
         let paths = paths(dir.path());
-        let file = paths.config.join("service.json");
+        let file = paths.config.join(opencode_local::channel::filename(opencode_local::channel::DEFAULT));
         let raw = r#"{"port":"4096"}"#;
         std::fs::write(&file, raw).unwrap();
 
