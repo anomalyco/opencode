@@ -48,6 +48,10 @@ impl SuggestionsHost for App {
         self.kernel.slots.get(&crate::prompt_history::PROMPTS)
     }
 
+    fn prompt_scope(&self) -> Option<String> {
+        self.active_session_id().map(str::to_owned)
+    }
+
     fn shell_mode(&self) -> bool {
         self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell()
     }

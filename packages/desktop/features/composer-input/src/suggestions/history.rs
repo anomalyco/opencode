@@ -29,7 +29,8 @@ const SHELL_TITLE: TextStyle = TextStyle::new(13.0, 440.0).mono().lh(16.0).track
 /// Collects matching `(index, text)` history entries, newest first, mapped by `map`.
 fn collect_matching<'a, T>(host: &'a dyn SuggestionsHost, query: &str, mut map: impl FnMut(usize, &'a str) -> T) -> Vec<T> {
     let query = lower_query(query.trim());
-    let entries = host.prompts().entries(host.shell_mode());
+    let scope = host.prompt_scope();
+    let entries = host.prompts().entries(scope.as_deref(), host.shell_mode());
     let mut out = if query.is_empty() { Vec::with_capacity(entries.len()) } else { Vec::new() };
     for (i, entry) in entries.iter().enumerate() {
         if contains_fold(&entry.text, &query) {
@@ -68,7 +69,8 @@ pub(super) fn has_history_id(host: &dyn SuggestionsHost, query: &str, id: &str) 
     let Some(index) = parse_history_id(id) else {
         return false;
     };
-    let Some(entry) = host.prompts().entries(host.shell_mode()).get(index) else {
+    let scope = host.prompt_scope();
+    let Some(entry) = host.prompts().entries(scope.as_deref(), host.shell_mode()).get(index) else {
         return false;
     };
     let query = lower_query(query.trim());
@@ -79,8 +81,9 @@ pub(super) fn has_history_id(host: &dyn SuggestionsHost, query: &str, id: &str) 
 /// scanning every entry or allocating the full ID list.
 pub(super) fn first_history_id(host: &dyn SuggestionsHost, query: &str) -> Option<String> {
     let query = lower_query(query.trim());
+    let scope = host.prompt_scope();
     host.prompts()
-        .entries(host.shell_mode())
+        .entries(scope.as_deref(), host.shell_mode())
         .iter()
         .enumerate()
         .find_map(|(i, entry)| contains_fold(&entry.text, &query).then(|| format!("history:{i}")))

@@ -88,8 +88,7 @@ pub(super) fn collect(app: &App, (custom_diff_bytes, tree_tls_bytes): (usize, us
 
 fn prompt_history_bytes(prompts: &crate::prompt_history::PromptHistory) -> usize {
     let mut total = 0usize;
-    for shell in [false, true] {
-        let entries = prompts.entries(shell);
+    prompts.for_each_list(|entries| {
         total = total.saturating_add(
             entries
                 .len()
@@ -109,7 +108,7 @@ fn prompt_history_bytes(prompts: &crate::prompt_history::PromptHistory) -> usize
                         .fold(0usize, |a, (_, id)| a.saturating_add(id.capacity())),
                 );
         }
-    }
+    });
     total
 }
 
@@ -539,4 +538,18 @@ pub(super) fn keymap_and_popups_bytes(app: &App) -> usize {
                 .try_untracked(&crate::deep_links::LOOKUPS)
                 .map_or(0, |l| l.estimated_bytes()),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prompt_history_bytes;
+    use crate::prompt_history::{Entry, PromptHistory};
+
+    #[test]
+    fn prompt_history_byte_accounting_covers_every_session_bucket() {
+        let mut prompts = PromptHistory::load(false);
+        prompts.add(Some("ses_a"), Entry { text: "alpha".to_owned(), pills: Vec::new() }, false);
+        prompts.add(Some("ses_b"), Entry { text: "beta".to_owned(), pills: Vec::new() }, false);
+        assert!(prompt_history_bytes(&prompts) > 0);
+    }
 }
