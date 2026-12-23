@@ -21708,9 +21708,6 @@
               "codemode_repl": {
                 "type": "boolean"
               },
-              "codemode_shell_timeout": {
-                "type": "boolean"
-              },
               "codemode_agents": {
                 "type": "boolean"
               },
