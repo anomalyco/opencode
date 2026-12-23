@@ -3,7 +3,7 @@ import { validateRoutes } from "@opentunnel/client/effect"
 import { Service, type Info } from "@opencode/client/effect/service"
 import { Global } from "@opencode/util/global"
 import { OPENCODE_VERSION } from "../src/version"
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { Clock, Deferred, Duration, Effect, FileSystem, Queue, Schedule, Schema } from "effect"
 import { NetAddress } from "effect/net"
 import { TestClock } from "effect/testing"
@@ -223,6 +223,73 @@ test("service config manages environment variables", async () => {
     )
     expect(await Bun.file(path.join(root, "config", "service-local.json")).json()).toEqual({})
   } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("service set persists env before stopping, even when the stop is interrupted", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-set-env-stop-"))
+  const layer = Global.layerWith({ config: path.join(root, "config"), state: path.join(root, "state") })
+  const run = <A, E>(effect: Effect.Effect<A, E, Global.Service | FileSystem.FileSystem>) =>
+    Effect.runPromise(effect.pipe(Effect.provide(layer), Effect.provide(NodeFileSystem.layer)))
+  const stop = spyOn(Service, "stop").mockImplementation(
+    () => Effect.fail(new Error("service stop interrupted")) as never,
+  )
+  try {
+    await expect(run(ServiceConfig.set("env", "OPENCODE_SET_ENV_TEST", "kept"))).rejects.toThrow(
+      "service stop interrupted",
+    )
+    expect(await Bun.file(path.join(root, "config", ServiceConfig.filename())).json()).toEqual({
+      env: { OPENCODE_SET_ENV_TEST: "kept" },
+    })
+    expect(await run(ServiceConfig.get("env", "OPENCODE_SET_ENV_TEST"))).toBe("kept")
+  } finally {
+    stop.mockRestore()
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("service set persists scalar settings before stopping, even when the stop is interrupted", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-set-scalar-stop-"))
+  const layer = Global.layerWith({ config: path.join(root, "config"), state: path.join(root, "state") })
+  const run = <A, E>(effect: Effect.Effect<A, E, Global.Service | FileSystem.FileSystem>) =>
+    Effect.runPromise(effect.pipe(Effect.provide(layer), Effect.provide(NodeFileSystem.layer)))
+  const stop = spyOn(Service, "stop").mockImplementation(
+    () => Effect.fail(new Error("service stop interrupted")) as never,
+  )
+  try {
+    await expect(run(ServiceConfig.set("hostname", "127.0.0.2"))).rejects.toThrow("service stop interrupted")
+    expect(await Bun.file(path.join(root, "config", ServiceConfig.filename())).json()).toEqual({
+      hostname: "127.0.0.2",
+    })
+  } finally {
+    stop.mockRestore()
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("service unset persists env removal before stopping, even when the stop is interrupted", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-unset-env-stop-"))
+  const layer = Global.layerWith({ config: path.join(root, "config"), state: path.join(root, "state") })
+  const run = <A, E>(effect: Effect.Effect<A, E, Global.Service | FileSystem.FileSystem>) =>
+    Effect.runPromise(effect.pipe(Effect.provide(layer), Effect.provide(NodeFileSystem.layer)))
+  const stop = spyOn(Service, "stop").mockImplementation(
+    () => Effect.fail(new Error("service stop interrupted")) as never,
+  )
+  try {
+    await fs.mkdir(path.join(root, "config"), { recursive: true })
+    await Bun.write(
+      path.join(root, "config", ServiceConfig.filename()),
+      JSON.stringify({ env: { OPENCODE_UNSET_ENV_TEST: "stale", OTHER: "kept" } }),
+    )
+    await expect(run(ServiceConfig.unset("env", "OPENCODE_UNSET_ENV_TEST"))).rejects.toThrow(
+      "service stop interrupted",
+    )
+    expect(await Bun.file(path.join(root, "config", ServiceConfig.filename())).json()).toEqual({
+      env: { OTHER: "kept" },
+    })
+  } finally {
+    stop.mockRestore()
     await fs.rm(root, { recursive: true, force: true })
   }
 })
