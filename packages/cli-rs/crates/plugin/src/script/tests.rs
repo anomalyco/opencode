@@ -1900,3 +1900,138 @@ fn the_vendored_globals_declare_what_psychoscript_has() {
         assert!(!declared.contains(omitted), "{omitted}");
     }
 }
+#[test]
+fn heavy_reads_cache_frozen_snapshots_by_stamp() {
+    use abi::types::{ModelInfo, ProviderInfo, SessionInfo};
+    use std::cell::{Cell, RefCell};
+    use std::sync::Arc;
+    struct CacheHost {
+        inner: Rc<TestHost>,
+        models: RefCell<Option<Arc<[ModelInfo]>>>,
+        other: RefCell<Option<Arc<[ModelInfo]>>>,
+        providers: RefCell<Option<Arc<[ProviderInfo]>>>,
+        sessions: RefCell<Vec<abi::Session>>,
+        tabs: RefCell<Vec<abi::Tab>>,
+        rev: Cell<Option<crate::ReadRevisions>>,
+        session_calls: Cell<usize>,
+    }
+    impl abi::Read for CacheHost {
+        fn theme_mode(&self) -> abi::ThemeMode {
+            abi::ThemeMode::Dark
+        }
+        fn color(&self, _: &str) -> Option<abi::Rgba> {
+            None
+        }
+        fn models(&self, loc: Option<&abi::LocationRef>) -> Option<Arc<[ModelInfo]>> {
+            (if loc.is_some_and(|l| l.directory == "/b") { &self.other } else { &self.models }).borrow().clone()
+        }
+        fn providers(&self, _: Option<&abi::LocationRef>) -> Option<Arc<[ProviderInfo]>> {
+            self.providers.borrow().clone()
+        }
+        fn sessions(&self) -> Vec<abi::Session> {
+            self.session_calls.set(self.session_calls.get() + 1);
+            self.sessions.borrow().clone()
+        }
+        fn tabs(&self) -> Vec<abi::Tab> {
+            self.tabs.borrow().clone()
+        }
+    }
+    impl Host for CacheHost {
+        fn app(&self) -> &opentui::App {
+            self.inner.app()
+        }
+        fn theme(&self) -> opencode_tui_ui::theme::Theme {
+            self.inner.theme()
+        }
+        fn keymap(&self) -> &opencode_tui_ui::dialog::DialogKeymap {
+            self.inner.keymap()
+        }
+        fn toast(&self, toast: &abi::Toast) {
+            self.inner.toast(toast);
+        }
+        fn read(&self, f: &mut dyn FnMut(&dyn abi::Read)) {
+            f(self);
+        }
+        fn read_revisions(&self) -> Option<crate::ReadRevisions> {
+            self.rev.get()
+        }
+    }
+    let model = |id: &str| -> ModelInfo {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "modelID": id, "providerID": "p", "name": id, "variants": [], "cost": [], "enabled": true,
+            "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },
+            "time": { "released": 0 }, "status": "active", "limit": { "context": 1000, "output": 100 },
+        }))
+        .unwrap()
+    };
+    let provider = |id: &str| -> ProviderInfo {
+        serde_json::from_value(serde_json::json!({ "id": id, "name": id, "activation": "auto", "package": "p" }))
+            .unwrap()
+    };
+    let session = |title: &str| abi::Session {
+        info: SessionInfo { title: Some(title.into()), ..Default::default() },
+        status: abi::SessionStatus::Idle,
+    };
+    let ch = Rc::new(CacheHost {
+        inner: host(),
+        models: RefCell::new(Some(Arc::from([model("m2"), model("m1")]))),
+        other: RefCell::new(None),
+        providers: RefCell::new(Some(Arc::from([provider("p1")]))),
+        sessions: RefCell::new(vec![session("s1")]),
+        tabs: RefCell::new(vec![abi::Tab { session_id: "t1".into(), active: true, ..Default::default() }]),
+        rev: Cell::new(Some(crate::ReadRevisions { sessions: 1, tabs: (1, 1, 1, false) })),
+        session_calls: Cell::new(0),
+    });
+    let init = r#"
+import { define } from "opencode:plugin"
+let prev = null
+const throws = (fn) => { try { fn(); return false } catch { return true } }
+export default define((setup) => {
+  setup.command({ name: "check" }, (host) => {
+    const m = host.models(), p = host.providers(), s = host.sessions(), t = host.tabs()
+    const mb = host.models({ directory: "/b" }), mba = host.models(["/b"])
+    const same = prev ? [m !== prev.ma, m[0] === prev.m, p[0] === prev.p, s[0] === prev.s, t[0] === prev.t].join(",") : "first"
+    const frozen = [m, p, s, t].every((a) => !Object.isFrozen(a) && Object.isFrozen(a[0])) && throws(() => { m[0].name = "x" })
+    const mbaId = mba === undefined ? "none" : Array.isArray(mba) && mba.length === 1 ? mba[0].id : "bad"
+    const msg = `${same}|${frozen}|${m[0].id}/${m.length}:${p[0].id}/${p.length}:${s[0].info.title}/${s.length}:${t[0].session_id}/${t.length}:${mb ? mb[0].id : "none"}:${mbaId}`
+    prev = { ma: m, m: m[0], p: p[0], s: s[0], t: t[0] }
+    m.sort((a, b) => (a.id < b.id ? -1 : 1)); m.push(m[0]); p.sort().push(p[0]); s.sort().push(s[0]); t.sort().push(t[0])
+    host.toast({ variant: "info", message: msg })
+  })
+})
+"#;
+    let reg = Registry::define(Vec::new(), []);
+    reg.add(define(&script_sources(init), None).unwrap().0);
+    reg.activate(&(ch.clone() as Rc<dyn Host>));
+    let check = || {
+        run_cmd(&ch.inner, "check", None);
+        assert_eq!(failure(&reg, "test.script"), None);
+    };
+    check();
+    check();
+    assert_eq!(ch.session_calls.get(), 1);
+    *ch.models.borrow_mut() = Some(Arc::from([model("m3")]));
+    *ch.other.borrow_mut() = Some(Arc::from([model("mb")]));
+    *ch.providers.borrow_mut() = Some(Arc::from([provider("p2")]));
+    *ch.sessions.borrow_mut() = vec![session("s2")];
+    ch.tabs.borrow_mut()[0].session_id = "t2".into();
+    ch.rev.set(Some(crate::ReadRevisions { sessions: 2, tabs: (1, 2, 1, false) }));
+    check();
+    ch.rev.set(None);
+    *ch.other.borrow_mut() = None;
+    check();
+    *ch.sessions.borrow_mut() = vec![session("s3")];
+    ch.rev.set(Some(crate::ReadRevisions { sessions: 2, tabs: (1, 2, 1, false) }));
+    check();
+    assert_eq!(ch.session_calls.get(), 4);
+    assert_eq!(
+        said(&ch.inner),
+        [
+            "first|true|m2/2:p1/1:s1/1:t1/1:none:none",
+            "true,true,true,true,true|true|m2/2:p1/1:s1/1:t1/1:none:none",
+            "true,false,false,false,false|true|m3/1:p2/1:s2/1:t2/1:mb:mb",
+            "true,true,true,false,false|true|m3/1:p2/1:s2/1:t2/1:none:none",
+            "true,true,true,false,false|true|m3/1:p2/1:s3/1:t2/1:none:none",
+        ]
+    );
+}
