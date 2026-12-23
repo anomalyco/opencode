@@ -55,7 +55,32 @@ function infoText(env, item) {
     return `${source}  ·  ${size}`;
 }
 
+// Inline and legacy images have no blob ID. Only fetch the owning message when the card is visible.
+function attachmentImage(env, item, maxSize) {
+    const path = `/api/session/${env.Server.EncodeUri(item.sessionID)}/message/${env.Server.EncodeUri(item.messageID)}`;
+    const message = env.Server.Resource(path, env.state.revision).json?.data;
+    if (!message) return null;
+    // Both file:<index> and tool:<callID>:<index> end in the file's position in its list.
+    const index = Number(item.id.slice(item.id.lastIndexOf(":") + 1));
+    const file = message.type === "user" ? message.files?.[index]
+        : message.content?.find((part) => part.type === "tool" && part.id === item.callID)?.state.content?.[index];
+    if (file?.data) return env.Images.Load(`data:${file.mime};base64,${file.data}`, { maxSize });
+    if (file?.uri?.startsWith("data:")) return env.Images.Load(file.uri, { maxSize });
+    if (file?.uri?.startsWith("media:")) {
+        const hash = env.Server.EncodeUri(file.uri.slice("media:".length));
+        return env.Images.Load(`/api/experimental/media/${hash}`, { maxSize });
+    }
+    return null;
+}
+
 function load(env, file, maxSize) {
+    if (file.attachment) {
+        // Reuse the handle across redraws unless the host evicted it while the card was off screen.
+        const image = file.attachment[maxSize];
+        if (image && env.Images.State(image).status !== "failed") return image;
+        file.attachment[maxSize] = attachmentImage(env, file.attachment.item, maxSize);
+        return file.attachment[maxSize];
+    }
     return file.src ? env.Images.Load(file.src, { maxSize })
         : env.Images.LoadWorkspace(file.path, { maxSize });
 }
@@ -148,7 +173,7 @@ function mediaSource(env, item, local, path) {
 
 // Cached per item: each landing thumbnail redraws the panel, which lays out every loaded item again.
 function file(env, props, item) {
-    const key = `${item.id}:${item.blobID || ""}:${item.environmentID || ""}:${item.path || ""}:${props.directory || ""}`;
+    const key = `${item.id}:${item.blobID || item.key}:${item.environmentID || ""}:${item.path || ""}:${props.directory || ""}`;
     const cached = env.state.files.get(key);
     if (cached) return cached;
     const name = item.name || item.path || item.mime;
@@ -158,7 +183,9 @@ function file(env, props, item) {
     const src = mediaSource(env, item, local, path);
     const playable = (item.type === "audio" || item.type === "video") && env.App.Platform !== "web";
     const clip = playable ? src || local : null;
-    const out = { name, path, local, src, clip, preview: item.type === "image" && Boolean(src || (path && local)) };
+    const attachment = item.type === "image" && !src && item.key.startsWith("sha256:") ? { item } : null;
+    const preview = item.type === "image" && Boolean(src || attachment || (path && local));
+    const out = { name, path, local, src, clip, attachment, preview };
     env.state.files.set(key, out);
     return out;
 }
