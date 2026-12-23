@@ -151,11 +151,15 @@ const formatCodeModeIssues = (
   issues: ReadonlyArray<StandardSchemaV1.Issue>,
   value: unknown,
 ) =>
-  Effect.promise(() => import("@opencode/codemode")).pipe(
-    Effect.map((codemode) =>
-      formatInputIssues(effectiveName(tool), issues, value, codemode.jsonSchemaToTypeScript(inputJsonSchema(schema))),
-    ),
-  )
+  Effect.gen(function* () {
+    const codemode = yield* Effect.promise(() => import("@opencode/codemode"))
+    return formatInputIssues(
+      effectiveName(tool),
+      issues,
+      value,
+      codemode.jsonSchemaToTypeScript(inputJsonSchema(schema)),
+    )
+  })
 
 const validateInput = (
   schema: Tool.ValueSchema<any>,

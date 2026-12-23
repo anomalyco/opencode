@@ -252,7 +252,6 @@ const replaceMedia = (
   replace: (media: {
     mime: string
     name: string | undefined
-    bytes: () => number
     inline:
       | { readonly kind: "base64"; readonly data: string }
       | { readonly kind: "bytes"; readonly data: Uint8Array }
@@ -271,7 +270,6 @@ const replaceMedia = (
     const update = replace({
       mime: part.media.mediaType,
       name: part.filename,
-      bytes: () => mediaBytes(part.media),
       inline,
       data: () =>
         source.type === "bytes"
@@ -294,7 +292,6 @@ const replaceMedia = (
       const update = replace({
         mime: item.mime,
         name: item.name,
-        bytes: () => item.uri.length,
         inline: base64 === undefined ? undefined : { kind: "base64", data: base64 },
         data: () => (base64 === undefined ? undefined : Buffer.from(base64, "base64")),
       })

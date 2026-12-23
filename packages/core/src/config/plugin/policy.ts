@@ -51,12 +51,11 @@ export const Plugin = define({
         "integration.use",
         ManagedPolicy.integrationResource(integrationID, current.accounts.get(integrationID)),
       ) === "deny"
-    const runSync = Effect.runSyncWith(yield* Effect.context())
+    const denied: string[] = []
     yield* ctx.provider.transform((providers) => {
       const statements = policies()
       // A provider a well-known origin defines belongs to that origin; others to their own integration.
       const suppliers = ConfigIntegration.suppliers(loaded.entries)
-      const denied: string[] = []
       for (const record of providers.list()) {
         const provider =
           ManagedPolicy.decision(statements, "provider.use", record.provider.id) === "deny" ||
@@ -69,8 +68,8 @@ export const Plugin = define({
         // Skip unconfigured catalog entries; deny-all policies would otherwise log the whole catalog.
         if (record.provider.activation === "enabled") denied.push(record.provider.id)
       }
-      if (denied.length) runSync(Effect.logDebug("providers denied by policy", { providers: denied }))
     })
+    if (denied.length) yield* Effect.logDebug("providers denied by policy", { providers: denied })
     // Every built-in web search provider shares its integration's ID.
     yield* websearch.transform((editor) => {
       const statements = policies()

@@ -4,7 +4,7 @@ import path from "path"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
-import { ImageAspect, ImageResolution } from "@opencode/schema/generate"
+import { ImageAspect } from "@opencode/schema/generate"
 import { Identifier } from "@opencode/schema/identifier"
 import { Global } from "@opencode/util/global"
 import { Duration, Effect, Result, Schema, Scope, Stream } from "effect"
@@ -293,8 +293,7 @@ export const Plugin = {
                   message: `Invalid aspect "${input.aspect}". Use "width:height", such as "16:9" or "1:1".`,
                 })
               const aspect = input.aspect
-              const resolution =
-                input.resolution !== undefined ? Schema.decodeUnknownSync(ImageResolution)(input.resolution) : undefined
+              const resolution = input.resolution
               const variant = resolved.variant
               const ref = `${model.providerID}/${model.id}${variant ? `#${variant}` : ""}`
               const target = input.path ? yield* access.resolve({ path: input.path, kind: "file" }) : undefined

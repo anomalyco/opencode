@@ -1079,7 +1079,8 @@ export const layer = (options?: Options) =>
       const bus = yield* Bus.Service
       const app = yield* App.Service
       const kv = yield* KV.Service
-      const http = (yield* HttpClient.HttpClient).pipe(
+      const client = yield* HttpClient.HttpClient
+      const http = client.pipe(
         HttpClient.retryTransient({
           retryOn: "errors-and-responses",
           times: 2,
