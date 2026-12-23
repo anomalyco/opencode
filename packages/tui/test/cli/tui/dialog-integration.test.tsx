@@ -355,10 +355,223 @@ test("asks for a sign-in an integration reports it needs before it has any conne
   expect(frame).not.toContain("✓")
 })
 
-async function renderMenu(integrationID?: string) {
+test.each(["Claude Code is not installed.", "Claude Code is not logged in. Run `claude auth login`."])(
+  "keeps the picker closed for needs_auth: %s",
+  async (message) => {
+    await using fixture = await renderMenu("anthropic", { message })
+    await fixture.selectClaude()
+    fixture.app.mockInput.pressEnter()
+    const frame = await fixture.app.waitForFrame((frame) => frame.includes("Check again"))
+    expect(frame).toContain(message)
+    expect(frame).not.toContain("Connected Claude Agent")
+    expect(fixture.connected).toEqual([])
+  },
+)
+
+test.each(["enter", "right"])(
+  "rechecks a Claude Agent account with %s and opens the picker only after success",
+  async (key) => {
+    const check = Promise.withResolvers<Response>()
+    await using fixture = await renderMenu("anthropic", {
+      existing: { message: "Claude Code is not installed.", url: "https://code.claude.com/docs/en/setup" },
+      response: check.promise,
+    })
+    await fixture.app.waitForFrame((frame) => frame.includes("Sign in required"))
+    fixture.app.mockInput.pressArrow("down")
+    const select = () =>
+      key === "enter" ? fixture.app.mockInput.pressEnter() : fixture.app.mockInput.pressArrow("right")
+    select()
+    const setup = await fixture.app.waitForFrame((frame) => frame.includes("Check again"))
+    expect(setup).toContain("Claude Code is not installed")
+    select()
+    await fixture.app.waitForFrame((frame) => frame.includes("Checking Claude Code"))
+    fixture.app.mockInput.pressEnter()
+    expect(fixture.connected).toEqual([])
+    check.resolve(new Response(null, { status: 204 }))
+    await fixture.app.waitForFrame((frame) => frame.includes("Connected Claude Agent"))
+    expect(fixture.requests).toEqual([{ methodID: "claude-login", answer: { credentialID: "cred_claude" } }])
+    expect(fixture.connected).toEqual(["claude-agent"])
+  },
+)
+
+test("names the confirmed Claude Agent login even when another account was added during reconnect", async () => {
+  await using fixture = await renderMenu("anthropic", {
+    existing: { message: "Sign in again" },
+    concurrent: true,
+  })
+  await fixture.app.waitForFrame((frame) => frame.includes("Sign in required"))
+  fixture.app.mockInput.pressArrow("down")
+  fixture.app.mockInput.pressEnter()
+  await fixture.app.waitForFrame((frame) => frame.includes("Check again"))
+  fixture.app.mockInput.pressEnter()
+  const frame = await fixture.app.waitForFrame((frame) => frame.includes("Connected Claude Agent"))
+  expect(frame).toContain("Connected Claude Agent as Design")
+  expect(frame).not.toContain("as Personal")
+})
+
+test("shows the Claude Code check error without opening the model picker", async () => {
+  const message = "Claude Code is too old. Run `claude update`."
+  await using fixture = await renderMenu("anthropic", {
+    response: Promise.resolve(
+      json({ _tag: "InvalidRequestError", kind: "integration_authorization", message }, { status: 400 }),
+    ),
+  })
+  const setup = await fixture.selectClaude()
+  expect(setup).toContain("claude auth login")
+  expect(fixture.requests).toEqual([])
+  fixture.app.mockInput.pressKey("c")
+  await fixture.app.waitForFrame((frame) => frame.includes("Copied to clipboard"))
+  expect(fixture.copied).toEqual(["claude auth login"])
+  fixture.app.mockInput.pressEnter()
+  const frame = await fixture.app.waitForFrame((frame) => frame.includes("claude update"))
+  expect(frame).toContain("Check again")
+  expect(fixture.connected).toEqual([])
+})
+
+test.each([
+  ["posix", "/tmp/O'Brien $team", "CLAUDE_CONFIG_DIR='/tmp/O'\\''Brien $team' claude auth login"],
+  ["powershell", "C:\\O'Brien", "$env:CLAUDE_CONFIG_DIR = 'C:\\O''Brien'; claude auth login"],
+])("copies the configured %s command, never the server error", async (shell, configDir, command) => {
+  await using fixture = await renderMenu("anthropic", {
+    metadata: { shell, configDir },
+    message: "Run `some other command`.",
+  })
+  await fixture.selectClaude()
+  fixture.app.mockInput.pressEnter()
+  await fixture.app.waitForFrame((frame) => frame.includes("some other command"))
+  fixture.app.mockInput.pressKey("c")
+  await fixture.app.waitForFrame((frame) => frame.includes("Copied to clipboard"))
+  expect(fixture.copied).toEqual([command])
+})
+
+test("retries a failed sync without creating another Claude Agent credential", async () => {
+  await using fixture = await renderMenu("anthropic", { failSync: true })
+  await fixture.selectClaude()
+  fixture.app.mockInput.pressEnter()
+  await fixture.app.waitForFrame((frame) => frame.includes("Check again"))
+  expect(fixture.connected).toEqual([])
+  fixture.app.mockInput.pressEnter()
+  await fixture.app.waitForFrame((frame) => frame.includes("Connected Claude Agent"))
+  expect(fixture.requests).toHaveLength(1)
+  expect(fixture.connected).toEqual(["claude-agent"])
+})
+
+test.each(["switched", "deleted", "ambiguous"] as const)(
+  "does not confirm a different Claude Agent login after a failed sync (%s)",
+  async (change) => {
+    await using fixture = await renderMenu("anthropic", { failSync: true, change })
+    await fixture.app.waitForFrame((frame) => frame.includes("Add account"))
+    fixture.app.mockInput.pressEnter()
+    await fixture.selectClaude()
+    fixture.app.mockInput.pressEnter()
+    await fixture.app.waitForFrame((frame) => frame.includes("Check again"))
+    fixture.app.mockInput.pressEnter()
+    const frame = await fixture.app.waitForFrame(
+      (frame) => frame.includes("Could not confirm") || frame.includes("Connected Claude Agent"),
+    )
+    expect(frame).toContain("Could not confirm")
+    if (change !== "switched") {
+      expect(frame).toContain("Reopen /connect")
+      expect(frame).not.toContain("Check again")
+    }
+    expect(fixture.requests).toHaveLength(1)
+    expect(fixture.connected).toEqual([])
+  },
+)
+
+test("checks the newly created Claude Agent credential again after needs_auth", async () => {
+  await using fixture = await renderMenu("anthropic", { message: "Sign in to Claude Code" })
+  await fixture.selectClaude()
+  fixture.app.mockInput.pressEnter()
+  await fixture.app.waitForFrame((frame) => frame.includes("Sign in to Claude Code"))
+  expect(fixture.connected).toEqual([])
+  fixture.app.mockInput.pressEnter()
+  await fixture.app.waitForFrame((frame) => frame.includes("Connected Claude Agent"))
+  expect(fixture.requests).toHaveLength(2)
+  expect(fixture.requests[1]).toEqual({ methodID: "claude-login", answer: { credentialID: "cred_new" } })
+  expect(fixture.connected).toEqual(["claude-agent"])
+})
+
+test("does not trust a server that saves Claude Agent before checking the login", async () => {
+  await using fixture = await renderMenu("anthropic", { legacy: true })
+  expect(await fixture.selectClaude()).toContain("Update the OpenCode server")
+  fixture.app.mockInput.pressEnter()
+  await fixture.app.waitForVisualIdle()
+  expect(fixture.requests).toEqual([])
+  expect(fixture.connected).toEqual([])
+})
+
+test("ignores a Claude Code check after reopening the dialog", async () => {
+  const check = Promise.withResolvers<Response>()
+  await using fixture = await renderMenu("anthropic", { response: check.promise })
+  await fixture.selectClaude()
+  fixture.app.mockInput.pressEnter()
+  await fixture.app.waitForFrame((frame) => frame.includes("Checking Claude Code"))
+  fixture.app.mockInput.pressEscape()
+  await fixture.app.waitForFrame((frame) => !frame.includes("Checking Claude Code"))
+  fixture.reopen()
+  await fixture.selectClaude()
+  check.resolve(new Response(null, { status: 204 }))
+  await fixture.app.waitForVisualIdle()
+  expect(fixture.connected).toEqual([])
+  expect(fixture.app.captureCharFrame()).toContain("Install Claude Code")
+  expect(fixture.app.captureCharFrame()).not.toContain("Connected Claude Agent")
+})
+
+async function renderMenu(
+  integrationID?: string,
+  claude?: {
+    metadata?: { shell: string; configDir: string }
+    failSync?: boolean
+    change?: "switched" | "deleted" | "ambiguous"
+    concurrent?: boolean
+    legacy?: boolean
+    existing?: { message: string; url?: string }
+    message?: string
+    response?: Promise<Response>
+  },
+) {
+  const connected: (string | undefined)[] = []
+  const requests: unknown[] = []
+  const copied: string[] = []
+  let open!: () => void
+  let saved = false
+  let failSync = claude?.failSync
   const calls = createFetch(async (url, request) => {
+    if (url.pathname === "/api/integration/claude-agent/connect/external") {
+      requests.push(await request.json())
+      const response = (await claude?.response) ?? new Response(null, { status: 204 })
+      saved = response.ok
+      return response
+    }
     if (url.pathname !== "/api/integration") return undefined
+    if (saved && failSync) {
+      failSync = false
+      return json({ _tag: "InternalServerError", message: "Sync failed" }, { status: 500 })
+    }
     const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? process.cwd())
+    const problem = saved
+      ? claude?.message && requests.length === 1
+        ? { message: claude.message }
+        : undefined
+      : claude?.existing
+    const account = {
+      type: "credential",
+      id: saved && !claude?.existing ? "cred_new" : "cred_claude",
+      label: claude?.concurrent ? "Design" : "Claude Agent",
+      method: "external",
+      status: problem && { status: "needs_auth", ...problem },
+    }
+    const other = { ...account, id: "cred_other", label: "Other login", status: undefined }
+    const accounts = claude && !saved ? [] : [account]
+    if (claude?.change) {
+      if (!saved || claude.change === "deleted") accounts.splice(0, accounts.length, other)
+      else if (claude.change === "switched") accounts.unshift(other)
+      else accounts.push(other, { ...other, id: "cred_concurrent" })
+    }
+    if (claude?.existing && !saved) accounts.push(other, account)
+    if (claude?.existing && saved) accounts.push(other)
+    if (claude?.concurrent && saved) accounts.push({ ...other, id: "cred_concurrent", label: "Personal" })
     return json({
       location: { directory, project: { id: "proj_test", directory, canonical: directory } },
       data: [
@@ -374,8 +587,16 @@ async function renderMenu(integrationID?: string) {
         {
           id: "claude-agent",
           name: "Claude Agent",
-          methods: [{ type: "external", id: "claude-login", label: "Claude Agent" }],
-          connections: [{ type: "credential", id: "cred_claude", label: "Claude Agent", method: "external" }],
+          metadata: claude?.metadata,
+          methods: [
+            {
+              type: "external",
+              id: "claude-login",
+              label: "Claude Agent",
+              form: claude?.legacy ? undefined : [{ type: "string", key: "credentialID", hidden: true }],
+            },
+          ],
+          connections: accounts,
         },
         { id: "google", name: "Gemini API key", methods: [{ type: "key", label: "Gemini API key" }], connections: [] },
         {
@@ -398,17 +619,28 @@ async function renderMenu(integrationID?: string) {
   function Probe() {
     const data = useData()
     const dialog = useDialog()
-    onMount(() => {
-      void data.location.integration
-        .sync()
-        .then(() => dialog.replace(() => <DialogIntegration integrationID={integrationID} />))
-    })
+    open = () =>
+      dialog.replace(() => (
+        <DialogIntegration
+          integrationID={integrationID}
+          autoConnect={!!claude}
+          onConnected={(id) => connected.push(id)}
+        />
+      ))
+    onMount(() => void data.location.integration.sync().then(open))
     return null
   }
 
   const app = await testRender(
     () => (
-      <TestTuiContexts>
+      <TestTuiContexts
+        clipboard={{
+          read: async () => undefined,
+          write: async (value) => {
+            copied.push(value)
+          },
+        }}
+      >
         <ConfigProvider config={createTuiResolvedConfig()}>
           <Keymap.Provider>
             <ToastProvider>
@@ -419,6 +651,7 @@ async function renderMenu(integrationID?: string) {
                       <DialogProvider>
                         <Probe />
                       </DialogProvider>
+                      <Toast />
                     </ThemeProvider>
                   </LocationProvider>
                 </DataProvider>
@@ -434,6 +667,15 @@ async function renderMenu(integrationID?: string) {
 
   return {
     app,
+    connected,
+    requests,
+    copied,
+    reopen: () => open(),
+    async selectClaude() {
+      await app.waitForFrame((frame) => frame.includes("Connect Anthropic"))
+      app.mockInput.pressEnter()
+      return app.waitForFrame((frame) => frame.includes("Install Claude Code"))
+    },
     [Symbol.asyncDispose]: async () => app.renderer.destroy(),
   }
 }

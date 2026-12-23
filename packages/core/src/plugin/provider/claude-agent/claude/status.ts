@@ -1,6 +1,7 @@
 export * as ClaudeStatus from "./status.js"
 
 import { Effect, Queue, Semaphore, Stream, SubscriptionRef } from "effect"
+import type { IntegrationConnection } from "../../../../integration/connection.js"
 import type { ClaudeIO } from "./io.js"
 import { ClaudeProbe } from "./probe.js"
 import { ClaudeQueryOptions } from "./query-options.js"
@@ -15,16 +16,19 @@ type Ready = {
   readonly context?: ContextWindow
 }
 
-export type State =
+export type State = (
   | { readonly type: "checking" }
   | { readonly type: "missing" }
   | { readonly type: "failed"; readonly message: string }
   | Ready
+) & { readonly credentialID?: string }
 
 export interface Interface {
   readonly state: SubscriptionRef.SubscriptionRef<State>
   readonly updates: Stream.Stream<Ready | Switch>
-  readonly refresh: () => Effect.Effect<void>
+  readonly refresh: (credentialID?: string) => Effect.Effect<void>
+  readonly check: (credentialID: string) => Effect.Effect<void, Error>
+  readonly configDir: () => Effect.Effect<string | undefined>
   // What a chat's own process found on startup or a model switch
   readonly report: (next: State | Switch) => Effect.Effect<void>
 }
@@ -43,23 +47,40 @@ export const make = Effect.fn("ClaudeStatus.make")(function* (
     if (next.type === "ready" || next.type === "context") yield* Queue.offer(updates, next)
   })
 
-  // Serialized so a reconnect checks again after startup, rather than racing it with an older account snapshot.
-  const refresh = Effect.fn("ClaudeStatus.refresh")(function* () {
+  const environment = () => connection().pipe(Effect.map((env) => ClaudeQueryOptions.withoutDefaultFolder(env, io)))
+  const configDir = () => environment().pipe(Effect.map((env) => env.CLAUDE_CONFIG_DIR ?? io.env().CLAUDE_CONFIG_DIR))
+  const probe = Effect.fn("ClaudeStatus.probe")(function* () {
     const executable = io.which()
-    if (!executable) return yield* SubscriptionRef.set(state, { type: "missing" })
-    const env = ClaudeQueryOptions.withoutDefaultFolder(yield* connection(), io)
-    const next = yield* ClaudeProbe.run(ClaudeQueryOptions.base({ executable, io, connection: env })).pipe(
-      Effect.map((probe): State => ({ type: "ready", probe, configDir: env.CLAUDE_CONFIG_DIR })),
+    if (!executable) return { type: "missing" } as const
+    const env = yield* environment()
+    const options = ClaudeQueryOptions.base({ executable, io, connection: env })
+    return yield* ClaudeProbe.run(options).pipe(
+      Effect.map((probe): Ready => ({ type: "ready", probe, configDir: options.env?.CLAUDE_CONFIG_DIR })),
       Effect.catch((error) =>
         Effect.logWarning("Claude Code login check failed", { cause: error.cause }).pipe(
-          Effect.as<State>({
+          Effect.as({
             type: "failed",
             message: error.cause instanceof Error ? error.cause.message : String(error.cause),
-          }),
+          } as const),
         ),
       ),
     )
-    yield* publish(next)
+  })
+
+  // A reconnect must wait for any startup probe. The switch event can arrive after another account is active.
+  const refresh = Effect.fn("ClaudeStatus.refresh")(function* (credentialID?: string) {
+    const next = yield* probe()
+    yield* publish(credentialID ? { ...next, credentialID } : next)
+  }, lock.withPermit)
+  const check = Effect.fn("ClaudeStatus.check")(function* (credentialID: string) {
+    const next = yield* probe()
+    const issue = problem(next)
+    if (issue) return yield* Effect.fail(new Error(issue.message))
+    if (next.type === "ready") {
+      const error = ClaudeProbe.versionError(next.probe.version)
+      if (error) return yield* Effect.fail(error)
+      yield* publish({ ...next, credentialID })
+    }
   }, lock.withPermit)
 
   // A model with its own configDir runs another account, which must not replace the provider's login, prices and models.
@@ -74,5 +95,18 @@ export const make = Effect.fn("ClaudeStatus.make")(function* (
     yield* publish(next)
   })
 
-  return { state, updates: Stream.fromQueue(updates), refresh, report } satisfies Interface
+  return { state, updates: Stream.fromQueue(updates), refresh, check, configDir, report } satisfies Interface
 })
+
+export function problem(state: State): IntegrationConnection.Status | undefined {
+  if (state.type === "missing")
+    return {
+      status: "needs_auth",
+      message: "Claude Code is not installed. Install it, then run `claude auth login`.",
+      url: "https://code.claude.com/docs/en/setup",
+    }
+  if (state.type === "failed") return { status: "needs_auth", message: state.message }
+  if (state.type === "ready" && !ClaudeProbe.isLoggedIn(state.probe.account))
+    return { status: "needs_auth", message: ClaudeProbe.loginMessage(state.configDir) }
+  return undefined
+}

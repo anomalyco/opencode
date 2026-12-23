@@ -2,10 +2,8 @@ export * as ClaudeIntegration from "./integration.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Stream, SubscriptionRef } from "effect"
-import type { IntegrationConnection } from "../../../integration/connection.js"
-import { ProviderRefresh } from "../refresh.js"
-import { ClaudeProbe } from "./claude/probe.js"
-import type { ClaudeStatus } from "./claude/status.js"
+import { Integration } from "../../../integration.js"
+import { ClaudeStatus } from "./claude/status.js"
 import { ClaudeProvider } from "./provider.js"
 
 export const METHOD_ID = "claude-login"
@@ -14,13 +12,39 @@ export const register = Effect.fn("ClaudeIntegration.register")(function* (
   ctx: Context,
   status: ClaudeStatus.Interface,
 ) {
-  yield* ctx.integration.transform((editor) => {
-    editor.update(ClaudeProvider.ID, (integration) => {
+  const integrations = yield* Integration.Service
+  const integrationID = Integration.ID.make(ClaudeProvider.ID)
+  let configDir = yield* status.configDir()
+  yield* ctx.event.subscribe({ types: ["provider.updated"] }).pipe(
+    Stream.runForEach(() =>
+      Effect.gen(function* () {
+        const next = yield* status.configDir()
+        if (next === configDir) return
+        configDir = next
+        yield* integrations.reload()
+      }),
+    ),
+    Effect.forkScoped({ startImmediately: true }),
+  )
+  yield* integrations.transform((editor) => {
+    editor.update(integrationID, (integration) => {
       integration.name = "Claude Agent"
+      if (configDir)
+        integration.metadata = {
+          ...integration.metadata,
+          configDir,
+          shell: process.platform === "win32" ? "powershell" : "posix",
+        }
     })
     editor.method.update({
-      integrationID: ClaudeProvider.ID,
-      method: { id: METHOD_ID, type: "external", label: "Claude Agent" },
+      integrationID,
+      method: {
+        id: Integration.MethodID.make(METHOD_ID),
+        type: "external",
+        label: "Claude Agent",
+        form: [{ type: "string", key: "credentialID", hidden: true, minLength: 1 }],
+      },
+      check: status.check,
     })
   })
 
@@ -30,31 +54,29 @@ export const register = Effect.fn("ClaudeIntegration.register")(function* (
         if (state.type === "checking") return
         const connection = yield* ctx.integration.connection.active(ClaudeProvider.ID)
         if (!connection) return
+        if (state.credentialID && (connection.type !== "credential" || connection.id !== state.credentialID)) return
         yield* ctx.integration.connection.status({
           integrationID: ClaudeProvider.ID,
           connection,
-          status: problem(state),
+          status: ClaudeStatus.problem(state),
         })
       }),
     ),
     Effect.forkScoped,
   )
 
-  // Check again when the user connects. opencode keeps a problem per connection, so a new connection starts with
-  // none, and the user may have just run `claude auth login`.
-  yield* ProviderRefresh.onSwitch(ClaudeProvider.ID, status.refresh())
+  // Compare the actual switch with the verified login. Reactivating the same account emits no switch.
+  yield* ctx.event.subscribe({ types: ["credential.switched"] }).pipe(
+    Stream.filter((event) => String(event.data.integrationID) === ClaudeProvider.ID),
+    Stream.runForEach((event) =>
+      Effect.gen(function* () {
+        const id = event.data.credentialID
+        if (!id) return yield* SubscriptionRef.set(status.state, { type: "checking" })
+        const state = yield* SubscriptionRef.get(status.state)
+        if (state.type === "ready" && state.credentialID === id) return
+        yield* status.refresh(id)
+      }),
+    ),
+    Effect.forkScoped({ startImmediately: true }),
+  )
 })
-
-function problem(state: ClaudeStatus.State): IntegrationConnection.Status | undefined {
-  if (state.type === "missing")
-    return {
-      status: "needs_auth",
-      message: "Claude Code is not installed. Install it, then run `claude auth login`.",
-      url: "https://code.claude.com/docs/en/setup",
-    }
-  // The message already says what went wrong with Claude Code.
-  if (state.type === "failed") return { status: "needs_auth", message: state.message }
-  if (state.type === "ready" && !ClaudeProbe.isLoggedIn(state.probe.account))
-    return { status: "needs_auth", message: ClaudeProbe.loginMessage(state.configDir) }
-  return undefined
-}

@@ -2,6 +2,7 @@ export * as ClaudeProbe from "./probe.js"
 
 import type { AccountInfo, ModelInfo, Options, Query } from "@anthropic-ai/claude-agent-sdk"
 import { Effect, Schema } from "effect"
+import { loginCommand } from "./login.js"
 import { ClaudeSDK } from "./sdk.js"
 
 export interface Model extends ModelInfo {
@@ -119,10 +120,8 @@ export function isLoggedIn(account: AccountInfo) {
 }
 
 export function loginMessage(configDir: string | undefined) {
-  if (!configDir) return "Claude Code is not logged in. Run `claude auth login` in a terminal."
-  if (process.platform === "win32")
-    return `Claude Code is not logged in. Run \`$env:CLAUDE_CONFIG_DIR = "${configDir}"; claude auth login\` in PowerShell.`
-  return `Claude Code is not logged in. Run \`CLAUDE_CONFIG_DIR="${configDir}" claude auth login\` in a terminal.`
+  const shell = configDir && process.platform === "win32" ? "PowerShell" : "a terminal"
+  return `Claude Code is not logged in. Run \`${loginCommand(configDir)}\` in ${shell}.`
 }
 
 async function* waitFor(done: Promise<void>): AsyncGenerator<never> {

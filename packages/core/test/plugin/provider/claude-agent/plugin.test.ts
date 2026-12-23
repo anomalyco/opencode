@@ -528,6 +528,165 @@ describe("ClaudeAgentPlugin idle subagents", () => {
 })
 
 describe("ClaudeAgentPlugin connection", () => {
+  const login = Effect.fn(function* (credentialID?: string) {
+    const integrations = yield* Integration.Service
+    yield* integrations.connection.external({
+      integrationID,
+      methodID: Integration.MethodID.make(ClaudeIntegration.METHOD_ID),
+      answer: credentialID ? { credentialID } : {},
+    })
+  })
+
+  it.live("rejects a missing Claude Code before saving a login", () =>
+    Effect.gen(function* () {
+      yield* addPlugin({ ...FakeIO.make({ claude: FakeClaude.make([]) }), which: () => undefined })
+      expect((yield* Effect.flip(login())).message).toContain("Claude Code is not installed")
+      const credentials = yield* Credential.Service
+      expect(yield* credentials.list(integrationID)).toHaveLength(0)
+    }),
+  )
+
+  it.live("checks the current Claude Code login even with saved models and reports startup and version errors", () =>
+    Effect.gen(function* () {
+      const old = FakeClaude.expectStartup()
+      old.reply.claude_code_version = "2.1.247"
+      const claude = FakeClaude.make([
+        FakeClaude.expectStartup({ recording: "startup-logged-out" }),
+        FakeClaude.expectStartup({ exitCode: 1 }),
+        old,
+        FakeClaude.expectStartup(),
+      ])
+      const store = yield* storage
+      yield* store.set("models", { models: [{ id: "sonnet", name: "Sonnet", efforts: [] }] })
+      yield* addPlugin(FakeIO.make({ claude }))
+      expect((yield* Effect.flip(login())).message).toContain("claude auth login")
+      expect((yield* Effect.flip(login())).message).toContain("code 1")
+      expect((yield* Effect.flip(login())).message).toContain("claude update")
+      yield* login()
+      const credentials = yield* Credential.Service
+      expect(yield* credentials.list(integrationID)).toHaveLength(1)
+      expect(yield* connectionStatus).toBeUndefined()
+      claude.check()
+    }),
+  )
+
+  it.live("rechecks only the selected login without replacing or relabeling any credentials", () =>
+    Effect.gen(function* () {
+      const release = Promise.withResolvers<void>()
+      const delayed = FakeClaude.expectStartup({ recording: "startup-logged-out", hold: release.promise })
+      const back = FakeClaude.expectStartup()
+      const claude = FakeClaude.make([
+        FakeClaude.expectStartup(),
+        FakeClaude.expectStartup(),
+        FakeClaude.expectStartup({ recording: "startup-logged-out" }),
+        FakeClaude.expectStartup(),
+        FakeClaude.expectStartup(),
+        delayed,
+        back,
+      ])
+      yield* addPlugin(FakeIO.make({ claude }))
+      const credentials = yield* Credential.Service
+      const integrations = yield* Integration.Service
+      yield* login()
+      const [work] = yield* credentials.list(integrationID)
+      yield* credentials.update(work.id, { label: "Work" })
+      yield* login()
+      const personal = (yield* credentials.list(integrationID)).find((item) => item.id !== work.id)
+      if (!personal) throw new Error("Expected a separate Claude Agent login")
+      expect(personal.label).not.toBe("Work")
+      yield* credentials.update(personal.id, { label: "Personal" })
+      const before = yield* credentials.list(integrationID)
+      const problem = { status: "needs_auth" as const, message: "Sign in again" }
+      yield* integrations.connection.status({
+        integrationID,
+        connection: { type: "credential", method: "external", id: work.id, label: "Work" },
+        status: problem,
+      })
+      expect((yield* Effect.flip(login(work.id))).message).toContain("claude auth login")
+      expect(yield* credentials.list(integrationID)).toEqual(before)
+      expect(yield* connectionStatus).toBeUndefined()
+      expect((yield* integrations.get(integrationID))?.connections).toContainEqual(
+        expect.objectContaining({ id: work.id, status: problem }),
+      )
+      yield* login(work.id)
+      yield* login(work.id)
+      expect(yield* credentials.list(integrationID)).toMatchObject([
+        { id: personal.id, label: "Personal" },
+        { id: work.id, label: "Work" },
+      ])
+      expect(yield* connectionStatus).toBeUndefined()
+      yield* credentials.activate(personal.id)
+      yield* Effect.promise(() => claude.started(delayed))
+      yield* credentials.activate(work.id)
+      release.resolve()
+      yield* Effect.promise(() => claude.reached(back))
+      expect(yield* connectionStatus).toBeUndefined()
+      claude.check()
+    }),
+  )
+
+  it.live("does not report a late startup probe against a newly activated login", () =>
+    Effect.gen(function* () {
+      const first = yield* connect
+      yield* connect
+      const release = Promise.withResolvers<void>()
+      const startup = FakeClaude.expectStartup({ recording: "startup-logged-out", hold: release.promise })
+      const resume = Promise.withResolvers<void>()
+      const switched = FakeClaude.expectStartup({ hold: resume.promise })
+      const claude = FakeClaude.make([startup, switched])
+      yield* addPlugin(FakeIO.make({ claude }))
+      yield* Effect.promise(() => claude.started(startup))
+      const credentials = yield* Credential.Service
+      yield* credentials.activate(first.id)
+      release.resolve()
+      yield* Effect.promise(() => claude.started(switched))
+      const status = yield* connectionStatus
+      resume.resolve()
+      yield* Effect.promise(() => claude.reached(switched))
+      expect(status).toBeUndefined()
+      claude.check()
+    }),
+  )
+
+  it.live("uses the configured login folder for setup and the probe", () =>
+    Effect.gen(function* () {
+      const claude = FakeClaude.make([FakeClaude.expectStartup({ recording: "startup-logged-out" })])
+      yield* addPlugin(FakeIO.make({ claude }))
+      const providers = yield* Provider.Service
+      const integrations = yield* Integration.Service
+      const configDir = path.join(os.homedir(), "Claude Work")
+      yield* providers.transform((editor) => {
+        editor.update(ClaudeProvider.ID, (provider) => {
+          provider.settings = { configDir: ["~/Claude Work", "~/other"] }
+        })
+      })
+      const setup = yield* eventually(integrations.get(integrationID), (info) => info?.metadata?.configDir === configDir)
+      expect(setup?.metadata?.shell).toBe(process.platform === "win32" ? "powershell" : "posix")
+      expect((yield* Effect.flip(login())).message).toContain(configDir)
+      expect(claude.runs[0]?.env.CLAUDE_CONFIG_DIR).toBe(configDir)
+      claude.check()
+    }),
+  )
+
+  it.live("rejects an unrelated or missing credential without creating a new login", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const other = yield* credentials.create({
+        integrationID: Integration.ID.make("azure"),
+        value: Credential.External.make({
+          type: "external",
+          methodID: Integration.MethodID.make(ClaudeIntegration.METHOD_ID),
+        }),
+      })
+      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      for (const id of [other.id, Credential.ID.create()]) {
+        expect((yield* Effect.flip(login(id))).message).toContain("Credential not found")
+      }
+      expect(yield* credentials.list(integrationID)).toHaveLength(0)
+      expect(yield* credentials.get(other.id)).toEqual(other)
+    }),
+  )
+
   it.live("connecting without claude installed asks the user to install it", () =>
     Effect.gen(function* () {
       const claude = FakeClaude.make([])
