@@ -143,7 +143,7 @@ export const chatAuth = Effect.fnUntraced(function* (
     const filled = yield* identities.headers(input.headers)
     return {
       connection: undefined,
-      credential: Credential.Key.make({ type: "key", key: token }),
+      credential: undefined,
       headers: Identity.requestHeaders({ identity: named, token, headers: input.headers, filled }) ?? {},
       secret: `identity:${named}`,
     }
@@ -242,7 +242,7 @@ export function applyDiscoveredModels(
           : known
             ? known.capabilities.input.filter(
                 (input) =>
-                  !(lite?.package ?? model.package ?? providerPackage ?? openaiCompatible).endsWith(
+                  !(model.package ?? lite?.package ?? providerPackage ?? openaiCompatible).endsWith(
                     "openai-compatible",
                   ) ||
                   input === "text" ||
