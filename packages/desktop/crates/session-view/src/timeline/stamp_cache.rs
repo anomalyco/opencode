@@ -78,6 +78,7 @@ pub(super) struct TableKnobs {
     hug: bool,
     fade: TableFade,
     columns: TableColumns,
+    hang: bool,
     user_markdown: bool,
     reduced_motion: bool,
     render_tier: Option<rune::RenderTier>,
@@ -113,6 +114,7 @@ impl TableKnobs {
             } else {
                 TableColumns::Proportional
             },
+            hang: k.get(&crate::knobs::TABLE_ALIGN) > 0.5,
             user_markdown: k.get(&crate::knobs::USER_MARKDOWN) > 0.5,
             reduced_motion,
             render_tier,
@@ -127,6 +129,7 @@ impl TableKnobs {
             self.hug,
             self.fade,
             self.columns,
+            self.hang,
         );
         opencode_ui::readability::set_user_markdown(self.user_markdown);
         opencode_ui::odometer::set_reduced_motion(self.reduced_motion);

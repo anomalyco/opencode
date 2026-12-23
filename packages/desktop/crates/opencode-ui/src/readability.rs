@@ -118,6 +118,7 @@ thread_local! {
     static TABLE_WIDTH: Cell<TableWidth> = const { Cell::new(TableWidth::BleedSymmetric) };
     static TABLE_HUG: Cell<bool> = const { Cell::new(true) };
     static TABLE_FADE: Cell<TableFade> = const { Cell::new(TableFade::Pt16) };
+    static TABLE_HANG: Cell<bool> = const { Cell::new(false) };
     static TABLE_COLUMNS: Cell<TableColumns> = const { Cell::new(TableColumns::Proportional) };
     static USER_MARKDOWN: Cell<bool> = const { Cell::new(true) };
 }
@@ -135,6 +136,7 @@ pub fn sync_table_knobs(
     hug: bool,
     fade: TableFade,
     columns: TableColumns,
+    hang: bool,
 ) {
     if matches!(LOOK.get(), LookSource::Knobs(_)) {
         LOOK.set(LookSource::Knobs(look));
@@ -143,6 +145,7 @@ pub fn sync_table_knobs(
     TABLE_HUG.set(hug);
     TABLE_FADE.set(fade);
     TABLE_COLUMNS.set(columns);
+    TABLE_HANG.set(hang);
 }
 
 /// Sets the launch baseline Markdown table look (from `--table-look`) and pins it active.
@@ -181,6 +184,11 @@ pub fn table_fade() -> TableFade {
     TABLE_FADE.get()
 }
 
+/// Whether a narrow top-level Markdown table lines its cell text, not its border, up with the prose.
+pub fn table_hang() -> bool {
+    TABLE_HANG.get()
+}
+
 /// How the columns of a squeezed Markdown table share its width.
 pub fn table_columns() -> TableColumns {
     TABLE_COLUMNS.get()
@@ -216,4 +224,5 @@ pub fn stamp() -> u16 {
         | ((TABLE_FADE.get() as u16) << 8)
         | (u16::from(USER_MARKDOWN.get()) << 10)
         | ((TABLE_COLUMNS.get() as u16) << 11)
+        | (u16::from(TABLE_HANG.get()) << 12)
 }
