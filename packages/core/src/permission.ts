@@ -208,6 +208,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Pe
 interface Pending {
   readonly request: Request
   readonly agent?: Agent.ID
+  readonly save?: readonly string[]
   readonly aliases?: PermissionPolicy.EvaluateOptions["aliases"]
   readonly deferred: Deferred.Deferred<void, DeclinedError | CancelledError | CorrectedError>
 }
@@ -374,11 +375,16 @@ const layer = Layer.effect(
       }
     }
 
-    const create = (request: Request, agent?: Agent.ID, aliases?: PermissionPolicy.EvaluateOptions["aliases"]) =>
+    const create = (
+      request: Request,
+      agent?: Agent.ID,
+      save?: readonly string[],
+      aliases?: PermissionPolicy.EvaluateOptions["aliases"],
+    ) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           const deferred = yield* Deferred.make<void, DeclinedError | CancelledError | CorrectedError>()
-          const item = { request, agent, aliases, deferred }
+          const item = { request, agent, save, aliases, deferred }
           if (closed) {
             yield* Deferred.fail(deferred, new CancelledError())
             return item
@@ -396,7 +402,7 @@ const layer = Layer.effect(
       if (closed) return { id: input.id ?? ID.create(), effect: "deny" as const }
       const result = yield* evaluateInput(input, assertOptions)
       const value = request(input, result)
-      if (result.effect === "ask") yield* create(value, input.agent, result.aliases)
+      if (result.effect === "ask") yield* create(value, input.agent, input.save, result.aliases)
       return { id: value.id, effect: result.effect }
     })
 
@@ -408,7 +414,7 @@ const layer = Layer.effect(
           Effect.gen(function* () {
             if (result.effect === "deny") return yield* blocked(input, result)
             if (result.effect === "allow") return
-            const item = yield* create(request(input, result), input.agent, result.aliases).pipe(
+            const item = yield* create(request(input, result), input.agent, input.save, result.aliases).pipe(
               // Internal callers never supply a request ID, so a duplicate is a defect here, not caller input.
               Effect.catchTag("Permission.AlreadyExistsError", (error) => Effect.die(error)),
             )
@@ -488,9 +494,11 @@ const layer = Layer.effect(
 
           for (const [id, item] of pending) {
             if (item.request.metadata?.required === true) continue
-            const result = yield* evaluateInput({ ...item.request, agent: item.agent }, undefined, item.aliases).pipe(
-              Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
-            )
+            const result = yield* evaluateInput(
+              { ...item.request, save: item.save, agent: item.agent },
+              undefined,
+              item.aliases,
+            ).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
             if (result?.effect !== "allow") continue
             yield* bus.publish(Permission.Event.Replied, {
               sessionID: item.request.sessionID,

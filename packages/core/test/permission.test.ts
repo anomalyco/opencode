@@ -1735,6 +1735,29 @@ describe("Permission path rules", () => {
     }),
   )
 
+  posix.effect("keeps original save patterns when re-evaluating pending requests under save policies", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const saved = yield* PermissionSaved.Service
+      yield* saved.add({ projectID: Project.ID.global, action: "read", resources: ["*"] })
+      yield* setPolicies(
+        pol("experimental.permission.save", "read:*"),
+        pol("experimental.permission.save", "read:/project/src/*", "allow"),
+      )
+      const guarded = yield* service.ask(
+        assertion({ id: Permission.ID.create(), resources: ["src/index.ts"], save: ["*"] }),
+      )
+      expect([guarded.effect, (yield* service.get(guarded.id))?.save]).toEqual(["ask", undefined])
+      const other = yield* service.ask(
+        assertion({ id: Permission.ID.create(), action: "edit", resources: ["README.md"], save: ["*"] }),
+      )
+      yield* service.reply({ requestID: other.id, reply: "always" })
+      expect((yield* service.list()).map((item) => item.id)).toEqual([guarded.id])
+      yield* service.reply({ requestID: guarded.id, reply: "once" })
+    }),
+  )
+
   posix.effect("skips non-relative and cross-environment resources while resolving local POSIX paths", () =>
     Effect.gen(function* () {
       yield* setup([
