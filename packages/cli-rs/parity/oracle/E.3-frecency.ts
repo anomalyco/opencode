@@ -7,7 +7,7 @@
 // then opened once (`updateFrecency`). Prints the frequencies by absolute path, after the updates.
 
 import { resolve } from "node:path"
-import { countWrites, mount, until } from "../lib/provider"
+import { countWrites, mount, until, writtenLines } from "../lib/provider"
 
 const [root, state, cwd] = process.argv.slice(2)
 if (!root || !state || !cwd) throw new Error("usage: E.3-frecency.ts <ts-root> <state> <cwd>")
@@ -34,8 +34,7 @@ for (const path of paths) frecency.updateFrecency(path)
 // per update.
 const updated = JSON.stringify(paths.map((path) => resolve(cwd, path)).sort())
 await until("the appends", async () => {
-  // A fresh handle: a `BunFile` can keep the size it first saw.
-  const lines = (await Bun.file(file.name!).text()).split("\n").filter(Boolean)
+  const lines = await writtenLines(file.name!)
   const appended = lines.slice(loaded).map((line) => JSON.parse(line).path)
   return lines.length === loaded + paths.length && JSON.stringify(appended.sort()) === updated
 })
