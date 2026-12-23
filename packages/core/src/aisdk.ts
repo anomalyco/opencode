@@ -276,7 +276,8 @@ export const locationLayer = Layer.effect(
 )
 
 function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
-  const packageName = Provider.packageName(info.package!)
+  // A pinned package (`@ai-sdk/anthropic@ai-v6`) still reads its options under the unpinned name.
+  const packageName = Provider.packageName(info.package!).replace(/(?<=.)@.*$/, "")
   const projected = mapBodyToProviderOptions(info, packageName)
   const providerID = info.canonical ?? info.providerID
   const optionKey = providerOptionKey(packageName, providerID)
