@@ -3,7 +3,7 @@
 //! re-detaches [`Ends`] at the current position without attaching a per-frame scroll-offset
 //! observer to `scroll-{id}` (preserving `PoseOnly`).
 
-use rune::{Tx, WakeKey};
+use rune::{ScrollPos, Tx, WakeKey};
 
 use super::{Ends, THRESHOLD, show_look};
 use crate::TimelineHost;
@@ -90,88 +90,103 @@ pub fn watch_glide<S: TimelineHost>(s: &S, session: &str, tx: &mut Tx) {
     tx.wake_at_key(JUMP_GLIDE_WAKE, now + GLIDE_POLL_SECS);
 }
 
+#[inline(never)]
+fn prepare_glide_poll(ends: &Ends, is_displayed: &dyn Fn(&str) -> bool, now: f64, tx: &mut Tx) -> Option<String> {
+    let mut slot = ends.gliding.borrow_mut();
+    let w = slot.as_mut()?;
+    if !is_displayed(w.session.as_str()) {
+        *slot = None;
+        tx.cancel_wake(JUMP_GLIDE_WAKE);
+        return None;
+    }
+    if !tx.window_visible() {
+        w.started = now;
+        w.last_advance = now;
+        w.last_offset = None;
+        w.last_gap = None;
+        w.next_poll = now + GLIDE_POLL_SECS;
+        tx.cancel_wake(JUMP_GLIDE_WAKE);
+        return None;
+    }
+    if now < w.next_poll && !tx.input_waiting() {
+        tx.wake_at_key(JUMP_GLIDE_WAKE, w.next_poll);
+        return None;
+    }
+    w.next_poll = now + GLIDE_POLL_SECS;
+    Some(w.session.clone())
+}
+
+#[inline(never)]
+fn step_glide_poll(
+    ends: &Ends,
+    session: &str,
+    is_displayed: &dyn Fn(&str) -> bool,
+    pos: Option<ScrollPos>,
+    now: f64,
+    tx: &mut Tx,
+) -> Option<bool> {
+    let now = tx.clock().max(now);
+    let mut slot = ends.gliding.borrow_mut();
+    let Some(w) = slot.as_mut() else {
+        tx.cancel_wake(JUMP_GLIDE_WAKE);
+        tx.live_only();
+        tx.local_only();
+        return None;
+    };
+    if w.session != session {
+        tx.live_only();
+        tx.local_only();
+        return None;
+    }
+    let pos = pos.filter(|p| p.offset[1].is_finite() && p.max[1].is_finite());
+    let Some(pos) = pos.filter(|_| is_displayed(session)) else {
+        *slot = None;
+        tx.cancel_wake(JUMP_GLIDE_WAKE);
+        tx.live_only();
+        tx.local_only();
+        return None;
+    };
+    let offset = pos.offset[1];
+    let gap = (pos.max[1] - offset).max(0.0);
+    if gap <= AT_BOTTOM_PT {
+        *slot = None;
+        tx.cancel_wake(JUMP_GLIDE_WAKE);
+        tx.live_only();
+        tx.local_only();
+        return None;
+    }
+    let moved_up = matches!(
+        (w.last_offset, w.last_gap),
+        (Some(po), Some(pg)) if offset < po - 0.5 && gap > pg + 0.5
+    );
+    if w.last_offset.is_none_or(|po| offset > po + 0.25) {
+        w.last_offset = Some(offset);
+        w.last_gap = Some(gap);
+        w.last_advance = now;
+    }
+    let stalled = now - w.started >= GLIDE_STALL_SECS && now - w.last_advance >= GLIDE_STALL_SECS;
+    if moved_up || stalled {
+        let threshold = THRESHOLD.max(w.frame_h.unwrap_or(pos.viewport[1]));
+        *slot = None;
+        tx.cancel_wake(JUMP_GLIDE_WAKE);
+        Some(gap > threshold)
+    } else {
+        tx.wake_at_key(JUMP_GLIDE_WAKE, now + GLIDE_POLL_SECS);
+        tx.live_only();
+        tx.local_only();
+        None
+    }
+}
+
 /// Polls an active smooth return-to-end glide watch (no-op when idle). If the viewport moved
 /// upward or stalled away from the bottom, re-detaches [`Ends`] at the current position and
 /// refreshes Jump to latest.
 pub fn poll_glide<S: TimelineHost>(s: &S, now: f64, tx: &mut Tx) {
-    let session = {
-        let mut slot = s.ends().gliding.borrow_mut();
-        let Some(w) = slot.as_mut() else { return };
-        if s.displayed_session_id() != Some(w.session.as_str()) {
-            *slot = None;
-            tx.cancel_wake(JUMP_GLIDE_WAKE);
-            return;
-        }
-        if !tx.window_visible() {
-            w.started = now;
-            w.last_advance = now;
-            w.last_offset = None;
-            w.last_gap = None;
-            w.next_poll = now + GLIDE_POLL_SECS;
-            tx.cancel_wake(JUMP_GLIDE_WAKE);
-            return;
-        }
-        if now < w.next_poll && !tx.input_waiting() {
-            tx.wake_at_key(JUMP_GLIDE_WAKE, w.next_poll);
-            return;
-        }
-        w.next_poll = now + GLIDE_POLL_SECS;
-        w.session.clone()
+    let Some(session) = prepare_glide_poll(s.ends(), &|id| s.displayed_session_id() == Some(id), now, tx) else {
+        return;
     };
     tx.read_scroll_offset(format!("scroll-{session}"), move |s: &mut S, pos, tx| {
-        let now = tx.clock().max(now);
-        let detach_far = {
-            let mut slot = s.ends().gliding.borrow_mut();
-            let Some(w) = slot.as_mut() else {
-                tx.cancel_wake(JUMP_GLIDE_WAKE);
-                tx.live_only();
-                tx.local_only();
-                return;
-            };
-            if w.session != session {
-                tx.live_only();
-                tx.local_only();
-                return;
-            }
-            let pos = pos.filter(|p| p.offset[1].is_finite() && p.max[1].is_finite());
-            let Some(pos) = pos.filter(|_| s.displayed_session_id() == Some(session.as_str())) else {
-                *slot = None;
-                tx.cancel_wake(JUMP_GLIDE_WAKE);
-                tx.live_only();
-                tx.local_only();
-                return;
-            };
-            let offset = pos.offset[1];
-            let gap = (pos.max[1] - offset).max(0.0);
-            if gap <= AT_BOTTOM_PT {
-                *slot = None;
-                tx.cancel_wake(JUMP_GLIDE_WAKE);
-                tx.live_only();
-                tx.local_only();
-                return;
-            }
-            let moved_up = matches!(
-                (w.last_offset, w.last_gap),
-                (Some(po), Some(pg)) if offset < po - 0.5 && gap > pg + 0.5
-            );
-            if w.last_offset.is_none_or(|po| offset > po + 0.25) {
-                w.last_offset = Some(offset);
-                w.last_gap = Some(gap);
-                w.last_advance = now;
-            }
-            let stalled = now - w.started >= GLIDE_STALL_SECS && now - w.last_advance >= GLIDE_STALL_SECS;
-            if moved_up || stalled {
-                let threshold = THRESHOLD.max(w.frame_h.unwrap_or(pos.viewport[1]));
-                *slot = None;
-                tx.cancel_wake(JUMP_GLIDE_WAKE);
-                Some(gap > threshold)
-            } else {
-                tx.wake_at_key(JUMP_GLIDE_WAKE, now + GLIDE_POLL_SECS);
-                tx.live_only();
-                tx.local_only();
-                None
-            }
-        };
+        let detach_far = step_glide_poll(s.ends(), &session, &|id| s.displayed_session_id() == Some(id), pos, now, tx);
         if let Some(far) = detach_far {
             s.ends_mut().re_detach(&session, far);
             show_look(s, &session, far);

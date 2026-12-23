@@ -332,6 +332,11 @@ fn step_transcript(
     let mut live_keys = hold.live_keys_scratch.borrow_mut();
     live_keys.clear();
     let mut reasoning_watch: Option<ThoughtWatch> = None;
+    // Cache the latest content/text part indices per message so suffix checks stay O(1) across
+    // repeated parts of the same message (and remain exact even if `pending` were unsorted).
+    let mut cached_mi: Option<usize> = None;
+    let mut last_content: Option<usize> = None;
+    let mut last_text: Option<Option<usize>> = None;
     for idx in 0..pending.len() {
         let (mi, i) = pending[idx];
         let Some(Message::Assistant(a)) = t.messages.get(mi) else {
@@ -365,12 +370,26 @@ fn step_transcript(
         } else {
             p.stopped || aborted
         };
-        let tail_part =
-            last_content_mi == Some(mi) && !a.parts[i + 1..].iter().any(part_has_content);
+        let is_tail_msg = last_content_mi == Some(mi);
         let is_reasoning = text.is_reasoning();
+        let need_text = is_reasoning && last_text_mi.is_none_or(|tmi| tmi <= mi);
+        if (is_tail_msg || need_text) && cached_mi != Some(mi) {
+            cached_mi = Some(mi);
+            last_content = if is_tail_msg {
+                a.parts.iter().rposition(part_has_content)
+            } else {
+                None
+            };
+            last_text = None;
+        }
+        let tail_part = is_tail_msg && last_content.is_none_or(|last| last <= i);
         let later_text = is_reasoning
-            && (last_text_mi.is_some_and(|tmi| tmi > mi)
-                || a.parts[i + 1..].iter().any(|part| matches!(part, Part::Text { .. })));
+            && (!need_text
+                || last_text
+                    .get_or_insert_with(|| {
+                        a.parts.iter().rposition(|part| matches!(part, Part::Text { .. }))
+                    })
+                    .is_some_and(|last| last > i));
         let superseded = !interrupted && (!tail_part || later_text);
         let part_live = p.live
             && !interrupted
@@ -633,7 +652,8 @@ mod ops {
     }
 }
 
-#[inline]
+#[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), inline)]
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
 pub(super) fn poll_watched<S: TimelineHost>(
     s: &S,
     sid: &str,
@@ -647,7 +667,8 @@ pub(super) fn poll_watched<S: TimelineHost>(
 fn poll_watched_inner(s: &dyn ops::WatchOps, sid: &str, now: f64, tx: &mut Tx) -> PollOutcome {
     let stopped = s.is_session_stopped(sid);
     let live = !stopped && s.is_session_live(sid);
-    let instant = s.reduced_motion() || !crate::experiments::drip(s.knobs());
+    let visible = tx.window_visible();
+    let instant = !visible || s.reduced_motion() || !crate::experiments::drip(s.knobs());
     let coalesce = !instant && s.software_decorative_reduced();
     let detail = s.timeline_detail();
     let thinking = (
@@ -661,15 +682,15 @@ fn poll_watched_inner(s: &dyn ops::WatchOps, sid: &str, now: f64, tx: &mut Tx) -
     let hold = s.line_hold();
     let check = check_poll_state(hold, sid, version, [live, instant, coalesce], expanded_stamp, thinking, now);
     match check.skip {
-        PollSkip::Armed => return PollOutcome::default(),
+        PollSkip::Armed if visible => return PollOutcome::default(),
         PollSkip::Steady => {
             apply_wake(&hold.wake, WakeEvent::Disarm, tx);
             return PollOutcome::default();
         }
-        PollSkip::None => {}
+        PollSkip::None | PollSkip::Armed => {}
     }
-    let retired = if check.prior_len.is_none() {
-        hold.retire_drips()
+    let retired = if check.prior_len.is_none() && !hold.is_empty() {
+        hold.retire_drips_impl()
     } else {
         false
     };
@@ -681,7 +702,7 @@ fn poll_watched_inner(s: &dyn ops::WatchOps, sid: &str, now: f64, tx: &mut Tx) -
         }
     });
     let step_dt = drip_step(s.display_hz());
-    let fade = if s.reduced_motion() {
+    let fade = if !visible || s.reduced_motion() {
         0.0
     } else {
         f64::from(crate::experiments::stream_edge_for(s.knobs(), coalesce).word_fade)

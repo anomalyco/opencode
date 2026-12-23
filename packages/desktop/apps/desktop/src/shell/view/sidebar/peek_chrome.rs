@@ -174,7 +174,6 @@ pub(crate) fn toggle_button(s: &App, p: &Pal, open: bool, handoff: bool) -> El {
         .center()
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .on_press(|s: &mut App, tx: &mut Tx| {
             s.toggle_sidebar(tx);
         });

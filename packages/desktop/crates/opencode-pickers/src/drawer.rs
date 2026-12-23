@@ -11,12 +11,11 @@
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover as pop;
-use opencode_ui::style::INSTANT;
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::{FAVORITES, FREE, Item, Kind, ModelAction, PickerHost, RECENT};
+use super::{FREE, Item, Kind, ModelAction, PickerHost};
 
 /// A row's name (`settings-row-title`): 13 / 16 at 440.
 const ROW: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0);
@@ -58,8 +57,8 @@ fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
         .elevate(p.raised)
         .child(field);
     let searching = !s.pickers().search.text.trim().is_empty();
-    let selected = s.picker_current(Kind::Model);
-    let items: Vec<Item> = s.picker_items().into_iter().filter(|i| i.group != FAVORITES && i.group != RECENT).collect();
+    let selected = pk.standard_key(&s.picker_current(Kind::Model));
+    let items = s.picker_items();
     let mut groups = col().key("picker-drawer-groups").w_full().gap(12.0).pt(4.0).pb(16.0);
     let mut at = 0;
     while at < items.len() {
@@ -91,9 +90,46 @@ fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
         .child(actions)
 }
 
-/// A provider's section (`settings-models-provider`): its collapsible header over a `catalog` card.
-/// Active searches keep matching sections expanded without altering `collapsed_providers`.
-fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str, searching: bool) -> El {
+mod provider_ops {
+    use opencode_ui::palette::Pal;
+    use rune::{El, Tx};
+
+    use super::super::{PickerHost, Pickers};
+
+    pub(super) trait ProviderOps {
+        fn pickers(&self) -> &Pickers;
+        fn provider_mark(&self, p: &Pal, provider: &str) -> Option<El>;
+        fn wire_toggle(&self, header: El, fold: String) -> El;
+        fn wire_pick(&self, opt: El, pick: String) -> El;
+    }
+
+    const _: Option<&dyn ProviderOps> = None;
+
+    impl<S: PickerHost> ProviderOps for S {
+        fn pickers(&self) -> &Pickers { <S as PickerHost>::pickers(self) }
+        fn provider_mark(&self, p: &Pal, provider: &str) -> Option<El> { self.picker_provider_mark(p, provider) }
+        fn wire_toggle(&self, header: El, fold: String) -> El {
+            header.on_press(move |s: &mut S, tx: &mut Tx| {
+                tx.instant();
+                super::toggle_collapsed(s.pickers_mut(), &fold);
+            })
+        }
+        fn wire_pick(&self, opt: El, pick: String) -> El {
+            opt.on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
+        }
+    }
+}
+
+#[inline(never)]
+fn toggle_collapsed(pk: &mut super::Pickers, fold: &str) {
+    if !pk.collapsed_providers.remove(fold) {
+        pk.collapsed_providers.insert(fold.to_owned());
+        pk.hover = super::hover::Hover::fresh();
+    }
+}
+
+#[inline(never)]
+fn provider_inner(s: &dyn provider_ops::ProviderOps, p: &Pal, items: &[Item], selected: &str, searching: bool) -> El {
     let first = &items[0];
     let fold = first.group.clone();
     let open = searching || !s.pickers().collapsed_providers.contains(&fold);
@@ -123,24 +159,18 @@ fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str, searc
         .center_y()
         .radius(6.0)
         .child(row().size(20.0, 20.0).center().child(chevron))
-        .child(row().gap(8.0).center_y().children(s.picker_provider_mark(p, mark_id)).child(text(name).font(GROUP).color(p.text)));
+        .child(row().gap(8.0).center_y().children(s.provider_mark(p, mark_id)).child(text(name).font(GROUP).color(p.text)));
     if let Some(label) = button_label {
-        header = header
-            .role("button")
-            .expanded(open)
-            .label(label)
-            .focus_default(p)
-            .hover(p.hover)
-            .press(p.pressed)
-            .hover_motion(INSTANT, INSTANT)
-            .on_press(move |s: &mut S, tx: &mut Tx| {
-                tx.instant();
-                let pk = s.pickers_mut();
-                if !pk.collapsed_providers.remove(&fold) {
-                    pk.collapsed_providers.insert(fold.clone());
-                    pk.hover = super::hover::Hover::fresh();
-                }
-            });
+        header = s.wire_toggle(
+            header
+                .role("button")
+                .expanded(open)
+                .label(label)
+                .focus_default(p)
+                .hover(p.hover)
+                .press(p.pressed),
+            fold,
+        );
     }
     let n = items.len();
     let card = open.then(|| {
@@ -150,18 +180,20 @@ fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str, searc
                 let pick = item.key.clone();
                 let starred = s.pickers().prefs.is_favorite(&item.key);
                 let corners = [if i == 0 { 8.0 } else { 0.0 }, if i == 0 { 8.0 } else { 0.0 }, if i + 1 == n { 8.0 } else { 0.0 }, if i + 1 == n { 8.0 } else { 0.0 }];
-                let mut opt = with_prefixed_key("option-", item.key.as_str(), |k| row().key(k))
-                    .role("option")
-                    .label(item.label.clone())
-                    .w_full()
-                    .h(48.0)
-                    .px(12.0)
-                    .gap(16.0)
-                    .center_y()
-                    .corners(corners)
-                    .hover(p.hover)
-                    .hover_motion(INSTANT, INSTANT)
-                    .on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
+                let opt = s.wire_pick(
+                    with_prefixed_key("option-", item.key.as_str(), |k| row().key(k))
+                        .role("option")
+                        .label(item.label.clone())
+                        .w_full()
+                        .h(48.0)
+                        .px(12.0)
+                        .gap(16.0)
+                        .center_y()
+                        .corners(corners)
+                        .hover(p.hover),
+                    pick,
+                );
+                let mut opt = opt
                     .child(row().key("name").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y()
                         .child(text(item.label.clone()).font(ROW).color(p.text).truncate().shrink().min_w(0.0))
                         // The drawer leaves Favorites out, so every favorite shows its star here.
@@ -180,6 +212,12 @@ fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str, searc
         .pb(if open { 12.0 } else { 0.0 })
         .child(header)
         .children(card)
+}
+
+/// A provider's section (`settings-models-provider`): its collapsible header over a `catalog` card.
+/// Active searches keep matching sections expanded without altering `collapsed_providers`.
+fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str, searching: bool) -> El {
+    provider_inner(s, p, items, selected, searching)
 }
 
 /// Manage models or Connect an integration: `Button` ghost, 40 tall, its icon then its words.
@@ -202,7 +240,6 @@ fn action<S: PickerHost>(p: &Pal, a: ModelAction) -> El {
         .center_y()
         .radius(6.0)
         .hover(p.hover)
-        .hover_motion(INSTANT, INSTANT)
         .on_press(move |s: &mut S, tx: &mut Tx| {
             tx.instant();
             s.close_picker(false);
@@ -215,15 +252,26 @@ fn action<S: PickerHost>(p: &Pal, a: ModelAction) -> El {
         .child(text(a.label()).font(BUTTON).color(p.text))
 }
 
-/// The agent's or effort's choices as a drawer's card (`session-mobile-view-options`' look).
+/// Scroll viewport key for a picker rendered in the bottom-sheet drawer.
+pub(crate) const fn menu_scroll_key(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Agent => "picker-drawer-agent-scroll",
+        Kind::Effort => "picker-drawer-effort-scroll",
+        Kind::Speed => "picker-drawer-speed-scroll",
+        Kind::Model => "picker-drawer-scroll",
+        Kind::Project => "picker-scroll",
+    }
+}
+
+/// The agent's, effort's, or speed's choices as a drawer's card (`session-mobile-view-options`' look).
 fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
     let selected = s.picker_current(kind);
-    s.picker_items().into_iter().fold(
-        col().key("picker-drawer-menu").w_full().gap(2.0).padding(2.0).radius(6.0).fill(if p.dark { p.layer1 } else { p.bg_base }).elevate(p.raised),
-        |card, item| {
+    let list = s.picker_items().into_iter().fold(
+        col().key("picker-drawer-options").w_full().gap(2.0).padding(2.0),
+        |list, item| {
             let pick = item.key.clone();
             let on = item.key == selected;
-            card.child(
+            list.child(
                 with_prefixed_key("option-", item.key.as_str(), |k| row().key(k))
                     .role("option")
                     .label(item.label.clone())
@@ -235,13 +283,26 @@ fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
                     .gap(8.0)
                     .center_y()
                     .radius(4.0)
+                    .focusable(true)
+                    .focus_inset(p)
                     .fill(if on { p.pressed } else { rune::Color::TRANSPARENT })
                     .hover(if on { rune::Color::TRANSPARENT } else { p.hover })
-                    .hover_motion(INSTANT, INSTANT)
                     .on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
                     .child(text(item.label.clone()).font(MENU).color(p.text).truncate().grow(1.0).shrink().min_w(0.0))
                     .children(on.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted).ml(4.0))),
             )
         },
-    )
+    );
+    // Keep the rounded clip on the inner scroll viewport: on the card it would clip `p.raised`'s
+    // outer shadow and ring. No bar, matching `models()` and `narrow-more-options`.
+    let viewport = col().w_full().shrink().min_h(0.0).clip_rounded(6.0);
+    col()
+        .key("picker-drawer-menu")
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .radius(6.0)
+        .fill(if p.dark { p.layer1 } else { p.bg_base })
+        .elevate(p.raised)
+        .child(opencode_ui::scroller::scroller(menu_scroll_key(kind)).hidden(viewport, list))
 }

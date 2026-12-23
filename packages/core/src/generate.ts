@@ -37,6 +37,9 @@ import { Integration } from "./integration.js"
 import { ModelResolver } from "./model-resolver.js"
 import { Model } from "./model.js"
 import { ModelRetry } from "./model-retry.js"
+import { Provider } from "./provider.js"
+import { SessionModelRequest } from "./session/model-request.js"
+import { Token } from "./util/token.js"
 
 export interface TextInput {
   readonly prompt: string
@@ -163,6 +166,25 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/Generate") {}
 
 const OUTPUT_TOOL = "respond"
+const OUTPUT_TOOL_DESCRIPTION = "Return your answer by calling this tool."
+
+const defaultMaxTokens = (
+  model: ModelResolver.Resolved,
+  input: { readonly prompt: string; readonly system?: string; readonly output?: JsonSchema.JsonSchema },
+) => {
+  // Stateless generation skips session hooks (#62096), so mirror the provider hooks in openai.ts and
+  // claude-agent/session.ts: the ChatGPT backend rejects a requested output limit (and OpenAI counts one against rate
+  // limits), and claude-agent leaves unconfigured models to its own default instead of pinning them to the 32k fallback.
+  if (model.ref.providerID === Provider.ID.openai) return undefined
+  if (model.ref.providerID === Provider.ID.claudeAgent && model.limit.output <= 0) return undefined
+  const estimated =
+    Token.estimate(input.prompt) +
+    (input.system ? Token.estimate(input.system) : 0) +
+    (input.output === undefined
+      ? 0
+      : Token.estimate(OUTPUT_TOOL + OUTPUT_TOOL_DESCRIPTION + JSON.stringify(input.output)))
+  return SessionModelRequest.outputLimit(model.limit, { measured: 0, estimated }, SessionModelRequest.WINDOW_HEADROOM)
+}
 
 /** Stateless text generation shared by generate.text and Code Mode llm(). */
 export const text = Effect.fn("Generate.text")(function* (
@@ -179,6 +201,7 @@ export const text = Effect.fn("Generate.text")(function* (
     model: model.model,
     prompt: input.prompt,
     system: input.system,
+    maxTokens: defaultMaxTokens(model, input),
     // Gateways require session attribution even for a stateless call; no Session is stored.
     http: { headers: { "x-opencode-session": SessionID.create() }, fetch: model.fetch },
     tools:
@@ -188,7 +211,7 @@ export const text = Effect.fn("Generate.text")(function* (
             {
               type: "tool",
               name: OUTPUT_TOOL,
-              description: "Return your answer by calling this tool.",
+              description: OUTPUT_TOOL_DESCRIPTION,
               inputSchema: input.output,
             },
           ],

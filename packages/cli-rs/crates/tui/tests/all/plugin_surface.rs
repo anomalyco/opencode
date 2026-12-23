@@ -513,15 +513,30 @@ fn a_kept_output_is_admitted_as_one_written_out() {
         let over = "x".repeat(88);
         let stages = [
             (1, "small output", "small output"),
-            (4, &over, "⋯ too large: 88 bytes"),
-            (7, "small again", "small again"),
+            (5, &over, "⋯ too large: 88 bytes"),
+            (9, "small again", "small again"),
         ];
         let frames: Vec<String> = stages
             .into_iter()
-            .map(|(seq, text, shows)| {
-                call_2(&harness, "session.tool.input.started", seq, serde_json::json!({ "name": "read" }));
-                call_2(&harness, "session.tool.called", seq + 1, serde_json::json!({ "input": {}, "executed": true }));
-                call_2(&harness, "session.tool.success", seq + 2, output(text));
+            .enumerate()
+            .map(|(index, (seq, text, shows))| {
+                let message = format!("msg_{}", 3 + index);
+                let send = |kind: &str, seq: u64, extra: serde_json::Value| {
+                    let ids = serde_json::json!({ "sessionID": "ses_p", "assistantMessageID": message });
+                    harness.tui.data.apply(vec![support::event("ses_p", kind, seq, support::merge(ids, extra))]);
+                    settle(&harness);
+                };
+                if index > 0 {
+                    let step = serde_json::json!({
+                        "agent": "build", "model": { "providerID": "provider", "id": "model" }, "started": 5000 + seq,
+                    });
+                    send("session.step.started", seq - 1, step);
+                }
+                send("session.tool.input.started", seq, serde_json::json!({ "id": "call_2", "name": "read" }));
+                let called = serde_json::json!({ "id": "call_2", "input": {}, "executed": true });
+                send("session.tool.called", seq + 1, called);
+                let done = support::merge(serde_json::json!({ "id": "call_2" }), output(text));
+                send("session.tool.success", seq + 2, done);
                 // The nodes it writes out show the output first.
                 harness.wait_for(shows);
                 settle(&harness);

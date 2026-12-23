@@ -546,6 +546,7 @@ runtime.serviceSidecarScript = function serviceSidecarScript(opencode, marker, s
         "unset __oc_sel_json",
         `printf '__OC_%s__\\n' ${qItemEnd}`,
         `printf '\\n__OC_%s__\\n' ${qEnd}`,
+        'tail --pid="$__oc_pid" -s 2 -f /dev/null 2>/dev/null || true',
         'while kill -0 "$__oc_pid" 2>/dev/null; do sleep 2; done',
         "",
     ].join("\n");

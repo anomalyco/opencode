@@ -4,6 +4,7 @@
     test,
     feature = "openai-responses",
     feature = "mistral",
+    feature = "google-vertex",
     feature = "amazon-bedrock"
 ))]
 use std::collections::HashSet;
@@ -20,6 +21,7 @@ use serde_json::{Map, Value};
 use crate::error::{AiError, Result};
 #[cfg(any(test, any_language_protocol))]
 use crate::schema::events::{StreamEvent, ToolCallEvent, ToolInputErrorEvent};
+use crate::schema::finish::FinishReason;
 #[cfg(feature = "google")]
 use crate::schema::media::MediaAsset;
 #[cfg(any(test, feature = "openai-responses"))]
@@ -106,12 +108,25 @@ pub fn flatten_tools(entries: &[ToolEntry]) -> Vec<ToolDefinition> {
     out
 }
 
-#[cfg(any(feature = "mistral", feature = "amazon-bedrock"))]
+/// Whether a finish reason confirms completed tool calls for finalization or dispatch.
+pub(crate) fn can_finalize_tools(reason: FinishReason) -> bool {
+    matches!(reason, FinishReason::Stop | FinishReason::ToolCalls)
+}
+
+#[cfg(any(
+    feature = "mistral",
+    feature = "google-vertex",
+    feature = "amazon-bedrock"
+))]
 pub(crate) fn is_valid_mistral_tool_id(id: &str) -> bool {
     id.len() == 9 && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-#[cfg(any(feature = "mistral", feature = "amazon-bedrock"))]
+#[cfg(any(
+    feature = "mistral",
+    feature = "google-vertex",
+    feature = "amazon-bedrock"
+))]
 fn write_base36_padded_7(mut value: u32, dst: &mut [u8; 7]) {
     const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
     *dst = [b'0'; 7];
@@ -123,7 +138,11 @@ fn write_base36_padded_7(mut value: u32, dst: &mut [u8; 7]) {
     }
 }
 
-#[cfg(any(feature = "mistral", feature = "amazon-bedrock"))]
+#[cfg(any(
+    feature = "mistral",
+    feature = "google-vertex",
+    feature = "amazon-bedrock"
+))]
 pub(crate) fn hash_mistral_tool_id(value: &str) -> String {
     let hash_with = |seed: u32| -> u32 {
         let mut result = seed;
@@ -145,13 +164,21 @@ pub(crate) fn hash_mistral_tool_id(value: &str) -> String {
     out
 }
 
-#[cfg(any(feature = "mistral", feature = "amazon-bedrock"))]
+#[cfg(any(
+    feature = "mistral",
+    feature = "google-vertex",
+    feature = "amazon-bedrock"
+))]
 pub(crate) struct MistralIdNormalizer {
     used: HashSet<String>,
     mapped: HashMap<String, String>,
 }
 
-#[cfg(any(feature = "mistral", feature = "amazon-bedrock"))]
+#[cfg(any(
+    feature = "mistral",
+    feature = "google-vertex",
+    feature = "amazon-bedrock"
+))]
 impl MistralIdNormalizer {
     pub(crate) fn from_messages(messages: &[Message]) -> Self {
         use crate::schema::messages::AssistantContentPart;

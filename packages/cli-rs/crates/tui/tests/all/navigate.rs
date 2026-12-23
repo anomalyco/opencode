@@ -92,7 +92,9 @@ fn open(messages: Vec<Value>, info: Info) -> Nav {
 }
 
 /// [`open`], `height` rows tall, waiting for `shown` instead of the last answer.
-fn open_until(messages: Vec<Value>, info: Info, shown: &str, height: u16) -> Nav {
+fn open_until(messages: Vec<Value>, mut info: Info, shown: &str, height: u16) -> Nav {
+    // Tests here expect classic Low (footers and folded groups visible) unless they set a verbosity.
+    info.session.get_or_insert_with(Session::default).verbosity.get_or_insert(Verbosity::Medium);
     let older = Arc::new(AtomicUsize::new(0));
     let failing = Arc::new(AtomicBool::new(false));
     let fake = fake(messages, older.clone(), failing.clone());
@@ -452,12 +454,17 @@ fn a_failed_transcript_read_toasts_its_message() {
 
 #[test]
 fn groups_open_on_click_and_follow_grouping_and_verbosity() {
-    let screen = open(turns(3), Info::default()).app.text();
+    let at = |verbosity| Info {
+        session: Some(Session { verbosity: Some(verbosity), ..Session::default() }),
+        ..Info::default()
+    };
+    let screen = open(turns(3), at(Verbosity::Low)).app.text();
+    assert!(!screen.contains("+ 2 reads") && !screen.contains("Explored"), "{screen}");
+
+    let screen = open(turns(3), at(Verbosity::Medium)).app.text();
     assert!(screen.contains("+ 2 reads") && !screen.contains("Explored"), "{screen}");
 
-    let medium =
-        Info { session: Some(Session { verbosity: Some(Verbosity::Medium), ..Session::default() }), ..Info::default() };
-    let h = open(turns(3), medium);
+    let h = open(turns(3), at(Verbosity::High));
     let screen = h.app.text();
     assert!(screen.contains("→ Explored: 2 reads"), "{screen}");
     let read = "→ Read";
@@ -477,16 +484,8 @@ fn groups_open_on_click_and_follow_grouping_and_verbosity() {
     let screen = settle(&h, h.dispatch("session.toggle.exploration_grouping"));
     assert!(screen.contains("Explored"), "{screen}");
 
-    let high =
-        Info { session: Some(Session { verbosity: Some(Verbosity::High), ..Session::default() }), ..Info::default() };
-    let h = open(turns(3), high);
-    let screen = h.app.text();
-    let lines: Vec<_> = screen.lines().collect();
-    let header = lines.iter().rposition(|line| line.contains("→ Explored")).unwrap();
-    assert!(lines[header + 1].contains(read), "{screen}");
     let screen = settle(&h, h.dispatch("session.verbosity.cycle"));
-    assert!(screen.contains("+ 2 reads"), "{screen}");
-    assert!(!screen.contains("Explored"), "{screen}");
+    assert!(!screen.contains("Explored") && !screen.contains("+ 2 reads"), "{screen}");
 }
 
 #[test]
@@ -879,7 +878,7 @@ fn what_the_reader_opened_is_open_when_its_rows_come_back() {
         { "type": "text", "text": "Answer 1 one.\n\nAnswer 1 two.\n\nAnswer 1 three." },
     ]);
     // Groups keep their state in the session's settings; ungrouped, each row keeps its own.
-    let session = Session { grouping: Some(Grouping::None), verbosity: Some(Verbosity::Medium), ..Session::default() };
+    let session = Session { grouping: Some(Grouping::None), verbosity: Some(Verbosity::High), ..Session::default() };
     let ungrouped = Info { session: Some(session), ..Info::default() };
     let h = open_until(messages, ungrouped, "Answer 120 three.", 60);
     h.press("ctrl+g");
@@ -944,7 +943,7 @@ fn long_turns(count: u64, tools: u64) -> Vec<Value> {
 }
 
 fn ungrouped() -> Info {
-    let session = Session { grouping: Some(Grouping::None), verbosity: Some(Verbosity::Medium), ..Session::default() };
+    let session = Session { grouping: Some(Grouping::None), verbosity: Some(Verbosity::High), ..Session::default() };
     Info { session: Some(session), ..Info::default() }
 }
 
@@ -1122,11 +1121,10 @@ fn open_resize(messages: Vec<Value>, width: u16, height: u16, shown: &str) -> Na
     let older = Arc::new(AtomicUsize::new(0));
     let failing = Arc::new(AtomicBool::new(false));
     let fake = fake(messages, older.clone(), failing.clone());
-    let deps = Deps {
-        config: support::config(Info::default()),
-        route: support::session_route("ses_n"),
-        ..support::deps(Arc::new(fake))
-    };
+    let info =
+        Info { session: Some(Session { verbosity: Some(Verbosity::Medium), ..Session::default() }), ..Info::default() };
+    let deps =
+        Deps { config: support::config(info), route: support::session_route("ses_n"), ..support::deps(Arc::new(fake)) };
     let h = Nav { harness: support::mount(width, height, deps), older, failing };
     h.wait_for(shown);
     h

@@ -3,34 +3,39 @@
 use std::any::TypeId;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::rc::Rc;
 
 use opencode_kit::model::effort_label;
 use opencode_search::case_fold::{contains_fold, lower_query};
 use opencode_ui::palette::Pal;
 use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
-use rune::{Color, El, Span, TextStyle, Tx, col, el, icon, rich, row, text};
+use rune::{Color, El, PointerEvent, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rustc_hash::FxHasher;
 
 use super::{ROW_TEXT, keys_label, maker_icon, mod_label, offer_name, offer_tag, speed_mark};
 use crate::presets::actions::{choose_row, toggle_favorite_row};
+use crate::presets::details;
 use crate::presets::reorder::{self, Placement, ROW_H};
 use crate::presets::state::{Row, RowKind};
 use crate::presets::{
-    Offer, STAR, STAR_FILLED, Speed, bolts_of, dated_offer_label, short_offer_label,
+    Offer, STAR, STAR_FILLED, Speed, bolts_of, dated_offer_label, short_offer_label, speed_name,
 };
 use crate::{PickerHost, Pickers};
 
 const KEY_SLOT: TextStyle = TextStyle::new(11.0, 530.0).lh(14.0).features("\"tnum\"");
 
-struct PresetRowData<'a> {
-    r: &'a Row<'a>,
-    number: Option<usize>,
-    host: Option<&'a str>,
-    is_active: bool,
-    is_cur: bool,
-    drag: Option<(usize, Placement)>,
-    offered: &'a [Speed],
-    offer: Option<&'a Offer>,
+pub(super) struct PresetRowData<'a> {
+    pub(super) r: &'a Row<'a>,
+    pub(super) number: Option<usize>,
+    pub(super) provider: Option<&'a str>,
+    pub(super) is_active: bool,
+    pub(super) is_cur: bool,
+    pub(super) highlight_q: &'a str,
+    pub(super) drag: Option<(usize, Placement)>,
+    pub(super) offered: &'a [Speed],
+    pub(super) offer: Option<&'a Offer>,
+    pub(super) pos: usize,
+    pub(super) total: usize,
 }
 
 #[inline(never)]
@@ -39,9 +44,8 @@ fn preset_row_hash(
     p: &Pal,
     pk: &Pickers,
     d: &PresetRowData<'_>,
-    query: &str,
 ) -> (Option<Range<usize>>, u64) {
-    let mark = name_match_range(offer_name(&d.r.model.name, d.offer), query);
+    let mark = name_match_range(offer_name(&d.r.model.name, d.offer), d.highlight_q);
     let kind_tag = match d.r.kind {
         RowKind::Preset(i) => (1u8, i),
         RowKind::Model => (0u8, 0),
@@ -64,10 +68,12 @@ fn preset_row_hash(
     (
         &d.r.preset,
         d.number,
-        d.host,
+        d.provider,
         opencode_ui::style::hover_none(),
         d.is_active,
         d.is_cur,
+        d.pos,
+        d.total,
     )
         .hash(&mut h);
     d.drag
@@ -113,8 +119,7 @@ fn preset_row_inner(
 ) -> El {
     let is_preset = matches!(d.r.kind, RowKind::Preset(_));
     let name_el = matched_name(p, offer_name(&d.r.model.name, d.offer), mark);
-    // Keep the effort and speed beside the name, as in the composer. The provider gets
-    // only the space left after these and the fixed-width action slot (preset-menu.css).
+    // Share the remaining width between model and provider after the fixed controls.
     let mut name_group = row()
         .key("preset-name")
         .gap(6.0)
@@ -128,19 +133,17 @@ fn preset_row_inner(
         name_group = name_group.child(text(eff).font(ROW_TEXT).color(super::effort_ink(p)));
     }
     if let Some(sp) = d.r.preset.speed.as_deref() {
-        name_group = name_group.child(speed_mark(p, sp, d.offered));
+        name_group = name_group.child(speed_mark(p, sp, bolts_of(sp, d.offered)));
     }
-    if let Some(host) = d.host {
-        // Keep short providers at their natural width so the discount follows immediately.
-        // When space runs out, fade the provider (including its separator) before the name.
+    if let Some(provider) = d.provider {
         name_group = name_group.child(
-            text(format!("·  {host}"))
-                .key("preset-host")
+            text(["·  ", provider].concat())
+                .key("preset-provider")
                 .font(ROW_TEXT)
                 .color(p.faint)
                 .truncate_fade()
-                .shrink_by(1000.0)
-                .help_when_truncated(host)
+                .shrink()
+                .help_when_truncated(provider)
                 .help_above(),
         );
     }
@@ -247,8 +250,25 @@ fn preset_row_inner(
             )
             .children(d.number.is_none().then_some(handle));
     }
+    let mut row_label = offer_name(&d.r.model.name, d.offer).to_owned();
+    if let Some(variant) = d.r.preset.variant.as_deref() {
+        crate::view::push_label_part(&mut row_label, &effort_label(variant));
+    }
+    if let Some(sp) = d.r.preset.speed.as_deref() {
+        crate::view::push_label_part(&mut row_label, &speed_name(Some(sp)));
+    }
+    if let Some(provider) = d.provider {
+        row_label.push_str(", ");
+        row_label.push_str(provider);
+    }
+    if let Some(offer) = d.offer {
+        row_label.push_str(", ");
+        row_label.push_str(&short_offer_label(offer));
+    }
     (hooks.wire_row)(
         line.role("option")
+            .label(row_label)
+            .position_in_set(d.pos, d.total)
             .hover_group()
             .checked(d.is_cur)
             .preserve_focus_on_press(true),
@@ -256,33 +276,10 @@ fn preset_row_inner(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn memo_preset_row<S: PickerHost>(
-    p: &Pal,
-    pk: &Pickers,
-    r: &Row<'_>,
-    number: Option<usize>,
-    host: Option<&str>,
-    is_active: bool,
-    is_cur: bool,
-    query: &str,
-    drag: Option<(usize, Placement)>,
-    offered: &[Speed],
-    offer: Option<&Offer>,
-) -> El {
-    let data = PresetRowData {
-        r,
-        number,
-        host,
-        is_active,
-        is_cur,
-        drag,
-        offered,
-        offer,
-    };
-    let (mark, hash) = preset_row_hash(TypeId::of::<S>(), p, pk, &data, query);
+pub(super) fn memo_preset_row<S: PickerHost>(p: &Pal, pk: &Pickers, data: PresetRowData<'_>) -> El {
+    let (mark, hash) = preset_row_hash(TypeId::of::<S>(), p, pk, &data);
     // `rune::memo` assigns its ID as the root element's key, preserving `model-presets-row-*` lookups.
-    with_prefixed_key("model-presets-row-", r.id.as_str(), |key| {
+    with_prefixed_key("model-presets-row-", data.r.id.as_str(), |key| {
         rune::memo(key, hash, || {
             let wire_star = |btn: El, star_id: String| {
                 btn.on_press(move |s: &mut S, tx: &mut Tx| {
@@ -294,9 +291,21 @@ pub(super) fn memo_preset_row<S: PickerHost>(
                 handle.on_drag(move |s: &mut S, d, tx| reorder::pointer(s, index, d, tx))
             };
             let wire_row = |line: El, row_id: String| {
+                let pointed = Rc::<str>::from(row_id.as_str());
+                let left = Rc::clone(&pointed);
                 line.on_press(move |s: &mut S, tx: &mut Tx| {
                     tx.instant();
                     choose_row(s, &row_id, tx);
+                })
+                .on_pointer_move_local(move |s: &mut S, at: PointerEvent, tx: &mut Tx| {
+                    details::row_pointed(s, &pointed, [at.window_x, at.window_y], tx);
+                })
+                .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| {
+                    if inside {
+                        tx.live_only();
+                    } else {
+                        details::row_left(s, &left, tx);
+                    }
                 })
             };
             preset_row_inner(
@@ -354,6 +363,7 @@ fn matched_name(p: &Pal, name: &str, mark: Option<Range<usize>>) -> El {
     label
         .font(ROW_TEXT)
         .color(p.text)
+        .shrink()
         .truncate_fade()
         .help_when_truncated(name)
         .help_above()

@@ -32,7 +32,7 @@ pub mod search;
 mod search_runtime;
 pub mod wire;
 
-pub use attachment::{AttachedItem, active_mention_range, attachment_mention_labels, demote_attachment_pills, insert_attachment_mention};
+pub use attachment::{AttachedItem, active_mention_range, attachment_mention_labels, insert_attachment_mention, remove_attachment_pills};
 pub use badge::{bubble, bubble_text, echo, echo_mentions, echo_wire_mentions, kind_of, mention_title, open_mentioned};
 pub use index::{SessionsStamp, mention_items, mention_items_shared, mention_sessions, merged_roots, shown_mention};
 pub use popover::view;
@@ -118,7 +118,6 @@ pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool { a == b }
 
     fn session_refs(&self) -> &refs::Lookups;
-    fn session_refs_mut(&mut self) -> &mut refs::Lookups;
     fn composer(&self) -> &TextEdit;
     fn composer_mut(&mut self) -> &mut TextEdit;
 
@@ -163,8 +162,6 @@ pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
 
     /// Opens session `id` (invoked when a session mention badge is pressed).
     fn open_session(&mut self, id: &str, tx: &mut Tx);
-    /// Opens file `path` in the host, if supported.
-    fn open_file(&mut self, _path: &str, _tx: &mut Tx) {}
     /// Opens a right-click context menu at `press`, invoking `on_pick` with the selected item id
     /// (or `None` when dismissed).
     fn open_context_menu(&mut self, _spec: ContextMenuSpec, _press: PointerPress, _tx: &mut Tx, _on_pick: ContextMenuPick) {}
@@ -263,7 +260,7 @@ impl Mentions {
     #[inline(never)] fn agents_for_matching_dyn(&self, server: &ServerKey, directory: &str, same_peer: &SamePeer<'_>) -> &[(String, String)] {
         find_peer(&self.by_server, server, same_peer, &|s: &ServerMentions| s.agents_directory.as_deref() == Some(directory)).map_or(&[], |s| s.agents.as_slice())
     }
-    #[inline] pub(crate) fn skills_for_matching(&self, server: &ServerKey, directory: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> &[Skill] { self.skills_for_matching_dyn(server, directory, &same_peer) }
+    #[inline] pub fn skills_for_matching(&self, server: &ServerKey, directory: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> &[Skill] { self.skills_for_matching_dyn(server, directory, &same_peer) }
     #[inline(never)] fn skills_for_matching_dyn(&self, server: &ServerKey, directory: &str, same_peer: &SamePeer<'_>) -> &[Skill] {
         find_peer(&self.by_server, server, same_peer, &|s: &ServerMentions| s.skills_directory.as_deref() == Some(directory)).map_or(&[], |s| s.skills.as_slice())
     }
@@ -273,7 +270,7 @@ impl Mentions {
     }
 
     pub(crate) fn fixture_agents(&self, server: &ServerKey) -> &[(String, String)] { self.by_server.get(server).filter(|s| s.agents_directory.is_none()).map_or(&[], |s| &s.agents) }
-    pub(crate) fn fixture_skills(&self, server: &ServerKey) -> &[Skill] { self.by_server.get(server).filter(|s| s.skills_directory.is_none()).map_or(&[], |s| &s.skills) }
+    pub fn fixture_skills(&self, server: &ServerKey) -> &[Skill] { self.by_server.get(server).filter(|s| s.skills_directory.is_none()).map_or(&[], |s| &s.skills) }
     pub(crate) fn fixture_references(&self, server: &ServerKey) -> &[Reference] { self.by_server.get(server).filter(|s| s.references_directory.is_none()).map_or(&[], |s| &s.references) }
 
     /// A session the `@` search found on `server`.

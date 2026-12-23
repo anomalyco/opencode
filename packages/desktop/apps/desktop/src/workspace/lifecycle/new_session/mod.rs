@@ -563,6 +563,7 @@ impl App {
             self.list_children(id);
             self.window_opened(id);
             if let Some(dir) = self.session(id).map(|i| i.directory.clone()) {
+                self.remember_checkout(&dir);
                 crate::subagents::shells::list(self, &dir);
                 self.prefetch_review_vcs(&dir);
             }
@@ -646,10 +647,7 @@ impl App {
             } else {
                 self.composer_ext.attach.echoes.retain(|e| e.1 != sent.id);
                 self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).remove(&sent.draft, false);
-                let (quotes, secrets) = sent
-                    .prompt
-                    .map(|p| (p.comments, p.secrets))
-                    .unwrap_or_default();
+                let quotes = sent.prompt.map(|p| p.comments).unwrap_or_default();
                 let caret = sent.draft.text.len();
                 let original = crate::rewind::SavedDraft {
                     entry: sent.draft,
@@ -671,10 +669,6 @@ impl App {
                     merge_saved_drafts(&mut combined, next);
                 }
                 self.apply_draft(&draft, combined);
-                if !secrets.is_empty() {
-                    let key = if on_session { crate::session::composer::secrets::scope_key(self) } else { format!("draft:{}\0{draft}", active_srv.as_str()) };
-                    crate::session::composer::secrets::restore_for(self, key, secrets);
-                }
             }
         } else if let Some(next) = follow_up {
             let mut out = self.capture_draft(&draft);

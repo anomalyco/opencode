@@ -3,11 +3,31 @@
 use std::cell::{Cell, RefCell};
 
 use crate::popover;
-use rune::{PopupAnchor, Tx};
+use rune::{PopupAnchor, Tx, WakeKey};
 use rune_knobs::Knobs;
 
 use super::super::menu::{Entry, Look, Menu, key_at, row_key};
 use super::super::{SURFACE, SubOpen, focus, native, submenu};
+
+/// Keyed wake for drawn submenu grace/leave timers (`0x0700_0500_0000_0000`, even, disjoint).
+const SUBMENU_WAKE_KEY: WakeKey = WakeKey::new(0x0700_0500_0000_0000);
+/// Keyed wake for native menu repost-suppression timers (`0x0700_0500_0000_0002`, even, disjoint).
+const NATIVE_WAKE_KEY: WakeKey = WakeKey::new(0x0700_0500_0000_0002);
+
+fn clear_submenu(cell: &Cell<submenu::State>, tx: &mut Tx) {
+    if should_poll_submenu(cell) {
+        tx.cancel_wake(SUBMENU_WAKE_KEY);
+    }
+    cell.set(submenu::State::Steady);
+}
+
+fn apply_native_effect(was_waiting: bool, state: &native::State, effect: native::Effect, tx: &mut Tx) {
+    match effect {
+        native::Effect::WakeAfter(d) => tx.wake_after_key(NATIVE_WAKE_KEY, d),
+        _ if was_waiting && !should_poll_native(state) => tx.cancel_wake(NATIVE_WAKE_KEY),
+        _ => {}
+    }
+}
 
 #[inline(never)]
 pub(super) fn menu_at_ref<'a>(root: &'a Menu, subs: &[SubOpen], level: usize) -> Option<&'a Menu> {
@@ -57,9 +77,9 @@ pub(super) fn step_submenu_cell(
 
 #[inline(never)]
 pub(super) fn poll_native_state(state: &mut native::State, now: f64, tx: &mut Tx) {
-    if let native::Effect::WakeAfter(d) = native::step(state, native::Event::Tick { now }) {
-        tx.wake_after(d);
-    }
+    let was_waiting = should_poll_native(state);
+    let effect = native::step(state, native::Event::Tick { now });
+    apply_native_effect(was_waiting, state, effect, tx);
 }
 
 pub(super) struct OpenDrawnPlan {
@@ -109,8 +129,8 @@ pub(super) fn prepare_open_drawn(
     });
     let first = menu.offered().first().copied();
     let active = selected.or(first.filter(|_| modality == focus::Modality::Keyboard));
-    if let Some(id) = menu.selected.clone() {
-        tx.scroll_into_view(row_key(&id));
+    if let Some(id) = menu.selected.as_deref() {
+        tx.scroll_into_view(row_key(id));
     }
     let remembered = menu
         .remembers_focus
@@ -288,8 +308,8 @@ pub(super) fn apply_light(
 }
 
 #[inline(never)]
-pub(super) fn wake_at_secs(at: f64, now: f64, tx: &mut Tx) {
-    tx.wake_after(std::time::Duration::from_secs_f64((at - now).max(0.0)));
+fn wake_at_secs(at: f64, tx: &mut Tx) {
+    if at.is_finite() { tx.wake_at_key(SUBMENU_WAKE_KEY, at); } else { tx.cancel_wake(SUBMENU_WAKE_KEY); }
 }
 
 #[inline(never)]
@@ -352,10 +372,9 @@ pub(super) fn native_open_swallowed(
 
 #[inline(never)]
 pub(super) fn native_menu_closed(state: &mut native::State, picked: bool, tx: &mut Tx) {
-    if let native::Effect::WakeAfter(d) = native::step(state, native::Event::MenuClosed { picked })
-    {
-        tx.wake_after(d);
-    }
+    let was_waiting = should_poll_native(state);
+    let effect = native::step(state, native::Event::MenuClosed { picked });
+    apply_native_effect(was_waiting, state, effect, tx);
 }
 
 #[inline(never)]
@@ -416,6 +435,7 @@ pub(in crate::popup) trait PopupOps {
     fn key_level(&self) -> usize;
     fn set_active_and_prune_sub(&mut self, level: usize, n: usize) -> bool;
     fn query_focused(&self) -> bool;
+    fn is_composing(&self) -> bool { false }
     fn clear_query_focus(&mut self);
     fn init_open_fields(&mut self, field_takes_keys: bool, remembered: Option<String>);
     fn native_state(&self) -> &native::State;
@@ -483,7 +503,7 @@ pub(super) fn begin_open_drawn(
 
 #[inline(never)]
 pub(super) fn finish_open_drawn(s: &mut dyn PopupOps, tx: &mut Tx) {
-    s.submenu_cell().set(submenu::State::Steady);
+    clear_submenu(s.submenu_cell(), tx);
     s.refresh();
     popover::motion::opening(s.knobs(), tx);
 }
@@ -506,7 +526,7 @@ pub(super) fn begin_close(
     reason: focus::Reason,
     tx: &mut Tx,
 ) -> Option<focus::Effect> {
-    s.submenu_cell().set(submenu::State::Steady);
+    clear_submenu(s.submenu_cell(), tx);
     s.clear_query_focus();
     let effect = prepare_close_focus(holds_focus, opened, reason, tx.by_keys());
     popover::motion::closing(s.knobs(), tx);
@@ -581,7 +601,7 @@ pub(in crate::popup) fn open_sub_at(
         apply_open_sub(shown.menu, shown.subs, shown.active, level, n, keys)
     };
     if opened {
-        s.submenu_cell().set(submenu::State::Steady);
+        clear_submenu(s.submenu_cell(), tx);
         popover::motion::opening(s.knobs(), tx);
     }
 }
@@ -624,6 +644,7 @@ fn leave_row(s: &dyn PopupOps, level: usize, n: usize, tx: &mut Tx) {
     let Some(shown) = s.shown() else {
         return;
     };
+    let was_waiting = should_poll_submenu(s.submenu_cell());
     leave_row_impl(
         s.submenu_cell(),
         s.pointer_cell(),
@@ -634,6 +655,9 @@ fn leave_row(s: &dyn PopupOps, level: usize, n: usize, tx: &mut Tx) {
         n,
         s.clock(),
     );
+    if was_waiting && !should_poll_submenu(s.submenu_cell()) {
+        tx.cancel_wake(SUBMENU_WAKE_KEY);
+    }
 }
 
 /// The pointer over row `n` of the menu `level` deep. Back on the open submenu's row or inside
@@ -668,7 +692,9 @@ fn hover_at(s: &mut dyn PopupOps, level: usize, n: usize, tx: &mut Tx) -> bool {
         }
         _ => {
             if s.submenu_cell().get() != submenu::State::Steady {
+                let was_waiting = should_poll_submenu(s.submenu_cell());
                 let _ = step_submenu_cell(s.submenu_cell(), submenu::Event::Returned);
+                if was_waiting { tx.cancel_wake(SUBMENU_WAKE_KEY); }
             }
             light(s, level, n);
             true
@@ -703,7 +729,7 @@ fn apply(s: &mut dyn PopupOps, effect: submenu::Effect, tx: &mut Tx) -> bool {
     match effect {
         Effect::None => false,
         Effect::WakeAt(at) => {
-            wake_at_secs(at, s.clock(), tx);
+            wake_at_secs(at, tx);
             false
         }
         Effect::Light { level, row, wake } => {
@@ -711,11 +737,14 @@ fn apply(s: &mut dyn PopupOps, effect: submenu::Effect, tx: &mut Tx) -> bool {
             light(s, level, row);
             focus_lit(s, level, false, tx);
             if s.submenu_cell().get() != submenu::State::Steady {
-                wake_at_secs(wake, s.clock(), tx);
+                wake_at_secs(wake, tx);
+            } else {
+                tx.cancel_wake(SUBMENU_WAKE_KEY);
             }
             true
         }
         Effect::Close(level) => {
+            tx.cancel_wake(SUBMENU_WAKE_KEY);
             popover::motion::closing(s.knobs(), tx);
             if s.is_open()
                 && let Some(shown) = s.shown_mut()
@@ -740,6 +769,7 @@ pub(super) fn left(s: &mut dyn PopupOps, tx: &mut Tx) {
 
 #[inline(never)]
 pub(super) fn moved(s: &mut dyn PopupOps, at: [f32; 2], tx: &mut Tx) {
+    let was_waiting = should_poll_submenu(s.submenu_cell());
     let Some(effect) = step_moved(
         s.submenu_cell(),
         s.pointer_cell(),
@@ -750,6 +780,9 @@ pub(super) fn moved(s: &mut dyn PopupOps, at: [f32; 2], tx: &mut Tx) {
         tx.live_only();
         return;
     };
+    if was_waiting && matches!(effect, submenu::Effect::None) && !should_poll_submenu(s.submenu_cell()) {
+        tx.cancel_wake(SUBMENU_WAKE_KEY);
+    }
     if !apply(s, effect, tx) {
         tx.live_only();
     }

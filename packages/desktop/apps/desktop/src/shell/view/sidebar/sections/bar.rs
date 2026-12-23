@@ -35,7 +35,6 @@ fn group_button(p: &Pal, h: f32) -> El {
         .elevate(opencode_ui::toast::neutral_lift(p))
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .on_press(|s: &mut App, tx: &mut Tx| {
             let uids = sec::state(s).selection.uids().to_vec();
             sec::create(s, &uids, tx);
@@ -57,7 +56,6 @@ fn clear_button(p: &Pal) -> El {
         .focus_inset(p)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .on_press(|s: &mut App, tx: &mut Tx| {
             tx.instant();
             sec::clear_selection(s);

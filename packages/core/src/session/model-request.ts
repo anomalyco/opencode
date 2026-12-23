@@ -67,7 +67,7 @@ const ESTIMATE_ERROR = 0.15
 // Share of the window a turn leaves unused when its output limit is fitted to the room left. Providers count a few
 // tokens more than we do (chat template, tool schemas), and strict ones reject input plus output past the window.
 // Compaction sizes its summary against its own reserve instead.
-const WINDOW_HEADROOM = 0.01
+export const WINDOW_HEADROOM = 0.01
 // Never ask for less; only reachable with automatic compaction off, since it keeps the window from filling this far.
 const OUTPUT_TOKEN_MIN = 1_024
 
@@ -205,15 +205,16 @@ const unsupportedMedia = (
     if (detected !== undefined) mime = detected
   }
   const apis = modality === "audio" ? AUDIO_APIS : modality === "video" ? VIDEO_APIS : undefined
-  const unsupported =
-    !capabilities.input.some((item) => item.startsWith(modality)) ||
-    (apis !== undefined && api !== undefined && !apis.has(api))
-      ? modality
-      : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
-        ? mime
-        : undefined
+  const unsupported = !capabilities.input.some((item) => item.startsWith(modality))
+    ? modality
+    : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
+      ? mime
+      : undefined
   if (unsupported)
     return `ERROR: Cannot read ${label} (this model does not support ${unsupported} input). Inform the user.`
+  // The model accepts the modality, but the API it is served through cannot carry it.
+  if (apis !== undefined && api !== undefined && !apis.has(api))
+    return `ERROR: Cannot read ${label} (the ${api} API does not support ${modality} input). Inform the user.`
   // Providers reject a PDF that needs a password, and the stored one would fail every later turn.
   const bytes = modality === "pdf" ? media.data() : undefined
   if (bytes && Pdf.needsPassword(bytes))
@@ -251,7 +252,6 @@ const replaceMedia = (
   replace: (media: {
     mime: string
     name: string | undefined
-    bytes: () => number
     inline:
       | { readonly kind: "base64"; readonly data: string }
       | { readonly kind: "bytes"; readonly data: Uint8Array }
@@ -270,7 +270,6 @@ const replaceMedia = (
     const update = replace({
       mime: part.media.mediaType,
       name: part.filename,
-      bytes: () => mediaBytes(part.media),
       inline,
       data: () =>
         source.type === "bytes"
@@ -293,7 +292,6 @@ const replaceMedia = (
       const update = replace({
         mime: item.mime,
         name: item.name,
-        bytes: () => item.uri.length,
         inline: base64 === undefined ? undefined : { kind: "base64", data: base64 },
         data: () => (base64 === undefined ? undefined : Buffer.from(base64, "base64")),
       })
@@ -498,8 +496,8 @@ export const layer = Layer.effect(
       )
       // Hooks see messages in hook shape; with none to run, the history isn't converted at all.
       const converted = yield* hooks.has("session", kind === "primary" ? "context" : kind, model.ref.providerID)
-      // Hooks see the default output limit and may change or remove it. Titles and generate keep the provider default,
-      // because their reasoning is hard to budget.
+      // Hooks see the default output limit and may change or remove it. Titles keep the provider default, because their
+      // reasoning is hard to budget.
       const shaped = yield* shape(
         {
           sessionID: session.id,
@@ -507,7 +505,7 @@ export const layer = Layer.effect(
           system: input.system,
           messages: converted ? input.messages.map(SessionHookMessage.toHook) : input.messages,
           options:
-            kind === "primary"
+            kind === "primary" || kind === "generate"
               ? { maxTokens: outputLimit(model.limit, input.inputTokens, WINDOW_HEADROOM) }
               : kind === "compaction"
                 ? { maxTokens: outputLimit(model.limit, input.inputTokens) }

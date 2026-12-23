@@ -7,9 +7,24 @@ mod plan;
 mod viewable;
 
 use plan::flat_calls_plan;
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(super) use plan::{call_args_summary, flat_calls_cache_bytes, rest_trim};
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(crate) use viewable::enter_viewable_pass;
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(super) use viewable::{can_view_code, forget_viewable_sessions, viewable_cache_bytes, viewable_rest_trim};
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[doc(hidden)]
+pub use split_bridge::{CodemodeLoadState, has_request, register_host, set_load_state, take_requests};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) use split_bridge::enter_viewable_pass;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) use split_bridge::{
+    call_args_summary, can_view_code, flat_calls_cache_bytes, forget_viewable_sessions,
+    install_split_hooks, request_load, rest_trim, unloaded_row, viewable_cache_bytes,
+    viewable_rest_trim,
+};
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -17,7 +32,7 @@ use std::sync::Arc;
 use opencode_kit::json::lenient::{KeyStr, map_visitor};
 use opencode_kit::model::ToolStatus;
 use rune::{El, Tx, col, el, row, text};
-use serde_json::{Value, value::RawValue};
+use serde_json::value::RawValue;
 
 use super::console::{capped, console};
 use super::{Call, Ctx, Display, Fold, Press, Trigger, body, output, still, sub_key, trigger, trigger_inner};
@@ -131,6 +146,13 @@ pub(super) fn shows_flat_body(c: &Call, after_changes: bool) -> bool {
 /// title locked open over flush-left calls in the UI sans face, with `Output` moving after the
 /// script's file changes when `after_changes` is true.
 pub fn execute<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_changes: bool) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { execute_impl(s, p, cx, c, after_changes) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::execute(s, p, cx, c, after_changes) }
+}
+
+fn execute_impl<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_changes: bool) -> El {
     let any_calls = c.summary().execute().is_some_and(|e| e.has_any_tool_str);
     let error = error(c);
     let output_here = error.is_none() && !after_changes && has_script_output(c);
@@ -140,7 +162,7 @@ pub fn execute<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_changes
     let tag = error.as_ref().map(|_| (opencode_i18n::t!("ui.toolErrorCard.failed").to_owned(), true));
     let t = Trigger { title: opencode_i18n::t!("ui.tool.execute").into(), compact: true, tag, ..Default::default() };
     let has_code = c.summary().input.has_code;
-    let view_code = (has_code && *c.status != ToolStatus::Pending).then(|| view_code_button::<S>(p, cx.session, c.id).ml(4.0));
+    let view_code = (has_code && *c.status != ToolStatus::Pending).then(|| view_code_button_impl::<S>(p, cx.session, c.id).ml(4.0));
     let line = trigger(s, p, cx, c, d, t, Press::None, view_code);
     let root = still(line);
     if !opens {
@@ -161,7 +183,7 @@ pub fn execute<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_changes
         }
     }
     if output_here {
-        list = list.child(output_row_for_call(s, p, cx.session, c, true));
+        list = list.child(output_row_for_call_impl(s, p, cx.session, c, true));
     }
     // Flat: 6 pt trigger bottom overhang + 2 pt = 8 pt `--execute-title-gap` (`timeline-next.css:503`).
     root.child(body(list, false, 2.0))
@@ -243,16 +265,56 @@ map_visitor!('de, RawInputEntries<'de>, RawInputEntries(None), |map| {
     Ok(RawInputEntries(Some(out)))
 });
 
-fn format_raw_input_value(raw: &str) -> String {
+/// Single-pass 2-space pretty-printer for validated JSON containers; preserves raw tokens verbatim.
+fn pretty_format_json(raw: &str) -> String {
+    let push_nl = |out: &mut String, d: usize| { out.push('\n'); for _ in 0..d { out.push_str("  "); } };
+    let (bytes, mut out) = (raw.as_bytes(), String::with_capacity(raw.len() + raw.len() / 4));
+    let (mut i, mut depth, mut after_open) = (0usize, 0usize, false);
+    while let Some(&b) = bytes.get(i) {
+        if matches!(b, b' ' | b'\t' | b'\n' | b'\r') { i += 1; continue; }
+        if matches!(b, b'}' | b']') {
+            depth = depth.saturating_sub(1);
+            if !after_open { push_nl(&mut out, depth); }
+            after_open = false;
+            out.push(char::from(b));
+            i += 1;
+            continue;
+        }
+        if after_open { push_nl(&mut out, depth); after_open = false; }
+        let start = i;
+        i += 1;
+        match b {
+            b'{' | b'[' => { out.push(char::from(b)); depth += 1; after_open = true; }
+            b',' => { out.push(','); push_nl(&mut out, depth); }
+            b':' => out.push_str(": "),
+            b'"' => {
+                let mut esc = false;
+                while let Some(&c) = bytes.get(i) {
+                    i += 1;
+                    if esc { esc = false; } else if c == b'\\' { esc = true; } else if c == b'"' { break; }
+                }
+                out.push_str(&raw[start..i]);
+            }
+            _ => {
+                while bytes.get(i).is_some_and(|&c| {
+                    !matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b',' | b':' | b'{' | b'}' | b'[' | b']' | b'"')
+                }) { i += 1; }
+                out.push_str(&raw[start..i]);
+            }
+        }
+    }
+    out
+}
+
+fn format_raw_input_value(raw: &str) -> Cow<'_, str> {
+    let raw = raw.trim();
     if raw.starts_with('"') {
-        return serde_json::from_str::<String>(raw).unwrap_or_default();
+        return serde_json::from_str::<KeyStr<'_>>(raw).map_or(Cow::Borrowed(""), |k| k.0);
     }
-    if matches!(raw, "null" | "true" | "false") {
-        return raw.to_owned();
+    if !raw.starts_with(['{', '[']) || matches!(raw, "{}" | "[]") {
+        return Cow::Borrowed(raw);
     }
-    serde_json::from_str::<Value>(raw)
-        .and_then(|v| serde_json::to_string_pretty(&v))
-        .unwrap_or_default()
+    Cow::Owned(pretty_format_json(raw))
 }
 
 /// Keep the report above the calls, even when its failing call is outside the visible page.
@@ -318,6 +380,13 @@ fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, n: usize, fc: &F
 }
 
 pub(super) fn output_row_header<S: TimelineHost>(p: &Pal, id: &str, lines: usize, open: bool, flat: bool) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { output_row_header_impl::<S>(p, id, lines, open, flat) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::output_row_header::<S>(p, id, lines, open, flat) }
+}
+
+fn output_row_header_impl<S: TimelineHost>(p: &Pal, id: &str, lines: usize, open: bool, flat: bool) -> El {
     let k = sub_key(id, "output");
     let line = trigger_inner::execute_output_line(p, id, lines, open, flat)
         .cursor(rune::Cursor::Pointer)
@@ -326,13 +395,20 @@ pub(super) fn output_row_header<S: TimelineHost>(p: &Pal, id: &str, lines: usize
 }
 
 pub(super) fn output_row_for_call<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, flat: bool) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { output_row_for_call_impl(s, p, session, c, flat) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::output_row_for_call(s, p, session, c, flat) }
+}
+
+fn output_row_for_call_impl<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, flat: bool) -> El {
     let (open, shutting) = trigger_inner::output_disclosure_state(s.expanded(), c.id);
     if !open
         && !shutting
         && (*c.status != ToolStatus::Running || !c.payload.has_content_output())
         && let Some(lines) = c.summary().clean_output_lines()
     {
-        return output_row_header::<S>(p, c.id, lines, open, flat);
+        return output_row_header_impl::<S>(p, c.id, lines, open, flat);
     }
     let out = script_output_cow(c);
     let shared = ((open || shutting) && matches!(out, Cow::Borrowed(_)))
@@ -347,7 +423,7 @@ fn output_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, out: &st
     // Shutting, the chevron and the row flip at once, while the output stays mounted under the
     // row's clip: its height drops now so the fold springs from the press.
     let lines = out.split('\n').count();
-    let header = output_row_header::<S>(p, id, lines, open, flat);
+    let header = output_row_header_impl::<S>(p, id, lines, open, flat);
     if !open && !shutting {
         return header;
     }
@@ -358,6 +434,13 @@ fn output_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, out: &st
 /// View code: a 20 pt ghost icon button (`timeline-next.css:557`, `script.tsx:66-76`) revealed
 /// whenever the enclosing `Script` / `Execute` row is hovered, with top tooltip placement.
 pub(super) fn view_code_button<S: TimelineHost>(p: &Pal, session: &str, id: &str) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { view_code_button_impl::<S>(p, session, id) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::view_code_button::<S>(p, session, id) }
+}
+
+fn view_code_button_impl<S: TimelineHost>(p: &Pal, session: &str, id: &str) -> El {
     let open = super::details::key(session, id);
     let button = trigger_inner::execute_view_code_face(p).on_press(move |s: &mut S, _: &mut Tx| {
         let expanded = s.expanded_mut();
@@ -365,4 +448,346 @@ pub(super) fn view_code_button<S: TimelineHost>(p: &Pal, session: &str, id: &str
         expanded.insert(open.clone());
     });
     crate::style::hover_reveal(button)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge {
+    use std::any::Any;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use opencode_kit::model::{Part, ToolStatus, Transcript};
+    use opencode_ui::virtual_key::with_prefixed_key;
+    use rune::{El, Tracked, Tx, row, text};
+    use serde_json::Value;
+
+    use super::{execute_impl, output_row_for_call_impl, output_row_header_impl, plan, view_code_button_impl, viewable};
+    use crate::TimelineHost;
+    use crate::focus::FocusExt;
+    use crate::palette::Pal;
+    use crate::style::UI;
+    use crate::tools::{Call, Ctx, details, still};
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub enum CodemodeLoadState {
+        #[default]
+        Idle,
+        Loading,
+        Ready,
+        Failed { stale: bool },
+    }
+
+    /// Scoped guard mirroring `viewable::ViewablePass` without linking `viewable.rs` into `main.wasm`.
+    #[must_use]
+    pub(crate) struct ViewablePass(Option<fn()>);
+
+    impl Drop for ViewablePass {
+        fn drop(&mut self) {
+            if let Some(exit) = self.0 {
+                exit();
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct SplitHooks {
+        execute: fn(&dyn Any, &Pal, Ctx<'_>, &Call<'_>, bool) -> El,
+        output_row_header: fn(&Pal, &str, usize, bool, bool) -> El,
+        output_row_for_call: fn(&dyn Any, &Pal, &str, &Call<'_>, bool) -> El,
+        view_code_button: fn(&Pal, &str, &str) -> El,
+        call_args_summary: fn(&Value) -> Option<String>,
+        flat_calls_cache_bytes: fn() -> usize,
+        rest_trim: fn(bool),
+        enter_viewable: fn(),
+        exit_viewable: fn(),
+        can_view_code: fn(&dyn Any, &str, &str) -> bool,
+        forget_viewable_sessions: fn(&[String]),
+        viewable_cache_bytes: fn() -> usize,
+        viewable_rest_trim: fn(Option<&[&str]>),
+    }
+
+    thread_local! {
+        static HOOKS: Cell<Option<SplitHooks>> = const { Cell::new(None) };
+        static READY_GEN: Tracked<()> = Tracked::new(());
+        static MEMO_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+        static LOAD_STATE: Cell<CodemodeLoadState> = const { Cell::new(CodemodeLoadState::Idle) };
+        static HOST_WAKE: Cell<Option<fn()>> = const { Cell::new(None) };
+        static HOST_RELOAD: Cell<Option<fn(&mut dyn Any)>> = const { Cell::new(None) };
+        static LOAD_REQ: Cell<bool> = const { Cell::new(false) };
+        static RETRY_REQ: Cell<bool> = const { Cell::new(false) };
+        static DETAILS_MISSED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub fn register_host(wake: fn(), reload: fn(&mut dyn Any)) {
+        HOST_WAKE.set(Some(wake));
+        HOST_RELOAD.set(Some(reload));
+    }
+
+    pub fn set_load_state(next: CodemodeLoadState) {
+        if LOAD_STATE.replace(next) != next {
+            MEMO_GEN.with(|cell| cell.set(cell.get().wrapping_add(1)));
+            READY_GEN.with(Tracked::touch);
+        }
+    }
+
+    #[inline]
+    pub fn has_request() -> bool {
+        LOAD_REQ.get() || RETRY_REQ.get()
+    }
+
+    pub fn take_requests() -> (bool, bool) {
+        (LOAD_REQ.replace(false), RETRY_REQ.replace(false))
+    }
+
+    #[inline]
+    fn subscribe_ready() {
+        READY_GEN.with(|cell| Tracked::token(cell).record());
+        MEMO_GEN.with(rune::memo::track_generation);
+    }
+
+    pub(in crate::tools) fn request_load() {
+        if LOAD_STATE.get() == CodemodeLoadState::Idle
+            && !LOAD_REQ.replace(true)
+            && let Some(wake) = HOST_WAKE.get()
+        {
+            wake();
+        }
+    }
+
+    fn request_retry() {
+        if !matches!(LOAD_STATE.get(), CodemodeLoadState::Failed { stale: false }) {
+            return;
+        }
+        RETRY_REQ.set(true);
+        LOAD_REQ.set(true);
+        set_load_state(CodemodeLoadState::Loading);
+        if let Some(wake) = HOST_WAKE.get() {
+            wake();
+        }
+    }
+
+    fn execute_hook<S: TimelineHost>(h: &dyn Any, p: &Pal, cx: Ctx<'_>, c: &Call<'_>, after_changes: bool) -> El {
+        h.downcast_ref::<S>().map_or_else(rune::el, |s| execute_impl(s, p, cx, c, after_changes))
+    }
+
+    fn output_row_for_call_hook<S: TimelineHost>(h: &dyn Any, p: &Pal, session: &str, c: &Call<'_>, flat: bool) -> El {
+        h.downcast_ref::<S>().map_or_else(rune::el, |s| output_row_for_call_impl(s, p, session, c, flat))
+    }
+
+    fn can_view_code_hook<S: TimelineHost>(h: &dyn Any, session: &str, id: &str) -> bool {
+        h.downcast_ref::<S>().is_some_and(|s| viewable::can_view_code(s, session, id))
+    }
+
+    fn enter_viewable_hook() {
+        std::mem::forget(viewable::enter_viewable_pass());
+    }
+
+    fn exit_viewable_hook() {
+        let _guard = viewable::ViewablePass;
+    }
+
+    pub(in crate::tools) fn install_split_hooks<S: TimelineHost>() -> bool {
+        HOOKS.set(Some(SplitHooks {
+            execute: execute_hook::<S>,
+            output_row_header: output_row_header_impl::<S>,
+            output_row_for_call: output_row_for_call_hook::<S>,
+            view_code_button: view_code_button_impl::<S>,
+            call_args_summary: plan::call_args_summary,
+            flat_calls_cache_bytes: plan::flat_calls_cache_bytes,
+            rest_trim: plan::rest_trim,
+            enter_viewable: enter_viewable_hook,
+            exit_viewable: exit_viewable_hook,
+            can_view_code: can_view_code_hook::<S>,
+            forget_viewable_sessions: viewable::forget_viewable_sessions,
+            viewable_cache_bytes: viewable::viewable_cache_bytes,
+            viewable_rest_trim: viewable::viewable_rest_trim,
+        }));
+        let details_missed = DETAILS_MISSED.replace(false);
+        if details_missed {
+            details::clear_on_rest();
+        }
+        details_missed
+    }
+
+    pub(super) fn execute<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx<'_>, c: &Call<'_>, after_changes: bool) -> El {
+        if let Some(h) = HOOKS.get() {
+            return (h.execute)(s, p, cx, c, after_changes);
+        }
+        request_load();
+        unloaded_row::<S>(p, "cm-exec-", c.id, opencode_i18n::t!("ui.tool.execute"), 28.0)
+    }
+
+    pub(super) fn output_row_header<S: TimelineHost>(p: &Pal, id: &str, lines: usize, open: bool, flat: bool) -> El {
+        if let Some(h) = HOOKS.get() {
+            return (h.output_row_header)(p, id, lines, open, flat);
+        }
+        request_load();
+        unloaded_row::<S>(p, "cm-out-", id, opencode_i18n::t!("ui.tool.execute.output"), 20.0)
+    }
+
+    pub(super) fn output_row_for_call<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call<'_>, flat: bool) -> El {
+        if let Some(h) = HOOKS.get() {
+            return (h.output_row_for_call)(s, p, session, c, flat);
+        }
+        request_load();
+        unloaded_row::<S>(p, "cm-out-", c.id, opencode_i18n::t!("ui.tool.execute.output"), 20.0)
+    }
+
+    pub(super) fn view_code_button<S: TimelineHost>(p: &Pal, session: &str, id: &str) -> El {
+        if let Some(h) = HOOKS.get() {
+            return (h.view_code_button)(p, session, id);
+        }
+        if let CodemodeLoadState::Failed { stale } = LOAD_STATE.get() {
+            let inputs = (p.theme, p.generation, p.dark, opencode_i18n::locale().id(), opencode_i18n::direction() as u8, stale);
+            let inner = with_prefixed_key("cm-vc-", id, |key| {
+                rune::region_with(key, inputs, || {
+                    subscribe_ready();
+                    recovery_button::<S>(p, stale)
+                })
+            });
+            return row().center_y().child(inner);
+        }
+        subscribe_ready();
+        request_load();
+        rune::el()
+    }
+
+    pub(in crate::tools) fn call_args_summary(input: &Value) -> Option<String> {
+        if let Some(h) = HOOKS.get() {
+            return (h.call_args_summary)(input);
+        }
+        DETAILS_MISSED.set(true);
+        subscribe_ready();
+        request_load();
+        None
+    }
+
+    pub(in crate::tools) fn flat_calls_cache_bytes() -> usize {
+        HOOKS.get().map_or(0, |h| (h.flat_calls_cache_bytes)())
+    }
+
+    pub(in crate::tools) fn rest_trim(full_rest: bool) {
+        if let Some(h) = HOOKS.get() {
+            (h.rest_trim)(full_rest);
+        }
+    }
+
+    pub(crate) fn enter_viewable_pass() -> ViewablePass {
+        match HOOKS.get() {
+            Some(h) => {
+                (h.enter_viewable)();
+                ViewablePass(Some(h.exit_viewable))
+            }
+            None => ViewablePass(None),
+        }
+    }
+
+    fn has_viewable_execute(transcript: &Transcript, id: &str) -> bool {
+        details::assistant_parts(transcript).any(|part| {
+            matches!(
+                part,
+                Part::Tool(t)
+                    if &*t.id == id && t.name == "execute" && t.status != ToolStatus::Pending && t.payload.summary().input.has_code
+            )
+        })
+    }
+
+    pub(in crate::tools) fn can_view_code<S: TimelineHost>(s: &S, session: &str, id: &str) -> bool {
+        if let Some(h) = HOOKS.get() {
+            return (h.can_view_code)(s, session, id);
+        }
+        subscribe_ready();
+        if matches!(LOAD_STATE.get(), CodemodeLoadState::Failed { .. }) {
+            return s.with_transcript(session, |transcript| has_viewable_execute(transcript, id)).unwrap_or(false);
+        }
+        request_load();
+        false
+    }
+
+    pub(in crate::tools) fn forget_viewable_sessions(ids: &[String]) {
+        if let Some(h) = HOOKS.get() {
+            (h.forget_viewable_sessions)(ids);
+        }
+    }
+
+    pub(in crate::tools) fn viewable_cache_bytes() -> usize {
+        HOOKS.get().map_or(0, |h| (h.viewable_cache_bytes)())
+    }
+
+    pub(in crate::tools) fn viewable_rest_trim(keep_sessions: Option<&[&str]>) {
+        if let Some(h) = HOOKS.get() {
+            (h.viewable_rest_trim)(keep_sessions);
+        }
+    }
+
+    /// Compact single-line placeholder rendered while `codemode_tools` downloads or after failure.
+    /// Subscribes inside `rune::region_with` because enclosing tool/row `rune::memo` scopes pause
+    /// `Tracked` recording; the nested region propagates the dependency outward to `tm-{id}`,
+    /// `memo_row`, and the virtual list's `Deferred` record so rows repaint immediately once loaded.
+    pub(in crate::tools) fn unloaded_row<S: TimelineHost>(
+        p: &Pal,
+        prefix: &'static str,
+        id: &str,
+        label: &'static str,
+        height: f32,
+    ) -> El {
+        let state = LOAD_STATE.get();
+        let inputs = (
+            p.theme,
+            p.generation,
+            p.dark,
+            opencode_i18n::locale().id(),
+            opencode_i18n::direction() as u8,
+            label,
+            height.to_bits(),
+            state,
+        );
+        let inner = with_prefixed_key(prefix, id, |key| {
+            rune::region_with(key, inputs, || {
+                subscribe_ready();
+                unloaded_row_face::<S>(p, label, height, state)
+            })
+        });
+        still(inner)
+    }
+
+    fn recovery_button<S: TimelineHost>(p: &Pal, stale: bool) -> El {
+        let action_label = if stale { opencode_i18n::t!("rune.plugins.reload") } else { opencode_i18n::t!("common.retry") };
+        row()
+            .role("button")
+            .label_static(action_label)
+            .h(20.0)
+            .px(6.0)
+            .center()
+            .radius(4.0)
+            .hover(p.hover)
+            .press(p.pressed)
+            .focus_default(p)
+            .on_press(move |s: &mut S, tx: &mut Tx| {
+                tx.instant();
+                if stale {
+                    if let Some(reload) = HOST_RELOAD.get() {
+                        reload(s);
+                    }
+                } else {
+                    request_retry();
+                }
+            })
+            .child(text(action_label).font(UI).color(p.text))
+    }
+
+    fn unloaded_row_face<S: TimelineHost>(p: &Pal, label: &'static str, height: f32, state: CodemodeLoadState) -> El {
+        let base = row()
+            .w_full()
+            .h(height)
+            .gap(6.0)
+            .center_y()
+            .child(text(label).key("title").font(UI).color(p.muted));
+        match state {
+            CodemodeLoadState::Failed { stale } => base.child(recovery_button::<S>(p, stale).key("action")),
+            CodemodeLoadState::Idle | CodemodeLoadState::Loading | CodemodeLoadState::Ready => {
+                base.child(text(opencode_i18n::t!("common.loading")).key("status").font(UI).color(p.faint))
+            }
+        }
+    }
 }

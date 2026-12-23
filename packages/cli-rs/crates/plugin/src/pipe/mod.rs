@@ -160,9 +160,14 @@ impl Config {
             }
             .or_else(|| bundled.as_deref().and_then(opencode))
             .or_else(|| match server {
-                Server::Local(None) => found_in("opencode", &path, &directory, home.as_deref())
-                    .iter()
-                    .find_map(|found| Self::opencode(found)),
+                Server::Local(None) => opencode_util::bundle::NAMES
+                    .into_iter()
+                    .flat_map(|name| found_in(name, &path, &directory, home.as_deref()))
+                    .filter(|found| {
+                        !opencode_util::bundle::executable()
+                            .is_some_and(|exe| opencode_util::bundle::same_file(found, exe))
+                    })
+                    .find_map(|found| Self::opencode(&found)),
                 Server::Local(Some(_)) | Server::Remote => None,
             })
             .or_else(|| {

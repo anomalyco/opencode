@@ -2,7 +2,7 @@
 //! that finish while their draft is not in the active composer.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use opencode_kit::client::PathAttachment;
 use opencode_kit::model::Attachment;
@@ -12,6 +12,7 @@ use super::{Parked, ParkedFile};
 use crate::RestoreHost;
 
 const MAX_PARKED_UPLOAD_SLOTS: usize = 64;
+const INDEX_THRESHOLD: usize = 16;
 
 thread_local! {
     /// Server-qualified remote uploads parked off the active composer, keyed by
@@ -140,24 +141,59 @@ pub(crate) fn parked_attachment_keys(window_id: &str) -> Vec<(ServerKey, String)
         }
     });
     PARKED_INLINE_FILES.with(|m| {
-        for ((w, s, k), v) in m.borrow().iter() {
-            if w == window_id && !v.is_empty() && !keys.iter().any(|(ps, pk)| ps == s && pk == k) {
-                keys.push((s.clone(), k.clone()));
+        let map = m.borrow();
+        if map.is_empty() { return; }
+        let upload_count = keys.len();
+        if upload_count > INDEX_THRESHOLD {
+            let mut extra = Vec::new();
+            {
+                let seen: HashSet<(&ServerKey, &str)> = keys.iter().map(|(s, k)| (s, k.as_str())).collect();
+                for ((w, s, k), v) in map.iter() {
+                    if w == window_id && !v.is_empty() && !seen.contains(&(s, k.as_str())) {
+                        extra.push((s.clone(), k.clone()));
+                    }
+                }
+            }
+            keys.extend(extra);
+        } else {
+            for ((w, s, k), v) in map.iter() {
+                if w == window_id
+                    && !v.is_empty()
+                    && !keys[..upload_count].iter().any(|(ps, pk)| ps == s && pk == k)
+                {
+                    keys.push((s.clone(), k.clone()));
+                }
             }
         }
     });
     keys
 }
 
-pub(crate) fn all_parked_inlines(window_id: &str) -> Vec<Attachment> {
+/// Visits every staged inline attachment for `window_id` without cloning.
+/// `f` runs under a shared `PARKED_INLINE_FILES` borrow and must not mutate staging.
+pub(crate) fn all_parked_inlines(window_id: &str, mut f: impl FnMut(&Attachment)) {
     PARKED_INLINE_FILES.with(|m| {
-        m.borrow().iter().filter(|((w, _, _), _)| w == window_id).flat_map(|(_, f)| f.iter().cloned()).collect()
-    })
+        let map = m.borrow();
+        if map.is_empty() { return; }
+        for ((w, _, _), files) in map.iter() {
+            if w == window_id {
+                for file in files { f(file); }
+            }
+        }
+    });
 }
 
 fn merge_parked_attachments(mut p: Parked, uploads: Vec<PathAttachment>, inlines: Vec<Attachment>) -> Parked {
+    let mut seen_paths: Option<HashSet<String>> = None;
     for r in uploads {
-        if !p.paths.iter().any(|x| x.path == r.path) { p.paths.push(r); }
+        if seen_paths.is_none() && p.paths.len() > INDEX_THRESHOLD {
+            seen_paths = Some(p.paths.iter().map(|x| x.path.clone()).collect());
+        }
+        let is_new = match &mut seen_paths {
+            Some(set) => set.insert(r.path.clone()),
+            None => !p.paths.iter().any(|x| x.path == r.path),
+        };
+        if is_new { p.paths.push(r); }
     }
     for f in inlines {
         if !p.files.iter().any(|x| x.as_loaded().is_some_and(|a| a.bytes == f.bytes && a.media == f.media)) {

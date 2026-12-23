@@ -21,8 +21,20 @@ const GRID_CENTER: f32 = 19.75;
 
 const SHEEN_PERIOD: f64 = 2.4;
 const SHEEN_BAND: f32 = 14.0;
-const SHEEN_SOFT: f32 = 7.0;
 const SHEEN_STAGGER_S: f64 = 0.42;
+/// Symmetric 9-stop smoothstep (`3u² - 2u³` for `u = 2t` on `[0, 0.5]`, mirrored on `[0.5, 1]`),
+/// matching a 7 pt left/right soft fade across `SHEEN_BAND` without a `clip_fade` layer.
+const SHEEN_STOPS: [(f32, f32); 9] = [
+    (0.0, 0.0),
+    (0.125, 0.15625),
+    (0.25, 0.5),
+    (0.375, 0.84375),
+    (0.5, 1.0),
+    (0.625, 0.84375),
+    (0.75, 0.5),
+    (0.875, 0.15625),
+    (1.0, 0.0),
+];
 /// Smoothstep travel across the tile in the first 42% (~1.0 s) of `SHEEN_PERIOD`, then calm rest.
 const SHEEN_TRAVEL: &[[f32; 2]] = &[
     [0.0, 0.0],
@@ -376,16 +388,16 @@ pub(super) fn sheen_layer(p: &Pal, opts: TileOpts) -> El {
         .easing(Easing::Piecewise(SHEEN_TRAVEL))
         .fps(TILE_FPS);
     spec.delay = (opts.stagger % 4) as f64 * SHEEN_STAGGER_S;
+    let stops = SHEEN_STOPS.map(|(t, a)| (t, light.alpha(light.a * a)));
     el().key("sheen")
         .absolute(0.0, 0.0)
         .w(SHEEN_BAND)
         .h(SIZE)
-        .clip_fade(SHEEN_SOFT, 0.0, SHEEN_SOFT, 0.0)
+        .linear_gradient(std::f32::consts::FRAC_PI_2, stops)
         .unmirrored()
         .inert()
         .a11y_hidden()
         .looping(spec)
-        .child(el().w_full().h_full().fill(light))
 }
 
 pub(super) fn breath_layer(p: &Pal, opts: TileOpts) -> El {

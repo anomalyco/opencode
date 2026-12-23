@@ -1,9 +1,10 @@
 //! Non-generic toast pulse state machine, timer/key formatting, and stack effect helpers compiled
 //! once inside `opencode-ui`.
 
+use std::cell::Cell;
 use std::sync::OnceLock;
 
-use rune::{Anim, Curve, Easing, Icon, Key, KeyEvent, LiveRegion, Tx};
+use rune::{Anim, Curve, Easing, Icon, Key, KeyEvent, LiveRegion, Tx, WakeKey};
 use rune_kit::{ToastEffect, ToastPage, ToastStackState, ToastTimer};
 
 use super::super::{DURATION, FailureNotice, MOVE, STACK};
@@ -14,6 +15,8 @@ const PULSE_PEAK: f32 = 1.025;
 /// How long a pulse asked for in a change waits, so it rises in a later frame's commit: the
 /// change that asked may land at once (a tab closed, a page opened), and its rise with it.
 const PULSE_WAIT: f64 = 0.012;
+/// Unique even ASCII `WakeKey` (`b"ui_toast"`, LSB `0`) for toast pulse and expiry timers.
+const TOAST_WAKE_KEY: WakeKey = WakeKey::new(0x7569_5f74_6f61_7374);
 
 /// Desktop's `pulseToast`: a toast shown again while it's in front grows 2.5% and back over
 /// 160 ms on one ease-out (`element.animate([{ scale: 1 }, { scale: 1.025 }, { scale: 1 }], {
@@ -35,27 +38,21 @@ enum PulseEvent {
         id: u64,
         now: f64,
     },
-    /// Start in a later frame (`Pulse::Pending`).
-    Later {
-        id: u64,
-        now: f64,
-    },
     Tick {
         now: f64,
     },
 }
 
 impl Pulse {
-    /// Steps the pulse; returns when to wake for its next phase.
+    /// Steps the pulse to its next phase.
     #[inline(never)]
-    fn step(&mut self, event: PulseEvent) -> Option<f64> {
+    fn step(&mut self, event: PulseEvent) {
         let (rise, fall) = pulse_phases();
         *self = match (*self, event) {
             (_, PulseEvent::Start { id, now }) => Pulse::Rising {
                 id,
                 until: now + f64::from(rise),
             },
-            (_, PulseEvent::Later { id, now }) => Pulse::Pending { id, at: now },
             (Pulse::Pending { id, at }, PulseEvent::Tick { now })
                 if now + 1e-3 >= at + PULSE_WAIT =>
             {
@@ -75,7 +72,6 @@ impl Pulse {
             }
             (pulse, PulseEvent::Tick { .. }) => pulse,
         };
-        self.due()
     }
 
     pub(super) fn due(&self) -> Option<f64> {
@@ -145,29 +141,71 @@ fn pulse_easing(rising: bool) -> Easing {
     Easing::Piecewise(if rising { stops[0] } else { stops[1] })
 }
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+fn start_pulse(pulse: &mut Pulse, id: u64, now: f64) {
+    pulse.step(PulseEvent::Start { id, now });
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn start_pulse(pulse: &mut Pulse, id: u64, now: f64) {
+    super::super::split::pulse_start(pulse, id, now);
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline(never)]
+pub(super) fn pulse_start_ready(pulse: &mut Pulse, id: u64, now: f64) {
+    pulse.step(PulseEvent::Start { id, now });
+}
+
+pub(super) fn earliest_due(pulse: Option<f64>, timer: Option<f64>) -> Option<f64> {
+    let mut earliest: Option<f64> = None;
+    for due in [pulse, timer].into_iter().flatten().filter(|d| d.is_finite()) {
+        earliest = Some(earliest.map_or(due, |prev| prev.min(due)));
+    }
+    earliest
+}
+
+#[inline]
+pub(super) fn disarm_wake(armed: &Cell<Option<f64>>, tx: &mut Tx) {
+    if armed.take().is_some() {
+        tx.cancel_wake(TOAST_WAKE_KEY);
+    }
+}
+
+#[inline(never)]
+pub(super) fn sync_wake(armed: &Cell<Option<f64>>, due: Option<f64>, tx: &mut Tx) {
+    let clock = tx.clock();
+    if clock.is_finite()
+        && let Some(at) = due.filter(|d| d.is_finite())
+    {
+        if armed
+            .get()
+            .is_some_and(|prev| prev > clock && prev.to_bits() == at.to_bits())
+        {
+            return;
+        }
+        armed.set(Some(at));
+        tx.wake_at_key(TOAST_WAKE_KEY, at);
+        return;
+    }
+    disarm_wake(armed, tx);
+}
+
 #[inline(never)]
 pub(super) fn apply_toast_effects(
     effects: rune::machine::Effects<ToastEffect>,
     pulse: &mut Pulse,
     reduced_motion: bool,
     now: f64,
-    mut tx: Option<&mut Tx>,
     closed: &mut Vec<u64>,
 ) {
     for effect in effects {
-        let wake = match effect {
-            ToastEffect::WakeAt(due) => Some(due),
+        match effect {
+            ToastEffect::WakeAt(_) => {}
             // A toast shown again in front pulses (`pulseToast`), unless motion is reduced.
-            ToastEffect::Pulse(id) if !reduced_motion => pulse.step(PulseEvent::Start { id, now }),
-            ToastEffect::Closed(id) => {
-                closed.push(id);
-                None
-            }
-            ToastEffect::Pulse(_) => None,
-        };
-        // Without a `Tx`, the next poll wakes for it.
-        if let (Some(due), Some(tx)) = (wake, tx.as_deref_mut()) {
-            tx.wake_at(due);
+            ToastEffect::Pulse(id) if !reduced_motion => start_pulse(pulse, id, now),
+            ToastEffect::Closed(id) => closed.push(id),
+            ToastEffect::Pulse(_) => {}
         }
     }
 }
@@ -251,7 +289,7 @@ pub(super) fn apply_retitle_meta(
 #[inline(never)]
 pub(super) fn maybe_pulse_later(pulse: &mut Pulse, id: u64, now: f64, reduced_motion: bool) {
     if !reduced_motion {
-        pulse.step(PulseEvent::Later { id, now });
+        *pulse = Pulse::Pending { id, at: now };
     }
 }
 
@@ -267,7 +305,7 @@ pub(super) fn make_toast_timer(secs: Option<f64>, held: bool, now: f64) -> Toast
 #[inline(never)]
 pub(super) fn format_status_line(title: &str, desc: Option<&str>) -> String {
     match desc {
-        Some(d) => format!("{title}: {d}"),
+        Some(d) => [title, ": ", d].concat(),
         None => title.to_owned(),
     }
 }
@@ -292,7 +330,7 @@ pub(super) fn cut_240(t: &str) -> String {
 }
 
 #[inline(never)]
-pub(super) fn prepare_noted(title: String, desc: String) -> (String, String, Option<String>) {
+pub(super) fn prepare_noted(title: String, desc: &str) -> (String, String, Option<String>) {
     let trimmed = desc.trim();
     let status = if trimmed.is_empty() {
         title.clone()
@@ -315,7 +353,7 @@ pub(super) struct PreparedFailure {
 #[inline(never)]
 pub(super) fn prepare_failure(notice: FailureNotice<'_>) -> PreparedFailure {
     let (status, title, _) =
-        prepare_noted(notice.what.to_owned(), notice.status_summary.to_owned());
+        prepare_noted(notice.what.to_owned(), notice.status_summary);
     PreparedFailure {
         status,
         title,
@@ -364,22 +402,13 @@ pub fn plain(e: &str) -> String {
 }
 
 #[inline(never)]
-pub(super) fn pulse_due_ready(due: Option<f64>, now: f64, tx: &mut Tx) -> bool {
-    match due {
-        Some(due) if now + 1e-3 >= due => true,
-        Some(due) => {
-            tx.wake_at(due);
-            false
-        }
-        None => false,
-    }
+pub(super) fn pulse_due_ready(due: Option<f64>, now: f64) -> bool {
+    now.is_finite() && due.is_some_and(|d| d.is_finite() && now + 1e-3 >= d)
 }
 
 #[inline(never)]
-pub(super) fn step_pulse_tick(pulse: &mut Pulse, now: f64, tx: &mut Tx) {
-    if let Some(next) = pulse.step(PulseEvent::Tick { now }) {
-        tx.wake_at(next);
-    }
+pub(super) fn step_pulse_tick(pulse: &mut Pulse, now: f64) {
+    pulse.step(PulseEvent::Tick { now });
 }
 
 #[inline(never)]
@@ -389,14 +418,13 @@ pub(super) fn should_expand_for_focus(expanded: bool, empty: bool, tx: &Tx) -> b
 
 #[inline(never)]
 pub(super) fn check_timer_due(due: Option<f64>, now: f64, tx: &mut Tx) -> bool {
-    let Some(due) = due else {
+    let Some(due) = due.filter(|d| d.is_finite()) else {
         return false;
     };
-    if now + 1e-3 >= due {
+    if now.is_finite() && now + 1e-3 >= due {
         tx.animated();
         return true;
     }
-    tx.wake_at(due);
     false
 }
 
@@ -471,6 +499,7 @@ pub(super) trait ToastOps {
     fn on_closed(&mut self, id: u64);
     fn pulse_due(&self) -> Option<f64>;
     fn pulse_mut(&mut self) -> &mut Pulse;
+    fn armed_wake(&self) -> &Cell<Option<f64>>;
     fn stack_state(&self) -> ToastStackState;
     fn is_empty(&self) -> bool;
     fn next_due(&self) -> Option<f64>;
@@ -543,7 +572,7 @@ pub(super) fn raise_id(s: &mut dyn ToastOps, id: u64) -> bool {
 
 #[inline(never)]
 pub(super) fn noted(s: &mut dyn ToastOps, title: String, desc: String) -> (String, Option<String>) {
-    let (status, title, description) = prepare_noted(title, desc);
+    let (status, title, description) = prepare_noted(title, &desc);
     s.set_status(status);
     (title, description)
 }
@@ -615,6 +644,10 @@ pub(super) fn uploads_shown(s: &mut dyn ToastOps) {
         },
         None,
     );
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if !s.is_empty() {
+        super::super::split::request_load_or_retry();
+    }
 }
 
 #[inline(never)]
@@ -637,13 +670,31 @@ pub(super) fn dismiss_id(s: &mut dyn ToastOps, id: u64) {
 
 #[inline(never)]
 pub(super) fn poll(s: &mut dyn ToastOps, now: f64, tx: &mut Tx) -> bool {
-    let pulsed = if pulse_due_ready(s.pulse_due(), now, tx) {
-        step_pulse_tick(s.pulse_mut(), now, tx);
+    if s.is_empty() {
+        if s.pulse_due().is_some() {
+            *s.pulse_mut() = Pulse::Still;
+        }
+        disarm_wake(s.armed_wake(), tx);
+        return false;
+    }
+    if !now.is_finite() {
+        disarm_wake(s.armed_wake(), tx);
+        return false;
+    }
+    let pulsed = if pulse_due_ready(s.pulse_due(), now) {
+        step_pulse_tick(s.pulse_mut(), now);
         true
     } else {
         false
     };
-    toast_timers(s, now, tx) || pulsed
+    let changed = toast_timers(s, now, tx) || pulsed;
+    let due = if s.is_empty() {
+        None
+    } else {
+        earliest_due(s.pulse_due(), s.next_due())
+    };
+    sync_wake(s.armed_wake(), due, tx);
+    changed
 }
 
 #[inline(never)]
@@ -710,7 +761,7 @@ pub(super) fn key(s: &mut dyn ToastOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
     };
     tx.instant();
     let now = s.clock();
-    s.step_plain(PlainEvent::Dismissed { id: Some(id), now }, None);
+    s.step_plain(PlainEvent::Dismissed { id: Some(id), now }, Some(tx));
     // Escape is the person closing it, as its × is (`ToastOptions.onDismiss`).
     s.on_dismissed(id, tx);
     true

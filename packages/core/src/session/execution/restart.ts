@@ -41,7 +41,6 @@ import { SessionStore } from "../store.js"
 import { SessionPartTable } from "../sql.js"
 import { ShellResult } from "../../shell/result.js"
 import { Tool } from "../../tool.js"
-import { waitOffered } from "../../tool/wait-guidance.js"
 import { ToolOutput } from "../../tool-output.js"
 import { SubagentCompletion } from "../subagent-completion.js"
 import { SubagentJob } from "../subagent-job.js"
@@ -140,15 +139,6 @@ export const layer = (options?: Options) =>
         const session = yield* store.get(sessionID)
         if (!session) return false
         return yield* Flag.enabled("full_codemode").pipe(
-          instances.provide(session),
-          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(false)),
-        )
-      })
-
-      const waitOfferedFor = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
-        const session = yield* store.get(sessionID)
-        if (!session) return false
-        return yield* Flag.Service.use((flags) => Effect.succeed(waitOffered(flags))).pipe(
           instances.provide(session),
           Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(false)),
         )
@@ -922,7 +912,6 @@ export const layer = (options?: Options) =>
         if (calls.length === 0) return
         const shell = yield* shellOf(sessionID)
         if (!shell) return
-        const wait = yield* waitOfferedFor(sessionID)
         yield* Effect.forEach(
           calls,
           Effect.fnUntraced(function* (call) {
@@ -932,7 +921,7 @@ export const layer = (options?: Options) =>
               callID: call.part.id,
             })
             if (!info) return
-            const result = ShellTool.backgroundToolResult(info, wait)
+            const result = ShellTool.backgroundToolResult(info)
             if (!isReadonlyArrayNonEmpty(result.content)) return
             yield* bus.publish(SessionEvent.Tool.Success, {
               sessionID,
@@ -1232,8 +1221,6 @@ export const layer = (options?: Options) =>
             /** Execute calls whose job this boot refused, so the shell sweep stops the commands they started. */
             const settledCodeModeCalls = new Set<string>()
             const resumableScripts: ResumableCodeModeScript[] = []
-            /** The runs this process still executes, whether resumed by this sweep or already running before it. */
-            const liveCodeModeJobs = new Set<string>()
             // The exact runs this boot takes over, and the session each belongs to.
             const resumedRunSessions = new Map<string, SessionSchema.ID>()
 
@@ -1241,7 +1228,6 @@ export const layer = (options?: Options) =>
             // sweep can no longer tell from the part alone that the script is live.
             const collectScript = (script: ResumableCodeModeScript) => {
               resumedRunSessions.set(script.background.id, script.sessionID)
-              liveCodeModeJobs.add(script.background.id)
               resumableScripts.push(script)
               protectCodeModeCall(protectedCodeModeCalls, script.sessionID, script.callID)
             }
@@ -1262,7 +1248,6 @@ export const layer = (options?: Options) =>
                   if (!(yield* recoverable(background))) {
                     // This process already runs the job, so its watcher owns the notice, but the script still waits on
                     // the commands its call started. Its part is completed, so protect those shells by the call's ID.
-                    liveCodeModeJobs.add(background.id)
                     const call = yield* codeModeCallForRun(recovery.sessionID, background.id)
                     if (call !== undefined) protectCodeModeCall(protectedCodeModeCalls, recovery.sessionID, call.callID)
                     return
@@ -1440,7 +1425,6 @@ export const layer = (options?: Options) =>
                 const script = resumableScripts[index]!
                 if (!cancelledSubagents.has(script.sessionID)) continue
                 resumableScripts.splice(index, 1)
-                liveCodeModeJobs.delete(script.background.id)
                 resumedRunSessions.delete(script.background.id)
                 protectedCodeModeCalls.delete(script.sessionID)
               }
@@ -1508,14 +1492,12 @@ export const layer = (options?: Options) =>
               }),
               { discard: true },
             )
-            // Sessions whose script job did not resume but which may still own retained Code Mode shells.
-            const settledCodeModeSessions = new Set(codeModeSessions)
             // A session that is not suspended can still own retained Code Mode shells after its script job ended. A
             // session can also have both a settled job and a resumable one; only the resumable call's shells are spared.
             // Code Mode recovery ran first: a call it took over is protected now, and the shell sweep must see the final
             // status recovery left on its part.
             yield* Effect.forEach(
-              new Set([...suspended, ...settledCodeModeSessions]),
+              new Set([...suspended, ...codeModeSessions]),
               (sessionID) =>
                 Effect.suspend(() =>
                   suspended.has(sessionID) ? settleBackgroundedCalls(sessionID, notices, reattached) : Effect.void,

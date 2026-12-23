@@ -29,6 +29,15 @@ pub(super) fn composer_stamp(s: &App, p: &Pal) -> u64 {
     // When falling back to a plain inline composer (egg active or region slot absent), keep
     // stamping raw `s.composer` version because `composer_edit` reads it untracked.
     let fallback_edit_ver = (!missing && !retained).then(|| rune::Tracked::version(&s.composer));
+    let pill_tip_ver = crate::plugin_host::ui::tooltip::slot_version_any(s, &["pill:"]);
+    let draft_pills_hash = match rune::Tracked::untracked(&s.route) {
+        Route::Draft(id) => crate::plugin_host::surfaces::session_composer_pills_semantic_hash(
+            s,
+            &format!("draft:{id}"),
+            pill_tip_ver,
+        ),
+        _ => 0,
+    };
     let mut h = std::hash::DefaultHasher::new();
     (
         super::shell_region_stamp(p),
@@ -38,7 +47,8 @@ pub(super) fn composer_stamp(s: &App, p: &Pal) -> u64 {
         super::project_servers_stamp(),
         (
             crate::plugin_host::composer_surfaces_version(s),
-            crate::plugin_host::ui::tooltip::slot_version_any(s, &["pill:"]),
+            pill_tip_ver,
+            draft_pills_hash,
             crate::plugin_host::services::composer_state::ghost_version(s),
         ),
         (
@@ -83,13 +93,16 @@ pub(crate) fn draft_handoff(s: &App, panel: El) -> El {
 }
 
 fn draft_heading() -> El {
+    let label = opencode_i18n::t!("command.session.new");
     el().key("draft-heading")
         .absolute(0.0, 0.0)
-        .w_full()
+        .w(1.0)
         .h(1.0)
+        .clip_soft(0.0)
         .role("heading")
         .level(1)
-        .label_static(opencode_i18n::t!("command.session.new"))
+        .label_static(label)
+        .child(rune::text(label).color(rune::Color::TRANSPARENT).nowrap())
 }
 
 /// The new-session page, as Desktop's `new-session/view.tsx`: the wordmark about a quarter of

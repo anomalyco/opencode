@@ -136,6 +136,9 @@ pub(super) enum DriverState {
     CancelPending,
     Settled { fp: Fingerprint, parked_fp: ParkedFingerprint },
     Armed { due: Instant, fp: Fingerprint, parked_fp: ParkedFingerprint },
+    /// Waiting for the lazy `cold_pack` Wasm chunk to finish loading before re-evaluating.
+    #[cfg(target_arch = "wasm32")]
+    AwaitingSplit { fp: Fingerprint, parked_fp: ParkedFingerprint },
 }
 
 pub(super) enum DriverEvent {
@@ -158,6 +161,11 @@ pub(super) fn step_driver(state: &mut DriverState, event: DriverEvent, now: Inst
             DriverEffect::None
         }
         (DriverState::Dirty | DriverState::Settled { .. }, DriverEvent::ResetAfterRest) => {
+            *state = DriverState::Dirty;
+            DriverEffect::None
+        }
+        #[cfg(target_arch = "wasm32")]
+        (DriverState::AwaitingSplit { .. }, DriverEvent::ResetAfterRest) => {
             *state = DriverState::Dirty;
             DriverEffect::None
         }
@@ -225,10 +233,9 @@ pub(super) enum PackJobState {
     },
 }
 
-pub(super) enum PackJobEvent<'a> {
+pub(super) enum PackJobEvent {
     Start(PackJobStart),
     TakeReady,
-    CancelIf(&'a dyn Fn(&str) -> bool),
 }
 
 pub(super) enum PackJobEffect {
@@ -263,8 +270,16 @@ impl PackJobState {
         }
     }
 
+    /// Cancels an in-flight compression job when `should_cancel` matches its session ID.
+    #[inline]
+    fn cancel_if(&mut self, should_cancel: impl Fn(&str) -> bool) {
+        if let Self::Compressing { session, .. } = self && should_cancel(session) {
+            *self = Self::Idle;
+        }
+    }
+
     /// Pure transition function for [`PackJobState`].
-    pub(super) fn step(&mut self, event: PackJobEvent<'_>) -> PackJobEffect {
+    pub(super) fn step(&mut self, event: PackJobEvent) -> PackJobEffect {
         match event {
             PackJobEvent::Start(job) => {
                 *self = Self::Compressing {
@@ -297,12 +312,6 @@ impl PackJobState {
                     }
                 }
             }
-            PackJobEvent::CancelIf(should_cancel) => {
-                if let Self::Compressing { session, .. } = self && should_cancel(session) {
-                    *self = Self::Idle;
-                }
-                PackJobEffect::None
-            }
         }
     }
 }
@@ -321,16 +330,20 @@ impl Driver {
     /// Called from `pages::State::rest` (no `tx` available): prunes evicted sessions and defers
     /// cancelling this server's `cold_pack_wake_key` to the next poll if currently armed.
     pub fn retain(&mut self, keep: &dyn Fn(&str) -> bool) {
-        self.idle.retain(|id, _| keep(id));
-        self.job.step(PackJobEvent::CancelIf(&|id| !keep(id)));
+        if !self.idle.is_empty() {
+            self.idle.retain(|id, _| keep(id));
+        }
+        self.job.cancel_if(|id| !keep(id));
         #[cfg(target_arch = "wasm32")]
-        let _ = step_wasm_pack_gate(&mut self.wasm_gate, WasmPackGateEvent::Reset);
+        {
+            self.wasm_gate = WasmPackGate::Ready;
+        }
         step_driver(&mut self.state, DriverEvent::ResetAfterRest, Instant::now());
     }
 
     pub fn forget(&mut self, id: &str) {
         self.idle.remove(id);
-        self.job.step(PackJobEvent::CancelIf(&|s| s == id));
+        self.job.cancel_if(|s| s == id);
     }
 
     /// True while an off-UI compression job is in flight or holds an undrained completed chunk.
@@ -375,7 +388,74 @@ impl Driver {
                     ColdPackReadiness::from_instant_due(due, now_inst)
                 }
             }
+            #[cfg(target_arch = "wasm32")]
+            DriverState::AwaitingSplit { parked_fp, .. } => {
+                if super::split::is_loaded() || parked_fp != pfp {
+                    ColdPackReadiness::ReadyNow
+                } else {
+                    ColdPackReadiness::Idle
+                }
+            }
         }
+    }
+
+    /// Parks the driver in [`DriverState::AwaitingSplit`] until the lazy `cold_pack` chunk
+    /// finishes installing hooks (or `fp` changes), cancelling any previously armed wake.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn enter_awaiting_split(
+        &mut self,
+        fp: Fingerprint,
+        parked_fp: ParkedFingerprint,
+    ) -> DriverEffect {
+        let had_wake = matches!(self.state, DriverState::Armed { .. } | DriverState::CancelPending);
+        self.state = DriverState::AwaitingSplit { fp, parked_fp };
+        if had_wake { DriverEffect::CancelWake } else { DriverEffect::None }
+    }
+
+    /// Lightweight cooldown scan used while `cold_pack` is unloaded: returns `(true, None)` once
+    /// any transcript already holds cold chunks or crosses its minimum-length cooldown window,
+    /// or `(false, earliest_due)` without touching `ColdPackInspector` or compression code.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn unloaded_cooldown(
+        &self,
+        transcripts: &HashMap<String, Transcript>,
+        active: Option<&str>,
+        active_eligible: bool,
+        now: Instant,
+    ) -> (bool, Option<Instant>) {
+        let mut next_due: Option<Instant> = None;
+        for (id, t) in transcripts {
+            if t.has_cold() {
+                return (true, None);
+            }
+            let (min_len, idle_wait) = if active == Some(id.as_str()) {
+                if !active_eligible {
+                    continue;
+                }
+                (super::ACTIVE_HEAVY_KEEP_TAIL, super::ACTIVE_IDLE)
+            } else {
+                (super::BG_HEAVY_KEEP_TAIL, super::BG_IDLE)
+            };
+            if t.messages.len() <= min_len {
+                continue;
+            }
+            let due = match self.idle.get(id).copied() {
+                Some(TabIdle::Active { idle_since, grace_until }) => {
+                    let base = idle_since + idle_wait;
+                    grace_until.map_or(base, |g| base.max(g))
+                }
+                Some(TabIdle::Cooling { since, grace_until }) => {
+                    let base = since + idle_wait;
+                    grace_until.map_or(base, |g| base.max(g))
+                }
+                None => now + idle_wait,
+            };
+            if now >= due {
+                return (true, None);
+            }
+            next_due = Some(next_due.map_or(due, |prev| prev.min(due)));
+        }
+        (false, next_due)
     }
 
     pub(super) fn note_unpacked(&mut self, id: String, at: Instant, is_active: bool) {
@@ -396,7 +476,12 @@ impl Driver {
         active_busy: bool,
         now: Instant,
     ) {
-        self.idle.retain(|id, _| transcripts.contains_key(id));
+        if transcripts.is_empty() {
+            if !self.idle.is_empty() {
+                self.idle.clear();
+            }
+            return;
+        }
         for id in transcripts.keys() {
             let is_active = active == Some(id.as_str());
             if let Some(slot) = self.idle.get_mut(id) {
@@ -424,6 +509,11 @@ impl Driver {
                 self.idle.insert(id.clone(), next);
             }
         }
+        // Every key in `transcripts` is now in `self.idle`, so stale keys exist iff `self.idle`
+        // is strictly larger; skip scanning buckets and probing `transcripts` when none exist.
+        if self.idle.len() > transcripts.len() {
+            self.idle.retain(|id, _| transcripts.contains_key(id));
+        }
     }
 
     /// Read-only check returning `Some(now)` only when the driver needs to run, avoiding both
@@ -446,6 +536,10 @@ impl Driver {
                     (now >= due).then_some(now)
                 }
             }
+            #[cfg(target_arch = "wasm32")]
+            DriverState::AwaitingSplit { fp: last, .. } => {
+                (super::split::is_loaded() || last != fp).then(Instant::now)
+            }
         }
     }
 
@@ -458,6 +552,8 @@ impl Driver {
             }
             DriverState::CancelPending => ("idle", None, "cancelPending"),
             DriverState::Dirty | DriverState::Settled { .. } => ("idle", None, "synced"),
+            #[cfg(target_arch = "wasm32")]
+            DriverState::AwaitingSplit { .. } => ("awaitingSplit", None, "synced"),
         };
         let mut cooling_tracked_count = 0u64;
         let mut cooling_cooled_count = 0u64;

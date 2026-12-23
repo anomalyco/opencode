@@ -12,19 +12,29 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use opencode_feature_settings::Settings;
+#[cfg(feature = "knobs")]
 use opencode_feature_settings::preferences::{PreferenceRow, SwitchWrite};
 use opencode_kit::model::Transcript;
 use opencode_ui::popup::Menu;
 #[cfg(not(target_arch = "wasm32"))]
 use rune::Waker;
 use rune::{Direction, Tx};
-use rune_knobs::{Group, Knob, Knobs};
+#[cfg(all(
+    feature = "knobs",
+    any(
+        all(not(target_arch = "wasm32"), feature = "stories"),
+        all(target_arch = "wasm32", feature = "web-preview"),
+    )
+))]
+use rune_knobs::{Group, Knob};
+use rune_knobs::Knobs;
 use serde_json::Value;
 
 use super::Motion;
 use super::background::Background;
 #[cfg(not(target_arch = "wasm32"))]
 use super::custom_themes::ObservedDir;
+#[cfg(feature = "knobs")]
 use super::knobs::SavedKnobs;
 use super::language::Applied;
 use super::text_rendering::Rendering;
@@ -51,8 +61,19 @@ pub(super) struct LaunchEnv {
     pub(super) storage_boot_writes_drained: fn() -> bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) storage_flush_close_confirmed: fn() -> bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) eager_fonts: fn() -> &'static [&'static [u8]],
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) lazy_pua_fonts: fn() -> &'static [&'static [u8]],
     #[cfg(target_os = "linux")]
     pub(super) saved_appearance_dark: fn() -> Option<bool>,
+}
+
+/// Focused control that fades out or unmounts when blocking work moves to the background.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BackgroundFocusOrigin {
+    Hint { prior: Option<String> },
+    Timeline { prior: Option<String>, ring: bool },
 }
 
 /// Non-generic, object-safe per-window host boundary for appearance, language, text rendering,
@@ -63,6 +84,7 @@ pub(crate) trait AppearanceHost {
     fn settings(&self) -> &Settings;
     fn settings_untracked(&self) -> &Settings;
     fn settings_mut(&mut self) -> &mut Settings;
+    #[cfg(feature = "knobs")]
     fn settings_stamp(&self) -> (u64, u64);
     fn change_settings_dyn(&mut self, edit: &mut dyn FnMut(&mut Settings));
     #[cfg(feature = "knobs")]
@@ -70,15 +92,30 @@ pub(crate) trait AppearanceHost {
 
     // --- Knobs & experimental preference mirrors ---
 
+    #[cfg(feature = "knobs")]
     fn knobs(&self) -> &Knobs;
     fn knobs_untracked(&self) -> &Knobs;
+    #[cfg(feature = "knobs")]
     fn knobs_mut(&mut self) -> &mut Knobs;
+    #[cfg(feature = "knobs")]
     fn knobs_stamp(&self) -> (u64, u64);
+    #[cfg(feature = "knobs")]
     fn saved_knobs_untracked(&self) -> &SavedKnobs;
+    #[cfg(feature = "knobs")]
     fn saved_knobs_mut(&mut self) -> &mut SavedKnobs;
+    #[cfg(feature = "knobs")]
     fn preference_visible(&self, row: &'static PreferenceRow) -> bool;
+    #[cfg(feature = "knobs")]
     fn write_preference_switch(&mut self, write: SwitchWrite, on: bool, tx: &mut Tx);
+    #[cfg(feature = "knobs")]
     fn ime_composing(&self) -> bool;
+    #[cfg(all(
+        feature = "knobs",
+        any(
+            all(not(target_arch = "wasm32"), feature = "stories"),
+            all(target_arch = "wasm32", feature = "web-preview"),
+        )
+    ))]
     fn story_knob(&self, name: &str) -> Option<(&'static Group, &'static Knob)>;
     fn dev_storage_json(&self, key: &str) -> Option<Value>;
     fn dev_storage_set_json_owned(&self, key: &str, value: Value);
@@ -140,6 +177,8 @@ pub(crate) trait AppearanceHost {
     fn session_revert(&self, session: &str) -> Option<&str>;
     fn dispatch_background_fixture(&mut self, session: &str, parts: &[String]);
     fn dispatch_background_live(&mut self, session: String, quiet: bool) -> bool;
+    fn dispatching_restore_focus(&self) -> Option<String>;
+    fn handoff_background_focus(&mut self, session: &str, origin: BackgroundFocusOrigin, tx: &mut Tx);
 }
 
 /// Bridges a one-shot settings mutation across the object-safe

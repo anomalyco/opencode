@@ -60,10 +60,14 @@ pub(crate) fn new_session(s: &mut App, server: &ServerKey, place: &Place, tx: &m
 
 /// The header's + button, `size` square: a new session in `place` on `server`.
 pub(crate) fn new_button(p: &Pal, size: f32, server: ServerKey, place: Place) -> El {
+    let label = match &place {
+        Place::Project(pr) => format!("{}: {}", t!("command.session.new"), pr.name),
+        Place::Scratch => t!("command.session.new").to_owned(),
+    };
     row()
         .key("new")
         .role("button")
-        .label_static(t!("command.session.new"))
+        .label(label)
         .help(t!("command.session.new"))
         .size(size, size)
         .center()

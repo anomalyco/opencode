@@ -269,11 +269,25 @@ impl Egl {
         stride: &mut u32,
         map_data: &mut *mut c_void,
     ) -> *mut c_void {
+        self.bo_map_rect(bo, [0, 0, width, height], flags, stride, map_data)
+    }
+
+    /// Maps `rect` (`[x, y, width, height]`) of a live GBM BO for CPU transfer; null on failure.
+    /// The returned pointer starts at pixel `(rect[0], rect[1])`, not `(0, 0)`.
+    pub fn bo_map_rect(
+        &self,
+        bo: Bo,
+        rect: [u32; 4],
+        flags: u32,
+        stride: &mut u32,
+        map_data: &mut *mut c_void,
+    ) -> *mut c_void {
         let Some(map) = self.api.gbm_bo_map else {
             return std::ptr::null_mut();
         };
-        // SAFETY: caller passes a live BO created on this GBM device and valid out pointers.
-        unsafe { map(bo, 0, 0, width, height, flags, stride, map_data) }
+        // SAFETY: caller passes a live BO created on this GBM device, a non-empty `rect` within
+        // the BO's bounds, and valid out pointers.
+        unsafe { map(bo, rect[0], rect[1], rect[2], rect[3], flags, stride, map_data) }
     }
 
     /// Unmaps a GBM BO transfer mapping obtained from `bo_map`.

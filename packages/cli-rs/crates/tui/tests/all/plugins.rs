@@ -320,6 +320,7 @@ fn the_tui_disposes_its_plugins_as_it_exits() {
         keep: Box::new(()),
         plugins: None,
         resume_token: None,
+        updater: None,
     };
     opencode_tui::app::run_on(app, launch, |tui| {
         opencode_tui::plugins::host::add(tui, abi::Plugin { id: "exiting", setup: exiting }.into());
@@ -352,6 +353,7 @@ fn a_headless_tui_refuses_a_program_in_the_foreground() {
         keep: Box::new(()),
         plugins: None,
         resume_token: None,
+        updater: None,
     };
     opencode_tui::app::run_on(app, launch, |tui| {
         opencode_tui::plugins::host::add(tui, abi::Plugin { id: "running", setup: running }.into());
@@ -393,6 +395,7 @@ fn exit_with_a_saving_plugin() {
         keep: Box::new(()),
         plugins: None,
         resume_token: None,
+        updater: None,
     };
     opencode_tui::app::run_on(app, launch, |tui| {
         opencode_tui::plugins::host::add(tui, abi::Plugin { id: "saving", setup: saving }.into());

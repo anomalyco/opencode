@@ -126,7 +126,7 @@ pub(in crate::client) fn dial_sse(server: &Server) -> Result<ConnectedSse, WireE
             status: head.status,
             content_type: head.content_type,
             location: head.location,
-            body,
+            body: http::AnswerBody::Owned(body),
             first_byte: Instant::now(),
         };
         return Err(answer
@@ -229,7 +229,7 @@ fn connect_via_proxy(
                     status: head.status,
                     content_type: head.content_type,
                     location: head.location,
-                    body: Vec::new(),
+                    body: http::AnswerBody::default(),
                     first_byte: Instant::now(),
                 };
                 return Err(answer

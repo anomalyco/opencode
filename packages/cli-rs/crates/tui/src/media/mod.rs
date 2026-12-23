@@ -44,6 +44,8 @@ pub struct Media {
     pub(crate) viewer: RefCell<Option<Rc<viewer::Viewer>>>,
     /// The media of the last few sessions beyond their loaded messages.
     pub(crate) scans: RefCell<Vec<scan::Scan>>,
+    /// `<leader>i` or a tile waiting for the first `session_asset` list to finish.
+    pub(crate) pending_open: RefCell<Option<(SessionID, Option<MediaItem>)>>,
     pub(crate) pip: RefCell<Option<Rc<pip::Pip>>>,
     /// Where each tracked tile was at the last placement, and whether it showed.
     placed: RefCell<HashMap<u64, (f64, f64, bool)>>,
@@ -74,6 +76,7 @@ impl Media {
             checks: RefCell::default(),
             viewer: RefCell::default(),
             scans: RefCell::default(),
+            pending_open: RefCell::default(),
             pip: RefCell::default(),
             placed: RefCell::default(),
             relaid: Cell::new(false),

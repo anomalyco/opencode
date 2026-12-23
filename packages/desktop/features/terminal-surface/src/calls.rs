@@ -518,7 +518,13 @@ pub fn listed(host: &mut dyn TerminalSurfaceHost, ws_key: &str, order: &[String]
     ws.call = Call::Idle;
     drop(ws.tabs.splice(0..0, tabs));
     ws.failure = failure.filter(|_| ws.tabs.is_empty());
+    #[cfg(target_arch = "wasm32")]
+    let prev_active = ws.active.clone();
     ws.active = active.filter(|id| ws.tabs.iter().any(|t| &t.id == id)).or_else(|| ws.active.take()).or_else(|| ws.tabs.first().map(|t| t.id.clone()));
+    #[cfg(target_arch = "wasm32")]
+    if ws.active != prev_active {
+        crate::split_bridge::cancel_on_tab_change(ws_key);
+    }
     tx.instant();
 }
 
@@ -559,6 +565,10 @@ pub fn created(host: &mut dyn TerminalSurfaceHost, ws_key: &str, plain: bool, sh
             let Some(ws) = host.terminal_mut().workspaces.get_mut(ws_key) else { return };
             ws.failure = None;
             ws.tabs.extend(tab);
+            #[cfg(target_arch = "wasm32")]
+            if ws.active.as_deref() != Some(id.as_str()) {
+                crate::split_bridge::cancel_on_tab_change(ws_key);
+            }
             ws.active = Some(id.clone());
             id
         }

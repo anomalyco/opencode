@@ -4,6 +4,8 @@
 mod dialog;
 mod schedule;
 mod schedule_view;
+#[cfg(target_arch = "wasm32")]
+pub mod split_bridge;
 
 use std::rc::Rc;
 
@@ -12,9 +14,20 @@ use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
 use super::AutomationsHost;
+#[cfg(not(target_arch = "wasm32"))]
+use super::format::instant_input;
 use super::source::{self, Entry, ProbeToken};
+#[cfg(target_arch = "wasm32")]
+use split_bridge::instant_input;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use dialog::view;
+
+/// Renders the edit dialog, or a compact loading/retry modal while the `automations_edit` chunk loads.
+#[cfg(target_arch = "wasm32")]
+pub fn view<H: AutomationsHost + 'static>(s: &H, p: &opencode_ui::palette::Pal, cx: &rune::Cx<H>) -> Vec<rune::El> {
+    split_bridge::view(s, p, cx)
+}
 pub use schedule::{Fields, fixture_next_run};
 use schedule::{Kind, Problem, Unit};
 
@@ -176,7 +189,7 @@ impl Form {
 
 /// The end as the server reads it, `None` for no end.
 fn ends_text(f: &Fields) -> Option<String> {
-    f.ends_on.then(|| f.ends_ms().map(super::format::instant_input)).flatten()
+    f.ends_on.then(|| f.ends_ms().map(instant_input)).flatten()
 }
 
 /// The interval units on offer: seconds only for code, which may run every 15 seconds, or an
@@ -270,12 +283,71 @@ pub fn step(edit: &mut Edit, fields: &Fields, now: i64, event: Event) -> Effect 
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+static EDIT_FIELDS: opencode_kernel::Slot<Fields> = opencode_kernel::Slot::new_untracked_mut();
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fields_ref(st: &super::State) -> Option<&Fields> {
+    Some(&st.edit_fields)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn fields_ref(st: &super::State) -> Option<&Fields> {
+    st.edit_fields.try_untracked(&EDIT_FIELDS)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fields_slot_mut(slot: &mut Fields) -> &mut Fields {
+    slot
+}
+
+#[cfg(target_arch = "wasm32")]
+fn fields_slot_mut(slot: &mut opencode_kernel::StateSlots) -> &mut Fields {
+    slot.get_or_default_mut_untracked(&EDIT_FIELDS)
+}
+
+fn fields_mut_in(st: &mut super::State) -> &mut Fields {
+    fields_slot_mut(&mut st.edit_fields)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn set_fields(slot: &mut Fields, fields: Fields) {
+    *slot = fields;
+}
+
+#[cfg(target_arch = "wasm32")]
+fn set_fields(slot: &mut opencode_kernel::StateSlots, fields: Fields) {
+    slot.insert(&EDIT_FIELDS, fields);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn clear_fields(slot: &mut Fields) {
+    *slot = Fields::default();
+}
+
+#[cfg(target_arch = "wasm32")]
+fn clear_fields(slot: &mut opencode_kernel::StateSlots) {
+    slot.clear();
+}
+
 pub fn dispatch(s: &mut dyn AutomationsHost, event: Event, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        split_bridge::dispatch(s, event, tx);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    dispatch_impl(s, event, tx);
+}
+
+fn dispatch_impl(s: &mut dyn AutomationsHost, event: Event, tx: &mut Tx) {
     let now = s.now_ms();
     let st = s.automations_mut();
-    let effect = step(&mut st.edit, &st.edit_fields, now, event);
+    if !matches!(st.edit, Edit::Open(_)) {
+        return;
+    }
+    let effect = step(&mut st.edit, fields_slot_mut(&mut st.edit_fields), now, event);
     if matches!(effect, Effect::Saved { .. } | Effect::Closed) {
-        st.edit_fields = Fields::default();
+        clear_fields(&mut st.edit_fields);
     }
     match effect {
         Effect::None => {}
@@ -284,12 +356,12 @@ pub fn dispatch(s: &mut dyn AutomationsHost, event: Event, tx: &mut Tx) {
         Effect::Send { server, id, update, token } => {
             if s.automations().fixture_mode {
                 let row = source::fixture_edit(s, &server, &id, &update);
-                dispatch(s, Event::Saved { token, row }, tx);
+                dispatch_impl(s, Event::Saved { token, row }, tx);
                 return;
             }
             if !source::send_edit(s, &server, id, *update, token.clone()) {
                 let message = opencode_i18n::t!("common.requestFailed").to_owned();
-                dispatch(s, Event::Failed { token, message }, tx);
+                dispatch_impl(s, Event::Failed { token, message }, tx);
             }
         }
         Effect::Saved { server, id, row } => {
@@ -301,17 +373,35 @@ pub fn dispatch(s: &mut dyn AutomationsHost, event: Event, tx: &mut Tx) {
 
 /// Opens the dialog on `entry`, its name focused.
 pub fn open(s: &mut dyn AutomationsHost, entry: &Entry) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        split_bridge::open(s, entry);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    open_impl(s, entry);
+}
+
+fn open_impl(s: &mut dyn AutomationsHost, entry: &Entry) {
     let (form, fields) = Form::new(entry, s.now_ms());
     let st = s.automations_mut();
-    st.edit_fields = fields;
+    set_fields(&mut st.edit_fields, fields);
     st.edit = Edit::Open(Box::new(form));
 }
 
 /// Closes the dialog without asking, as Cancel does.
 pub fn close(s: &mut dyn AutomationsHost, tx: &mut Tx) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        split_bridge::close(s, tx)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    close_impl(s, tx)
+}
+
+fn close_impl(s: &mut dyn AutomationsHost, tx: &mut Tx) -> bool {
     let open = matches!(s.automations().edit, Edit::Open(_));
     if open {
-        dispatch(s, Event::Close, tx);
+        dispatch_impl(s, Event::Close, tx);
     }
     open
 }
@@ -337,7 +427,9 @@ pub fn changed(s: &mut dyn AutomationsHost, tx: &mut Tx) {
 pub fn touched(s: &mut dyn AutomationsHost) {
     let now = s.now_ms();
     let st = s.automations_mut();
-    step(&mut st.edit, &st.edit_fields, now, Event::Changed);
+    if matches!(st.edit, Edit::Open(_)) {
+        step(&mut st.edit, fields_slot_mut(&mut st.edit_fields), now, Event::Changed);
+    }
 }
 
 /// Switches the timer to `Kind::ALL[i]`.
@@ -353,7 +445,7 @@ pub fn pick_unit(s: &mut dyn AutomationsHost, i: usize, tx: &mut Tx) {
     let Edit::Open(form) = &st.edit else { return };
     let Schedule::Timer { units, .. } = &form.schedule else { return };
     let Some(unit) = units.get(i).copied() else { return };
-    st.edit_fields.unit = unit;
+    fields_slot_mut(&mut st.edit_fields).unit = unit;
     changed(s, tx);
 }
 
@@ -371,5 +463,5 @@ pub fn set_ends(s: &mut dyn AutomationsHost, on: bool, tx: &mut Tx) {
 }
 
 pub fn fields_mut(s: &mut dyn AutomationsHost) -> &mut Fields {
-    &mut s.automations_mut().edit_fields
+    fields_mut_in(s.automations_mut())
 }

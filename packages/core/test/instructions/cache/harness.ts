@@ -33,7 +33,7 @@ import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { OptimizePlugin } from "@opencode/core/plugin/optimize"
 import { IdentityPlugin } from "@opencode/core/plugin/identity"
 import { PlanPlugin } from "@opencode/core/plugin/plan"
-import { OpenAIPersistentRemindersPlugin } from "@opencode/core/plugin/provider/openai"
+import { PersistentPlugin } from "@opencode/core/plugin/persistent"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
 import { Tool } from "@opencode/core/tool"
@@ -574,7 +574,7 @@ export class App {
         const builtin = Effect.gen(function* () {
           yield* Effect.forEach(OptimizePlugin.Plugins, (plugin) => plugin.effect(pluginHost), { discard: true })
           yield* IdentityPlugin.Plugin.effect(pluginHost)
-          yield* OpenAIPersistentRemindersPlugin.effect(pluginHost)
+          yield* PersistentPlugin.effect(pluginHost)
         })
         const plan = PlanPlugin.Plugin.effect(pluginHost).pipe(Effect.provideService(Global.Service, fixedGlobal))
         if (world.planFirst) {
@@ -744,6 +744,7 @@ export class App {
       }),
     )
     const promptModels = Layer.mock(Model.Service, {
+      transform: () => Effect.succeed({ dispose: Effect.void }),
       get: () => Effect.undefined,
       all: () => Effect.succeed([]),
       available: () => Effect.succeed([]),

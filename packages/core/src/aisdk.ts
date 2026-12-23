@@ -39,6 +39,7 @@ import { AsyncLocalStorage } from "node:async_hooks"
 import type { ID, RuntimeInfo } from "./model.js"
 import { AISDKNative } from "./aisdk-native.js"
 import { AISDKProvider } from "./aisdk-provider.js"
+import { foreignConnectionKeys } from "./model/inherit.js"
 import { Provider } from "./provider.js"
 import { State } from "./state.js"
 import { stringify } from "./tool/runtime.js"
@@ -92,7 +93,7 @@ function prepareOptions(model: RuntimeInfo, pkg: string, outbound: Api.Fetch, be
   const settings = model.settings ?? {}
   const options: Record<string, unknown> = {
     name: model.canonical ?? model.providerID,
-    ...Provider.nativeSettings(settings),
+    ...Struct.omit(Provider.nativeSettings(settings), foreignConnectionKeys(model, Provider.aisdk(pkg))),
     headers: model.headers,
     body: projected.body,
   }
@@ -291,7 +292,7 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
       const result = await Promise.try(() => callFetch.run(context.fetch, () => language.doStream(options))).catch(
         failure,
       )
-      const state: StreamState = { toolNames: {}, open: {}, optionKey }
+      const state: StreamState = { toolNames: {}, open: {} }
       for await (const part of result.stream) yield* streamPartEvents(state, part)
     },
   }).with({
@@ -390,21 +391,24 @@ function providerOptionKey(packageName: string | undefined, providerID: Provider
   return providerID
 }
 
-function requestSettings(settings: Provider.Settings | undefined) {
-  if (settings === undefined) return undefined
+function requestSettings(model: RuntimeInfo, packageName: string) {
+  if (model.settings === undefined) return undefined
   // These configure the SDK provider when it is created, not each request.
-  const result = Struct.omit(Provider.nativeSettings(settings), [
+  const result = Struct.omit(Provider.nativeSettings(model.settings), [
     "accessToken",
     "apiKey",
     "authToken",
+    "gatewayApiKey",
     "baseURL",
     "fetch",
+    "queryParams",
+    ...foreignConnectionKeys(model, Provider.aisdk(packageName)),
   ])
   return Object.keys(result).length === 0 ? undefined : result
 }
 
 function mapBodyToProviderOptions(model: RuntimeInfo, packageName: string) {
-  const settings = requestSettings(model.settings)
+  const settings = requestSettings(model, packageName)
   const pro = Schema.is(Schema.Struct({ mode: Schema.Literal("pro") }))(model.body?.reasoning)
   const forceReasoning =
     ["@ai-sdk/openai", "@ai-sdk/azure", "@ai-sdk/amazon-bedrock/mantle"].includes(packageName) &&
@@ -640,7 +644,6 @@ function metadataProviderOptions(input: NativeMetadata | undefined): SharedV3Pro
 type Fragment = "text" | "reasoning"
 
 type StreamState = {
-  optionKey: string
   toolNames: Record<string, string>
   open: Partial<Record<Fragment, string>>
 }
@@ -736,7 +739,7 @@ function streamPartEvents(state: StreamState, event: LanguageModelV3StreamPart):
         StreamEvent.finish({
           reason: finishReason(event.finishReason),
           raw: event.finishReason.raw,
-          usage: usage(event.usage, state.optionKey),
+          usage: usage(event.usage),
           native: nativeMetadata(event.providerMetadata),
         }),
       ]
@@ -767,12 +770,8 @@ function fragmentEnd(kind: Fragment, id: string, native?: NativeMetadata) {
   return kind === "text" ? StreamEvent.textEnd({ id, native }) : StreamEvent.reasoningEnd({ id, native })
 }
 
-function usage(
-  input: Extract<LanguageModelV3StreamPart, { type: "finish" }>["usage"],
-  key: string,
-): UsageInput | undefined {
+function usage(input: Extract<LanguageModelV3StreamPart, { type: "finish" }>["usage"]): UsageInput | undefined {
   const output = {
-    ...(input.raw && { native: { [key]: input.raw } }),
     inputTokens: input.inputTokens.total,
     nonCachedInputTokens: input.inputTokens.noCache,
     cacheReadInputTokens: input.inputTokens.cacheRead,

@@ -2,10 +2,12 @@
 //! for, a quiet one-time lookup for one the window hasn't listed, and the chip's right-click menu.
 
 use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use opencode_kit::client::Request;
 use opencode_kit::mention::SessionRef;
+use opencode_kit::model::SharedStr;
 use opencode_kit::servers::ServerKey;
 use rune::{Icon, PointerPress, Tx};
 
@@ -35,12 +37,63 @@ const MAX_ASKED: usize = 512;
 /// Hard safety ceiling if a single epoch dispatches a pathological burst of unresolved lookups.
 const HARD_MAX_ASKED: usize = 2048;
 
-type LookupKey = (ServerKey, String);
+enum AskedPeers {
+    One(ServerKey),
+    Many(Vec<ServerKey>),
+}
+
+impl AskedPeers {
+    fn any(&self, mut pred: impl FnMut(&ServerKey) -> bool) -> bool {
+        match self {
+            Self::One(srv) => pred(srv),
+            Self::Many(srvs) => srvs.iter().any(pred),
+        }
+    }
+
+    fn push(&mut self, server: ServerKey) {
+        match self {
+            Self::One(first) => {
+                let prev = first.clone();
+                *self = Self::Many(vec![prev, server]);
+            }
+            Self::Many(srvs) => srvs.push(server),
+        }
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&ServerKey) -> bool) -> bool {
+        match self {
+            Self::One(srv) => keep(srv),
+            Self::Many(srvs) => {
+                srvs.retain(keep);
+                !srvs.is_empty()
+            }
+        }
+    }
+
+    fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
+        match self {
+            Self::One(srv) => crate::bytes::server_key_bytes(srv, seen_bytes),
+            Self::Many(srvs) => {
+                let mut total = srvs.capacity().saturating_mul(size_of::<ServerKey>());
+                for srv in srvs {
+                    total = total.saturating_add(crate::bytes::server_key_bytes(srv, seen_bytes));
+                }
+                total
+            }
+        }
+    }
+}
+
+fn remove_asked(asked: &mut HashMap<SharedStr, AskedPeers>, server: &ServerKey, id: &SharedStr) {
+    if asked.get_mut(id.as_str()).is_some_and(|peers| !peers.retain(|srv| srv != server)) {
+        asked.remove(id.as_str());
+    }
+}
 
 #[derive(Default)]
 struct LookupsInner {
-    asked: HashSet<LookupKey>,
-    order: VecDeque<(LookupKey, u64)>,
+    asked: HashMap<SharedStr, AskedPeers>,
+    order: VecDeque<(ServerKey, SharedStr, u64)>,
     epoch: u64,
 }
 
@@ -79,52 +132,53 @@ impl Lookups {
         same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
     ) -> bool {
         let mut inner = self.inner.borrow_mut();
-        if inner.asked.iter().any(|(srv, old)| old == id && same_peer(srv, server)) {
+        if inner.asked.get(id).is_some_and(|peers| peers.any(|srv| same_peer(srv, server))) {
             return false;
         }
-        if inner.order.len() >= MAX_ASKED {
-            let mut resolved = Vec::new();
-            inner.order.retain(|(key, _)| {
-                if same_peer(&key.0, server) && is_resolved(&key.1) {
-                    resolved.push(key.clone());
+        let LookupsInner { asked, order, epoch } = &mut *inner;
+        if order.len() >= MAX_ASKED {
+            order.retain(|(srv, old_id, _)| {
+                if same_peer(srv, server) && is_resolved(old_id.as_str()) {
+                    remove_asked(asked, srv, old_id);
                     false
                 } else {
                     true
                 }
             });
-            for old in resolved {
-                inner.asked.remove(&old);
-            }
-            let cur_epoch = inner.epoch;
-            while inner.order.len() >= MAX_ASKED
-                && inner.order.front().is_some_and(|(_, ep)| *ep < cur_epoch)
-                && let Some((oldest, _)) = inner.order.pop_front()
+            let cur_epoch = *epoch;
+            while order.len() >= MAX_ASKED
+                && order.front().is_some_and(|(_, _, ep)| *ep < cur_epoch)
+                && let Some((srv, old_id, _)) = order.pop_front()
             {
-                inner.asked.remove(&oldest);
+                remove_asked(asked, &srv, &old_id);
             }
-            while inner.order.len() >= HARD_MAX_ASKED
-                && let Some((oldest, _)) = inner.order.pop_front()
+            while order.len() >= HARD_MAX_ASKED
+                && let Some((srv, old_id, _)) = order.pop_front()
             {
-                inner.asked.remove(&oldest);
+                remove_asked(asked, &srv, &old_id);
             }
         }
-        let key = (server.clone(), id.to_owned());
-        let ep = inner.epoch;
-        inner.asked.insert(key.clone());
-        inner.order.push_back((key, ep));
+        let shared_id = SharedStr::new(id);
+        match asked.entry(shared_id.clone()) {
+            Entry::Vacant(slot) => {
+                slot.insert(AskedPeers::One(server.clone()));
+            }
+            Entry::Occupied(mut slot) => slot.get_mut().push(server.clone()),
+        }
+        order.push_back((server.clone(), shared_id, *epoch));
         true
     }
 
     /// True when any recorded lookup belongs to `server` (or an equivalent peer per `same_peer`).
     pub fn has_server(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
-        self.inner.try_borrow().is_ok_and(|inner| inner.asked.iter().any(|(srv, _)| same_peer(srv, server)))
+        self.inner.try_borrow().is_ok_and(|inner| inner.asked.values().any(|peers| peers.any(|srv| same_peer(srv, server))))
     }
 
     /// Drops all recorded lookups belonging to `server` (or an equivalent peer per `same_peer`).
     pub fn forget_server(&mut self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) {
         let inner = self.inner.get_mut();
-        inner.asked.retain(|(srv, _)| !same_peer(srv, server));
-        inner.order.retain(|((srv, _), _)| !same_peer(srv, server));
+        inner.asked.retain(|_, peers| peers.retain(|srv| !same_peer(srv, server)));
+        inner.order.retain(|(srv, _, _)| !same_peer(srv, server));
         shrink_lookups(inner);
     }
 
@@ -141,38 +195,36 @@ impl Lookups {
             return false;
         };
         inner.epoch = inner.epoch.wrapping_add(1);
-        let before = inner.asked.len();
+        let before = inner.order.len();
         if before == 0 {
             shrink_lookups(&mut inner);
             return false;
         }
-        let mut removed = Vec::new();
-        inner.order.retain(|(key, _)| {
-            if keep_server(&key.0) {
+        let LookupsInner { asked, order, .. } = &mut *inner;
+        order.retain(|(srv, id, _)| {
+            if keep_server(srv) {
                 true
             } else {
-                removed.push(key.clone());
+                remove_asked(asked, srv, id);
                 false
             }
         });
-        let closed_count = inner.order.iter().filter(|((_, id), _)| !keep_session(id)).count();
+        let closed_count = order.iter().filter(|(_, id, _)| !keep_session(id.as_str())).count();
         if closed_count > max_closed {
             let mut drop_closed = closed_count - max_closed;
-            inner.order.retain(|(key, _)| {
-                if drop_closed > 0 && !keep_session(&key.1) {
+            order.retain(|(srv, id, _)| {
+                if drop_closed > 0 && !keep_session(id.as_str()) {
                     drop_closed -= 1;
-                    removed.push(key.clone());
+                    remove_asked(asked, srv, id);
                     false
                 } else {
                     true
                 }
             });
         }
-        for key in removed {
-            inner.asked.remove(&key);
-        }
+        let changed = order.len() != before;
         shrink_lookups(&mut inner);
-        inner.asked.len() != before
+        changed
     }
 
     /// Clears recorded lookup state.
@@ -192,17 +244,17 @@ impl Lookups {
         let mut total = inner
             .asked
             .capacity()
-            .saturating_mul(size_of::<LookupKey>() + 1)
-            .saturating_add(inner.order.capacity().saturating_mul(size_of::<(LookupKey, u64)>()));
-        for (srv, id) in &inner.asked {
+            .saturating_mul(size_of::<SharedStr>() + size_of::<AskedPeers>() + 1)
+            .saturating_add(inner.order.capacity().saturating_mul(size_of::<(ServerKey, SharedStr, u64)>()));
+        for (id, peers) in &inner.asked {
             total = total
-                .saturating_add(crate::bytes::server_key_bytes(srv, seen_bytes))
-                .saturating_add(id.capacity());
+                .saturating_add(id.heap_bytes(seen_bytes))
+                .saturating_add(peers.estimated_bytes(seen_bytes));
         }
-        for ((srv, id), _) in &inner.order {
+        for (srv, id, _) in &inner.order {
             total = total
                 .saturating_add(crate::bytes::server_key_bytes(srv, seen_bytes))
-                .saturating_add(id.capacity());
+                .saturating_add(id.heap_bytes(seen_bytes));
         }
         total
     }

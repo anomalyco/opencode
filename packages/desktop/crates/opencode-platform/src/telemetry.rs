@@ -1,7 +1,9 @@
-//! OpenTelemetry traces for a local Motel: OTLP/HTTP JSON to 127.0.0.1 only, posted by one
-//! background thread. The UI thread only pushes finished spans onto a channel; when nothing
-//! listens the batch is dropped. Attributes carry ids, counts, sizes and timings, never
-//! message text or image data. `OPENCODE_RUNE_OTEL=0` turns it off; tests send only with `=1`.
+//! OpenTelemetry traces for a local Motel: OTLP/HTTP JSON to loopback only, posted by one
+//! background thread. The UI thread only pushes finished spans onto a channel; when
+//! `OPENCODE_RUNE_OTEL` is unset, recording stays off until an off-thread probe confirms
+//! `127.0.0.1:27686` is listening (cooling down for 30 s after a failed probe or transport POST). Attributes
+//! carry ids, counts, sizes and timings, never message text or image data. `OPENCODE_RUNE_OTEL=0`
+//! turns it off; `=1` or an explicit loopback endpoint enables export unconditionally.
 //! On `wasm32` targets OTLP trace recording compiles down to zero-cost no-ops without linking
 //! `otlp-lite`, spawning background threads, or opening loopback sockets; only [`note_read`] /
 //! [`take_read`] remain active because the page worker reads [`Read::bytes`] for session page
@@ -97,6 +99,7 @@ pub use wasm::{
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::cell::RefCell;
+    use std::net::SocketAddr;
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
@@ -117,15 +120,34 @@ mod native {
     /// After this, a late older page or decode no longer joins the open's trace.
     const FOLLOW: Duration = Duration::from_secs(30);
 
+    #[derive(Clone, Copy)]
+    enum Config {
+        Off,
+        WhenListening(SocketAddr),
+        Always(SocketAddr),
+    }
+
+    fn config() -> Config {
+        static CONFIG: OnceLock<Config> = OnceLock::new();
+        *CONFIG.get_or_init(|| match std::env::var_os("OPENCODE_RUNE_OTEL") {
+            None => otlp_lite::endpoint("1").map_or(Config::Off, Config::WhenListening),
+            Some(v) => v.to_str().and_then(otlp_lite::endpoint).map_or(Config::Off, Config::Always),
+        })
+    }
+
     fn on() -> bool {
-        otlp_lite::start("opencode-rune", env!("CARGO_PKG_VERSION"), enabled().then(|| otlp_lite::endpoint("1")).flatten());
+        match config() {
+            Config::Off => otlp_lite::start("opencode-rune", env!("CARGO_PKG_VERSION"), None),
+            Config::WhenListening(to) => otlp_lite::start_when_listening("opencode-rune", env!("CARGO_PKG_VERSION"), to),
+            Config::Always(to) => otlp_lite::start("opencode-rune", env!("CARGO_PKG_VERSION"), Some(to)),
+        }
         otlp_lite::on()
     }
 
-    /// `OPENCODE_RUNE_OTEL`, read once at launch: every recorded span asks (`on`).
+    /// Whether `OPENCODE_RUNE_OTEL` permits export (read once at launch). Every recorded span still
+    /// asks `on()`, which gates unset launches on a confirmed local listener.
     pub fn enabled() -> bool {
-        static ENABLED: OnceLock<bool> = OnceLock::new();
-        *ENABLED.get_or_init(|| std::env::var_os("OPENCODE_RUNE_OTEL").is_none_or(|v| v != "0"))
+        !matches!(config(), Config::Off)
     }
 
     /// Correlate a lost reply with server admission without recording prompt text or raw URLs.
@@ -324,7 +346,7 @@ mod native {
 
     /// One of the first server reads at launch (any thread), for the restored session's trace.
     pub fn launch_read(path: &'static str, start: Instant) {
-        if on() && !LAUNCH_CLOSED.load(Ordering::Relaxed) {
+        if !LAUNCH_CLOSED.load(Ordering::Relaxed) && on() {
             let mut reads = LAUNCH_READS.lock().unwrap_or_else(|e| e.into_inner());
             if reads.len() < 64 {
                 reads.push((path, start, Instant::now()));
@@ -365,6 +387,7 @@ mod native {
             match effect {
                 OpenEffect::EndRoot { root, outcome, rows, at } => end_root(root, outcome, rows, at),
                 OpenEffect::RecordPage { ctx, started, history } => {
+                    if !on() { continue; }
                     let parent = if history {
                         let span = Span::child(ctx, "history").at(to_otlp(read.fetch.map_or(shown.0, |f| f.0)))
                             .attr("messages", read.messages as i64).attr("inline_images", read.inline_images as i64)
@@ -387,7 +410,7 @@ mod native {
                             ("inline_image_bytes", n(read.inline_image_bytes)), ("thread", read.thread.clone().into())]);
                     }
                     record(parent, "show", shown, vec![("messages", n(read.messages)), ("thread", "main".into())]);
-                    if !read.prepared.is_empty() {
+                    if !read.prepared.is_empty() && on() {
                         let (images, since) = (read.prepared.clone(), read.images.map_or(shown.0, |i| i.0));
                         // Decodes run on Rune's image worker; this thread only waits on their handles.
                         drop(std::thread::Builder::new().name("otel-decode-wait".into()).spawn(move || {
@@ -407,6 +430,7 @@ mod native {
             match effect {
                 OpenEffect::EndRoot { root, outcome, rows, at } => end_root(root, outcome, rows, at),
                 OpenEffect::RecordCommit { ctx, name, started, now, loading, pages } => {
+                    if !on() { continue; }
                     record(ctx, name, (started, now), vec![("loading", loading.into()), ("pages", (pages as i64).into())]);
                 }
                 OpenEffect::RecordPage { .. } | OpenEffect::RecordFrame { .. } => {}
@@ -447,6 +471,7 @@ mod native {
             match effect {
                 OpenEffect::EndRoot { root, outcome, rows, at } => end_root(root, outcome, rows, at),
                 OpenEffect::RecordFrame { ctx, name, rows } => {
+                    if !on() { continue; }
                     let (update, encode) = (update_ms.unwrap_or(0.0), encode_ms.unwrap_or(0.0));
                     let total = duration_from_secs_clamped((update + encode) / 1000.0);
                     let layout = duration_from_secs_clamped(update / 1000.0);
@@ -488,6 +513,7 @@ mod native {
     /// oldest delta the frame shows to the frame, so a window that draws late shows as late.
     pub fn stream_drawn(window: &str, at: Instant) {
         let Some((heard, sid)) = STREAMED.with(|s| s.borrow_mut().remove(window)) else { return };
+        if !on() { return; }
         Span::root("stream.paint").at(to_otlp(heard)).attr("window", window).attr("session.id", sid.as_str())
             .attr("latency_ms", ms(at.saturating_duration_since(heard))).end_at(to_otlp(at));
     }

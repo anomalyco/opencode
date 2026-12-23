@@ -2,11 +2,12 @@
 //! revision, source, Code Mode flags and dirty-boundary invalidation. A fold changes
 //! the visible slice, never the plan. No transcript references survive the build.
 
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroU64;
 use std::rc::Rc;
 
-use opencode_kit::model::{Message, Transcript};
+use opencode_kit::model::{Message, ToolStatus, Transcript};
 
 use super::inner::{CacheKey, with_entry};
 use super::{CACHE, SessionLru, extra_after_for, ids_disclosure_stamp, steps_from_locs};
@@ -15,6 +16,7 @@ use crate::timeline::{GroupLocs, stamp_cache};
 use crate::turns::{Loc, Step, plan::GroupPlan};
 
 const MCP_THRESHOLD_CAP: usize = 16;
+const DEDUP_HASH_THRESHOLD: usize = 16;
 
 mod host {
     use std::collections::HashSet;
@@ -44,11 +46,14 @@ mod host {
         fn knobs(&self) -> &Knobs;
         fn reply_media_version(&self, session: &str) -> u64;
         fn code_block_lang(&self, language: &str) -> bool;
+        fn code_blocks_version(&self) -> u64;
         fn width_for(&self, session: Option<&str>) -> f32;
         fn block_width_for(&self, session: Option<&str>) -> f32;
         fn diagram_width_for(&self, session: Option<&str>) -> f32;
         fn copied_stamp(&self) -> u64;
+        fn has_copied(&self) -> bool;
         fn copied_session_stamp(&self, session: &str) -> u64;
+        fn copied_stamp_containing(&self, needle: &str) -> u64;
         fn wrap_code_blocks(&self) -> bool;
         fn timeline_frame(&self) -> Option<&'static str>;
         fn session_ref(&self, id: &str) -> Option<SessionRef>;
@@ -59,7 +64,10 @@ mod host {
         fn column_min(&self, session: &str, cap: f32) -> f32;
         fn shell_output_version(&self) -> u64;
         fn shell_output(&self, shell: &str) -> Option<&str>;
+        fn finished_shell_stamp(&self, session: &str, shell: &str) -> Option<crate::tools::FinishedShellStamp>;
         fn action_stamp(&self, ids: &[Box<str>]) -> u64;
+        fn shown_calls(&self, id: &str) -> (usize, usize);
+        fn can_view_code(&self, session: &str, id: &str) -> bool;
         fn session_directory(&self, session: &str) -> Option<&str>;
         fn code_links_version(&self, session: &str) -> u64;
         fn diagram_open_id(&self) -> Option<u64>;
@@ -112,6 +120,9 @@ mod host {
         fn code_block_lang(&self, language: &str) -> bool {
             <S as TimelineHost>::code_block_lang(self, language)
         }
+        fn code_blocks_version(&self) -> u64 {
+            <S as TimelineHost>::code_blocks_version(self)
+        }
         fn width_for(&self, session: Option<&str>) -> f32 {
             crate::genui::width_for(self, session)
         }
@@ -124,8 +135,14 @@ mod host {
         fn copied_stamp(&self) -> u64 {
             crate::copied::stamp(self)
         }
+        fn has_copied(&self) -> bool {
+            !<S as TimelineHost>::copied_state(self).is_empty()
+        }
         fn copied_session_stamp(&self, session: &str) -> u64 {
             <S as TimelineHost>::copied_state(self).session_stamp(session)
+        }
+        fn copied_stamp_containing(&self, needle: &str) -> u64 {
+            crate::copied::stamp_containing(self, needle)
         }
         fn wrap_code_blocks(&self) -> bool {
             <S as TimelineHost>::wrap_code_blocks(self)
@@ -161,8 +178,17 @@ mod host {
         fn shell_output(&self, shell: &str) -> Option<&str> {
             <S as TimelineHost>::shell_output(self, shell)
         }
+        fn finished_shell_stamp(&self, session: &str, shell: &str) -> Option<crate::tools::FinishedShellStamp> {
+            crate::tools::finished_shell_stamp(self, session, shell)
+        }
         fn action_stamp(&self, ids: &[Box<str>]) -> u64 {
             stamp_cache::action_stamp(self, ids)
+        }
+        fn shown_calls(&self, id: &str) -> (usize, usize) {
+            crate::tools::shown_calls(self, id)
+        }
+        fn can_view_code(&self, session: &str, id: &str) -> bool {
+            crate::tools::can_view_code(self, session, id)
         }
         fn session_directory(&self, session: &str) -> Option<&str> {
             <S as TimelineHost>::session_directory(self, session)
@@ -218,6 +244,55 @@ fn stack_boxed_args(args: std::fmt::Arguments<'_>) -> Box<str> {
     std::fmt::format(args).into_boxed_str()
 }
 
+fn push_unique(list: &mut Vec<Box<str>>, seen: &mut Option<HashSet<Box<str>>>, id: &str) {
+    if seen.is_none() && list.len() < DEDUP_HASH_THRESHOLD {
+        if !list.iter().any(|x| &**x == id) {
+            list.push(Box::from(id));
+        }
+        return;
+    }
+    let set = seen.get_or_insert_with(|| {
+        let mut set = HashSet::with_capacity(list.len() + 1);
+        set.extend(list.iter().cloned());
+        set
+    });
+    if !set.contains(id) {
+        let owned = Box::<str>::from(id);
+        set.insert(owned.clone());
+        list.push(owned);
+    }
+}
+
+fn push_view_code(
+    list: &mut Vec<(Box<str>, bool)>,
+    seen: &mut Option<HashMap<Box<str>, usize>>,
+    id: &str,
+    script_error: bool,
+) {
+    if seen.is_none() && list.len() < DEDUP_HASH_THRESHOLD {
+        if let Some(entry) = list.iter_mut().find(|(x, _)| &**x == id) {
+            entry.1 |= script_error;
+        } else {
+            list.push((Box::from(id), script_error));
+        }
+        return;
+    }
+    let map = seen.get_or_insert_with(|| {
+        let mut map = HashMap::with_capacity(list.len() + 1);
+        map.extend(list.iter().enumerate().map(|(i, (k, _))| (k.clone(), i)));
+        map
+    });
+    if let Some(&idx) = map.get(id) {
+        if let Some(entry) = list.get_mut(idx) {
+            entry.1 |= script_error;
+        }
+        return;
+    }
+    let owned = Box::<str>::from(id);
+    map.insert(owned.clone(), list.len());
+    list.push((owned, script_error));
+}
+
 enum McpWidths {
     Exact(Box<[f32]>),
     ExactClamped,
@@ -234,6 +309,10 @@ pub(crate) struct Dependencies {
     ids: Box<[Box<str>]>,
     exact: Box<[Box<str>]>,
     shells: Box<[Box<str>]>,
+    executes: Box<[Box<str>]>,
+    /// Deduplicated `(source_call_id, is_script_error)` entries feeding `can_view_code`
+    /// (`!flat` when `is_script_error`, else `flatten`).
+    view_code: Box<[(Box<str>, bool)]>,
     sessions: Box<[Box<str>]>,
     mcp_widths: McpWidths,
     pub(crate) mcp_apps: bool,
@@ -264,8 +343,10 @@ impl Dependencies {
             ..Self::default()
         };
         let mut exact = Vec::new();
-        let mut shells = Vec::new();
-        let mut sessions: Vec<Box<str>> = Vec::new();
+        let (mut shells, mut shells_seen) = (Vec::new(), None);
+        let (mut executes, mut executes_seen) = (Vec::new(), None);
+        let (mut view_code, mut view_code_seen) = (Vec::new(), None);
+        let (mut sessions, mut sessions_seen) = (Vec::new(), None);
         let (mut mcp, mut mcp_overflow) = (Vec::new(), false);
         for st in steps {
             match st {
@@ -311,35 +392,59 @@ impl Dependencies {
                             }
                             if ses {
                                 for (_, id) in crate::session_chips::find(b) {
-                                    if !sessions.iter().any(|x| &**x == id) {
-                                        sessions.push(Box::from(id));
-                                    }
+                                    push_unique(&mut sessions, &mut sessions_seen, id);
                                 }
                             }
                         });
                     }
                 }
+                Step::Change { script, payload, .. } => {
+                    let sum = payload.summary();
+                    if let Some(sid) = sum.source_call_id() {
+                        push_view_code(&mut view_code, &mut view_code_seen, sid, false);
+                    }
+                    if sum.shell_id().is_some()
+                        && let Some((id, _)) = crate::tools::shell_follow(
+                            &crate::tools::Call::from_payload(script, "patch", &ToolStatus::Completed, payload),
+                            |_| false,
+                        )
+                    {
+                        push_unique(&mut shells, &mut shells_seen, id);
+                    }
+                }
                 _ => {
                     let Some(t) = st.tool_ref() else { continue };
-                    deps.mcp_apps |= t.summary().has_mcp_app();
+                    let sum = t.summary();
+                    deps.mcp_apps |= sum.has_mcp_app();
                     deps.images |= !t.files.is_empty();
+                    let is_execute = t.name == "execute";
+                    if is_execute {
+                        push_unique(&mut executes, &mut executes_seen, t.id);
+                    }
+                    if let Some(sid) = sum.source_call_id() {
+                        push_view_code(&mut view_code, &mut view_code_seen, sid, is_execute && sum.script_error());
+                    }
                     if !mcp_overflow && crate::turns::codemode::split_tool_namespace(t.name).is_some()
-                        && let Some(need) = crate::tools::codemode::mcp_min_width(t.summary(), t.name, t.summary().repeat_count())
+                        && let Some(need) = crate::tools::codemode::mcp_min_width(sum, t.name, sum.repeat_count())
                         && need.is_finite() && need > 0.0 && !mcp.contains(&need)
                     {
                         if mcp.len() == MCP_THRESHOLD_CAP { mcp_overflow = true; mcp.clear(); } else { mcp.push(need); }
                     }
-                    if matches!(t.name, "shell" | "bash") {
-                        let call = crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload);
-                        if let Some((id, _)) = crate::tools::shell_follow(&call, |_| false) {
-                            shells.push(Box::from(id));
-                        }
+                    if sum.shell_id().is_some()
+                        && let Some((id, _)) = crate::tools::shell_follow(
+                            &crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload),
+                            |_| false,
+                        )
+                    {
+                        push_unique(&mut shells, &mut shells_seen, id);
                     }
                 }
             }
         }
         deps.exact = exact.into_boxed_slice();
         deps.shells = shells.into_boxed_slice();
+        deps.executes = executes.into_boxed_slice();
+        deps.view_code = view_code.into_boxed_slice();
         deps.sessions = sessions.into_boxed_slice();
         mcp.sort_by(f32::total_cmp);
         deps.mcp_widths = if mcp_overflow { McpWidths::ExactClamped } else { McpWidths::Exact(mcp.into_boxed_slice()) };
@@ -348,7 +453,9 @@ impl Dependencies {
 
     pub(crate) fn bytes(&self) -> usize {
         let mcp = match &self.mcp_widths { McpWidths::Exact(ts) => size_of_val(ts.as_ref()), McpWidths::ExactClamped => 0 };
-        size_of::<Self>() + mcp + [&self.ids, &self.exact, &self.shells, &self.sessions].iter()
+        let view_code = size_of_val(self.view_code.as_ref())
+            + self.view_code.iter().map(|(id, _)| id.len()).sum::<usize>();
+        size_of::<Self>() + mcp + view_code + [&self.ids, &self.exact, &self.shells, &self.executes, &self.sessions].iter()
             .map(|ids| size_of_val(ids.as_ref()) + ids.iter().map(|id| id.len()).sum::<usize>()).sum::<usize>()
     }
 
@@ -408,7 +515,7 @@ impl Dependencies {
             session.hash(&mut h);
         }
         if self.fence {
-            (s.copied_stamp(), s.wrap_code_blocks(), s.timeline_frame().unwrap_or(session)).hash(&mut h);
+            (s.copied_stamp(), s.wrap_code_blocks(), s.timeline_frame().unwrap_or(session), s.code_blocks_version()).hash(&mut h);
         }
         if !self.sessions.is_empty() {
             let mut any = false;
@@ -437,10 +544,15 @@ impl Dependencies {
             }
         };
         mcp_stamp.hash(&mut h);
+        if !self.executes.is_empty() && s.full_codemode(session) && !s.flatten_code_mode() {
+            for id in &self.executes {
+                s.shown_calls(id).hash(&mut h);
+            }
+        }
         if !self.shells.is_empty() {
             s.shell_output_version().hash(&mut h);
             for id in &self.shells {
-                s.shell_output(id).map(str::len).hash(&mut h);
+                (s.shell_output(id).map(str::len), s.finished_shell_stamp(session, id)).hash(&mut h);
             }
         }
         h.finish()
@@ -463,6 +575,34 @@ impl Dependencies {
             self.text_stamp_in(s, session),
             s.code_wrap_row_stamp(key),
         ).hash(&mut h);
+        // Stay 0 when idle or when active copy ticks in other sessions miss this group's ids.
+        let copied_ids = if !self.ids.is_empty() && s.has_copied() {
+            self.ids.iter().enumerate().fold(0u64, |acc, (i, id)| {
+                let st = s.copied_stamp_containing(id);
+                if st == 0 {
+                    acc
+                } else {
+                    let mut ih = DefaultHasher::new();
+                    (i, st).hash(&mut ih);
+                    acc.wrapping_add(ih.finish())
+                }
+            })
+        } else {
+            0
+        };
+        let full_codemode = s.full_codemode(session);
+        let flatten = s.flatten_code_mode();
+        (copied_ids, full_codemode, flatten).hash(&mut h);
+        if !self.view_code.is_empty()
+            && (flatten || (!full_codemode && self.view_code.iter().any(|(_, err)| *err)))
+        {
+            let _viewable_pass = crate::tools::enter_viewable_pass();
+            for (id, script_error) in &self.view_code {
+                if flatten || *script_error {
+                    s.can_view_code(session, id).hash(&mut h);
+                }
+            }
+        }
         h.finish()
     }
 }

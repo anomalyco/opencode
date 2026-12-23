@@ -6,8 +6,9 @@ use opencode_local::cli_config::CliConfig;
 use opencode_local::paths::{self, Paths};
 use opencode_mini::stdin::{self, INTERACTIVE_INPUT_ERROR};
 use opencode_mini::{Input, InputError, signals::Trace};
+use opencode_service::delegate;
 use opencode_store::target::{self, TargetInput};
-use opencode_util::{bail, error};
+use opencode_util::{bail, error, retained};
 
 use super::Context;
 use super::client::connect_following;
@@ -15,6 +16,10 @@ use crate::args::MiniArgs;
 use crate::output::Exit;
 
 pub fn run(context: &Context, args: &MiniArgs) -> error::Result<()> {
+    if crate::env::use_ts_tui() {
+        crate::telemetry::flush();
+        return Err(delegate::forward().into());
+    }
     let start = Instant::now();
     if !std::io::stdout().is_terminal() {
         return fail("opencode mini requires a TTY stdout");
@@ -38,6 +43,7 @@ pub fn run(context: &Context, args: &MiniArgs) -> error::Result<()> {
         return fail("--model must use the format provider/model[#variant]");
     };
     let paths = Paths::from_env()?;
+    let _retained = retained::retain(&paths.cache, &paths.home, retained::Role::Client);
     let config = CliConfig::new(&paths).get().unwrap_or_else(|error| {
         log::warn!("failed to read cli.json: {error}");
         Default::default()
@@ -76,6 +82,10 @@ pub fn run(context: &Context, args: &MiniArgs) -> error::Result<()> {
         start,
     };
     let _guard = runtime.enter();
+    // A signal's teardown exits before mini's loop ends: OSC 7501's root clear goes from here, as TS's `finally` sends it.
+    let _status = crate::signals::on_shutdown("clear the program status", || {
+        opencode_mini::shell::release_program_status();
+    });
     let result = opencode_mini::run(input);
     drop(server);
     match result {

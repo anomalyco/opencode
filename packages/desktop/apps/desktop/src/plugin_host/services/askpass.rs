@@ -2,7 +2,9 @@
 
 use std::rc::Rc;
 
-pub use opencode_plugin_runtime::askpass::{close, has_listeners};
+pub use opencode_plugin_runtime::askpass::{
+    close, has_listeners, next_retry_deadline, retry_pending_wakes,
+};
 
 use super::{Data, Held, HostCtx, JsResult, Val, make_signal, spec_half};
 use crate::plugin_host::cx;

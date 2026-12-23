@@ -3,13 +3,13 @@
 //! the `experimental.browser` RPC driver.
 //!
 //! On `wasm32`, no CEF sidecar engine exists (`EngineStatus::Unsupported`), so `browser-pane` is
-//! omitted and only the cross-target host boundary, link routing, and empty persistence module
-//! are compiled.
+//! omitted and only the cross-target host boundary and link routing are compiled.
 
 #![forbid(unsafe_code)]
 
 pub mod host;
 pub mod links;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod persist;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod activity;

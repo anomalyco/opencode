@@ -12,6 +12,7 @@
 use std::any::TypeId;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::rc::Rc;
 
 use opencode_kit::model::{effort_label, is_default_effort};
 use opencode_search::case_fold::{contains_fold, lower_query};
@@ -19,7 +20,7 @@ use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover::{self as pop, LIST};
 use opencode_ui::style::UI;
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{El, Icon, Span, Spring, Transition, Tx, col, el, icon, rich, row, text};
+use rune::{ColorSpan, El, Icon, Span, Spring, Transition, Tx, col, el, icon, rich, row, text};
 use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHasher;
 
@@ -88,14 +89,68 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     out
 }
 
-fn dialog<S: PickerHost>(s: &S, p: &Pal, has_flyout: bool) -> El {
+mod dialog_ops {
+    use opencode_ui::palette::Pal;
+    use rune::{El, Tx};
+
+    use super::super::{ModelAction, PickerHost, Pickers, flyout, hover, workspace};
+
+    pub(super) trait DialogOps {
+        fn pickers(&self) -> &Pickers;
+        fn flyout_active(&self) -> bool;
+        fn picker_active(&self) -> Option<String>;
+        fn model_actions(&self) -> Vec<ModelAction>;
+        fn model_action(&self, p: &Pal, action: ModelAction) -> El;
+        fn wire_search_field(&self, field: El) -> El;
+        fn wire_dialog(&self, dialog: El) -> El;
+        fn list(&self, p: &Pal) -> El;
+        fn wire_model_row(&self, row: El, key: &str) -> El;
+    }
+
+    const _: Option<&dyn DialogOps> = None;
+
+    impl<S: PickerHost> DialogOps for S {
+        fn pickers(&self) -> &Pickers { <S as PickerHost>::pickers(self) }
+        fn flyout_active(&self) -> bool { flyout::active_option_key(self).is_some() }
+        fn picker_active(&self) -> Option<String> { <S as PickerHost>::picker_active(self) }
+        fn model_actions(&self) -> Vec<ModelAction> { self.picker_model_actions() }
+        fn model_action(&self, p: &Pal, action: ModelAction) -> El { super::model_action::<S>(p, action) }
+        fn wire_search_field(&self, field: El) -> El {
+            field
+                .on_edit(|s: &mut S| &mut s.pickers_mut().search)
+                .on_input_change(|s: &mut S, _: &mut Tx| s.pickers_mut().query_changed())
+                .on_input_key(|s: &mut S, ev, tx| s.picker_key(ev, tx) || s.picker_search_key(ev, tx))
+                .on_focus_change(|s: &mut S, focused: bool, tx: &mut Tx| {
+                    if focused && <S as PickerHost>::pickers(s).hover.is_composing() {
+                        s.pickers_mut().hover.set_ime_preedit("");
+                        tx.instant();
+                    }
+                })
+        }
+        fn wire_dialog(&self, dialog: El) -> El {
+            dialog
+                // Presses on its own space stay in it, off the scrim.
+                .on_press(|_: &mut S| {})
+                .on_key(workspace::header_menu_key::<S>)
+        }
+        fn list(&self, p: &Pal) -> El { super::list::<S>(self, p) }
+        fn wire_model_row(&self, row: El, key: &str) -> El {
+            let pick = key.to_owned();
+            let row = row.on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx));
+            hover::row::<S>(row, key).children(flyout::anchor(self, key))
+        }
+    }
+}
+
+#[inline(never)]
+fn dialog_inner(s: &dyn dialog_ops::DialogOps, p: &Pal, has_flyout: bool) -> El {
     let pk = s.pickers();
     // Keep `active_descendant` scoped to the controlled `picker-options` listbox; while navigating
     // `#effort-flyout`, focus and `active_descendant` live on the flyout `menu` itself.
-    let flyout_active = has_flyout && flyout::active_option_key(s).is_some();
+    let flyout_active = has_flyout && s.flyout_active();
     let preedit = (flyout_active && !pk.search.focused).then(|| pk.hover.ime_preedit()).flatten();
     let active_desc = (!flyout_active)
-        .then(|| s.picker_active().map(|k| format!("option-{k}")))
+        .then(|| s.picker_active().map(|k| ["option-", k.as_str()].concat()))
         .flatten();
     let placeholder = if preedit.is_some() { "" } else { opencode_i18n::t!("dialog.model.search.placeholder") };
     let mut field = pop::search_field(p, "picker-search", &pk.search, placeholder)
@@ -113,16 +168,7 @@ fn dialog<S: PickerHost>(s: &S, p: &Pal, has_flyout: bool) -> El {
     if let Some(id) = active_desc {
         field = field.active_descendant(id);
     }
-    let field = field
-        .on_edit(|s: &mut S| &mut s.pickers_mut().search)
-        .on_input_change(|s: &mut S, _: &mut Tx| s.pickers_mut().query_changed())
-        .on_input_key(|s: &mut S, ev, tx| s.picker_key(ev, tx) || s.picker_search_key(ev, tx))
-        .on_focus_change(|s: &mut S, focused: bool, tx: &mut Tx| {
-            if focused && s.pickers().hover.is_composing() {
-                s.pickers_mut().hover.set_ime_preedit("");
-                tx.instant();
-            }
-        });
+    let field = s.wire_search_field(field);
     let mut search_slot = row().key("picker-search-slot").grow(1.0).shrink().min_w(0.0).h_full().center_y().child(field);
     if let Some(pre) = preedit {
         let (a, b) = pk.search.range();
@@ -151,33 +197,36 @@ fn dialog<S: PickerHost>(s: &S, p: &Pal, has_flyout: bool) -> El {
                 ),
         );
     }
-    let trailing: Vec<El> = s.picker_model_actions().into_iter().map(|a| model_action::<S>(p, a)).collect();
-    col()
-        .key("picker-model")
-        .role("dialog")
-        .a11y_modal()
-        .label_static(opencode_i18n::t!("dialog.model.select.title"))
-        .w_full()
-        .shrink()
-        .min_h(0.0)
-        .radius(LIST.radius())
-        .fill(p.bg_base)
-        .elevate(p.overlay)
-        .transition(Transition::none())
-        .motion(Spring::NONE)
-        .instant_changes()
-        // Presses on its own space stay in it, off the scrim.
-        .on_press(|_: &mut S| {})
-        .on_key(|s: &mut S, ev, tx| workspace::header_menu_key(s, ev, tx))
-        .child(
-            col()
-                .w_full()
-                .shrink()
-                .min_h(0.0)
-                .clip_rounded(LIST.radius())
-                .child(pop::search_row(p, "picker-search-row", search_slot, trailing))
-                .child(list(s, p)),
-        )
+    let trailing: Vec<El> = s.model_actions().into_iter().map(|a| s.model_action(p, a)).collect();
+    s.wire_dialog(
+        col()
+            .key("picker-model")
+            .role("dialog")
+            .a11y_modal()
+            .label_static(opencode_i18n::t!("dialog.model.select.title"))
+            .w_full()
+            .shrink()
+            .min_h(0.0)
+            .radius(LIST.radius())
+            .fill(p.bg_base)
+            .elevate(p.overlay)
+            .transition(Transition::none())
+            .motion(Spring::NONE)
+            .instant_changes(),
+    )
+    .child(
+        col()
+            .w_full()
+            .shrink()
+            .min_h(0.0)
+            .clip_rounded(LIST.radius())
+            .child(pop::search_row(p, "picker-search-row", search_slot, trailing))
+            .child(s.list(p)),
+    )
+}
+
+fn dialog<S: PickerHost>(s: &S, p: &Pal, has_flyout: bool) -> El {
+    dialog_inner(s, p, has_flyout)
 }
 
 /// Exact total height of `items` under `stuck_headers`, used to clamp stale scroll windows when
@@ -228,11 +277,11 @@ fn list<S: PickerHost>(s: &S, p: &Pal) -> El {
         let mut is_first_in_group = false;
         if item.group != group {
             let heading = if item.heading.is_empty() { item.group.as_str() } else { item.heading.as_str() };
-            let key = format!("group-{}", item.group);
+            let key = ["group-", item.group.as_str()].concat();
             if item.workspace == Some(WorkspaceRole::Lead)
                 && let Some(info) = ws_header.as_ref()
             {
-                let first_row_key = Some(format!("option-{}", item.key));
+                let first_row_key = Some(["option-", item.key.as_str()].concat());
                 let h = workspace::lead_header_height(item);
                 list.custom_header(p, key, workspace::lead_header(s, p, info, item, first_row_key), h);
             } else {
@@ -300,28 +349,29 @@ fn memo_model_row<S: PickerHost>(
     })
 }
 
-/// A model's row (`select-dialog.tsx:911-979`, `select-dialog.css:177-218`): its check slot, its
-/// name with the query marked, its provider after it in Favorites and Recent, Free and Latest,
-/// and on the lit row the effort it would run with and a chevron. A press picks it.
-fn model_row<S: PickerHost>(s: &S, p: &Pal, item: &Item, inputs: ModelRowInputs) -> El {
+#[inline(never)]
+fn model_row_inner(s: &dyn dialog_ops::DialogOps, p: &Pal, item: &Item, inputs: ModelRowInputs) -> El {
     let ModelRowInputs { lit, selected, starred, mark, budget, effort } = inputs;
-    let key = item.key.clone();
-    let pick = key.clone();
-    let name = match mark {
-        Some(r) => rich(item.label.clone(), vec![Span::new(r.start, r.end).color(p.accent)]),
-        None => text(item.label.clone()),
+    let name = text(&item.label);
+    let name = if let Some(r) = mark
+        && r.start < r.end
+        && let (Ok(start), Ok(end)) = (u32::try_from(r.start), u32::try_from(r.end))
+    {
+        name.color_spans_shared(Rc::from([ColorSpan::new(start, end, p.accent)]))
+    } else {
+        name
     };
     // The Free group's header already says so (`select-dialog.tsx:1136`).
     let show_free_badge = item.free && item.group != FREE;
     let words = row().key("name").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y()
         .child(name.key("label").font(UI).color(p.text).shrink().truncate())
         .children(starred.then(|| favorite_star(p)))
-        .children((!item.note.is_empty()).then(|| text(item.note.clone()).key("note").font(UI).color(p.faint).shrink().truncate()))
+        .children((!item.note.is_empty()).then(|| text(&item.note).key("note").font(UI).color(p.faint).shrink().truncate()))
         .children(show_free_badge.then(|| pop::badge(p, opencode_i18n::t!("model.tag.free"))))
         .children(item.latest.then(|| pop::badge(p, opencode_i18n::t!("model.tag.latest"))));
     let variant = effort.as_ref().map(|label| {
         row().key("variant").shrink().min_w(0.0).max_w(VARIANT_W).center_y()
-            .child(text(label.clone()).font(UI).color(p.muted).shrink().truncate())
+            .child(text(label.as_str()).font(UI).color(p.muted).shrink().truncate())
             .child(icon(&ic::CHEVRON_RIGHT, pop::SLOT).mirror_in_rtl().color(p.icon_muted).offset(0.0, 0.5))
     });
     // `Role::ListBoxOption` is a leaf in Rune's accessibility tree, so include budget, provider
@@ -357,7 +407,6 @@ fn model_row<S: PickerHost>(s: &S, p: &Pal, item: &Item, inputs: ModelRowInputs)
         .gap(LIST.gap)
         .center_y()
         .radius(LIST.row_radius)
-        .on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
         .child(row().key("check").size(pop::SLOT, pop::SLOT).center().children(selected.then(|| icon(&ic::CHECK, pop::SLOT).color(p.icon))))
         .child(words)
         .children((!lit).then_some(budget.as_ref()).flatten().map(|(label, reached)|
@@ -368,7 +417,14 @@ fn model_row<S: PickerHost>(s: &S, p: &Pal, item: &Item, inputs: ModelRowInputs)
     }
     // The pointer on it, and its hover change (not `on_hover`: its commit would animate the
     // highlight from row to row), are the flyout's (`hover::row`).
-    hover::row::<S>(r, &key).children(flyout::anchor(s, &key))
+    s.wire_model_row(r, &item.key)
+}
+
+/// A model's row (`select-dialog.tsx:911-979`, `select-dialog.css:177-218`): its check slot, its
+/// name with the query marked, its provider after it in Favorites and Recent, Free and Latest,
+/// and on the lit row the effort it would run with and a chevron. A press picks it.
+fn model_row<S: PickerHost>(s: &S, p: &Pal, item: &Item, inputs: ModelRowInputs) -> El {
+    model_row_inner(s, p, item, inputs)
 }
 
 /// Where the query first shows in a model's name, ignoring case: the one stretch Desktop's

@@ -22,10 +22,7 @@ const TITLE_GAP: f32 = 2.0;
 /// header's end, 10 down, 28 tall): `session-header-anchor`.
 pub(crate) const ANCHOR: &str = "session-header-anchor";
 
-#[cfg(not(target_arch = "wasm32"))]
 const FIT_KEPT: usize = 16;
-#[cfg(target_arch = "wasm32")]
-const FIT_KEPT: usize = 4;
 
 #[derive(Clone, Copy)]
 struct FitEntry {
@@ -71,8 +68,8 @@ impl FitLru {
     }
 
     fn key_of(server: &str, id: &str) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut h = rustc_hash::FxHasher::default();
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
         (server, id).hash(&mut h);
         h.finish().max(1)
     }
@@ -365,7 +362,6 @@ fn header_in_with_toggle(
                             .focus_fill(p.hover)
                             .no_focus_ring()
                             .hover_group_focus()
-                            .hover_motion(INSTANT, INSTANT)
                             .on_press(move |s: &mut App, tx: &mut Tx| {
                                 tx.instant();
                                 s.open(&pid, tx);
@@ -379,7 +375,17 @@ fn header_in_with_toggle(
             // 16 px session progress indicator in a 16 px box, 4 after the crumbs and 2 before the
             // title on top of the gap (`ms-1 me-0.5 h-4 w-4`).
             if info.parent.is_some() && s.subtree_running(&info.id) {
-                title_box = title_box.child(row().key("working").size(16.0, 16.0).ml(4.0).mr(2.0).center().child(activity_ring_sized(p, 16.0)));
+                title_box = title_box.child(
+                    row()
+                        .key("working")
+                        .role("status")
+                        .label_static(t!("rune.a11y.working"))
+                        .size(16.0, 16.0)
+                        .ml(4.0)
+                        .mr(2.0)
+                        .center()
+                        .child(activity_ring_sized(p, 16.0).a11y_hidden()),
+                );
             }
             title_box = title_box.children(header_title(s, p, info, launch, slash_beat + 1));
         }
@@ -483,7 +489,7 @@ pub(super) fn crumb(ink: El, launch: bool, beat: usize) -> El {
 
 /// `SessionHeaderSeparator`: a 13 pt `/` in `icon-faint`, `before` and `after` points of margin.
 fn slash(p: &Pal, before: f32, after: f32) -> El {
-    text("/").font(SLASH).color(p.icon_faint).ml(before).mr(after)
+    text("/").font(SLASH).color(p.icon_faint).ml(before).mr(after).a11y_hidden()
 }
 
 /// The separator between the header's crumbs. `pill` when a subagent's ancestor pill (6 in)
@@ -701,7 +707,7 @@ fn header_key(scope: &str) -> String {
 fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize) -> Vec<El> {
     if info.parent.is_some() {
         // The page's one level-1 heading, as official's `<h1>`.
-        return vec![text(title_of(info)).key("title").role("heading").level(1).font(CRUMB).color(p.text).truncate_fade().px(4.0).py(6.0).shrink().min_w(0.0).dir(rune::Direction::Auto)];
+        return vec![text(title_of(info)).key("title").role("heading").level(1).focusable(true).tab_index(-1).no_focus_ring().landmark_entry().font(CRUMB).color(p.text).truncate_fade().px(4.0).py(6.0).shrink().min_w(0.0).dir(rune::Direction::Auto)];
     }
     let target = Target::on(s.checkout.active_untracked(), &info.id, Spot::Header);
     let dots_target = target.clone();
@@ -714,7 +720,7 @@ fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize)
             // The title in its own direction (`session-identity-header.tsx:263`): the `h1` holds a
             // button that renames, a Tab stop with the shared ring (`message-timeline.tsx`,
             // `.session-title-rename > button`).
-            let b = row().key("title-button").role("button").dir(rune::Direction::Auto).label(title_of(info)).h(28.0).px(4.0).center_y().min_w(0.0).shrink().radius(6.0).focus_default(p).hover_motion(INSTANT, INSTANT);
+            let b = row().key("title-button").role("button").dir(rune::Direction::Auto).label(title_of(info)).h(28.0).px(4.0).center_y().min_w(0.0).shrink().radius(6.0).focus_default(p);
             let b = b.hover(p.hover).press(p.pressed).on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 s.begin_rename(&action);
@@ -734,14 +740,15 @@ fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize)
             // Keep the level-1 heading as a sibling of `title-button` inside an unlabelled `title`
             // wrapper so screen readers do not announce the session title twice (ancestor heading +
             // focused button) while keeping the `h1` landmark/heading in both native and Web trees.
-            let heading = el().key("title-heading").absolute(0.0, 0.0).w_full().h(1.0).role("heading").level(1).label(title_of(info));
+            let heading_title = title_of(info);
+            let heading = el().key("title-heading").absolute(0.0, 0.0).w(1.0).h(1.0).clip_soft(0.0).role("heading").level(1).focusable(true).tab_index(-1).no_focus_ring().landmark_entry().label(heading_title.clone()).child(text(heading_title).color(rune::Color::TRANSPARENT).nowrap());
             let t = row().key("title").dir(rune::Direction::Auto).min_w(0.0).shrink().child(heading).child(b);
             crate::session_menu::on(t, target)
         }
     };
     // While its menu is open the `…` keeps its pressed wash and base ink (`[data-expanded]`,
     // `icon-button.css`), dropping hover; the title takes none.
-    let dots = el().key("header-more").role("button").label_static(t!("common.moreOptions")).expanded(marked).size(28.0, 28.0).radius(6.0).center().focus_default(p).hover_motion(INSTANT, INSTANT)
+    let dots = el().key("header-more").role("button").label_static(t!("common.moreOptions")).expanded(marked).size(28.0, 28.0).radius(6.0).center().focus_default(p)
         .menu_button("header-more", move |s: &mut App, tx: &mut Tx| crate::session_menu::open(s, dots_target.clone(), "header-more", tx))
         .child(crumb(icon(&ic::OUTLINE_DOTS, 16.0).color(if marked { p.icon } else { p.icon_muted }), launch, beat));
     let dots = if marked { dots.fill(p.pressed) } else { dots.hover(p.hover).press(p.pressed) };

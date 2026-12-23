@@ -2,20 +2,22 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::hash_map::Entry;
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Read;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use opencode_kit::servers::ServerKey;
-use rune::Tx;
+use rune::{Tx, WakeKey};
 use rustc_hash::FxHashMap;
 
 use crate::Source;
 
 const BRANCH_BATCH: usize = 4;
 /// Cap on `.git` pointer and `HEAD` reads so a malformed file never allocates unboundedly.
+#[cfg(not(target_arch = "wasm32"))]
 const GIT_FILE_MAX_BYTES: u64 = 4096;
 pub(super) const BRANCH_RETRY_DELAY: f64 = 1.0;
 pub(super) const BRANCH_RETRY_MAX_DELAY: f64 = 4.0;
@@ -24,6 +26,11 @@ pub(super) const BRANCH_RETRY_LIMIT: u32 = 2;
 /// `CHECKOUT_PLACEHOLDER_DELAY_MS` (`new-session/workspace/checkout-machine.ts:2`): wait 250 ms
 /// before showing the skeleton pill so fast `/api/vcs` loads paint the branch name directly.
 const CHECKOUT_PLACEHOLDER_DELAY: f64 = 0.25;
+/// Unique even ASCII `WakeKey` (`b"inbx_brp"`, LSB `0`) for branch placeholder and retry timers.
+const INBOX_BRANCH_WAKE_KEY: WakeKey = WakeKey::new(0x696e_6278_5f62_7270);
+/// Per-window deadline currently armed under `INBOX_BRANCH_WAKE_KEY`, stored in a lazy untracked
+/// kernel slot so switching between per-server `Branches` halves never loses or skips a wake.
+static INBOX_BRANCH_ARMED: opencode_kernel::Slot<Option<f64>> = opencode_kernel::Slot::new_untracked_mut();
 
 type BranchKey = (ServerKey, Box<str>);
 
@@ -57,6 +64,7 @@ impl GitHead {
 /// official's `git symbolic-ref --quiet --short HEAD` (`packages/core/src/plugin/vcs/git.ts`):
 /// returns `Branch(name)` for `ref: refs/heads/<branch>`, `Detached` for a git detached HEAD,
 /// and `None` for non-git folders.
+#[cfg(not(target_arch = "wasm32"))]
 fn read_local_git_head(dir: &Path) -> GitHead {
     let Some(head) = find_git_head(dir) else { return GitHead::None };
     let Some(content) = read_bounded(&head) else { return GitHead::None };
@@ -73,6 +81,7 @@ fn read_local_git_head(dir: &Path) -> GitHead {
     GitHead::Detached
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn find_git_head(dir: &Path) -> Option<PathBuf> {
     for ancestor in dir.ancestors() {
         let dot_git = ancestor.join(".git");
@@ -96,6 +105,7 @@ fn find_git_head(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_bounded(path: &Path) -> Option<String> {
     let file = std::fs::File::open(path).ok()?;
     let mut buf = String::new();
@@ -110,6 +120,7 @@ enum Branch {
     /// (remote servers) or await a passive local `.git/HEAD` read (local servers).
     Observed,
     /// Passive local `.git/HEAD` read in flight (never boots a server location or shows a skeleton).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     LocalReading,
     Queued { failures: u32, since: Option<f64>, skeleton: bool },
     Loading { failures: u32, since: f64, skeleton: bool },
@@ -167,17 +178,6 @@ fn shrink_map<K: Eq + std::hash::Hash, V>(m: &mut FxHashMap<K, V>) -> bool {
     false
 }
 
-/// The rows' branches by `(server, folder)`: passive local Inbox/Home rows read `.git/HEAD`
-/// off-thread without booting server project locations (preserving Home project recency order),
-/// explicit draft/picker choices load from `/api/vcs`, and `vcs.branch.updated` keeps all rows live.
-/// Explicit timer-arming state for branch placeholder/retry deadlines so each deadline is armed once.
-#[derive(Clone, Copy, Default, PartialEq)]
-enum BranchWake {
-    #[default]
-    Idle,
-    Armed(f64),
-}
-
 thread_local! {
     static NEXT_BRANCHES_ID: Cell<u64> = const { Cell::new(1) };
 }
@@ -190,6 +190,9 @@ fn next_branches_id() -> u64 {
     })
 }
 
+/// The rows' branches by `(server, folder)`: passive local Inbox/Home rows read `.git/HEAD`
+/// off-thread without booting server project locations (preserving Home project recency order),
+/// explicit draft/picker choices load from `/api/vcs`, and `vcs.branch.updated` keeps all rows live.
 pub struct Branches {
     id: u64,
     version: u64,
@@ -205,7 +208,6 @@ pub struct Branches {
     /// letting quiet polls skip locking via an `Acquire` load. The paired `rune::Waker` uses
     /// `fetch_add(1, Release)` (`tick.rs`) and `WakeGate` `swap(_, AcqRel)` RMWs (no plain stores).
     has_landed: Arc<AtomicBool>,
-    wake: BranchWake,
 }
 
 impl Default for Branches {
@@ -219,7 +221,6 @@ impl Default for Branches {
             local_observed: Vec::new(),
             landed: Arc::default(),
             has_landed: Arc::new(AtomicBool::new(false)),
-            wake: BranchWake::default(),
         }
     }
 }
@@ -331,41 +332,30 @@ impl Branches {
     /// Read-only check matching [`Self::poll`]: `true` when calling `poll` would mutate nothing,
     /// arm no timer, spawn no worker, and return `false`.
     pub(crate) fn is_quiet(&self, server_key: &ServerKey, s: &Source, now: f64) -> bool {
+        self.is_work_quiet(server_key, s, now) && (!now.is_finite() || self.earliest_due().is_none())
+    }
+
+    /// `true` when [`Self::poll`] would mutate no branch state and spawn no worker (window-scoped
+    /// wake arming is reconciled separately via [`sync_wake`]).
+    pub(super) fn is_work_quiet(&self, server_key: &ServerKey, s: &Source, now: f64) -> bool {
         if self.has_landed.load(Ordering::Acquire) {
             return false;
         }
-        let mut next_due = None::<f64>;
         if self.in_flight_timers > 0 {
-            let mut note_due = |due: f64| next_due = Some(next_due.map_or(due, |d| d.min(due)));
             for dirs in self.by_dir.values() {
                 for b in dirs.values() {
                     match b {
                         Branch::Queued { since: None, .. } => return false,
-                        Branch::Queued { since: Some(t), skeleton: false, .. } => {
-                            if now - *t >= CHECKOUT_PLACEHOLDER_DELAY { return false; }
-                            note_due(*t + CHECKOUT_PLACEHOLDER_DELAY);
-                        }
-                        Branch::Loading { since, skeleton: false, .. } => {
-                            if now - *since >= CHECKOUT_PLACEHOLDER_DELAY { return false; }
-                            note_due(*since + CHECKOUT_PLACEHOLDER_DELAY);
-                        }
-                        Branch::Retrying { due, since, skeleton, .. } => {
-                            if !*skeleton {
-                                if now - *since >= CHECKOUT_PLACEHOLDER_DELAY { return false; }
-                                note_due(*since + CHECKOUT_PLACEHOLDER_DELAY);
-                            }
-                            if *due <= now + 1e-9 { return false; }
-                            note_due(*due);
-                        }
+                        Branch::Queued { since: Some(t), skeleton: false, .. }
+                        | Branch::Loading { since: t, skeleton: false, .. }
+                            if now - *t >= CHECKOUT_PLACEHOLDER_DELAY => return false,
+                        Branch::Retrying { due, since, skeleton, .. }
+                            if (!*skeleton && now - *since >= CHECKOUT_PLACEHOLDER_DELAY)
+                                || *due <= now + 1e-9 => return false,
                         _ => {}
                     }
                 }
             }
-        }
-        match (self.wake, next_due) {
-            (BranchWake::Idle, None) => {}
-            (BranchWake::Armed(prev), Some(due)) if prev > now + 1e-9 && prev <= due + 1e-9 => {}
-            _ => return false,
         }
         if !matches!(s, Source::Live { .. }) {
             return self.queue.is_empty() && self.local_observed.is_empty();
@@ -390,6 +380,7 @@ impl Branches {
                 Cow::Owned(s) => s.into_boxed_str(),
             };
             self.set_entry(server.clone(), norm.clone(), Branch::Observed);
+            #[cfg(not(target_arch = "wasm32"))]
             self.local_observed.push(((server.clone(), norm), dir));
         }
     }
@@ -480,9 +471,6 @@ impl Branches {
             if landed.is_empty() { self.has_landed.store(false, Ordering::Relaxed); }
             let _ = shrink_vec(&mut *landed);
         }
-        if self.in_flight_timers == 0 {
-            self.wake = BranchWake::Idle;
-        }
         let _ = shrink_map(&mut self.by_dir);
         let _ = shrink_vec(&mut self.queue);
         let _ = shrink_vec(&mut self.local_observed);
@@ -553,9 +541,6 @@ impl Branches {
             if landed.is_empty() { self.has_landed.store(false, Ordering::Relaxed); }
             (landed.len() != prev) | shrink_vec(&mut *landed)
         };
-        if self.in_flight_timers == 0 {
-            self.wake = BranchWake::Idle;
-        }
         shrunk |= shrink_map(&mut self.by_dir) | shrink_vec(&mut self.queue) | shrink_vec(&mut self.local_observed);
         if dropped_ok { self.version = self.version.wrapping_add(1); }
         dropped_any || (self.queue.len() + self.local_observed.len() != before) || landed_changed || shrunk
@@ -566,8 +551,28 @@ impl Branches {
         self.by_dir.values().map(|dirs| dirs.values().filter(|b| matches!(b, Branch::Loading { .. })).count()).sum()
     }
 
+    pub(super) fn earliest_due(&self) -> Option<f64> {
+        if self.in_flight_timers == 0 { return None; }
+        let mut next = None::<f64>;
+        let mut note = |due: f64| if due.is_finite() { next = Some(next.map_or(due, |prev| prev.min(due))); };
+        for dirs in self.by_dir.values() {
+            for b in dirs.values() {
+                match b {
+                    Branch::Queued { since: Some(t), skeleton: false, .. }
+                    | Branch::Loading { since: t, skeleton: false, .. } => note(*t + CHECKOUT_PLACEHOLDER_DELAY),
+                    Branch::Retrying { due, since, skeleton, .. } => {
+                        if !*skeleton { note(*since + CHECKOUT_PLACEHOLDER_DELAY); }
+                        note(*due);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        next
+    }
+
     /// Takes in finished loads, starts due retries and fills the free slots. True on a change.
-    pub(super) fn poll(&mut self, server_key: &ServerKey, s: &Source, waker: Option<&rune::Waker>, now: f64, tx: &mut Tx) -> bool {
+    pub(super) fn poll(&mut self, server_key: &ServerKey, s: &Source, waker: Option<&rune::Waker>, now: f64) -> bool {
         let landed = if self.has_landed.load(Ordering::Acquire) {
             let mut guard = self.landed.lock().unwrap_or_else(|e| e.into_inner());
             self.has_landed.store(false, Ordering::Relaxed);
@@ -608,59 +613,28 @@ impl Branches {
                 }
             }
         }
-        let mut next_due = None::<f64>;
         if self.in_flight_timers > 0 {
-            let mut note_due = |due: f64| next_due = Some(next_due.map_or(due, |d| d.min(due)));
             for (srv, dirs) in &mut self.by_dir {
                 for (norm, b) in dirs {
                     match b {
                         Branch::Queued { since, skeleton, .. } => {
                             let t = *since.get_or_insert(now);
-                            if !*skeleton {
-                                if now - t >= CHECKOUT_PLACEHOLDER_DELAY {
-                                    *skeleton = true;
-                                    changed = true;
-                                } else {
-                                    note_due(t + CHECKOUT_PLACEHOLDER_DELAY);
-                                }
-                            }
+                            if !*skeleton && now - t >= CHECKOUT_PLACEHOLDER_DELAY { (*skeleton, changed) = (true, true); }
                         }
-                        Branch::Loading { since, skeleton, .. } if !*skeleton => {
-                            if now - *since >= CHECKOUT_PLACEHOLDER_DELAY {
-                                *skeleton = true;
-                                changed = true;
-                            } else {
-                                note_due(*since + CHECKOUT_PLACEHOLDER_DELAY);
-                            }
+                        Branch::Loading { since, skeleton, .. } if !*skeleton && now - *since >= CHECKOUT_PLACEHOLDER_DELAY => {
+                            (*skeleton, changed) = (true, true);
                         }
                         Branch::Retrying { failures, due, since, skeleton, dir } => {
-                            if !*skeleton {
-                                if now - *since >= CHECKOUT_PLACEHOLDER_DELAY {
-                                    *skeleton = true;
-                                    changed = true;
-                                } else {
-                                    note_due(*since + CHECKOUT_PLACEHOLDER_DELAY);
-                                }
-                            }
+                            if !*skeleton && now - *since >= CHECKOUT_PLACEHOLDER_DELAY { (*skeleton, changed) = (true, true); }
                             if *due <= now + 1e-9 {
                                 let raw = dir.clone();
                                 *b = Branch::Queued { failures: *failures, since: Some(*since), skeleton: *skeleton };
                                 self.queue.push(((srv.clone(), norm.clone()), raw));
-                            } else {
-                                note_due(*due);
                             }
                         }
                         _ => {}
                     }
                 }
-            }
-        }
-        match (self.wake, next_due) {
-            (_, None) => self.wake = BranchWake::Idle,
-            (BranchWake::Armed(prev), Some(due)) if prev > now + 1e-9 && prev <= due + 1e-9 => {}
-            (_, Some(due)) => {
-                self.wake = BranchWake::Armed(due);
-                tx.wake_at(due);
             }
         }
         let Source::Live { server, .. } = s else {
@@ -677,49 +651,52 @@ impl Branches {
         };
         // Passive Inbox/Home rows on a local server read `.git/HEAD` directly off-thread,
         // avoiding `/api/vcs` so server project locations are never booted passively.
-        let mut local_batch: Vec<(ServerKey, String)> = Vec::new();
-        let mut i = 0;
-        while i < self.local_observed.len() {
-            if self.local_observed[i].0.0 != *server_key {
-                i += 1;
-                continue;
-            }
-            let (k, dir) = self.local_observed.remove(i);
-            if server.is_local()
-                && let Some(slot) = self.by_dir.get_mut(&k.0).and_then(|m| m.get_mut(k.1.as_ref()))
-                && *slot == Branch::Observed
-            {
-                *slot = Branch::LocalReading;
-                local_batch.push((server_key.clone(), dir));
-            }
-        }
-        if !local_batch.is_empty() {
-            let keys: Vec<BranchKey> = local_batch.iter().map(|(srv, dir)| branch_key(srv, dir)).collect();
-            let (landed, has_landed, wake) =
-                (Arc::clone(&self.landed), Arc::clone(&self.has_landed), waker.cloned());
-            let spawned = rune::task::spawn("inbox-local-branch", move || {
-                let results: Vec<BranchResult> = local_batch
-                    .into_iter()
-                    .map(|(srv, dir)| {
-                        let branch = read_local_git_head(Path::new(&dir));
-                        (srv, dir, Ok(branch))
-                    })
-                    .collect();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut local_batch: Vec<(ServerKey, String)> = Vec::new();
+            let mut i = 0;
+            while i < self.local_observed.len() {
+                if self.local_observed[i].0.0 != *server_key {
+                    i += 1;
+                    continue;
+                }
+                let (k, dir) = self.local_observed.remove(i);
+                if server.is_local()
+                    && let Some(slot) = self.by_dir.get_mut(&k.0).and_then(|m| m.get_mut(k.1.as_ref()))
+                    && *slot == Branch::Observed
                 {
-                    let mut guard = landed.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.extend(results);
-                    has_landed.store(true, Ordering::Release);
+                    *slot = Branch::LocalReading;
+                    local_batch.push((server_key.clone(), dir));
                 }
-                if let Some(w) = wake {
-                    w();
-                }
-            });
-            if spawned.is_err() {
-                for k in keys {
-                    if let Some(slot) = self.by_dir.get_mut(&k.0).and_then(|m| m.get_mut(k.1.as_ref()))
-                        && *slot == Branch::LocalReading
+            }
+            if !local_batch.is_empty() {
+                let keys: Vec<BranchKey> = local_batch.iter().map(|(srv, dir)| branch_key(srv, dir)).collect();
+                let (landed, has_landed, wake) =
+                    (Arc::clone(&self.landed), Arc::clone(&self.has_landed), waker.cloned());
+                let spawned = rune::task::spawn("inbox-local-branch", move || {
+                    let results: Vec<BranchResult> = local_batch
+                        .into_iter()
+                        .map(|(srv, dir)| {
+                            let branch = read_local_git_head(Path::new(&dir));
+                            (srv, dir, Ok(branch))
+                        })
+                        .collect();
                     {
-                        *slot = Branch::Observed;
+                        let mut guard = landed.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.extend(results);
+                        has_landed.store(true, Ordering::Release);
+                    }
+                    if let Some(w) = wake {
+                        w();
+                    }
+                });
+                if spawned.is_err() {
+                    for k in keys {
+                        if let Some(slot) = self.by_dir.get_mut(&k.0).and_then(|m| m.get_mut(k.1.as_ref()))
+                            && *slot == Branch::LocalReading
+                        {
+                            *slot = Branch::Observed;
+                        }
                     }
                 }
             }
@@ -731,9 +708,6 @@ impl Branches {
             let Branch::Queued { failures, since, skeleton } = *slot else { continue };
             let since = since.unwrap_or(now);
             let skeleton = skeleton || now - since >= CHECKOUT_PLACEHOLDER_DELAY;
-            if !skeleton {
-                tx.wake_after(Duration::from_secs_f64((since + CHECKOUT_PLACEHOLDER_DELAY - now).max(0.0)));
-            }
             *slot = Branch::Loading { failures, since, skeleton };
             let (server, landed, has_landed, wake) =
                 (server.clone(), Arc::clone(&self.landed), Arc::clone(&self.has_landed), waker.cloned());
@@ -752,11 +726,20 @@ impl Branches {
                     )
                     .await
                     .map_err(|_| ())
-                    .map(|(branch, detached)| match GitHead::from_vcs(branch, detached) {
-                        // A cold server can answer before the VCS plugin registers. Use the
-                        // same off-thread HEAD read as local Home rows until the SSE update.
-                        GitHead::None if server.is_local() => read_local_git_head(Path::new(&dir_spawn)),
-                        head => head,
+                    .map(|(branch, detached)| {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            match GitHead::from_vcs(branch, detached) {
+                                // A cold server can answer before the VCS plugin registers. Use the
+                                // same off-thread HEAD read as local Home rows until the SSE update.
+                                GitHead::None if server.is_local() => read_local_git_head(Path::new(&dir_spawn)),
+                                head => head,
+                            }
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            GitHead::from_vcs(branch, detached)
+                        }
                     });
                 {
                     let mut guard = landed.lock().unwrap_or_else(|e| e.into_inner());
@@ -773,5 +756,27 @@ impl Branches {
             }
         }
         changed
+    }
+}
+
+/// Reconciles this window's keyed branch wake against the active `Branches`' earliest finite
+/// deadline (or cancels it when `due` is `None` or `now` is non-finite).
+pub(super) fn sync_wake(slots: &mut opencode_kernel::StateSlots, due: Option<f64>, now: f64, tx: &mut Tx) {
+    if now.is_finite() && let Some(at) = due.filter(|d| d.is_finite()) {
+        let clock = tx.clock();
+        if slots
+            .try_untracked(&INBOX_BRANCH_ARMED)
+            .copied()
+            .flatten()
+            .is_some_and(|prev| prev > clock && prev > now + 1e-9 && prev.to_bits() == at.to_bits())
+        {
+            return;
+        }
+        *slots.get_or_default_mut_untracked(&INBOX_BRANCH_ARMED) = Some(at);
+        tx.wake_at_key(INBOX_BRANCH_WAKE_KEY, at);
+        return;
+    }
+    if slots.try_get_mut_untracked(&INBOX_BRANCH_ARMED).and_then(Option::take).is_some() {
+        tx.cancel_wake(INBOX_BRANCH_WAKE_KEY);
     }
 }

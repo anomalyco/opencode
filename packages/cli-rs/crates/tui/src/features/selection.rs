@@ -14,9 +14,18 @@ pub fn install(tui: &Rc<Tui>) {
         // The library would copy without the toast or the NUL rule.
         cx.prevent_default();
         let Some(tui) = weak.upgrade() else { return };
-        if copy_on_select(&tui) {
-            let text = crate::prompt::paste::clipboard_text(&tui, text);
+        let mode = copy_mode(&tui);
+        let text = match mode {
+            TerminalCopy::Manual => return,
+            TerminalCopy::Select | TerminalCopy::Primary | TerminalCopy::Both => {
+                crate::prompt::paste::clipboard_text(&tui, text)
+            }
+        };
+        if matches!(mode, TerminalCopy::Select | TerminalCopy::Both) {
             copy(&tui, &text, "Copied to clipboard");
+        }
+        if matches!(mode, TerminalCopy::Primary | TerminalCopy::Both) {
+            put_primary(&tui.app, &text);
         }
     });
     tui.app.on_mouse(bind!(tui, |tui, cx, event| {
@@ -30,13 +39,14 @@ pub fn install(tui: &Rc<Tui>) {
     }));
 }
 
-/// Whether releasing a selection copies it: `terminal.copy`, else `"select"` outside Windows.
+/// Configured `terminal.copy`, or the platform default (`TerminalCopy::default_for_os`).
+pub fn copy_mode(tui: &Tui) -> TerminalCopy {
+    tui.settings.info().terminal.and_then(|terminal| terminal.copy).unwrap_or_else(TerminalCopy::default_for_os)
+}
+
+/// Whether releasing a selection copies it to the clipboard (`select` or `both`).
 pub fn copy_on_select(tui: &Tui) -> bool {
-    let configured = tui.settings.info().terminal.and_then(|terminal| terminal.copy);
-    match configured {
-        Some(mode) => mode == TerminalCopy::Select,
-        None => !cfg!(windows),
-    }
+    matches!(copy_mode(tui), TerminalCopy::Select | TerminalCopy::Both)
 }
 
 /// Copies the mouse selection (`Selection.copy`). The selection stays: clearing it would also reset the
@@ -73,6 +83,23 @@ pub fn put(app: &App, text: &str) -> bool {
         }
         None => app.copy_to_clipboard(&text),
     }
+}
+
+/// Writes `text` to the primary selection via OSC 52 `p` (best effort; see
+/// `parity/deviations/OT-primary-host-clipboard.md`).
+pub fn put_primary(app: &App, text: &str) -> bool {
+    let text = text.replace('\0', "");
+    if text.is_empty() {
+        return false;
+    }
+    if let Some(sink) = crate::features::links::testing::sink() {
+        sink.primary.borrow_mut().push(text);
+        return true;
+    }
+    if app.is_headless() {
+        return false;
+    }
+    app.session().set_clipboard(opentui::native::ClipboardSelection::Primary, text.as_bytes()).unwrap_or(false)
 }
 
 fn handle_key(tui: &Tui, cx: &mut Cx<'_>, key: &KeyEvent) {

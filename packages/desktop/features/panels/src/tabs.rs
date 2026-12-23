@@ -167,11 +167,15 @@ pub fn place_session_tabs(
     next: SessionTabs,
     target: Option<SessionPane>,
 ) -> SessionTabs {
-    let kept: HashSet<&str> = previous.all.iter().map(String::as_str).collect();
+    let kept_set: Option<HashSet<&str>> = (previous.all.len() > 16)
+        .then(|| previous.all.iter().map(String::as_str).collect());
+    let is_kept = |tab: &str| {
+        kept_set.as_ref().map_or_else(|| previous.all.iter().any(|k| k == tab), |s| s.contains(tab))
+    };
     let has_next_panes = !next.panes.is_empty();
 
     let placed = |tab: &str, index: usize| -> SessionPane {
-        if kept.contains(tab) {
+        if is_kept(tab) {
             return if has_next_panes {
                 session_tab_pane(&next, tab)
             } else {
@@ -186,11 +190,14 @@ pub fn place_session_tabs(
         {
             return session_tab_pane(previous, replaced);
         }
-        if let Some((plugin, _)) = split_panel_key(tab) {
-            let prefix = format!("{plugin}:");
-            if let Some(sibling) = previous.all.iter().rev().find(|k| k.starts_with(&prefix)) {
-                return session_tab_pane(previous, sibling);
-            }
+        if let Some((plugin, _)) = split_panel_key(tab)
+            && let Some(sibling) = previous
+                .all
+                .iter()
+                .rev()
+                .find(|k| k.strip_prefix(plugin).is_some_and(|rest| rest.starts_with(':')))
+        {
+            return session_tab_pane(previous, sibling);
         }
         SessionPane::Side
     };
@@ -203,55 +210,74 @@ pub fn place_session_tabs(
         }
     }
 
-    let draft = SessionTabs {
-        all: next.all.clone(),
-        active: next.active.clone(),
-        panes: panes.clone(),
-        selected: HashMap::new(),
-    };
-    let active_pane = draft.active.as_deref().map(|a| session_tab_pane(&draft, a));
-
-    let mut selected = HashMap::new();
-    for pane in SESSION_PANES {
-        if Some(pane) == active_pane {
-            if let Some(act) = &draft.active {
-                selected.insert(pane, act.clone());
-            }
-            continue;
-        }
-        let shown = session_pane_tab(previous, pane);
-        let members = pane_tabs(&draft, pane);
-        let Some(shown) = shown else {
-            if !members.is_empty() && pane != SessionPane::Side {
-                selected.insert(pane, members[0].to_owned());
-            }
-            continue;
-        };
-        if members.contains(&shown)
-            || (pane == SessionPane::Side && !kept.contains(shown) && !draft.all.iter().any(|k| k == shown))
-        {
-            selected.insert(pane, shown.to_owned());
-            continue;
-        }
-        let before = pane_tabs(previous, pane);
-        let idx = before.iter().position(|t| *t == shown).unwrap_or(0);
-        let neighbour = before[..idx]
-            .iter()
-            .rev()
-            .chain(before.get(idx + 1..).into_iter().flatten())
-            .copied()
-            .find(|t| members.contains(t));
-        if let Some(fb) = neighbour.or_else(|| members.first().copied()) {
-            selected.insert(pane, fb.to_owned());
-        }
-    }
-
-    SessionTabs {
+    let mut out = SessionTabs {
         all: next.all,
         active: next.active,
         panes,
-        selected,
-    }
+        selected: HashMap::new(),
+    };
+    let active_pane = out.active.as_deref().map(|a| session_tab_pane(&out, a));
+
+    let selected = {
+        let next_set: Option<HashSet<&str>> = (out.all.len() > 16)
+            .then(|| out.all.iter().map(String::as_str).collect());
+        let in_next = |tab: &str| {
+            next_set.as_ref().map_or_else(|| out.all.iter().any(|k| k == tab), |s| s.contains(tab))
+        };
+        let mut selected = HashMap::new();
+        for pane in SESSION_PANES {
+            if Some(pane) == active_pane {
+                if let Some(act) = &out.active {
+                    selected.insert(pane, act.clone());
+                }
+                continue;
+            }
+            let first_member = || {
+                out.all
+                    .iter()
+                    .map(String::as_str)
+                    .find(|&t| session_tab_pane(&out, t) == pane)
+            };
+            let Some(shown) = session_pane_tab(previous, pane) else {
+                if pane != SessionPane::Side
+                    && let Some(first) = first_member()
+                {
+                    selected.insert(pane, first.to_owned());
+                }
+                continue;
+            };
+            let shown_in_next = in_next(shown);
+            if (shown_in_next && session_tab_pane(&out, shown) == pane)
+                || (pane == SessionPane::Side && !is_kept(shown) && !shown_in_next)
+            {
+                selected.insert(pane, shown.to_owned());
+                continue;
+            }
+            let neighbour = previous
+                .all
+                .iter()
+                .position(|t| t == shown && session_tab_pane(previous, t) == pane)
+                .or_else(|| previous.all.iter().position(|t| session_tab_pane(previous, t) == pane))
+                .and_then(|pos| {
+                    previous.all[..pos]
+                        .iter()
+                        .rev()
+                        .chain(&previous.all[pos + 1..])
+                        .map(String::as_str)
+                        .find(|&t| {
+                            session_tab_pane(previous, t) == pane
+                                && session_tab_pane(&out, t) == pane
+                                && in_next(t)
+                        })
+                });
+            if let Some(fb) = neighbour.or_else(first_member) {
+                selected.insert(pane, fb.to_owned());
+            }
+        }
+        selected
+    };
+    out.selected = selected;
+    out
 }
 
 pub fn move_session_tab(

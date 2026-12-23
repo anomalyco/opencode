@@ -4,6 +4,7 @@ use std::cell::Cell;
 
 use rune::{Tx, WakeKey};
 
+use super::Due;
 use crate::SubagentsHost;
 
 /// Even static wake keys (`cold_pack.rs` reserves odd keys via `hash | 1`).
@@ -111,15 +112,63 @@ pub(super) fn is_quiet(
     }
 }
 
+/// Whether `due` should wake and fire under window visibility `visible`. Visual shell-output polls
+/// pause while hidden; non-visual stop/end timeouts (`Due::Machine`) keep running.
+fn timer_active(due: &Due, visible: bool) -> bool {
+    match due {
+        Due::Machine { .. } => true,
+        Due::TailWait { .. } | Due::FollowWait { .. } => visible,
+    }
+}
+
+/// Earliest deadline (ms) among `timers` active under `visible`.
+fn next_timer_due(timers: &[(i64, Due)], visible: bool) -> Option<i64> {
+    timers
+        .iter()
+        .filter(|entry| timer_active(&entry.1, visible))
+        .map(|(at, _)| *at)
+        .min()
+}
+
+/// True when any entry in `timers` is active under `visible`.
+pub(super) fn has_active_timer(timers: &[(i64, Due)], visible: bool) -> bool {
+    timers.iter().any(|(_, due)| timer_active(due, visible))
+}
+
+/// True when any entry in `timers` is active under `visible` and due at or before `now_ms`.
+pub(super) fn has_due_timer(timers: &[(i64, Due)], now_ms: i64, visible: bool) -> bool {
+    timers
+        .iter()
+        .any(|(at, due)| *at <= now_ms && timer_active(due, visible))
+}
+
+/// Drains entries from `timers` that are active under `visible` and due at or before `now_ms`,
+/// retaining future timers and hidden-deferred visual timers in place so uncovering drains them.
+pub(super) fn take_due_timers(
+    timers: &mut Vec<(i64, Due)>,
+    now_ms: i64,
+    visible: bool,
+) -> Vec<(i64, Due)> {
+    let (due, later): (Vec<_>, Vec<_>) = std::mem::take(timers)
+        .into_iter()
+        .partition(|(at, d)| *at <= now_ms && timer_active(d, visible));
+    *timers = later;
+    due
+}
+
 /// Syncs the keyed timer and 1 Hz activity-clock wakes for `host`, seeding and ticking the
-/// host's dedicated activity-clock slot while the panel is open over running work (`ours.md` §3.2).
+/// host's dedicated activity-clock slot while the window is visible and the panel is open over
+/// running work (`ours.md` §3.2). While hidden, visual shell-output timers and the 1 Hz clock are
+/// cancelled/disarmed; `Shells::timers_quiet` stays visibility-free so uncovering immediately
+/// re-enters `shells::poll` to drain deferred tail waits and refresh the clock.
 /// Returns `true` iff the activity clock slot was updated.
 pub(super) fn sync_poll_wakes(host: &mut dyn SubagentsHost, now_ms: Option<i64>, tx: &mut Tx) -> bool {
+    let visible = tx.window_visible();
     let (next_timer, clock_active, wakes_idle) = {
         let sh = host.shells();
         (
-            sh.timers.iter().map(|(at, _)| *at).min(),
-            sh.activity.is_open() && sh.has_running_work(),
+            next_timer_due(&sh.timers, visible),
+            visible && sh.activity.is_open() && sh.has_running_work(),
             matches!(sh.timer_wake.get(), WakeState::Idle)
                 && matches!(sh.clock_wake.get(), WakeState::Idle),
         )

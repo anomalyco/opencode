@@ -11,9 +11,10 @@
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
@@ -105,7 +106,7 @@ fn ns(since: Instant) -> u64 {
 pub(super) fn open(config: StorageConfig) -> (Storage, BootReport, BootPacket) {
     let (tx, rx) = mpsc::channel();
     // Nobody to wait for: the caller takes everything at the end.
-    let gate = Gate { go: None, wanted: Arc::new(std::sync::atomic::AtomicBool::new(true)) };
+    let gate = Gate { go: None, wanted: Wanted::already() };
     let (storage, report) = run(
         config,
         &|p| {
@@ -121,7 +122,7 @@ pub struct Opening {
     boot: Receiver<BootPacket>,
     join: Option<std::thread::JoinHandle<(Storage, BootReport)>>,
     go: Option<mpsc::Sender<()>>,
-    wanted: Arc<std::sync::atomic::AtomicBool>,
+    wanted: Arc<Wanted>,
 }
 
 impl Opening {
@@ -163,7 +164,7 @@ impl Opening {
     /// Stage A's packet: blocks only until stage A is done (the record read), never for stage B,
     /// and never for another process's lock (then it's the last checkpoint's, `BootSource::held`).
     pub fn boot(&self) -> BootPacket {
-        self.wanted.store(true, std::sync::atomic::Ordering::Release);
+        self.wanted.set_wanted();
         self.boot.recv().unwrap_or_default()
     }
 
@@ -424,9 +425,10 @@ fn run(mut config: StorageConfig, send: &dyn Fn(BootPacket), gate: &Gate) -> (St
 }
 
 /// The open while another process holds the file and the record on file may be behind (the WAL
-/// holds frames) or can't be read: SQLite is tried without waiting on the lock until the UI asks
-/// for its packet, and then the UI gets `fallback` at once and the open goes on behind it. The
-/// first frame never waits for a lock.
+/// holds frames) or can't be read: SQLite is probed without waiting on the lock on entry, then the
+/// open parks on `gate` until the UI asks for its packet or `HELD_GRACE` elapses (re-probing once
+/// when woken so a lock released while parked still opens cleanly), and then sends `fallback` at
+/// once while the open goes on behind it. The first frame never waits for a lock.
 #[allow(clippy::too_many_arguments)]
 fn held_open(
     config: &StorageConfig,
@@ -448,7 +450,8 @@ fn held_open(
                 return result;
             }
         }
-        if gate.wanted() || t0.elapsed() > HELD_GRACE {
+        let remaining = HELD_GRACE.saturating_sub(t0.elapsed());
+        if gate.wanted() || remaining.is_zero() {
             report.boot_source = fallback.source;
             report.boot_bytes = fallback.len();
             report.stage_a_ns = ns(t0);
@@ -459,7 +462,7 @@ fn held_open(
             journal::decided();
             return stage_b(config, report, t0, None, owe, early, Lock::Wait);
         }
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        gate.wait_wanted(remaining);
     }
 }
 
@@ -488,9 +491,62 @@ fn is_held(e: &rusqlite::Error, config: &StorageConfig) -> bool {
     is_busy(e) || (matches!(e, rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::CannotOpen) && config.path.exists())
 }
 
-/// How long the held open probes before it shows the fallback without being asked (a caller
+/// How long the held open waits before it shows the fallback without being asked (a caller
 /// that never takes the packet).
 const HELD_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// One-shot signal flipped by [`Opening::boot`] to wake [`held_open`] immediately via a `Condvar`
+/// while keeping `is_wanted()` and the already-wanted check lock-free.
+#[derive(Default)]
+struct Wanted {
+    flag: AtomicBool,
+    lock: Mutex<()>,
+    ready: Condvar,
+}
+
+impl Wanted {
+    fn already() -> Arc<Self> {
+        Arc::new(Self { flag: AtomicBool::new(true), lock: Mutex::new(()), ready: Condvar::new() })
+    }
+
+    fn is_wanted(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
+    }
+
+    fn set_wanted(&self) {
+        // Publish under `lock` before notifying so a waiter checking `is_wanted()` under the same
+        // mutex cannot miss the wakeup.
+        let guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.flag.store(true, Ordering::Release);
+        drop(guard);
+        self.ready.notify_all();
+    }
+
+    fn wait_wanted(&self, timeout: Duration) -> bool {
+        if self.is_wanted() {
+            return true;
+        }
+        if timeout.is_zero() {
+            return false;
+        }
+        let deadline = rune_core::time::now().checked_add(timeout);
+        let mut guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if self.is_wanted() {
+                return true;
+            }
+            let Some(limit) = deadline else {
+                guard = self.ready.wait(guard).unwrap_or_else(PoisonError::into_inner);
+                continue;
+            };
+            let remaining = limit.saturating_duration_since(rune_core::time::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            guard = self.ready.wait_timeout(guard, remaining).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+}
 
 /// Where the open waits: SQLite's open (the exclusive lock) for the single-instance claim
 /// (`StorageConfig::after_claim`, [`Opening::proceed`]), and whether the UI is waiting for its
@@ -498,7 +554,7 @@ const HELD_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 #[derive(Default)]
 pub(crate) struct Gate {
     go: Option<Receiver<()>>,
-    wanted: Arc<std::sync::atomic::AtomicBool>,
+    wanted: Arc<Wanted>,
 }
 
 impl Gate {
@@ -508,6 +564,10 @@ impl Gate {
     }
 
     fn wanted(&self) -> bool {
-        self.wanted.load(std::sync::atomic::Ordering::Acquire)
+        self.wanted.is_wanted()
+    }
+
+    fn wait_wanted(&self, timeout: Duration) -> bool {
+        self.wanted.wait_wanted(timeout)
     }
 }

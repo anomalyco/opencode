@@ -107,7 +107,7 @@ pub mod meta_video;
 pub mod minimax_images;
 #[cfg(feature = "video")]
 pub mod minimax_video;
-#[cfg(feature = "mistral")]
+#[cfg(any(feature = "mistral", feature = "google-vertex"))]
 pub mod mistral_chat;
 #[cfg(any(feature = "mistral", feature = "google-vertex"))]
 pub(crate) mod mistral_content;

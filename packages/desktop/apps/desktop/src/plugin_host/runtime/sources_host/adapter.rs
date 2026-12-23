@@ -51,11 +51,11 @@ fn sidecar_stamp_now() -> u64 {
     base
 }
 
-fn endpoint_stamp(base: u64, url: &str, has_auth: bool) -> u64 {
+fn endpoint_stamp(base: u64, url: &str, auth: Option<&str>) -> u64 {
     let mut h = DefaultHasher::new();
     base.hash(&mut h);
     url.hash(&mut h);
-    has_auth.hash(&mut h);
+    auth.hash(&mut h);
     h.finish()
 }
 
@@ -70,12 +70,12 @@ fn resolve_server(key: &ServerKey) -> Option<ResolvedServer> {
         #[cfg(target_arch = "wasm32")]
         let srv = crate::servers::runtime::own_server();
         if let Some(server) = srv {
-            let stamp = endpoint_stamp(sidecar_stamp_now(), &server.base, server.auth_header().is_some());
+            let stamp = endpoint_stamp(sidecar_stamp_now(), &server.base, server.auth_header());
             return Some(ResolvedServer { label: crate::servers::runtime::label(key), is_local_sidecar: is_local && server.is_local() && !cfg!(target_arch = "wasm32"), server, stamp });
         }
     }
     let listed = crate::servers::runtime::listed().into_iter().find(|l| !l.signed_out && crate::servers::runtime::same_peer_key(&l.key, key))?;
-    let stamp = endpoint_stamp(crate::servers::runtime::version(), &listed.server.base, listed.server.auth_header().is_some());
+    let stamp = endpoint_stamp(u64::from(listed.attempt.0), &listed.server.base, listed.server.auth_header());
     let label = if listed.name.is_empty() { crate::servers::runtime::label(key) } else { listed.name };
     Some(ResolvedServer { label, is_local_sidecar: is_local && listed.server.is_local() && !cfg!(target_arch = "wasm32"), server: listed.server, stamp })
 }
@@ -140,6 +140,7 @@ impl PluginSourcesHost for App {
             origin: &plugin.origin,
             tier: plugin.tier,
             provenance: plugin.half.provenance.borrow().clone(),
+            remote_server: plugin.half.server.as_deref().map(str::to_owned),
         })
     }
 
@@ -270,8 +271,7 @@ impl PluginSourcesHost for App {
         // server locations (and their configured stdio MCP servers).
         match Tracked::untracked(&self.route) {
             Route::Session { server, id } if same(server) => {
-                let dir = active
-                    .is_sidecar()
+                let dir = same(active)
                     .then(|| {
                         self.session_untracked(id)
                             .map(|s| s.directory.as_str())

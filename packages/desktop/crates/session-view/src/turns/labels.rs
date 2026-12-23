@@ -21,13 +21,16 @@ use rune::{Edge, Effect, El, Reveal, SpringPair, Transition, row, text};
 
 use super::Step;
 use crate::TimelineHost;
+mod cache;
 mod fit;
+
+pub(crate) use cache::{fit_cache_bytes, rest_trim_fit_cache};
 
 use crate::activity::label::{self as activity, Clause};
 use crate::palette::Pal;
 use crate::style::UI;
 use fit::{
-    CarSlice, OverflowTail, TRIGGER_CHEVRON_W, TrackFit, fit_track_for_avail, measure_full_track,
+    CarSlice, OverflowTail, TRIGGER_CHEVRON_W, TrackFit, fit_track_for_avail, measure_track,
     track_width_upper,
 };
 
@@ -36,19 +39,25 @@ const TAIL_FEATHER: f32 = 16.0;
 /// Fallback trailing linear fade when even the single first item of a summary (e.g. a very long
 /// edited filename in a narrow split column) exceeds the trigger width (`1.5 em` at 13 pt `UI`).
 const OVERFLOW_FADE: f32 = 19.5;
-fn fit_track<'a, S: TimelineHost>(s: &S, session: &str, a: &'a activity::Activity, reserved: f32) -> TrackFit<'a> {
+fn fit_track<'a, S: TimelineHost>(
+    s: &S,
+    session: &str,
+    a: &'a activity::Activity,
+    reserved: f32,
+    activity_hash: Option<u64>,
+) -> TrackFit<'a> {
     let inset = TRIGGER_CHEVRON_W + reserved;
     let upper = track_width_upper(a);
     if upper <= 0.5 || !crate::tools::column_below(s, session, upper + inset) {
         return TrackFit::Full;
     }
-    let (exact, comma_w, dot_w) = measure_full_track(a);
-    if exact <= 0.5 || !crate::tools::column_below(s, session, exact + inset) {
+    let hash = activity_hash.unwrap_or_else(|| hash_activity(a));
+    let measured = measure_track(a, hash);
+    if measured.exact <= 0.5 || !crate::tools::column_below(s, session, measured.exact + inset) {
         return TrackFit::Full;
     }
-    let avail = (crate::tools::column_min(s, session, exact + inset) - inset)
-        .max(0.0);
-    fit_track_for_avail(a, comma_w, dot_w, avail)
+    let avail = (crate::tools::column_min(s, session, measured.exact + inset) - inset).max(0.0);
+    fit_track_for_avail(a, &measured, avail)
 }
 
 fn more_chip(p: &Pal, count: usize) -> El {
@@ -82,16 +91,17 @@ fn render_clause(
             // stay `PaintKeep`-reusable across idle frames. `child_exit(Transition::none())`
             // prevents settled `RollingText` wheel slots from ghost-fading over the static digit.
             let num = if !animate {
-                with_stack_key_parts(&["odo-", group_key, "-", c.id.as_str()], |k| {
-                    text(num_str.to_owned()).key(k)
+                with_stack_key_parts(&["odo-", group_key, "-", c.id.as_ref()], |k| {
+                    text(num_str).key(k)
                 })
                 .font(UI.features("\"tnum\""))
                 .color(p.text)
                 .transition(Transition::none())
                 .child_exit(Transition::none())
             } else {
-                let num_key = format!("odo-{group_key}-{}", c.id);
-                crate::odometer::odometer(num_key, num_str.to_owned(), count as f64, UI, p.text)
+                with_stack_key_parts(&["odo-", group_key, "-", c.id.as_ref()], |k| {
+                    crate::odometer::odometer(k, num_str.to_owned(), count as f64, UI, p.text)
+                })
             };
             (Some(num), &c.text[num_end..])
         } else {
@@ -114,18 +124,19 @@ fn render_clause(
     }
     if !noun_text.is_empty() {
         let noun = if !animate {
-            with_stack_key_parts(&["noun-", group_key, "-", c.id.as_str()], |k| {
-                text(noun_text.to_owned()).key(k)
+            with_stack_key_parts(&["noun-", group_key, "-", c.id.as_ref()], |k| {
+                text(noun_text).key(k)
             })
             .font(UI)
             .color(p.text)
             .transition(Transition::none())
             .child_exit(Transition::none())
         } else {
-            let noun_key = format!("noun-{group_key}-{}", c.id);
-            InlineSwap::new(noun_key, noun_text, UI, p.text)
-                .extend(true)
-                .build()
+            with_stack_key_parts(&["noun-", group_key, "-", c.id.as_ref()], |k| {
+                InlineSwap::new(k, noun_text, UI, p.text)
+                    .extend(true)
+                    .build()
+            })
         };
         r = r.child(noun);
     }
@@ -160,7 +171,7 @@ fn render_car(
     animate: bool,
 ) -> El {
     let car = slice.car;
-    let mut r = with_prefixed_key("car-", &car.id, |k| row().key(k))
+    let mut r = with_prefixed_key("car-", car.id, |k| row().key(k))
         .gap(0.0)
         .center_y();
     if animate {
@@ -178,20 +189,13 @@ fn render_car(
     }
     let pill_total = slice.chips + usize::from(slice.extra_chips > 0);
     for (i, ns) in car.chips.iter().take(slice.chips).enumerate() {
-        r = r.child(
-            with_prefixed_key("chip-", ns, |k| row().key(k))
-                .pr(if i + 1 < pill_total { 4.0 } else { 0.0 })
-                .center_y()
-                .child(crate::tools::codemode::namespace_chip(p, ns)),
-        );
+        // `namespace_chip` already sets key `ns-{ns}` (disjoint from `chip-more` / `chip-comma`)
+        // and defaults to `flex-shrink: 0`; space via `mr` so `car-*` centers it directly.
+        let chip = crate::tools::codemode::namespace_chip(p, ns);
+        r = r.child(if i + 1 < pill_total { chip.mr(4.0) } else { chip });
     }
     if slice.extra_chips > 0 {
-        r = r.child(
-            row()
-                .key("chip-more-wrap")
-                .center_y()
-                .child(more_chip(p, slice.extra_chips)),
-        );
+        r = r.child(more_chip(p, slice.extra_chips));
     }
     if pill_total > 0 && slice.clauses > 0 {
         r = r.child(text(", ").key("chip-comma").pl(1.0).font(UI).color(p.muted));
@@ -332,10 +336,15 @@ pub(super) fn activity_words<S: TimelineHost>(
     live: bool,
     failed: bool,
 ) -> El {
+    let mut activity_hash = None;
     let LabelMotion {
         animate,
         seen_before,
-    } = label_motion(s, key, live, || hash_activity(a));
+    } = label_motion(s, key, live, || {
+        let h = hash_activity(a);
+        activity_hash = Some(h);
+        h
+    });
 
     // Keep the single-line train-car strip bounded inside the trigger before the disclosure
     // chevron (`packages/session-ui/src/timeline-next/timeline-next.css:31-37`, `opencode#66821`).
@@ -345,7 +354,7 @@ pub(super) fn activity_words<S: TimelineHost>(
     // discard Pass 1 and run a full second view/commit/text pass on every tab switch and scroll.
     let label = failed.then(|| crate::activity::script_notice::outcome_label(opencode_kit::model::Outcome::Error));
     let reserved = label.as_deref().map_or(0.0, |t| crate::activity::tag_width(t) + 6.0);
-    let fit = fit_track(s, session, a, reserved);
+    let fit = fit_track(s, session, a, reserved, activity_hash);
     let words = build_activity_words(p, key, a, &fit, animate, seen_before);
     match label {
         Some(t) => row().shrink().min_w(0.0).center_y().gap(6.0).child(words).child(crate::activity::tag(p, &t, true)),
@@ -469,7 +478,7 @@ pub fn label(steps: &[Step]) -> Label {
 #[inline(never)]
 fn build_used_words(p: &Pal, key: &str, l: &Label, animate: bool) -> El {
     let words = |key: &'static str, words: &str| {
-        (!words.is_empty()).then(|| text(words.to_owned()).key(key).font(UI).color(p.muted))
+        (!words.is_empty()).then(|| text(words).key(key).font(UI).color(p.muted))
     };
     let count = |n: usize| {
         if !animate {
@@ -479,8 +488,9 @@ fn build_used_words(p: &Pal, key: &str, l: &Label, animate: bool) -> El {
                 .transition(Transition::none())
                 .child_exit(Transition::none())
         } else {
-            let count_key = format!("odo-{key}-count");
-            crate::odometer::odometer(count_key, n.to_string(), n as f64, UI, p.text)
+            with_stack_key_parts(&["odo-", key, "-count"], |k| {
+                crate::odometer::odometer(k, n.to_string(), n as f64, UI, p.text)
+            })
         }
     };
     row()

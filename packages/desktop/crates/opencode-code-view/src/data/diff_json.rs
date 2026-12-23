@@ -9,13 +9,13 @@
 mod patch;
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use rune_kit::diff::{FileDiff, FileStatus};
 use serde_json::Value;
 
 use super::review::{
-    ChangeList, ReviewFileMeta, normalize_path, parse_diff_fields, sort_review_paths,
+    ChangeList, ReviewFileMeta, normalize_path, parse_diff_fields, sort_review_indices,
 };
 use patch::scan_raw_json_patch;
 
@@ -42,8 +42,10 @@ struct RawDiffRow<'a> {
 
 struct ChangeListBuilder {
     mode: DecodeMode,
-    by_path: HashMap<String, (Option<FileDiff>, ReviewFileMeta)>,
-    raw_paths: Vec<String>,
+    entries: Vec<(Option<FileDiff>, ReviewFileMeta)>,
+    /// SipHash set of admitted paths (workspace paths are untrusted keys) so first-seen entries
+    /// win without storing `(Option<FileDiff>, ReviewFileMeta)` values inside the hash table.
+    seen: HashSet<Box<str>>,
     folders: Vec<String>,
     rows: usize,
     more: bool,
@@ -53,8 +55,8 @@ impl ChangeListBuilder {
     fn new(mode: DecodeMode) -> Self {
         Self {
             mode,
-            by_path: HashMap::new(),
-            raw_paths: Vec::new(),
+            entries: Vec::new(),
+            seen: HashSet::new(),
             folders: Vec::new(),
             rows: 0,
             more: false,
@@ -86,23 +88,24 @@ impl ChangeListBuilder {
                 ) else {
                     return;
                 };
-                let path = fd.path().to_owned();
-                if path.is_empty() || self.by_path.contains_key(&path) {
+                let raw_path = fd.path();
+                if raw_path.is_empty() || self.seen.contains(raw_path) {
                     return;
                 }
+                let path = raw_path.to_owned();
                 let meta = ReviewFileMeta {
-                    path: path.clone(),
+                    path,
                     status: fd.status,
                     additions: row.additions.map_or_else(|| fd.additions() as u32, |n| n as u32),
                     deletions: row.deletions.map_or_else(|| fd.deletions() as u32, |n| n as u32),
-                    listed: self.raw_paths.len(),
+                    listed: self.entries.len(),
                 };
-                self.raw_paths.push(path.clone());
-                self.by_path.insert(path, (Some(fd), meta));
+                self.seen.insert(Box::from(meta.path.as_str()));
+                self.entries.push((Some(fd), meta));
             }
             DecodeMode::SummaryOnly => {
                 let path = normalize_path(raw_file);
-                if path.is_empty() || self.by_path.contains_key(&path) {
+                if path.is_empty() || self.seen.contains(path.as_str()) {
                     return;
                 }
                 let explicit_status = match row.status.as_deref() {
@@ -120,27 +123,30 @@ impl ChangeListBuilder {
                     _ => (None, 0, 0),
                 };
                 let meta = ReviewFileMeta {
-                    path: path.clone(),
+                    path,
                     status: explicit_status.or(inferred_status).unwrap_or(FileStatus::Modified),
                     additions: row.additions.map_or(pa, |n| n as u32),
                     deletions: row.deletions.map_or(pd, |n| n as u32),
-                    listed: self.raw_paths.len(),
+                    listed: self.entries.len(),
                 };
-                self.raw_paths.push(path.clone());
-                self.by_path.insert(path, (None, meta));
+                self.seen.insert(Box::from(meta.path.as_str()));
+                self.entries.push((None, meta));
             }
         }
     }
 
-    fn finish(mut self) -> ChangeList {
-        let sorted = sort_review_paths(&self.raw_paths);
+    fn finish(self) -> ChangeList {
+        drop(self.seen);
+        let sorted = sort_review_indices(self.entries.iter().map(|(_, m)| m.path.as_str()));
         let mut files = match self.mode {
             DecodeMode::Full => Vec::with_capacity(sorted.len()),
             DecodeMode::SummaryOnly => Vec::new(),
         };
         let mut meta = Vec::with_capacity(sorted.len());
-        for p in sorted {
-            if let Some((fd, m)) = self.by_path.remove(&p) {
+        let mut slots: Vec<Option<(Option<FileDiff>, ReviewFileMeta)>> =
+            self.entries.into_iter().map(Some).collect();
+        for idx in sorted {
+            if let Some((fd, m)) = slots.get_mut(idx).and_then(Option::take) {
                 if let Some(fd) = fd {
                     files.push(fd);
                 }

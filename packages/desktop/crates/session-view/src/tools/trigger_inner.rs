@@ -13,7 +13,7 @@ use super::Call;
 use crate::disclosure::{Disclosure, Disclosures};
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{INSTANT, TOOL_CODE, UI};
+use crate::style::{TOOL_CODE, UI};
 
 /// `--execute-line-trim`: `(var(--line-height-base) - var(--line-height-compact)) / 2`
 /// = `(20 - 16) / 2 = 2 pt` (`timeline-next.css:74-77`, `opencode#67434`).
@@ -188,7 +188,7 @@ fn wrap_full_col(child: El) -> El {
 
 #[inline(never)]
 pub(super) fn static_title(p: &Pal, label: &str, font: TextStyle) -> El {
-    text(label.to_owned())
+    text(label)
         .key("title")
         .font(font)
         .color(p.muted)
@@ -221,7 +221,6 @@ pub fn still(line: El) -> El {
     col()
         .w_full()
         .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
         .child(line)
 }
 
@@ -253,17 +252,16 @@ pub(super) fn execute_more_face(p: &Pal, hidden: usize) -> El {
     row()
         .key("calls-more")
         .role("button")
-        .label(label.clone())
         .radius(4.0)
         .focus_default(p)
         .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT)
         .child(
-            text(label)
+            text(label.as_str())
                 .font(TOOL_CODE)
                 .color(p.faint)
                 .group_color(p.text),
         )
+        .label(label)
 }
 
 #[inline(never)]
@@ -278,6 +276,24 @@ pub(super) fn execute_report_frame(words: El, logs: Option<El>) -> El {
     }
 }
 
+/// Explicit accessible name for an expandable Code Mode call trigger so shimmering,
+/// expanded/collapsed toggles, and the failure warning icon never drop spoken context.
+#[inline(never)]
+pub(super) fn call_button_label(name: &str, args: Option<&str>, failed: bool) -> String {
+    let mut label = if failed {
+        opencode_i18n::t!("rune.tool.failed", tool = name)
+    } else {
+        name.to_owned()
+    };
+    if let Some(sum) = args.map(str::trim).filter(|s| !s.is_empty()) {
+        if !label.is_empty() {
+            label.push(' ');
+        }
+        label.push_str(sum);
+    }
+    label
+}
+
 #[inline(never)]
 pub(super) fn execute_call_line(
     p: &Pal,
@@ -289,7 +305,7 @@ pub(super) fn execute_call_line(
 ) -> El {
     let [opens, open, failed, interrupted] = flags;
     let shown = shimmer.unwrap_or_else(|| {
-        let name_el = text(name.to_owned())
+        let name_el = text(name)
             .font(UI.lh(20.0))
             .color(if interrupted { p.faint } else { p.text });
         if interrupted && opens {
@@ -311,7 +327,7 @@ pub(super) fn execute_call_line(
     }
     if !open && let Some(sum) = args_summary {
         let ink = if interrupted { p.faint } else { p.muted };
-        let args = text(sum.to_owned())
+        let args = text(sum)
             .key("args")
             .font(TOOL_CODE)
             .color(ink)
@@ -327,11 +343,11 @@ pub(super) fn execute_call_line(
     if opens {
         line = line
             .role("button")
+            .label(call_button_label(name, args_summary, failed))
             .expanded(open)
             .radius(4.0)
             .focus_default(p)
-            .hover_group_focus()
-            .hover_motion(INSTANT, INSTANT);
+            .hover_group_focus();
     }
     line
 }
@@ -349,6 +365,8 @@ pub(super) fn execute_call_item(n: usize, line: El, body: Option<El>) -> El {
 
 #[inline(never)]
 pub(super) fn execute_output_line(p: &Pal, id: &str, lines: usize, open: bool, flat: bool) -> El {
+    let title = opencode_i18n::t!("ui.tool.execute.output");
+    let count = opencode_i18n::plural!("ui.tool.execute.lines", lines);
     let mut line = if flat {
         with_prefixed_key("output-row-", id, |key| row().key(key))
     } else {
@@ -358,24 +376,24 @@ pub(super) fn execute_output_line(p: &Pal, id: &str, lines: usize, open: bool, f
         .gap(6.0)
         .center_y()
         .role("button")
+        .label(format!("{title} {count}"))
         .expanded(open)
         .radius(4.0)
         .focus_default(p)
-        .hover_group_focus()
-        .hover_motion(INSTANT, INSTANT);
+        .hover_group_focus();
     if !flat {
         line = line.child(el().w(14.0).center().child(chevron(p, open)));
     }
     let name_font = if flat { UI.lh(20.0) } else { TOOL_CODE };
     let name_color = if flat { p.muted } else { p.text };
     line.child(
-        text(opencode_i18n::t!("ui.tool.execute.output"))
+        text(title)
             .key("name")
             .font(name_font)
             .color(name_color),
     )
     .child(
-        text(opencode_i18n::plural!("ui.tool.execute.lines", lines))
+        text(count)
             .key("args")
             .font(TOOL_CODE)
             .color(p.muted)
@@ -426,6 +444,5 @@ pub(super) fn execute_view_code_face(p: &Pal) -> El {
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
         .child(icon(&icons::CODE_SLASH, 14.0).color(p.text))
 }

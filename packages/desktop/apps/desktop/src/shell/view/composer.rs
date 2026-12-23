@@ -8,6 +8,7 @@ use opencode_i18n::t;
 
 mod dock;
 mod keys;
+mod scroll;
 mod toolbar;
 pub(super) mod touch;
 
@@ -16,6 +17,10 @@ pub(super) use dock::composer_dock;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) use dock::composer_in;
 pub(crate) use dock::{COMPOSER_EDITOR_REGION, note_draft_title_rendered};
+pub(crate) use scroll::{
+    EDITOR_SCROLL, forget_editor_scroll, forget_editor_scroll_for, note_editor_scroll_commit,
+    note_editor_scroll_narrow_flip, sync_editor_scroll,
+};
 pub(super) use dock::{
     composer, composer_chrome_stamp_hash, composer_dock_hash, composer_dock_with, composer_retained,
     composer_draft_body_hash, composer_launch_token, draft_title_hash, selected_model_badge,
@@ -87,6 +92,7 @@ pub(super) fn note_submit_rendered(s: &App) {
 }
 
 pub(super) fn record_session_chrome_stamp(s: &App, stamp: Option<u64>) {
+    note_editor_scroll_commit(s);
     let Some(slot) = s.kernel.slots.try_untracked(&dock::COMPOSER_EDITOR_REGION) else { return };
     slot.last_chrome_stamp.set(stamp);
     if stamp.is_none() {
@@ -260,9 +266,6 @@ impl session_view::dock::DockHost for App {
     fn dock_dismiss_form(&mut self, id: &str) {
         self.dismiss_form(id);
     }
-    fn dock_save_secret(&mut self, req: session_view::dock::secret::SaveRequest, _tx: &mut Tx) {
-        self.save_secret_form(req);
-    }
     fn dock_waiting(&self, id: &str) -> bool {
         self.pending.iter().any(|p| p.id() == id)
     }
@@ -370,20 +373,11 @@ impl ComposerHost for App {
         Some(self.kernel.slots.untracked(&crate::queue::QUEUE_OPS).next_card_key(file))
     }
     fn composer_remove_attachment(&mut self, id: &str) {
-        let removed_keys: Vec<String> = self
-            .composer_ext
-            .attach
-            .files
-            .iter()
-            .filter(|f| crate::attachments::identity(f) == id)
-            .map(opencode_kit::prompt::inline_attachment_key)
-            .collect();
-        self.composer_ext.attach.files.retain(|f| crate::attachments::identity(f) != id);
-        for key in removed_keys {
-            crate::mentions::demote_attachment_pills(&mut self.composer, &key);
+        let files = &mut self.composer_ext.attach.files;
+        if let Some(index) = files.iter().position(|f| crate::attachments::identity(f) == id) {
+            let file = files.remove(index);
+            crate::attachments::undo::remove(self, index, crate::attachments::undo::File::Inline(file));
         }
-        self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
-        self.suggest_edited();
     }
     fn composer_accepts_images(&self) -> bool {
         !self.composer_ext.pickers.models_loaded() || self.attachment_input().image
@@ -395,6 +389,12 @@ impl ComposerHost for App {
         bytes: &[u8],
     ) -> Option<session_view::composer::attachments::PasteOutcome> {
         Some(self.stage_pasted_image(mime, ext, bytes))
+    }
+    fn composer_stage_pasted_text(
+        &mut self,
+        text: &str,
+    ) -> Option<session_view::composer::attachments::PasteOutcome> {
+        Some(self.stage_pasted_text(text))
     }
     fn composer_paste_rejected(&mut self, title: &str, description: &str) {
         crate::status_toast::fail(self, title, description);
@@ -504,10 +504,11 @@ impl ComposerHost for App {
         &attach_queue(self).paths
     }
     fn composer_remove_path_attachment(&mut self, path: &str) {
-        self.composer_ext.attach.paths.retain(|f| f.path != path);
-        crate::mentions::demote_attachment_pills(&mut self.composer, &opencode_kit::prompt::path_attachment_key(path));
-        self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
-        self.suggest_edited();
+        let paths = &mut self.composer_ext.attach.paths;
+        if let Some(index) = paths.iter().position(|f| f.path == path) {
+            let file = paths.remove(index);
+            crate::attachments::undo::remove(self, index, crate::attachments::undo::File::Path(file));
+        }
     }
     fn composer_uploading(&self) -> Vec<(String, String, u32)> {
         let (server, route) = if attach_queue_untracked() {
@@ -534,22 +535,6 @@ impl ComposerHost for App {
             chips.extend(crate::add_selection::chips(self, p));
         }
         chips
-    }
-    fn composer_secret_chips(&self, p: &Pal) -> Vec<El> {
-        if attach_queue_untracked()
-            && self.kernel.slots.version(&crate::session::composer::secrets::COMPOSER_SECRETS) == 0
-        {
-            return Vec::new();
-        }
-        crate::session::composer::secrets::chips(self, p)
-    }
-    fn composer_secret_editor(&self, p: &Pal) -> Option<El> {
-        if attach_queue_untracked()
-            && self.kernel.slots.version(&crate::session::composer::secrets::COMPOSER_SECRETS) == 0
-        {
-            return None;
-        }
-        crate::session::composer::secrets::bar_view(self, p)
     }
     fn composer_has_extra_payload(&self) -> bool {
         self.kernel.slots.get(&crate::quote::QUOTE).any()
@@ -627,6 +612,9 @@ impl ComposerHost for App {
         // shell mode); instant commits such as suggestion toggles ignore `follow_edge`.
         tx.follow_edge();
         let before = composer_on_change_guards(self);
+        if let Some(cause @ (rune::InputCause::Undo | rune::InputCause::Redo)) = tx.input_cause() {
+            crate::attachments::undo::sync(self, cause);
+        }
         crate::dictation::dismiss_error(self);
         crate::plugin_host::services::composer_state::on_composer_edit(self);
         crate::tab_hints::cancel(self, tx);

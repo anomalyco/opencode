@@ -157,13 +157,16 @@ pub(crate) fn connection_required(s: &App) -> bool {
 }
 
 fn home_heading() -> El {
+    let label = t!("home.title");
     el().key("home-heading")
         .absolute(0.0, 0.0)
-        .w_full()
+        .w(1.0)
         .h(1.0)
+        .clip_soft(0.0)
         .role("heading")
         .level(1)
-        .label_static(t!("home.title"))
+        .label_static(label)
+        .child(text(label).color(rune::Color::TRANSPARENT).nowrap())
 }
 
 pub(super) fn connection(s: &App, p: &Pal) -> El {
@@ -366,7 +369,7 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     }
     let filtering = s.settings.home_search() && !s.search.text.trim().is_empty();
     let project_loading = selected.is_some() && {
-        let (scope, _) = crate::home_search::HomeSearchHost::home_search_scope(s);
+        let (scope, _) = crate::home_search::home_search_scope(s);
         s.kernel.slots.get(&crate::home_search::HOME_SEARCH).project_sessions.is_loading(&scope)
     };
     let waiting = crate::launch::waiting(s)
@@ -605,7 +608,6 @@ fn no_server_home(s: &App, p: &Pal) -> El {
                 .radius(4.0)
                 .hover(p.hover)
                 .press(p.pressed)
-                .hover_motion(INSTANT, INSTANT)
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     tx.copy(SERVE_CMD);
                     s.mark_copied(copy_key, tx);
@@ -627,7 +629,6 @@ fn no_server_home(s: &App, p: &Pal) -> El {
         .fill(p.bg_base)
         .box_shadow(Pal::ring_out(p.ring))
         .hover(if checking { p.bg_base } else { p.hover })
-        .hover_motion(INSTANT, INSTANT)
         .child(text(if checking { t!("error.page.action.checking") } else { t!("rune.home.noServer.retryShort") }).font(UI_MED).color(if checking { p.faint } else { p.text }));
     if !checking {
         retry = retry.press(p.pressed).on_press(|s: &mut App, tx: &mut Tx| crate::launch::retry(s, tx));

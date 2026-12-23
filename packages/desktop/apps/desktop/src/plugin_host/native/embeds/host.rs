@@ -65,6 +65,7 @@ pub(super) trait EmbedsHost {
         method: &str,
         params: serde_json::Value,
     ) -> Result<u64, String>;
+    fn cancel_cdp(&mut self, request_id: u64);
 
     // --- Plugins, theme, media, & scheduling ---
 

@@ -198,17 +198,20 @@ export const Plugin = {
                 change.target,
                 ...(change.type === "update" && change.moveTarget ? [change.moveTarget] : []),
               ])
-              yield* permission.assert({
-                action: "edit",
-                resources: [...new Set(targets.map((target) => target.resource))],
-                save: [...new Set(targets.map(FileAccess.always))],
-                metadata: {
-                  filepath: targets.map((target) => target.resource).join(", "),
-                  diff: patchFiles.map((file) => `${file.patch}\n`).join(""),
-                  files: patchFiles,
+              yield* permission.assert(
+                {
+                  action: "edit",
+                  resources: [...new Set(targets.map((target) => target.resource))],
+                  save: [...new Set(targets.map(FileAccess.always))],
+                  metadata: {
+                    filepath: targets.map((target) => target.resource).join(", "),
+                    diff: patchFiles.map((file) => `${file.patch}\n`).join(""),
+                    files: patchFiles,
+                  },
+                  ...Permission.invocation(context),
                 },
-                ...Permission.invocation(context),
-              })
+                { aliases: FileAccess.aliases(targets) },
+              )
 
               yield* Effect.forEach(
                 prepared,

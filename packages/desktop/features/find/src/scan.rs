@@ -10,73 +10,19 @@ use rune::Tx;
 use rune_kit::search::Fold;
 
 use crate::anchor::{COLD_RETRIES, start_viewport_anchor};
+pub(crate) use crate::machine::{Answer, CopyHashes, CopyKey, Copying, Indexing, Matching};
 use crate::machine::Anchor;
 use crate::preview::PreviewEvent;
 use crate::transcript_index::{
     Index, KEY_BUDGET, Kind, Results, Source, SourcePrefix, retire_arc_source, retire_if_large,
     retire_index, retire_pipeline_parts, retire_results, retire_source,
 };
-use crate::{Effect, Event, FindHost, OpenFind, State, apply_event};
-
-/// What the matches are: none; waiting for the transcript's index to land; provisional matches on
-/// screen while the worker matches the rest; or every row's, for the transcript of shape `shape`.
-#[derive(Default)]
-pub(crate) enum Answer {
-    #[default]
-    None,
-    Waiting { query: String },
-    Partial { query: String, results: Arc<Results> },
-    Complete { query: String, shape: u64, results: Arc<Results> },
-}
-
-/// What a copy of the transcript is checked against: its transcript store id, session, version
-/// (with whether it streams and whether outlines read as words) and how many messages show.
-pub(crate) type CopyKey = (u64, String, u64, usize);
+use crate::{Effect, Event, Find, FindHost, OpenFind, State, apply_event};
 
 /// Rows copied a frame (`find_shape`): ~4 ms at 100,000 messages.
 pub(crate) const COPY_BUDGET: usize = 16_384;
 /// Maximum UTF-8 bytes copied per UI frame in [`copy_rows`] so giant prose/code turns never stall a frame.
-pub(crate) const COPY_BYTE_BUDGET: usize = 256 * 1024;
-
-pub(crate) struct CopyHashes { hash: DefaultHasher, extras_gen: u64, fp: Option<DefaultHasher> }
-
-/// Find's copy of the open transcript's rows: none under way; under way, `done` messages read
-/// and hashed as it goes; or done.
-#[derive(Default)]
-pub(crate) enum Copying {
-    #[default]
-    Idle,
-    Running {
-        source_id: u64,
-        session: String,
-        flags: u8,
-        structural_rev: u64,
-        first_id: Option<String>,
-        last_copied_id: Option<String>,
-        last_prompt: Option<u32>,
-        next: Source,
-        done: usize,
-        hashes: Box<CopyHashes>,
-    },
-    Done(Source),
-}
-
-/// Find's index worker: idle, or making the index of transcript shape `shape`. It has its own
-/// worker, so keys arriving faster than a large index builds never restart the build.
-#[derive(Default, PartialEq)]
-pub(crate) enum Indexing {
-    #[default]
-    Idle,
-    Running { shape: u64 },
-}
-
-/// Find's match worker: idle, or matching `query` in the index of shape `shape`.
-#[derive(Default, PartialEq)]
-pub(crate) enum Matching {
-    #[default]
-    Idle,
-    Running { shape: u64, query: String },
-}
+pub(crate) const COPY_BYTE_BUDGET: usize = 64 * 1024;
 
 type LitSnapshot = (Box<str>, usize, Option<Vec<Range<usize>>>);
 
@@ -333,29 +279,28 @@ pub(crate) fn target_waits(s: &dyn FindHost) -> bool {
     !loaded && s.has_unloaded_older_messages(id)
 }
 
+fn apply_session_effects(f: &mut Find, effects: rune::machine::Effects<Effect>, tx: &mut Option<&mut Tx>) {
+    for effect in effects {
+        match effect {
+            Effect::Release(open) => f.finish_close(open),
+            // `retire_pipeline` already drained superseded session state before `step`.
+            Effect::RetireAnswer(_) | Effect::FocusInput | Effect::BlurInput | Effect::Reveal | Effect::RequestPoll => {}
+            Effect::Preview(e) => if let Some(tx) = tx.as_deref_mut() { crate::preview::run_effect(e, tx); },
+            Effect::Wake(e) => if let Some(tx) = tx.as_deref_mut() { crate::run_wake_effect(e, tx); } else { f.pending_cancel.record(e); },
+        }
+    }
+}
+
 /// Keeps Find's session up with the route: another session's timeline keeps Find open on
 /// that session's matches (`session.changed`), and leaving the session view closes it, as
 /// Desktop's search goes with its session screen (`disposed`).
-fn sync_session(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> Option<String> {
+pub(crate) fn sync_session(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> Option<String> {
     let Some(id) = s.active_session_id().map(str::to_owned) else {
-        let dirty = {
-            let f = s.find();
-            f.is_open() || !f.input.text.is_empty() || f.input.focused
-        };
+        let dirty = { let f = s.find(); f.is_open() || !f.input.text.is_empty() || f.input.focused };
         if dirty {
             let f = s.find_mut();
-            for effect in f.state.step(Event::Left) {
-                match effect {
-                    Effect::Release(open) => f.finish_close(open),
-                    Effect::RetireAnswer(_) => {}
-                    Effect::Preview(e) => {
-                        if let Some(tx) = tx.as_deref_mut() {
-                            crate::preview::run_effect(e, tx);
-                        }
-                    }
-                    Effect::FocusInput | Effect::BlurInput | Effect::Reveal | Effect::RequestPoll => {}
-                }
-            }
+            let effects = f.state.step(Event::Left);
+            apply_session_effects(f, effects, &mut tx);
             f.input.clear();
             f.input.focused = false;
         }
@@ -366,22 +311,9 @@ fn sync_session(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> Option<String>
         let f = s.find_mut();
         f.indexer.cancel();
         f.matcher.cancel();
-        if let Some(open) = f.open_mut() {
-            retire_pipeline(open);
-        }
-        for effect in f.state.step(Event::SessionChanged { source_id, session: &id }) {
-            match effect {
-                // `retire_pipeline` already drained superseded session state before `step`.
-                Effect::RetireAnswer(_) => {}
-                Effect::Release(open) => f.finish_close(open),
-                Effect::Preview(e) => {
-                    if let Some(tx) = tx.as_deref_mut() {
-                        crate::preview::run_effect(e, tx);
-                    }
-                }
-                Effect::FocusInput | Effect::BlurInput | Effect::Reveal | Effect::RequestPoll => {}
-            }
-        }
+        if let Some(open) = f.open_mut() { retire_pipeline(open); }
+        let effects = f.state.step(Event::SessionChanged { source_id, session: &id });
+        apply_session_effects(f, effects, &mut tx);
     }
     Some(id)
 }
@@ -390,20 +322,24 @@ fn sync_session(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> Option<String>
 /// most [`KEY_BUDGET`] rows itself: past that, it lights the rows on screen and the worker
 /// matches the rest (and makes the index when the transcript changed).
 pub fn sync_index(s: &mut dyn FindHost) {
-    sync_index_with(s, None);
+    let current = sync_session(s, None);
+    // Settings covers the session, which keeps its Find as it was.
+    if s.settings_open() { return; }
+    let prepare = s.find().open().is_some_and(|o| o.warmup == crate::machine::OpenWarmup::NeedsPrepare);
+    if prepare && let Some(id) = current.as_deref().filter(|id| !id.is_empty()) {
+        if let Some(open) = s.find_mut().open_mut() { open.warmup = crate::machine::OpenWarmup::Ready; }
+        s.prepare_full_transcript(id);
+    }
+    sync_index_for(s, current, None);
 }
 
-/// [`sync_index`], also scheduling viewport highlight probes or target reveals on `tx` when given.
-/// Returns `true` when this call advanced an incremental row copy that still has slices left.
-pub(crate) fn sync_index_with(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> bool {
-    let current = sync_session(s, tx.as_deref_mut());
-    // Settings covers the session, which keeps its Find as it was.
-    if s.settings_open() {
-        return false;
-    }
+pub(crate) fn sync_index_for(s: &mut dyn FindHost, current: Option<String>, mut tx: Option<&mut Tx>) -> bool {
     let current = current.unwrap_or_default();
     if !s.find().is_open() || current.is_empty() {
         clear_answer_and_probe(s, tx);
+        return false;
+    }
+    if s.find().query().is_empty() && s.find().open().is_some_and(|o| o.warmup.is_deferred()) {
         return false;
     }
     let skip_empty_rebuild = {
@@ -655,7 +591,11 @@ fn copy_rows(s: &dyn FindHost, key: &CopyKey, copying: Copying, prev: Option<&So
                 if user_md && session_view::user_markdown::has_markdown(&text_cow) {
                     push(&mut next, &mut hash, &mut copied_bytes, id, 0, Kind::UserMarkdown, &text_cow, tag, None);
                 } else {
-                    let shown = s.bubble_text(id, &text_cow);
+                    let shown = if session_view::user_markdown::skips_bubble_badges(text_cow.len(), false) {
+                        std::borrow::Cow::Borrowed(text_cow.as_ref())
+                    } else {
+                        s.bubble_text(id, &text_cow)
+                    };
                     let btag = tag.filter(|_| matches!(shown, std::borrow::Cow::Borrowed(_)));
                     push(&mut next, &mut hash, &mut copied_bytes, id, 0, Kind::Bubble, &shown, btag, None);
                 }
@@ -684,7 +624,10 @@ fn copy_rows(s: &dyn FindHost, key: &CopyKey, copying: Copying, prev: Option<&So
 
 /// Rows of `index` the timeline shows now (its last drawn frame).
 fn rows_on_screen(s: &dyn FindHost, session: &str, index: &Index) -> Vec<usize> {
-    let mut rows: Vec<usize> = s.visible_timeline_rows(session).iter().filter_map(|k| index.row_of(k)).collect();
+    let mut rows = Vec::new();
+    s.with_visible_timeline_rows(session, &mut |visible| {
+        rows.extend(visible.iter().filter_map(|k| index.row_of(k)));
+    });
     rows.sort_unstable();
     rows.dedup();
     rows

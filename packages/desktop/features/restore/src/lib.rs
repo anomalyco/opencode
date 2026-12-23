@@ -12,6 +12,12 @@
 #![forbid(unsafe_code)]
 
 pub mod copies;
+#[cfg(target_arch = "wasm32")]
+pub mod copies_bridge;
+#[cfg(not(target_arch = "wasm32"))] pub(crate) use copies as copies_ops;
+#[cfg(target_arch = "wasm32")] pub(crate) use copies_bridge as copies_ops;
+#[cfg(not(target_arch = "wasm32"))] pub(crate) use undo as undo_ops;
+#[cfg(target_arch = "wasm32")] pub(crate) use copies_bridge as undo_ops;
 pub mod doc;
 pub mod draft_doc;
 mod draft_stamp;
@@ -22,6 +28,7 @@ pub mod places;
 pub mod preview;
 pub mod state;
 pub mod undo;
+mod wake;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -31,7 +38,6 @@ use opencode_i18n::t;
 use opencode_kit::servers::key::Route as Page;
 use opencode_servers::tabs::WindowDoc;
 use opencode_kit::servers::{ServerKey, TabKey};
-use opencode_storage::FlushReason;
 use opencode_ui::toast;
 use serde_json::Value;
 use opencode_runtime::composer_mode::Mode;
@@ -528,7 +534,7 @@ pub fn trim_restore(
         RestoreRoute::Session { server, id } => Some((server, id)),
         _ => None,
     };
-    copies::flush_due_deferred(host, current_route.as_ref(), force_deferred, None);
+    copies_ops::flush_due_deferred(host, current_route.as_ref(), force_deferred, None);
     let clock = host.clock();
     if let Some(can_drop) = can_drop_boot_preview
         && host.restore().hydrated()
@@ -621,40 +627,21 @@ pub fn resume_settings_page(host: &mut dyn RestoreHost) {
     }
 }
 
-fn flush_persisted(host: &mut dyn RestoreHost) {
-    if !host.persists() {
-        return;
-    }
-    host.leave_queue_edits();
-    let _ = show_draft(host);
-    hydrate_restore(host);
-    poll_restore_now(host);
-    places::flush_places(host);
-    undo::flush_undo(host);
+fn flush_snapshots(host: &mut dyn RestoreHost) {
+    undo_ops::flush_undo(host);
     preview::poll_preview(host, true);
-    host.flush_persisted_terminals();
 }
 
 /// When the window closes: the newest draft goes out to the storage, which lands it at once.
 pub fn save_on_close(host: &mut dyn RestoreHost) {
-    // A tab on its way out takes its window back, and a gap it opened in another closes.
-    host.before_close();
-    // A delete waiting on this window's toast goes now: the toast goes with the window.
-    host.commit_pending_undos();
-    flush_persisted(host);
-    host.after_close();
-    host.storage_flush(FlushReason::Close, false);
+    persist::save_on_close_with(host, flush_snapshots);
 }
 
 /// When the app starts to quit (`App::on_quit`, every window): what the window keeps is
 /// queued, the window list and its frame with it; the last window to quit lands every
 /// window's rows in one transaction before the process may end (`windows::quit_saved`).
 pub fn save_on_quit(host: &mut dyn RestoreHost) {
-    // A delete waiting on this window's toast goes now.
-    host.commit_pending_undos();
-    flush_persisted(host);
-    host.notify_quitting();
-    host.after_quit();
+    persist::save_on_quit_with(host, flush_snapshots);
 }
 
 /// Swaps the composer's draft when the route moves to another: its words, pills, attachments,

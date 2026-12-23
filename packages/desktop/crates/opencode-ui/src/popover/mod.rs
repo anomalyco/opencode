@@ -251,6 +251,7 @@ pub fn search_field(p: &Pal, key: &str, edit: &TextEdit, placeholder: &str) -> E
         .min_w(0.0)
         .animate_edit_layout()
         .color(p.text)
+        .label(placeholder.to_owned())
         .placeholder(placeholder.to_owned(), p.faint)
         .caret(p.text, p.selection).selection_style(p.field_selection)
 }
@@ -596,20 +597,18 @@ pub fn composer_popup_with<'a, H: 'static>(
 ) -> El {
     let style = spec.style;
     let (hover, pick): (ComposerPopupCb<H>, ComposerPopupCb<H>) = (Rc::new(hover), Rc::new(pick));
-    composer_popup_inner::<H>(p, spec, count, &mut |idx, in_window, row_h| {
+    composer_popup_inner(p, spec, count, &mut |idx, in_window, row_h| {
         let active = is_active(idx);
         if !active && !in_window { return None; }
         Some(composer_popup_row(p, style, row_h, row(idx), active, &hover, &pick))
     })
+    .on_press(|_: &mut H| {})
 }
 
-fn composer_popup_row<H: 'static>(
-    p: &Pal, style: ComposerPopupStyle, row_h: f32, r: ComposerPopupRowRef<'_>,
-    is_active: bool, hover: &ComposerPopupCb<H>, pick: &ComposerPopupCb<H>,
+#[inline(never)]
+fn composer_popup_row_shell(
+    p: &Pal, style: ComposerPopupStyle, row_h: f32, r: ComposerPopupRowRef<'_>, is_active: bool,
 ) -> El {
-    let id_hover: Rc<str> = Rc::from(r.id);
-    let id_press = Rc::clone(&id_hover);
-    let (hover, press) = (Rc::clone(hover), Rc::clone(pick));
     let label = if r.label.contains(['\n', '\r', '\x0B', '\x0C', '\u{0085}', '\u{2028}', '\u{2029}']) {
         rune::text::collapse_whitespace(&r.label).into_owned()
     } else {
@@ -618,6 +617,9 @@ fn composer_popup_row<H: 'static>(
     let description = collapse_cow(r.description);
     let mut words = row().key("words").grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(r.lead);
     words = words.child(text(label).key("label").font(COMPOSER_WORDS).color(p.text));
+    // The row's `label` is its accessible name; the description must also be on the option
+    // itself, or a screen reader moving through the list reads only the command.
+    let a11y_description = (!description.is_empty()).then(|| description.clone());
     if !description.is_empty() {
         words = words.child(text(description).key("description").font(COMPOSER_WORDS).color(p.muted).truncate());
     }
@@ -636,19 +638,35 @@ fn composer_popup_row<H: 'static>(
         ComposerPopupStyle::ListSurface => lit(p, is_active),
         ComposerPopupStyle::ComposerRaised => if is_active { p.hover } else { Color::TRANSPARENT },
     };
-    row()
+    let mut el = row()
         .key(r.key.into_owned()).role("option").label(r.label.into_owned()).focus_selected(is_active).preserve_focus_on_press(true)
         // Rows reorder as search results arrive; they land in place rather than sliding.
         .instant_changes()
         .w_full().h(row_h).px(8.0).gap(8.0).center_y().radius(LIST.row_radius).fill(fill).clip_soft(0.0)
-        .child(words).children(trail)
+        .child(words).children(trail);
+    if let Some(description) = a11y_description {
+        el = el.description(description);
+    }
+    el
+}
+
+#[inline(never)]
+fn composer_popup_row<H: 'static>(
+    p: &Pal, style: ComposerPopupStyle, row_h: f32, r: ComposerPopupRowRef<'_>,
+    is_active: bool, hover: &ComposerPopupCb<H>, pick: &ComposerPopupCb<H>,
+) -> El {
+    let id_hover: Rc<str> = Rc::from(r.id);
+    let id_press = Rc::clone(&id_hover);
+    let (hover, press) = (Rc::clone(hover), Rc::clone(pick));
+    composer_popup_row_shell(p, style, row_h, r, is_active)
         // Pointer move highlights immediately (`onPointerMove`); not `on_hover` which animates fill.
         .on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| hover(s, &id_hover, tx))
         // Picks on release over the row it went down on (`editor.tsx:1388`, `onClick`); VoiceOver too.
         .on_press(move |s: &mut H, tx: &mut Tx| press(s, &id_press, tx))
 }
 
-fn composer_popup_inner<H: 'static>(
+#[inline(never)]
+fn composer_popup_inner(
     p: &Pal,
     spec: ComposerPopupSpec,
     count: usize,
@@ -736,7 +754,7 @@ fn composer_popup_inner<H: 'static>(
         with_prefixed_key(spec.key, "-scroll", |k| crate::scroller::scroller(k).hidden(viewport, list))
     };
     let frame = match style {
-        ComposerPopupStyle::ListSurface => surface::<H>(p, LIST, spec.key, spec.label),
+        ComposerPopupStyle::ListSurface => surface_shell(p, LIST, spec.key.to_owned(), spec.label.to_owned()),
         ComposerPopupStyle::ComposerRaised => col().elevate(p.raised).key(spec.key).radius(10.0).fill(crate::style::composer_fill(p)),
     };
     frame
@@ -745,5 +763,4 @@ fn composer_popup_inner<H: 'static>(
         // under the pointer before its row's press landed (Kit's Scrawl, Nov 8).
         .preserve_focus_on_press(true)
         .child(body)
-        .on_press(|_: &mut H| {})
 }

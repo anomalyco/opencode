@@ -194,57 +194,57 @@ fn handle_client(stream: TcpStream, ctx: Arc<ProxyCtx>, mut guard: ConnGuard) {
             }
         }
 
-        let client_read = reader.into_inner();
-        let Ok(mut client_write) = client_read.try_clone() else {
-            upstream.close_or_reset();
-            return;
-        };
+        let mut client = reader.into_inner();
         let read_abort = AbortHandle::new();
         if !guard.track_abort(&read_abort) {
             upstream.close_or_reset();
             return;
         }
         if is_ws {
-            match await_ws_upgrade(&upstream, &read_abort, &mut client_write) {
+            match await_ws_upgrade(&upstream, &read_abort, &mut client) {
                 WsHandshake::Upgraded => {}
                 WsHandshake::RejectedNot101 => {
                     upstream.finish_write(&io_abort).ok();
-                    drain_remote_to_client(&ctx, client_id, &upstream, &read_abort, &mut client_write);
-                    client_read.shutdown(Shutdown::Both).ok();
+                    drain_remote_to_client(&ctx, client_id, &upstream, &read_abort, &client, None);
+                    client.shutdown(Shutdown::Both).ok();
                     upstream.close_or_reset();
                     return;
                 }
                 WsHandshake::Closed => {
-                    client_read.shutdown(Shutdown::Both).ok();
+                    client.shutdown(Shutdown::Both).ok();
                     upstream.close_or_reset();
                     return;
                 }
             }
         }
 
-        let Some(read_wait) = ClientReadWait::enter(&client_read, &io_abort, false) else {
+        let client = Arc::new(client);
+        let Some((read_wait, write_wait)) = ClientReadWait::enter_tunnel(&client, &io_abort) else {
             read_abort.abort();
-            client_read.shutdown(Shutdown::Both).ok();
+            client.shutdown(Shutdown::Both).ok();
             upstream.close_or_reset();
             return;
         };
-        let (ctx_down, up_down, abort_down) = (ctx.clone(), upstream.clone(), read_abort.clone());
+        let (ctx_down, up_down, abort_down, client_write) =
+            (ctx.clone(), upstream.clone(), read_abort.clone(), Arc::clone(&client));
         let down_thread = std::thread::Builder::new()
             .name("browser-tunnel-down".into())
-            .spawn(move || drain_remote_to_client(&ctx_down, client_id, &up_down, &abort_down, &mut client_write))
+            .spawn(move || {
+                drain_remote_to_client(&ctx_down, client_id, &up_down, &abort_down, &client_write, write_wait);
+            })
             .ok();
 
         let clean_eof = pump_bidirectional_stream(&ctx, client_id, &upstream, &[], read_wait, &io_abort);
         if !clean_eof {
             read_abort.abort();
-            client_read.shutdown(Shutdown::Both).ok();
+            client.shutdown(Shutdown::Both).ok();
             upstream.close_or_reset();
         }
         if let Some(t) = down_thread {
             t.join().ok();
         }
         if clean_eof {
-            client_read.shutdown(Shutdown::Both).ok();
+            client.shutdown(Shutdown::Both).ok();
             upstream.close_or_reset();
         }
         break;

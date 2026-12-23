@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use opencode_kit::integration::Connection;
+use opencode_kit::integration::{Connection, Integration};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
 use rune::{
@@ -13,18 +13,31 @@ use rune::{
 use rune_kit::{ButtonVariant, TextInput};
 use rune_theme_opencode::icons as ic;
 
-use super::{open_url, provider_id};
+use super::{account_options_key, open_url, provider_id};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::catalog;
 use crate::dialog::{AccountAction, Event, Step};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::run;
 use crate::ui::{self, BODY};
 use crate::{AccountMenu, ConnectHost, ConnectJob, ConnectRequest};
 
 const MENU_KEYS: [&str; 2] = ["account-rename", "account-remove"];
 
-fn options_key(id: &str) -> String {
-    format!("account-options-{id}")
-}
+#[cfg(not(target_arch = "wasm32"))]
+fn emit(host: &mut dyn ConnectHost, event: Event, tx: &mut Tx) { crate::connect_event(host, event, tx); }
+#[cfg(target_arch = "wasm32")]
+fn emit(host: &mut dyn ConnectHost, event: Event, tx: &mut Tx) { crate::accounts_split::connect_event(host, event, tx); }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn integration_of<'a>(host: &'a dyn ConnectHost, id: &str) -> Option<&'a Integration> { catalog::dialog_integration_of(host, id) }
+#[cfg(target_arch = "wasm32")]
+fn integration_of<'a>(host: &'a dyn ConnectHost, id: &str) -> Option<&'a Integration> { crate::accounts_split::dialog_integration_of(host, id) }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_only_msg() -> String { run::read_only() }
+#[cfg(target_arch = "wasm32")]
+fn read_only_msg() -> String { crate::accounts_split::read_only() }
 
 fn menu_surface_key(id: &str) -> String {
     format!("account-menu-{id}")
@@ -33,7 +46,7 @@ fn menu_surface_key(id: &str) -> String {
 /// The account is a company identity's sign-in, shared with other providers and MCP servers.
 fn shared_identity(host: &dyn ConnectHost, id: &str) -> bool {
     let pid = provider_id(host);
-    catalog::dialog_integration_of(host, &pid)
+    integration_of(host, &pid)
         .and_then(|i| i.connections.iter().find(|c| c.id == id))
         .is_some_and(|c| c.identity.as_deref().is_some_and(|name| !name.is_empty()))
 }
@@ -65,14 +78,14 @@ fn rename_account(host: &mut dyn ConnectHost, credential: &str, tx: &mut Tx) {
     else {
         return;
     };
-    crate::connect_event(host, Event::RenameClosed, tx);
+    emit(host, Event::RenameClosed, tx);
     if label.is_empty() {
         return;
     }
     if !host.can_write() {
         host.toast_fail(
             opencode_i18n::t!("common.requestFailed").to_owned(),
-            run::read_only(),
+            read_only_msg(),
         );
         return;
     }
@@ -93,7 +106,7 @@ fn rename_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key != Key::Escape {
         return false;
     }
-    crate::connect_event(host, Event::RenameClosed, tx);
+    emit(host, Event::RenameClosed, tx);
     true
 }
 
@@ -102,8 +115,8 @@ fn choose_account(host: &mut dyn ConnectHost, a: &Connection, tx: &mut Tx) {
     tx.instant();
     match &a.status {
         Some(st) if st.url.is_some() => open_url(host, st.url.as_deref().unwrap_or_default(), tx),
-        Some(_) => crate::connect_event(host, Event::AccountAdd, tx),
-        None => crate::connect_event(host, Event::ActivateRequested(a.id.clone()), tx),
+        Some(_) => emit(host, Event::AccountAdd, tx),
+        None => emit(host, Event::ActivateRequested(a.id.clone()), tx),
     }
 }
 
@@ -139,15 +152,10 @@ fn toggle_menu(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
     }
 }
 
-/// Closes the open account options menu, returning focus to its `⋯` trigger button.
-pub(crate) fn close_menu(host: &mut dyn ConnectHost, by_keys: bool, tx: &mut Tx) -> bool {
-    let Some(menu) = host.connect_mut().dialog_mut().and_then(|o| o.menu.take()) else {
-        return false;
-    };
-    tx.instant();
-    tx.focus(options_key(&menu.id), by_keys && menu.by_keys);
-    true
-}
+#[cfg(not(target_arch = "wasm32"))]
+fn close_menu(host: &mut dyn ConnectHost, by_keys: bool, tx: &mut Tx) -> bool { super::close_menu(host, by_keys, tx) }
+#[cfg(target_arch = "wasm32")]
+fn close_menu(host: &mut dyn ConnectHost, by_keys: bool, tx: &mut Tx) -> bool { crate::accounts_split::close_menu(host, by_keys, tx) }
 
 fn trigger_menu_key(host: &mut dyn ConnectHost, id: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods != Default::default() || !matches!(ev.key, Key::Down | Key::Up) {
@@ -263,7 +271,7 @@ fn start_rename(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
         return;
     }
     let pid = provider_id(host);
-    let label = catalog::dialog_integration_of(host, &pid)
+    let label = integration_of(host, &pid)
         .and_then(|i| {
             i.connections
                 .iter()
@@ -271,7 +279,7 @@ fn start_rename(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
                 .map(|c| c.label.clone())
         })
         .unwrap_or_default();
-    crate::connect_event(host, Event::RenameStarted(id.to_owned()), tx);
+    emit(host, Event::RenameStarted(id.to_owned()), tx);
     if let Some(o) = host.connect_mut().dialog_mut() {
         o.menu = None;
         o.rename = TextEdit::new(&label);
@@ -288,22 +296,22 @@ fn remove_from_menu(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
     } else {
         Event::RemoveRequested(id.to_owned())
     };
-    crate::connect_event(host, event, tx);
+    emit(host, event, tx);
     if let Some(o) = host.connect_mut().dialog_mut() {
         o.menu = None;
     }
 }
 
 fn cancel_remove(host: &mut dyn ConnectHost, tx: &mut Tx) {
-    crate::connect_event(host, Event::RemoveCancelled, tx);
+    emit(host, Event::RemoveCancelled, tx);
 }
 
 fn confirm_remove(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
-    crate::connect_event(host, Event::RemoveConfirmed(id.to_owned()), tx);
+    emit(host, Event::RemoveConfirmed(id.to_owned()), tx);
 }
 
 fn add_account(host: &mut dyn ConnectHost, tx: &mut Tx) {
-    crate::connect_event(host, Event::AccountAdd, tx);
+    emit(host, Event::AccountAdd, tx);
 }
 
 struct AccountHooks<'a> {
@@ -345,7 +353,7 @@ fn view_inner(
             .as_ref()
             .and_then(|p| p.accounts.active.clone()),
     };
-    let mut list: Vec<Connection> = catalog::dialog_integration_of(s, &id)
+    let mut list: Vec<Connection> = integration_of(s, &id)
         .map(|i| i.accounts().into_iter().cloned().collect())
         .unwrap_or_default();
     list.sort_by(|a, b| rune::text::compare_names(&a.label, &b.label).then(a.id.cmp(&b.id)));
@@ -453,7 +461,7 @@ fn view_inner(
             line = (hooks.choose)(line, a.clone());
         }
         let menu_here = o.menu.as_ref().filter(|m| m.id == a.id);
-        let trigger_key = options_key(&a.id);
+        let trigger_key = account_options_key(&a.id);
         let mut options = (hooks.options)(
             el().key(trigger_key.clone())
                 .role("button")
@@ -616,98 +624,134 @@ fn account_menu(
     overlay.child(item(remove_idx, MENU_KEYS[1], &remove_label, false))
 }
 
-/// The confirmation's small buttons are `button-v2` size small, which only the deprecated `ButtonSize` has.
+fn on_menu_item_hover(s: &mut dyn ConnectHost, idx: usize, key: &'static str, inside: bool, tx: &mut Tx) {
+    if inside { hover_menu(s, idx, key, tx); } else { tx.live_only(); }
+}
+
+fn on_menu_item_focus(s: &mut dyn ConnectHost, idx: usize, focused: bool, tx: &mut Tx) {
+    if focused { sync_menu_active(s, idx, tx); } else { tx.live_only(); }
+}
+
+fn on_menu_item_press(s: &mut dyn ConnectHost, id: &str, is_rename: bool, tx: &mut Tx) {
+    if is_rename { start_rename(s, id, tx); } else { remove_from_menu(s, id, tx); }
+}
+
+mod account_ops {
+    use std::marker::PhantomData;
+
+    use opencode_kit::integration::Connection;
+    use rune::{El, PointerPress, Tx};
+    use rune_kit::{Button, TextInput};
+
+    use super::{
+        add_account, cancel_remove, choose_account, close_menu, confirm_remove, menu_key,
+        on_menu_item_focus, on_menu_item_hover, on_menu_item_press, rename_account, rename_key,
+        toggle_menu, trigger_menu_key,
+    };
+    use crate::ConnectHost;
+
+    pub(super) struct Wire<H>(PhantomData<fn(&mut H)>);
+    pub(super) const fn wire<H: ConnectHost + 'static>() -> Wire<H> { Wire(PhantomData) }
+
+    pub(super) trait AccountOps: 'static {
+        fn cancel_btn(&self, btn: Button) -> Button;
+        fn remove_btn(&self, btn: Button, id: String) -> Button;
+        fn rename_input(&self, input: TextInput, credential: String) -> TextInput;
+        fn choose(&self, line: El, pick: Connection) -> El;
+        fn options(&self, btn: El, id: String) -> El;
+        fn scrim(&self, el: El) -> El;
+        fn add(&self, btn: El) -> El;
+        fn menu_item(&self, base: El, idx: usize, key: &'static str, id: String, is_rename: bool) -> El;
+        fn menu_overlay(&self, overlay: El) -> El;
+    }
+
+    const _: Option<&dyn AccountOps> = None;
+
+    impl<H: ConnectHost + 'static> AccountOps for Wire<H> {
+        fn cancel_btn(&self, btn: Button) -> Button {
+            btn.on_press(|s: &mut H, tx: &mut Tx| cancel_remove(s, tx))
+        }
+        fn remove_btn(&self, btn: Button, id: String) -> Button {
+            btn.on_press(move |s: &mut H, tx: &mut Tx| confirm_remove(s, &id, tx))
+        }
+        fn rename_input(&self, input: TextInput, credential: String) -> TextInput {
+            input
+                .on_edit_opt(|s: &mut H| s.connect_mut().rename_mut())
+                .on_submit(move |s: &mut H, tx: &mut Tx| rename_account(s, &credential, tx))
+                .on_key(|s: &mut H, ev, tx| rename_key(s, ev, tx))
+        }
+        fn choose(&self, line: El, pick: Connection) -> El {
+            line.on_press(move |s: &mut H, tx: &mut Tx| choose_account(s, &pick, tx))
+        }
+        fn options(&self, btn: El, id: String) -> El {
+            let key_id = id.clone();
+            btn.on_key(move |s: &mut H, ev, tx| trigger_menu_key(s, &key_id, ev, tx))
+                .on_press(move |s: &mut H, tx: &mut Tx| toggle_menu(s, &id, tx))
+        }
+        fn scrim(&self, el: El) -> El {
+            el.on_press(|s: &mut H, tx: &mut Tx| { close_menu(s, false, tx); })
+                .on_secondary_press(|s: &mut H, _: PointerPress, tx: &mut Tx| { close_menu(s, false, tx); })
+        }
+        fn add(&self, btn: El) -> El {
+            btn.on_press(|s: &mut H, tx: &mut Tx| add_account(s, tx))
+        }
+        fn menu_item(&self, base: El, idx: usize, key: &'static str, id: String, is_rename: bool) -> El {
+            base.on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_menu_item_hover(s, idx, key, inside, tx))
+                .on_focus_change(move |s: &mut H, focused, tx: &mut Tx| on_menu_item_focus(s, idx, focused, tx))
+                .on_press(move |s: &mut H, tx: &mut Tx| on_menu_item_press(s, &id, is_rename, tx))
+        }
+        fn menu_overlay(&self, overlay: El) -> El {
+            overlay
+                .on_press(|_: &mut H| {})
+                .on_key(|s: &mut H, ev, tx| menu_key(s, ev, tx))
+                .on_escape(|s: &mut H, tx: &mut Tx| { close_menu(s, true, tx); })
+        }
+    }
+}
+
 #[allow(deprecated)]
-pub(super) fn view<H: ConnectHost + 'static>(
-    s: &H,
+#[inline(never)]
+fn view_dispatch(
+    s: &dyn ConnectHost,
     p: &Pal,
     can_add: bool,
     identity: Option<&str>,
+    ops: &dyn account_ops::AccountOps,
 ) -> El {
     let confirm_cancel = || {
-        ui::button(
-            opencode_i18n::t!("common.cancel"),
-            ButtonVariant::GhostMuted,
+        ops.cancel_btn(
+            ui::button(opencode_i18n::t!("common.cancel"), ButtonVariant::GhostMuted)
+                .size(rune_kit::ButtonSize::Small),
         )
-        .size(rune_kit::ButtonSize::Small)
-        .on_press(|s: &mut H, tx: &mut Tx| cancel_remove(s, tx))
         .build(&kit(p))
     };
     let confirm_remove_btn = |confirm: String| {
-        ui::button(
-            opencode_i18n::t!("dialog.provider.accounts.remove"),
-            ButtonVariant::Danger,
+        ops.remove_btn(
+            ui::button(opencode_i18n::t!("dialog.provider.accounts.remove"), ButtonVariant::Danger)
+                .size(rune_kit::ButtonSize::Small),
+            confirm,
         )
-        .size(rune_kit::ButtonSize::Small)
-        .on_press(move |s: &mut H, tx: &mut Tx| confirm_remove(s, &confirm, tx))
         .build(&kit(p))
     };
     let rename_field = |edit: &TextEdit, spellcheck: bool, credential: String| {
         // `account-name.tsx`'s InlineInput is `dir="auto"`.
-        TextInput::new(edit)
+        let input = TextInput::new(edit)
             .label(opencode_i18n::t!("settings.providers.account.name"))
             .width(None)
             .plain()
             .spellcheck(spellcheck)
             .dir(rune::Direction::Auto)
-            .selection_style(p.field_selection)
-            .on_edit_opt(|s: &mut H| s.connect_mut().rename_mut())
-            .on_submit(move |s: &mut H, tx: &mut Tx| rename_account(s, &credential, tx))
-            .on_key(|s: &mut H, ev, tx| rename_key(s, ev, tx))
-            .build(&kit(p))
+            .selection_style(p.field_selection);
+        ops.rename_input(input, credential).build(&kit(p))
     };
-    let choose = |line: El, pick: Connection| {
-        line.on_press(move |s: &mut H, tx: &mut Tx| choose_account(s, &pick, tx))
-    };
-    let options = |btn: El, id: String| {
-        let key_id = id.clone();
-        btn.on_key(move |s: &mut H, ev, tx| trigger_menu_key(s, &key_id, ev, tx))
-            .on_press(move |s: &mut H, tx: &mut Tx| toggle_menu(s, &id, tx))
-    };
-    let scrim = |el: El| {
-        el.on_press(|s: &mut H, tx: &mut Tx| {
-            close_menu(s, false, tx);
-        })
-        .on_secondary_press(|s: &mut H, _: rune::PointerPress, tx: &mut Tx| {
-            close_menu(s, false, tx);
-        })
-    };
-    let add = |btn: El| btn.on_press(|s: &mut H, tx: &mut Tx| add_account(s, tx));
-    let menu_item = |base: El, idx: usize, key: &'static str, id: String, is_rename: bool| {
-        let base = base
-            .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| {
-                if inside {
-                    hover_menu(s, idx, key, tx);
-                } else {
-                    tx.live_only();
-                }
-            })
-            .on_focus_change(move |s: &mut H, focused, tx: &mut Tx| {
-                if focused {
-                    sync_menu_active(s, idx, tx);
-                } else {
-                    tx.live_only();
-                }
-            });
-        if is_rename {
-            base.on_press(move |s: &mut H, tx: &mut Tx| start_rename(s, &id, tx))
-        } else {
-            base.on_press(move |s: &mut H, tx: &mut Tx| remove_from_menu(s, &id, tx))
-        }
-    };
-    let menu_overlay = |overlay: El| {
-        overlay
-            .on_press(|_: &mut H| {})
-            .on_key(|s: &mut H, ev, tx| menu_key(s, ev, tx))
-            .on_escape(|s: &mut H, tx: &mut Tx| {
-                close_menu(s, true, tx);
-            })
-    };
+    let choose = |line, pick| ops.choose(line, pick);
+    let options = |btn, id| ops.options(btn, id);
+    let scrim = |el| ops.scrim(el);
+    let add = |btn| ops.add(btn);
+    let menu_item = |base, idx, key, id, is_rename| ops.menu_item(base, idx, key, id, is_rename);
+    let menu_overlay = |overlay| ops.menu_overlay(overlay);
     view_inner(
-        s,
-        p,
-        can_add,
-        identity,
+        s, p, can_add, identity,
         &AccountHooks {
             confirm_cancel: &confirm_cancel,
             confirm_remove: &confirm_remove_btn,
@@ -720,4 +764,10 @@ pub(super) fn view<H: ConnectHost + 'static>(
             menu_overlay: &menu_overlay,
         },
     )
+}
+
+/// The confirmation's small buttons are `button-v2` size small, which only the deprecated `ButtonSize` has.
+#[inline]
+pub(crate) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal, can_add: bool, identity: Option<&str>) -> El {
+    view_dispatch(s, p, can_add, identity, &account_ops::wire::<H>())
 }

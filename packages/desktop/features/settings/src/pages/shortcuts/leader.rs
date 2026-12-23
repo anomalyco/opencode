@@ -10,9 +10,28 @@ use rune::{Chord, El, KeyPlatform, Tx, col, row, text};
 use super::conflicts::chord_matches;
 use super::render::{DESC, KEYS, KEYS_BUTTON, SearchFilter, UNASSIGNED, label};
 use super::row::{modified_dot, reset_button_face};
-use super::{Event, LEADER_KEY_ID, reset_one_shortcut, start_capture, unbind_shortcut};
+use super::{Event, LEADER_KEY_ID, ShortcutsHost, reset_one_shortcut, start_capture, unbind_shortcut};
 use crate::host::SettingsHost;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::pages;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn revealable_row(s: &dyn SettingsHost, p: &Pal, target: &str, inset: f32, item: El) -> El {
+    pages::revealable(s, p, target, inset, item)
+}
+#[cfg(target_arch = "wasm32")]
+fn revealable_row(s: &dyn SettingsHost, p: &Pal, target: &str, inset: f32, item: El) -> El {
+    super::split_bridge::revealable(s, p, target, inset, item)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn section_block(p: &Pal, key: &str, title: Option<&str>, content: El) -> El {
+    pages::section(p, key, title, content)
+}
+#[cfg(target_arch = "wasm32")]
+fn section_block(p: &Pal, key: &str, title: Option<&str>, content: El) -> El {
+    super::split_bridge::section(p, key, title, content)
+}
 
 #[inline(never)]
 fn prepare_leader_section(
@@ -72,8 +91,8 @@ fn leader_section_frame(s: &dyn SettingsHost, p: &Pal, show_dot: bool, controls_
         .radius(6.0)
         .fill(p.layer1)
         .box_shadow(Pal::ring_in(p.border_muted))
-        .child(pages::revealable(s, p, "terminal-leader-key", 20.0, r));
-    pages::section(p, "settings-shortcuts-section-leader", None, card)
+        .child(revealable_row(s, p, "terminal-leader-key", 20.0, r));
+    section_block(p, "settings-shortcuts-section-leader", None, card)
 }
 
 #[inline(never)]
@@ -126,8 +145,8 @@ fn leader_controls_frame(button: El, clear: Option<El>, reset: Option<El>) -> El
     row().gap(4.0).center_y().shrink_by(0.0).children(clear).children(reset).child(button)
 }
 
-pub(super) fn leader_section<H: SettingsHost + 'static>(
-    s: &H,
+pub(super) fn leader_section<H: ShortcutsHost>(
+    s: &dyn SettingsHost,
     p: &Pal,
     filter: SearchFilter<'_>,
 ) -> Option<El> {
@@ -135,16 +154,16 @@ pub(super) fn leader_section<H: SettingsHost + 'static>(
     let recording = s.settings_pages().shortcuts.capture.recording() == Some(LEADER_KEY_ID);
     let show_dot = chord.is_some() && !recording;
     let button = leader_button_face(p, chord, recording).on_press(|s: &mut H, tx: &mut Tx| {
-        start_capture(s, Event::Toggled(LEADER_KEY_ID.into()), tx);
+        <H as ShortcutsHost>::with_host_mut(s, |h| start_capture(h, Event::Toggled(LEADER_KEY_ID.into()), tx));
     });
     let clear = (recording && chord.is_some()).then(|| {
         leader_clear_face(p)
-            .on_press(|s: &mut H, tx: &mut Tx| unbind_shortcut(s, LEADER_KEY_ID, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| <H as ShortcutsHost>::with_host_mut(s, |h| unbind_shortcut(h, LEADER_KEY_ID, tx)))
     });
     let reset = show_dot.then(|| {
         let title = t!("rune.settings.shortcuts.leader.title");
         reset_button_face(p, "shortcut-reset-terminal-leader-key".into(), title)
-            .on_press(|s: &mut H, tx: &mut Tx| reset_one_shortcut(s, LEADER_KEY_ID, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| <H as ShortcutsHost>::with_host_mut(s, |h| reset_one_shortcut(h, LEADER_KEY_ID, tx)))
     });
     Some(leader_section_frame(s, p, show_dot, leader_controls_frame(button, clear, reset)))
 }

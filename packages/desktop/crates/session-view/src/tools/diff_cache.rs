@@ -17,7 +17,6 @@ mod key;
 mod plans;
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::{Rc, Weak};
@@ -31,7 +30,7 @@ use super::diff::DiffEntry;
 pub(super) use chunks::DiffLineHighlights;
 use chunks::{PreparedChunk, PreparedHunk};
 use key::{BUILTIN_HIGHLIGHTER_ID, DiffKey};
-pub(super) use key::{GapSpan, Item, file_gaps, static_virtual_row_key};
+pub(super) use key::{GapSpan, Item, file_gaps, with_virtual_row_key};
 use plans::CachedPlans;
 
 /// Active cache limits: up to 32 diff cards or 4 MiB of prepared items and token slices.
@@ -439,28 +438,26 @@ impl CacheEntry {
 }
 
 thread_local! {
-    static DIFF_PREP_CACHE: RefCell<VecDeque<CacheEntry>> =
-        const { RefCell::new(VecDeque::new()) };
+    static DIFF_PREP_CACHE: RefCell<Vec<CacheEntry>> =
+        const { RefCell::new(Vec::new()) };
     static DIFF_PREP_REST: Cell<bool> = const { Cell::new(false) };
 }
 
 fn rest_diff_cache() {
-    rest_trim(true);
+    rest_trim_impl(true);
 }
 
-fn promote_hit(cache: &mut VecDeque<CacheEntry>, pos: usize) -> Arc<PreparedDiff> {
-    let last = cache.len().saturating_sub(1);
-    if pos != last
-        && let Some(entry) = cache.remove(pos)
-    {
+fn promote_hit(cache: &mut Vec<CacheEntry>, pos: usize) -> Arc<PreparedDiff> {
+    if pos + 1 < cache.len() {
+        let entry = cache.remove(pos);
         let out = Arc::clone(&entry.prepared);
-        cache.push_back(entry);
+        cache.push(entry);
         return out;
     }
     Arc::clone(&cache[pos].prepared)
 }
 
-fn trim_to_budget(cache: &mut VecDeque<CacheEntry>, cap: usize, max_bytes: usize) {
+fn trim_to_budget(cache: &mut Vec<CacheEntry>, cap: usize, max_bytes: usize) {
     // Drop derived band plans first (per oversized entry, then oldest-first when the cache total
     // exceeds `max_bytes`) so a plan never evicts a [`PreparedDiff`] and its cached chunks.
     for entry in cache.iter_mut() {
@@ -482,11 +479,13 @@ fn trim_to_budget(cache: &mut VecDeque<CacheEntry>, cap: usize, max_bytes: usize
             total = total.saturating_sub(plans.retained_bytes());
         }
     }
-    while cache.len() > cap || total > max_bytes {
-        let Some(evicted) = cache.pop_front() else {
-            break;
-        };
-        total = total.saturating_sub(evicted.retained_bytes());
+    let mut drop_n = 0;
+    while drop_n < cache.len() && (cache.len() - drop_n > cap || total > max_bytes) {
+        total = total.saturating_sub(cache[drop_n].retained_bytes());
+        drop_n += 1;
+    }
+    if drop_n > 0 {
+        cache.drain(..drop_n);
     }
 }
 
@@ -533,7 +532,7 @@ pub(super) fn prepare(fd: &Rc<FileDiff>, lang: Option<&'static str>) -> Arc<Prep
         if !prepared.was_cached() {
             return prepared;
         }
-        cache.push_back(CacheEntry::new(fd, Arc::clone(&prepared)));
+        cache.push(CacheEntry::new(fd, Arc::clone(&prepared)));
         trim_to_budget(cache, DIFF_PREP_CAP, DIFF_PREP_MAX_BYTES);
         prepared
     })
@@ -616,6 +615,17 @@ pub(super) fn store_plan(
 /// Evicts cached diff preparations: clears completely on full rest, or trims to maintenance
 /// entry and byte caps during periodic sweeps.
 pub(super) fn rest_trim(full_rest: bool) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        rest_trim_impl(full_rest);
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        split_bridge::rest_trim(full_rest);
+    }
+}
+
+fn rest_trim_impl(full_rest: bool) {
     DIFF_PREP_CACHE.with(|cell| {
         let Ok(mut cache) = cell.try_borrow_mut() else {
             return;
@@ -637,6 +647,17 @@ pub(super) fn rest_trim(full_rest: bool) {
 
 /// Approximate UI-thread heap bytes retained in `DIFF_PREP_CACHE`.
 pub(super) fn cache_bytes() -> usize {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        cache_bytes_impl()
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        split_bridge::cache_bytes()
+    }
+}
+
+fn cache_bytes_impl() -> usize {
     DIFF_PREP_CACHE.with(|cell| {
         cell.try_borrow().map_or(0, |v| {
             v.capacity()
@@ -646,4 +667,42 @@ pub(super) fn cache_bytes() -> usize {
                 }))
         })
     })
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge {
+    use std::cell::Cell;
+
+    use super::{cache_bytes_impl, rest_trim_impl};
+    use crate::diagram::DetailsSplitBridge;
+
+    #[derive(Clone, Copy)]
+    struct DiffCacheHooks {
+        cache_bytes: fn() -> usize,
+        rest_trim: fn(bool),
+    }
+
+    thread_local! {
+        static HOOKS: Cell<Option<DiffCacheHooks>> = const { Cell::new(None) };
+    }
+
+    impl DetailsSplitBridge {
+        #[doc(hidden)]
+        pub fn install_diff_cache_hooks() {
+            HOOKS.set(Some(DiffCacheHooks {
+                cache_bytes: cache_bytes_impl,
+                rest_trim: rest_trim_impl,
+            }));
+        }
+    }
+
+    pub(super) fn rest_trim(full_rest: bool) {
+        if let Some(h) = HOOKS.get() {
+            (h.rest_trim)(full_rest);
+        }
+    }
+
+    pub(super) fn cache_bytes() -> usize {
+        HOOKS.get().map_or(0, |h| (h.cache_bytes)())
+    }
 }

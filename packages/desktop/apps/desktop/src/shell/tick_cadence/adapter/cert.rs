@@ -16,7 +16,8 @@ use opencode_feature_tick_cadence::rpc::{
 use opencode_feature_tick_cadence::skip_flags::SKIP_BROWSER_RPC_QUIET;
 use opencode_feature_tick_cadence::skip_flags::{
     SKIP_FILES_QUIET, SKIP_HOME_IDLE, SKIP_LAYOUT_QUIET, SKIP_LINE_REVEAL_QUIET,
-    SKIP_PLUGINS_QUIET, SKIP_SWITCHER_IDLE, SKIP_TERMINAL_QUIET, SKIP_TIMELINE_QUIET,
+    SKIP_PLUGINS_QUIET, SKIP_RUNE_MCP_QUIET, SKIP_SWITCHER_IDLE, SKIP_TERMINAL_QUIET,
+    SKIP_TIMELINE_QUIET,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kernel::{Slot, StateSlots};
@@ -349,6 +350,7 @@ pub(super) fn capture_cert_key(
             conn_ver,
             outbound_ver,
             crate::updater::revision_untracked(s)
+                ^ crate::updater::wake_seq().rotate_left(13)
                 ^ opencode_kit::model::project_sandboxes_version().rotate_left(29),
             crate::themes::generation()
                 ^ (crate::themes::active() as u64).rotate_left(17)
@@ -364,6 +366,16 @@ pub(super) fn capture_cert_key(
 #[inline]
 pub(super) fn cert_queues_clean(s: &App, tx: &Tx, skip_mask: u64) -> bool {
     let sl = &s.kernel.slots;
+    if sl
+        .try_untracked(&crate::question::QUESTION)
+        .is_some_and(|d| d.confirm_armed())
+    {
+        return false;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::updater::has_pending_wake() {
+        return false;
+    }
     if (skip_mask & SKIP_PLUGINS_QUIET) != 0 {
         let focused_pill = tx
             .focused()
@@ -408,6 +420,7 @@ pub(super) fn cert_host_next_due(
     now: f64,
     window_end: f64,
     mut next_due: f64,
+    input_waiting: bool,
 ) -> Option<f64> {
     let sl = &s.kernel.slots;
     if (skip_mask & (SKIP_TIMELINE_QUIET | SKIP_LINE_REVEAL_QUIET)) != 0
@@ -468,6 +481,11 @@ pub(super) fn cert_host_next_due(
         next_due = next_due.min(due);
     }
     if let Some(due) = crate::rune_mcp::next_defer_due(s) {
+        // `rune_mcp::is_quiet_settled` may defer a routing sync while `input_waiting` is true;
+        // skip certification so a subsequent `true -> false` flip cannot delay flushing it.
+        if input_waiting && (skip_mask & SKIP_RUNE_MCP_QUIET) != 0 {
+            return None;
+        }
         next_due = next_due.min(due - 1e-4);
     }
     if (skip_mask & SKIP_PLUGINS_QUIET) != 0 {

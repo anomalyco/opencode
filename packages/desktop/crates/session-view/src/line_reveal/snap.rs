@@ -37,7 +37,14 @@ fn is_word_sep(c: u8) -> bool {
 
 /// Smallest byte offset in `(target + 1)..=text.len()` where `snap_stream_slice_with` advances
 /// past `shown`, allowing sub-word frames to sleep straight to the next revealable boundary.
-pub(super) fn next_reveal_offset(text: &str, target: usize, shown: usize, allow_partial_table: bool) -> usize {
+/// Takes `diagram` by value (`Copy`) so speculative probes never advance the caller's cursor.
+pub(super) fn next_reveal_offset(
+    text: &str,
+    target: usize,
+    shown: usize,
+    allow_partial_table: bool,
+    mut diagram: DiagramCursor,
+) -> usize {
     let len = text.len();
     if target >= len { return len; }
     let bytes = text.as_bytes();
@@ -59,7 +66,7 @@ pub(super) fn next_reveal_offset(text: &str, target: usize, shown: usize, allow_
             while pos < len && !text.is_char_boundary(pos) { pos += 1; }
             pos
         } else { k };
-        if m >= len || snap_stream_slice_with(text, m, allow_partial_table) > shown { return m.min(len); }
+        if m >= len || snap_stream_slice_with_cursor(text, m, allow_partial_table, &mut diagram) > shown { return m.min(len); }
         let ls = text[..m].rfind('\n').map_or(0, |i| i + 1);
         let line_rest = text[ls..m].trim_start();
         if line_rest.is_empty() {
@@ -100,26 +107,67 @@ pub(super) fn next_reveal_offset(text: &str, target: usize, shown: usize, allow_
     end
 }
 
-/// Snaps `n` back to a clean word boundary and strips any dangling bare block marker (`1. `,
-/// `- `, `### `, ``` ``` ```, `| ---`) or incomplete table row so a new block never mounts
-/// half-empty. Inline delimiter closing (`**`, `` ` ``, `[label](url`) is handled by
-/// `rune-kit::markdown::stream`.
-/// Latest complete `\n`-terminated Mermaid diagram line or closing fence offset in `text[..limit]`,
-/// committing diagram lines and fence closes as `cursor` crosses them even when `limit < text.len()`.
-fn diagram_commit_floor(text: &str, limit: usize) -> usize {
-    let prefix = &text[..limit];
-    if (!prefix.contains("```") && !prefix.contains("~~~"))
-        || !crate::style::may_have_mermaid_diagram(prefix)
-    {
-        return 0;
+/// Incremental fence-state cursor for [`diagram_commit_floor`] over an append-only prefix.
+///
+/// Advances strictly across complete `\n`-terminated lines (`scanned_to == 0` or preceded by
+/// `b'\n'`) while remembering `checked_to >= scanned_to` with no `\n` in between, so sub-line
+/// frames and speculative `Copy` probes in [`next_reveal_offset`] never re-scan prior bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct DiagramCursor {
+    scanned_to: usize,
+    checked_to: usize,
+    open: Option<(u8, usize, bool)>,
+    floor: usize,
+}
+
+impl DiagramCursor {
+    /// Returns [`diagram_commit_floor`]`(text, limit)`, scanning only newly crossed lines when
+    /// `text[..self.checked_to]` is intact and `limit >= self.scanned_to`.
+    /// Caller must ensure `limit <= text.len()` and `text.is_char_boundary(limit)`.
+    pub(super) fn floor_at(&mut self, text: &str, limit: usize) -> usize {
+        let bytes = text.as_bytes();
+        if self.checked_to > bytes.len()
+            || !text.is_char_boundary(self.checked_to)
+            || (self.scanned_to > 0 && bytes.get(self.scanned_to - 1) != Some(&b'\n'))
+        {
+            *self = Self::default();
+        }
+        if limit < self.scanned_to {
+            return diagram_commit_floor(text, limit);
+        }
+        if limit > self.checked_to {
+            self.advance_lines(text, limit);
+        }
+        self.floor_with_tail(text, limit)
     }
-    let mut open: Option<(u8, usize, bool)> = None;
-    let mut floor = 0usize;
-    let mut start = 0usize;
-    for (off, _) in prefix.match_indices('\n') {
-        let end = off + 1;
-        let raw = prefix[start..off].trim_end();
-        let line = if open.is_some() {
+
+    fn advance_lines(&mut self, text: &str, limit: usize) {
+        let Some(rel_last) = text[self.checked_to..limit].rfind('\n') else {
+            self.checked_to = limit;
+            return;
+        };
+        let base = self.scanned_to;
+        let end_all = self.checked_to + rel_last + 1;
+        let chunk = &text[base..end_all];
+        if !chunk.contains("```") && !chunk.contains("~~~") {
+            if let Some((_, _, true)) = self.open {
+                self.floor = end_all;
+            }
+        } else {
+            let mut start = 0usize;
+            for (off, _) in chunk.match_indices('\n') {
+                let end = off + 1;
+                self.step_line(&chunk[start..off], base + end);
+                start = end;
+            }
+        }
+        self.scanned_to = end_all;
+        self.checked_to = limit;
+    }
+
+    fn step_line(&mut self, raw_line: &str, end: usize) {
+        let raw = raw_line.trim_end();
+        let line = if self.open.is_some() {
             raw.trim_start_matches([' ', '\t', '>'])
         } else {
             crate::style::wrap_strip_fence_container(raw)
@@ -128,51 +176,79 @@ fn diagram_commit_floor(text: &str, limit: usize) -> usize {
         let mark = bytes.first().copied().unwrap_or(0);
         if line.starts_with("```") || line.starts_with("~~~") {
             let run = bytes.iter().take_while(|&&b| b == mark).count();
-            match open {
+            match self.open {
                 Some((om, olen, diagram))
                     if mark == om && run >= olen && bytes[run..].is_empty() =>
                 {
                     if diagram {
-                        floor = end;
+                        self.floor = end;
                     }
-                    open = None;
+                    self.open = None;
                 }
                 Some((_, _, diagram)) => {
                     if diagram {
-                        floor = end;
+                        self.floor = end;
                     }
                 }
                 None if mark == b'~' || !bytes[run..].contains(&b'`') => {
-                    open = Some((mark, run, crate::style::may_have_mermaid_diagram(line)));
+                    self.open = Some((mark, run, crate::style::may_have_mermaid_diagram(line)));
                 }
                 None => {}
             }
-        } else if let Some((_, _, true)) = open {
-            floor = end;
-        }
-        start = end;
-    }
-    if let Some((om, olen, true)) = open {
-        let tail = prefix[start..].trim_start_matches([' ', '\t', '>']).trim_end();
-        let bytes = tail.as_bytes();
-        if bytes.first() == Some(&om) {
-            let run = bytes.iter().take_while(|&&b| b == om).count();
-            if run >= olen
-                && bytes[run..].is_empty()
-                && !text[limit..].contains('\n')
-                && text[limit..].bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r'))
-            {
-                floor = start + prefix[start..].trim_end().len();
-            }
+        } else if let Some((_, _, true)) = self.open {
+            self.floor = end;
         }
     }
-    floor
+
+    fn floor_with_tail(&self, text: &str, limit: usize) -> usize {
+        let Some((om, olen, true)) = self.open else {
+            return self.floor;
+        };
+        let prefix_tail = &text[self.scanned_to..limit];
+        let after_lead = prefix_tail.trim_start_matches([' ', '\t', '>']);
+        if after_lead.as_bytes().first() != Some(&om) {
+            return self.floor;
+        }
+        let trimmed = after_lead.trim_end();
+        let bytes = trimmed.as_bytes();
+        let run = bytes.iter().take_while(|&&b| b == om).count();
+        if run >= olen
+            && bytes[run..].is_empty()
+            && text[limit..].bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r'))
+        {
+            let lead = prefix_tail.len() - after_lead.len();
+            return self.scanned_to + lead + trimmed.len();
+        }
+        self.floor
+    }
 }
 
+/// Latest complete `\n`-terminated Mermaid diagram line or closing fence offset in `text[..limit]`,
+/// committing diagram lines and fence closes as `cursor` crosses them even when `limit < text.len()`.
+fn diagram_commit_floor(text: &str, limit: usize) -> usize {
+    let mut cursor = DiagramCursor::default();
+    cursor.advance_lines(text, limit);
+    cursor.floor_with_tail(text, limit)
+}
+
+/// Snaps `n` back to a clean word boundary and strips any dangling bare block marker (`1. `,
+/// `- `, `### `, ``` ``` ```, `| ---`) or incomplete table row so a new block never mounts
+/// half-empty. Inline delimiter closing (`**`, `` ` ``, `[label](url`) is handled by
+/// `rune-kit::markdown::stream`.
 pub(super) fn snap_stream_slice_with(text: &str, n: usize, allow_partial_table: bool) -> usize {
+    snap_stream_slice_with_cursor(text, n, allow_partial_table, &mut DiagramCursor::default())
+}
+
+/// Like [`snap_stream_slice_with`], reusing `diagram` across monotonic forward advances.
+pub(super) fn snap_stream_slice_with_cursor(
+    text: &str,
+    n: usize,
+    allow_partial_table: bool,
+    diagram: &mut DiagramCursor,
+) -> usize {
     let mut n = n.min(text.len());
     while n > 0 && !text.is_char_boundary(n) { n -= 1; }
-    let diagram_floor = diagram_commit_floor(text, n);
+    let diagram_floor = diagram.floor_at(text, n);
     let bytes = text.as_bytes();
     if n < text.len() && !bytes.get(n).is_some_and(u8::is_ascii_whitespace) {
         let mut w = n;

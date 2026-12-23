@@ -4,7 +4,7 @@ use opencode_i18n::t;
 use opencode_ui::keymap::{Bind, KeyScope, all, command_scope, overrides, scopes_overlap};
 use rune::{Chord, ChordMod, KeyBindings, KeyPlatform, KeySequence};
 
-use super::cache::{Entry, keybind_bindings};
+use super::cache::{Entry, bindings_equal, keybind_bindings};
 
 /// A listed command whose existing shortcut clashes with a newly recorded sequence and can be
 /// narrowed (or cleared to `"none"`) when the user confirms `Replace`.
@@ -24,16 +24,6 @@ pub enum ConflictCheck {
     Blocked(Vec<String>),
     /// Every clash is a listed command whose clashing alternative(s) can be removed inline.
     Replaceable(Vec<ConflictTarget>),
-}
-
-/// Whether `chord` carries a shortcut modifier suitable for a terminal leader prefix.
-/// Disallows bare and Shift-only keys so normal terminal typing can never be locked out.
-pub(super) fn has_leader_modifier(chord: Chord) -> bool {
-    chord.has(ChordMod::Primary)
-        || chord.has(ChordMod::Ctrl)
-        || chord.has(ChordMod::Alt)
-        || chord.has(ChordMod::Super)
-        || chord.has(ChordMod::Hyper)
 }
 
 /// Whether two chords represent the same physical shortcut on `platform` (e.g. `Primary` equals
@@ -58,12 +48,6 @@ pub(super) fn sequence_starts_with(sequence: &[Chord], strokes: &[Chord]) -> boo
     }
     let platform = KeyPlatform::current();
     strokes.iter().zip(sequence.iter()).all(|(&a, &b)| chord_matches(a, b, platform))
-}
-
-/// Whether two alternative binding lists have identical ordered key sequences on `platform`.
-pub(super) fn bindings_equal(a: &KeyBindings, b: &KeyBindings, platform: KeyPlatform) -> bool {
-    let (sa, sb) = (a.sequences(), b.sequences());
-    sa.len() == sb.len() && sa.iter().zip(sb).all(|(x, y)| x.same_keys(y, platform))
 }
 
 /// Whether `spec` parses to the same ordered key sequences as `default` on the current platform.

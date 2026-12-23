@@ -9,7 +9,9 @@ use super::super::effects::PollGuard;
 use super::super::hold::RpcWake;
 use super::super::idle_prune::IdleSweepState;
 use super::super::reconcile::session_running_on;
-use super::super::session::is_idle_evictable;
+use super::super::session::{
+    MAX_ACTIVE_DIAGNOSTICS_BYTES, diagnostics_bytes, is_diagnostics_evictable, is_idle_evictable,
+};
 use super::super::super::host::BrowserRpcHost;
 use super::super::{BrowserRpcState, WorkerMsg};
 use super::{
@@ -52,9 +54,12 @@ pub(in super::super) fn carry_forward_cdp_rpc_ver(
         st.tabs_sync_stamp.set(Some(ts));
     }
     if pure_cdp {
-        if let Some((ver, summary)) = st.session_summary.get()
+        if let Some((ver, mut summary)) = st.session_summary.get()
             && ver == pre_rpc_ver
         {
+            summary.set_diagnostics_over_cap(
+                diagnostics_bytes(&st.sessions) > MAX_ACTIVE_DIAGNOSTICS_BYTES,
+            );
             st.session_summary.set(Some((post_rpc_ver, summary)));
         }
         if let Some((mut hs, wake)) = st.holds_quiet_cache.get()
@@ -206,7 +211,9 @@ pub(in super::super) fn step4_quiet(
         return None;
     }
     let mut earliest_wake = summary.earliest_deadline;
-    if summary.captures_over_cap() {
+    let captures_over = summary.captures_over_cap();
+    let diag_over = summary.diagnostics_over_cap();
+    if captures_over || diag_over {
         let active_server = app.active_server();
         let active_root = app.active_session_id().map(|sid| app.panel_root(sid));
         let is_protected = |srv: &opencode_kit::servers::ServerKey, sid: &str| {
@@ -216,15 +223,21 @@ pub(in super::super) fn step4_quiet(
                 session_running_on(app, srv, sid)
             }
         };
-        let any_evictable = st
-            .preserved_captures
-            .iter()
-            .any(|((srv, sid), e)| !e.captures.is_empty() && !is_protected(srv, sid))
-            || st
+        let any_evictable_capture = captures_over
+            && (st
+                .preserved_captures
+                .iter()
+                .any(|((srv, sid), e)| !e.captures.is_empty() && !is_protected(srv, sid))
+                || st
+                    .sessions
+                    .iter()
+                    .any(|((srv, sid), att)| is_idle_evictable(att) && !is_protected(srv, sid)));
+        let any_evictable_diag = diag_over
+            && st
                 .sessions
                 .iter()
-                .any(|((srv, sid), att)| is_idle_evictable(att) && !is_protected(srv, sid));
-        if any_evictable {
+                .any(|((srv, sid), att)| is_diagnostics_evictable(att) && !is_protected(srv, sid));
+        if any_evictable_capture || any_evictable_diag {
             return None;
         }
     }
@@ -423,6 +436,7 @@ fn is_settled_core(app: &dyn BrowserRpcHost, mut now: Option<Instant>, browser_d
             && st.on_screen.is_none()
             && st.created_starts.is_empty()
             && st.wake.get() == RpcWake::Idle
+            && !st.wake_handle.is_armed()
             && st.idle_sweep.get() == IdleSweepState::Idle
             && st.tunnels.is_empty()
             && st.reconcile_stamp.get().is_none()
@@ -457,12 +471,10 @@ fn is_settled_core(app: &dyn BrowserRpcHost, mut now: Option<Instant>, browser_d
         return false;
     }
     let idle_wake = match st.idle_sweep.get() {
-        IdleSweepState::Idle if st.sessions.is_empty() => None,
-        IdleSweepState::Idle => return false,
+        IdleSweepState::Idle => None,
         IdleSweepState::Armed { .. } if st.sessions.is_empty() => return false,
-        IdleSweepState::Armed { next_at, wake_at } => {
-            let t = clock();
-            if t >= next_at || wake_at.is_some_and(|w| t >= w) {
+        IdleSweepState::Armed { wake_at, .. } => {
+            if wake_at.is_some_and(|w| clock() >= w) {
                 return false;
             }
             wake_at
@@ -475,7 +487,7 @@ fn is_settled_core(app: &dyn BrowserRpcHost, mut now: Option<Instant>, browser_d
             return false;
         }
         return match tunnel_wake {
-            None => st.wake.get() == RpcWake::Idle,
+            None => st.wake.get() == RpcWake::Idle && !st.wake_handle.is_armed(),
             Some(at) => st.wake.get().covers(clock(), Some(at)),
         };
     }
@@ -488,7 +500,7 @@ fn is_settled_core(app: &dyn BrowserRpcHost, mut now: Option<Instant>, browser_d
         return false;
     };
     let combined = [earliest_wake, idle_wake, tunnel_wake].into_iter().flatten().min();
-    st.wake.get().covers(t, combined)
+    st.wake.get().covers(t, combined) && (combined.is_some() || !st.wake_handle.is_armed())
 }
 
 /// O(1) quiet-settled probe for `tick_cadence` (`SKIP_BROWSER_RPC_QUIET`): succeeds even when
@@ -566,12 +578,7 @@ pub fn next_due_clock(app: &dyn BrowserRpcHost, now_clock: f64) -> Option<f64> {
         return Some(f64::INFINITY);
     };
     let wake_due = st.wake.get().next_due();
-    let idle_due = match st.idle_sweep.get() {
-        IdleSweepState::Idle => None,
-        IdleSweepState::Armed { next_at, wake_at } => {
-            Some(wake_at.map_or(next_at, |w| next_at.min(w)))
-        }
-    };
+    let idle_due = super::super::idle_prune::next_wake(st);
     let earliest = [wake_due, idle_due, st.tunnels.next_wake()].into_iter().flatten().min();
     match earliest {
         None => Some(f64::INFINITY),

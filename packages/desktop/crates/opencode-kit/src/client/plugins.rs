@@ -195,7 +195,8 @@ impl Server {
             }
         }
         let path = with_location_query(&base, dir);
-        match self.get_ready(&path).await {
+        let timeout = if include_files { Duration::from_secs(180) } else { Duration::from_secs(15) };
+        match self.ready(|| async { self.get_json(&path, None, timeout).await.map(|(v, _)| v) }).await {
             Ok(v) => match parse_plugin_gui(&v) {
                 Some(desc) => Ok(PluginEndpoint::Supported(Some(desc))),
                 None => Err(WireError::new(

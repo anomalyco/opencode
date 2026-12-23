@@ -46,13 +46,27 @@ pub fn text(tui: &Tui) -> Option<String> {
 
 /// This client's executable name, so a command made with it reopens this client.
 pub(super) fn cli_name() -> String {
-    std::env::var("OPENCODE_CLI_NAME").unwrap_or_else(|_| "opencode-native".to_owned())
+    std::env::var("OPENCODE_CLI_NAME").unwrap_or_else(|_| opencode_util::bundle::cli_name().to_owned())
 }
 
 /// Print the exit text after terminal restoration. Windows console output needs escape processing enabled until the
 /// write flushes.
 pub fn print(text: &str) {
     let _ = write(&mut Stdout::default(), &mut std::io::stdout().lock(), text);
+}
+
+/// Write raw escape bytes straight to stdout after terminal restoration, enabling Windows VT processing and skipping
+/// non-terminal streams so escape codes never leak into pipes.
+pub fn write_raw(bytes: &[u8]) {
+    use std::io::{IsTerminal, Write};
+    if bytes.is_empty() || !std::io::stdout().is_terminal() {
+        return;
+    }
+    let mut console = Stdout::default();
+    console.escapes_on();
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(bytes).and_then(|()| out.flush());
+    console.restore();
 }
 
 trait Console {

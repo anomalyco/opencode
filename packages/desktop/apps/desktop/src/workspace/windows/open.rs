@@ -57,16 +57,18 @@ impl Seed {
 
 /// Pure-`Send` pre-Frame-0 boot-packet decode bundle staged ahead of `App::new_window`.
 ///
-/// Decodes `Settings`, `WindowDoc`, and `SavedList` using only pure `Send` state (with zero
-/// global/shared mutations until `App::load_live` confirms eligibility) so `window_with_boot()`
-/// and `lib.rs` run prewarm through Rune's `App::init_send` without adding any fields to
-/// `struct App`.
+/// Decodes `Settings`, `WindowDoc`, `SavedList`, saved catalog, and saved gutters using only pure
+/// `Send` state (with zero global/shared mutations until `App::load_live` confirms eligibility) so
+/// `window_with_boot()` and `lib.rs` run prewarm through Rune's `App::init_send` without adding
+/// any fields to `struct App`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct PrewarmedWindowBoot {
     window_id: String,
     window_doc: Option<opencode_servers::tabs::WindowDoc>,
     settings: crate::settings::Settings,
     saved_list: Option<crate::launch::saved_list::PrewarmedSavedList>,
+    saved_catalog: Option<crate::launch::saved_catalog::PrewarmedCatalog>,
+    saved_gutters: Option<crate::launch::saved_gutters::PrewarmedGutters>,
 }
 
 /// Whether a window's pure-`Send` [`PrewarmedWindowBoot`] bundle has already been evaluated.
@@ -104,52 +106,48 @@ impl PrewarmedWindowBoot {
             let rows = crate::storage::window_rows(window_id);
             opencode_feature_restore::doc::read_window_from_rows(window_id, rows, crate::storage::doc)
         });
-        let local_disabled =
-            settings.disable_local_server || crate::servers::local_server_disabled();
-        let want_saved_list = deferred
-            && !local_disabled
-            && crate::attended()
-            && crate::storage::boot_packet().is_some();
-        let saved_list = want_saved_list.then(|| {
+        let local_disabled = settings.disable_local_server || crate::servers::local_server_disabled();
+        let want_saved = deferred && !local_disabled && crate::attended() && crate::storage::boot_packet().is_some();
+        let (saved_list, saved_catalog, saved_gutters) = if want_saved {
             let server_base = crate::launch::initial_server().base;
-            crate::launch::saved_list::prewarm(&server_base)
-        }).flatten();
-        Some(Self {
-            window_id: window_id.to_owned(),
-            window_doc,
-            settings,
-            saved_list,
-        })
+            (
+                crate::launch::saved_list::prewarm(&server_base),
+                crate::launch::saved_catalog::prewarm(&server_base),
+                crate::launch::saved_gutters::prewarm(),
+            )
+        } else {
+            (None, None, None)
+        };
+        Some(Self { window_id: window_id.to_owned(), window_doc, settings, saved_list, saved_catalog, saved_gutters })
     }
 
     /// Installs the pre-decoded bundle into one-shot staging slots consumed by `App::new_window`.
     fn install(self) {
         // `settings` already populated `SETTINGS_CACHE` during `load`.
         let _ = self.settings;
-        if let Some(doc) = self.window_doc {
-            opencode_feature_restore::doc::stage_prewarmed_window_doc(self.window_id, doc);
-        }
-        if let Some(list) = self.saved_list {
-            crate::launch::saved_list::stage_prewarmed(list);
-        }
+        if let Some(doc) = self.window_doc { opencode_feature_restore::doc::stage_prewarmed_window_doc(self.window_id, doc); }
+        if let Some(list) = self.saved_list { crate::launch::saved_list::stage_prewarmed(list); }
+        if let Some(catalog) = self.saved_catalog { crate::launch::saved_catalog::stage_prewarmed(catalog); }
+        if let Some(gutters) = self.saved_gutters { crate::launch::saved_gutters::stage_prewarmed(gutters); }
     }
 
     /// Drops any unconsumed staging entries once `App::new_window` finishes.
     fn clear_staged() {
         opencode_feature_restore::doc::clear_prewarmed_window_doc();
         crate::launch::saved_list::clear_prewarmed();
+        crate::launch::saved_catalog::clear_prewarmed();
+        crate::launch::saved_gutters::clear_prewarmed();
     }
 }
 impl App {
     /// Builds a window `App` after staging an optional pure-`Send` [`PrewarmedWindowBoot`] bundle.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn new_in_prewarmed(w: Window, boot: Option<PrewarmedWindowBoot>) -> App {
-        if let Some(boot) = boot {
-            boot.install();
-        }
-        let app = Self::new_in(w);
-        PrewarmedWindowBoot::clear_staged();
-        app
+        struct ClearOnDrop;
+        impl Drop for ClearOnDrop { fn drop(&mut self) { PrewarmedWindowBoot::clear_staged(); } }
+        let _clear = ClearOnDrop;
+        if let Some(boot) = boot { boot.install(); }
+        Self::new_in(w)
     }
 
     /// Prewarms the default initial window identity and its pure-`Send` [`PrewarmedWindowBoot`]
@@ -689,6 +687,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
         // Quitting (File > Quit, the Quit command) installs a ready update on the way out too, as
         // closing the last window does; the second call of the two does nothing.
         .on_quit(|s, _| {
+            crate::updater::mark_quit_timing_once("on_quit");
             if s.window.quit_closed {
                 // Closing the last window on Linux/Windows already ran quit teardown in `.on_close`
                 // and kept this window as `Life::Kept`; persist the final window list and complete
@@ -699,6 +698,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
             }
             if !s.window.is_settings() {
                 crate::plugin_host::on_app_before_quit(Some(s));
+                crate::updater::mark_quit_timing_once("plugin_before_quit");
                 crate::background_notice::on_quit(s);
                 // Before the state is saved: stop any in-flight engine download and either detach
                 // cleanly on an update relaunch (Windows/Linux keep the sidecar alive through
@@ -716,9 +716,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
                     } else {
                         s.workspace_panes.browser.host.shutdown_sidecar();
                     }
-                    if let Ok(mut h) = s.workspace_panes.browser.history.try_borrow_mut() {
-                        *h = None;
-                    }
+                    crate::plugin_host::native::browser::history::flush_on_quit(s);
                 }
             }
             crate::plugin_host::dispose_window(s, opencode_plugin_spec::DisposeReason::Quit);
@@ -727,7 +725,9 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
             s.plugins.restarts.cancel_all();
             let scheduler = s.kernel.scheduler.clone();
             scheduler.run_close(s);
+            crate::updater::mark_quit_timing("on_quit.windows");
             s.save_on_quit();
+            crate::updater::mark_quit_timing("save_on_quit");
         })
         .on_close(|s, _| {
             let is_quit = !s.window.is_settings() && (rune::quitting() || (!cfg!(target_os = "macos") && !s.other_windows()));
@@ -748,9 +748,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
                 } else {
                     s.workspace_panes.browser.host.shutdown_sidecar();
                 }
-                if let Ok(mut h) = s.workspace_panes.browser.history.try_borrow_mut() {
-                    *h = None;
-                }
+                crate::plugin_host::native::browser::history::flush_on_quit(s);
             }
             crate::plugin_host::dispose_window(
                 s,
@@ -785,6 +783,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
         spec.options.min_size = Some((420.0, 360.0));
     }
     spec = super::placement::apply_frame(spec, frame, wayland);
+    if life == super::life::Life::Torn { spec = super::tear::configure_preview(spec); }
     #[cfg(target_os = "linux")]
     if wayland {
         spec = spec.on_window_geometry(App::on_window_geometry);

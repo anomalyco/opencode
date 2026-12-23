@@ -54,7 +54,7 @@ pub use machine::{
     EMBEDS, EmbedDocMeta, EmbedEffect, EmbedEntry, EmbedEvent, EmbedPhase, EmbedTarget, HtmlInjection,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use machine::{PendingEmbedCdp, PendingEmbedCdpKind, validate_embed_url};
+use machine::{BridgeWaitEvent, PendingEmbedCdp, PendingEmbedCdpKind, validate_embed_url};
 #[cfg(not(target_arch = "wasm32"))]
 pub use poll::{
     active_mounted_tab_ids, changes, close_all, engine_version, has_any, is_embed_tab,
@@ -158,17 +158,30 @@ fn step_embed(
     remove_after: bool,
     tx: &mut Tx,
 ) {
-    let effects = {
+    let (effects, loading_tab) = {
         let embeds = host.embeds_mut();
         let Some(entry) = embeds.get_owned_mut(plugin, id) else {
             return;
         };
         let eff = machine::step(&mut entry.phase, event);
-        if matches!(entry.phase, EmbedPhase::Loading { .. }) {
+        let loading_tab = if let EmbedPhase::Loading { tab_id, .. } = &entry.phase {
             entry.synced_ready = false;
-        }
-        eff
+            entry.bridge_wait.step(BridgeWaitEvent::Unsynced);
+            entry.pending_inbound.clear();
+            Some(*tab_id)
+        } else {
+            if matches!(entry.phase, EmbedPhase::Error { .. }) {
+                entry.synced_ready = false;
+                entry.bridge_wait.step(BridgeWaitEvent::Unsynced);
+                entry.pending_inbound.clear();
+            }
+            None
+        };
+        (eff, loading_tab)
     };
+    if let Some(tab_id) = loading_tab {
+        cancel_drain_for_tab(host, tab_id);
+    }
     run_effects(host, id, effects, tx);
     if remove_after {
         host.embeds_mut().entries.remove(id);
@@ -256,6 +269,7 @@ fn run_effects(host: &mut dyn EmbedsHost, embed_id: &str, effects: Vec<EmbedEffe
         match effect {
             EmbedEffect::NavigateTab { tab_id, url } => {
                 cancel_html_inject_for_tab(host, tab_id);
+                cancel_drain_for_tab(host, tab_id);
                 if host.navigate_tab(tab_id, &url)
                     && let Some(entry) = host.embeds_mut().entries.get_mut(embed_id)
                     && entry.phase.pending_html().is_some()
@@ -336,6 +350,30 @@ fn cancel_html_inject_for_tab(host: &mut dyn EmbedsHost, tab_id: u64) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn cancel_drain_for_tab(host: &mut dyn EmbedsHost, tab_id: u64) {
+    if !host
+        .embeds_untracked()
+        .pending_cdp
+        .values()
+        .any(|p| p.tab_id == tab_id && matches!(p.kind, PendingEmbedCdpKind::DrainMessages(_)))
+    {
+        return;
+    }
+    let mut cancelled = Vec::new();
+    host.embeds_mut().pending_cdp.retain(|&req_id, p| {
+        if p.tab_id == tab_id && matches!(p.kind, PendingEmbedCdpKind::DrainMessages(_)) {
+            cancelled.push(req_id);
+            false
+        } else {
+            true
+        }
+    });
+    for req_id in cancelled {
+        host.cancel_cdp(req_id);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn cancel_pending_for_tab(host: &mut dyn EmbedsHost, tab_id: u64, reason: &str) {
     let embeds = host.embeds_mut();
     let ids: Vec<u64> = embeds
@@ -344,18 +382,23 @@ fn cancel_pending_for_tab(host: &mut dyn EmbedsHost, tab_id: u64, reason: &str) 
         .filter(|(_, p)| p.tab_id == tab_id)
         .map(|(k, _)| *k)
         .collect();
+    let mut cancelled = Vec::new();
     let mut cancelled_capture = false;
     for req_id in ids {
         if let Some(pending) = embeds.pending_cdp.remove(&req_id) {
+            cancelled.push(req_id);
             match pending.kind {
                 PendingEmbedCdpKind::Eval(done) => done.reject(reason),
                 PendingEmbedCdpKind::Capture { done, .. } => {
                     cancelled_capture = true;
                     done.complete(Data::Nil);
                 }
-                PendingEmbedCdpKind::HtmlInject | PendingEmbedCdpKind::DrainMessages => {}
+                PendingEmbedCdpKind::HtmlInject | PendingEmbedCdpKind::DrainMessages(_) => {}
             }
         }
+    }
+    for req_id in cancelled {
+        host.cancel_cdp(req_id);
     }
     if cancelled_capture {
         host.sync_visible_browser_tabs();
