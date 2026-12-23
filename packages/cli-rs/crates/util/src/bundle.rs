@@ -14,6 +14,9 @@ pub const COMPANION: &str = if cfg!(windows) { "opencode-server.exe" } else { "o
 /// The bundled TypeScript binary's legacy file name.
 pub const SERVER: &str = if cfg!(windows) { "opencode.exe" } else { "opencode" };
 
+/// Marker file shipped beside standalone preview bundles; absent in unified installs.
+pub const VERSION_FILE: &str = "opencode.version";
+
 /// This executable's real path, as it was when first asked (at startup). An upgrade moves the running file away, and
 /// Linux's `current_exe` follows it there, so a client already open keeps the folder it was installed in.
 pub fn executable() -> Option<&'static Path> {
@@ -66,10 +69,25 @@ pub fn server() -> Option<PathBuf> {
 pub fn beside(executable: &Path) -> Option<PathBuf> {
     let real = realpath(executable)?;
     let dir = real.parent()?;
-    [COMPANION, SERVER].into_iter().find_map(|name| {
-        let server = realpath(&dir.join(name))?;
-        (server.is_file() && !same_file(&server, &real)).then_some(server)
-    })
+    [COMPANION, SERVER].into_iter().find_map(|name| distinct_file(dir, &real, name))
+}
+
+/// The sibling [`COMPANION`] server of a unified install: a distinct regular file beside this executable's real path
+/// with no [`VERSION_FILE`] marker beside it.
+pub fn unified_server() -> Option<PathBuf> {
+    unified_server_beside(executable()?)
+}
+
+/// [`unified_server`] for an explicit executable path.
+pub fn unified_server_beside(executable: &Path) -> Option<PathBuf> {
+    let real = realpath(executable)?;
+    let dir = real.parent()?;
+    (!dir.join(VERSION_FILE).exists()).then(|| distinct_file(dir, &real, COMPANION)).flatten()
+}
+
+fn distinct_file(dir: &Path, real: &Path, name: &str) -> Option<PathBuf> {
+    let server = realpath(&dir.join(name))?;
+    (server.is_file() && !same_file(&server, real)).then_some(server)
 }
 
 #[cfg(test)]
@@ -100,6 +118,11 @@ mod tests {
         std::fs::remove_file(&companion).unwrap();
         std::fs::write(&companion, "companion").unwrap();
         assert_eq!(beside(&client), Some(real(&companion)), "prefers companion");
+        assert_eq!(unified_server_beside(&client), Some(real(&companion)), "unified without marker");
+        assert_eq!(unified_server_beside(&companion), None, "not self");
+        std::fs::write(install.join(VERSION_FILE), "1.0.0\n").unwrap();
+        assert_eq!(unified_server_beside(&client), None, "preview bundle has marker");
+        std::fs::remove_file(install.join(VERSION_FILE)).unwrap();
         assert_eq!(beside(&install.join(SERVER)), Some(real(&companion)), "client named opencode finds companion");
         std::fs::remove_file(&companion).unwrap();
         assert_eq!(beside(&dir.path().join("missing")), None);

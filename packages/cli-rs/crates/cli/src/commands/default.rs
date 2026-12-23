@@ -11,7 +11,7 @@ use opencode_service::connect::{self, Env, Options, Source};
 use opencode_service::delegate;
 use opencode_tui::plugins::host::External;
 use opencode_tui::{Args, Deps, Launch, Route, app::Roots};
-use opencode_util::{err, error};
+use opencode_util::{err, error, retained};
 
 use super::Context;
 use crate::args::RootArgs;
@@ -31,6 +31,7 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
         None => paths::current_dir()?,
     };
     let paths = Paths::from_env()?;
+    let _retained = retained::retain(&paths.cache, &paths.home, retained::Role::Client);
     crate::panic::install();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -117,6 +118,7 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
         ..Args::default()
     };
     let plugins = External { config_dir: paths.config.clone(), cwd: directory.clone() };
+    let updater_paths = paths.clone();
     // The TUI's tasks run on this runtime: `App::runtime` uses the multi-threaded runtime it starts in.
     let _guard = runtime.enter();
     opencode_tui::run(Launch {
@@ -135,6 +137,7 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
         keep: Box::new(connection),
         plugins: Some(plugins),
         resume_token: context.resume_token.clone(),
+        updater: Some(Box::new(move |tui| super::updater::start(tui, updater_paths, !local))),
     })?;
     Ok(())
 }
