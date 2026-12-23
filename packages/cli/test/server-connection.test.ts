@@ -64,6 +64,47 @@ test("resolution groups Effect-native lifecycle operations only for the managed 
   }
 })
 
+test.each(["2.5.1", "999.0.0", "local", "0.0.0-dev-1413"])(
+  "replacement policy preserves a newer or unordered service (%s)",
+  async (version) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-no-downgrade-"))
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        return Response.json({ version, pid: process.pid, urls: [] })
+      },
+    })
+    const registration = path.join(root, "state", ServiceConfig.filename())
+    const layer = Global.layerWith({ config: path.join(root, "config"), state: path.join(root, "state") })
+    const runPromise = <A, E>(effect: Effect.Effect<A, E, Global.Service | FileSystem.FileSystem | Scope.Scope>) =>
+      Effect.runPromise(effect.pipe(Effect.provide(layer), Effect.provide(NodeFileSystem.layer), Effect.scoped))
+
+    try {
+      await fs.mkdir(path.dirname(registration), { recursive: true })
+      const info = JSON.stringify({ id: "no-downgrade", version, url: server.url.toString(), pid: process.pid })
+      await fs.writeFile(registration, info)
+      const resolved = await runPromise(
+        ServerConnection.resolve({
+          mismatch: "replace",
+          // Fail before stop if the policy regresses: this fixture's server shares the test process.
+          onStart() {
+            throw new Error("Must not replace the running service")
+          },
+        }),
+      )
+
+      expect(resolved.endpoint.url).toBe(server.url.toString())
+      expect(resolved.service).toBeDefined()
+      if (!resolved.service) throw new Error("Expected managed service capabilities")
+      expect(await runPromise(resolved.service.reconnect())).toEqual(resolved.endpoint)
+      expect(await Bun.file(registration).text()).toBe(info)
+    } finally {
+      await server.stop(true)
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  },
+)
+
 test("service options only require a matching version when requested", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-options-"))
   const layer = Global.layerWith({ config: path.join(root, "config"), state: path.join(root, "state") })
