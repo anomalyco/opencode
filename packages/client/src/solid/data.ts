@@ -1838,7 +1838,11 @@ export function createData(config: CreateDataInput) {
   }
 
   function refreshCatalog(type: CatalogEvent, location: LocationRef) {
-    if (type === "provider.updated") return refreshLocation("provider", result.location.provider, location)
+    if (type === "provider.updated") {
+      refreshLocation("provider", result.location.provider, location)
+      // Integration rows also reflect the provider catalog's effective policy.
+      return refreshLocation("integration", result.location.integration, location)
+    }
     if (type === "model.updated") return refreshLocation("model", result.location.model, location)
     if (type === "agent.updated") return refreshLocation("agent", result.location.agent, location)
     if (type === "command.updated") return refreshLocation("command", result.location.command, location)

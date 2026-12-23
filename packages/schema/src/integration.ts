@@ -71,6 +71,13 @@ export const Ref = Schema.Struct({
   metadata: optional(Schema.Record(Schema.String, Schema.Any)),
 }).annotate({ identifier: "Integration.Ref" })
 
+export interface ModelsDisabled extends Schema.Schema.Type<typeof ModelsDisabled> {}
+export const ModelsDisabled = Schema.Struct({
+  source: Schema.Literals(["config", "organization", "remote"]),
+  path: optional(Schema.String),
+  key: optional(Schema.String),
+}).annotate({ identifier: "Integration.ModelsDisabled" })
+
 export const Info = Schema.Struct({
   id: ID,
   name: Schema.String,
@@ -79,6 +86,10 @@ export const Info = Schema.Struct({
   connections: Schema.Array(Connection.Info),
   experimental: optional(
     Schema.Struct({
+      modelsDisabled: optional(ModelsDisabled).annotate({
+        description:
+          "Experimental: may change without compatibility guarantees. Policy denies all known providers of this integration. Local configuration may include the file and setting responsible.",
+      }),
       status: optional(Connection.Status).annotate({
         description:
           "Experimental: may change without compatibility guarantees. A problem with the integration itself rather than one of its connections, such as a company identity it signs in through that nobody has signed in to yet.",

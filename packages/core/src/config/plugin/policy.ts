@@ -6,6 +6,7 @@ import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
 import { ManagedPolicy } from "../../managed-policy.js"
+import { Provider } from "../../provider.js"
 import { State } from "../../state.js"
 import { WebSearch } from "../../websearch.js"
 import { ConfigIntegration } from "../integration.js"
@@ -17,9 +18,10 @@ export const Plugin = define({
     const config = yield* Config.Service
     const credentials = yield* Credential.Service
     const websearch = yield* WebSearch.Service
+    const catalog = yield* Provider.Service
     const bus = yield* Bus.Service
     const reload = State.batch(
-      Effect.all([ctx.provider.reload(), ctx.mcp.reload(), ctx.skill.reload(), websearch.reload()], {
+      Effect.all([catalog.reload(), ctx.mcp.reload(), ctx.skill.reload(), websearch.reload()], {
         discard: true,
       }),
     )
@@ -40,35 +42,44 @@ export const Plugin = define({
           )
             return
           current.accounts = next
-          yield* State.batch(Effect.all([ctx.provider.reload(), websearch.reload()], { discard: true }))
+          yield* State.batch(Effect.all([catalog.reload(), websearch.reload()], { discard: true }))
         }),
       ),
       Effect.forkScoped({ startImmediately: true }),
     )
-    const integrationDenied = (statements: ReturnType<typeof policies>, integrationID: string) =>
-      ManagedPolicy.decision(
+    const integrationPolicy = (statements: ReturnType<typeof policies>, integrationID: string) =>
+      ManagedPolicy.match(
         statements,
         "integration.use",
         ManagedPolicy.integrationResource(integrationID, current.accounts.get(integrationID)),
-      ) === "deny"
+      )
     const runSync = Effect.runSyncWith(yield* Effect.context())
-    yield* ctx.provider.transform((providers) => {
+    yield* catalog.transform((providers) => {
       const statements = policies()
+      if (!statements.length) return
       // A provider a well-known origin defines belongs to that origin; others to their own integration.
       const suppliers = ConfigIntegration.suppliers(loaded.entries)
       const denied: string[] = []
+      const allowed = new Set<string>()
       for (const record of providers.list()) {
-        const provider =
-          ManagedPolicy.decision(statements, "provider.use", record.provider.id) === "deny" ||
-          integrationDenied(
-            statements,
-            suppliers.get(record.provider.id) ?? record.provider.integrationID ?? record.provider.id,
-          )
-        if (!provider) continue
+        const id = suppliers.get(record.provider.id) ?? record.provider.integrationID ?? record.provider.id
+        const provider = ManagedPolicy.match(statements, "provider.use", record.provider.id)
+        const integration = integrationPolicy(statements, id)
+        if (provider?.effect !== "deny" && integration?.effect !== "deny") {
+          allowed.add(id)
+          continue
+        }
+        // Never suggest a local edit when an organization would still block the integration.
+        for (const policy of [provider, integration]) {
+          if (policy?.effect !== "deny" || providers.disabledIntegrations.get(id)?.source === "organization") continue
+          providers.disabledIntegrations.set(id, policy.origin)
+        }
         providers.remove(record.provider.id)
         // Skip unconfigured catalog entries; deny-all policies would otherwise log the whole catalog.
         if (record.provider.activation === "enabled") denied.push(record.provider.id)
       }
+      // One sign-in may supply multiple providers. A partial denial doesn't disable the integration.
+      for (const id of allowed) providers.disabledIntegrations.delete(id)
       if (denied.length) runSync(Effect.logDebug("providers denied by policy", { providers: denied }))
     })
     // Every built-in web search provider shares its integration's ID.
@@ -77,7 +88,7 @@ export const Plugin = define({
       for (const provider of editor.list()) {
         if (
           ManagedPolicy.decision(statements, "websearch.use", provider.id) === "deny" ||
-          integrationDenied(statements, provider.id)
+          integrationPolicy(statements, provider.id)?.effect === "deny"
         )
           editor.remove(provider.id)
       }

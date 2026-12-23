@@ -162,7 +162,11 @@ export const layer = (options?: Options) =>
       const context = yield* Effect.context<FSUtil.Service | Global.Service | Location.Service>()
       const reloadLock = Semaphore.makeUnsafe(1)
       const updateLock = Semaphore.makeUnsafe(1)
-      const parseInfo = Effect.fn("Config.parseInfo")(function* (text: string, source: string) {
+      const parseDocument = Effect.fn("Config.parseDocument")(function* (
+        text: string,
+        source: string,
+        path?: AbsolutePath,
+      ) {
         const errors: ParseError[] = []
         const input: unknown = parse(text, errors, { allowTrailingComma: true })
         if (errors.length) {
@@ -188,7 +192,16 @@ export const layer = (options?: Options) =>
         })
         if (result.type === "rejected") return
         const info = Option.getOrUndefined(decodeInfo(result.encoded))
-        if (info) return info
+        if (info) {
+          if (!result.policyKeys) return new Document({ type: "document", path, info })
+          return new ManagedPolicy.SourceDocument({
+            type: "document",
+            path,
+            info,
+            managed: false,
+            policyKeys: result.policyKeys,
+          })
+        }
         yield* Effect.logWarning("configuration normalization diagnostic", {
           source,
           path: "$",
@@ -202,9 +215,7 @@ export const layer = (options?: Options) =>
         if (text === undefined) return
         references.add(filepath)
         const substituted = yield* ConfigVariable.substitute({ type: "path", path: filepath, text, references })
-        const info = yield* parseInfo(substituted, filepath)
-        if (!info) return
-        return new Document({ type: "document", path: AbsolutePath.make(filepath), info })
+        return yield* parseDocument(substituted, filepath, AbsolutePath.make(filepath))
       })
 
       const loadWellknownEntry = Effect.fnUntraced(function* (entry: WellKnown.Entry, references: Set<string>) {
@@ -232,12 +243,12 @@ export const layer = (options?: Options) =>
             env: variables,
             references,
           }).pipe(
-            Effect.flatMap((text) => parseInfo(text, entry.origin)),
-            Effect.map((info) =>
-              info
+            Effect.flatMap((text) => parseDocument(text, entry.origin)),
+            Effect.map((document) =>
+              document
                 ? new ConfigIntegration.WellKnownDocument({
                     type: "document",
-                    info,
+                    info: document.info,
                     integrationID: entry.integrationID,
                   })
                 : undefined,
@@ -299,8 +310,8 @@ export const layer = (options?: Options) =>
           text: ConfigDiscovery.stripPreferenceMetadata(result.value.stdout.toString()),
           references,
         })
-        const info = yield* parseInfo(text, plist)
-        return info ? [new Document({ type: "document", path: plist, info })] : []
+        const document = yield* parseDocument(text, plist, plist)
+        return document ? [document] : []
       })
 
       const loadRegistry = Effect.fn("Config.loadRegistry")(function* (references: Set<string>) {
@@ -320,8 +331,8 @@ export const layer = (options?: Options) =>
           text: value,
           references,
         })
-        const info = yield* parseInfo(text, ConfigDiscovery.registryKey)
-        return info ? [new Document({ type: "document", info })] : []
+        const document = yield* parseDocument(text, ConfigDiscovery.registryKey)
+        return document ? [document] : []
       })
 
       const loadDirectory = Effect.fnUntraced(function* (directory: AbsolutePath, references: Set<string>) {
@@ -355,8 +366,8 @@ export const layer = (options?: Options) =>
                 text: options.content,
                 references,
               }).pipe(
-                Effect.flatMap((text) => parseInfo(text, "OPENCODE_CONFIG_CONTENT")),
-                Effect.map((info) => (info ? [new Document({ type: "document", info })] : [])),
+                Effect.flatMap((text) => parseDocument(text, "OPENCODE_CONFIG_CONTENT")),
+                Effect.map((document) => (document ? [document] : [])),
                 Effect.orDie,
               )
             : []
@@ -374,8 +385,10 @@ export const layer = (options?: Options) =>
           .flatMap((entry) =>
             entry.type === "document" && entry.info.policies
               ? [
-                  new Document({
+                  new ManagedPolicy.SourceDocument({
                     type: "document",
+                    managed: true,
+                    policyKeys: [],
                     path: entry.path,
                     info: new Info({ policies: entry.info.policies }),
                   }),

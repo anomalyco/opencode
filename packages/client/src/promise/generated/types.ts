@@ -304,6 +304,8 @@ export type IntegrationEnvMethod = { type: "env"; names: Array<string> }
 
 export type ConnectionStatus = { status: "needs_auth"; message: string; url?: string }
 
+export type IntegrationModelsDisabled = { source: "config" | "organization" | "remote"; path?: string; key?: string }
+
 export type IntegrationAttemptID = string
 
 export type IntegrationAttemptStatus =
@@ -3484,7 +3486,7 @@ export type IntegrationInfo = {
   metadata?: { [x: string]: any }
   methods: Array<IntegrationMethod>
   connections: Array<ConnectionInfo>
-  experimental?: { status?: ConnectionStatus }
+  experimental?: { modelsDisabled?: IntegrationModelsDisabled; status?: ConnectionStatus }
 }
 
 export type SessionEventDurable =

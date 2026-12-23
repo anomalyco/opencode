@@ -121,6 +121,14 @@ export function connectionSummary(integration: Pick<IntegrationInfo, "connection
   return connection.type === "credential" ? connection.label : `$${connection.name}`
 }
 
+function disabledLabel(integration: IntegrationInfo) {
+  const disabled = integration.experimental?.modelsDisabled
+  if (!disabled) return
+  if (disabled.source === "organization") return "Disabled by your organization"
+  if (disabled.source === "remote") return "Disabled by remote policy"
+  return "Disabled in config"
+}
+
 export function DialogIntegration(
   props: { onConnected?: OnIntegrationConnected; integrationID?: string; autoConnect?: boolean } = {},
 ) {
@@ -160,6 +168,7 @@ export function DialogIntegration(
       const connections = members.flatMap((member) => member.connections)
       let category = "Services"
       if (integration.id in INTEGRATION_PRIORITY) category = "Popular"
+      const disabled = members.every((member) => member.experimental?.modelsDisabled) && disabledLabel(integration)
       // The integration's own status covers a sign-in nobody has made yet, which has no connection to carry one.
       const status = members
         .map((member) => member.connections[0]?.status ?? member.experimental?.status)
@@ -170,8 +179,8 @@ export function DialogIntegration(
         // Matches the ID too, so "google" finds the Google integration that shows as "Gemini API key", and what is
         // listed under the row, so "claude" finds Anthropic.
         searchText: [integration.id, ...members.slice(1).flatMap((member) => [member.id, member.name])].join(" "),
-        description: choices.length === 0 ? "Environment only" : undefined,
-        footer: status ? "Sign in required →" : connectionSummary({ connections }) || undefined,
+        description: disabled || (choices.length === 0 ? "Environment only" : undefined),
+        footer: status ? "Sign in required →" : disabled ? undefined : connectionSummary({ connections }) || undefined,
         footerColor: status ? theme.text.feedback.warning.base : undefined,
         category,
         disabled: choices.length === 0 && credentials.length === 0,
@@ -372,6 +381,7 @@ function selectMethod(
         options={choices.map((choice) => ({
           title: choice.method.type === "key" ? (choice.method.label ?? "API key") : choice.method.label,
           value: choice.method.type === "key" ? "key" : choice.method.id,
+          description: disabledLabel(choice.integration),
           onSelect: () => openMethod(choice.integration, choice.method, location, dialog, onConnected),
         }))}
       />
@@ -1447,6 +1457,21 @@ async function connected(
   const updated = data.location.integration.list(location)?.find((item) => item.id === integration.id)
   const added = updated && credentialConnections(updated).find((connection) => !before.has(connection.id))
   const who = added && !added.label.startsWith(integration.name) ? ` as ${added.label}` : ""
+  const disabled = updated?.experimental?.modelsDisabled
+  if (disabled) {
+    const reason =
+      disabled.source === "organization"
+        ? "by your organization"
+        : disabled.source === "remote"
+          ? "by remote policy"
+          : "in your configuration"
+    toast.show({
+      variant: "warning",
+      message: `Connected to ${integration.name}${who}, but its models are disabled ${reason}.`,
+    })
+    dialog.clear()
+    return
+  }
   toast.show({ variant: "success", message: `Connected ${integration.name}${who}` })
   if (onConnected) {
     // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so the

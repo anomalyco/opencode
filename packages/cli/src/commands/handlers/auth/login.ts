@@ -55,6 +55,18 @@ const login = Effect.fn("cli.auth.login.run")(function* (input: {
   const method = yield* chooseMethod(methods, input.method)
   const answer = yield* answerForm(method.type === "command" ? undefined : method.form, input.answer)
   yield* authenticate(client, integration, method, answer)
+  // Signing in can change the active account and its policy. A failed refresh must not fail the login.
+  const updated = yield* request((signal) =>
+    client.integration.get({ integrationID: integration.id, location }, { signal }),
+  ).pipe(Effect.orElseSucceed(() => undefined))
+  const disabled = updated?.data.experimental?.modelsDisabled
+  if (disabled?.source === "organization") log.warn(`${integration.name} models are disabled by your organization.`)
+  if (disabled?.source === "remote") log.warn(`${integration.name} models are disabled by remote policy.`)
+  if (disabled?.source === "config") {
+    const key = disabled.key ?? "provider policies"
+    const where = disabled.path ?? "your configuration"
+    log.warn(`${integration.name} models are disabled. Check ${key} in ${where}.`)
+  }
   outro("Done")
 })
 
