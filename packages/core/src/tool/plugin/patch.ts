@@ -319,12 +319,12 @@ function patchFile(change: Prepared, after = change.after): typeof FileDiff.Info
 
 function trimDiff(diff: string) {
   const lines = diff.split("\n")
-  const content = lines.filter(
-    (line) =>
-      (line.startsWith("+") || line.startsWith("-") || line.startsWith(" ")) &&
-      !line.startsWith("---") &&
-      !line.startsWith("+++"),
-  )
+  // File headers come before the first hunk. After it, `---` and `+++` start changed lines such as a deleted `-- note`.
+  const firstHunk = lines.findIndex((line) => line.startsWith("@@ "))
+  if (firstHunk === -1) return diff
+  const isContent = (line: string, index: number) =>
+    index > firstHunk && (line.startsWith("+") || line.startsWith("-") || line.startsWith(" "))
+  const content = lines.filter(isContent)
   if (content.length === 0) return diff
   const indent = content.reduce((result, line) => {
     const value = line.slice(1)
@@ -332,16 +332,5 @@ function trimDiff(diff: string) {
     return Math.min(result, value.match(/^(\s*)/)?.[1].length ?? result)
   }, Infinity)
   if (indent === Infinity || indent === 0) return diff
-  return lines
-    .map((line) => {
-      if (
-        (line.startsWith("+") || line.startsWith("-") || line.startsWith(" ")) &&
-        !line.startsWith("---") &&
-        !line.startsWith("+++")
-      ) {
-        return line[0] + line.slice(1 + indent)
-      }
-      return line
-    })
-    .join("\n")
+  return lines.map((line, index) => (isContent(line, index) ? line[0] + line.slice(1 + indent) : line)).join("\n")
 }
