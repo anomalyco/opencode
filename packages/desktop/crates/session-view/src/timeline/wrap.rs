@@ -44,7 +44,7 @@ fn parts_start_with((prefix, rest): (&str, &str), needle: &str) -> bool {
 }
 
 #[inline(never)]
-fn assistive_heading_el(
+pub(crate) fn assistive_heading_el(
     key: &'static str,
     level: u32,
     focusable: bool,
