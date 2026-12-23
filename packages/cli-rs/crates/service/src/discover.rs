@@ -140,15 +140,27 @@ fn same_file(_: u32, _: &Path) -> bool {
     true
 }
 
-/// Whether a service of version `running` is older than the server binary's `bundled`. Builds without a release number,
-/// such as `local` and `0.0.0-dev-<n>`, have no order: they are never older, and nothing is older than them.
+/// Whether a service of version `running` is older than the server binary's `bundled`. Releases order by
+/// `major.minor.patch`, and `0.0.0-dev-<n>[.<m>]` builds order numerically by run and attempt. Other builds (such as
+/// `local`) and cross-kind pairs have no order: neither is older.
 pub fn older(running: &str, bundled: &str) -> bool {
     let release = |version: &str| {
         let mut parts = version.split(['-', '+']).next()?.split('.').map(|part| part.parse::<u64>().ok());
         let release = [parts.next()??, parts.next()??, parts.next()??];
         (parts.next().is_none() && release != [0, 0, 0]).then_some(release)
     };
+    let dev = |version: &str| {
+        let rest = version.strip_prefix("0.0.0-dev-")?;
+        let digits = |part: &str| {
+            (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())).then(|| part.parse::<u64>().ok()).flatten()
+        };
+        match rest.split_once('.') {
+            Some((run, attempt)) => Some((digits(run)?, digits(attempt)?)),
+            None => Some((digits(rest)?, 0)),
+        }
+    };
     matches!((release(running), release(bundled)), (Some(running), Some(bundled)) if running < bundled)
+        || matches!((dev(running), dev(bundled)), (Some(running), Some(bundled)) if running < bundled)
 }
 
 /// The version in the `opencode.version` a release archive ships beside its server, which spares starting the server to
