@@ -19,6 +19,7 @@
   [32m--title[0m [2mstring[0m            Session title
   [32m--archived[0m                Create the session archived so it stays out of session lists (useful for scripted or CI runs)
   [32m--thinking[0m                Show thinking blocks
+  [32m--stdin[0m                   Read stdin in full alongside a message (disable with --no-stdin)
   [32m--auto[0m                    Auto-approve permissions that are not explicitly denied
 
 [1mGLOBAL FLAGS[0m

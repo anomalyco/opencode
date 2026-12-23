@@ -466,6 +466,10 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           Flag.withDefault(false),
         ),
         thinking: Flag.Boolean("thinking").pipe(Flag.withDescription("Show thinking blocks"), Flag.withDefault(false)),
+        stdin: Flag.Boolean("stdin").pipe(
+          Flag.withDescription("Read stdin in full alongside a message (disable with --no-stdin)"),
+          Flag.optional,
+        ),
         ...PermissionParams,
       },
     }),

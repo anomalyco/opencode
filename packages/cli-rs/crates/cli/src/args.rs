@@ -467,6 +467,10 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
                 "Create the session archived so it stays out of session lists (useful for scripted or CI runs)",
             )),
             Param::Flag(boolean("thinking", "Show thinking blocks")),
+            Param::Flag(
+                boolean("stdin", "Read stdin in full alongside a message (disable with --no-stdin)")
+                    .count(Count::Optional),
+            ),
             AUTO,
             YOLO,
             DANGEROUSLY,
@@ -870,6 +874,7 @@ pub struct RunArgs {
     pub title: Option<String>,
     pub archived: bool,
     pub thinking: bool,
+    pub stdin: Option<bool>,
     pub permissions: PermissionFlags,
 }
 
@@ -1142,6 +1147,7 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
             title: v.string("title"),
             archived: v.flag("archived"),
             thinking: v.flag("thinking"),
+            stdin: v.optional_flag("stdin"),
             permissions: permissions(v),
         }),
         ["session", rest @ ..] => Command::Session(SessionArgs {
