@@ -12,12 +12,12 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, Read as _, Seek as _};
 use std::marker::PhantomData;
 use std::mem::{size_of, size_of_val};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -51,8 +51,8 @@ use windows_sys::Win32::System::Threading::{
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResetEvent, ResumeThread,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW, SetEvent, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForMultipleObjects, WaitForSingleObject,
+    STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOEXW, SetEvent, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForMultipleObjects, WaitForSingleObject,
 };
 
 use super::{DRAIN_AFTER_EXIT, Exit, OutputSink, exit_message, start_pipe};
@@ -295,6 +295,223 @@ impl Drop for Spawned {
     }
 }
 
+/// Layer 1, the pair proven necessary by the goose `set_headless()` work: `CREATE_NO_WINDOW`
+/// (passed to `CreateProcessW` below) stops the direct child from allocating a console, and
+/// `STARTF_USESHOWWINDOW`/`SW_HIDE` covers the paths where conhost is handed a show request
+/// anyway - without the explicit hide state it uses `SW_SHOWDEFAULT` and a console paints on
+/// the user's desktop. Both belong together; either alone has been observed to leak.
+///
+/// `CREATE_NO_WINDOW` is unconditional: this path always captures output through the pipe,
+/// so a console for the child itself would be an empty flash, never something to watch. The
+/// show-state half is filtered by what the child actually is (see [`child_should_hide`]):
+/// `wShowWindow` is honored by GUI processes too, and hiding someone's notepad from a
+/// background shell command is a bug, not a feature.
+const SW_HIDE: u16 = 0;
+
+/// PE subsystems (optional header offset 68), the same values as IMAGE_SUBSYSTEM_*:
+/// 2 = WINDOWS_GUI (has its own windows), 3 = WINDOWS_CUI (wants a console).
+const SUBSYSTEM_WINDOWS_GUI: u16 = 2;
+const SUBSYSTEM_WINDOWS_CUI: u16 = 3;
+
+/// Show-state policy from `OPENCODE_PTY_SHOW_WINDOWS`, a deployment setting read once:
+/// unset (or anything unrecognized) = `Auto` (the honest default: hide consoles, spare
+/// GUI programs), `1`/`true`/`yes`/`all` = `ShowAll` (debug escape hatch: never force a
+/// hidden show state, even on consoles), `0`/`false`/`no`/`none` = `HideAll` (strict
+/// Layer 1, hide GUI children too). Any other value is a filter list: comma-separated
+/// entries, `+program` forces the child shown and `-program` forces it hidden (matched
+/// case-insensitively, with or without the extension); everything unlisted falls back to
+/// the PE-subsystem decision, so the list amends the filter instead of replacing it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum WindowPolicy {
+    Auto,
+    ShowAll,
+    HideAll,
+    Filter(Vec<FilterRule>),
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct FilterRule {
+    /// Normalized lowercase program name without extension ("notepad", "cmd").
+    program: String,
+    show: bool,
+}
+
+fn window_policy() -> WindowPolicy {
+    static POLICY: std::sync::OnceLock<WindowPolicy> = std::sync::OnceLock::new();
+    POLICY
+        .get_or_init(|| window_policy_from(std::env::var("OPENCODE_PTY_SHOW_WINDOWS").ok()))
+        .clone()
+}
+
+/// Pure so the accepted spellings are a unit test.
+fn window_policy_from(raw: Option<String>) -> WindowPolicy {
+    let value = raw.map(|value| value.trim().to_owned()).unwrap_or_default();
+    match value.to_ascii_lowercase().as_str() {
+        "" | "auto" => WindowPolicy::Auto,
+        "1" | "true" | "yes" | "all" => WindowPolicy::ShowAll,
+        "0" | "false" | "no" | "none" => WindowPolicy::HideAll,
+        _ => {
+            let rules: Vec<FilterRule> = value
+                .split(',')
+                .filter_map(|entry| {
+                    let entry = entry.trim();
+                    let (show, name) = match entry.strip_prefix('+') {
+                        Some(name) => (true, name),
+                        None => match entry.strip_prefix('-') {
+                            Some(name) => (false, name),
+                            None => return None,
+                        },
+                    };
+                    let name = name.trim().to_ascii_lowercase();
+                    if name.is_empty() {
+                        return None;
+                    }
+                    Some(FilterRule {
+                        program: Path::new(&name)
+                            .file_stem()
+                            .and_then(|stem| stem.to_str())
+                            .unwrap_or(&name)
+                            .to_ascii_lowercase(),
+                        show,
+                    })
+                })
+                .collect();
+            if rules.is_empty() {
+                WindowPolicy::Auto
+            } else {
+                WindowPolicy::Filter(rules)
+            }
+        }
+    }
+}
+
+/// Resolve the program the way `CreateProcessW` roughly would: as given, then PATH with
+/// PATHEXT. A PATH hit can be an app-execution-alias stub with no readable PE header
+/// (WindowsApps), so every candidate is kept and the caller takes the first header that
+/// is actually readable; nothing resolved means "hide" below.
+fn program_candidates(program: &str) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    let direct = Path::new(program);
+    if direct.is_file() {
+        candidates.push(direct.to_path_buf());
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        // The name as given first: CreateProcessW resolves "notepad.exe" directly.
+        for dir in std::env::split_paths(&path) {
+            let candidate = dir.join(program);
+            if candidate.is_file() {
+                candidates.push(candidate);
+            }
+        }
+        // Then PATHEXT variants, but only for a bare name (Windows appends ".exe";
+        // an explicit extension is never re-extended).
+        if Path::new(program)
+            .extension()
+            .is_none_or(|ext| ext.is_empty())
+        {
+            let extensions: Vec<String> = std::env::var_os("PATHEXT")
+                .map(|value| {
+                    std::env::split_paths(&value)
+                        .filter_map(|ext| ext.to_str().map(|ext| ext.to_ascii_lowercase()))
+                        .collect()
+                })
+                .unwrap_or_else(|| vec![".exe".into(), ".com".into()]);
+            for dir in std::env::split_paths(&path) {
+                for extension in &extensions {
+                    let candidate = dir.join(format!("{program}{extension}"));
+                    if candidate.is_file() {
+                        candidates.push(candidate);
+                    }
+                }
+            }
+        }
+    }
+    candidates
+}
+
+/// The first PE subsystem any candidate exposes; `None` when no candidate has a header.
+fn program_subsystem(program: &str) -> Option<u16> {
+    program_candidates(program)
+        .into_iter()
+        .find_map(|candidate| pe_subsystem(&candidate))
+}
+
+/// Whether this child gets `STARTF_USESHOWWINDOW`/`SW_HIDE`. Explicit `+program`/`-program`
+/// filter rules win first; then, under `Auto`/`Filter`, the decision is made by the
+/// target's PE subsystem: only console programs are forced hidden, so a shell command that
+/// starts notepad still shows it. Anything whose header cannot be read is treated as a
+/// console: the pipe contract is background execution, and a stray hidden GUI window is a
+/// smaller failure than a painted flash over the user's work.
+fn child_should_hide(program: &str, policy: &WindowPolicy) -> bool {
+    match policy {
+        WindowPolicy::ShowAll => false,
+        WindowPolicy::HideAll => true,
+        WindowPolicy::Auto => match program_subsystem(program) {
+            Some(SUBSYSTEM_WINDOWS_GUI) => false,
+            // Explicit console subsystems and unknown/unreadable headers both stay
+            // hidden (see the comment above).
+            Some(SUBSYSTEM_WINDOWS_CUI) | Some(_) | None => true,
+        },
+        WindowPolicy::Filter(rules) => {
+            let stem = Path::new(program)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(|stem| stem.to_ascii_lowercase())
+                .unwrap_or_default();
+            if let Some(rule) = rules.iter().find(|rule| rule.program == stem) {
+                return !rule.show;
+            }
+            match program_subsystem(program) {
+                Some(SUBSYSTEM_WINDOWS_GUI) => false,
+                Some(_) | None => true,
+            }
+        }
+    }
+}
+
+/// Read the PE subsystem without pulling in a PE crate: MZ, e_lfanew at 0x3C, PE\0\0,
+/// optional header at +24, magic 0x10b/0x20b, subsystem as u16 at optional+68 (both
+/// PE32 and PE32+). Any malformed or missing structure is `None`, never a panic: this
+/// feeds a policy decision, and the spawn must not fail because a header is unusual.
+fn pe_subsystem(path: &Path) -> Option<u16> {
+    let mut file = File::open(path).ok()?;
+    let mut dos = [0u8; 0x40];
+    file.read_exact(&mut dos).ok()?;
+    if dos[0..2] != *b"MZ" {
+        return None;
+    }
+    let lfanew = u32::from_le_bytes(dos[0x3C..0x40].try_into().ok()?) as u64;
+    file.seek(io::SeekFrom::Start(lfanew)).ok()?;
+    let mut signature = [0u8; 4];
+    file.read_exact(&mut signature).ok()?;
+    if signature != *b"PE\0\0" {
+        return None;
+    }
+    file.seek(io::SeekFrom::Current(20)).ok()?; // skip the COFF file header
+    let mut header = [0u8; 70];
+    file.read_exact(&mut header).ok()?;
+    if header[0..2] != *b"\x0b\x01" && header[0..2] != *b"\x0b\x02" {
+        return None; // not PE32 or PE32+
+    }
+    Some(u16::from_le_bytes(header[68..70].try_into().ok()?))
+}
+
+/// Fill a fresh [`STARTUPINFOEXW`] for a child. Pure so the flag delivery is a unit test
+/// rather than something that must be watched for on someone's screen.
+fn child_startup(stdin: HANDLE, stdout: HANDLE, stderr: HANDLE, hide: bool) -> STARTUPINFOEXW {
+    let mut startup = STARTUPINFOEXW::default();
+    startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    if hide {
+        startup.StartupInfo.dwFlags |= STARTF_USESHOWWINDOW;
+        startup.StartupInfo.wShowWindow = SW_HIDE;
+    }
+    startup.StartupInfo.hStdInput = stdin;
+    startup.StartupInfo.hStdOutput = stdout;
+    startup.StartupInfo.hStdError = stderr;
+    startup
+}
+
 fn create_process(request: &CreatePipe, client: &OwnedHandle) -> io::Result<Spawned> {
     let stdin = null_handle()?;
     // A child that closes one of stdout or stderr must still write to the
@@ -309,12 +526,13 @@ fn create_process(request: &CreatePipe, client: &OwnedHandle) -> io::Result<Spaw
     let mut command = command_line(&request.program, &request.args)?;
     let environment = environment_block(&request.env)?;
     let directory = wide(request.cwd.as_os_str())?;
-    let mut startup = STARTUPINFOEXW::default();
-    startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    startup.StartupInfo.hStdInput = stdin.as_raw_handle();
-    startup.StartupInfo.hStdOutput = client.as_raw_handle();
-    startup.StartupInfo.hStdError = stderr.as_raw_handle();
+    let hide_children = child_should_hide(&request.program, &window_policy());
+    let mut startup = child_startup(
+        stdin.as_raw_handle(),
+        client.as_raw_handle(),
+        stderr.as_raw_handle(),
+        hide_children,
+    );
     startup.lpAttributeList = attributes.list();
     let mut info = PROCESS_INFORMATION::default();
     // SAFETY: every buffer and handle stays live through the call. The child
@@ -1108,6 +1326,137 @@ mod tests {
         // Case-insensitive ordinal puts `a` before `B`; raw UTF-16 orders `B`
         // first because its code unit is smaller.
         assert_eq!(text(&block), "a=1\0B=2\0\0");
+    }
+
+    /// Distinct non-null stand-ins for inherited handles; only identity is asserted.
+    fn fake_handle(n: usize) -> HANDLE {
+        std::ptr::without_provenance_mut(n)
+    }
+
+    #[test]
+    fn child_startup_carries_the_no_window_pair_by_default() {
+        // The flag delivery is the whole fix, so it is pinned here rather than left to
+        // someone noticing a console flash on their desktop.
+        let startup = child_startup(fake_handle(1), fake_handle(2), fake_handle(3), true);
+        assert_eq!(startup.StartupInfo.cb as usize, size_of::<STARTUPINFOEXW>());
+        assert_eq!(
+            startup.StartupInfo.dwFlags,
+            STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW,
+            "the show state must be honored, not just the std handles"
+        );
+        assert_eq!(startup.StartupInfo.wShowWindow, SW_HIDE);
+        assert_eq!(startup.StartupInfo.hStdInput, fake_handle(1));
+        assert_eq!(startup.StartupInfo.hStdOutput, fake_handle(2));
+        assert_eq!(startup.StartupInfo.hStdError, fake_handle(3));
+        assert!(
+            startup.lpAttributeList.is_null(),
+            "the caller attaches the list"
+        );
+    }
+
+    #[test]
+    fn child_startup_leaves_the_show_state_to_the_child_when_told_to() {
+        // OPENCODE_PTY_SHOW_WINDOWS opt-out: without STARTF_USESHOWWINDOW the child's own
+        // ShowWindow(nCmdShow) decides, so GUI programs still appear. The console itself is
+        // still suppressed by CREATE_NO_WINDOW in create_process, independent of this flag.
+        let startup = child_startup(fake_handle(1), fake_handle(2), fake_handle(3), false);
+        assert_eq!(startup.StartupInfo.dwFlags, STARTF_USESTDHANDLES);
+        assert_eq!(startup.StartupInfo.hStdOutput, fake_handle(2));
+    }
+
+    #[test]
+    fn window_policy_reads_the_three_documented_spellings() {
+        assert_eq!(window_policy_from(None), WindowPolicy::Auto);
+        assert_eq!(window_policy_from(Some("".into())), WindowPolicy::Auto);
+        assert_eq!(
+            window_policy_from(Some("garbage".into())),
+            WindowPolicy::Auto
+        );
+        for yes in ["1", "TRUE", " yes ", "All"] {
+            assert_eq!(
+                window_policy_from(Some(yes.into())),
+                WindowPolicy::ShowAll,
+                "{yes}"
+            );
+        }
+        for no in ["0", "False", " NO ", "none"] {
+            assert_eq!(
+                window_policy_from(Some(no.into())),
+                WindowPolicy::HideAll,
+                "{no}"
+            );
+        }
+    }
+
+    #[test]
+    fn pe_subsystem_classifies_the_two_system_binaries_that_define_the_filter() {
+        // notepad is the reason the filter exists; cmd is what it must still hide.
+        let root = std::env::var("SystemRoot").expect("SystemRoot");
+        let notepad = Path::new(&root).join(r"System32\notepad.exe");
+        let cmd = Path::new(&root).join(r"System32\cmd.exe");
+        assert_eq!(pe_subsystem(&notepad), Some(SUBSYSTEM_WINDOWS_GUI));
+        assert_eq!(pe_subsystem(&cmd), Some(SUBSYSTEM_WINDOWS_CUI));
+    }
+
+    #[test]
+    fn pe_subsystem_is_total_and_never_panics_on_junk() {
+        let dir =
+            std::env::temp_dir().join(format!("opencode-pty-pe-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let junk = dir.join("junk.exe");
+        std::fs::write(&junk, b"not a pe file at all").unwrap();
+        assert_eq!(pe_subsystem(&junk), None);
+        assert_eq!(pe_subsystem(&dir.join("missing.exe")), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn auto_spares_gui_children_and_hides_consoles_and_unknowns() {
+        // The user-visible contract: notepad shows, shells and unresolvable programs hide.
+        assert!(!child_should_hide("notepad.exe", &WindowPolicy::Auto));
+        assert!(child_should_hide("cmd.exe", &WindowPolicy::Auto));
+        assert!(
+            child_should_hide("definitely-not-a-real-program-xyz", &WindowPolicy::Auto),
+            "an unreadable header must default to the safe side of Layer 1"
+        );
+    }
+
+    #[test]
+    fn the_explicit_policies_override_the_subsystem_filter() {
+        assert!(!child_should_hide("cmd.exe", &WindowPolicy::ShowAll));
+        assert!(child_should_hide("notepad.exe", &WindowPolicy::HideAll));
+    }
+
+    #[test]
+    fn a_list_value_becomes_filter_rules_that_amend_the_subsystem_default() {
+        // "+cmd.exe" forces the cmd console visible, "-notepad" forces Word's notepad
+        // hidden, and everything unlisted keeps the PE-subsystem decision. Matching is
+        // on the lowercase file stem, so spelling the name with or without .exe is equal.
+        let policy = window_policy_from(Some(" +cmd.exe , -NOTEPAD, junk-entry ".into()));
+        let WindowPolicy::Filter(rules) = &policy else {
+            panic!("a list must parse to filter rules, got {policy:?}");
+        };
+        assert_eq!(rules.len(), 2, "entries without a sign are not rules");
+        assert!(
+            !child_should_hide("cmd.exe", &policy),
+            "+cmd forces the console shown"
+        );
+        assert!(
+            !child_should_hide("cmd", &policy),
+            "the stem matches with or without the extension"
+        );
+        assert!(
+            child_should_hide("notepad.exe", &policy),
+            "-notepad hides it over GUI"
+        );
+        assert!(
+            !child_should_hide("charmap.exe", &policy),
+            "unlisted GUI programs keep the auto decision"
+        );
+        assert!(
+            child_should_hide("definitely-not-a-real-program-xyz", &policy),
+            "unlisted unknowns keep the safe default"
+        );
     }
 
     #[test]

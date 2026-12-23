@@ -774,6 +774,12 @@ impl TerminalHandle {
             .context("failed to open PTY")?;
 
         let mut command = CommandBuilder::new(&request.program);
+        // Layer 1: the direct child is attached to the ConPTY and so has no window of its
+        // own to hide. portable-pty 0.9.0 hardcodes the CreateProcessW flags for this path
+        // (CommandBuilder exposes no creation-flags hook), so unlike the pipe path - which
+        // passes CREATE_NO_WINDOW plus the optional STARTF_USESHOWWINDOW/SW_HIDE in
+        // `child_startup` - there is nothing to set here. Grandchildren that allocate their
+        // own console are the prompt's `Start-Process -NoNewWindow` policy, not this spawn's.
         command.args(request.args.iter());
         command.cwd(&request.cwd);
         // The daemon may have been started from another terminal; its identity must not leak
