@@ -283,9 +283,11 @@ fn resolve_session<'a>(s: &'a App, r: &PinRef, nav_order: &[&str], tabs: &pins::
     let tab = tabs.get(r);
     let info = (r.server == *crate::servers::runtime::active(s)).then(|| s.session_untracked(&r.session_id)).flatten();
     let closed = s.gestures.closed.entries().find(|c| c.tab.is(&r.server, &r.session_id));
+    let listed = (info.is_none() && tab.is_none()).then(|| other_server_title(s, r)).flatten();
     let raw_title = info
         .map(|i| &*i.title)
         .or_else(|| tab.map(|t| t.title.as_str()))
+        .or(listed.as_deref())
         .or_else(|| closed.map(|c| c.tab.title.as_str()))
         .unwrap_or("");
     let title = crate::tabs::tab_title(raw_title);
@@ -303,6 +305,16 @@ fn resolve_session<'a>(s: &'a App, r: &PinRef, nav_order: &[&str], tabs: &pins::
     let active = pins::is_current(s, r);
     let shortcut = nav_order.iter().take(SHORTCUT_LIMIT).position(|u| pins::uid_eq(r, u)).map(|i| i + 1);
     SessionDisplay { title, project, status, muted, active, shortcut }
+}
+
+/// The title of a pinned session on a server other than the active one, from that server's list.
+fn other_server_title(s: &App, r: &PinRef) -> Option<String> {
+    let title = s.checkout.with_parked_nav(&r.server, |link, _, _, _, _| {
+        link.with_nav_data(|_, sessions, _, _, _, _, _, _| {
+            sessions.iter().find(|i| i.id.as_str() == r.session_id.as_str()).map(|i| i.title.to_string())
+        })
+    });
+    title.flatten().flatten()
 }
 
 fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: VerticalPinCtx<'_>) -> El {
