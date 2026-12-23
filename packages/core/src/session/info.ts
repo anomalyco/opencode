@@ -58,5 +58,13 @@ export function fromRow(row: typeof SessionTable.$inferSelect): SessionSchema.In
       viewed: row.time_viewed === null ? undefined : DateTime.makeUnsafe(row.time_viewed),
       archived: row.time_archived === null ? undefined : DateTime.makeUnsafe(row.time_archived),
     },
+    experimental: { mute: row.mute, unread: row.unread },
   })
+}
+
+/** Clients never clear a timed mute when it runs out, so its end is checked here. */
+export function isMuted(session: SessionSchema.Info, now: number) {
+  const mute = session.experimental?.mute
+  if (!mute) return false
+  return mute.until === undefined || now < mute.until
 }

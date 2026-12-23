@@ -1085,6 +1085,7 @@ function projectSession(
         // Monotone watermark: a duplicate or stale view never regresses, and a terminal event
         // committing after the viewer's observation keeps the newer idle transition unread.
         time_viewed: sql`max(${idle}, coalesce(${SessionTable.time_viewed}, ${idle}))`,
+        unread: false,
         time_updated: sql`${SessionTable.time_updated}`,
       })
     }
@@ -1092,6 +1093,17 @@ function projectSession(
       return setSession(db, event.data.sessionID, { time_archived: event.created, time_updated: event.created })
     case SessionEvent.Unarchived.type:
       return setSession(db, event.data.sessionID, { time_archived: null, time_updated: event.created })
+    // Neither is activity in the session, so its place in lists sorted by update time stays.
+    case SessionEvent.MuteUpdated.type:
+      return setSession(db, event.data.sessionID, {
+        mute: event.data.mute,
+        time_updated: sql`${SessionTable.time_updated}`,
+      })
+    case SessionEvent.UnreadUpdated.type:
+      return setSession(db, event.data.sessionID, {
+        unread: event.data.unread,
+        time_updated: sql`${SessionTable.time_updated}`,
+      })
     case SessionEvent.UsageRecorded.type:
       return applyUsage(db, event.data.sessionID, event.data)
     case SessionEvent.Forked.type:

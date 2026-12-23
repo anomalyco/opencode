@@ -24,6 +24,7 @@ import { LocationServiceMap } from "../location-service-map.js"
 import { Model } from "../model.js"
 import { Mcp } from "../mcp/index.js"
 import { Session } from "../session.js"
+import { isMuted } from "../session/info.js"
 import { InstructionEntry } from "../session/instruction-entry.js"
 import { PersistentPty } from "../persistent-pty.js"
 import { Provider } from "../provider.js"
@@ -337,12 +338,14 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         send: Effect.fn(function* (input) {
           const session = yield* sessions.get(input.sessionID)
           if (!(yield* pushList.hasDevices())) return
+          const time = yield* Clock.currentTimeMillis
+          if (isMuted(session, time)) return
           const notification = {
             id: input.id,
             type: "plugin" as const,
             sessionID: session.id,
             directory: session.location.directory,
-            time: yield* Clock.currentTimeMillis,
+            time,
             title: input.title ?? (session.title || "OpenCode"),
             body: input.body,
             data: {},
@@ -643,6 +646,10 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
           yield* sessions.setPermissions({ sessionID: input.sessionID, permissions: input.permissions })
         if (input.archived !== undefined)
           yield* (input.archived ? sessions.archive : sessions.unarchive)(input.sessionID)
+        if (input.experimental?.mute !== undefined)
+          yield* sessions.setMute({ sessionID: input.sessionID, mute: input.experimental.mute })
+        if (input.experimental?.unread !== undefined)
+          yield* sessions.setUnread({ sessionID: input.sessionID, unread: input.experimental.unread })
       }),
       move: sessions.move,
       synthetic: sessions.synthetic,

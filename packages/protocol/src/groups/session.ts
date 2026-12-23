@@ -355,6 +355,16 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
             description:
               "Archive the session with true or restore it with false. Repeating the current state is a no-op.",
           }),
+          experimental: Schema.Struct({
+            mute: Schema.NullOr(Session.Mute).pipe(Schema.optional).annotate({
+              description:
+                "Experimental: may change without compatibility guarantees. Mute the session until `until`, or until it is cleared when `until` is absent. null clears the mute.",
+            }),
+            unread: Schema.Boolean.pipe(Schema.optional).annotate({
+              description:
+                "Experimental: may change without compatibility guarantees. Mark the session unread with true, or clear the mark with false.",
+            }),
+          }).pipe(Schema.optional),
         }),
         success: HttpApiSchema.NoContent,
         error: [SessionNotFoundError, LocationNotFoundError],
@@ -1003,7 +1013,8 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
         OpenApi.annotations({
           identifier: "session.view",
           summary: "View session",
-          description: "Mark the idle transition observed by the viewer as viewed.",
+          description:
+            "Mark the idle transition observed by the viewer as viewed, and clear a mark set by hand with experimental.unread.",
         }),
       ),
     )

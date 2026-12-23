@@ -15,7 +15,7 @@ use crate::json::lenient::{StrictIgnored, StrictLenientStr, strict_map};
 use crate::model::intern::intern_model_parts_opt;
 use crate::model::{
     BrowserGrant, InternedDir, ModelRef, OptInternedStr, OptParentId, OptTimestamp, SessionCold,
-    SessionInfo, SessionOutcome, SharedStr, intern_agent_opt, intern_directory, intern_parent_opt,
+    SessionInfo, SessionMute, SessionOutcome, SharedStr, intern_agent_opt, intern_directory, intern_parent_opt,
     intern_project,
 };
 
@@ -149,6 +149,44 @@ map_visitor!('de, WireTime, WireTime::default(), |map| {
     Ok(out)
 });
 
+/// `experimental.mute`: `null` when the session isn't muted, `{ until? }` when it is.
+#[derive(Default)]
+struct WireMute {
+    on: bool,
+    until: OptTimestamp,
+}
+
+map_visitor!('de, WireMute, WireMute::default(), |map| {
+    let mut out = WireMute { on: true, until: OptTimestamp::NONE };
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        if &*k == "until" {
+            out.until = OptTimestamp::from_option(map.next_value::<Atom<'de>>()?.as_i64());
+        } else {
+            map.next_value::<IgnoredAny>()?;
+        }
+    }
+    Ok(out)
+});
+
+/// A session's `experimental`; `None` from a server that has none.
+#[derive(Default)]
+struct WireMarks(Option<(WireMute, bool)>);
+
+map_visitor!('de, WireMarks, WireMarks(None), |map| {
+    let mut mute = WireMute::default();
+    let mut unread = false;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "mute" => mute = map.next_value::<WireMute>()?,
+            "unread" => unread = matches!(map.next_value::<Atom<'de>>()?, Atom::Bool(true)),
+            _ => {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+    }
+    Ok(WireMarks(Some((mute, unread))))
+});
+
 struct WirePermissionRule(bool);
 
 map_visitor!('de, WirePermissionRule, WirePermissionRule(false), |map| {
@@ -212,6 +250,7 @@ struct SessionFields {
     revert: Option<Box<str>>,
     fork_source: OptParentId,
     browser: BrowserGrant,
+    marks: WireMarks,
 }
 
 impl Default for SessionFields {
@@ -231,6 +270,7 @@ impl Default for SessionFields {
             revert: None,
             fork_source: OptParentId::NONE,
             browser: BrowserGrant::Free,
+            marks: WireMarks(None),
         }
     }
 }
@@ -291,6 +331,9 @@ impl SessionFields {
             "permissions" => {
                 self.browser = map.next_value::<WirePermissions>()?.0;
             }
+            "experimental" => {
+                self.marks = map.next_value::<WireMarks>()?;
+            }
             _ => {
                 map.next_value::<IgnoredAny>()?;
             }
@@ -316,8 +359,14 @@ impl SessionFields {
             outcome: self.outcome,
             cold: SessionCold::pack(self.revert, self.custom_outcome, self.time.archived, self.fork_source),
             browser: self.browser,
+            mute: SessionMute::Unknown,
+            marked_unread: false,
         };
         info.set_workspace_id(self.location.1);
+        if let Some((mute, unread)) = self.marks.0 {
+            info.set_mute(if mute.on { SessionMute::On } else { SessionMute::Off }, mute.until);
+            info.marked_unread = unread;
+        }
         info
     }
 }

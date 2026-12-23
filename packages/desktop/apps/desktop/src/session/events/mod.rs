@@ -535,8 +535,10 @@ impl App {
                 }
                 true
             }
+            "session.mute.updated" | "session.unread.updated" => crate::session::meta::marks::changed(self, ty, data, sid),
             "session.viewed" => {
-                let Some(idx) = self.session_index(sid) else { return false };
+                let cleared = crate::session::meta::marks::viewed(self, sid);
+                let Some(idx) = self.session_index(sid) else { return cleared };
                 let incoming = opencode_kit::model::OptTimestamp::from_option(data["idle"].as_i64());
                 let old = rune::Tracked::untracked(&self.sessions)[idx].viewed;
                 let resolved = old.max(incoming);
@@ -550,7 +552,7 @@ impl App {
                         crate::notifications::seen(self, &root);
                     }
                 }
-                changed
+                changed || cleared
             }
             "permission.asked" | "form.created" => {
                 let parsed = if ty == "form.created" { opencode_kit::model::parse_form(data) } else { opencode_kit::model::parse_permission(data) };

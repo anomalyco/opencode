@@ -1,6 +1,6 @@
 export * as PushWatcher from "./watcher.js"
 
-import { Context, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
+import { Clock, Context, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Form } from "@opencode/schema/form"
 import { Permission } from "@opencode/schema/permission"
 import { SessionError } from "@opencode/schema/session-error"
@@ -13,6 +13,7 @@ import { LocationServiceMap } from "../location-service-map.js"
 import { PluginHooks } from "../plugin/hooks.js"
 import { Session } from "../session.js"
 import { SessionBackground } from "../session/background.js"
+import { isMuted } from "../session/info.js"
 import { PushList } from "./list.js"
 import { PushSender } from "./sender.js"
 
@@ -65,9 +66,10 @@ const layer = Layer.effectDiscard(
     // borrowed until it returns, like any other hook. A clear that comes while the hook runs stops the send. Without a
     // hook the send stays inline, so a clear that follows still finds what was sent.
     const sendThroughHooks = Effect.fnUntraced(function* (
-      session: Pick<Session.Info, "id" | "location" | "title">,
+      session: Session.Info,
       fields: Omit<PushSender.Notification, "sessionID" | "directory" | "title">,
     ) {
+      if (isMuted(session, yield* Clock.currentTimeMillis)) return
       const notification: PushSender.Notification = {
         ...fields,
         sessionID: session.id,

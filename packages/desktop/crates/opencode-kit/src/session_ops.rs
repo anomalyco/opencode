@@ -75,6 +75,30 @@ impl Server {
         self.write("POST", &format!("/api/session/{session}/view"), Some(serde_json::json!({ "idle": idle }))).await.map(|_| ())
     }
 
+    /// Mutes `session` until someone unmutes it, or unmutes it. A server from before mutes accepts
+    /// this and does nothing.
+    pub async fn set_muted(&self, session: &str, on: bool) -> Result<(), WireError> {
+        let mute = if on { serde_json::json!({}) } else { Value::Null };
+        self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "experimental": { "mute": mute } }))).await.map(|_| ())
+    }
+
+    /// Marks `session` unread, or clears that, apart from when it was last viewed.
+    pub async fn set_unread(&self, session: &str, on: bool) -> Result<(), WireError> {
+        self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "experimental": { "unread": on } }))).await.map(|_| ())
+    }
+
+    /// Mutes and marks unread each of these sessions, passing over any the server no longer has.
+    pub async fn share_marks(&self, muted: &[String], unread: &[String]) -> Result<(), WireError> {
+        let gone = |e: &WireError| matches!(&e.kind, WireKind::Status { status: 404, .. });
+        for session in muted {
+            self.set_muted(session, true).await.or_else(|e| if gone(&e) { Ok(()) } else { Err(e) })?;
+        }
+        for session in unread {
+            self.set_unread(session, true).await.or_else(|e| if gone(&e) { Ok(()) } else { Err(e) })?;
+        }
+        Ok(())
+    }
+
     /// Replaces `session`'s metadata (`PATCH /api/session/:id` with `{ metadata }`).
     pub async fn set_metadata(&self, session: &str, metadata: Value) -> Result<(), WireError> {
         self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "metadata": metadata }))).await.map(|_| ())

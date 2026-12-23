@@ -1562,6 +1562,7 @@ dependencies = [
  "opencode-i18n",
  "opencode-kernel",
  "opencode-kit",
+ "opencode-platform",
  "opencode-runtime",
  "opencode-ui",
  "rune",

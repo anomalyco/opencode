@@ -1,5 +1,7 @@
 //! Per-session preferences the Recent sidebar sets (`shell/state/session-preferences.ts`):
-//! Hide takes a session out of Recent, Mute stops its notifications and its unread dot. Kept in
+//! Hide takes a session out of Recent, Mute stops its notifications and its unread dot. The server
+//! keeps mutes (`experimental.mute`), and this is the app's copy: a mute set here goes to the server,
+//! and what the server says lands here (`session::meta::marks`). Kept in
 //! `opencode.global.dat`'s `session.preferences` as Desktop keeps it, `{ hidden, muted }`, each a
 //! list of `${server}\u{0}${sessionID}` keys (`recentSessionKey`), so a session hidden or muted in
 //! either app is in the other. Windows share the set; a deleted session's entries go.
@@ -7,7 +9,10 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+use opencode_kit::client::Write;
+use opencode_kit::model::SessionMute;
 use opencode_kit::servers::ServerKey;
+use opencode_platform::wall::wall_ms;
 use serde_json::{Value, json};
 
 use crate::Menus;
@@ -37,13 +42,17 @@ struct Prefs {
     hidden_until_reply: BTreeMap<String, i64>,
     /// `sessionKey -> ms`: hidden for a while, until that time.
     hidden_until: BTreeMap<String, i64>,
+    /// `sessionKey -> ms`: muted until that time. Only a server says so.
+    muted_until: BTreeMap<String, i64>,
+    /// Servers that have been sent the mutes and unread marks this app kept before they could.
+    shared: Vec<String>,
 }
 
 impl Prefs {
     fn from_json(v: &Value) -> Prefs {
         let list = |k: &str| v[k].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
         let times = |k: &str| v[k].as_object().into_iter().flatten().filter_map(|(k, val)| Some((k.clone(), val.as_i64()?))).collect();
-        Prefs { hidden: list("hidden"), muted: list("muted"), hidden_until_reply: times("hiddenUntilReply"), hidden_until: times("hiddenUntil") }
+        Prefs { hidden: list("hidden"), muted: list("muted"), hidden_until_reply: times("hiddenUntilReply"), hidden_until: times("hiddenUntil"), muted_until: times("mutedUntil"), shared: list("sharedServers") }
     }
 
     fn to_json(&self) -> Value {
@@ -52,22 +61,42 @@ impl Prefs {
             "muted": self.muted,
             "hiddenUntilReply": self.hidden_until_reply,
             "hiddenUntil": self.hidden_until,
+            "mutedUntil": self.muted_until,
+            "sharedServers": self.shared,
         })
     }
 
     fn apply(&mut self, kind: Kind, k: &str, on: bool) -> bool {
+        let timed = kind == Kind::Muted && self.muted_until.remove(k).is_some();
         let list = match kind {
             Kind::Hidden => &mut self.hidden,
             Kind::Muted => &mut self.muted,
         };
         if list.iter().any(|x| x == k) == on {
-            return false;
+            return timed;
         }
         if on {
             list.push(k.to_owned());
         } else {
             list.retain(|x| x != k);
         }
+        true
+    }
+
+    fn mute_until(&mut self, k: &str, until: i64) -> bool {
+        if self.muted_until.get(k) == Some(&until) {
+            return false;
+        }
+        self.muted.retain(|x| x != k);
+        self.muted_until.insert(k.to_owned(), until);
+        true
+    }
+
+    fn share(&mut self, server: &str) -> bool {
+        if self.shared.iter().any(|x| x == server) {
+            return false;
+        }
+        self.shared.push(server.to_owned());
         true
     }
 
@@ -115,6 +144,8 @@ enum Event<'a> {
     HydrateBoot(Prefs),
     HydrateReady(Prefs),
     Set(Kind, &'a str, bool),
+    MuteUntil(&'a str, i64),
+    Shared(&'a str),
     HideUntilReply(&'a str, i64),
     HideUntil(&'a str, i64),
     ShowAgain(&'a str),
@@ -140,7 +171,7 @@ impl State {
             }
             (
                 state @ (Self::Booted { .. } | Self::BootedDirty { .. } | Self::Ready { .. }),
-                ev @ (Event::Set(..) | Event::HideUntilReply(..) | Event::HideUntil(..) | Event::ShowAgain(..) | Event::ShowExpired(..)),
+                ev @ (Event::Set(..) | Event::MuteUntil(..) | Event::Shared(_) | Event::HideUntilReply(..) | Event::HideUntil(..) | Event::ShowAgain(..) | Event::ShowExpired(..)),
             ) => {
                 let (mut prefs, mut generation, booted) = match state {
                     Self::Booted { prefs, generation } => (prefs, generation, Some(true)),
@@ -150,6 +181,8 @@ impl State {
                 };
                 let changed = match ev {
                     Event::Set(kind, k, on) => prefs.apply(kind, k, on),
+                    Event::MuteUntil(k, until) => prefs.mute_until(k, until),
+                    Event::Shared(server) => prefs.share(server),
                     Event::HideUntilReply(k, at) => prefs.hide_until_reply(k, at),
                     Event::HideUntil(k, until) => prefs.hide_until(k, until),
                     Event::ShowAgain(k) => prefs.show_again(k),
@@ -221,6 +254,8 @@ thread_local! {
 /// Host side effects requested by the host-free mutation helpers outside the `PREFS` borrow.
 pub enum StoreOp<'a> {
     Poll,
+    /// Tells `server` that session `id` is muted, or no longer.
+    SendMute { server: &'a ServerKey, id: &'a str, on: bool },
     Write { namespace: &'static str, key: &'static str, value: &'a Value },
     TouchPeers,
 }
@@ -268,6 +303,20 @@ fn dispatch_host(host: &mut dyn SessionMenuHost, op: StoreOp<'_>) {
         }
         StoreOp::Write { namespace, key, value } => host.storage_write_json(namespace, key, value),
         StoreOp::TouchPeers => host.touch_peers(),
+        StoreOp::SendMute { server, id, on } => {
+            let mut refused = false;
+            host.with_server(server, &mut |host| {
+                let write = Write::Mute { session: id.to_owned(), on };
+                if marks_shared(server) {
+                    refused = !host.write_server(write);
+                } else {
+                    host.write_server_quiet(write);
+                }
+            });
+            if refused {
+                mute_failed(host, server, id, on);
+            }
+        }
     }
 }
 
@@ -344,7 +393,76 @@ pub fn hidden(server: &ServerKey, id: &str) -> bool {
 }
 
 pub fn muted(server: &ServerKey, id: &str) -> bool {
-    PREFS.with_borrow(|state| state.has(Kind::Muted, server.as_str(), id))
+    PREFS.with_borrow(|state| {
+        state.has(Kind::Muted, server.as_str(), id)
+            || state.time_mark(server.as_str(), id, |p| &p.muted_until).is_some_and(|until| until > wall_ms())
+    })
+}
+
+/// The sessions on `server` muted until someone unmutes them.
+pub fn muted_ids(server: &ServerKey) -> Vec<String> {
+    PREFS.with_borrow(|state| match state {
+        State::Waiting => Vec::new(),
+        State::Booted { prefs, .. } | State::BootedDirty { prefs, .. } | State::Ready { prefs, .. } => prefs
+            .muted
+            .iter()
+            .filter_map(|k| k.strip_prefix(server.as_str())?.strip_prefix(SEP))
+            .map(str::to_owned)
+            .collect(),
+    })
+}
+
+/// Whether `server` has the mutes and unread marks this app kept before it could.
+pub fn marks_shared(server: &ServerKey) -> bool {
+    PREFS.with_borrow(|state| match state {
+        State::Waiting => false,
+        State::Booted { prefs, .. } | State::BootedDirty { prefs, .. } | State::Ready { prefs, .. } => {
+            prefs.shared.iter().any(|x| x == server.as_str())
+        }
+    })
+}
+
+/// Notes that `server` has them now, without a [`SessionMenuHost`].
+pub fn set_marks_shared_with(server: &ServerKey, on_op: &mut dyn FnMut(StoreOp<'_>)) {
+    mutate_with(Event::Shared(server.as_str()), on_op);
+}
+
+/// Notes that `server` has them now.
+pub fn set_marks_shared(host: &mut dyn SessionMenuHost, server: &ServerKey) {
+    set_marks_shared_with(server, &mut |op| dispatch_host(host, op));
+}
+
+/// Keeps what `server` said of session `id`'s mute without a [`SessionMenuHost`], invoking `on_op`
+/// only outside the `PREFS` `RefCell` borrow; `true` when it changed.
+pub fn mute_landed_with(
+    server: &ServerKey,
+    id: &str,
+    mute: SessionMute,
+    until: Option<i64>,
+    on_op: &mut dyn FnMut(StoreOp<'_>),
+) -> bool {
+    let k = session_key(server.as_str(), id);
+    let event = match (mute, until) {
+        (SessionMute::Unknown, _) => return false,
+        (SessionMute::Off, _) => Event::Set(Kind::Muted, &k, false),
+        (SessionMute::On, None) => Event::Set(Kind::Muted, &k, true),
+        (SessionMute::On, Some(until)) => Event::MuteUntil(&k, until),
+    };
+    mutate_with(event, on_op)
+}
+
+/// Keeps what `server` said of session `id`'s mute; `true` when it changed.
+pub fn mute_landed(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str, mute: SessionMute, until: Option<i64>) -> bool {
+    mute_landed_with(server, id, mute, until, &mut |op| dispatch_host(host, op))
+}
+
+/// The server didn't take `id`'s mute (`on`) or unmute: it shows as it was. One from before mutes
+/// has nothing to say of them, and this app's own stays.
+pub fn mute_failed(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str, on: bool) {
+    if !marks_shared(server) {
+        return;
+    }
+    mute_landed(host, server, id, if on { SessionMute::Off } else { SessionMute::On }, None);
 }
 
 /// Notifications skip a session muted itself or through its root (`host-apis.tsx`'s notify,
@@ -353,8 +471,8 @@ pub fn silenced(host: &dyn SessionMenuHost, server: &ServerKey, id: &str) -> boo
     muted(server, id) || muted(server, host.root_of(id))
 }
 
-/// Sets or clears a preference mark for `(server, id)` without a [`SessionMenuHost`], invoking
-/// `on_op` only outside the `PREFS` `RefCell` borrow.
+/// Sets or clears a preference mark for `(server, id)`, a mute on the server too, without a
+/// [`SessionMenuHost`], invoking `on_op` only outside the `PREFS` `RefCell` borrow.
 pub fn update_with(
     kind: Kind,
     server: &ServerKey,
@@ -363,7 +481,9 @@ pub fn update_with(
     on_op: &mut dyn FnMut(StoreOp<'_>),
 ) {
     let k = session_key(server.as_str(), id);
-    mutate_with(Event::Set(kind, &k, on), on_op);
+    if mutate_with(Event::Set(kind, &k, on), on_op) && kind == Kind::Muted {
+        on_op(StoreOp::SendMute { server, id, on });
+    }
 }
 
 pub fn update(host: &mut dyn SessionMenuHost, kind: Kind, server: &ServerKey, id: &str, on: bool) {
@@ -399,7 +519,7 @@ pub fn estimated_bytes() -> usize {
         for k in &prefs.muted {
             total = total.saturating_add(k.capacity());
         }
-        for k in prefs.hidden_until_reply.keys() {
+        for k in prefs.hidden_until_reply.keys().chain(prefs.muted_until.keys()) {
             total = total.saturating_add(k.capacity());
         }
         total
@@ -513,7 +633,7 @@ pub fn show_expired(host: &mut dyn SessionMenuHost, now_ms: i64) -> bool {
 /// outside the `PREFS` `RefCell` borrow.
 pub fn forget_with(server: &ServerKey, id: &str, on_op: &mut dyn FnMut(StoreOp<'_>)) {
     update_with(Kind::Hidden, server, id, false, on_op);
-    update_with(Kind::Muted, server, id, false, on_op);
+    mute_landed_with(server, id, SessionMute::Off, None, on_op);
     show_again_with(server, id, on_op);
 }
 

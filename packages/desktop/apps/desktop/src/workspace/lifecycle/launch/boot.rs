@@ -712,6 +712,7 @@ impl App {
             let key = crate::servers::runtime::active(self).as_str().to_owned();
             if let Some(saved) = self.launch.saved_lists.remove(&key) { saved.retire(&mut self.sessions); }
             self.refresh_recent();
+            crate::session::meta::marks::landed(self, &sessions);
             self.sessions_listed(sessions);
         }
         if let Some(tier1) = f.tier1 {

@@ -48,6 +48,7 @@ Body:
 - `metadata?: Record<string, unknown>`
 - `permissions?: Permission.Ruleset`
 - `archived?: boolean` Archive the session with true or restore it with false. Repeating the current state is a no-op.
+- `experimental?: { mute?: Session.Mute; unread?: boolean }`
 
 Returns: nothing
 
@@ -57,5 +58,6 @@ Returns: nothing
 - `Model.Ref`: `{ id: string; providerID: string; variant?: string }`
 - `Permission.Rule`: `{ action: string; resource: string; effect: "allow" | "deny" | "ask" }`
 - `Permission.Ruleset`: `Permission.Rule[]`
-- `Session.Info`: `{ id, parentID, fork, projectID, agent, model, cost, tokens, outcome, time, title, subpath, metadata, permissions, revert, location }`
+- `Session.Info`: `{ id, parentID, fork, projectID, agent, model, cost, tokens, outcome, time, title, subpath, metadata, permissions, revert, experimental, location }`
+- `Session.Mute`: `{ until?: number }`
 - `SessionsResponse`: `{ data: Session.Info[]; cursor: { previous, next } }`

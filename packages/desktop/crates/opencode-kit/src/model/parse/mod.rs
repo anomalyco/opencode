@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use super::{
     Assistant, AssistantCold, BrowserGrant, Compaction, Message, ModelRef, OptParentId, OptTimestamp,
-    PackedTokens, Part, Project, ProseText, ReasoningText, Retry, SessionCold, SessionInfo, SessionOutcome,
-    SharedStr, StepError, TextPhase, Tokens, ToolPayload, ToolStatus, i, inbox, intern_agent,
+    PackedTokens, Part, Project, ProseText, ReasoningText, Retry, SessionCold, SessionInfo, SessionMute,
+    SessionOutcome, SharedStr, StepError, TextPhase, Tokens, ToolPayload, ToolStatus, i, inbox, intern_agent,
     intern_agent_opt, intern_directory, intern_model_opt, intern_parent_opt, intern_project, model_of, notice,
     parse_attachments, s, set_user_comments, set_user_created, strings, tool,
 };
@@ -48,8 +48,16 @@ pub fn parse_session(p: &Value) -> SessionInfo {
         outcome,
         cold: SessionCold::pack(revert, custom_outcome, archived, parse_fork_source(&p["fork"])),
         browser: BrowserGrant::of(&p["permissions"]),
+        mute: SessionMute::Unknown,
+        marked_unread: false,
     };
     info.set_workspace_id(p["location"]["workspaceID"].as_str().map(Box::from));
+    let marks = &p["experimental"];
+    if marks.is_object() {
+        let mute = if marks["mute"].is_object() { SessionMute::On } else { SessionMute::Off };
+        info.set_mute(mute, OptTimestamp::from_option(marks["mute"]["until"].as_i64()));
+        info.marked_unread = marks["unread"].as_bool() == Some(true);
+    }
     info
 }
 
