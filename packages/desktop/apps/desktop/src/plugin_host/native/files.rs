@@ -77,6 +77,7 @@ fn resolve_confined_session_path(
     sid: &str,
     raw_path: &str,
     scope: &ToolScopeSnapshot,
+    outside: bool,
 ) -> JsResult<(String, String, String)> {
     let effective_sid = match &scope.target {
         Some(Some(target)) => {
@@ -98,16 +99,13 @@ fn resolve_confined_session_path(
         },
     };
     let dir = app.session(effective_sid).map(|i| i.directory.clone()).unwrap_or_default();
-    let Some(path) = crate::tool_open::relative(raw_path, &dir) else {
-        return Err(JsError::runtime(format!("{what}: path '{raw_path}' is outside the session folder")));
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    if app.can_reveal_outside() && app.live() && !dir.is_empty() {
-        let abs = opencode_kit::path::absolute(&dir, &path);
-        if browser_policy::verify_within_root(&abs, &dir, false).is_none() {
-            return Err(JsError::runtime(format!("{what}: path '{path}' is outside the session folder")));
-        }
-    }
+    // `outside` (built-in callers only) also takes an absolute path outside the folder, which the
+    // Files viewer reads through the server by its own folder, as the timeline's View file does.
+    let path = crate::tool_open::relative(raw_path, &dir)
+        .filter(|rel| crate::tool_open::within(app, &dir, rel))
+        .or_else(|| if outside { crate::tool_open::outside(raw_path) } else { None });
+    let why = if outside { "is not a file path" } else { "is outside the session folder" };
+    let path = path.ok_or_else(|| JsError::runtime(format!("{what}: path '{raw_path}' {why}")))?;
     Ok((effective_sid.to_owned(), dir, path))
 }
 
@@ -129,16 +127,17 @@ pub(crate) fn open_file_spec(
     with_app("Workspace.OpenFile", |app| {
         let is_builtin = caller.as_deref().is_some_and(|id| rune::Tracked::untracked(&app.plugins).is_builtin_or_override_plugin(id));
         #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
-        let (sid, dir, path) = resolve_confined_session_path(app, "Workspace.OpenFile", &sid, &path, &scope)?;
+        let (sid, dir, path) = resolve_confined_session_path(app, "Workspace.OpenFile", &sid, &path, &scope, is_builtin)?;
         let in_tool = scope.target.is_some() || (!is_builtin && !scope.in_flight.is_empty());
         let tool_sid = scope.target;
         // Any tool-scoped call (built-in `file` `open_file` included) is an agent request:
         // hidden/secret HTML entries are refused synchronously and allowed HTML previews are
         // marked `agent_driven` (`notes/review-rd281.md` PR 2 2nd read #2). When the session
         // folder is too broad for browser previews (e.g. `$HOME`), non-hidden HTML files fall
-        // back to the Files source viewer instead of falsely claiming the file is hidden/secret.
+        // back to the Files source viewer instead of falsely claiming the file is hidden/secret,
+        // and so does a file outside the folder: no tool mints its `outside_html_preview` grant.
         #[cfg(not(target_arch = "wasm32"))]
-        if is_builtin && in_tool && lines.is_none() && app.opens_as_page(&path) {
+        if is_builtin && in_tool && lines.is_none() && !crate::files::data::is_outside(&path) && app.opens_as_page(&path) {
             let win_rules = browser_policy::preview::root_is_windows(&dir);
             if browser_policy::preview::is_hidden_or_secret_path(&path, win_rules) {
                 return Err(JsError::runtime(
@@ -405,7 +404,7 @@ pub fn build(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
         let caller = caller_vmx.map(|v| v.half.id.to_string());
         let scope = capture_tool_scope(ctx);
         with_app("Workspace.OpenFileSource", |app| {
-            let (sid, _, path) = resolve_confined_session_path(app, "Workspace.OpenFileSource", &sid, &path, &scope)?;
+            let (sid, _, path) = resolve_confined_session_path(app, "Workspace.OpenFileSource", &sid, &path, &scope, false)?;
             let tool_sid = scope.target;
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                 let is_builtin = caller.as_deref().is_some_and(|id| s.plugins.is_builtin_or_override_plugin(id));

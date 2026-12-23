@@ -131,6 +131,30 @@ pub(crate) fn relative(path: &str, directory: &str) -> Option<String> {
     (!bad).then_some(rel)
 }
 
+/// Whether workspace-relative `rel` is still inside `dir` once resolved: on local live servers
+/// the OS has the last word, so a symlink or junction out of the folder is outside it.
+pub(crate) fn within(app: &crate::App, dir: &str, rel: &str) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.can_reveal_outside() && app.live() && !dir.is_empty() {
+        return browser_policy::verify_within_root(&opencode_kit::path::absolute(dir, rel), dir, false).is_some();
+    }
+    let _ = (app, dir, rel);
+    true
+}
+
+/// Absolute `path` as the Files viewer keys a file outside the session folder (`/a/b`, `C:/a/b`);
+/// `None` for a relative, UNC, device or drive-relative path, a bare root, and anything
+/// [`relative`] refuses after the root (`..`, `:`, trailing dots or spaces).
+pub(crate) fn outside(path: &str) -> Option<String> {
+    let root = match path.as_bytes() {
+        [b'/', next, ..] if !matches!(next, b'/' | b'\\') => 1,
+        [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => 3,
+        _ => return None,
+    };
+    let rest = relative(&path[root..], "")?;
+    Some(format!("{}{rest}", path[..root].replace('\\', "/")))
+}
+
 /// The first changed line of the step's own diff (`metadata.files[].patch`) for `path`.
 fn metadata_anchor(metadata: &Value, path: &str, directory: &str) -> Option<Anchor> {
     let entry = metadata["files"].as_array()?.iter().find(|f| {
