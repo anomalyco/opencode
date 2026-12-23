@@ -179,14 +179,23 @@ const layer = Layer.effect(
         return yield* new UnavailableError({ message: "PTY sessions are not available for this location" })
       const id = ID.ascending()
       const command = input.command || (yield* shell.resolve({ priority: "config" }))
-      const args = ShellSelect.login(command) ? [...(input.args ?? []), "-l"] : [...(input.args ?? [])]
+      const args = [...(input.args ?? [])]
+      if (ShellSelect.login(command) && !args.some((arg) => arg === "-l" || arg === "--login")) {
+        let index = 0
+        while (args[index]?.startsWith("--") && args[index] !== "--") {
+          index += args[index] === "--rcfile" || args[index] === "--init-file" ? 2 : 1
+        }
+        args.splice(index, 0, "-l")
+      }
       const cwd = input.cwd || location.directory
-      const env = {
-        ...process.env,
-        ...input.env,
-        TERM: "xterm-256color",
-        OPENCODE_TERMINAL: "1",
-      } as Record<string, string>
+      const env = Object.fromEntries(
+        Object.entries({
+          ...process.env,
+          ...input.env,
+          TERM: "xterm-256color",
+          OPENCODE_TERMINAL: "1",
+        }).filter((entry): entry is [string, string] => entry[1] !== undefined),
+      )
       if (process.platform === "win32") {
         env.LC_ALL = "C.UTF-8"
         env.LC_CTYPE = "C.UTF-8"
