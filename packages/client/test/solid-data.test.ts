@@ -729,11 +729,11 @@ test("updates a session's mute and unread mark from live events", () => {
       durable: { aggregateID: "ses_refresh", seq: 2, version: 1 },
       data: { sessionID: "ses_refresh", unread: true },
     })
-    expect(setup.data.session.get("ses_refresh")?.experimental).toEqual({ mute: { until: 5 }, unread: true })
+    expect(setup.data.session.get("ses_refresh")).toMatchObject({ mute: { until: 5 }, unread: true })
     mute(3, {})
-    expect(setup.data.session.get("ses_refresh")?.experimental).toEqual({ mute: {}, unread: true })
+    expect(setup.data.session.get("ses_refresh")?.mute).toEqual({})
     mute(4, null)
-    expect(setup.data.session.get("ses_refresh")?.experimental).toEqual({ mute: null, unread: true })
+    expect(setup.data.session.get("ses_refresh")).toMatchObject({ mute: null, unread: true })
   } finally {
     setup.dispose()
   }

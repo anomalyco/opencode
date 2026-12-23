@@ -1,5 +1,5 @@
-//! Mute and "Mark as unread" belong to the session on its server (`experimental.mute` and
-//! `experimental.unread`), so every app on that server shows the same. Rows, menus and
+//! Mute and "Mark as unread" belong to the session on its server (`mute` and
+//! `unread`), so every app on that server shows the same. Rows, menus and
 //! notifications read this app's own copy (`session_menu::preferences`, `session_menu::unread`),
 //! which also knows sessions that aren't loaded and is there on the first frame. What the server
 //! says lands in that copy here; a server from before the marks says nothing, and the copy is all

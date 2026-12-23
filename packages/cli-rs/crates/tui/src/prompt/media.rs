@@ -42,7 +42,8 @@ pub fn persistable(prompt: &Value, state: &Path, server: &str) -> Value {
             Some(_) => continue,
         };
         let Some(local) = local.filter(|local| !local.is_empty()) else { continue };
-        let Ok(url) = url::Url::from_file_path(&local) else { continue };
+        // `pathToFileURL` resolves first, so on Windows a rooted path without a drive takes the working directory's.
+        let Ok(url) = std::path::absolute(&local).map_err(drop).and_then(url::Url::from_file_path) else { continue };
         file["uri"] = Value::String(url.into());
         file["path"] = Value::String(local);
     }

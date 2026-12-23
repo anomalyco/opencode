@@ -958,8 +958,20 @@ fn a_video_keeps_its_settings_through_the_pip() {
 
 /// Replaces `dir` in every string of `value` with `<state>`, so two runs in their own directories compare.
 fn normalized(value: &Value, dir: &std::path::Path) -> Value {
-    let text = value.to_string().replace(&dir.to_string_lossy().into_owned(), "<state>");
-    serde_json::from_str(&text).unwrap()
+    let raw = dir.to_string_lossy();
+    let url = url::Url::from_file_path(dir).unwrap();
+    let prefix = url.as_str().trim_end_matches('/');
+    fn rewrite(value: &Value, raw: &str, prefix: &str) -> Value {
+        match value {
+            Value::String(text) => Value::String(text.replace(prefix, "file://<state>").replace(raw, "<state>")),
+            Value::Array(items) => Value::Array(items.iter().map(|item| rewrite(item, raw, prefix)).collect()),
+            Value::Object(map) => {
+                Value::Object(map.iter().map(|(k, v)| (k.clone(), rewrite(v, raw, prefix))).collect())
+            }
+            other => other.clone(),
+        }
+    }
+    rewrite(value, &raw, prefix)
 }
 
 /// History and the stash keep a prompt's videos as files under the state directory, named for their content, and a
@@ -1295,4 +1307,145 @@ fn media_view_waits_for_unloaded_pages() {
             assert!(!has_media());
         }
     }
+}
+fn mount_assets(
+    reply: impl Fn(&support::Seen) -> Option<support::Reply> + Send + Sync + 'static,
+) -> (Harness, TempDir, support::Log) {
+    let fake = Fake::new(move |seen| {
+        reply(seen).unwrap_or_else(|| match seen.path.as_str() {
+            "/api/session" => (200, json!({ "data": [], "cursor": {} })),
+            path if path == format!("/api/session/{ID}") => (200, json!({ "data": support::session(ID, "Media") })),
+            _ => support::base(seen, "/work"),
+        })
+    });
+    let (home, log) = (opencode_util::temp::tempdir().unwrap(), fake.log());
+    let deps = Deps {
+        config: support::config(Info { animations: Some(false), ..rich() }),
+        route: Route::Session { id: opencode_api::generated::SessionID(ID.into()) },
+        roots: support::roots(support::paths(home.path()), "test"),
+        ..support::deps(Arc::new(fake))
+    };
+    (support::mount(100, 40, deps), home, log)
+}
+
+fn asset_row(id: &str, key: &str, blob_id: &str) -> Value {
+    json!({
+        "id": id, "sessionID": ID, "messageID": id.split(':').next().unwrap(), "source": "reply",
+        "type": "image", "mime": "image/png", "name": format!("{blob_id}.png"), "key": key,
+        "blobID": blob_id, "time": { "created": 1, "updated": 1 },
+    })
+}
+
+fn enqueue_image(h: &Harness, inbox_id: &str, delivery: &str, seq: i64, data: &str) {
+    let event: opencode_api::generated::V2Event = serde_json::from_value(json!({
+        "id": format!("evt_{inbox_id}"), "created": seq, "type": "session.inbox.enqueued",
+        "durable": { "aggregateID": ID, "seq": seq, "version": 1 },
+        "data": {
+            "sessionID": ID, "inboxID": inbox_id,
+            "item": {
+                "type": "user", "delivery": delivery,
+                "payload": {
+                    "text": inbox_id,
+                    "files": [{ "mime": "image/png", "data": data, "name": format!("{inbox_id}.png"), "source": { "type": "inline" } }]
+                }
+            }
+        }
+    }))
+    .unwrap();
+    h.tui.data.apply([event]);
+}
+
+#[test]
+fn viewer_uses_session_asset_and_merges_pending_steered() {
+    let rows = vec![
+        asset_row("m1:0", "file:local:/work/a.png", "blob_1"),
+        asset_row("m2:0", "file:local:/work/b.png", "blob_2"),
+    ];
+    let (h, _home, log) = mount_assets(move |seen| match seen.path.as_str() {
+        p if p.ends_with("/asset") => Some((200, json!({ "data": rows, "cursor": {} }))),
+        p if p.ends_with("/message") => {
+            Some((200, json!({ "data": [user("m3", 1000, "Hi")], "cursor": { "next": "c1" } })))
+        }
+        _ => None,
+    });
+    h.wait_for("Hi");
+    enqueue_image(&h, "msg_steer", "steer", 2, &fixture("image.png"));
+    enqueue_image(
+        &h,
+        "msg_queue",
+        "queue",
+        3,
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
+    );
+    h.dispatch("session.media.view");
+    h.wait_for("3 of 3");
+    assert!(!log.lock().unwrap().iter().any(|seen| seen.path.ends_with("/message") && seen.query.contains("cursor=")));
+}
+
+#[test]
+fn viewer_clamps_and_closes_when_indexed_assets_are_removed() {
+    let list = Arc::new(std::sync::Mutex::new(vec![
+        asset_row("m1:0", "file:local:/work/a.png", "blob_1"),
+        asset_row("m2:0", "file:local:/work/b.png", "blob_2"),
+    ]));
+    let current = list.clone();
+    let (h, _home, _) = mount_assets(move |seen| match seen.path.as_str() {
+        p if p.ends_with("/asset") => Some((200, json!({ "data": *current.lock().unwrap(), "cursor": {} }))),
+        p if p.ends_with("/message") => Some((200, json!({ "data": [user("m3", 1000, "Hi")], "cursor": {} }))),
+        _ => None,
+    });
+    h.wait_for("Hi");
+    opencode_tui::media::open_gallery(&h.tui, &opencode_api::generated::SessionID(ID.into()), None);
+    h.wait_for("2 of 2");
+    list.lock().unwrap().pop();
+    let remove = |id: &str, asset_id: &str| {
+        serde_json::from_value::<opencode_api::generated::V2Event>(json!({
+            "id": id, "created": 10, "type": "session.asset.removed",
+            "data": { "sessionID": ID, "assetID": asset_id },
+        }))
+        .unwrap()
+    };
+    h.tui.data.apply([remove("e1", "m2:0")]);
+    h.wait_for("1 of 1");
+    list.lock().unwrap().clear();
+    h.tui.data.apply([remove("e2", "m1:0")]);
+    assert!(h.app.wait_until(support::WAIT, || !h.tui.media.viewer_open()));
+}
+
+#[test]
+fn viewer_empty_asset_index_and_503_fallback() {
+    // Empty index clears has_media without paging older messages.
+    let (h, _home, log) = mount_assets(|seen| match seen.path.as_str() {
+        p if p.ends_with("/asset") => Some((200, json!({ "data": [], "cursor": {} }))),
+        p if p.ends_with("/message") => {
+            Some((200, json!({ "data": [user("m1", 1000, "Hi")], "cursor": { "next": "c1" } })))
+        }
+        _ => None,
+    });
+    h.wait_for("Hi");
+    let sid = opencode_api::generated::SessionID(ID.into());
+    assert!(opencode_tui::media::has_media(&h.tui, &sid));
+    h.dispatch("session.media.view");
+    h.wait_for("No media in this session");
+    assert!(!opencode_tui::media::has_media(&h.tui, &sid));
+    assert!(!log.lock().unwrap().iter().any(|seen| seen.path.ends_with("/message") && seen.query.contains("cursor=")));
+
+    // 503 ServiceUnavailableError falls back to the legacy page walker.
+    let mut old = user("m0", 900, "old");
+    old["files"] = json!([{ "data": fixture("image.png"), "mime": "image/png", "name": "old.png", "source": { "type": "inline" } }]);
+    let (h, _home, _) = mount_assets(move |seen| match seen.path.as_str() {
+        p if p.ends_with("/asset") => {
+            Some((503, json!({ "_tag": "ServiceUnavailableError", "service": "session_asset", "message": "off" })))
+        }
+        p if p.ends_with("/message") && seen.query.contains("cursor=c1") => {
+            Some((200, json!({ "data": [old], "cursor": {} })))
+        }
+        p if p.ends_with("/message") => {
+            Some((200, json!({ "data": [user("m1", 1000, "Hi")], "cursor": { "next": "c1" } })))
+        }
+        _ => None,
+    });
+    h.wait_for("Hi");
+    h.dispatch("session.media.view");
+    h.wait_for("1 of 1");
 }

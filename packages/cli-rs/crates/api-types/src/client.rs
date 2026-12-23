@@ -233,8 +233,11 @@ pub fn session_update(input: &SessionUpdateInput) -> Call<()> {
     if let Some(value) = &input.archived {
         call.field("archived", value);
     }
-    if let Some(value) = &input.experimental {
-        call.field("experimental", value);
+    if let Some(value) = &input.mute {
+        call.field("mute", value);
+    }
+    if let Some(value) = &input.unread {
+        call.field("unread", value);
     }
     call
 }
@@ -2670,7 +2673,8 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 metadata: field(input, "metadata")?,
                 permissions: field(input, "permissions")?,
                 archived: field(input, "archived")?,
-                experimental: field(input, "experimental")?,
+                mute: field(input, "mute")?,
+                unread: field(input, "unread")?,
             })
             .cast())
         })()),

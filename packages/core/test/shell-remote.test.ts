@@ -1239,4 +1239,46 @@ describe("Shell worker-owned remote output files", () => {
       expect((yield* Environment.localFiles.stat(storagePath).pipe(Effect.flip))._tag).toBe("Environment.NotFound")
     }),
   )
+
+  it.live("waits for local capture writes to drain before accepting more output", () =>
+    Effect.gen(function* () {
+      if (process.platform === "win32") return
+      const tmp = yield* tmpdirScoped()
+      const fifo = path.join(tmp.path, "sh_fifo.out")
+      Bun.spawnSync(["mkfifo", fifo])
+      // Holds the read end open without reading until stdin is closed, then counts the bytes it receives.
+      const reader = Bun.spawn(["sh", "-c", 'exec 3<"$1"; cat >/dev/null; cat <&3 | wc -c', "sh", fifo], {
+        stdin: "pipe",
+        stdout: "pipe",
+      })
+      const capture = yield* ShellCapture.createLocalCapture(fifo)
+      // Runs before the capture closes, so a failed assertion cannot leave the close waiting on the paused reader.
+      yield* Effect.addFinalizer(() => Effect.sync(() => reader.kill()))
+      const chunk = new Uint8Array(1024 * 1024).fill(97)
+      const started = yield* Deferred.make<void>()
+      let pulled = 0
+      const pump = yield* Effect.forEach(
+        Array.from({ length: 4 }),
+        () =>
+          Effect.sync(() => pulled++).pipe(
+            Effect.andThen(Deferred.succeed(started, undefined)),
+            Effect.andThen(capture.write(chunk)),
+          ),
+        { discard: true },
+      ).pipe(Effect.forkChild)
+
+      // The reader is paused, so the first 1 MiB write cannot drain and must hold back the rest.
+      yield* Deferred.await(started)
+      yield* Effect.yieldNow
+      expect(pulled).toBe(1)
+      expect(pump.pollUnsafe()).toBeUndefined()
+
+      reader.stdin.end()
+      yield* Fiber.join(pump)
+      yield* capture.dispose()
+      const received = yield* Effect.promise(() => new Response(reader.stdout).text())
+      expect(Number(received.trim())).toBe(4 * chunk.length)
+      expect(pulled).toBe(4)
+    }),
+  )
 })

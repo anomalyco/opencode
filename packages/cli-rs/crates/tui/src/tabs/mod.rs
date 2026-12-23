@@ -80,6 +80,8 @@ pub struct Tabs {
     file: RefCell<Persisted>,
     /// The tabs of the scope [`Tabs::tabs`] last read, kept until `file` changes or another scope is read.
     open: RefCell<Option<(TabsScope, Rc<[Tab]>)>>,
+    /// Incremented whenever the in-memory tab file changes.
+    version: Cell<u64>,
     /// The revision of the latest write.
     writes: Cell<u64>,
     /// Outstanding `tabs.json` writes in revision order.
@@ -150,7 +152,12 @@ impl Tabs {
     /// Replaces the tab file, or changes it in place.
     fn write(&self, write: impl FnOnce(&mut Persisted)) {
         write(&mut self.file.borrow_mut());
+        self.version.set(self.version.get().wrapping_add(1));
         self.open.take();
+    }
+
+    pub(crate) fn version(&self) -> u64 {
+        self.version.get()
     }
 
     pub fn new_tab(&self) -> bool {

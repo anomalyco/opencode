@@ -49,14 +49,12 @@ pub fn parse_session(p: &Value) -> SessionInfo {
         cold: SessionCold::pack(revert, custom_outcome, archived, parse_fork_source(&p["fork"])),
         browser: BrowserGrant::of(&p["permissions"]),
         mute: SessionMute::Unknown,
-        marked_unread: false,
+        marked_unread: p["unread"].as_bool() == Some(true),
     };
     info.set_workspace_id(p["location"]["workspaceID"].as_str().map(Box::from));
-    let marks = &p["experimental"];
-    if marks.is_object() {
-        let mute = if marks["mute"].is_object() { SessionMute::On } else { SessionMute::Off };
-        info.set_mute(mute, OptTimestamp::from_option(marks["mute"]["until"].as_i64()));
-        info.marked_unread = marks["unread"].as_bool() == Some(true);
+    if let Some(mute) = p.get("mute") {
+        let state = if mute.is_object() { SessionMute::On } else { SessionMute::Off };
+        info.set_mute(state, OptTimestamp::from_option(mute["until"].as_i64()));
     }
     info
 }

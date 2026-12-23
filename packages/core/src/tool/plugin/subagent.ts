@@ -5,6 +5,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Effect, Predicate, Schema } from "effect"
 import { Agent } from "../../agent.js"
+import { CodeModeAgents } from "../../codemode/agents.js"
 import { Config } from "../../config.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
@@ -129,6 +130,16 @@ export const Plugin = {
               if (existing !== undefined && existing.parentID !== context.sessionID)
                 return yield* new ToolFailure({
                   message: `Session ${existing.id} is not a child of the current session`,
+                })
+              // A Code Mode agent() child is closed when its call returns and can't be prompted again; refuse it
+              // before switching its agent or model so a closed child is left as it was.
+              if (
+                existing !== undefined &&
+                (CodeModeAgents.isClosedWorker(existing.id, existing.metadata) ||
+                  CodeModeAgents.isStopping(existing.id))
+              )
+                return yield* new ToolFailure({
+                  message: `Session ${existing.id} is a closed Code Mode agent() child and can't be continued. Start a new subagent instead (omit sessionID).`,
                 })
               const override = input.model === undefined ? undefined : yield* resolveModel(input.model)
               // Continuing with a different agent switches the child, mirroring create semantics

@@ -31,7 +31,7 @@ const formatIssue = SchemaIssue.makeFormatterDefault()
 type PathAction = FileAccess.ExternalDirectoryAuthorization["action"] | typeof ReadTool.name | typeof EditTool.name
 const agentKeys = new Set(["name", "variant", ...Object.keys(ConfigAgent.Info.fields)])
 // Fields only V2 understands. A file that uses any of them is read as V2, whatever else it contains.
-const nativeKeys = ["permissions", "request", "system", "disabled"]
+const nativeKeys = ["permissions", "request", "system"]
 
 export const Plugin = define({
   id: "opencode.config.agent",
@@ -71,13 +71,11 @@ export const Plugin = define({
         editor.update(current.id, (agent) => agent.permissions.push(...permissions))
       }
 
+      const disabled = new Map<Agent.ID, boolean>()
       for (const document of loaded.documents) {
         for (const [id, item] of Object.entries(document.info.agents ?? {})) {
           const agentID = Agent.ID.make(id)
-          if (item.disabled) {
-            editor.remove(agentID)
-            continue
-          }
+          if (item.disabled !== undefined) disabled.set(agentID, item.disabled)
 
           const exists = editor.get(agentID) !== undefined
           editor.update(agentID, (agent) => {
@@ -103,6 +101,10 @@ export const Plugin = define({
             }
           })
         }
+      }
+      // Definitions still merge while disabled so a later layer can re-enable them without losing their fields.
+      for (const [agentID, isDisabled] of disabled) {
+        if (isDisabled) editor.remove(agentID)
       }
     })
   }),
@@ -167,13 +169,19 @@ const decode = Effect.fnUntraced(function* (
   const legacy = unsupported.length > 0 && !keys.some((key) => nativeKeys.includes(key))
   if (!legacy && unsupported.length > 0)
     yield* Effect.logWarning("ignored unsupported agent fields", { path: file.filepath, fields: unsupported })
+  const frontmatter = { ...markdown.data }
+  // A disabled toggle does not make an otherwise-legacy file native; migrate it without dropping V1 fields.
+  if (legacy) {
+    frontmatter.disable = frontmatter.disabled ?? frontmatter.disable
+    delete frontmatter.disabled
+  }
   // Native files join a legacy model + variant without sending request/permissions through migration.
   const decoded = legacy
     ? Result.map(
-        decodeLegacyAgent({ name, ...markdown.data, prompt: body }, { errors: "all" }),
+        decodeLegacyAgent({ name, ...frontmatter, prompt: body }, { errors: "all" }),
         ConfigMigrateV1.migrateAgent,
       )
-    : decodeAgent({ ...ConfigMarkdown.joinLegacyVariant(markdown.data), system: body }, { errors: "all" })
+    : decodeAgent({ ...ConfigMarkdown.joinLegacyVariant(frontmatter), system: body }, { errors: "all" })
   if (Result.isFailure(decoded)) {
     yield* Effect.logWarning("agent file skipped", {
       filepath: file.filepath,

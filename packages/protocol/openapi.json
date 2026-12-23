@@ -1768,43 +1768,30 @@
                     ],
                     "description": "Archive the session with true or restore it with false. Repeating the current state is a no-op."
                   },
-                  "experimental": {
+                  "mute": {
                     "anyOf": [
                       {
-                        "type": "object",
-                        "properties": {
-                          "mute": {
-                            "anyOf": [
-                              {
-                                "$ref": "#/components/schemas/Session.Mute"
-                              },
-                              {
-                                "type": "null"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "description": "Experimental: may change without compatibility guarantees. Mute the session until `until`, or until it is cleared when `until` is absent. null clears the mute."
-                          },
-                          "unread": {
-                            "anyOf": [
-                              {
-                                "type": "boolean"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "description": "Experimental: may change without compatibility guarantees. Mark the session unread with true, or clear the mark with false."
-                          }
-                        },
-                        "additionalProperties": false
+                        "$ref": "#/components/schemas/Session.Mute"
+                      },
+                      {
+                        "type": "null"
                       },
                       {
                         "type": "null"
                       }
-                    ]
+                    ],
+                    "description": "Mute the session until `until`, or until it is cleared when `until` is absent. null clears the mute."
+                  },
+                  "unread": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Mark the session unread with true, or clear the mark with false."
                   }
                 },
                 "additionalProperties": false
@@ -5282,7 +5269,7 @@
             }
           }
         },
-        "description": "Mark the idle transition observed by the viewer as viewed, and clear a mark set by hand with experimental.unread.",
+        "description": "Mark the idle transition observed by the viewer as viewed, and clear a mark set by hand with unread.",
         "summary": "View session",
         "requestBody": {
           "content": {
@@ -29444,27 +29431,18 @@
           "revert": {
             "$ref": "#/components/schemas/Session.Revert"
           },
-          "experimental": {
-            "type": "object",
-            "properties": {
-              "mute": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/Session.Mute"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "Silences the session's notifications on every client. null when not muted. A mute whose `until` has passed counts as not muted; nothing clears it."
+          "mute": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Session.Mute"
               },
-              "unread": {
-                "type": "boolean",
-                "description": "Marked unread by hand. Viewing the session clears it."
+              {
+                "type": "null"
               }
-            },
-            "required": ["mute", "unread"],
-            "additionalProperties": false
+            ]
+          },
+          "unread": {
+            "type": "boolean"
           },
           "location": {
             "$ref": "#/components/schemas/Location.PublicRef"

@@ -69,17 +69,17 @@ it.live("mutes a session and marks it unread through PATCH", () =>
   Effect.gen(function* () {
     const request = yield* makeRequest()
     const created = Schema.decodeUnknownSync(SessionResponse)(yield* request("/api/session", "POST", {}))
-    const update = (experimental: { mute?: { until?: number } | null; unread?: boolean }) =>
+    const update = (input: { mute?: { until?: number } | null; unread?: boolean }) =>
       Effect.gen(function* () {
-        yield* request(`/api/session/${created.data.id}`, "PATCH", { experimental })
+        yield* request(`/api/session/${created.data.id}`, "PATCH", input)
         const body = yield* request(`/api/session/${created.data.id}`, "GET")
-        return Schema.decodeUnknownSync(SessionResponse)(body).data.experimental
+        return Schema.decodeUnknownSync(SessionResponse)(body).data
       })
-    expect(created.data.experimental).toEqual({ mute: null, unread: false })
+    expect(created.data).toMatchObject({ mute: null, unread: false })
 
-    expect(yield* update({ mute: { until: 5 } })).toEqual({ mute: { until: 5 }, unread: false })
-    expect(yield* update({ unread: true })).toEqual({ mute: { until: 5 }, unread: true })
-    expect(yield* update({ mute: {} })).toEqual({ mute: {}, unread: true })
-    expect(yield* update({ mute: null, unread: false })).toEqual({ mute: null, unread: false })
+    expect(yield* update({ mute: { until: 5 } })).toMatchObject({ mute: { until: 5 }, unread: false })
+    expect(yield* update({ unread: true })).toMatchObject({ mute: { until: 5 }, unread: true })
+    expect((yield* update({ mute: {} })).mute).toEqual({})
+    expect(yield* update({ mute: null, unread: false })).toMatchObject({ mute: null, unread: false })
   }).pipe(Effect.scoped),
 )

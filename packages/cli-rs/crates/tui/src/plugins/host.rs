@@ -485,6 +485,18 @@ impl Host for Tui {
         Some(self.reads.revision.get())
     }
 
+    fn read_revisions(&self) -> Option<opencode_plugin::ReadRevisions> {
+        (self.data.revision() == self.reads.noted.get() && !self.sync_held()).then(|| opencode_plugin::ReadRevisions {
+            sessions: self.reads.sessions_revision.get(),
+            tabs: (
+                self.reads.revision.get(),
+                self.reads.tabs_revision.get(),
+                self.tabs.version(),
+                matches!(self.config().tabs.scope, opencode_local::cli_config::TabsScope::Cwd),
+            ),
+        })
+    }
+
     fn router(&self) -> Option<&opencode_plugin::interact::Router> {
         Some(&self.router)
     }
@@ -769,6 +781,10 @@ pub struct Reads {
     watchers: RefCell<Vec<Weak<Push>>>,
     telling: Cell<bool>,
     revision: Rc<Cell<u64>>,
+    /// Store revision reflected in `sessions_revision` and `tabs_revision`.
+    noted: Cell<u64>,
+    sessions_revision: Cell<u64>,
+    tabs_revision: Cell<u64>,
     counting: RefCell<Vec<Disposer>>,
     server: RefCell<(Option<Location>, Vec<PluginInfo>)>,
     /// What the last change batch changed, for the plugins.
@@ -1288,6 +1304,25 @@ pub(super) fn fallback_shown(tui: &Tui) -> bool {
 /// session tabs, once the current event is handled.
 pub fn local_changed(tui: &Tui) {
     tui.reads.changed(tui);
+}
+
+/// Records the store revision `seen` for cached heavy script reads (`sessions` and `tabs`).
+pub(crate) fn note_changes(tui: &Tui, seen: u64, changes: &Changes, tab_statuses: bool) {
+    if changes.sessions() || changes.any(Touched::INFO | Touched::STATUS) {
+        tui.reads.sessions_revision.set(tui.reads.sessions_revision.get().wrapping_add(1));
+    }
+    if tab_statuses
+        || changes.sessions()
+        || changes.any(Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS)
+    {
+        tui.reads.tabs_revision.set(tui.reads.tabs_revision.get().wrapping_add(1));
+    }
+    tui.reads.noted.set(seen);
+}
+
+/// Marks the cached `tabs` snapshot stale when the active route changes.
+pub(crate) fn note_route_changed(tui: &Tui) {
+    tui.reads.tabs_revision.set(tui.reads.tabs_revision.get().wrapping_add(1));
 }
 
 /// Records whether the reader scrolled `session`'s transcript up from its last row, where Quiet's live line is. The

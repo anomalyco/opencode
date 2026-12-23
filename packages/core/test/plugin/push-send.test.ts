@@ -134,9 +134,9 @@ it.live("a plugin's notification for a muted session is not sent", () =>
     const session = yield* context.session.create()
     const key = yield* phone()
 
-    yield* context.session.update({ sessionID: session.id, experimental: { mute: {} } })
+    yield* context.session.update({ sessionID: session.id, mute: {} })
     yield* context.experimental.push.send({ id: "muted", sessionID: session.id, body: "Failed" })
-    yield* context.session.update({ sessionID: session.id, experimental: { mute: null } })
+    yield* context.session.update({ sessionID: session.id, mute: null })
     yield* context.experimental.push.send({ id: "unmuted", sessionID: session.id, body: "Failed" })
     yield* waitUntil(Effect.sync(() => boxes.length === 1))
     expect(open(key, boxes[0]!)).toMatchObject({ id: "unmuted" })

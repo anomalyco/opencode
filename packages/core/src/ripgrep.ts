@@ -75,7 +75,7 @@ export class Error extends Schema.TaggedError<Error>()("Ripgrep.Error", {
   cause: Schema.optional(Schema.Defect()),
 }) {}
 
-export class InvalidGlobError extends Error {}
+export class InvalidGlobError extends globalThis.Error {}
 
 export class InvalidPatternError extends Schema.TaggedError<InvalidPatternError>()("Ripgrep.InvalidPatternError", {
   pattern: Schema.String,
@@ -117,9 +117,9 @@ export interface GrepInput {
 }
 
 export interface Interface {
-  readonly find: (input: FindInput) => Effect.Effect<readonly Entry[], Error>
-  readonly glob: (input: GlobInput) => Effect.Effect<readonly Entry[], Error>
-  readonly grep: (input: GrepInput) => Effect.Effect<readonly Match[], Error | InvalidPatternError>
+  readonly find: (input: FindInput) => Effect.Effect<readonly Entry[], Error | InvalidGlobError>
+  readonly glob: (input: GlobInput) => Effect.Effect<readonly Entry[], Error | InvalidGlobError>
+  readonly grep: (input: GrepInput) => Effect.Effect<readonly Match[], Error | InvalidGlobError | InvalidPatternError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Ripgrep") {}
@@ -191,7 +191,7 @@ const layer = Layer.effect(
           if (code === 2) {
             // rg 13 omits the program name. Ignore-file diagnostics start with a path and line number.
             const prefix = /^(?:rg: )?error parsing glob /.exec(stderr)
-            if (prefix) return yield* new InvalidGlobError({ message: stderr.slice(prefix[0].length).trimEnd() })
+            if (prefix) return yield* Effect.fail(new InvalidGlobError(stderr.slice(prefix[0].length).trimEnd()))
           }
           if (input.pattern && code === 2 && isInvalidPattern(stderr)) {
             return yield* new InvalidPatternError({ pattern: input.pattern, message: stderr.trim() })
@@ -205,7 +205,7 @@ const layer = Layer.effect(
       const abortable = input.signal ? program.pipe(Effect.raceFirst(waitForAbort(input.signal))) : program
       return abortable.pipe(
         Effect.mapError((cause) =>
-          cause instanceof Error || cause instanceof InvalidPatternError
+          cause instanceof Error || cause instanceof InvalidGlobError || cause instanceof InvalidPatternError
             ? cause
             : failure("ripgrep execution failed", cause),
         ),

@@ -79,12 +79,12 @@ impl Server {
     /// this and does nothing.
     pub async fn set_muted(&self, session: &str, on: bool) -> Result<(), WireError> {
         let mute = if on { serde_json::json!({}) } else { Value::Null };
-        self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "experimental": { "mute": mute } }))).await.map(|_| ())
+        self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "mute": mute }))).await.map(|_| ())
     }
 
     /// Marks `session` unread, or clears that, apart from when it was last viewed.
     pub async fn set_unread(&self, session: &str, on: bool) -> Result<(), WireError> {
-        self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "experimental": { "unread": on } }))).await.map(|_| ())
+        self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "unread": on }))).await.map(|_| ())
     }
 
     /// Replaces `session`'s metadata (`PATCH /api/session/:id` with `{ metadata }`).
