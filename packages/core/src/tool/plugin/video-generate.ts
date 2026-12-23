@@ -152,9 +152,10 @@ export const track = Effect.fnUntraced(function* (input: {
                 resources: [actual.resource],
                 ...Permission.invocation(auth.context),
               }
+              const aliasOptions = { aliases: FileAccess.aliases([actual]) }
               yield* replaces
-                ? auth.permission.assert({ ...request, save: [FileAccess.always(actual)] })
-                : auth.permission.assertNotDenied(request)
+                ? auth.permission.assert({ ...request, save: [FileAccess.always(actual)] }, aliasOptions)
+                : auth.permission.assertNotDenied(request, aliasOptions)
               return actual.absolute
             })
           : file
@@ -386,12 +387,15 @@ export const Plugin = {
               })
               if (target && sibling) {
                 yield* access.authorizeExternal([target, sibling], context)
-                yield* permission.assert({
-                  action: "edit",
-                  resources: [target.resource],
-                  save: [FileAccess.always(target)],
-                  ...Permission.invocation(context),
-                })
+                yield* permission.assert(
+                  {
+                    action: "edit",
+                    resources: [target.resource],
+                    save: [FileAccess.always(target)],
+                    ...Permission.invocation(context),
+                  },
+                  { aliases: FileAccess.aliases([target]) },
+                )
               }
               const start = input.start ? yield* readFrame(input.start, context) : undefined
               const end = input.end ? yield* readFrame(input.end, context) : undefined

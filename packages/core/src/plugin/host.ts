@@ -499,8 +499,9 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
           ),
         ),
       // Plain rejections stay defects, as for built-in tools, so they end the step.
+      // Plugins only see `ctx.location.directory`, never a session's `CurrentWorkingDirectory`.
       assert: (input) =>
-        permission.assert(input).pipe(
+        permission.assert(input, { directory: location.directory }).pipe(
           Effect.catchTags({
             "Permission.BlockedError": (error) => Effect.fail(new Tool.Error({ message: error.message, error })),
             "Permission.CorrectedError": (error) => Effect.fail(new Tool.Error({ message: error.feedback, error })),

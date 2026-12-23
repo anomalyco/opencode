@@ -11,6 +11,7 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import { Flag } from "../../flag.js"
 import { toolFailure } from "../runtime.js"
+import { FileAccess } from "../../file-access.js"
 import { FileMutation } from "../../file-mutation.js"
 import { FileWrite } from "../../file-write.js"
 import { Permission } from "../../permission.js"
@@ -350,12 +351,15 @@ export const Plugin = {
               yield* fileWrite.authorize(target, context, preview)
               if (replacements === 0) {
                 // The hint shows file contents, so only when reading this file is already allowed.
-                const readable = yield* permission.allows({
-                  action: "read",
-                  resources: [target.resource],
-                  save: ["*"],
-                  ...Permission.invocation(context),
-                })
+                const readable = yield* permission.allows(
+                  {
+                    action: "read",
+                    resources: [target.resource],
+                    save: ["*"],
+                    ...Permission.invocation(context),
+                  },
+                  { aliases: FileAccess.aliases([target]) },
+                )
                 const hint = readable ? missHint(source, input.oldString, input.newString) : undefined
                 return yield* new ToolFailure({
                   message: `Could not find oldString in ${input.path}. It must match exactly, including whitespace and indentation.${hint ? `\n\n${hint}` : ""}`,

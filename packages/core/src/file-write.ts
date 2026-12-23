@@ -70,14 +70,17 @@ const layer = Layer.effect(
       context: FileAccess.Invocation,
       preview?: FileDiff.Info,
     ) {
-      yield* permission.assert({
-        action: "edit",
-        resources: [target.resource],
-        save: [FileAccess.always(target)],
-        // Shallow-copy so permission.evaluate hooks mutating the preview cannot alter a caller's diff.
-        metadata: preview ? { files: [{ ...preview }] } : undefined,
-        ...Permission.invocation(context),
-      })
+      yield* permission.assert(
+        {
+          action: "edit",
+          resources: [target.resource],
+          save: [FileAccess.always(target)],
+          // Shallow-copy so permission.evaluate hooks mutating the preview cannot alter a caller's diff.
+          metadata: preview ? { files: [{ ...preview }] } : undefined,
+          ...Permission.invocation(context),
+        },
+        { aliases: FileAccess.aliases([target]) },
+      )
     })
 
     const commit = Effect.fn("FileWrite.commit")(function* (target: FileAccess.Target, content: string) {
