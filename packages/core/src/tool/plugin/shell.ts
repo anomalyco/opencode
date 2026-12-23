@@ -551,11 +551,11 @@ export const Plugin = {
       // moves the script, with the command, to the background.
       const stops = background || context.codemode === true
       const requested = "timeout" in input ? input.timeout : undefined
-      // Code Mode defaults to CODEMODE_TIMEOUT_MS (0 when omitted inside an automation so its own limit applies),
-      // treats 0 as no timeout, and has no upper cap. A direct foreground timeout of 0 falls back to the default so
-      // it can't block a turn. A persistent shell is clamped to 0 after the before hook runs below.
+      // Code Mode defaults to CODEMODE_TIMEOUT_MS, treats 0 as no timeout, and has no upper cap. A direct foreground
+      // timeout of 0 falls back to the default so it can't block a turn. A persistent shell is clamped to 0 after the
+      // before hook runs below.
       const timeout =
-        context.codemode === true && context.automation === undefined
+        context.codemode === true
           ? (requested ?? CODEMODE_TIMEOUT_MS)
           : stops
             ? (requested ?? 0)
