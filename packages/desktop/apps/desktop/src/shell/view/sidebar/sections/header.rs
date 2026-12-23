@@ -288,7 +288,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
 /// among them. A press folds it, a double press or Rename section names it in place, the end slot
 /// removes it (its sessions go back to the list) and a right-click opens its menu.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn recent(s: &App, p: &Pal, key: &str, id: &str, name: &str, collapsed: bool, count: usize, status: Option<TabItemStatus>) -> El {
+pub(crate) fn recent(s: &App, p: &Pal, key: &str, id: &str, name: &str, collapsed: bool, count: usize, status: Option<TabItemStatus>, targeted: bool) -> El {
     let editing = sec::state(s).naming.editing().filter(|(cur, _)| *cur == id).map(|(_, field)| field);
     if let Some(field) = editing {
         let head = section_head::motion(row().key(key).role("button").label(if collapsed { format!("{name} ({count})") } else { name.to_owned() }).expanded(!collapsed)
@@ -299,7 +299,7 @@ pub(crate) fn recent(s: &App, p: &Pal, key: &str, id: &str, name: &str, collapse
     let mut h = DefaultHasher::new();
     1u8.hash(&mut h);
     hash_env(p, &mut h);
-    (key, id, name, collapsed, collapsed.then_some(count), shown_status, s.settings.new_navigation.show_count).hash(&mut h);
+    (key, id, name, collapsed, collapsed.then_some(count), shown_status, s.settings.new_navigation.show_count, targeted).hash(&mut h);
     let ver = h.finish();
     rune::memo(key, ver, || {
         let head = section_head::motion(row().key(key).role("button").label(if collapsed { format!("{name} ({count})") } else { name.to_owned() }).expanded(!collapsed)
@@ -307,11 +307,14 @@ pub(crate) fn recent(s: &App, p: &Pal, key: &str, id: &str, name: &str, collapse
         let slot = removable_end_slot(p, id, shown_status);
         let id: Rc<str> = Rc::from(id);
         let (toggle_id, rename_id, menu_id) = (Rc::clone(&id), Rc::clone(&id), id);
-        head.hover(p.hover).pl(section_head::PAD_START).pr(section_head::PAD_END).gap(section_head::GAP)
-            .child(section_head::heading(name.to_owned(), section_head::heading_ink(p), Some(p.muted), false))
+        let (wash, ring) = target_tint(p, targeted, false).unwrap_or((Color::TRANSPARENT, 0.0));
+        head.hover(if targeted { Color::TRANSPARENT } else { p.hover }).pl(section_head::PAD_START).pr(section_head::PAD_END).gap(section_head::GAP)
+            .child(section_head::heading(name.to_owned(), if targeted { p.text } else { section_head::heading_ink(p) }, (!targeted).then_some(p.muted), false))
             .children(section_head::folded_count(s, p, collapsed, count))
             .child(el().grow(1.0))
             .child(section_head::tail(slot))
+            .fill(wash)
+            .box_shadow(Pal::ring_in(p.accent.alpha(ring)))
             .on_press(move |s: &mut App, _: &mut Tx| sec::sessions::fold(s, &toggle_id))
             .on_double_press(move |s: &mut App, tx: &mut Tx| sec::start_rename(s, &rename_id, tx))
             .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| super::menu::recent_header(s, &menu_id, collapsed, press.into(), tx))
