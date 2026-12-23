@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Otvori u Pregledu",
   "rune.image.save": "Spremi sliku kao…",
   "rune.jobs.readOnly": "Ovaj je prozor samo za čitanje. Ponovo pokreni bez --read-only za radnje.",
+  "rune.location.home": "Početni folder",
   "rune.menu.edit.find": "Pronađi…",
   "rune.menu.edit.findNext": "Pronađi sljedeće",
   "rune.menu.edit.findPrevious": "Pronađi prethodno",

@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Відкрити в Перегляді",
   "rune.image.save": "Зберегти зображення як…",
   "rune.jobs.readOnly": "Це вікно лише для читання. Перезапустіть без --read-only, щоб діяти.",
+  "rune.location.home": "Домашня папка",
   "rune.menu.edit.find": "Знайти…",
   "rune.menu.edit.findNext": "Знайти наступне",
   "rune.menu.edit.findPrevious": "Знайти попереднє",

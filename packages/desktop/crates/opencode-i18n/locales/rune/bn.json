@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Preview-তে খুলুন",
   "rune.image.save": "ছবি এভাবে সংরক্ষণ করুন…",
   "rune.jobs.readOnly": "এই উইন্ডোটি শুধু পড়ার জন্য। কাজ করতে --read-only ছাড়া আবার চালু করুন।",
+  "rune.location.home": "হোম ফোল্ডার",
   "rune.menu.edit.find": "খুঁজুন…",
   "rune.menu.edit.findNext": "পরবর্তীটি খুঁজুন",
   "rune.menu.edit.findPrevious": "পূর্ববর্তীটি খুঁজুন",

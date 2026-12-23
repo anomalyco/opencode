@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Atvērt lietotnē Priekšskatījums",
   "rune.image.save": "Saglabāt attēlu kā…",
   "rune.jobs.readOnly": "Šis logs ir tikai lasāms. Lai rīkotos, palaidiet atkārtoti bez --read-only.",
+  "rune.location.home": "Mājas mape",
   "rune.menu.edit.find": "Meklēt",
   "rune.menu.edit.findNext": "Atrast nākamo",
   "rune.menu.edit.findPrevious": "Atrast iepriekšējo",

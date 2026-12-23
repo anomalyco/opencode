@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Avaa Esikatselussa",
   "rune.image.save": "Tallenna kuva nimellä…",
   "rune.jobs.readOnly": "Tämä ikkuna on vain luku -tilassa. Käynnistä uudelleen ilman --read-only-valitsinta toimiaksesi.",
+  "rune.location.home": "Kotikansio",
   "rune.menu.edit.find": "Etsi…",
   "rune.menu.edit.findNext": "Etsi seuraava",
   "rune.menu.edit.findPrevious": "Etsi edellinen",

@@ -143,6 +143,7 @@
   "rune.image.openPreview": "미리보기에서 열기",
   "rune.image.save": "다른 이름으로 이미지 저장…",
   "rune.jobs.readOnly": "이 창은 읽기 전용입니다. 작업하려면 --read-only 없이 다시 실행하세요.",
+  "rune.location.home": "홈 폴더",
   "rune.menu.edit.find": "찾기…",
   "rune.menu.edit.findNext": "다음 찾기",
   "rune.menu.edit.findPrevious": "이전 찾기",

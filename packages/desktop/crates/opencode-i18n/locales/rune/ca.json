@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Obre a la Previsualització",
   "rune.image.save": "Desa la imatge com a…",
   "rune.jobs.readOnly": "Aquesta finestra és només de lectura. Torna-la a obrir sense --read-only per actuar.",
+  "rune.location.home": "Carpeta personal",
   "rune.menu.edit.find": "Troba",
   "rune.menu.edit.findNext": "Cerca el següent",
   "rune.menu.edit.findPrevious": "Cerca l'anterior",

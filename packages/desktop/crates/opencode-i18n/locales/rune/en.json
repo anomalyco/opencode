@@ -361,6 +361,7 @@
   "rune.link.menu.copy": "Copy link",
   "rune.link.menu.open": "Open link",
   "rune.link.menu.openInBrowser": "Open in OpenCode's browser",
+  "rune.location.home": "Home",
   "rune.location.moveTo": "Move to {{name}}",
   "rune.location.noReply": "No answer from the server. The move may still finish.",
   "rune.mcpApp.failed": "Couldn't show the {{server}} app",

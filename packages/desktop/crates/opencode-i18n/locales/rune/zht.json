@@ -143,6 +143,7 @@
   "rune.image.openPreview": "在「預覽程式」中開啟",
   "rune.image.save": "將圖片另存為…",
   "rune.jobs.readOnly": "此視窗為唯讀。請不加 --read-only 重新啟動以進行操作。",
+  "rune.location.home": "主資料夾",
   "rune.menu.edit.find": "搜尋…",
   "rune.menu.edit.findNext": "尋找下一個",
   "rune.menu.edit.findPrevious": "尋找上一個",

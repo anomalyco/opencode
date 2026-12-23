@@ -143,6 +143,7 @@
   "rune.image.openPreview": "فتح في المعاينة",
   "rune.image.save": "حفظ الصورة باسم…",
   "rune.jobs.readOnly": "هذه النافذة للقراءة فقط. أعد التشغيل دون --read-only لتتمكن من التصرف.",
+  "rune.location.home": "المجلد الرئيسي",
   "rune.menu.edit.find": "بحث…",
   "rune.menu.edit.findNext": "البحث عن التالي",
   "rune.menu.edit.findPrevious": "البحث عن السابق",

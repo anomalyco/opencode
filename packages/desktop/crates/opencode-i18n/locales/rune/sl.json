@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Odpri v Predogledu",
   "rune.image.save": "Shrani sliko kot…",
   "rune.jobs.readOnly": "To okno je samo za branje. Znova zaženite brez --read-only, da ukrepate.",
+  "rune.location.home": "Domača mapa",
   "rune.menu.edit.find": "Najdi…",
   "rune.menu.edit.findNext": "Najdi naslednje",
   "rune.menu.edit.findPrevious": "Najdi prejšnje",

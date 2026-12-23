@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Hape në Pamje paraprake",
   "rune.image.save": "Ruaje imazhin si…",
   "rune.jobs.readOnly": "Kjo dritare është vetëm për lexim. Rinise pa --read-only për të vepruar.",
+  "rune.location.home": "Dosja e shtëpisë",
   "rune.menu.edit.find": "Gjeni",
   "rune.menu.edit.findNext": "Gjej tjetrën",
   "rune.menu.edit.findPrevious": "Gjej të mëparshmen",

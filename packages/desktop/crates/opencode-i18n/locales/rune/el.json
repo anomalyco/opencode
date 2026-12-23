@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Άνοιγμα στην Προεπισκόπηση",
   "rune.image.save": "Αποθήκευση εικόνας ως…",
   "rune.jobs.readOnly": "Αυτό το παράθυρο είναι μόνο για ανάγνωση. Επανεκκινήστε χωρίς --read-only για να ενεργήσετε.",
+  "rune.location.home": "Αρχικός φάκελος",
   "rune.menu.edit.find": "Εύρεση…",
   "rune.menu.edit.findNext": "Εύρεση επόμενου",
   "rune.menu.edit.findPrevious": "Εύρεση προηγούμενου",

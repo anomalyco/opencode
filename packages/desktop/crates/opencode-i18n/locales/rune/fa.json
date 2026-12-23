@@ -143,6 +143,7 @@
   "rune.image.openPreview": "باز کردن در پیش‌نمایش",
   "rune.image.save": "ذخیره تصویر با نام…",
   "rune.jobs.readOnly": "این پنجره فقط‌خواندنی است. برای انجام کار، بدون --read-only دوباره اجرا کنید.",
+  "rune.location.home": "پوشهٔ خانه",
   "rune.menu.edit.find": "جستجو…",
   "rune.menu.edit.findNext": "یافتن بعدی",
   "rune.menu.edit.findPrevious": "یافتن قبلی",

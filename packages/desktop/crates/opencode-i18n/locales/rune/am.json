@@ -143,6 +143,7 @@
   "rune.image.openPreview": "በPreview ክፈት",
   "rune.image.save": "ምስሉን አስቀምጥ እንደ…",
   "rune.jobs.readOnly": "ይህ መስኮት ለንባብ ብቻ ነው። እርምጃ ለመውሰድ ያለ --read-only እንደገና አስጀምር።",
+  "rune.location.home": "መነሻ አቃፊ",
   "rune.menu.edit.find": "ፈልግ…",
   "rune.menu.edit.findNext": "ቀጣዩን ፈልግ",
   "rune.menu.edit.findPrevious": "ቀዳሚውን ፈልግ",

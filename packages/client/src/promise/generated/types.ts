@@ -3172,7 +3172,6 @@ export type ConfigEntry =
           browser_stream_tunnel?: boolean
           rich_media?: boolean
           mcp_apps?: boolean
-          no_project?: boolean
           sidebar_multi_select?: boolean
           video_generate?:
             | boolean
@@ -5740,8 +5739,6 @@ export type ExperimentalSpaceUnsubscribeInput = { readonly stream: string; reado
 export type ExperimentalSpaceUnsubscribeOutput = void
 
 export type ExperimentalSpaceResetOutput = void
-
-export type ExperimentalLocationScratchOutput = LocationPublicRef
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

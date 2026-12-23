@@ -67,14 +67,7 @@ export const root = Effect.fn("Project.root")(
   Effect.orElseSucceed(() => undefined),
 )
 
-// An independent Project key keeps each scratch folder's permissions and working root separate.
 const uuid = Schema.is(Schema.String.check(Schema.isUUID(4)))
-export const scratch = Effect.fn("Project.scratch")(function* (fs: FSUtil.Interface, global: Global.Interface) {
-  const directory = path.join(global.data, "scratch", crypto.randomUUID())
-  yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 })
-  return { directory: AbsolutePath.make(yield* fs.resolve(directory)) }
-})
-
 export const ACTIVATE_INTERVAL = 60_000
 const SWEEP_INTERVAL = Duration.hours(1)
 
@@ -465,7 +458,7 @@ const layer = Layer.effect(
         })
       }
       const directory = AbsolutePath.make(yield* fs.resolve(input))
-      // Previously created sessions must still resolve when no_project is off.
+      // Sessions started with the removed no_project experiment each keep their own scratch folder and project.
       if (path.dirname(directory) === scratchRoot && uuid(path.basename(directory))) {
         const project = { id: ID.make(`scratch-${path.basename(directory)}`), directory, canonical: directory }
         if (options?.persist !== false) yield* upsertProject(db, project).pipe(Effect.orDie)

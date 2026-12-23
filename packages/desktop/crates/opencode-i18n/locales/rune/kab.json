@@ -354,6 +354,7 @@
   "rune.link.menu.copy": "Nɣel aseɣwen",
   "rune.link.menu.open": "Ldi aseɣwen",
   "rune.link.menu.openInBrowser": "Ldi deg yiminig n OpenCode",
+  "rune.location.home": "Akaram agejdan",
   "rune.location.moveTo": "Smutti ɣer {{name}}",
   "rune.location.noReply": "Ulac tiririt seg uqeddac. Yezmer usmutti ad ifak ɣas akken.",
   "rune.mcpApp.failed": "Ur nezmir ara ad d-nesken asnas n {{server}}",

@@ -1,7 +1,7 @@
 //! ⇧⌘O ("Search projects"), Desktop's project and worktree switcher (`new-session/location/dialog.tsx`),
 //! which the new-session page's project and worktree buttons open too.
 //!
-//! Lists `+ Add project` (`⌘O`) and (when offered) `No project` at the top, followed by a single
+//! Lists `+ Add project` (`⌘O`) and the server's home folder at the top, followed by a single
 //! flat list of projects (this client's used ones first, then the rest), with each Git project's
 //! worktrees behind its chevron. Selecting a project updates the open draft's folder on a New
 //! Session page, or opens a new session in that project from anywhere else.
@@ -11,6 +11,7 @@ mod location;
 pub mod servers;
 pub mod view;
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 
 use opencode_i18n::t;
@@ -42,11 +43,11 @@ pub trait ProjectSwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppOve
     fn used_projects(&self) -> Vec<&Project>;
     fn other_projects(&self) -> Vec<&Project>;
     fn project_worktrees(&self, id: &str, root: &str) -> Vec<String>;
+    /// The active server's home folder, once known.
+    fn home_folder(&self) -> Option<Cow<'_, str>>;
 
     // Route & draft state
     fn is_draft_route(&self) -> bool;
-    fn offers_scratch(&self) -> bool;
-    fn choose_scratch(&mut self, tx: &mut Tx);
     fn is_stage(&self) -> bool { false }
     fn open_draft_tab(&mut self, tx: &mut Tx);
     fn set_composer_focused(&mut self, focused: bool);
@@ -241,7 +242,8 @@ pub enum RowKind {
     Create { project_id: String, directory: String, server: Option<ServerKey> },
     Branch,
     Add,
-    NoProject,
+    /// The active server's home folder.
+    Home { directory: String },
     /// A server Add project adds to (the Servers step).
     Server { key: ServerKey },
 }
@@ -353,10 +355,12 @@ fn step_rows(host: &dyn ProjectSwitcherHost, open: &OpenState, q: &str) -> Vec<S
             let mut matcher = QueryMatcher::new(q);
             let mut out = Vec::new();
             servers::push_project_action_rows(host, &mut out, &mut matcher);
+            let home = host.home_folder();
             let used = host.used_projects().into_iter().map(|p| (p, true));
             let others = host.other_projects().into_iter().map(|p| (p, false));
             out.extend(
                 used.chain(others)
+                    .filter(|(p, _)| !servers::shown_as_home(home.as_deref(), p))
                     .filter(|(p, _)| matcher.matches_any(&[&p.name, &p.directory]))
                     .map(|(p, used)| project_row_item(p, used)),
             );
@@ -366,11 +370,11 @@ fn step_rows(host: &dyn ProjectSwitcherHost, open: &OpenState, q: &str) -> Vec<S
 }
 
 pub(crate) fn is_top_action(kind: &RowKind) -> bool {
-    matches!(kind, RowKind::Add | RowKind::NoProject)
+    matches!(kind, RowKind::Add | RowKind::Home { .. })
 }
 
 /// The lit row. Top actions stay above the projects without taking the default highlight, so Enter
-/// still picks the first matching project (falling back to `No project`, then `Add project`).
+/// still picks the first matching project (falling back to the home folder, then `Add project`).
 pub fn active(host: &dyn ProjectSwitcherHost, rows: &[SwitcherRow]) -> Option<String> {
     let open = host.project_switcher().state.open_state()?;
     if let Highlight::Chosen { key, .. } = &open.active && rows.iter().any(|r| &r.key == key) {
@@ -612,7 +616,17 @@ fn choose_here(host: &mut dyn ProjectSwitcherHost, row: SwitcherRow, worktree: b
             location_event(host, location::Event::BranchChosen(row.title), tx);
         }
         RowKind::Add => add_project(host, tx),
-        RowKind::NoProject => host.choose_scratch(tx),
+        RowKind::Home { directory } => {
+            tx.instant();
+            host.enqueue_branch_dir(directory.clone());
+            close(host, false);
+            if host.is_draft_route() {
+                host.set_draft_dir(directory);
+                host.auto_focus_composer(tx);
+            } else {
+                host.open_project_dir(&directory, true, tx);
+            }
+        }
         RowKind::Server { key } => {
             tx.instant();
             close(host, false);
@@ -675,8 +689,9 @@ pub fn key(host: &mut dyn ProjectSwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
         add_project(host, tx);
         return true;
     }
-    if !only && host.project_switcher().mode() == Some(&StepMode::Projects) && host.offers_scratch() && Bind::NoProject.matches_tx(ev, tx) {
-        host.choose_scratch(tx);
+    if !only && host.project_switcher().mode() == Some(&StepMode::Projects) && Bind::HomeFolder.matches_tx(ev, tx) && let Some(home) = host.home_folder() {
+        let row = servers::home_row(home.into_owned());
+        choose_here(host, row, false, None, tx);
         return true;
     }
     let (text_len, at_end, at_start) = {

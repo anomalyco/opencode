@@ -17262,78 +17262,6 @@
         "summary": "Reset revisions"
       }
     },
-    "/api/experimental/location/scratch": {
-      "post": {
-        "tags": ["experimental"],
-        "operationId": "experimental.location.scratch",
-        "parameters": [],
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "Location.PublicRef",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Location.PublicRef"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "InvalidRequestError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "UnauthorizedError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "ForbiddenError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "LocationNotFoundError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "ServiceUnavailableError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
-                }
-              }
-            }
-          }
-        },
-        "description": "Experimental: may change without compatibility guarantees. Create a persistent working directory for a session without a project.",
-        "summary": "Create a scratch location"
-      }
-    },
     "/api/shell": {
       "get": {
         "tags": ["shell"],
@@ -21745,9 +21673,6 @@
                 "type": "boolean"
               },
               "mcp_apps": {
-                "type": "boolean"
-              },
-              "no_project": {
                 "type": "boolean"
               },
               "sidebar_multi_select": {

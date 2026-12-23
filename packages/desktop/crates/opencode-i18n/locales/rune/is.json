@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Opna í Forskoðun",
   "rune.image.save": "Vista mynd sem…",
   "rune.jobs.readOnly": "Þessi gluggi er aðeins til lestrar. Ræstu aftur án --read-only til að aðhafast.",
+  "rune.location.home": "Heimamappa",
   "rune.menu.edit.find": "Finndu",
   "rune.menu.edit.findNext": "Finna næsta",
   "rune.menu.edit.findPrevious": "Finna fyrra",

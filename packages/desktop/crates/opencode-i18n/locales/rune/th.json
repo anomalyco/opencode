@@ -143,6 +143,7 @@
   "rune.image.openPreview": "เปิดในแสดงตัวอย่าง",
   "rune.image.save": "บันทึกรูปภาพเป็น…",
   "rune.jobs.readOnly": "หน้าต่างนี้เป็นแบบอ่านอย่างเดียว เปิดใหม่โดยไม่มี --read-only เพื่อดำเนินการ",
+  "rune.location.home": "โฟลเดอร์หลัก",
   "rune.menu.edit.find": "ค้นหา…",
   "rune.menu.edit.findNext": "ค้นหาถัดไป",
   "rune.menu.edit.findPrevious": "ค้นหาก่อนหน้า",

@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Ava rakenduses Eelvaade",
   "rune.image.save": "Salvesta pilt nimega…",
   "rune.jobs.readOnly": "See aken on kirjutuskaitstud. Tegutsemiseks käivita uuesti ilma --read-only võtmeta.",
+  "rune.location.home": "Kodukaust",
   "rune.menu.edit.find": "Otsi",
   "rune.menu.edit.findNext": "Otsi järgmist",
   "rune.menu.edit.findPrevious": "Otsi eelmist",

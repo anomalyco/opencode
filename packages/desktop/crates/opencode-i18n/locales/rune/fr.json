@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Ouvrir dans Aperçu",
   "rune.image.save": "Enregistrer l’image sous…",
   "rune.jobs.readOnly": "Cette fenêtre est en lecture seule. Relancez sans --read-only pour agir.",
+  "rune.location.home": "Dossier personnel",
   "rune.menu.edit.find": "Rechercher…",
   "rune.menu.edit.findNext": "Rechercher le suivant",
   "rune.menu.edit.findPrevious": "Rechercher le précédent",

@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Mở trong Xem trước",
   "rune.image.save": "Lưu hình ảnh thành…",
   "rune.jobs.readOnly": "Cửa sổ này chỉ đọc. Hãy khởi chạy lại không có --read-only để thao tác.",
+  "rune.location.home": "Thư mục chính",
   "rune.menu.edit.find": "Tìm…",
   "rune.menu.edit.findNext": "Tìm tiếp theo",
   "rune.menu.edit.findPrevious": "Tìm trước đó",

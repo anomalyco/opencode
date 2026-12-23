@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Önizleme'de aç",
   "rune.image.save": "Görseli farklı kaydet…",
   "rune.jobs.readOnly": "Bu pencere salt okunur. İşlem yapmak için --read-only olmadan yeniden başlatın.",
+  "rune.location.home": "Ana klasör",
   "rune.menu.edit.find": "Bul",
   "rune.menu.edit.findNext": "Sonrakini Bul",
   "rune.menu.edit.findPrevious": "Öncekini Bul",

@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Բացել Նախադիտումում",
   "rune.image.save": "Պահել պատկերը որպես…",
   "rune.jobs.readOnly": "Այս պատուհանը միայն կարդալու համար է։ Գործելու համար վերագործարկեք առանց --read-only-ի։",
+  "rune.location.home": "Տնային թղթապանակ",
   "rune.menu.edit.find": "Գտնել…",
   "rune.menu.edit.findNext": "Գտնել հաջորդը",
   "rune.menu.edit.findPrevious": "Գտնել նախորդը",

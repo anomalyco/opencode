@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Preview හි විවෘත කරන්න",
   "rune.image.save": "රූපය මෙලෙස සුරකින්න…",
   "rune.jobs.readOnly": "මෙම කවුළුව කියවීමට පමණි. ක්‍රියා කිරීමට --read-only නොමැතිව නැවත දියත් කරන්න.",
+  "rune.location.home": "නිවාස ෆෝල්ඩරය",
   "rune.menu.edit.find": "සොයන්න…",
   "rune.menu.edit.findNext": "ඊළඟ සොයන්න",
   "rune.menu.edit.findPrevious": "පෙර සොයන්න",

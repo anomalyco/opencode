@@ -143,6 +143,7 @@
   "rune.image.openPreview": "In Vorschau öffnen",
   "rune.image.save": "Bild speichern unter…",
   "rune.jobs.readOnly": "Dieses Fenster ist schreibgeschützt. Starten Sie ohne --read-only neu, um etwas zu tun.",
+  "rune.location.home": "Benutzerordner",
   "rune.menu.edit.find": "Suchen…",
   "rune.menu.edit.findNext": "Weitersuchen",
   "rune.menu.edit.findPrevious": "Rückwärts suchen",

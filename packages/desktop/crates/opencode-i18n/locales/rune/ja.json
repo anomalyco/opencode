@@ -143,6 +143,7 @@
   "rune.image.openPreview": "プレビューで開く",
   "rune.image.save": "名前を付けて画像を保存…",
   "rune.jobs.readOnly": "このウィンドウは読み取り専用です。操作するには --read-only なしで再起動してください。",
+  "rune.location.home": "ホームフォルダー",
   "rune.menu.edit.find": "検索…",
   "rune.menu.edit.findNext": "次を検索",
   "rune.menu.edit.findPrevious": "前を検索",

@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Öppna i Förhandsvisning",
   "rune.image.save": "Spara bild som…",
   "rune.jobs.readOnly": "Det här fönstret är skrivskyddat. Starta om utan --read-only för att agera.",
+  "rune.location.home": "Hemmapp",
   "rune.menu.edit.find": "Sök…",
   "rune.menu.edit.findNext": "Sök nästa",
   "rune.menu.edit.findPrevious": "Sök föregående",

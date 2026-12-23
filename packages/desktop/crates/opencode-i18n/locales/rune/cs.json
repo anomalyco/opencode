@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Otevřít v Náhledu",
   "rune.image.save": "Uložit obrázek jako…",
   "rune.jobs.readOnly": "Toto okno je jen pro čtení. Spusťte znovu bez --read-only, abyste mohli jednat.",
+  "rune.location.home": "Domovská složka",
   "rune.menu.edit.find": "Najít…",
   "rune.menu.edit.findNext": "Najít další",
   "rune.menu.edit.findPrevious": "Najít předchozí",

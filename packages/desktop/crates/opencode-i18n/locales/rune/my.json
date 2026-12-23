@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Preview တွင် ဖွင့်ရန်",
   "rune.image.save": "ပုံကို အဖြစ် သိမ်းရန်…",
   "rune.jobs.readOnly": "ဤဝင်းဒိုးသည် ဖတ်ရန်သာ ဖြစ်သည်။ လုပ်ဆောင်ရန် --read-only မပါဘဲ ပြန်ဖွင့်ပါ။",
+  "rune.location.home": "ပင်မဖိုင်တွဲ",
   "rune.menu.edit.find": "ရှာပါ…",
   "rune.menu.edit.findNext": "နောက်တစ်ခု ရှာရန်",
   "rune.menu.edit.findPrevious": "ယခင်တစ်ခု ရှာရန်",

@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Preview मा खोल्नुहोस्",
   "rune.image.save": "छवि यसरी सुरक्षित गर्नुहोस्…",
   "rune.jobs.readOnly": "यो विन्डो पढ्न मात्र हो। काम गर्न --read-only बिना फेरि सुरु गर्नुहोस्।",
+  "rune.location.home": "गृह फोल्डर",
   "rune.menu.edit.find": "खोज्नुहोस्…",
   "rune.menu.edit.findNext": "अर्को खोज्नुहोस्",
   "rune.menu.edit.findPrevious": "अघिल्लो खोज्नुहोस्",

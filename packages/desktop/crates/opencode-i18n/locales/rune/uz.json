@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Oldindan ko‘rishda ochish",
   "rune.image.save": "Rasmni boshqacha saqlash…",
   "rune.jobs.readOnly": "Bu oyna faqat o‘qish uchun. Amal bajarish uchun --read-only’siz qayta ishga tushiring.",
+  "rune.location.home": "Uy jildi",
   "rune.menu.edit.find": "Topish…",
   "rune.menu.edit.findNext": "Keyingisini topish",
   "rune.menu.edit.findPrevious": "Oldingisini topish",

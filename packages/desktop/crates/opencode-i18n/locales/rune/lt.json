@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Atidaryti Peržiūroje",
   "rune.image.save": "Išsaugoti vaizdą kaip…",
   "rune.jobs.readOnly": "Šis langas skirtas tik skaityti. Norėdami veikti, paleiskite iš naujo be --read-only.",
+  "rune.location.home": "Namų aplankas",
   "rune.menu.edit.find": "Rasti",
   "rune.menu.edit.findNext": "Rasti kitą",
   "rune.menu.edit.findPrevious": "Rasti ankstesnį",

@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Отвори во Преглед",
   "rune.image.save": "Зачувај слика како…",
   "rune.jobs.readOnly": "Овој прозорец е само за читање. Стартувај повторно без --read-only за да дејствуваш.",
+  "rune.location.home": "Домашна папка",
   "rune.menu.edit.find": "Најдете…",
   "rune.menu.edit.findNext": "Најди следно",
   "rune.menu.edit.findPrevious": "Најди претходно",

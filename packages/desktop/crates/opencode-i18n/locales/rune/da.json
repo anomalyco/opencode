@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Åbn i Eksempel",
   "rune.image.save": "Gem billede som…",
   "rune.jobs.readOnly": "Dette vindue er skrivebeskyttet. Genstart uden --read-only for at handle.",
+  "rune.location.home": "Hjemmemappe",
   "rune.menu.edit.find": "Find…",
   "rune.menu.edit.findNext": "Find næste",
   "rune.menu.edit.findPrevious": "Find forrige",

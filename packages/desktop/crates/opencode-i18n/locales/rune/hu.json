@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Megnyitás az Előnézetben",
   "rune.image.save": "Kép mentése másként…",
   "rune.jobs.readOnly": "Ez az ablak csak olvasható. A műveletekhez indítsa újra --read-only nélkül.",
+  "rune.location.home": "Saját mappa",
   "rune.menu.edit.find": "Keresés…",
   "rune.menu.edit.findNext": "Következő keresése",
   "rune.menu.edit.findPrevious": "Előző keresése",

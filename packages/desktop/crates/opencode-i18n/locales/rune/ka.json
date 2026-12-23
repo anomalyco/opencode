@@ -143,6 +143,7 @@
   "rune.image.openPreview": "გადახედვაში გახსნა",
   "rune.image.save": "სურათის შენახვა როგორც…",
   "rune.jobs.readOnly": "ეს ფანჯარა მხოლოდ წასაკითხადაა. მოქმედებისთვის ხელახლა გაუშვით --read-only-ის გარეშე.",
+  "rune.location.home": "საწყისი საქაღალდე",
   "rune.menu.edit.find": "ძიება…",
   "rune.menu.edit.findNext": "შემდეგის პოვნა",
   "rune.menu.edit.findPrevious": "წინას პოვნა",

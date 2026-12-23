@@ -352,6 +352,7 @@
   "rune.keySequence.cancel": "Cancelar",
   "rune.keySequence.leader": "Líder",
   "rune.keySequence.sendToTerminal": "Enviar para o terminal",
+  "rune.location.home": "Pasta pessoal",
   "rune.location.moveTo": "Mover para {{name}}",
   "rune.location.noReply": "Nenhuma resposta do servidor. A movimentação ainda pode ser concluída.",
   "rune.mediaTool.image": "Gerar imagem",
