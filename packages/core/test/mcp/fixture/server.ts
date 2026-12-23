@@ -26,8 +26,12 @@ export interface Spec {
 
 export type Era = "modern" | "legacy"
 
-/** The fixture over stdio. `silent` is a legacy server that never answers requests it doesn't know. */
-export type StdioSpec = Spec & { readonly era: Era; readonly silent?: boolean }
+/** The fixture over stdio. `silent` ignores unknown requests; `rejectInitialize` rejects `initialize` with an elicitation or unrelated error. */
+export type StdioSpec = Spec & {
+  readonly era: Era
+  readonly silent?: boolean
+  readonly rejectInitialize?: "elicitation" | "other"
+}
 
 /** What the server keeps across the instances it creates: modern HTTP builds one per request. */
 export interface State {

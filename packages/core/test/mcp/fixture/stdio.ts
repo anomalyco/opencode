@@ -1,6 +1,7 @@
 import { appendFileSync } from "node:fs"
 import type { JSONRPCMessage } from "@modelcontextprotocol/server"
 import { StdioServerTransport, serveStdio } from "@modelcontextprotocol/server/stdio"
+import { isRecord } from "@opencode/util/record"
 import { absurd } from "effect"
 import { make, type State, type StdioSpec } from "./server"
 
@@ -18,6 +19,31 @@ switch (spec.era) {
     const receive = transport.onmessage
     transport.onmessage = (message: JSONRPCMessage) => {
       if (spec.silent && "method" in message && message.method === "server/discover") return
+      if (spec.rejectInitialize && "method" in message && message.method === "initialize" && "id" in message) {
+        if (spec.rejectInitialize === "other") {
+          void transport.send({
+            jsonrpc: "2.0",
+            id: message.id,
+            error: { code: -32602, message: "Unsupported protocol version" },
+          })
+          return
+        }
+        const capabilities =
+          isRecord(message.params) && isRecord(message.params.capabilities) ? message.params.capabilities : undefined
+        const elicitation = isRecord(capabilities?.elicitation) ? capabilities.elicitation : undefined
+        const key = elicitation ? Object.keys(elicitation)[0] : undefined
+        if (key !== undefined) {
+          void transport.send({
+            jsonrpc: "2.0",
+            id: message.id,
+            error: {
+              code: -32603,
+              message: `Unrecognized field "${key}" (class io.modelcontextprotocol.spec.McpSchema$ClientCapabilities$Elicitation), not marked as ignorable (0 known properties: )`,
+            },
+          })
+          return
+        }
+      }
       receive?.(message)
     }
     break
