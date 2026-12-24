@@ -50,6 +50,23 @@ import { abbreviateHome } from "../util/path-format"
 
 export type Dispose = () => Promise<void>
 
+// Plugin ids come from package names or local paths, but storage keys become file names under the
+// storage directory. Keep ids that are already safe (and do not start with the escape marker) so
+// existing plugin data keeps its file. Escape the rest with a `_` prefix: `_` becomes `__`, safe
+// characters are copied, and any other UTF-16 code unit becomes `_` plus four hex digits. Escaped
+// ids always start with `_` and unchanged ids never do, so distinct ids cannot share a file.
+export function pluginStorageSegment(id: string) {
+  if (/^(?:[a-zA-Z0-9.-][a-zA-Z0-9._-]*)?$/.test(id)) return id
+  let segment = "_"
+  for (let index = 0; index < id.length; index++) {
+    const char = id.charAt(index)
+    if (char === "_") segment += "__"
+    else if (/^[a-zA-Z0-9.-]$/.test(char)) segment += char
+    else segment += `_${id.charCodeAt(index).toString(16).padStart(4, "0")}`
+  }
+  return segment
+}
+
 // Slot inputs erased to their union: the registry stores one render shape
 // regardless of which path a claim targets.
 export type SlotRender = (input: SlotMap[SlotPath]) => JSX.Element
@@ -117,6 +134,7 @@ export function createPluginContext(input: {
   registry: Registry
 }): Context {
   const host = input.host
+  const storageSegment = pluginStorageSegment(input.id)
   input.owned.push(async () => host.panel?.release(input.id))
   let context: Context
   let claims = 0
@@ -228,8 +246,8 @@ export function createPluginContext(input: {
       mode: host.keymap.mode,
     },
     storage: {
-      store: (key, options) => host.storage.store(`plugin.${input.id}.${key}`, options),
-      memory: (key, options) => host.storage.memory(`plugin.${input.id}.${key}`, options),
+      store: (key, options) => host.storage.store(`plugin.${storageSegment}.${key}`, options),
+      memory: (key, options) => host.storage.memory(`plugin.${storageSegment}.${key}`, options),
     },
     ui: {
       dialog: dialogApi,
