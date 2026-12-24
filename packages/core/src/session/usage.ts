@@ -6,7 +6,7 @@ import type { TokenUsage } from "@opencode/schema/token-usage"
 import type { Model } from "@opencode/schema/model"
 
 const finite = (value: number) => (Number.isFinite(value) ? value : 0)
-const safe = (value: number | undefined) => Math.max(0, finite(value ?? 0))
+const safe = (value: number | undefined) => Math.round(Math.max(0, finite(value ?? 0)))
 
 export const tokens = (usage: Usage | undefined): TokenUsage.Info => ({
   input: safe(usage?.nonCachedInputTokens),
