@@ -150,6 +150,7 @@
   "rune.message.quote": "उद्धृत करें",
   "rune.notice.backgroundShell": "बैकग्राउंड शेल",
   "rune.openIn.failed": "खोला नहीं जा सका",
+  "rune.openIn.systemEditor": "सिस्टम संपादक",
   "rune.queue.changeFailed": "कतार नहीं बदली जा सकी",
   "rune.queue.label": "कतारबद्ध प्रॉम्प्ट",
   "rune.review.noGit": "Git रिपॉज़िटरी नहीं है",

@@ -150,6 +150,7 @@
   "rune.message.quote": "Petik",
   "rune.notice.backgroundShell": "Shell latar belakang",
   "rune.openIn.failed": "Tidak dapat dibuka",
+  "rune.openIn.systemEditor": "Editor sistem",
   "rune.queue.changeFailed": "Tidak dapat mengubah baris gilir",
   "rune.queue.label": "Arahan dalam baris gilir",
   "rune.review.noGit": "Bukan repositori Git",

@@ -53,7 +53,7 @@ fn open_in_toolbar_menu(host: &mut dyn FilesHost, rel: &str, anchor: &str, tx: &
     if host.open_in_current().is_some_and(|c| c.busy) {
         return;
     }
-    let menu = view::open_in_menu(host, true).align(Align::End);
+    let menu = view::open_in_menu(host, true, true).align(Align::End);
     let rel = rel.to_owned();
     tx.instant();
     host.open_context_menu(
@@ -268,7 +268,9 @@ fn open_artifact_menu(
                         h.toast_succeed(opencode_i18n::t!("common.copied").to_owned(), String::new());
                     }
                 }
-                Some(id) if id.starts_with("app:") && !crate::data::is_outside(&at) => h.open_in_pick(&at, id, false, tx),
+                Some(id) if (id.starts_with("app:") || id == "system-editor") && !crate::data::is_outside(&at) => {
+                    h.open_in_pick(&at, id, false, tx);
+                }
                 _ => {}
             }
         }),
@@ -428,8 +430,8 @@ pub(super) fn artifact_toolbar<H: FilesHost + PopupHost + 'static>(
     )
 }
 
-/// The apps alone (`OpenInAppMenuItemsV2` with `copyPath={false}`), the current one checked:
-/// an artifact toolbar's Open in submenu, its rows `app:<id>`.
+/// The apps and System editor (`OpenInAppMenuItemsV2` with `copyPath={false}`), the current app
+/// checked: an artifact toolbar's Open in submenu, its rows `app:<id>` or `system-editor`.
 fn open_in_apps_menu(host: &dyn FilesHost) -> Menu {
     let apps = host
         .open_in_menu_options(true)
@@ -438,6 +440,7 @@ fn open_in_apps_menu(host: &dyn FilesHost) -> Menu {
     Menu::new(opencode_i18n::t!("plugin.file.open.in"))
         .min_width(160.0)
         .items(apps)
+        .item(Item::new("system-editor", opencode_i18n::t!("rune.openIn.systemEditor")).icon(&ic::OPEN_FILE))
 }
 
 /// The `...` menu's rows.

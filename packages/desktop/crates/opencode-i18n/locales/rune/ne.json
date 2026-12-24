@@ -150,6 +150,7 @@
   "rune.message.quote": "उद्धरण गर्नुहोस्",
   "rune.notice.backgroundShell": "पृष्ठभूमि शेल",
   "rune.openIn.failed": "खोल्न सकिएन",
+  "rune.openIn.systemEditor": "प्रणाली सम्पादक",
   "rune.queue.changeFailed": "पङ्क्ति बदल्न सकिएन",
   "rune.queue.label": "पङ्क्तिमा रहेका प्रम्प्टहरू",
   "rune.review.noGit": "Git भण्डार होइन",

@@ -387,6 +387,7 @@
   "rune.office.openFailed": "Não foi possível exibir este arquivo.",
   "rune.openIn.failed": "Não foi possível abrir",
   "rune.openIn.powershell7": "PowerShell 7",
+  "rune.openIn.systemEditor": "Editor do sistema",
   "rune.outbox.editInComposer": "Editar no compositor",
   "rune.outbox.retryNow": "Tentar novamente agora",
   "rune.permission.queue": "{{current}} de {{total}}",

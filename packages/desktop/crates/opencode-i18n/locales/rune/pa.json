@@ -150,6 +150,7 @@
   "rune.message.quote": "حوالہ دیو",
   "rune.notice.backgroundShell": "پچھوکڑ شیل",
   "rune.openIn.failed": "کھولیا نئیں جا سکیا",
+  "rune.openIn.systemEditor": "سسٹم ایڈیٹر",
   "rune.plugins.inspect": "معائنہ کرو",
   "rune.plugins.inspector.close": "بند کرو",
   "rune.plugins.inspector.error.title": "آخری خرابی",

@@ -150,6 +150,7 @@
   "rune.message.quote": "Citează",
   "rune.notice.backgroundShell": "Shell în fundal",
   "rune.openIn.failed": "Nu s-a putut deschide",
+  "rune.openIn.systemEditor": "Editor de sistem",
   "rune.queue.changeFailed": "Nu s-a putut modifica coada",
   "rune.queue.label": "Solicitări în coadă",
   "rune.review.noGit": "Nu este un depozit Git",

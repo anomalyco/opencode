@@ -150,6 +150,7 @@
   "rune.message.quote": "Citer",
   "rune.notice.backgroundShell": "Shell en arrière-plan",
   "rune.openIn.failed": "Impossible d’ouvrir",
+  "rune.openIn.systemEditor": "Éditeur du système",
   "rune.queue.changeFailed": "Impossible de modifier la file d’attente",
   "rune.queue.label": "Invites en file d’attente",
   "rune.review.noGit": "Pas un dépôt Git",

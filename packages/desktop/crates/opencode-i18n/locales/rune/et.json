@@ -150,6 +150,7 @@
   "rune.message.quote": "Tsiteeri",
   "rune.notice.backgroundShell": "Taustal töötav shell",
   "rune.openIn.failed": "Ei saanud avada",
+  "rune.openIn.systemEditor": "Süsteemiredaktor",
   "rune.queue.changeFailed": "Järjekorda ei saanud muuta",
   "rune.queue.label": "Järjekorras viibad",
   "rune.review.noGit": "Pole Giti hoidla",

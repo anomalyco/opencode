@@ -380,25 +380,32 @@ impl App {
 }
 
 /// Desktop's `OpenInAppMenuItemsV2`: "Open in" over each app with its mark (the current one
-/// checked, from the toolbar), then Copy path.
+/// checked, from the toolbar), the optional System editor entry for files, then Copy path.
 #[cfg(not(target_arch = "wasm32"))]
-fn menu(s: &App, with_current: bool) -> Menu {
+fn menu(s: &App, with_current: bool, system_editor: bool) -> Menu {
     let apps = menu_options(s, with_current)
         .into_iter()
         .map(|opt| Item::new(opt.item_id, opt.label).app_icon(opt.icon).checked(opt.checked));
     // menu-v2 content is at least 160 pt wide (`menu.css`).
-    Menu::new(opencode_i18n::t!("plugin.file.open.in"))
+    let menu = Menu::new(opencode_i18n::t!("plugin.file.open.in"))
         .min_width(160.0)
         .group(opencode_i18n::t!("plugin.file.open.in"))
-        .items(apps)
-        .separator()
+        .items(apps);
+    let menu = if system_editor {
+        menu.item(
+            Item::new(SYSTEM_EDITOR, opencode_i18n::t!("rune.openIn.systemEditor")).icon(&ic::OPEN_FILE),
+        )
+    } else {
+        menu
+    };
+    menu.separator()
         .item(Item::new("copy", opencode_i18n::t!("plugin.file.open.copyPath")).weak_icon(&ic::COPY))
 }
 
-/// Right-click on a tree row: the apps (the file manager revealing the row), and Copy path. A
-/// file of this computer's drags out of the row too, to Explorer, a browser or a chat app, or
-/// back into the composer (`rune::DragItem::within_app`).
-pub fn context(row: El, rel: String) -> El {
+/// Right-click on a tree row: the apps (the file manager revealing the row), System editor for a
+/// file, and Copy path. A file of this computer's drags out of the row too, to Explorer, a browser
+/// or a chat app, or back into the composer (`rune::DragItem::within_app`).
+pub fn context(row: El, rel: String, is_file: bool) -> El {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let dragged = rel.clone();
@@ -409,7 +416,7 @@ pub fn context(row: El, rel: String) -> El {
                 }
                 let rel = rel.clone();
                 tx.instant();
-                popup::open(s, menu(s, false), press, tx, move |s: &mut App, picked, tx| {
+                popup::open(s, menu(s, false, is_file), press, tx, move |s: &mut App, picked, tx| {
                     tx.instant();
                     if let Some(id) = picked {
                         pick(s, &rel, id, true, tx);
@@ -419,7 +426,7 @@ pub fn context(row: El, rel: String) -> El {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = rel;
+        let _ = (rel, is_file);
         row
     }
 }
@@ -484,7 +491,7 @@ pub fn button(s: &App, p: &Pal, key: &'static str, rel: &str) -> Option<El> {
             }
             let rel = rel_menu.clone();
             tx.instant();
-            popup::open(s, menu(s, true).align(Align::End), anchor.clone(), tx, move |s: &mut App, picked, tx| {
+            popup::open(s, menu(s, true, !rel.is_empty()).align(Align::End), anchor.clone(), tx, move |s: &mut App, picked, tx| {
                 tx.instant();
                 if let Some(id) = picked {
                     pick(s, &rel, id, false, tx);

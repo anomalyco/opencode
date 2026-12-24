@@ -150,6 +150,7 @@
   "rune.message.quote": "อ้างอิง",
   "rune.notice.backgroundShell": "เชลล์เบื้องหลัง",
   "rune.openIn.failed": "เปิดไม่ได้",
+  "rune.openIn.systemEditor": "ตัวแก้ไขระบบ",
   "rune.queue.changeFailed": "เปลี่ยนคิวไม่ได้",
   "rune.queue.label": "พรอมต์ที่อยู่ในคิว",
   "rune.review.noGit": "ไม่ใช่ที่เก็บ Git",

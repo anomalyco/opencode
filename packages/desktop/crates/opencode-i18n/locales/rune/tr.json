@@ -150,6 +150,7 @@
   "rune.message.quote": "Alıntıla",
   "rune.notice.backgroundShell": "Arka plan kabuğu",
   "rune.openIn.failed": "Açılamadı",
+  "rune.openIn.systemEditor": "Sistem düzenleyicisi",
   "rune.queue.changeFailed": "Sıra değiştirilemedi",
   "rune.queue.label": "Sıradaki istemler",
   "rune.review.noGit": "Git deposu değil",

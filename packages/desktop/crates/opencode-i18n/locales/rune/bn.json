@@ -150,6 +150,7 @@
   "rune.message.quote": "উদ্ধৃত করুন",
   "rune.notice.backgroundShell": "ব্যাকগ্রাউন্ড শেল",
   "rune.openIn.failed": "খোলা যায়নি",
+  "rune.openIn.systemEditor": "সিস্টেম এডিটর",
   "rune.queue.changeFailed": "সারি বদলানো যায়নি",
   "rune.queue.label": "সারিতে থাকা প্রম্পট",
   "rune.review.noGit": "Git রিপোজিটরি নয়",

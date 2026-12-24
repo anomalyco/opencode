@@ -150,6 +150,7 @@
   "rune.message.quote": "نقل قول",
   "rune.notice.backgroundShell": "Shell پس‌زمینه",
   "rune.openIn.failed": "باز کردن ممکن نشد",
+  "rune.openIn.systemEditor": "ویرایشگر سیستم",
   "rune.queue.changeFailed": "تغییر صف ممکن نشد",
   "rune.queue.label": "پرامپت‌های در صف",
   "rune.review.noGit": "مخزن Git نیست",

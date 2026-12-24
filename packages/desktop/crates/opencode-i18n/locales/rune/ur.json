@@ -150,6 +150,7 @@
   "rune.message.quote": "اقتباس کریں",
   "rune.notice.backgroundShell": "پس منظر شیل",
   "rune.openIn.failed": "کھولا نہیں جا سکا",
+  "rune.openIn.systemEditor": "سسٹم ایڈیٹر",
   "rune.queue.changeFailed": "قطار تبدیل نہیں ہو سکی",
   "rune.queue.label": "قطار میں پرامپٹس",
   "rune.review.noGit": "Git ریپوزٹری نہیں",

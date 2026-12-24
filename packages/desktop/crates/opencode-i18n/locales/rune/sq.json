@@ -150,6 +150,7 @@
   "rune.message.quote": "Cito",
   "rune.notice.backgroundShell": "Shell në sfond",
   "rune.openIn.failed": "Nuk u hap dot",
+  "rune.openIn.systemEditor": "Redaktuesi i sistemit",
   "rune.queue.changeFailed": "Radha nuk u ndryshua dot",
   "rune.queue.label": "Kërkesat në radhë",
   "rune.review.noGit": "Nuk është depo Git",

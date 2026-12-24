@@ -150,6 +150,7 @@
   "rune.message.quote": "Citēt",
   "rune.notice.backgroundShell": "Fona čaula",
   "rune.openIn.failed": "Neizdevās atvērt",
+  "rune.openIn.systemEditor": "Sistēmas redaktors",
   "rune.queue.changeFailed": "Neizdevās mainīt rindu",
   "rune.queue.label": "Uzvednes rindā",
   "rune.review.noGit": "Nav Git repozitorijs",

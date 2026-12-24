@@ -150,6 +150,7 @@
   "rune.message.quote": "인용",
   "rune.notice.backgroundShell": "백그라운드 셸",
   "rune.openIn.failed": "열 수 없습니다",
+  "rune.openIn.systemEditor": "시스템 편집기",
   "rune.queue.changeFailed": "대기열을 변경하지 못했습니다",
   "rune.queue.label": "대기 중인 프롬프트",
   "rune.review.noGit": "Git 저장소가 아닙니다",

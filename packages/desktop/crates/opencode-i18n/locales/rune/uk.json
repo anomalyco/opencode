@@ -150,6 +150,7 @@
   "rune.message.quote": "Цитувати",
   "rune.notice.backgroundShell": "Фонова оболонка",
   "rune.openIn.failed": "Не вдалося відкрити",
+  "rune.openIn.systemEditor": "Системний редактор",
   "rune.queue.changeFailed": "Не вдалося змінити чергу",
   "rune.queue.label": "Запити в черзі",
   "rune.review.noGit": "Не Git-репозиторій",

@@ -150,6 +150,7 @@
   "rune.message.quote": "Մեջբերել",
   "rune.notice.backgroundShell": "Ֆոնային shell",
   "rune.openIn.failed": "Չհաջողվեց բացել",
+  "rune.openIn.systemEditor": "Համակարգի խմբագրիչ",
   "rune.queue.changeFailed": "Չհաջողվեց փոխել հերթը",
   "rune.queue.label": "Հերթում գտնվող հուշումներ",
   "rune.review.noGit": "Git պահոց չէ",

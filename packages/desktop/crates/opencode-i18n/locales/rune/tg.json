@@ -150,6 +150,7 @@
   "rune.message.quote": "Иқтибос овардан",
   "rune.notice.backgroundShell": "Shell дар замина",
   "rune.openIn.failed": "Кушодан нашуд",
+  "rune.openIn.systemEditor": "Муҳаррири система",
   "rune.queue.changeFailed": "Навбатро иваз кардан нашуд",
   "rune.queue.label": "Промптҳо дар навбат",
   "rune.review.noGit": "Анбори Git нест",

@@ -292,6 +292,7 @@
   "rune.notice.backgroundShell": "Shell en segundo plano",
   "rune.openIn.failed": "No se pudo abrir",
   "rune.openIn.powershell7": "PowerShell 7",
+  "rune.openIn.systemEditor": "Editor del sistema",
   "rune.queue.changeFailed": "No se pudo cambiar la cola",
   "rune.queue.label": "Prompts en cola",
   "rune.review.noGit": "No es un repositorio Git",

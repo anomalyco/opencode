@@ -150,6 +150,7 @@
   "rune.message.quote": "Sitata getir",
   "rune.notice.backgroundShell": "Fon shell-i",
   "rune.openIn.failed": "Açyp bolmady",
+  "rune.openIn.systemEditor": "Ulgam redaktory",
   "rune.queue.changeFailed": "Nobaty üýtgedip bolmady",
   "rune.queue.label": "Nobatdaky promptlar",
   "rune.review.noGit": "Git ammary däl",

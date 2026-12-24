@@ -150,6 +150,7 @@
   "rune.message.quote": "Sitat gətir",
   "rune.notice.backgroundShell": "Arxa fon shell-i",
   "rune.openIn.failed": "Açıla bilmədi",
+  "rune.openIn.systemEditor": "Sistem redaktoru",
   "rune.queue.changeFailed": "Növbəni dəyişmək olmadı",
   "rune.queue.label": "Növbədəki promptlar",
   "rune.review.noGit": "Git deposu deyil",

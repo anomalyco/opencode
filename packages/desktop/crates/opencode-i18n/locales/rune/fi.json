@@ -150,6 +150,7 @@
   "rune.message.quote": "Lainaa",
   "rune.notice.backgroundShell": "Taustalla toimiva shell",
   "rune.openIn.failed": "Ei voitu avata",
+  "rune.openIn.systemEditor": "Järjestelmän editori",
   "rune.queue.changeFailed": "Jonoa ei voitu muuttaa",
   "rune.queue.label": "Jonossa olevat kehotteet",
   "rune.review.noGit": "Ei Git-tietovarasto",

@@ -679,7 +679,7 @@ fn change_tree(app: &App, p: &Pal, sid: &str, kinds: Rc<HashMap<String, String>>
                 } else {
                     picked(row, &pick, tr.id)
                 };
-                crate::open_in::context(row, tr.id.to_owned())
+                crate::open_in::context(row, tr.id.to_owned(), !dir)
             },
         )
         .virtual_rows_version(version);
@@ -768,7 +768,7 @@ fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<Strin
             if let Some(m) = meta {
                 r = r.child(counts(&pal, m.additions, m.deletions));
             }
-            crate::open_in::context(picked(r, &pick, path), path.clone())
+            crate::open_in::context(picked(r, &pick, path), path.clone(), true)
         },
     ).virtual_rows_version(version);
     // The filter's rows in the same Pierre tree as the folders, with its bar.

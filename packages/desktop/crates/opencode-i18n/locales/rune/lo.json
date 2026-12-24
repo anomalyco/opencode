@@ -150,6 +150,7 @@
   "rune.message.quote": "ອ້າງອີງ",
   "rune.notice.backgroundShell": "ເຊວພື້ນຫຼັງ",
   "rune.openIn.failed": "ເປີດບໍ່ໄດ້",
+  "rune.openIn.systemEditor": "ຕົວແກ້ໄຂລະບົບ",
   "rune.queue.changeFailed": "ປ່ຽນຄິວບໍ່ໄດ້",
   "rune.queue.label": "Prompt ທີ່ຢູ່ໃນຄິວ",
   "rune.review.noGit": "ບໍ່ແມ່ນບ່ອນເກັບ Git",

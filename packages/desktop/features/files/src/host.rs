@@ -307,7 +307,7 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let _ = with_current;
         Vec::new()
     }
-    /// Handles picking an item (`"copy"` or `"app:<id>"`) from an "Open in" menu.
+    /// Handles picking an item (`"copy"`, `"app:<id>"`, or `"system-editor"`) from an "Open in" menu.
     fn open_in_pick(&mut self, rel: &str, id: &str, reveal: bool, tx: &mut Tx) {
         let _ = (rel, id, reveal, tx);
     }

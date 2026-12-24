@@ -150,6 +150,7 @@
   "rune.message.quote": "Sitera",
   "rune.notice.backgroundShell": "Skel í bakgrundini",
   "rune.openIn.failed": "Ikki møguligt at lata upp",
+  "rune.openIn.systemEditor": "Systemritstjóri",
   "rune.queue.changeFailed": "Ikki møguligt at broyta bíðirøðina",
   "rune.queue.label": "Prompt í bíðirøð",
   "rune.review.noGit": "Ikki ein Git-goymsla",

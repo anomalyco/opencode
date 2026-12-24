@@ -150,6 +150,7 @@
   "rune.message.quote": "ጥቀስ",
   "rune.notice.backgroundShell": "የጀርባ Shell",
   "rune.openIn.failed": "መክፈት አልተቻለም",
+  "rune.openIn.systemEditor": "የስርዓት አርታዒ",
   "rune.queue.changeFailed": "ወረፋውን መቀየር አልተቻለም",
   "rune.queue.label": "በወረፋ ያሉ ፕሮምፕቶች",
   "rune.review.noGit": "የGit ማከማቻ አይደለም",

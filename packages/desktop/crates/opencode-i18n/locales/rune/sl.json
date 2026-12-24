@@ -150,6 +150,7 @@
   "rune.message.quote": "Citiraj",
   "rune.notice.backgroundShell": "Lupina v ozadju",
   "rune.openIn.failed": "Ni bilo mogoče odpreti",
+  "rune.openIn.systemEditor": "Sistemski urejevalnik",
   "rune.queue.changeFailed": "Čakalne vrste ni bilo mogoče spremeniti",
   "rune.queue.label": "Pozivi v čakalni vrsti",
   "rune.review.noGit": "Ni repozitorij Git",

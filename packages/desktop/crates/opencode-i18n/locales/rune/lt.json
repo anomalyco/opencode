@@ -150,6 +150,7 @@
   "rune.message.quote": "Cituoti",
   "rune.notice.backgroundShell": "Fono apvalkalas",
   "rune.openIn.failed": "Nepavyko atidaryti",
+  "rune.openIn.systemEditor": "Sistemos redaktorius",
   "rune.queue.changeFailed": "Nepavyko pakeisti eilės",
   "rune.queue.label": "Užklausos eilėje",
   "rune.review.noGit": "Ne Git saugykla",

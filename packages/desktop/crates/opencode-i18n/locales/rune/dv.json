@@ -69,6 +69,7 @@
   "rune.menu.edit.findNext": "ދެން އޮތް ހޯދާ",
   "rune.menu.edit.findPrevious": "ކުރިން އޮތް ހޯދާ",
   "rune.openIn.failed": "ނުހުޅުވުނު",
+  "rune.openIn.systemEditor": "ސިސްޓަމް އެޑިޓަރ",
   "rune.review.noGit": "Git ރިޕޮސިޓަރީއެއް ނޫން",
   "rune.scale.save": "މުޅި ނަތީޖާ ސޭވް ކުރޭ…",
   "rune.scale.tooLarge": "މިތަނުގައި ދައްކާލަން ވަރަށް ބޮޑު ({{size}})",

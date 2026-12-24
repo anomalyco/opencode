@@ -150,6 +150,7 @@
   "rune.message.quote": "引用",
   "rune.notice.backgroundShell": "バックグラウンドのシェル",
   "rune.openIn.failed": "開けませんでした",
+  "rune.openIn.systemEditor": "システムエディター",
   "rune.queue.changeFailed": "キューを変更できませんでした",
   "rune.queue.label": "キュー内のプロンプト",
   "rune.review.noGit": "Git リポジトリではありません",
