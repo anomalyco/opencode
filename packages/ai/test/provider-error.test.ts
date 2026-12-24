@@ -140,6 +140,7 @@ describe("provider error classification", () => {
       "Too much media: 0 document pages + 102 images > 100",
       "too many images and documents: 104 + 1 > 100",
       "too much media",
+      "This request has more images than the limit of 12. Send fewer images and try again.",
     ]
     for (const message of mediaFailures) {
       expect(classifyProviderFailure({ message, status: 400 })).toMatchObject({
@@ -164,6 +165,15 @@ describe("provider error classification", () => {
       const reason = classifyProviderFailure({ message, status: 400 })
       expect(reason._tag).not.toBe("MediaLimit")
     }
+  })
+
+  test("classifies media_count_exceeded as a media limit", () => {
+    const rawBody = JSON.stringify({
+      error: { code: "media_count_exceeded", message: "request rejected", type: "media_error" },
+    })
+    expect(classifyProviderFailure({ message: "Upstream request failed", rawBody, status: 400 })).toMatchObject({
+      _tag: "MediaLimit",
+    })
   })
 
   test("does not classify rate limits as context overflow", () => {
