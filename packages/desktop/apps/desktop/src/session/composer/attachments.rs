@@ -557,7 +557,21 @@ impl Feature<App> for ComposerInputFeature {
             OverlayRegistration::<App>::new("overlay.attachments.viewer")
                 .with_render(crate::overlays::layer::MEDIA_LIGHTBOX, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
-                    viewer(s, p, cx)
+                    let content = viewer(s, p, cx);
+                    let in_dialog = !content.is_empty()
+                        && session_view::TimelineHost::media_store(s).viewing.as_ref().is_some_and(|v| v.in_dialog());
+                    if !in_dialog {
+                        return content;
+                    }
+                    // Plugin dialogs are raised above MEDIA_LIGHTBOX.
+                    let preview = rune::el()
+                        .key("dialog-image-preview")
+                        .role("none")
+                        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .transition(rune::Transition::none())
+                        .children(content)
+                        .raise();
+                    vec![rune::el().absolute(0.0, 0.0).portal(crate::overlays::target::POPOVERS, preview)]
                 }),
         );
         // Pressing Escape during a file drag clears the dropzone (`attachments.ts:212`).

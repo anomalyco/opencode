@@ -507,18 +507,16 @@ pub fn node(a: &mut NodeArgs) -> Result<El, String> {
             bytes,
             media: None,
         };
-        Ok(session_view::images::opens::<App>(
-            app,
-            out,
-            el(),
-            session_view::images::Strip::new(
-                format!("plugin-image-{plugin}-{id}"),
-                std::sync::Arc::from([file]),
-                0,
-            ),
-            image,
-            None,
-        ))
+        let in_dialog = crate::plugin_host::ui::tooltip::with_current_surface(|surface| {
+            surface.starts_with("dialog:")
+        });
+        let strip = session_view::images::Strip::new(
+            format!("plugin-image-{plugin}-{id}"),
+            std::sync::Arc::from([file]),
+            0,
+        )
+        .in_dialog(in_dialog);
+        Ok(session_view::images::opens::<App>(app, out, el(), strip, image, None))
     })
     .ok_or_else(|| "ui.image draws only in a window".to_owned())?
 }
