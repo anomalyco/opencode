@@ -1232,11 +1232,11 @@ fn lower_media(
     let mime = part.media.media_type.to_ascii_lowercase();
     // Inline audio goes as an `input_audio` data URL; headerless PCM also needs its sample rate.
     if mime.starts_with("audio/")
-        && let Some(inline) = part.media.inline()
+        && let Some(data_url) = part.media.inline_data_url()
     {
         let mut obj = Map::new();
         obj.insert("type".into(), Value::String("input_audio".into()));
-        obj.insert("audio_url".into(), Value::String(inline.data_url));
+        obj.insert("audio_url".into(), Value::String(data_url));
         if mime == "audio/pcm" {
             let mut format = Map::new();
             format.insert("type".into(), Value::String("audio/pcm".into()));
