@@ -42,6 +42,7 @@ import {
   MessageNotFoundError,
   NotFoundError,
   PromptConflictError,
+  RetryConflictError,
   ShellStartError,
   SkillNotFoundError,
   SyntheticConflictError,
@@ -127,6 +128,7 @@ export {
   MessageNotFoundError,
   NotFoundError,
   PromptConflictError,
+  RetryConflictError,
   ShellStartError,
   SkillNotFoundError,
   SyntheticConflictError,
@@ -277,6 +279,10 @@ export interface Interface {
   readonly resume: (
     sessionID: SessionSchema.ID,
   ) => Effect.Effect<void, NotFoundError | ClosedError | SessionRunner.RunError>
+  /** Experimental: starts retrying the session's last failed turn in the background without adding a user message. */
+  readonly retry: (
+    sessionID: SessionSchema.ID,
+  ) => Effect.Effect<void, NotFoundError | ClosedError | BusyError | RetryConflictError>
   readonly interrupt: (sessionID: SessionSchema.ID, options?: { readonly resume?: boolean }) => Effect.Effect<boolean>
   readonly synthetic: (
     input: Parameters<Session.Handle["synthetic"]>[0] & { sessionID: SessionSchema.ID },
@@ -637,6 +643,7 @@ const layer = Layer.effect(
           .pipe(Effect.catchTag("Session.SyntheticConflictError", Effect.die))
       }),
       resume: sessions.operations.resume,
+      retry: sessions.operations.retry,
       synthetic: (input) => sessions.operations.synthetic(input.sessionID, input),
       interrupt: sessions.operations.interrupt,
       revert: {

@@ -115,7 +115,10 @@ impl App {
             .kernel
             .commands
             .iter_with_keybinds()
-            .filter(|(c, _)| !offered || c.is_enabled(self))
+            .filter(|(c, _)| {
+                (c.id != "session.retry" || crate::session::inbox::retry::any_flag_enabled(self))
+                    && (!offered || c.is_enabled(self))
+            })
             .map(|(c, kb)| {
                 let keys = c.bind_id.and_then(Bind::by_id);
                 let keybind = if keys.is_some() { None } else { kb.cloned() };
@@ -290,6 +293,7 @@ fn has_sidebar(s: &App) -> bool {
 
 /// Registers core shell, navigation, tab, zoom, and window commands into `b`.
 pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
+    b.register_slot(&crate::session::inbox::retry::RETRY);
     // `session.new` has no keybind of its own; it runs `tab.new` (`use-session-commands.tsx:446-451`).
     b.add_command(
         CommandEntry::<App>::from_key("session.new", opencode_i18n::key!("command.session.new"), order::NEW, |s, tx| s.new_session(tx))
@@ -332,6 +336,18 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
             .slash("compact")
             .section("session")
             .when(App::in_root_session),
+    );
+    b.add_command(
+        CommandEntry::<App>::from_key(
+            "session.retry",
+            opencode_i18n::key!("rune.command.session.retry"),
+            order::RETRY,
+            crate::session::inbox::retry::run_command,
+        )
+        .describe(opencode_i18n::key!("rune.command.session.retry.description"))
+        .slash("retry")
+        .section("session")
+        .when(crate::session::inbox::retry::command_available),
     );
     b.add_command(
         CommandEntry::<App>::from_key("next-tab", opencode_i18n::key!("command.session.next"), order::NEXT_TAB, |s, tx| {

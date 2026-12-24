@@ -7,6 +7,9 @@
 //! a step again, the turn's tail says what failed and counts down to the next attempt in place
 //! (`timeline::tail`, from [`retry_copy_for`]).
 
+mod retry;
+pub use retry::{TurnRetryState, with_retry};
+
 use std::borrow::Cow;
 
 use opencode_kit::model::{
@@ -390,6 +393,10 @@ fn status_line<S: TimelineHost>(p: &Pal, words: String, actions: Vec<InlineActio
         })
     };
     row().key("limit").w_full().role("status").label(words).child(readable(p, line))
+}
+
+pub(crate) fn is_status_notice(failure: Option<&StepError>, base_ms: i64) -> bool {
+    failure.is_some_and(|e| limit_for(e, base_ms).is_some() || ((e.kind == "provider.go-access" || e.status == Some(402)) && go_access_meta(e).is_some()))
 }
 
 /// The turn's error row: a limit or Go access notice, or the warning mark and the error.

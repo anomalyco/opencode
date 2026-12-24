@@ -43,6 +43,7 @@ it.live("reports full_codemode on by default in dev builds", () =>
         side_threads: true,
         remote_gui_plugins: false,
         devices: true,
+        session_retry: true,
       },
     })
   }),
@@ -58,6 +59,7 @@ it.live("reports full_codemode on by default in releases", () =>
       side_threads: false,
       remote_gui_plugins: false,
       devices: false,
+      session_retry: false,
     })
   }),
 )
@@ -73,6 +75,7 @@ it.live("follows the project's opencode.json", () =>
       side_threads: false,
       remote_gui_plugins: false,
       devices: false,
+      session_retry: false,
     })
     expect(off.body.data).toEqual({
       full_codemode: false,
@@ -81,6 +84,7 @@ it.live("follows the project's opencode.json", () =>
       side_threads: true,
       remote_gui_plugins: false,
       devices: true,
+      session_retry: true,
     })
   }),
 )
@@ -100,6 +104,7 @@ it.live("lets OPENCODE_FLAGS override config", () =>
       side_threads: false,
       remote_gui_plugins: false,
       devices: false,
+      session_retry: false,
     })
     expect(off.body.data).toEqual({
       full_codemode: false,
@@ -108,6 +113,7 @@ it.live("lets OPENCODE_FLAGS override config", () =>
       side_threads: true,
       remote_gui_plugins: false,
       devices: true,
+      session_retry: true,
     })
   }),
 )
@@ -122,6 +128,7 @@ it.live("only reports allowlisted flags", () =>
       "side_threads",
       "remote_gui_plugins",
       "devices",
+      "session_retry",
     ])
   }),
 )

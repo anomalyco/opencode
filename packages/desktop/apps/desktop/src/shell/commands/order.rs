@@ -43,6 +43,7 @@ pub const QUICK_OPEN: u16 = 135;
 pub const COMMANDS: u16 = 140;
 pub const RELOAD: u16 = 150;
 pub const COMPACT: u16 = 160;
+pub const RETRY: u16 = 165;
 pub const UNDO: u16 = 170;
 pub const REDO: u16 = 180;
 pub const FORK: u16 = 190;

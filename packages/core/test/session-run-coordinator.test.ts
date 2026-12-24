@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Scope } from "effect"
 import { SessionRunCoordinator } from "@opencode/core/session/run-coordinator"
 import { testEffect } from "./lib/effect"
 
@@ -708,6 +708,51 @@ describe("SessionRunCoordinator", () => {
       yield* Deferred.await(completed)
 
       expect(runs).toBe(limit)
+    }),
+  )
+  it.effect("tryStart starts once without waiting and rejects while active, stopping, settling, or closed", () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const settling = yield* Deferred.make<void>()
+      const releaseSettle = yield* Deferred.make<void>()
+      const calls: Array<{ readonly force: boolean; readonly continued: boolean }> = []
+      const coordinator = yield* SessionRunCoordinator.make<string, never, "user">({
+        drain: (_key, force, continued) =>
+          Effect.sync(() => void calls.push({ force, continued })).pipe(
+            Effect.andThen(Deferred.succeed(started, undefined)),
+            Effect.andThen(Deferred.await(release)),
+          ),
+        settled: () => Deferred.succeed(settling, undefined).pipe(Effect.andThen(Deferred.await(releaseSettle))),
+      }).pipe(Scope.provide(scope))
+
+      const [first, second] = yield* Effect.all(
+        [
+          coordinator.tryStart("session", { continued: true }),
+          coordinator.tryStart("session", { continued: true }),
+        ],
+        { concurrency: "unbounded" },
+      )
+      expect([first, second].sort()).toEqual([false, true])
+
+      // Returns before the drain completes; still rejects while draining.
+      yield* Deferred.await(started)
+      expect(yield* coordinator.tryStart("session", { continued: true })).toBe(false)
+
+      // Rejects while stopping and during the settlement hook.
+      expect(yield* coordinator.interrupt("session", "user")).toBe(true)
+      expect(yield* coordinator.tryStart("session", { continued: true })).toBe(false)
+      yield* Deferred.await(settling)
+      expect(yield* coordinator.tryStart("session", { continued: true })).toBe(false)
+
+      yield* Deferred.succeed(releaseSettle, undefined)
+      yield* coordinator.awaitIdle("session")
+      expect(calls).toEqual([{ force: true, continued: true }])
+
+      // Rejects once the coordinator's scope closes.
+      yield* Scope.close(scope, Exit.void)
+      expect(yield* coordinator.tryStart("session", { continued: true })).toBe(false)
     }),
   )
 })

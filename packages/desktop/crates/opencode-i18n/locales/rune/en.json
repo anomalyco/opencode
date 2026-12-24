@@ -1068,5 +1068,12 @@
   "rune.settings.devices.removeConfirm.currentBody": "You're using this device. Unlinking it disconnects this session now.",
   "rune.settings.devices.removeConfirm.legacyBody": "This older client disconnects now and must be linked again.",
   "rune.settings.devices.removeConfirm.processOne": "1 running process will stop immediately.",
-  "rune.settings.devices.removeConfirm.processMany": "{{count}} running processes will stop immediately."
+  "rune.settings.devices.removeConfirm.processMany": "{{count}} running processes will stop immediately.",
+  "rune.command.session.retry": "Retry failed turn",
+  "rune.command.session.retry.description": "Retry the last failed turn without sending a new message",
+  "rune.retry.retrying": "Retrying…",
+  "rune.retry.busy": "Wait for the current turn to finish before retrying.",
+  "rune.retry.reverted": "Clear or finish the staged undo before retrying.",
+  "rune.retry.nothingToRetry": "No failed turn to retry.",
+  "rune.retry.failed": "Couldn't retry turn"
 }

@@ -1510,6 +1510,7 @@ declare module "opencode:plugin" {
       sidebar_multi_select?: boolean
       side_threads?: boolean
       remote_gui_plugins?: boolean
+      session_retry?: boolean
       full_codemode?: boolean | Record<string, boolean>
       video_generate?: boolean | {
         model?: ConfigModelShort | {
@@ -5526,6 +5527,9 @@ declare module "opencode:plugin" {
           sessionID: string
           after?: number
           follow?: boolean
+        }) => Promise<void>
+        retry: (input: {
+          sessionID: string
         }) => Promise<void>
         side: {
           create: (input: {
