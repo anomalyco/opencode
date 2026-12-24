@@ -261,3 +261,81 @@ for (const c of cases) {
     }),
   )
 }
+
+// WHY (K03): a hook-supplied native window is a real native completion on the productive
+// path (deliver -> fromHook -> Compaction.Ended). The service must publish exactly one
+// provider-managed hint and never re-inject; a failed native compaction publishes none.
+const nativeContext = (session: Session.Info) => ({
+  session,
+  messages: [
+    SessionMessage.User.make({
+      id: SessionMessage.ID.create(),
+      type: "user",
+      text: "compact me natively",
+      time: { created: DateTime.makeUnsafe(0) },
+    }),
+  ],
+  model: {
+    ...SessionRunnerModel.resolved(model, {
+      capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+      cost: [],
+      limit: { context: 0, input: 1000000, output: 32000 },
+      compaction: { type: "native" as const },
+    }),
+  },
+  agent: { id: Agent.defaultID, info: Agent.Info.default(Agent.defaultID) },
+  initial: [] as never[],
+  tools: { definitions: [], execute: () => Effect.die("unused") },
+})
+
+it.effect("K03 productive native completion publishes one provider-managed hint", () =>
+  Effect.gen(function* () {
+    const sessionID = Session.ID.make("ses_k03_native")
+    const session = yield* insert(sessionID, "body of todo")
+    const hooks = yield* PluginHooks.Service
+    yield* hooks.register("session", "compaction", (event) =>
+      Effect.sync(() => {
+        event.result = {
+          summary: "",
+          native: { messages: [{ role: "user", content: [{ type: "text", text: "provider window" }] }] },
+        }
+      }),
+    )
+    const compaction = yield* SessionCompaction.Service
+    yield* compaction.transform((editor) =>
+      editor.configure({ keep: 0, skillAdherence: { mode: "big", followup: true, warn: { notice: 10, strong: 25, stop: 50 } } }),
+    )
+    const outcome = yield* compaction.compact({
+      reason: "manual",
+      context: nativeContext(session),
+      inputID: SessionMessage.ID.create(),
+    })
+    expect(outcome.status).toBe("completed")
+    const rows = (yield* synthetics(sessionID)).map((row) => row.data as { text?: string; metadata?: Record<string, unknown> })
+    expect(rows.filter((row) => (row.metadata?.skillAdherence as any)?.kind === "reinject")).toHaveLength(0)
+    const notices = rows.filter((row) => (row.metadata?.skillAdherence as any)?.kind === "notice")
+    expect(notices).toHaveLength(1)
+    expect(notices[0]?.text).toContain("provider-managed")
+    expect(notices[0]?.text).not.toContain("STOP")
+    console.log(`K03 productive native notice=${(notices[0]?.text ?? "").replace(/\n/g, " | ")}`)
+  }),
+)
+
+it.effect("K03 failed native compaction publishes no adherence hint", () =>
+  Effect.gen(function* () {
+    const sessionID = Session.ID.make("ses_k03_native_failed")
+    const session = yield* insert(sessionID, "body of todo")
+    const compaction = yield* SessionCompaction.Service
+    yield* compaction.transform((editor) =>
+      editor.configure({ keep: 0, skillAdherence: { mode: "big", followup: true, warn: { notice: 10, strong: 25, stop: 50 } } }),
+    )
+    const outcome = yield* compaction.compact({
+      reason: "manual",
+      context: nativeContext(session),
+      inputID: SessionMessage.ID.create(),
+    })
+    expect(outcome.status).toBe("failed")
+    expect(yield* synthetics(sessionID)).toHaveLength(0)
+    console.log(`K03 failed native outcome=${JSON.stringify(outcome)}`)
+  }),
+)

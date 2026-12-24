@@ -1031,7 +1031,9 @@ export const layer = Layer.effect(
       // durable Compaction.Ended; a failure here must not turn a completed compaction into a failure.
       const whole = state.get()
       const config = whole.skillAdherence
-      if (config && config.mode !== "off" && outcome.native === undefined)
+      // WHY (K03): native results must reach the service too; it publishes only a
+      // provider-managed-context notice for them and never re-injects.
+      if (config && config.mode !== "off")
         yield* adherence
           .afterCompaction({
             sessionID,

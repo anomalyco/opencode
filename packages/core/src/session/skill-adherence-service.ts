@@ -56,6 +56,9 @@ const SyntheticRow = Schema.Struct({
   text: Schema.String,
   metadata: Schema.Struct({ skillAdherence: ReinjectMeta }).pipe(optional),
 })
+// WHY (K03): an epoch with only a notice (native/halt) must replay-idempotently too,
+// not just epochs with reinject rows.
+const EpochMeta = Schema.Struct({ kind: Schema.String, compactionSeq: Schema.Number })
 
 const decode = <S extends Schema.Codec<unknown, unknown, never, never>>(schema: S, value: unknown) =>
   Option.getOrUndefined(Schema.decodeUnknownOption(schema, { errors: "all", onExcessProperty: "ignore" })(value))
@@ -140,7 +143,7 @@ const layer = Layer.effect(
         )
         .all()
         .pipe(Effect.orDie)
-      return found.some((row) => decode(ReinjectMeta, row.data.metadata?.skillAdherence)?.compactionSeq === compactionSeq)
+      return found.some((row) => decode(EpochMeta, row.data.metadata?.skillAdherence)?.compactionSeq === compactionSeq)
     })
 
     const publish = (sessionID: Session.Info["id"], text: string, metadata: Record<string, unknown>, description?: string) =>
@@ -162,17 +165,31 @@ const layer = Layer.effect(
           })
           return
         }
-        if (native) {
-          // WHY (§03.7): Paper 2 limits re-injection to summary compaction; native windows are provider-owned.
-          yield* publish(sessionID, A.notice({ skillTokens: 0, baseTokens, total: baseTokens, share: 0, ceiling, level: "ceiling", inject: false }, []), { skillAdherence: { kind: "notice", compactionSeq } }, "Skill adherence")
-          return
-        }
-
         const excluded = new Set(
           [...(yield* exclusions(sessionID))].filter(([, value]) => value).map(([id]) => id),
         )
         const loaded = yield* loadedSkills(sessionID)
         const selected = A.candidates(settings, loaded, excluded)
+
+        if (native) {
+          // WHY (§03.7/K03): Paper 2 limits re-injection to summary compaction; native
+          // windows are provider-owned. The hint states that factually instead of the
+          // generic ceiling STOP (which would misdescribe an empty skill list).
+          const names = selected.map((s) => s.name)
+          yield* publish(
+            sessionID,
+            [
+              "Skill adherence after compaction:",
+              `Skills: ${names.join(", ") || "(none)"}`,
+              "Native compaction is provider-managed; the provider replaced the context window.",
+              "No skills were re-injected.",
+            ].join("\n"),
+            { skillAdherence: { kind: "notice", compactionSeq } },
+            "Skill adherence",
+          )
+          return
+        }
+
         if (selected.length === 0) return
 
         const measurement = A.measure(selected, baseTokens, ceiling, settings.warn)

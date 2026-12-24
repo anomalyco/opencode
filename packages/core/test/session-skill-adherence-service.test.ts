@@ -237,4 +237,25 @@ describe("SessionSkillAdherenceService", () => {
       expect(rows.filter((row) => kind(row) === "reinject").length).toBe(0)
     }),
   )
+
+  it.effect("K03: native compaction publishes one factual provider-managed hint, replay-safe", () =>
+    Effect.gen(function* () {
+      yield* seed
+      yield* insertSkill("todo", 20)
+      yield* inject({ compactionSeq: 19, native: true })
+      yield* inject({ compactionSeq: 19, native: true })
+      const rows = yield* published
+      const notices = rows.filter((row) => kind(row) === "notice" && meta(row)?.compactionSeq === 19)
+      expect(notices.length).toBe(1)
+      expect(text(notices[0]!)).toContain("provider-managed")
+      expect(text(notices[0]!)).not.toContain("STOP")
+      expect(text(notices[0]!)).not.toContain("question")
+      expect(rows.filter((row) => kind(row) === "reinject").length).toBe(0)
+
+      const before = (yield* published).length
+      yield* inject({ compactionSeq: 21, native: true, settings: { ...settings, mode: "off" } })
+      yield* inject({ compactionSeq: 22, native: true, agent: subagent })
+      expect((yield* published).length).toBe(before)
+    }),
+  )
 })
