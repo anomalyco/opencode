@@ -198,7 +198,7 @@ provider or model with `settings.compaction`:
 A model setting overrides the provider setting. `native` uses the provider's
 compaction; `summary` uses OpenCode's own.
 
-### Threshold
+**Automatic compaction thresholds**
 
 Set `settings.compactionThreshold` on a provider or model to trigger automatic compaction at a fixed input size instead of a share of the window:
 
@@ -216,7 +216,7 @@ Set `settings.compactionThreshold` on a provider or model to trigger automatic c
 }
 ```
 
-- A model value replaces the provider value. Without either, `buffer` alone decides.
+- A model value replaces the provider value. Without an absolute value, OpenCode checks the percentage setting and then the window classes.
 - Automatic compaction starts at the smaller of this value and the buffer ceiling, so it can start earlier but never later.
 - It applies only while the model has a known window. Without one, OpenCode still compacts only after the provider rejects a request as too long.
 - It accepts a positive integer of input tokens. It changes neither the request limits nor the summary's own budget, and it is never sent to the provider.
@@ -258,6 +258,8 @@ Group several models by window size with `compaction.thresholds`:
 - The smallest class whose `context` covers the model's window applies; above the last class, the last one applies.
 - A model's `compactionThresholdPercent` wins over the classes, and its `compactionThreshold` wins over both.
 - Without configuration, four classes group windows up to 300k, 600k, 1.3M and 5M at 80%, 50%, 30% and 12%.
+- Set `compaction.thresholds` to `[]` to disable classes. Without explicit model or provider thresholds, only the buffer ceiling then applies.
+- Keep the trigger above the system prompt and retained conversation. Otherwise compaction may repeat immediately.
 
 With native compaction, OpenCode sends the conversation to the provider's
 compaction endpoint. The provider returns an opaque, encrypted item that stands
