@@ -47,6 +47,7 @@ import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
 import { languageModel } from "../../ai/test/lib/model"
 
 const childText = "child final response"
+const activeSessions = new Set<Session.ID>()
 const childModel = Model.Ref.make({ id: Model.ID.make("child"), providerID: Provider.ID.make("test") })
 const parentModel = Model.Ref.make({ id: Model.ID.make("parent"), providerID: Provider.ID.make("test") })
 const overrideModel = Model.Ref.make({
@@ -106,8 +107,8 @@ const executionNode = makeGlobalNode({
         })
       })
       return SessionExecution.Service.of({
-        active: Effect.succeed(new Set()),
-        isActive: () => Effect.succeed(false),
+        active: Effect.sync(() => new Set(activeSessions)),
+        isActive: (sessionID) => Effect.sync(() => activeSessions.has(sessionID)),
         resume: complete,
         wake: () => Effect.void,
         poke: () => Effect.void,
@@ -650,6 +651,14 @@ describe("SubagentTool", () => {
           const afterSeq = yield* Bus.latestSequence(database.db, reused.id)
           yield* call(reused.id, "call-reused-cursor")
           expect(yield* jobs.subagentAfterSeq(reused.id)).toBe(afterSeq)
+          expect((yield* jobs.get(reused.id))?.status).toBe("completed")
+
+          // Direct execution can outlive the completed job. Its old cursor must not anchor a new job.
+          activeSessions.add(reused.id)
+          yield* Effect.addFinalizer(() => Effect.sync(() => void activeSessions.delete(reused.id)))
+          yield* call(reused.id, "call-active-completed-cursor")
+          expect(yield* jobs.subagentAfterSeq(reused.id)).toBeUndefined()
+          activeSessions.delete(reused.id)
 
           const running = yield* sessions.create({
             parentID: parent.id,

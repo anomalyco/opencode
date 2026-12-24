@@ -184,11 +184,13 @@ export const Plugin = {
               // A child that is not draining yet must be admitted without waking: the job's resume
               // owns the start, so the period cannot run before its boundary is registered.
               const job = existing === undefined ? undefined : yield* jobs.get(existing.id)
-              const running =
-                existing !== undefined && ((yield* sessions.active).has(existing.id) || job?.status === "running")
-              const afterSeq = running
+              const jobRunning = job?.status === "running"
+              const running = existing !== undefined && ((yield* sessions.active).has(existing.id) || jobRunning)
+              const afterSeq = jobRunning
                 ? yield* jobs.subagentAfterSeq(child.id)
-                : yield* Bus.latestSequence(database.db, child.id)
+                : running
+                  ? undefined
+                  : yield* Bus.latestSequence(database.db, child.id)
               yield* context.progress({ sessionID: child.id, status: "running" })
 
               yield* sessions
