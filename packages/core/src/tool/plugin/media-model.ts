@@ -73,7 +73,7 @@ export const resolveModel = Effect.fnUntraced(function* <E, CE>(
   const model = available.find((model) => model.providerID === ref.providerID && model.id === ref.id)
   if (model === undefined)
     return yield* new ToolFailure({
-      message: `Model "${ref.providerID}/${ref.id}" is not an available ${options.kind} model. Use the models tool with type: "${options.kind}" to see what is available.`,
+      message: `Model "${ref.providerID}/${ref.id}" is not an available ${options.kind} model. Choose an available ${options.kind} model.`,
     })
   if (options.kind === "decision") return { model }
   if (ref.variant !== undefined && !model.variants.some((variant) => variant.id === ref.variant))
