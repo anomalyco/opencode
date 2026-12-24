@@ -32,7 +32,7 @@ export interface Options {
 }
 
 export interface Prepared {
-  readonly http: HttpTransport.HttpPrepared<string>
+  readonly http: Effect.Effect<HttpTransport.HttpPrepared<string>>
   readonly channel?: {
     readonly url: string
     readonly headers: Headers.Headers
@@ -124,7 +124,7 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
     id: http.id,
     prepare: (input) =>
       Effect.gen(function* () {
-        const parts = yield* Send.jsonParts(input)
+        const parts = yield* Send.jsonParts(input, { deferBody: input.webSocket !== undefined })
         const headers = Headers.remove(options.headers?.(parts.headers) ?? parts.headers, "content-length")
         const channel =
           input.webSocket && (options.enabled?.(parts.url) ?? true)
@@ -148,24 +148,41 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
           yield* Effect.logWarning(`${options.name} does not offer WebSocket for this endpoint; using HTTP`, {
             url: parts.url,
           })
-        const request = yield* ProviderShared.jsonPostEffect({
-          url: parts.url,
-          body: parts.bodyText,
-          headers: parts.headers,
-          encoding: input.request.http?.encoding,
-        })
+        // Capture only the fields the fallback needs so the lazy closure does not retain `input`.
+        const encoding = input.request.http?.encoding
+        const middleware = input.middleware
+        const buildHttp = () =>
+          ProviderShared.jsonPostEffect({
+            url: parts.url,
+            body: parts.bodyText(),
+            headers: parts.headers,
+            encoding,
+          }).pipe(
+            Effect.map((request) => ({
+              request,
+              framing: Framing.sse,
+              middleware,
+            })),
+          )
+        if (!channel) return { http: Effect.succeed(yield* buildHttp()), channel }
+        let cached: HttpTransport.HttpPrepared<string> | undefined
         return {
-          http: {
-            request,
-            framing: Framing.sse,
-            middleware: input.middleware,
-          },
+          http: Effect.suspend(() => {
+            if (cached) return Effect.succeed(cached)
+            return buildHttp().pipe(
+              Effect.map((built) => {
+                cached = built
+                return built
+              }),
+            )
+          }),
           channel,
         }
       }),
     execute: (prepared, request, runtime, executeOptions) =>
       Effect.gen(function* () {
-        if (!executeOptions?.webSocket || !prepared.channel) return yield* http.execute(prepared.http, request, runtime)
+        if (!executeOptions?.webSocket || !prepared.channel)
+          return yield* http.execute(yield* prepared.http, request, runtime)
         let fallbackHttp: HttpContext | undefined
         const exchange: WebSocketChannelExchange = {
           connect: {
@@ -175,7 +192,8 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
           },
           fallback: () =>
             Stream.unwrap(
-              http.execute(prepared.http, request, runtime).pipe(
+              prepared.http.pipe(
+                Effect.flatMap((built) => http.execute(built, request, runtime)),
                 Effect.map((execution) => {
                   fallbackHttp = execution.http
                   return execution.frames
