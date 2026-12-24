@@ -28,3 +28,7 @@ The integration cases set a 300,000-token ceiling through the existing buffer an
 ## Design
 
 [Skill adherence paper](PAPER.md)
+
+## Guided agent setup
+
+Load the `skill-adherence-setup` skill from `.opencode/skills/skill-adherence-setup/SKILL.md` to discuss configuration and review agent instruction files. The [current-branch agent instructions](INSTRUCTIONS.md) list the supported settings, mandatory user decision gates, optional backup, and rollback.
