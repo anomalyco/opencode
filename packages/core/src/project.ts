@@ -129,6 +129,11 @@ export function remoteID(input: string): ID | undefined {
   return parsed ? ID.make(Hash.fast(`git-remote:${parsed.normalized}`)) : undefined
 }
 
+export function cachedID(raw: string): ID | undefined {
+  const value = raw.trim()
+  return value && !/[\u0000-\u001f\u007f]/.test(value) ? ID.make(value) : undefined
+}
+
 export interface Options {
   readonly now?: () => number
 }
@@ -530,8 +535,7 @@ const layer = Layer.effect(
 
     const cached = Effect.fnUntraced(function* (dir: string) {
       return yield* fs.readFileString(path.join(dir, "opencode")).pipe(
-        Effect.map((value) => value.trim()),
-        Effect.map((value) => (value && !/[\u0000-\u001f\u007f]/.test(value) ? ID.make(value) : undefined)),
+        Effect.map(cachedID),
         Effect.orElseSucceed(() => undefined),
       )
     })
@@ -627,7 +631,8 @@ const layer = Layer.effect(
 
     const remoteDiscover = Effect.fnUntraced(function* (workspaceID: Workspace.ID, input: AbsolutePath) {
       // Never wake or provision a cold workspace just to inspect Git metadata.
-      if (!(yield* connector.connected(workspaceID))) return { status: "cold", resolved: undefined } satisfies RemoteDiscovery
+      if (!(yield* connector.connected(workspaceID)))
+        return { status: "cold", resolved: undefined } satisfies RemoteDiscovery
       let failed = false
       const probe = Effect.gen(function* () {
         const driver = yield* connector.connect(workspaceID)
@@ -685,10 +690,7 @@ const layer = Layer.effect(
     const remoteCache = yield* Cache.makeWith<string, RemoteDiscovery>(
       (key) => {
         const split = key.indexOf("\u0000")
-        return remoteDiscover(
-          Workspace.ID.make(key.slice(0, split)),
-          AbsolutePath.make(key.slice(split + 1)),
-        )
+        return remoteDiscover(Workspace.ID.make(key.slice(0, split)), AbsolutePath.make(key.slice(split + 1)))
       },
       {
         capacity: 512,
