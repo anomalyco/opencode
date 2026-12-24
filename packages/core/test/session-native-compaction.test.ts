@@ -24,7 +24,7 @@ import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { SessionStore } from "@opencode/core/session/store"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { DateTime, Deferred, Effect, Fiber, Schema } from "effect"
+import { Context, DateTime, Deferred, Effect, Fiber, Schema } from "effect"
 import { testEffect } from "./lib/effect"
 
 const decode = (checkpoint: { readonly native: { readonly messages: unknown } }) =>
@@ -50,7 +50,9 @@ const it = testEffect(
   ),
 )
 
-const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {}) {
+const decodeBody = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
+
+const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean; webSocket?: boolean } = {}) {
   const endpoint = options.endpoint ?? false
   const db = (yield* Database.Service).db
   const bus = yield* Bus.Service
@@ -61,22 +63,35 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
   const hooks = yield* PluginHooks.Service
   const blocked = Deferred.makeUnsafe<void>()
   const hanging = Promise.withResolvers<Response>()
-  const state = { failure: false, flaky: false, hang: false, overflow: false, calls: 0 }
+  // `rejections` holds the error codes that answer the next WebSocket requests.
+  const state = { failure: false, flaky: false, hang: false, overflow: false, rejections: [] as string[], calls: 0 }
   const bodies: Record<string, unknown>[] = []
   const headers: Headers[] = []
+  const checkpointItem = () => ({
+    type: "compaction",
+    id: `cmp_${state.calls}`,
+    encrypted_content: `encrypted_${state.calls}`,
+  })
+  const completed = (trigger: boolean) =>
+    JSON.stringify({
+      type: "response.completed",
+      response: {
+        id: `resp_${state.calls}`,
+        status: "completed",
+        output: trigger ? [checkpointItem()] : [],
+        usage: { input_tokens: 20, output_tokens: 4, total_tokens: 24 },
+      },
+    })
   const server = yield* Effect.acquireRelease(
     Effect.sync(() =>
       Bun.serve({
         hostname: "127.0.0.1",
         port: 0,
-        async fetch(request) {
+        async fetch(request, server) {
+          if (server.upgrade(request)) return undefined
           state.calls++
           headers.push(request.headers)
-          bodies.push(
-            Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))(
-              await request.text(),
-            ),
-          )
+          bodies.push(decodeBody(await request.text()))
           if (state.hang) {
             Deferred.doneUnsafe(blocked, Effect.void)
             return hanging.promise
@@ -102,34 +117,30 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
               },
               { status: 400 },
             )
-          const checkpoint = {
-            type: "compaction",
-            id: `cmp_${state.calls}`,
-            encrypted_content: `encrypted_${state.calls}`,
-          }
           if (new URL(request.url).pathname.endsWith("/compact"))
             return Response.json({
               id: "compact_endpoint",
               object: "response.compaction",
               output: [
                 { type: "message", role: "user", content: [{ type: "input_text", text: "endpoint retained" }] },
-                checkpoint,
+                checkpointItem(),
               ],
               usage: { input_tokens: 20, output_tokens: 4, total_tokens: 24 },
             })
-          const output = trigger ? [checkpoint] : []
-          return new Response(
-            `data: ${JSON.stringify({
-              type: "response.completed",
-              response: {
-                id: `resp_${state.calls}`,
-                status: "completed",
-                output,
-                usage: { input_tokens: 20, output_tokens: 4, total_tokens: 24 },
-              },
-            })}\n\n`,
-            { headers: { "content-type": "text/event-stream" } },
-          )
+          return new Response(`data: ${completed(trigger)}\n\n`, { headers: { "content-type": "text/event-stream" } })
+        },
+        websocket: {
+          message(socket, data) {
+            state.calls++
+            bodies.push(decodeBody(String(data)))
+            const code = state.rejections.shift()
+            if (code) {
+              socket.send(JSON.stringify({ type: "error", error: { type: "invalid_request_error", code } }))
+              return
+            }
+            socket.send(JSON.stringify({ type: "response.created", response: { id: `resp_${state.calls}` } }))
+            socket.send(completed(String(data).includes("compaction_trigger")))
+          },
         },
       }),
     ),
@@ -147,6 +158,7 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
     cost: [],
     limit: { context: 200_000, output: 32_000 },
     compaction: { type: "native" },
+    transport: options.webSocket ? "websocket" : undefined,
   })
   const sessionID = SessionSchema.ID.create()
   yield* db
@@ -169,11 +181,13 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
     render: { initial: String, changed: (_previous, value) => value, removed: () => "removed" },
   })
   yield* InstructionState.prepare(db, bus, instructions, sessionID)
-  yield* hooks.register("session", "model.request", (event) =>
-    Effect.sync(() => {
-      event.headers["x-test-hook"] = event.kind
-    }),
-  )
+  // On a WebSocket this header would differ between a step and its compaction, which opens a new socket.
+  if (!options.webSocket)
+    yield* hooks.register("session", "model.request", (event) =>
+      Effect.sync(() => {
+        event.headers["x-test-hook"] = event.kind
+      }),
+    )
   yield* hooks.register("session", "http.request", (event) =>
     Effect.sync(() => event.request.headers.set("x-http-hook", event.kind)),
   )
@@ -204,6 +218,21 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
       },
     }
   })
+  const step = Effect.gen(function* () {
+    const context = yield* load
+    const prepared = yield* requests.primary({
+      session: context.session,
+      agent: context.agent.id,
+      model: context.model,
+      tools: context.tools,
+      webSocket: "session",
+      ...SessionModelRequest.baseTranscript({ ...context, agent: context.agent.info }),
+    })
+    const client = yield* AI.Service
+    yield* client
+      .generate(prepared.request, prepared.options)
+      .pipe(Effect.provideContext(prepared.context ?? Context.empty()))
+  })
   // Opens the compaction's message as the runner does when it delivers `/compact`.
   const compact = Effect.gen(function* () {
     const inputID = SessionMessage.ID.create()
@@ -229,7 +258,7 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
     checkpoint,
     prompt,
     load,
-    requests,
+    step,
     bodies,
     headers,
     state,
@@ -273,16 +302,7 @@ it.live(
       expect(fixture.headers[0]?.get("x-test-hook")).toBe("compaction")
       expect(fixture.headers[0]?.get("x-http-hook")).toBe("compaction")
       yield* fixture.prompt("Second real user request")
-      const context = yield* fixture.load
-      const prepared = yield* fixture.requests.primary({
-        session: context.session,
-        agent: context.agent.id,
-        model: context.model,
-        tools: context.tools,
-        ...SessionModelRequest.baseTranscript({ ...context, agent: context.agent.info }),
-      })
-      const client = yield* AI.Service
-      yield* client.generate(prepared.request, prepared.options)
+      yield* fixture.step
       expect(JSON.stringify(fixture.bodies[1])).toContain("encrypted_1")
       expect(JSON.stringify(fixture.bodies[1])).toContain("Current instructions")
       expect(JSON.stringify(fixture.bodies[1])).toContain("Second real user request")
@@ -382,6 +402,32 @@ it.live("automatic native failures, interruptions, and overflows retain the chec
     expect(yield* fixture.checkpoint).toEqual(installed)
   }),
 )
+
+for (const { rejections, outcome } of [
+  { rejections: ["previous_response_not_found"], outcome: { status: "completed" } },
+  { rejections: ["websocket_connection_limit_reached"], outcome: { status: "completed" } },
+  {
+    rejections: ["previous_response_not_found", "websocket_connection_limit_reached"],
+    outcome: { status: "failed", error: { type: "provider.transport" } },
+  },
+])
+  it.live(`native compaction resends once in full after ${rejections.join(", ")}: ${outcome.status}`, () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup({ webSocket: true })
+      yield* fixture.prompt("Original user")
+      yield* fixture.step
+      fixture.state.rejections = [...rejections]
+      expect(yield* fixture.compact).toMatchObject(outcome)
+      expect(fixture.bodies).toHaveLength(3)
+      expect(fixture.bodies[1]).toMatchObject({
+        previous_response_id: "resp_1",
+        input: [{ type: "compaction_trigger" }],
+      })
+      expect(fixture.bodies[2]).toMatchObject({ type: "response.create" })
+      expect(fixture.bodies[2]).not.toHaveProperty("previous_response_id")
+      expect(JSON.stringify(fixture.bodies[2])).toContain("Original user")
+    }),
+  )
 
 it.live("compaction hooks supply the summary instead of provider compaction", () =>
   Effect.gen(function* () {
