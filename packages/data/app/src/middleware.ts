@@ -13,6 +13,7 @@ import { fromPathname, LOCALE_HEADER, pageUrl, parseLocale, prefersMarkdown, rou
 import { parsePath, type Target, type TextFormat } from "./lib/data-path"
 import { noindexOutsideProduction } from "./lib/noindex"
 import { loadComparePage, loadHomePage, loadLabPage, loadModelPage } from "./lib/page-data"
+import { modelNameOverride } from "./lib/model-name"
 import { compareOgCard, labOgCard, modelOgCard } from "./og/card-data"
 import { ogResponse } from "./og/response"
 import { canonicalModelEntry, catalogModelPath, findModelCatalogLab, loadModelCatalog } from "./routes/model-catalog"
@@ -114,7 +115,11 @@ async function render(target: Target, format: TextFormat): Promise<Rendered> {
   }
   if (target.kind === "model") {
     const data = await loadModelPage(target.lab, target.model)
-    const name = data.catalog.entry?.name ?? data.stats?.model ?? target.model
+    const name =
+      modelNameOverride(data.stats?.model ?? target.model) ??
+      data.catalog.entry?.name ??
+      data.stats?.model ??
+      target.model
     return {
       body: format === "json" ? modelJson(data, name) : modelMarkdown(data, name),
       path: data.path,
