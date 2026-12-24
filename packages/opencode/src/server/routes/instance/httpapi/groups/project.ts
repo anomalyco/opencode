@@ -39,6 +39,17 @@ export const ProjectApi = HttpApi.make("project")
             description: "Retrieve the currently active project that OpenCode is working with.",
           }),
         ),
+        HttpApiEndpoint.post("createDirectory", `${root}/directory`, {
+          query: WorkspaceRoutingQuery,
+          payload: Schema.Struct({ name: Schema.String }),
+          success: described(Schema.String, "Created project directory"),
+          error: HttpApiError.BadRequest,
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "project.createDirectory",
+            summary: "Create an empty project directory under the server working directory",
+          }),
+        ),
         HttpApiEndpoint.post("initGit", `${root}/git/init`, {
           query: WorkspaceRoutingQuery,
           success: described(Project.Info, "Project information after git initialization"),

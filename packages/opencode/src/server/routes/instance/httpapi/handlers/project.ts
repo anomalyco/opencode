@@ -2,7 +2,9 @@ import * as InstanceState from "@/effect/instance-state"
 import { Project } from "@/project/project"
 import { ProjectV2 } from "@opencode-ai/core/project"
 import { Effect } from "effect"
-import { HttpApiBuilder } from "effect/unstable/httpapi"
+import { mkdir } from "node:fs/promises"
+import path from "node:path"
+import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
 import { ProjectNotFoundError } from "../errors"
 import { markInstanceForReload } from "../lifecycle"
@@ -33,6 +35,19 @@ export const projectHandlers = HttpApiBuilder.group(InstanceHttpApi, "project", 
       return next
     })
 
+    const createDirectory = Effect.fn("ProjectHttpApi.createDirectory")(function* (ctx: { payload: { name: string } }) {
+      const name = ctx.payload.name.trim()
+      if (!name || name.startsWith(".") || /[\\/:*?"<>|\x00-\x1f]|\.$/.test(name)) {
+        return yield* new HttpApiError.BadRequest({})
+      }
+      const directory = path.join(process.cwd(), name)
+      yield* Effect.tryPromise({
+        try: () => mkdir(directory, { mode: 0o700 }),
+        catch: () => new HttpApiError.BadRequest({}),
+      })
+      return directory
+    })
+
     const update = Effect.fn("ProjectHttpApi.update")(function* (ctx: {
       params: { projectID: ProjectV2.ID }
       payload: Project.UpdatePayload
@@ -56,6 +71,7 @@ export const projectHandlers = HttpApiBuilder.group(InstanceHttpApi, "project", 
     return handlers
       .handle("list", list)
       .handle("current", current)
+      .handle("createDirectory", createDirectory)
       .handle("initGit", initGit)
       .handle("update", update)
       .handle("directories", directories)

@@ -131,6 +131,8 @@ import type {
   PermissionV2Reply,
   PermissionV2Source,
   ProjectCommands,
+  ProjectCreateDirectoryErrors,
+  ProjectCreateDirectoryResponses,
   ProjectCurrentErrors,
   ProjectCurrentResponses,
   ProjectDirectoriesErrors,
@@ -2585,6 +2587,45 @@ export class Project extends HeyApiClient {
       url: "/project/current",
       ...options,
       ...params,
+    })
+  }
+
+  /**
+   * Create an empty project directory under the server working directory
+   */
+  public createDirectory<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      name?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "name" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      ProjectCreateDirectoryResponses,
+      ProjectCreateDirectoryErrors,
+      ThrowOnError
+    >({
+      url: "/project/directory",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 

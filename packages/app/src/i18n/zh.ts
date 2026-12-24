@@ -451,6 +451,8 @@ export const dict = {
   "dialog.fork.empty": "没有可用于创建新会话的消息",
 
   "dialog.directory.search.placeholder": "搜索文件夹",
+  "dialog.directory.create": "新建项目",
+  "dialog.directory.createFailed": "无法创建文件夹。请检查名称、写入权限或是否存在同名文件夹。",
   "dialog.directory.empty": "未找到文件夹",
   "dialog.directory.action.selectFile": "选择文件",
   "dialog.directory.action.selectFolder": "选择文件夹",

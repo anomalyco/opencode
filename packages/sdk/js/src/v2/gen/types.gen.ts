@@ -8778,6 +8778,36 @@ export type ProjectCurrentResponses = {
 
 export type ProjectCurrentResponse = ProjectCurrentResponses[keyof ProjectCurrentResponses]
 
+export type ProjectCreateDirectoryData = {
+  body?: {
+    name: string
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/project/directory"
+}
+
+export type ProjectCreateDirectoryErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+}
+
+export type ProjectCreateDirectoryError = ProjectCreateDirectoryErrors[keyof ProjectCreateDirectoryErrors]
+
+export type ProjectCreateDirectoryResponses = {
+  /**
+   * Created project directory
+   */
+  200: string
+}
+
+export type ProjectCreateDirectoryResponse = ProjectCreateDirectoryResponses[keyof ProjectCreateDirectoryResponses]
+
 export type ProjectInitGitData = {
   body?: never
   path?: never
