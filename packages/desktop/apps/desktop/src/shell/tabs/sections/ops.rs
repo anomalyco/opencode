@@ -603,11 +603,7 @@ fn open_tab(s: &mut App, uid: &str, tx: &mut Tx) {
     if s.settings_open() || s.current_tab().as_deref() != Some(uid) {
         s.select_tab_from_tablist(uid, tx);
     } else if !tx.by_keys() {
-        let can_compose = {
-            let ro: &App = s;
-            ro.active_session_id().is_none_or(|id| crate::launch::saved::page_tab::root_of(ro, id) == id)
-        };
-        s.focus_opened_entry(can_compose, false, tx);
+        s.focus_opened_entry(true, false, tx);
     }
 }
 

@@ -179,8 +179,8 @@ impl App {
 
 /// Whether Escape stops the open session's run: it is one of `prompt.stop`'s keys, and the composer
 /// is mounted and has focus while it runs or its stop settles (the escape stack's `Run` layer).
-/// Disabled on subagent pages (`!s.has_composer()`, where `SubagentBar` stands in the composer's
-/// place and Escape returns to the parent) and while a permission or question dock stands in the
+/// Disabled on pages without a composer (`!s.has_composer()`, such as closed Code Mode workers
+/// where Escape returns to the parent) and while a permission or question dock stands in the
 /// composer's place (`packages/app/src/composer/model.ts:639-650`, where `prompt.stop` targets the
 /// unmounted `editorElement`).
 pub fn escape_stops(s: &App) -> bool {

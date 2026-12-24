@@ -370,7 +370,7 @@ impl App {
                 }
             } else {
                 let root = crate::launch::saved::page_tab::root_of(self, id).to_owned();
-                self.focus_opened_entry(root == id, keep_tablist_focus, tx);
+                self.focus_opened_entry(true, keep_tablist_focus, tx);
                 if mode == OpenMode::Immediate {
                     crate::notifications::seen(self, &root);
                 } else {
@@ -522,7 +522,7 @@ impl App {
         // As in Desktop, you can answer an active dock or type straight away, handing focus on from
         // whatever control held it (`session/composer/focus.tsx` #64418/#64504), while keeping
         // roving keyboard focus on a `tablist` tab and leaving story keys with the storybook.
-        self.focus_opened_entry(root == id, keep_tablist_focus, tx);
+        self.focus_opened_entry(true, keep_tablist_focus, tx);
         // Reading it, and reporting it read, waits for a focused window (`session_viewed::poll`).
         if mode == OpenMode::Immediate {
             crate::notifications::seen(self, &root);

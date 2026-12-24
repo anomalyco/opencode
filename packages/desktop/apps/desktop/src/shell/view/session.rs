@@ -163,7 +163,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     // once `goal` is running, settling `{ output: null }` never changes the timeline or pills;
     // while dormant, waking it only needs `dormant::want_now` until the VM starts and bumps
     // `composer_surfaces_ver`.
-    let child = s.session_untracked(id).is_some_and(|i| i.parent.is_some());
+    let (child, closed) = s.session_untracked(id).map_or((false, false), |i| (i.parent.is_some(), i.closed));
     let plugins_untracked = rune::Tracked::untracked(&s.plugins);
     let dormant_goal_wake = !plugins_untracked.is_builtin_plugin("goal")
         && !plugins_untracked.is_disabled("goal")
@@ -202,7 +202,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     // Evaluate only `has_pills` (untracked) here for `jump::lane(has_pills)` bottom clearance;
     // `pills_region` and its coarse tracked reads run solely inside `session-jump-controls`.
     let (has_pills, plugin_pills) =
-        regions::probe_pills(s, id, displayed.is_some() && !child && !location_missing);
+        regions::probe_pills(s, id, displayed.is_some() && !closed && !location_missing);
     let content_prefix = if page_key == "conversation" { "conversation-content-" } else { "session-content-" };
     let timeline_area_inputs = (page_key, header_target, timeline_area_base, has_pills);
     let timeline = with_prefixed_key(content_prefix, header_target, |content_key| {
@@ -302,7 +302,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         let jump_controls = regions::mount_jump_controls(
             s,
             p,
-            regions::JumpMount { id, shown, child, location_missing, has_pills, plugin_pills, env: frame_env },
+            regions::JumpMount { id, shown, closed, location_missing, has_pills, plugin_pills, env: frame_env },
         );
         content = content.child(jump_controls);
         content = with_prefixed_key("scroll-", shown, |scroll_key| content.scroll_bar_hover(scroll_key));
@@ -745,7 +745,7 @@ pub(crate) fn story_header(s: &App, p: &Pal) -> El {
 #[cfg_attr(all(not(target_arch = "wasm32"), not(feature = "stories")), allow(dead_code))]
 pub(crate) fn story_composer(s: &App, p: &Pal) -> El {
     let Route::Session { id, .. } = &*s.route else { return composer_dock(s, p) };
-    let pills = if s.session(id).is_some_and(|i| i.parent.is_some()) { Vec::new() } else { pills(s, p, id) };
+    let pills = if s.session(id).is_some_and(|i| i.closed) { Vec::new() } else { pills(s, p, id) };
     col().key("session")
         .w_full()
         .children((!pills.is_empty()).then(|| col().key("activity").w_full().center().px(DOCK_SIDE).pb(8.0)

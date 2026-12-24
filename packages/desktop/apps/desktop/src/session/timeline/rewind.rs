@@ -706,10 +706,10 @@ fn unloaded_message_items(s: &App, session: &str, mid: &str, mut menu: Menu) -> 
     let root = is_root_session(s, session);
     let when = if pending { opencode_i18n::t!("ui.message.pending").to_owned() } else { session_view::timeline::sent_label(mid, now_ms).unwrap_or_default() };
     if !when.is_empty() { menu = menu.group(when).separator(); }
-    if root && pending { menu = menu.item(Item::new("queue", opencode_i18n::t!("ui.message.moveToQueue")).icon(&ic::BULLET_LIST)); }
+    if pending { menu = menu.item(Item::new("queue", opencode_i18n::t!("ui.message.moveToQueue")).icon(&ic::BULLET_LIST)); }
     menu = menu.item(Item::new("copy", opencode_i18n::t!("ui.message.copyMessage")).icon(&ic::OUTLINE_COPY).enabled(!body.trim().is_empty()));
-    if !root { return Some(menu); }
     if pending { return Some(menu.separator().item(Item::new("delete", opencode_i18n::t!("ui.message.deletePending")).icon(&ic::OUTLINE_TRASH).danger(true))); }
+    if !root { return Some(menu); }
     menu = menu.item(Item::new("fork", opencode_i18n::t!("ui.message.forkMessage")).icon(&ic::FORK));
     let revert = if latest_visible_user_id(s, session) == Some(mid) {
         Item::new("revert", opencode_i18n::t!("ui.message.undoMessage")).icon(&ic::OUTLINE_UNDO)

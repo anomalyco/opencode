@@ -404,7 +404,7 @@ fn finish_composer_box(
 }
 
 /// Renders only an active request dock (question or permission) without the prompt composer,
-/// used on child/subagent sessions where no composer is shown
+/// used on read-only sessions (such as closed Code Mode workers) where no composer is shown
 /// (`packages/app/src/session/composer/session-composer-region.tsx:66-98`).
 pub fn request_dock<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
     let face = s.composer_face(p)?;

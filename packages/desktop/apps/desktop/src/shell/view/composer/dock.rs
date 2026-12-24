@@ -353,7 +353,9 @@ pub(in crate::shell::view) struct ComposerDockStamp {
     before_hash: u64,
     queue_stamp: u64,
     surfaces_ver: u64,
+    status_hash: u64,
     is_child: bool,
+    is_closed: bool,
     missing: bool,
     free_limited: bool,
     has_go_limit: bool,
@@ -512,62 +514,53 @@ pub(in crate::shell::view) fn composer_dock_hash(
     known_session_chrome: Option<(&str, u64)>,
 ) -> ComposerDockStamp {
     let checkout_server = s.checkout.active_untracked().as_str();
-    let (route_server, session_id, is_child) = match rune::Tracked::untracked(&s.route) {
-        Route::Session { server, id } => (
-            server.as_str(),
-            Some(id.as_str()),
-            s.session_untracked(id).is_some_and(|i| i.parent.is_some()),
-        ),
-        _ => (checkout_server, None, false),
+    let (route_server, session_id, is_child, is_closed) = match rune::Tracked::untracked(&s.route) {
+        Route::Session { server, id } => {
+            let info = s.session_untracked(id);
+            (server.as_str(), Some(id.as_str()), info.is_some_and(|i| i.parent.is_some()), info.is_some_and(|i| i.closed))
+        }
+        _ => (checkout_server, None, false, false),
     };
-    let missing = !is_child && crate::location_missing::replaces_composer(s);
-    let free_limited = !is_child && !missing && crate::free_limit::shown(s);
-    let session_chrome = (is_child || missing)
-        .then(|| {
-            session_id.map(|id| {
-                known_session_chrome
-                    .filter(|(k, _)| *k == id)
-                    .map_or_else(|| super::super::session::session_chrome_stamp(s, id), |(_, v)| v)
-            })
-        })
-        .flatten();
-    let queue_key = (!is_child && !missing)
-        .then(|| {
-            session_id.and_then(|id| {
-                let count = queue_row_count(s, id);
-                (count > 0).then(|| (route_server, checkout_server, id, count, s.busy(id)))
-            })
-        })
-        .flatten();
+    let missing = !is_closed && crate::location_missing::replaces_composer(s);
+    let free_limited = !is_closed && !missing && crate::free_limit::shown(s);
+    let session_chrome = (is_child || is_closed || missing).then(|| {
+        session_id.map(|id| known_session_chrome.filter(|(k, _)| *k == id).map_or_else(|| super::super::session::session_chrome_stamp(s, id), |(_, v)| v))
+    }).flatten();
+    let queue_key = (!is_closed && !missing).then(|| {
+        session_id.and_then(|id| { let c = queue_row_count(s, id); (c > 0).then(|| (route_server, checkout_server, id, c, s.busy(id))) })
+    }).flatten();
     let pending_stamp = pending_requests_stamp(s);
     let active_dock = active_dock_stamp(s, pending_stamp);
-    let chrome_stamp = (!is_child && !missing)
-        .then(|| composer_chrome_stamp_hash(s));
+    let chrome_stamp = (!is_closed && !missing).then(|| composer_chrome_stamp_hash(s));
     let body_hash = chrome_stamp.map(|cs| composer_body_hash(s, p, pending_stamp, active_dock, cs, queue_key.is_some()));
     // `composer_body_hash` already reads and hashes `selected.model`, `presets`, and
     // `model_badge_stamp_for`, so skip the duplicate `selected_model_badge` lookup when present.
-    let selected_badge = (!is_child && body_hash.is_none()).then(|| selected_model_badge(s));
+    let selected_badge = (!is_closed && body_hash.is_none()).then(|| selected_model_badge(s));
     let pal_key = (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp());
     let locale_id = opencode_i18n::locale().id();
     let dock_w_bits = session_view::style::dock_w().to_bits();
-    let go_stamp = (!is_child && !missing).then(|| crate::go_limit::dock_stamp(s)).flatten();
+    let go_stamp = (!is_closed && !missing).then(|| crate::go_limit::dock_stamp(s)).flatten();
     let has_go_limit = go_stamp.is_some();
     let has_queue = queue_key.is_some();
-    let queue_stamp = (!is_child && !missing)
-        .then(|| {
-            let mut qh = DefaultHasher::new();
-            (pal_key, locale_id, dock_w_bits, queue_key, crate::keymap::overrides::version()).hash(&mut qh);
-            qh.finish()
-        })
-        .unwrap_or(0);
+    let queue_stamp = if !is_closed && !missing {
+        let mut qh = DefaultHasher::new();
+        (pal_key, locale_id, dock_w_bits, queue_key, crate::keymap::overrides::version()).hash(&mut qh);
+        qh.finish()
+    } else { 0 };
+    let status_hash = if is_child {
+        let mut sh = DefaultHasher::new();
+        let cat = &s.composer_ext.pickers.catalog;
+        (pal_key, locale_id, dock_w_bits, route_server, checkout_server, session_id, session_chrome, s.layout.narrow.sm(), session_view::style::settled_software(), rune::Tracked::id(cat), rune::Tracked::version(cat)).hash(&mut sh);
+        sh.finish()
+    } else { 0 };
     let above_hash = (has_go_limit || free_limited).then(|| {
         let mut ah = DefaultHasher::new();
         (pal_key, locale_id, dock_w_bits, route_server, checkout_server, go_stamp, free_limited).hash(&mut ah);
         ah.finish()
     }).unwrap_or(0);
-    let before_slots_ver = (!is_child && !missing)
-        .then(|| crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::ComposerBefore))
-        .unwrap_or(0);
+    let before_slots_ver = if !is_closed && !missing {
+        crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::ComposerBefore)
+    } else { 0 };
     let before_hash = (before_slots_ver != 0).then(|| {
         let mut bh = DefaultHasher::new();
         let dir = match rune::Tracked::untracked(&s.route) { Route::Session { server, id } => s.route_session_dir(server, id), _ => None };
@@ -580,8 +573,8 @@ pub(in crate::shell::view) fn composer_dock_hash(
         locale_id,
         dock_w_bits,
         composer_surfaces_ver,
-        (route_server, checkout_server, session_id, is_child, missing, free_limited, session_chrome, queue_key, body_hash),
-        (go_stamp, pending_stamp, active_dock.map(|d| d.state), selected_badge, before_hash),
+        (route_server, checkout_server, session_id, is_child, is_closed, missing, free_limited, session_chrome, queue_key, body_hash),
+        (status_hash, go_stamp, pending_stamp, active_dock.map(|d| d.state), selected_badge, before_hash),
     );
     let mut h = DefaultHasher::new();
     inputs.hash(&mut h);
@@ -591,7 +584,9 @@ pub(in crate::shell::view) fn composer_dock_hash(
         before_hash,
         queue_stamp,
         surfaces_ver: composer_surfaces_ver,
+        status_hash,
         is_child,
+        is_closed,
         missing,
         free_limited,
         has_go_limit,
@@ -630,7 +625,9 @@ pub(in crate::shell::view) fn composer_dock_with(
         before_hash,
         queue_stamp,
         surfaces_ver,
+        status_hash,
         is_child,
+        is_closed,
         missing,
         free_limited,
         has_go_limit,
@@ -658,27 +655,27 @@ pub(in crate::shell::view) fn composer_dock_with(
         .center()
         .px(super::super::DOCK_SIDE)
         .pb(super::super::DOCK_SIDE);
-    // Child/subagent sessions hide the prompt composer, queue, and free-limit panel, showing
-    // only any active question/permission dock (mb-2) above the quiet `SubagentBar`
-    // (`packages/app/src/session/composer/session-composer-region.tsx:41,68-111`).
-    if is_child
-        && let Route::Session { id, .. } = rune::Tracked::untracked(&s.route)
-    {
+    // Closed Code Mode workers are read-only: show only any active request dock (mb-2) above `SubagentBar`.
+    if is_closed && let Route::Session { id, .. } = rune::Tracked::untracked(&s.route) {
         let render_epoch = s.kernel.slots.try_untracked(&crate::question::QUESTION).map_or(0, |d| d.prepare_region(active_dock_region));
-        let build = |child_key: &str| -> El {
-            rune::region_with(child_key, (dock_hash, true, render_epoch), || {
-                let req_dock = session_view::composer::request_dock(s, p).map(|el| el.mb(8.0));
-                if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
-                let status = crate::subagents::reply::status_line(s, p, id);
-                col().transition(Transition::none()).w_full().center().children(req_dock).children(status)
-            })
-        };
+        let build = |k: &str| rune::region_with(k, (dock_hash, true, render_epoch), || {
+            let req_dock = session_view::composer::request_dock(s, p).map(|el| el.mb(8.0));
+            if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
+            col().transition(Transition::none()).w_full().center().children(req_dock).children(crate::subagents::reply::status_line(s, p, id))
+        });
         let child = match active_dock_region {
-            None => with_prefixed_key("composer-child-", id, build),
-            Some(dh) => { let mut hex = [0u8; 16]; with_stack_key_parts(&["composer-child-", id.as_str(), "-", hex_u64(dh, &mut hex)], build) }
+            None => with_prefixed_key("composer-child-closed-", id, build),
+            Some(dh) => { let mut hex = [0u8; 16]; with_stack_key_parts(&["composer-child-closed-", id.as_str(), "-", hex_u64(dh, &mut hex)], build) }
         };
         return dock.child(child);
     }
+    // Open subagent sessions keep `SubagentBar` right above the composer, outside the retained editor.
+    let status = match rune::Tracked::untracked(&s.route) {
+        Route::Session { id, .. } if is_child => Some(with_prefixed_key("composer-child-", id, |k| {
+            rune::region_with(k, status_hash, || col().transition(Transition::none()).w_full().center().children(crate::subagents::reply::status_line(s, p, id)))
+        })),
+        _ => None,
+    };
     // A session whose folder is gone shows its card in the composer's place, and nothing
     // over it (`region.tsx`: `above` hides while `missing()`).
     let queue = match rune::Tracked::untracked(&s.route) {
@@ -746,7 +743,7 @@ pub(in crate::shell::view) fn composer_dock_with(
             Some(dh) => { let mut hex = [0u8; 16]; with_prefixed_key("composer-body-dock-", hex_u64(dh, &mut hex), build_body) }
         }
     };
-    dock.children(queue).children(above).children(plugin_before).child(body)
+    dock.children(status).children(queue).children(above).children(plugin_before).child(body)
 }
 
 /// Retained palette guard paired with [`super::AttachQueueUntrackedGuard`] so deferred retained

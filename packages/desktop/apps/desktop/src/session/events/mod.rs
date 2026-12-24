@@ -413,6 +413,14 @@ impl App {
             let next = opencode_kit::model::BrowserGrant::of(&data["permissions"]);
             if rune::Tracked::untracked(&self.sessions)[idx].browser != next { self.write_session_meta_at(idx, |s| s.browser = next); }
         }
+        // A Code Mode worker's metadata marks it closed and read-only once its script ends.
+        if ty == "session.metadata.updated" && let Some(idx) = self.session_index(sid) {
+            let next = opencode_kit::model::SessionInfo::closed_from_metadata(sid, &data["metadata"]);
+            if rune::Tracked::untracked(&self.sessions)[idx].closed != next {
+                self.write_session_meta_at(idx, |s| s.closed = next);
+                done.info = true;
+            }
+        }
         if crate::recent_page::reloads_on(ty, data) { self.schedule_recent_reload(); }
         // A fork is a new root (`projectFork`, `packages/core/src/session/projector.ts`, stores no
         // parent; `parentID` names the source), so it lands like a root `session.created`, through
@@ -658,6 +666,7 @@ impl App {
             agent: opencode_kit::model::intern_agent_opt(data["agent"].as_str().unwrap_or("")),
             created,
             browser: opencode_kit::model::BrowserGrant::of(&data["permissions"]),
+            closed: opencode_kit::model::SessionInfo::closed_from_metadata(sid, &data["metadata"]),
             ..Default::default()
         });
         self.fetch_info(sid);

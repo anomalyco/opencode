@@ -103,7 +103,7 @@ pub(super) struct HeaderMount<'a> {
 pub(super) struct JumpMount<'a> {
     pub(super) id: &'a str,
     pub(super) shown: &'a str,
-    pub(super) child: bool,
+    pub(super) closed: bool,
     pub(super) location_missing: bool,
     pub(super) has_pills: bool,
     pub(super) plugin_pills: Option<(u64, u64)>,
@@ -269,11 +269,11 @@ fn build_pills(
     s: &App,
     p: &Pal,
     id: &str,
-    child: bool,
+    closed: bool,
     location_missing: bool,
     cached_plugin_pills: Option<(u64, u64)>,
 ) -> (usize, Vec<El>) {
-    if child || location_missing {
+    if closed || location_missing {
         return (0, Vec::new());
     }
     // Pills sit outside `"session-content-{target}"` and inside their own `"session-pills-{id}"`
@@ -350,12 +350,12 @@ fn build_jump_inner(
     p: &Pal,
     id: &str,
     shown: &str,
-    child: bool,
+    closed: bool,
     location_missing: bool,
     cached_plugin_pills: Option<(u64, u64)>,
 ) -> El {
     let (pill_count, pill_list) =
-        build_pills(s, p, id, child, location_missing, cached_plugin_pills);
+        build_pills(s, p, id, closed, location_missing, cached_plugin_pills);
     let (jump_lane, jump_overlay) =
         session_view::jump::controls_counted(s, p, shown, pill_count, pill_list);
     col()
@@ -380,7 +380,7 @@ pub(super) fn mount_jump_controls(s: &App, p: &Pal, mount: JumpMount<'_>) -> El 
             p,
             mount.id,
             mount.shown,
-            mount.child,
+            mount.closed,
             mount.location_missing,
             mount.plugin_pills,
         ));
@@ -392,7 +392,7 @@ pub(super) fn mount_jump_controls(s: &App, p: &Pal, mount: JumpMount<'_>) -> El 
             .plugin_pills
             .map(|(tip, hash)| (shown_hash(mount.id), tip, hash)),
     );
-    let child = mount.child;
+    let closed = mount.closed;
     let location_missing = mount.location_missing;
     let env = mount.env;
     host.retained(&slot.jump_controls, move |s: &App, cx: &mut Cx<App>| {
@@ -422,7 +422,7 @@ pub(super) fn mount_jump_controls(s: &App, p: &Pal, mount: JumpMount<'_>) -> El 
             p,
             id,
             shown,
-            child,
+            closed,
             location_missing,
             cached_plugin_pills,
         )
@@ -470,11 +470,11 @@ pub(crate) fn invalidate_session_jump_controls(s: &App, tx: &mut Tx) -> bool {
     let Some(id) = active_route_session_id(s) else {
         return false;
     };
-    let (displayed, child, location_missing) = {
+    let (displayed, closed, location_missing) = {
         let _paused = rune::tracked::Paused::new();
         (
             s.displayed_session(id),
-            s.session_untracked(id).is_some_and(|i| i.parent.is_some()),
+            s.session_untracked(id).is_some_and(|i| i.closed),
             crate::location_missing::replaces_composer(s),
         )
     };
@@ -484,7 +484,7 @@ pub(crate) fn invalidate_session_jump_controls(s: &App, tx: &mut Tx) -> bool {
     if slot.last_jump_shown_hash.get() != shown_hash(shown) {
         return false;
     }
-    if child || location_missing || probe_pills(s, id, true).0 != slot.last_has_pills.get() {
+    if closed || location_missing || probe_pills(s, id, true).0 != slot.last_has_pills.get() {
         return false;
     }
     tx.invalidate_region(slot.jump_controls.token());
