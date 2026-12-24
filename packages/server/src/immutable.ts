@@ -10,10 +10,11 @@ const caching = (etag: string) => ({
   "accept-ranges": "bytes",
 })
 
-export const matches = (request: HttpServerRequest.HttpServerRequest, etag: string) =>
-  request.headers["if-none-match"]
-    ?.split(",")
-    .some((tag) => tag.trim() === "*" || tag.trim().replace(/^w\//i, "") === etag) === true
+const known = (request: HttpServerRequest.HttpServerRequest) =>
+  request.headers["if-none-match"]?.split(",").map((tag) => tag.trim().replace(/^w\//i, "")) ?? []
+
+/** Whether `If-None-Match` names this very ETag. `*` matches only once there is something to serve. */
+export const names = (request: HttpServerRequest.HttpServerRequest, etag: string) => known(request).includes(etag)
 
 export const notModified = (etag: string, headers: Readonly<Record<string, string>>) =>
   HttpServerResponse.empty({ status: 304, headers: { ...headers, ...caching(etag) } })
@@ -33,7 +34,7 @@ export const respond = Effect.fnUntraced(function* <E, R>(
   },
 ) {
   const { etag, bytes, contentType } = input
-  if (matches(request, etag)) return notModified(etag, input.headers)
+  if (names(request, etag) || known(request).includes("*")) return notModified(etag, input.headers)
   const headers = { ...input.headers, ...caching(etag) }
   // If-Range takes only a strong match (RFC 9110 13.1.5); anything else serves the whole body.
   const ifRange = request.headers["if-range"]

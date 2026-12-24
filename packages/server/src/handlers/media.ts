@@ -60,7 +60,7 @@ export const makeMedia = Effect.gen(function* () {
       const blob = yield* open(hash, `/api/experimental/media/${hash}/${variant}`)
       const etag = `"${hash}-${variant}-${BlobImage.Version}"`
       // Answered before the variant is read or made.
-      if (Immutable.matches(request, etag)) return Immutable.notModified(etag, HEADERS)
+      if (BlobImage.supported && Immutable.names(request, etag)) return Immutable.notModified(etag, HEADERS)
       const made = yield* images
         .variant(BlobStore.Hash.make(hash), variant)
         .pipe(Effect.catchTag("BlobImage.BusyError", () => Effect.undefined))

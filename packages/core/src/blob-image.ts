@@ -5,7 +5,7 @@ import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "n
 import path from "node:path"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { eq, inArray } from "drizzle-orm"
+import { eq, inArray, sql } from "drizzle-orm"
 import { Cause, Clock, Context, Deferred, Effect, Layer, Schema, Semaphore } from "effect"
 import { BlobStore } from "./blob-store.js"
 import { BlobV2Table } from "./blob-store/sql.js"
@@ -49,6 +49,9 @@ const Overhead = 2048
 
 const Native = typeof Bun === "undefined" ? undefined : (Bun.Image as typeof Bun.Image | undefined)
 
+/** Whether this runtime can make variants at all. */
+export const supported = Native !== undefined
+
 /** Too many variants are being made. Ask again shortly. */
 export class BusyError extends Schema.TaggedError<BusyError>()("BlobImage.BusyError", {}) {}
 
@@ -64,7 +67,7 @@ const isReason = Schema.is(Reason)
 const isHash = Schema.is(BlobStore.Hash)
 
 export interface Interface {
-  /** The WebP bytes, upright and without metadata, or why there are none. Animations give their first frame. */
+  /** The WebP bytes, upright and without metadata, or why there are none. An animated GIF gives its first frame. */
   readonly variant: (hash: BlobStore.Hash, variant: Variant) => Effect.Effect<Uint8Array | Reason, BusyError>
 }
 
@@ -82,20 +85,29 @@ const layerWith = (options: { readonly cacheBytes?: number } = {}) =>
       const directory = path.join((yield* Global.Service).cache, DIRECTORY)
       const limit = options.cacheBytes ?? CacheBytes
 
-      const find = Effect.fnUntraced(function* (hash: BlobStore.Hash): Effect.fn.Return<Source | undefined> {
+      const find = Effect.fnUntraced(function* (
+        hash: BlobStore.Hash,
+      ): Effect.fn.Return<Source | "too_large" | undefined> {
         if (store.supported) {
           const file = store.path(hash)
           const info = yield* attempt(() => stat(file))
-          if (info) return { input: file, bytes: info.size }
+          if (info) return info.size > MaxBytes ? "too_large" : { input: file, bytes: info.size }
         }
         const legacy = yield* db
+          .select({ bytes: sql<number>`length(${LegacyBlobTable.data})` })
+          .from(LegacyBlobTable)
+          .where(eq(LegacyBlobTable.hash, hash))
+          .get()
+          .pipe(Effect.orDie)
+        if (!legacy) return undefined
+        if (legacy.bytes > MaxBytes) return "too_large"
+        const row = yield* db
           .select({ data: LegacyBlobTable.data })
           .from(LegacyBlobTable)
           .where(eq(LegacyBlobTable.hash, hash))
-          .limit(1)
           .get()
           .pipe(Effect.orDie)
-        return legacy && { input: legacy.data, bytes: legacy.data.length }
+        return row && { input: row.data, bytes: row.data.length }
       })
 
       const stored = Effect.fnUntraced(function* (hashes: ReadonlyArray<BlobStore.Hash>) {
@@ -153,27 +165,42 @@ const layerWith = (options: { readonly cacheBytes?: number } = {}) =>
         )
       })
 
-      const encoding = Semaphore.makeUnsafe(Encoding)
-      const make = Effect.fnUntraced(function* (hash: BlobStore.Hash, variant: Variant) {
-        const file = path.join(directory, `${hash}-${variant}-${Version}`)
+      const cached = Effect.fnUntraced(function* (file: string) {
         const kept = yield* attempt(() => readFile(file))
-        if (kept) {
-          const now = new Date(yield* Clock.currentTimeMillis)
-          yield* attempt(() => utimes(file, now, now))
-          // A refusal is kept as its reason, which is shorter than any WebP.
-          const text = kept.length < 32 ? kept.toString() : undefined
-          return isReason(text) ? text : kept
-        }
-        const source = yield* find(hash)
-        if (!source) return "undecodable"
-        const made = yield* encoding.withPermit(Effect.promise(() => encode(source, Variants[variant])))
-        yield* attempt(async () => {
+        if (!kept) return undefined
+        const now = new Date(yield* Clock.currentTimeMillis)
+        yield* attempt(() => utimes(file, now, now))
+        // A refusal is kept as its reason, which is shorter than any WebP.
+        const text = kept.length < 32 ? kept.toString() : undefined
+        return isReason(text) ? text : kept
+      })
+
+      const encoding = Semaphore.makeUnsafe(Encoding)
+      const make = Effect.fnUntraced(function* (hash: BlobStore.Hash, variant: Variant, file: string) {
+        // It may have been made since the caller looked.
+        const kept = yield* cached(file)
+        if (kept) return kept
+        const made = yield* encoding.withPermit(
+          Effect.gen(function* () {
+            const source = yield* find(hash)
+            if (source === undefined || source === "too_large") return source
+            return yield* Effect.promise(() => encode(source, Variants[variant]))
+          }),
+        )
+        if (made === undefined) return "undecodable"
+        const written = yield* attempt(async () => {
           const temporary = `${file}.${randomUUID()}.tmp`
           await mkdir(directory, { recursive: true, mode: 0o700 })
-          await writeFile(temporary, made, { mode: 0o600 })
-          await rename(temporary, file)
+          try {
+            await writeFile(temporary, made, { mode: 0o600 })
+            await rename(temporary, file)
+          } catch (error) {
+            await rm(temporary, { force: true })
+            throw error
+          }
+          return true
         })
-        swept.written += made.length + Overhead
+        if (written) swept.written += made.length + Overhead
         return made
       })
 
@@ -181,21 +208,28 @@ const layerWith = (options: { readonly cacheBytes?: number } = {}) =>
       const variant = Effect.fn("BlobImage.variant")(function* (hash: BlobStore.Hash, variant: Variant) {
         if (!Native) return "unsupported"
         yield* sweepIfDue
-        const name = `${hash}-${variant}`
-        const known = wanted.get(name)
-        if (known) return yield* Deferred.await(known)
-        if (wanted.size >= Waiting) return yield* new BusyError()
-        const result = Deferred.makeUnsafe<Uint8Array | Reason>()
-        wanted.set(name, result)
-        // In the service's scope, since the first caller can leave while others wait.
-        yield* make(hash, variant).pipe(
-          Effect.onExit((exit) => {
-            wanted.delete(name)
-            return Deferred.done(result, exit)
+        const name = `${hash}-${variant}-${Version}`
+        const file = path.join(directory, name)
+        // Before the limit, which is only for those still to be made.
+        const kept = yield* cached(file)
+        if (kept) return kept
+        return yield* Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            const known = wanted.get(name)
+            if (known) return yield* restore(Deferred.await(known))
+            if (wanted.size >= Waiting) return yield* new BusyError()
+            const result = Deferred.makeUnsafe<Uint8Array | Reason>()
+            wanted.set(name, result)
+            // In the service's scope, since the first caller can leave while others wait.
+            const fiber = yield* make(hash, variant, file).pipe(Effect.forkIn(scope))
+            // Unlike `onExit`, also runs for a fiber interrupted before it started, as in a closed scope.
+            fiber.addObserver((exit) => {
+              wanted.delete(name)
+              Deferred.doneUnsafe(result, exit)
+            })
+            return yield* restore(Deferred.await(result))
           }),
-          Effect.forkIn(scope),
         )
-        return yield* Deferred.await(result)
       })
 
       return Service.of({ variant })
@@ -211,7 +245,6 @@ const decoderCode = (error: unknown) => {
 }
 
 async function encode(source: Source, { width, bytes }: (typeof Variants)[Variant]): Promise<Uint8Array | Reason> {
-  if (source.bytes > MaxBytes) return "too_large"
   try {
     for (const scale of [1, 0.7, 0.5]) {
       const side = Math.round(width * scale)

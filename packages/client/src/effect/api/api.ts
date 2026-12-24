@@ -2567,12 +2567,6 @@ export type ExperimentalPersistentPtyConnectTokenOperation<E = never> = (
   input: ExperimentalPersistentPtyConnectTokenInput,
 ) => Effect.Effect<ExperimentalPersistentPtyConnectTokenOutput, E>
 
-export type ExperimentalMediaVariantInput = { readonly hash: string; readonly variant: "320w" | "640w" | "1280w" }
-export type ExperimentalMediaVariantOutput = globalThis.Uint8Array
-export type ExperimentalMediaVariantOperation<E = never> = (
-  input: ExperimentalMediaVariantInput,
-) => Effect.Effect<ExperimentalMediaVariantOutput, E>
-
 export type ExperimentalBlobListInput = {
   readonly sessionID?: Session.ID | undefined
   readonly mime?: string | undefined
@@ -3014,7 +3008,6 @@ export interface ExperimentalApi<E = never> {
     readonly remove: ExperimentalPersistentPtyRemoveOperation<E>
     readonly connectToken: ExperimentalPersistentPtyConnectTokenOperation<E>
   }
-  readonly media: { readonly variant: ExperimentalMediaVariantOperation<E> }
   readonly blob: {
     readonly list: ExperimentalBlobListOperation<E>
     readonly create: ExperimentalBlobCreateOperation<E>

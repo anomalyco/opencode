@@ -13,6 +13,9 @@ import { sql } from "drizzle-orm"
 import { Effect, Fiber, Stream } from "effect"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
+import { waitUntil } from "./lib/eventually"
+
+const itWithPermissions = process.platform === "win32" || process.getuid?.() === 0 ? it.live.skip : it.live
 
 type Pixel = (x: number, y: number) => readonly number[]
 
@@ -159,29 +162,76 @@ it.live("makes a variant once for concurrent requests and keeps it across restar
   }).pipe(Effect.scoped),
 )
 
-it.live("fails as busy when too many variants are waiting", () =>
+it.live("fails as busy when too many variants are waiting, but not for one already made", () =>
   Effect.gen(function* () {
     const dir = yield* temporary
     yield* Effect.gen(function* () {
+      const ready = yield* keep(png(50, 50, waves))
+      expect(typeof (yield* variant(ready, "320w"))).toBe("object")
       const hashes = yield* Effect.forEach(Array.from({ length: 70 }).keys(), (index) =>
         keep(png(40, 40, (x, y) => waves(x + index, y))),
       )
-      const results = yield* Effect.forEach(hashes, (hash) => Effect.exit(variant(hash, "320w")), {
-        concurrency: "unbounded",
-      })
-      expect(results.filter((exit) => exit._tag === "Failure")).toHaveLength(6)
+      const gate = Promise.withResolvers<Uint8Array>()
+      const encoded = spyOn(Bun.Image.prototype, "webp").mockImplementation(
+        () => ({ bytes: () => gate.promise }) as never,
+      )
+      yield* Effect.addFinalizer(() => Effect.sync(() => encoded.mockRestore()))
+      const busy: unknown[] = []
+      const fibers = yield* Effect.forEach(hashes, (hash) =>
+        variant(hash, "320w").pipe(
+          Effect.tapError((error) => Effect.sync(() => busy.push(error))),
+          Effect.exit,
+          Effect.forkChild,
+        ),
+      )
+      yield* waitUntil(Effect.sync(() => busy.length >= 6))
+      expect(typeof (yield* variant(ready, "320w"))).toBe("object")
+      gate.resolve(new Uint8Array(40))
+      const exits = yield* Effect.forEach(fibers, (fiber) => Fiber.join(fiber))
+      expect(exits.filter((exit) => exit._tag === "Failure")).toHaveLength(6)
+      encoded.mockRestore()
       expect(typeof (yield* variant(hashes.at(-1)!, "320w"))).toBe("object")
     }).pipe(Effect.provide(app(dir)))
   }).pipe(Effect.scoped),
 )
 
-it.live("does not remember a failure to read the original", () =>
+it.live("ends a request that arrives once its server has stopped", () =>
+  Effect.gen(function* () {
+    const dir = yield* temporary
+    const hash = BlobStore.Hash.make("a".repeat(64))
+    const images = yield* BlobImage.Service.pipe(Effect.provide(app(dir)))
+    // The second would wait for the first if that were still wanted.
+    for (const _ of [1, 2]) {
+      const exit = yield* images.variant(hash, "320w").pipe(Effect.exit, Effect.timeoutOption(2000))
+      expect(exit).toMatchObject({ _tag: "Some", value: { _tag: "Failure" } })
+    }
+  }).pipe(Effect.scoped),
+)
+
+it.live("refuses an image from before the blob store that is too large without reading it", () =>
+  Effect.gen(function* () {
+    const dir = yield* temporary
+    yield* Effect.gen(function* () {
+      const { db } = yield* Database.Service
+      const hash = BlobStore.Hash.make("b".repeat(64))
+      yield* db
+        .run(
+          sql`INSERT INTO blob (hash, mime, bytes, data, time_created) VALUES (${hash}, 'image/png', 1, zeroblob(${64 * 1024 * 1024 + 1}), 1)`,
+        )
+        .pipe(Effect.orDie)
+      expect(yield* variant(hash, "320w")).toBe("too_large")
+    }).pipe(Effect.provide(app(dir)))
+  }).pipe(Effect.scoped),
+)
+
+itWithPermissions("does not remember a failure to read the original", () =>
   Effect.gen(function* () {
     const dir = yield* temporary
     yield* Effect.gen(function* () {
       const hash = yield* keep(png(400, 400, waves))
       const file = yield* BlobStore.Service.use((store) => Effect.succeed(store.path(hash)))
       yield* Effect.promise(() => fs.chmod(file, 0))
+      yield* Effect.addFinalizer(() => Effect.promise(() => fs.chmod(file, 0o400)))
       expect((yield* Effect.exit(variant(hash, "320w")))._tag).toBe("Failure")
       yield* Effect.promise(() => fs.chmod(file, 0o400))
       expect(yield* made(hash, "320w")).toMatchObject({ width: 320 })
@@ -204,11 +254,8 @@ it.live("drops the least recently used variants over the limit, and those of del
         yield* Effect.sleep(15)
       }
       yield* variant(hashes.at(-1)!, "320w")
-      yield* Effect.sleep(100)
-      const kept = yield* names
-      expect(kept.length).toBeLessThan(hashes.length)
-      expect(kept).toContain(hashes.at(-1)!)
-      expect(kept).not.toContain(hashes[0]!)
+      yield* waitUntil(names.pipe(Effect.map((kept) => !kept.includes(hashes[0]!))))
+      expect(yield* names).toContain(hashes.at(-1)!)
     }).pipe(Effect.provide(app(dir, 40_000)))
     yield* Effect.gen(function* () {
       const { db } = yield* Database.Service
@@ -216,8 +263,7 @@ it.live("drops the least recently used variants over the limit, and those of del
       yield* db.run(sql`DELETE FROM blob_v2 WHERE hash = ${hash}`).pipe(Effect.orDie)
       // The first one of a process starts a sweep.
       yield* variant(yield* keep(png(50, 50, waves)), "320w")
-      yield* Effect.sleep(100)
-      expect(yield* names).not.toContain(hash!)
+      yield* waitUntil(names.pipe(Effect.map((kept) => !kept.includes(hash!))))
     }).pipe(Effect.provide(app(dir)))
   }).pipe(Effect.scoped),
 )

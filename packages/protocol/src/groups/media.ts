@@ -40,7 +40,7 @@ export const MediaVariantEndpoint = HttpApiEndpoint.get("media.variant", "/api/e
     identifier: "experimental.media.variant",
     summary: "Read image variant",
     description:
-      "Read a smaller WebP variant of a stored image, upright, without metadata, and in its original proportions: 320w is at most 320x1280 pixels and 16 KiB, 640w 640x2560 and 64 KiB, 1280w 1280x5120 and 192 KiB. Animations give their first frame. Returns 422 with a reason when there is no variant, such as when the original is smaller, and 503 with Retry-After when too many are being made. Serves the same blobs as media.get. Behind the media_blob flag. Experimental: may change without compatibility guarantees.",
+      "Read a smaller WebP variant of a stored image, upright, without metadata, and in its original proportions: 320w is at most 320x1280 pixels and 16 KiB, 640w 640x2560 and 64 KiB, 1280w 1280x5120 and 192 KiB. An animated GIF gives its first frame; an animated WebP has no variant. Returns 422 with a reason when there is no variant, such as when the original is smaller, and 503 with Retry-After when too many are being made. Serves the same blobs as media.get. Behind the media_blob flag, read from the server's global configuration rather than a project's; 503 without Retry-After while it is off. Experimental: may change without compatibility guarantees.",
     transform: (operation) => ({ ...operation, tags: ["experimental"] }),
   }),
 )

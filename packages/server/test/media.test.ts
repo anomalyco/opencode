@@ -410,6 +410,10 @@ it.live("serves byte ranges and image variants of media a message still referenc
       expect((await get(`${hash(image)}/320w`, { "if-none-match": etag })).status).toBe(200)
       expect((await get(`${hash(image)}/640w`)).headers.get("etag")).not.toBe(tag)
 
+      // `*` stands for whatever there is, so it needs a variant to match.
+      expect((await get(`${hash(image)}/320w`, { "if-none-match": "*" })).status).toBe(304)
+      expect((await get(`${hash(drawing)}/320w`, { "if-none-match": "*" })).status).toBe(422)
+
       const refused = async (route: string, from = base) => {
         const { status, headers, body } = await get(route, {}, from)
         return [status, headers.get("retry-after"), JSON.parse(body.toString())]
@@ -450,10 +454,15 @@ it.live("serves byte ranges and image variants of media a message still referenc
       for (const route of [known, `${known}/320w`]) expect((await get(route)).status).toBe(404)
 
       // Still the client's without reading it again.
-      const kept = path.join(Global.Path.data, "blobs", hash(image))
-      await fs.chmod(kept, 0)
-      expect((await get(hash(image), { "if-none-match": etag })).status).toBe(304)
-      await fs.chmod(kept, 0o400)
+      if (process.platform !== "win32" && process.getuid?.() !== 0) {
+        const kept = path.join(Global.Path.data, "blobs", hash(image))
+        await fs.chmod(kept, 0)
+        try {
+          expect((await get(hash(image), { "if-none-match": etag })).status).toBe(304)
+        } finally {
+          await fs.chmod(kept, 0o400)
+        }
+      }
 
       await api.session.remove({ sessionID: "ses_media_variants" })
       for (const route of [hash(image), `${hash(image)}/320w`])
