@@ -1,17 +1,19 @@
 export * as Project from "./project.js"
 
-import { Cache, Context, Duration, Effect, Layer, Schedule, Schema, Scope } from "effect"
-import { ChildProcess } from "effect/process"
+import { Cache, Context, Duration, Effect, Layer, Option, Schedule, Schema, Scope } from "effect"
+import { ChildProcess, type ChildProcessSpawner } from "effect/process"
 import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, ne, sql } from "drizzle-orm"
 import path, { type PlatformPath } from "path"
 import { AbsolutePath } from "./schema.js"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
 import { EnvironmentHost } from "./environment/host.js"
+import { WorkspaceConnector } from "./environment/workspace-connector.js"
+import { Workspace } from "@opencode/schema/workspace"
 import { Worktree } from "@opencode/schema/worktree"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Git } from "./git.js"
-import { AppProcess } from "@opencode/util/process"
+import { AppProcess, collectStream } from "@opencode/util/process"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
 import { Hash } from "@opencode/util/hash"
@@ -70,6 +72,10 @@ export const root = Effect.fn("Project.root")(
 const uuid = Schema.is(Schema.String.check(Schema.isUUID(4)))
 export const ACTIVATE_INTERVAL = 60_000
 const SWEEP_INTERVAL = Duration.hours(1)
+const REMOTE_GIT_TIMEOUT = Duration.seconds(5)
+const REMOTE_CACHE_TTL = Duration.minutes(5)
+const REMOTE_GIT_MAX_BYTES = 64 * 1024
+const utf8 = new TextDecoder()
 
 export interface Options {
   readonly now?: () => number
@@ -87,6 +93,8 @@ export interface ResolveOptions {
   readonly persist?: boolean
   /** Whether the path lives on this host's filesystem. Defaults to true. */
   readonly local?: boolean
+  /** Remote workspace hosting the directory when not local. */
+  readonly workspaceID?: Workspace.ID
 }
 
 export interface ActivateOptions {
@@ -145,22 +153,55 @@ const layer = Layer.effect(
     const scope = yield* Scope.Scope
     const host = yield* EnvironmentHost.Service
     const hostLocal = host.available
+    const connector = yield* WorkspaceConnector.Service
     const global = yield* Global.Service
     const scratchRoot = path.join(yield* fs.resolve(global.data), "scratch")
 
     const directoryID = (directory: AbsolutePath) => ID.make(Hash.fast(`directory:${directory}`))
     const announcing = new Set<string>()
     const refreshingIcons = new Set<ID>()
-    const persist = Effect.fnUntraced(function* (project: Resolved, local = true) {
-      const previous = local
-        ? yield* db
-            .select({ canonical: ProjectTable.worktree })
-            .from(ProjectTable)
-            .where(eq(ProjectTable.id, project.id))
-            .get()
-            .pipe(Effect.orDie)
-        : undefined
+    const persist = Effect.fnUntraced(function* (project: Resolved, local = true, legacy?: ID) {
+      if (!local) {
+        yield* upsertProject(db, project, false).pipe(Effect.orDie)
+        const unarchived = yield* db
+          .update(ProjectTable)
+          .set({ time_archived: null, time_updated: sql`${ProjectTable.time_updated}` })
+          .where(and(eq(ProjectTable.id, project.id), isNotNull(ProjectTable.time_archived)))
+          .returning()
+          .get()
+          .pipe(Effect.orDie)
+        if (unarchived) yield* bus.publish(ProjectSchema.Event.Updated, fromRow(unarchived))
+        return project
+      }
+      const existing = yield* db
+        .select({ canonical: ProjectTable.worktree })
+        .from(ProjectTable)
+        .where(eq(ProjectTable.id, project.id))
+        .get()
+        .pipe(Effect.orDie)
+      const legacyRow =
+        legacy && legacy !== project.id
+          ? yield* db.select().from(ProjectTable).where(eq(ProjectTable.id, legacy)).get().pipe(Effect.orDie)
+          : undefined
       yield* upsertProject(db, project).pipe(Effect.orDie)
+      if (!existing && legacyRow) {
+        yield* db
+          .update(ProjectTable)
+          .set({
+            name: legacyRow.name,
+            icon_url: legacyRow.icon_url,
+            icon_url_override: legacyRow.icon_url_override,
+            icon_color: legacyRow.icon_color,
+            commands: legacyRow.commands,
+            sandboxes: legacyRow.sandboxes,
+            time_created: legacyRow.time_created,
+            time_updated: legacyRow.time_updated,
+            time_active: legacyRow.time_active,
+          })
+          .where(eq(ProjectTable.id, project.id))
+          .run()
+          .pipe(Effect.orDie)
+      }
       const unarchived = yield* db
         .update(ProjectTable)
         .set({ time_archived: null, time_updated: sql`${ProjectTable.time_updated}` })
@@ -170,10 +211,9 @@ const layer = Layer.effect(
         .pipe(Effect.orDie)
       // Clones share a project ID; only replace a canonical directory that is gone.
       const replaced =
-        local &&
-        previous &&
-        previous.canonical !== project.canonical &&
-        !(yield* fs.exists(previous.canonical).pipe(Effect.orElseSucceed(() => true)))
+        existing &&
+        existing.canonical !== project.canonical &&
+        !(yield* fs.exists(existing.canonical).pipe(Effect.orElseSucceed(() => true)))
           ? yield* db
               .update(ProjectTable)
               .set({ worktree: project.canonical })
@@ -184,7 +224,7 @@ const layer = Layer.effect(
           : undefined
       const changed = replaced ?? unarchived
       if (changed) yield* bus.publish(ProjectSchema.Event.Updated, fromRow(changed))
-      if (local && !refreshingIcons.has(project.id)) {
+      if (!refreshingIcons.has(project.id)) {
         refreshingIcons.add(project.id)
         yield* ProjectIcon.refresh(fs, db, project.id, project.directory).pipe(
           Effect.ensuring(Effect.sync(() => refreshingIcons.delete(project.id))),
@@ -245,13 +285,34 @@ const layer = Layer.effect(
               return (yield* fs.resolve(path.dirname(found[0]))) === directory
             }),
           )
+          const dirRow =
+            legacy && dirID !== item.projectID
+              ? yield* db
+                  .select({ id: ProjectTable.id })
+                  .from(ProjectTable)
+                  .where(eq(ProjectTable.id, dirID))
+                  .get()
+                  .pipe(Effect.orDie)
+              : undefined
+          const fallbackPrevious = item.projectID === dirID ? ID.global : dirID
+          const cachedPrevious = project.previous && project.previous !== legacy ? project.previous : undefined
+          const resolvedPrevious = legacyRow
+            ? legacyRow.id
+            : (cachedPrevious ?? (dirRow ? dirID : (project.previous ?? fallbackPrevious)))
+          const adoptedIDs = [
+            ...new Set([
+              ...adopted.map((candidate) => candidate.id),
+              ...(legacyRow && cachedPrevious && cachedPrevious !== item.projectID ? [cachedPrevious] : []),
+              ...(legacyRow && dirRow && dirID !== item.projectID ? [dirID] : []),
+            ]),
+          ]
           yield* bus.publish(
             Worktree.Event.Resolved,
             {
               projectID: item.projectID,
               directory: item.directory,
-              previous: project.previous ?? (item.projectID === dirID ? ID.global : dirID),
-              ...(adopted.length ? { adopted: adopted.map((candidate) => candidate.id) } : {}),
+              previous: resolvedPrevious,
+              ...(adoptedIDs.length ? { adopted: adoptedIDs } : {}),
             },
             {
               commit: () =>
@@ -264,6 +325,16 @@ const layer = Layer.effect(
             },
           )
         }).pipe(Effect.ensuring(Effect.sync(() => announcing.delete(key))))
+      }
+      if (legacyRow && legacyRow.time_archived === null) {
+        const archived = yield* db
+          .update(ProjectTable)
+          .set({ time_archived: now(), time_updated: sql`${ProjectTable.time_updated}` })
+          .where(and(eq(ProjectTable.id, legacyRow.id), isNull(ProjectTable.time_archived)))
+          .returning()
+          .get()
+          .pipe(Effect.orDie)
+        if (archived) yield* bus.publish(ProjectSchema.Event.Updated, fromRow(archived))
       }
       return project
     })
@@ -339,21 +410,20 @@ const layer = Layer.effect(
     const remote = Effect.fnUntraced(function* (repo: Git.Repository) {
       const origin = yield* git.remote.get(repo)
       if (!origin) return undefined
-      const normalized = url(origin)
-      if (!normalized) return undefined
-      return ID.make(Hash.fast(`git-remote:${normalized}`))
+      return remoteIdentity(origin)
     })
 
-    function url(input: string) {
+    function parseRemote(input: string) {
       const value = input.trim()
       if (!value) return undefined
 
-      const parsed = URL.parse(value)
-      if (parsed) {
-        if (parsed.protocol === "file:") return undefined
+      if (value.includes("://")) {
+        const parsed = URL.parse(value)
+        if (!parsed || parsed.protocol === "file:") return undefined
         return parts(parsed.hostname, parsed.pathname)
       }
-      const scp = value.match(/^([^@/:]+@)?([^/:]+):(.+)$/)
+      if (/^file:/i.test(value) || /^[a-zA-Z]:[\\/]/.test(value)) return undefined
+      const scp = value.match(/^([^@/\\:]+@)?([^/\\:]+):(.+)$/)
       if (scp) return parts(scp[2], scp[3])
       return undefined
     }
@@ -361,10 +431,26 @@ const layer = Layer.effect(
     function parts(host: string, name: string) {
       const pathname = name
         .replace(/^\/+/, "")
-        .replace(/\.git\/?$/, "")
+        .replace(/\.git\/?$/i, "")
         .replace(/\/+$/, "")
       if (!host || !pathname) return undefined
-      return `${host.toLowerCase()}/${pathname}`
+      const lowerHost = host.toLowerCase()
+      const normalized = `${lowerHost}/${pathname.toLowerCase()}`
+      const legacyPath = name
+        .replace(/^\/+/, "")
+        .replace(/\.git\/?$/, "")
+        .replace(/\/+$/, "")
+      const legacy = `${lowerHost}/${legacyPath}`
+      return { normalized, legacy: legacy !== normalized ? legacy : undefined }
+    }
+
+    function remoteIdentity(origin: string) {
+      const parsed = parseRemote(origin)
+      if (!parsed) return undefined
+      return {
+        id: ID.make(Hash.fast(`git-remote:${parsed.normalized}`)),
+        legacy: parsed.legacy ? ID.make(Hash.fast(`git-remote:${parsed.legacy}`)) : undefined,
+      }
     }
 
     const rootCommit = Effect.fnUntraced(function* (repo: Git.Repository) {
@@ -375,18 +461,17 @@ const layer = Layer.effect(
     // Failures resolve like dev (no remote / no root / own worktree) but aren't cached.
     const gitDiscover = Effect.fnUntraced(function* (dotGit: AbsolutePath) {
       const repo = yield* git.repo.discover(AbsolutePath.make(path.dirname(dotGit)))
-      if (!repo) return { resolved: undefined, cacheable: false }
+      if (!repo) return { resolved: undefined, legacy: undefined, cacheable: false }
       let cacheable = true
       const fallback = <A>(value: A) =>
         Effect.orElseSucceed(() => {
           cacheable = false
           return value
         })
-      const previous = yield* cached(repo.commonDirectory)
-      const id =
-        (yield* remote(repo).pipe(fallback(undefined))) ??
-        previous ??
-        (yield* rootCommit(repo).pipe(fallback(undefined)))
+      const cachedID = yield* cached(repo.commonDirectory)
+      const origin = yield* remote(repo).pipe(fallback(undefined))
+      const id = origin?.id ?? cachedID ?? (yield* rootCommit(repo).pipe(fallback(undefined)))
+      const legacy = origin?.legacy && origin.legacy !== id ? origin.legacy : undefined
       const canonical =
         repo.gitDirectory === repo.commonDirectory
           ? repo.worktree
@@ -395,19 +480,121 @@ const layer = Layer.effect(
               fallback(repo.worktree),
             )
       const resolved: Resolved = {
-        previous,
+        previous: cachedID ?? legacy,
         id: id ?? directoryID(AbsolutePath.make(yield* fs.resolve(canonical))),
         directory: repo.worktree,
         canonical,
         vcs: { type: "git" as const, store: repo.commonDirectory },
       }
-      return { resolved, cacheable }
+      return { resolved, legacy, cacheable }
     })
 
     // Keyed by `.git` path plus its metadata fingerprint, so repeat resolves spawn no git.
     const gitCache = yield* Cache.make({
       capacity: 512,
       lookup: (key: string) => gitDiscover(AbsolutePath.make(key.slice(0, key.indexOf("\u0000")))),
+    })
+
+    const runRemoteGit = Effect.fnUntraced(function* (
+      spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
+      cwd: string,
+      args: readonly string[],
+    ) {
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const command = ChildProcess.make("git", args, {
+            cwd,
+            stdin: "ignore",
+            env: { GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
+            extendEnv: true,
+          })
+          const handle = yield* spawner.spawn(command)
+          const [stdout, , exitCode] = yield* Effect.all(
+            [
+              collectStream(handle.stdout, REMOTE_GIT_MAX_BYTES),
+              collectStream(handle.stderr, REMOTE_GIT_MAX_BYTES),
+              handle.exitCode,
+            ],
+            { concurrency: "unbounded" },
+          )
+          if (stdout.truncated) return undefined
+          return { exitCode: Number(exitCode), text: utf8.decode(stdout.buffer).trim() }
+        }),
+      )
+    })
+
+    const remoteDiscover = Effect.fnUntraced(function* (workspaceID: Workspace.ID, input: AbsolutePath) {
+      let cacheable = true
+      const probe = Effect.gen(function* () {
+        const driver = yield* connector.connect(workspaceID)
+        const run = (cwd: string, args: readonly string[]) =>
+          runRemoteGit(driver.spawner, cwd, args).pipe(
+            Effect.orElseSucceed(() => {
+              cacheable = false
+              return undefined
+            }),
+          )
+        const top = yield* run(input, ["rev-parse", "--show-toplevel"])
+        if (!top) return undefined
+        if (top.exitCode !== 0 || !top.text) {
+          // Exit 128 is git's clean "not a git repository" signal; any other failure stays uncached.
+          if (top.exitCode !== 128) cacheable = false
+          return undefined
+        }
+        const root = top.text.split(/\r?\n/)[0]?.trim()
+        if (!root) return undefined
+        const directory = AbsolutePath.make(root)
+        const origin = yield* run(directory, ["remote", "get-url", "origin"])
+        if (origin && origin.exitCode !== 0 && origin.exitCode !== 2) cacheable = false
+        const originID = origin?.exitCode === 0 && origin.text ? remoteIdentity(origin.text)?.id : undefined
+        const rootID = originID
+          ? undefined
+          : yield* run(directory, ["rev-list", "--max-parents=0", "HEAD"]).pipe(
+              Effect.map((roots) => {
+                if (!roots) return undefined
+                if (roots.exitCode !== 0) {
+                  // Exit 128 on an unborn repo has no commits yet; other failures stay uncached.
+                  if (roots.exitCode !== 128) cacheable = false
+                  return undefined
+                }
+                const root = roots.text
+                  .split(/\r?\n/)
+                  .map((item) => item.trim())
+                  .filter(Boolean)
+                  .toSorted()[0]
+                return root ? ID.make(root) : undefined
+              }),
+            )
+        return {
+          id: originID ?? rootID ?? directoryID(directory),
+          directory,
+          canonical: directory,
+          vcs: undefined,
+        } satisfies Resolved
+      })
+      const timed = yield* probe.pipe(Effect.timeoutOption(REMOTE_GIT_TIMEOUT))
+      if (Option.isNone(timed)) return { resolved: undefined, cacheable: false }
+      return { resolved: timed.value, cacheable }
+    })
+
+    const remoteCache = yield* Cache.make({
+      capacity: 512,
+      timeToLive: REMOTE_CACHE_TTL,
+      lookup: (key: string) => {
+        const split = key.indexOf("\u0000")
+        return remoteDiscover(
+          Workspace.ID.make(key.slice(0, split)),
+          AbsolutePath.make(key.slice(split + 1)),
+        )
+      },
+    })
+
+    const remoteResolve = Effect.fnUntraced(function* (workspaceID: Workspace.ID, input: AbsolutePath) {
+      const key = `${workspaceID}\u0000${input}`
+      const discovered = yield* Cache.get(remoteCache, key).pipe(
+        Effect.tap((entry) => (entry.cacheable ? Effect.void : Cache.invalidate(remoteCache, key))),
+      )
+      return discovered.resolved
     })
 
     // Mercurial identity uses the cached ID or the first root changeset; remote-derived
@@ -447,15 +634,18 @@ const layer = Layer.effect(
 
     const resolve = Effect.fn("Project.resolve")(function* (input: AbsolutePath, options?: ResolveOptions) {
       const local = hostLocal && options?.local !== false
-      const save = (project: Resolved) =>
-        options?.persist === false ? Effect.succeed(project) : persist(project, local)
+      const save = (project: Resolved, legacy?: ID) =>
+        options?.persist === false ? Effect.succeed(project) : persist(project, local, legacy)
       if (!local) {
-        return yield* save({
-          id: directoryID(input),
-          directory: input,
-          canonical: input,
-          vcs: undefined,
-        })
+        const resolved = options?.workspaceID ? yield* remoteResolve(options.workspaceID, input) : undefined
+        return yield* save(
+          resolved ?? {
+            id: directoryID(input),
+            directory: input,
+            canonical: input,
+            vcs: undefined,
+          },
+        )
       }
       const directory = AbsolutePath.make(yield* fs.resolve(input))
       // Sessions started with the removed no_project experiment each keep their own scratch folder and project.
@@ -477,7 +667,7 @@ const layer = Layer.effect(
               Effect.tap((entry) => (entry.cacheable ? Effect.void : Cache.invalidate(gitCache, key))),
             )
           : yield* gitDiscover(dotGit)
-        if (discovered.resolved) return yield* save(discovered.resolved)
+        if (discovered.resolved) return yield* save(discovered.resolved, discovered.legacy)
       }
 
       const hg = native && path.basename(native) === ".hg" ? yield* hgDiscover(AbsolutePath.make(native)) : undefined
@@ -551,7 +741,16 @@ export function configured(options?: Options) {
   return makeGlobalNode({
     service: Service,
     layer: options?.now ? layer.pipe(Layer.provide(Layer.succeed(Now, options.now))) : layer,
-    deps: [Bus.node, EnvironmentHost.node, Database.node, FSUtil.node, Global.node, Git.node, AppProcess.node],
+    deps: [
+      Bus.node,
+      EnvironmentHost.node,
+      Database.node,
+      FSUtil.node,
+      Global.node,
+      Git.node,
+      AppProcess.node,
+      WorkspaceConnector.node,
+    ],
   })
 }
 
