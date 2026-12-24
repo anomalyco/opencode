@@ -226,7 +226,7 @@ describe("MCP events client", () => {
         .pipe(Stream.take(7), Stream.runCollect, Effect.forkChild({ startImmediately: true }))
       yield* reached(() => server.state.polls.length === 1)
       expect(server.state.polls[0].params).toEqual({ name: "job.polled", cursor: null })
-      yield* TestClock.adjust("999 millis")
+      yield* TestClock.adjust("2999 millis")
       yield* Effect.yieldNow
       expect(server.state.polls).toHaveLength(1)
       yield* TestClock.adjust("1 millis")
@@ -351,7 +351,7 @@ describe("MCP events client", () => {
         required(server.events).stream({ name: "job.polled", cursor: "c0" }),
       ).pipe(Effect.forkChild({ startImmediately: true }))
       yield* reached(() => server.state.polls.length === 1)
-      yield* TestClock.adjust("999 millis")
+      yield* TestClock.adjust("2999 millis")
       yield* Effect.yieldNow
       expect(server.state.polls).toHaveLength(1)
       yield* TestClock.adjust("1 millis")

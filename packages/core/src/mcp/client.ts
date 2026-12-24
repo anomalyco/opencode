@@ -136,8 +136,8 @@ const UNGRANTED_SILENCE = Duration.seconds(30 * MISSED_HEARTBEATS)
 const EVENT_LIST_PAGES = 100
 // A watch that was down for long resumes with at most this much backlog, not everything since its cursor.
 const REPLAY_LIMIT_MS = 60 * 60 * 1_000
-// SEP-3415's default client-side floor keeps a server from inducing a tight poll loop.
-const POLL_INTERVAL_FLOOR_MS = 1_000
+// Client-side floor (above SEP-3415's 1s default) keeps a server from inducing a tight poll loop.
+const POLL_INTERVAL_FLOOR_MS = 3_000
 
 /** Experimental: MCP Events is a beta extension; may change without compatibility guarantees. */
 export const EventType = Schema.Struct({
