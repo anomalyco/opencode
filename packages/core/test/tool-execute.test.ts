@@ -1084,7 +1084,7 @@ describe("Code Mode opencode:// fetch", () => {
       expect.objectContaining({
         action: "shell",
         resources: [`opencode api post /api/session/${context.sessionID}/prompt`],
-        save: ["opencode *"],
+        save: ["opencode api post *"],
       }),
     ])
     const denied = permissionService({

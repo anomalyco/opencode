@@ -323,4 +323,20 @@ describe("fetch opencode:// URLs", () => {
     expect(asked).toEqual(cases.map(([, expected]) => `opencode api get ${expected}`))
     expect(sent).toEqual(cases.map(([, expected]) => `http://opencode.local${expected}`))
   })
+
+  test("rejects unsupported methods before asking permission", async () => {
+    const asked: string[] = []
+    const permission = permissionService({
+      assert: (request) => Effect.sync(() => void asked.push(...request.resources)),
+    })
+    const api: CodeModeApi.Interface = { fetch: () => Effect.die("never sent") }
+    for (const method of ["*", "?", "FOO", "POST ", "", 200, null]) {
+      const outcome = await run(caught(`await fetch("opencode:///api/info", { method: ${JSON.stringify(method)} })`), {
+        permission,
+        api,
+      })
+      expect(outcome).toMatchObject({ ok: false, isTypeError: true })
+    }
+    expect(asked).toEqual([])
+  })
 })
