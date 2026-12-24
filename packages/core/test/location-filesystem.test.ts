@@ -124,6 +124,12 @@ describe("FileSystem", () => {
                     Layer.succeed(FSUtil.Service, {
                       ...filesystem,
                       realPath: (target) => (target === directory ? Effect.fail(cause) : filesystem.realPath(target)),
+                      readDirectory: (target, options) =>
+                        input.denied && target === directory
+                          ? Effect.fail(cause)
+                          : filesystem.readDirectory(target, options),
+                      access: (target, options) =>
+                        input.denied && target === directory ? Effect.fail(cause) : filesystem.access(target, options),
                     }),
                   ),
                 ],
@@ -151,6 +157,48 @@ describe("FileSystem", () => {
       ),
     )
   }
+
+  it.live("falls back when realPath is denied on a readable directory and keeps read confinement", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const current = path.join(directory, "current")
+        const outside = path.join(directory, "outside")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(current)
+          await fs.mkdir(outside)
+          await fs.writeFile(path.join(current, "inside.txt"), "ok")
+          await fs.writeFile(path.join(outside, "secret.txt"), "no")
+          await fs.symlink(outside, path.join(current, "link"), "junction")
+        })
+        const filesystem = yield* FSUtil.Service
+        const cause = PlatformError.systemError({
+          _tag: "PermissionDenied",
+          module: "FileSystem",
+          method: "realPath",
+          pathOrDescriptor: current,
+          cause: Object.assign(new Error("EPERM"), { code: "EPERM" }),
+        })
+        const layer = LayerNode.compile(FileSystem.node, {
+          replacements: [
+            Location.node.replace(Layer.succeed(Location.Service, location({ directory: AbsolutePath.make(current) }))),
+            FSUtil.node.replace(
+              Layer.succeed(FSUtil.Service, {
+                ...filesystem,
+                realPath: (target) => (target === current ? Effect.fail(cause) : filesystem.realPath(target)),
+              }),
+            ),
+          ],
+        })
+        yield* Effect.gen(function* () {
+          const service = yield* FileSystem.Service
+          const file = yield* service.read({ path: RelativePath.make("inside.txt") })
+          expect(new TextDecoder().decode(yield* Stream.mkUint8Array(file.stream()))).toBe("ok")
+          const escaped = yield* Effect.flip(service.read({ path: RelativePath.make("link/secret.txt") }))
+          expect(escaped).toBeInstanceOf(FileSystem.NotFoundError)
+        }).pipe(Effect.provide(layer))
+      }).pipe(Effect.provide(LayerNode.compile(FSUtil.node))),
+    ),
+  )
 
   it.live("lists parents and siblings with paths relative to the current location", () =>
     withTmp((directory) =>
