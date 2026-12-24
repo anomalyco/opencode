@@ -8,7 +8,7 @@ import {
   isKnownCatalogLab,
   modelPagePath,
 } from "./model-catalog"
-import { formerModelName } from "../lib/model-name"
+import { formerModelName, modelNameOverride } from "../lib/model-name"
 import { providerIconId } from "../lib/provider-icon"
 
 describe("model catalog pricing", () => {
@@ -85,6 +85,18 @@ describe("revealed model pages", () => {
 
     expect(findModelCatalogEntry(catalog, "crouton-alpha", "unknown")?.id).toBe("meta/muse-ember-1.0")
     expect(modelPagePath(catalog, "unknown", "crouton-alpha")).toBe("/data/meta/muse-ember-1-0")
+  })
+
+  test("keeps Hy4 flash historical and Hy4.1 flash names over the catalog", () => {
+    const catalog = buildModelCatalog({
+      models: { "tencent/hy4-flash": { id: "tencent/hy4-flash", name: "Hy4.1 flash" } },
+    })
+
+    expect(findModelCatalogEntry(catalog, "hy4-flash", "tencent")?.name).toBe("Hy4.1 flash")
+    expect(modelNameOverride("hy4-flash")).toBe("Hy4 flash")
+    expect(modelNameOverride("hy4.1-flash")).toBe("Hy4.1 flash")
+    expect(modelNameOverride("hy4-1-flash")).toBe("Hy4.1 flash")
+    expect(modelPagePath(catalog, "tencent", "hy4.1-flash")).toBe("/data/tencent/hy4-1-flash")
   })
 
   test("handles Object.prototype property names in lab and model lookups without throwing", () => {

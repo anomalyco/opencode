@@ -21,6 +21,7 @@ import {
 import { resolveComparisonFamily } from "./comparison-pages"
 import { buildBenchmarkSeries } from "./benchmarks"
 import { estimateUsersSinceLaunch } from "./estimate-users"
+import { modelNameOverride } from "./model-name"
 
 const DAY_MS = 86_400_000
 const NEW_MODEL_DAYS = 30
@@ -39,7 +40,10 @@ async function loadDatabaseHomePage() {
   const link = <T extends { model: string; provider: string }>(entry: T) => ({
     ...entry,
     path: modelPagePath(catalog, entry.provider, entry.model),
-    name: findModelCatalogEntry(catalog, entry.model, entry.provider)?.name ?? entry.model,
+    name:
+      modelNameOverride(entry.model) ??
+      findModelCatalogEntry(catalog, entry.model, entry.provider)?.name ??
+      entry.model,
   })
   return {
     updatedAt: stats.updatedAt,
