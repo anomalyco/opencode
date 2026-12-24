@@ -172,6 +172,7 @@ thread_local! {
     static SESSION_W: std::cell::Cell<f32> = const { std::cell::Cell::new(CONTENT_W) };
     static NARROW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static POINTER: std::cell::Cell<Pointer> = const { std::cell::Cell::new(Pointer::Hover) };
+    static FINE_POINTER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SAFE_AREA: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.0; 4]) };
     static KEYBOARD_INSET: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
     static DIALOG_TOP_INSET: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
@@ -218,9 +219,10 @@ pub fn narrow() -> bool { NARROW.get() }
 pub fn set_pointer(hover_none: bool, touch: bool) {
     POINTER.set(if touch { Pointer::Touch } else if hover_none { Pointer::NoHover } else { Pointer::Hover });
 }
+pub fn set_fine_pointer(fine: bool) { FINE_POINTER.set(fine); }
 /// The pointer can't hover this frame.
 pub fn hover_none() -> bool { POINTER.get() != Pointer::Hover }
-pub fn touch_controls() -> bool { POINTER.get() == Pointer::Touch }
+pub fn touch_controls() -> bool { POINTER.get() == Pointer::Touch && !FINE_POINTER.get() }
 pub fn set_safe_area(insets: [f32; 4]) { SAFE_AREA.set(insets); }
 /// The window keeps its content clear of these and lets its surfaces (the shell's panel, a
 /// sheet, the touch bar) run under them to the screen's edge. Zero off a phone.

@@ -11,10 +11,12 @@ use wasm_bindgen::{JsCast, closure::Closure, prelude::wasm_bindgen};
 
 use crate::{browser_history, icons};
 
-#[wasm_bindgen(inline_js = "export function initialPointer() {\n  const hoverNone = matchMedia('(hover: none)').matches;\n  const coarse = matchMedia('(pointer: coarse)').matches;\n  return (hoverNone ? 1 : 0) | (hoverNone && coarse ? 2 : 0);\n}\nexport function initialCpuCanvasOnly() {\n  return !(globalThis.navigator && 'gpu' in globalThis.navigator) || globalThis.RUNE_CPU_FIRST === 'only';\n}\nexport function watchPermanentCpuCanvas(onChange) {\n  const permanentMarks = new Set(['web.gpu.failed', 'web.handover.failed']);\n  let settled = false;\n  let obs = null;\n  const finishPermanent = () => {\n    if (settled) return;\n    settled = true;\n    obs?.disconnect();\n    window.removeEventListener('runegpufallback', onFallback);\n    onChange(true);\n  };\n  const onFallback = () => finishPermanent();\n  window.addEventListener('runegpufallback', onFallback);\n  if (typeof PerformanceObserver !== 'undefined') {\n    obs = new PerformanceObserver(list => {\n      for (const entry of list.getEntries()) {\n        if (settled) return;\n        if (permanentMarks.has(entry.name)) {\n          finishPermanent();\n          return;\n        }\n        if (entry.name === 'web.gpu.lost') {\n          onChange(true);\n        } else if (entry.name === 'web.gpu.restored') {\n          onChange(false);\n        }\n      }\n    });\n    try { obs.observe({ type: 'mark', buffered: true }); } catch {}\n  }\n}\nexport function watchKeyboardDismiss(onDismiss) {\n  let touchDown = 0;\n  window.addEventListener('touchstart', () => { touchDown++; }, { passive: true, capture: true });\n  const end = () => { touchDown = Math.max(0, touchDown - 1); };\n  window.addEventListener('touchend', end, { passive: true, capture: true });\n  window.addEventListener('touchcancel', end, { passive: true, capture: true });\n  window.addEventListener('focusout', ev => {\n    const tag = ev.target?.tagName;\n    if (tag !== 'TEXTAREA' && tag !== 'INPUT') return;\n    queueMicrotask(() => {\n      if (touchDown > 0) return;\n      const a = document.activeElement?.tagName;\n      if (a === 'TEXTAREA' || a === 'INPUT') return;\n      onDismiss();\n    });\n  });\n}\nexport function watchDevicePixelRatio(onChange) {\n  const read = () => {\n    const dpr = window.devicePixelRatio;\n    return typeof dpr === 'number' && Number.isFinite(dpr) && dpr > 0 ? dpr : 0;\n  };\n  let last = read();\n  let media = null;\n  let rafId = 0;\n  const watch = () => {\n    media?.removeEventListener('change', onMediaChange);\n    media = null;\n    if (last <= 0 || typeof matchMedia !== 'function') return;\n    let m = matchMedia(`(resolution: ${last}dppx)`);\n    if (!m.matches) {\n      const wk = matchMedia(`(-webkit-device-pixel-ratio: ${last})`);\n      if (wk.matches) m = wk;\n    }\n    media = m;\n    media.addEventListener('change', onMediaChange, { once: true });\n  };\n  const check = (rewatchIfUnchanged) => {\n    const next = read();\n    if (next === last) {\n      if (rewatchIfUnchanged) watch();\n      return;\n    }\n    last = next;\n    watch();\n    if (next > 0) onChange(next);\n  };\n  const onMediaChange = () => check(true);\n  const onResize = () => {\n    if (rafId) return;\n    rafId = requestAnimationFrame(() => {\n      rafId = 0;\n      check(false);\n    });\n  };\n  watch();\n  window.addEventListener('resize', onResize, { passive: true });\n}\n")]
+#[wasm_bindgen(inline_js = "export function initialPointer() {\n  const hoverNone = matchMedia('(hover: none)').matches;\n  const coarse = matchMedia('(pointer: coarse)').matches;\n  const fine = matchMedia('(any-pointer: fine)').matches;\n  return (hoverNone ? 1 : 0) | (hoverNone && coarse ? 2 : 0) | (fine ? 4 : 0);\n}\nexport function watchFinePointer(onChange) {\n  const media = matchMedia('(any-pointer: fine)');\n  media.addEventListener('change', () => onChange(media.matches));\n}\nexport function initialCpuCanvasOnly() {\n  return !(globalThis.navigator && 'gpu' in globalThis.navigator) || globalThis.RUNE_CPU_FIRST === 'only';\n}\nexport function watchPermanentCpuCanvas(onChange) {\n  const permanentMarks = new Set(['web.gpu.failed', 'web.handover.failed']);\n  let settled = false;\n  let obs = null;\n  const finishPermanent = () => {\n    if (settled) return;\n    settled = true;\n    obs?.disconnect();\n    window.removeEventListener('runegpufallback', onFallback);\n    onChange(true);\n  };\n  const onFallback = () => finishPermanent();\n  window.addEventListener('runegpufallback', onFallback);\n  if (typeof PerformanceObserver !== 'undefined') {\n    obs = new PerformanceObserver(list => {\n      for (const entry of list.getEntries()) {\n        if (settled) return;\n        if (permanentMarks.has(entry.name)) {\n          finishPermanent();\n          return;\n        }\n        if (entry.name === 'web.gpu.lost') {\n          onChange(true);\n        } else if (entry.name === 'web.gpu.restored') {\n          onChange(false);\n        }\n      }\n    });\n    try { obs.observe({ type: 'mark', buffered: true }); } catch {}\n  }\n}\nexport function watchKeyboardDismiss(onDismiss) {\n  let touchDown = 0;\n  window.addEventListener('touchstart', () => { touchDown++; }, { passive: true, capture: true });\n  const end = () => { touchDown = Math.max(0, touchDown - 1); };\n  window.addEventListener('touchend', end, { passive: true, capture: true });\n  window.addEventListener('touchcancel', end, { passive: true, capture: true });\n  window.addEventListener('focusout', ev => {\n    const tag = ev.target?.tagName;\n    if (tag !== 'TEXTAREA' && tag !== 'INPUT') return;\n    queueMicrotask(() => {\n      if (touchDown > 0) return;\n      const a = document.activeElement?.tagName;\n      if (a === 'TEXTAREA' || a === 'INPUT') return;\n      onDismiss();\n    });\n  });\n}\nexport function watchDevicePixelRatio(onChange) {\n  const read = () => {\n    const dpr = window.devicePixelRatio;\n    return typeof dpr === 'number' && Number.isFinite(dpr) && dpr > 0 ? dpr : 0;\n  };\n  let last = read();\n  let media = null;\n  let rafId = 0;\n  const watch = () => {\n    media?.removeEventListener('change', onMediaChange);\n    media = null;\n    if (last <= 0 || typeof matchMedia !== 'function') return;\n    let m = matchMedia(`(resolution: ${last}dppx)`);\n    if (!m.matches) {\n      const wk = matchMedia(`(-webkit-device-pixel-ratio: ${last})`);\n      if (wk.matches) m = wk;\n    }\n    media = m;\n    media.addEventListener('change', onMediaChange, { once: true });\n  };\n  const check = (rewatchIfUnchanged) => {\n    const next = read();\n    if (next === last) {\n      if (rewatchIfUnchanged) watch();\n      return;\n    }\n    last = next;\n    watch();\n    if (next > 0) onChange(next);\n  };\n  const onMediaChange = () => check(true);\n  const onResize = () => {\n    if (rafId) return;\n    rafId = requestAnimationFrame(() => {\n      rafId = 0;\n      check(false);\n    });\n  };\n  watch();\n  window.addEventListener('resize', onResize, { passive: true });\n}\n")]
 extern "C" {
     #[wasm_bindgen(js_name = initialPointer)]
     fn initial_pointer() -> u32;
+    #[wasm_bindgen(js_name = watchFinePointer)]
+    fn watch_fine_pointer(on_change: &js_sys::Function);
     #[wasm_bindgen(js_name = initialCpuCanvasOnly)]
     fn initial_cpu_canvas_only() -> bool;
     #[wasm_bindgen(js_name = watchPermanentCpuCanvas)]
@@ -127,6 +129,7 @@ pub fn playground_mode() -> bool {
 pub fn start(server: Option<String>, password: Option<String>) {
     let pointer = initial_pointer();
     opencode_ui::style::set_pointer(pointer & 1 != 0, pointer & 2 != 0);
+    opencode_ui::style::set_fine_pointer(pointer & 4 != 0);
     let cpu_only = initial_cpu_canvas_only();
     opencode_ui::style::set_permanent_cpu_canvas(cpu_only);
     // The dictionaries beside the page (`spell/`, scripts/web.ps1).
@@ -175,6 +178,7 @@ pub fn start(server: Option<String>, password: Option<String>) {
         browser_history::listen(handle.clone());
         sync_device_scale(handle.clone());
         sync_keyboard_dismiss(handle.clone());
+        sync_fine_pointer(handle.clone());
         if !cpu_only {
             sync_permanent_cpu_canvas(handle.clone());
         }
@@ -237,6 +241,7 @@ pub fn start(server: Option<String>, password: Option<String>) {
         browser_history::listen(handle.clone());
         sync_device_scale(handle.clone());
         sync_keyboard_dismiss(handle.clone());
+        sync_fine_pointer(handle.clone());
         if !cpu_only {
             sync_permanent_cpu_canvas(handle.clone());
         }
@@ -336,6 +341,19 @@ fn poll(s: &mut App, now: f64, tx: &mut rune::Tx) -> bool {
     let changed = web_api::poll(s, now, tx);
     browser_history::sync(s);
     changed
+}
+
+/// Mirrors `(any-pointer: fine)` into the style so a touch laptop or 2-in-1 with a mouse,
+/// trackpad or pen keeps keyboard Enter submitting instead of being treated as touch-only.
+fn sync_fine_pointer(handle: rune::AppHandle<App>) {
+    let on_change = Closure::<dyn FnMut(bool)>::new(move |fine: bool| {
+        handle.update_if(move |_, _| {
+            opencode_ui::style::set_fine_pointer(fine);
+            true
+        });
+    });
+    watch_fine_pointer(on_change.as_ref().unchecked_ref());
+    on_change.forget();
 }
 
 /// On a phone or tablet, dismissing the OS soft keyboard blurs the hidden `<textarea>` without
