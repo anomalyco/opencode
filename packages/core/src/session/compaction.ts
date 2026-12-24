@@ -921,7 +921,8 @@ export const layer = Layer.effect(
      * The output limit leaves room for `budget`, the most `deliver` sends. The request prepared here can be larger
      * when the conversation overshot the threshold, and is only shrunk to fit after hooks have seen it, so sizing the
      * output to it would leave next to no room. A prompt the estimate undersells is rejected and shrunk like any
-     * other.
+     * other. A buffer under `RESERVE_MIN` still leaves `RESERVE_MIN` for the summary, as `calculateCeiling` does by
+     * default, so a small buffer does not become the summary's output limit.
      */
     const prepare = (
       context: SessionContext.Loaded,
@@ -938,7 +939,7 @@ export const layer = Layer.effect(
         system: base.system,
         messages: base.messages,
         webSocket,
-        inputTokens: { measured: budget, estimated: 0 },
+        inputTokens: { measured: Math.min(budget, summaryRoom(context.model.limit)), estimated: 0 },
       })
     }
 
