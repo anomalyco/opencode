@@ -318,7 +318,11 @@ function ModelHero(props: {
   const language = useLanguage()
   const labId = () => props.catalog?.lab ?? props.data?.provider
   const hasLab = () => props.labName !== undefined
-  const modelName = () => props.catalog?.name ?? props.data?.model ?? i18n.t("model.fallback")
+  const modelName = () =>
+    modelNameOverride(props.data?.model ?? props.catalog?.slug ?? "") ??
+    props.catalog?.name ??
+    props.data?.model ??
+    i18n.t("model.fallback")
   const weights = () => props.catalog?.weights[0]
   const labs = () => props.catalogData?.labs ?? []
   const labModels = () =>

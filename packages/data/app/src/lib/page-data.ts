@@ -17,6 +17,7 @@ import {
   loadModelCatalog,
   modelPagePath,
   type ModelCatalog,
+  type ModelCatalogLab,
 } from "../routes/model-catalog"
 import { resolveComparisonFamily } from "./comparison-pages"
 import { buildBenchmarkSeries } from "./benchmarks"
@@ -84,22 +85,45 @@ export type HomePageData = Awaited<ReturnType<typeof loadDatabaseHomePage>>
 
 export async function loadLabPage(labParam: string) {
   const [catalog, home] = await Promise.all([loadModelCatalog(), runStatsEffect(getStatsHomeData())])
-  const lab = findModelCatalogLab(catalog, labParam) ?? null
+  const catalogLab = findModelCatalogLab(catalog, labParam) ?? null
+  const stats = catalogLab ? await runStatsEffect(getStatsLabData(catalogLab.id)) : null
+  const lab = catalogLab ? { ...catalogLab, models: labModelsWithStats(catalogLab, stats?.models ?? []) } : null
   return {
     lab,
     labs: catalog.labs.map((entry) => ({
       id: entry.id,
       name: entry.name,
       description: entry.description,
-      models: entry.models.map((model) => ({ name: model.name })),
+      models: entry.models.map((model) => ({ name: modelNameOverride(model.slug) ?? model.name })),
     })),
     market: home.market["2M"],
-    stats: lab ? await runStatsEffect(getStatsLabData(lab.id)) : null,
+    stats,
     // Alias entries such as dated snapshots resolve to another model's page, so link to that page directly.
     modelPaths: Object.fromEntries(
       (lab?.models ?? []).map((model) => [model.id, modelPagePath(catalog, model.lab, model.slug)] as const),
     ),
   }
+}
+
+function labModelsWithStats(lab: ModelCatalogLab, models: readonly { model: string; slug: string }[]) {
+  const catalogModels = lab.models.map((model) => ({
+    ...model,
+    name: modelNameOverride(model.slug) ?? model.name,
+  }))
+  const extra = models.flatMap((item) => {
+    if (catalogModels.some((model) => model.slug === item.slug)) return []
+    const base = catalogModels.find((model) => model.lab === lab.id)
+    if (!base) return []
+    return [
+      {
+        ...base,
+        id: `${lab.id}/${item.model}`,
+        slug: item.slug,
+        name: modelNameOverride(item.model) ?? item.model,
+      },
+    ]
+  })
+  return [...catalogModels, ...extra]
 }
 
 export type LabPageData = Awaited<ReturnType<typeof loadLabPage>>
@@ -111,6 +135,10 @@ export async function loadModelPage(labParam: string, modelParam: string) {
   const model = entry?.slug ?? modelParam
   const stats = lab && model ? await runStatsEffect(getStatsModelData(model, lab)) : null
   const stealthKey = statModel(stats?.model ?? modelParam, undefined)
+  const catalogLab = catalog.labs.find((item) => item.id === (entry?.lab ?? catalogSlug(labParam)))
+  const labModels = catalogLab
+    ? labModelsWithStats(catalogLab, stats ? [{ model: stats.model, slug: stats.slug }] : [])
+    : []
   return {
     catalog: {
       entry,
@@ -120,16 +148,13 @@ export async function loadModelPage(labParam: string, modelParam: string) {
           ? catalog.stealthSpecs[stealthKey]
           : null,
       labs: catalog.labs.map((item) => ({ id: item.id, name: item.name })),
-      labModels:
-        catalog.labs
-          .find((item) => item.id === (entry?.lab ?? catalogSlug(labParam)))
-          ?.models.map((item) => ({
-            id: item.id,
-            lab: item.lab,
-            slug: item.slug,
-            name: item.name,
-            path: modelPagePath(catalog, item.lab, item.slug),
-          })) ?? [],
+      labModels: labModels.map((item) => ({
+        id: item.id,
+        lab: item.lab,
+        slug: item.slug,
+        name: item.name,
+        path: modelPagePath(catalog, item.lab, item.slug),
+      })),
     },
     stats: stats && {
       ...stats,
