@@ -32,3 +32,7 @@ Verified code revision `90735f9b7f`. The focused checks passed 132 core tests an
 [Original design paper](PAPER.md) · [Package plan](https://github.com/peterQpan/opencode/blob/6a8c4767087c7488d1ccf6bfe328b194b643cc8a/pQp/local-ceck-run/PLAN-compaction-thresholds.md) · [Configuration guide](https://github.com/peterQpan/opencode/blob/6a8c4767087c7488d1ccf6bfe328b194b643cc8a/pQp/local-ceck-run/INSTRUCTIONS.md) · [Review guide](https://github.com/peterQpan/opencode/blob/6a8c4767087c7488d1ccf6bfe328b194b643cc8a/pQp/local-ceck-run/DEVELOPER.md) · [Local verification](https://github.com/peterQpan/opencode/blob/6a8c4767087c7488d1ccf6bfe328b194b643cc8a/pQp/local-ceck-run/2026-12-24-compaction-abschluss.md) · [Combined README](https://github.com/peterQpan/opencode/blob/6a8c4767087c7488d1ccf6bfe328b194b643cc8a/pQp/local-ceck-run/README.md)
 
 The paper is preserved as written. Its branch names and measurements refer to the original development work. The verification report covers the revision listed above.
+
+## Guided agent setup
+
+Load the `compaction-threshold-setup` skill from `.opencode/skills/compaction-threshold-setup/SKILL.md` to discuss model-specific thresholds and safe setup. The [current-branch agent instructions](INSTRUCTIONS.md) list all settings, optional backup, validation, and rollback. The older linked configuration guide in Supporting material documents a historical revision.
