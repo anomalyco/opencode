@@ -1,14 +1,13 @@
 name: check-ai-rs
 
 # Checks packages/ai-rs, the Rust port of @opencode/ai. Pull requests and dev pushes run it when they change
-# packages/ai-rs, shared TS recording or conformance fixtures, the TS provider list, bundled catalogs, the
+# packages/ai-rs, shared TS test fixtures (recordings, media, conformance), the TS provider list, bundled catalogs, the
 # catalog generator, or http-recorder so cross-language drift is caught before merging.
 on:
   pull_request:
     paths:
       - packages/ai-rs/**
-      - packages/ai/test/fixtures/recordings/**
-      - packages/ai/test/fixtures/conformance/**
+      - packages/ai/test/fixtures/**
       - packages/ai/src/providers.ts
       - packages/ai/src/providers/catalog/**
       - packages/ai/script/catalog.ts
@@ -18,8 +17,7 @@ on:
     branches: [dev]
     paths:
       - packages/ai-rs/**
-      - packages/ai/test/fixtures/recordings/**
-      - packages/ai/test/fixtures/conformance/**
+      - packages/ai/test/fixtures/**
       - packages/ai/src/providers.ts
       - packages/ai/src/providers/catalog/**
       - packages/ai/script/catalog.ts
