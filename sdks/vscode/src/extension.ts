@@ -58,7 +58,33 @@ export function activate(context: vscode.ExtensionContext) {
     })
 
     terminal.show()
-    terminal.sendText("opencode")
+    if (terminal.shellIntegration) {
+      terminal.shellIntegration.executeCommand("opencode")
+      return
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let shellIntegration: vscode.Disposable | undefined
+    const run = (integration?: vscode.TerminalShellIntegration) => {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+      }
+      shellIntegration?.dispose()
+
+      const ready = integration ?? terminal.shellIntegration
+      if (ready) {
+        ready.executeCommand("opencode")
+        return
+      }
+      terminal.sendText("opencode")
+    }
+
+    shellIntegration = vscode.window.onDidChangeTerminalShellIntegration((event) => {
+      if (event.terminal === terminal) {
+        run(event.shellIntegration)
+      }
+    })
+    timer = setTimeout(() => run(), 3000)
   }
 
   function getActiveFile() {
