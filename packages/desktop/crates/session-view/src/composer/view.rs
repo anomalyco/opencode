@@ -494,7 +494,35 @@ fn finish_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, prep: PromptPadPrep<'_>) -
             s.composer_send(tx);
         }
     });
+    let prompt = catalog_pills(s, p, prep.edit, prompt);
     prompt_pad_frame(p, prompt, prep.fade, prep.ghost, prep.empty)
+}
+
+fn catalog_pills<S: ComposerHost>(s: &S, p: &Pal, edit: &TextEdit, mut prompt: El) -> El {
+    use opencode_kit::mention::CatalogRef;
+    if !edit.pills().any(|(_, id)| id.starts_with("catalog:")) {
+        return prompt;
+    }
+    let mut images = Vec::new();
+    let mut helps = Vec::new();
+    for (start, end, id) in edit.display_pills() {
+        let Some(target) = CatalogRef::from_key(id) else { continue };
+        helps.push(rune::TextHelp::new(start as usize..end as usize, target.expansion()).side(rune::Side::Top));
+        if let CatalogRef::Project { directory, .. } = target
+            && let Some(image) = s.mention_project_image(&directory, p.dark)
+        {
+            images.push((id.to_owned(), image));
+        }
+    }
+    if !images.is_empty() {
+        prompt = prompt.pill_image(move |key| images.iter().find(|(id, _)| id == key).map(|(_, image)| image.clone()));
+    }
+    // Rune's text_helps builder accepts only static text. Attach ranges to the
+    // field's displayed text after its pills are shaped; keep editing hit targets intact.
+    if let Some(spec) = &mut prompt.text {
+        spec.cold.helps.extend(helps);
+    }
+    prompt
 }
 
 fn build_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {

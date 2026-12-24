@@ -88,6 +88,19 @@ pub fn parse_inbox_item(v: &Value) -> Option<InboxItem> {
         store.insert(id.clone(), payload.clone());
         INBOX_PAYLOAD_COUNT.store(store.len(), Ordering::Release);
     }
+    // A restored steer has no local echo. The inbox shows displayText until
+    // the expanded transcript arrives, so use the editor offsets here.
+    if let Some(refs) = payload["metadata"].get("catalogMentions")
+        && crate::mention::user_mentions(&id).is_empty()
+    {
+        let marks = crate::mention::CatalogMention::read(refs).into_iter().filter_map(|m| {
+            let range = m.display_range(&text)?;
+            Some(crate::mention::UserMention {
+                range, kind: crate::mention::MentionKind::Catalog(std::sync::Arc::new(m.target)),
+            })
+        }).collect();
+        crate::mention::set_user_mentions(&id, marks);
+    }
     let (files, mentions) = attachment::parse_user_attachments(&payload["files"]);
     // The local echo can already be in the transcript when the prompt is delivered.
     if !mentions.is_empty() {

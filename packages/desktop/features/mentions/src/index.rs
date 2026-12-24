@@ -5,7 +5,7 @@
 //! `:408-415`). fuzzysort filters the first three and the open files by their label; sessions and
 //! searched files are already matched and keep their order after them (`skipFilter`); then the rows
 //! group as skills, agents, sessions, references, resources, open files and files
-//! (`sortGroupsBy`). A query with a space lists only sessions. A frame asking for the same rows
+//! (`sortGroupsBy`). Multi-word catalog queries match literally. A frame asking for the same rows
 //! again gets the list it built.
 
 use std::collections::HashSet;
@@ -19,6 +19,7 @@ use opencode_search::file_rank::file_tab_path;
 use crate::fuzzysort::{self, Target};
 use crate::{FILE_LIMIT, Item, Kind, MentionsHost, Reference, search};
 
+mod catalog;
 mod sessions;
 
 use sessions::{BaseSessions, search_sessions};
@@ -109,6 +110,7 @@ struct ItemsKey {
     /// The file search's answer (its query and length), or the fixture's version and file count.
     files: FilesKey,
     catalog: (usize, usize, usize),
+    catalog_stamp: Option<(u64, u64)>,
     context_stamp: (u64, u64, u64),
     recent: Rc<[String]>,
     /// Current prompt attachments `(id, label, detail)` for `@` attachment mentions (`opencode#68157`).
@@ -125,6 +127,8 @@ fn group(item: &Item) -> u8 {
         Kind::Reference => 4,
         Kind::File if item.recent => 6,
         Kind::File => 7,
+        Kind::Project => 8,
+        Kind::Model => 9,
     }
 }
 
@@ -179,6 +183,7 @@ fn items_key_eq(a: &ItemsKey, b: &ItemsKey, same_peer: impl Fn(&ServerKey, &Serv
         && sessions_key_eq(&a.sessions, &b.sessions, same_peer)
         && a.files == b.files
         && a.catalog == b.catalog
+        && a.catalog_stamp == b.catalog_stamp
         // `context_stamp.2` is the composer version (bumped on caret/selection/focus changes) and
         // only affects `attachments` via `attachment_mention_labels`, already compared below.
         && a.context_stamp.0 == b.context_stamp.0
@@ -283,6 +288,7 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
     };
     let (refs, skills, agents) = catalog_for(host, &server, &directory);
     let catalog = (refs.len(), skills.len(), agents.len());
+    let catalog_stamp = host.catalog_stamp();
     let context_stamp = host.context_stamp();
     let stamped = context_stamp != (0, 0, 0);
 
@@ -307,6 +313,7 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
             // rows; non-empty attachments still re-check pill labels when `.2` advances.
             && (k.attachments.is_empty() || k.context_stamp.2 == context_stamp.2)
             && k.catalog == catalog
+            && k.catalog_stamp == catalog_stamp
             && files_match(&k.files)
             && same(&k.sessions.server, &server)
             && sessions_key_matches(&k.sessions, route, &directory, counts, sessions_stamp)
@@ -358,6 +365,7 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
         sessions: sessions_key,
         files,
         catalog,
+        catalog_stamp,
         context_stamp,
         recent,
         attachments,
@@ -388,9 +396,9 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
                 &key.sessions.directory,
                 &key.query,
             );
-            // Only session titles and attachment filenames hold spaces; fuzzy matches elsewhere would keep
+            // Restrict fuzzy multi-word matches to sessions and attachments; fuzzy matches elsewhere would keep
             // the popover over prose (`interaction.ts:319-324`, `opencode#68157`).
-            let items = if key.query.chars().any(char::is_whitespace) {
+            let mut items = if key.query.chars().any(char::is_whitespace) {
                 let mut space_attachments: Vec<Item> = key
                     .attachments
                     .iter()
@@ -410,6 +418,9 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
             } else {
                 context_items(host, &key, sessions, &mut cache.prepared)
             };
+            if catalog_stamp.is_some() && crate::nested_reference(&key.query, refs).is_none() {
+                catalog::append(host, &key.query, &mut items);
+            }
             let builtin: Rc<[Item]> = Rc::from(items);
             cache.items = Some((key, Rc::clone(&builtin)));
             builtin
@@ -428,8 +439,10 @@ fn with_plugin_items(host: &dyn MentionsHost, query: &str, builtin: Rc<[Item]>) 
         return builtin;
     }
     let mut combined = Vec::with_capacity(builtin.len() + extra.len());
-    combined.extend(builtin.iter().cloned());
+    let split = builtin.partition_point(|i| !matches!(i.kind, Kind::Project | Kind::Model));
+    combined.extend(builtin[..split].iter().cloned());
     combined.extend(extra.iter().cloned());
+    combined.extend(builtin[split..].iter().cloned());
     host.mentions().cache.borrow_mut().plugin_items = extra;
     Rc::from(combined)
 }

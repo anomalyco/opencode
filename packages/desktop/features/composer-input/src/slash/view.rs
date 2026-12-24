@@ -76,6 +76,7 @@ pub fn commands_view<H: SlashHost + SuggestionsHost + 'static>(
         boundary: timeline_h,
         search,
         section: None,
+        headers: Vec::new(),
         style: ComposerPopupStyle::ListSurface,
     };
     Some(composer_popup_with(

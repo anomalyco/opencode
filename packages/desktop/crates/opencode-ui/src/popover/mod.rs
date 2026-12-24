@@ -556,6 +556,8 @@ pub struct ComposerPopupSpec {
     /// Optional leading section header and divider after the first `count` rows (used for the
     /// `Attached` section in the `@` mentions popover, `opencode#68157`).
     pub section: Option<(String, usize)>,
+    /// Sticky group headings indexed by their first selectable row.
+    pub headers: Vec<(usize, &'static str)>,
     pub style: ComposerPopupStyle,
 }
 
@@ -678,7 +680,10 @@ fn composer_popup_inner(
     let search_h = if searching { SEARCH_H } else { 0.0 };
     let section = spec.section.filter(|(_, split)| *split > 0 && *split < count);
     let section_h = if section.is_some() { COMPOSER_SECTION_HEADER_H + COMPOSER_SECTION_SEP_H } else { 0.0 };
-    let total_h = search_h + section_h + count as f32 * row_h + 2.0 * COMPOSER_PAD;
+    let sticky = !spec.headers.is_empty();
+    let headers_h = spec.headers.len() as f32 * COMPOSER_SECTION_HEADER_H;
+    let mut headers = spec.headers.into_iter().peekable();
+    let total_h = search_h + headers_h + section_h + count as f32 * row_h + 2.0 * COMPOSER_PAD;
     let mut h = total_h.min(composer_max_height(spec.boundary.unwrap_or(2.0 * COMPOSER_MAX_H), searching, false));
     if count > 0 {
         let top_inset = crate::style::safe_area()[0];
@@ -715,6 +720,16 @@ fn composer_popup_inner(
         }
     };
     for idx in 0..count {
+        if let Some((_, title)) = headers.next_if(|(first, _)| *first == idx) {
+            flush_gap(&mut items, &mut skipped);
+            items.push(
+                row().key(format!("group-{idx}")).w_full().h(COMPOSER_SECTION_HEADER_H).px(8.0).gap(8.0).center_y()
+                    .transition(Transition::none()).fill(crate::style::composer_fill(p)).sticky_top(0.0)
+                    .child(text(title).font(TextStyle::new(11.0, 500.0).lh(16.0)).color(p.muted))
+                    .child(el().grow(1.0).h(1.0).fill(p.border_muted)),
+            );
+            y += COMPOSER_SECTION_HEADER_H;
+        }
         if split == Some(idx) {
             flush_gap(&mut items, &mut skipped);
             items.push(el().key("section-sep").w_full().py(4.0).px(8.0).child(el().w_full().h(1.0).fill(p.border_muted)));
@@ -746,7 +761,8 @@ fn composer_popup_inner(
         with_prefixed_key(spec.key, "-scroll", |k| empty.key(k))
     } else {
         // Rows scroll under the padding with no fade and no bar (`no-scrollbar`), cut where the height ends.
-        let mut viewport = col().w_full().h(h).scroll_margin(COMPOSER_PAD);
+        let margin = if sticky { COMPOSER_SECTION_HEADER_H } else { COMPOSER_PAD };
+        let mut viewport = col().w_full().h(h).scroll_margin(margin);
         if window.is_some() {
             // Opt out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
             viewport = viewport.on_scroll_offset(|_| {});

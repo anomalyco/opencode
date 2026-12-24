@@ -355,7 +355,7 @@ impl QueueHost for App {
     fn merge_parked_draft(&mut self, session: &str, text: String, files: Vec<Attachment>, paths: Vec<PathAttachment>) { drafts::merge_parked_draft(self, session, text, files, paths); }
     fn edit_wire(&self) -> EditWire {
         let wire = self.mention_wire();
-        EditWire { text: wire.text, display: wire.display, agents: wire.agents, skills: wire.skills, files: wire.files, attachment_mentions: wire.attachment_mentions }
+        EditWire { catalog_mentions: wire.catalog_mentions, text: wire.text, display: wire.display, agents: wire.agents, skills: wire.skills, files: wire.files, attachment_mentions: wire.attachment_mentions }
     }
     fn has_staged_revert(&self, session: &str) -> bool { self.session_untracked(session).is_some_and(opencode_kit::model::SessionInfo::has_revert) }
     fn dock_shown(&self) -> bool { App::dock_shown(self) }

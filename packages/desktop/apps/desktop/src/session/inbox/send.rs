@@ -395,6 +395,7 @@ impl App {
             agents: wire.agents,
             skills: wire.skills,
             display_text: Some(wire.display.clone()),
+            catalog_mentions: wire.catalog_mentions,
             delivery: None,
             attachments: refs,
             command: command.map(|(name, _)| name),
@@ -578,7 +579,7 @@ impl App {
                 let sent = format!("msg_zzzzsent{send_no:04}");
                 // A server admits every prompt to its inbox as a steer, then delivers it once
                 // the run takes it up, as a live one does.
-                let item = serde_json::json!({ "type": "user", "delivery": "steer", "payload": { "text": text, "metadata": { "displayText": wire.display } } });
+                let item = serde_json::json!({ "type": "user", "delivery": "steer", "payload": { "text": text, "metadata": { "displayText": wire.display, "catalogMentions": prompt.catalog_mentions } } });
                 self.schedule(at + 0.05, "session.inbox.enqueued", serde_json::json!({ "sessionID": id, "inboxID": sent, "item": item }));
                 self.schedule(at + 0.7, "session.inbox.delivered", serde_json::json!({ "sessionID": id, "inboxID": sent }));
                 self.wake_at_playback();

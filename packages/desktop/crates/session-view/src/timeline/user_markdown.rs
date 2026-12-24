@@ -337,6 +337,7 @@ mod ops {
         fn has_find_row_hits(&self, row_key: &str) -> bool;
         fn session_ref(&self, sid: &str) -> Option<SessionRef>;
         fn session_title(&self, sid: &str) -> Option<String>;
+        fn project_image(&self, dir: &str, dark: bool) -> Option<rune::Pixels>;
         fn rewrite_tracked_with_tips(&self, src: &str) -> Option<TrackedRewrite>;
         fn find_markdown_highlights(&self, p: &Pal, row_key: &str) -> Vec<(&[Range<usize>], Highlight)>;
         fn code_wrap(&self, row_key: &str) -> CodeWrap;
@@ -352,6 +353,9 @@ mod ops {
     impl<S: TimelineHost> UserMdOps for S {
         fn has_find_row_hits(&self, row_key: &str) -> bool { <S as TimelineHost>::find_row_hits(self, row_key).is_some() }
         fn session_ref(&self, sid: &str) -> Option<SessionRef> { <S as TimelineHost>::session_ref(self, sid) }
+        fn project_image(&self, dir: &str, dark: bool) -> Option<rune::Pixels> {
+            self.mention_project_image(dir, dark)
+        }
         fn session_title(&self, sid: &str) -> Option<String> { <S as TimelineHost>::session_title(self, sid) }
         fn rewrite_tracked_with_tips(&self, src: &str) -> Option<TrackedRewrite> {
             crate::session_chips::rewrite_tracked_with_tips(self, src)
@@ -464,6 +468,7 @@ fn view_scanned_inner(s: &dyn ops::UserMdOps, p: &Pal, a: ViewScannedArgs<'_>) -
         Markdown::borrowed().dialect(DIALECT).copy_source(!rewritten),
         MarkdownExtras { style, highlights: &highlights, copied, tips, has_session_refs, may_have_links: true, has_fence, code_links, code_wrap, link_opts, selectable: true, streaming: false, diff_index_offset: 0, diff_src: md_src },
     );
+    let md = catalog_pills(s, md, p, id, body, ink);
     let media = crate::images::markdown::MdMedia {
         message: Some(Rc::from(id)),
         scope: Some(Rc::from(row_key.as_str())),
@@ -493,4 +498,50 @@ fn view_scanned_inner(s: &dyn ops::UserMdOps, p: &Pal, a: ViewScannedArgs<'_>) -
     } else {
         build_el()
     }
+}
+
+// Markdown invokes this hook with rendered paragraphs, without source offsets.
+// Only substitute when every occurrence belongs to a picked pill; literal text
+// that happens to match a reference must not become a chip.
+fn catalog_pills(s: &dyn ops::UserMdOps, md: Markdown, p: &Pal, id: &str, body: &str, ink: Color) -> Markdown {
+    use mention::{CatalogRef, MentionKind};
+    use rune::{InlineAlign, InlineBox, text};
+    use rune_kit::{InlineBoxItem, InlineDecorations};
+
+    let mentions = mention::user_mentions(id);
+    let mut pills = Vec::new();
+    for m in recorded_mentions(body, &mentions) {
+        let MentionKind::Catalog(target) = &m.kind else { continue };
+        let raw = &body[m.range.clone()];
+        if pills.iter().any(|(token, _, _, _, _)| token == raw)
+            || body.matches(raw).count() != mentions.iter().filter(|b| b.kind == m.kind).count()
+        {
+            continue;
+        }
+        let image = match target.as_ref() {
+            CatalogRef::Project { directory, .. } => s.project_image(directory, p.dark),
+            _ => None,
+        };
+        let style = crate::user_parts::mention_style(p, m.kind.clone()).fg(ink);
+        pills.push((raw.to_string(), target.name().to_owned(), style, image, target.expansion()));
+    }
+    if pills.is_empty() { return md; }
+    md.on_inline_text(move |ctx, content| {
+        let mut out = InlineDecorations::new();
+        for (token, label, style, image, tip) in &pills {
+            for (start, _) in content.match_indices(token) {
+                let range = start..start + token.len();
+                if !ctx.is_plain(range.clone()) { continue; }
+                let (w, h) = rune::text::measure(label, &[], ctx.font(), None);
+                let slot = InlineBox::new(w.ceil() + 26.0, h).align(InlineAlign::TextCenter);
+                let chip = text(label.as_str()).font(ctx.font()).color(ink).help(tip.clone()).help_above();
+                let chip = match image {
+                    Some(image) => chip.pill_with_image(0..label.len(), *style, image.clone()),
+                    None => chip.pill(0..label.len(), *style),
+                };
+                out.push_inline_box(InlineBoxItem::replace(range, slot, chip).copy_replaced(true));
+            }
+        }
+        out
+    })
 }

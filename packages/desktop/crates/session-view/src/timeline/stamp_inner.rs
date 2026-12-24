@@ -711,7 +711,7 @@ pub(super) fn user_mentions_hash(s: &dyn SigHashOps, id: &str, text: &ProseText)
     let mut h = DefaultHasher::new();
     mentions.len().hash(&mut h);
     for m in mentions.iter() {
-        (m.range.start, m.range.end, m.kind).hash(&mut h);
+        (m.range.start, m.range.end, &m.kind).hash(&mut h);
     }
     if has_ses {
         s.can_open_session().hash(&mut h);

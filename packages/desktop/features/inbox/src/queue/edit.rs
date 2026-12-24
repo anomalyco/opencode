@@ -109,6 +109,17 @@ pub(super) fn edit_queued_impl(host: &mut dyn QueueHost, session: &str, id: &str
     let loaded = match model::inbox_payload(id) {
         Some(payload) => {
             let text = queued_text(&payload);
+            let refs = opencode_kit::mention::CatalogMention::read(&payload["metadata"]["catalogMentions"]);
+            // Attachments are anchored in the expanded prompt. Translate offsets after
+            // the nearest expansion back into the queue editor's displayText.
+            let display_byte = |offset: usize| {
+                let mapped = refs.iter().rev().find(|m| m.start < offset).map_or(offset, |m| {
+                    let expanded = m.target.expansion().encode_utf16().count();
+                    let shown = 1 + m.target.name().encode_utf16().count();
+                    m.display_start.saturating_add(shown).saturating_add(offset.saturating_sub(m.start).saturating_sub(expanded))
+                });
+                opencode_kit::mention::utf16_to_byte(&text, mapped)
+            };
             let mut files: Vec<model::Attachment> = Vec::new();
             let mut pills: Vec<(std::ops::Range<usize>, String)> = Vec::new();
             let mut by_key: std::collections::HashMap<(String, String, String), String> = std::collections::HashMap::new();
@@ -132,8 +143,8 @@ pub(super) fn edit_queued_impl(host: &mut dyn QueueHost, session: &str, id: &str
                 };
                 if let (Some(start), Some(end)) = (f["mention"]["start"].as_u64(), f["mention"]["end"].as_u64())
                     && let (Some(a), Some(b)) = (
-                        opencode_kit::mention::utf16_to_byte(&text, start as usize),
-                        opencode_kit::mention::utf16_to_byte(&text, end as usize),
+                        display_byte(start as usize),
+                        display_byte(end as usize),
                     )
                     && a < b
                     && f["mention"]["text"].as_str().is_none_or(|t| t == &text[a..b])
@@ -146,8 +157,8 @@ pub(super) fn edit_queued_impl(host: &mut dyn QueueHost, session: &str, id: &str
                 let att_key = opencode_kit::prompt::path_attachment_key(&path_att.path);
                 for m in &path_att.mentions {
                     if let (Some(a), Some(b)) = (
-                        opencode_kit::mention::utf16_to_byte(&text, m.start),
-                        opencode_kit::mention::utf16_to_byte(&text, m.end),
+                        display_byte(m.start),
+                        display_byte(m.end),
                     ) && a < b
                         && text.get(a..b) == Some(m.text.as_str())
                     {
@@ -155,6 +166,7 @@ pub(super) fn edit_queued_impl(host: &mut dyn QueueHost, session: &str, id: &str
                     }
                 }
             }
+            pills.extend(refs.iter().filter_map(|m| m.display_range(&text).map(|range| (range, m.target.key()))));
             pills.sort_by_key(|(r, _)| r.start);
             Draft { caret: text.len(), entry: Entry { text, pills }, files, paths, ..Default::default() }
         }
@@ -222,6 +234,7 @@ pub(super) fn confirm_edit_impl(host: &mut dyn QueueHost, alternate: bool) -> Co
         agents: wire.agents,
         skills: wire.skills,
         display_text: Some(wire.display),
+        catalog_mentions: wire.catalog_mentions,
         attachments: refs,
         ..Default::default()
     };

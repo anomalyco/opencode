@@ -12,17 +12,8 @@ use serde_json::Value;
 
 use crate::prompt::PathAttachment;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MentionKind {
-    Agent,
-    Skill,
-    File,
-    /// An image file or inline/path image attachment (`image/*` or image file extension).
-    Image,
-    /// A file mention whose mime is `application/x-directory` (or a folder path ending in `/`).
-    Directory,
-    Session,
-}
+mod catalog;
+pub use catalog::{CatalogMention, CatalogRef, MentionKind};
 
 /// Whether `s` ends in a known image file extension (ignoring any `?query` or `#fragment`).
 pub fn has_image_ext(s: &str) -> bool {
@@ -92,6 +83,9 @@ pub(crate) fn estimated_bytes() -> usize {
             total = total
                 .saturating_add(id.capacity())
                 .saturating_add(items.len().saturating_mul(size_of::<UserMention>()));
+            for m in items.iter() {
+                if let MentionKind::Catalog(target) = &m.kind { total = total.saturating_add(target.heap_bytes()); }
+            }
         }
     }
     if let Some(lock) = PATH_STORE.get() {
@@ -230,7 +224,7 @@ pub fn parse(text: &str, m: &Value) -> Vec<UserMention> {
                     &[item["name"].as_str(), item["mention"]["text"].as_str()],
                 )
             } else {
-                kind
+                kind.clone()
             };
             push_mention(&item["mention"], kind);
         }
@@ -249,6 +243,7 @@ pub fn parse(text: &str, m: &Value) -> Vec<UserMention> {
             }
         }
     }
+    out.extend(CatalogMention::read(&m["metadata"]["catalogMentions"]).into_iter().filter_map(|m| m.recorded(text)));
     out
 }
 
@@ -307,6 +302,7 @@ pub(crate) fn restore_user_path_attachments(id: &str, items: Vec<PathAttachment>
 pub fn record(id: &str, text: &str, m: &Value) {
     if ["agents", "skills", "files"].iter().any(|k| m[k].is_array())
         || m["metadata"]["attachments"].is_array()
+        || m["metadata"]["catalogMentions"].is_array()
     {
         set_user_mentions(id, parse(text, m));
     }
@@ -382,6 +378,7 @@ pub fn mention_kind_of(id: &str) -> Option<MentionKind> {
         "file" | "attachment" => MentionKind::File,
         "reference" => MentionKind::Directory,
         "session" => MentionKind::Session,
+        "catalog" => MentionKind::Catalog(Arc::new(CatalogRef::from_key(id)?)),
         _ => return None,
     })
 }
@@ -644,7 +641,7 @@ pub fn bubble_marks(body: &str, mentions: &[UserMention], title: impl Fn(&str) -
     let mut marks: Vec<RawMark<'_>> = Vec::new();
     for m in recorded_mentions(body, mentions) {
         let seq = marks.len();
-        marks.push((seq, m.range.clone(), m.kind, None));
+        marks.push((seq, m.range.clone(), m.kind.clone(), None));
     }
     for (r, id) in session_tokens(body) {
         let seq = marks.len();
@@ -670,6 +667,7 @@ pub fn bubble_marks(body: &str, mentions: &[UserMention], title: impl Fn(&str) -
                 Some(title) => out.push_str(&short_session_label(title)),
                 None => out.push_str(short_session_id(id)),
             },
+            None if let MentionKind::Catalog(target) = &kind => out.push_str(target.name()),
             None => {
                 let raw = &body[r.clone()];
                 out.push_str(raw.strip_prefix('@').filter(|s| !s.is_empty()).unwrap_or(raw));

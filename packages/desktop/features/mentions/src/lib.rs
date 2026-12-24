@@ -63,12 +63,14 @@ pub enum Kind {
     /// A project reference (`/api/reference`), mentioned as its folder.
     Reference,
     File,
+    Project,
+    Model,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     /// `kind:value`, also the pill's id: `skill:<id>`, `agent:<name>`, `session:<id>`,
-    /// `file:<path>`.
+    /// `file:<path>`, or `catalog:<serialized snapshot>`.
     pub key: String,
     pub kind: Kind,
     pub label: String,
@@ -108,6 +110,11 @@ fn exact_peer(a: &ServerKey, b: &ServerKey) -> bool { a == b }
 /// Object-safe host boundary for the `@` mentions popover, search polling, mention badges, and
 /// session chips.
 pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
+    /// None keeps the original menu. A catalog version also invalidates cached results.
+    fn catalog_stamp(&self) -> Option<(u64, u64)> { None }
+    fn mention_projects(&self) -> &[opencode_kit::model::Project] { &[] }
+    fn mention_models(&self) -> &[opencode_kit::model::Model] { &[] }
+    fn project_image(&self, _directory: &str, _dark: bool) -> Option<rune::Pixels> { None }
     fn mentions(&self) -> &Mentions;
     fn mentions_mut(&mut self) -> &mut Mentions;
 
