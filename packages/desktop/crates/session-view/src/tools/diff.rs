@@ -365,6 +365,7 @@ mod ops {
         fn expanded(&self) -> &Disclosures;
         fn assistive(&self) -> bool;
         fn media_store_id(&self) -> u64;
+        fn set_tail_group(&self, session: &str, group: &str, skip: usize, rise: u64, first_key: String);
     }
 
     const _: Option<&dyn DiffOps> = None;
@@ -373,6 +374,9 @@ mod ops {
         fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
         fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
         fn media_store_id(&self) -> u64 { <S as TimelineHost>::media_store(self).id() }
+        fn set_tail_group(&self, session: &str, group: &str, skip: usize, rise: u64, first_key: String) {
+            <S as TimelineHost>::ends(self).recall.marks(session).set_tail_group(session, group, skip, rise, &[first_key]);
+        }
     }
 }
 
@@ -446,6 +450,20 @@ impl VirtualItems {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct DiffTail<'a> {
+    pub(super) keep: Option<usize>,
+    pub(super) settling: bool,
+    pub(super) active: bool,
+    pub(super) session: &'a str,
+    pub(super) disc_key: &'a str,
+    pub(super) rise: u64,
+}
+
+pub(super) fn item_count(fd: &FileDiff) -> usize {
+    diff_cache::prepare(fd, language(fd)).items().len()
+}
+
 /// `fd`'s hunks, each line on its own row; pass `plain_add = true` for newly created files
 /// (`timeline-next.css:89-96`) so code reads plain without green addition washes, `gap_prefix`
 /// scoping expandable unchanged-line disclosures under the enclosing file card, and a per-card
@@ -453,8 +471,16 @@ impl VirtualItems {
 /// cards sharing a [`PreparedDiff`].
 #[inline]
 pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, scope: u64, bottom_r: f32) -> El {
+    view_tail(s, p, fd, plain_add, gap_prefix, scope, bottom_r, DiffTail::default())
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn view_tail<S: TimelineHost>(
+    s: &S, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, scope: u64, bottom_r: f32, tail: DiffTail<'_>,
+) -> El {
     render::view_inner(
-        s, p, fd, gap_prefix, (plain_add, scope, bottom_r),
+        s, p, fd, gap_prefix, (plain_add, scope, bottom_r), tail,
         &|look, gap, key, expanded| look.gap_el::<S>(gap, key, expanded),
         &virtual_view::<S>,
     )
@@ -462,13 +488,14 @@ pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, fd: Rc<FileDiff>, plain_add:
 
 #[inline]
 fn virtual_view<S: TimelineHost>(a: render::VirtualViewArgs) -> El {
-    let render::VirtualViewArgs { look, fd, rows, entries, max_cols, gap_prefix, scope, bottom_r, out } = a;
-    let count = entries.len();
+    let render::VirtualViewArgs { look, fd, rows, entries, max_cols, gap_prefix, scope, bottom_r, skip_entries, sight, out } = a;
+    let total = entries.len();
+    let count = total.saturating_sub(skip_entries);
     let patch_hash = rows.prepared.rows_version();
     let a11y_locale = look.assistive.then(|| opencode_i18n::locale().id());
-    let version = (patch_hash, scope, rows.expand_stamp, look.assistive, a11y_locale, max_cols, bottom_r.to_bits());
+    let version = (patch_hash, scope, rows.expand_stamp, look.assistive, a11y_locale, max_cols, bottom_r.to_bits(), skip_entries);
     let cfg = render::VirtualRowCfg {
-        last_idx: count.saturating_sub(1),
+        last_idx: total.saturating_sub(1),
         patch_hash,
         a11y_locale,
         prepared_id: rows.prepared.id(),
@@ -479,24 +506,62 @@ fn virtual_view<S: TimelineHost>(a: render::VirtualViewArgs) -> El {
     };
     let (keys_prepared, keys_expanded, keys_entries, heights_entries) =
         (Arc::clone(&rows.prepared), rows.expanded.clone(), Rc::clone(&entries), Rc::clone(&entries));
-    out.growth(rune::GrowthSpec::default())
+    let (vis_prepared, vis_expanded, vis_entries) =
+        (Arc::clone(&rows.prepared), rows.expanded.clone(), Rc::clone(&entries));
+    let memoize_rows = rows.prepared.was_cached();
+    let list = out.growth(rune::GrowthSpec::default())
         .virtual_rows_key_with(
             count,
             ROW,
-            move |_: &S, i, emit| render::emit_virtual_key(&keys_prepared, keys_expanded.as_deref(), &keys_entries, i, emit),
+            move |_: &S, i, emit| render::emit_virtual_key(&keys_prepared, keys_expanded.as_deref(), &keys_entries, skip_entries + i, emit),
             move |_: &S, i| render::build_virtual_row(
                 &render::VirtualRowCtx { look: &look, fd: &fd, rows: &rows, entries: &entries, gap_prefix: &gap_prefix, cfg },
-                i,
+                skip_entries + i,
                 &|l, g, k, e| l.gap_el::<S>(g, k, e),
             ),
         )
         .virtual_rows_version(version)
-        .virtual_row_heights(move |_: &S, i| match heights_entries[i] {
+        .virtual_row_heights(move |_: &S, i| match heights_entries[skip_entries + i] {
             DiffEntry::Band { len, .. } => Some(len as f32 * ROW),
             DiffEntry::Single(_) => None,
         })
         .virtual_row_heights_version(version)
-        .virtual_overscan(0.25, 0.125)
+        .virtual_overscan(0.25, 0.125);
+    match sight {
+        Some((sight_session, sight_group)) => list.on_visible_rows_detail(move |s: &mut S, visible: rune::VisibleRows| {
+            let items = vis_expanded.as_deref().unwrap_or_else(|| vis_prepared.items());
+            <S as TimelineHost>::ends(s).recall.marks(&sight_session).set_tail_visible_index(
+                &sight_session,
+                &sight_group,
+                &visible,
+                |idx| {
+                    let mut row_key = StackRowKey::new();
+                    match vis_entries.get(skip_entries + idx).copied() {
+                        Some(DiffEntry::Single(item_idx)) => {
+                            let item = items[item_idx];
+                            if memoize_rows {
+                                row_key = StackRowKey::scoped(scope, item);
+                            } else if !diff_cache::with_virtual_row_key(&vis_prepared, item, |k| row_key.push_bytes(k.as_bytes())) {
+                                row_key = StackRowKey::unscoped(item);
+                            }
+                        }
+                        Some(DiffEntry::Band { start, len }) => {
+                            row_key = if memoize_rows {
+                                StackRowKey::scoped_band(scope, items[start], len)
+                            } else {
+                                StackRowKey::unscoped_band(items[start], len)
+                            };
+                        }
+                        None => {}
+                    }
+                    let card = StackRowKey::card_root(scope);
+                    [card.as_str(), "/", row_key.as_str()].concat()
+                },
+            );
+            false
+        }),
+        None => list,
+    }
 }
 
 /// The theme a file's code colours by: Desktop's `syntax-*` tokens in every theme, as Pierre's

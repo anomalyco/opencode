@@ -13,7 +13,7 @@ use super::super::{
     write_file_disclosure_key,
 };
 use super::{
-    Entry, FileGroup, Item, Kind, RADIUS, RowShape, diagnostics, file_trigger_face,
+    Entry, FileGroup, Item, Kind, RADIUS, RowShape, TailFoldState, diagnostics, file_trigger_face,
     prefetch_lazy_patches, wrap_file_item,
 };
 use crate::disclosure::Disclosures;
@@ -35,6 +35,9 @@ struct ItemRowState<'a> {
     key: String,
     open: bool,
     closing: bool,
+    tail_keep: Option<usize>,
+    settling_tail: bool,
+    rise: u64,
 }
 
 impl ItemRowState<'_> {
@@ -56,7 +59,20 @@ fn item_row_state<'a>(
     // Until pressed, `default_open` decides: Timeline detail's Edits, or shut in Changed files.
     let open = s.is_open(&key, default_open);
     let closing = !open && s.is_shutting(&key);
-    ItemRowState { shown, key, open, closing }
+    let (tail_keep, settling_tail, rise) = if (open || closing) && s.has_timed_disclosures() {
+        let expanded = s.expanded();
+        let tail = expanded.opening_tail_range(&key).map(|(skip, _)| skip);
+        let settling = open && expanded.is_settling_tail(&key);
+        let rise = if open && tail.is_some() {
+            expanded.opening_tail_until(&key).map_or(0, f64::to_bits)
+        } else {
+            0
+        };
+        (tail, settling, rise)
+    } else {
+        (None, false, 0)
+    };
+    ItemRowState { shown, key, open, closing, tail_keep, settling_tail, rise }
 }
 
 struct FileItemArgs<'a> {
@@ -91,6 +107,7 @@ pub(super) struct FallbackViewArgs<'a> {
     gap: (&'a str, u64),
     bottom_r: f32,
     request_load: bool,
+    tail: diff::DiffTail<'a>,
 }
 
 /// Whether `path` is an absolute file outside the session's folder (the rows that do not get
@@ -133,9 +150,11 @@ pub(super) trait FileOps: 'static {
     fn session_relative<'p>(&self, session: &str, path: &'p str) -> &'p str;
     fn expanded(&self) -> &Disclosures;
     fn expanded_mut(&mut self) -> &mut Disclosures;
+    fn has_timed_disclosures(&self) -> bool;
     fn is_open(&self, key: &str, default_open: bool) -> bool;
     fn is_shutting(&self, key: &str) -> bool;
     fn set_in_row(&mut self, tx: &mut Tx, args: &ToggleArgs);
+    fn open_file_diff(&mut self, tx: &mut Tx, args: &ToggleArgs);
     fn should_load_fallback(&self, session: &str, msg: &str, path: &str) -> bool;
     fn load_script_file(&mut self, session: &str, path: &str);
     fn unpin_script_file(&mut self, session: &str, path: &str);
@@ -144,7 +163,7 @@ pub(super) trait FileOps: 'static {
     fn can_view_file(&self, session: &str, path: &str) -> bool;
     fn view_file_button(&self, p: &Pal, session: &str, path: &str, row_key: &str) -> El;
     fn timeline_frame(&self) -> Option<&'static str>;
-    fn diff_view(&self, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, scope_r: (u64, f32)) -> El;
+    fn diff_view(&self, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, scope_r: (u64, f32), tail: diff::DiffTail<'_>) -> El;
     fn fallback_view(&self, p: &Pal, args: FallbackViewArgs<'_>) -> El;
     fn attach_toggle(&self, trigger: El, args: ToggleArgs) -> El;
     fn attach_growth_settled(&self, out: El, key: String, gap_card_prefix: String) -> El;
@@ -161,6 +180,7 @@ impl<S: TimelineHost> FileOps for S {
     fn session_relative<'p>(&self, session: &str, path: &'p str) -> &'p str { session_relative(self, session, path) }
     fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
     fn expanded_mut(&mut self) -> &mut Disclosures { <S as TimelineHost>::expanded_mut(self) }
+    fn has_timed_disclosures(&self) -> bool { <S as TimelineHost>::expanded(self).has_timed() }
     fn is_open(&self, key: &str, default_open: bool) -> bool { crate::disclosure::is_open(self, key, default_open) }
     fn is_shutting(&self, key: &str) -> bool { crate::disclosure::is_shutting(self, key) }
     fn set_in_row(&mut self, tx: &mut Tx, args: &ToggleArgs) {
@@ -171,6 +191,17 @@ impl<S: TimelineHost> FileOps for S {
             args.hold.clone(),
             args.close_hint,
         )(self, tx);
+    }
+    fn open_file_diff(&mut self, tx: &mut Tx, args: &ToggleArgs) {
+        crate::disclosure::open_file_diff::<S>(
+            self,
+            tx,
+            &args.key,
+            args.default_open,
+            &args.fold_row,
+            &args.hold,
+            args.close_hint,
+        );
     }
     fn should_load_fallback(&self, session: &str, msg: &str, path: &str) -> bool {
         matches!(
@@ -197,11 +228,11 @@ impl<S: TimelineHost> FileOps for S {
         view_file_button::<S>(p, session, path, row_key)
     }
     fn timeline_frame(&self) -> Option<&'static str> { <S as TimelineHost>::timeline_frame(self) }
-    fn diff_view(&self, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, (scope, row_r): (u64, f32)) -> El {
-        diff::view::<S>(self, p, fd, plain_add, gap_prefix, scope, row_r)
+    fn diff_view(&self, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, (scope, row_r): (u64, f32), tail: diff::DiffTail<'_>) -> El {
+        diff::view_tail::<S>(self, p, fd, plain_add, gap_prefix, scope, row_r, tail)
     }
     fn fallback_view(&self, p: &Pal, a: FallbackViewArgs<'_>) -> El {
-        fallback::view(self, p, a.session, a.msg, a.path, a.kind, a.gap, a.bottom_r, a.request_load)
+        fallback::view(self, p, a.session, a.msg, a.path, a.kind, a.gap, a.bottom_r, a.request_load, a.tail)
     }
     fn attach_toggle(&self, trigger: El, args: ToggleArgs) -> El {
         trigger.on_press(move |s: &mut S, tx: &mut Tx| run_file_toggle(s, &args, tx))
@@ -222,7 +253,11 @@ fn run_file_toggle(s: &mut dyn FileOps, args: &ToggleArgs, tx: &mut Tx) {
     if opening && !was_shutting {
         s.expanded_mut().retain(|gk| !diff::matches_card_gap(gk, &args.gap_card_prefix));
     }
-    s.set_in_row(tx, args);
+    if opening {
+        s.open_file_diff(tx, args);
+    } else {
+        s.set_in_row(tx, args);
+    }
     if !opening && !s.is_shutting(&args.key) {
         s.expanded_mut().retain(|gk| !diff::matches_card_gap(gk, &args.gap_card_prefix));
     }
@@ -385,7 +420,9 @@ fn file_item_inner(
 ) -> (El, Option<El>) {
     let FileItemArgs { state, row_key, default_open, shape, target } = args;
     let show_body = state.show_body();
-    let ItemRowState { shown, key: k, open, closing } = state;
+    let ItemRowState { shown, key: k, open, closing, tail_keep, settling_tail, rise } = state;
+    let rising_bottom = tail_keep.is_some() || settling_tail;
+    let rising_tail = open && tail_keep.is_some();
     let first_entry = &item.entries[0];
     let owner = first_entry.call;
     let owner_sum = owner.summary();
@@ -454,15 +491,49 @@ fn file_item_inner(
         let has_patches = !diffs.is_empty();
         let diff_count = diffs.len();
         let plain_add = kind == Kind::Add;
+        let tail_base = diff::DiffTail {
+            keep: tail_keep,
+            settling: settling_tail,
+            active: open && !closing,
+            session: cx.session,
+            disc_key: &k,
+            rise,
+        };
+        let (fb_tail_keep, diff_keeps): (Option<usize>, Option<Vec<Option<usize>>>) = if let Some(mut rem) = tail_keep
+            && (diff_count > 1 || fallback_msg.is_some())
+        {
+            let fb_keep = if let Some(msg) = fallback_msg {
+                let fb_kind = if has_patches { Kind::Update } else { kind };
+                let fb_est = s.fallback_estimated_lines(cx.session, msg, item.path, fb_kind).max(1);
+                let take = rem;
+                rem = rem.saturating_sub(fb_est);
+                Some(take)
+            } else {
+                None
+            };
+            let mut keeps = vec![None; diff_count];
+            for di in (0..diff_count).rev() {
+                if rem == 0 { break; }
+                keeps[di] = Some(rem);
+                rem = rem.saturating_sub(diff::item_count(&diffs[di]));
+            }
+            (fb_keep, Some(keeps))
+        } else {
+            (tail_keep, None)
+        };
         let mut views = col()
             .key("views")
             .w_full()
-            .children(diffs.into_iter().enumerate().map(|(di, fd)| {
+            .children(diffs.into_iter().enumerate().filter_map(|(di, fd)| {
+                let keep = match &diff_keeps {
+                    Some(ks) => Some(ks[di]?),
+                    None => tail_keep,
+                };
                 let mut sh = std::collections::hash_map::DefaultHasher::new();
                 (s.timeline_frame(), cx.session, &k, di).hash(&mut sh);
                 let gap_prefix = diff::diff_gap_prefix(cx.session, &k, di);
                 let row_r = if fallback_msg.is_none() && di + 1 == diff_count { inner } else { 0.0 };
-                s.diff_view(p, fd, plain_add, &gap_prefix, (sh.finish(), row_r))
+                Some(s.diff_view(p, fd, plain_add, &gap_prefix, (sh.finish(), row_r), diff::DiffTail { keep, ..tail_base }))
             }));
         if let Some(msg) = fallback_msg {
             let fb_kind = if has_patches { Kind::Update } else { kind };
@@ -479,12 +550,19 @@ fn file_item_inner(
                     gap: (&fb_prefix, sh.finish()),
                     bottom_r: inner,
                     request_load: !closing,
+                    tail: diff::DiffTail { keep: fb_tail_keep, ..tail_base },
                 },
             ));
         }
         views
     });
-    let (out, err_row) = wrap_file_item(p, shown, &sticky_key, cx.sticky, show_body, closing, shape, trigger, view, actions, views, errors, crate::disclosure::fold(s.knobs()));
+    let tail_state = TailFoldState {
+        rising_bottom,
+        rising_tail,
+        settling_tail,
+        feather: s.knobs().get(&crate::disclosure::FOLD_FEATHER),
+    };
+    let (out, err_row) = wrap_file_item(p, shown, &sticky_key, cx.sticky, show_body, closing, shape, trigger, view, actions, views, errors, crate::disclosure::fold(s.knobs()), tail_state);
     let out = if closing { s.attach_growth_settled(out, k, gap_card_prefix) } else { out };
     (out, err_row)
 }

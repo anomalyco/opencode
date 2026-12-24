@@ -36,6 +36,8 @@ impl StateKind {
     #[inline]
     fn is_shutting(self) -> bool { matches!(self, Self::Shutting) }
     #[inline]
+    fn is_settling(self) -> bool { matches!(self, Self::SettlingTail) }
+    #[inline]
     fn is_active(self) -> bool { !matches!(self, Self::Shut) }
 }
 
@@ -45,7 +47,7 @@ struct IndexEntry { kind: StateKind, hash: u64 }
 enum ShellSlot<'a> { Single(&'a str), Multi }
 
 #[inline]
-fn is_file_diff_key(key: &str) -> bool { !key.starts_with(DIFF_GAP_PREFIX) && key.contains("/file:") }
+pub(super) fn is_file_diff_key(key: &str) -> bool { !key.starts_with(DIFF_GAP_PREFIX) && key.contains("/file:") }
 
 fn classify_shell_key(key: &str) -> Option<ShellSlot<'_>> {
     let first = key.find(SHELL_TAG)?;
@@ -90,6 +92,7 @@ pub(super) struct DisclosureIndex {
     pub(super) open_count: usize,
     pub(super) shutting_count: usize,
     pub(super) active_script_files: usize,
+    pub(super) settling_file_diffs: usize,
     pub(super) file_diff_stamp: u64,
 }
 
@@ -135,6 +138,7 @@ impl DisclosureIndex {
         if key.contains("-file-") {
             adjust_count(&mut self.active_script_files, prev.is_some_and(|e| e.kind.is_active()), next.is_some_and(|e| e.kind.is_active()));
         }
+        adjust_count(&mut self.settling_file_diffs, prev.is_some_and(|e| e.kind.is_settling()), next.is_some_and(|e| e.kind.is_settling()));
     }
 
     fn add_shell_key(&mut self, key: &str) {
@@ -177,7 +181,7 @@ impl DisclosureIndex {
         shrink_map_slack(&mut self.shell_keys);
         self.multi_shell_keys.clear();
         shrink_vec_slack(&mut self.multi_shell_keys);
-        (self.open_count, self.shutting_count, self.active_script_files, self.file_diff_stamp) = (0, 0, 0, 0);
+        (self.open_count, self.shutting_count, self.active_script_files, self.settling_file_diffs, self.file_diff_stamp) = (0, 0, 0, 0, 0);
     }
 
     fn prefix_range<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a String, &'a IndexEntry)> {
@@ -194,6 +198,11 @@ impl DisclosureIndex {
     pub(super) fn any_shutting_parts(&self, a: &str, b: &str, c: &str) -> bool {
         if self.shutting_count == 0 { return false; }
         with_prefix_parts(a, b, c, |p| self.prefix_range(p).any(|(_, e)| e.kind.is_shutting()))
+    }
+
+    pub(super) fn any_settling_file_diff_parts(&self, a: &str, b: &str, c: &str) -> bool {
+        if self.settling_file_diffs == 0 { return false; }
+        with_prefix_parts(a, b, c, |p| self.prefix_range(p).any(|(k, e)| e.kind.is_settling() && is_file_diff_key(k)))
     }
 
     pub(super) fn has_open_prefix_parts(&self, a: &str, b: &str, c: &str) -> bool {
@@ -630,7 +639,9 @@ pub(super) fn step_map(
             let prev = map.insert(key.to_owned(), next);
             timers.on_replace(prev.as_ref().and_then(Disclosure::due), Some(until));
             let mut fx = clear_replaced(prev, scope, Some(session), key, false);
-            fx.push(Effect::StartTail { session: sid, group: key.to_owned() });
+            if !is_file_diff_key(key) {
+                fx.push(Effect::StartTail { session: sid, group: key.to_owned() });
+            }
             fx.push(Effect::WakeAt(until));
             fx
         }

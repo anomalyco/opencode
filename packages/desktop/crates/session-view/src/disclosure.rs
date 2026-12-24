@@ -254,6 +254,21 @@ impl Disclosures {
         self.3.has_timed() && self.2.index.shutting_count > 0 && self.0.iter().any(|(k, st)| matches!(st, Disclosure::Shutting { .. }) && pred(k))
     }
 
+    /// True when any disclosure is mid-open or mid-close on a timer.
+    #[inline]
+    pub(crate) fn has_timed(&self) -> bool { self.3.has_timed() }
+    /// True when any file-diff disclosure is in the one-frame `SettlingTail` handoff.
+    #[inline]
+    pub(crate) fn has_settling_file_diff(&self) -> bool {
+        self.3.has_timed() && self.2.index.settling_file_diffs > 0
+    }
+
+    /// True when any file-diff disclosure starting with `a + b + c` is in `SettlingTail`.
+    #[inline]
+    pub(crate) fn any_settling_file_diff_parts(&self, a: &str, b: &str, c: &str) -> bool {
+        self.3.has_timed() && self.2.index.any_settling_file_diff_parts(a, b, c)
+    }
+
     /// True when any key starting with `a + b + c` is currently springing shut.
     pub fn any_shutting_parts(&self, a: &str, b: &str, c: &str) -> bool {
         self.3.has_timed() && self.2.index.any_shutting_parts(a, b, c)
@@ -484,6 +499,14 @@ pub fn set_in_row<S: TimelineHost>(key: String, default_open: bool, row: String,
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] ops::set_in_row(s, tx, &key, default_open, &row, &hold, hint);
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))] split_bridge::set_in_row(s, tx, &key, default_open, &row, &hold, hint);
     }
+}
+
+/// Opens a file-diff disclosure (`key`), staging only the trailing viewportful (`OpeningTail`)
+/// when opening smoothly at the timeline's pinned end so tall diffs reveal bottom-up.
+#[inline]
+pub fn open_file_diff<S: TimelineHost>(s: &mut S, tx: &mut Tx, key: &str, default_open: bool, row: &str, hold: &str, hint: f32) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] ops::open_file_diff(s, tx, key, default_open, row, hold, hint);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))] split_bridge::open_file_diff(s, tx, key, default_open, row, hold, hint);
 }
 
 /// A press handler that shuts `key` only: a nested rail's press (`nested_collapsible`), which
