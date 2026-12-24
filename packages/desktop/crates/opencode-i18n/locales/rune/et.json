@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Uus vahekaart paanil",
   "rune.command.file.tab.next": "Paani järgmine vahekaart",
   "rune.command.file.tab.previous": "Paani eelmine vahekaart",
+  "rune.command.permission.allowOnce": "Luba loataotlus üks kord",
+  "rune.command.permission.deny": "Keela loataotlus",
   "rune.command.prompt.dictate": "Dikteeri Hexiga",
   "rune.command.prompt.submitAlternate": "Saada teisel viisil (suuna või pane järjekorda)",
   "rune.command.question.submit": "Järgmine küsimus või esita",

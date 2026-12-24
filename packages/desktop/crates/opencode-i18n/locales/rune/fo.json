@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Nýtt teigaspjald í rútuni",
   "rune.command.file.tab.next": "Næsta teigaspjald í rútuni",
   "rune.command.file.tab.previous": "Undanfarna teigaspjald í rútuni",
+  "rune.command.permission.allowOnce": "Loyva loyvisumbøn einaferð",
+  "rune.command.permission.deny": "Neita loyvisumbøn",
   "rune.command.prompt.dictate": "Les fyri við Hex",
   "rune.command.prompt.submitAlternate": "Send á hin háttin (stýr ella set í bíðirøð)",
   "rune.command.question.submit": "Næsti spurningur ella send",

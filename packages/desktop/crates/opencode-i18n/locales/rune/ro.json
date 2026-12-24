@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Filă nouă în panou",
   "rune.command.file.tab.next": "Fila următoare din panou",
   "rune.command.file.tab.previous": "Fila anterioară din panou",
+  "rune.command.permission.allowOnce": "Permite cererea de permisiune o dată",
+  "rune.command.permission.deny": "Refuză cererea de permisiune",
   "rune.command.prompt.dictate": "Dictează cu Hex",
   "rune.command.prompt.submitAlternate": "Trimite în celălalt mod (orientează sau pune în coadă)",
   "rune.command.question.submit": "Întrebarea următoare sau trimite",

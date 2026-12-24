@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Új lap a panelen",
   "rune.command.file.tab.next": "Következő lap a panelen",
   "rune.command.file.tab.previous": "Előző lap a panelen",
+  "rune.command.permission.allowOnce": "Engedje meg egyszer az engedélykérést",
+  "rune.command.permission.deny": "Engedélykérés megtagadása",
   "rune.command.prompt.dictate": "Diktálás Hexszel",
   "rune.command.prompt.submitAlternate": "Küldés a másik módon (irányítás vagy sorba állítás)",
   "rune.command.question.submit": "Következő kérdés vagy beküldés",

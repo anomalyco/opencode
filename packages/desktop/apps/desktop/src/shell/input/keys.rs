@@ -202,6 +202,7 @@ fn overlays_and_shortcuts(s: &mut App, ev: &KeyEvent, tx: &mut Tx, include_panel
     }
     (include_panels && s.panels_key(ev, tx))
         || (include_panels && s.opening.is_none() && s.question_key(ev, tx))
+        || (include_panels && s.opening.is_none() && crate::permission::key(s, ev, tx))
         || s.add_key(ev, tx)
         || s.draft_location_key(ev, tx)
         || crate::shortcuts::run_window_accelerators(s, ev, tx)

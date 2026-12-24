@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Skedë e re në panel",
   "rune.command.file.tab.next": "Skeda tjetër në panel",
   "rune.command.file.tab.previous": "Skeda e mëparshme në panel",
+  "rune.command.permission.allowOnce": "Lejo kërkesën për leje një herë",
+  "rune.command.permission.deny": "Moho kërkesën për leje",
   "rune.command.prompt.dictate": "Dikto me Hex",
   "rune.command.prompt.submitAlternate": "Dërgo në mënyrën tjetër (orientoje ose vendose në radhë)",
   "rune.command.question.submit": "Pyetja tjetër ose dërgo",

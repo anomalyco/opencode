@@ -1,4 +1,6 @@
 {
+  "rune.command.permission.allowOnce": "གནང་བ་རེ་ཞུ་ཚར་གཅིག་འབད་བཅུག།",
+  "rune.command.permission.deny": "གནང་བ་རེ་ཞུ་ཁས༌མི༌ལེན",
   "rune.tips.mobile.description": "འཛམ་གླིང་ནང་ས་གནས་ག་ཏེ་ལས་འབད་རུང་ ཁྱོད་ཀྱི་ཁ་པར་ནང་ OpenCode ལག་ལེན་འཐབ།",
   "rune.tips.mobile.title": "ཁྱོད་ཀྱི་ཁ་པར་ནང་འཕྲོ་མཐུད།",
   "command.tab.closeSession": "ལཱ་ཡུན་གྱི་ཤོག་བྱང་ཁ་བསྡམ།",

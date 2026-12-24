@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Thẻ mới trong ngăn",
   "rune.command.file.tab.next": "Thẻ tiếp theo trong ngăn",
   "rune.command.file.tab.previous": "Thẻ trước trong ngăn",
+  "rune.command.permission.allowOnce": "Cho phép yêu cầu quyền một lần",
+  "rune.command.permission.deny": "Từ chối yêu cầu quyền",
   "rune.command.prompt.dictate": "Đọc chính tả bằng Hex",
   "rune.command.prompt.submitAlternate": "Gửi theo cách khác (điều hướng hoặc xếp hàng)",
   "rune.command.question.submit": "Câu hỏi tiếp theo hoặc gửi",

@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Uusi välilehti ruudussa",
   "rune.command.file.tab.next": "Ruudun seuraava välilehti",
   "rune.command.file.tab.previous": "Ruudun edellinen välilehti",
+  "rune.command.permission.allowOnce": "Salli lupapyyntö kerran",
+  "rune.command.permission.deny": "Kiellä lupapyyntö",
   "rune.command.prompt.dictate": "Sanele Hexillä",
   "rune.command.prompt.submitAlternate": "Lähetä toisella tavalla (ohjaa tai lisää jonoon)",
   "rune.command.question.submit": "Seuraava kysymys tai lähetä",

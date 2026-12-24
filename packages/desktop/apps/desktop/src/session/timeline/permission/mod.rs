@@ -115,6 +115,31 @@ pub(crate) static PERMISSION_SENT: opencode_kernel::Slot<ServerSent> = opencode_
 const MENU_KEY: &str = "perm-options";
 pub(crate) const MENU_TAG: &str = "permission\0";
 
+/// The waiting permission's own shortcuts (`Bind::PermissionAllowOnce`, `Bind::PermissionDeny`).
+/// Text fields and anything open above the dock keep their keys, and a held key's repeats answer
+/// nothing: each would answer the next request in the queue unread.
+pub(crate) fn key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    use crate::keymap::Bind;
+    use session_view::dock::{DockHost as _, permission};
+    let decision = if Bind::PermissionAllowOnce.matches_tx(ev, tx) {
+        "once"
+    } else if Bind::PermissionDeny.matches_tx(ev, tx) {
+        "reject"
+    } else {
+        return false;
+    };
+    if tx.text_focused() || crate::keys::covers_input(s) {
+        return false;
+    }
+    let Some(id) = permission::rendered_id(s) else {
+        return false;
+    };
+    if !tx.key_repeat() && !s.dock_busy(&id) {
+        permission::decide(s, &id, decision, tx);
+    }
+    true
+}
+
 pub(crate) fn menu_button(s: &App, id: &str, trigger: rune::El) -> rune::El {
     use crate::popup::MenuButton;
     let id = id.to_owned();
@@ -146,7 +171,10 @@ fn open_menu(s: &mut App, id: &str, server: &ServerKey, session: Option<&str>, t
     use crate::popup::{Align, Item, Menu};
     use opencode_i18n::t;
     let menu = Menu::new(t!("rune.permission.options"))
-        .item(Item::new("once", t!("ui.permission.allowOnce")))
+        .item(
+            Item::new("once", t!("ui.permission.allowOnce"))
+                .keycaps(crate::keymap::Bind::PermissionAllowOnce.keycaps()),
+        )
         .above()
         .align(Align::End)
         .gap(6.0)

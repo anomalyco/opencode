@@ -206,6 +206,8 @@
   "rune.command.file.tab.new": "Nova aba no painel",
   "rune.command.file.tab.next": "Próxima aba do painel",
   "rune.command.file.tab.previous": "Aba anterior do painel",
+  "rune.command.permission.allowOnce": "Permitir a solicitação de permissão uma vez",
+  "rune.command.permission.deny": "Negar a solicitação de permissão",
   "rune.command.prompt.dictate": "Ditar com o Hex",
   "rune.command.prompt.submitAlternate": "Enviar do outro jeito (orientar ou colocar na fila)",
   "rune.command.prompt.submitInPlace": "Enviar sem rolar até o final",

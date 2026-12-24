@@ -134,6 +134,8 @@ pub enum Bind {
     SettingsSearch,
     PromptModeToggle,
     GroupTabs,
+    PermissionAllowOnce,
+    PermissionDeny,
 }
 
 /// Surface or context scope in which a shortcut acts, used for conflict detection in Settings ›
@@ -147,6 +149,7 @@ pub enum KeyScope {
     Settings,
     Prompt,
     Question,
+    Permission,
     Picker,
     Pane,
     Terminal,
@@ -156,7 +159,7 @@ pub enum KeyScope {
 
 /// Whether two shortcut scopes can be active at the same time (symmetric).
 ///
-/// Focused-surface and modal scopes (`Browser`, `Question`, `Picker`, `Pane`, `Terminal`, `Demo`)
+/// Focused-surface and modal scopes (`Browser`, `Question`, `Permission`, `Picker`, `Pane`, `Terminal`, `Demo`)
 /// intentionally shadow window-wide chords while active (for example `browser.newTab` on `mod+t`,
 /// `browser.address` on `mod+l`, `project.open` on `mod+o`, and `session.question.back` on `mod+[`).
 pub const fn scopes_overlap(a: KeyScope, b: KeyScope) -> bool {
@@ -170,6 +173,7 @@ pub const fn scopes_overlap(a: KeyScope, b: KeyScope) -> bool {
             | (Prompt, Global | Session | Draft | Prompt)
             | (Browser, Browser)
             | (Question, Question)
+            | (Permission, Permission)
             | (Picker, Picker)
             | (Pane, Pane)
             | (Terminal, Terminal)
@@ -418,6 +422,10 @@ fn table() -> Vec<Binding> {
         row(PromptModeToggle, "prompt.mode.toggle", key!("command.prompt.mode.toggle"), Prompt, on("mod+shift+x")),
         // Experimental › Sidebar sections: gather selected side tabs into a new section.
         hidden(GroupTabs, "sidebar.sections.new", key!("rune.sections.new"), Navigation, on("mod+g")),
+        // The permission dock's answers, while it shows. Escape always denies (`escape.permission`),
+        // so Deny starts with no chord of its own.
+        scoped(PermissionAllowOnce, "permission.allowOnce", key!("rune.command.permission.allowOnce"), Session, on("mod+enter")),
+        scoped(PermissionDeny, "permission.deny", key!("rune.command.permission.deny"), Session, on("none")),
     ];
     assert!(rows.iter().enumerate().all(|(i, r)| r.bind as usize == i), "keymap rows follow `Bind`'s order");
     rows
@@ -571,6 +579,7 @@ impl Bind {
             | Self::McpToggle
             | Self::PromptModeToggle => S::Prompt,
             Self::SubmitAnswer | Self::QuestionBack => S::Question,
+            Self::PermissionAllowOnce | Self::PermissionDeny => S::Permission,
             Self::OpenProject | Self::GroupTabs => S::Picker,
             Self::PaneTabNew | Self::PaneTabPrev | Self::PaneTabNext | Self::TreeToggle => S::Pane,
             Self::TerminalCopy | Self::TerminalPaste | Self::TerminalSelectAll | Self::TerminalKillLine => S::Terminal,

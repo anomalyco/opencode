@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "پین وچ نواں ٹیب",
   "rune.command.file.tab.next": "پین دا اگلا ٹیب",
   "rune.command.file.tab.previous": "پین دا پچھلا ٹیب",
+  "rune.command.permission.allowOnce": "اجازت دی درخواست نوں اک واری اجازت دیو",
+  "rune.command.permission.deny": "اجازت دی درخواست نوں منع کرو",
   "rune.command.prompt.dictate": "Hex نال بول کے لکھو",
   "rune.command.prompt.submitAlternate": "دوجے طریقے نال بھیجو (رہنمائی یا قطار وچ لاؤ)",
   "rune.command.question.submit": "اگلا سوال یا جمع کرو",

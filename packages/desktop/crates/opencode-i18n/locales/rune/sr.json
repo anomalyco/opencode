@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Нова картица у окну",
   "rune.command.file.tab.next": "Следећа картица у окну",
   "rune.command.file.tab.previous": "Претходна картица у окну",
+  "rune.command.permission.allowOnce": "Дозволи једном захтев за дозволу",
+  "rune.command.permission.deny": "Дени захтев за дозволу",
   "rune.command.prompt.dictate": "Диктирај помоћу Hex-а",
   "rune.command.prompt.submitAlternate": "Пошаљи на други начин (усмери или стави у ред чекања)",
   "rune.command.question.submit": "Следеће питање или пошаљи",

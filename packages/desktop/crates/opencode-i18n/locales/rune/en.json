@@ -208,6 +208,8 @@
   "rune.command.file.tab.new": "New tab in the pane",
   "rune.command.file.tab.next": "Next tab in the pane",
   "rune.command.file.tab.previous": "Previous tab in the pane",
+  "rune.command.permission.allowOnce": "Allow permission request once",
+  "rune.command.permission.deny": "Deny permission request",
   "rune.command.prompt.dictate": "Dictate with Hex",
   "rune.command.prompt.submitAlternate": "Send the other way (steer or queue)",
   "rune.command.prompt.submitInPlace": "Send without scrolling to bottom",

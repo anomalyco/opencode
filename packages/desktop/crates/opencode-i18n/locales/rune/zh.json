@@ -198,6 +198,8 @@
   "rune.command.file.tab.new": "在窗格中新建标签页",
   "rune.command.file.tab.next": "窗格中的下一个标签页",
   "rune.command.file.tab.previous": "窗格中的上一个标签页",
+  "rune.command.permission.allowOnce": "允许权限请求一次",
+  "rune.command.permission.deny": "拒绝权限请求",
   "rune.command.prompt.dictate": "使用 Hex 听写",
   "rune.command.prompt.submitAlternate": "以另一种方式发送（引导或排队）",
   "rune.command.prompt.submitInPlace": "发送时不滚动到底部",

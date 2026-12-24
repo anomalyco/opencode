@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Nouvel onglet dans le volet",
   "rune.command.file.tab.next": "Onglet suivant du volet",
   "rune.command.file.tab.previous": "Onglet précédent du volet",
+  "rune.command.permission.allowOnce": "Autoriser une fois la demande de permission",
+  "rune.command.permission.deny": "Refuser la demande de permission",
   "rune.command.prompt.dictate": "Dicter avec Hex",
   "rune.command.prompt.submitAlternate": "Envoyer autrement (orienter ou mettre en file d’attente)",
   "rune.command.question.submit": "Question suivante ou envoyer",

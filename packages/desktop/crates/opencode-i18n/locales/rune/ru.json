@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Новая вкладка в панели",
   "rune.command.file.tab.next": "Следующая вкладка в панели",
   "rune.command.file.tab.previous": "Предыдущая вкладка в панели",
+  "rune.command.permission.allowOnce": "Разрешить запрос разрешения один раз",
+  "rune.command.permission.deny": "Запретить запрос разрешения",
   "rune.command.prompt.dictate": "Диктовка через Hex",
   "rune.command.prompt.submitAlternate": "Отправить другим способом (направить или в очередь)",
   "rune.command.question.submit": "Следующий вопрос или отправить",

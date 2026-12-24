@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Ново јазиче во панелот",
   "rune.command.file.tab.next": "Следно јазиче во панелот",
   "rune.command.file.tab.previous": "Претходно јазиче во панелот",
+  "rune.command.permission.allowOnce": "Дозволете барање за дозвола еднаш",
+  "rune.command.permission.deny": "Негирајте барање за дозвола",
   "rune.command.prompt.dictate": "Диктирај со Hex",
   "rune.command.prompt.submitAlternate": "Испрати на другиот начин (насочи или стави во ред)",
   "rune.command.question.submit": "Следно прашање или испрати",

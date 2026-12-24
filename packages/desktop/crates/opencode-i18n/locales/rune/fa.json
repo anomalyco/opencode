@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "زبانه جدید در پنل",
   "rune.command.file.tab.next": "زبانه بعدی در پنل",
   "rune.command.file.tab.previous": "زبانه قبلی در پنل",
+  "rune.command.permission.allowOnce": "یک بار به درخواست مجوز اجازه دهید",
+  "rune.command.permission.deny": "درخواست مجوز را تکذیب کنید",
   "rune.command.prompt.dictate": "دیکته با Hex",
   "rune.command.prompt.submitAlternate": "ارسال به روش دیگر (هدایت یا افزودن به صف)",
   "rune.command.question.submit": "پرسش بعدی یا ارسال",

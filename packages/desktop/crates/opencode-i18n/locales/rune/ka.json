@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "ახალი ჩანართი პანელში",
   "rune.command.file.tab.next": "პანელის შემდეგი ჩანართი",
   "rune.command.file.tab.previous": "პანელის წინა ჩანართი",
+  "rune.command.permission.allowOnce": "ნებართვის მოთხოვნის დაშვება ერთხელ",
+  "rune.command.permission.deny": "ნებართვის მოთხოვნაზე უარი",
   "rune.command.prompt.dictate": "კარნახი Hex-ით",
   "rune.command.prompt.submitAlternate": "სხვაგვარად გაგზავნა (მიმართვა ან რიგში ჩაყენება)",
   "rune.command.question.submit": "შემდეგი კითხვა ან გაგზავნა",

@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "在窗格中新增分頁",
   "rune.command.file.tab.next": "窗格中的下一個分頁",
   "rune.command.file.tab.previous": "窗格中的上一個分頁",
+  "rune.command.permission.allowOnce": "允許權限請求一次",
+  "rune.command.permission.deny": "拒絕權限請求",
   "rune.command.prompt.dictate": "使用 Hex 聽寫",
   "rune.command.prompt.submitAlternate": "以另一種方式傳送（引導或排入佇列）",
   "rune.command.question.submit": "下一個問題或提交",

@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Nová karta v paneli",
   "rune.command.file.tab.next": "Ďalšia karta v paneli",
   "rune.command.file.tab.previous": "Predchádzajúca karta v paneli",
+  "rune.command.permission.allowOnce": "Povoliť žiadosť o povolenie raz",
+  "rune.command.permission.deny": "Odmietnuť žiadosť o povolenie",
   "rune.command.prompt.dictate": "Diktovať cez Hex",
   "rune.command.prompt.submitAlternate": "Odoslať inak (usmerniť alebo zaradiť do frontu)",
   "rune.command.question.submit": "Ďalšia otázka alebo odoslať",

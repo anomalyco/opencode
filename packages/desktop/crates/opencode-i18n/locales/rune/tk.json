@@ -58,6 +58,8 @@
   "rune.command.file.tab.new": "Panelde täze goýma",
   "rune.command.file.tab.next": "Paneldäki indiki goýma",
   "rune.command.file.tab.previous": "Paneldäki öňki goýma",
+  "rune.command.permission.allowOnce": "Rugsat haýyşyna bir gezek rugsat beriň",
+  "rune.command.permission.deny": "Rugsat haýyşyny inkär et",
   "rune.command.prompt.dictate": "Hex bilen aýdyp ýaz",
   "rune.command.prompt.submitAlternate": "Beýleki usulda iber (ugrukdyr ýa-da nobata goý)",
   "rune.command.question.submit": "Indiki sorag ýa-da iber",
