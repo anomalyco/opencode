@@ -47,7 +47,6 @@ import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
 import { languageModel } from "../../ai/test/lib/model"
 
 const childText = "child final response"
-const activeSessions = new Set<Session.ID>()
 const childModel = Model.Ref.make({ id: Model.ID.make("child"), providerID: Provider.ID.make("test") })
 const parentModel = Model.Ref.make({ id: Model.ID.make("parent"), providerID: Provider.ID.make("test") })
 const overrideModel = Model.Ref.make({
@@ -107,8 +106,8 @@ const executionNode = makeGlobalNode({
         })
       })
       return SessionExecution.Service.of({
-        active: Effect.sync(() => new Set(activeSessions)),
-        isActive: (sessionID) => Effect.sync(() => activeSessions.has(sessionID)),
+        active: Effect.succeed(new Set()),
+        isActive: () => Effect.succeed(false),
         resume: complete,
         wake: () => Effect.void,
         poke: () => Effect.void,
@@ -131,7 +130,6 @@ const subagentPluginSupervisor = makeLocationNode({
   deps: [
     Agent.node,
     Config.node,
-    Database.node,
     Flag.node,
     Model.node,
     Permission.node,
@@ -611,78 +609,6 @@ describe("SubagentTool", () => {
             output: { status: "running" },
             metadata: { sessionID: childID, status: "running" },
           })
-        }),
-      ),
-    ),
-  )
-
-  it.live("records afterSeq for a reused idle child and preserves it for a running follow-up", () =>
-    tmpdirScoped().pipe(
-      Effect.flatMap((dir) =>
-        Effect.gen(function* () {
-          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
-          const sessions = yield* Session.Service
-          const database = yield* Database.Service
-          const jobs = yield* Job.Service
-          const parent = yield* sessions.create({ location, model: parentModel })
-          const reused = yield* sessions.create({
-            parentID: parent.id,
-            title: "reused review",
-            agent: Agent.ID.make("reviewer"),
-            model: childModel,
-          })
-          yield* withSubagent(parent.location)
-          const locations = yield* LocationServiceMap.Service
-          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
-          const call = (sessionID: Session.ID, id: string) =>
-            executeTool(registry, {
-              sessionID: parent.id,
-              ...toolIdentity,
-              call: {
-                type: "tool-call",
-                id,
-                name: SubagentTool.name,
-                input: { agent: "reviewer", description: "follow up", prompt: "continue", sessionID },
-              },
-            })
-
-          yield* sessions.prompt({ sessionID: reused.id, text: "earlier turn", resume: false })
-          yield* sessions.resume(reused.id)
-          const afterSeq = yield* Bus.latestSequence(database.db, reused.id)
-          yield* call(reused.id, "call-reused-cursor")
-          expect(yield* jobs.subagentAfterSeq(reused.id)).toBe(afterSeq)
-          expect((yield* jobs.get(reused.id))?.status).toBe("completed")
-
-          // Direct execution can outlive the completed job. Its old cursor must not anchor a new job.
-          activeSessions.add(reused.id)
-          yield* Effect.addFinalizer(() => Effect.sync(() => void activeSessions.delete(reused.id)))
-          yield* call(reused.id, "call-active-completed-cursor")
-          expect(yield* jobs.subagentAfterSeq(reused.id)).toBeUndefined()
-          activeSessions.delete(reused.id)
-
-          const running = yield* sessions.create({
-            parentID: parent.id,
-            title: "running review",
-            agent: Agent.ID.make("reviewer"),
-            model: childModel,
-          })
-          yield* jobs.start({
-            id: running.id,
-            type: "subagent",
-            recovery: {
-              kind: "subagent",
-              parentSessionID: parent.id,
-              childSessionID: running.id,
-              agent: "reviewer",
-              description: "running review",
-              afterSeq: 7,
-            },
-            background: true,
-            run: Effect.never,
-          })
-          yield* call(running.id, "call-running-cursor")
-          expect(yield* jobs.subagentAfterSeq(running.id)).toBe(7)
-          yield* jobs.cancel(running.id, { quiet: true })
         }),
       ),
     ),

@@ -23,7 +23,7 @@ export type Period = {
 }
 
 export type Deps = {
-  readonly store: Pick<SessionStore.Interface, "get" | "lastAssistantAfter" | "turnFinalAssistantsAfter" | "release">
+  readonly store: Pick<SessionStore.Interface, "get" | "turnFinalAssistantsAfter" | "release">
   readonly jobs: Job.Interface
   readonly inbox: Inbox
   /** Starts the parent's drain if its doorbell rings; the report's admission already rang it. */
@@ -118,21 +118,14 @@ export const make = (deps: Deps) => {
     if (outcome.type === "failed") return { status: "error", body: outcome.error.message }
     if (outcome.type === "interrupted") return { status: "cancelled", body: "Subagent cancelled" }
     // A corrupt message row must not abort the release or skip the outbox row.
-    if (startedSeq === undefined) {
-      const assistant = yield* deps.store.lastAssistantAfter({ sessionID }).pipe(Effect.result)
-      if (Result.isFailure(assistant)) return { status: "error", body: assistant.failure.message }
-      if (assistant.success !== undefined) {
-        return { status: "completed", body: SubagentCompletion.texts([assistant.success]) }
-      }
-      if (mode === "background") return { status: "completed", body: SubagentCompletion.NO_TEXT }
-      return undefined
-    }
     const assistants = yield* deps.store
       .turnFinalAssistantsAfter({ sessionID, afterSeq: startedSeq })
       .pipe(Effect.result)
     if (Result.isFailure(assistants)) return { status: "error", body: assistants.failure.message }
     if (assistants.success.length > 0) {
-      return { status: "completed", body: SubagentCompletion.texts(assistants.success) }
+      // Without a start boundary (e.g. a cursorless row restored on restart), avoid replaying the whole session.
+      const selected = startedSeq === undefined ? assistants.success.slice(-1) : assistants.success
+      return { status: "completed", body: SubagentCompletion.texts(selected) }
     }
     // An empty wake or control-only period has no result to report unless a Job promised one.
     if (mode === "background") return { status: "completed", body: SubagentCompletion.NO_TEXT }
