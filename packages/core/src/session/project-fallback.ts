@@ -4,7 +4,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Hash } from "@opencode/util/hash"
 import { collectStream } from "@opencode/util/process"
-import { Cache, Duration, Effect, Option } from "effect"
+import { Cache, Duration, Effect, Exit, Option } from "effect"
 import { ChildProcess } from "effect/process"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -17,6 +17,8 @@ import type { SessionHookMessage } from "./hook-message.js"
 
 const CACHE_CAPACITY = 512
 const RESOLVE_TIMEOUT = Duration.seconds(2)
+const FAILURE_TTL = Duration.seconds(30)
+const MAX_CANDIDATES = 32
 const REMOTE_STDOUT_BYTES = 16 * 1024
 
 type CandidateKind = "file" | "directory" | "unknown"
@@ -327,9 +329,25 @@ export const make = Effect.gen(function* () {
     return yield* remoteGitProject(environment, directory)
   })
 
-  const cache = yield* Cache.make({
+  const cache = yield* Cache.makeWith(lookupDirectory, {
     capacity: CACHE_CAPACITY,
-    lookup: lookupDirectory,
+    timeToLive: (exit) => (Exit.isSuccess(exit) && exit.value.cacheable ? Duration.infinity : FAILURE_TTL),
+  })
+
+  const isDirCache = yield* Cache.make({
+    capacity: CACHE_CAPACITY,
+    lookup: (resolved: string) => {
+      if (isLocal && fs) return fs.isDir(resolved)
+      if (!isLocal && environment?.available) {
+        return environment.files.stat(resolved).pipe(
+          Effect.map((info) => info.type === "directory"),
+          Effect.timeoutOption(RESOLVE_TIMEOUT),
+          Effect.map((result) => Option.getOrElse(result, () => false)),
+          Effect.catchCause(() => Effect.succeed(false)),
+        )
+      }
+      return Effect.succeed(false)
+    },
   })
 
   const normalizePath = Effect.fnUntraced(function* (input: string, home: string | undefined) {
@@ -364,19 +382,7 @@ export const make = Effect.gen(function* () {
     if (!resolved) return undefined
     if (candidate.kind === "file") return rules.dirname(resolved)
     if (candidate.kind === "directory") return resolved
-    if (isLocal && fs) {
-      return (yield* fs.isDir(resolved)) ? resolved : rules.dirname(resolved)
-    }
-    if (!isLocal && environment?.available) {
-      const isDir = yield* environment.files.stat(resolved).pipe(
-        Effect.map((info) => info.type === "directory"),
-        Effect.timeoutOption(RESOLVE_TIMEOUT),
-        Effect.map((result) => Option.getOrElse(result, () => false)),
-        Effect.catchCause(() => Effect.succeed(false)),
-      )
-      return isDir ? resolved : rules.dirname(resolved)
-    }
-    return rules.dirname(resolved)
+    return (yield* Cache.get(isDirCache, resolved)) ? resolved : rules.dirname(resolved)
   })
 
   const resolve: Resolver["resolve"] = Effect.fnUntraced(function* (fallback, messages) {
@@ -394,10 +400,9 @@ export const make = Effect.gen(function* () {
           const key = normalizeForCompare(directory)
           if (tried.has(key)) continue
           tried.add(key)
+          if (tried.size > MAX_CANDIDATES) return fallback
           if (isInternal(directory, roots)) continue
-          const entry = yield* Cache.get(cache, directory).pipe(
-            Effect.tap((result) => (result.cacheable ? Effect.void : Cache.invalidate(cache, directory))),
-          )
+          const entry = yield* Cache.get(cache, directory)
           if (entry.id !== null) return entry.id
         }
       }
