@@ -69,8 +69,11 @@ fn provider_inventory_matches_ts_providers() {
     let rs_src = std::fs::read_to_string(&rs_path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", rs_path.display()));
 
-    let ts_re = Regex::new(r#"from "\./providers/([a-z0-9-]+)\.js""#).expect("valid TS regex");
-    let rs_re = Regex::new(r"(?m)^pub mod ([a-z0-9_]+);").expect("valid Rust regex");
+    let ts_re = Regex::new(
+        r#"(?m)^\s*export\s+(?:\*|\{[^}]*\})\s+from\s+["']\./providers/([a-z0-9-]+)\.js["']"#,
+    )
+    .expect("valid TS regex");
+    let rs_re = Regex::new(r"(?m)^\s*pub\s+mod\s+([a-z0-9_]+);").expect("valid Rust regex");
 
     let ts_providers: BTreeSet<String> = ts_re
         .captures_iter(&ts_src)
