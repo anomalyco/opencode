@@ -2026,6 +2026,8 @@ fn format_terminal(terminal: &Terminal, format: Format) -> Result<String> {
         return Ok(output);
     }
     // Ghostty's formatter omits the cursor shape (DECSCUSR); add it when a program set one.
+    // Ghostty keeps the shape per screen, so this is the active screen's shape only: a shape
+    // set on the normal screen is not carried while the alternate screen is active.
     let shape = match terminal.cursor_shape()? {
         Some(shape) => format!("\x1b[{shape} q"),
         None => String::new(),
