@@ -541,6 +541,8 @@
   "rune.session.untitled": "Untitled session",
   "rune.settings.developer.rewind.title": "Rewind",
   "rune.settings.developer.title": "Developer",
+  "rune.settings.experimental.row.homeFolder.description": "Pin your home folder in the project picker, and start new sessions there when no project is selected.",
+  "rune.settings.experimental.row.homeFolder.title": "Home folder",
   "rune.settings.experimental.row.readability.description": "Narrower prose measure, calmer inline code, and tuned typography and table spacing.",
   "rune.settings.experimental.row.readability.title": "High-readability timeline",
   "rune.settings.experimental.row.mcpApps.description": "Show the interactive views MCP servers attach to their tools. Changing it reloads this computer's server.",

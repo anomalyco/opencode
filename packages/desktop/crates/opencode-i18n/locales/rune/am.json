@@ -182,6 +182,8 @@
   "rune.session.reconnecting": "እንደገና በመገናኘት ላይ…",
   "rune.session.slowCopy": "ይህ አገልጋይ ለመመለስ ዘግይቷል · የተቀመጠው እየታየ ነው",
   "rune.session.untitled": "ርዕስ የሌለው ክፍለ ጊዜ",
+  "rune.settings.experimental.row.homeFolder.description": "መነሻ አቃፊዎን በፕሮጀክት መምረጫው ውስጥ ይሰኩ፤ ምንም ፕሮጀክት ካልተመረጠ አዲስ ክፍለ ጊዜዎችንም እዚያ ይጀምሩ።",
+  "rune.settings.experimental.row.homeFolder.title": "መነሻ አቃፊ",
   "rune.settings.experimental.row.smoothTimeline.description": "በመጠባበቅ ላይ ያሉ እና የተሰለፉ መልዕክቶች ሲደርሱ በለስላሳ እንቅስቃሴ ወደ ቦታቸው ያስገቡ።",
   "rune.settings.experimental.row.smoothTimeline.title": "ለስላሳ የጊዜ መስመር",
   "rune.settings.general.row.terminalMarks.description": "እያንዳንዱን ትዕዛዝ፣ እንዴት እንዳበቃ እና አቃፊውን ምልክት በሚያደርግ ስክሪፕት {{shell}}ን ያስጀምራል፣ በመካከላቸው እንዲዘሉ። መገለጫዎ አይቀየርም።",

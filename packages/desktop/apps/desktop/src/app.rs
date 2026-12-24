@@ -757,8 +757,8 @@ impl App {
 
     /// `+`, ⌘T and New session: a new "New session" draft tab, as Desktop's `openDraft`, where
     /// Settings › New sessions start in says (`start_location`): the server's default directory,
-    /// or the open session's, draft's or Home page's project. Without one it's the server's home
-    /// folder, or on Home and in Settings the last used or first listed project until that's known.
+    /// or the open session's, draft's or Home page's project. Without one it's the home folder
+    /// (`App::home_folder`), else on Home and in Settings the last used or first listed project.
     pub fn new_session(&mut self, tx: &mut Tx) {
         let home = self.settings_open() || self.route == Route::Home;
         if home && crate::projects::home::is_verifying(self) {

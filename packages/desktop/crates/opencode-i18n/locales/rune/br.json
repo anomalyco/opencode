@@ -559,6 +559,8 @@
   "rune.session.untitled": "Sessão sem título",
   "rune.settings.developer.rewind.title": "Retroceder",
   "rune.settings.developer.title": "Desenvolvedor",
+  "rune.settings.experimental.row.homeFolder.description": "Fixe sua pasta pessoal no seletor de projetos e inicie novas sessões nela quando nenhum projeto estiver selecionado.",
+  "rune.settings.experimental.row.homeFolder.title": "Pasta pessoal",
   "rune.settings.experimental.row.readability.description": "Texto mais estreito, código embutido mais discreto e tipografia e espaçamento de tabelas ajustados.",
   "rune.settings.experimental.row.readability.title": "Linha do tempo com alta legibilidade",
   "rune.settings.experimental.row.smoothTimeline.description": "Acomode suavemente as mensagens pendentes e na fila conforme elas chegam.",

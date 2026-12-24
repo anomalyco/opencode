@@ -205,6 +205,15 @@ const ORDER: &[&str] = &[
     "demo",
 ];
 
+fn home_folder(s: &mut App) {
+    side_tabs(s);
+    *s.home = "/Users/demo".into();
+    s.settings.home_folder = Some(true);
+    s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
+    s.settings.new_navigation.sidebar_sort = crate::settings::new_navigation::SidebarSort::Recent;
+    s.settings.new_navigation.group_by = crate::settings::new_navigation::GroupBy::Project;
+}
+
 /// Opens the built-in fixture session and queues its live streaming turn for playback.
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
 pub(crate) fn streaming_scene(s: &mut App) {
@@ -246,12 +255,11 @@ rune_register::register!(SCENE_LIST: Scene = [
     // The open session's turn still running, so Enter steers and ⌘⏎ queues.
     ("busy", busy_scene),
     // New Navigation grouped by project, on a server whose home folder is known.
-    ("home-folder", |s| {
-        side_tabs(s);
-        *s.home = "/Users/demo".into();
-        s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
-        s.settings.new_navigation.sidebar_sort = crate::settings::new_navigation::SidebarSort::Recent;
-        s.settings.new_navigation.group_by = crate::settings::new_navigation::GroupBy::Project;
+    ("home-folder", home_folder),
+    // The same with Experimental › Home folder off: no pinned row, new sessions in the last project.
+    ("home-folder-off", |s| {
+        home_folder(s);
+        s.settings.home_folder = Some(false);
     }),
     // New Navigation with the open session's turn running (its row's radar) and two pinned sessions at the top.
     ("new-navigation-busy", |s| {

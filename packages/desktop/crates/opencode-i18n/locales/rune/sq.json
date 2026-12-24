@@ -182,6 +182,8 @@
   "rune.session.reconnecting": "Po rilidhet…",
   "rune.session.slowCopy": "Ky server përgjigjet ngadalë · po shfaqet ajo që u ruajt",
   "rune.session.untitled": "Sesion pa titull",
+  "rune.settings.experimental.row.homeFolder.description": "Fiksoni dosjen e shtëpisë në përzgjedhësin e projekteve dhe nisni aty sesione të reja kur nuk është zgjedhur asnjë projekt.",
+  "rune.settings.experimental.row.homeFolder.title": "Dosja e shtëpisë",
   "rune.settings.experimental.row.smoothTimeline.description": "Vendos butësisht në vend mesazhet në pritje dhe në radhë sapo mbërrijnë.",
   "rune.settings.experimental.row.smoothTimeline.title": "Rrjedhë e butë kohore",
   "rune.settings.general.row.terminalMarks.description": "Nis {{shell}} me një skript që shënon çdo komandë, si përfundoi dhe dosjen e saj, që të kalosh mes tyre. Profili yt nuk ndryshon.",

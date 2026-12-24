@@ -43,7 +43,7 @@ pub trait ProjectSwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppOve
     fn used_projects(&self) -> Vec<&Project>;
     fn other_projects(&self) -> Vec<&Project>;
     fn project_worktrees(&self, id: &str, root: &str) -> Vec<String>;
-    /// The active server's home folder, once known.
+    /// The active server's home folder to pin, once known and while the experiment is on.
     fn home_folder(&self) -> Option<Cow<'_, str>>;
 
     // Route & draft state

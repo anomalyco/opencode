@@ -226,9 +226,10 @@ impl App {
         self.home_folder_on(server).map_or_else(|| dir.to_owned(), |home| opencode_kit::path::tilde(dir, &home))
     }
 
-    /// The home folder of the server the turn works against, once known.
+    /// The home folder of the server the turn works against, once known and while Settings ›
+    /// Experimental › Home folder is on.
     pub(crate) fn home_folder(&self) -> Option<Cow<'_, str>> {
-        self.home_folder_on(crate::servers::runtime::active(self))
+        self.settings.home_folder().then(|| self.home_folder_on(crate::servers::runtime::active(self))).flatten()
     }
 
     fn home_folder_on(&self, server: &opencode_kit::servers::ServerKey) -> Option<Cow<'_, str>> {

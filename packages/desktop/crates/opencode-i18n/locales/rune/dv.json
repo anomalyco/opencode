@@ -85,6 +85,8 @@
   "rune.session.header.openParent": "{{title}} ހުޅުވާ",
   "rune.session.mention.open": "ސެޝަން {{id}} ހުޅުވާ",
   "rune.session.untitled": "ނަމެއް ނެތް ސެޝަން",
+  "rune.settings.experimental.row.homeFolder.description": "ޕްރޮޖެކްޓް ޕިކަރުގައި ހޯމް ފޯލްޑަރު ޕިންކޮށް، އަދި ޕްރޮޖެކްޓެއް ހޮވާފައި ނެތް ހިނދު އާ ސެޝަންތައް އެތަނުން ފަށާ.",
+  "rune.settings.experimental.row.homeFolder.title": "ހޯމް ފޯލްޑަރު",
   "rune.settings.experimental.row.smoothTimeline.description": "Ease pending and queued messages into place as they arrive.",
   "rune.settings.experimental.row.smoothTimeline.title": "Smooth timeline",
   "rune.settings.general.row.terminalMarks.description": "ކޮންމެ ކޮމާންޑެއް، އެއީ ނިމުނު ގޮތާއި ފޯލްޑަރު ފާހަގަކުރާ ސްކްރިޕްޓަކާއެކު {{shell}} ފަށާނެ، ކޮމާންޑުތަކުގެ ދެމެދު ފުންމާލެވޭނެހެން. ތިބާގެ ޕްރޮފައިލް ބަދަލެއް ނުކުރެވޭނެ.",
