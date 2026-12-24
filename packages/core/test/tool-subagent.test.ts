@@ -130,6 +130,7 @@ const subagentPluginSupervisor = makeLocationNode({
   deps: [
     Agent.node,
     Config.node,
+    Database.node,
     Flag.node,
     Model.node,
     Permission.node,
@@ -609,6 +610,70 @@ describe("SubagentTool", () => {
             output: { status: "running" },
             metadata: { sessionID: childID, status: "running" },
           })
+        }),
+      ),
+    ),
+  )
+
+  it.live("records afterSeq for a reused idle child and preserves it for a running follow-up", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const sessions = yield* Session.Service
+          const database = yield* Database.Service
+          const jobs = yield* Job.Service
+          const parent = yield* sessions.create({ location, model: parentModel })
+          const reused = yield* sessions.create({
+            parentID: parent.id,
+            title: "reused review",
+            agent: Agent.ID.make("reviewer"),
+            model: childModel,
+          })
+          yield* withSubagent(parent.location)
+          const locations = yield* LocationServiceMap.Service
+          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+          const call = (sessionID: Session.ID, id: string) =>
+            executeTool(registry, {
+              sessionID: parent.id,
+              ...toolIdentity,
+              call: {
+                type: "tool-call",
+                id,
+                name: SubagentTool.name,
+                input: { agent: "reviewer", description: "follow up", prompt: "continue", sessionID },
+              },
+            })
+
+          yield* sessions.prompt({ sessionID: reused.id, text: "earlier turn", resume: false })
+          yield* sessions.resume(reused.id)
+          const afterSeq = yield* Bus.latestSequence(database.db, reused.id)
+          yield* call(reused.id, "call-reused-cursor")
+          expect(yield* jobs.subagentAfterSeq(reused.id)).toBe(afterSeq)
+
+          const running = yield* sessions.create({
+            parentID: parent.id,
+            title: "running review",
+            agent: Agent.ID.make("reviewer"),
+            model: childModel,
+          })
+          yield* jobs.start({
+            id: running.id,
+            type: "subagent",
+            recovery: {
+              kind: "subagent",
+              parentSessionID: parent.id,
+              childSessionID: running.id,
+              agent: "reviewer",
+              description: "running review",
+              afterSeq: 7,
+            },
+            background: true,
+            run: Effect.never,
+          })
+          yield* call(running.id, "call-running-cursor")
+          expect(yield* jobs.subagentAfterSeq(running.id)).toBe(7)
+          yield* jobs.cancel(running.id, { quiet: true })
         }),
       ),
     ),

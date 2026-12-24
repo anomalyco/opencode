@@ -38,6 +38,11 @@ export function texts(messages: ReadonlyArray<SessionMessage.Info>) {
   )
 }
 
+/** The text of one message, or NO_TEXT when it has none. */
+export function text(message: SessionMessage.Info) {
+  return texts([message])
+}
+
 /** `value` on one line, with runs of whitespace collapsed. */
 export const clean = (value: string) => value.replace(/\s+/g, " ").trim()
 

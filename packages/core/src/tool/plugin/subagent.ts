@@ -5,8 +5,10 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Effect, Predicate, Schema } from "effect"
 import { Agent } from "../../agent.js"
+import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { Config } from "../../config.js"
+import { Database } from "../../database/database.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
@@ -61,6 +63,7 @@ export const Plugin = {
   id: "opencode.tool.subagent",
   effect: Effect.fn("SubagentTool.Plugin")(function* (ctx: Context) {
     const sessions = yield* Session.Service
+    const database = yield* Database.Service
     const jobs = yield* Job.Service
     const agents = yield* Agent.Service
     const config = yield* Config.Service
@@ -180,9 +183,12 @@ export const Plugin = {
 
               // A child that is not draining yet must be admitted without waking: the job's resume
               // owns the start, so the period cannot run before its boundary is registered.
+              const job = existing === undefined ? undefined : yield* jobs.get(existing.id)
               const running =
-                existing !== undefined &&
-                ((yield* sessions.active).has(existing.id) || (yield* jobs.get(existing.id))?.status === "running")
+                existing !== undefined && ((yield* sessions.active).has(existing.id) || job?.status === "running")
+              const afterSeq = running
+                ? yield* jobs.subagentAfterSeq(child.id)
+                : yield* Bus.latestSequence(database.db, child.id)
               yield* context.progress({ sessionID: child.id, status: "running" })
 
               yield* sessions
@@ -206,6 +212,7 @@ export const Plugin = {
                 childSessionID: child.id,
                 agent: agent.name,
                 description: input.description,
+                ...(afterSeq === undefined ? {} : { afterSeq }),
               }
               yield* subagents.start(recovery)
               return backgroundResult(child.id)

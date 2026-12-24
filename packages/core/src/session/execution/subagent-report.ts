@@ -23,7 +23,7 @@ export type Period = {
 }
 
 export type Deps = {
-  readonly store: Pick<SessionStore.Interface, "get" | "turnFinalAssistantsAfter" | "release">
+  readonly store: Pick<SessionStore.Interface, "get" | "lastAssistantAfter" | "turnFinalAssistantsAfter" | "release">
   readonly jobs: Job.Interface
   readonly inbox: Inbox
   /** Starts the parent's drain if its doorbell rings; the report's admission already rang it. */
@@ -118,6 +118,15 @@ export const make = (deps: Deps) => {
     if (outcome.type === "failed") return { status: "error", body: outcome.error.message }
     if (outcome.type === "interrupted") return { status: "cancelled", body: "Subagent cancelled" }
     // A corrupt message row must not abort the release or skip the outbox row.
+    if (startedSeq === undefined) {
+      const assistant = yield* deps.store.lastAssistantAfter({ sessionID }).pipe(Effect.result)
+      if (Result.isFailure(assistant)) return { status: "error", body: assistant.failure.message }
+      if (assistant.success !== undefined) {
+        return { status: "completed", body: SubagentCompletion.text(assistant.success) }
+      }
+      if (mode === "background") return { status: "completed", body: SubagentCompletion.NO_TEXT }
+      return undefined
+    }
     const assistants = yield* deps.store
       .turnFinalAssistantsAfter({ sessionID, afterSeq: startedSeq })
       .pipe(Effect.result)
@@ -388,7 +397,7 @@ export const make = (deps: Deps) => {
     const savedAfterSeq =
       priorHeld === undefined && reportEligible ? yield* deps.jobs.subagentAfterSeq(sessionID) : undefined
     if (shouldHoldOutcome(outcome) && reportEligible) {
-      const startedSeq = priorHeld ? priorHeld.startedSeq : (savedAfterSeq ?? period?.startedSeq)
+      const startedSeq = priorHeld?.startedSeq ?? savedAfterSeq ?? period?.startedSeq
       const boundGeneration = period?.boundGeneration ?? priorHeld?.boundGeneration
       let provisioned = false
       let heldNow = false
@@ -439,7 +448,7 @@ export const make = (deps: Deps) => {
         }
       }
     }
-    const cursor = priorHeld ? priorHeld.startedSeq : (savedAfterSeq ?? period?.startedSeq)
+    const cursor = priorHeld?.startedSeq ?? savedAfterSeq ?? period?.startedSeq
     const boundGeneration = period?.boundGeneration ?? priorHeld?.boundGeneration
     if (priorHeld) held.delete(sessionID)
     const jobState = yield* deps.jobs.prepareSubagentReport(sessionID, boundGeneration)
