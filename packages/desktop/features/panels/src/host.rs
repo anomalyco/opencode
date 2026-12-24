@@ -119,6 +119,12 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
         let _ = plugin;
         false
     }
+    /// Whether keyboard focus currently sits inside a terminal surface (so side-region tab
+    /// shortcuts such as `⌘1..9`, `⌘T`, `⌘⇧T`, and `⌘⇧[/]` yield to session tabs).
+    fn terminal_focused(&self, tx: &Tx) -> bool {
+        let _ = tx;
+        false
+    }
     /// Blurs any focused plugin text fields (called when switching tabs or closing the side region).
     fn blur_panel_fields(&mut self) {}
 

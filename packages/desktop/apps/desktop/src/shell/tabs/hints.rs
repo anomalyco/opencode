@@ -252,12 +252,19 @@ pub(crate) fn picker_numbers(s: &App) -> bool {
 }
 
 /// Whether the tab strip should currently display `1`..`9` shortcut overlays (`tab-strip.tsx:697`).
-/// Suppressed when focus is inside the side panel because `Mod+1..9` picks side tabs there, and
-/// while two or more side tabs are selected, when Mod is the multi-select key.
+/// Suppressed when focus is inside a non-terminal side panel because `Mod+1..9` picks side tabs
+/// there, and while two or more side tabs are selected, when Mod is the multi-select key.
 pub(crate) fn shown(s: &App) -> bool {
-    s.kernel.slots.get(&TAB_HINTS).phase.get().is_shown()
-        && !s.kernel.slots.get(&crate::panels::SIDE).focus.is_focused()
-        && crate::tabs::sections::state(s).selection.len() < 2
+    if !s.kernel.slots.get(&TAB_HINTS).phase.get().is_shown()
+        || crate::tabs::sections::state(s).selection.len() >= 2
+    {
+        return false;
+    }
+    let side = s.kernel.slots.get(&crate::panels::SIDE);
+    !(side.focus.is_focused()
+        && !s
+            .pane_shown_tab(side.active_pane_focus)
+            .is_some_and(|k| k.starts_with("terminal:")))
 }
 
 /// A Mod-click picked a side tab: the numbers hide for the rest of this hold.
