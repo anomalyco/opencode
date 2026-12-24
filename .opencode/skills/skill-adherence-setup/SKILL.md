@@ -3,10 +3,10 @@ name: skill-adherence-setup
 description: Use when a user wants to understand, configure, activate, review, or roll back skill adherence after compaction, including agent instruction and role overlay review.
 ---
 
-# Skill-Adherence gemeinsam einrichten
+# Set up skill adherence together
 
-Lies `pQp/skill-adherence/INSTRUCTIONS.md` auf diesem Branch und folge der Anleitung vollständig. Erkläre zuerst Fähigkeit, Grenzen und alle Einstellungen, frage dann Präferenzen und tatsächlichen Scope ab. Prüfe aktive Projektanweisungen und Rollen-Overlays, bevor du über Obsoleszenz sprichst.
+Read `pQp/skill-adherence/INSTRUCTIONS.md` on this branch and follow it completely. First explain capabilities, limitations, and every setting; then ask preferences and inspect the effective scope. Review active project instructions and role overlays before claiming a rule is obsolete.
 
-Jede Änderung an Agenten- oder Verhaltensdateien durchläuft fünf unverzichtbare, getrennte Stopps mit echter Nutzerbeteiligung: (1) Ergebnisse präsentieren, (2) besprechen, (3) einzelne Regeln auswählen lassen, (4) exakte Änderungen spiegeln, (5) danach ausdrückliches Go einholen. Weder frühere Aufträge noch pauschale Freigaben überspringen einen Stopp. Bei fehlender Antwort anhalten. Auch Konfigurationsdateien erst nach Auswahl, Spiegelung, Backup-Angebot und Go ändern.
+Any change to agent or behavior files has five separate mandatory stops with real user participation: (1) present findings, (2) discuss, (3) select individual rules, (4) mirror exact edits, (5) obtain a fresh explicit go. No earlier request or broad permission skips a stop. Wait if the user has not answered. Configuration files also require selection, mirroring, backup offer, and go before editing.
 
-Biete Git oder ein Backup als zusätzliche, freiwillige Absicherung an, sofern verfügbar. Erkläre vor Umsetzung und Rückbau die Folgen. Nutze aktuelle Branch-Quellen und die wirksame Nutzerkonfiguration; behaupte keine Unterstützung für Schwellenwerte aus dem anderen PR-Branch.
+Offer Git or a backup as an optional extra protection when available. Explain effects and rollback before implementation. Use current branch sources and the effective user configuration; do not claim support for thresholds from the other PR branch.
