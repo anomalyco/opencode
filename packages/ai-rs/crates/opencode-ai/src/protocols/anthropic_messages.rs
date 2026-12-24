@@ -2436,7 +2436,17 @@ fn decode_anthropic_stream(
                             state.step_str(&frame.data)
                         };
                         match step_result {
-                            Ok(events) => pending.extend(events),
+                            Ok(events) => {
+                                pending.extend(events);
+                                // `message_stop` ends the reply: stop reading so a connection that
+                                // drops or stalls before the body closes cannot fail it.
+                                if state.saw_message_stop {
+                                    phase = DecodePhase::Done;
+                                    if let Some(obs) = observer.as_ref() {
+                                        obs.complete();
+                                    }
+                                }
+                            }
                             Err(err) => {
                                 phase = DecodePhase::Done;
                                 return Some((
