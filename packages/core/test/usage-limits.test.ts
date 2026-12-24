@@ -1,6 +1,7 @@
 import { expect } from "bun:test"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
+import { Plugin } from "@opencode/core/plugin"
 import { ProviderRefresh } from "@opencode/core/plugin/provider/refresh"
 import { UsageLimits } from "@opencode/core/usage-limits"
 import { Model } from "@opencode/schema/model"
@@ -64,6 +65,8 @@ const withLimits = <A, E>(
     readonly requests?: HttpClientRequest.HttpClientRequest[]
     /** Every provider config reload the limits asked for. */
     readonly refreshes?: string[]
+    /** When the location's plugins finish activating. */
+    readonly activation?: Effect.Effect<void>
   },
   body: (limits: UsageLimits.Interface) => Effect.Effect<A, E>,
 ) => {
@@ -107,13 +110,16 @@ const withLimits = <A, E>(
                   }),
                 ),
               ),
-              Layer.mock(ProviderRefresh.Service, {
-                register: () => Effect.void,
-                request: (integrationID) =>
-                  Effect.sync(() => {
-                    refreshes.push(integrationID)
-                  }),
-              }),
+              Layer.merge(
+                Layer.mock(ProviderRefresh.Service, {
+                  register: () => Effect.void,
+                  request: (integrationID) =>
+                    Effect.sync(() => {
+                      refreshes.push(integrationID)
+                    }),
+                }),
+                Layer.mock(Plugin.Service, { awaitActivation: input.activation ?? Effect.void }),
+              ),
             ),
           ),
         ),
@@ -267,5 +273,24 @@ it.effect("reports a Console that can't answer as unavailable", () =>
     expect(Exit.isFailure(exit) && Exit.findErrorOption(exit)).toMatchObject({
       value: { _tag: "UsageLimits.UnavailableError" },
     })
+  }),
+)
+
+it.effect("waits for plugin activation before requesting Console limits", () =>
+  Effect.gen(function* () {
+    // The opencode provider plugin registers the OAuth refresh method the credential resolve needs.
+    const order: string[] = []
+    const limits = yield* withLimits(
+      signedIn,
+      (url) => {
+        order.push("request")
+        return url.endsWith("/current-budgets") ? Response.json([]) : Response.json({ type: "error" }, { status: 403 })
+      },
+      { activation: Effect.sync(() => order.push("activated")).pipe(Effect.asVoid) },
+      (limits) => limits.get(),
+    )
+
+    expect(limits).toBeDefined()
+    expect(order).toEqual(["activated", "request", "request"])
   }),
 )
