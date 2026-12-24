@@ -155,11 +155,24 @@ const types = [
       required: ["status"],
     },
   },
-  { name: "poll.only", delivery: ["poll"], inputSchema: {}, payloadSchema: {} },
+  {
+    name: "poll.only",
+    delivery: ["poll"],
+    inputSchema: {},
+    payloadSchema: {
+      type: "object",
+      properties: { status: { type: "string" } },
+      required: ["status"],
+    },
+  },
+  { name: "webhook.only", delivery: ["webhook"], inputSchema: {}, payloadSchema: {} },
 ]
 
-const connect = Effect.fnUntraced(function* (directory: string) {
-  const producer = yield* eventProducer(types)
+const connect = Effect.fnUntraced(function* (
+  directory: string,
+  poll?: (params: Record<string, unknown>) => Record<string, unknown>,
+) {
+  const producer = yield* eventProducer(types, poll)
   const connection = yield* McpClient.connect({
     server: "ci",
     target: { type: "attached", transport: producer.client, protocol: "2026-07-28" },
@@ -180,7 +193,9 @@ const connect = Effect.fnUntraced(function* (directory: string) {
   }
 })
 
-const setup = Effect.fnUntraced(function* () {
+const setup = Effect.fnUntraced(function* (
+  poll?: (params: Record<string, unknown>) => Record<string, unknown>,
+) {
   wakes.length = 0
   const sessions = yield* Session.Service
   const location = {
@@ -205,7 +220,7 @@ const setup = Effect.fnUntraced(function* () {
   }).pipe(Effect.provide(locations.get(LocationServiceMap.canonical(location))))
   const automations = yield* Automation.Service
   return {
-    ...(yield* connect(location.directory)),
+    ...(yield* connect(location.directory, poll)),
     automations,
     location,
     sessions,
@@ -371,6 +386,51 @@ for (const terminal of ["success", "failure"]) {
     }),
   )
 }
+
+it.effect("runs a poll-only watch without opening a push stream", () =>
+  Effect.gen(function* () {
+    const f = yield* setup((params) => {
+      if (params.cursor === null)
+        return { events: [], cursor: "c0", truncated: false, hasMore: false, nextPollMs: 0 }
+      if (params.cursor === "c0")
+        return {
+          events: [
+            {
+              eventId: "p1",
+              name: "poll.only",
+              timestamp,
+              data: { status: "pending" },
+            },
+            {
+              eventId: "t2",
+              name: "poll.only",
+              timestamp,
+              data: { status: "success" },
+            },
+          ],
+          cursor: "c2",
+          truncated: false,
+          hasMore: false,
+          nextPollMs: 60_000,
+        }
+      return { events: [], cursor: "c2", truncated: false, hasMore: false, nextPollMs: 60_000 }
+    })
+    const watch = yield* f.create({ trigger: { ...trigger, event: "poll.only" } })
+    yield* f.start
+    yield* advance(() => f.state.polls.length >= 2)
+    expect(yield* f.settled(watch.id, (row) => row.status === "done")).toMatchObject({
+      runCount: 2,
+      state: "success",
+      lastOutcome: "fired",
+    })
+    expect(f.state.polls.slice(0, 2)).toMatchObject([
+      { name: "poll.only", cursor: null },
+      { name: "poll.only", cursor: "c0" },
+    ])
+    expect(f.state.streams).toEqual([])
+    expect(f.methods.filter((method) => method === "events/poll").length).toBeGreaterThanOrEqual(2)
+  }),
+)
 
 it.effect("a timer added to a running watch fires without reopening its stream", () =>
   Effect.gen(function* () {
@@ -581,7 +641,7 @@ it.effect("pause, restart, resume, update and delete cancel and reacquire exactl
     expect(fourth.params).toMatchObject({ arguments: { build: 8 } })
     expect(fourth.params.cursor).toBeNull()
     expect(
-      yield* Effect.flip(f.automations.update({ id: a.id, trigger: { ...trigger, event: "poll.only" } }, invocation)),
+      yield* Effect.flip(f.automations.update({ id: a.id, trigger: { ...trigger, event: "webhook.only" } }, invocation)),
     ).toMatchObject({ _tag: "Automation.InvalidError" })
     // Renaming an existing watch keeps its subscription and needs no tool call or reapproval.
     const streams = restarted.state.streams.length
@@ -746,18 +806,21 @@ it.effect("does not checkpoint a rejected handoff or commit its terminal state",
   }),
 )
 
-it.effect("validates permission, push capability and arguments before creating a watch", () =>
+it.effect("validates permission, supported delivery and arguments before creating a watch", () =>
   Effect.gen(function* () {
     const f = yield* setup()
     expect(yield* Effect.flip(f.automations.create({ ...request, sessionID }))).toMatchObject({
       _tag: "Automation.InvalidError",
     })
     expect(yield* Effect.flip(f.create({ trigger: { ...trigger, event: "unknown" } }))).toMatchObject({
-      reason: expect.stringContaining("No push event"),
+      reason: expect.stringContaining("No push or poll event"),
     })
-    expect(yield* Effect.flip(f.create({ trigger: { ...trigger, event: "poll.only" } }))).toMatchObject({
-      reason: expect.stringContaining("No push event"),
+    expect(yield* Effect.flip(f.create({ trigger: { ...trigger, event: "webhook.only" } }))).toMatchObject({
+      reason: expect.stringContaining("No push or poll event"),
     })
+    const polled = yield* f.create({ trigger: { ...trigger, event: "poll.only" } })
+    expect(polled.status).toBe("active")
+    yield* f.automations.remove(polled.id)
     expect(yield* Effect.flip(f.create({ trigger: { ...trigger, args: { build: "wrong" } } }))).toMatchObject({
       reason: expect.stringContaining("inputSchema"),
     })
