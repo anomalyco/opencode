@@ -1,0 +1,157 @@
+[
+  {
+    "name": "none preserves object schema unchanged",
+    "sanitizer": "none",
+    "input": { "type": "object", "properties": { "q": { "type": "string" } }, "required": ["q"] },
+    "expected": { "type": "object", "properties": { "q": { "type": "string" } }, "required": ["q"] }
+  },
+  {
+    "name": "none adds object root to empty schema",
+    "sanitizer": "none",
+    "input": {},
+    "expected": { "type": "object" },
+    "rustPending": true
+  },
+  {
+    "name": "none replaces not-null empty-struct marker with object root",
+    "sanitizer": "none",
+    "input": { "not": { "type": "null" }, "description": "No args" },
+    "expected": { "type": "object", "description": "No args" },
+    "rustPending": true
+  },
+  {
+    "name": "none replaces anyOf object-or-array marker with object root",
+    "sanitizer": "none",
+    "input": { "anyOf": [{ "type": "object" }, { "type": "array" }] },
+    "expected": { "type": "object" },
+    "rustPending": true
+  },
+  {
+    "name": "gemini adds object root to empty schema",
+    "sanitizer": "gemini",
+    "input": {},
+    "expected": { "type": "object" }
+  },
+  {
+    "name": "gemini strips undeclared required entries",
+    "sanitizer": "gemini",
+    "input": {
+      "type": "object",
+      "properties": { "a": { "type": "string" } },
+      "required": ["a", "missing"]
+    },
+    "expected": {
+      "type": "object",
+      "properties": { "a": { "type": "string" } },
+      "required": ["a"]
+    }
+  },
+  {
+    "name": "gemini converts draft-04 boolean exclusive bounds",
+    "sanitizer": "gemini",
+    "input": {
+      "type": "object",
+      "properties": {
+        "n": { "type": "number", "minimum": 0, "exclusiveMinimum": true, "maximum": 10, "exclusiveMaximum": false }
+      }
+    },
+    "expected": {
+      "type": "object",
+      "properties": {
+        "n": { "type": "number", "exclusiveMinimum": 0, "maximum": 10 }
+      }
+    }
+  },
+  {
+    "name": "gemini converts draft-07 tuple items and additionalItems",
+    "sanitizer": "gemini",
+    "input": {
+      "type": "object",
+      "properties": {
+        "pair": { "type": "array", "items": [{ "type": "string" }, { "type": "number" }], "additionalItems": { "type": "boolean" } }
+      }
+    },
+    "expected": {
+      "type": "object",
+      "properties": {
+        "pair": { "type": "array", "prefixItems": [{ "type": "string" }, { "type": "number" }], "items": { "type": "boolean" } }
+      }
+    }
+  },
+  {
+    "name": "gemini cuts required self-ref loop and keeps optional self-ref and default",
+    "sanitizer": "gemini",
+    "input": {
+      "type": "object",
+      "properties": {
+        "next": { "$ref": "#" },
+        "opt": { "$ref": "#" },
+        "meta": { "type": "object", "default": { "$ref": "#" } }
+      },
+      "required": ["next"]
+    },
+    "expected": {
+      "type": "object",
+      "properties": {
+        "next": {},
+        "opt": { "$ref": "#" },
+        "meta": { "type": "object", "default": { "$ref": "#" } }
+      },
+      "required": ["next"]
+    }
+  },
+  {
+    "name": "moonshot infers sibling type for enum and nullable enum",
+    "sanitizer": "moonshot",
+    "input": {
+      "type": "object",
+      "properties": {
+        "mode": { "enum": ["fast", "slow"] },
+        "tag": { "enum": [null, "a", "b"] }
+      }
+    },
+    "expected": {
+      "type": "object",
+      "properties": {
+        "mode": { "type": "string", "enum": ["fast", "slow"] },
+        "tag": { "type": ["string", "null"], "enum": [null, "a", "b"] }
+      }
+    }
+  },
+  {
+    "name": "moonshot strips $ref siblings and unevaluatedItems",
+    "sanitizer": "moonshot",
+    "input": {
+      "type": "object",
+      "properties": {
+        "node": { "$ref": "#/$defs/Node", "description": "ignored" },
+        "list": { "type": "array", "items": { "type": "string" }, "unevaluatedItems": false }
+      }
+    },
+    "expected": {
+      "type": "object",
+      "properties": {
+        "node": { "$ref": "#/$defs/Node" },
+        "list": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  },
+  {
+    "name": "moonshot flattens prefixItems tuples into items",
+    "sanitizer": "moonshot",
+    "input": {
+      "type": "object",
+      "properties": {
+        "single": { "type": "array", "prefixItems": [{ "type": "string" }] },
+        "mixed": { "type": "array", "prefixItems": [{ "type": "string" }, { "type": "number" }], "items": { "type": "boolean" } }
+      }
+    },
+    "expected": {
+      "type": "object",
+      "properties": {
+        "single": { "type": "array", "items": { "type": "string" } },
+        "mixed": { "type": "array", "items": { "anyOf": [{ "type": "string" }, { "type": "number" }, { "type": "boolean" }] } }
+      }
+    }
+  }
+]
