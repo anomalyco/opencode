@@ -15,7 +15,7 @@
   "create.failed": "Det gick inte att skapa en terminal",
   "create.unsupported": "Den här servern är för gammal för terminaler. Uppdatera OpenCode på servern.",
   "rename.failed": "Det gick inte att byta namn på terminalen",
-  "rename.unsupported": "Namnbyte av terminaler blir tillgängligt när OpenCodes terminaltjänst har startats om",
+  "rename.unsupported": "Namnbyte av terminaler blir tillgängligt när terminaltjänsten i OpenCode har startats om",
   "disconnected": "Terminalen kopplades från",
   "connectionFailed": "Terminalanslutningen misslyckades",
   "serverOutdated": "Den här servern är för gammal för terminaler; uppdatera OpenCode på den",

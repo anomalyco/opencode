@@ -21,7 +21,7 @@
   "stats.userMessages": "Användarmeddelanden",
   "stats.assistantMessages": "Assistentmeddelanden",
   "stats.totalCost": "Total kostnad",
-  "stats.sessionCreated": "Session skapades",
+  "stats.sessionCreated": "Session skapad",
   "stats.lastActivity": "Senaste aktivitet",
   "export.success.title": "Session exporterad",
   "export.success.description": "Sessionen sparades i {{filename}}",

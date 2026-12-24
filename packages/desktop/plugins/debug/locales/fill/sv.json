@@ -1,0 +1,16 @@
+{
+  "console.clear": "Rensa",
+  "console.costs": "{{plugin}} · {{kb}} KB · {{us}} µs per rendering · {{hits}} memoträffar",
+  "console.errors.one": "{{count}} fel",
+  "console.errors.other": "{{count}} fel",
+  "console.label": "KONSOL",
+  "console.lines.one": "{{count}} rad",
+  "console.lines.other": "{{count}} rader",
+  "console.placeholder": "JavaScript: ett uttryck eller en sats, Enter för att köra",
+  "console.stopped": "{{plugin}} · körs inte",
+  "console.summary": "{{lines}}, {{errors}}",
+  "console.target": "Kör i {{plugin}}",
+  "console.target.tip": "Pluginet som kommandofältet körs i. Klicka för nästa.",
+  "console.tip": "Pluginkonsolen: utdata och fel från varje plugin samt ett kommandofält som kör JavaScript i ett plugin",
+  "console.title": "Pluginkonsol"
+}
