@@ -911,7 +911,7 @@
   "session.activity.subagents.other": "{{count}} 个子智能体",
   "session.activity.summary": "{{subagents}} · {{shells}}",
   "session.background.moveInline": "按 {{keybind}} 将正在运行的任务移至后台",
-  "session.background.moveRunning": "移至背景",
+  "session.background.moveRunning": "移至后台",
   "session.child.backToParent": "返回主会话。",
   "session.child.status.failed": "失败",
   "session.child.status.interrupted": "已中断",
