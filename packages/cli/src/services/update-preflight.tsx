@@ -80,6 +80,7 @@ async function open(from?: string): Promise<Session> {
   const renderer = await createCliRenderer({
     stdin: process.stdin,
     useMouse: false,
+    enableMouseMovement: !process.env.TMUX,
     autoFocus: false,
     openConsoleOnError: false,
     exitOnCtrlC: false,

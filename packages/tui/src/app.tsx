@@ -265,6 +265,9 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
         autoFocus: false,
         openConsoleOnError: false,
         useMouse: config.mouse,
+        // tmux mirrors pane mouse modes to its client; terminals without DECSET 1003 (e.g. MobaXterm)
+        // lose all mouse input if we request motion tracking, so use 1002 button-event mode inside tmux.
+        enableMouseMovement: !process.env.TMUX,
         // Kitty frames pass through files in TMPDIR, which on a disk costs writes; the runtime directory is in memory.
         environment: process.env.XDG_RUNTIME_DIR ? { TMPDIR: process.env.XDG_RUNTIME_DIR } : undefined,
         consoleOptions: {
