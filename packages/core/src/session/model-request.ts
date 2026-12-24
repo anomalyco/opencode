@@ -130,8 +130,12 @@ export const replay = (input: History) => {
     // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
     messages: input.messages.flatMap((message) =>
       toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
-        (item): SessionHookMessage.RequestMessage =>
-          message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata },
+        (item): SessionHookMessage.RequestMessage => {
+          const next =
+            message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata }
+          if (message.type === "user" && message.files?.length) SessionProjectFallback.attachFiles(next, message.files)
+          return next
+        },
       ),
     ),
   }
@@ -574,7 +578,7 @@ export const layer = Layer.effect(
         native: Object.keys(native).length === 0 ? undefined : native,
       })
 
-      const projectID = yield* projectFallback.resolve(session.projectID, input.messages)
+      const projectID = yield* projectFallback.resolve(session.id, session.projectID, input.messages)
       const prepared = yield* provider(scope, projectID, base)
       // HTTP hooks wrap every HTTP request, including the WebSocket fallback path. The route decides
       // which transport actually carries the request, so both hook families are always offered.

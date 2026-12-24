@@ -1,10 +1,12 @@
 export * as SessionProjectFallback from "./project-fallback.js"
 
+import type { FileAttachment } from "@opencode/schema/prompt"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Hash } from "@opencode/util/hash"
+import { Patch } from "@opencode/util/patch"
 import { collectStream } from "@opencode/util/process"
-import { Cache, Duration, Effect, Exit, Option } from "effect"
+import { Cache, Duration, Effect, Exit, Option, Result } from "effect"
 import { ChildProcess } from "effect/process"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -13,13 +15,50 @@ import { EnvironmentPath } from "../environment/path.js"
 import { Location } from "../location.js"
 import { Project } from "../project.js"
 import { AbsolutePath } from "../schema.js"
+import type { CdTool } from "../tool/plugin/cd.js"
+import type { EditTool } from "../tool/plugin/edit.js"
+import type { GlobTool } from "../tool/plugin/glob.js"
+import type { GrepTool } from "../tool/plugin/grep.js"
+import type { PatchTool } from "../tool/plugin/patch.js"
+import type { ReadTool } from "../tool/plugin/read.js"
+import type { ShellTool } from "../tool/plugin/shell.js"
+import type { WriteTool } from "../tool/plugin/write.js"
 import type { SessionHookMessage } from "./hook-message.js"
+import type { SessionSchema } from "./schema.js"
 
 const CACHE_CAPACITY = 512
+const SESSION_CACHE_CAPACITY = 256
 const RESOLVE_TIMEOUT = Duration.seconds(2)
 const FAILURE_TTL = Duration.seconds(30)
 const MAX_CANDIDATES = 32
 const REMOTE_STDOUT_BYTES = 16 * 1024
+const CACHED_ID_MAX_BYTES = 256
+
+const TOOL = {
+  edit: "edit" satisfies typeof EditTool.name,
+  write: "write" satisfies typeof WriteTool.name,
+  patch: "patch" satisfies typeof PatchTool.name,
+  shell: "shell" satisfies typeof ShellTool.name,
+  read: "read" satisfies typeof ReadTool.name,
+  grep: "grep" satisfies typeof GrepTool.name,
+  glob: "glob" satisfies typeof GlobTool.name,
+  cd: "cd",
+  // Legacy V1 tool name preserved for migrated session histories.
+  bash: "bash",
+} as const
+
+const KEY = {
+  editPath: "path" satisfies keyof typeof EditTool.Input.Type,
+  writePath: "path" satisfies keyof typeof WriteTool.Input.Type,
+  patchText: "patchText" satisfies keyof typeof PatchTool.Input.Type,
+  shellWorkdir: "workdir" satisfies keyof typeof ShellTool.Input.Type,
+  cdPath: "path" satisfies keyof typeof CdTool.Input.Type,
+  readPath: "path" satisfies keyof typeof ReadTool.Input.Type,
+  grepPath: "path" satisfies keyof typeof GrepTool.Input.Type,
+  globPath: "path" satisfies keyof typeof GlobTool.Input.Type,
+  // Legacy V1 parameter name preserved for migrated session histories.
+  legacyFilePath: "filePath",
+} as const
 
 type CandidateKind = "file" | "directory" | "unknown"
 
@@ -38,8 +77,32 @@ interface CacheEntry {
   readonly cacheable: boolean
 }
 
+interface SessionCursor {
+  readonly messageCount: number
+  readonly headKey: string
+  readonly tailKey: string
+  readonly resolved: Project.ID | null
+  readonly currentTurnHasPrimary: boolean
+}
+
 const miss = (cacheable: boolean): CacheEntry => ({ id: null, cacheable })
 const hit = (id: Project.ID): CacheEntry => ({ id, cacheable: true })
+
+// Structured file:// attachments recorded by SessionModelRequest.replay without altering RequestMessage shape.
+const messageAttachments = new WeakMap<object, ReadonlyArray<Candidate>>()
+
+export const attachFiles = (message: object, files: ReadonlyArray<FileAttachment>) => {
+  const candidates: Array<Candidate> = []
+  for (let index = files.length - 1; index >= 0; index--) {
+    const file = files[index]!
+    if (file.source.type !== "uri" || !file.source.uri.startsWith("file:")) continue
+    candidates.push({
+      path: file.source.uri,
+      kind: file.mime === "application/x-directory" ? "directory" : "file",
+    })
+  }
+  if (candidates.length > 0) messageAttachments.set(message, candidates)
+}
 
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
@@ -50,43 +113,104 @@ const nonEmptyString = (value: unknown): string | undefined => {
   return trimmed.length > 0 ? trimmed : undefined
 }
 
+const patchEnvironment = (patchText: string): string | undefined => {
+  const lines = patchText.trim().split(/\r?\n/, 3)
+  const header = lines[1]?.trim()
+  if (!header?.startsWith("*** Environment ID:")) return undefined
+  return header.slice("*** Environment ID:".length).trim() || undefined
+}
+
 const extractPatchPaths = (patchText: string, environmentID: Environment.ID): ReadonlyArray<string> => {
+  const targetEnv = patchEnvironment(patchText)
+  if (targetEnv !== undefined && targetEnv !== environmentID) return []
+  const parsed = Patch.parse(patchText)
+  if (Result.isFailure(parsed)) return []
   const paths: Array<string> = []
-  for (const rawLine of patchText.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    const env = line.match(/^\*\*\*\s+Environment ID:\s*(.+)$/)
-    if (env) {
-      const target = env[1]?.trim()
-      if (target && target !== environmentID) return []
-      continue
-    }
-    const header = line.match(/^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$/)
-    if (!header) continue
-    const target = header[1]?.trim()
-    if (target) paths.push(target)
+  for (const hunk of parsed.success) {
+    if (hunk.path) paths.push(hunk.path)
+    if (hunk.type === "update" && hunk.movePath) paths.push(hunk.movePath)
   }
   return paths.reverse()
 }
 
-const extractAttachment = (text: string): Candidate | undefined => {
-  let start = 0
-  while (start < text.length && (text[start] === "\n" || text[start] === "\r" || text[start] === " ")) start++
-  const end = text.indexOf("\n", start)
-  const first = (end === -1 ? text.slice(start, start + 4096) : text.slice(start, Math.min(end, start + 4096))).trim()
-  if (first.startsWith("Attached directory:")) {
-    const target = first.slice("Attached directory:".length).trim()
-    return target ? { path: target, kind: "directory" } : undefined
+const collectMessageCandidates = (
+  group: ReadonlyArray<SessionHookMessage.RequestMessage>,
+  environmentID: Environment.ID,
+): TurnCandidates => {
+  const primary: Array<Candidate> = []
+  const secondary: Array<Candidate> = []
+  for (let msgIndex = group.length - 1; msgIndex >= 0; msgIndex--) {
+    const message = group[msgIndex]!
+    if (message.role === "assistant") {
+      for (let partIndex = message.content.length - 1; partIndex >= 0; partIndex--) {
+        const part = message.content[partIndex]!
+        if (part.type !== "tool-call" || part.namespace !== undefined || part.providerExecuted === true) continue
+        const input = asRecord(part.input)
+        if (!input) continue
+        if (part.name === TOOL.edit) {
+          const target = nonEmptyString(input[KEY.editPath]) ?? nonEmptyString(input[KEY.legacyFilePath])
+          if (target) primary.push({ path: target, kind: "file" })
+          continue
+        }
+        if (part.name === TOOL.write) {
+          const target = nonEmptyString(input[KEY.writePath]) ?? nonEmptyString(input[KEY.legacyFilePath])
+          if (target) primary.push({ path: target, kind: "file" })
+          continue
+        }
+        if (part.name === TOOL.patch) {
+          const patchText = nonEmptyString(input[KEY.patchText])
+          if (!patchText) continue
+          for (const target of extractPatchPaths(patchText, environmentID)) {
+            primary.push({ path: target, kind: "file" })
+          }
+          continue
+        }
+        if (part.name === TOOL.shell || part.name === TOOL.bash) {
+          const workdir = nonEmptyString(input[KEY.shellWorkdir])
+          if (workdir) primary.push({ path: workdir, kind: "directory" })
+          continue
+        }
+        if (part.name === TOOL.cd) {
+          const target = nonEmptyString(input[KEY.cdPath])
+          if (target) primary.push({ path: target, kind: "directory" })
+          continue
+        }
+        if (part.name === TOOL.read) {
+          const target = nonEmptyString(input[KEY.readPath]) ?? nonEmptyString(input[KEY.legacyFilePath])
+          if (target) secondary.push({ path: target, kind: "unknown" })
+          continue
+        }
+        if (part.name === TOOL.grep) {
+          const target = nonEmptyString(input[KEY.grepPath])
+          if (target) secondary.push({ path: target, kind: "unknown" })
+          continue
+        }
+        if (part.name === TOOL.glob) {
+          const target = nonEmptyString(input[KEY.globPath])
+          if (target) secondary.push({ path: target, kind: "directory" })
+        }
+      }
+      continue
+    }
+    if (message.role === "user") {
+      const attached = messageAttachments.get(message)
+      if (attached) {
+        for (const candidate of attached) secondary.push(candidate)
+      }
+      for (let partIndex = message.content.length - 1; partIndex >= 0; partIndex--) {
+        const part = message.content[partIndex]!
+        if (part.type === "media" && part.media.source.type === "url" && part.media.source.url.startsWith("file:")) {
+          secondary.push({ path: part.media.source.url, kind: "file" })
+        }
+      }
+    }
   }
-  const fileMatch = first.match(/^Attached file(?:\s*\([^)]*\))?:\s*(.+)$/)
-  if (!fileMatch) return undefined
-  const target = fileMatch[1]?.trim()
-  return target ? { path: target, kind: "file" } : undefined
+  return { primary, secondary }
 }
 
-const extractTurns = (
+const groupTurns = (
   messages: ReadonlyArray<SessionHookMessage.RequestMessage>,
-  environmentID: Environment.ID,
-): ReadonlyArray<TurnCandidates> => {
+): ReadonlyArray<ReadonlyArray<SessionHookMessage.RequestMessage>> => {
   const groups: Array<Array<SessionHookMessage.RequestMessage>> = []
   for (const message of messages) {
     if (message.role === "user" || groups.length === 0) {
@@ -95,94 +219,21 @@ const extractTurns = (
     }
     groups[groups.length - 1]!.push(message)
   }
-
-  const turns: Array<TurnCandidates> = []
-  for (let groupIndex = groups.length - 1; groupIndex >= 0; groupIndex--) {
-    const group = groups[groupIndex]!
-    const primary: Array<Candidate> = []
-    const secondary: Array<Candidate> = []
-    for (let msgIndex = group.length - 1; msgIndex >= 0; msgIndex--) {
-      const message = group[msgIndex]!
-      if (message.role === "assistant") {
-        for (let partIndex = message.content.length - 1; partIndex >= 0; partIndex--) {
-          const part = message.content[partIndex]!
-          if (part.type !== "tool-call" || part.namespace !== undefined || part.providerExecuted === true) continue
-          const input = asRecord(part.input)
-          if (!input) continue
-          if (part.name === "edit" || part.name === "write") {
-            const target = nonEmptyString(input.path) ?? nonEmptyString(input.filePath)
-            if (target) primary.push({ path: target, kind: "file" })
-            continue
-          }
-          if (part.name === "patch") {
-            const patchText = nonEmptyString(input.patchText)
-            if (!patchText) continue
-            for (const target of extractPatchPaths(patchText, environmentID)) {
-              primary.push({ path: target, kind: "file" })
-            }
-            continue
-          }
-          if (part.name === "shell" || part.name === "bash") {
-            const workdir = nonEmptyString(input.workdir)
-            if (workdir) primary.push({ path: workdir, kind: "directory" })
-            continue
-          }
-          if (part.name === "cd") {
-            const target = nonEmptyString(input.path)
-            if (target) primary.push({ path: target, kind: "directory" })
-            continue
-          }
-          if (part.name === "read") {
-            const target = nonEmptyString(input.path) ?? nonEmptyString(input.filePath)
-            if (target) secondary.push({ path: target, kind: "unknown" })
-            continue
-          }
-          if (part.name === "grep") {
-            const target = nonEmptyString(input.path)
-            if (target) secondary.push({ path: target, kind: "unknown" })
-            continue
-          }
-          if (part.name === "glob") {
-            const target = nonEmptyString(input.path)
-            if (target) secondary.push({ path: target, kind: "directory" })
-          }
-        }
-        continue
-      }
-      if (message.role === "user") {
-        for (let partIndex = message.content.length - 1; partIndex >= 0; partIndex--) {
-          const part = message.content[partIndex]!
-          if (part.type !== "text") continue
-          const candidate = extractAttachment(part.text)
-          if (candidate) secondary.push(candidate)
-        }
-      }
-    }
-    if (primary.length > 0 || secondary.length > 0) turns.push({ primary, secondary })
-  }
-  return turns
+  return groups
 }
 
-const normalizeRemoteUrl = (input: string) => {
-  const value = input.trim()
-  if (!value || value.startsWith("file:") || /^[A-Za-z]:[/\\]/.test(value)) return undefined
-  if (value.includes("://")) {
-    const parsed = URL.parse(value)
-    if (!parsed || parsed.protocol === "file:") return undefined
-    return remoteParts(parsed.hostname, parsed.pathname)
-  }
-  const scp = value.match(/^([^@/:]+@)?([^/:]+):(.+)$/)
-  if (scp) return remoteParts(scp[2]!, scp[3]!)
-  return undefined
-}
-
-const remoteParts = (host: string, name: string) => {
-  const pathname = name
-    .replace(/^\/+/, "")
-    .replace(/\.git\/?$/, "")
-    .replace(/\/+$/, "")
-  if (!host || !pathname) return undefined
-  return `${host.toLowerCase()}/${pathname.toLowerCase()}`
+const messageKey = (message: SessionHookMessage.RequestMessage | undefined): string => {
+  if (!message) return ""
+  const last = message.content[message.content.length - 1]
+  const tail =
+    last === undefined
+      ? ""
+      : last.type === "tool-call" || last.type === "tool-result"
+        ? `${last.type}:${last.id}:${last.name}`
+        : last.type === "text"
+          ? `${last.type}:${last.text.length}:${last.text.slice(0, 64)}`
+          : last.type
+  return `${message.id ?? ""}|${message.role}|${message.content.length}|${tail}`
 }
 
 const runRemoteGit = (
@@ -214,14 +265,32 @@ const runRemoteGit = (
     Effect.catchCause(() => Effect.succeed(Option.none())),
   )
 
+// Matches Project.resolve precedence: origin remote -> `<commonDir>/opencode` -> root commit.
 const remoteGitProject = Effect.fnUntraced(function* (environment: Environment.Interface, directory: string) {
   const remote = yield* runRemoteGit(environment, directory, ["remote", "get-url", "origin"])
   if (Option.isNone(remote)) return miss(false)
   if (remote.value.exitCode === 0) {
-    const normalized = normalizeRemoteUrl(remote.value.stdout)
-    if (normalized) return hit(Project.ID.make(Hash.fast(`git-remote:${normalized}`)))
+    const id = Project.remoteID(remote.value.stdout)
+    if (id) return hit(id)
   }
   if (remote.value.exitCode === 128) return miss(true)
+
+  const common = yield* runRemoteGit(environment, directory, ["rev-parse", "--git-common-dir"])
+  if (Option.isNone(common)) return miss(false)
+  if (common.value.exitCode === 128) return miss(true)
+  if (common.value.exitCode === 0) {
+    const rawCommon = common.value.stdout.trim()
+    if (rawCommon) {
+      const opencodeFile = environment.path.join(environment.path.resolve(directory, rawCommon), "opencode")
+      const cached = yield* environment.files.read(opencodeFile, { offset: 0, length: CACHED_ID_MAX_BYTES }).pipe(
+        Effect.map((result) => Project.cachedID(new TextDecoder().decode(result.bytes))),
+        Effect.timeoutOption(RESOLVE_TIMEOUT),
+        Effect.map(Option.getOrUndefined),
+        Effect.catchCause(() => Effect.succeed(undefined)),
+      )
+      if (cached) return hit(cached)
+    }
+  }
 
   const roots = yield* runRemoteGit(environment, directory, ["rev-list", "--max-parents=0", "HEAD"])
   if (Option.isNone(roots)) return miss(false)
@@ -236,6 +305,7 @@ const remoteGitProject = Effect.fnUntraced(function* (environment: Environment.I
 
 export interface Resolver {
   readonly resolve: (
+    sessionID: SessionSchema.ID,
     fallback: Project.ID,
     messages: ReadonlyArray<SessionHookMessage.RequestMessage>,
   ) => Effect.Effect<Project.ID>
@@ -249,7 +319,7 @@ export const make = Effect.gen(function* () {
   const global = Option.getOrUndefined(yield* Effect.serviceOption(Global.Service))
 
   if (!location || location.vcs !== undefined) {
-    return { resolve: (fallback) => Effect.succeed(fallback) } satisfies Resolver
+    return { resolve: (_sessionID, fallback) => Effect.succeed(fallback) } satisfies Resolver
   }
 
   // Remote workspaces can carry a resolved Git project ID while leaving location.vcs unset.
@@ -260,7 +330,7 @@ export const make = Effect.gen(function* () {
     !location.project.id.startsWith("scratch-") &&
     location.project.id !== directoryID
   if (hasRemoteProject) {
-    return { resolve: (fallback) => Effect.succeed(fallback) } satisfies Resolver
+    return { resolve: (_sessionID, fallback) => Effect.succeed(fallback) } satisfies Resolver
   }
 
   const isLocal = location.workspaceID === undefined && environment?.local !== false
@@ -361,6 +431,16 @@ export const make = Effect.gen(function* () {
     },
   })
 
+  const sessions = new Map<SessionSchema.ID, SessionCursor>()
+  const setCursor = (sessionID: SessionSchema.ID, cursor: SessionCursor) => {
+    sessions.delete(sessionID)
+    sessions.set(sessionID, cursor)
+    if (sessions.size > SESSION_CACHE_CAPACITY) {
+      const oldest = sessions.keys().next().value
+      if (oldest !== undefined) sessions.delete(oldest)
+    }
+  }
+
   const normalizePath = Effect.fnUntraced(function* (input: string, home: string | undefined) {
     const trimmed = input.trim()
     if (!trimmed) return undefined
@@ -396,30 +476,106 @@ export const make = Effect.gen(function* () {
     return (yield* Cache.get(isDirCache, resolved)) ? resolved : rules.dirname(resolved)
   })
 
-  const resolve: Resolver["resolve"] = Effect.fnUntraced(function* (fallback, messages) {
-    const turns = extractTurns(messages, environmentID)
-    if (turns.length === 0) return fallback
+  const resolveBucket = Effect.fnUntraced(function* (
+    candidates: ReadonlyArray<Candidate>,
+    home: string | undefined,
+    roots: ReadonlyArray<string>,
+    tried: Set<string>,
+  ) {
+    for (const candidate of candidates) {
+      const directory = yield* candidateDirectory(candidate, home)
+      if (!directory) continue
+      const key = normalizeForCompare(directory)
+      if (tried.has(key)) continue
+      tried.add(key)
+      if (tried.size > MAX_CANDIDATES) return { id: undefined, capped: true }
+      if (isInternal(directory, roots)) continue
+      const entry = yield* Cache.get(cache, directory)
+      if (entry.id !== null) return { id: entry.id, capped: false }
+    }
+    return { id: undefined, capped: false }
+  })
+
+  const resolveTurns = Effect.fnUntraced(function* (
+    groups: ReadonlyArray<ReadonlyArray<SessionHookMessage.RequestMessage>>,
+    options: { readonly allowOldestSecondary: boolean },
+  ) {
+    const candidates = groups.map((group) => collectMessageCandidates(group, environmentID))
+    if (candidates.every((turn) => turn.primary.length === 0 && turn.secondary.length === 0)) {
+      return { id: null as Project.ID | null, newestTurnHasPrimary: false }
+    }
     const home = yield* getHome()
     const roots = internalRootsFor(home)
     const tried = new Set<string>()
+    const newestIndex = candidates.length - 1
 
-    for (const turn of turns) {
-      for (const bucket of [turn.primary, turn.secondary]) {
-        for (const candidate of bucket) {
-          const directory = yield* candidateDirectory(candidate, home)
-          if (!directory) continue
-          const key = normalizeForCompare(directory)
-          if (tried.has(key)) continue
-          tried.add(key)
-          if (tried.size > MAX_CANDIDATES) return fallback
-          if (isInternal(directory, roots)) continue
-          const entry = yield* Cache.get(cache, directory)
-          if (entry.id !== null) return entry.id
-        }
+    for (let index = newestIndex; index >= 0; index--) {
+      const turn = candidates[index]!
+      const primary = yield* resolveBucket(turn.primary, home, roots, tried)
+      if (primary.id !== undefined) {
+        return { id: primary.id, newestTurnHasPrimary: index === newestIndex }
       }
+      if (primary.capped) return { id: null as Project.ID | null, newestTurnHasPrimary: false }
+      if (index === 0 && !options.allowOldestSecondary) continue
+      const secondary = yield* resolveBucket(turn.secondary, home, roots, tried)
+      if (secondary.id !== undefined) {
+        return { id: secondary.id, newestTurnHasPrimary: false }
+      }
+      if (secondary.capped) return { id: null as Project.ID | null, newestTurnHasPrimary: false }
+    }
+    return { id: null as Project.ID | null, newestTurnHasPrimary: false }
+  })
+
+  const resolve: Resolver["resolve"] = Effect.fnUntraced(function* (sessionID, fallback, messages) {
+    if (messages.length === 0) {
+      sessions.delete(sessionID)
+      return fallback
+    }
+    const headKey = messageKey(messages[0])
+    const tailKey = messageKey(messages[messages.length - 1])
+    const prev = sessions.get(sessionID)
+    const canResume =
+      prev !== undefined &&
+      messages.length >= prev.messageCount &&
+      prev.headKey === headKey &&
+      messageKey(messages[prev.messageCount - 1]) === prev.tailKey
+
+    if (canResume) {
+      if (messages.length === prev.messageCount) {
+        setCursor(sessionID, prev)
+        return prev.resolved ?? fallback
+      }
+      const delta = messages.slice(prev.messageCount)
+      const startedNewTurn = delta.some((message) => message.role === "user")
+      const deltaGroups = groupTurns(delta)
+      const continuesPrevTurn = delta[0]?.role !== "user"
+      const scanned = yield* resolveTurns(deltaGroups, {
+        allowOldestSecondary: !(continuesPrevTurn && prev.currentTurnHasPrimary),
+      })
+      const resolved = scanned.id ?? prev.resolved
+      const currentTurnHasPrimary = startedNewTurn
+        ? scanned.newestTurnHasPrimary
+        : prev.currentTurnHasPrimary || scanned.newestTurnHasPrimary
+      setCursor(sessionID, {
+        messageCount: messages.length,
+        headKey,
+        tailKey,
+        resolved,
+        currentTurnHasPrimary,
+      })
+      return resolved ?? fallback
     }
 
-    return fallback
+    const groups = groupTurns(messages)
+    const scanned = yield* resolveTurns(groups, { allowOldestSecondary: true })
+    setCursor(sessionID, {
+      messageCount: messages.length,
+      headKey,
+      tailKey,
+      resolved: scanned.id,
+      currentTurnHasPrimary: scanned.newestTurnHasPrimary,
+    })
+    return scanned.id ?? fallback
   })
 
   return { resolve } satisfies Resolver

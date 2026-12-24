@@ -129,6 +129,11 @@ export function remoteID(input: string): ID | undefined {
   return parsed ? ID.make(Hash.fast(`git-remote:${parsed.normalized}`)) : undefined
 }
 
+export function cachedID(raw: string): ID | undefined {
+  const value = raw.trim()
+  return value && !/[\u0000-\u001f\u007f]/.test(value) ? ID.make(value) : undefined
+}
+
 export interface Options {
   readonly now?: () => number
 }
@@ -530,8 +535,7 @@ const layer = Layer.effect(
 
     const cached = Effect.fnUntraced(function* (dir: string) {
       return yield* fs.readFileString(path.join(dir, "opencode")).pipe(
-        Effect.map((value) => value.trim()),
-        Effect.map((value) => (value && !/[\u0000-\u001f\u007f]/.test(value) ? ID.make(value) : undefined)),
+        Effect.map(cachedID),
         Effect.orElseSucceed(() => undefined),
       )
     })
