@@ -1,3 +1,4 @@
+import { readdir, rmdir } from "node:fs/promises"
 import { afterEach, describe, expect } from "bun:test"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
@@ -51,6 +52,28 @@ function collectGlobalEvents() {
 
 const disposedEvents = (seen: GlobalEvent[], dir: string) =>
   seen.filter((evt) => evt.directory === dir && evt.payload.type === "server.instance.disposed").length
+
+it.instance("creates only new direct child folders without initializing git", () =>
+  Effect.gen(function* () {
+    const tmp = yield* TestInstance
+    const create = (name: string) =>
+      request(tmp.directory, "/project/directory", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name }),
+      })
+    const name = "测试 project-" + crypto.randomUUID()
+    const dir = path.join(process.cwd(), name)
+    const response = yield* create(name)
+    expect(response.status).toBe(200)
+    yield* Effect.addFinalizer(() => Effect.promise(() => rmdir(dir)))
+    expect(yield* json(response)).toBe(dir)
+    expect(yield* Effect.promise(() => readdir(dir))).toEqual([])
+    for (const invalid of [name, " ", "..", "../" + name, "a/b", "a\\b", ".git"]) {
+      expect((yield* create(invalid)).status).toBe(400)
+    }
+  }),
+)
 
 describe("project.initGit endpoint", () => {
   it.instance("initializes git and reloads immediately", () =>

@@ -431,6 +431,8 @@ export const dict = {
   "dialog.fork.empty": "沒有可用於分支的訊息",
 
   "dialog.directory.search.placeholder": "搜尋資料夾",
+  "dialog.directory.create": "新增專案",
+  "dialog.directory.createFailed": "無法建立資料夾。請檢查名稱、寫入權限或是否已有同名資料夾。",
   "dialog.directory.empty": "找不到資料夾",
   "dialog.directory.action.selectFile": "選擇檔案",
   "dialog.directory.action.selectFolder": "選擇資料夾",
