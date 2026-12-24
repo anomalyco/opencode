@@ -972,4 +972,150 @@ mod tests {
             assert!(provider_codes_from_str(ignored).is_empty());
         }
     }
+
+    #[test]
+    fn error_classification_conformance_vectors() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Expected {
+            reason: String,
+            problem: Option<String>,
+            retryable: bool,
+            retry_after_ms: Option<u64>,
+            code: Option<String>,
+        }
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Vector {
+            name: String,
+            status: Option<u16>,
+            #[serde(default)]
+            headers: BTreeMap<String, String>,
+            #[serde(default)]
+            body: String,
+            message: Option<String>,
+            now_epoch_ms: Option<u64>,
+            expected: Expected,
+            #[serde(default)]
+            rust_pending: bool,
+        }
+
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../ai/test/fixtures/conformance/error-classification.json");
+        let raw = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+        let vectors: Vec<Vector> = serde_json::from_str(&raw)
+            .unwrap_or_else(|e| panic!("invalid JSON in {}: {e}", path.display()));
+        assert!(!vectors.is_empty(), "expected conformance vectors");
+
+        for case in vectors {
+            let headers: BTreeMap<String, String> = case
+                .headers
+                .into_iter()
+                .map(|(k, v)| (k.to_ascii_lowercase(), v))
+                .collect();
+            let message = case
+                .message
+                .or_else(|| provider_error_message(&case.body))
+                .unwrap_or_else(|| match case.status {
+                    Some(status) => format!("Provider request failed with HTTP {status}"),
+                    None => case.body.clone(),
+                });
+            let retry_after_ms = match case.now_epoch_ms {
+                Some(now) => parse_retry_after_ms_at(&headers, now),
+                None => parse_retry_after_ms(&headers),
+            };
+            let rate_limit = parse_rate_limit_details(&headers);
+            let http = case.status.map(|status| HttpContext {
+                url: "https://api.example/v1".into(),
+                status,
+                headers,
+            });
+            let err = classify_provider_failure(ProviderFailureInput {
+                message,
+                status: case.status,
+                raw_body: Some(case.body),
+                data: None,
+                http,
+                retry_after_ms,
+                rate_limit,
+            });
+
+            let (actual_reason, actual_problem) = match err.reason() {
+                AiErrorReason::RateLimit { .. } => ("RateLimit", None),
+                AiErrorReason::QuotaExceeded { .. } => ("QuotaExceeded", None),
+                AiErrorReason::ContextOverflow => ("ContextOverflow", None),
+                AiErrorReason::PayloadTooLarge => ("PayloadTooLarge", None),
+                AiErrorReason::MediaLimit => ("MediaLimit", None),
+                AiErrorReason::InvalidReasoning => ("InvalidReasoning", None),
+                AiErrorReason::InvalidRequest { .. } => ("InvalidRequest", None),
+                AiErrorReason::Authentication => ("Authentication", None),
+                AiErrorReason::ContentFilter => ("ContentFilter", None),
+                AiErrorReason::Provider { problem, .. } => (
+                    "Provider",
+                    Some(match problem {
+                        ProviderProblem::Internal => "internal",
+                        ProviderProblem::IncompleteStream => "incomplete-stream",
+                        ProviderProblem::Unknown => "unknown",
+                    }),
+                ),
+                other => panic!("unexpected reason for {:?}: {other:?}", case.name),
+            };
+            let actual_retry_after = err.retry_after().map(|d| d.as_millis() as u64);
+
+            let mut diffs = Vec::new();
+            if actual_reason != case.expected.reason {
+                diffs.push(format!(
+                    "reason: got {actual_reason:?}, expected {:?}",
+                    case.expected.reason
+                ));
+            }
+            if let Some(expected_problem) = case.expected.problem.as_deref()
+                && actual_problem != Some(expected_problem)
+            {
+                diffs.push(format!(
+                    "problem: got {actual_problem:?}, expected {:?}",
+                    Some(expected_problem)
+                ));
+            }
+            if err.is_retryable() != case.expected.retryable {
+                diffs.push(format!(
+                    "retryable: got {}, expected {}",
+                    err.is_retryable(),
+                    case.expected.retryable
+                ));
+            }
+            if actual_retry_after != case.expected.retry_after_ms {
+                diffs.push(format!(
+                    "retryAfterMs: got {actual_retry_after:?}, expected {:?}",
+                    case.expected.retry_after_ms
+                ));
+            }
+            if let Some(expected_code) = case.expected.code.as_deref()
+                && err.code() != Some(expected_code)
+            {
+                diffs.push(format!(
+                    "code: got {:?}, expected {:?}",
+                    err.code(),
+                    Some(expected_code)
+                ));
+            }
+
+            if case.rust_pending {
+                assert!(
+                    !diffs.is_empty(),
+                    "conformance case {:?} is marked rustPending but now matches — remove rustPending from error-classification.json",
+                    case.name
+                );
+            } else {
+                assert!(
+                    diffs.is_empty(),
+                    "conformance case {:?} failed:\n  {}",
+                    case.name,
+                    diffs.join("\n  ")
+                );
+            }
+        }
+    }
 }

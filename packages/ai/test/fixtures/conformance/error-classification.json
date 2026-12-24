@@ -1,0 +1,255 @@
+[
+  {
+    "name": "401 unauthorized",
+    "status": 401,
+    "body": "{\"error\":{\"message\":\"Invalid API key\",\"type\":\"authentication_error\"}}",
+    "expected": { "reason": "Authentication", "retryable": false, "code": "authentication_error" }
+  },
+  {
+    "name": "403 forbidden",
+    "status": 403,
+    "body": "{\"error\":{\"message\":\"Access denied\"}}",
+    "expected": { "reason": "Authentication", "retryable": false }
+  },
+  {
+    "name": "400 google api_key_invalid in array-wrapped envelope",
+    "status": 400,
+    "body": "[{\"error\":{\"code\":400,\"message\":\"API key not valid.\",\"status\":\"INVALID_ARGUMENT\",\"details\":[{\"reason\":\"API_KEY_INVALID\"}]}}]",
+    "expected": { "reason": "Authentication", "retryable": false, "code": "INVALID_ARGUMENT" }
+  },
+  {
+    "name": "400 incorrect api key provided text",
+    "status": 400,
+    "body": "{\"error\":{\"message\":\"Incorrect API key provided\",\"code\":\"invalid-argument\"}}",
+    "expected": { "reason": "Authentication", "retryable": false, "code": "invalid-argument" }
+  },
+  {
+    "name": "404 model_not_found",
+    "status": 404,
+    "body": "{\"error\":{\"message\":\"The model does not exist\",\"code\":\"model_not_found\"}}",
+    "expected": { "reason": "InvalidRequest", "retryable": false, "code": "model_not_found" }
+  },
+  {
+    "name": "400 invalid_request_error",
+    "status": 400,
+    "body": "{\"error\":{\"message\":\"temperature must be between 0 and 2\",\"type\":\"invalid_request_error\"}}",
+    "expected": { "reason": "InvalidRequest", "retryable": false, "code": "invalid_request_error" }
+  },
+  {
+    "name": "400 with gateway-substituted server_error stays InvalidRequest",
+    "status": 400,
+    "body": "{\"error\":{\"message\":\"Bad input\",\"type\":\"server_error\"}}",
+    "expected": { "reason": "InvalidRequest", "retryable": false, "code": "server_error" }
+  },
+  {
+    "name": "408 request timeout",
+    "status": 408,
+    "body": "{\"error\":{\"message\":\"Request timed out\"}}",
+    "expected": { "reason": "Provider", "problem": "internal", "retryable": true }
+  },
+  {
+    "name": "409 conflict",
+    "status": 409,
+    "body": "{\"error\":{\"message\":\"Conflict\"}}",
+    "expected": { "reason": "Provider", "problem": "internal", "retryable": true }
+  },
+  {
+    "name": "413 bare payload too large",
+    "status": 413,
+    "body": "",
+    "expected": { "reason": "PayloadTooLarge", "retryable": false }
+  },
+  {
+    "name": "413 byte-size cap overrides context_length_exceeded code",
+    "status": 413,
+    "body": "{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"Request bodies must be at most 64 MiB\"}}",
+    "expected": { "reason": "PayloadTooLarge", "retryable": false, "code": "context_length_exceeded" }
+  },
+  {
+    "name": "413 workers ai context window limit",
+    "status": 413,
+    "body": "{\"error\":{\"message\":\"You have exceeded this model context window limit\"}}",
+    "expected": { "reason": "ContextOverflow", "retryable": false }
+  },
+  {
+    "name": "400 context_length_exceeded code",
+    "status": 400,
+    "body": "{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"Too long\"}}",
+    "expected": { "reason": "ContextOverflow", "retryable": false, "code": "context_length_exceeded" }
+  },
+  {
+    "name": "400 prompt is too long message",
+    "status": 400,
+    "body": "{\"error\":{\"message\":\"prompt is too long: 210000 tokens > 200000 maximum\"}}",
+    "expected": { "reason": "ContextOverflow", "retryable": false }
+  },
+  {
+    "name": "400 max_tokens exclusion is not context overflow",
+    "status": 400,
+    "body": "{\"error\":{\"message\":\"too many tokens: max_tokens must be less than 4096\"}}",
+    "expected": { "reason": "InvalidRequest", "retryable": false }
+  },
+  {
+    "name": "400 tokenhub 400001 input tokens count exceeds model context limit",
+    "status": 400,
+    "body": "{\"error\":{\"type\":\"server_error\",\"message\":\"[400001] Input tokens (1185478) exceed the model context limit 1048576. Please shorten the input.\"}}",
+    "expected": { "reason": "ContextOverflow", "retryable": false, "code": "server_error" },
+    "rustPending": true
+  },
+  {
+    "name": "400 tokenhub model context limit tokens exceeded",
+    "status": 400,
+    "body": "{\"error\":{\"message\":\"[BadRequestError] Input too long: model context limit 1048576 tokens exceeded\"}}",
+    "expected": { "reason": "ContextOverflow", "retryable": false },
+    "rustPending": true
+  },
+  {
+    "name": "400 media limit code too_many_images",
+    "status": 400,
+    "body": "{\"error\":{\"code\":\"too_many_images\",\"message\":\"Limit reached\"}}",
+    "expected": { "reason": "MediaLimit", "retryable": false, "code": "too_many_images" }
+  },
+  {
+    "name": "400 media limit message",
+    "status": 400,
+    "body": "{\"error\":{\"message\":\"Request contains 25 images, exceeding the maximum of 20\"}}",
+    "expected": { "reason": "MediaLimit", "retryable": false }
+  },
+  {
+    "name": "400 media limit excludes non-count pixel unit",
+    "status": 400,
+    "body": "{\"error\":{\"message\":\"too many image pixels in attachment\"}}",
+    "expected": { "reason": "InvalidRequest", "retryable": false }
+  },
+  {
+    "name": "400 invalid thinking signature",
+    "status": 400,
+    "body": "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.1.content.0: Invalid `signature` in `thinking` block\"}}",
+    "expected": { "reason": "InvalidReasoning", "retryable": false, "code": "invalid_request_error" }
+  },
+  {
+    "name": "400 content_filter code",
+    "status": 400,
+    "body": "{\"error\":{\"code\":\"content_filter\",\"message\":\"Filtered\"}}",
+    "expected": { "reason": "ContentFilter", "retryable": false, "code": "content_filter" }
+  },
+  {
+    "name": "429 rate limit with retry-after seconds",
+    "status": 429,
+    "headers": { "retry-after": "12" },
+    "body": "{\"error\":{\"message\":\"Rate limit reached\"}}",
+    "expected": { "reason": "RateLimit", "retryable": true, "retryAfterMs": 12000 }
+  },
+  {
+    "name": "429 retry-after-ms takes precedence over retry-after",
+    "status": 429,
+    "headers": { "retry-after-ms": "250", "retry-after": "12" },
+    "body": "{\"error\":{\"message\":\"Rate limit reached\"}}",
+    "expected": { "reason": "RateLimit", "retryable": true, "retryAfterMs": 250 }
+  },
+  {
+    "name": "429 rate limit with retry-after HTTP-date in future",
+    "status": 429,
+    "headers": { "Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT" },
+    "nowEpochMs": 1792567675500,
+    "body": "{\"error\":{\"message\":\"Slow down\"}}",
+    "expected": { "reason": "RateLimit", "retryable": true, "retryAfterMs": 4500 }
+  },
+  {
+    "name": "429 rate limit with retry-after HTTP-date in past clamps to zero",
+    "status": 429,
+    "headers": { "retry-after": "Wed, 21 Oct 2026 07:28:00 GMT" },
+    "nowEpochMs": 1792567685000,
+    "body": "{\"error\":{\"message\":\"Slow down\"}}",
+    "expected": { "reason": "RateLimit", "retryable": true, "retryAfterMs": 0 }
+  },
+  {
+    "name": "429 token_quota_exceeded is a rate limit",
+    "status": 429,
+    "body": "{\"error\":{\"code\":\"token_quota_exceeded\",\"message\":\"Too many tokens processed per minute\"}}",
+    "expected": { "reason": "RateLimit", "retryable": true, "code": "token_quota_exceeded" }
+  },
+  {
+    "name": "429 token_quota_exceeded alongside insufficient balance is quota",
+    "status": 429,
+    "body": "{\"error\":{\"message\":\"token_quota_exceeded: insufficient balance on account\"}}",
+    "expected": { "reason": "QuotaExceeded", "retryable": false },
+    "rustPending": true
+  },
+  {
+    "name": "429 insufficient_quota code",
+    "status": 429,
+    "body": "{\"error\":{\"code\":\"insufficient_quota\",\"message\":\"You exceeded your current quota\"}}",
+    "expected": { "reason": "QuotaExceeded", "retryable": false, "code": "insufficient_quota" }
+  },
+  {
+    "name": "402 payment required",
+    "status": 402,
+    "body": "{\"error\":{\"message\":\"Payment required\"}}",
+    "expected": { "reason": "QuotaExceeded", "retryable": false }
+  },
+  {
+    "name": "429 FreeLimitGoActiveError ignores x-should-retry true",
+    "status": 429,
+    "headers": { "x-should-retry": "true" },
+    "body": "{\"error\":{\"type\":\"FreeLimitGoActiveError\",\"message\":\"Switch to a Go model\"}}",
+    "expected": { "reason": "QuotaExceeded", "retryable": false, "code": "FreeLimitGoActiveError" }
+  },
+  {
+    "name": "429 x-should-retry false overrides retryable",
+    "status": 429,
+    "headers": { "x-should-retry": "false" },
+    "body": "{\"error\":{\"message\":\"Rate limit reached\"}}",
+    "expected": { "reason": "RateLimit", "retryable": false }
+  },
+  {
+    "name": "400 x-should-retry true overrides non-retryable",
+    "status": 400,
+    "headers": { "x-should-retry": "true" },
+    "body": "{\"error\":{\"message\":\"Transient rejection\"}}",
+    "expected": { "reason": "InvalidRequest", "retryable": true }
+  },
+  {
+    "name": "500 internal server error",
+    "status": 500,
+    "body": "{\"error\":{\"message\":\"Internal server error\"}}",
+    "expected": { "reason": "Provider", "problem": "internal", "retryable": true }
+  },
+  {
+    "name": "502 bad gateway",
+    "status": 502,
+    "body": "Bad Gateway",
+    "expected": { "reason": "Provider", "problem": "internal", "retryable": true }
+  },
+  {
+    "name": "503 service unavailable with retry-after",
+    "status": 503,
+    "headers": { "retry-after": "5" },
+    "body": "{\"error\":{\"message\":\"Service unavailable\"}}",
+    "expected": { "reason": "Provider", "problem": "internal", "retryable": true, "retryAfterMs": 5000 }
+  },
+  {
+    "name": "529 overloaded with x-should-retry false",
+    "status": 529,
+    "headers": { "x-should-retry": "false" },
+    "body": "{\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}",
+    "expected": { "reason": "Provider", "problem": "internal", "retryable": false, "code": "overloaded_error" }
+  },
+  {
+    "name": "400 aws x-amzn-errortype ThrottlingException",
+    "status": 400,
+    "headers": { "x-amzn-errortype": "ThrottlingException:http://internal.amazon.com/coral/com.amazon.coral.service/" },
+    "body": "{\"message\":\"Too many requests, please wait before trying again.\"}",
+    "expected": { "reason": "RateLimit", "retryable": true, "code": "ThrottlingException" }
+  },
+  {
+    "name": "statusless mid-stream overloaded_error",
+    "body": "{\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}",
+    "expected": { "reason": "Provider", "problem": "internal", "retryable": true, "code": "overloaded_error" }
+  },
+  {
+    "name": "statusless unrecognized error stays unknown retryable",
+    "body": "{\"error\":{\"message\":\"Something unexpected happened\"}}",
+    "expected": { "reason": "Provider", "problem": "unknown", "retryable": true }
+  }
+]
