@@ -911,7 +911,8 @@ export function context(base: Base, carrier: Carrier) {
       void carrier.effect({ type: "toast", variant: "error", title: "Plugin", message: `${id} crashed in ${where}: ${message}` })
     }
     const view = (cx: Json) => {
-      if (removed) return { type: "box" }
+      // A hidden root: the slot shows nothing, not even the gap its parent puts before it.
+      if (removed) return { type: "box", visible: false }
       const before = drawing
       drawing = key(cx)
       try {
