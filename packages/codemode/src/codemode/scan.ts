@@ -151,11 +151,14 @@ export interface PreflightProgramOptions {
 }
 
 /**
- * Checks a parsed program for definite runtime errors — undeclared identifiers, assignments to constants, and
- * unhandled calls to unknown static `tools.<path>` targets — before any code or tool call executes.
+ * Checks a parsed program for static errors that fail when reached — undeclared identifiers, assignments to constants,
+ * and directly awaited or returned top-level calls to unknown static `tools.<path>` targets — before any code or tool
+ * call executes.
  *
- * Conservative by design: `typeof`-probed names, `try` blocks with a `catch`, handled tool-promise rejections, and
- * unknown identifiers in a session cell that touches its `globalObject` are skipped to avoid false positives.
+ * Skips `typeof`-probed names, `try` blocks with a `catch`, nested function bodies when the program contains an error
+ * handler (`try/catch`, `.catch`, 2-arg `.then`, `Promise.allSettled`, or `Promise.any`), and unknown identifiers in a
+ * session cell that touches its `globalObject`. Does not analyze branch reachability, so an error in an untaken branch
+ * (such as `if (false)`) is still reported.
  */
 export function preflightProgram(program: Program, options: PreflightProgramOptions): Diagnostic | undefined {
   // Static imports are hoisted and run before any statement or tool call; let the runtime report a missing module first.
@@ -173,12 +176,17 @@ export function preflightProgram(program: Program, options: PreflightProgramOpti
   const scopes: Array<Scope> = [collectScope(program.body, true)]
   const ancestors: Array<AnyNode> = []
   const probed = new Set<string>()
-  const issues: Array<{ readonly unknown?: string; readonly diagnostic: Diagnostic }> = []
+  const issues: Array<{ readonly unknown?: string; readonly inFunction: boolean; readonly diagnostic: Diagnostic }> = []
+  const lastStatement = program.body.at(-1)
   let touchesGlobalObject = false
+  let hasErrorHandler = false
   let tryDepth = 0
+  let fnDepth = 0
 
   const visit = (node: AnyNode | null | undefined): undefined => {
     if (!node) return undefined
+
+    if (isErrorHandlerCall(node)) hasErrorHandler = true
 
     if (node.type === "Identifier") {
       const role = identifierRole(node, ancestors)
@@ -194,10 +202,12 @@ export function preflightProgram(program: Program, options: PreflightProgramOpti
         if (local === undefined && !isTypeof && options.globalObject === node.name) touchesGlobalObject = true
 
         if (tryDepth === 0 && !isTypeof && !isDelete) {
+          const inFunction = fnDepth > 0
           if (kind === undefined) {
             if (!options.allowUnknownIdentifiers) {
               issues.push({
                 unknown: node.name,
+                inFunction,
                 diagnostic: atNode(
                   "ExecutionFailure",
                   node,
@@ -210,6 +220,7 @@ export function preflightProgram(program: Program, options: PreflightProgramOpti
             }
           } else if (role === "write" && kind !== "mutable") {
             issues.push({
+              inFunction,
               diagnostic: atNode(
                 "ExecutionFailure",
                 node,
@@ -221,12 +232,13 @@ export function preflightProgram(program: Program, options: PreflightProgramOpti
                   : undefined,
               ),
             })
-          } else if (local === undefined && node.name === "tools" && options.checkTool !== undefined) {
+          } else if (fnDepth === 0 && local === undefined && node.name === "tools" && options.checkTool !== undefined) {
             const chain = readStaticToolCall(node, ancestors)
-            if (chain.ok && !isHandledToolCall(chain.call, ancestors, chain.callIndex)) {
+            if (chain.ok && isUnhandledToolCall(chain.call, ancestors, chain.callIndex, lastStatement, scopes)) {
               const miss = options.checkTool(chain.path)
               if (miss !== undefined) {
                 issues.push({
+                  inFunction: false,
                   diagnostic: atNode("UnknownTool", chain.call, `Error: ${miss.message}`, miss.suggestions),
                 })
               }
@@ -237,13 +249,18 @@ export function preflightProgram(program: Program, options: PreflightProgramOpti
     }
 
     const pushedScope = enterNodeScope(node, ancestors.at(-1))
+    const entersFunction = isFunctionNode(node)
     ancestors.push(node)
+    if (entersFunction) fnDepth += 1
     if (node.type === "SwitchStatement") {
       visit(node.discriminant)
       if (pushedScope) scopes.push(pushedScope)
       for (const item of node.cases) visit(item)
     } else if (node.type === "TryStatement") {
-      if (node.handler) tryDepth += 1
+      if (node.handler) {
+        hasErrorHandler = true
+        tryDepth += 1
+      }
       visit(node.block)
       if (node.handler) tryDepth -= 1
       visit(node.handler)
@@ -252,14 +269,18 @@ export function preflightProgram(program: Program, options: PreflightProgramOpti
       if (pushedScope) scopes.push(pushedScope)
       visitChildren(node, visit)
     }
+    if (entersFunction) fnDepth -= 1
     ancestors.pop()
     if (pushedScope) scopes.pop()
     return undefined
   }
 
   visit(program)
-  return issues.find((item) => item.unknown === undefined || (!touchesGlobalObject && !probed.has(item.unknown)))
-    ?.diagnostic
+  return issues.find(
+    (item) =>
+      (!item.inFunction || !hasErrorHandler) &&
+      (item.unknown === undefined || (!touchesGlobalObject && !probed.has(item.unknown))),
+  )?.diagnostic
 }
 
 function atNode(kind: DiagnosticKind, node: AnyNode, message: string, suggestions?: ReadonlyArray<string>): Diagnostic {
@@ -272,32 +293,72 @@ function atNode(kind: DiagnosticKind, node: AnyNode, message: string, suggestion
   }
 }
 
-// Missing `tools.*` calls return rejected promises, so callers using `.catch`, 2-arg `.then`, or `Promise.allSettled`
-// handle the miss themselves instead of aborting the script.
-function isHandledToolCall(call: AnyNode, ancestors: ReadonlyArray<AnyNode>, callIndex: number): boolean {
+function isErrorHandlerCall(node: AnyNode): boolean {
+  if (node.type !== "CallExpression" || node.callee.type !== "MemberExpression") return false
+  const method = memberName(node.callee)
+  if (method === "catch") return true
+  if (method === "then" && node.arguments.length >= 2) return true
+  return (
+    node.callee.object.type === "Identifier" &&
+    node.callee.object.name === "Promise" &&
+    (method === "allSettled" || method === "any")
+  )
+}
+
+// Missing `tools.*` calls return rejected promises (unawaited ones only warn), so only flag top-level calls whose
+// rejection flows straight into `await`, `return`, or the program's final expression without being caught or stored.
+function isUnhandledToolCall(
+  call: AnyNode,
+  ancestors: ReadonlyArray<AnyNode>,
+  callIndex: number,
+  lastStatement: Statement | ModuleDeclaration | undefined,
+  scopes: ReadonlyArray<Scope>,
+): boolean {
   let current = call
   let index = callIndex - 1
-  while (index >= 0 && ancestors[index]!.type === "ChainExpression") {
-    current = ancestors[index]!
-    index -= 1
-  }
-  const parent = index >= 0 ? ancestors[index] : undefined
-  const outer = index >= 1 ? ancestors[index - 1] : undefined
-  if (parent?.type === "MemberExpression" && parent.object === current) {
-    if (outer?.type !== "CallExpression" || outer.callee !== parent) return false
-    const method = memberName(parent)
-    return method === "catch" || (method === "then" && outer.arguments.length >= 2)
-  }
-  if (
-    parent?.type === "ArrayExpression" &&
-    outer?.type === "CallExpression" &&
-    outer.arguments[0] === parent &&
-    outer.callee.type === "MemberExpression" &&
-    outer.callee.object.type === "Identifier" &&
-    outer.callee.object.name === "Promise" &&
-    memberName(outer.callee) === "allSettled"
-  ) {
-    return true
+  while (index >= 0) {
+    const parent = ancestors[index]!
+    if (parent.type === "ChainExpression" && parent.expression === current) {
+      current = parent
+      index -= 1
+      continue
+    }
+    if ((parent.type === "AwaitExpression" || parent.type === "ReturnStatement") && parent.argument === current) {
+      return true
+    }
+    if (parent.type === "ExpressionStatement" && parent === lastStatement && parent.expression === current) {
+      return true
+    }
+    const outer = index >= 1 ? ancestors[index - 1] : undefined
+    if (
+      parent.type === "MemberExpression" &&
+      parent.object === current &&
+      outer?.type === "CallExpression" &&
+      outer.callee === parent
+    ) {
+      const method = memberName(parent)
+      if ((method === "then" && outer.arguments.length < 2) || method === "finally") {
+        current = outer
+        index -= 2
+        continue
+      }
+      return false
+    }
+    if (
+      parent.type === "ArrayExpression" &&
+      outer?.type === "CallExpression" &&
+      outer.arguments[0] === parent &&
+      outer.callee.type === "MemberExpression" &&
+      outer.callee.object.type === "Identifier" &&
+      outer.callee.object.name === "Promise" &&
+      memberName(outer.callee) === "all" &&
+      !scopes.some((scope) => scope.has("Promise"))
+    ) {
+      current = outer
+      index -= 2
+      continue
+    }
+    return false
   }
   return false
 }

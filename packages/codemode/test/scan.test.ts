@@ -252,6 +252,17 @@ describe("Runtime.preflight", () => {
     expect(runtime.preflight("try { return 1 } catch (e) { return nope }")?.message).toContain(
       "Unknown identifier 'nope'",
     )
+    // Helper functions may be called inside a try/catch, .catch, or Promise.allSettled; skip their bodies when present.
+    expect(runtime.preflight("function f() { return nope }\ntry { return f() } catch { return 1 }")).toBeUndefined()
+    expect(runtime.preflight("const f = async () => nope\nreturn await f().catch(() => 1)")).toBeUndefined()
+    expect(runtime.preflight("return await Promise.allSettled([1].map(async () => nope))")).toBeUndefined()
+    expect(runtime.preflight("function f() { const x = 1; x = 2 }\ntry { f() } catch {}")).toBeUndefined()
+    expect(runtime.preflight("function f() { return nope }\nreturn f()")?.message).toContain(
+      "Unknown identifier 'nope'",
+    )
+    expect(
+      runtime.preflight("const r = await Promise.allSettled([tools.shop.show({})])\npages = r")?.message,
+    ).toContain("Unknown identifier 'pages'")
     expect(runtime.preflight("delete nope")).toBeUndefined()
     expect(runtime.preflight("   ")).toBeUndefined()
     expect(runtime.preflight("const x = {")).toBeUndefined()
@@ -298,8 +309,15 @@ describe("Runtime.preflight", () => {
       location: { line: 1, column: 14 },
       suggestions: ["Use search to find available tools."],
     })
+    expect(runtime.preflight("return tools.shop.nope({})")?.kind).toBe("UnknownTool")
+    expect(runtime.preflight("tools.shop.nope({})")?.kind).toBe("UnknownTool")
+    expect(runtime.preflight("await tools.shop.nope?.({})")?.kind).toBe("UnknownTool")
     expect(runtime.preflight("return await tools.shop({})")?.message).toContain("is not callable, it is a namespace")
     expect(runtime.preflight("return await tools.shop.nope({}).then((x) => x)")?.kind).toBe("UnknownTool")
+    expect(runtime.preflight("return await tools.shop.nope({}).finally(() => {})")?.kind).toBe("UnknownTool")
+    expect(runtime.preflight("return await Promise.all([tools.shop.show({}), tools.shop.nope({})])")?.kind).toBe(
+      "UnknownTool",
+    )
 
     expect(runtime.preflight("return await tools.shop.show({})")).toBeUndefined()
     expect(runtime.preflight('return await tools.search("shop")')).toBeUndefined()
@@ -309,9 +327,23 @@ describe("Runtime.preflight", () => {
     expect(runtime.preflight("const tools = { nope: () => 1 }; return tools.nope()")).toBeUndefined()
     expect(runtime.preflight("try { await tools.shop.nope({}) } catch {}")).toBeUndefined()
     expect(runtime.preflight("return await tools.shop.nope({}).catch((e) => e.message)")).toBeUndefined()
+    expect(runtime.preflight("return await tools.shop.nope({}).then((x) => x).catch((e) => e.message)")).toBeUndefined()
     expect(runtime.preflight("return await tools.shop.nope({}).then((x) => x, () => null)")).toBeUndefined()
+    expect(runtime.preflight("const p = tools.shop.nope({}); return await p.catch((e) => e.message)")).toBeUndefined()
+    expect(runtime.preflight("tools.shop.nope({}); return 1")).toBeUndefined()
+    expect(runtime.preflight("return await Promise.all([tools.shop.nope({})]).catch(() => [])")).toBeUndefined()
+    expect(runtime.preflight("return await Promise.any([tools.shop.nope({}), Promise.resolve(1)])")).toBeUndefined()
     expect(
       runtime.preflight("return await Promise.allSettled([tools.shop.show({}), tools.shop.nope({})])"),
+    ).toBeUndefined()
+    expect(runtime.preflight("return await Promise.allSettled([1].map(() => tools.shop.nope({})))")).toBeUndefined()
+    expect(
+      runtime.preflight("const load = () => tools.shop.nope({}); return await load().catch((e) => e.message)"),
+    ).toBeUndefined()
+    expect(
+      runtime.preflight(
+        "async function load() { return await tools.shop.nope({}) }\ntry { return await load() } catch {}",
+      ),
     ).toBeUndefined()
     // An undeclared identifier inside a Promise.allSettled argument still throws synchronously.
     expect(runtime.preflight("return await Promise.allSettled([tools.shop.show({ text: nope })])")?.message).toContain(

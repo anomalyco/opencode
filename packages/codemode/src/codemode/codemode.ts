@@ -248,8 +248,8 @@ export type Outcome = Result | Suspended
 export type Runtime<R = never> = {
   readonly catalog: ReadonlyArray<ToolDescription>
   /**
-   * Statically checks a program for undeclared identifiers, assignments to constants, and unhandled calls to unknown
-   * `tools.*` paths before running it. Returns `undefined` when nothing is flagged, including when `code` fails to
+   * Statically checks a program for undeclared identifiers, assignments to constants, and directly awaited or
+   * returned top-level calls to unknown `tools.*` paths before running it. Returns `undefined` when nothing is flagged, including when `code` fails to
    * parse so execution reports the canonical parse error.
    */
   readonly preflight: (
