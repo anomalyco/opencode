@@ -162,7 +162,6 @@ strict_map!('de, WirePermission, WirePermission(None), |map| {
     let mut id = String::new();
     let mut session = String::new();
     let mut action = String::new();
-    let mut legacy_permission = None;
     let mut resources = Vec::new();
     let mut message = String::new();
     let mut meta = PermissionMeta::default();
@@ -173,7 +172,6 @@ strict_map!('de, WirePermission, WirePermission(None), |map| {
             "id" => id = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "sessionID" => session = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "action" => action = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
-            "permission" => legacy_permission = map.next_value::<StrictLenientString>()?.0,
             "resources" => resources = map.next_value::<StrictSeq<StrictStringItem>>()?.0,
             "message" => message = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "metadata" => meta = map.next_value::<PermissionMeta>()?,
@@ -182,12 +180,6 @@ strict_map!('de, WirePermission, WirePermission(None), |map| {
                 map.next_value::<StrictIgnored>()?;
             }
         }
-    }
-
-    if action.trim().is_empty()
-        && let Some(permission) = legacy_permission
-    {
-        action = permission;
     }
 
     if id.is_empty() {

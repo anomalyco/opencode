@@ -137,7 +137,7 @@ pub fn tool_event_summary(
     status: &ToolStatus,
     summary: &opencode_kit::model::ToolSummary,
 ) -> Option<Event> {
-    let kind = if super::rules::current_name(name) == "shell" { Kind::Shell } else { Kind::Subagent };
+    let kind = if name == "shell" { Kind::Shell } else { Kind::Subagent };
     if *status == ToolStatus::Pending {
         return None;
     }

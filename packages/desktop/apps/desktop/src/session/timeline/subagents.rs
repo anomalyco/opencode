@@ -191,7 +191,7 @@ fn is_known_child_unloaded(s: &App, parent: &str, child: &str) -> bool {
     }
     let Some(t) = Tracked::untracked(&s.transcripts).get(parent) else { return false };
     let has_tool = |parts: &[Part]| parts.iter().any(|p| {
-        matches!(p, Part::Tool(tool) if matches!(tool.name.as_str(), "task" | "subagent")
+        matches!(p, Part::Tool(tool) if tool.name == "subagent"
             && tool.payload.summary().meta_session_id() == Some(child))
     });
     t.messages.iter().any(|m| match m {

@@ -372,7 +372,7 @@ fn tool_may_mutate_files(data: &serde_json::Value) -> bool {
 
 /// Tools that never touch the workspace's files, matched ignoring ASCII case without copying the
 /// event's tool name.
-const READ_ONLY_TOOLS: [&str; 10] = ["read", "glob", "grep", "list", "ls", "webfetch", "websearch", "todoread", "skill", "question"];
+const READ_ONLY_TOOLS: [&str; 7] = ["read", "glob", "grep", "webfetch", "websearch", "skill", "question"];
 
 fn shown_checked_out_tree(host: &dyn FilesHost, sid: &str) -> bool {
     let Some(srv) = host.live_server().filter(|s| !s.base.trim_end_matches('/').is_empty()) else { return false };

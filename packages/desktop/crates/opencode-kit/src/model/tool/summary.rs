@@ -381,17 +381,14 @@ impl ToolSummary {
         .find(|s| !s.is_empty())
     }
 
-    /// Non-empty `input["agent"]`, else non-empty `input["subagent_type"]` (`events::tool_event`).
+    /// Non-empty `input["agent"]` (`events::tool_event`).
     pub fn agent_non_empty(&self) -> Option<&str> {
-        self.input
-            .raw_agent()
-            .filter(|s| !s.is_empty())
-            .or_else(|| self.input.raw_subagent_type().filter(|s| !s.is_empty()))
+        self.input.raw_agent().filter(|s| !s.is_empty())
     }
 
-    /// `input["agent"].as_str().or(input["subagent_type"].as_str()).unwrap_or("")` (`subagents::cache`).
-    pub fn agent_or_subagent_type(&self) -> &str {
-        self.input.raw_agent().or_else(|| self.input.raw_subagent_type()).unwrap_or("")
+    /// `input["agent"].as_str().unwrap_or("")` (`subagents::cache`).
+    pub fn agent(&self) -> &str {
+        self.input.raw_agent().unwrap_or("")
     }
 
     pub fn input_session_id(&self) -> Option<&str> { self.input.input_session_id().filter(|s| !s.is_empty()) }
@@ -404,12 +401,11 @@ impl ToolSummary {
         self.input.command().filter(|s| !s.is_empty()).or_else(|| self.meta_command().filter(|s| !s.is_empty()))
     }
 
-    /// `skill_name`: non-empty `metadata.name`, else `input.id`, else `input.name`.
+    /// `skill_name`: non-empty `metadata.name`, else `input.id`.
     pub fn skill_name(&self) -> Option<&str> {
         self.meta_name()
             .filter(|s| !s.is_empty())
             .or_else(|| self.input.input_id().filter(|s| !s.is_empty()))
-            .or_else(|| self.input.input_name().filter(|s| !s.is_empty()))
     }
 
     pub fn source_call_id(&self) -> Option<&str> {

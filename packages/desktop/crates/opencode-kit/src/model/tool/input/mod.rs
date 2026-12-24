@@ -67,14 +67,14 @@ pub(crate) fn tool_title_from_scan(name: &str, scan: &InputScanResult) -> String
         }
     };
     let t: Option<Cow<'_, str>> = match name {
-        "shell" | "bash" => scan.description().or_else(|| scan.command()).map(Cow::Borrowed),
+        "shell" => scan.description().or_else(|| scan.command()).map(Cow::Borrowed),
         "read" | "write" | "edit" => scan.raw_file_or_path().map(|p| Cow::Owned(short(p))),
         "grep" | "glob" => scan.pattern().map(Cow::Borrowed),
-        "task" | "subagent" => {
+        "subagent" => {
             scan.description().or_else(|| scan.prompt_title_line()).map(Cow::Borrowed)
         }
         "webfetch" => scan.url().map(Cow::Borrowed),
-        "skill" => scan.input_name().or_else(|| scan.input_id()).map(Cow::Borrowed),
+        "skill" => scan.input_id().map(Cow::Borrowed),
         _ => None,
     };
     let t = t.as_deref().unwrap_or("");
@@ -126,7 +126,6 @@ struct SubagentInput {
     description: Option<Box<str>>,
     prompt_title_line: Option<Box<str>>,
     raw_agent: Option<Box<str>>,
-    raw_subagent_type: Option<Box<str>>,
     input_session_id: Option<Box<str>>,
 }
 
@@ -146,7 +145,6 @@ pub(crate) struct InputFields {
     pub(crate) input_name: Option<Box<str>>,
     pub(crate) input_id: Option<Box<str>>,
     pub(crate) raw_agent: Option<Box<str>>,
-    pub(crate) raw_subagent_type: Option<Box<str>>,
     pub(crate) input_session_id: Option<Box<str>>,
     pub(crate) offset: Option<i64>,
     pub(crate) limit: Option<i64>,
@@ -160,11 +158,11 @@ pub(crate) struct InputFields {
 enum InputDetail {
     #[default]
     None,
-    /// `read`, `edit`, `multiedit`, `list`: optional single path with optional `offset` / `limit`.
+    /// `read`, `edit`: optional single path with optional `offset` / `limit`.
     File { path: Option<Box<str>>, offset: i64, limit: i64, flags: u8 },
     /// `write`: optional single path with optional `write_lines`.
     Write { path: Option<Box<str>>, lines: u64, flags: u8 },
-    /// `shell` / `bash`: `command` and/or `description`.
+    /// `shell`: `command` and/or `description`.
     Shell { command: Option<Box<str>>, description: Option<Box<str>> },
     /// `execute`: `code_first_line`.
     Execute(Box<str>),
@@ -184,9 +182,9 @@ enum InputDetail {
     Skill { name: Option<Box<str>>, id: Option<Box<str>> },
     /// `question`: `questions_len`.
     Question(usize),
-    /// `subagent` / `task` with only `description` / `prompt_title_line`.
+    /// `subagent` with only `description` / `prompt_title_line`.
     SubagentInline { description: Option<Box<str>>, prompt_title_line: Option<Box<str>> },
-    /// `subagent` / `task` carrying agent / session metadata.
+    /// `subagent` carrying agent / session metadata.
     Subagent(Box<SubagentInput>),
     /// Non-built-in / MCP tool when no built-in summary input keys were populated.
     Custom(Box<CustomInputSummary>),

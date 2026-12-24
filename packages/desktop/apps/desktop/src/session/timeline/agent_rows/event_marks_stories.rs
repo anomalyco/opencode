@@ -251,7 +251,7 @@ fn notices_grouped(s: &mut App) -> (Vec<Part>, Vec<NoticeKind>) {
     s.timeline_fx.expanded.insert("c-call_story_mark_00".into());
     s.timeline_fx.expanded.insert("c-msg_story_mark_notice_00".into());
     let parts = vec![
-        tool(0, "experimental_image_generate", ToolStatus::Completed, json!({ "prompt": "A seer at a desk of glowing cards", "background": true }), json!({ "jobID": "image_story_grouped" })),
+        tool(0, "generate_image", ToolStatus::Completed, json!({ "prompt": "A seer at a desk of glowing cards", "background": true }), json!({ "jobID": "image_story_grouped" })),
         tool(1, "read", ToolStatus::Completed, json!({ "path": "src/timeline/row.rs" }), json!({ "lines": 120 })),
     ];
     let notices = vec![
@@ -335,7 +335,7 @@ fn icon_tiles(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
     s.pending.push(Pending::Permission {
         id: "perm_story_tiles".into(),
         session: child(12),
-        action: "bash".into(),
+        action: "shell".into(),
         resources: vec!["cargo check --workspace".into()],
         message: "Allow running cargo check --workspace?".into(),
         input: None,
@@ -442,7 +442,7 @@ fn running_stack(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
     s.pending.push(Pending::Permission {
         id: "perm_story_stack".into(),
         session: child(25),
-        action: "bash".into(),
+        action: "shell".into(),
         resources: vec!["cargo check --workspace".into()],
         message: "Allow running cargo check --workspace?".into(),
         input: None,
@@ -485,7 +485,7 @@ fn lifecycle_and_rhythm(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind
     s.pending.push(Pending::Permission {
         id: "perm_story_lifecycle".into(),
         session: child(36),
-        action: "bash".into(),
+        action: "shell".into(),
         resources: vec!["cargo check --workspace".into()],
         message: "Allow running cargo check --workspace?".into(),
         input: None,

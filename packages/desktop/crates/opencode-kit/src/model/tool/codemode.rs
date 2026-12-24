@@ -19,16 +19,6 @@ pub const FLATTEN_THRESHOLD: usize = 10;
 pub const CODEMODE_SEARCH_TOOL: &str = "codemode_search";
 pub const CODEMODE_LLM_TOOL: &str = "codemode_llm";
 
-/// Canonical tool name after V1 rename normalization (`rules.ts` `renamed`).
-pub fn current_tool_name(name: &str) -> &str {
-    match name {
-        "bash" => "shell",
-        "task" => "subagent",
-        "apply_patch" | "multiedit" => "patch",
-        other => other,
-    }
-}
-
 /// Splits a namespaced MCP/arbitrary tool name like `figma.get_frame` into `(namespace, method)`.
 pub fn split_tool_namespace(name: &str) -> Option<(&str, &str)> {
     let dot = name.find('.')?;
@@ -51,7 +41,7 @@ pub fn normalize_codemode_tool_name<'a>(raw_tool: &'a str, bun_method: Option<&s
         "search" => Cow::Borrowed(CODEMODE_SEARCH_TOOL),
         "agent" => Cow::Borrowed("subagent"),
         "llm" => Cow::Borrowed(CODEMODE_LLM_TOOL),
-        other => Cow::Borrowed(current_tool_name(other)),
+        other => Cow::Borrowed(other),
     }
 }
 
@@ -312,7 +302,7 @@ impl ExecuteSummaryBuilder {
         };
         let g = &mut self.sum.group;
         g.any = true;
-        match current_tool_name(mapped) {
+        match mapped {
             "edit" | "write" | "patch" => g.has_edit = true,
             "shell" | "execute" => g.runs += 1,
             "read" => {
@@ -321,7 +311,7 @@ impl ExecuteSummaryBuilder {
                     self.reads.insert(p);
                 }
             }
-            "list" | "glob" | "grep" | CODEMODE_SEARCH_TOOL => {
+            "glob" | "grep" | CODEMODE_SEARCH_TOOL => {
                 g.has_explore = true;
                 g.searches += 1;
             }
@@ -383,7 +373,7 @@ impl ExecuteSummaryBuilder {
         sc.valid += 1;
         match norm_tool.as_ref() {
             "read" => sc.reads += 1,
-            "glob" | "grep" | "list" | CODEMODE_SEARCH_TOOL => sc.searches += 1,
+            "glob" | "grep" | CODEMODE_SEARCH_TOOL => sc.searches += 1,
             "shell" => sc.commands += 1,
             CODEMODE_LLM_TOOL => sc.model_calls += 1,
             "subagent" => sc.subagents += 1,

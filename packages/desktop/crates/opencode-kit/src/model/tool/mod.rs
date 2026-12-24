@@ -27,7 +27,7 @@ pub use prepared::{
 };
 pub use codemode::{
     CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, CollapsedCallStatus, CollapsedCallSummary,
-    ExecuteGroupFacts, ExecuteScriptCounts, ExecuteSummary, FLATTEN_THRESHOLD, current_tool_name,
+    ExecuteGroupFacts, ExecuteScriptCounts, ExecuteSummary, FLATTEN_THRESHOLD,
     normalize_codemode_tool_name, split_tool_namespace,
 };
 pub(crate) use cold_str::{COLD_STR_MIN_BYTES, ColdStr};
@@ -418,11 +418,10 @@ impl ToolPayload {
     /// Raw stored metadata JSON slice, decompressing on demand if cold.
     ///
     /// `"output"` / `"opencode-kit.output"` are always spliced out into `PayloadTail`. For built-in
-    /// file-mutation/script tools (`edit`, `multiedit`, `write`, `patch`, `apply_patch`,
-    /// `notebook_edit`, `execute`) unread `"filediff"`, top-level `"diff"`, and
-    /// `files[*].{"before", "after"}` are also spliced out; for Code Mode tools (`execute`,
-    /// `codemode`) unread `toolCalls[*]."output"` and non-flattened `toolCalls[*]."metadata"` are
-    /// spliced out. Custom / MCP tool metadata is retained losslessly.
+    /// file-mutation/script tools (`edit`, `write`, `patch`, `execute`) unread `"filediff"`,
+    /// top-level `"diff"`, and `files[*].{"before", "after"}` are also spliced out; for Code Mode
+    /// tools (`execute`, `codemode`) unread `toolCalls[*]."output"` and non-flattened
+    /// `toolCalls[*]."metadata"` are spliced out. Custom / MCP tool metadata is retained losslessly.
     #[inline]
     pub fn raw_metadata(&self) -> Cow<'_, str> {
         self.0.metadata.as_cow()

@@ -185,7 +185,7 @@ fn note_agent_unloaded(s: &mut App, ty: &str, data: &Value, sid: &str) -> bool {
         _ => return false,
     };
     if event_ty == "session.tool.called"
-        && matches!(data["name"].as_str(), Some("subagent" | "task"))
+        && data["name"].as_str() == Some("subagent")
         && let Some(id) = data["id"].as_str()
     {
         let key = (active_server_scope(s).to_owned(), id.to_owned());

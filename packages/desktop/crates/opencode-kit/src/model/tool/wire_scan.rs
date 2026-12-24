@@ -19,10 +19,7 @@ use crate::model::parse::lenient::{Atom, KeyStr, drain_map, drain_seq, hash64_to
 /// top-level `"diff"`, and `files[*].{"before", "after"}` blobs (top-level or inside Code Mode
 /// `toolCalls[*].metadata`). Custom / MCP tools are excluded so their metadata remains lossless.
 pub(super) fn splices_file_diff_meta(tool_name: &str) -> bool {
-    matches!(
-        tool_name,
-        "edit" | "multiedit" | "write" | "patch" | "apply_patch" | "notebook_edit" | "execute"
-    )
+    matches!(tool_name, "edit" | "write" | "patch" | "execute")
 }
 
 /// Built-in Code Mode execution tools whose wire `metadata.toolCalls[*]` may carry unread
