@@ -2021,16 +2021,8 @@ fn format_rows(terminal: &Terminal, rows: Option<u16>) -> Result<Vec<String>> {
 
 fn format_terminal(terminal: &Terminal, format: Format) -> Result<String> {
     let bytes = terminal.format(format)?;
-    let output = String::from_utf8_lossy(bytes.as_ref()).into_owned();
-    if format != Format::Vt {
-        return Ok(output);
-    }
-    // Ghostty restores tab stops after screen state, moving the cursor in the process.
-    Ok(format!(
-        "{output}\x1b[{};{}H",
-        terminal.cursor_y()? + 1,
-        terminal.cursor_x()? + 1,
-    ))
+    // For VT checkpoints Ghostty restores the cursor itself, including a pending wrap.
+    Ok(String::from_utf8_lossy(bytes.as_ref()).into_owned())
 }
 
 fn update_offsets(info: &Arc<RwLock<ProcessInfo>>, replay: &ReplayBuffer, output_lines: u64) {
@@ -3018,7 +3010,7 @@ mod tests {
     #[test]
     fn rows_do_not_change_viewport_selection_cursor_or_checkpoint() {
         let mut terminal = rows_terminal(10, 3, "one\r\ntwo\r\nthree\r\nfour\r\nfive");
-        terminal.scroll_to_top();
+        terminal.scroll_to_top().unwrap();
         terminal.set_selection((0, 0), (2, 0)).unwrap();
         let viewport = terminal.viewport_row().unwrap();
         let checkpoint = format_terminal(&terminal, Format::Vt).unwrap();
@@ -3111,6 +3103,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn checkpoint_keeps_pending_wrap() {
+        let options = TerminalOptions {
+            cols: 20,
+            rows: 6,
+            max_scrollback: 0,
+        };
+        let mut source = Terminal::new(options).unwrap();
+        source.vt_write(b"12345678901234567890");
+        let checkpoint = format_terminal(&source, Format::Vt).unwrap();
+        let mut restored = Terminal::new(options).unwrap();
+        restored.vt_write(checkpoint.as_bytes());
+        restored.vt_write(b"after");
+        assert_eq!(
+            format_rows(&restored, None).unwrap(),
+            ["12345678901234567890", "after", "", "", "", ""]
+        );
     }
 
     #[test]

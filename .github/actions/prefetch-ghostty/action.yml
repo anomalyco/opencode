@@ -19,14 +19,18 @@ runs:
         echo "GHOSTTY_SOURCE_DIR=$GHOSTTY_SOURCE_DIR" >> "$GITHUB_ENV"
         echo "ZIG_GLOBAL_CACHE_DIR=$ZIG_GLOBAL_CACHE_DIR" >> "$GITHUB_ENV"
 
-    # Zig 0.16 stores portable, content-addressed source tarballs in p/.
+    # Zig stores portable, content-addressed source tarballs in p/. The hash
+    # differs between operating systems, so keep one cache per runner OS.
     - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: .zig-cache/p
-        key: ghostty-packages-${{ steps.pins.outputs.zig }}-${{ steps.pins.outputs.revision }}
-        enableCrossOsArchive: true
+        key: ghostty-packages-${{ runner.os }}-${{ steps.pins.outputs.zig }}-${{ steps.pins.outputs.revision }}
 
+    # Ghostty's themes package has file names with colons, which Windows cannot
+    # unpack, and Windows builds do not use themes. Let the Cargo build fetch the
+    # packages libghostty-vt needs; the cache step still saves them for next time.
     - name: Fetch Zig packages
+      if: runner.os != 'Windows'
       shell: bash
       working-directory: ${{ env.GHOSTTY_SOURCE_DIR }}
       run: |

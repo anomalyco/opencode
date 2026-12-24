@@ -45,15 +45,7 @@ impl Terminal {
         let mut raw = ptr::null_mut();
         // SAFETY: options match the pinned C header; NULL selects Ghostty's allocator.
         check(unsafe {
-            ffi::ghostty_terminal_new(
-                ptr::null(),
-                &mut raw,
-                ffi::GhosttyTerminalOptions {
-                    cols: options.cols,
-                    rows: options.rows,
-                    max_scrollback: options.max_scrollback,
-                },
-            )
+            ffi::ghostty_terminal_new(ptr::null(), &mut raw, options.cols, options.rows)
         })?;
         let terminal = Self {
             raw: NonNull::new(raw).context("Ghostty returned a null terminal")?,
@@ -61,9 +53,16 @@ impl Terminal {
             _actor: PhantomData,
         };
 
-        // SAFETY: userdata is an Rc-derived shared pointer retained until after terminal_free.
+        // SAFETY: the scrollback value is a usize for the duration of the call, and
+        // userdata is an Rc-derived shared pointer retained until after terminal_free.
         // These callbacks only copy responses/mark a title change; they never reenter Ghostty.
         unsafe {
+            let max_scrollback = options.max_scrollback;
+            check(ffi::ghostty_terminal_set(
+                raw,
+                ffi::GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES,
+                ptr::from_ref(&max_scrollback).cast(),
+            ))?;
             check(ffi::ghostty_terminal_set(
                 raw,
                 ffi::GHOSTTY_TERMINAL_OPT_USERDATA,
@@ -214,10 +213,7 @@ impl Terminal {
     }
 
     fn grid_ref(&self, tag: ffi::GhosttyPointTag, x: u16, y: u32) -> Result<ffi::GhosttyGridRef> {
-        let mut value = ffi::GhosttyGridRef {
-            size: size_of::<ffi::GhosttyGridRef>(),
-            ..Default::default()
-        };
+        let mut value = ffi::GhosttyGridRef::default();
         // SAFETY: all tagged unions and sized structs match the pinned header. References
         // remain private and are used only while &self excludes terminal mutations.
         check(unsafe {
@@ -237,7 +233,6 @@ impl Terminal {
 
     fn selection(&self, start: (u16, u32), end: (u16, u32)) -> Result<ffi::GhosttySelection> {
         Ok(ffi::GhosttySelection {
-            size: size_of::<ffi::GhosttySelection>(),
             start: self.grid_ref(ffi::GHOSTTY_POINT_TAG_SCREEN, start.0, start.1)?,
             end: self.grid_ref(ffi::GHOSTTY_POINT_TAG_SCREEN, end.0, end.1)?,
             rectangle: false,
@@ -245,17 +240,17 @@ impl Terminal {
     }
 
     #[cfg(test)]
-    pub fn scroll_to_top(&mut self) {
+    pub fn scroll_to_top(&mut self) -> Result<()> {
         // SAFETY: TOP ignores the zeroed value union.
-        unsafe {
+        check(unsafe {
             ffi::ghostty_terminal_scroll_viewport(
                 self.raw.as_ptr(),
                 ffi::GhosttyTerminalScrollViewport {
-                    tag: ffi::GHOSTTY_SCROLL_VIEWPORT_TOP,
+                    tag: ffi::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_TOP,
                     value: Default::default(),
                 },
             )
-        };
+        })
     }
 
     #[cfg(test)]
@@ -289,27 +284,32 @@ impl Terminal {
 
     #[cfg(test)]
     pub fn selection_text(&self, buffer: &mut [u8]) -> Result<Option<usize>> {
-        let mut written = 0;
-        // SAFETY: NULL selection reads the terminal-owned selection; out buffer is valid.
+        let mut selection = MaybeUninit::<ffi::GhosttySelection>::uninit();
+        // SAFETY: SELECTION writes a GhosttySelection when a selection is active.
         let result = unsafe {
-            ffi::ghostty_terminal_selection_format_buf(
+            ffi::ghostty_terminal_get(
                 self.raw.as_ptr(),
-                ffi::GhosttyTerminalSelectionFormatOptions {
-                    size: size_of::<ffi::GhosttyTerminalSelectionFormatOptions>(),
-                    emit: ffi::GHOSTTY_FORMATTER_FORMAT_PLAIN,
-                    unwrap: true,
-                    trim: true,
-                    selection: ptr::null(),
-                },
-                buffer.as_mut_ptr(),
-                buffer.len(),
-                &mut written,
+                ffi::GHOSTTY_TERMINAL_DATA_SELECTION,
+                selection.as_mut_ptr().cast(),
             )
         };
         if result == ffi::GHOSTTY_NO_VALUE {
             return Ok(None);
         }
         check(result)?;
+        // SAFETY: a successful get initialized the selection snapshot.
+        let selection = unsafe { selection.assume_init() };
+        let formatter = Formatter::new(self, Format::Plain, Some(&selection))?;
+        let mut written = 0;
+        // SAFETY: terminal, selection, and formatter are live; the buffer is valid for its length.
+        check(unsafe {
+            ffi::ghostty_formatter_format_buf(
+                formatter.raw.as_ptr(),
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &mut written,
+            )
+        })?;
         ensure!(
             written <= buffer.len(),
             "Ghostty wrote beyond the selection buffer"
@@ -336,49 +336,58 @@ impl<'a> Formatter<'a> {
         format: Format,
         selection: Option<&'a ffi::GhosttySelection>,
     ) -> Result<Self> {
-        let extras = selection.is_none();
-        let options = ffi::GhosttyFormatterTerminalOptions {
-            size: size_of::<ffi::GhosttyFormatterTerminalOptions>(),
-            emit: match format {
-                Format::Plain => ffi::GHOSTTY_FORMATTER_FORMAT_PLAIN,
-                Format::Vt => ffi::GHOSTTY_FORMATTER_FORMAT_VT,
-            },
-            unwrap: false,
-            trim: true,
-            extra: ffi::GhosttyFormatterTerminalExtra {
-                size: size_of::<ffi::GhosttyFormatterTerminalExtra>(),
-                palette: false,
-                modes: extras,
-                scrolling_region: extras,
-                tabstops: extras,
-                pwd: extras,
-                keyboard: extras,
-                screen: ffi::GhosttyFormatterScreenExtra {
-                    size: size_of::<ffi::GhosttyFormatterScreenExtra>(),
-                    cursor: false,
-                    style: extras,
-                    hyperlink: extras,
-                    protection: extras,
-                    kitty_keyboard: extras,
-                    charsets: extras,
-                },
-            },
-            selection: selection.map_or(ptr::null(), ptr::from_ref),
-        };
         let mut raw = ptr::null_mut();
-        // SAFETY: sized fields are initialized, and both borrowed values outlive the formatter.
+        // SAFETY: the formatter borrows the terminal, which outlives it.
         check(unsafe {
-            ffi::ghostty_formatter_terminal_new(
-                ptr::null(),
-                &mut raw,
-                terminal.raw.as_ptr(),
-                options,
-            )
+            ffi::ghostty_formatter_terminal_new(ptr::null(), &mut raw, terminal.raw.as_ptr())
         })?;
-        Ok(Self {
+        let formatter = Self {
             raw: NonNull::new(raw).context("Ghostty returned a null formatter")?,
             _borrow: PhantomData,
-        })
+        };
+        // Extras only apply to VT output. The checkpoint restores cursor state too,
+        // so a pending wrap at the right margin survives in the rebuilt terminal.
+        let extras = if format == Format::Vt && selection.is_none() {
+            ffi::GHOSTTY_FORMATTER_EXTRAS_ALL & !ffi::GHOSTTY_FORMATTER_EXTRA_PALETTE
+        } else {
+            ffi::GHOSTTY_FORMATTER_EXTRAS_NONE
+        };
+        let emit = match format {
+            Format::Plain => ffi::GHOSTTY_FORMATTER_FORMAT_PLAIN,
+            Format::Vt => ffi::GHOSTTY_FORMATTER_FORMAT_VT,
+        };
+        let unwrap = false;
+        let trim = true;
+        // SAFETY: the formatter is live, every value pointer is valid for its type during
+        // the call, and the selection (when present) outlives the formatter.
+        unsafe {
+            for (option, value) in [
+                (ffi::GHOSTTY_FORMATTER_OPT_EMIT, ptr::from_ref(&emit).cast()),
+                (
+                    ffi::GHOSTTY_FORMATTER_OPT_UNWRAP,
+                    ptr::from_ref(&unwrap).cast(),
+                ),
+                (ffi::GHOSTTY_FORMATTER_OPT_TRIM, ptr::from_ref(&trim).cast()),
+                (
+                    ffi::GHOSTTY_FORMATTER_OPT_EXTRAS,
+                    ptr::from_ref(&extras).cast(),
+                ),
+            ] {
+                check(ffi::ghostty_formatter_set(
+                    formatter.raw.as_ptr(),
+                    option,
+                    value,
+                ))?;
+            }
+            if let Some(selection) = selection {
+                check(ffi::ghostty_formatter_set(
+                    formatter.raw.as_ptr(),
+                    ffi::GHOSTTY_FORMATTER_OPT_SELECTION,
+                    ptr::from_ref(selection).cast(),
+                ))?;
+            }
+        }
+        Ok(formatter)
     }
 }
 
