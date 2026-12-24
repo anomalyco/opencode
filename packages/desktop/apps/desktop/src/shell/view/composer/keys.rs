@@ -87,7 +87,6 @@ impl App {
             || (ev.key == Key::Escape && crate::dictation::is_active(self) && crate::dictation::key(self, ev, tx))
             || self.add_key(ev, tx)
             || self.draft_location_key(ev, tx)
-            || crate::subagents::reply::esc(self, ev, tx)
             || self.queue_edit_key(ev, tx)
             || crate::stop::key(self, ev, tx)
         {

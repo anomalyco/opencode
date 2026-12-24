@@ -2,7 +2,7 @@
 //! reads, and single-session `/api/session/:id` responses.
 //!
 //! Avoids building intermediate `serde_json::Value` (`IndexMap`) DOMs for 500-session lists and
-//! single-session lookups: unread fields (including `"metadata"`) drain via `IgnoredAny` with zero
+//! single-session lookups: unread fields (and unread `"metadata"` keys) drain via `IgnoredAny` with zero
 //! heap allocations, and scalar fields decode directly into interned/packed `SessionInfo` slots.
 
 use std::borrow::Cow;
@@ -149,10 +149,16 @@ map_visitor!('de, WireTime, WireTime::default(), |map| {
     Ok(out)
 });
 
+/// `metadata.codemodeAgent` marker, compared against the session's own `id` in
+/// `SessionFields::finish` regardless of JSON key order (ignoring inherited parent markers).
+/// `closed` matches `CodeModeAgents.isClosedWorker` (`packages/core/src/codemode/agents.ts`),
+/// requiring a boolean `structured` field and `closed: true`.
 #[derive(Default)]
 struct WireCodemodeAgent {
     child_id: Option<Box<str>>,
     run_id: Option<Box<str>>,
+    has_structured: bool,
+    closed: bool,
 }
 
 map_visitor!('de, WireCodemodeAgent, WireCodemodeAgent::default(), |map| {
@@ -161,6 +167,8 @@ map_visitor!('de, WireCodemodeAgent, WireCodemodeAgent::default(), |map| {
         match &*k {
             "childID" => marker.child_id = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|id| !id.is_empty()),
             "runID" => marker.run_id = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|id| !id.is_empty()),
+            "structured" => marker.has_structured = map.next_value::<Atom<'de>>()?.as_bool().is_some(),
+            "closed" => marker.closed = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
             _ => {
                 map.next_value::<IgnoredAny>()?;
             }
@@ -298,13 +306,16 @@ impl SessionFields {
     }
 
     fn finish(self) -> SessionInfo {
+        let own_marker = self
+            .codemode_agent
+            .as_ref()
+            .filter(|m| !self.id.is_empty() && m.child_id.as_deref() == Some(self.id.as_str()));
         let codemode_run = intern_parent_opt(
-            self.codemode_agent
-                .as_ref()
-                .filter(|m| m.child_id.as_deref() == Some(self.id.as_str()))
+            own_marker
                 .and_then(|m| m.run_id.as_deref())
                 .filter(|run| !run.is_empty()),
         );
+        let closed = own_marker.is_some_and(|m| m.closed && m.has_structured);
         let mut info = SessionInfo {
             id: self.id,
             parent: self.parent,
@@ -321,6 +332,7 @@ impl SessionFields {
             created: self.time.created,
             outcome: self.outcome,
             cold: SessionCold::pack(self.revert, self.custom_outcome, self.time.archived, self.fork_source, codemode_run),
+            closed,
         };
         info.set_workspace_id(self.location.1);
         info
