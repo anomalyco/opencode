@@ -25,7 +25,7 @@ import { sessionStatusGutter } from "./dialog-session-list"
 import { Spinner } from "./spinner"
 import { projectName } from "../util/project"
 
-const RECENT_LIMIT = 20
+const RECENT_LIMIT = 8
 export const DialogOpenKey = Symbol("DialogOpen")
 
 type OpenTarget =
