@@ -57,7 +57,21 @@ pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> E
     let source = s.draft_branch_dir();
     let project = s.draft_project();
     let projectless = dir.is_empty() || path::is_scratch(dir);
-    let name = if projectless { Cow::Borrowed(t!("session.new.project.trigger.tooltip")) } else { Cow::Owned(project_or_dir(project, dir)) };
+    let home = !projectless && s.home_folder().is_some_and(|home| path::same_directory(&home, dir));
+    let name = if projectless {
+        Cow::Borrowed(t!("session.new.project.trigger.tooltip"))
+    } else if home {
+        Cow::Borrowed(t!("rune.location.home"))
+    } else {
+        Cow::Owned(project_or_dir(project, dir))
+    };
+    let badge = if projectless {
+        icon(&ic::FOLDER, 16.0).color(p.icon_muted)
+    } else if home {
+        icon(&opencode_feature_switcher::project::view::HOUSE, 16.0).color(p.icon_muted)
+    } else {
+        crate::icons::badge(s, p, project, &name)
+    };
     // Desktop's `TRIGGER`: 28 tall, 6 in and 8 from the end, 4 pt corners, muted words that
     // turn base under the pointer with the hover overlay. It opens the location dialog on its
     // projects (`view.tsx:127`).
@@ -70,7 +84,7 @@ pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> E
             tx.instant();
             s.open_project_switcher();
         })
-        .child(if projectless { icon(&ic::FOLDER, 16.0).color(p.icon_muted) } else { crate::icons::badge(s, p, project, &name) })
+        .child(badge)
         .child(text(name).font(UI).color(p.muted).group_color(p.text).truncate_fade())
         .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted));
     let server = crate::servers::runtime::active(s);

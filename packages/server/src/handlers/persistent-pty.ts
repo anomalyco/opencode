@@ -31,7 +31,6 @@ import { makeBlob } from "./blob"
 import { makeBrowserTunnel } from "./experimental/browser-tunnel"
 import { makeAutomation } from "./automation"
 import { makeJob } from "./job"
-import { makeScratch } from "./location"
 import { makeMachine, makeMachineLink } from "./machine"
 import { makePersistentPtyHandoff } from "./persistent-pty-handoff"
 import { makeMediaGet } from "./media"
@@ -64,7 +63,6 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const endpoint = yield* makePersistentPtyHandoff({ pty, handoff: signal })
     const artifact = yield* makeArtifact
     const job = yield* makeJob
-    const scratch = yield* makeScratch
     const space = yield* makeSpace
     const mediaGet = yield* makeMediaGet
     const blob = yield* makeBlob
@@ -104,7 +102,6 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("push.session.set", (ctx) => push.setSessionBell(ctx.params.sessionID, ctx.payload))
       .handle("push.session.remove", (ctx) => push.removeSessionBell(ctx.params.sessionID))
       .handle("push.settings.set", (ctx) => push.setSettings(ctx.payload))
-      .handle("location.scratch", (ctx) => scratch(ctx.request))
       .handle("space.write", (ctx) => space.write(ctx.payload.changes))
       .handle("space.sync", (ctx) => space.sync(ctx.payload.spaces))
       .handle("space.subscribe", (ctx) => space.subscribe(ctx.payload))
