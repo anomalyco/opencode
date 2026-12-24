@@ -13,14 +13,11 @@ export const input = (message: Message) => ({
   data: message.event.data,
 })
 
-/** Fails unless the server is connected and offers this event type for push with these arguments. */
+/** Fails unless the server is connected and offers this event type for push or poll with these arguments. */
 export const check = Effect.fnUntraced(function* (trigger: Automation.Event) {
   const mcp = yield* Mcp.Service
   const events = yield* mcp.events(trigger.server)
   if (!events) return yield* Effect.fail(new Error(`MCP server ${trigger.server} is not connected or offers no events`))
-  const type = (yield* events.list()).find((type) => type.name === trigger.event)
-  if (!type?.delivery.includes("push"))
-    return yield* Effect.fail(new Error(`No push event type ${trigger.event} on MCP server ${trigger.server}`))
   yield* events.check({ name: trigger.event, arguments: trigger.args })
 })
 
