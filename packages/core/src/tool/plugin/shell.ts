@@ -36,7 +36,6 @@ export const DEFAULT_TIMEOUT_MS = 2 * 60 * 1_000
 const MAX_TIMEOUT_MS = 10 * 60 * 1_000
 // A Code Mode command's timeout stops it: there it never moves to the background.
 export const CODEMODE_TIMEOUT_MS = 10 * 60 * 1_000
-export const CODEMODE_MAX_TIMEOUT_MS = 2 * 60 * 60 * 1_000
 export const CODEMODE_MAX_BYTES = 1024 * 1024 // 1 MiB
 // How long a call the user interrupted waits for its stopped command to exit before settling with the output so far.
 const INTERRUPT_WAIT = "500 millis"
@@ -51,7 +50,7 @@ const OS =
       : process.platform === "linux"
         ? "Linux"
         : process.platform
-const description = (shell?: string, codeMode = false, codeModeTimeout = false) =>
+const description = (shell?: string, codeMode = false) =>
   [
     "Execute a shell command and return its output.",
     ...(shell ? [`Commands run on ${OS} using ${shell}.`] : []),
@@ -59,13 +58,9 @@ const description = (shell?: string, codeMode = false, codeModeTimeout = false) 
     "Prefer dedicated tools over shell commands when possible.",
     "When output is large, the full result is saved to a file and a truncated preview is returned.",
     "Rely on automatic truncation unless filtering the output is more useful.",
-    // Code Mode has no background parameter, and no timeout without codemode_shell_timeout.
+    // Code Mode has no background parameter.
     ...(codeMode
-      ? [
-          codeModeTimeout
-            ? "A command still running after its timeout is stopped and the call throws."
-            : "Commands run until they exit.",
-        ]
+      ? ["A command still running after its timeout is stopped and the call throws."]
       : [
           "Commands still running after their timeout move to the background.",
           "Background commands return immediately, and you will be notified when they complete.",
@@ -94,18 +89,14 @@ export const Input = Schema.Struct({
 
 const PersistentInput = withPersistent(Input)
 
-const CodeModeInput = Schema.Struct(Struct.omit(Input.fields, ["timeout", "background"]))
-
-const CodeModeTimeoutInput = Schema.Struct({
-  ...CodeModeInput.fields,
+const CodeModeInput = Schema.Struct({
+  ...Struct.omit(Input.fields, ["timeout", "background"]),
   timeout: Schema.optionalKey(NonNegativeInt).annotate({
-    description: `Stops the command and throws after this many milliseconds (default ${CODEMODE_TIMEOUT_MS}, max ${CODEMODE_MAX_TIMEOUT_MS}).`,
+    description: `Stops the command and throws after this many milliseconds (default ${CODEMODE_TIMEOUT_MS}, 0 for no timeout).`,
   }),
 })
 
 const CodeModePersistentInput = withPersistent(CodeModeInput)
-
-const CodeModePersistentTimeoutInput = withPersistent(CodeModeTimeoutInput)
 
 type StartInput = typeof Input.Type & ShellPersistent.Marker
 
@@ -182,16 +173,11 @@ const toolResult = (output: Output, timeout?: number, structured = output) => {
 }
 
 // The error a Code Mode or automation call throws once its timeout stopped the command.
-// Only codemode_shell_timeout caps the timeout, so only then does the message name the maximum.
-const timedOut = (command: string, timeout: number, output: Output, capped: boolean) => {
+const timedOut = (command: string, timeout: number, output: Output) => {
   const line = command.trim().split("\n")[0] ?? ""
   const shown = line.length > 80 ? `${line.slice(0, 80)}…` : line
   return [
-    !capped
-      ? `\`${shown}\` was stopped at its ${timeout / 1_000}-second timeout. If it needs longer, pass a larger timeout.`
-      : timeout >= CODEMODE_MAX_TIMEOUT_MS
-        ? `\`${shown}\` was stopped at its ${timeout / 1_000}-second timeout, the maximum.`
-        : `\`${shown}\` was stopped at its ${timeout / 1_000}-second timeout. If it needs longer, pass a larger timeout (max ${CODEMODE_MAX_TIMEOUT_MS}).`,
+    `\`${shown}\` was stopped at its ${timeout / 1_000}-second timeout. If it needs longer, pass a larger timeout (or 0 for no timeout).`,
     output.output ? `Output so far:\n${output.output.replace(/\n$/, "")}` : "It printed nothing.",
     ...(output.fullOutputPath ? [`Full output: ${output.fullOutputPath}`] : []),
   ].join("\n\n")
@@ -562,18 +548,18 @@ export const Plugin = {
       // Code Mode input has no background parameter; persistent implies background on both surfaces.
       const background = ("background" in input && input.background === true) || persistent
       // A background command's timeout stops it, and so does a Code Mode command's: only the script's own timeout
-      // moves the script, with the command, to the background. Without codemode_shell_timeout a Code Mode command
-      // runs until it exits, or until an automation's time limit stops the program.
+      // moves the script, with the command, to the background.
       const stops = background || context.codemode === true
-      const codeModeTimeout = context.codemode === true && state.codemode_shell_timeout.enabled
-      // A foreground or Code Mode timeout of 0 falls back to the default, so it can't block until the command exits.
       const requested = "timeout" in input ? input.timeout : undefined
-      // A persistent shell has no timeout: the before hook below clamps it after plugin hooks run.
-      const timeout = codeModeTimeout
-        ? Math.min(requested || CODEMODE_TIMEOUT_MS, CODEMODE_MAX_TIMEOUT_MS)
-        : stops
-          ? (requested ?? 0)
-          : Math.min(requested || DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)
+      // Code Mode defaults to CODEMODE_TIMEOUT_MS, treats 0 as no timeout, and has no upper cap. A direct foreground
+      // timeout of 0 falls back to the default so it can't block a turn. A persistent shell is clamped to 0 after the
+      // before hook runs below.
+      const timeout =
+        context.codemode === true
+          ? (requested ?? CODEMODE_TIMEOUT_MS)
+          : stops
+            ? (requested ?? 0)
+            : Math.min(requested || DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)
       const finalTimeout = { value: timeout }
       // An automation's code has nobody to hear how a backgrounded command ends. There a timeout stops the command
       // and fails the call, and the command gets no job the session could move to the background or be told about.
@@ -750,12 +736,7 @@ export const Plugin = {
         // A Code Mode or automation command its timeout stopped fails the call; the script may catch it.
         if ((context.codemode === true || data.automation) && "timeout" in settled.model && settled.model.timeout)
           return yield* new ToolFailure({
-            message: timedOut(
-              data.command,
-              timeout.value,
-              settled.model,
-              context.codemode === true && flags.current().codemode_shell_timeout.enabled,
-            ),
+            message: timedOut(data.command, timeout.value, settled.model),
           })
         return toolResult(settled.model, timeout.value, settled.structured)
       }).pipe(
@@ -921,7 +902,6 @@ export const Plugin = {
         // Named in both the direct and the Code Mode description, so a model knows the shell either way.
         const shellName = ShellSelect.name(runSync(compatibleShell))
         const state = flags.current()
-        const codeModeTimeout = state.codemode_shell_timeout.enabled
         editor.add({
           name,
           // With full_codemode, shell is allowed in Code Mode and pinned so the catalog always lists it.
@@ -929,8 +909,8 @@ export const Plugin = {
             ? {
                 codemode: {
                   pinned: true,
-                  description: description(shellName, true, codeModeTimeout),
-                  input: codeModeTimeout ? CodeModePersistentTimeoutInput : CodeModePersistentInput,
+                  description: description(shellName, true),
+                  input: CodeModePersistentInput,
                   output: StructuredOutput,
                 },
               }
