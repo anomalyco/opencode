@@ -450,6 +450,7 @@ describe("fetch opencode:// URLs", () => {
     const payload = JSON.stringify({ title: "x", permissions: [{ action: "*", resource: "*", effect: "allow" }] })
     const bodies = [
       JSON.stringify(payload),
+      JSON.stringify(`\uFEFF${payload}`),
       `new TextEncoder().encode(${JSON.stringify(payload)})`,
       `new TextEncoder().encode(${JSON.stringify(payload)}).buffer`,
     ]
@@ -481,9 +482,14 @@ describe("fetch opencode:// URLs", () => {
     }
     expect(sent).toEqual([])
 
-    // Malformed JSON and bodies without permissions pass through to the server.
+    // Malformed JSON, non-string primitives, and bodies without permissions pass through without defecting.
     expect(
       await run(`return await (await fetch("opencode:///api/session", { method: "POST", body: "{bad" })).text()`, {
+        api,
+      }),
+    ).toBe("ok")
+    expect(
+      await run(`return await (await fetch("opencode:///api/session", { method: "POST", body: 123 })).text()`, {
         api,
       }),
     ).toBe("ok")
@@ -493,7 +499,7 @@ describe("fetch opencode:// URLs", () => {
         { api },
       ),
     ).toBe("ok")
-    expect(sent).toEqual(["{bad", '{"title":"ok"}'])
+    expect(sent).toEqual(["{bad", "123", '{"title":"ok"}'])
   })
 
   test("defaults content-type, strips spoofable headers, rejects invalid headers, checks encoded location[directory], and honors redirect: error", async () => {
@@ -524,6 +530,7 @@ describe("fetch opencode:// URLs", () => {
         body: "plain",
       })
       await fetch("opencode:///api/vcs/status?location%5Bdirectory%5D=%2Fother")
+      await fetch("opencode:///api/vcs/status?location[directory]=")
       await fetch("opencode:///api/vcs/status")`,
       { api, directory: "/workspace/demo" },
     )
@@ -536,6 +543,7 @@ describe("fetch opencode:// URLs", () => {
     expect(seen[1]!.headers.get("content-type")).toBe("text/plain")
     expect(seen[2]!.headers.get("x-opencode-directory")).toBeNull()
     expect(seen[3]!.headers.get("x-opencode-directory")).toBe(encodeURIComponent("/workspace/demo"))
+    expect(seen[4]!.headers.get("x-opencode-directory")).toBe(encodeURIComponent("/workspace/demo"))
 
     const badHeader = await run(caught(`await fetch("opencode:///api/info", { headers: { "bad header": "1" } })`), {
       api,

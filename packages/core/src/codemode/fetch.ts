@@ -129,10 +129,20 @@ const isSessionWrite = (method: string, pathname: string) =>
 
 const rejectSessionPermissions = (body: NonNullable<Init["body"]>) =>
   Effect.gen(function* () {
-    if (body instanceof URLSearchParams) return
+    if (
+      typeof body !== "string" &&
+      !(body instanceof Blob) &&
+      !(body instanceof Uint8Array) &&
+      !(body instanceof ArrayBuffer)
+    )
+      return
+    // Request.json() and HttpApiBuilder strip a single leading UTF-8 BOM, while JSON.parse rejects it.
+    // Blob.text() and TextDecoder.decode() already strip a leading BOM by default.
     const text =
       typeof body === "string"
-        ? body
+        ? body.startsWith("\uFEFF")
+          ? body.slice(1)
+          : body
         : body instanceof Blob
           ? yield* Effect.tryPromise({
               try: () => body.text(),
@@ -140,12 +150,7 @@ const rejectSessionPermissions = (body: NonNullable<Init["body"]>) =>
             })
           : new TextDecoder().decode(body)
     const parsed = parseJson(text)
-    if (
-      Option.isSome(parsed) &&
-      isRecord(parsed.value) &&
-      Object.hasOwn(parsed.value, "permissions") &&
-      parsed.value.permissions !== undefined
-    )
+    if (Option.isSome(parsed) && isRecord(parsed.value) && Object.hasOwn(parsed.value, "permissions"))
       return yield* Effect.fail(new Error("opencode:// cannot set session permissions."))
   })
 
@@ -192,7 +197,7 @@ const fetchOpencode = (url: string, init: Init) =>
     if (
       Option.isSome(location) &&
       !headers.has("x-opencode-directory") &&
-      !target.searchParams.has("location[directory]")
+      !target.searchParams.get("location[directory]")
     )
       headers.set("x-opencode-directory", encodeURIComponent(location.value.directory))
     const response = yield* api.fetch(
