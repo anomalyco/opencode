@@ -91,7 +91,7 @@ fn render_clause(
             // stay `PaintKeep`-reusable across idle frames. `child_exit(Transition::none())`
             // prevents settled `RollingText` wheel slots from ghost-fading over the static digit.
             let num = if !animate {
-                with_stack_key_parts(&["odo-", group_key, "-", c.id.as_str()], |k| {
+                with_stack_key_parts(&["odo-", group_key, "-", c.id.as_ref()], |k| {
                     text(num_str).key(k)
                 })
                 .font(UI.features("\"tnum\""))
@@ -99,7 +99,7 @@ fn render_clause(
                 .transition(Transition::none())
                 .child_exit(Transition::none())
             } else {
-                with_stack_key_parts(&["odo-", group_key, "-", c.id.as_str()], |k| {
+                with_stack_key_parts(&["odo-", group_key, "-", c.id.as_ref()], |k| {
                     crate::odometer::odometer(k, num_str.to_owned(), count as f64, UI, p.text)
                 })
             };
@@ -124,7 +124,7 @@ fn render_clause(
     }
     if !noun_text.is_empty() {
         let noun = if !animate {
-            with_stack_key_parts(&["noun-", group_key, "-", c.id.as_str()], |k| {
+            with_stack_key_parts(&["noun-", group_key, "-", c.id.as_ref()], |k| {
                 text(noun_text).key(k)
             })
             .font(UI)
@@ -132,7 +132,7 @@ fn render_clause(
             .transition(Transition::none())
             .child_exit(Transition::none())
         } else {
-            with_stack_key_parts(&["noun-", group_key, "-", c.id.as_str()], |k| {
+            with_stack_key_parts(&["noun-", group_key, "-", c.id.as_ref()], |k| {
                 InlineSwap::new(k, noun_text, UI, p.text)
                     .extend(true)
                     .build()
@@ -171,7 +171,7 @@ fn render_car(
     animate: bool,
 ) -> El {
     let car = slice.car;
-    let mut r = with_prefixed_key("car-", &car.id, |k| row().key(k))
+    let mut r = with_prefixed_key("car-", car.id, |k| row().key(k))
         .gap(0.0)
         .center_y();
     if animate {

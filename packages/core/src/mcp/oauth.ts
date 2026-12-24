@@ -28,6 +28,7 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import { Credential } from "../credential.js"
 import type { Identity } from "../identity.js"
 import { OauthLoopback } from "../oauth/loopback.js"
+import { toError } from "./errors.js"
 import { OauthCallbackPage } from "../oauth/page.js"
 import { OauthRedirect } from "../oauth/redirect.js"
 import type { Integration } from "../integration.js"
@@ -716,7 +717,7 @@ export const authorize = (input: {
       try: async () =>
         (await configuredDiscovery({ target: input.target, fetchFn })) ??
         discover(input.target.url, { resourceMetadataUrl, fetchFn }),
-      catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      catch: toError,
     })
     const cimd =
       !oauth?.client_id &&
@@ -781,7 +782,7 @@ export const authorize = (input: {
 
     yield* Effect.tryPromise({
       try: () => auth(oauthProvider, { serverUrl: input.target.url, scope: oauth?.scope ?? challenge.scope, fetchFn }),
-      catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      catch: toError,
     })
 
     if (!authorizationUrl)
@@ -801,7 +802,7 @@ export const authorize = (input: {
               scope: oauth?.scope ?? challenge.scope,
               fetchFn,
             }),
-          catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          catch: toError,
         }).pipe(
           Effect.flatMap(() => finalize),
           Effect.tap(() => respond()),

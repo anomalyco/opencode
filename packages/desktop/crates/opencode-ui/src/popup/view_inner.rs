@@ -107,8 +107,8 @@ pub(super) fn collect_layout_geometry(
     }
 }
 
-pub(super) struct AnchorPlacement {
-    pub(super) anchor: String,
+pub(super) struct AnchorPlacement<'a> {
+    pub(super) anchor: &'a str,
     pub(super) point: Option<El>,
     pub(super) align: Align,
     pub(super) side: Side,
@@ -117,11 +117,11 @@ pub(super) struct AnchorPlacement {
 }
 
 #[inline(never)]
-pub(super) fn resolve_anchor_placement(
-    anchor: &PopupAnchor,
+pub(super) fn resolve_anchor_placement<'a>(
+    anchor: &'a PopupAnchor,
     menu: &Menu,
     over_modal: bool,
-) -> AnchorPlacement {
+) -> AnchorPlacement<'a> {
     // Desktop's context menu is not modal (Kobalte `ContextMenu`: `body` keeps `pointer-events: auto`), so
     // what the pointer rests on beside it stays hovered: a tab keeps its close button under its own menu.
     let hover_passes =
@@ -129,9 +129,9 @@ pub(super) fn resolve_anchor_placement(
     // The pointer's spot is physical, so it stays unmirrored in a right-to-left window.
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
     let (anchor_key, point, align, side) = match anchor {
-        PopupAnchor::Key(key) => (key.clone(), None, menu.align, menu.side),
+        PopupAnchor::Key(key) => (key.as_str(), None, menu.align, menu.side),
         &PopupAnchor::Point(x, y) if menu.pointer_trigger => (
-            "popup-point".to_owned(),
+            "popup-point",
             Some(
                 el().key("popup-point")
                     .absolute(x, y)
@@ -147,7 +147,7 @@ pub(super) fn resolve_anchor_placement(
         &PopupAnchor::Point(x, y) => {
             let side = if rtl { Side::Left } else { Side::Right };
             (
-                "popup-point".to_owned(),
+                "popup-point",
                 Some(
                     el().key("popup-point")
                         .absolute(x, y + 2.0)

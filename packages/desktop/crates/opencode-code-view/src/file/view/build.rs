@@ -97,7 +97,7 @@ pub(super) fn on_list_focus(d: &mut CodeDocState, tx: &mut Tx) {
     let Some(to) = d.first_visible_line() else { return };
     d.cursor = to;
     d.rev = d.rev.wrapping_add(1);
-    tx.focus(format!("cl{to}"), tx.focus_visible());
+    tx.focus(StackKey::line(to).as_str(), tx.focus_visible());
 }
 
 #[inline(never)]
@@ -272,7 +272,7 @@ pub(super) fn build_code_view(
             .scroll_bars_xy_styled(bar, bar.horizontal().track_offset(gutter_w, 0.0))
     };
     let root = if pose == PoseRoute::Pilot {
-        pilot_root(root_key.to_owned(), p.bg_base, scroll)
+        pilot_root(root_key, p.bg_base, scroll)
     } else {
         // The rows on `background-stronger`, the panel's own background under them.
         col().key(root_key).w_full().grow(1.0).min_h(0.0).fill(p.bg_base).child(scroll)

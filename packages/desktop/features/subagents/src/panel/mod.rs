@@ -43,7 +43,7 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
     if host.shells().activity.is_detail() { return shells_view::panel(host, p, id); }
     let layout = prepare_panel_layout(host, id)?;
     let clock = panel_clock(host);
-    let scroll_key = format!("activity-scroll-{id}");
+    let scroll_key = ["activity-scroll-", id].concat();
     let window = ViewportWindow::read_if_overflow(&scroll_key, "activity-list", layout.total_h, PANEL_MAX_H);
     let slot_count = layout.items.len() + layout.scripts.len() + layout.media.len() + layout.shell_items.len() + usize::from(layout.has_sep);
     let mut list = WindowedList::new(window, slot_count);
@@ -263,8 +263,9 @@ fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, model: Option<&
 }
 
 fn build_panel_frame(knobs: &Knobs, p: &Pal, id: &str, width: f32, label: String, rows: El) -> El {
-    with_prefixed_key("activity-panel-", id, |k| col().key(k))
-        .role("menu").label(label).above(format!("activity-chip-{id}"), 8.0).w(width).radius(PANEL_RADIUS)
+    let frame = with_prefixed_key("activity-panel-", id, |k| col().key(k)).role("menu").label(label);
+    with_prefixed_key("activity-chip-", id, |anchor| frame.above(anchor, 8.0))
+        .w(width).radius(PANEL_RADIUS)
         .fill(p.layer1).elevate(p.floating).clip_soft(0.0)
         .transition(session_view::popover::motion::transition(knobs, rune::Side::Top, rune::Align::Start))
         .child(rows)

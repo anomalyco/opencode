@@ -61,10 +61,11 @@ fn sleep_one(
     id: &str,
     record: Record,
     now: f64,
-    reason: &str,
+    #[cfg(not(target_arch = "wasm32"))] reason: &str,
 ) {
     sleep_window_half(host, i, id, record);
     host.warmth_untracked().note_slept(id, now);
+    #[cfg(not(target_arch = "wasm32"))]
     eprintln!("plugins: {id} sleeps again ({reason})");
 }
 
@@ -97,6 +98,7 @@ pub fn sleep_recorded(host: &mut dyn PluginDormancyHost, id: &str) -> bool {
     }
     sleep_window_half(host, i, id, record);
     host.run(DormancyAction::ForgetActiveOnly(id));
+    #[cfg(not(target_arch = "wasm32"))]
     eprintln!("plugins: {id} sleeps again (recorded at boot)");
     true
 }
@@ -141,7 +143,15 @@ pub fn sleep_unused(host: &mut dyn PluginDormancyHost) {
         if id == "goal" && !host.query(HostQuery::SettingsOpen) {
             host.run(DormancyAction::NoteGoalSlept);
         }
-        sleep_one(host, i, &id, record, now, "nothing shows it");
+        sleep_one(
+            host,
+            i,
+            &id,
+            record,
+            now,
+            #[cfg(not(target_arch = "wasm32"))]
+            "nothing shows it",
+        );
     }
     reclaim_orphaned_app_halves(host);
     let _ = evict_idle_app_half_compiled(host);
@@ -227,7 +237,15 @@ pub fn poll_active_sleep(host: &mut dyn PluginDormancyHost, tx: &Tx) -> bool {
             if id == "goal" && !host.query(HostQuery::SettingsOpen) {
                 host.run(DormancyAction::NoteGoalSlept);
             }
-            sleep_one(host, i, &id, record, now, "cold while active");
+            sleep_one(
+                host,
+                i,
+                &id,
+                record,
+                now,
+                #[cfg(not(target_arch = "wasm32"))]
+                "cold while active",
+            );
             slept = true;
         }
     }

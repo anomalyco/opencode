@@ -116,10 +116,6 @@ impl NewWorktreeHost for App {
         App::draft_project(self)
     }
 
-    fn projects(&self) -> &[Project] {
-        &self.projects
-    }
-
     fn project(&self, id: &str) -> Option<&Project> {
         App::project(self, id)
     }
@@ -698,10 +694,11 @@ impl Feature<App> for WorkspaceToolsFeature {
             .register_slot(&NEW_WORKTREE)
             .register_slot(&DRAFT_WORKTREE_STAMP)
             .register_slot(&crate::start_location::SERVER_DIRECTORIES)
-            .register_slot(&crate::fulltext::FULLTEXT)
             .register_slot(&crate::home_search::HOME_SEARCH)
             .register_slot(&crate::rune_mcp::RUNE_MCP)
             .register_slot(&crate::rune_mcp::RUNE_MCP_STAMP);
+        #[cfg(not(target_arch = "wasm32"))]
+        builder.register_slot(&crate::fulltext::FULLTEXT);
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "session.location.select",

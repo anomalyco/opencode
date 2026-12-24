@@ -54,7 +54,7 @@ pub enum Bind {
     Sidebar,
     SideToggle,
     OpenProject,
-    NoProject,
+    HomeFolder,
     SelectProject,
     ZoomIn,
     ZoomOut,
@@ -274,7 +274,7 @@ fn table() -> Vec<Binding> {
         // ⌘O opens Quick Open; Open project keeps it inside the project dialog and picker, where
         // Desktop registers `project.open` while its location dialog is mounted.
         scoped(OpenProject, "project.open", key!("command.project.open"), General, view(base::Bind::OpenProject)),
-        hidden(NoProject, "project.none", key!("navigation.section.noProject"), General, on("mod+alt+n")),
+        hidden(HomeFolder, "project.home", key!("rune.location.home"), General, on("mod+alt+n")),
         row(SelectProject, "project.select", key!("session.new.project.search"), General, on("mod+shift+o")),
         // The app menu's View items: Desktop's Settings has no row for them.
         unlisted(ZoomIn, "view.zoomIn", key!("desktop.menu.zoomIn"), General, view(base::Bind::ZoomIn)),
@@ -583,7 +583,7 @@ impl Bind {
             | Self::SettingsWindow
             | Self::Home
             | Self::Sidebar
-            | Self::NoProject
+            | Self::HomeFolder
             | Self::SelectProject
             | Self::ZoomIn
             | Self::ZoomOut

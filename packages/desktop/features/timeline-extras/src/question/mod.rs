@@ -15,7 +15,6 @@ pub mod reply;
 /// and story/scene helpers.
 pub trait QuestionHost {
     fn question_dock(&self) -> &Dock;
-    fn question_dock_mut(&mut self) -> &mut Dock;
     fn knobs(&self) -> &Knobs;
 
     /// Whether the composer currently displays as the question dock.

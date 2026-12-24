@@ -5,7 +5,6 @@
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) mod split_bridge;
 
-use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -447,18 +446,10 @@ fn rows_shared_impl<S: TimelineHost>(
     height: f32,
 ) -> El {
     render::<S>(p, raw, shared, height, move |p, line| {
-        let line = if linked {
-            super::plain::clean(line)
-        } else {
-            Cow::Borrowed(line)
-        };
         let el = if linked {
-            super::plain::linked::<S>(p, &line, font, ink)
+            super::plain::linked::<S>(p, &super::plain::clean(line), font, ink)
         } else {
-            text(line.into_owned())
-                .font(font)
-                .color(ink)
-                .wrap_anywhere()
+            text(line).font(font).color(ink).wrap_anywhere()
         };
         readable(p, el).w_full().min_h(height)
     })
@@ -479,6 +470,34 @@ fn error_impl<S: TimelineHost>(p: &Pal, raw: &str) -> El {
     }).w_full()
 }
 
+#[inline(never)]
+fn resolve_virtual_chunks(raw: &str, shared: Option<Arc<str>>) -> Option<Arc<LogChunks>> {
+    if raw.len() < 2048 && raw.bytes().filter(|&b| b == b'\n').take(16).count() < 16 {
+        return None;
+    }
+    Some(resolve_chunks(raw, shared))
+}
+
+#[inline(never)]
+fn render_chunk_row(chunks: &LogChunks, p: &Pal, i: usize, show: &dyn Fn(&Pal, &str) -> El) -> El {
+    let start = if i == 0 { 0 } else { chunks.ends[i - 1] as usize };
+    let end = chunks.ends[i] as usize;
+    chunks.with_slice(start, end, |slice| show(p, slice.strip_suffix('\n').unwrap_or(slice)))
+}
+
+#[inline(never)]
+fn begin_virtual_log() -> El {
+    col().key("log-rows").growth(GrowthSpec::default())
+}
+
+#[inline(never)]
+fn finish_virtual_log(list: El) -> El {
+    list.virtual_rows_version(0)
+        .virtual_rows_append_only()
+        .virtual_overscan(0.5, 0.25)
+}
+
+#[inline]
 fn render<S: TimelineHost>(
     p: &Pal,
     raw: &str,
@@ -487,26 +506,16 @@ fn render<S: TimelineHost>(
     show: impl Fn(&Pal, &str) -> El + 'static,
 ) -> El {
     let raw = raw.strip_suffix('\n').unwrap_or(raw);
-    if raw.len() < 2048 && raw.bytes().filter(|&b| b == b'\n').take(16).count() < 16 {
+    let Some(chunks) = resolve_virtual_chunks(raw, shared) else {
         return show(p, raw);
-    }
-    let chunks = resolve_chunks(raw, shared);
+    };
     let p = *p;
     let row_count = chunks.ends.len();
-    col()
-        .key("log-rows")
-        .growth(GrowthSpec::default())
-        .virtual_rows_key_with(
-            row_count,
-            height * 4.0,
-            |_: &S, i, emit| opencode_ui::virtual_key::emit_index_key("", i, emit),
-            move |_: &S, i| {
-                let start = if i == 0 { 0 } else { chunks.ends[i - 1] as usize };
-                let end = chunks.ends[i] as usize;
-                chunks.with_slice(start, end, |slice| show(&p, slice.strip_suffix('\n').unwrap_or(slice)))
-            },
-        )
-        .virtual_rows_version(0)
-        .virtual_rows_append_only()
-        .virtual_overscan(0.5, 0.25)
+    let list = begin_virtual_log().virtual_rows_key_with(
+        row_count,
+        height * 4.0,
+        |_: &S, i, emit| opencode_ui::virtual_key::emit_index_key("", i, emit),
+        move |_: &S, i| render_chunk_row(&chunks, &p, i, &show),
+    );
+    finish_virtual_log(list)
 }

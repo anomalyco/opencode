@@ -6,6 +6,7 @@ use opencode_ui::focus::FocusExt;
 use opencode_ui::one_line::one_line;
 use opencode_ui::palette::Pal;
 use opencode_ui::tab::TabExt;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, Drag, El, PointerPress, Tx, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -85,7 +86,7 @@ fn pane_panel_key(pane: SessionPane) -> &'static str {
 fn tab_pill_shell(
     p: &Pal,
     pane: SessionPane,
-    key: String,
+    key: &str,
     width: f32,
     pl: f32,
     pr: f32,
@@ -176,7 +177,7 @@ mod trigger_ops {
     pub(super) trait NewTabOps: 'static {
         fn wire_pill(&self, pill: El, w: &NewTabWire) -> El;
         fn wire_slot(&self, slot: El, w: &NewTabWire) -> El;
-        fn close_btn(&self, p: &Pal, key: String, active: bool, w: &NewTabWire) -> El;
+        fn close_btn(&self, p: &Pal, key: &str, active: bool, w: &NewTabWire) -> El;
     }
 
     const _: Option<&dyn NewTabOps> = None;
@@ -209,7 +210,7 @@ mod trigger_ops {
             })
         }
 
-        fn close_btn(&self, p: &Pal, key: String, active: bool, w: &NewTabWire) -> El {
+        fn close_btn(&self, p: &Pal, key: &str, active: bool, w: &NewTabWire) -> El {
             let (pane, close, close_nid, close_sid) = (w.pane, w.close, w.nid.clone(), w.sid.clone());
             close_button::<H>(
                 p,
@@ -240,8 +241,10 @@ fn new_tab_trigger_inner(p: &Pal, a: NewTabArgs<'_>, ops: &dyn trigger_ops::NewT
         shown: a.active && a.focused,
         close: a.close,
     };
-    let pill = tab_pill_shell(p, a.pane, format!("side-new-{}", a.nid), a.width, 10.0, CLOSE_END, a.active)
-        .label_static(opencode_i18n::t!("session.tab.new"));
+    let pill = with_prefixed_key("side-new-", a.nid, |k| {
+        tab_pill_shell(p, a.pane, k, a.width, 10.0, CLOSE_END, a.active)
+    })
+    .label_static(opencode_i18n::t!("session.tab.new"));
     let pill = ops.wire_pill(pill, &wire).child(
         text(opencode_i18n::t!("session.tab.new"))
             .font(TAB_UI)
@@ -249,9 +252,11 @@ fn new_tab_trigger_inner(p: &Pal, a: NewTabArgs<'_>, ops: &dyn trigger_ops::NewT
             .truncate_fade()
             .shrink(),
     );
-    let close = ops.close_btn(p, format!("side-new-close-{}", a.nid), a.active, &wire);
-    ops.wire_slot(wrap_tab_slot(p, a.width, a.active, false, pill, Some(close)), &wire)
-        .key(format!("side-new-slot-{}", a.nid))
+    let close = with_prefixed_key("side-new-close-", a.nid, |k| {
+        ops.close_btn(p, k, a.active, &wire)
+    });
+    let slot = ops.wire_slot(wrap_tab_slot(p, a.width, a.active, false, pill, Some(close)), &wire);
+    with_prefixed_key("side-new-slot-", a.nid, |k| slot.key(k))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -361,7 +366,7 @@ struct TabTriggerArgs<'a> {
 struct TabTriggerHooks<'a> {
     wire_pill: &'a dyn Fn(El) -> El,
     wire_slot: &'a dyn Fn(El) -> El,
-    close_btn: &'a dyn Fn(String, bool) -> El,
+    close_btn: &'a dyn Fn(&str, bool) -> El,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -405,7 +410,7 @@ fn build_tab_trigger<H: PanelsHost + 'static>(
         }
         slot
     };
-    let close_btn = |close_key: String, always_visible: bool| {
+    let close_btn = |close_key: &str, always_visible: bool| {
         let (tab_key, close_sid) = (key.clone(), sid.clone());
         close_button::<H>(p, close_key, &entry.tab.title, always_visible, move |s: &mut H, tx: &mut Tx| {
             on_mouse_close_tab(s, pane, &tab_key, close.into_mouse_close(&close_sid), !tx.focus_visible(), tx)
@@ -434,7 +439,7 @@ fn build_tab_trigger_inner(p: &Pal, args: TabTriggerArgs<'_>, hooks: &TabTrigger
     let mut pill = tab_pill_shell(
         p,
         pane,
-        pill_key.to_owned(),
+        pill_key,
         width,
         if is_file { 8.0 } else { 10.0 },
         if entry.tab.can_close() { CLOSE_END } else { 10.0 },
@@ -510,7 +515,7 @@ fn build_tab_trigger_inner(p: &Pal, args: TabTriggerArgs<'_>, hooks: &TabTrigger
     let close = entry.tab.can_close().then(|| {
         let always_visible = entry.tab.closable == CloseButtonMode::Standard || active;
         let id = pill_key.strip_prefix("side-tab-").unwrap_or(&entry.key);
-        (hooks.close_btn)(format!("side-tab-close-{id}"), always_visible)
+        with_prefixed_key("side-tab-close-", id, |k| (hooks.close_btn)(k, always_visible))
     });
     (hooks.wire_slot)(wrap_tab_slot(p, width, active, dragging, pill, close))
 }
@@ -520,7 +525,7 @@ fn build_tab_trigger_inner(p: &Pal, args: TabTriggerArgs<'_>, hooks: &TabTrigger
 /// trigger wrapper's gap puts it.
 fn close_button<H: PanelsHost + 'static>(
     p: &Pal,
-    key: String,
+    key: &str,
     title: &str,
     shown: bool,
     close: impl Fn(&mut H, &mut Tx) + 'static,
@@ -530,7 +535,7 @@ fn close_button<H: PanelsHost + 'static>(
     let btn = if title.is_empty() {
         btn.label_static(close_word)
     } else {
-        btn.label(format!("{close_word} {title}"))
+        btn.label([close_word, " ", title].concat())
     };
     btn.size(20.0, 20.0)
         .radius(4.0)

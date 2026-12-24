@@ -497,7 +497,7 @@ impl crate::App {
                 HistoryEffect::WakeAfter(after) => tx.wake_after(after),
                 HistoryEffect::Settle => {
                     if self.route == crate::Route::here(id.to_owned()) {
-                        session_view::jump::settle(self, tx);
+                        session_view::jump::settle_in_place(self, tx);
                     }
                 }
                 HistoryEffect::Repaint => changed = true,

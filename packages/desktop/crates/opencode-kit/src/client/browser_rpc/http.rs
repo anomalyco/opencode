@@ -115,11 +115,11 @@ fn encode_tunnel_write_payload(
     let mut out = Vec::with_capacity(cap);
     let map_err = |e: serde_json::Error| RpcCallError::invalid_input(e.to_string());
     out.extend_from_slice(b"{\"input\":{\"sessionID\":");
-    serde_json::to_writer(&mut out, session_id).map_err(map_err)?;
+    crate::json::to_writer_dyn(&mut out, session_id).map_err(map_err)?;
     out.extend_from_slice(b",\"connectionID\":");
-    serde_json::to_writer(&mut out, connection_id).map_err(map_err)?;
+    crate::json::to_writer_dyn(&mut out, connection_id).map_err(map_err)?;
     out.extend_from_slice(b",\"tunnelID\":");
-    serde_json::to_writer(&mut out, tunnel_id).map_err(map_err)?;
+    crate::json::to_writer_dyn(&mut out, tunnel_id).map_err(map_err)?;
     out.extend_from_slice(b",\"data\":\"");
     // Standard base64 (`A-Za-z0-9+/=`) never contains characters that require JSON escaping.
     base64_into(data, &mut out);

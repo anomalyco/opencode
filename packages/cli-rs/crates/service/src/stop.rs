@@ -110,15 +110,17 @@ pub async fn terminate(info: &Registration, file: &Path, poll: Poll) -> Result<(
     Ok(())
 }
 
-/// Whether `info.pid` is the process that registered in `file`. On Linux, a process that started after
-/// the file was last written cannot have written it. Elsewhere, the service must answer with its pid,
-/// or accept the connection and not answer in time (a hung service).
+/// Whether `info.pid` is the process that registered in `file`. On Linux, a process that started no later
+/// than the file was last written passes without a request. Otherwise, as elsewhere, the service must answer
+/// with its pid, or accept the connection and not answer in time (a hung service): the start time is derived
+/// from the wall clock, so a clock stepped forward after the service started makes it look later than the file.
 async fn registered_process(transport: &dyn Transport, info: &Registration, file: &Path) -> bool {
     #[cfg(target_os = "linux")]
     if let (Some(started), Ok(written)) = (started(info.pid), std::fs::metadata(file).and_then(|meta| meta.modified()))
-    {
         // `/proc` times are in clock ticks; allow for that and for coarse file times.
-        return started <= written + Duration::from_secs(1);
+        && started <= written + Duration::from_secs(1)
+    {
+        return true;
     }
     #[cfg(not(target_os = "linux"))]
     let _ = file;
@@ -209,6 +211,44 @@ mod unix_tests {
         assert!(newer.try_wait().unwrap().is_none() && file.exists());
         newer.kill().unwrap();
         std::fs::remove_file(file).unwrap();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::*;
+    use crate::testing::{Reply, Server};
+
+    /// A file written before its process started, as after the clock is stepped forward, still registers a
+    /// process that the service at its URL confirms by pid.
+    #[tokio::test]
+    async fn a_registration_older_than_its_process_is_checked_with_the_service() {
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let file = std::env::temp_dir().join(format!("opencode-stop-clock-{}.json", std::process::id()));
+        std::fs::write(&file, "{}").unwrap();
+        let file_handle = std::fs::File::options().write(true).open(&file).unwrap();
+        file_handle.set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
+        let info = Registration {
+            id: None,
+            version: None,
+            url: "http://127.0.0.1:4096".into(),
+            pid: child.id(),
+            password: None,
+        };
+        let body: &'static str = Box::leak(format!(r#"{{"version":"2.0.0","pid":{}}}"#, child.id()).into_boxed_str());
+        let confirms = Server::default().reply("http://127.0.0.1:4096/api/info", Reply::json(200, body));
+        let other = Server::default()
+            .reply("http://127.0.0.1:4096/api/info", Reply::json(200, r#"{"version":"2.0.0","pid":1}"#));
+        let gone = Server::default();
+        let results = (
+            registered_process(&confirms, &info, &file).await,
+            registered_process(&other, &info, &file).await,
+            registered_process(&gone, &info, &file).await,
+        );
+        child.kill().unwrap();
+        child.wait().unwrap();
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(results, (true, false, false));
     }
 }
 
