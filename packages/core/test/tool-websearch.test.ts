@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
-import { Context, Effect, Layer } from "effect"
+import { Context, Effect, Fiber, Layer } from "effect"
 import type { HttpClientError } from "effect/http"
+import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Config } from "@opencode/core/config"
 import { Flag } from "@opencode/core/flag"
@@ -355,6 +356,34 @@ describe("WebSearchTool registration", () => {
 
       expect(results.every((item) => item.status === "completed")).toBe(true)
       expect(fixture.formRequests).toHaveLength(1)
+      expect(yield* fixture.kv.get(WebSearch.ProviderKey)).toBe("random")
+    }),
+  )
+
+  it.effect("starts the provider prompt timeout after waiting for the selection lock", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup
+      fixture.formResponse = { status: "answered", answer: { choice: "allow" } }
+      fixture.formWait = Effect.suspend(() =>
+        Effect.sleep(fixture.formRequests.length === 1 ? "2 minutes" : "30 seconds"),
+      )
+      const registry = fixture.registry
+      const execute = (id: string) =>
+        executeTool(registry, {
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id, name: "websearch", input: { query: id } },
+        })
+
+      const first = yield* execute("call-slow-provider-selection").pipe(Effect.forkChild({ startImmediately: true }))
+      const second = yield* execute("call-queued-provider-selection").pipe(Effect.forkChild({ startImmediately: true }))
+
+      yield* TestClock.adjust("1 minute")
+      yield* TestClock.adjust("30 seconds")
+
+      expect(yield* Fiber.join(first)).toMatchObject({ status: "error" })
+      expect(yield* Fiber.join(second)).toMatchObject({ status: "completed" })
+      expect(fixture.formRequests).toHaveLength(2)
       expect(yield* fixture.kv.get(WebSearch.ProviderKey)).toBe("random")
     }),
   )

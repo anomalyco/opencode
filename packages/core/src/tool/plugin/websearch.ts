@@ -144,15 +144,14 @@ export const Plugin = {
                         if (!provider) return yield* new WebSearch.ProviderRequiredError()
                         yield* websearch.select(provider.id)
                         return provider.id
-                      }),
+                      }).pipe(
+                        Effect.timeoutOrElse({
+                          duration: "1 minute",
+                          orElse: () => Effect.fail(new Error("Web search cancelled")),
+                        }),
+                      ),
                     )
-                    .pipe(
-                      Effect.timeoutOrElse({
-                        duration: "1 minute",
-                        orElse: () => Effect.fail(new Error("Web search cancelled")),
-                      }),
-                      Effect.flatMap(search),
-                    )
+                    .pipe(Effect.flatMap(search))
                 }),
               )
               const output = result.results.map((hit) => ({
