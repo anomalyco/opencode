@@ -3139,6 +3139,41 @@ describe("Automation", () => {
       }),
     )
 
+    it.effect("passes automation metadata to permission.evaluate hooks when the code runs", () =>
+      Effect.gen(function* () {
+        const automations = yield* setup()
+        const instances = yield* Instance.Service
+        const session = yield* Session.Service.use((sessions) => sessions.get(sessionID))
+        const metadata: unknown[] = []
+        yield* instances.provide(session)(
+          Effect.gen(function* () {
+            const hooks = yield* PluginHooks.Service
+            yield* hooks.register("permission", "evaluate", (event) =>
+              Effect.sync(() => {
+                metadata.push(event.metadata)
+              }),
+            )
+            yield* automations.create({
+              sessionID,
+              name: "thread",
+              trigger: every("1 minute"),
+              action: code(`return { state: { ran: input.runs } }`),
+            })
+            expect(metadata.length).toBeGreaterThan(0)
+            metadata.length = 0
+            yield* TestClock.adjust("1 minute")
+            yield* automations.tick
+            expect(metadata.length).toBeGreaterThan(0)
+            expect(metadata[0]).toMatchObject({
+              automation: "thread",
+              trigger: { type: "every", every: "1 minute" },
+              unattended: true,
+            })
+          }),
+        )
+      }),
+    )
+
     it.effect("asks for resource-scoped ask rules at creation, and still needs a person for them at run time", () =>
       Effect.gen(function* () {
         const automations = yield* setup()

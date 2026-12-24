@@ -818,6 +818,8 @@ const layer = Layer.effect(
               record.id,
               AutomationCode.run(owner, action, {
                 automationID: record.id,
+                name: record.name,
+                trigger: run.trigger,
                 messageID: SessionMessage.ID.make(id),
                 state: record.state,
                 now,
