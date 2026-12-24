@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { Cause, Deferred, Effect, Fiber, Layer, Schema } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
@@ -812,6 +812,7 @@ describe("Permission", () => {
       yield* setup()
       const { service, fiber, request } = yield* waitForRequest({ save: ["src/*"] })
       const bus = yield* Bus.Service
+      const saved = yield* PermissionSaved.Service
       const replies: string[] = []
       const publishing = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
@@ -831,7 +832,7 @@ describe("Permission", () => {
       yield* Fiber.join(first)
       yield* Fiber.join(fiber)
       expect(replies).toEqual(["once"])
-      expect(yield* (yield* PermissionSaved.Service).list({ projectID: Project.ID.global })).toEqual([])
+      expect(yield* saved.list({ projectID: Project.ID.global })).toEqual([])
     }),
   )
 
@@ -858,6 +859,64 @@ describe("Permission", () => {
       const stop = yield* failPublish(Fiber.interrupt(fiber))
       yield* Effect.addFinalizer(() => stop)
       expect((yield* service.reply({ requestID: request.id, reply: "once" }).pipe(Effect.exit))._tag).toBe("Failure")
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
+
+  it.effect("keeps a request's ID taken while its reply is being published", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const { service, fiber, request } = yield* waitForRequest()
+      const bus = yield* Bus.Service
+      const reused: unknown[] = []
+      const unsubscribe = yield* bus.listen((event) =>
+        event.type === Permission.Event.Replied.type
+          ? service.ask(assertion({ id: request.id, resources: ["other.ts"] })).pipe(
+              Effect.flip,
+              Effect.orDie,
+              Effect.tap((error) => Effect.sync(() => reused.push(error))),
+              Effect.andThen(Effect.die("reply listener failed")),
+            )
+          : Effect.void,
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+      expect((yield* service.reply({ requestID: request.id, reply: "once" }).pipe(Effect.exit))._tag).toBe("Failure")
+      expect(reused).toEqual([expect.any(Permission.AlreadyExistsError)])
+      expect(yield* service.list()).toEqual([request])
+      yield* unsubscribe
+
+      yield* service.reply({ requestID: request.id, reply: "once" })
+      yield* Fiber.join(fiber)
+      expect((yield* service.ask(assertion({ id: request.id }))).effect).toBe("ask")
+    }),
+  )
+
+  it.effect("cancels a request whose reply fails to publish after the scope closed", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const { service, fiber, request } = yield* waitForRequest()
+      const bus = yield* Bus.Service
+      const unsubscribe = yield* bus.listen((event) =>
+        event.type === Permission.Event.Replied.type
+          ? service.close.pipe(Effect.andThen(Effect.die("reply listener failed")))
+          : Effect.void,
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+      expect((yield* service.reply({ requestID: request.id, reply: "once" }).pipe(Effect.exit))._tag).toBe("Failure")
+      const exit = yield* Fiber.await(fiber)
+      expect(exit._tag === "Failure" && Cause.squash(exit.cause)).toBeInstanceOf(Permission.CancelledError)
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
+
+  it.effect("releases the tool when an always reply can't be saved", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const { service, fiber, request } = yield* waitForRequest({ save: ["src/*"] })
+      const add = spyOn(yield* PermissionSaved.Service, "add").mockReturnValue(Effect.die("disk full"))
+      yield* Effect.addFinalizer(() => Effect.sync(() => add.mockRestore()))
+      expect((yield* service.reply({ requestID: request.id, reply: "always" }).pipe(Effect.exit))._tag).toBe("Failure")
+      yield* Fiber.join(fiber)
       expect(yield* service.list()).toEqual([])
     }),
   )

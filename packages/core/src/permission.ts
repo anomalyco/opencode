@@ -231,10 +231,24 @@ const layer = Layer.effect(
     const options = yield* evaluateOptions
     const pending = new Map<ID, Pending>()
     const parents = new Map<string, Tool.CallID>()
+    /** Claimed requests whose reply is being published. If that fails they are pending again, so their IDs stay taken. */
+    const settling = new Set<ID>()
     let closed = false
 
+    const remove = (item: Pending) => pending.get(item.request.id) === item && pending.delete(item.request.id)
+
     /** Whether the request was still pending. Only whoever takes it settles it, so its reply is published once. */
-    const claim = (item: Pending) => pending.get(item.request.id) === item && pending.delete(item.request.id)
+    const claim = (item: Pending) => {
+      if (!remove(item)) return false
+      settling.add(item.request.id)
+      return true
+    }
+
+    const stop = (item: Pending) =>
+      Effect.sync(() => {
+        item.over = true
+        remove(item)
+      })
 
     const publishReply = (item: Pending, reply: Reply) =>
       bus.publish(Permission.Event.Replied, {
@@ -248,10 +262,11 @@ const layer = Layer.effect(
       publishReply(item, reply).pipe(
         Effect.onError(() => {
           if (closed) return Deferred.fail(item.deferred, new CancelledError())
-          return Effect.sync(() => {
-            if (!item.over) pending.set(item.request.id, item)
-          })
+          // In the same tick as the check, so `close` can't miss it.
+          if (!item.over) pending.set(item.request.id, item)
+          return Effect.void
         }),
+        Effect.ensuring(Effect.sync(() => settling.delete(item.request.id))),
       )
 
     const close = Effect.gen(function* () {
@@ -406,9 +421,10 @@ const layer = Layer.effect(
             yield* Deferred.fail(deferred, new CancelledError())
             return item
           }
-          if (pending.has(request.id)) return yield* new AlreadyExistsError({ requestID: request.id })
+          if (pending.has(request.id) || settling.has(request.id))
+            return yield* new AlreadyExistsError({ requestID: request.id })
           pending.set(request.id, item)
-          yield* bus.publish(Permission.Event.Asked, request).pipe(Effect.onError(() => Effect.sync(() => claim(item))))
+          yield* bus.publish(Permission.Event.Asked, request).pipe(Effect.onError(() => stop(item)))
           return item
         }),
       )
@@ -437,12 +453,7 @@ const layer = Layer.effect(
               // Raise defects so tool mapError handlers can't turn a stop into a regular tool result.
               // SessionModelRequest recovers them. Corrections stay typed so the model gets the feedback.
               Effect.catchTag(["Permission.DeclinedError", "Permission.CancelledError"], Effect.die),
-              Effect.ensuring(
-                Effect.sync(() => {
-                  item.over = true
-                  claim(item)
-                }),
-              ),
+              Effect.ensuring(stop(item)),
             )
           }),
         )
