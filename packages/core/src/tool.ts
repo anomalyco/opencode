@@ -754,7 +754,18 @@ const layer = Layer.effect(
                   )
                 const background = yield* CodeModeJob.Current
                 if (!background) return yield* run(context)
-                if (found) return yield* background(context, run)
+                if (found)
+                  return yield* background(
+                    context,
+                    run,
+                    // Repair strips `background` against shell's Code Mode schema, so read the original call input.
+                    mode.full &&
+                      found.id === "shell" &&
+                      isRecord(input.call.input) &&
+                      input.call.input.background === true
+                      ? { background: true }
+                      : undefined,
+                  )
                 // Decoded as the tool will and prepared before a job starts, so bad code fails on this call.
                 const call: Option.Option<CodeMode.Input & CodeModeJob.Options> = Schema.decodeUnknownOption(
                   codemode.tool.input,
