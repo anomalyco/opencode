@@ -807,6 +807,90 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("settles a request once when two replies arrive together", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const { service, fiber, request } = yield* waitForRequest({ save: ["src/*"] })
+      const bus = yield* Bus.Service
+      const replies: string[] = []
+      const publishing = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const unsubscribe = yield* bus.listen((event) => {
+        if (event.type !== Permission.Event.Replied.type) return Effect.void
+        replies.push((event.data as { reply: string }).reply)
+        return Deferred.succeed(publishing, undefined).pipe(Effect.andThen(Deferred.await(release)))
+      })
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const first = yield* service.reply({ requestID: request.id, reply: "once" }).pipe(Effect.forkScoped)
+      yield* Deferred.await(publishing)
+      expect(yield* service.list()).toEqual([])
+      const second = yield* service.reply({ requestID: request.id, reply: "always" }).pipe(Effect.flip)
+      expect(second).toBeInstanceOf(Permission.NotFoundError)
+      yield* service.close
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(first)
+      yield* Fiber.join(fiber)
+      expect(replies).toEqual(["once"])
+      expect(yield* (yield* PermissionSaved.Service).list({ projectID: Project.ID.global })).toEqual([])
+    }),
+  )
+
+  it.effect("keeps a request answerable when publishing its reply fails, unless its tool stopped", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const { service, fiber, request } = yield* waitForRequest({ save: ["src/*"] })
+      const bus = yield* Bus.Service
+      const saved = yield* PermissionSaved.Service
+      const failPublish = (before: Effect.Effect<unknown>) =>
+        bus.listen((event) =>
+          event.type === Permission.Event.Replied.type
+            ? before.pipe(Effect.andThen(Effect.die("reply listener failed")))
+            : Effect.void,
+        )
+      const allow = yield* failPublish(Effect.void)
+      yield* Effect.addFinalizer(() => allow)
+      expect((yield* service.reply({ requestID: request.id, reply: "always" }).pipe(Effect.exit))._tag).toBe("Failure")
+      expect(yield* service.list()).toEqual([request])
+      expect(yield* saved.list({ projectID: Project.ID.global })).toEqual([])
+      expect(fiber.pollUnsafe()).toBeUndefined()
+      yield* allow
+
+      const stop = yield* failPublish(Fiber.interrupt(fiber))
+      yield* Effect.addFinalizer(() => stop)
+      expect((yield* service.reply({ requestID: request.id, reply: "once" }).pipe(Effect.exit))._tag).toBe("Failure")
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
+
+  it.effect("leaves a request to the reply that settles it while an always reply evaluates it", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const bus = yield* Bus.Service
+      const hooks = yield* PluginHooks.Service
+      const first = assertion({ id: Permission.ID.create("per_first"), save: ["src/*"] })
+      const second = assertion({ id: Permission.ID.create("per_second") })
+      yield* service.ask(first)
+      yield* service.ask(second)
+      const replies: unknown[] = []
+      const unsubscribe = yield* bus.listen((event) =>
+        Effect.sync(() => {
+          if (event.type === Permission.Event.Replied.type) replies.push(event.data)
+        }),
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+      yield* hooks.register("permission", "evaluate", () =>
+        service.reply({ requestID: second.id, reply: "reject" }).pipe(Effect.ignore),
+      )
+      yield* service.reply({ requestID: first.id, reply: "always" })
+      expect(replies).toMatchObject([
+        { requestID: first.id, reply: "always" },
+        { requestID: second.id, reply: "reject" },
+      ])
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
+
   it.effect("shows a nested call's request on its parent's row until the scope closes", () =>
     Effect.gen(function* () {
       yield* setup()
