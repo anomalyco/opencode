@@ -47,6 +47,17 @@ export default Runtime.handler(
       }),
     )
     if (response.status === 409) {
+      // Conflicting message IDs also return 409, but nothing was imported, so that one fails.
+      const message = yield* Effect.promise(() => response.text()).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ message: Schema.String })))),
+        Effect.map((body) => body.message),
+        Effect.orElseSucceed(() => undefined),
+      )
+      if (message?.startsWith("Session messages already exist")) {
+        process.stderr.write(`Failed to import session: ${message}${EOL}`)
+        process.exitCode = 1
+        return
+      }
       process.stderr.write(`Session already exists${EOL}`)
       return
     }
