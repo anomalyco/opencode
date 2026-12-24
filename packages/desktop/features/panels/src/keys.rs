@@ -238,6 +238,7 @@ pub fn poll_panels_deferred(
                                     &panels,
                                 );
                             }
+                            crate::state::promote_empty_split_panes(host.side_mut(), &sid);
                             if let Some(left) = left {
                                 changed |= shut_side_region_left_empty(host, &sid, left, tx);
                             }
@@ -646,6 +647,8 @@ fn prune_stale_transient(
         tab_state.preview = None;
         changed = true;
     }
+
+    changed |= crate::tabs::rebalance_split_pane(tabs);
 
     changed
 }

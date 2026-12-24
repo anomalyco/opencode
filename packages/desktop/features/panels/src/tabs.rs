@@ -78,7 +78,9 @@ impl SessionTabs {
             .flatten()
             .filter_map(|(p, val)| Some((SessionPane::parse(p)?, val.as_str()?.to_owned())))
             .collect();
-        Self { active, all, panes, selected }
+        let mut out = Self { active, all, panes, selected };
+        rebalance_split_pane(&mut out);
+        out
     }
 }
 
@@ -162,21 +164,60 @@ pub fn session_pane_tab(tabs: &SessionTabs, pane: SessionPane) -> Option<&str> {
     tabs.selected.get(&pane).map(String::as_str)
 }
 
+/// Promotes `SessionPane::Split` tabs to `SessionPane::Side` whenever `Side` holds no tabs,
+/// keeping a single right-hand pane normalized on `Side`.
+pub fn rebalance_split_pane(tabs: &mut SessionTabs) -> bool {
+    if tabs.all.iter().any(|t| session_tab_pane(tabs, t) == SessionPane::Side) {
+        return false;
+    }
+    let mut changed = false;
+    tabs.panes.retain(|_, pane| {
+        if *pane == SessionPane::Split {
+            changed = true;
+            false
+        } else {
+            true
+        }
+    });
+    let side_sel_valid = tabs
+        .selected
+        .get(&SessionPane::Side)
+        .is_some_and(|k| session_tab_pane(tabs, k) == SessionPane::Side && tabs.all.iter().any(|t| t == k));
+    if let Some(split_sel) = tabs.selected.remove(&SessionPane::Split) {
+        if !side_sel_valid {
+            tabs.selected.insert(SessionPane::Side, split_sel);
+        }
+        changed = true;
+    } else if !side_sel_valid && tabs.selected.remove(&SessionPane::Side).is_some() {
+        changed = true;
+    }
+    changed
+}
+
 pub fn place_session_tabs(
     previous: &SessionTabs,
     next: SessionTabs,
     target: Option<SessionPane>,
+) -> SessionTabs {
+    let use_next_panes = !next.panes.is_empty();
+    place_session_tabs_inner(previous, next, target, use_next_panes)
+}
+
+fn place_session_tabs_inner(
+    previous: &SessionTabs,
+    next: SessionTabs,
+    target: Option<SessionPane>,
+    use_next_panes: bool,
 ) -> SessionTabs {
     let kept_set: Option<HashSet<&str>> = (previous.all.len() > 16)
         .then(|| previous.all.iter().map(String::as_str).collect());
     let is_kept = |tab: &str| {
         kept_set.as_ref().map_or_else(|| previous.all.iter().any(|k| k == tab), |s| s.contains(tab))
     };
-    let has_next_panes = !next.panes.is_empty();
 
     let placed = |tab: &str, index: usize| -> SessionPane {
         if is_kept(tab) {
-            return if has_next_panes {
+            return if use_next_panes {
                 session_tab_pane(&next, tab)
             } else {
                 session_tab_pane(previous, tab)
@@ -216,6 +257,7 @@ pub fn place_session_tabs(
         panes,
         selected: HashMap::new(),
     };
+    let promoted = rebalance_split_pane(&mut out);
     let active_pane = out.active.as_deref().map(|a| session_tab_pane(&out, a));
 
     let selected = {
@@ -238,7 +280,16 @@ pub fn place_session_tabs(
                     .map(String::as_str)
                     .find(|&t| session_tab_pane(&out, t) == pane)
             };
-            let Some(shown) = session_pane_tab(previous, pane) else {
+            let prev_shown = session_pane_tab(previous, pane);
+            let prev_shown = if pane == SessionPane::Side
+                && promoted
+                && prev_shown.is_none_or(|k| !in_next(k) || session_tab_pane(&out, k) != SessionPane::Side)
+            {
+                session_pane_tab(previous, SessionPane::Split).or(prev_shown)
+            } else {
+                prev_shown
+            };
+            let Some(shown) = prev_shown else {
                 if pane != SessionPane::Side
                     && let Some(first) = first_member()
                 {
@@ -316,7 +367,7 @@ pub fn move_session_tab(
     if pane != SessionPane::Side {
         panes.insert(tab.to_owned(), pane);
     }
-    place_session_tabs(
+    place_session_tabs_inner(
         current,
         SessionTabs {
             all: rest,
@@ -325,6 +376,7 @@ pub fn move_session_tab(
             selected: HashMap::new(),
         },
         Some(pane),
+        true,
     )
 }
 
