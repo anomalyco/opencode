@@ -205,6 +205,7 @@ const ORDER: &[&str] = &[
     "demo",
 ];
 
+#[cfg(not(target_arch = "wasm32"))]
 fn home_folder(s: &mut App) {
     side_tabs(s);
     *s.home = "/Users/demo".into();
