@@ -38,6 +38,14 @@ pub(crate) fn listed_under(id: &str) -> Option<&'static str> {
     LISTED_UNDER.iter().find(|(child, _)| *child == id).map(|(_, parent)| *parent)
 }
 
+/// Extra search terms for providers people look up by a related product name, without changing
+/// the displayed label.
+const SEARCH_TERMS: [(&str, &[&str]); 1] = [("google-ai-plan", &["antigravity", "agy"])];
+
+fn search_terms(id: &str) -> &'static [&'static str] {
+    SEARCH_TERMS.iter().find(|(provider, _)| *provider == id).map_or(&[], |(_, terms)| *terms)
+}
+
 fn popular_rank(id: &str) -> usize {
     POPULAR.iter().position(|&p| p == id).unwrap_or(POPULAR.len())
 }
@@ -106,7 +114,11 @@ pub fn groups(host: &dyn ConnectHost) -> Vec<(&'static str, Vec<Row>)> {
         .filter(|i| !listed_under(&i.id).is_some_and(|parent| listed.iter().any(|l| l.id == parent)))
         .filter_map(|i| {
             let of = members(&i.id);
-            let found = query.is_empty() || of.iter().any(|m| fold.contains(&format!("{} {}", m.id, m.name), query));
+            let found = query.is_empty()
+                || of.iter().any(|m| {
+                    fold.contains(&format!("{} {}", m.id, m.name), query)
+                        || search_terms(&m.id).iter().any(|term| fold.contains(term, query))
+                });
             found.then(|| row_of(i, i.name.clone(), &of.iter().flat_map(|m| m.connections.iter()).collect::<Vec<_>>()))
         })
         .collect();    let connected = |r: &Row| r.account.is_some();

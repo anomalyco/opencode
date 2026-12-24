@@ -325,6 +325,30 @@ fn search_matches_integrations_by_id_as_well_as_name() {
 }
 
 #[test]
+fn search_matches_google_ai_ultra_plan_by_search_terms() {
+    for query in ["agy", "anti", "antigravity"] {
+        let kit = Kit::with(
+            json!([
+                { "id": "acme", "name": "Acme", "methods": [{ "type": "key" }], "connections": [] },
+                { "id": "google", "name": "Gemini API key", "methods": [{ "type": "key" }], "connections": [] },
+                {
+                    "id": "google-ai-plan", "name": "Google AI Ultra plan",
+                    "methods": [{ "type": "oauth", "id": "google", "label": "Sign in with Google (AI Ultra)" }],
+                    "connections": [],
+                },
+            ]),
+            "auto",
+        );
+        kit.connect();
+        kit.wait_for("Acme");
+        kit.app.type_text(query);
+        kit.wait_gone("Acme");
+        kit.wait_for("Google AI Ultra plan");
+        assert!(!kit.app.text().contains("Gemini API key"), "unexpected match for {query}:\n{}", kit.app.text());
+    }
+}
+
+#[test]
 fn wraps_the_full_sign_in_notice_and_keeps_the_paste_prompt_whole() {
     for (width, height) in [(100, 40), (80, 24)] {
         let kit = Kit::sized(google(), "google", width, height);
