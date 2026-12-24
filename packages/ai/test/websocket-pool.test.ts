@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { Effect, Fiber, Queue, Stream } from "effect"
+import { Duration, Effect, Fiber, Queue, Stream } from "effect"
 import { Headers } from "effect/http"
 import { TestClock } from "effect/testing"
-import { ai, AIError, Message, TransportError, WebSocket } from "../src/effect.js"
+import { ai, AIError, Message, WebSocket } from "../src/effect.js"
 import { AI, WebSocket as PromiseWebSocket } from "../src/index.js"
 import { OpenAI } from "../src/providers/openai.js"
 import type { ChannelObservation, WebSocketChannelExchange } from "../src/route/transport/index.js"
@@ -48,9 +48,14 @@ const exchange = (
   },
 })
 
-const run = (pool: WebSocket.Pool, session: string, item: WebSocketChannelExchange, idleTimeout?: number) =>
+const run = (
+  source: WebSocketPool.Source,
+  session: string,
+  item: WebSocketChannelExchange,
+  idleTimeout?: Duration.Input | false,
+) =>
   Effect.gen(function* () {
-    const execution = yield* WebSocketPool.executor(pool, { session, idleTimeout }).execute(item)
+    const execution = yield* WebSocketPool.executor(source, { session, idleTimeout }).execute(item)
     return Array.from(yield* Stream.runCollect(execution.frames.pipe(Stream.onEnd(execution.complete))))
   }).pipe(Effect.scoped)
 
@@ -58,7 +63,7 @@ const refused: WebSocket.Connector = {
   connect: () =>
     Effect.fail(
       new AIError({
-        reason: new TransportError({
+        reason: new AIError.Network({
           message: "refused",
           transport: "websocket",
           operation: "request",
@@ -116,7 +121,7 @@ describe("WebSocket pool", () => {
         const checkpoints: unknown[] = []
         const pool = yield* WebSocket.pool({ connector: fixture.connector })
         const error = new AIError({
-          reason: new TransportError({
+          reason: new AIError.Network({
             message: "rejected",
             transport: "websocket",
             operation: "read",
@@ -173,14 +178,59 @@ describe("WebSocket pool", () => {
       )
       yield* TestClock.adjust(100)
       const error = yield* Fiber.join(fiber)
-      expect(error.reason._tag === "Transport" && error.reason.code).toBe("idle-timeout")
+      expect(error.reason._tag === "Network" && error.reason.code).toBe("idle-timeout")
       // A call's own idleTimeout wins over the request's.
       const override = yield* run(pool, "b", { ...exchange("second"), request }, 50).pipe(
         Effect.flip,
         Effect.forkChild({ startImmediately: true }),
       )
       yield* TestClock.adjust(50)
-      expect((yield* Fiber.join(override)).reason._tag).toBe("Transport")
+      expect((yield* Fiber.join(override)).reason._tag).toBe("Network")
+    }),
+  )
+
+  it.effect("takes Durations for its connect timeout, rotation age and idle timeout", () =>
+    Effect.gen(function* () {
+      const fixture = sockets()
+      const events: string[] = []
+      const pool = yield* WebSocket.pool({
+        connector: fixture.connector,
+        rotateAfter: Duration.seconds(10),
+        onEvent: (event) => Effect.sync(() => events.push(event.type)),
+      })
+      yield* run(pool, "a", exchange("first"))
+      // The pool's 10 seconds win over the exchange's 1 second.
+      yield* TestClock.adjust("5 seconds")
+      yield* run(pool, "a", exchange("second"))
+      yield* TestClock.adjust("5 seconds")
+      yield* run(pool, "a", exchange("third"))
+      expect(events.filter((type) => type === "rotation")).toHaveLength(1)
+
+      const hanging = yield* WebSocket.pool({
+        connector: { connect: () => Effect.never },
+        connectTimeout: "2 seconds",
+        fallback: "never",
+      })
+      const connect = yield* run(hanging, "b", exchange("hung")).pipe(
+        Effect.flip,
+        Effect.forkChild({ startImmediately: true }),
+      )
+      yield* TestClock.adjust("2 seconds")
+      expect((yield* Fiber.join(connect)).reason).toMatchObject({ _tag: "Network", code: "connect-timeout" })
+
+      const silent = yield* WebSocket.pool({
+        connector: {
+          connect: () => Effect.succeed({ send: () => Effect.void, receive: Stream.never, close: Effect.void }),
+        },
+      })
+      const idle = yield* run(silent, "c", exchange("idle"), Duration.seconds(3)).pipe(
+        Effect.flip,
+        Effect.forkChild({ startImmediately: true }),
+      )
+      yield* TestClock.adjust("2999 millis")
+      expect(idle.pollUnsafe()).toBeUndefined()
+      yield* TestClock.adjust("1 millis")
+      expect((yield* Fiber.join(idle)).reason).toMatchObject({ _tag: "Network", code: "idle-timeout" })
     }),
   )
 
@@ -198,6 +248,105 @@ describe("WebSocket pool", () => {
         yield* run(pool, "a", exchange("again"))
       }).pipe(Effect.scoped)
       expect(fixture.opened.map((socket) => socket.closed)).toEqual([1, 1, 1])
+    }),
+  )
+
+  it.effect("direct connector rejects binary frames", () =>
+    Effect.gen(function* () {
+      const connector: WebSocket.Connector = {
+        connect: () =>
+          Effect.succeed({
+            send: () => Effect.void,
+            receive: Stream.make(new TextEncoder().encode("completed:first")),
+            close: Effect.void,
+          }),
+      }
+      const error = yield* run(connector, "a", exchange("first")).pipe(Effect.flip)
+      expect(error.reason).toMatchObject({
+        _tag: "Network",
+        code: "message",
+        phase: "receive",
+        delivery: "accepted",
+      })
+    }),
+  )
+
+  it.effect("direct connector enforces idleTimeout and request chunk timeout", () =>
+    Effect.gen(function* () {
+      const silent: WebSocket.Connector = {
+        connect: () => Effect.succeed({ send: () => Effect.void, receive: Stream.never, close: Effect.void }),
+      }
+      const request = ai.request({ model, prompt: "hi", http: { timeout: { chunk: 100 } } })
+      const fromRequest = yield* run(silent, "a", { ...exchange("first"), request }).pipe(
+        Effect.flip,
+        Effect.forkChild({ startImmediately: true }),
+      )
+      yield* TestClock.adjust(100)
+      expect((yield* Fiber.join(fromRequest)).reason).toMatchObject({
+        _tag: "Network",
+        code: "idle-timeout",
+        phase: "receive",
+        delivery: "ambiguous",
+      })
+
+      // A call's own idleTimeout wins over the request's.
+      const override = yield* run(silent, "b", { ...exchange("second"), request }, 50).pipe(
+        Effect.flip,
+        Effect.forkChild({ startImmediately: true }),
+      )
+      yield* TestClock.adjust(49)
+      expect(override.pollUnsafe()).toBeUndefined()
+      yield* TestClock.adjust(1)
+      expect((yield* Fiber.join(override)).reason).toMatchObject({
+        _tag: "Network",
+        code: "idle-timeout",
+        phase: "receive",
+        delivery: "ambiguous",
+      })
+
+      // Stalling after an observed frame reports delivery: "accepted".
+      const partial = yield* Queue.unbounded<string, AIError>()
+      const stalled: WebSocket.Connector = {
+        connect: () =>
+          Effect.succeed({
+            send: () => Effect.void,
+            receive: Stream.fromQueue(partial),
+            close: Queue.shutdown(partial),
+          }),
+      }
+      const afterFrame = yield* run(
+        stalled,
+        "c",
+        { ...exchange("partial", { observe: () => ({ type: "frame", frame: "part" }) }), request },
+        50,
+      ).pipe(Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* Queue.offer(partial, "part")
+      yield* Effect.yieldNow
+      yield* TestClock.adjust(50)
+      expect((yield* Fiber.join(afterFrame)).reason).toMatchObject({
+        _tag: "Network",
+        code: "idle-timeout",
+        phase: "receive",
+        delivery: "accepted",
+      })
+
+      // idleTimeout: false disables the idle timeout.
+      const messages = yield* Queue.unbounded<string, AIError>()
+      const manual: WebSocket.Connector = {
+        connect: () =>
+          Effect.succeed({
+            send: () => Effect.void,
+            receive: Stream.fromQueue(messages),
+            close: Queue.shutdown(messages),
+          }),
+      }
+      const disabled = yield* run(manual, "d", { ...exchange("third"), request }, false).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      )
+      yield* TestClock.adjust("1 hour")
+      expect(disabled.pollUnsafe()).toBeUndefined()
+      yield* Queue.offer(messages, "completed:third")
+      expect(yield* Fiber.join(disabled)).toEqual(["completed:third"])
     }),
   )
 })
@@ -256,6 +405,37 @@ describe("WebSocket calls", () => {
       ["chat", "gpt-5.3-codex"],
     ])
     await pool.closeAll()
+    await client.dispose()
+  })
+
+  test("rejects binary frames from a direct Promise connector", async () => {
+    const frames = [
+      JSON.stringify({ type: "response.created", response: { id: "r1", status: "in_progress" } }),
+      JSON.stringify({ type: "response.completed", response: { id: "r1", status: "completed", output: [] } }),
+    ]
+    const client = AI.make({
+      fetch: () => Promise.reject(new Error("unexpected HTTP")),
+      webSocket: {
+        connect: () => ({
+          send: () => {},
+          close: () => {},
+          receive: (async function* () {
+            const encoder = new TextEncoder()
+            for (const frame of frames) yield encoder.encode(frame)
+          })(),
+        }),
+      },
+    })
+    const error = await client
+      .text({ model, prompt: "hi" }, { webSocket: { session: "s1" } })
+      .catch((cause: unknown) => cause)
+    expect(error).toBeInstanceOf(AIError)
+    expect((error as AIError).reason).toMatchObject({
+      _tag: "Network",
+      code: "message",
+      phase: "receive",
+      delivery: "accepted",
+    })
     await client.dispose()
   })
 })

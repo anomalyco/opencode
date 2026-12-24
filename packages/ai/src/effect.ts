@@ -19,7 +19,6 @@ export const ai = {
   request: Text.request,
   generate: Text.generate,
   text: Text.text,
-  object: Text.object,
   stream: Text.stream,
   loop: Text.loop,
   collect: Text.collect,
@@ -38,10 +37,11 @@ export { WebSocket } from "./websocket.js"
 export { Media } from "./media.js"
 export { Api } from "./effect-api.js"
 export { Provider } from "./provider.js"
-export type { AIService } from "./ai.js"
+// Use `AI.Service`. Declaration emit can't name it through the `AI` namespace, so other packages' inferred types need this.
+export type { AIService } from "./ai-service.js"
 export type { AwaitOptions as GenerationAwaitOptions, Poll } from "./generation.js"
 export { ToolFailure, tool } from "./tool.js"
-export type { ToolExecute } from "./tool.js"
+export type { ExecutableTool, Tool, ToolExecute, ToolOptions } from "./tool.js"
 export { ToolRuntime } from "./tool-runtime.js"
 export type { HttpHandler, HttpMiddleware } from "./route/executor-service.js"
 export type { StreamOptions } from "./route/client.js"

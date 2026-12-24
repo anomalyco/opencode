@@ -3,7 +3,7 @@ import { Base64 } from "effect/encoding"
 import { Api } from "../api.js"
 import { EmbeddingResponse, type EmbeddingRequest } from "../embedding.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, UnsupportedOperationError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { AIError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
 
 const ID = "openai-embeddings"
 const NAME = "OpenAI Embeddings"
@@ -39,7 +39,7 @@ const fromRequest = Effect.fn("OpenAIEmbeddings.fromRequest")(function* (request
   const input = request.values.filter((value) => typeof value === "string")
   if (input.length !== request.values.length)
     return yield* new AIError({
-      reason: new UnsupportedOperationError({
+      reason: new AIError.Unsupported({
         operation: "embedding.media",
         provider: request.model.provider,
         route: request.model.api.name,
@@ -70,8 +70,16 @@ export const protocol: Api.Embedding["protocol"] = MediaProtocol.inline(route, {
           typeof item.embedding !== "string"
             ? Effect.succeed(item.embedding)
             : Effect.fromResult(Base64.decode(item.embedding)).pipe(
-                Effect.map((bytes) => Array.from(new Float32Array(bytes.slice().buffer))),
                 Effect.mapError((cause) => output.invalid(`${NAME} returned an invalid base64 embedding`, cause)),
+                Effect.flatMap((bytes) =>
+                  bytes.byteLength % 4 === 0
+                    ? Effect.succeed(Array.from(new Float32Array(bytes.slice().buffer)))
+                    : Effect.fail(
+                        output.invalid(
+                          `${NAME} returned an invalid base64 embedding: byte length ${bytes.byteLength} is not a multiple of 4`,
+                        ),
+                      ),
+                ),
               ),
       )
       const usage = output.value.usage

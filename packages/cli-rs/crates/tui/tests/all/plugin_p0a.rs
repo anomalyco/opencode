@@ -224,12 +224,18 @@ fn a_hidden_composer_is_not_read_or_edited() {
         unread(&setup);
         refused(&setup, "");
     }
-    let setup = serving(session_route(), Vec::new());
-    setup.app.type_text("unsent");
-    setup.tui.keymap.dispatch("session.child.first", None);
-    setup.wait("the drawer", || !setup.textarea().is_shown());
+    // A subagent's session shows its strip in place of the prompt.
+    let child =
+        support::merge(support::catalog_session(), serde_json::json!({ "id": "ses_a", "parentID": "ses_root" }));
+    let reads = vec![
+        ("/api/session", serde_json::json!({ "data": [&child], "cursor": {} })),
+        ("/api/session/ses_a", serde_json::json!({ "data": child })),
+    ];
+    let setup = serving(session_route(), reads);
+    setup.wait_for("esc");
+    setup.wait("the hidden prompt", || !setup.textarea().is_shown());
     unread(&setup);
-    refused(&setup, "unsent");
+    refused(&setup, "");
 }
 
 #[test]

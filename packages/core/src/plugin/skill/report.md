@@ -29,7 +29,8 @@ diagnostics plus the context needed to reproduce and resolve it.
 
 Do not publish an issue without user confirmation. If GitHub CLI is not
 installed or not authenticated, explain the blocker and provide the exact issue
-title/body for the user.
+title and body so the user can submit it from an authenticated machine or
+browser.
 
 ## Standard Diagnostics
 
@@ -150,3 +151,28 @@ use `--repo owner/name`. If labels are obvious and the repo accepts them, add
 
 After publishing, report the created issue URL to the user and mention any
 diagnostics that were unavailable.
+
+### Headless and SSH Hosts
+
+If `gh` is not authenticated on a headless or SSH host, still provide the exact
+prepared issue title and body so the user can submit it from an authenticated
+machine or browser without configuring credentials on the remote host.
+
+If the user wants to authenticate `gh` on that host, have them run one of these
+in their own terminal — never run `gh auth login` on their behalf or ask them to
+paste a token into chat:
+
+- **Web device flow (no local browser required):** `gh auth login --web` (or
+  `GH_BROWSER=echo gh auth login --web` to print the URL instead of launching a
+  remote or terminal browser). `gh auth login` uses GitHub's device flow and has
+  no `--port` flag: after printing a one-time code, pressing Enter starts
+  polling so the user can complete sign-in at <https://github.com/login/device>
+  in a browser on another device.
+- **Token via environment variable (manual submit):** if `GH_TOKEN` is already
+  set in a shell, the user can submit the confirmed issue themselves with
+  `gh issue create` there. A running OpenCode background service will not
+  inherit variables set later in the user's shell (`gh` recommends `GH_TOKEN`
+  for headless use and fine-grained personal access tokens; see
+  `gh help environment`).
+- **Stored classic PAT via stdin:** `gh auth login --with-token < <token-file>`
+  (classic PAT with minimum scopes `repo`, `read:org`, and `gist`).

@@ -8,6 +8,7 @@ import { Clock, Deferred, Duration, Effect, FileSystem, Queue, Schedule, Schema 
 import { NetAddress } from "effect/net"
 import { TestClock } from "effect/testing"
 import fs from "node:fs/promises"
+import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -251,11 +252,16 @@ test("saved service environment cannot move the registration's state directory",
   }
 })
 
-test.skipIf(process.platform === "win32" || !Bun.which("lsof"))("port owner names the listening process", async () => {
+test.skipIf(process.platform !== "win32" && !Bun.which("lsof"))("port owner names the listening process", async () => {
   using listener = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })
   using wildcard = Bun.serve({ hostname: "0.0.0.0", port: 0, fetch: () => new Response() })
+  // `netstat` and `tasklist` can exceed the 1 s default on loaded Windows CI runners.
   const describe = (port: number | undefined, hostname?: string) =>
-    Effect.runPromise(PortOwner.describe(port ?? 0, hostname).pipe(Effect.provide(LayerNode.compile(AppProcess.node))))
+    Effect.runPromise(
+      PortOwner.describe(port ?? 0, hostname, process.platform === "win32" ? "10 seconds" : undefined).pipe(
+        Effect.provide(LayerNode.compile(AppProcess.node)),
+      ),
+    )
   expect(await describe(listener.port)).toStartWith(`PID ${process.pid} (`)
   expect(await describe(listener.port, "127.0.0.1")).toStartWith(`PID ${process.pid} (`)
   expect(await describe(listener.port, "localhost")).toStartWith(`PID ${process.pid} (`)
@@ -281,7 +287,54 @@ test.skipIf(process.platform === "win32")("port owner gives up on a lookup that 
   }
 })
 
-test.skipIf(process.platform === "win32")("port owner is unknown for a free port", async () => {
+// Windows refuses a bind inside one of its excluded port ranges with EACCES. It often excludes these HTTP.sys ports.
+const reservedPort =
+  process.platform === "win32"
+    ? (
+        await Promise.all(
+          [5357, 5985, 47001].map(
+            (port) =>
+              new Promise<number | undefined>((resolve) => {
+                const server = net.createServer()
+                server.once("error", (error: NodeJS.ErrnoException) =>
+                  resolve(error.code === "EACCES" ? port : undefined),
+                )
+                server.listen(port, "127.0.0.1", () => server.close(() => resolve(undefined)))
+              }),
+          ),
+        )
+      ).find((port) => port !== undefined)
+    : undefined
+
+test.skipIf(reservedPort === undefined)("port owner names the range Windows reserves a port in", async () => {
+  const port = reservedPort ?? 0
+  const run = <A>(effect: Effect.Effect<A, never, AppProcess.Service>) =>
+    Effect.runPromise(effect.pipe(Effect.provide(LayerNode.compile(AppProcess.node))))
+  const range = await run(PortOwner.reserved(port, "127.0.0.1"))
+  expect(range).toBeDefined()
+  const [start, end = start] = (range ?? "").split("-").map(Number)
+  expect(start).toBeLessThanOrEqual(port)
+  expect(end).toBeGreaterThanOrEqual(port)
+  using listener = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })
+  expect(await run(PortOwner.reserved(listener.port ?? 0, "127.0.0.1"))).toBeUndefined()
+})
+
+test.skipIf(process.platform !== "win32")("port owner remedy names the OpenCode process to end on Windows", () => {
+  expect(PortOwner.remedy("PID 20788 (opencode-cli.exe)")).toContain("taskkill /PID 20788 /F")
+  expect(PortOwner.remedy("PID 20788 (opencode-cli.exe)")).toStartWith("It is likely an OpenCode process")
+  expect(PortOwner.remedy("PID 20788 (bun.exe)")).toStartWith("If it is an OpenCode process")
+  expect(PortOwner.remedy("PID 20788 (bun.exe)")).toContain("taskkill /PID 20788 /F")
+  expect(PortOwner.remedy("PID 20788")).toStartWith("If it is an OpenCode process")
+  expect(PortOwner.remedy("PID 20788")).toContain("taskkill /PID 20788 /F")
+  expect(PortOwner.remedy(undefined)).toContain("opencode-cli.exe or bun.exe in Task Manager")
+  expect(PortOwner.remedy("PID 4 (System)")).toBe(
+    "Configure another port with `opencode service set port <port>` and start the service again.",
+  )
+  for (const owner of [undefined, "PID 20788", "PID 20788 (opencode-cli.exe)", "PID 20788 (bun.exe)"])
+    expect(PortOwner.remedy(owner)).toContain("opencode service set port <port>")
+})
+
+test("port owner is unknown for a free port", async () => {
   const free = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })
   const port = free.port ?? 0
   free.stop(true)
@@ -605,7 +658,7 @@ test("the original managed service contender binds when the occupied port is rel
   const contender = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"], {
     env: isolatedEnv(root),
     stderr: "pipe",
-    stdout: "ignore",
+    stdout: "pipe",
   })
   const stderr = new Response(contender.stderr).text()
   try {
@@ -614,11 +667,11 @@ test("the original managed service contender binds when the occupied port is rel
     expect(requests).toEqual(["/api/info", "/api/info"])
     await listener.stop(true)
 
-    const info = await Promise.race([
-      waitForInfo(registration, (info) => info.pid === contender.pid),
-      contender.exited.then(() => undefined),
-    ])
-    expect(info?.pid, contender.exitCode === null ? undefined : await stderr).toBe(contender.pid)
+    // Polling the registration here would hold the stale file open while the contender renames its own over it,
+    // which Windows refuses with EPERM.
+    const ready = await listening(contender.stdout)
+    expect(ready, ready ? undefined : await stderr).toBe(true)
+    expect((await waitForInfo(registration)).pid).toBe(contender.pid)
     const endpoint = await Effect.runPromise(
       Service.discover({ file: registration }).pipe(
         Effect.filterOrFail((value) => value !== undefined),
@@ -774,17 +827,30 @@ test.concurrent("a failed service stays registered and owns the selected port un
 // A state that never comes hangs until the test timeout.
 const turn = () => new Promise((resolve) => setImmediate(resolve))
 
-async function waitForInfo(file: string, accept: (info: Info) => boolean = () => true) {
+// Only for a registration that does not exist yet: each check fails to open it until it appears. Polling one the
+// service will rename over holds it open, and Windows then refuses the rename with EPERM.
+async function waitForInfo(file: string) {
   while (true) {
     const value = await Bun.file(file)
       .json()
       .catch(() => undefined)
-    if (value !== undefined) {
-      const info = await Schema.decodeUnknownPromise(Service.Info)(value)
-      if (accept(info)) return info
-    }
+    if (value !== undefined) return Schema.decodeUnknownPromise(Service.Info)(value)
     await turn()
   }
+}
+
+// A service prints this once it has registered and booted; false if it exits first. The stream is left open rather
+// than cancelled, so a later write by the child cannot fail on a closed pipe.
+async function listening(stdout: ReadableStream<Uint8Array>) {
+  const reader = stdout.getReader()
+  const decoder = new TextDecoder()
+  let text = ""
+  while (!text.includes("server listening on ")) {
+    const chunk = await reader.read()
+    if (chunk.done) return false
+    text += decoder.decode(chunk.value, { stream: true })
+  }
+  return true
 }
 
 // The registration is written once the port is bound, before the server has booted. Until then /api/info answers

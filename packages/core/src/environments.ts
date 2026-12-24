@@ -44,40 +44,50 @@ const layer = Layer.effect(
     const workspaces = yield* Workspace.Service
     const local = host.available ? Environment.local(spawner) : Environment.bare(spawner)
 
+    const classify = (id: Environment.ID) => {
+      if (id === Environment.localID) return { type: "local" as const }
+      if (Workspace.isID(id)) return { type: "workspace" as const, id }
+      return { type: "machine" as const }
+    }
+
     // Workspace.connect builds a lazy per-operation driver without waking or provisioning here.
     const sandbox = (id: Workspace.ID) =>
       Effect.map(workspaces.connect(id), (driver) => Environment.workspace(id, driver))
 
     return Service.of({
       get: Effect.fn("Environments.get")(function* (id: Environment.ID) {
-        if (id === Environment.localID) return local
-        if (Workspace.isID(id)) return yield* sandbox(id)
+        const target = classify(id)
+        if (target.type === "local") return local
+        if (target.type === "workspace") return yield* sandbox(target.id)
         return yield* machines
           .get(id)
           .pipe(Effect.catchTag("Machines.NotFound", (error) => Effect.succeed(Environment.unavailable(id, error))))
       }),
       lookup: Effect.fn("Environments.lookup")(function* (id: Environment.ID) {
-        if (id === Environment.localID) return local
-        if (Workspace.isID(id)) {
-          if (!(yield* workspaces.exists(id))) return yield* new Workspace.NotFound({ workspaceID: id })
-          return yield* sandbox(id)
+        const target = classify(id)
+        if (target.type === "local") return local
+        if (target.type === "workspace") {
+          if (!(yield* workspaces.exists(target.id))) return yield* new Workspace.NotFound({ workspaceID: target.id })
+          return yield* sandbox(target.id)
         }
         return yield* machines.get(id)
       }),
       has: Effect.fn("Environments.has")(function* (id: Environment.ID) {
-        if (id === Environment.localID) return true
-        if (Workspace.isID(id)) return yield* workspaces.exists(id)
+        const target = classify(id)
+        if (target.type === "local") return true
+        if (target.type === "workspace") return yield* workspaces.exists(target.id)
         return yield* machines.get(id).pipe(
           Effect.as(true),
           Effect.catchTag("Machines.NotFound", () => Effect.succeed(false)),
         )
       }),
       availability: Effect.fn("Environments.availability")(function* (id: Environment.ID) {
-        if (id === Environment.localID) return ready
-        if (Workspace.isID(id)) {
-          if (yield* workspaces.connected(id)) return ready
-          if (yield* workspaces.exists(id)) return cold
-          return { _tag: "Unavailable", error: new Workspace.NotFound({ workspaceID: id }) }
+        const target = classify(id)
+        if (target.type === "local") return ready
+        if (target.type === "workspace") {
+          if (yield* workspaces.connected(target.id)) return ready
+          if (yield* workspaces.exists(target.id)) return cold
+          return { _tag: "Unavailable", error: new Workspace.NotFound({ workspaceID: target.id }) }
         }
         return yield* machines.ready(id).pipe(
           Effect.as(ready),

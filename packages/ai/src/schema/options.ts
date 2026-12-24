@@ -1,15 +1,19 @@
-import { Schema, Struct } from "effect"
+import { Duration, Option, Schema, Struct } from "effect"
 import type { MaxTokensField } from "@opencode/schema/model-compatibility"
-import { ModelID, ProviderID } from "./ids.js"
 import type { Api } from "../api.js"
-import { byModel, internal, view } from "../api-internal.js"
-import { sourceOf, type AuthSource } from "../auth-source.js"
 import type { ApiKeyInput } from "../secret.js"
 import { isModel, type Model } from "../model.js"
 import { isRecord } from "../utils/record.js"
 
+/** Any JSON value. Declared locally so Promise types never reference `effect/Schema`. */
+export type Json = string | number | boolean | null | ReadonlyArray<Json> | { readonly [key: string]: Json }
+export const Json: Schema.Codec<Json> = Schema.Json
+
+/** A JSON object. */
+export type JsonObject = { readonly [key: string]: Json }
+
 export const JsonSchema = Schema.Record(Schema.String, Schema.Unknown)
-export type JsonSchema = Schema.Schema.Type<typeof JsonSchema>
+export type JsonSchema = { readonly [x: string]: unknown }
 
 export const mergeJsonRecords = (
   ...items: ReadonlyArray<Record<string, unknown> | undefined>
@@ -79,25 +83,35 @@ export interface ClientTls {
   readonly passphrase?: string
 }
 
-/** Per-phase time limits in milliseconds. */
-export interface TimeoutConfig {
+/**
+ * Per-phase time limits, each `false` to disable it. The Effect API takes any `Duration.Input`, where a number is
+ * milliseconds; the Promise API takes milliseconds.
+ */
+export interface TimeoutConfig<Time = Duration.Input> {
   /** The whole request, from send until the response completes. Unbounded when unset. */
-  readonly total?: HttpTimeout
+  readonly total?: Time | false
   /** Until response headers arrive. */
-  readonly headers?: HttpTimeout
+  readonly headers?: Time | false
   /** Between streamed response chunks once headers have arrived. */
-  readonly chunk?: HttpTimeout
+  readonly chunk?: Time | false
 }
 
-/** Milliseconds for the whole request, `false` to disable it, or per-phase limits. */
-export type RequestTimeout = HttpTimeout | TimeoutConfig
+/** A limit for the whole request, `false` to disable it, or per-phase limits. */
+export type RequestTimeout<Time = Duration.Input> = Time | false | TimeoutConfig<Time>
+
+/** Per-phase limits decoded from a `RequestTimeout`, defaults applied; a disabled phase is `Duration.infinity`. */
+export interface Timeouts {
+  readonly total: Duration.Duration
+  readonly headers: Duration.Duration
+  readonly chunk: Duration.Duration
+}
 
 /** HTTP settings shared by requests, models and routes. */
-export interface HttpOptions {
+export interface HttpOptions<Time = Duration.Input> {
   /** Merged over the provider's headers; these win. */
   readonly headers?: Record<string, string>
   /** Applied to every HTTP request. */
-  readonly timeout?: RequestTimeout
+  readonly timeout?: RequestTimeout<Time>
   readonly query?: Record<string, string>
   /** Deep-merged over the provider-native JSON body. */
   readonly body?: Record<string, unknown>
@@ -107,28 +121,132 @@ export interface HttpOptions {
   readonly tls?: ClientTls
 }
 
+/** The HTTP option types with their time limits as `Time`, for an API to narrow from one definition. */
+export interface HttpOptionTypes<Time> {
+  readonly timeout: RequestTimeout<Time>
+  readonly timeoutConfig: TimeoutConfig<Time>
+  readonly options: HttpOptions<Time>
+  readonly request: RequestHttpOptions<Time>
+}
+
 /** HTTP settings for one request. */
-export interface RequestHttpOptions extends HttpOptions {
+export interface RequestHttpOptions<Time = Duration.Input> extends HttpOptions<Time> {
   /** Sends this call through `fetch` instead of the client's HTTP executor. */
   readonly fetch?: typeof globalThis.fetch
 }
 
-/** Transport settings shared by requests, models and routes. */
+/** A request, or request input, of the Effect API with its `http` time limits in milliseconds. */
+export type PromiseRequest<Request> = Request extends unknown
+  ? Omit<Request, "http"> & { readonly http?: HttpOptionTypes<number>["request"] }
+  : never
+
+/**
+ * Deployment transport settings of models and APIs. Both APIs share models and APIs, so their time limits are
+ * milliseconds; a request's own `http` takes a `Duration` in the Effect API.
+ */
 export interface TransportOptions {
-  readonly http?: HttpOptions
+  readonly http?: HttpOptions<number>
 }
 
 /** The fields every request shares, whatever its modality. */
 export interface BaseRequest<Model, Options = NativeOptions> {
   readonly model: Model
+  /** Provider options. Keys the model's API types map to its own fields; any other key is sent as written. */
   readonly native?: Options
   readonly http?: RequestHttpOptions
   /** This call's API key, sent the way the model's API sends one; it wins over the provider's credential. */
   readonly apiKey?: ApiKeyInput
 }
 
-export const timeoutConfig = (timeout: RequestTimeout | undefined): TimeoutConfig =>
-  typeof timeout === "object" ? timeout : { total: timeout }
+export const timeoutConfig = <Time extends Duration.Input>(
+  timeout: RequestTimeout<Time> | undefined,
+): TimeoutConfig<Time> => (isTimeoutConfig(timeout) ? timeout : { total: timeout })
+
+const DEFAULT_HTTP_TIMEOUT = Duration.millis(DEFAULT_HTTP_TIMEOUT_MS)
+const DEFAULT_CHUNK_TIMEOUT = Duration.millis(DEFAULT_CHUNK_TIMEOUT_MS)
+export const DEFAULT_TIMEOUTS: Timeouts = {
+  total: Duration.infinity,
+  headers: DEFAULT_HTTP_TIMEOUT,
+  chunk: DEFAULT_CHUNK_TIMEOUT,
+}
+
+const DURATION_FIELDS = new Set([
+  "weeks",
+  "days",
+  "hours",
+  "minutes",
+  "seconds",
+  "milliseconds",
+  "microseconds",
+  "nanoseconds",
+])
+const TIMEOUT_CONFIG_FIELDS = new Set(["total", "headers", "chunk"])
+
+const isFiniteNonNegative = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0
+
+const parseDurationObject = (value: Record<string, unknown>): Option.Option<Duration.Duration> => {
+  const entries = Object.entries(value)
+  if (entries.length === 0) return Option.none()
+  const valid = entries.every(
+    ([key, item]) => DURATION_FIELDS.has(key) && (item === undefined || isFiniteNonNegative(item)),
+  )
+  if (!valid) return Option.none()
+  return Duration.fromInput(value as Duration.DurationObject)
+}
+
+const parseTimeoutValue = (value: unknown, fallback: Duration.Duration): Option.Option<Duration.Duration> => {
+  if (value === undefined) return Option.some(fallback)
+  if (value === false) return Option.some(Duration.infinity)
+  if (typeof value === "number") return isFiniteNonNegative(value) ? Option.some(Duration.millis(value)) : Option.none()
+  if (typeof value === "bigint") return value >= 0n ? Option.some(Duration.nanos(value)) : Option.none()
+  if (typeof value === "string") {
+    const parsed = Duration.fromInput(value as Duration.Input)
+    return Option.isSome(parsed) && Duration.isGreaterThanOrEqualTo(parsed.value, Duration.zero)
+      ? parsed
+      : Option.none()
+  }
+  if (Duration.isDuration(value))
+    return Duration.isGreaterThanOrEqualTo(value, Duration.zero) ? Option.some(value) : Option.none()
+  if (Array.isArray(value)) {
+    if (value.length !== 2 || !isFiniteNonNegative(value[0]) || !isFiniteNonNegative(value[1])) return Option.none()
+    return Duration.fromInput([value[0], value[1]])
+  }
+  if (isRecord(value)) return parseDurationObject(value)
+  return Option.none()
+}
+
+/**
+ * Parse a `RequestTimeout` into the `Duration` of each phase, rejecting malformed, negative, or non-finite values.
+ * Unlike headers and chunks, `total` has no default, and a zero `total` means no whole-request limit, as it always has.
+ */
+export const parseTimeouts = (timeout: unknown): Option.Option<Timeouts> => {
+  if (timeout === undefined) return Option.some(DEFAULT_TIMEOUTS)
+  const config: TimeoutConfig<unknown> = isTimeoutConfig(timeout as RequestTimeout)
+    ? (timeout as TimeoutConfig<unknown>)
+    : { total: timeout }
+  const total = parseTimeoutValue(config.total, Duration.infinity)
+  const headers = parseTimeoutValue(config.headers, DEFAULT_HTTP_TIMEOUT)
+  const chunk = parseTimeoutValue(config.chunk, DEFAULT_CHUNK_TIMEOUT)
+  if (Option.isNone(total) || Option.isNone(headers) || Option.isNone(chunk)) return Option.none()
+  return Option.some({
+    total: Duration.isZero(total.value) ? Duration.infinity : total.value,
+    headers: headers.value,
+    chunk: chunk.value,
+  })
+}
+
+/** Decode one time option: `fallback` when unset, `Duration.infinity` when `false`. */
+export const decodeTimeout = (timeout: Duration.Input | false | undefined, fallback: Duration.Duration) =>
+  Option.getOrThrowWith(parseTimeoutValue(timeout, fallback), () => new Error(`Invalid timeout: ${String(timeout)}`))
+
+// A `Duration`, a `[seconds, nanos]` tuple and a `Duration.DurationObject` are objects too.
+const isTimeoutConfig = <Time extends Duration.Input>(
+  timeout: RequestTimeout<Time> | undefined,
+): timeout is TimeoutConfig<Time> =>
+  isRecord(timeout) &&
+  !Duration.isDuration(timeout) &&
+  Object.keys(timeout).every((key) => TIMEOUT_CONFIG_FIELDS.has(key))
 
 const last = <A>(values: ReadonlyArray<A | undefined>) => values.findLast((value) => value !== undefined)
 
@@ -136,7 +254,9 @@ const someDefined = <A extends object>(value: A) =>
   Object.values(value).some((item) => item !== undefined) ? value : undefined
 
 /** Merge transport settings; later items win, headers, query and body merge by key. */
-export const mergeTransport = (...items: ReadonlyArray<TransportOptions | undefined>): TransportOptions => {
+export const mergeTransport = <Time extends Duration.Input = Duration.Input>(
+  ...items: ReadonlyArray<{ readonly http?: HttpOptions<Time> } | undefined>
+): { readonly http?: HttpOptions<Time> } => {
   const http = items.map((item) => item?.http)
   const timeouts = http.map((item) => timeoutConfig(item?.timeout))
   return {
@@ -246,6 +366,12 @@ export interface Capabilities {
      * stays declared, so list `remove` only for models that follow that announcement.
      */
     readonly updates?: ReadonlyArray<"add" | "remove" | "replace">
+    /**
+     * Accepts async tool calls: the model continues past a call whose result is `running` and takes the final result
+     * in a later request. Only protocols that lower async tools honor it, so far OpenAI Responses (`async: true` on the
+     * tool). Elsewhere, or unset, async tools are ordinary tools and running results fold into final ones.
+     */
+    readonly async?: boolean
   }
   readonly reasoning?: {
     readonly supported?: boolean
@@ -431,101 +557,6 @@ export type LanguageModel<
   Options extends NativeOptions = NativeOptions,
   Compact extends Api.CompactionCapability | undefined = Api.CompactionCapability | undefined,
 > = Model<"language", Options, Compact>
-
-const make = <
-  Options extends NativeOptions = NativeOptions,
-  Compact extends Api.CompactionCapability | undefined = Api.CompactionCapability | undefined,
->(
-  input: LanguageModel.Input<Compact>,
-): LanguageModel<Options, Compact> => {
-  const api = internal(input.api)
-  const compatibility = byModel(api.compatibility, input.id)
-  return {
-    kind: "language",
-    id: ModelID.make(input.id),
-    provider: ProviderID.make(input.provider),
-    api: view(api, input.id),
-    auth: input.auth ?? sourceOf(api.auth),
-    // The API's options, capabilities and compatibility are presets under the model's own.
-    options: mergeRequestOptions(byModel(api.options, input.id), input.options),
-    capabilities: mergeCapabilities(byModel(api.capabilities, input.id), input.capabilities),
-    compatibility: compatibility || input.compatibility ? { ...compatibility, ...input.compatibility } : undefined,
-    limits: input.limits,
-    cost: input.cost,
-    modalities: input.modalities,
-  }
-}
-
-const input = <Options extends NativeOptions, Compact extends Api.CompactionCapability | undefined>(
-  model: LanguageModel<Options, Compact>,
-): LanguageModel.ConstructorInput<Compact> => ({
-  id: model.id,
-  provider: model.provider,
-  api: model.api,
-  auth: model.auth,
-  options: model.options,
-  capabilities: model.capabilities,
-  compatibility: model.compatibility,
-  limits: model.limits,
-  cost: model.cost,
-  modalities: model.modalities,
-})
-
-function update<Options extends NativeOptions, Compact extends Api.CompactionCapability | undefined>(
-  model: LanguageModel<Options>,
-  patch: Partial<LanguageModel.Input<Compact>> & { readonly api: LanguageModel.Input<Compact>["api"] },
-): LanguageModel<Options, Compact>
-function update<Options extends NativeOptions, Compact extends Api.CompactionCapability | undefined>(
-  model: LanguageModel<Options, Compact>,
-  patch: Partial<Omit<LanguageModel.Input, "api">> & { readonly api?: undefined },
-): LanguageModel<Options, Compact>
-function update<Options extends NativeOptions>(
-  model: LanguageModel<Options>,
-  patch: Partial<LanguageModel.Input>,
-): LanguageModel<Options>
-function update<Options extends NativeOptions>(model: LanguageModel<Options>, patch: Partial<LanguageModel.Input>) {
-  if (Object.keys(patch).length === 0) return model
-  // A new API that brings its own auth replaces the model's credential, as building the model on it would.
-  const api = patch.api ?? model.api
-  const changed = internal(api).auth !== internal(model.api).auth
-  return make<Options>({
-    ...input(model),
-    ...patch,
-    api,
-    auth: patch.auth ?? (changed ? sourceOf(internal(api).auth) : model.auth),
-  })
-}
-
-/** Builds and changes language model records; a spread works as well. */
-export const LanguageModel = { make, input, update }
-
-export declare namespace LanguageModel {
-  export type ConstructorInput<
-    Compact extends Api.CompactionCapability | undefined = Api.CompactionCapability | undefined,
-  > = {
-    readonly id: ModelID
-    readonly provider: ProviderID
-    readonly api: Api.LanguageApi<string, NativeOptions, Compact>
-    /** The provider's credential; the one the API's own auth implies when omitted. */
-    readonly auth?: AuthSource
-    readonly options?: RequestOptions
-    readonly capabilities?: Capabilities
-    readonly compatibility?: LanguageModelCompatibility
-    readonly limits?: Limits
-    readonly cost?: Cost
-    readonly modalities?: Modalities
-  }
-
-  export type Input<Compact extends Api.CompactionCapability | undefined = Api.CompactionCapability | undefined> = Omit<
-    ConstructorInput<Compact>,
-    "id" | "provider"
-  > & {
-    readonly id: string | ModelID
-    readonly provider: string | ProviderID
-  }
-}
-
-export type LanguageModelInput = LanguageModel.Input
 
 export const LanguageModelSchema = Schema.declare((value): value is LanguageModel => isModel(value, "language"), {
   expected: "AI.LanguageModel",

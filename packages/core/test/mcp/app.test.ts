@@ -175,6 +175,8 @@ describe("MCP Apps", () => {
       expect(yield* refused("chart")).toBe("Charts are off")
       decision.current = Effect.die(new Permission.DeclinedError())
       expect(yield* refused("chart")).toBe("The user declined the request")
+      decision.current = Effect.die(new Permission.CancelledError())
+      expect(yield* refused("chart")).toBe("Permission request cancelled because the location shut down.")
       expect(server.seen.calls).toEqual(["refresh", "result", "refresh"])
     }),
   )

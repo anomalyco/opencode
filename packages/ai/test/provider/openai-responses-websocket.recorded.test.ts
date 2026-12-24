@@ -212,7 +212,7 @@ describe("OpenAI Responses WebSocket recorded", () => {
       )
 
       expect(rejected).toMatchObject({
-        reason: { _tag: "Transport", delivery: "rejected", recovery: "retry-full" },
+        reason: { _tag: "Network", delivery: "rejected", recovery: "retry-full" },
       })
       expect(recovered.text).toBe("Recovered.")
       expect(channel.opens()).toBe(2)

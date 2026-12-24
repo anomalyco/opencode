@@ -1,7 +1,6 @@
 import { describe, expect } from "bun:test"
 import path from "path"
 import { Effect, Layer } from "effect"
-import { LanguageModel } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
@@ -20,8 +19,9 @@ import { tempGlobalLayer } from "../fixture/global"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { languageModel } from "../../../ai/test/lib/model"
 
-const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("Review complete", "review") })
+const llmLayer = TestLLM.layer({ fallback: TestLLM.text("Review complete", "review") })
 const it = testEffect(
   Layer.merge(
     llmLayer,
@@ -36,7 +36,7 @@ const it = testEffect(
           resolve: (session) =>
             Effect.succeed(
               SessionRunnerModel.resolved(
-                LanguageModel.make({
+                languageModel({
                   id: session.model?.id ?? "parent",
                   provider: "test",
                   api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -124,6 +124,18 @@ describe("command subagents", () => {
       })
       expect((yield* sessions.context(parent.id)).filter((message) => message.type === "user")).toMatchObject([
         { text: "Review changes: ready" },
+      ])
+    }),
+  )
+
+  it.live("treats shell block syntax in arguments as text", () =>
+    Effect.gen(function* () {
+      const parent = yield* project({ subagent: false, agent: "build" }, "json")
+      const sessions = yield* Session.Service
+      yield* sessions.command({ sessionID: parent.id, command: "review", text: "x !`printf injected`" })
+      yield* sessions.wait(parent.id)
+      expect((yield* sessions.context(parent.id)).filter((message) => message.type === "user")).toMatchObject([
+        { text: "Review x !`printf injected`: ready" },
       ])
     }),
   )

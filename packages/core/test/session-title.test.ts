@@ -1,17 +1,6 @@
 import { TestAI } from "@opencode/ai/testing"
 import { beforeEach, expect } from "bun:test"
-import {
-  ai,
-  AI,
-  AIError,
-  InvalidRequestError,
-  StreamEvent,
-  LanguageModel,
-  Message,
-  SystemPart,
-  TransportError,
-  type LLMRequest,
-} from "@opencode/ai/effect"
+import { ai, AI, AIError, StreamEvent, Message, SystemPart, type LLMRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { openai } from "@opencode/ai/providers/openai"
 import { Agent } from "@opencode/core/agent"
@@ -41,17 +30,18 @@ import { Money } from "@opencode/schema/money"
 import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { testEffect } from "./lib/effect"
+import { languageModel } from "../../ai/test/lib/model"
 
 let requests: LLMRequest[] = []
 let selectedSmall: Model.Info | undefined
 let selectedPrimary: Model.Info | undefined
 let selections: Array<Session.Info["model"]> = []
-const model = LanguageModel.make({
+const model = languageModel({
   id: "title-model",
   provider: "test",
   api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
-const smallModel = LanguageModel.make({
+const smallModel = languageModel({
   id: "title-small",
   provider: "test",
   api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -67,7 +57,7 @@ const cost = [
   },
 ]
 const providerRejected = (input: { readonly message: string }) =>
-  new AIError({ reason: new InvalidRequestError(input) })
+  new AIError({ reason: new AIError.InvalidRequest(input) })
 
 const successfulTitle = () =>
   Stream.make(
@@ -267,7 +257,7 @@ for (const timing of ["start", "end"] as const)
       ]
       titleStream = (request) =>
         ai.stream({ ...request, model: openai({ apiKey: "test" }).model("title-model") }).pipe(
-          Stream.provide(AI.fetchLayer),
+          Stream.provide(AI.layerFetch),
           Stream.provideService(
             FetchHttpClient.Fetch,
             Object.assign(
@@ -406,10 +396,11 @@ const primaryRef = (variant?: string) =>
     id: Model.ID.make("title-model"),
     ...(variant ? { variant: Model.VariantID.make(variant) } : {}),
   })
-const primaryInfo = (variants: string[]) =>
+const primaryInfo = (variants: string[], defaultVariant?: string) =>
   Model.Info.make({
     ...Model.Info.default(Provider.ID.make("test"), Model.ID.make("title-model")),
     variants: variants.map((id) => ({ id: Model.VariantID.make(id) })),
+    ...(defaultVariant ? { experimental: { defaultVariant: Model.VariantID.make(defaultVariant) } } : {}),
   })
 
 const titleAttempts = (sessionID: Session.ID, text: string, variant?: string) =>
@@ -476,6 +467,19 @@ it.effect("keeps the primary default variant instead of a low variant that may e
       undefined,
     )
     expect(result.attempted).toEqual(["default"])
+    expect(result.title).toBe("Generated Title")
+  }),
+)
+
+it.effect("uses low when the primary default variant ranks above low", () =>
+  Effect.gen(function* () {
+    selectedPrimary = primaryInfo(["low", "medium", "high"], "high")
+    const result = yield* titleAttempts(
+      Session.ID.make("ses_title_primary_default_high"),
+      "Default already reasons",
+      undefined,
+    )
+    expect(result.attempted).toEqual(["low"])
     expect(result.title).toBe("Generated Title")
   }),
 )
@@ -734,7 +738,7 @@ it.effect("does not rename after a failed title stream", () =>
     titleStream = () =>
       Stream.fail(
         new AIError({
-          reason: new TransportError({ message: "Disconnected", transport: "http", operation: "request" }),
+          reason: new AIError.Network({ message: "Disconnected", transport: "http", operation: "request" }),
         }),
       )
 

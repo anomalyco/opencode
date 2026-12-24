@@ -280,10 +280,15 @@ function ts(target: Schema, indent: string): string {
     return union(present.map((alt) => ts(alt, indent)))
   }
   if (target.allOf) {
-    const parts = target.allOf.map((part) => {
+    // A part with only a description (a field's description on a shared type) adds no type.
+    const typed = target.allOf.filter((part) =>
+      Object.keys(part).some((key) => !["title", "description", "default", "examples"].includes(key)),
+    )
+    const parts = typed.map((part) => {
       const rendered = ts(part, indent)
       return rendered.includes(" | ") ? `(${rendered})` : rendered
     })
+    if (parts.length === 0) return "unknown"
     return parts.length === 1 ? parts[0] : parts.join(" & ")
   }
   if (Array.isArray(target.type)) {

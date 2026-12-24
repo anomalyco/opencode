@@ -89,7 +89,7 @@ describe("Cloudflare Workers AI Images", () => {
         ),
       ),
       Effect.flip,
-      Effect.map((error) => expect(error.reason._tag).toBe("InvalidProviderOutput")),
+      Effect.map((error) => expect(error.reason._tag).toBe("InvalidOutput")),
     ),
   )
 
@@ -158,7 +158,7 @@ describe("Cloudflare Workers AI Images", () => {
         ],
         (request) => ai.image.generate(request).pipe(Effect.flip),
       )
-      expect(errors.map((error) => error.reason._tag)).toEqual(["UnsupportedOperation", "UnsupportedOperation"])
+      expect(errors.map((error) => error.reason._tag)).toEqual(["Unsupported", "Unsupported"])
     }).pipe(Effect.provide(AI.layer.pipe(Layer.provide(fixedResponse("unused"))))),
   )
 })

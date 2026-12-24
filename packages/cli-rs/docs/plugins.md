@@ -15,7 +15,7 @@ Schema, `crates/plugin-abi/schema/v2.json`. A *carrier* runs a plugin against it
 | Carrier | A plugin is | A call crosses as | Host code |
 | --- | --- | --- | --- |
 | Linked Rust | an `abi::Plugin { id, setup }` compiled into the client | Rust values | `Builtin` in `crates/plugin/src/lib.rs` |
-| Script | a directory with `plugin.toml` and `init.js` | copies of plain values, into and out of a confined JavaScript VM for each activation | `crates/plugin/src/script` |
+| Script | a directory with `plugin.toml` and `init.js` or `init.ts` | copies of plain values, into and out of a confined JavaScript VM for each activation | `crates/plugin/src/script` |
 | Pipe | a TypeScript TUI plugin, unmodified | framed messages to one Bun process for all TS plugins, the *JS host* | `crates/plugin/src/pipe`, and `loader/requests.rs` |
 
 - **Every built-in is a linked plugin on the public contract** (`crates/tui/src/plugins`, `crates/latex`,
@@ -161,21 +161,20 @@ tool results, with a tick that runs only while the sidebar shows).
 
 ## Script plugins
 
-A script plugin is a set of JavaScript ES modules written against the host's module `opencode:plugin`. Its
-language is psychoscript, a confined JavaScript. The carrier is `crates/plugin/src/script`, and `prelude.js` there
-is `opencode:plugin`. A script plugin is not a TypeScript TUI plugin: it has no JSX, no npm packages and no Bun,
-and it speaks the contract directly.
+A script plugin is a set of JavaScript or TypeScript ES modules written against the host's module `opencode:plugin`.
+Its language is psychoscript, a confined JavaScript that erases TypeScript's types. The carrier is
+`crates/plugin/src/script`, and `prelude.js` there is `opencode:plugin`. A script plugin is not a TypeScript TUI
+plugin: it has no JSX, no npm packages and no Bun, and it speaks the contract directly.
 
 ### The files
 
-- **The entry** is `init.js`; `entry = "lib/main.js"` in `plugin.toml` names another file of the plugin.
+- **The entry** is `init.js`, or `init.ts` without one; `entry = "lib/main.ts"` in `plugin.toml` names another file of
+  the plugin.
 - **`plugin.toml`** is flat `key = "string"` lines: `id`, which it must have, and `name`, `version`, `description`,
   `contract` (a 2.x) and `entry`.
-- **What loads** is `plugin.toml` and every `.js` file of the directory, at most 1 MiB in all and 8 directories
-  deep. Declaration files (`.d.ts`) and hidden entries are skipped, and a link out of the directory is refused. The
-  files are read once for each build; nothing is read from the disk after that.
-- **A `.ts` entry, or an import of a `.ts` module, is refused:**
-  `script plugins are JavaScript: rename init.ts to init.js and remove its types`, naming the file to rename.
+- **What loads** is `plugin.toml` and every `.js` and `.ts` file of the directory, at most 1 MiB in all and 8
+  directories deep. Declaration files (`.d.ts`) and hidden entries are skipped, and a link out of the directory is
+  refused. The files are read once for each build; nothing is read from the disk after that.
 - **The entry's default export is `define(setup)`.** `setup` runs once for each activation, registers everything, and
   cannot wait. A registration after `setup` returned throws.
 
@@ -186,11 +185,27 @@ and it speaks the contract directly.
   `read`, `host`, `sleep` and `every`).
 - **Omitted JS features:** `Intl`, `Proxy`, `Reflect`, `WeakRef`, `Symbol()`, typed arrays other than `Uint8Array`,
   private `#x` members, static blocks, and `new` on a plain function. Missing syntax fails at load with its line.
-- **No TypeScript:** a `.ts` entry or import is refused ([The files](#the-files)); types are JSDoc comments, checked
-  by `tsc` and not compiled ([Types](#types)).
+- **TypeScript's types are erased** in a `.ts` file; what does not erase is refused at load
+  ([TypeScript](#typescript-in-a-script-plugin)).
 - **Contract names & copy crossing:** camelCase methods (`setup.command`, `read.storageGet`), schema field names
-  (`on_click`, `session_id`), omitted fields as `undefined`, JSON `null` as `null`. Values cross by copy; functions
-  throw `TypeError`. `console.{log,info,warn,error,debug}` write one escaped line (≤ 4 KiB) to the client log.
+  (`on_click`, `session_id`), omitted fields as `undefined`, JSON `null` as `null`. Values cross by copy; a
+  function, a symbol or a circular value throws `TypeError`, and what a getter throws as the value crosses is thrown
+  as it was. `console.{log,info,warn,error,debug}` write one escaped line (≤ 4 KiB) to the client log, each value
+  shown as psychoscript shows it (`Error: boom`, `Map(1)`).
+
+### TypeScript in a script plugin
+
+A `.ts` file is compiled with its types erased, and nothing else about it changes: lines and columns stay where they
+were written, and `.ts` and `.js` modules import each other.
+
+- **Erased:** annotations, `interface`, `type`, generics, `import type` and `type` specifiers, `as`, `as const`,
+  `satisfies`, the non-null `!`, `declare`, overloads, and class modifiers (`private`, `readonly`, `abstract`,
+  `override`).
+- **Refused at load, at its line and column:** `enum`, a `namespace` with values, parameter properties, decorators,
+  `import x = require(..)`, `export =` and `<T>x` assertions:
+  `example.report: init.ts:3:1: SyntaxError: TypeScript enums are not supported. Use a plain object instead.`
+- **No JSX or TSX:** build nodes with `text`, `row` and `column`.
+- **Types are checked by `tsc`, not by the load** ([Types](#types)).
 
 ### A larger example
 
@@ -280,20 +295,29 @@ export default function shout(_read, fence) {
 ```
 
 - **A specifier names a file of the plugin**, relative to the importer and with its extension: `./shout.js`,
-  `../lib/util.js`. `opencode:plugin` is the host's module. Anything else is a load error: a package name, an
+  `../lib/util.ts`. `opencode:plugin` is the host's module. Anything else is a load error: a package name, an
   absolute path, a path that leaves the plugin, a path without its extension.
-- **Modules are linked as the plugin loads**, from the bytes read then. Each runs once, before the modules that
-  import it, and a cycle is a load error that names its files.
-- **Only `.js` modules:** an import of a `.ts` file is refused ([The files](#the-files)).
+- **Modules are compiled as the plugin loads**, from the bytes read then, by psychoscript-std's ES modules. Each
+  runs once, before the modules that import it. Modules may import each other, as ES modules do: one that reads the
+  other's binding before it is set fails the activation where it reads it (`ReferenceError: Cannot access 'a' before
+  initialization`).
+- **An imported file nested more than 256 levels deep is refused** before it is parsed; a file no module imports is
+  not screened. The depth is read without parsing: its brackets outside strings, comments and regular expressions, in
+  each item the run of prefix operators, assignments, arrows, conditionals and `if`s, and in a `.ts` file each `<`
+  until its `>` or the end of its statement and type operators such as `keyof`. `<=` and a shift such as `1 << 4`
+  open nothing.
+- **Nothing loads after the build:** an `import()` of a module the build did not load fails, and so does
+  psychoscript-std's `__ps_mod_host.lookup` of one. Its `__ps_mod_host.value` is gone.
 
 ### Types
 
-Types are checked, not compiled: `// @ts-check` at the top of a file makes `tsc` check it, and JSDoc gives a type
-where the checker needs one (`/** @param {Read} read */`).
+Types are checked, not compiled: a `.ts` file writes them inline, and in a `.js` file `// @ts-check` at the top makes
+`tsc` check it, with JSDoc giving a type where the checker needs one (`/** @param {Read} read */`).
 
 The client embeds both declaration files: `opencode-plugin.d.ts` (generated into
 `crates/plugin/src/script/opencode-plugin.d.ts` from `v2.json`, `openapi.json` and `operations.json`) and
-`psychoscript.d.ts` (`psychoscript::GLOBALS_DTS`, replacing TypeScript's default libs under `noLib`).
+`psychoscript.d.ts` (`crates/plugin/src/script/psychoscript.d.ts`, replacing TypeScript's default libs under `noLib`,
+which a test holds to the VM's globals).
 
 | Command | What it does |
 | --- | --- |
@@ -307,6 +331,7 @@ The client embeds both declaration files: `opencode-plugin.d.ts` (generated into
 {
   "compilerOptions": {
     "strict": true, "noEmit": true, "noLib": true, "allowJs": true, "checkJs": true,
+    "allowImportingTsExtensions": true, "erasableSyntaxOnly": true,
     "target": "es2023", "types": [],
     "module": "preserve", "moduleResolution": "bundler"
   },
@@ -315,7 +340,7 @@ The client embeds both declaration files: `opencode-plugin.d.ts` (generated into
 ```
 
 This rejects misspelled contract/API/`client` fields, omitted globals (`setTimeout`, `Intl`, `Proxy`, `WeakRef`),
-and JSDoc types that do not match the value. Unsupported JS syntax (`#x`) is caught by the compile step of
+and types that do not match the value. Unsupported syntax (`#x`, `enum`) is caught by the compile step of
 `plugin check`.
 
 ### Errors and locations
@@ -330,8 +355,8 @@ stack traceback:
 	init.js:11:51: in function '<anonymous>'
 ```
 
-- **Build errors** (syntax, a `.ts` entry or import, bad import, cycle) fail before `setup`; on reload the prior
-  build stays.
+- **Build errors** (syntax, TypeScript that does not erase, bad import, a refused regular expression, nesting past
+  256 levels) fail before `setup`; on reload the prior build stays.
 - **Runtime errors** (thrown `Error`, `TypeError`, effect in a render, wait outside a task) fail the plugin and show
   in `/plugins` and the log ([Failures](#failures)). Throw `new Error(..)` for a location.
 - **Uncaught `HostError` / `AbortError`** in a task ends only that task and logs it; the plugin keeps running.
@@ -475,21 +500,31 @@ plugin and 256 KiB a value. At most 1,024 effects run in one frame for all plugi
 
 The time limits are `Limits` in `crates/plugin/src/contain/mod.rs`, and `OPENCODE_PLUGIN_LIMITS` overrides them, as
 in `frame=2ms,overrun=250ms`. A script plugin has nothing to take away: its language has no file
-system, network, process or `eval`, and `import` reaches only the plugin's own files and `opencode:plugin`.
+system, network, process or `eval`, and `import` reaches only the plugin's own files and `opencode:plugin`. The host's
+functions reach the plugin only through `opencode:plugin`, which takes them before any of the plugin's modules runs.
 
 ### What stops a script plugin
 
-The CPU slice (`used over 100 ms of CPU: stopped by the script budget`, moved by `OPENCODE_PLUGIN_LIMITS=overrun=…`),
-the 32 MiB live-value heap cap (`out of memory: an allocation went past its 32 MiB script heap cap`), and host-side
-crossing refusals (`the plugin's value is refused: …`) are uncatchable: `try` cannot swallow them, no effects of that
-call apply, and the plugin fails.
+The CPU slice (`command hello.greet: used over 100 ms of CPU: stopped by the script budget`, naming the registration
+that ran and moved by `OPENCODE_PLUGIN_LIMITS=overrun=…`), the 32 MiB live-value heap cap (`out of memory: an
+allocation went past its 32 MiB script heap cap`), and host-side crossing refusals (`the plugin's value is refused:
+…`) are uncatchable: `try` cannot swallow them, no effects apply after them, and the plugin fails.
 
-- **CPU slice:** resets after each wait; stops infinite loops, backtracking regexes, and heavy built-ins (`repeat`,
-  `replace`, `sort`). The host's outer 100 ms overrun check also counts time spent inside host functions
-  ([`script-gates.md`](script-gates.md)).
-- **Crossing & waits:** the VM checks crossing bounds first (throwing `RangeError`), then the host re-checks on
-  decode. Exceeding 256 pending waits throws; a 65th concurrent dialog resolves to `undefined` at once. Sources
-  compile off the UI thread.
+- **CPU slice:** resets after each wait; stops infinite loops and the built-ins that call back or loop over matches
+  (`sort`, `replace`). It cannot interrupt one regular expression match or one other built-in call: a loop of large
+  ones (`repeat` of 512 KiB) runs past it. The host's outer 100 ms overrun check also counts time spent inside host
+  functions ([`script-gates.md`](script-gates.md)).
+- **Regular expressions** in the source, literals and `RegExp(...)` of a string literal, are refused at load in the
+  shapes whose one match can backtrack without end, naming the file, line and column. A repeated part is one under
+  `*`, `+`, `{n,}` or a count of 8 or more (`{50}`, `{1,50}`); in it, a varying repeat (`+`, `?`, `{1,2}`) is refused
+  unless each turn needs a character the repeat cannot match (`(a+)+` and `(a?a)+`, not `(\w+,)*` or `([^,]+,)+`), and
+  so are a choice whose branches can start alike (`(a|a)*`, `(x(?:a|ab))+`, not `(?:[^"\\]|\\.)*`) and a
+  back-reference. Two unbounded repeats with only empty matches between them are refused when the first can end with
+  what the second can start with (`.*.*`, `(.*)(.*)`, not `\s*\S+` or `\d+\.?\d+`). Under `i` a letter matches its
+  other case. A pattern built at runtime is not screened.
+- **Crossing & waits:** the host copies a value as it crosses, within the message bounds above, and re-checks it on
+  decode; after a refusal every host call throws it again and the run stops at its next wait. Exceeding 256 pending
+  waits throws; a 65th concurrent dialog resolves to `undefined` at once. Sources compile off the UI thread.
 
 ## Running plugins
 
@@ -509,8 +544,11 @@ In the places the TypeScript client looks, in this order:
 Targets merge by local path; a later entry replaces an earlier one in its place. The target decides the carrier:
 
 - a shared library, or a directory with `plugin.so` (`plugin.dylib`, `plugin.dll`): none, it is listed as skipped;
-- a directory with `plugin.toml`: a script plugin (`init.js`, or `entry` in `plugin.toml`);
+- a directory with `plugin.toml`: a script plugin (`init.js` or `init.ts`, or `entry` in `plugin.toml`);
 - any other directory, and an npm package: the JS host.
+
+A `plugin.toml` with a 1.x `contract` is the desktop app's `./gui-experimental` manifest, not a script plugin's: its
+directory goes to the JS host, which loads its TUI module if it has one.
 
 An npm spec (`name`, `name@1.2.3`, a range, a tag, `@scope/name`, a git spec) resolves to the package the TypeScript
 client installed in its cache. The client installs nothing: a spec missing from the cache is skipped with a hint to

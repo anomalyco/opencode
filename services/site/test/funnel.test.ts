@@ -27,6 +27,7 @@ const sample = (path: string) =>
 // lumps it in with "www-other" by accident.
 const surfaces: Record<string, string | undefined> = {
   "/": "www-home",
+  "/ai": "www-ai",
   "/brand": "www-brand",
   "/changelog": "www-changelog",
   "/changelog/v1.14.40": "www-changelog",

@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import { withStatics } from "@opencode/schema/schema"
 import { Tool } from "@opencode/schema/tool"
+import { defaultToolResultValue } from "../utils/tool-result.js"
 import { CacheHint, JsonSchema } from "./options.js"
 
 const toolResultValueSchema = Schema.Union([
@@ -27,8 +28,9 @@ export type ToolResultValue = Schema.Schema.Type<typeof toolResultValueSchema>
 const isToolResultValue = Schema.is(toolResultValueSchema)
 
 export const ToolResultValue = withStatics(toolResultValueSchema, {
-  make: (value: unknown, type: ToolResultValue["type"] = "json"): ToolResultValue => {
+  make: (value: unknown, type?: ToolResultValue["type"]): ToolResultValue => {
     if (isToolResultValue(value)) return value
+    if (type === undefined) return defaultToolResultValue(value)
     if (type === "content") return { type, value: Array.isArray(value) ? value : [] }
     return { type, value }
   },
@@ -50,6 +52,12 @@ const toolDefinitionFields = {
   freeform: Schema.optional(Freeform),
   cache: Schema.optional(CacheHint),
   native: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  /**
+   * The tool may answer after the model moves on: a `running` result first, the final one in a later message.
+   * Honored only on models with `capabilities.tools.async` whose protocol lowers async tools (OpenAI Responses);
+   * elsewhere it is an ordinary tool.
+   */
+  async: Schema.optional(Schema.Boolean),
 }
 
 export type ToolDefinitionInput = Schema.Struct.Type<typeof toolDefinitionFields>

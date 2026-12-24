@@ -32,6 +32,7 @@ import type { SessionSchema } from "./schema.js"
 import { SessionHistory } from "./history.js"
 import { CodeModeRepl } from "../codemode/repl.js"
 import { ProjectTable } from "../project/sql.js"
+import { AutomationTable } from "../automation/sql.js"
 
 type DatabaseService = Database.Interface["db"]
 type MessageEvent = Exclude<
@@ -893,10 +894,14 @@ function projectIdle(
     yield* run(db, event)
     if (event.type === SessionEvent.Execution.Interrupted.type && event.data.reason === "shutdown") return
     const terminal = yield* latestTerminal(db, event.data.sessionID)
-    yield* setSession(db, event.data.sessionID, {
-      ...terminalSummary(terminal, true),
-      time_updated: sql`${SessionTable.time_updated}`,
-    })
+    yield* setIdle(db, event.data.sessionID, terminal)
+  })
+}
+
+export function setIdle(db: DatabaseService, sessionID: SessionSchema.ID, terminal: Terminal | undefined) {
+  return setSession(db, sessionID, {
+    ...terminalSummary(terminal, true),
+    time_updated: sql`${SessionTable.time_updated}`,
   })
 }
 
@@ -958,6 +963,29 @@ const layer = Layer.effectDiscard(
           },
           { discard: true },
         )
+        // Automations follow the same way, or every run fails because its session moved to another project.
+        const automations = yield* db
+          .select({ id: AutomationTable.id, directory: AutomationTable.directory })
+          .from(AutomationTable)
+          .where(
+            and(
+              inArray(AutomationTable.project_id, candidates),
+              gte(AutomationTable.directory, event.data.directory),
+              lte(AutomationTable.directory, event.data.directory + "\uffff"),
+            ),
+          )
+          .all()
+          .pipe(Effect.orDie)
+        const moved = automations
+          .filter((row) => FSUtil.contains(event.data.directory, path.resolve(row.directory)))
+          .map((row) => row.id)
+        if (moved.length === 0) return
+        yield* db
+          .update(AutomationTable)
+          .set({ project_id: event.data.projectID, time_updated: sql`${AutomationTable.time_updated}` })
+          .where(inArray(AutomationTable.id, moved))
+          .run()
+          .pipe(Effect.orDie)
       }),
     )
     yield* Effect.forEach(
@@ -1195,9 +1223,11 @@ function projectSession(
           .pipe(Effect.orDie)
         // The boundary took the terminal messages with it, so the summary follows the newest one left.
         const terminal = yield* latestTerminal(db, event.data.sessionID)
+        // The discarded history takes its owed drains with it; new work rings again.
         yield* setSession(db, event.data.sessionID, {
           ...terminalSummary(terminal, false),
           revert: null,
+          doorbell: false,
           time_updated: event.created,
         })
         yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)

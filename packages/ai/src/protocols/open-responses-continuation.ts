@@ -1,4 +1,4 @@
-import { AIError, TransportError } from "../schema/index.js"
+import { AIError } from "../schema/index.js"
 import type {
   ChannelCheckpoint,
   ChannelCreate,
@@ -126,7 +126,7 @@ const rejected = (
   type: "rejected",
   recovery,
   error: new AIError({
-    reason: new TransportError({
+    reason: new AIError.Network({
       message: observation.error.message,
       body: observation.error.reason.body,
       http: observation.error.reason.http,
@@ -175,11 +175,7 @@ export const driver = (input: DriverInput): WebSocketChannelDriver => {
           // Only the continuation distinguishes an incremental send from a full one, so an unclassified
           // invalid request there is retried full; Codex reports a stale previous_response_id that way, with
           // no code. Classified failures such as context overflow keep their runner-owned recovery.
-          if (
-            create.mode === "incremental" &&
-            observation.error.reason._tag === "InvalidRequest" &&
-            observation.error.reason.classification === undefined
-          )
+          if (create.mode === "incremental" && observation.error.reason._tag === "InvalidRequest")
             return rejected(observation, "retry-full")
         }
         if (observation.type !== "completed") return observation

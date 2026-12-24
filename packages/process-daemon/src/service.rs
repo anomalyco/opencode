@@ -329,6 +329,7 @@ impl TerminalService {
             bail!("output_path must be absolute");
         }
         validate_metadata(&request.metadata)?;
+        self.release_finished();
         self.insert(|id, order| {
             TerminalHandle::spawn_pipe(
                 id,
@@ -338,6 +339,19 @@ impl TerminalService {
                 self.escalations.clone(),
             )
         })
+    }
+
+    /// Exited processes stay registered so their output and exit can still be
+    /// read, often by hundreds at once. Each starting process frees what the
+    /// finished ones no longer use, so they hold no pipe and no exited thread.
+    fn release_finished(&self) {
+        let Ok(terminals) = self.terminals.lock() else {
+            return;
+        };
+        let terminals: Vec<_> = terminals.values().cloned().collect();
+        for terminal in terminals {
+            terminal.release_finished();
+        }
     }
 
     fn insert(
@@ -722,6 +736,26 @@ fn start_actor(
     }
 }
 
+/// Variables that identify the terminal emulator the daemon was started from.
+fn is_terminal_identity(key: &str) -> bool {
+    // VS Code's git askpass variables (`VSCODE_GIT_*`) are kept: the inherited `GIT_ASKPASS`
+    // needs them, so only its shell-integration markers are removed.
+    const NAMES: [&str; 8] = [
+        "TERM_PROGRAM",
+        "TERM_PROGRAM_VERSION",
+        "LC_TERMINAL",
+        "LC_TERMINAL_VERSION",
+        "WT_SESSION",
+        "VSCODE_INJECTION",
+        "VSCODE_SHELL_INTEGRATION",
+        "VSCODE_NONCE",
+    ];
+    const PREFIXES: [&str; 6] = [
+        "WARP_", "ITERM_", "KITTY_", "KONSOLE_", "WEZTERM_", "GHOSTTY_",
+    ];
+    NAMES.contains(&key) || PREFIXES.iter().any(|prefix| key.starts_with(prefix))
+}
+
 impl TerminalHandle {
     fn spawn_pty(
         id: TerminalId,
@@ -742,6 +776,12 @@ impl TerminalHandle {
         let mut command = CommandBuilder::new(&request.program);
         command.args(request.args.iter());
         command.cwd(&request.cwd);
+        // The daemon may have been started from another terminal; its identity must not leak
+        // into this PTY, or shell prompts and TUIs emit that terminal's escape sequences.
+        std::env::vars_os()
+            .map(|(key, _)| key)
+            .filter(|key| key.to_str().is_some_and(is_terminal_identity))
+            .for_each(|key| command.env_remove(key));
         for (key, value) in &request.env {
             command.env(key, value);
         }
@@ -919,6 +959,35 @@ impl TerminalHandle {
             .send(make(reply_tx))
             .map_err(|_| anyhow!("terminal actor stopped"))?;
         await_reply(&reply_rx, &self.actor_done)
+    }
+
+    /// Joins the worker threads that already ended, which never blocks, and
+    /// drops the cancel pipe once only the actor is left, as nothing reads it
+    /// any more. A thread left unjoined keeps its stack after it ends. A
+    /// shutdown holds `joins` while it waits for its threads, so a busy
+    /// process is skipped rather than waited for; the next spawn retries it.
+    fn release_finished(&self) {
+        let Ok(mut joins) = self.joins.try_lock() else {
+            return;
+        };
+        let Some(handles) = joins.as_mut() else {
+            return;
+        };
+        if !handles.iter().any(JoinHandle::is_finished) {
+            return;
+        }
+        let (finished, running): (Vec<_>, Vec<_>) =
+            handles.drain(..).partition(JoinHandle::is_finished);
+        *handles = running;
+        for handle in finished {
+            let _ = handle.join();
+        }
+        if handles.len() <= 1 {
+            self.cancel
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+        }
     }
 
     fn shutdown(&self) -> Result<()> {

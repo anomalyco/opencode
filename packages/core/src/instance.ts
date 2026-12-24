@@ -8,6 +8,7 @@ import { Model } from "./model.js"
 import { Provider } from "./provider.js"
 import { Command } from "./command.js"
 import { CodeModeSnapshotSweep } from "./codemode/snapshot-sweep.js"
+import { CodeModeWarmup } from "./codemode/warmup.js"
 import { Config } from "./config.js"
 import { Flag } from "./flag.js"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -35,6 +36,7 @@ import { Mcp } from "./mcp/index.js"
 import { Permission } from "./permission.js"
 import { Plugin } from "./plugin.js"
 import { PluginHooks } from "./plugin/hooks.js"
+import { ProviderRefresh } from "./plugin/provider/refresh.js"
 import { InstancePlugins } from "./plugin/instance.js"
 import { PluginSupervisor } from "./plugin/supervisor.js"
 import { WorktreeStrategies } from "./worktree/strategies.js"
@@ -44,7 +46,6 @@ import { ShellSelect } from "./shell/select.js"
 import { Reference } from "./reference.js"
 import { Rpc } from "./rpc.js"
 import { WebSearch } from "./websearch.js"
-import { EnvSecretInstructions } from "./env-secret/instructions.js"
 import { ReferenceInstructions } from "./reference/instructions.js"
 import { ServerHandoff } from "./codemode/handoff-signal.js"
 import { SessionRunnerLLM } from "./session/runner/llm.js"
@@ -87,6 +88,7 @@ const nodes = [
   AISDK.node,
   Plugin.node,
   PluginHooks.node,
+  ProviderRefresh.node,
   InstancePlugins.node,
   PluginSupervisor.node,
   WorktreeStrategies.node,
@@ -106,10 +108,10 @@ const nodes = [
   Permission.node,
   Tool.node,
   CodeModeSnapshotSweep.node,
+  CodeModeWarmup.node,
   ToolOutput.node,
   Image.node,
   SkillInstructions.node,
-  EnvSecretInstructions.node,
   ReferenceInstructions.node,
   Form.node,
   Generate.node,

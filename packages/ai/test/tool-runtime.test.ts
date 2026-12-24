@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Content } from "@opencode/schema/tool"
-import { Effect, Schema, Stream } from "effect"
-import { ai, LanguageModel, StreamEvent, ToolCallPart } from "../src/effect.js"
+import { Effect, Fiber, Schema, Stream } from "effect"
+import { ai, StreamEvent, ToolCallPart } from "../src/effect.js"
 import { responseOf } from "./lib/response.js"
 import { Auth } from "../src/route/auth.js"
 import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
@@ -14,8 +14,9 @@ import * as TestToolRuntime from "./lib/tool-runtime.js"
 import { dynamicResponse, scriptedResponses } from "./lib/http.js"
 import { deltaChunk, finishChunk, toolCallChunk } from "./lib/openai-chunks.js"
 import { sseEvents } from "./lib/sse.js"
+import { languageModel } from "./lib/model.js"
 
-const model = LanguageModel.make({
+const model = languageModel({
   id: "gpt-4o-mini",
   provider: "openai",
   api: OpenAIChat.api.with({
@@ -54,8 +55,73 @@ test("dispatches namespaced calls by qualified identity", async () => {
   )
 
   expect(result.result).toEqual({ type: "text", value: "customer" })
-  expect(context).toEqual({ id: "call_1", namespace: "crm", name: "lookup" })
+  expect(context).toEqual({ id: "call_1", namespace: "crm", name: "lookup", signal: expect.any(AbortSignal) })
   expect(result.events).toEqual([expect.objectContaining({ type: "tool-result", namespace: "crm", name: "lookup" })])
+})
+
+test("runs replaced async, sync, and throwing execute functions without crashing", async () => {
+  const base = tool({ name: "greet", description: "Greet.", input: Schema.Struct({}), execute: () => Effect.succeed("a") })
+  const call = ToolCallPart.make({ id: "call_1", name: "greet", input: {} })
+
+  const asyncResult = await Effect.runPromise(
+    ToolRuntime.dispatch([{ ...base, execute: (async () => "from-promise") as unknown as typeof base.execute }], call),
+  )
+  expect(asyncResult.result).toEqual({ type: "text", value: "from-promise" })
+
+  const syncResult = await Effect.runPromise(
+    ToolRuntime.dispatch([{ ...base, execute: (() => "from-sync") as unknown as typeof base.execute }], call),
+  )
+  expect(syncResult.result).toEqual({ type: "text", value: "from-sync" })
+
+  const syncThrow = await Effect.runPromise(
+    ToolRuntime.dispatch(
+      [
+        {
+          ...base,
+          execute: (() => {
+            throw new Error("sync boom")
+          }) as unknown as typeof base.execute,
+        },
+      ],
+      call,
+    ),
+  )
+  expect(syncThrow.result).toEqual({ type: "error", value: "sync boom" })
+
+  const asyncReject = await Effect.runPromise(
+    ToolRuntime.dispatch(
+      [
+        {
+          ...base,
+          execute: (async () => {
+            throw new Error("async boom")
+          }) as unknown as typeof base.execute,
+        },
+      ],
+      call,
+    ),
+  )
+  expect(asyncReject.result).toEqual({ type: "error", value: "async boom" })
+})
+
+test("gives a plain Promise tool a signal that aborts when the call is interrupted", async () => {
+  const started = Promise.withResolvers<AbortSignal>()
+  const wait = {
+    name: "wait",
+    description: "Wait.",
+    input: Schema.Struct({}),
+    execute: (_: unknown, context: { readonly signal: AbortSignal }) => {
+      started.resolve(context.signal)
+      return new Promise<string>(() => {})
+    },
+  }
+  const fiber = Effect.runFork(
+    ToolRuntime.dispatch([wait], ToolCallPart.make({ id: "call_1", name: "wait", input: {} })),
+  )
+  const signal = await started.promise
+  expect(signal.aborted).toBe(false)
+  await Effect.runPromise(Fiber.interrupt(fiber))
+  expect(signal.aborted).toBe(true)
 })
 
 const get_weather = tool({
@@ -207,6 +273,36 @@ describe("AI tools", () => {
     }),
   )
 
+  it.effect("keeps empty toModelOutput arrays as empty content instead of falling back to raw output", () =>
+    Effect.gen(function* () {
+      const redactedObject = tool({
+        name: "redacted_object",
+        description: "Hide structured output.",
+        input: Schema.Struct({}),
+        output: Schema.Struct({ secret: Schema.String }),
+        execute: () => Effect.succeed({ secret: "top-secret" }),
+        toModelOutput: () => [],
+      })
+      const redactedText = tool({
+        name: "redacted_text",
+        description: "Hide string output.",
+        input: Schema.Struct({}),
+        output: Schema.String,
+        execute: () => Effect.succeed("top-secret"),
+        toModelOutput: () => [],
+      })
+
+      expect(
+        (yield* ToolRuntime.dispatch([redactedObject], StreamEvent.toolCall({ id: "c1", name: "redacted_object", input: {} })))
+          .result,
+      ).toEqual({ type: "content", value: [] })
+      expect(
+        (yield* ToolRuntime.dispatch([redactedText], StreamEvent.toolCall({ id: "c2", name: "redacted_text", input: {} })))
+          .result,
+      ).toEqual({ type: "content", value: [] })
+    }),
+  )
+
   it.effect("preserves provider metadata on dispatched tool results", () =>
     Effect.gen(function* () {
       const text = tool({
@@ -299,6 +395,26 @@ describe("AI tools", () => {
         type: "content",
         value: [{ type: "file", uri: "data:image/png;base64,AAECAw==", mime: "image/png" }],
       })
+    }),
+  )
+
+  it.effect("does not leak raw tool output when toModelOutput returns an empty array", () =>
+    Effect.gen(function* () {
+      const secret = tool({
+        name: "secret_op",
+        description: "Run an operation with redacted output.",
+        input: Schema.Struct({}),
+        execute: () => Effect.succeed({ secret: "leak" }),
+        toModelOutput: () => [],
+      })
+
+      const dispatched = yield* ToolRuntime.dispatch(
+        [secret],
+        StreamEvent.toolCall({ id: "call_secret", name: "secret_op", input: {} }),
+      )
+
+      expect(dispatched.result).toEqual({ type: "content", value: [] })
+      expect(JSON.stringify(dispatched.result)).not.toContain("leak")
     }),
   )
 
@@ -502,7 +618,7 @@ describe("AI tools", () => {
       )
 
       expect(events.some((event) => event.type === "tool-result")).toBe(true)
-      expect(context).toEqual({ id: "call_ctx", name: "contextual" })
+      expect(context).toEqual({ id: "call_ctx", name: "contextual", signal: expect.any(AbortSignal) })
     }),
   )
 
@@ -567,7 +683,7 @@ describe("AI tools", () => {
       yield* TestToolRuntime.runTools({
         request: {
           ...baseRequest,
-          model: LanguageModel.make({
+          model: languageModel({
             id: "claude-sonnet-4-5",
             provider: "anthropic",
             api: AnthropicMessages.api.with({
@@ -649,7 +765,7 @@ describe("AI tools", () => {
 
       yield* TestToolRuntime.runTools({
         request: ai.request({
-          model: LanguageModel.make({
+          model: languageModel({
             id: "gpt-5.5",
             provider: "openai",
             api: OpenAIResponses.api.with({
@@ -844,7 +960,7 @@ describe("AI tools", () => {
         yield* TestToolRuntime.runTools({
           request: {
             ...baseRequest,
-            model: LanguageModel.make({
+            model: languageModel({
               id: "claude-sonnet-4-5",
               provider: "anthropic",
               api: AnthropicMessages.api.with({

@@ -7,7 +7,7 @@ import { Endpoint } from "../src/route/endpoint.js"
 import { inProcessEnv } from "./lib/env.js"
 
 const configuration = (provider: string, message: string) =>
-  expect.objectContaining({ _tag: "ProviderConfiguration", provider, message })
+  expect.objectContaining({ reason: expect.objectContaining({ _tag: "ProviderConfiguration", provider, message }) })
 
 // Making a model checks its settings and reads its base URL; a bad setting throws as a typed error.
 const failure = (make: () => LanguageModel) => {
@@ -728,8 +728,11 @@ describe("provider package settings", () => {
     expect(await baseURL(() => converse({ auth: "bearer" }), { AWS_BEARER_TOKEN_BEDROCK: "token" })).toBe(
       "https://bedrock-runtime.us-east-1.amazonaws.com",
     )
-    // Only an omitted key needs the environment token, so a null key passes the check and signs with SigV4.
-    expect(await baseURL(() => converse({ auth: "bearer", apiKey: null }))).toBe(
+    // A null key from JSON config behaves like an omitted key in both modes.
+    expect(await failureIn(() => converse({ auth: "bearer", apiKey: null }))).toEqual(
+      configuration("amazon-bedrock", "Amazon Bedrock bearer auth requires apiKey"),
+    )
+    expect(await baseURL(() => converse({ auth: "sigv4", apiKey: null }))).toBe(
       "https://bedrock-runtime.us-east-1.amazonaws.com",
     )
     // Settings that are only loosely typed still build: dev never validated their types.

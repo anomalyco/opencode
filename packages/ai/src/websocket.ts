@@ -26,5 +26,5 @@ export type Service = WebSocketPool.Service
 /** A pool of one socket per session, reused across calls and closed when its scope closes. */
 export const pool = WebSocketPool.make
 
-/** A pool in context, beside the AI layer: `Layer.mergeAll(AI.fetchLayer, WebSocket.layer({ ... }))`. */
+/** A pool in context, beside the AI layer: `Layer.mergeAll(AI.layerFetch, WebSocket.layer({ ... }))`. */
 export const layer = (settings?: WebSocketPool.Settings) => Layer.effect(Service, pool(settings))

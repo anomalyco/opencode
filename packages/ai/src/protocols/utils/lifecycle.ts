@@ -1,4 +1,11 @@
-import { StreamEvent, type FinishDetails, type NativeMetadata, type Usage } from "../../schema/index.js"
+import {
+  StreamEvent,
+  type FinishDetails,
+  type NativeMetadata,
+  type ReasoningDelta,
+  type TextDelta,
+  type Usage,
+} from "../../schema/index.js"
 
 export interface State {
   /** The response has started streaming events. */
@@ -35,7 +42,7 @@ export const textDelta = (
   native?: NativeMetadata,
 ): State => {
   const started = textStart(state, events, id)
-  events.push(StreamEvent.textDelta({ id, text, native }))
+  events.push({ type: "text-delta", id, text, native } satisfies TextDelta)
   return started
 }
 
@@ -54,7 +61,7 @@ export const reasoningDelta = (
   native?: NativeMetadata,
 ): State => {
   const started = reasoningStart(state, events, id, native)
-  events.push(StreamEvent.reasoningDelta({ id, text, native }))
+  events.push({ type: "reasoning-delta", id, text, native } satisfies ReasoningDelta)
   return started
 }
 

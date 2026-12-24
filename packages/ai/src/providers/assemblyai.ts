@@ -12,4 +12,6 @@ export const assemblyai = Provider.make({
   apis: { transcription: AssemblyAITranscription.api },
 })
 
+export type Settings = Provider.SettingsOf<typeof assemblyai>
+
 export * as AssemblyAI from "./assemblyai.js"

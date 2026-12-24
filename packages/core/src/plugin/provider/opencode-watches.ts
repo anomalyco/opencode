@@ -36,8 +36,8 @@ const POLL_RETRY_WEBSOCKET = Duration.minutes(10)
 export const SETTLE = Duration.seconds(15)
 export const MAX_SETTLE = Duration.seconds(30)
 /** Wakes in 10 minutes, and since the user's last prompt, before updates wait for a person, so agents can't loop. */
-export const WINDOW_LIMIT = 5
-export const PROMPT_LIMIT = 20
+const WINDOW_LIMIT = 5
+const PROMPT_LIMIT = 20
 /** What the agent reads with the last update that wakes it before the limits, and with each one held. */
 const PAUSED =
   "Further updates won't wake this session until the user's next prompt. If you're waiting on one, tell the user."
@@ -297,7 +297,7 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
       editor.add({
         name: "watch",
         description:
-          "Wake this session when a Slack thread or a GitHub pull request, issue, commit or Actions run gets a reply or changes status, or one of the workspace's MCP servers sends an event `events` lists. Slack and GitHub writes through OpenCode Console, `gh pr create` and `git push` are already watched, a pull request's checks included, so don't watch what you just made (the session is told if Console refuses). Use it for anything else, such as a deploy's Actions run, `gh workflow run` or a link the user shared. People often answer a Slack post in the channel rather than its thread, so after each top-level post the channel's new top-level messages are watched for 15 minutes too. The session wakes with the update, so don't poll.",
+          "Wake this session when a Slack thread or a GitHub pull request, issue, commit or Actions run gets a reply or changes status, or one of the workspace's MCP servers sends an event `events` lists. Slack and GitHub writes through OpenCode Console, `gh pr create` and `git push` are already watched, a pull request's checks included, so don't watch what you just made (the session is told if Console refuses). Use it for anything else, such as a deploy's Actions run, `gh workflow run` or a link the user shared. People often answer a Slack post in the channel rather than its thread, so after each top-level post the channel's new top-level messages are watched for 15 minutes too. The session wakes with the update, so don't poll. Calling `watch` again for the same target, or the same server, event and arguments, updates the existing watch and returns its ID with a renewed expiry instead of creating another. `unattended: true` on an existing watch applies immediately; the flag belongs to that watch ID, so omitting it or passing false on a later call leaves it unchanged.",
         input: Schema.Struct({
           target: Schema.optional(
             Schema.String.annotate({
@@ -322,7 +322,7 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
           unattended: Schema.optional(
             Schema.Boolean.annotate({
               description:
-                "For a session whose job is to keep handling a stream unattended, such as a router: its updates keep waking the session past 20 since the user's last prompt, though never more than 5 in 10 minutes",
+                "For a session whose job is to keep handling a stream unattended, such as a router: its updates keep waking the session past 20 since the user's last prompt, though never more than 5 in 10 minutes. On an existing watch, setting it applies immediately and it stays set for that watch; omitting it or passing false on a later call leaves the existing setting unchanged",
             }),
           ),
         }),
@@ -564,18 +564,18 @@ function stream(hub: Hub) {
         ),
       ),
       Effect.forever,
-      Effect.catch((error) => {
-        const code =
-          error instanceof Socket.SocketError && error.reason._tag === "SocketCloseError"
-            ? error.reason.code
-            : undefined
-        if (code === LEASE_CLOSE_CODE) return Effect.succeed("lease" as const)
-        if (code === OVERSIZED_CLOSE_CODE)
+      Effect.catch((error) =>
+        error instanceof Socket.SocketError ? Effect.fail(error) : Effect.succeed("closed" as const),
+      ),
+      Effect.catchReason("SocketError", "SocketCloseError", (reason) => {
+        if (reason.code === LEASE_CLOSE_CODE) return Effect.succeed("lease" as const)
+        if (reason.code === OVERSIZED_CLOSE_CODE)
           return Effect.logWarning("Console closed the event stream: a message this client sent was too long").pipe(
             Effect.as("closed" as const),
           )
         return Effect.succeed("closed" as const)
       }),
+      Effect.orElseSucceed(() => "closed" as const),
     )
   }).pipe(Effect.scoped, Effect.provide(WebSocketConstructor.layer))
 }

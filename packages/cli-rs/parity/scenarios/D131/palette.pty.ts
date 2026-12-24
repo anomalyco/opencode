@@ -18,7 +18,6 @@ export default definePty({
       until: { screen: "update" },
       settle: 300,
       checkpoint: "update",
-      deviation: { file: "D131-update-command", lines: 2 },
     },
     // Each Escape waits for its dialog to close: a lone ESC not yet read would join the next key.
     { keys: "\x1b", until: { gone: "update" }, settle: 300 },

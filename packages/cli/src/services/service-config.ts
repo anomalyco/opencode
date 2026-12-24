@@ -53,6 +53,19 @@ export function filename(channel = OPENCODE_CHANNEL) {
   return `service-${channel.replace(/[^a-zA-Z0-9._-]/g, "-")}.json`
 }
 
+// Explicit connections to the registered service (including dev:live) share the managed TUI's existing layout.
+export const storageKey = Effect.fn("ServiceConfig.storageKey")(function* (server: string, channel: string) {
+  const global = yield* Global.Service
+  const fs = yield* FileSystem.FileSystem
+  const registration = yield* fs
+    .readFileString(path.join(global.state, filename(channel)))
+    .pipe(Effect.flatMap(decodeRegistration), Effect.option)
+  const url = new URL(server)
+  const address = url.origin + url.pathname.replace(/\/+$/, "")
+  if (Option.isSome(registration) && registration.value.url.replace(/\/+$/, "") === address) return undefined
+  return Hash.sha256(address)
+})
+
 export function defaultPort(channel = OPENCODE_CHANNEL, platform = process.platform) {
   const port = channelPort(channel)
   // Windows hands out 0xC000-0xFFFF for outgoing connections, Hyper-V and WinNAT reserve blocks of that range at boot,

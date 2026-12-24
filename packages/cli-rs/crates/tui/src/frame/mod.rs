@@ -12,7 +12,7 @@ use opencode_local::cli_config::{Sidebar, TabsLayout};
 use opencode_local::serial::Serial;
 use opencode_local::storage::Storage;
 use opencode_plugin::{SlotInput, SlotMount, slot};
-use opencode_ui::toast::{ToastOptions, Variant};
+use opencode_tui_ui::toast::{ToastOptions, Variant};
 
 use crate::panel::{Host, Presentation};
 use crate::prelude::*;
@@ -55,6 +55,8 @@ pub struct Frame {
     rail_command: RefCell<Option<Disposer>>,
     /// The context ring's images in the terminal.
     pub(crate) ring: ring::Images,
+    /// Shared Living 3×3 sprite atlas and lockstep ticker.
+    pub(crate) activity: Rc<opencode_tui_ui::motion::ActivitySprites>,
 }
 
 impl Frame {
@@ -119,6 +121,7 @@ impl Frame {
             markers: Cell::new(false),
             rail_command: RefCell::default(),
             ring: ring::Images::default(),
+            activity: Rc::new(opencode_tui_ui::motion::ActivitySprites::new(app)),
         }
     }
 
@@ -331,9 +334,13 @@ pub(crate) fn save_layout(tui: &Tui, key: &'static str, value: Value, commit: Op
     });
 }
 
-/// `tabsAvailable`: tabs are on, one is open, and the route is not a plugin's.
+/// `tabsAvailable`: tabs are on, one is open, the route is not a plugin's, and `--continue` or `--fork` is not still
+/// resolving.
 fn available(tui: &Tui) -> bool {
-    Tabs::enabled(tui) && !tui.tabs.tabs(tui).is_empty() && !matches!(&*tui.route(), Route::Plugin { .. })
+    Tabs::enabled(tui)
+        && !tui.startup.resolving()
+        && !tui.tabs.tabs(tui).is_empty()
+        && !matches!(&*tui.route(), Route::Plugin { .. })
 }
 
 pub(crate) fn fullscreen_panel(tui: &Tui) -> bool {
@@ -446,15 +453,13 @@ fn relay_sidebar(tui: &Tui, shown: Option<bool>) {
     }
 }
 
-/// Where the sidebar's handle applies: in a session, while no panel or terminal takes the right side and the session
-/// is not a subagent's; then whether the sidebar shows, and whether it is docked.
+/// Where the sidebar's handle applies: in a session (a subagent's too, which shows its own sidebar), while no panel or
+/// terminal takes the right side; then whether the sidebar shows, and whether it is docked.
 fn sidebar_state(tui: &Tui) -> Option<(bool, bool)> {
     let route = tui.route();
     let Route::Session { id } = &*route else { return None };
     let state = tui.frame.session().filter(|state| state.session == *id)?;
-    let free = state.host.borrow().is_none()
-        && state.terminal.borrow().is_none()
-        && !tui.data.read(|data| data.session(id).is_some_and(|info| info.parent_id.is_some()));
+    let free = state.host.borrow().is_none() && state.terminal.borrow().is_none();
     free.then(|| state.sidebar_place.get())
 }
 

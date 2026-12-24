@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Cause, Context, Deferred, Effect, Fiber, Layer, Queue, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { Headers } from "effect/http"
-import { AIError, HttpContext, InvalidRequestError, TransportError, WebSocket } from "../src/effect.js"
+import { AIError, HttpContext, WebSocket } from "../src/effect.js"
 import type {
   ChannelObservation,
   WebSocketChannelExchange,
@@ -70,9 +70,9 @@ const session = "ses_transport"
 const otherSession = "ses_transport_other"
 const queue = <A, E = never>() => Effect.runSync(Queue.unbounded<A, E>())
 
-const error = (message: string, delivery?: TransportError["delivery"]) =>
+const error = (message: string, delivery?: AIError.Network["delivery"]) =>
   new AIError({
-    reason: new TransportError({ message, transport: "websocket", operation: "write", phase: "send", delivery }),
+    reason: new AIError.Network({ message, transport: "websocket", operation: "write", phase: "send", delivery }),
   })
 
 const exchange = (
@@ -308,7 +308,7 @@ describe("WebSocket pool sessions", () => {
         observe: () =>
           Effect.succeed({
             type: "provider-failure",
-            error: new AIError({ reason: new InvalidRequestError({ message: "unsupported model" }) }),
+            error: new AIError({ reason: new AIError.InvalidRequest({ message: "unsupported model" }) }),
           }),
       },
     }
@@ -444,11 +444,11 @@ describe("WebSocket pool sessions", () => {
 
         expect(yield* Fiber.join(running)).toMatchObject({
           _tag: "Failure",
-          failure: { reason: { _tag: "Transport", code: "close", delivery: observed ? "accepted" : "ambiguous" } },
+          failure: { reason: { _tag: "Network", code: "close", delivery: observed ? "accepted" : "ambiguous" } },
         })
         expect(yield* Fiber.join(queued)).toMatchObject({
           _tag: "Failure",
-          failure: { reason: { _tag: "Transport", code: "owner-closed", phase: "queue", delivery: "not-sent" } },
+          failure: { reason: { _tag: "Network", code: "owner-closed", phase: "queue", delivery: "not-sent" } },
         })
         expect(closed).toBe(1)
       }),
@@ -500,7 +500,7 @@ describe("WebSocket pool sessions", () => {
 
         expect(result).toMatchObject({
           _tag: "Failure",
-          failure: { reason: { _tag: "Transport", code: "idle-timeout", delivery: "ambiguous" } },
+          failure: { reason: { _tag: "Network", code: "idle-timeout", delivery: "ambiguous" } },
         })
         expect(closed).toBe(1)
       }),
@@ -598,7 +598,7 @@ describe("WebSocket pool sessions", () => {
 
         expect(yield* Fiber.join(running)).toMatchObject({
           _tag: "Failure",
-          failure: { reason: { _tag: "Transport", code: "owner-closed", phase: "connect", delivery: "not-sent" } },
+          failure: { reason: { _tag: "Network", code: "owner-closed", phase: "connect", delivery: "not-sent" } },
         })
         expect(closed).toBe(1)
       }),
@@ -655,7 +655,7 @@ describe("WebSocket pool sessions", () => {
                   messages,
                   Cause.fail(
                     new AIError({
-                      reason: new TransportError({
+                      reason: new AIError.Network({
                         message: "message too big",
                         transport: "websocket",
                         operation: "read",
@@ -704,7 +704,7 @@ describe("WebSocket pool sessions", () => {
         headers: { "x-request-id": "one" },
       })
       const failure = new AIError({
-        reason: new TransportError({
+        reason: new AIError.Network({
           message: "send failed",
           transport: "websocket",
           operation: "write",
@@ -746,7 +746,7 @@ describe("WebSocket pool sessions", () => {
             failure: {
               message: "send failed",
               reason: {
-                _tag: "Transport",
+                _tag: "Network",
                 message: "send failed",
                 body: failure.reason.body,
                 http,
@@ -757,7 +757,7 @@ describe("WebSocket pool sessions", () => {
             },
           })
           if (result._tag !== "Failure") throw new Error("Expected transport failure")
-          expect(result.failure.reason).toBeInstanceOf(TransportError)
+          expect(result.failure.reason).toBeInstanceOf(AIError.Network)
           expect(result.failure.reason).toBeInstanceOf(Error)
           expect(result.failure.cause).toBe(result.failure.reason)
           expect(result.failure.reason.cause).toBe(cause)

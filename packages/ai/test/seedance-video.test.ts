@@ -352,12 +352,12 @@ describe("ai.video.status / result / cancel / Seedance", () => {
     },
     {
       body: { status: "failed", error: { code: "InternalServiceError", message: "Retry later." } },
-      tag: "ProviderInternal",
+      tag: "Provider",
       message: "Seedance Video generation failed (InternalServiceError): Retry later.",
     },
     {
       body: { status: "failed", error: { code: "constructor", message: "Future code." } },
-      tag: "ProviderInternal",
+      tag: "Provider",
       message: "Seedance Video generation failed (constructor): Future code.",
     },
     {
@@ -365,7 +365,7 @@ describe("ai.video.status / result / cancel / Seedance", () => {
         status: "failed",
         error: { code: "OutputVideoSensitiveContentDetected", message: "The output video may be sensitive." },
       },
-      tag: "ContentPolicy",
+      tag: "ContentFilter",
       message:
         "Seedance Video generation failed (OutputVideoSensitiveContentDetected): The output video may be sensitive.",
     },
@@ -374,14 +374,14 @@ describe("ai.video.status / result / cancel / Seedance", () => {
         status: "failed",
         error: { code: "InputImageSensitiveContentDetected.PrivacyInformation", message: "Real person." },
       },
-      tag: "ContentPolicy",
+      tag: "ContentFilter",
       message: "Seedance Video generation failed (InputImageSensitiveContentDetected.PrivacyInformation): Real person.",
     },
     { body: { status: "cancelled" }, tag: "JobIncomplete", message: "Seedance Video generation cgt-1 was cancelled" },
     { body: { status: "expired" }, tag: "JobIncomplete", message: "Seedance Video generation cgt-1 expired" },
     {
       body: { status: "succeeded", content: {} },
-      tag: "InvalidProviderOutput",
+      tag: "InvalidOutput",
       message: "Seedance Video completed without a video URL",
     },
   ]) {

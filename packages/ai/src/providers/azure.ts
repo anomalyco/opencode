@@ -1,15 +1,18 @@
+import { configurationError } from "../provider-error.js"
 import { Effect } from "effect"
 import { Api } from "../api.js"
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
+import { OpenAIDecisions } from "../protocols/openai-decisions.js"
 import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
 import { OpenAIImages } from "../protocols/openai-images.js"
 import { OpenAIResponses } from "../protocols/openai-responses.js"
 import { Provider } from "../provider.js"
 import { Auth } from "../route/auth.js"
 import { Endpoint } from "../route/endpoint.js"
-import { mergeRequestOptions, ProviderConfigurationError, ProviderID } from "../schema/index.js"
+import { mergeRequestOptions } from "../schema/index.js"
 import { statelessResponses } from "./open-responses-options.js"
+import type { OpenAIDecisionOptions } from "./openai.js"
 import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
 
 const RESPONSES_WEBSOCKET_ROTATE_AFTER_MS = 55 * 60 * 1000
@@ -46,7 +49,7 @@ const responses = Api.http({
 const options = (modelID: string) => ({ native: openAIDefaultOptions(modelID) })
 
 /**
- * Azure OpenAI on `resourceName` (or a `baseURL`): Responses, Chat, images and embeddings on the resource's
+ * Azure OpenAI on `resourceName` (or a `baseURL`): Responses, Chat, decisions, images and embeddings on the resource's
  * `openai.azure.com` host, and Claude on Foundry's Anthropic Messages under its `services.ai.azure.com` host, which
  * takes the resource key as `x-api-key` and rejects `api-key`.
  */
@@ -64,12 +67,7 @@ export const azure = ({
     readonly queryParams?: Readonly<Record<string, string>>
     readonly useDeploymentBasedUrls?: boolean
   }) => {
-  const invalid = Effect.fail(
-    new ProviderConfigurationError({
-      provider: ProviderID.make("azure"),
-      message: "Azure requires resourceName or baseURL",
-    }),
-  )
+  const invalid = Effect.fail(configurationError("azure", "Azure requires resourceName or baseURL"))
   const root =
     baseURL !== undefined
       ? Endpoint.trimBaseUrl(baseURL)
@@ -79,10 +77,14 @@ export const azure = ({
   const query = { "api-version": apiVersion ?? "v1", ...queryParams }
   const proxy =
     baseURL !== undefined && !(URL.canParse(baseURL) && new URL(baseURL).hostname.endsWith(".openai.azure.com"))
-  const key = (header: string) =>
-    Auth.remove("authorization").andThen(
-      Auth.fromAuthentication(Provider.apiKey("AZURE_OPENAI_API_KEY", { header }), settings.apiKey),
-    )
+  const key = (header: string) => {
+    const format = Provider.apiKey("AZURE_OPENAI_API_KEY", { header })
+    const send = (credential: Auth.Credential) =>
+      Auth.remove("authorization").andThen(Auth.fromApiKey(format, credential))
+    // Without a key, the caller's `authorization` header, such as a Microsoft Entra ID token, is the credential.
+    if (settings.apiKey === false) return Auth.withKey(Auth.none, send)
+    return Auth.remove("authorization").andThen(Auth.fromAuthentication(format, settings.apiKey))
+  }
   // Deployment-based URLs serve each model under `/deployments/<model>`.
   const openai = {
     ...(useDeploymentBasedUrls
@@ -114,11 +116,10 @@ export const azure = ({
                 : invalid,
           query: queryParams,
           auth: key("x-api-key"),
-          // Azure's Anthropic endpoint takes no cache markers.
-          capabilities: { cache: false },
         }),
       ],
       image: OpenAIImages.api.with(openai),
+      decision: OpenAIDecisions.api.with<OpenAIDecisionOptions>(openai),
       embedding: OpenAIEmbeddings.api.with(openai),
     },
   })(settings)

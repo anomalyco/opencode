@@ -95,7 +95,7 @@ const liveBells = (bells: Record<string, Push.Bell>, now: number) => {
   return live
 }
 
-export const toDevice = (stored: Stored): Push.Device => ({
+const toDevice = (stored: Stored): Push.Device => ({
   id: stored.id,
   name: stored.name,
   platform: stored.platform,
@@ -225,7 +225,7 @@ const layer = Layer.effect(
 
     const hasDevices = Effect.fn("PushList.hasDevices")(function* () {
       const page = yield* kv.scan({ prefix: devicePrefix, limit: 1 })
-      return page.entries.length > 0
+      return page.entries.length > 0 || page.next !== undefined
     })
 
     const requireDevice = Effect.fn("PushList.requireDevice")(function* (id: Push.DeviceID) {

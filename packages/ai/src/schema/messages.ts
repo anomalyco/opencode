@@ -56,11 +56,25 @@ const systemPartSchema = Schema.Struct({
 }).annotate({ identifier: "AI.SystemPart" })
 export type SystemPart = Schema.Schema.Type<typeof systemPartSchema>
 
-// Typed as a plain codec so the schema's own object `make` doesn't overload this one.
-export const SystemPart: Schema.Codec<SystemPart, typeof systemPartSchema.Encoded> & {
-  readonly make: (text: string, options?: Omit<SystemPart, "type" | "text">) => SystemPart
-} = withStatics(systemPartSchema, {
-  make: (text: string, options?: Omit<SystemPart, "type" | "text">): SystemPart => ({ type: "text", text, ...options }),
+/**
+ * The schema of a part that carries text. `make` takes the text first or the whole part without `type`, and
+ * replaces the schema's own `make`, which would take any input.
+ */
+export interface TextPartCodec<A extends { readonly type: string; readonly text: string }, E, Input = {}>
+  extends Schema.Codec<A, E> {
+  make(text: string, options?: Omit<A, "type" | "text"> & Input): A
+  make(input: Omit<A, "type"> & Input): A
+}
+
+const textPartMake =
+  <A extends { readonly type: string; readonly text: string }>(type: A["type"]) =>
+  (input: string | (Omit<A, "type"> & DeprecatedNative), options?: Omit<A, "type" | "text"> & DeprecatedNative) =>
+    (typeof input === "string"
+      ? { type, text: input, ...withNative(options ?? {}) }
+      : { type, ...withNative(input) }) as A
+
+export const SystemPart: TextPartCodec<SystemPart, typeof systemPartSchema.Encoded> = withStatics(systemPartSchema, {
+  make: textPartMake<SystemPart>("text"),
 })
 
 const textPartSchema = Schema.Struct({
@@ -71,15 +85,8 @@ const textPartSchema = Schema.Struct({
 }).annotate({ identifier: "AI.Content.Text" })
 export type TextPart = Schema.Schema.Type<typeof textPartSchema>
 
-export const TextPart: Schema.Codec<TextPart, typeof textPartSchema.Encoded & DeprecatedNative> & {
-  readonly make: (text: string, options?: Omit<TextPart, "type" | "text"> & DeprecatedNative) => TextPart
-} = withStatics(decodesProviderMetadata(textPartSchema), {
-  make: (text: string, options: Omit<TextPart, "type" | "text"> & DeprecatedNative = {}): TextPart => ({
-    type: "text",
-    text,
-    ...withNative(options),
-  }),
-})
+export const TextPart: TextPartCodec<TextPart, typeof textPartSchema.Encoded & DeprecatedNative, DeprecatedNative> =
+  withStatics(decodesProviderMetadata(textPartSchema), { make: textPartMake<TextPart>("text") })
 
 const mediaPartSchema = Schema.Struct({
   type: Schema.Literal("media"),
@@ -133,6 +140,8 @@ const toolResultPartSchema = Schema.Struct({
   name: Schema.String,
   namespace: Schema.optional(Schema.String),
   result: ToolResultValue,
+  /** Not the final result: the call is still running, and a later tool message carries its final result. */
+  running: Schema.optional(Schema.Literal(true)),
   providerExecuted: Schema.optional(Schema.Boolean),
   cache: Schema.optional(CacheHint),
   native: Schema.optional(NativeMetadata),
@@ -152,6 +161,7 @@ export const ToolResultPart = withStatics(decodesProviderMetadata(toolResultPart
     name: input.name,
     namespace: input.namespace,
     result: ToolResultValue.make(input.result, input.resultType),
+    ...(input.running ? { running: true } : {}),
     providerExecuted: input.providerExecuted,
     cache: input.cache,
     native: input.native ?? input.providerMetadata,
@@ -167,15 +177,11 @@ const reasoningPartSchema = Schema.Struct({
 }).annotate({ identifier: "AI.Content.Reasoning" })
 export type ReasoningPart = Schema.Schema.Type<typeof reasoningPartSchema>
 
-export const ReasoningPart: Schema.Codec<ReasoningPart, typeof reasoningPartSchema.Encoded & DeprecatedNative> & {
-  readonly make: (text: string, options?: Omit<ReasoningPart, "type" | "text"> & DeprecatedNative) => ReasoningPart
-} = withStatics(decodesProviderMetadata(reasoningPartSchema), {
-  make: (text: string, options: Omit<ReasoningPart, "type" | "text"> & DeprecatedNative = {}): ReasoningPart => ({
-    type: "reasoning",
-    text,
-    ...withNative(options),
-  }),
-})
+export const ReasoningPart: TextPartCodec<
+  ReasoningPart,
+  typeof reasoningPartSchema.Encoded & DeprecatedNative,
+  DeprecatedNative
+> = withStatics(decodesProviderMetadata(reasoningPartSchema), { make: textPartMake<ReasoningPart>("reasoning") })
 
 const compactionFields = {
   type: Schema.Literal("compaction"),
@@ -203,10 +209,17 @@ const compactionUnion = Schema.Union([EncryptedCompactionPart, summaryCompaction
 // Suspended so tagged unions of parts and events see one `compaction` case instead of two.
 const compactionPartSchema = Schema.suspend(() => compactionUnion).annotate({ identifier: "AI.Content.Compaction" })
 export type CompactionPart = typeof compactionPartSchema.Type
+export type CompactionPartInput =
+  | (Omit<EncryptedCompactionPart, "type" | "provider"> & { readonly provider: string | ProviderID })
+  | (Omit<typeof summaryCompactionPart.Type, "type" | "provider"> & { readonly provider: string | ProviderID })
+
 export const CompactionPart = withStatics(compactionPartSchema, {
-  make: (
-    input: Omit<EncryptedCompactionPart, "type"> | Omit<typeof summaryCompactionPart.Type, "type">,
-  ): CompactionPart => Schema.decodeUnknownSync(compactionPartSchema)({ type: "compaction", ...input }),
+  make: (input: CompactionPartInput): CompactionPart =>
+    Schema.decodeUnknownSync(compactionPartSchema)({
+      type: "compaction",
+      ...input,
+      provider: typeof input.provider === "string" ? ProviderID.make(input.provider) : input.provider,
+    }),
 })
 
 /** Reasoning effort changed here, from `previous` to `effort`; `undefined` is the model default. */
@@ -335,6 +348,7 @@ export namespace Message {
   > & { readonly tools?: ToolChangesInput }
   export type UserInput = RoleInput<ConstructorParameters<typeof UserMessage>[0], UserContentInput>
   export type AssistantInput = RoleInput<ConstructorParameters<typeof AssistantMessage>[0], AssistantContentInput>
+  export type ToolResultInput = ToolResultPart | Parameters<typeof ToolResultPart.make>[0]
   export type ToolInput = RoleInput<
     ConstructorParameters<typeof ToolMessage>[0],
     ToolResultPart | ReadonlyArray<ToolResultPart>
@@ -352,6 +366,10 @@ const messageSchema = Schema.Union([
 const isParts = <Part extends { readonly type: string }>(
   input: Part | ReadonlyArray<Part>,
 ): input is ReadonlyArray<Part> => Array.isArray(input)
+
+const isToolResults = (
+  input: Message.ToolResultInput | ReadonlyArray<Message.ToolResultInput>,
+): input is ReadonlyArray<Message.ToolResultInput> => Array.isArray(input)
 
 const content = <Part extends { readonly type: string }>(
   input: string | Part | ReadonlyArray<Part>,
@@ -429,8 +447,13 @@ export const Message = withStatics(messageSchema, {
    * so `ai.loop` can run an executable tool added here.
    */
   tools: (input: ToolChangesInput) => ({ role: "system" as const, content: [], tools: input }),
-  tool: (result: ToolResultPart | Parameters<typeof ToolResultPart.make>[0]) =>
-    make({ role: "tool", content: ["type" in result ? result : ToolResultPart.make(result)] }),
+  tool: (result: Message.ToolResultInput | ReadonlyArray<Message.ToolResultInput>) =>
+    make({
+      role: "tool",
+      content: (isToolResults(result) ? result : [result]).map((item) =>
+        "type" in item ? item : ToolResultPart.make(item),
+      ),
+    }),
 })
 
 const toolChanges = (input: ToolChangesInput): ToolChanges => ({

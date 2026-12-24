@@ -1,10 +1,14 @@
 /* [data-component="dialog-trigger"] { } */
 
 [data-component="dialog-overlay"] {
-  position: fixed;
+  position: absolute;
   inset: 0;
-  z-index: 50;
   background-color: var(--v2-overlay-simple-overlay-scrim);
+}
+
+/* The layer's portal is the only fixed box; see the dialog stack. */
+[data-dialog-layer] > [data-component="dialog-v2"] {
+  position: absolute;
 }
 
 [data-component="dialog-v2"] {

@@ -4,12 +4,12 @@ import { Headers } from "effect/http"
 import { ai } from "../src/effect.js"
 import { Auth } from "../src/route/auth.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
-import { LanguageModel } from "../src/schema/index.js"
 import { Secret } from "../src/secret.js"
 import { it } from "./lib/effect.js"
+import { languageModel } from "./lib/model.js"
 
 const request = ai.request({
-  model: LanguageModel.make({ id: "fake-model", provider: "fake", api: OpenAIChat.api }),
+  model: languageModel({ id: "fake-model", provider: "fake", api: OpenAIChat.api }),
   prompt: "hello",
 })
 
@@ -108,6 +108,17 @@ describe("Auth", () => {
 
       expect(headers.authorization).toBeUndefined()
       expect(headers["x-existing"]).toBe("yes")
+    }),
+  )
+
+  it.effect("defaults Authorization header prefix to Bearer regardless of casing", () =>
+    Effect.gen(function* () {
+      const apiKey = Auth.apiKey("MY_KEY", { header: "Authorization" })
+      expect(apiKey.prefix).toBe("Bearer ")
+      expect(Auth.apiKey("MY_KEY", { header: "Authorization", prefix: "" }).prefix).toBe("")
+
+      const headers = yield* Auth.fromAuthentication(apiKey, "sk-test").apply(input)
+      expect(headers.authorization).toBe("Bearer sk-test")
     }),
   )
 })

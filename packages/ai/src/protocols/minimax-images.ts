@@ -4,10 +4,11 @@ import { Api } from "../api.js"
 import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, QuotaExceededError, mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { AIError, mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 import { ImageSizing } from "./utils/image-sizing.js"
 import { MediaInput } from "./utils/media-input.js"
+import { reportedCode } from "../utils/provider-codes.js"
 
 const route = MediaProtocol.identity({ id: "minimax-images", name: "MiniMax Images", provider: "minimax" })
 export const DEFAULT_BASE_URL = "https://api.minimax.io/v1"
@@ -169,7 +170,14 @@ const decodeResponse = Effect.fn("MiniMaxImages.decodeResponse")(function* (
     const message = `${route.name} failed (${status.status_code}): ${status.status_msg ?? "unknown error"}`
     if (status.status_code === CONTENT_POLICY) return yield* output.contentPolicy(message)
     if (status.status_code === INSUFFICIENT_BALANCE)
-      return yield* new AIError({ reason: new QuotaExceededError({ message, body: output.body, http: output.http }) })
+      return yield* new AIError({
+        reason: new AIError.QuotaExceeded({
+          message,
+          body: output.body,
+          http: output.http,
+          code: reportedCode(output.body, output.http),
+        }),
+      })
     return yield* output.failed(message, MediaProtocol.failure(FAILURE, status.status_code))
   }
   const images = [

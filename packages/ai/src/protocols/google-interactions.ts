@@ -5,8 +5,6 @@ import { HttpTransport } from "../route/transport/http.js"
 import type { Transport, TransportExecution, TransportPrepareInput } from "../route/transport/index.js"
 import {
   AIError,
-  ContentPolicyError,
-  InvalidProviderOutputError,
   StreamEvent,
   ProviderID,
   Usage,
@@ -17,6 +15,7 @@ import {
   type ToolEntry,
   type ToolResultPart,
 } from "../schema/index.js"
+import { reportedCode } from "../utils/provider-codes.js"
 import { foldTools, type ToolUpdateEncoding } from "../tool-updates.js"
 import { Media } from "../media.js"
 import { classifyProviderFailure, providerErrorMessage } from "../provider-error.js"
@@ -585,7 +584,6 @@ const onStart = Effect.fnUntraced(function* (state: ParserState, index: number, 
       ...state,
       lifecycle,
       tools,
-      hasToolCalls: state.hasToolCalls || step.type === "function_call",
       steps: { ...state.steps, [index]: step },
     },
     events,
@@ -660,7 +658,10 @@ const onStop = Effect.fnUntraced(function* (state: ParserState, index: number) {
       events,
     ] satisfies StepResult
   const result = yield* ToolStream.finish(ADAPTER, state.tools, index)
-  return [{ ...state, tools: result.tools }, result.events ?? []] satisfies StepResult
+  return [
+    { ...state, tools: result.tools, hasToolCalls: state.hasToolCalls || result.events !== undefined },
+    result.events ?? [],
+  ] satisfies StepResult
 })
 
 const RECOVERABLE_CODES = new Set([
@@ -674,11 +675,16 @@ const INVALID_OUTPUT_CODES = new Set(["MISSING_THOUGHT_SIGNATURE", "TOO_MANY_TOO
 const failureReason = (route: string, code: string | undefined, message: string, data: unknown, rawBody: string) => {
   const normalized = code?.trim().toUpperCase().replaceAll("-", "_")
   if (normalized && RECOVERABLE_CODES.has(normalized))
-    return new InvalidProviderOutputError({ route, message, body: rawBody, classification: "incomplete-stream" })
+    return new AIError.Provider({
+      message,
+      body: rawBody,
+      code: reportedCode(rawBody, undefined),
+      problem: "incomplete-stream",
+    })
   if (normalized && INVALID_OUTPUT_CODES.has(normalized))
-    return new InvalidProviderOutputError({ route, message, body: rawBody })
+    return new AIError.InvalidOutput({ route, message, body: rawBody, code: reportedCode(rawBody, undefined) })
   if (normalized && (normalized === "CONTENT_BLOCKED" || GeminiGenerateContent.contentFiltered(normalized)))
-    return new ContentPolicyError({ message, body: rawBody })
+    return new AIError.ContentFilter({ message, body: rawBody, code: reportedCode(rawBody, undefined) })
   return classifyProviderFailure({ message, data, rawBody })
 }
 
@@ -687,8 +693,7 @@ class NextRequest {}
 
 const step = Effect.fnUntraced(function* (state: ParserState, event: Event | NextRequest) {
   if (event instanceof NextRequest) {
-    const pending = yield* ToolStream.finishAll(ADAPTER, state.tools)
-    const events = [...pending.events]
+    const events: StreamEvent[] = []
     let lifecycle = state.lifecycle
     for (const [index, step] of Object.entries(state.steps)) {
       const id = blockID(state, Number(index))
@@ -757,8 +762,7 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: Event | Nex
           `Unexpected terminal Interactions status: ${interaction.status}`,
           encodeJson(event),
         )
-      const pending = yield* ToolStream.finishAll(ADAPTER, state.tools)
-      const events = [...pending.events]
+      const events: StreamEvent[] = []
       const lifecycle = Lifecycle.finish(state.lifecycle, events, {
         reason:
           interaction.status === "requires_action" || (interaction.status === "completed" && state.hasToolCalls)
@@ -770,7 +774,7 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: Event | Nex
         usage: mapUsage(interaction.usage ?? state.usage, state.metadataKey, state.continuedUsage),
         native: { [state.metadataKey]: { interactionId: interaction.id } },
       })
-      return [{ ...state, lifecycle, tools: pending.tools }, events] satisfies StepResult
+      return [{ ...state, lifecycle, tools: ToolStream.empty<number>() }, events] satisfies StepResult
     }
   }
 })
@@ -793,6 +797,7 @@ interface Resume {
 const sse = HttpTransport.sseJson.with<Body>()
 const WireEvent = Protocol.jsonEvent(Event)
 const decodeEvent = Schema.decodeUnknownEffect(WireEvent)
+const decodedEvents = new WeakSet<object>()
 
 export const transport: Transport<Body, Prepared, Event | NextRequest> = {
   id: sse.id,
@@ -821,6 +826,7 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
                 ),
                 Effect.map((event) => {
                   raw.set(event, frame)
+                  decodedEvents.add(event)
                   switch (event.event_type) {
                     case "interaction.created":
                       owner = event.interaction.id
@@ -865,7 +871,7 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
             ),
             Stream.takeUntil((event) => event.event_type === "interaction.completed"),
             Stream.catchIf(
-              (error) => error.reason._tag === "Transport" && error.reason.code !== "Timeout",
+              (error) => error.reason._tag === "Network",
               (error) => {
                 dropped = error
                 return Stream.empty
@@ -890,12 +896,12 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
                     if (!lastError) return Stream.empty
                     return Stream.fail(
                       new AIError({
-                        reason: new InvalidProviderOutputError({
-                          route: label,
+                        reason: new AIError.Provider({
                           message: lastError.reason.message,
-                          classification: "incomplete-stream",
+                          problem: "incomplete-stream",
                           cause: lastError,
                           http: lastError.reason.http,
+                          code: reportedCode(undefined, lastError.reason.http),
                         }),
                       }),
                     )
@@ -952,9 +958,15 @@ export const protocol = Protocol.make({
   id: ADAPTER,
   sanitizer: "gemini",
   body: { from: fromRequest },
+  nativeKeys: Object.keys(Options.fields),
   toolUpdates,
   stream: {
-    event: Schema.Union([Schema.instanceOf(NextRequest), Schema.toType(Event), WireEvent]),
+    event: Schema.Union([
+      Schema.instanceOf(NextRequest),
+      Schema.declare((value): value is Event => typeof value === "object" && value !== null && decodedEvents.has(value)),
+      Schema.toType(Event),
+      WireEvent,
+    ]),
     initial: (request): ParserState => ({
       route: `${request.model.provider}/${request.model.api.name}`,
       metadataKey: request.model.api.metadataKey ?? request.model.provider,

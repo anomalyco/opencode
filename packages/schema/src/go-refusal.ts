@@ -73,6 +73,13 @@ function consoleAction(action: Action | undefined) {
 
 export type Info = NonNullable<ReturnType<typeof decode>>
 
+/** The plan a refusal's `product` names, as notices and steps say it: Go, Go Plus or Go Teams. */
+export function planName(product: string | undefined) {
+  if (product === "go-teams") return "Go Teams"
+  if (product === "go-plus") return "Go Plus"
+  return "Go"
+}
+
 /** The workspace's Go page in OpenCode Console, or Console's own Go page when the refusal names no workspace. */
 export function goPage(workspace: string | undefined) {
   return workspace

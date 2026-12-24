@@ -7,6 +7,7 @@ import {
   type DecisionModel,
   type EmbeddingModel,
   type ImageModel,
+  Media,
   type VideoModel,
 } from "../../src/effect.js"
 import { it } from "../lib/effect.js"
@@ -237,6 +238,26 @@ const images: ReadonlyArray<Case<ImageModel>> = [
 ]
 
 const decisions: ReadonlyArray<Case<DecisionModel>> = [
+  {
+    name: "azure",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/azure/decisions")
+      return model("gpt-6-luna", { ...shared, resourceName: "fixture", apiKey: "azure-key" })
+    },
+    url: "https://fixture.openai.azure.com/openai/v1/decisions?api-version=v1",
+    auth: ["api-key", "azure-key"],
+    provider: "azure",
+  },
+  {
+    name: "google-vertex",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/google-vertex/decisions")
+      return model("gemini-decision-2", { ...shared, project: "fixture", location: "global", accessToken: "token" })
+    },
+    url: "https://aiplatform.googleapis.com/v1beta1/projects/fixture/locations/global/decisions",
+    auth: ["authorization", "Bearer token"],
+    provider: "google-vertex",
+  },
   {
     name: "typesafe-ai",
     load: async () => {
@@ -568,6 +589,24 @@ const videos: ReadonlyArray<Case<VideoModel>> = [
     url: "https://api.x.ai/v1/videos/generations",
     auth: ["authorization", "Bearer xai-key"],
   },
+  {
+    name: "meta",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/meta/videos")
+      return model("muse-video-2.0", { ...shared, apiKey: "meta-key" })
+    },
+    url: "https://api.meta.ai/v1/videos",
+    auth: ["authorization", "Bearer meta-key"],
+  },
+  {
+    name: "meta (opencode)",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/meta/videos")
+      return model("muse-video-2.0", { ...shared, apiKey: "zen-key", baseURL: "https://opencode.ai/inference/meta/v1" })
+    },
+    url: "https://opencode.ai/inference/meta/v1/videos",
+    auth: ["authorization", "Bearer zen-key"],
+  },
 ]
 
 describe("video entrypoints", () => {
@@ -615,6 +654,31 @@ describe("embedding entrypoints", () => {
     )
 })
 
+describe("transcription entrypoints", () => {
+  it.effect("providers/openai-compatible/transcriptions uploads the audio to the host's baseURL with its key", () =>
+    Effect.gen(function* () {
+      const { model } = yield* Effect.promise(() => import("@opencode/ai/providers/openai-compatible/transcriptions"))
+      const selected = model("whisper-large-v3", {
+        ...shared,
+        apiKey: "groq-key",
+        baseURL: "https://api.groq.test/openai/v1",
+        provider: "groq",
+      })
+      const calls: Array<Call> = []
+      yield* ai.transcription
+        .generate({ model: selected, audio: Media.bytes(Uint8Array.from([1, 2, 3]), "audio/wav"), language: "en" })
+        .pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
+      expect(calls).toHaveLength(1)
+      expect(calls[0].url).toBe("https://api.groq.test/openai/v1/audio/transcriptions")
+      expect(calls[0].headers.get("authorization")).toBe("Bearer groq-key")
+      expect(calls[0].headers.get("x-test")).toBe("yes")
+      expect(calls[0].body).toContain('name="model"\r\n\r\nwhisper-large-v3')
+      expect(calls[0].body).toContain('name="language"\r\n\r\nen')
+      expect<string>(selected.provider).toBe("groq")
+    }),
+  )
+})
+
 describe("openai-compatible without a baseURL", () => {
   // Settings from config may omit the TypeScript-required baseURL. Every kind fails before sending, so the key never
   // reaches a host it wasn't meant for.
@@ -641,6 +705,17 @@ describe("openai-compatible without a baseURL", () => {
       Effect.promise(() => import("@opencode/ai/providers/openai-compatible/embeddings")).pipe(
         Effect.flatMap((entry) =>
           ai.embedding.generate({ model: untyped(entry.model, "text-embedding-3-small"), values: ["The sky is red."] }),
+        ),
+      ),
+    ],
+    [
+      "transcriptions",
+      Effect.promise(() => import("@opencode/ai/providers/openai-compatible/transcriptions")).pipe(
+        Effect.flatMap((entry) =>
+          ai.transcription.generate({
+            model: untyped(entry.model, "whisper-1"),
+            audio: Media.bytes(Uint8Array.from([1, 2, 3]), "audio/wav"),
+          }),
         ),
       ),
     ],

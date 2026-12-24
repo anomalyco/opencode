@@ -80,6 +80,8 @@ pub struct Tabs {
     file: RefCell<Persisted>,
     /// The tabs of the scope [`Tabs::tabs`] last read, kept until `file` changes or another scope is read.
     open: RefCell<Option<(TabsScope, Rc<[Tab]>)>>,
+    /// Incremented whenever the in-memory tab file changes.
+    version: Cell<u64>,
     /// The revision of the latest write.
     writes: Cell<u64>,
     /// Outstanding `tabs.json` writes in revision order.
@@ -100,6 +102,8 @@ pub struct Tabs {
     routed: RefCell<Option<String>>,
     /// Where the viewed session's tab last sat (`currentTab`), kept by [`track`].
     viewed: RefCell<Option<(String, usize)>>,
+    /// OSC 7501 belongs to this terminal, even when the tab strip is shared.
+    pub(crate) program_sessions: RefCell<HashSet<String>>,
     focused: Cell<Option<bool>>,
     acknowledged: RefCell<HashMap<String, f64>>,
     retry: Cell<Option<opentui::prelude::TimerId>>,
@@ -148,7 +152,12 @@ impl Tabs {
     /// Replaces the tab file, or changes it in place.
     fn write(&self, write: impl FnOnce(&mut Persisted)) {
         write(&mut self.file.borrow_mut());
+        self.version.set(self.version.get().wrapping_add(1));
         self.open.take();
+    }
+
+    pub(crate) fn version(&self) -> u64 {
+        self.version.get()
     }
 
     pub fn new_tab(&self) -> bool {
@@ -242,6 +251,7 @@ pub fn install(tui: &Rc<Tui>) {
             }
         }));
     }
+    tui.settings.on_change(crate::features::attention::program_status::sync);
     // Shortcuts go through the keymap before keyboard focus tracking; typed text marks the session viewed.
     let weak = tui.weak();
     tui.app.on_key_capture(move |_, key| {
@@ -249,11 +259,13 @@ pub fn install(tui: &Rc<Tui>) {
             && key.modifiers.without_locks().bits() & !Modifiers::SHIFT.bits() == 0;
         if let Some(tui) = weak.upgrade().filter(|tui| typed && tui.tabs.focused.get() != Some(true)) {
             tui.tabs.focused.set(Some(true));
+            crate::features::attention::program_status::sync(&tui);
             acknowledge(&tui);
         }
     });
     tui.app.on_terminal_focus(bind!(tui, |tui, _, focused| {
         tui.tabs.focused.set(Some(focused));
+        crate::features::attention::program_status::sync(&tui);
         acknowledge(&tui);
     }));
     install_commands(tui);
@@ -264,7 +276,7 @@ struct Written;
 
 fn load(storage: &Storage) -> Persisted {
     storage
-        .load("tabs", &serde_json::json!({}))
+        .load(&storage.per_server("tabs"), &serde_json::json!({}))
         .ok()
         .and_then(|value| serde_json::from_value(value).ok())
         .unwrap_or_default()
@@ -324,9 +336,14 @@ fn install_commands(tui: &Rc<Tui>) {
     );
 }
 
-/// While tabs are on and the media viewer is closed: it shows one session's media, over that session.
+/// While tabs are on and the media viewer is closed: it shows one session's media, over that session. The session
+/// popup keeps `Tab` and `Shift+Tab` for its own tabs, whatever the session tab keys are bound to.
 fn enabled(weak: &std::rc::Weak<Tui>) -> Condition {
-    Condition::when(bind!(weak, |tui| Tabs::enabled(&tui) && !tui.media.viewer_open()))
+    Condition::when(bind!(weak, |tui| {
+        Tabs::enabled(&tui)
+            && !tui.media.viewer_open()
+            && tui.dialogs.key().as_deref() != Some(crate::subagents::popup::KEY)
+    }))
 }
 
 /// After a route change: admit the routed session as a tab and record it in the history.
@@ -729,7 +746,7 @@ fn update(tui: &Tui, mutation: impl Fn(&mut Scope) + Send + Sync + 'static) {
     tui.tabs.writer.get_or_init(|| opencode_local::serial::Serial::new("tabs")).run(move || {
         let Ok(batch) = pending.lock().map(|pending| pending.clone()) else { return };
         let Some(&(revision, _)) = batch.last() else { return };
-        let result = storage.update("tabs", &serde_json::json!({}), |value| {
+        let result = storage.update(&storage.per_server("tabs"), &serde_json::json!({}), |value| {
             let mut file: Persisted = serde_json::from_value(value.clone()).unwrap_or_default();
             for (_, write) in &batch {
                 write(&mut file);
@@ -796,11 +813,19 @@ pub fn status(state: &State, session: &(impl AsRef<str> + ?Sized), prompt_pulse:
     } else {
         None
     };
+    // Parked synthetic context stays pending without execution. An input admitted before the latest idle was left
+    // behind by a run that settled without it (e.g. failed before promotion), so nothing is working on it.
     let busy = members().any(|id| {
-        state.status(id) == SessionStatus::Running
-            || state.pending(id).iter().any(|item| !matches!(item, SessionInboxInfo::Synthetic(_)))
+        state.status(id) == SessionStatus::Running || {
+            let idle = state.session(id).and_then(|info| info.time.idle);
+            state.pending(id).iter().any(|item| pending_busy(item, idle))
+        }
     });
     Status { unread, prompt_pulse, attention, busy }
+}
+
+fn pending_busy(item: &SessionInboxInfo, idle: Option<f64>) -> bool {
+    !matches!(item, SessionInboxInfo::Synthetic(_)) && idle.is_none_or(|idle| item.time_created() > idle)
 }
 
 /// Posts `session.view` for the open root session once per idle watermark, while the terminal has focus.
@@ -855,4 +880,14 @@ fn acknowledge(tui: &Tui) {
             )));
         }),
     );
+}
+
+#[cfg(test)]
+#[test]
+fn pending_before_idle_is_not_busy() {
+    let item = |kind| {
+        serde_json::from_value(json!({ "type": kind, "id": "m", "sessionID": "s", "delivery": "steer", "time": { "created": 10 }, "payload": { "text": "" } })).unwrap()
+    };
+    assert!(pending_busy(&item("user"), None) && pending_busy(&item("user"), Some(9.0)));
+    assert!(!pending_busy(&item("user"), Some(10.0)) && !pending_busy(&item("synthetic"), None));
 }

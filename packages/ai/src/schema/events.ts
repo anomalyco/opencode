@@ -1,5 +1,4 @@
-import { Schema } from "effect"
-import { LLM } from "@opencode/schema/llm"
+import { Option, Schema } from "effect"
 import { ContentBlockID, ToolCallID } from "./ids.js"
 import {
   AssistantMessage,
@@ -11,10 +10,10 @@ import {
   ToolResultValue,
 } from "./messages.js"
 import { NativeMetadata } from "./options.js"
-import { Media } from "../media.js"
+import { FinishDetails, type PartialResponse } from "./finish.js"
 
-export const FinishReason = LLM.FinishReason
-export type FinishReason = Schema.Schema.Type<typeof FinishReason>
+export { FinishDetails, FinishReason, PartialResponse } from "./finish.js"
+import { Media } from "../media.js"
 
 /** Image usage in the units the provider reported. `tokens` is a subset of `Usage.inputTokens` or `outputTokens`. */
 export const ImageMeter = Schema.Struct({
@@ -269,15 +268,6 @@ export const ToolResult = Schema.Struct({
 }).annotate({ identifier: "AI.Event.ToolResult" })
 export type ToolResult = Schema.Schema.Type<typeof ToolResult>
 
-/** Why a model call stopped: the normalized `reason`, a human-readable `detail`, and the provider's `raw` finish reason. */
-export const FinishDetails = Schema.Struct({
-  reason: FinishReason,
-  /** The provider's human-readable explanation, such as why a content filter stopped the response. */
-  detail: Schema.optional(Schema.String),
-  raw: Schema.optional(Schema.String),
-}).annotate({ identifier: "AI.FinishDetails" })
-export type FinishDetails = Schema.Schema.Type<typeof FinishDetails>
-
 export const StepFinish = Schema.Struct({
   type: Schema.tag("step-finish"),
   index: Schema.Number,
@@ -340,6 +330,7 @@ type WithUsage<Event extends { readonly usage?: Usage }> = Omit<Event, "type" | 
 
 const contentBlockID = (value: ContentBlockID | string) => ContentBlockID.make(value)
 const toolCallID = (value: ToolCallID | string) => ToolCallID.make(value)
+const decodeJsonText = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 
 export const StreamEvent = Object.assign(streamEventTagged, {
   compaction: CompactionPart.make,
@@ -361,6 +352,21 @@ export const StreamEvent = Object.assign(streamEventTagged, {
   toolInputError: (input: WithID<ToolInputError, ToolCallID>) =>
     ToolInputError.make({ ...input, id: toolCallID(input.id) }),
   toolCall: (input: WithID<ToolCall, ToolCallID>) => ToolCall.make({ ...input, id: toolCallID(input.id) }),
+  /**
+   * A tool call whose input arrived as JSON text: a `tool-call` with the parsed input (empty text is `{}`), or a
+   * `tool-input-error` carrying the text when it is not JSON.
+   */
+  toolCallText: (input: Omit<WithID<ToolCall, ToolCallID>, "input"> & { readonly input: string }) =>
+    Option.match(decodeJsonText(input.input || "{}"), {
+      onNone: (): ToolCall | ToolInputError =>
+        ToolInputError.make({
+          id: toolCallID(input.id),
+          name: input.name,
+          namespace: input.namespace,
+          raw: input.input,
+        }),
+      onSome: (parsed) => ToolCall.make({ ...input, id: toolCallID(input.id), input: parsed }),
+    }),
   toolResult: (input: WithID<ToolResult, ToolCallID>) => ToolResult.make({ ...input, id: toolCallID(input.id) }),
   media: MediaEvent.make,
   stepFinish: (input: WithUsage<StepFinish>) =>
@@ -377,36 +383,37 @@ export const StreamEvent = Object.assign(streamEventTagged, {
 })
 export type StreamEvent = Schema.Schema.Type<typeof streamEventTagged>
 
-interface ContentAssembly {
-  readonly contentIndex: number
-  readonly text: string
-  readonly native?: NativeMetadata
+interface ContentSlot {
+  readonly kind: ContentKind
+  readonly chunks: string[]
+  text?: string
+  native?: NativeMetadata
 }
 
-interface ToolInputAssembly {
-  readonly name: string
-  readonly namespace?: string
-  readonly text: string
-  readonly native?: NativeMetadata
+const slotText = (slot: ContentSlot): string => {
+  if (slot.text !== undefined) return slot.text
+  const joined = slot.chunks.length <= 1 ? (slot.chunks[0] ?? "") : slot.chunks.join("")
+  slot.chunks.length = 0
+  return (slot.text = joined)
 }
 
-interface ResponseState {
-  readonly events: StreamEvent[]
-  readonly message: AssistantMessage
-  readonly usage?: Usage
-  readonly finish?: FinishDetails
-  readonly textParts: Readonly<Record<string, ContentAssembly>>
-  readonly reasoningParts: Readonly<Record<string, ContentAssembly>>
-  readonly toolInputs: Readonly<Record<string, ToolInputAssembly>>
+class ResponseState {
+  readonly invalid: ToolInputError[] = []
+  output = false
+  usage?: Usage
+  finish?: FinishDetails
+  readonly parts: Array<AssistantPart | ContentSlot> = []
+  readonly textSlots = new Map<string, ContentSlot>()
+  readonly reasoningSlots = new Map<string, ContentSlot>()
+
+  get message(): AssistantMessage {
+    return Message.assistant(
+      this.parts.map((entry) => ("kind" in entry ? contentPart(entry.kind, slotText(entry), entry.native) : entry)),
+    )
+  }
 }
 
-const emptyResponseState = (): ResponseState => ({
-  events: [],
-  message: Message.assistant([]),
-  textParts: {},
-  reasoningParts: {},
-  toolInputs: {},
-})
+const emptyResponseState = () => new ResponseState()
 
 const finishDetails = (event: FinishDetails): FinishDetails => ({
   reason: event.reason,
@@ -414,125 +421,46 @@ const finishDetails = (event: FinishDetails): FinishDetails => ({
   ...(event.raw === undefined ? {} : { raw: event.raw }),
 })
 
-const appendEvent = (state: ResponseState, event: StreamEvent): ResponseState => {
-  state.events.push(event)
-  if (event.type === "finish") {
-    return {
-      ...state,
-      usage: event.usage ?? state.usage,
-      finish: finishDetails(event),
-    }
-  }
-  return {
-    ...state,
-    usage: "usage" in event && event.usage !== undefined ? event.usage : state.usage,
-  }
-}
-
 type ContentKind = "text" | "reasoning"
 type AssistantPart = AssistantMessage["content"][number]
 
 const contentPart = (type: ContentKind, text: string, native: NativeMetadata | undefined): AssistantPart =>
   native === undefined ? { type, text } : { type, text, native }
 
-const contentWith = (state: ResponseState, content: ReadonlyArray<AssistantPart>): ResponseState => ({
-  ...state,
-  message: Message.assistant(content),
-})
-
-const appendContent = (state: ResponseState, part: AssistantPart) =>
-  contentWith(state, [...state.message.content, part])
-
-const replaceContent = (state: ResponseState, index: number, part: AssistantPart) =>
-  contentWith(
-    state,
-    state.message.content.map((item, itemIndex) => (itemIndex === index ? part : item)),
-  )
-
-const contentParts = (state: ResponseState, type: ContentKind) =>
-  type === "text" ? state.textParts : state.reasoningParts
-
-const withContentParts = (
-  state: ResponseState,
-  type: ContentKind,
-  parts: Readonly<Record<string, ContentAssembly>>,
-): ResponseState => (type === "text" ? { ...state, textParts: parts } : { ...state, reasoningParts: parts })
-
-const ensureContent = (state: ResponseState, type: ContentKind, id: string, native?: NativeMetadata): ResponseState => {
-  const parts = contentParts(state, type)
-  if (parts[id]) return state
-  return withContentParts(appendContent(state, contentPart(type, "", native)), type, {
-    ...parts,
-    [id]: { contentIndex: state.message.content.length, text: "", native },
-  })
+const ensureSlot = (state: ResponseState, kind: ContentKind, id: string, native?: NativeMetadata) => {
+  const slots = kind === "text" ? state.textSlots : state.reasoningSlots
+  const existing = slots.get(id)
+  if (existing !== undefined) return existing
+  const slot: ContentSlot = { kind, chunks: [], text: "", native }
+  state.parts.push(slot)
+  slots.set(id, slot)
+  return slot
 }
 
-const reduceContentDelta = (
-  state: ResponseState,
-  type: ContentKind,
-  event: TextDelta | ReasoningDelta,
-): ResponseState => {
-  const started = ensureContent(state, type, event.id, event.native)
-  const parts = contentParts(started, type)
-  const current = parts[event.id]
-  if (!current) return started
-  const text = current.text + event.text
-  const native = event.native ?? current.native
-  return withContentParts(replaceContent(started, current.contentIndex, contentPart(type, text, native)), type, {
-    ...parts,
-    [event.id]: { ...current, text, native },
-  })
+const reduceContentDelta = (state: ResponseState, kind: ContentKind, event: TextDelta | ReasoningDelta) => {
+  const slot = ensureSlot(state, kind, event.id, event.native)
+  if (event.text.length > 0) {
+    if (slot.text !== undefined) {
+      if (slot.text.length > 0) slot.chunks.push(slot.text)
+      slot.text = undefined
+    }
+    slot.chunks.push(event.text)
+  }
+  if (event.native !== undefined) slot.native = event.native
 }
 
-const reduceContentEnd = (state: ResponseState, type: ContentKind, event: TextEnd | ReasoningEnd): ResponseState => {
+const reduceContentEnd = (state: ResponseState, kind: ContentKind, event: TextEnd | ReasoningEnd) => {
   // An end that carries the final text still counts when no start or delta came before it.
-  const started = event.text === undefined ? state : ensureContent(state, type, event.id, event.native)
-  const parts = contentParts(started, type)
-  const current = parts[event.id]
-  if (!current) return started
-  const text = event.text ?? current.text
-  const native = event.native ?? current.native
-  return withContentParts(replaceContent(started, current.contentIndex, contentPart(type, text, native)), type, {
-    ...parts,
-    [event.id]: { ...current, text, native },
-  })
-}
-
-const reduceToolInputStart = (state: ResponseState, event: ToolInputStart): ResponseState => ({
-  ...state,
-  toolInputs: {
-    ...state.toolInputs,
-    [event.id]: {
-      name: event.name,
-      namespace: event.namespace,
-      text: "",
-      native: event.native,
-    },
-  },
-})
-
-const reduceToolInputDelta = (state: ResponseState, event: ToolInputDelta): ResponseState => {
-  const current = state.toolInputs[event.id] ?? { name: event.name, namespace: event.namespace, text: "" }
-  return {
-    ...state,
-    toolInputs: { ...state.toolInputs, [event.id]: { ...current, text: current.text + event.text } },
+  const slot =
+    event.text === undefined
+      ? (kind === "text" ? state.textSlots : state.reasoningSlots).get(event.id)
+      : ensureSlot(state, kind, event.id, event.native)
+  if (slot === undefined) return
+  if (event.text !== undefined) {
+    slot.chunks.length = 0
+    slot.text = event.text
   }
-}
-
-const reduceToolInputEnd = (state: ResponseState, event: ToolInputEnd): ResponseState => {
-  const current = state.toolInputs[event.id] ?? { name: event.name, namespace: event.namespace, text: "" }
-  return {
-    ...state,
-    toolInputs: {
-      ...state.toolInputs,
-      [event.id]: {
-        ...current,
-        name: event.name,
-        namespace: event.namespace,
-        native: event.native ?? current.native,
-      },
-    },
-  }
+  if (event.native !== undefined) slot.native = event.native
 }
 
 const toolCallContent = (event: ToolCall): AssistantPart =>
@@ -555,53 +483,55 @@ const toolResultContent = (event: ToolResult): AssistantPart =>
     ...(event.native === undefined ? {} : { native: event.native }),
   })
 
-const reduceToolCall = (state: ResponseState, event: ToolCall): ResponseState => {
-  const { [event.id]: _finished, ...toolInputs } = state.toolInputs
-  return { ...appendContent(state, toolCallContent(event)), toolInputs }
-}
-
 const reduceResponseState = (state: ResponseState, event: StreamEvent): ResponseState => {
   if (event.type === "raw") return state
-  const next = appendEvent(state, event)
+  if (event.type !== "step-start") state.output = true
+  if (event.type === "finish") {
+    if (event.usage !== undefined) state.usage = event.usage
+    state.finish = finishDetails(event)
+    return state
+  }
+  if ("usage" in event && event.usage !== undefined) state.usage = event.usage
   switch (event.type) {
     case "compaction":
-      return appendContent(next, event)
+      state.parts.push(event)
+      break
     case "text-start":
-      return ensureContent(next, "text", event.id, event.native)
+      ensureSlot(state, "text", event.id, event.native)
+      break
     case "text-delta":
-      return reduceContentDelta(next, "text", event)
+      reduceContentDelta(state, "text", event)
+      break
     case "text-end":
-      return reduceContentEnd(next, "text", event)
+      reduceContentEnd(state, "text", event)
+      break
     case "reasoning-start":
-      return ensureContent(next, "reasoning", event.id, event.native)
+      ensureSlot(state, "reasoning", event.id, event.native)
+      break
     case "reasoning-delta":
-      return reduceContentDelta(next, "reasoning", event)
+      reduceContentDelta(state, "reasoning", event)
+      break
     case "reasoning-end":
-      return reduceContentEnd(next, "reasoning", event)
-    case "tool-input-start":
-      return reduceToolInputStart(next, event)
-    case "tool-input-delta":
-      return reduceToolInputDelta(next, event)
-    case "tool-input-end":
-      return reduceToolInputEnd(next, event)
-    case "tool-input-error": {
-      const { [event.id]: _finished, ...toolInputs } = next.toolInputs
-      return { ...next, toolInputs }
-    }
+      reduceContentEnd(state, "reasoning", event)
+      break
+    case "tool-input-error":
+      state.invalid.push(event)
+      break
     case "tool-call":
-      return reduceToolCall(next, event)
+      state.parts.push(toolCallContent(event))
+      break
     case "tool-result":
-      return appendContent(next, toolResultContent(event))
+      state.parts.push(toolResultContent(event))
+      break
     case "media":
-      return appendContent(
-        next,
+      state.parts.push(
         event.native === undefined
           ? { type: "media", media: event.media }
           : { type: "media", media: event.media, native: event.native },
       )
-    default:
-      return next
+      break
   }
+  return state
 }
 
 /** The result of one model call: its assistant message, its usage, and why it stopped. */
@@ -613,7 +543,7 @@ export interface TextResponse {
 
 /**
  * Internal fold that assembles one provider attempt. Not exported from the package.
- * A state has a single owner: `reduce` appends to the events buffer in place, so earlier states must not be reused.
+ * A state has a single owner: `reduce` mutates it in place, so earlier states must not be reused.
  */
 export namespace ResponseFold {
   export type State = ResponseState
@@ -621,7 +551,7 @@ export namespace ResponseFold {
   /** The finish details of a `finish` or `step-finish` event, without the event's other fields. */
   export const finish = finishDetails
 
-  /** Initial state with a fresh events buffer. */
+  /** Initial empty fold state. */
   export const empty = emptyResponseState
 
   /** Fold one provider-neutral event into the state. */
@@ -635,9 +565,10 @@ export namespace ResponseFold {
   export const result = (message: AssistantMessage, usage: Usage | undefined, finish: FinishDetails): TextResponse =>
     usage === undefined ? { message, finish } : { message, usage, finish }
 
-  /** Output that arrived before a failure, or `undefined` if only `step-start` did; an unfinished response reports `error`. */
-  export const partial = (state: State) =>
-    state.events.every((event) => event.type === "step-start")
-      ? undefined
-      : result(state.message, state.usage, state.finish ?? { reason: "error" })
+  /** Output that arrived before a failure, or `undefined` if only `step-start` did. */
+  export const partial = (state: State): PartialResponse | undefined =>
+    state.output ? partialOf(state.message) : undefined
+
+  /** The serializable part of a response for `AIError.partial`: its answer text. */
+  export const partialOf = (message: AssistantMessage): PartialResponse => ({ text: Message.text(message) })
 }

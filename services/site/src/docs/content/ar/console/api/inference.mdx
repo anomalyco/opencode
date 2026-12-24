@@ -3,8 +3,10 @@ title: "API الاستدلال"
 description: "استدع نماذج متوافقة مع OpenAI وAnthropic وGemini عبر استدلال Console بترويسة مصادقة واحدة."
 ---
 
-يقدّم استدلال Console واجهات API متوافقة مع OpenAI وAnthropic وGemini من `https://opencode.ai/inference`. أرسل طلب
-`POST` بصيغة JSON إلى نقطة النهاية المطابقة لعائلة API الخاصة بالنموذج.
+يقدّم استدلال Console واجهات API متوافقة مع OpenAI وAnthropic وGemini من `https://opencode.ai/inference`. وللنماذج
+النصية، أرسل طلب `POST` بصيغة JSON إلى نقطة النهاية المطابقة لعائلة API الخاصة بالنموذج، أو استخدم مزوّد
+[AI SDK](/console/api/ai-sdk). ولاستمرار الاتصال، استخدم [Responses WebSocket](/console/api/responses-websocket)،
+وللوسائط استخدم واجهتي [الصور](/console/api/images) و[الفيديو](/console/api/videos).
 
 ```bash
 curl -X POST "https://opencode.ai/inference/openai/v1/chat/completions" \
@@ -28,18 +30,21 @@ Authorization: Bearer <token>
 
 ## نقاط النهاية
 
-| API                     | المسار                                                    |
+| API                     | نقاط النهاية                                              |
 | ----------------------- | --------------------------------------------------------- |
 | OpenAI Chat Completions | `/inference/openai/v1/chat/completions`                   |
 | OpenAI Responses        | `/inference/openai/v1/responses`                          |
+| Responses WebSocket | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
+| [الصور](/console/api/images) | واجهات API الأصلية الخاصة بكل مزوّد                     |
+| [الفيديو](/console/api/videos) | واجهات API الأصلية الخاصة بكل مزوّد                   |
 | Anthropic Messages      | `/inference/anthropic/v1/messages`                        |
 | Gemini                  | `/inference/google/v1beta/models/<model>:generateContent` |
 | System One (القرارات)   | `/inference/systemone/v1/systemone`                       |
 | OpenAI Decisions        | `/inference/openai/v1/decisions`                          |
 | OpenAI Embeddings       | `/inference/openai/v1/embeddings`                         |
 
-يُتاح كل نموذج عبر عائلة API واحدة. راجع جدول [نقاط نهاية النماذج](/console/models#endpoints)، أو اجلب القائمة
-المحدّثة:
+يُتاح كل نموذج نصي عبر عائلة API واحدة. وتستخدم الصور والفيديو واجهات API الأصلية لمزوّدها. راجع جدول
+[نقاط نهاية النماذج](/console/models#endpoints)، أو اجلب القائمة المحدّثة:
 
 ```bash
 curl https://opencode.ai/inference/v1/models
@@ -75,6 +80,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/responses" \
     "input": "Say hi"
   }'
 ```
+
+ولإبقاء اتصال واحد مفتوحًا بين الجولات، استخدم [Responses WebSocket](/console/api/responses-websocket).
 
 ### Anthropic Messages
 
@@ -141,6 +148,9 @@ curl -X POST "https://opencode.ai/inference/openai/v1/embeddings" \
 ويقدّم [Go](/console/go#endpoints) نماذج القرار والتضمين التي يتضمنها على المسارات نفسها تحت
 `/inference/go`.
 
+ولإرسال العديد من طلبات Messages أو Chat Completions أو Responses أو Embeddings أو طلبات توليد الصور بخصم وقراءة
+النتائج لاحقًا، استخدم [Batch API](/console/api/batches).
+
 ## التكلفة
 
 تذكر كل استجابة تكلفة الطلب عليك، إلى جانب الاستخدام الذي تعيده واجهتها أصلًا: في `usage` لـ OpenAI
@@ -170,5 +180,5 @@ curl -X POST "https://opencode.ai/inference/openai/v1/embeddings" \
 | `opencode.allowance`      | لـ Go فقط: مقدار ما احتُسب للطلب ضمن [حدود استخدامك](/console/go#usage-limits)، بدولارات الحد الشهري للخطة. |
 | `opencode.tokens`         | الرموز التي دُفعت تكلفتها. لا يشمل `input` الرموز المقروءة من الذاكرة المؤقتة أو المكتوبة فيها، ويشمل `output` رموز `reasoning`.                      |
 
-تظهر الحقول نفسها في استجابة توليد الصور. وعند البثّ، تظهر مع كل صورة يكتمل توليدها، وتبيّن التكلفة حتى تلك اللحظة.
+وتعيد [API الصور](/console/api/images) الحقول نفسها في استجابة توليد الصور. وعند البثّ، تظهر مع كل صورة يكتمل توليدها، وتبيّن التكلفة حتى تلك اللحظة.
 وتُعرف التكلفة عند انتهاء الاستجابة، قبل تحديث رصيدك أو استخدام Go. وإذا نفد رصيدك أو حدود Go أثناء طلب، فقد تُخصم منك أقل مما ذُكر، لا أكثر.

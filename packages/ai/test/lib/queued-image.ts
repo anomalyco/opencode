@@ -1,5 +1,4 @@
 import { Effect, Schema } from "effect"
-import type { HttpClientResponse } from "effect/http"
 import { Api } from "../../src/api.js"
 import { custom } from "../../src/auth-source.js"
 import { ImageResponse, Media, ModelID, ProviderID, type ImageModel, type ImageRequest } from "../../src/effect.js"
@@ -25,23 +24,6 @@ const decodeJob = route.decodeJson(
 const jobStatus = (output: Effect.Success<ReturnType<typeof decodeJob>>) =>
   output.status(STATUS, output.value.status, () => output.failed(`${route.name} generation failed`))
 
-const decodeStatus = Effect.fn("QueuedImage.decodeStatus")(function* (response: HttpClientResponse.HttpClientResponse) {
-  const output = yield* decodeJob(response)
-  const status = yield* jobStatus(output)
-  return status.status === "running" ? { ...status, progress: output.value.progress } : status
-})
-
-const decodeResult = Effect.fn("QueuedImage.decodeResult")(function* (
-  response: HttpClientResponse.HttpClientResponse,
-  context: MediaProtocol.PollContext<string>,
-) {
-  const output = yield* decodeJob(response)
-  const status = yield* jobStatus(output)
-  if (status.status !== "completed") return yield* output.unfinished(status, context.token)
-  if (output.value.url === undefined) return yield* output.invalid(`${route.name} completed without an image URL`)
-  return new ImageResponse({ images: [Media.url(output.value.url, { mediaType: "image/png" })] })
-})
-
 const jobPath = (id: string) => `/jobs/${encodeURIComponent(id)}`
 
 const protocol = (cancel: boolean) =>
@@ -54,8 +36,20 @@ const protocol = (cancel: boolean) =>
         status: { status: "running" },
       })),
     },
-    status: { path: jobPath, decode: decodeStatus },
-    result: { path: jobPath, decode: decodeResult },
+    job: route.job({
+      path: jobPath,
+      decode: decodeJob,
+      status: (output) =>
+        jobStatus(output).pipe(
+          Effect.map((status) =>
+            status.status === "running" ? { ...status, progress: output.value.progress } : status,
+          ),
+        ),
+      result: (output) =>
+        output.value.url === undefined
+          ? Effect.fail(output.invalid(`${route.name} completed without an image URL`))
+          : Effect.succeed(new ImageResponse({ images: [Media.url(output.value.url, { mediaType: "image/png" })] })),
+    }),
     cancel: cancel ? { method: "DELETE", path: jobPath } : undefined,
   })
 

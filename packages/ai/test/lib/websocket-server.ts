@@ -23,6 +23,9 @@ export interface WebSocketServerOptions {
   readonly upgrade?: (request: Request) => boolean
   readonly open?: (socket: Bun.ServerWebSocket<ConnectionData>) => void
   readonly message?: (socket: Bun.ServerWebSocket<ConnectionData>, message: string | Buffer) => void
+  readonly close?: () => void
+  /** Negotiates permessage-deflate, so a large repetitive frame crosses the socket as a few kilobytes. */
+  readonly compress?: boolean
 }
 
 export const makeWebSocketServer = (options: WebSocketServerOptions = {}) =>
@@ -44,6 +47,7 @@ export const makeWebSocketServer = (options: WebSocketServerOptions = {}) =>
           })
         },
         websocket: {
+          perMessageDeflate: options.compress ?? false,
           open(socket) {
             state.opens++
             options.open?.(socket)
@@ -55,6 +59,7 @@ export const makeWebSocketServer = (options: WebSocketServerOptions = {}) =>
           },
           close() {
             state.closes++
+            options.close?.()
           },
           pong() {
             state.pongs++

@@ -4,7 +4,7 @@ import { HttpClientRequest } from "effect/http"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { ai, LanguageModel, Message, ToolCallPart } from "../../src/effect.js"
+import { ai, Message, ToolCallPart } from "../../src/effect.js"
 import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
@@ -12,6 +12,7 @@ import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { deltaChunk, finishChunk } from "../lib/openai-chunks.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 describe("Google Vertex providers", () => {
   test("loads CLOUDSDK_CONFIG credentials and preserves quota-project overrides", async () => {
@@ -539,7 +540,7 @@ describe("Google Vertex providers", () => {
       const tunedModel = GoogleVertex.googleVertex(vertex).model("endpoints/1234567890")
       const tuned = yield* request(tunedModel)
       expect(tuned.body.tools?.[0]?.functionDeclarations[0]?.parametersJsonSchema).toEqual(normalized)
-      const optedOut = yield* request(LanguageModel.update(tunedModel, { compatibility: { sanitizer: "none" } }))
+      const optedOut = yield* request(languageModel({ ...tunedModel, compatibility: { sanitizer: "none" } }))
       expect(optedOut.body.tools?.[0]?.functionDeclarations[0]?.parametersJsonSchema).toEqual(inputSchema)
       const geminiChat = yield* request(
         GoogleVertex.googleVertex(vertex).model("google/gemini-3.8-flash", { api: "chat-completions" }),
@@ -648,6 +649,36 @@ describe("Google Vertex providers", () => {
       expect(() => GoogleVertex.googleVertex({ apiKey: "fixture" }).model("endpoints/1234567890")).toThrow(
         "Google Vertex tuned models do not support Express Mode API keys",
       )
+    }),
+  )
+
+  it.effect("sends per-request apiKey in x-goog-api-key on Express-capable Vertex APIs", () =>
+    Effect.gen(function* () {
+      const seen: Array<Record<string, string>> = []
+      const capture = dynamicResponse((input) =>
+        Effect.sync(() => {
+          seen.push({ ...input.request.headers })
+          return input.respond("{}", { status: 400 })
+        }),
+      )
+      const express = GoogleVertex.googleVertex({ apiKey: "k1" }).model("gemini-2.5-flash")
+      const oauth = GoogleVertex.googleVertex({ accessToken: "t1", project: "p", location: "us-central1" }).model(
+        "gemini-2.5-flash",
+      )
+      yield* ai.generate(ai.request({ model: express, prompt: "Hi", apiKey: "k2" })).pipe(
+        Effect.provide(capture),
+        Effect.ignore,
+      )
+      yield* ai.generate(ai.request({ model: oauth, prompt: "Hi", apiKey: "k2" })).pipe(
+        Effect.provide(capture),
+        Effect.ignore,
+      )
+
+      expect(seen).toHaveLength(2)
+      seen.forEach((headers) => {
+        expect(headers["x-goog-api-key"]).toBe("k2")
+        expect(headers.authorization).toBeUndefined()
+      })
     }),
   )
 })

@@ -1,7 +1,7 @@
 export * as OpenAISubscriptionModels from "./openai-subscription-models.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { Effect, Schema, Stream } from "effect"
+import { Effect, Equal, Schema, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { App } from "../../app.js"
 import { Bus } from "../../bus.js"
@@ -20,7 +20,7 @@ import { ProviderRefresh } from "./refresh.js"
 // special case goes away then, though they'll still need handling so they don't show up as separate providers.
 
 /**
- * Keeps a copy of the model IDs models.dev lists for one OpenAI subscription sign-in, and runs `reload` when a catalog
+ * Tracks the models and modalities for one OpenAI subscription sign-in, and runs `reload` when a catalog
  * refresh changes them. `current` is undefined when the catalog has no list for it (a cache or bundled snapshot from
  * before it was added, or a custom mirror) or the list is empty, so callers fall back to their own rules.
  */
@@ -34,15 +34,15 @@ export const track = Effect.fnUntraced(function* (
   // Same catalog view as the models.dev plugin, so both read one cached copy.
   const read = Effect.suspend(() => modelsDev.get(flags.current().model_speeds.enabled)).pipe(
     Effect.map((data) => {
-      const ids = data.find((provider) => provider.info.id === Provider.ID.openai)?.subscriptions?.[list]
+      const models = data.find((provider) => provider.info.id === Provider.ID.openai)?.subscriptions?.[list]
       // An empty list is treated as missing, so a bad catalog edit can't hide every model.
-      return ids?.length ? new Set(ids) : undefined
+      return models?.length ? new Map(models.map((model) => [model.id, model.modalities])) : undefined
     }),
   )
-  const state: { current: ReadonlySet<string> | undefined } = { current: yield* read }
+  const state = { current: yield* read }
   const update = read.pipe(
     Effect.flatMap((next) => {
-      if (same(next, state.current)) return Effect.void
+      if (Equal.equals(next, state.current)) return Effect.void
       state.current = next
       return reload
     }),
@@ -61,11 +61,6 @@ export const track = Effect.fnUntraced(function* (
   yield* update
   return state
 })
-
-function same(left: ReadonlySet<string> | undefined, right: ReadonlySet<string> | undefined) {
-  if (!left || !right) return left === right
-  return left.size === right.size && [...left].every((id) => right.has(id))
-}
 
 const Listed = Schema.Struct({
   models: Schema.Array(

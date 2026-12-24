@@ -36,6 +36,6 @@ pub fn fail(error: error::Error) -> u8 {
         }
         _ => error.downcast_ref::<opencode_service::connect::Error>().and_then(|error| error.tag).unwrap_or("Error"),
     };
-    eprintln!("{tag}: {}", opencode_ui::terminal_text(&format!("{error:#}")));
+    eprintln!("{tag}: {}", opencode_tui_ui::terminal_text(&format!("{error:#}")));
     1
 }

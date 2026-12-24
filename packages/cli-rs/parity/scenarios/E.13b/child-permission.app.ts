@@ -30,8 +30,8 @@ export default defineApp({
   steps: [
     // Since `@opentui/core` 0.9.9, TS can draw the prompt while its tab is still the child's, before the tab moves to
     // the root session; the checkpoint waits for the root's tab, which shows the pending permission (`!`).
-    { checkpoint: "prompted", until: "! Plan the release" },
+    { checkpoint: "prompted", until: "! Plan the release", deviation: [{ file: "X04-subagents-view", cells: 1238 }] },
     { keys: ["enter"] },
-    { checkpoint: "composer", until: "Subagents" },
+    { checkpoint: "composer", until: "Subagents", deviation: [{ file: "X04-subagents-view", cells: 1436 }] },
   ],
 })

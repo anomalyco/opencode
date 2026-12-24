@@ -30,14 +30,13 @@ const document = (experimental?: ConstructorParameters<typeof ConfigExperimental
     info: new Info(experimental === undefined ? {} : { experimental: new ConfigExperimental.Info(experimental) }),
   })
 
-// todo, env_secrets and model_speeds are opt-in only, so build defaults and both wildcards leave them off.
+// Build defaults and both wildcards leave opt-in flags off.
 const every = (
   state: Flag.State,
   local: Flag.State = { enabled: false, source: "default" },
 ): Record<Flag.Key, Flag.State> => ({
   ...Record.map(ConfigFlag.registry, () => state),
   todo: { enabled: false, source: "default" },
-  env_secrets: { enabled: false, source: "default" },
   model_speeds: { enabled: false, source: "default" },
   opencode_api: local,
 })
@@ -54,7 +53,7 @@ describe("Flag.resolve", () => {
     )
   })
 
-  test.each(["todo", "env_secrets", "model_speeds"] as const)(
+  test.each(["todo", "model_speeds"] as const)(
     "%s is opt-in only: on only when named in OPENCODE_FLAGS or experimental.%s",
     (key) => {
       expect(Flag.resolve({ entries: [], channel: "dev", overrides: "all" })[key]).toEqual({
@@ -92,7 +91,7 @@ describe("Flag.resolve", () => {
       ])
   })
 
-  test.each(["full_codemode", "codemode_repl", "sqlite_fts", "mcp_apps"] as const)(
+  test.each(["full_codemode", "codemode_repl", "sqlite_fts", "mcp_apps", "codemode_agents"] as const)(
     "%s defaults to on in local and dev builds, off in releases, and follows overrides and wildcards",
     (key) => {
       expect(Flag.resolve({ entries: [], channel: "local" })[key]).toEqual({

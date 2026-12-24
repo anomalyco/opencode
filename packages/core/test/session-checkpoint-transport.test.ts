@@ -140,7 +140,7 @@ it.live("invalid trigger output does not retry or commit a continuation checkpoi
     const error = yield* ai
       .compact(input, { mechanism: "trigger", webSocket })
       .pipe(Effect.provideContext(pooled), Effect.flip)
-    expect(error.reason._tag).toBe("InvalidProviderOutput")
+    expect(error.reason._tag).toBe("InvalidOutput")
     expect(server.requests).toHaveLength(2)
     expect(server.http).toHaveLength(0)
     yield* ai.generate(input, { webSocket }).pipe(Effect.provideContext(pooled))

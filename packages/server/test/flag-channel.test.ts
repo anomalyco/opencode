@@ -18,7 +18,6 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import { Global } from "@opencode/util/global"
 import { Context, Effect, Layer } from "effect"
 import { HttpServer } from "effect/http"
-import { LanguageModel } from "../../ai/src/effect"
 import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
 import { tempGlobalLayer } from "../../core/test/fixture/global"
@@ -26,6 +25,7 @@ import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { imagePassthrough } from "../../core/test/lib/image"
 import { createEmbeddedRoutes } from "../src/routes"
+import { languageModel } from "../../ai/test/lib/model"
 
 const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 const pngHash = BlobStore.Bytes.of(Buffer.from(pngBase64, "base64")).hash
@@ -34,9 +34,9 @@ const runChannel = (channel: "dev" | "latest") =>
   Effect.gen(function* () {
     const dir = yield* tmpdirScoped(`opencode-flag-channel-${channel}-`)
     const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
-    const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+    const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.layer()))
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({
+      languageModel({
         id: "flag-channel-model",
         provider: "test",
         api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),

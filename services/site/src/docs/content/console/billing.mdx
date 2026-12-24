@@ -4,13 +4,13 @@ description: "Add credits, set up auto-recharge, manage payment methods, and dow
 ---
 
 Console is free for any team size, with no seat fees. You pay only for usage, from prepaid credits that cover the
-whole workspace. Owners and admins manage billing in **Settings › Billing**.
+whole workspace. Owners and admins can open **Billing** from the sidebar.
 
 Usage through [your own providers](/console/providers) is billed by the provider, not by Console.
 
 ## Add a payment method
 
-1. Open **Settings › Billing**.
+1. Open **Billing**.
 2. Under **Payment methods**, click **Add**.
 3. Choose a method and finish the Stripe setup.
 
@@ -27,30 +27,28 @@ renewals that use it.
 
 ## Add credits
 
-1. Under **Credits**, click **Add credits**.
-2. Pick $10, $50, or $100, or choose **Other** and enter an amount.
-3. Choose a payment method and click **Confirm and pay**.
+1. Open **Billing** and find **Top up balance**.
+2. Enter the amount and choose a payment method.
+3. Click **Top up** and confirm if prompted.
 
 A processing fee of 4.6% + $0.31 is added on top, so a $50 purchase costs $52.61 and the full $50 is added to the
 balance.
 
 ## Auto-recharge
 
-Auto-recharge buys credits when the balance runs low.
+**Auto top-up** buys credits when your balance runs low.
 
-1. Under **Auto-recharge**, click **Add rule**.
+1. Open **Billing** and turn on **Auto top-up**.
 2. Set the balance that triggers a charge and the amount to add.
-3. Click **Save**.
+3. Review the amounts and save your changes.
 
-Auto-recharge charges the default payment method, including the processing fee. If a charge fails, auto-recharge
-turns off until you set it up again.
+Console charges the default payment method, including the processing fee. If a charge fails, automatic top-ups
+stop until you set them up again.
 
 ## Check your balance
 
-The **Billing** card on **Activity** shows the balance for owners and admins and opens **Settings › Billing**.
-
-The **Billing** button in the workspace header, or the `B` key, opens a drawer with live Go limits, credits, and usage.
-Owners and admins see the workspace's balance, usage, and auto-recharge; members see only their own usage and limits.
+Owners and admins can check the workspace balance under **Billing › Balance**. To check your own spending,
+open **Usage › My usage** or **Usage** if it appears alone.
 
 ## When credits run out
 
@@ -62,13 +60,15 @@ Upstream request failed: Insufficient account funds
 
 ## Invoices
 
-Every payment appears under **Invoices** with its status and a link to **Download invoice** or **View receipt**.
+Open **Billing › Invoices** to see each payment's status and **Download invoice** or **View receipt**.
+To update the name, address, or tax ID on future invoices, open **Billing › Company details**.
 
 | Entry            | Created by                               |
 | ---------------- | ---------------------------------------- |
 | Balance top-up   | Adding credits                           |
 | Automatic top-up | Auto-recharge                            |
 | Go subscription  | Subscribing to Go, Go Plus, or Go Teams  |
+| Go gift          | Sending a gift of Go                     |
 | Go renewal       | Renewing Go, Go Plus, or Go Teams        |
 | Go Plus upgrade  | Upgrading Go to Go Plus                  |
 | Go Teams upgrade | Upgrading Go or Go Plus to Go Teams      |
@@ -91,5 +91,13 @@ Workspaces with a credit agreement can be invoiced monthly instead of buying cre
 ## Go
 
 [OpenCode Go](/console/go) subscriptions use the same payment methods and appear in the same invoice list. You can
-also [pay for Go with credit](/console/go#pay-with-credit). Turn on **Extra Usage** on the **Go** page to pay from
-credits once a Go limit is reached.
+also [pay for Go with your balance](/console/go#pay-with-credit). Turn on **Use balance** on the **Go subscription** page to pay
+from your balance once a Go limit is reached.
+
+### Gift Go
+
+You can send someone 1, 3, 6, or 12 months of Go as a one-off gift from the **Go subscription** page or **Billing › Gifts**. Gifts
+are paid once in Checkout, not from workspace balance, and appear in the invoice list as **Go gift**.
+
+Manage sent gifts under **Billing › Gifts** (resend the email, cancel an unclaimed gift, or withdraw within 14 days in
+some jurisdictions). See [Gift Go](/console/go#gift-go) for prices and how claiming works.

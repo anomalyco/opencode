@@ -174,7 +174,7 @@ describe("SessionModelTransport local WebSocket server", () => {
           ).pipe(Effect.provide(layer), Effect.provideContext(pooled))
 
           expect(rejected.reason).toMatchObject({
-            _tag: "Transport",
+            _tag: "Network",
             delivery: "rejected",
             recovery: "retry-full",
           })

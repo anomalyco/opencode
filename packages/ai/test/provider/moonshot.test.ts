@@ -3,7 +3,7 @@ import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, LanguageModel, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { ai, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { Moonshot } from "../../src/providers/moonshot.js"
 import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
@@ -14,6 +14,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { session, unused } from "../lib/websocket.js"
+import { languageModel } from "../lib/model.js"
 
 it.effect("Moonshot composes shared protocols with explicit endpoints and bearer authentication", () =>
   Effect.gen(function* () {
@@ -59,7 +60,11 @@ it.effect("Moonshot preserves default reasoning across model IDs on custom endpo
     const moonshot = Moonshot.moonshot({ baseURL: "https://gateway.example/v1" })
     for (const id of ["kimi-k2.6", "kimi-k2.7-code", "kimi-k2.7-code-highspeed", "kimi-k3", "future-model"]) {
       const base = moonshot.model(id)
-      const model = LanguageModel.update(base, { api: base.api.with({ auth: Auth.header("x-api-key", "fixture") }) })
+      const model = languageModel({
+        ...base,
+        auth: undefined,
+        api: base.api.with({ auth: Auth.header("x-api-key", "fixture") }),
+      })
       const request = ai.request({ model, prompt: "Hello", maxTokens: 100 })
       const compiled = yield* compileRequest(request)
       expect(compiled.body).toMatchObject({ model: id, max_tokens: 100, stream: true })
