@@ -38,6 +38,9 @@ import { Teardown } from "./teardown.js"
 /** Closing a child's scope escalates to SIGKILL after this, unless the command sets its own `forceKillAfter`. */
 export const RELEASE_FORCE_KILL_AFTER = "3 seconds"
 
+// Bounds a single `taskkill /T /F` call on Windows so a stuck helper is killed and `stop` falls through to `killOne`.
+const TASKKILL_TIMEOUT_MS = 5_000
+
 // Process groups of running children. Exiting without stopping them (a shutdown deadline, a second signal, a
 // crash) would orphan them, so a synchronous exit hook kills whatever is left.
 const groups = new Set<number>()
@@ -482,9 +485,53 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
   ) => {
     if (globalThis.process.platform === "win32") {
       return Effect.callback<void, PlatformError.PlatformError>((resume) => {
-        NodeChildProcess.exec(`taskkill /pid ${proc.pid} /T /F`, { windowsHide: true }, (err) => {
-          if (err) return resume(Effect.fail(toPlatformError("kill", toError(err), command)))
-          resume(Effect.void)
+        // Spawn taskkill directly (no cmd.exe wrapper) with stdio ignored: when WMI is denied (e.g. inside an
+        // AppContainer), taskkill /T prompts for a password and blocks forever on an open stdin pipe.
+        const launched = Result.try(() =>
+          NodeChildProcess.spawn("taskkill", ["/pid", String(proc.pid), "/T", "/F"], {
+            stdio: "ignore",
+            windowsHide: true,
+          }),
+        )
+        if (Result.isFailure(launched)) {
+          resume(Effect.fail(toPlatformError("kill", toError(launched.failure), command)))
+          return
+        }
+        const killer = launched.success
+        let done = false
+        const finish = (effect: Effect.Effect<void, PlatformError.PlatformError>) => {
+          if (done) return
+          done = true
+          clearTimeout(timer)
+          resume(effect)
+        }
+        const abort = () => {
+          // Node throws EINVAL when killing a child whose spawn failed before assigning a PID.
+          if (killer.pid !== undefined) killer.kill("SIGKILL")
+        }
+        const timer = setTimeout(() => {
+          if (done) return
+          done = true
+          abort()
+          resume(
+            Effect.fail(
+              toPlatformError("kill", new Error(`taskkill timed out after ${TASKKILL_TIMEOUT_MS}ms`), command),
+            ),
+          )
+        }, TASKKILL_TIMEOUT_MS)
+        killer.on("error", (err) => {
+          finish(Effect.fail(toPlatformError("kill", err, command)))
+        })
+        killer.once("close", (code, sig) => {
+          if (code === 0) return finish(Effect.void)
+          const detail = code !== null ? `code ${code}` : `signal ${sig ?? "unknown"}`
+          finish(Effect.fail(toPlatformError("kill", new Error(`taskkill exited with ${detail}`), command)))
+        })
+        return Effect.sync(() => {
+          if (done) return
+          done = true
+          clearTimeout(timer)
+          abort()
         })
       })
     }
