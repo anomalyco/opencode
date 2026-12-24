@@ -267,10 +267,11 @@ pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     fx.changed
 }
 
-/// The session's blocking work: the running shell calls and backgroundable Code Mode scripts
+/// The session's blocking work: the running shell calls, foreground/legacy subagent calls
+/// (`input.background != true`), and backgroundable Code Mode scripts
 /// (`metadata.background == true`) of its latest unfinished reply, by part id
-/// (`requests/background.ts`'s `blocking`, anomalyco/opencode#63391, #64790). Subagents always
-/// run in the background, and a subagent's own session has no blocking moves.
+/// (`requests/background.ts`'s `blocking`, anomalyco/opencode#63391, #64790). Subagents launched
+/// with `background: true` are not blocking, and a subagent's own session has no blocking moves.
 pub(super) fn blocking_host(host: &dyn AppearanceHost, session: &str) -> Vec<String> {
     let Some((_, reply)) = blocking_step(host, session) else { return Vec::new() };
     reply.parts.iter().filter_map(blocking_part).map(|(id, _)| id.to_owned()).collect()
@@ -287,9 +288,17 @@ fn blocking_step<'a>(host: &'a dyn AppearanceHost, session: &str) -> Option<(&'a
 
 fn blocking_part(p: &Part) -> Option<(&str, Option<i64>)> {
     let Part::Tool(t) = p else { return None };
-    (t.status == ToolStatus::Running
-        && (t.name == "shell" || (t.name == "execute" && t.payload.summary().meta_background == Some(true))))
-        .then(|| (&*t.id, t.payload.summary().ran()))
+    if t.status != ToolStatus::Running {
+        return None;
+    }
+    let sum = t.payload.summary();
+    let blocking = match session_view::activity::rules::current_name(&t.name) {
+        "shell" => true,
+        "subagent" => sum.input.input_background != Some(true),
+        "execute" => sum.meta_background == Some(true),
+        _ => false,
+    };
+    blocking.then(|| (&*t.id, sum.ran()))
 }
 
 fn last_blocking<'a>(host: &'a dyn AppearanceHost, session: &str) -> Option<Blocking<'a>> {
