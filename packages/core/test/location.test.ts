@@ -94,7 +94,10 @@ describe("Location", () => {
       const connector = WorkspaceConnector.node.replace(
         Layer.succeed(
           WorkspaceConnector.Service,
-          WorkspaceConnector.Service.of({ connect: () => Effect.succeed({ spawner }) }),
+          WorkspaceConnector.Service.of({
+            connect: () => Effect.succeed({ spawner }),
+            connected: () => Effect.succeed(true),
+          }),
         ),
       )
       const location = yield* Location.Service.pipe(

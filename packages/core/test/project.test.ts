@@ -985,6 +985,7 @@ describe("Project.resolve", () => {
       cwd: string | undefined,
       args: readonly string[],
     ) => Effect.Effect<{ readonly exitCode: number; readonly stdout?: string }, PlatformError.PlatformError>,
+    isConnected: () => boolean = () => true,
   ) => {
     const calls: Array<{ cwd: string | undefined; args: readonly string[] }> = []
     const spawner = ChildProcessSpawner.make((command) => {
@@ -1017,6 +1018,7 @@ describe("Project.resolve", () => {
           WorkspaceConnector.Service,
           WorkspaceConnector.Service.of({
             connect: () => Effect.succeed({ spawner }),
+            connected: () => Effect.sync(isConnected),
           }),
         ),
       ),
@@ -1122,6 +1124,40 @@ describe("Project.resolve", () => {
           expect((yield* project.resolve(input, { local: false, workspaceID })).id).toBe(
             remoteID("github.com/owner/repo"),
           )
+        }).pipe(Effect.provide(layer))
+      }),
+  )
+
+  testEffect(Layer.empty).effect(
+    "skips git probing while a remote workspace is cold and resolves once connected",
+    () =>
+      Effect.gen(function* () {
+        const workspaceID = Workspace.ID.make("wrk_remote_cold")
+        let warm = false
+        const connector = remoteConnector(
+          (_cwd, args) => {
+            if (args[0] === "rev-parse") return Effect.succeed({ exitCode: 0, stdout: "/workspace/repo\n" })
+            if (args[0] === "remote") return Effect.succeed({ exitCode: 0, stdout: "github.com:owner/repo.git\n" })
+            return Effect.succeed({ exitCode: 1 })
+          },
+          () => warm,
+        )
+        const layer = AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, Bus.node]), [connector.node])
+
+        yield* Effect.gen(function* () {
+          const project = yield* Project.Service
+          const input = abs("/workspace/repo")
+
+          expect((yield* project.resolve(input, { local: false, workspaceID })).id).toBe(
+            Project.ID.make(Hash.fast(`directory:${input}`)),
+          )
+          expect(connector.calls).toEqual([])
+
+          warm = true
+          expect((yield* project.resolve(input, { local: false, workspaceID })).id).toBe(
+            remoteID("github.com/owner/repo"),
+          )
+          expect(connector.calls).toHaveLength(2)
         }).pipe(Effect.provide(layer))
       }),
   )
