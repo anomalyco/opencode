@@ -1,8 +1,8 @@
 # Paper: Skill adherence after compaction
 
 Date 2026-12-24 · Paper on the problem, reasoning, implementation and why it is built this way
-Implementation: `publish/skill-adherence` · Operation: `README.md`, `INSTRUCTIONS.md`
-Predecessor paper: `pQp/compaction-thresholds/PAPER.md` (decides *when*, this decides *what survives*)
+Implementation: `skills-contribution` · Usage: [README](README.md)
+This standalone contribution uses OpenCode’s existing buffered compaction ceiling.
 
 ## 1 · The problem
 
@@ -10,7 +10,7 @@ Before compaction, OpenCode treats loaded skills as hard instructions. Afterward
 
 The real problem is therefore not "text lost", but **loss of status while staying silent**.
 
-The obvious countermeasure – replaying every skill text after compaction – creates a new problem: skill texts are themselves a substantial part of the context. Re-injecting them unmeasured can trigger compaction again immediately (or reach the threshold from package 1 on its own). Fidelity turns into a loop.
+The obvious countermeasure – replaying every skill text after compaction – creates a new problem: skill texts are themselves a substantial part of the context. Re-injecting them unmeasured can trigger compaction again immediately. Fidelity turns into a loop.
 
 ## 2 · The reasoning
 
@@ -26,7 +26,7 @@ Every re-injected skill starts with the same fixed sentence: *already active, do
 Whether `off`, `big` or `custom`, which thresholds apply and which subagents are included is stated exclusively in `compaction.skills`. No frontmatter flag in skills, no implicit list in the prompt, no "this might be important" guessing. Behavior is deterministic, reviewable and controllable via `opencode.json`.
 
 **Fourth: two independent loop guards on one denominator.**
-The skill share is not measured against the context *before* injection, but against the *projected* context `total = baseTokens + skillTokens` – the same denominator for all three levels (10 % notice, 25 % strong warning, 50 % halt). In addition, `total >= E`, where `E` is the effective compaction threshold from package 1, halts independently of share. Re-injection can therefore **never drive itself into** the next compaction.
+The skill share is not measured against the context *before* injection, but against the *projected* context `total = baseTokens + skillTokens` – the same denominator for all three levels (10 % notice, 25 % strong warning, 50 % halt). In addition, `total >= E`, where `E` is the buffered ceiling returned by `calculateCeiling`, halts independently of share. Re-injection can therefore **never drive itself into** the next compaction.
 
 ## 3 · Why the implementation is clean
 

@@ -622,26 +622,6 @@ describe("ConfigNormalize", () => {
     }
   })
 
-  // WHY (pQp): the classes are user configuration, so one malformed entry must fail loudly instead
-  // of silently narrowing the automatic trigger.
-  test("decodes context-size classes for compaction and rejects a malformed class", () => {
-    expect(
-      normalized({
-        compaction: { thresholds: [{ context: 250_000, percent: "80%" }, { context: 500_000, percent: "50%" }] },
-      }).encoded.compaction,
-    ).toEqual({ thresholds: [{ context: 250_000, percent: "80%" }, { context: 500_000, percent: "50%" }] })
-
-    // WHY: a class without a usable context or share would silently widen the trigger; the whole
-    // field fails with its path instead of keeping a partial rule list.
-    for (const thresholds of [[{ context: 0, percent: "80%" }], [{ context: 250_000, percent: "100%" }], [{}]]) {
-      const result = normalized({ compaction: { thresholds } })
-      expect(result.encoded.compaction).toBeUndefined()
-      expect(result.diagnostics.map((item) => [item.kind, item.path])).toEqual([
-        ["invalid", ["compaction", "thresholds"]],
-      ])
-    }
-  })
-
   test("distinguishes empty, mixed, and wholly malformed enabled provider lists", () => {
     expect(normalized({ enabled_providers: [] }).encoded.policies).toEqual([
       { action: "provider.use", resource: "*", effect: "deny" },
@@ -997,19 +977,19 @@ describe("ConfigNormalize", () => {
     ])
 
     // WHY (K02): fixed counterexample from the property failure. The complete skills
-    // field is discarded fail-loud, while an independent valid thresholds field stays.
-    const thresholds = [{ context: 300000, percent: "80%" }]
+    // field is discarded fail-loud, while an independent valid buffer field stays.
+    const buffer = 16000
     const counterexample = normalized({
-      compaction: { thresholds, skills: { mode: "big", warn: { notice: 79, strong: 82, stop: 6 } } },
+      compaction: { buffer, skills: { mode: "big", warn: { notice: 79, strong: 82, stop: 6 } } },
     })
     expect(counterexample.diagnostics.filter((item) => item.kind === "invalid").map((item) => item.path)).toEqual([
       ["compaction", "skills", "warn"],
     ])
     // WHY: `encoded` is schemaless normalized output; narrow the compaction slice once here.
     const compactionOf = (value: unknown) =>
-      value as { readonly skills?: unknown; readonly thresholds?: unknown } | undefined
+      value as { readonly skills?: unknown; readonly buffer?: unknown } | undefined
     expect(compactionOf(counterexample.encoded.compaction)?.skills).toBeUndefined()
-    expect(compactionOf(counterexample.encoded.compaction)?.thresholds).toEqual(thresholds)
+    expect(compactionOf(counterexample.encoded.compaction)?.buffer).toEqual(buffer)
 
     for (const warn of [
       { notice: 25, strong: 25, stop: 50 },

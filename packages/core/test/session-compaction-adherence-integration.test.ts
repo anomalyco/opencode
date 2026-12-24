@@ -190,49 +190,24 @@ const synthetics = (sessionID: Session.ID) =>
 
 type Case = {
   readonly name: string
-  readonly B: number
   readonly E: number
   readonly baseTokens: number
   readonly skillTokens: number
-  readonly thresholds?: readonly { readonly context: number; readonly percent: string }[]
-  readonly compactionThreshold?: number
-  readonly compactionThresholdPercent?: string
   readonly reinject: boolean
 }
 
 const cases: readonly Case[] = [
-  { name: "K01-1 between E and B", B: 850000, E: 300000, baseTokens: 290000, skillTokens: 20000, reinject: false },
-  { name: "K01-2 equality stops", B: 850000, E: 300000, baseTokens: 280000, skillTokens: 20000, reinject: false },
-  { name: "K01-3 below E and 50%", B: 850000, E: 300000, baseTokens: 279999, skillTokens: 20000, reinject: true },
+  { name: "K01-1 above buffered ceiling", E: 300000, baseTokens: 290000, skillTokens: 20000, reinject: false },
+  { name: "K01-2 equality stops", E: 300000, baseTokens: 280000, skillTokens: 20000, reinject: false },
+  { name: "K01-3 below E and 50%", E: 300000, baseTokens: 279999, skillTokens: 20000, reinject: true },
   {
-    name: "K01-4 classes disabled",
-    B: 850000,
+    name: "K01-4 larger ceiling",
     E: 850000,
     baseTokens: 290000,
     skillTokens: 20000,
-    thresholds: [],
     reinject: true,
   },
-  { name: "K01-5 exact 50% share stops", B: 850000, E: 300000, baseTokens: 10000, skillTokens: 10000, reinject: false },
-  {
-    name: "K01-6 model percent 40%",
-    B: 850000,
-    E: 400000,
-    baseTokens: 390000,
-    skillTokens: 20000,
-    compactionThresholdPercent: "40%",
-    reinject: false,
-  },
-  {
-    name: "K01-7 absolute override 200000",
-    B: 850000,
-    E: 200000,
-    baseTokens: 190000,
-    skillTokens: 20000,
-    compactionThreshold: 200000,
-    compactionThresholdPercent: "40%",
-    reinject: false,
-  },
+  { name: "K01-5 exact 50% share stops", E: 300000, baseTokens: 10000, skillTokens: 10000, reinject: false },
 ]
 
 for (const c of cases) {
@@ -250,7 +225,7 @@ for (const c of cases) {
       yield* compaction.transform((editor) =>
         editor.configure({
           keep: 0,
-          ...(c.thresholds === undefined ? {} : { thresholds: c.thresholds }),
+          buffer: 1000000 - c.E,
           skillAdherence: { mode: "big", followup: true, warn: { notice: 10, strong: 25, stop: 50 } },
         }),
       )
@@ -270,10 +245,6 @@ for (const c of cases) {
             cost: [],
             limit: { context: 0, input: 1000000, output: 32000 },
           }),
-          ...(c.compactionThreshold === undefined ? {} : { compactionThreshold: c.compactionThreshold }),
-          ...(c.compactionThresholdPercent === undefined
-            ? {}
-            : { compactionThresholdPercent: c.compactionThresholdPercent }),
         },
         agent: {
           id: Agent.defaultID,
@@ -282,12 +253,7 @@ for (const c of cases) {
         initial: [],
         tools: { definitions: [], execute: () => Effect.die("unused") },
       }
-      const B = SessionCompaction.calculateCeiling(context.model.limit, undefined)
-      const E = SessionCompaction.triggerCeiling(context.model.limit, undefined, context.model.compactionThreshold, {
-        percent: context.model.compactionThresholdPercent,
-        thresholds: c.thresholds ?? SessionCompaction.DEFAULT_THRESHOLDS,
-      })
-      expect(B).toBe(c.B)
+      const E = SessionCompaction.calculateCeiling(context.model.limit, 1000000 - c.E)
       expect(E).toBe(c.E)
 
       const outcome = yield* compaction.compact({
@@ -303,7 +269,7 @@ for (const c of cases) {
       expect(notice).toContain(`E: ${c.E} tokens`)
       expect(reinjected).toHaveLength(c.reinject ? 1 : 0)
       console.log(
-        `K01 ${c.name} B=${B} E=${E} base=${c.baseTokens} skills=${c.skillTokens} total=${c.baseTokens + c.skillTokens} reinject=${reinjected.length > 0} notice=${notice.replace(/\n/g, " | ")}`,
+        `K01 ${c.name} E=${E} base=${c.baseTokens} skills=${c.skillTokens} total=${c.baseTokens + c.skillTokens} reinject=${reinjected.length > 0} notice=${notice.replace(/\n/g, " | ")}`,
       )
     }),
   )
@@ -514,7 +480,7 @@ it.effect("K06 productive halt reaches model context, question dispatcher and ne
       .pipe(Effect.orDie)
     const compaction = yield* SessionCompaction.Service
     yield* compaction.transform((editor) =>
-      editor.configure({ keep: 0, skillAdherence: { mode: "big", followup: true, warn: { notice: 10, strong: 25, stop: 50 } } }),
+      editor.configure({ buffer: 700000, keep: 0, skillAdherence: { mode: "big", followup: true, warn: { notice: 10, strong: 25, stop: 50 } } }),
     )
     const context = {
       session,

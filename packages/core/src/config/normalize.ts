@@ -444,17 +444,6 @@ function normalizeCompaction(
     : undefined
   const buffer = prefer(legacyBuffer, nativeBuffer, ["compaction", "buffer"], diagnostics)
   if (buffer !== undefined) result.buffer = buffer
-  // WHY (pQp): thresholds are a plain array of classes; decoding the whole field keeps a bad entry
-  // (missing percent, "0%" or a negative context) a visible diagnostic instead of a partial rule.
-  if (own(input.compaction, "thresholds")) {
-    const thresholds = decodeEncoded(
-      ConfigCompaction.Info.fields.thresholds,
-      input.compaction.thresholds,
-      ["compaction", "thresholds"],
-      diagnostics,
-    )
-    if (thresholds !== undefined) result.thresholds = thresholds
-  }
   // Why: skill adherence settings are additive and optional;
   // validate cross-field rules here so an invalid mode, include or warn order fails with a field path.
   if (own(input.compaction, "skills")) {

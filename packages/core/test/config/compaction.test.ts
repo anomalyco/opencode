@@ -99,10 +99,6 @@ describe("ConfigObservers.compaction", () => {
             compaction: new ConfigCompaction.Info({
               buffer: 10_000,
               keep: new ConfigCompaction.Keep({ tokens: 0 }),
-              // WHY: this test pins buffer merge/reload semantics at B; the default
-              // context classes would cap E at 80% of the 100k window (80k) and mask
-              // the buffer change under test, so classes are disabled explicitly.
-              thresholds: [],
             }),
           }),
         }),
@@ -144,9 +140,7 @@ describe("ConfigObservers.compaction", () => {
         }),
         new Document({
           type: "document",
-          // WHY: a reload re-applies from the initial settings (default classes), so the
-          // explicit opt-out above must be repeated here to keep measuring buffer alone.
-          info: new Info({ compaction: new ConfigCompaction.Info({ buffer: 10_000, thresholds: [] }) }),
+          info: new Info({ compaction: new ConfigCompaction.Info({ buffer: 10_000 }) }),
         }),
       ])
       yield* bus.publish(Event.Updated, {})
@@ -162,9 +156,7 @@ describe("ConfigObservers.compaction", () => {
       yield* config.setEntries([
         new Document({
           type: "document",
-          info: new Info({
-            compaction: new ConfigCompaction.Info({ auto: true, buffer: 20_000, thresholds: [] }),
-          }),
+          info: new Info({ compaction: new ConfigCompaction.Info({ auto: true, buffer: 20_000 }) }),
         }),
       ])
       yield* bus.publish(Event.Updated, {})
