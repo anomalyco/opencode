@@ -51,7 +51,7 @@ const OS =
       : process.platform === "linux"
         ? "Linux"
         : process.platform
-const description = (shell?: string, codeMode = false, codeModeTimeout = false, persistent = false) =>
+const description = (shell?: string, codeMode = false, codeModeTimeout = false) =>
   [
     "Execute a shell command and return its output.",
     ...(shell ? [`Commands run on ${OS} using ${shell}.`] : []),
@@ -70,7 +70,7 @@ const description = (shell?: string, codeMode = false, codeModeTimeout = false, 
           "Commands still running after their timeout move to the background.",
           "Background commands return immediately, and you will be notified when they complete.",
         ]),
-    ...(persistent ? [ShellPersistent.wording.cleanup] : []),
+    ShellPersistent.wording.cleanup,
     "The current session ID is available in the OPENCODE_SESSION_ID environment variable.",
   ].join(" ")
 
@@ -134,17 +134,6 @@ const StructuredOutput = Schema.Struct({
   output: Schema.String.annotate({
     description:
       "Combined stdout and stderr as one string; there are no separate stdout or stderr fields. While shellID is present it is a notice instead, and the full output streams to fullOutputPath.",
-  }),
-})
-
-// A Code Mode command is never moved to the background, so its result is always final.
-const CodeModeOutput = Schema.Struct({
-  ...Struct.omit(StructuredOutput.fields, ["shellID", "pid"]),
-  fullOutputPath: Schema.optionalKey(Schema.String).annotate({
-    description: "File with the full output, when output was truncated",
-  }),
-  output: Schema.String.annotate({
-    description: "Combined stdout and stderr as one string; there are no separate stdout or stderr fields.",
   }),
 })
 
@@ -567,9 +556,9 @@ export const Plugin = {
     // Spawns the command: everything decided once for the call is in the data it returns.
     const start = (input: StartInput, context: Tool.Context) => {
       const state = flags.current()
-      if (state.subagent_join.enabled && context.automation !== undefined && ShellPersistent.isMarked(input))
+      if (context.automation !== undefined && ShellPersistent.isMarked(input))
         return Effect.fail(new ToolFailure({ message: "Persistent shells cannot be started inside automations." }))
-      const persistent = state.subagent_join.enabled && ShellPersistent.isMarked(input)
+      const persistent = ShellPersistent.isMarked(input)
       // Code Mode input has no background parameter; persistent implies background on both surfaces.
       const background = ("background" in input && input.background === true) || persistent
       // A background command's timeout stops it, and so does a Code Mode command's: only the script's own timeout
@@ -933,7 +922,6 @@ export const Plugin = {
         const shellName = ShellSelect.name(runSync(compatibleShell))
         const state = flags.current()
         const codeModeTimeout = state.codemode_shell_timeout.enabled
-        const join = state.subagent_join.enabled
         editor.add({
           name,
           // With full_codemode, shell is allowed in Code Mode and pinned so the catalog always lists it.
@@ -941,20 +929,14 @@ export const Plugin = {
             ? {
                 codemode: {
                   pinned: true,
-                  description: description(shellName, true, codeModeTimeout, join),
-                  input: join
-                    ? codeModeTimeout
-                      ? CodeModePersistentTimeoutInput
-                      : CodeModePersistentInput
-                    : codeModeTimeout
-                      ? CodeModeTimeoutInput
-                      : CodeModeInput,
-                  ...(join ? {} : codeModeTimeout ? { output: CodeModeOutput } : {}),
+                  description: description(shellName, true, codeModeTimeout),
+                  input: codeModeTimeout ? CodeModePersistentTimeoutInput : CodeModePersistentInput,
+                  output: StructuredOutput,
                 },
               }
             : { codemode: false },
-          description: description(shellName, false, false, join),
-          input: join ? PersistentInput : Input,
+          description: description(shellName),
+          input: PersistentInput,
           output: StructuredOutput,
           execute,
         })

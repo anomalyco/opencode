@@ -1555,7 +1555,7 @@ function ranCalls(calls: ReadonlyArray<ExecuteCall>) {
   if (ran.length === 0) return []
   return [
     "",
-    "Tool calls that already ran; a failed script doesn't undo them:",
+    "The following tool calls already ran before the script failed:",
     ...(ran.length > RAN_CALLS_SHOWN ? [`- … ${ran.length - RAN_CALLS_SHOWN} earlier calls`] : []),
     ...ran
       .slice(-RAN_CALLS_SHOWN)

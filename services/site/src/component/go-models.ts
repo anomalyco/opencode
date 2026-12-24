@@ -55,6 +55,15 @@ export const goModels: GoModel[] = [
   { id: "qwen3.8-flash", name: "Qwen3.8 Flash", requests: 5400, allowance: 30, featured: true },
   { id: "glm-5.3-flash", name: "GLM-5.3-Flash", requests: 6320, allowance: 60 },
   {
+    id: "subq-savant-1.5",
+    name: "SubQ Savant 1.5",
+    requests: 7000,
+    allowance: 30,
+    featured: true,
+    fresh: true,
+  },
+  { id: "subq-savant-1.4", name: "SubQ Savant 1.4", requests: 7000, allowance: 30, fresh: true },
+  {
     id: "deepseek-v4.1-flash",
     name: "DeepSeek V4.1 Flash",
     requests: 43330,
@@ -92,15 +101,6 @@ export const goModels: GoModel[] = [
     allowance: Infinity,
     limitedTime: true,
   },
-  {
-    id: "subq-savant-1.4-free",
-    name: "SubQ Savant 1.4 Free",
-    requests: Infinity,
-    allowance: Infinity,
-    featured: true,
-    fresh: true,
-    limitedTime: true,
-  },
 ].sort((a, b) => a.requests - b.requests)
 
 // Go Plus and Go Teams limits are published per model in the Console (packages/shared/src/domain/go-published-limits.ts).
@@ -129,13 +129,14 @@ const plusLimits: Record<string, [number, number]> = {
   "claude-haiku-5-5": [15380, 60],
   "qwen3.8-flash": [16200, 90],
   "glm-5.3-flash": [18960, 180],
+  "subq-savant-1.5": [28000, 120],
+  "subq-savant-1.4": [28000, 120],
   "deepseek-v4.1-flash": [86670, 200],
   "longcat-2.5": [45600, 240],
   "mimo-v2.6-flash": [60200, 120],
   "muse-ember-1.1": [164800, 240],
   "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
-  "subq-savant-1.4-free": [Infinity, Infinity],
 }
 
 const teamsLimits: Record<string, [number, number]> = {
@@ -163,13 +164,14 @@ const teamsLimits: Record<string, [number, number]> = {
   "claude-haiku-5-5": [5133, 20],
   "qwen3.8-flash": [6300, 35],
   "glm-5.3-flash": [6847, 65],
+  "subq-savant-1.5": [8167, 35],
+  "subq-savant-1.4": [8167, 35],
   "deepseek-v4.1-flash": [45500, 105],
   "longcat-2.5": [12350, 65],
   "mimo-v2.6-flash": [32608, 65],
   "muse-ember-1.1": [44633, 65],
   "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
-  "subq-savant-1.4-free": [Infinity, Infinity],
 }
 
 // A bonus multiplies a model's usual allowance, which is shown crossed out beside the current limits.
