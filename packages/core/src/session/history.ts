@@ -238,25 +238,31 @@ export interface StoredRow extends Omit<typeof SessionMessageTable.$inferSelect,
 /** Decodes a row read as text. `meta` holds the blobs the message references itself; other refs read as unavailable. */
 export const decodeStored = (row: StoredRow, meta: ReadonlyMap<string, SessionBlob.Meta>) =>
   Effect.try({
+    // Everything that looks into the row before it is decoded, since valid JSON may still have any shape.
     try: () => {
       const { parts, ...message } = row
-      return joinParts(
+      const joined = joinParts(
         { ...message, data: JSON.parse(row.data) },
         parts.length > 0 ? parts.map((part) => JSON.parse(part)) : undefined,
       )
+      return decodeKept(SessionBlob.keepToolRefs(joined, meta), meta)
     },
     catch: () => new MessageDecodeError({ sessionID: row.session_id, messageID: row.id }),
-  }).pipe(Effect.flatMap((joined) => decodeKept(SessionBlob.keepToolRefs(joined, meta), meta)))
+  }).pipe(Effect.flatten)
 
-const decodeKept = (row: typeof SessionMessageTable.$inferSelect, meta: ReadonlyMap<string, SessionBlob.Meta>) =>
-  decodeMedia(rowInput(row)).pipe(
+const decodeKept = (
+  row: typeof SessionMessageTable.$inferSelect,
+  meta: ReadonlyMap<string, SessionBlob.Meta>,
+): Effect.Effect<SessionMessage.MediaInfo, MessageDecodeError> => {
+  if (row.type !== "user") return decodeMedia(rowInput(row)).pipe(Effect.mapError(decodeError(row)))
+  // As stored, a file has no size. Only `meta` gives it one, whatever the row says.
+  return decodeStoredUser(rowInput(row)).pipe(
     Effect.mapError(decodeError(row)),
     Effect.map((message) =>
-      message.type === "user" && message.files
-        ? { ...message, files: SessionBlob.describe(message.files, meta) }
-        : message,
+      message.files ? { ...message, files: SessionBlob.describe(message.files, meta) } : message,
     ),
   )
+}
 
 const messageEntries = Effect.fnUntraced(function* (
   db: DatabaseService,

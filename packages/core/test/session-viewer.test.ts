@@ -1,8 +1,15 @@
 import { describe, expect, test } from "bun:test"
+import { Database } from "@opencode/core/database/database"
+import { sqliteLayer } from "@opencode/core/database/sqlite.workerd"
+import { SessionBlob } from "@opencode/core/session/blob"
 import { SessionMessage } from "@opencode/core/session/message"
+import { SessionSchema } from "@opencode/core/session/schema"
 import { SessionViewer } from "@opencode/core/session/viewer"
 import { SessionView } from "@opencode/schema/session-view"
-import { Schema } from "effect"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Effect, Layer, Schema } from "effect"
+import { makeDurableObjectStorage } from "./fixture/durable-object-storage"
+import { it } from "./lib/effect"
 
 const decode = Schema.decodeUnknownSync(SessionMessage.MediaInfo)
 const encode = Schema.encodeSync(SessionView.Message)
@@ -182,6 +189,17 @@ describe("tool summaries", () => {
     expect(row("s.chart", done({ q: 1 }, { mcpApp })).detail).toEqual({ type: "app", app: mcpApp, input: { q: 1 } })
   })
 
+  test("a name that every object has is an unknown tool's", () => {
+    for (const name of ["toString", "constructor", "__proto__"]) {
+      expect(row(name, done({ a: 1 }))).toMatchObject({ name, detail: { type: "plain" } })
+      const script = row(
+        "execute",
+        done({ code: "1" }, { toolCalls: [{ tool: name, status: "completed", input: {} }] }),
+      )
+      expect(script.detail).toMatchObject({ type: "script", calls: [{ tool: name, count: 1 }] })
+    }
+  })
+
   test("media keeps its reference, never its bytes", () => {
     const uri = `media:${"a".repeat(64)}`
     const part = row("generate_image", {
@@ -193,6 +211,8 @@ describe("tool summaries", () => {
         { type: "text", text: "[media unavailable: gone (1).png (image/png)]" },
         { type: "file", uri: "https://example.com/x.png", mime: "image/png" },
         { type: "file", uri: `media:${"A".repeat(64)}`, mime: "image/png" },
+        { type: "file", uri: "data:image/png;base64,=", mime: "image/png" },
+        { type: "file", uri: "data:image/png", mime: "image/png" },
       ],
     })
     expect(part.media).toEqual([
@@ -201,6 +221,8 @@ describe("tool summaries", () => {
       { index: 2, mime: "image/png", name: "gone (1).png", unavailable: true },
       { index: 3, mime: "image/png", unavailable: true },
       { index: 4, mime: "image/png", unavailable: true },
+      { index: 5, mime: "image/png", bytes: 0 },
+      { index: 6, mime: "image/png" },
     ])
   })
 
@@ -323,6 +345,9 @@ describe("a message too large to send whole", () => {
     expect(message.content[1]).toMatchObject({ textCut: true })
     // Nobody may approve or read a running command that isn't whole without knowing.
     expect(message.content[2]).toMatchObject({ incomplete: true, detail: { commandCut: true } })
+    const state = { status: "running", input: { code: huge }, metadata: {} }
+    const script = fits({ ...assistantJson, content: [{ type: "tool", id: "c", name: "execute", state, time }] })
+    expect(script.content[0]).toMatchObject({ incomplete: true, detail: { codeCut: true } })
   })
 
   test("loses whole summaries when there are too many", () => {
@@ -343,6 +368,10 @@ describe("a message too large to send whole", () => {
       content: Array.from({ length: 4000 }, (_, i) => tool(i)),
     })
     expect(many).toMatchObject({ content: [], incomplete: true })
+    // Not cut through the middle of the emoji.
+    const name = `${"n".repeat(255)}🎉${huge}`
+    const named = fits({ ...assistantJson, content: [{ ...tool(1), name }] })
+    expect(named.content[0].name).toBe("n".repeat(255))
   })
 
   test("keeps the limit with an error of any size", () => {
@@ -359,7 +388,7 @@ describe("a message too large to send whole", () => {
       error: { type: "provider", message: expect.stringMatching(/^Overloaded/) },
     })
     const retrying = { ...assistantJson, content: [], retry: { attempt: 1, at: 5, error }, time: { created: 1 } }
-    expect(fits(retrying)).toMatchObject({ retry: { attempt: 1, error: { type: "provider" } } })
+    expect(fits(retrying)).toMatchObject({ incomplete: true, retry: { attempt: 1, error: { type: "provider" } } })
     const parts = Array.from({ length: 4000 }, () => ({ type: "text", text: "x" }))
     expect(fits({ ...assistantJson, content: parts, error })).toMatchObject({
       content: [],
@@ -442,6 +471,7 @@ test("the open text part says so and takes its text from memory", () => {
   expect(content("a\ud83d")[2]).toMatchObject({ text: "a", streaming: true })
   expect(content()[2]).toMatchObject({ text: "", streaming: true })
   expect(SessionViewer.detail(message, 2, { text: "so far" })?.detail).toMatchObject({ text: "so far" })
+  expect(SessionViewer.detail(message, 2, { text: "a\ud83d" })?.detail).toMatchObject({ text: "a" })
 
   // A finished last part keeps its stored text.
   const finished = SessionViewer.message(assistant([{ type: "text", text: "done" }]), 1, { text: "other" })
@@ -457,6 +487,41 @@ test("a running call names what it started from its progress", () => {
   })
   expect(view(done({ command: "ls" }, { shellID: "sh_1" }))).toMatchObject({ content: [{ shellID: "sh_1" }] })
 })
+
+test("a running call has its progress in both its summary and its detail", () => {
+  const state = { status: "running", input: { code: "1" }, metadata: { kept: 1 } }
+  const message = assistant([{ type: "tool", id: "call_1", name: "execute", state, time }])
+  const toolCalls = [{ tool: "read", status: "completed", input: { path: "/a" }, title: undefined }]
+  const calls = new Map([["call_1", { toolCalls, extra: undefined }]])
+  expect(SessionViewer.message(message, 1, { calls })).toMatchObject({ content: [{ detail: { total: 1 } }] })
+  const detail = SessionViewer.detail(message, 0, { calls })!
+  expect(Schema.encodeSync(SessionView.PartDetail)(detail).detail).toMatchObject({
+    state: { metadata: { kept: 1, toolCalls: [{ tool: "read" }] } },
+  })
+  // It names what is stored, so it doesn't change with every step.
+  expect(detail.detailRevision).toBe(SessionViewer.detail(message, 0)!.detailRevision)
+  const circular: Record<string, unknown> = {}
+  circular.self = circular
+  expect(SessionViewer.detail(message, 0, { calls: new Map([["call_1", circular]]) })).toEqual(
+    SessionViewer.detail(message, 0),
+  )
+})
+
+it.effect("looks up a page's media in statements under 100 bound parameters", () =>
+  Effect.gen(function* () {
+    const { db } = yield* Database.Service
+    const ids = Array.from({ length: 200 }, () => SessionMessage.ID.create())
+    expect((yield* SessionBlob.ownRefs(db, SessionSchema.ID.create(), ids)).size).toBe(200)
+  }).pipe(
+    Effect.provide(
+      AppNodeBuilder.build(Database.node, [
+        Database.node.replace(
+          Database.configuredClient(Layer.suspend(() => sqliteLayer({ storage: makeDurableObjectStorage() }))),
+        ),
+      ]),
+    ),
+  ),
+)
 
 test("a detail is found by its ordinal and named by its revision", () => {
   const message = assistant([

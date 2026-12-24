@@ -79,7 +79,11 @@ const layer = Layer.effect(
     // SQLite before 3.43, such as the one in macOS 13, has no octet_length. Measuring then reads the whole value.
     const octets = yield* db.get(sql`SELECT octet_length('')`).pipe(
       Effect.as((column: SQL) => sql`octet_length(${column})`),
-      Effect.catchCause(() => Effect.succeed((column: SQL) => sql`length(CAST(${column} AS BLOB))`)),
+      Effect.catchCause((cause) =>
+        Cause.hasInterrupts(cause)
+          ? Effect.interrupt
+          : Effect.succeed((column: SQL) => sql`length(CAST(${column} AS BLOB))`),
+      ),
     )
 
     const exists = (sessionID: SessionSchema.ID) =>
@@ -118,13 +122,13 @@ const layer = Layer.effect(
     const newest = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, before: number, maxBytes: number) {
       const part = octets(sql`p.data`)
       const candidates = yield* all<Candidate>(sql`
-        SELECT m.id, ${octets(sql`m.data`)} + coalesce(sum(${part}), 0) AS raw,
-          CASE m.type WHEN 'user' THEN min(${octets(sql`m.data`)}, 8000) ELSE 400 END + coalesce(
+        SELECT m.id, m.data_bytes + coalesce(sum(${part}), 0) AS raw,
+          CASE m.type WHEN 'user' THEN min(m.data_bytes, 8000) ELSE 400 END + coalesce(
             sum(CASE p.type WHEN 'text' THEN ${part} WHEN 'reasoning' THEN 150 WHEN 'tool' THEN min(${part}, 600) END),
             0
           ) AS estimate
         FROM (
-          SELECT id, seq, type, data FROM session_message
+          SELECT id, seq, type, ${octets(sql`data`)} AS data_bytes FROM session_message
           WHERE session_id = ${sessionID} AND seq < ${before}
           ORDER BY seq DESC LIMIT ${MaxMessages + 1}
         ) AS m LEFT JOIN session_part AS p ON p.message_id = m.id

@@ -117,7 +117,8 @@ export function detail(info: SessionMessage.MediaInfo, ordinal: number, context:
   if (!item) return undefined
   const detailRevision = revision(item)
   if (info.type === "assistant" && item.type === "text" && ordinal === writing(info))
-    return { detailRevision, detail: { ...item, text: context.text ?? "" } }
+    return { detailRevision, detail: { ...item, text: written(context) } }
+  if (item.type === "tool") return { detailRevision, detail: withProgress(item, context) }
   if (item.type === "user" && item.files)
     return {
       detailRevision,
@@ -153,6 +154,26 @@ function writing(info: SessionMessage.Assistant) {
   return part?.type === "text" && part.text === "" ? index : -1
 }
 
+/** The open text so far. Half of a character waits for its other half. */
+const written = ({ text = "" }: Context) => text.slice(0, wholeEnd(text, text.length))
+
+/** A running call with its progress so far, which its row doesn't have. */
+function withProgress(item: ToolPart, { calls }: Context): ToolPart {
+  if (item.state.status !== "running") return item
+  const progress = calls?.get(item.id)
+  if (!progress) return item
+  return { ...item, state: { ...item.state, metadata: { ...item.state.metadata, ...asJson(progress) } } }
+}
+
+/** Progress comes straight from a tool, so it may hold what JSON can't, such as `undefined`. */
+function asJson(progress: Tool.Metadata): Tool.Metadata {
+  try {
+    return JSON.parse(JSON.stringify(progress))
+  } catch {
+    return {}
+  }
+}
+
 const SubtitleLength = 200
 const ErrorLength = 300
 const ArgumentLength = 60
@@ -182,8 +203,7 @@ function content(info: SessionMessage.Assistant, context: Context) {
     if (item.type === "reasoning") return reasoning(item, info.time.completed === undefined)
     const phase = string(item.native, "phase")
     if (index !== open) return { type: "text", text: item.text, phase }
-    const text = context.text ?? ""
-    return { type: "text", text: text.slice(0, wholeEnd(text, text.length)), phase, streaming: true }
+    return { type: "text", text: written(context), phase, streaming: true }
   })
 }
 
@@ -202,13 +222,12 @@ function reasoning(
 }
 
 function tool(item: ToolPart, context: Context): SessionView.Tool {
-  const state = item.state
+  const { state } = withProgress(item, context)
   const input = state.status === "streaming" ? {} : state.input
   const metadata = (state.status === "streaming" ? undefined : state.metadata) ?? {}
-  const progress = state.status === "running" ? context.calls?.get(item.id) : undefined
   const content = (state.status === "completed" || state.status === "error" ? state.content : undefined) ?? []
   const text = content.flatMap((entry) => (entry.type === "text" ? [entry.text] : [])).join("\n")
-  const summary = (summaries[item.name] ?? plain)({
+  const summary = summarize(item.name, {
     input,
     metadata,
     text,
@@ -229,8 +248,8 @@ function tool(item: ToolPart, context: Context): SessionView.Tool {
     ...clipped("subtitle", firstLine(summary.subtitle), SubtitleLength, summary.subtitle),
     ...(files.length ? { files } : {}),
     ...(media.length ? { media } : {}),
-    shellID: string(progress, "shellID") ?? string(metadata, "shellID"),
-    sessionID: string(progress, "sessionID") ?? string(metadata, "sessionID"),
+    shellID: string(metadata, "shellID"),
+    sessionID: string(metadata, "sessionID"),
     jobID: string(metadata, "jobID"),
     outputLines: text ? lineCount(text) : undefined,
     // An MCP App draws from its own result, so its row needs all of it.
@@ -238,6 +257,8 @@ function tool(item: ToolPart, context: Context): SessionView.Tool {
     detailRevision: revision(item),
   }
 }
+
+const summarize = (name: string, call: Call) => (Object.hasOwn(summaries, name) ? summaries[name]! : plain)(call)
 
 const summaries: Record<string, (call: Call) => Summary> = {
   shell,
@@ -394,7 +415,7 @@ function script({ input, metadata, finished }: Call): Summary {
       continue
     }
     const own = isRecord(call.metadata) ? call.metadata : {}
-    const summary = (summaries[name] ?? plain)({ input: args, metadata: own, text: "", finished: true })
+    const summary = summarize(name, { input: args, metadata: own, text: "", finished: true })
     merged.push({
       key,
       call: {
@@ -584,9 +605,10 @@ function wholeEnd(text: string, end: number) {
 }
 
 const base64Bytes = (data: string) =>
-  Math.floor((data.length * 3) / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0)
+  Math.max(0, Math.floor((data.length * 3) / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0))
 const dataBytes = (uri: string) => {
   const comma = uri.indexOf(",")
+  if (comma === -1) return undefined
   return uri.slice(0, comma).endsWith(";base64") ? base64Bytes(uri.slice(comma + 1)) : uri.length - comma - 1
 }
 
@@ -618,16 +640,24 @@ export function encode(info: SessionMessage.MediaInfo, seq: number, context?: Co
     const text = json(encodeMessage(view))
     return { text, fits: Buffer.byteLength(text) <= limit }
   }
+  const revisions = new Map<number, string>()
+  const revise = (ordinal: number) => {
+    const known = revisions.get(ordinal)
+    if (known !== undefined) return known
+    const made = revision(detailed(info, ordinal))
+    revisions.set(ordinal, made)
+    return made
+  }
   const view = message(info, seq, context)
   const whole = serialize(view)
   if (whole.fits) return whole.text
-  for (let length = limit / 2; length >= 256; length /= 2) {
-    const cut = serialize(shorten(info, view, length))
+  for (let length = Math.floor(limit / 2); length >= 256; length = Math.floor(length / 2)) {
+    const cut = serialize(shorten(view, length, revise))
     if (cut.fits) return cut.text
   }
-  const small = shorten(info, view, 256)
-  if (small.type !== "assistant") return serialize({ ...bare(info, small), incomplete: true }).text
-  const outlined = serialize({ ...small, content: small.content.map((part, index) => outline(info, part, index)) })
+  const small = shorten(view, 256, revise)
+  if (small.type !== "assistant") return serialize({ ...bare(small, revise), incomplete: true }).text
+  const outlined = serialize({ ...small, content: small.content.map((part, index) => outline(part, index, revise)) })
   return outlined.fits ? outlined.text : serialize({ ...small, content: [], incomplete: true }).text
 }
 
@@ -636,19 +666,24 @@ const shortError = <E extends SessionError.Error>(error: E, length: number): E =
     ? error
     : { ...error, message: error.message.slice(0, wholeEnd(error.message, 256)), response: undefined }
 
-function shorten(info: SessionMessage.MediaInfo, whole: SessionView.Message, length: number): SessionView.Message {
+/** The revision of the detail at an ordinal. */
+type Revise = (ordinal: number) => string
+
+function shorten(whole: SessionView.Message, length: number, revise: Revise): SessionView.Message {
   const message =
     "error" in whole && whole.error && size(whole.error) > length
       ? { ...whole, error: shortError(whole.error, length), incomplete: true as const }
       : whole
-  if (message.type === "user") return cutText(info, message, 0, length)
+  if (message.type === "user") return cutText(message, 0, length, revise)
   if (message.type === "shell") return { ...message, ...clip("command", message.command, length) }
   if (message.type !== "assistant") return message
   return {
     ...message,
-    retry: message.retry && { ...message.retry, error: shortError(message.retry.error, length) },
+    ...(message.retry && size(message.retry.error) > length
+      ? { retry: { ...message.retry, error: shortError(message.retry.error, length) }, incomplete: true as const }
+      : {}),
     content: message.content.map((part, index) => {
-      if (part.type === "text") return cutText(info, part, index, length)
+      if (part.type === "text") return cutText(part, index, length, revise)
       if (part.type !== "tool") return part
       if (part.detail.type === "shell" && part.detail.command.length > length)
         return {
@@ -657,31 +692,31 @@ function shorten(info: SessionMessage.MediaInfo, whole: SessionView.Message, len
           detail: { ...part.detail, ...clip("command", part.detail.command, length) },
         }
       if (part.detail.type === "script" && part.detail.code.length > length)
-        return { ...part, detail: { ...part.detail, ...clip("code", part.detail.code, length) } }
-      return size(part) > length ? outline(info, part, index) : part
+        return { ...part, incomplete: true, detail: { ...part.detail, ...clip("code", part.detail.code, length) } }
+      return size(part) > length ? outline(part, index, revise) : part
     }),
   }
 }
 
 /** Whole, a text needs no detail. Once cut it does. */
 const cutText = <T extends SessionView.User | SessionView.AssistantText>(
-  info: SessionMessage.MediaInfo,
   item: T,
   ordinal: number,
   length: number,
+  revise: Revise,
 ): T =>
   item.text.length <= length
     ? item
-    : { ...item, ...clip("text", item.text, length), detailRevision: revision(detailed(info, ordinal)) }
+    : { ...item, ...clip("text", item.text, length), detailRevision: item.detailRevision ?? revise(ordinal) }
 
 /** What tells a part apart from others, for one whose summary has too much in it. */
-function outline(info: SessionMessage.MediaInfo, part: SessionView.Part, ordinal: number): SessionView.Part {
-  if (part.type === "text") return cutText(info, part, ordinal, 256)
+function outline(part: SessionView.Part, ordinal: number, revise: Revise): SessionView.Part {
+  if (part.type === "text") return cutText(part, ordinal, 256, revise)
   if (part.type === "reasoning") return part
   return {
     type: "tool",
     id: part.id,
-    name: part.name.slice(0, 256),
+    name: part.name.slice(0, wholeEnd(part.name, 256)),
     status: part.status,
     time: part.time,
     failure: part.failure,
@@ -695,10 +730,7 @@ function outline(info: SessionMessage.MediaInfo, part: SessionView.Part, ordinal
   }
 }
 
-function bare(
-  info: SessionMessage.MediaInfo,
-  message: Exclude<SessionView.Message, SessionView.Assistant>,
-): SessionView.Message {
+function bare(message: Exclude<SessionView.Message, SessionView.Assistant>, revise: Revise): SessionView.Message {
   if (message.type === "user")
     return {
       ...message,
@@ -706,7 +738,7 @@ function bare(
       agents: undefined,
       skills: undefined,
       metadata: undefined,
-      detailRevision: revision(detailed(info, 0)),
+      detailRevision: message.detailRevision ?? revise(0),
     }
   if (message.type === "synthetic" || message.type === "system")
     return { ...message, description: undefined, metadata: undefined, metadataCut: true }

@@ -248,7 +248,7 @@ export const ownRefs = Effect.fnUntraced(function* (
   ids: ReadonlyArray<SessionMessage.ID>,
 ) {
   const owned = new Map(ids.map((id) => [id, new Map<string, Meta>()]))
-  for (const batch of DatabaseBatch.batches(ids, 1)) {
+  for (const batch of DatabaseBatch.batches(ids, 1, 1)) {
     const legacy = yield* db
       .select({
         message: LegacyBlobRefTable.message_id,

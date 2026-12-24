@@ -16,7 +16,11 @@ export function set(messageID: string, callID: string, metadata: Tool.Metadata) 
   live.set(messageID, calls)
 }
 
-export const get = (messageID: string): ReadonlyMap<string, Tool.Metadata> | undefined => live.get(messageID)
+/** A copy, so later progress doesn't change it. */
+export function get(messageID: string): ReadonlyMap<string, Tool.Metadata> | undefined {
+  const calls = live.get(messageID)
+  return calls && new Map(calls)
+}
 
 export function clear(messageID: string, callID?: string) {
   if (callID === undefined) return void live.delete(messageID)

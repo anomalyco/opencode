@@ -229,8 +229,12 @@ it.live("serves what is behind each summary, for as long as the summary stands",
       expect([nowhere.status, (await nowhere.json())._tag]).toEqual([404, "SessionNotFoundError"])
       for (const ordinal of ["-1", "00", "0e0", "1.0", "%00", "9".repeat(16)])
         expect((await part("msg_0002", ordinal)).status).toBe(400)
-      db.run("UPDATE session_message SET data = '{}' WHERE id = 'msg_0002'")
-      expect((await part("msg_0002", 0)).status).toBe(404)
+      for (const data of ["{}", "null", "123", "{", '{"content":"bad"}', '{"content":[{"type":"tool"}]}']) {
+        db.run("UPDATE session_message SET data = ? WHERE id IN ('msg_0001', 'msg_0002')", [data])
+        expect([data, (await part("msg_0002", 0)).status]).toEqual([data, 404])
+        expect([data, (await part("msg_0001", 0)).status]).toEqual([data, 404])
+        expect((await get(`${id}/view/message`)).status).toBe(200)
+      }
       db.run("DELETE FROM session_message WHERE id = 'msg_0002'")
       db.close()
       expect((await part("msg_0002", 2, "", { "if-none-match": etag })).status).toBe(404)
@@ -320,14 +324,17 @@ it.live("shows a session's own media only, whatever happens to other sessions", 
       expect(await behind(foreign, "msg_0002")).not.toContain(ref)
       const attached = await create([user(4)])
       const stored = new Database(database)
-      stored.run("UPDATE session_message SET data = json_set(data, '$.files', json(?)) WHERE id = 'msg_0004'", [
-        JSON.stringify([{ uri: ref, mime: "image/png", name: "a.png", source: { type: "inline" } }]),
-      ])
+      // Nor does a row that claims to know their size.
+      for (const size of [{}, { bytes: 5, width: 1, height: 1 }, { bytes: -1 }]) {
+        stored.run("UPDATE session_message SET data = json_set(data, '$.files', json(?)) WHERE id = 'msg_0004'", [
+          JSON.stringify([{ uri: ref, mime: "image/png", name: "a.png", source: { type: "inline" }, ...size }]),
+        ])
+        expect(await file(attached)).toMatchObject({ mime: "image/png", unavailable: true })
+        const { detail } = JSON.parse(await behind(attached, "msg_0004"))
+        expect(detail.files[0]).toMatchObject({ mime: "text/plain", name: "a.png" })
+        expect(JSON.stringify([await file(attached), detail])).not.toContain(ref)
+      }
       stored.close()
-      expect(await file(attached)).toMatchObject({ mime: "image/png", unavailable: true })
-      const { detail } = JSON.parse(await behind(attached, "msg_0004"))
-      expect(detail.files[0]).toMatchObject({ mime: "text/plain", name: "a.png" })
-      expect(JSON.stringify([await file(attached), detail])).not.toContain(ref)
       const own = await create([call(3, `data:image/png;base64,${data}`)])
       expect(await media(own)).toEqual({ index: 0, mime: "image/png", ref, bytes: Buffer.from(data, "base64").length })
       expect(await behind(own, "msg_0003")).toContain(ref)

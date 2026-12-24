@@ -53,7 +53,7 @@ export const SessionViewEndpoints = [
       identifier: "experimental.sessionView.part",
       summary: "Get compact message detail",
       description:
-        "Get everything behind a compact message: one part of an assistant message by its position in `content`, or a whole message of another kind at position 0. The ETag covers the body. Behind the session_view flag. Experimental: may change without compatibility guarantees.",
+        "Get everything behind a compact message: one part of an assistant message by its position in `content`, or a whole message of another kind at position 0. The ETag covers the body. The detail of a text with streaming: true or of a running tool call keeps growing under one detailRevision until it ends, so don't cache it by that. Behind the session_view flag. Experimental: may change without compatibility guarantees.",
       transform: (operation) => ({ ...operation, tags: ["experimental"] }),
     }),
   ),

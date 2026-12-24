@@ -24,7 +24,11 @@ const Cut = Schema.Literal(true).pipe(optional)
 
 const Text = Schema.String.pipe(optional)
 
-/** Changes with the content of the detail. Send it with the request for that detail, which 409s once it is stale. */
+/**
+ * Changes with the stored content of the detail. Send it with the request for that detail, which 409s once it is stale.
+ * What a `streaming` text or a running tool call holds so far isn't stored, so its detail grows under one revision until
+ * it ends. Don't cache that detail by its revision.
+ */
 const Revision = Schema.String
 /** Absent when the summary already holds everything the detail would. */
 const OptionalRevision = Revision.pipe(optional)
