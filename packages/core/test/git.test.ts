@@ -170,7 +170,7 @@ describe("Git trees", () => {
           gitDirectory: AbsolutePath.make(path.join(root.path, "storage")),
           seed: source,
         })
-        const before = yield* indexTree(repository)
+        const before = yield* git.tree.capture({ repository, scopes: [RelativePath.make("scope")], ignores: source })
         yield* Effect.promise(async () => {
           await Promise.all(paths.map((file) => Bun.write(path.join(project, file), "two\n")))
           await Bun.write(path.join(source.gitDirectory, "info", "exclude"), exitCode === 0 ? `${paths[1]}\n` : "")
@@ -551,6 +551,8 @@ describe("Git capture", () => {
       yield* Effect.promise(async () => {
         await fs.mkdir(project)
         await initRepo(project)
+        // Override Git for Windows' system core.autocrlf=true so seeding actually runs.
+        await fs.appendFile(path.join(project, ".git", "config"), "[core]\n\tautocrlf = false\n")
         await Bun.write(path.join(project, "a.txt"), "one\n")
         await $`git add . && git commit -q -m initial && git update-index --split-index`.cwd(project).quiet()
       })
@@ -559,6 +561,7 @@ describe("Git capture", () => {
       if (!source) throw new Error("Repository not found")
       const storage = AbsolutePath.make(path.join(root.path, "storage"))
       const repository = yield* git.repo.create({ worktree: source.worktree, gitDirectory: storage, seed: source })
+      expect(yield* Effect.promise(() => Bun.file(path.join(storage, "index")).exists())).toBe(true)
       const capture = () => git.tree.capture({ repository, scopes: [RelativePath.make(".")], ignores: source })
       const before = yield* capture()
       yield* Effect.promise(() => Bun.write(path.join(project, "a.txt"), "two\n"))
@@ -574,6 +577,57 @@ describe("Git capture", () => {
       ).toEqual([])
     }),
   )
+  ;["true", "input"].forEach((autocrlf) => {
+    it.live(`skips seeding and preserves CRLF bytes on restore when core.autocrlf=${autocrlf}`, () =>
+      Effect.gen(function* () {
+        const root = yield* tmpdirScoped()
+        const project = path.join(root.path, "project")
+        const runBat = "@echo off\r\necho hello\r\n"
+        const delBat = "@echo off\r\necho bye\r\n"
+        // An older mtime avoids Git's racy-clean rehash so a copied index would trust its LF blobs.
+        const old = new Date(Date.now() - 10_000)
+        yield* Effect.promise(async () => {
+          await initGit(project)
+          await fs.appendFile(path.join(project, ".git", "config"), `[core]\n\tautocrlf = ${autocrlf}\n`)
+          await Bun.write(path.join(project, "run.bat"), runBat)
+          await Bun.write(path.join(project, "del.bat"), delBat)
+          await fs.utimes(path.join(project, "run.bat"), old, old)
+          await fs.utimes(path.join(project, "del.bat"), old, old)
+          await $`git add . && git commit -q -m initial`.cwd(project).quiet()
+        })
+        const git = yield* Git.Service
+        const source = yield* git.repo.discover(AbsolutePath.make(project))
+        if (!source) throw new Error("Repository not found")
+        const storage = AbsolutePath.make(path.join(root.path, "storage"))
+        const repository = yield* git.repo.create({ worktree: source.worktree, gitDirectory: storage, seed: source })
+        expect(yield* Effect.promise(() => Bun.file(path.join(storage, "index")).exists())).toBe(false)
+        expect(
+          yield* Effect.promise(() => Bun.file(path.join(storage, "objects", "info", "alternates")).exists()),
+        ).toBe(true)
+
+        const capture = () => git.tree.capture({ repository, scopes: [RelativePath.make(".")], ignores: source })
+        const before = yield* capture()
+        // Corrupt the index while worktree mtimes still match the source index to cover rebuildIndex too.
+        yield* Effect.promise(() => Bun.write(path.join(storage, "index"), "not an index"))
+        const rebuilt = yield* capture()
+        expect(rebuilt).toBe(before)
+
+        yield* Effect.promise(async () => {
+          await Bun.write(path.join(project, "run.bat"), "@echo off\r\necho changed\r\n")
+          await fs.rm(path.join(project, "del.bat"))
+        })
+        yield* git.tree.restore({
+          repository,
+          files: new Map([
+            [RelativePath.make("run.bat"), rebuilt],
+            [RelativePath.make("del.bat"), rebuilt],
+          ]),
+        })
+        expect(yield* Effect.promise(() => fs.readFile(path.join(project, "run.bat"), "utf8"))).toBe(runBat)
+        expect(yield* Effect.promise(() => fs.readFile(path.join(project, "del.bat"), "utf8"))).toBe(delBat)
+      }),
+    )
+  })
 })
 
 const captureSetup = Effect.gen(function* () {

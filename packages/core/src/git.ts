@@ -505,14 +505,12 @@ const layer = Layer.effect(
         )
         .pipe(Effect.mapError(operationError("Failed to configure shared Git objects")))
       const index = path.join(input.directory, "index")
-      yield* seedIndex(
+      const seeded = yield* seedIndex(
         new Repository({ worktree: input.worktree, gitDirectory: input.directory, commonDirectory: input.directory }),
         input.seed,
         index,
-      ).pipe(
-        Effect.catch(() => fs.remove(index, { force: true })),
-        Effect.ignore,
-      )
+      ).pipe(Effect.orElseSucceed(() => false))
+      if (!seeded) yield* fs.remove(index, { force: true }).pipe(Effect.ignore)
     })
 
     /**
@@ -664,14 +662,29 @@ const layer = Layer.effect(
     })
 
     /**
-     * Copy the source index into the store. A split index names a shared index file in
-     * its own Git directory, so those files are linked in just long enough to rewrite the
-     * copy as a complete index.
+     * Copy the source index into the store, returning whether it was copied. Skips
+     * repositories whose `core.autocrlf` converts line endings (`true` or `input`): the
+     * store runs with `core.autocrlf = false` to preserve raw bytes, so a copied index
+     * would hold LF blobs whose stat data matches CRLF files on disk and restore would
+     * overwrite them with LF. A split index names a shared index file in its own Git
+     * directory, so those files are linked in just long enough to rewrite the copy as a
+     * complete index.
      */
     const seedIndex = Effect.fnUntraced(function* (store: Repository, source: Repository, target: string) {
-      yield* copyIndex(path.join(source.gitDirectory, "index"), target)
+      const sourceIndex = path.join(source.gitDirectory, "index")
+      if (!(yield* fs.existsSafe(sourceIndex))) return false
+      const autocrlf = yield* repositoryRun("refresh", source, [
+        "config",
+        "--type=bool-or-str",
+        "--get",
+        "core.autocrlf",
+      ])
+      // Exit 1: unset (defaults to false). Other non-zero exits skip seeding rather than guessing.
+      if (autocrlf.exitCode !== 0 && autocrlf.exitCode !== 1) return false
+      if (autocrlf.exitCode === 0 && autocrlf.stdout.toString("utf8").trim() !== "false") return false
+      yield* copyIndex(sourceIndex, target)
       const shared = (yield* fs.readDirectory(source.gitDirectory)).filter((entry) => entry.startsWith("sharedindex."))
-      if (shared.length === 0) return
+      if (shared.length === 0) return true
       yield* Effect.forEach(shared, (entry) => {
         const from = path.join(source.gitDirectory, entry)
         const to = path.join(store.gitDirectory, entry)
@@ -684,6 +697,7 @@ const layer = Layer.effect(
           ),
         ),
       )
+      return true
     })
 
     /**
@@ -901,10 +915,7 @@ const layer = Layer.effect(
       const temporary = temporaryIndex(repository)
       // The source's stat cache and cache-tree spare recovery from rehashing every tracked file.
       const copied = source
-        ? yield* seedIndex(repository, source, temporary).pipe(
-            Effect.as(true),
-            Effect.orElseSucceed(() => false),
-          )
+        ? yield* seedIndex(repository, source, temporary).pipe(Effect.orElseSucceed(() => false))
         : false
       yield* (
         copied ? fs.rename(temporary, indexFile(repository)) : fs.remove(indexFile(repository), { force: true })
