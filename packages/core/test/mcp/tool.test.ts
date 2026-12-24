@@ -264,7 +264,12 @@ describe("MCP tools", () => {
       const events = JSON.parse(
         (yield* run('return await tools.opencode.list_mcp_events({ server: "fixture" })')).output?.output,
       )
-      expect(events).toEqual({ events: [{ server: "fixture", event: "job.finished", args: {}, data: {} }] })
+      expect(events).toEqual({
+        events: [
+          { server: "fixture", event: "job.finished", args: {}, data: {} },
+          { server: "fixture", event: "job.polled", args: {}, data: {} },
+        ],
+      })
       server.intercept((_request, body) => {
         if (body?.method !== "events/list") return undefined
         return Response.json({

@@ -183,7 +183,11 @@ function events(
       id: body.id,
       result: {
         resultType: "complete",
-        events: [{ name: "job.finished", delivery: ["push"], inputSchema: {}, payloadSchema: {} }],
+        events: [
+          { name: "job.finished", delivery: ["push"], inputSchema: {}, payloadSchema: {} },
+          { name: "job.polled", delivery: ["poll"], inputSchema: {}, payloadSchema: {} },
+          { name: "job.webhook", delivery: ["webhook"], inputSchema: {}, payloadSchema: {} },
+        ],
       },
     })
   if (body.method !== "events/stream") return undefined
