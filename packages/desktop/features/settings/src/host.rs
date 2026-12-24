@@ -193,10 +193,7 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
             || self.render_tier().is_some_and(rune::RenderTier::is_software)
     }
     /// Whether this window has settled on a hardware GPU for GPU-only text renderers (`Slug`).
-    fn hardware_gpu(&self) -> HardwareGpu {
-        let effective_launch = self.renderer_override().map_or_else(|| self.launch_renderer(), RendererOverride::renderer);
-        HardwareGpu::classify(self.active_renderer(), self.render_tier(), effective_launch == Renderer::Cpu)
-    }
+    fn hardware_gpu(&self) -> HardwareGpu;
     /// Renderer preference captured when this session launched, for restart detection.
     fn launch_renderer(&self) -> Renderer {
         Renderer::default()
