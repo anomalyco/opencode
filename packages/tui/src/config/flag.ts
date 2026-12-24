@@ -21,6 +21,13 @@ export function flagState(key: ConfigFlag.Key, experimental: Record<string, bool
   })[key]
 }
 
+/** Reactive accessor for the `local_models` feature flag. */
+export function useLocalModels() {
+  const config = useConfig()
+  const app = useTuiApp()
+  return () => flagEnabled("local_models", config.data.experimental, app.channel)
+}
+
 /** Reactive accessor for the `rich_media` feature flag. */
 export function useRichMedia() {
   const config = useConfig()

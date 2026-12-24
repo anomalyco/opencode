@@ -2526,6 +2526,63 @@ pub fn experimental_usage_limits(input: &ExperimentalUsageLimitsInput) -> Call<E
     call
 }
 
+/// `GET /api/experimental/local-model/runtime` (`runtimes`)
+pub fn experimental_local_model_runtimes(
+    input: &ExperimentalLocalModelRuntimesInput,
+) -> Call<ExperimentalLocalModelRuntimesOutput> {
+    let mut call =
+        Call::new("GET", "/api/experimental/local-model/runtime".to_owned(), Reply::Json, 200, &[400, 401, 404]);
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
+    call
+}
+
+/// `GET /api/experimental/local-model/search` (`search`)
+pub fn experimental_local_model_search(
+    input: &ExperimentalLocalModelSearchInput,
+) -> Call<ExperimentalLocalModelSearchOutput> {
+    let mut call =
+        Call::new("GET", "/api/experimental/local-model/search".to_owned(), Reply::Json, 200, &[400, 401, 404, 503]);
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
+    call.query("providerID", &input.provider_id);
+    if let Some(value) = &input.query {
+        call.query("query", value);
+    }
+    call
+}
+
+/// `GET /api/experimental/local-model/variant` (`variants`)
+pub fn experimental_local_model_variants(
+    input: &ExperimentalLocalModelVariantsInput,
+) -> Call<ExperimentalLocalModelVariantsOutput> {
+    let mut call =
+        Call::new("GET", "/api/experimental/local-model/variant".to_owned(), Reply::Json, 200, &[400, 401, 404, 503]);
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
+    call.query("providerID", &input.provider_id);
+    call.query("name", &input.name);
+    call
+}
+
+/// `POST /api/experimental/local-model/pull` (`pull`)
+pub fn experimental_local_model_pull(
+    input: &ExperimentalLocalModelPullInput,
+) -> Call<Sse<ExperimentalLocalModelPullOutput>> {
+    let mut call =
+        Call::new("POST", "/api/experimental/local-model/pull".to_owned(), Reply::Sse, 200, &[400, 401, 404]);
+    call.object();
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
+    call.field("providerID", &input.provider_id);
+    call.field("model", &input.model);
+    call
+}
+
 /// `GET /api/experimental/flag` (`get`)
 pub fn experimental_flag_get(input: &ExperimentalFlagGetInput) -> Call<ExperimentalFlagGetOutput> {
     let mut call = Call::new("GET", "/api/experimental/flag".to_owned(), Reply::Json, 200, &[400, 401, 404]);
@@ -3835,6 +3892,36 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         })()),
         "experimental.usage.limits" => Some((|| {
             Ok(experimental_usage_limits(&ExperimentalUsageLimitsInput { location: field(input, "location")? }).cast())
+        })()),
+        "experimental.localModel.runtimes" => Some((|| {
+            Ok(experimental_local_model_runtimes(&ExperimentalLocalModelRuntimesInput {
+                location: field(input, "location")?,
+            })
+            .cast())
+        })()),
+        "experimental.localModel.search" => Some((|| {
+            Ok(experimental_local_model_search(&ExperimentalLocalModelSearchInput {
+                location: field(input, "location")?,
+                provider_id: field(input, "providerID")?,
+                query: field(input, "query")?,
+            })
+            .cast())
+        })()),
+        "experimental.localModel.variants" => Some((|| {
+            Ok(experimental_local_model_variants(&ExperimentalLocalModelVariantsInput {
+                location: field(input, "location")?,
+                provider_id: field(input, "providerID")?,
+                name: field(input, "name")?,
+            })
+            .cast())
+        })()),
+        "experimental.localModel.pull" => Some((|| {
+            Ok(experimental_local_model_pull(&ExperimentalLocalModelPullInput {
+                location: field(input, "location")?,
+                provider_id: field(input, "providerID")?,
+                model: field(input, "model")?,
+            })
+            .cast())
         })()),
         "experimental.flag.get" => Some((|| {
             Ok(experimental_flag_get(&ExperimentalFlagGetInput { location: field(input, "location")? }).cast())

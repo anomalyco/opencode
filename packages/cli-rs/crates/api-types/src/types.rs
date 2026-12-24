@@ -13885,6 +13885,160 @@ pub struct ExperimentalUsageLimitsOutput {
     pub data: Option<UsageLimitsInfo>,
 }
 
+/// Input of `Client::experimental_local_model_runtimes`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalLocalModelRuntimesInput {
+    pub location: Option<LocationQueryInput>,
+}
+
+literal_enum! {
+LocalModelRuntimeCancel {
+    Stops => "stops",
+    Continues => "continues",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalModelRuntime {
+    #[serde(rename = "providerID")]
+    pub provider_id: ProviderID,
+    pub name: String,
+    pub available: bool,
+    pub search: bool,
+    pub cancel: LocalModelRuntimeCancel,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalLocalModelRuntimesOutput {
+    pub location: LocationPublicRef,
+    pub data: Vec<LocalModelRuntime>,
+}
+
+/// Input of `Client::experimental_local_model_search`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalLocalModelSearchInput {
+    pub location: Option<LocationQueryInput>,
+    pub provider_id: ProviderID,
+    pub query: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct LocalModelResult {
+    pub name: String,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub fit: Option<f64>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub pulls: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalLocalModelSearchOutput {
+    pub location: LocationPublicRef,
+    pub data: Vec<LocalModelResult>,
+}
+
+/// Input of `Client::experimental_local_model_variants`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalLocalModelVariantsInput {
+    pub location: Option<LocationQueryInput>,
+    pub provider_id: ProviderID,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct LocalModelVariant {
+    pub name: String,
+    pub tag: String,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub fit: Option<f64>,
+    pub default: bool,
+    pub unsupported: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalLocalModelVariantsOutput {
+    pub location: LocationPublicRef,
+    pub data: Vec<LocalModelVariant>,
+}
+
+/// Input of `Client::experimental_local_model_pull`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalLocalModelPullInput {
+    pub location: Option<LocationQueryInput>,
+    pub provider_id: ProviderID,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct LocalModelPullEventProgress {
+    pub r#type: tag::Progress,
+    pub status: String,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub completed: Option<f64>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub total: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct LocalModelPullEventSuccess {
+    pub r#type: tag::Success,
+    #[serde(rename = "modelID", default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct LocalModelPullEventError {
+    pub r#type: tag::Error,
+    pub message: String,
+}
+
+/// `LocalModel.PullEvent`, tagged by `type`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum LocalModelPullEvent {
+    Progress(LocalModelPullEventProgress),
+    Success(LocalModelPullEventSuccess),
+    Error(LocalModelPullEventError),
+    /// A member this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for LocalModelPullEvent {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl LocalModelPullEvent {
+    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        match raw.field("type").as_str() {
+            Some("progress") => raw.variant().map(Self::Progress),
+            Some("success") => raw.variant().map(Self::Success),
+            Some("error") => raw.variant().map(Self::Error),
+            _ => raw.unknown().map(Self::Unknown),
+        }
+    }
+}
+
+impl LocalModelPullEvent {
+    /// The `type` tag, also of an unknown member.
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Progress(value) => value.r#type.as_str(),
+            Self::Success(value) => value.r#type.as_str(),
+            Self::Error(value) => value.r#type.as_str(),
+            Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+}
+
+/// Output of `Client::experimental_local_model_pull`.
+pub type ExperimentalLocalModelPullOutput = LocalModelPullEvent;
+
 /// Input of `Client::experimental_flag_get`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalFlagGetInput {
@@ -14865,6 +15019,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub session_tools: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all_flags: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_models: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -15901,10 +16057,10 @@ pub mod tag {
         Online = "online", Package = "package", Pending = "pending", PermissionAsked = "permission.asked",
         PermissionReplied = "permission.replied", PersistentPtyAdded = "persistent-pty.added",
         PersistentPtyRemoved = "persistent-pty.removed", PersistentPtyUpdated = "persistent-pty.updated",
-        PluginUpdated = "plugin.updated", Predicate = "predicate", ProjectUpdated = "project.updated",
-        Prompt = "prompt", ProtocolError = "protocol-error", ProtocolMismatch = "protocol-mismatch",
-        ProviderUpdated = "provider.updated", PtyCreated = "pty.created", PtyDeleted = "pty.deleted",
-        PtyExited = "pty.exited", PtyUpdated = "pty.updated", Reasoning = "reasoning",
+        PluginUpdated = "plugin.updated", Predicate = "predicate", Progress = "progress",
+        ProjectUpdated = "project.updated", Prompt = "prompt", ProtocolError = "protocol-error",
+        ProtocolMismatch = "protocol-mismatch", ProviderUpdated = "provider.updated", PtyCreated = "pty.created",
+        PtyDeleted = "pty.deleted", PtyExited = "pty.exited", PtyUpdated = "pty.updated", Reasoning = "reasoning",
         ReferenceUpdated = "reference.updated", Remote = "remote", Retry = "retry", Running = "running",
         Score = "score", Sdk = "sdk", ServerConnected = "server.connected",
         SessionAgentSelected = "session.agent.selected", SessionArchived = "session.archived",
@@ -15941,9 +16097,9 @@ pub mod tag {
         SessionUsageRecorded = "session.usage.recorded", SessionUsageUpdated = "session.usage.updated",
         SessionViewed = "session.viewed", Shell = "shell", ShellCreated = "shell.created",
         ShellDeleted = "shell.deleted", ShellExited = "shell.exited", Skill = "skill", SkillUpdated = "skill.updated",
-        Snapshot = "snapshot", Streaming = "streaming", String = "string", Subagent = "subagent", Summary = "summary",
-        Synthetic = "synthetic", System = "system", Text = "text", Through = "through", Tool = "tool",
-        TuiCommandExecute = "tui.command.execute", TuiPromptAppend = "tui.prompt.append",
+        Snapshot = "snapshot", Streaming = "streaming", String = "string", Subagent = "subagent", Success = "success",
+        Summary = "summary", Synthetic = "synthetic", System = "system", Text = "text", Through = "through",
+        Tool = "tool", TuiCommandExecute = "tui.command.execute", TuiPromptAppend = "tui.prompt.append",
         TuiSessionSelect = "tui.session.select", TuiToastShow = "tui.toast.show", Unpaired = "unpaired", Uri = "uri",
         Url = "url", User = "user", VcsBranchUpdated = "vcs.branch.updated", Video = "video", Webrtc = "webrtc",
         WebsearchUpdated = "websearch.updated", Websocket = "websocket", WorktreeResolved = "worktree.resolved",

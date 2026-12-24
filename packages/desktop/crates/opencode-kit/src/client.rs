@@ -26,6 +26,7 @@ pub(crate) mod http;
 mod hub;
 mod ids;
 mod jobs;
+mod local_models;
 mod machine_files;
 pub mod mcp;
 mod media;
@@ -61,6 +62,7 @@ pub use downloads::{DownloadError, MAX_DOWNLOAD_BYTES, export_filename, export_f
 pub use hub::{CoalesceOutcome, EventHub, EventReceiver, EventTryIter, HUB_AT, SseStreamFilter, connect_workers, heard_at, heard_at_us, try_coalesce_delta, try_coalesce_stream_event};
 pub use ids::{message_id, session_id};
 pub use jobs::{JobEndpoint, is_job_endpoint_unsupported};
+pub use local_models::{LocalModelEntry, LocalRuntime, PullEvent};
 pub use machine_files::{MachineFileTicket, machine_file_route};
 pub use plugins::{PluginEndpoint, is_plugin_endpoint_unsupported};
 #[cfg(not(target_arch = "wasm32"))]

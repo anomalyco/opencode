@@ -1,16 +1,20 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import type { Entry } from "@opencode/schema/config"
-import { Duration, Effect, FiberHandle, FiberSet, Option, Schedule, type Schema, Semaphore, Stream } from "effect"
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { LocalModel } from "@opencode/schema/local-model"
+import { Duration, Effect, FiberHandle, FiberSet, Option, Schedule, Schema, Semaphore, Stream } from "effect"
+import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Config } from "../../config.js"
 import { Environment } from "../../environment/index.js"
+import { Flag } from "../../flag.js"
+import { LocalModel as LocalModelRegistry } from "../../local-model.js"
 import { Model } from "../../model.js"
+import { Provider } from "../../provider.js"
 import type { PluginInternal } from "../internal.js"
 import { foldSettings } from "./configured.js"
 import { activeCredential } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
 
-export type LocalModel = {
+export type DiscoveredLocalModel = {
   readonly id: string
   readonly name?: string
   readonly family?: string | null
@@ -25,6 +29,22 @@ export type LocalModel = {
 // only delays when the models appear.
 const requestTimeout = "15 seconds"
 
+/** Pull, and optionally registry search, for runtimes that can fetch models on request. */
+export type LocalRuntime = {
+  readonly cancel: LocalModel.Runtime["cancel"]
+  readonly pull: (client: LocalDiscoveryClient, model: string) => Stream.Stream<LocalModel.PullEvent, unknown>
+  readonly search?: {
+    readonly query: (
+      client: LocalDiscoveryClient,
+      query: string,
+    ) => Effect.Effect<readonly LocalModel.Result[], unknown>
+    readonly variants: (
+      client: LocalDiscoveryClient,
+      name: string,
+    ) => Effect.Effect<readonly LocalModel.Variant[], unknown>
+  }
+}
+
 export type LocalDiscoveryClient = ReturnType<typeof createClient>
 
 export function createLocalProviderPlugin<Discovered>(input: {
@@ -34,7 +54,8 @@ export function createLocalProviderPlugin<Discovered>(input: {
   readonly origin: string
   readonly stripPathSuffix?: RegExp
   readonly discover: (client: LocalDiscoveryClient) => Effect.Effect<readonly Discovered[], unknown>
-  readonly model: (item: NoInfer<Discovered>) => LocalModel
+  readonly model: (item: NoInfer<Discovered>) => DiscoveredLocalModel
+  readonly runtime?: LocalRuntime
 }) {
   const discovery = new Map<string, { checked: number; apiKey?: string; models?: readonly Discovered[] }>()
   // One lock per endpoint, so an unresponsive host does not delay discovery of another.
@@ -51,7 +72,13 @@ export function createLocalProviderPlugin<Discovered>(input: {
         const remote = Option.isSome(environment) && !environment.value.local
         const defaultOrigin = origin ?? (remote ? undefined : input.origin)
         const source = { current: configured(yield* config.entries(), input.providerID, defaultOrigin, suffix) }
-        const loaded = { models: [] as readonly Discovered[], connected: false, hash: "[]", failing: false }
+        const loaded = {
+          models: [] as readonly Discovered[],
+          connected: false,
+          reachable: false,
+          hash: "[]",
+          failing: false,
+        }
 
         yield* ctx.integration.transform((integrations) => {
           // A key connection lives on the integration (env keys only exist while it does), so keep it then.
@@ -95,19 +122,30 @@ export function createLocalProviderPlugin<Discovered>(input: {
           }
         })
 
-        const discover = Effect.fn("LocalProviderPlugin.discover")(function* () {
+        // A key saved with /connect or set in the integration's env var wins over config, as it does for requests.
+        const authentication = Effect.fnUntraced(function* (configuredKey: string | undefined) {
+          const active = yield* activeCredential(ctx, input.providerID)
+          return {
+            connected: active.connection !== undefined,
+            apiKey: active.credential?.type === "key" ? active.credential.key : configuredKey,
+          }
+        })
+
+        const discover = Effect.fn("LocalProviderPlugin.discover")(function* (force: boolean) {
           const current = source.current
           if (!current.endpoint) return undefined
           const lock = discoveryLocks.get(current.root) ?? Semaphore.makeUnsafe(1)
           discoveryLocks.set(current.root, lock)
           return yield* lock.withPermit(
             Effect.gen(function* () {
-              // A key saved with /connect or set in the integration's env var wins over config, as it does for requests.
-              const active = yield* activeCredential(ctx, input.providerID)
-              const connected = active.connection !== undefined
-              const apiKey = active.credential?.type === "key" ? active.credential.key : current.apiKey
+              const { connected, apiKey } = yield* authentication(current.apiKey)
               const cached = discovery.get(current.root)
-              if (cached && cached.apiKey === apiKey && Date.now() - cached.checked < Duration.toMillis(interval))
+              if (
+                !force &&
+                cached &&
+                cached.apiKey === apiKey &&
+                Date.now() - cached.checked < Duration.toMillis(interval)
+              )
                 return { source: current, connected, models: cached.models }
               discovery.set(current.root, {
                 checked: Date.now(),
@@ -121,10 +159,11 @@ export function createLocalProviderPlugin<Discovered>(input: {
           )
         })
 
-        const refresh = Effect.fn("LocalProviderPlugin.refresh")(function* () {
-          const result = yield* discover()
+        const refresh = Effect.fn("LocalProviderPlugin.refresh")(function* (force = false) {
+          const result = yield* discover(force)
           loaded.failing = false
           if (!result?.models || result.source !== source.current) return
+          loaded.reachable = true
           const hash = JSON.stringify([result.connected, result.models])
           if (hash === loaded.hash) return
           loaded.models = result.models
@@ -141,6 +180,7 @@ export function createLocalProviderPlugin<Discovered>(input: {
           const current = source.current
           return refresh().pipe(
             Effect.catch((cause) => {
+              if (current === source.current) loaded.reachable = false
               if (current !== source.current || !current.explicit || loaded.failing) return Effect.void
               loaded.failing = true
               return Effect.logWarning(`failed to discover ${input.name} models`, {
@@ -178,6 +218,7 @@ export function createLocalProviderPlugin<Discovered>(input: {
           source.current = next
           loaded.models = []
           loaded.connected = false
+          loaded.reachable = false
           loaded.hash = "[]"
           loaded.failing = false
           yield* ctx.integration.reload()
@@ -188,9 +229,97 @@ export function createLocalProviderPlugin<Discovered>(input: {
         yield* ctx.event
           .subscribe({ types: ["config.updated"] })
           .pipe(Stream.runForEach(reload), Effect.forkScoped({ startImmediately: true }))
+
+        if (!input.runtime || !(yield* Flag.enabled("local_models"))) return
+        const runtime = input.runtime
+        const registry = yield* LocalModelRegistry.Service
+        const connect = Effect.suspend(() => {
+          const current = source.current
+          if (!current.endpoint)
+            return Effect.fail(
+              new LocalModelRegistry.RequestError({ message: `No ${input.name} endpoint is configured` }),
+            )
+          return authentication(current.apiKey).pipe(
+            Effect.map((auth) => createClient(http, current.root, auth.apiKey, current.endpoint)),
+          )
+        })
+        const failed = (error: unknown) =>
+          requestError(error, input.name, source.current.baseURL).pipe(Effect.flatMap(Effect.fail))
+        const search = runtime.search
+        yield* registry.register({
+          providerID: Provider.ID.make(input.providerID),
+          name: input.name,
+          cancel: runtime.cancel,
+          available: () => loaded.reachable,
+          pull: (name) =>
+            Stream.unwrap(
+              connect.pipe(
+                Effect.map((client) => {
+                  const known = new Set(loaded.models.map((item) => input.model(item).id))
+                  return runtime.pull(client, name).pipe(
+                    Stream.mapEffect((event) => {
+                      if (event.type !== "success") return Effect.succeed(event)
+                      // Discover now, so the model is selectable when the pull reports success.
+                      return refresh(true).pipe(
+                        Effect.ignore,
+                        Effect.map((): LocalModel.PullEvent => {
+                          const ids = loaded.models.map((item) => input.model(item).id)
+                          const added = ids.filter((id) => !known.has(id))
+                          const id =
+                            ids.find((id) => id === name || id === `${name}:latest`) ??
+                            (added.length === 1 ? added[0] : undefined)
+                          return { type: "success", modelID: id === undefined ? undefined : Model.ID.make(id) }
+                        }),
+                      )
+                    }),
+                  )
+                }),
+              ),
+            ).pipe(
+              Stream.catch((error) =>
+                Stream.fromEffect(
+                  requestError(error, input.name, source.current.baseURL).pipe(
+                    Effect.map((failure): LocalModel.PullEvent => ({ type: "error", message: failure.message })),
+                  ),
+                ),
+              ),
+            ),
+          search: search && {
+            query: (query) =>
+              connect.pipe(
+                Effect.flatMap((client) => search.query(client, query)),
+                Effect.catch(failed),
+              ),
+            variants: (name) =>
+              connect.pipe(
+                Effect.flatMap((client) => search.variants(client, name)),
+                Effect.catch(failed),
+              ),
+          },
+        })
       }),
     } satisfies PluginInternal.InternalPlugin)
   }
+}
+
+// Ollama and llmman explain a failure as `{"error": "..."}`.
+const decodeFailure = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.String }))
+
+function requestError(error: unknown, name: string, baseURL: string) {
+  if (error instanceof LocalModelRegistry.RequestError) return Effect.succeed(error)
+  const fallback = `Could not reach ${name} at ${baseURL}`
+  if (!HttpClientError.isHttpClientError(error) || !error.response)
+    return Effect.succeed(new LocalModelRegistry.RequestError({ message: fallback }))
+  const status = error.response.status
+  if (status < 400)
+    return Effect.succeed(new LocalModelRegistry.RequestError({ message: `Lost the connection to ${name}` }))
+  return error.response.json.pipe(
+    Effect.map((body) => Option.getOrUndefined(decodeFailure(body))?.error),
+    Effect.orElseSucceed(() => undefined),
+    Effect.map(
+      (message) => new LocalModelRegistry.RequestError({ message: message ?? `${name} answered with HTTP ${status}` }),
+    ),
+  )
 }
 
 function createClient(
@@ -208,10 +337,28 @@ function createClient(
     apiKey,
     get: (path: string) =>
       http.execute(auth(HttpClientRequest.get(endpoint(path)))).pipe(Effect.timeout(requestTimeout)),
-    getJson: <A, I>(path: string, schema: Schema.Codec<A, I>) =>
+    getJson: <A, I>(
+      path: string,
+      schema: Schema.Codec<A, I>,
+      options?: { readonly params?: Record<string, string>; readonly timeout?: Duration.Input },
+    ) =>
       http
-        .execute(auth(HttpClientRequest.get(endpoint(path))))
-        .pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)), Effect.timeout(requestTimeout)),
+        .execute(
+          auth(HttpClientRequest.get(endpoint(path))).pipe(HttpClientRequest.setUrlParams(options?.params ?? {})),
+        )
+        .pipe(
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
+          Effect.timeout(options?.timeout ?? requestTimeout),
+        ),
+    /** Posts `body` and streams the answer's lines, with no time limit: a pull takes as long as the download does. */
+    postLines: (path: string, body: unknown) =>
+      Stream.unwrap(
+        auth(HttpClientRequest.post(endpoint(path))).pipe(
+          HttpClientRequest.bodyJsonUnsafe(body),
+          http.execute,
+          Effect.map((response) => response.stream.pipe(Stream.decodeText(), Stream.splitLines)),
+        ),
+      ),
     postJson: <B, BI, A, AI>(
       path: string,
       bodySchema: Schema.Codec<B, BI>,

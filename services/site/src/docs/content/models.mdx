@@ -394,11 +394,12 @@ model-only.
 
 ## Local
 
-OpenCode automatically discovers models from Ollama, LM Studio, and vLLM at their default local addresses. You can also
-configure any OpenAI-compatible server manually.
+OpenCode automatically discovers models from Ollama, llmman, LM Studio, and vLLM at their default local addresses. You
+can also configure any OpenAI-compatible server manually.
 
 ```text
 ollama/gemma3:4b
+llmman/docker.io/ai/smollm2:latest
 lmstudio/google/gemma-4-26b-a4b
 vllm/Qwen/Qwen3-Coder-30B-A3B-Instruct
 ```
@@ -435,6 +436,23 @@ path prefix:
 
 - Omit `apiKey` when the endpoint does not require bearer authentication.
 - Disable discovery with `"plugins": ["-opencode.provider.ollama"]`.
+
+### llmman
+
+With llmman listening at `http://127.0.0.1:17434`, select a discovered model with the `llmman` provider ID:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "llmman/docker.io/ai/smollm2:latest",
+}
+```
+
+OpenCode refreshes the inventory in the background and reads context, vision, and tool-use capabilities from llmman.
+Embedding-only models are excluded.
+
+- For another host or port, set `providers.llmman.settings.baseURL` to llmman's OpenAI-compatible URL.
+- Disable discovery with `"plugins": ["-opencode.provider.llmman"]`.
 
 ### LM Studio
 

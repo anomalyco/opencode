@@ -49,6 +49,7 @@ import type { Worktree } from "@opencode/schema/worktree"
 import type { Vcs } from "@opencode/schema/vcs"
 import type { WebSearch } from "@opencode/schema/websearch"
 import type { UsageLimits } from "@opencode/schema/usage-limits"
+import type { LocalModel } from "@opencode/schema/local-model"
 import type { Config } from "@opencode/schema/config"
 
 export type ServerInfoOutput = {
@@ -3307,6 +3308,60 @@ export interface ExperimentalUsageApi<E = never> {
   readonly limits: ExperimentalUsageLimitsOperation<E>
 }
 
+export type ExperimentalLocalModelRuntimesInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalLocalModelRuntimesOutput = {
+  readonly location: Location.PublicRef
+  readonly data: ReadonlyArray<LocalModel.Runtime>
+}
+export type ExperimentalLocalModelRuntimesOperation<E = never> = (
+  input?: ExperimentalLocalModelRuntimesInput,
+) => Effect.Effect<ExperimentalLocalModelRuntimesOutput, E>
+
+export type ExperimentalLocalModelSearchInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly providerID: Provider.ID
+  readonly query?: string | undefined
+}
+export type ExperimentalLocalModelSearchOutput = {
+  readonly location: Location.PublicRef
+  readonly data: ReadonlyArray<LocalModel.Result>
+}
+export type ExperimentalLocalModelSearchOperation<E = never> = (
+  input: ExperimentalLocalModelSearchInput,
+) => Effect.Effect<ExperimentalLocalModelSearchOutput, E>
+
+export type ExperimentalLocalModelVariantsInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly providerID: Provider.ID
+  readonly name: string
+}
+export type ExperimentalLocalModelVariantsOutput = {
+  readonly location: Location.PublicRef
+  readonly data: ReadonlyArray<LocalModel.Variant>
+}
+export type ExperimentalLocalModelVariantsOperation<E = never> = (
+  input: ExperimentalLocalModelVariantsInput,
+) => Effect.Effect<ExperimentalLocalModelVariantsOutput, E>
+
+export type ExperimentalLocalModelPullInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly providerID: Provider.ID
+  readonly model: string
+}
+export type ExperimentalLocalModelPullOutput = LocalModel.PullEvent
+export type ExperimentalLocalModelPullOperation<E = never> = (
+  input: ExperimentalLocalModelPullInput,
+) => Stream.Stream<ExperimentalLocalModelPullOutput, E>
+
+export interface ExperimentalLocalModelApi<E = never> {
+  readonly runtimes: ExperimentalLocalModelRuntimesOperation<E>
+  readonly search: ExperimentalLocalModelSearchOperation<E>
+  readonly variants: ExperimentalLocalModelVariantsOperation<E>
+  readonly pull: ExperimentalLocalModelPullOperation<E>
+}
+
 export type ExperimentalFlagGetInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 export type ExperimentalFlagGetOutput = {
   readonly location: Location.PublicRef
@@ -3599,6 +3654,7 @@ export interface AppApi<E = never> {
     readonly file: ExperimentalFileApi<E>
     readonly migration: ExperimentalMigrationApi<E>
     readonly usage: ExperimentalUsageApi<E>
+    readonly localModel: ExperimentalLocalModelApi<E>
     readonly flag: ExperimentalFlagApi<E>
     readonly config: ExperimentalConfigApi<E>
   }

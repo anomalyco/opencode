@@ -274,6 +274,7 @@ fn on_invalidate_impl(s: &mut App, kind: SettingsInvalidation<'_>) {
         SettingsInvalidation::PluginUpdated(loc) => {
             pages::extensions::on_plugin_updated(s);
             pages::project_extensions::on_updated(s, loc);
+            crate::local_models::on_plugin_updated(s);
         }
     }
 }

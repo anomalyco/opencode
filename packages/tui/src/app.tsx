@@ -66,6 +66,8 @@ import { LocationProvider, useLocation } from "./context/location"
 import { LocalProvider, useLocal } from "./context/local"
 import { PermissionProvider } from "./context/permission"
 import { DialogModel, openAfterSignIn } from "./component/dialog-model"
+import { DialogLocalModel } from "./component/dialog-local-model"
+import { useLocalModels } from "./config/flag"
 import { useConnected } from "./component/use-connected"
 import { DialogMcp } from "./component/dialog-mcp"
 import { DialogUsage } from "./component/usage"
@@ -155,6 +157,7 @@ const pinnedSessionBindingCommands = [
 const appBindingCommands = [
   "command.palette.show",
   "model.list",
+  "model.local",
   "model.cycle_recent",
   "model.cycle_recent_reverse",
   "model.cycle_favorite",
@@ -502,6 +505,7 @@ function App() {
   const dimensions = useTerminalDimensions()
   const renderer = useRenderer()
   const dialog = useDialog()
+  const localModels = useLocalModels()
   const local = useLocal()
   const sessionTabs = useSessionTabs()
   const media = useMedia()
@@ -961,6 +965,16 @@ function App() {
         slash: { name: "models" },
         run: () => {
           dialog.replace(() => <DialogModel />)
+        },
+      },
+      {
+        name: "model.local",
+        title: "Get local models",
+        category: "Agent",
+        slash: { name: "pull-model" },
+        enabled: localModels,
+        run: () => {
+          dialog.replace(() => <DialogLocalModel />)
         },
       },
       {

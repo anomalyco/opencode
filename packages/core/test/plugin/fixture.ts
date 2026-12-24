@@ -36,6 +36,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { ClaudeWebSearch } from "@opencode/core/plugin/provider/claude-agent/claude/websearch"
 import { ProviderRefresh } from "@opencode/core/plugin/provider/refresh"
+import { LocalModel } from "@opencode/core/local-model"
 import { Provider } from "@opencode/core/provider"
 import { PushList } from "@opencode/core/push/list"
 import { PushSender } from "@opencode/core/push/sender"
@@ -139,6 +140,7 @@ export const makePluginTestLayer = (
       aiHttpClient,
       Plugin.node,
       ProviderRefresh.node,
+      LocalModel.node,
       Agent.node,
       Artifact.node,
       AISDK.node,

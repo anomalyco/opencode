@@ -165,6 +165,8 @@ export const Definitions = {
   "stash.delete": keybind("ctrl+d", "Delete stash entry"),
   "model.dialog.provider": keybind("ctrl+a", "Open provider list from model dialog"),
   "model.dialog.favorite": keybind("ctrl+f", "Toggle model favorite status"),
+  "model.dialog.local": keybind("ctrl+l", "Search and pull local models from model dialog"),
+  "model.local": keybind("none", "Search and pull local models"),
   // Retain the shipped configuration name; usage moved from the model dialog to /usage.
   "model.dialog.usage": keybind("none", "Deprecated: usage moved to /usage"),
   "model.list": keybind("<leader>m", "List available models"),

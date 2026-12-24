@@ -192,6 +192,9 @@ impl SettingsHost for App {
         crate::start_location::server_directory(self)
     }
 
+    fn has_local_runtime(&self) -> bool { App::has_local_runtime(self) }
+    fn show_local_models(&mut self, tx: &mut Tx) { App::show_local_models(self, tx); }
+
     fn mcp_apps_flag(&self, server: &ServerKey) -> Option<bool> {
         #[cfg(not(target_arch = "wasm32"))]
         {

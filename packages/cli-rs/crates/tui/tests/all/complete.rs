@@ -191,6 +191,9 @@ fn slash_lists_commands_and_enter_runs_one_without_arguments() {
 /// experiment (`find::session_find_is_gated_by_experiment_and_opens_via_keybinds_and_slash`).
 const SLASH_ELSEWHERE: &[&str] = &["restart", "update", "highlights", "redo", "terminal", "find"];
 
+/// TypeScript only (X07-local-models).
+const SLASH_TYPESCRIPT: &str = "model.local /pull-model []";
+
 // Compare registered slash names and aliases with their declarations in the reference client.
 #[test]
 fn slash_names_and_aliases_match_the_typescript_sources() {
@@ -214,7 +217,7 @@ fn slash_names_and_aliases_match_the_typescript_sources() {
     actual.dedup();
     let missing: Vec<_> = expected
         .iter()
-        .filter(|entry| !actual.contains(entry))
+        .filter(|entry| !actual.contains(entry) && *entry != SLASH_TYPESCRIPT)
         .filter(|entry| !SLASH_ELSEWHERE.iter().any(|name| entry.contains(&format!(" /{name} "))))
         .collect();
     // Rust's own (X03-automations-dialog).

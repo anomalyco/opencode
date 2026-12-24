@@ -126,6 +126,8 @@ pub const DEFINITIONS: &[Definition] = &[
     Definition { name: "stash.delete", default: "\"ctrl+d\"", description: "Delete stash entry" },
     Definition { name: "model.dialog.provider", default: "\"ctrl+a\"", description: "Open provider list from model dialog" },
     Definition { name: "model.dialog.favorite", default: "\"ctrl+f\"", description: "Toggle model favorite status" },
+    Definition { name: "model.dialog.local", default: "\"ctrl+l\"", description: "Search and pull local models from model dialog" },
+    Definition { name: "model.local", default: "\"none\"", description: "Search and pull local models" },
     Definition { name: "model.dialog.usage", default: "\"none\"", description: "Deprecated: usage moved to /usage" },
     Definition { name: "model.list", default: "\"<leader>m\"", description: "List available models" },
     Definition { name: "model.cycle_recent", default: "\"f2\"", description: "Next recently used model" },

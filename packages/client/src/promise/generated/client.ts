@@ -394,6 +394,14 @@ import type {
   WebsearchQueryOutput,
   ExperimentalUsageLimitsInput,
   ExperimentalUsageLimitsOutput,
+  ExperimentalLocalModelRuntimesInput,
+  ExperimentalLocalModelRuntimesOutput,
+  ExperimentalLocalModelSearchInput,
+  ExperimentalLocalModelSearchOutput,
+  ExperimentalLocalModelVariantsInput,
+  ExperimentalLocalModelVariantsOutput,
+  ExperimentalLocalModelPullInput,
+  ExperimentalLocalModelPullOutput,
   ExperimentalFlagGetInput,
   ExperimentalFlagGetOutput,
   ConfigGetInput,
@@ -2393,6 +2401,60 @@ export function make(options: ClientOptions) {
               query: { location: input?.["location"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+      },
+      localModel: {
+        runtimes: (input?: ExperimentalLocalModelRuntimesInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalLocalModelRuntimesOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/local-model/runtime`,
+              query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        search: (input: ExperimentalLocalModelSearchInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalLocalModelSearchOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/local-model/search`,
+              query: { location: input["location"], providerID: input["providerID"], query: input["query"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        variants: (input: ExperimentalLocalModelVariantsInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalLocalModelVariantsOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/local-model/variant`,
+              query: { location: input["location"], providerID: input["providerID"], name: input["name"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        pull: (
+          input: ExperimentalLocalModelPullInput,
+          requestOptions?: RequestOptions,
+        ): AsyncIterable<ExperimentalLocalModelPullOutput> =>
+          sse<ExperimentalLocalModelPullOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/local-model/pull`,
+              query: { location: input["location"] },
+              body: { providerID: input["providerID"], model: input["model"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
               empty: false,
             },
             requestOptions,

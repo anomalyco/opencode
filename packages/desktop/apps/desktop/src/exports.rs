@@ -73,7 +73,7 @@ pub(crate) use crate::surfaces::{browser, egg, files, glitch, review, terminal, 
 pub(crate) use crate::surfaces::office;
 
 #[allow(unused_imports)]
-pub(crate) use crate::dialogs::{connect, mcp, model_picker, model_prefs, settings};
+pub(crate) use crate::dialogs::{connect, local_models, mcp, model_picker, model_prefs, settings};
 
 #[allow(unused_imports)]
 pub(crate) use crate::stories::{demo, scenes};

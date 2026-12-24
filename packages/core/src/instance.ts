@@ -63,6 +63,7 @@ import { McpTool } from "./tool/mcp.js"
 import { Tool } from "./tool.js"
 import { ToolOutput } from "./tool-output.js"
 import { Vcs } from "./vcs.js"
+import { LocalModel } from "./local-model.js"
 
 export * as Instance from "./instance.js"
 export { Service, node, type Interface } from "./instance/service.js"
@@ -88,6 +89,7 @@ const nodes = [
   AISDK.node,
   Plugin.node,
   PluginHooks.node,
+  LocalModel.node,
   ProviderRefresh.node,
   InstancePlugins.node,
   PluginSupervisor.node,

@@ -516,6 +516,22 @@ export type WebSearchResult = { url: string; title?: string; content?: string; t
 
 export type UsageLimitsMeter = { percent: number; limited: boolean; resetsAt: number }
 
+export type LocalModelResult = { name: string; size?: number; fit?: number; pulls?: number }
+
+export type LocalModelVariant = {
+  name: string
+  tag: string
+  size?: number
+  fit?: number
+  default: boolean
+  unsupported: boolean
+}
+
+export type LocalModelPullEvent =
+  | { type: "progress"; status: string; completed?: number; total?: number }
+  | { type: "success"; modelID?: string }
+  | { type: "error"; message: string }
+
 export type ConfigModelShort = string
 
 export type McpProtocol = "legacy" | "auto" | "2026-07-28"
@@ -550,6 +566,14 @@ export type LocationPublicInfo = {
 }
 
 export type ModelRef = { id: string; providerID: ProviderID; variant?: string }
+
+export type LocalModelRuntime = {
+  providerID: ProviderID
+  name: string
+  available: boolean
+  search: boolean
+  cancel: "stops" | "continues"
+}
 
 export type ProviderCache = { ttl?: ProviderCacheTTL; warming?: ProviderCacheWarming }
 
@@ -3150,6 +3174,7 @@ export type ConfigEntry =
           codemode_vm?: boolean
           session_tools?: boolean
           all_flags?: boolean
+          local_models?: boolean
           todo?: boolean
           media_blob?: boolean
           session_asset?: boolean
@@ -5883,6 +5908,36 @@ export type ExperimentalUsageLimitsInput = {
 }
 
 export type ExperimentalUsageLimitsOutput = { location: LocationPublicRef; data: UsageLimitsInfo | null }
+
+export type ExperimentalLocalModelRuntimesInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+
+export type ExperimentalLocalModelRuntimesOutput = { location: LocationPublicRef; data: Array<LocalModelRuntime> }
+
+export type ExperimentalLocalModelSearchInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly providerID: string
+  readonly query?: string | undefined
+}
+
+export type ExperimentalLocalModelSearchOutput = { location: LocationPublicRef; data: Array<LocalModelResult> }
+
+export type ExperimentalLocalModelVariantsInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly providerID: string
+  readonly name: string
+}
+
+export type ExperimentalLocalModelVariantsOutput = { location: LocationPublicRef; data: Array<LocalModelVariant> }
+
+export type ExperimentalLocalModelPullInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly providerID: string
+  readonly model: string
+}
+
+export type ExperimentalLocalModelPullOutput = LocalModelPullEvent
 
 export type ExperimentalFlagGetInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
