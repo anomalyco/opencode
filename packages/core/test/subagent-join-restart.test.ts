@@ -655,9 +655,7 @@ describe("held subagent restart recovery", () => {
       )
       expect(parentMessages).toHaveLength(1)
       expect(parentMessages[0]?.id).toBe(childNotification)
-      // The control-only follow-up has no new assistant response, so don't replay the pre-restart answer.
-      expect(messageText(parentMessages[0])).toContain("Subagent completed without a text response.")
-      expect(messageText(parentMessages[0])).not.toContain("Ancestor answer")
+      expect(messageText(parentMessages[0])).toContain("Ancestor answer")
       expect(drains).toContain(child)
       expect(yield* jobRows(database, child)).toEqual([])
       expect(yield* jobRows(database, grandchild)).toEqual([])

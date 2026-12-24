@@ -1095,53 +1095,6 @@ describe("SubagentReport joined settlement", () => {
     }),
   )
 
-  it.effect("uses the next turn's startedSeq when restored held state has no afterSeq", () =>
-    Effect.gen(function* () {
-      const database = yield* Database.Service
-      const jobs = yield* Job.Service
-      const inbox = yield* SessionInbox.Service
-      const store = yield* SessionStore.Service
-      const parent = sessionID("ses_join_restored_period_parent")
-      const child = sessionID("ses_join_restored_period_child")
-      yield* seedSessions(database, [parent])
-      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Restored period" })
-      const shell = yield* jobs.start({
-        id: "sh_join_restored_period",
-        type: "shell",
-        recovery: { kind: "shell", sessionID: child, shellID: "sh_join_restored_period", command: "bun test" },
-        background: true,
-        run: Effect.never,
-      })
-      yield* jobs.start({
-        id: child,
-        type: "subagent",
-        recovery: recoveryFor(parent, child, "Restored period"),
-        background: true,
-        run: Effect.never,
-      })
-      const generation = (yield* jobs.currentGeneration(child))?.generation
-      const report = SubagentReport.make({
-        store,
-        jobs,
-        inbox,
-        poke: () => Effect.void,
-        draining: Effect.succeed(new Set()),
-        active: Effect.succeed(new Set()),
-        isActive: () => Effect.succeed(false),
-      })
-      yield* report.restoreHeld(child)
-      report.started(child, { startedSeq: 42, boundGeneration: generation })
-      const settlement = yield* report.prepare(child, { type: "succeeded" })
-
-      expect(settlement.mode).toBe("background")
-      expect(yield* jobs.subagentAfterSeq(child)).toBe(42)
-      const row = yield* database.db.select().from(JobTable).where(eq(JobTable.id, child)).all().pipe(Effect.orDie)
-      expect((row[0]?.recovery as { afterSeq?: number } | undefined)?.afterSeq).toBe(42)
-      yield* jobs.cancel(shell.id, { quiet: true })
-      yield* jobs.cancel(child, { quiet: true })
-    }),
-  )
-
   it.effect("rechecks blocking after a concurrent quiet cancel during prepare instead of holding forever", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service

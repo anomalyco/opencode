@@ -122,7 +122,7 @@ export const make = (deps: Deps) => {
       const assistant = yield* deps.store.lastAssistantAfter({ sessionID }).pipe(Effect.result)
       if (Result.isFailure(assistant)) return { status: "error", body: assistant.failure.message }
       if (assistant.success !== undefined) {
-        return { status: "completed", body: SubagentCompletion.text(assistant.success) }
+        return { status: "completed", body: SubagentCompletion.texts([assistant.success]) }
       }
       if (mode === "background") return { status: "completed", body: SubagentCompletion.NO_TEXT }
       return undefined
@@ -397,7 +397,7 @@ export const make = (deps: Deps) => {
     const savedAfterSeq =
       priorHeld === undefined && reportEligible ? yield* deps.jobs.subagentAfterSeq(sessionID) : undefined
     if (shouldHoldOutcome(outcome) && reportEligible) {
-      const startedSeq = priorHeld?.startedSeq ?? savedAfterSeq ?? period?.startedSeq
+      const startedSeq = priorHeld ? priorHeld.startedSeq : (savedAfterSeq ?? period?.startedSeq)
       const boundGeneration = period?.boundGeneration ?? priorHeld?.boundGeneration
       let provisioned = false
       let heldNow = false
@@ -448,7 +448,7 @@ export const make = (deps: Deps) => {
         }
       }
     }
-    const cursor = priorHeld?.startedSeq ?? savedAfterSeq ?? period?.startedSeq
+    const cursor = priorHeld ? priorHeld.startedSeq : (savedAfterSeq ?? period?.startedSeq)
     const boundGeneration = period?.boundGeneration ?? priorHeld?.boundGeneration
     if (priorHeld) held.delete(sessionID)
     const jobState = yield* deps.jobs.prepareSubagentReport(sessionID, boundGeneration)
