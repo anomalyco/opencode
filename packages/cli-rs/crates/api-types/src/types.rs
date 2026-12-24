@@ -13102,6 +13102,1210 @@ pub struct ExperimentalPushSettingsSetInput {
 /// Output of `Client::experimental_push_settings_set`.
 pub type ExperimentalPushSettingsSetOutput = PushSettings;
 
+/// Input of `Client::experimental_session_view_message`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionViewMessageInput {
+    pub session_id: SessionID,
+    pub before: Option<String>,
+    pub max_bytes: Option<String>,
+}
+
+string_type!(PromptMediaRef, "`Prompt.MediaRef`");
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionViewAttachment {
+    pub index: i64,
+    pub mime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#ref: Option<PromptMediaRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbhash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<bool>,
+    pub source: PromptFileSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mention: Option<PromptMention>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewUserSkillsItem {
+    pub id: SkillID,
+    pub name: SkillName,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mention: Option<PromptMention>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewUser {
+    pub id: SessionMessageID,
+    pub seq: i64,
+    pub time: SessionInboxUserTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<bool>,
+    #[serde(rename = "detailRevision", default, skip_serializing_if = "Option::is_none")]
+    pub detail_revision: Option<String>,
+    pub r#type: tag::User,
+    pub text: String,
+    #[serde(rename = "textCut", default, skip_serializing_if = "Option::is_none")]
+    pub text_cut: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<SessionViewAttachment>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<Vec<PromptAgentAttachment>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<SessionViewUserSkillsItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewText {
+    pub r#type: tag::Text,
+    pub text: String,
+    #[serde(rename = "textCut", default, skip_serializing_if = "Option::is_none")]
+    pub text_cut: Option<bool>,
+    #[serde(rename = "detailRevision", default, skip_serializing_if = "Option::is_none")]
+    pub detail_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streaming: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewReasoning {
+    pub r#type: tag::Reasoning,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(rename = "titleCut", default, skip_serializing_if = "Option::is_none")]
+    pub title_cut: Option<bool>,
+    pub bytes: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<SessionMessageShellTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streaming: Option<bool>,
+    #[serde(rename = "detailRevision")]
+    pub detail_revision: String,
+}
+
+literal_enum! {
+SessionViewToolStatus {
+    Streaming => "streaming",
+    Running => "running",
+    Completed => "completed",
+    Error => "error",
+}
+}
+
+literal_enum! {
+SessionViewToolFailure {
+    Failed => "failed",
+    Aborted => "aborted",
+    Denied => "denied",
+    Dismissed => "dismissed",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewFile {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<FileDiffInfoStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additions: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletions: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewMedia {
+    pub index: i64,
+    pub mime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#ref: Option<PromptMediaRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbhash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewToolDetailShell {
+    pub r#type: tag::Shell,
+    pub command: String,
+    #[serde(rename = "commandCut", default, skip_serializing_if = "Option::is_none")]
+    pub command_cut: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workdir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub exit: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewToolDetailRead {
+    pub r#type: tag::Read,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub offset: Option<f64>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub limit: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewToolDetailWrite {
+    pub r#type: tag::Write,
+    pub lines: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewToolDetailEdit {
+    pub r#type: tag::Edit,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewToolDetailSearch {
+    pub r#type: tag::Search,
+    pub pattern: String,
+    #[serde(rename = "patternCut", default, skip_serializing_if = "Option::is_none")]
+    pub pattern_cut: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewToolDetailWeb {
+    pub r#type: tag::Web,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(rename = "queryCut", default, skip_serializing_if = "Option::is_none")]
+    pub query_cut: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewToolDetailSkill {
+    pub r#type: tag::Skill,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewToolDetailSubagent {
+    pub r#type: tag::Subagent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewQuestion {
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multiple: Option<bool>,
+    pub options: Vec<GenerateScoreQuestionLevelsItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewToolDetailQuestion {
+    pub r#type: tag::Question,
+    pub questions: Vec<SessionViewQuestion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Vec<Vec<String>>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewToolDetailTodoTodosItem {
+    pub content: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewToolDetailTodo {
+    pub r#type: tag::Todo,
+    pub todos: Vec<SessionViewToolDetailTodoTodosItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewScriptCall {
+    pub tool: String,
+    pub status: String,
+    pub count: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    #[serde(rename = "subtitleCut", default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_cut: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(rename = "shellID", default, skip_serializing_if = "Option::is_none")]
+    pub shell_id: Option<String>,
+    #[serde(rename = "sessionID", default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewToolDetailScript {
+    pub r#type: tag::Script,
+    pub total: i64,
+    pub failed: i64,
+    pub calls: Vec<SessionViewScriptCall>,
+    #[serde(rename = "callsCut", default, skip_serializing_if = "Option::is_none")]
+    pub calls_cut: Option<bool>,
+    pub code: String,
+    #[serde(rename = "codeCut", default, skip_serializing_if = "Option::is_none")]
+    pub code_cut: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threw: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewToolDetailApp {
+    pub r#type: tag::App,
+    pub app: serde_json::Value,
+    pub input: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewToolDetailPlainArgsItem {
+    pub name: String,
+    pub value: String,
+    #[serde(rename = "valueCut", default, skip_serializing_if = "Option::is_none")]
+    pub value_cut: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewToolDetailPlain {
+    pub r#type: tag::Plain,
+    pub args: Vec<SessionViewToolDetailPlainArgsItem>,
+    #[serde(rename = "argsCut", default, skip_serializing_if = "Option::is_none")]
+    pub args_cut: Option<bool>,
+}
+
+/// `Session.View.ToolDetail`, tagged by `type`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum SessionViewToolDetail {
+    Shell(SessionViewToolDetailShell),
+    Read(SessionViewToolDetailRead),
+    Write(SessionViewToolDetailWrite),
+    Edit(SessionViewToolDetailEdit),
+    Search(SessionViewToolDetailSearch),
+    Web(SessionViewToolDetailWeb),
+    Skill(SessionViewToolDetailSkill),
+    Subagent(SessionViewToolDetailSubagent),
+    Question(SessionViewToolDetailQuestion),
+    Todo(SessionViewToolDetailTodo),
+    Script(SessionViewToolDetailScript),
+    App(SessionViewToolDetailApp),
+    Plain(SessionViewToolDetailPlain),
+    /// A member this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for SessionViewToolDetail {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl SessionViewToolDetail {
+    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        match raw.field("type").as_str() {
+            Some("shell") => raw.variant().map(Self::Shell),
+            Some("read") => raw.variant().map(Self::Read),
+            Some("write") => raw.variant().map(Self::Write),
+            Some("edit") => raw.variant().map(Self::Edit),
+            Some("search") => raw.variant().map(Self::Search),
+            Some("web") => raw.variant().map(Self::Web),
+            Some("skill") => raw.variant().map(Self::Skill),
+            Some("subagent") => raw.variant().map(Self::Subagent),
+            Some("question") => raw.variant().map(Self::Question),
+            Some("todo") => raw.variant().map(Self::Todo),
+            Some("script") => raw.variant().map(Self::Script),
+            Some("app") => raw.variant().map(Self::App),
+            Some("plain") => raw.variant().map(Self::Plain),
+            _ => raw.unknown().map(Self::Unknown),
+        }
+    }
+}
+
+impl SessionViewToolDetail {
+    /// The `type` tag, also of an unknown member.
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Shell(value) => value.r#type.as_str(),
+            Self::Read(value) => value.r#type.as_str(),
+            Self::Write(value) => value.r#type.as_str(),
+            Self::Edit(value) => value.r#type.as_str(),
+            Self::Search(value) => value.r#type.as_str(),
+            Self::Web(value) => value.r#type.as_str(),
+            Self::Skill(value) => value.r#type.as_str(),
+            Self::Subagent(value) => value.r#type.as_str(),
+            Self::Question(value) => value.r#type.as_str(),
+            Self::Todo(value) => value.r#type.as_str(),
+            Self::Script(value) => value.r#type.as_str(),
+            Self::App(value) => value.r#type.as_str(),
+            Self::Plain(value) => value.r#type.as_str(),
+            Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+
+    /// The `description` field, of the members that have it.
+    pub fn description(&self) -> Option<&str> {
+        match self {
+            Self::Shell(value) => value.description.as_deref(),
+            Self::Subagent(value) => value.description.as_deref(),
+            Self::Read(_)
+            | Self::Write(_)
+            | Self::Edit(_)
+            | Self::Search(_)
+            | Self::Web(_)
+            | Self::Skill(_)
+            | Self::Question(_)
+            | Self::Todo(_)
+            | Self::Script(_)
+            | Self::App(_)
+            | Self::Plain(_)
+            | Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `state` field, of the members that have it.
+    pub fn state(&self) -> Option<&str> {
+        match self {
+            Self::Shell(value) => value.state.as_deref(),
+            Self::Subagent(value) => value.state.as_deref(),
+            Self::Read(_)
+            | Self::Write(_)
+            | Self::Edit(_)
+            | Self::Search(_)
+            | Self::Web(_)
+            | Self::Skill(_)
+            | Self::Question(_)
+            | Self::Todo(_)
+            | Self::Script(_)
+            | Self::App(_)
+            | Self::Plain(_)
+            | Self::Unknown(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionViewTool {
+    pub r#type: tag::Tool,
+    pub id: String,
+    pub name: String,
+    pub status: SessionViewToolStatus,
+    pub time: SessionMessageAssistantToolTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<SessionViewToolFailure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(rename = "errorCut", default, skip_serializing_if = "Option::is_none")]
+    pub error_cut: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    #[serde(rename = "subtitleCut", default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_cut: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<SessionViewFile>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<Vec<SessionViewMedia>>,
+    #[serde(rename = "shellID", default, skip_serializing_if = "Option::is_none")]
+    pub shell_id: Option<String>,
+    #[serde(rename = "sessionID", default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(rename = "jobID", default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(rename = "outputLines", default, skip_serializing_if = "Option::is_none")]
+    pub output_lines: Option<i64>,
+    pub detail: SessionViewToolDetail,
+    #[serde(rename = "detailRevision")]
+    pub detail_revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum SessionViewAssistantContentItem {
+    Text(SessionViewText),
+    Reasoning(SessionViewReasoning),
+    Tool(SessionViewTool),
+    /// A member this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for SessionViewAssistantContentItem {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl SessionViewAssistantContentItem {
+    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        match raw.field("type").as_str() {
+            Some("text") => raw.variant().map(Self::Text),
+            Some("reasoning") => raw.variant().map(Self::Reasoning),
+            Some("tool") => raw.variant().map(Self::Tool),
+            _ => raw.unknown().map(Self::Unknown),
+        }
+    }
+}
+
+impl SessionViewAssistantContentItem {
+    /// The `type` tag, also of an unknown member.
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Text(value) => value.r#type.as_str(),
+            Self::Reasoning(value) => value.r#type.as_str(),
+            Self::Tool(value) => value.r#type.as_str(),
+            Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+
+    /// The `streaming` field, of the members that have it.
+    pub fn streaming(&self) -> Option<bool> {
+        match self {
+            Self::Text(value) => value.streaming,
+            Self::Reasoning(value) => value.streaming,
+            Self::Tool(_) | Self::Unknown(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewAssistant {
+    pub id: SessionMessageID,
+    pub seq: i64,
+    pub time: SessionMessageAssistantTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<bool>,
+    pub r#type: tag::Assistant,
+    pub agent: AgentID,
+    pub model: ModelRef,
+    pub content: Vec<SessionViewAssistantContentItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<SessionMessageAssistantFinish>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub cost: Option<MoneyUSD>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<TokenUsageInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<SessionStructuredError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<SessionMessageAssistantRetry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewSynthetic {
+    pub id: SessionMessageID,
+    pub seq: i64,
+    pub time: SessionInboxUserTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<bool>,
+    #[serde(rename = "detailRevision")]
+    pub detail_revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub bytes: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    #[serde(rename = "metadataCut", default, skip_serializing_if = "Option::is_none")]
+    pub metadata_cut: Option<bool>,
+    pub r#type: tag::Synthetic,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewSystem {
+    pub id: SessionMessageID,
+    pub seq: i64,
+    pub time: SessionInboxUserTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<bool>,
+    #[serde(rename = "detailRevision")]
+    pub detail_revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub bytes: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    #[serde(rename = "metadataCut", default, skip_serializing_if = "Option::is_none")]
+    pub metadata_cut: Option<bool>,
+    pub r#type: tag::System,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewSkill {
+    pub id: SessionMessageID,
+    pub seq: i64,
+    pub time: SessionInboxUserTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<bool>,
+    #[serde(rename = "detailRevision")]
+    pub detail_revision: String,
+    pub r#type: tag::Skill,
+    pub skill: SkillID,
+    pub name: SkillName,
+    pub bytes: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionViewShell {
+    pub id: SessionMessageID,
+    pub seq: i64,
+    pub time: SessionMessageShellTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<bool>,
+    #[serde(rename = "detailRevision")]
+    pub detail_revision: String,
+    pub r#type: tag::Shell,
+    #[serde(rename = "shellID")]
+    pub shell_id: ShellID,
+    pub command: String,
+    #[serde(rename = "commandCut", default, skip_serializing_if = "Option::is_none")]
+    pub command_cut: Option<bool>,
+    pub status: SessionMessageShellStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<SessionMessageShellExit>,
+    #[serde(rename = "outputLines", default, skip_serializing_if = "Option::is_none")]
+    pub output_lines: Option<i64>,
+}
+
+literal_enum! {
+SessionViewCompactionStatus {
+    Running => "running",
+    Completed => "completed",
+    Failed => "failed",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionViewCompaction {
+    pub id: SessionMessageID,
+    pub seq: i64,
+    pub time: SessionInboxUserTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<bool>,
+    #[serde(rename = "detailRevision")]
+    pub detail_revision: String,
+    pub r#type: tag::Compaction,
+    pub status: SessionViewCompactionStatus,
+    pub reason: SessionMessageCompactionRunningReason,
+    pub bytes: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelRef>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub cost: Option<MoneyUSD>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<TokenUsageInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<SessionStructuredError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionViewIdle {
+    pub id: SessionMessageID,
+    pub seq: i64,
+    pub time: SessionInboxUserTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<bool>,
+    pub r#type: tag::Idle,
+    pub outcome: SessionInfoOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<SessionStructuredError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewAgentSelected {
+    pub id: SessionMessageID,
+    pub seq: i64,
+    pub time: SessionInboxUserTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<bool>,
+    pub r#type: tag::AgentSwitched,
+    pub agent: AgentID,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<AgentID>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewModelSelected {
+    pub id: SessionMessageID,
+    pub seq: i64,
+    pub time: SessionInboxUserTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<bool>,
+    pub r#type: tag::ModelSwitched,
+    pub model: ModelRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<ModelRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewLocationSwitched {
+    pub id: SessionMessageID,
+    pub seq: i64,
+    pub time: SessionInboxUserTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<bool>,
+    pub r#type: tag::LocationSwitched,
+    pub location: LocationPublicRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<LocationPublicRef>,
+}
+
+/// `Session.View.Message`, tagged by `type`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum SessionViewMessage {
+    User(SessionViewUser),
+    Assistant(SessionViewAssistant),
+    Synthetic(SessionViewSynthetic),
+    System(SessionViewSystem),
+    Skill(SessionViewSkill),
+    Shell(SessionViewShell),
+    Compaction(SessionViewCompaction),
+    Idle(SessionViewIdle),
+    AgentSwitched(SessionViewAgentSelected),
+    ModelSwitched(SessionViewModelSelected),
+    LocationSwitched(SessionViewLocationSwitched),
+    /// A member this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for SessionViewMessage {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl SessionViewMessage {
+    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        match raw.field("type").as_str() {
+            Some("user") => raw.variant().map(Self::User),
+            Some("assistant") => raw.variant().map(Self::Assistant),
+            Some("synthetic") => raw.variant().map(Self::Synthetic),
+            Some("system") => raw.variant().map(Self::System),
+            Some("skill") => raw.variant().map(Self::Skill),
+            Some("shell") => raw.variant().map(Self::Shell),
+            Some("compaction") => raw.variant().map(Self::Compaction),
+            Some("idle") => raw.variant().map(Self::Idle),
+            Some("agent-switched") => raw.variant().map(Self::AgentSwitched),
+            Some("model-switched") => raw.variant().map(Self::ModelSwitched),
+            Some("location-switched") => raw.variant().map(Self::LocationSwitched),
+            _ => raw.unknown().map(Self::Unknown),
+        }
+    }
+}
+
+impl SessionViewMessage {
+    /// The `type` tag, also of an unknown member.
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::User(value) => value.r#type.as_str(),
+            Self::Assistant(value) => value.r#type.as_str(),
+            Self::Synthetic(value) => value.r#type.as_str(),
+            Self::System(value) => value.r#type.as_str(),
+            Self::Skill(value) => value.r#type.as_str(),
+            Self::Shell(value) => value.r#type.as_str(),
+            Self::Compaction(value) => value.r#type.as_str(),
+            Self::Idle(value) => value.r#type.as_str(),
+            Self::AgentSwitched(value) => value.r#type.as_str(),
+            Self::ModelSwitched(value) => value.r#type.as_str(),
+            Self::LocationSwitched(value) => value.r#type.as_str(),
+            Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+
+    /// The `id` field, also of an unknown member.
+    pub fn id(&self) -> &str {
+        match self {
+            Self::User(value) => value.id.as_str(),
+            Self::Assistant(value) => value.id.as_str(),
+            Self::Synthetic(value) => value.id.as_str(),
+            Self::System(value) => value.id.as_str(),
+            Self::Skill(value) => value.id.as_str(),
+            Self::Shell(value) => value.id.as_str(),
+            Self::Compaction(value) => value.id.as_str(),
+            Self::Idle(value) => value.id.as_str(),
+            Self::AgentSwitched(value) => value.id.as_str(),
+            Self::ModelSwitched(value) => value.id.as_str(),
+            Self::LocationSwitched(value) => value.id.as_str(),
+            Self::Unknown(value) => value.get("id").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+
+    /// The `seq` field, also of an unknown member.
+    pub fn seq(&self) -> i64 {
+        match self {
+            Self::User(value) => value.seq,
+            Self::Assistant(value) => value.seq,
+            Self::Synthetic(value) => value.seq,
+            Self::System(value) => value.seq,
+            Self::Skill(value) => value.seq,
+            Self::Shell(value) => value.seq,
+            Self::Compaction(value) => value.seq,
+            Self::Idle(value) => value.seq,
+            Self::AgentSwitched(value) => value.seq,
+            Self::ModelSwitched(value) => value.seq,
+            Self::LocationSwitched(value) => value.seq,
+            Self::Unknown(value) => value.get("seq").and_then(serde_json::Value::as_i64).unwrap_or_default(),
+        }
+    }
+
+    /// The `time.created` field, also of an unknown member.
+    pub fn time_created(&self) -> f64 {
+        match self {
+            Self::User(value) => value.time.created,
+            Self::Assistant(value) => value.time.created,
+            Self::Synthetic(value) => value.time.created,
+            Self::System(value) => value.time.created,
+            Self::Skill(value) => value.time.created,
+            Self::Shell(value) => value.time.created,
+            Self::Compaction(value) => value.time.created,
+            Self::Idle(value) => value.time.created,
+            Self::AgentSwitched(value) => value.time.created,
+            Self::ModelSwitched(value) => value.time.created,
+            Self::LocationSwitched(value) => value.time.created,
+            Self::Unknown(value) => {
+                value.pointer("/time/created").and_then(serde_json::Value::as_f64).unwrap_or_default()
+            }
+        }
+    }
+
+    /// The `incomplete` field, of the members that have it.
+    pub fn incomplete(&self) -> Option<bool> {
+        match self {
+            Self::User(value) => value.incomplete,
+            Self::Assistant(value) => value.incomplete,
+            Self::Synthetic(value) => value.incomplete,
+            Self::System(value) => value.incomplete,
+            Self::Skill(value) => value.incomplete,
+            Self::Shell(value) => value.incomplete,
+            Self::Compaction(value) => value.incomplete,
+            Self::Idle(value) => value.incomplete,
+            Self::AgentSwitched(value) => value.incomplete,
+            Self::ModelSwitched(value) => value.incomplete,
+            Self::LocationSwitched(value) => value.incomplete,
+            Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `metadata` field, of the members that have it.
+    pub fn metadata(&self) -> Option<&IndexMap<String, serde_json::Value>> {
+        match self {
+            Self::User(value) => value.metadata.as_ref(),
+            Self::Synthetic(value) => value.metadata.as_ref(),
+            Self::System(value) => value.metadata.as_ref(),
+            Self::Assistant(_)
+            | Self::Skill(_)
+            | Self::Shell(_)
+            | Self::Compaction(_)
+            | Self::Idle(_)
+            | Self::AgentSwitched(_)
+            | Self::ModelSwitched(_)
+            | Self::LocationSwitched(_)
+            | Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `agent` field, of the members that have it.
+    pub fn agent(&self) -> Option<&str> {
+        match self {
+            Self::Assistant(value) => Some(value.agent.as_str()),
+            Self::AgentSwitched(value) => Some(value.agent.as_str()),
+            Self::User(_)
+            | Self::Synthetic(_)
+            | Self::System(_)
+            | Self::Skill(_)
+            | Self::Shell(_)
+            | Self::Compaction(_)
+            | Self::Idle(_)
+            | Self::ModelSwitched(_)
+            | Self::LocationSwitched(_)
+            | Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `cost` field, of the members that have it.
+    pub fn cost(&self) -> Option<MoneyUSD> {
+        match self {
+            Self::Assistant(value) => value.cost,
+            Self::Compaction(value) => value.cost,
+            Self::User(_)
+            | Self::Synthetic(_)
+            | Self::System(_)
+            | Self::Skill(_)
+            | Self::Shell(_)
+            | Self::Idle(_)
+            | Self::AgentSwitched(_)
+            | Self::ModelSwitched(_)
+            | Self::LocationSwitched(_)
+            | Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `tokens` field, of the members that have it.
+    pub fn tokens(&self) -> Option<&TokenUsageInfo> {
+        match self {
+            Self::Assistant(value) => value.tokens.as_ref(),
+            Self::Compaction(value) => value.tokens.as_ref(),
+            Self::User(_)
+            | Self::Synthetic(_)
+            | Self::System(_)
+            | Self::Skill(_)
+            | Self::Shell(_)
+            | Self::Idle(_)
+            | Self::AgentSwitched(_)
+            | Self::ModelSwitched(_)
+            | Self::LocationSwitched(_)
+            | Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `error` field, of the members that have it.
+    pub fn error(&self) -> Option<&SessionStructuredError> {
+        match self {
+            Self::Assistant(value) => value.error.as_ref(),
+            Self::Compaction(value) => value.error.as_ref(),
+            Self::Idle(value) => value.error.as_ref(),
+            Self::User(_)
+            | Self::Synthetic(_)
+            | Self::System(_)
+            | Self::Skill(_)
+            | Self::Shell(_)
+            | Self::AgentSwitched(_)
+            | Self::ModelSwitched(_)
+            | Self::LocationSwitched(_)
+            | Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `description` field, of the members that have it.
+    pub fn description(&self) -> Option<&str> {
+        match self {
+            Self::Synthetic(value) => value.description.as_deref(),
+            Self::System(value) => value.description.as_deref(),
+            Self::User(_)
+            | Self::Assistant(_)
+            | Self::Skill(_)
+            | Self::Shell(_)
+            | Self::Compaction(_)
+            | Self::Idle(_)
+            | Self::AgentSwitched(_)
+            | Self::ModelSwitched(_)
+            | Self::LocationSwitched(_)
+            | Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `bytes` field, of the members that have it.
+    pub fn bytes(&self) -> Option<i64> {
+        match self {
+            Self::Synthetic(value) => Some(value.bytes),
+            Self::System(value) => Some(value.bytes),
+            Self::Skill(value) => Some(value.bytes),
+            Self::Compaction(value) => Some(value.bytes),
+            Self::User(_)
+            | Self::Assistant(_)
+            | Self::Shell(_)
+            | Self::Idle(_)
+            | Self::AgentSwitched(_)
+            | Self::ModelSwitched(_)
+            | Self::LocationSwitched(_)
+            | Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `metadataCut` field, of the members that have it.
+    pub fn metadata_cut(&self) -> Option<bool> {
+        match self {
+            Self::Synthetic(value) => value.metadata_cut,
+            Self::System(value) => value.metadata_cut,
+            Self::User(_)
+            | Self::Assistant(_)
+            | Self::Skill(_)
+            | Self::Shell(_)
+            | Self::Compaction(_)
+            | Self::Idle(_)
+            | Self::AgentSwitched(_)
+            | Self::ModelSwitched(_)
+            | Self::LocationSwitched(_)
+            | Self::Unknown(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewPage {
+    /// By seq, oldest first.
+    pub messages: Vec<SessionViewMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<i64>,
+}
+
+/// Output of `Client::experimental_session_view_message`.
+pub type ExperimentalSessionViewMessageOutput = SessionViewPage;
+
+/// Input of `Client::experimental_session_view_part`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionViewPartInput {
+    pub session_id: SessionID,
+    pub message_id: SessionMessageID,
+    pub ordinal: String,
+    pub detail_revision: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewPartDetailDetailObject {
+    pub r#type: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionViewPartDetailDetailObject2 {
+    pub r#type: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<SessionMessageShellTime>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionViewPartDetailDetailObject3 {
+    pub r#type: String,
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executed: Option<bool>,
+    pub state: SessionMessageAssistantToolState,
+    pub time: SessionMessageAssistantToolTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PromptMediaFileAttachment {
+    pub mime: String,
+    pub source: PromptFileSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mention: Option<PromptMention>,
+    pub uri: PromptMediaRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<i64>,
+}
+
+/// `Prompt.Attachment`
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum PromptAttachment {
+    FileAttachment(PromptFileAttachment),
+    MediaFileAttachment(PromptMediaFileAttachment),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for PromptAttachment {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl PromptAttachment {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::FileAttachment(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::MediaFileAttachment(member));
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionMessageMediaUser {
+    pub id: SessionMessageID,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub time: SessionInboxUserTime,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<PromptAttachment>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<Vec<PromptAgentAttachment>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<PromptSkillAttachment>>,
+    pub r#type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionViewPartDetailDetailObject4 {
+    pub r#type: String,
+    pub id: SessionMessageID,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub time: SessionInboxUserTime,
+    pub status: String,
+    pub reason: SessionMessageCompactionRunningReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelRef>,
+    pub summary: String,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub cost: Option<MoneyUSD>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<TokenUsageInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum SessionViewPartDetailDetail {
+    Object(SessionViewPartDetailDetailObject),
+    Object2(SessionViewPartDetailDetailObject2),
+    Object3(SessionViewPartDetailDetailObject3),
+    MediaUser(SessionMessageMediaUser),
+    Synthetic(SessionMessageSynthetic),
+    System(SessionMessageSystem),
+    Skill(SessionMessageSkill),
+    Shell(SessionMessageShell),
+    Running(SessionMessageCompactionRunning),
+    Object4(SessionViewPartDetailDetailObject4),
+    Failed(SessionMessageCompactionFailed),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for SessionViewPartDetailDetail {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl SessionViewPartDetailDetail {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if raw.field("type").as_str() == Some("text") {
+            if let Ok(member) = raw.decode() {
+                return Ok(Self::Object(member));
+            }
+        }
+        if raw.field("type").as_str() == Some("reasoning") {
+            if let Ok(member) = raw.decode() {
+                return Ok(Self::Object2(member));
+            }
+        }
+        if raw.field("type").as_str() == Some("tool") {
+            if let Ok(member) = raw.decode() {
+                return Ok(Self::Object3(member));
+            }
+        }
+        if raw.field("type").as_str() == Some("user") {
+            if let Ok(member) = raw.decode() {
+                return Ok(Self::MediaUser(member));
+            }
+        }
+        if raw.field("type").as_str() == Some("synthetic") {
+            if let Ok(member) = raw.decode() {
+                return Ok(Self::Synthetic(member));
+            }
+        }
+        if raw.field("type").as_str() == Some("system") {
+            if let Ok(member) = raw.decode() {
+                return Ok(Self::System(member));
+            }
+        }
+        if raw.field("type").as_str() == Some("skill") {
+            if let Ok(member) = raw.decode() {
+                return Ok(Self::Skill(member));
+            }
+        }
+        if raw.field("type").as_str() == Some("shell") {
+            if let Ok(member) = raw.decode() {
+                return Ok(Self::Shell(member));
+            }
+        }
+        if raw.field("type").as_str() == Some("compaction") && raw.field("status").as_str() == Some("running") {
+            if let Ok(member) = raw.decode() {
+                return Ok(Self::Running(member));
+            }
+        }
+        if raw.field("type").as_str() == Some("compaction") && raw.field("status").as_str() == Some("completed") {
+            if let Ok(member) = raw.decode() {
+                return Ok(Self::Object4(member));
+            }
+        }
+        if raw.field("type").as_str() == Some("compaction") && raw.field("status").as_str() == Some("failed") {
+            if let Ok(member) = raw.decode() {
+                return Ok(Self::Failed(member));
+            }
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionViewPartDetail {
+    /// The one its summary has, when it has one.
+    #[serde(rename = "detailRevision")]
+    pub detail_revision: String,
+    pub detail: SessionViewPartDetailDetail,
+}
+
+/// Output of `Client::experimental_session_view_part`.
+pub type ExperimentalSessionViewPartOutput = SessionViewPartDetail;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SpaceChange {
     pub space: SpaceName,
@@ -14869,6 +16073,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_asset: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_view: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifacts: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub console_watches: Option<bool>,
@@ -15872,14 +17078,14 @@ impl SessionCompactionDeltaView<'_> {
 pub mod tag {
     tags! {
         Active = "active", AgentSwitched = "agent-switched", AgentUpdated = "agent.updated", Answered = "answered",
-        ArtifactUpdated = "artifact.updated", Assistant = "assistant", At = "at", Audio = "audio", Before = "before",
-        Blob = "blob", Boolean = "boolean", Builtin = "builtin", Busy = "busy", Cancelled = "cancelled",
-        Choice = "choice", Code = "code", Codemode = "codemode", Command = "command",
+        App = "app", ArtifactUpdated = "artifact.updated", Assistant = "assistant", At = "at", Audio = "audio",
+        Before = "before", Blob = "blob", Boolean = "boolean", Builtin = "builtin", Busy = "busy",
+        Cancelled = "cancelled", Choice = "choice", Code = "code", Codemode = "codemode", Command = "command",
         CommandUpdated = "command.updated", Compaction = "compaction", Complete = "complete", Completed = "completed",
         ConfigUpdated = "config.updated", Connected = "connected", Credential = "credential",
         CredentialSwitched = "credential.switched", CredentialUpdated = "credential.updated", Cron = "cron",
         Delta = "delta", Detail = "detail", Directory = "directory", Disabled = "disabled", Document = "document",
-        Env = "env", Error = "error", Event = "event", Every = "every",
+        Edit = "edit", Env = "env", Error = "error", Event = "event", Every = "every",
         ExperimentalJobUpdated = "experimental.job.updated", ExperimentalMcpEvent = "experimental.mcp.event",
         ExperimentalPushUpdated = "experimental.push.updated", ExperimentalSpaceDeleted = "experimental.space.deleted",
         ExperimentalSpaceResync = "experimental.space.resync", ExperimentalSpaceUpdated = "experimental.space.updated",
@@ -15896,18 +17102,19 @@ pub mod tag {
         Online = "online", Package = "package", Pending = "pending", PermissionAsked = "permission.asked",
         PermissionReplied = "permission.replied", PersistentPtyAdded = "persistent-pty.added",
         PersistentPtyRemoved = "persistent-pty.removed", PersistentPtyUpdated = "persistent-pty.updated",
-        PluginUpdated = "plugin.updated", Predicate = "predicate", ProjectUpdated = "project.updated",
+        Plain = "plain", PluginUpdated = "plugin.updated", Predicate = "predicate", ProjectUpdated = "project.updated",
         Prompt = "prompt", ProtocolError = "protocol-error", ProtocolMismatch = "protocol-mismatch",
         ProviderUpdated = "provider.updated", PtyCreated = "pty.created", PtyDeleted = "pty.deleted",
-        PtyExited = "pty.exited", PtyUpdated = "pty.updated", Reasoning = "reasoning",
-        ReferenceUpdated = "reference.updated", Remote = "remote", Retry = "retry", Running = "running",
-        Score = "score", Sdk = "sdk", ServerConnected = "server.connected",
-        SessionAgentSelected = "session.agent.selected", SessionArchived = "session.archived",
-        SessionAssetAdded = "session.asset.added", SessionAssetRemoved = "session.asset.removed",
-        SessionAssetUpdated = "session.asset.updated", SessionCompactionDelta = "session.compaction.delta",
-        SessionCompactionEnded = "session.compaction.ended", SessionCompactionFailed = "session.compaction.failed",
-        SessionCompactionStarted = "session.compaction.started", SessionCreated = "session.created",
-        SessionDeleted = "session.deleted", SessionExecutionFailed = "session.execution.failed",
+        PtyExited = "pty.exited", PtyUpdated = "pty.updated", Question = "question", Read = "read",
+        Reasoning = "reasoning", ReferenceUpdated = "reference.updated", Remote = "remote", Retry = "retry",
+        Running = "running", Score = "score", Script = "script", Sdk = "sdk", Search = "search",
+        ServerConnected = "server.connected", SessionAgentSelected = "session.agent.selected",
+        SessionArchived = "session.archived", SessionAssetAdded = "session.asset.added",
+        SessionAssetRemoved = "session.asset.removed", SessionAssetUpdated = "session.asset.updated",
+        SessionCompactionDelta = "session.compaction.delta", SessionCompactionEnded = "session.compaction.ended",
+        SessionCompactionFailed = "session.compaction.failed", SessionCompactionStarted = "session.compaction.started",
+        SessionCreated = "session.created", SessionDeleted = "session.deleted",
+        SessionExecutionFailed = "session.execution.failed",
         SessionExecutionInterrupted = "session.execution.interrupted",
         SessionExecutionStarted = "session.execution.started",
         SessionExecutionSucceeded = "session.execution.succeeded", SessionForked = "session.forked",
@@ -15937,11 +17144,11 @@ pub mod tag {
         SessionViewed = "session.viewed", Shell = "shell", ShellCreated = "shell.created",
         ShellDeleted = "shell.deleted", ShellExited = "shell.exited", Skill = "skill", SkillUpdated = "skill.updated",
         Snapshot = "snapshot", Streaming = "streaming", String = "string", Subagent = "subagent", Summary = "summary",
-        Synthetic = "synthetic", System = "system", Text = "text", Through = "through", Tool = "tool",
+        Synthetic = "synthetic", System = "system", Text = "text", Through = "through", Todo = "todo", Tool = "tool",
         TuiCommandExecute = "tui.command.execute", TuiPromptAppend = "tui.prompt.append",
         TuiSessionSelect = "tui.session.select", TuiToastShow = "tui.toast.show", Unpaired = "unpaired", Uri = "uri",
-        Url = "url", User = "user", VcsBranchUpdated = "vcs.branch.updated", Video = "video", Webrtc = "webrtc",
-        WebsearchUpdated = "websearch.updated", Websocket = "websocket", WorktreeResolved = "worktree.resolved",
-        WorktreeUpdated = "worktree.updated",
+        Url = "url", User = "user", VcsBranchUpdated = "vcs.branch.updated", Video = "video", Web = "web",
+        Webrtc = "webrtc", WebsearchUpdated = "websearch.updated", Websocket = "websocket",
+        WorktreeResolved = "worktree.resolved", WorktreeUpdated = "worktree.updated", Write = "write",
     }
 }

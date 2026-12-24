@@ -336,6 +336,10 @@ import type {
   ExperimentalPushSessionRemoveOutput,
   ExperimentalPushSettingsSetInput,
   ExperimentalPushSettingsSetOutput,
+  ExperimentalSessionViewMessageInput,
+  ExperimentalSessionViewMessageOutput,
+  ExperimentalSessionViewPartInput,
+  ExperimentalSessionViewPartOutput,
   ExperimentalSpaceWriteInput,
   ExperimentalSpaceWriteOutput,
   ExperimentalSpaceSyncInput,
@@ -2180,6 +2184,24 @@ const EndpointExperimentalPushSettingsSet =
       ),
     )
 
+const EndpointExperimentalSessionViewMessage =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalSessionViewMessageInput) =>
+    preserveEffect<ExperimentalSessionViewMessageOutput>()(
+      raw["sessionView.message"]({
+        params: { sessionID: input["sessionID"] },
+        query: { before: input["before"], maxBytes: input["maxBytes"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalSessionViewPart =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalSessionViewPartInput) =>
+    preserveEffect<ExperimentalSessionViewPartOutput>()(
+      raw["sessionView.part"]({
+        params: { sessionID: input["sessionID"], messageID: input["messageID"], ordinal: input["ordinal"] },
+        query: { detailRevision: input["detailRevision"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalSpaceWrite =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalSpaceWriteInput) =>
     preserveEffect<ExperimentalSpaceWriteOutput>()(
@@ -2276,6 +2298,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     session: { set: EndpointExperimentalPushSessionSet(raw), remove: EndpointExperimentalPushSessionRemove(raw) },
     settings: { set: EndpointExperimentalPushSettingsSet(raw) },
   },
+  sessionView: { message: EndpointExperimentalSessionViewMessage(raw), part: EndpointExperimentalSessionViewPart(raw) },
   space: {
     write: EndpointExperimentalSpaceWrite(raw),
     sync: EndpointExperimentalSpaceSync(raw),

@@ -2229,6 +2229,38 @@ pub fn experimental_push_settings_set(
     call
 }
 
+/// `GET /api/experimental/session/:sessionID/view/message` (`sessionView.message`)
+pub fn experimental_session_view_message(
+    input: &ExperimentalSessionViewMessageInput,
+) -> Call<ExperimentalSessionViewMessageOutput> {
+    let mut call = Call::new("GET", String::new(), Reply::Json, 200, &[400, 401, 404, 503]);
+    call.path = format!("/api/experimental/session/{}/view/message", call.param(&input.session_id));
+    if let Some(value) = &input.before {
+        call.query("before", value);
+    }
+    if let Some(value) = &input.max_bytes {
+        call.query("maxBytes", value);
+    }
+    call
+}
+
+/// `GET /api/experimental/session/:sessionID/view/message/:messageID/part/:ordinal` (`sessionView.part`)
+pub fn experimental_session_view_part(
+    input: &ExperimentalSessionViewPartInput,
+) -> Call<ExperimentalSessionViewPartOutput> {
+    let mut call = Call::new("GET", String::new(), Reply::Json, 200, &[400, 401, 404, 409, 503]);
+    call.path = format!(
+        "/api/experimental/session/{}/view/message/{}/part/{}",
+        call.param(&input.session_id),
+        call.param(&input.message_id),
+        call.param(&input.ordinal)
+    );
+    if let Some(value) = &input.detail_revision {
+        call.query("detailRevision", value);
+    }
+    call
+}
+
 /// `POST /api/experimental/space/write` (`space.write`)
 pub fn experimental_space_write(input: &ExperimentalSpaceWriteInput) -> Call<ExperimentalSpaceWriteOutput> {
     let mut call = Call::new("POST", "/api/experimental/space/write".to_owned(), Reply::Json, 200, &[400, 401]);
@@ -3703,6 +3735,23 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(experimental_push_settings_set(&ExperimentalPushSettingsSetInput {
                 paused: field(input, "paused")?,
                 until: field(input, "until")?,
+            })
+            .cast())
+        })()),
+        "experimental.sessionView.message" => Some((|| {
+            Ok(experimental_session_view_message(&ExperimentalSessionViewMessageInput {
+                session_id: field(input, "sessionID")?,
+                before: field(input, "before")?,
+                max_bytes: field(input, "maxBytes")?,
+            })
+            .cast())
+        })()),
+        "experimental.sessionView.part" => Some((|| {
+            Ok(experimental_session_view_part(&ExperimentalSessionViewPartInput {
+                session_id: field(input, "sessionID")?,
+                message_id: field(input, "messageID")?,
+                ordinal: field(input, "ordinal")?,
+                detail_revision: field(input, "detailRevision")?,
             })
             .cast())
         })()),

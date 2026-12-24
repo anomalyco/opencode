@@ -69,7 +69,7 @@ function refsOf(data: Refs) {
 const unavailable = (mime: string, name?: string) =>
   `[media unavailable: ${name === undefined ? mime : `${name} (${mime})`}]`
 
-function unavailableFile(file: SessionStored.FileRef): FileAttachment {
+export function unavailableFile(file: SessionStored.FileRef): FileAttachment {
   const { uri: _, ...rest } = file
   return { ...rest, data: Buffer.from(unavailable(file.mime, file.name)).toString("base64"), mime: "text/plain" }
 }
@@ -237,6 +237,55 @@ export const keepRefs = Effect.fnUntraced(function* (db: DatabaseService, rows: 
   const meta = yield* loadMeta(db, hashes)
   return { rows: rows.map((row) => rewriteMessage(row, keepFile(meta), keepToolItem(meta))), meta }
 })
+
+/**
+ * The blobs each of these messages references itself, by message and hash. Unlike {@link keepRefs}, a ref to bytes only
+ * another message or session holds isn't among them.
+ */
+export const ownRefs = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  ids: ReadonlyArray<SessionMessage.ID>,
+) {
+  const owned = new Map(ids.map((id) => [id, new Map<string, Meta>()]))
+  for (const batch of DatabaseBatch.batches(ids, 1)) {
+    const legacy = yield* db
+      .select({
+        message: LegacyBlobRefTable.message_id,
+        hash: LegacyBlobTable.hash,
+        mime: LegacyBlobTable.mime,
+        bytes: LegacyBlobTable.bytes,
+        width: LegacyBlobTable.width,
+        height: LegacyBlobTable.height,
+      })
+      .from(LegacyBlobRefTable)
+      .innerJoin(LegacyBlobTable, eq(LegacyBlobTable.hash, LegacyBlobRefTable.hash))
+      .where(and(eq(LegacyBlobRefTable.session_id, sessionID), inArray(LegacyBlobRefTable.message_id, batch)))
+      .all()
+      .pipe(Effect.orDie)
+    const stored = yield* db
+      .select({
+        message: BlobRefTable.message_id,
+        hash: BlobV2Table.hash,
+        mime: BlobV2Table.mime,
+        bytes: BlobV2Table.bytes,
+        width: BlobV2Table.width,
+        height: BlobV2Table.height,
+      })
+      .from(BlobRefTable)
+      .innerJoin(BlobV2Table, eq(BlobV2Table.id, BlobRefTable.blob_id))
+      .where(and(eq(BlobRefTable.session_id, sessionID), inArray(BlobRefTable.message_id, batch)))
+      .all()
+      .pipe(Effect.orDie)
+    // The store's copy of the same bytes wins.
+    for (const { message, hash, ...meta } of [...legacy, ...stored]) owned.get(message)?.set(hash, meta)
+  }
+  return owned as ReadonlyMap<string, ReadonlyMap<string, Meta>>
+})
+
+/** A row in which tool results name only blobs in `meta`. A user's files all stay; {@link describe} sizes those in it. */
+export const keepToolRefs = (row: MessageRow, meta: ReadonlyMap<string, Meta>) =>
+  rewriteMessage(row, (file) => file, keepToolItem(meta))
 
 /** {@link keepRefs} for inbox rows. */
 export const keepInboxRefs = Effect.fnUntraced(function* (db: DatabaseService, rows: ReadonlyArray<InboxRow>) {
