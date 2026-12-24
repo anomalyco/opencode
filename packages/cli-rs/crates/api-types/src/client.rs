@@ -1224,8 +1224,12 @@ pub fn experimental_mcp_client_token(
 }
 
 /// `GET /api/credential` (`list`)
-pub fn credential_list() -> Call<CredentialListOutput> {
-    Call::new("GET", "/api/credential".to_owned(), Reply::Data, 200, &[400, 401])
+pub fn credential_list(input: &CredentialListInput) -> Call<CredentialListOutput> {
+    let mut call = Call::new("GET", "/api/credential".to_owned(), Reply::Data, 200, &[400, 401]);
+    if let Some(value) = &input.reveal {
+        call.query("reveal", value);
+    }
+    call
 }
 
 /// `POST /api/credential` (`create`)
@@ -3209,7 +3213,9 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             })
             .cast())
         })()),
-        "credential.list" => Some((|| Ok(credential_list().cast()))()),
+        "credential.list" => {
+            Some((|| Ok(credential_list(&CredentialListInput { reveal: field(input, "reveal")? }).cast()))())
+        }
         "credential.create" => Some((|| {
             Ok(credential_create(&CredentialCreateInput {
                 id: field(input, "id")?,

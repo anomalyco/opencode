@@ -1998,8 +1998,9 @@ export interface ExperimentalMcpApi<E = never> {
   readonly client: { readonly token: ExperimentalMcpClientTokenOperation<E> }
 }
 
+export type CredentialListInput = { readonly reveal?: boolean | undefined }
 export type CredentialListOutput = ReadonlyArray<Credential.Entry>
-export type CredentialListOperation<E = never> = () => Effect.Effect<CredentialListOutput, E>
+export type CredentialListOperation<E = never> = (input?: CredentialListInput) => Effect.Effect<CredentialListOutput, E>
 
 export type CredentialCreateInput = {
   readonly id?: Credential.ID | undefined

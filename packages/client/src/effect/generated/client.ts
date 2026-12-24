@@ -184,6 +184,7 @@ import type {
   ExperimentalMcpAppCallOutput,
   ExperimentalMcpClientTokenInput,
   ExperimentalMcpClientTokenOutput,
+  CredentialListInput,
   CredentialListOutput,
   CredentialCreateInput,
   CredentialCreateOutput,
@@ -1405,9 +1406,9 @@ const adaptGroupExperimentalMcp = (raw: RawClient["server.mcp"]) => ({
   client: { token: EndpointExperimentalMcpClientToken(raw) },
 })
 
-const EndpointCredentialList = (raw: RawClient["server.credential"]) => () =>
+const EndpointCredentialList = (raw: RawClient["server.credential"]) => (input?: CredentialListInput) =>
   preserveEffect<CredentialListOutput>()(
-    raw["credential.list"]({}).pipe(
+    raw["credential.list"]({ query: { reveal: input?.["reveal"] } }).pipe(
       Effect.mapError(mapClientError),
       Effect.map((value) => value.data),
     ),

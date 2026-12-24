@@ -118,7 +118,7 @@ impl Client {
     endpoint!(" `POST /api/experimental/mcp/:server/app/resource` (`app.resource`)", experimental_mcp_app_resource, experimental_mcp_app_resource_call, json, ExperimentalMcpAppResourceOutput, input: ExperimentalMcpAppResourceInput);
     endpoint!(" `POST /api/experimental/mcp/:server/app/call` (`app.call`)", experimental_mcp_app_call, experimental_mcp_app_call_call, json, ExperimentalMcpAppCallOutput, input: ExperimentalMcpAppCallInput);
     endpoint!(" `POST /api/experimental/client-mcp/token` (`client.token`)", experimental_mcp_client_token, experimental_mcp_client_token_call, json, ExperimentalMcpClientTokenOutput, input: ExperimentalMcpClientTokenInput);
-    endpoint!(" `GET /api/credential` (`list`)", credential_list, credential_list_call, data, CredentialListOutput);
+    endpoint!(" `GET /api/credential` (`list`)", credential_list, credential_list_call, data, CredentialListOutput, input: CredentialListInput);
     endpoint!(" `POST /api/credential` (`create`)", credential_create, credential_create_call, data, CredentialCreateOutput, input: CredentialCreateInput);
     endpoint!(" `PATCH /api/credential/:credentialID` (`update`)", credential_update, credential_update_call, empty, (), input: CredentialUpdateInput);
     endpoint!(" `POST /api/credential/:credentialID/activate` (`activate`)", credential_activate, credential_activate_call, empty, (), input: CredentialActivateInput);
