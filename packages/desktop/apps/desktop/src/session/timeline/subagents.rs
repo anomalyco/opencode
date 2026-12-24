@@ -363,6 +363,21 @@ pub mod reply {
                     && !s.composer.is_composing()))
     }
 
+    /// Whether `SubagentBar` shows its `ESC` keycap beside `Main session`: hidden below `sm:`,
+    /// while a request dock owns `Escape`, or while a busy/stopping child's composer uses `Escape`
+    /// to stop the run. Read untracked so `composer-child-*` never subscribes to `route` or
+    /// `composer`; `dock.rs` hashes the result into `status_hash`.
+    pub fn shows_esc_keycap(s: &App) -> bool {
+        if !s.layout.narrow.sm() { return false; }
+        let _paused = rune::tracked::Paused::new();
+        if s.dock_shown() { return false; }
+        let esc = rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() };
+        let crate::Route::Session { id, .. } = rune::Tracked::untracked(&s.route) else { return true };
+        !(session_view::composer::is_stop_shortcut(&esc)
+            && s.has_composer() && !crate::location_missing::replaces_composer(s)
+            && (s.busy(id) || s.stopping(id)))
+    }
+
     pub fn status_line(s: &App, p: &Pal, id: &str) -> Option<El> {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         { (split::eager_module().reply_status_line)(s, p, id) }
@@ -417,7 +432,7 @@ impl SubagentsHost for App {
     fn run_started(&self, child: &str, call: Option<i64>) -> i64 { App::run_started(self, child, call) }
     fn background_activity_enabled(&self) -> bool { self.settings.background_activity != crate::settings::BackgroundActivity::Off }
     fn software_decorative_reduced(&self) -> bool { session_view::TimelineHost::software_decorative_reduced(self) }
-    fn shows_esc_keycap(&self) -> bool { self.layout.narrow.sm() }
+    fn shows_esc_keycap(&self) -> bool { reply::shows_esc_keycap(self) }
     fn subagent_model(&self, id: &str) -> Option<SubagentModel> {
         let m = session_view::TimelineHost::subagent_model_ref(self, id)?;
         Some(SubagentModel {

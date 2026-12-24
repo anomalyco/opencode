@@ -550,7 +550,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
     let status_hash = if is_child {
         let mut sh = DefaultHasher::new();
         let cat = &s.composer_ext.pickers.catalog;
-        (pal_key, locale_id, dock_w_bits, route_server, checkout_server, session_id, session_chrome, s.layout.narrow.sm(), session_view::style::settled_software(), rune::Tracked::id(cat), rune::Tracked::version(cat)).hash(&mut sh);
+        (pal_key, locale_id, dock_w_bits, route_server, checkout_server, session_id, session_chrome, crate::subagents::reply::shows_esc_keycap(s), session_view::style::settled_software(), rune::Tracked::id(cat), rune::Tracked::version(cat)).hash(&mut sh);
         sh.finish()
     } else { 0 };
     let above_hash = (has_go_limit || free_limited).then(|| {
