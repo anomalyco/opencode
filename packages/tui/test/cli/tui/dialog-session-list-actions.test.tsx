@@ -40,7 +40,13 @@ function session(id: string, title: string, updated: number) {
 async function renderSessionList(
   sessions: ReturnType<typeof session>[],
   handler?: FetchHandler,
-  options: { current?: string; running?: string[]; newDesigns?: boolean; pinned?: string[] } = {},
+  options: {
+    current?: string
+    running?: string[]
+    newDesigns?: boolean
+    pinned?: string[]
+    pinnedScope?: "global" | "scoped"
+  } = {},
 ) {
   const events = createEventStream()
   const calls = createFetch(async (url, request) => {
@@ -80,6 +86,7 @@ async function renderSessionList(
               <ConfigProvider
                 config={createTuiResolvedConfig({
                   tabs: { mode: "off" },
+                  session: { pinned_scope: options.pinnedScope ?? "global" },
                   animations: false,
                   experimental: { "new-designs": options.newDesigns ?? false },
                 })}
@@ -190,6 +197,29 @@ test("restores a pin outside the current directory with its shortcut and rename 
       frame.includes("Rename session") && setup.app.renderer.currentFocusedRenderable instanceof TextareaRenderable,
   )
   expect(rename).toContain("Old pin")
+})
+
+test("session.pinned_scope scopes the Pinned group to the session list scope", async () => {
+  const now = Date.now()
+  const local = session("ses_local", "Local pin", now)
+  const old = { ...session("ses_old", "Old pin", now), location: { directory: "/elsewhere" } }
+  await using setup = await renderSessionList(
+    [local],
+    async (url, request) => {
+      const pin = [local, old].find((item) => url.pathname === `/api/session/${item.id}`)
+      return pin && request.method === "GET" ? json({ data: pin }) : undefined
+    },
+    { pinned: ["ses_old", "ses_local"], pinnedScope: "scoped" },
+  )
+  const frame = await setup.app.waitForFrame((frame) => frame.includes("Local pin"))
+  expect(frame).toContain("Pinned")
+  expect(frame).not.toContain("Old pin")
+
+  setup.app.mockInput.pressKey("a", { ctrl: true })
+  await setup.app.waitForFrame((frame) => frame.includes("Old pin"))
+
+  setup.app.mockInput.pressKey("a", { ctrl: true })
+  await setup.app.waitForFrame((frame) => !frame.includes("Old pin"))
 })
 
 test("rename after arming delete prefills the session title", async () => {

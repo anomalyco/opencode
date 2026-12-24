@@ -166,6 +166,16 @@ export const settings: Setting[] = [
     keywords: ["approve", "accept", "permission requests"],
   },
   {
+    title: "Pinned sessions",
+    category: "Session",
+    path: ["session", "pinned_scope"],
+    description: "Show pinned sessions from every directory or only the current session-list scope",
+    default: "global",
+    values: ["global", "scoped"],
+    labels: ["all directories", "session list scope"],
+    keywords: ["pins", "pinned", "favorites", "directory"],
+  },
+  {
     title: "Mode",
     category: "Tabs",
     path: ["tabs", "mode"],
