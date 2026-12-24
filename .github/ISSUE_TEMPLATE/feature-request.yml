@@ -17,3 +17,11 @@ body:
       description: What do you want to change or add? What are the benefits of implementing this? Try to be detailed so we can understand your request better :)
     validations:
       required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Problem and alternatives
+      description: What problem or workflow does this solve, and why don't existing config, themes, or plugins cover it?
+    validations:
+      required: true

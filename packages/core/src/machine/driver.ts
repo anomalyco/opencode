@@ -1040,19 +1040,17 @@ export const make = (id: Environment.ID): Interface => {
     return desc?.type === "iroh" && desc.route?.path === "relayed"
   }
 
-  const mapChannelWriteError = (path: string, error: Mux.ChannelError): Failed => {
-    if (error.fsError) return new Failed({ path, cause: new Error(error.fsError.message) })
+  function mapChannelError(path: string, error: Mux.ChannelError): Failed
+  function mapChannelError(path: string, error: Mux.ChannelError, read: true): NotFound | WrongKind | Failed
+  function mapChannelError(path: string, error: Mux.ChannelError, read = false): NotFound | WrongKind | Failed {
+    const fsError = error.fsError
+    if (fsError) {
+      if (read && fsError.kind === "not_found") return new NotFound({ path })
+      if (read && fsError.kind === "wrong_kind") return new WrongKind({ path, actual: fsError.actual })
+      return new Failed({ path, cause: new Error(fsError.message) })
+    }
     const transient = error.code === Mux.ResetCode.Superseded || error.code === Mux.ResetCode.Cancel
     return new Failed({ path, cause: error, ...(transient ? { transient: true } : {}) })
-  }
-
-  const mapChannelReadError = (path: string, error: Mux.ChannelError): NotFound | WrongKind | Failed => {
-    if (error.fsError) {
-      if (error.fsError.kind === "not_found") return new NotFound({ path })
-      if (error.fsError.kind === "wrong_kind") return new WrongKind({ path, actual: error.fsError.actual })
-      return new Failed({ path, cause: new Error(error.fsError.message) })
-    }
-    return mapChannelWriteError(path, error)
   }
 
   const openBulkRead = (
@@ -1067,7 +1065,7 @@ export const make = (id: Environment.ID): Interface => {
     return mux
       .open({ kind: "bulk-read", path, ...(range === undefined ? {} : { range }), initialCredit: credit }, "bulk")
       .pipe(
-        Effect.mapError((error) => mapChannelReadError(path, error)),
+        Effect.mapError((error) => mapChannelError(path, error, true)),
         Effect.flatMap((channel) => {
           const info = channel.ack.info
           if (!info) {
@@ -1120,7 +1118,7 @@ export const make = (id: Environment.ID): Interface => {
           offset = next
           return Effect.void
         }).pipe(
-          Effect.mapError((error) => (error instanceof Failed ? error : mapChannelReadError(path, error))),
+          Effect.mapError((error) => (error instanceof Failed ? error : mapChannelError(path, error, true))),
           Effect.map(() => ({
             info,
             bytes: offset === out.byteLength ? out : out.subarray(0, offset),
@@ -1134,7 +1132,7 @@ export const make = (id: Environment.ID): Interface => {
 
   const readBulkWriteOutcome = (path: string, channel: Mux.Channel) =>
     Stream.runCollect(channel.chunks).pipe(
-      Effect.mapError((error) => mapChannelWriteError(path, error)),
+      Effect.mapError((error) => mapChannelError(path, error)),
       Effect.flatMap((replyChunks) => {
         const replyBytes =
           replyChunks.length === 0
@@ -1159,13 +1157,13 @@ export const make = (id: Environment.ID): Interface => {
     Effect.acquireUseRelease(
       mux
         .open({ kind: "bulk-write", path, mode, initialCredit: 4096 }, "bulk")
-        .pipe(Effect.mapError((error) => mapChannelWriteError(path, error))),
+        .pipe(Effect.mapError((error) => mapChannelError(path, error))),
       (channel) => {
         // Read outcome concurrently with sending so a mid-write disk error immediately interrupts blocked senders.
         const sendAll = Stream.runForEach(chunks, (chunk) =>
-          channel.send(chunk).pipe(Effect.mapError((error) => mapChannelWriteError(path, error))),
+          channel.send(chunk).pipe(Effect.mapError((error) => mapChannelError(path, error))),
         ).pipe(
-          Effect.andThen(channel.finish().pipe(Effect.mapError((error) => mapChannelWriteError(path, error)))),
+          Effect.andThen(channel.finish().pipe(Effect.mapError((error) => mapChannelError(path, error)))),
         )
         return Effect.all([sendAll, readBulkWriteOutcome(path, channel)], {
           concurrency: 2,
@@ -1201,7 +1199,7 @@ export const make = (id: Environment.ID): Interface => {
           Effect.sync(() => channel.reset(Mux.ResetCode.Cancel, "Stream closed")),
         ).pipe(
           Effect.map(({ channel }) =>
-            channel.chunks.pipe(Stream.mapError((error) => mapChannelReadError(path, error))),
+            channel.chunks.pipe(Stream.mapError((error) => mapChannelError(path, error, true))),
           ),
         )
       }),

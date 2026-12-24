@@ -78,7 +78,7 @@ export function metadata(output: Output) {
 
 // A command can print text that looks like an exit notice. Keep the boundary
 // between the command's own text and the notice the shell appended.
-export function backgroundMetadata(output: Output) {
+function backgroundMetadata(output: Output) {
   return { outputLength: (output.output || noOutput(output.exit)).length }
 }
 

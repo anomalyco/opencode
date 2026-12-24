@@ -189,9 +189,8 @@ const load = Effect.fnUntraced(function* (db: DatabaseService, hashes: ReadonlyS
         .from(LegacyBlobTable)
         .where(inArray(LegacyBlobTable.hash, batch))
         .all()
-        .pipe(Effect.orDie)) {
+        .pipe(Effect.orDie))
         blobs.set(BlobStore.Hash.make(row.hash), Buffer.from(row.data).toString("base64"))
-      }
   }
   return blobs
 })
@@ -253,6 +252,28 @@ const legacyReferenced = exists(
   sql`(select 1 from ${LegacyBlobRefTable} where ${LegacyBlobRefTable.hash} = ${LegacyBlobTable.hash})`,
 )
 
+/** Pre-blob-store media stay readable in the legacy SQLite table without migrating them at startup. */
+const legacyBlobData = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  hashes: ReadonlyArray<BlobStore.Hash>,
+  referencedOnly: boolean,
+) {
+  const blobs = new Map<string, { readonly mime: string; readonly data: Buffer }>()
+  for (const batch of DatabaseBatch.batches(hashes, 1))
+    for (const row of yield* db
+      .select({ hash: LegacyBlobTable.hash, mime: LegacyBlobTable.mime, data: LegacyBlobTable.data })
+      .from(LegacyBlobTable)
+      .where(
+        referencedOnly
+          ? and(inArray(LegacyBlobTable.hash, batch), legacyReferenced)
+          : inArray(LegacyBlobTable.hash, batch),
+      )
+      .all()
+      .pipe(Effect.orDie))
+      blobs.set(row.hash, { mime: row.mime, data: row.data })
+  return blobs
+})
+
 export const loadMeta = Effect.fnUntraced(function* (
   db: DatabaseService,
   hashes: ReadonlySet<BlobStore.Hash>,
@@ -297,7 +318,7 @@ export const loadMeta = Effect.fnUntraced(function* (
       for (const { hash, ...rest } of found) meta.set(hash, rest)
     }
   }
-  return meta as ReadonlyMap<string, Meta>
+  return meta
 })
 
 const keepFile =
@@ -344,14 +365,7 @@ export const read = Effect.fnUntraced(function* (db: DatabaseService, hash: Blob
       if (data !== undefined) return { mime: blob.mime, data }
     }
   }
-  const legacy = yield* db
-    .select({ mime: LegacyBlobTable.mime, data: LegacyBlobTable.data })
-    .from(LegacyBlobTable)
-    .where(and(eq(LegacyBlobTable.hash, hash), legacyReferenced))
-    .limit(1)
-    .get()
-    .pipe(Effect.orDie)
-  return legacy && { mime: legacy.mime, data: legacy.data }
+  return (yield* legacyBlobData(db, [hash], true)).get(hash)
 })
 
 /** The row a ref keeps its blob alive for: a message at its `seq`, or a pending inbox row at its `enqueued_seq`. */
@@ -366,7 +380,7 @@ type Pending = Map<BlobStore.Hash, BlobStore.Bytes>
 type AssistantPart = SessionMessage.Assistant["content"][number]
 
 /** Reads the `media_blob` flag from the Flag.Service in scope on every call; without one, it is off. */
-export const enabled = Effect.gen(function* () {
+const enabled = Effect.gen(function* () {
   const flag = yield* Effect.serviceOption(Flag.Service)
   if (Option.isNone(flag) || !(yield* supported)) return false
   return yield* flag.value.enabled("media_blob")

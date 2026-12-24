@@ -59,9 +59,10 @@ export const Plugin = define({
     }
     yield* ctx.provider.transform((providers) => {
       const next: typeof sources.models = new Map()
+      const canonicals = new Map<string, string>()
       for (const [id, item] of configuredProviders(loaded.entries)) {
         const providerID = id
-        const { current, source, changed } = overlayProvider(providers, providerID, item)
+        const { current, source, changed } = overlayProvider(providers, providerID, item, undefined, canonicals)
         const named = item.identity
         if (named)
           providers.update(providerID, (provider) => {
@@ -255,11 +256,15 @@ function overlayProvider(
   providerID: string,
   item: ConfigProvider.Info,
   integrationID?: ConfigIntegration.Document["integrationID"],
+  canonicals?: Map<string, string>,
 ) {
   const current = providers.get(providerID)
   const source = providers.get(item.canonical ?? current?.provider.canonical ?? providerID)
   const nextCanonical = item.canonical !== undefined ? (source?.provider.canonical ?? item.canonical) : undefined
-  const changed = nextCanonical !== undefined && nextCanonical !== current?.provider.canonical
+  const previousCanonical = canonicals?.get(providerID)
+  const changed =
+    nextCanonical !== undefined &&
+    (previousCanonical === undefined ? nextCanonical !== current?.provider.canonical : item.canonical !== previousCanonical)
   providers.update(providerID, (provider) => {
     if (changed && source && source.provider !== provider)
       Object.assign(provider, structuredClone(source.provider), {
@@ -276,6 +281,7 @@ function overlayProvider(
     if (item.headers !== undefined) provider.headers = Provider.mergeHeaders(provider.headers, item.headers)
     if (item.body !== undefined) provider.body = Provider.mergeOverlay(provider.body, item.body)
   })
+  if (item.canonical !== undefined) canonicals?.set(providerID, item.canonical)
   return { current, source, changed }
 }
 

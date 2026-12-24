@@ -22,8 +22,9 @@ pub fn basename(path: &str) -> &str {
     path[root..].rsplit(SEPARATORS).next().unwrap_or(path)
 }
 
-/// Draft tabs persist only their directory. Recognize the managed scratch layout on
-/// either server OS, including on restore before the session and project lists load.
+/// Sessions from the removed `no_project` experiment live in managed scratch folders. Draft tabs
+/// persist only their directory, so recognize the layout on either server OS, including on restore
+/// before the session and project lists load.
 pub fn is_scratch(path: &str) -> bool {
     let name = basename(path);
     name.len() == 36 && name.bytes().enumerate().all(|(i, b)| match i {

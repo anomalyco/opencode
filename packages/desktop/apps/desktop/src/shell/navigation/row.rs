@@ -5,6 +5,7 @@ use opencode_feature_settings::new_navigation::RowAction;
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
+use opencode_ui::tab::TabExt;
 use opencode_ui::virtual_key::{format_u64, with_prefixed_key, with_stack_key_parts};
 use rune::{Color, El, GrowthSpec, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
@@ -44,7 +45,6 @@ pub(super) fn render_row(
     under_project: bool,
     under_server: bool,
     actions: &[RowAction],
-    virtual_band: bool,
 ) -> El {
     let el = match r {
         Row::Draft(d) => render_draft_row(s, p, d, selected, pos, size),
@@ -67,7 +67,7 @@ pub(super) fn render_row(
     // Every move, between sections, to or from the pins, or a jump within a section, mounts the
     // row under a new key: it fades out where it was and in where it lands, as Manual's rows do
     // (`row_motion`), while its slots fold.
-    el.transition(if virtual_band { rune::Transition::none() } else { row_motion::fade(*s.appearance_state.reduced_motion) })
+    el.transition(row_motion::fade(*s.appearance_state.reduced_motion))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -89,7 +89,7 @@ pub(super) fn render_section_rows(
             Row::Session(sr) => Some(sr.depth),
             Row::Draft(_) => None,
         });
-        let row_el = render_row(s, p, r, selected == Some(r.selection_key()), next_depth, idx + 1, size, shown, servers, under_project, under_server, actions, false);
+        let row_el = render_row(s, p, r, selected == Some(r.selection_key()), next_depth, idx + 1, size, shown, servers, under_project, under_server, actions);
         list = list.child(slot(s, el().key(r.vkey(&sec.id)).w_full().child(row_el)));
     }
     list
@@ -139,6 +139,7 @@ fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected:
     };
     with_prefixed_key("nav-draft-", id, |draft_key| {
         rune::memo(draft_key, ver, || {
+            let close_uid = uid.to_owned();
             let uid = uid.to_owned();
             row()
                 .key(draft_key)
@@ -157,6 +158,16 @@ fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected:
                 .hover(if selected { p.pressed } else { p.hover })
                 .focus_inset(p)
                 .on_press(move |s: &mut App, tx: &mut Tx| s.select_tab(&uid, tx))
+                .closable_tab(move |s: &mut App, tx: &mut Tx| {
+                    let before = (*s.route).clone();
+                    super::archive::select_next_if_current(s, &close_uid, tx);
+                    s.close_tab(&close_uid, tx);
+                    if *s.route != before {
+                        tx.instant();
+                    } else if s.animate_sidebar_tabs() {
+                        tx.animated();
+                    }
+                })
                 .child(icon(&ic::EDIT, 14.0).color(p.icon_muted))
                 .child(
                     // Draft rows match session rows: muted idle and text selected.
@@ -306,6 +317,8 @@ fn render_session_row(
             let end_pad = ROW_END_PAD + if sr.subagents.is_some() { TOGGLE_SIZE + 4.0 } else { 0.0 };
             let (srv_open, id_open) = (info.server.clone(), info.id.clone());
             let (srv_hover, id_hover) = (info.server.clone(), info.id.clone());
+            let (srv_mid, id_mid) = (info.server.clone(), info.id.clone());
+            let hideable = !sr.archived && !sr.session.archived;
             let (srv_menu, id_menu, archived, pinned, archive_action) = (
                 info.server.clone(),
                 info.id.clone(),
@@ -472,6 +485,13 @@ fn render_session_row(
                 .child(stack)
                 .children(heard.map(|tab| crate::view::sidebar::pins::speaker_mark(p, tab)))
                 .children(sr.subagents.map(|view| subagent_toggle(p, sr, view)));
+            let row_el = if hideable {
+                row_el.closable_tab(move |s: &mut App, tx: &mut Tx| {
+                    super::row_actions::quick_hide(s, &srv_mid, &id_mid, act_menu, tx);
+                })
+            } else {
+                row_el.non_closable_tab::<App>()
+            };
             let row_el = if draggable { pinned_drag(row_el, sr.uid(), drag_offset, drag_lifted) } else { row_el };
             if muted || has_draft {
                 let tab_status = match sr.status {

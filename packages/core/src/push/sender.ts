@@ -161,7 +161,7 @@ export const message = (notification: Notification) => {
   })
 }
 
-export const level = (device: PushList.Stored, sessions: Record<string, Push.Bell>, sessionID: string) =>
+const level = (device: PushList.Stored, sessions: Record<string, Push.Bell>, sessionID: string) =>
   device.sessions[sessionID]?.level ?? sessions[sessionID]?.level ?? device.settings.default
 
 const layer = Layer.effect(
