@@ -28,7 +28,32 @@ export class Threshold extends Schema.Class<Threshold>("Config.Compaction.Thresh
   percent: Percent,
 }) {}
 
+export const SkillMode = Schema.Literals(["off", "big", "custom"]).annotate({
+  identifier: "Config.Compaction.SkillMode",
+})
+
+export const SkillID = Schema.String.check(Schema.isNonEmpty()).annotate({
+  identifier: "Config.Compaction.SkillID",
+})
+
+export class SkillWarn extends Schema.Class<SkillWarn>("Config.Compaction.SkillWarn")({
+  notice: PositiveInt,
+  strong: PositiveInt,
+  stop: PositiveInt,
+}) {}
+
+export class SkillSettings extends Schema.Class<SkillSettings>("Config.Compaction.SkillSettings")({
+  mode: SkillMode,
+  custom: Schema.Struct({ include: Schema.Array(SkillID).check(Schema.isNonEmpty()) }).pipe(optional),
+  big: Schema.Struct({ followup: Schema.Boolean }).pipe(optional),
+  warn: SkillWarn.pipe(optional),
+  agents: Schema.Record(Schema.String, Schema.Boolean).pipe(optional),
+}) {}
+
 export class Info extends Schema.Class<Info>("Config.Compaction")({
+  // Why: skill adherence is an additive global policy next to
+  // the trigger settings; `off` (the default when absent) keeps the original compaction behavior.
+  skills: SkillSettings.pipe(optional),
   auto: Schema.Boolean.pipe(optional),
   background: Schema.Boolean.pipe(optional).annotate({
     description:
