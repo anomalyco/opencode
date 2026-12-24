@@ -10,7 +10,7 @@ import {
   assetMime,
   assetType,
   fileURLPath,
-  mentionedAssets,
+  mentionedReplyAssets,
   networkPath,
   pathFlavor,
 } from "@opencode/util/media"
@@ -24,13 +24,23 @@ import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
 import { EnvironmentPath } from "../environment/path.js"
 import { Environments } from "../environments.js"
+import { Machines } from "../machine/machines.js"
 import { DatabaseBatch } from "../database/batch.js"
 import { SessionEvent } from "./event.js"
 import { SessionHistory } from "./history.js"
 import { SessionMessage } from "./message.js"
 import type { SessionSchema } from "./schema.js"
-import { BlobRefTable, LegacyBlobRefTable, LegacyBlobTable, SessionAssetTable, SessionMessageTable, SessionPartTable, SessionTable } from "./sql.js"
+import {
+  BlobRefTable,
+  LegacyBlobRefTable,
+  LegacyBlobTable,
+  SessionAssetTable,
+  SessionMessageTable,
+  SessionPartTable,
+  SessionTable,
+} from "./sql.js"
 import { SessionStored } from "./stored.js"
+import { Workspace } from "../workspace.js"
 
 type DatabaseService = Database.Interface["db"]
 type Row = typeof SessionAssetTable.$inferSelect
@@ -63,6 +73,16 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionAsset") {}
 
+export class MachinesEnabled extends Context.Service<MachinesEnabled, Effect.Effect<boolean>>()(
+  "@opencode/SessionAsset/MachinesEnabled",
+) {}
+
+export const machinesEnabledNode = makeGlobalNode({
+  service: MachinesEnabled,
+  layer: Layer.succeed(MachinesEnabled, Effect.succeed(false)),
+  deps: [],
+})
+
 const DEFAULT_LIMIT = 100
 
 const SESSION_EVENTS: ReadonlySet<string> = new Set(
@@ -75,6 +95,7 @@ const layer = Layer.effect(
     const bus = yield* Bus.Service
     const db = (yield* Database.Service).db
     const environments = yield* Environments.Service
+    const machinesEnabled = yield* MachinesEnabled
     const scope = yield* Effect.scope
     // The sessions a client listed since this process started, which events keep current; any other catches up when
     // it is listed. Each has its own writer and its own events, so a slow machine or sandbox holds up only its own.
@@ -106,8 +127,9 @@ const layer = Layer.effect(
         .pipe(Effect.orDie)
       if (!row) return undefined
       const environmentID = row.workspaceID === null ? Environment.localID : Environment.ID.make(row.workspaceID)
+      const sandboxed = row.workspaceID !== null
       if ((yield* environments.availability(environmentID))._tag !== "Ready")
-        return { directory: row.directory, environmentID } satisfies Placement
+        return { directory: row.directory, environmentID, sandboxed } satisfies Placement
       const environment = yield* environments.get(environmentID)
       const home = environment.home
         ? yield* environment.home.pipe(
@@ -115,7 +137,7 @@ const layer = Layer.effect(
             Effect.orElseSucceed(() => undefined),
           )
         : undefined
-      return { directory: row.directory, environmentID, environment, home } satisfies Placement
+      return { directory: row.directory, environmentID, environment, home, sandboxed } satisfies Placement
     })
 
     // A staged revert hides its message and what follows, so a client learns of changes to those rows only once it is
@@ -138,7 +160,7 @@ const layer = Layer.effect(
       place: Placement,
       messageIDs: ReadonlyArray<SessionMessage.ID>,
     ) {
-      const indexed = yield* indexMessages(db, sessionID, place, messageIDs)
+      const indexed = yield* indexMessages(db, sessionID, place, environments, machinesEnabled, messageIDs)
       yield* publish(sessionID, indexed.diff)
       for (const messageID of messageIDs)
         if (indexed.unchecked.has(messageID)) state.unchecked.add(messageID)
@@ -158,10 +180,10 @@ const layer = Layer.effect(
       }
       // Nothing happened since: only the files that could not be checked are, once the environment answers.
       if (current) {
-        if (place.environment) yield* reindex(sessionID, state, place, [...state.unchecked])
+        if (place.environment || state.unchecked.size > 0) yield* reindex(sessionID, state, place, [...state.unchecked])
         return
       }
-      const indexed = yield* indexSession(db, sessionID, place)
+      const indexed = yield* indexSession(db, sessionID, place, environments, machinesEnabled)
       yield* publish(sessionID, indexed.diff)
       state.seq = latest
       state.unchecked = new Set(indexed.unchecked)
@@ -189,7 +211,7 @@ const layer = Layer.effect(
       const place = messageID || retry ? yield* placement(sessionID) : undefined
       const messages = [
         ...(messageID ? [messageID] : []),
-        ...(retry && place?.environment ? [...state.unchecked].filter((id) => id !== messageID) : []),
+        ...(retry ? [...state.unchecked].filter((id) => id !== messageID) : []),
       ]
       if (place && messages.length > 0) yield* reindex(sessionID, state, place, messages)
       if (event.type === SessionEvent.RevertEvent.Committed.type) yield* publish(sessionID, yield* sweep(db, sessionID))
@@ -377,7 +399,11 @@ const layer = Layer.effect(
   }),
 )
 
-export const node = makeGlobalNode({ service: Service, layer, deps: [Bus.node, Database.node, Environments.node] })
+export const node = makeGlobalNode({
+  service: Service,
+  layer,
+  deps: [Bus.node, Database.node, Environments.node, machinesEnabledNode],
+})
 
 /** How long one file check may take before its environment counts as not answering. */
 const CHECK_TIMEOUT = "10 seconds"
@@ -473,7 +499,13 @@ interface Diff {
 }
 
 /** Indexes every message of a session that can hold an asset, and drops the rows of every other. */
-const indexSession = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID, place: Placement) {
+const indexSession = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  place: Placement,
+  environments: Environments.Interface,
+  machinesEnabled: Effect.Effect<boolean>,
+) {
   const parts = db
     .select({ id: SessionPartTable.message_id })
     .from(SessionPartTable)
@@ -486,6 +518,7 @@ const indexSession = Effect.fnUntraced(function* (db: DatabaseService, sessionID
             or(
               fileContent(SessionPartTable.data),
               writeCall(SessionPartTable.data),
+              transferCall(SessionPartTable.data),
               and(readCall(SessionPartTable.data), namesMedia(SessionPartTable.data)),
             ),
           ),
@@ -517,6 +550,7 @@ const indexSession = Effect.fnUntraced(function* (db: DatabaseService, sessionID
             or(
               fileContent(SessionMessageTable.data),
               writeCall(SessionMessageTable.data),
+              transferCall(SessionMessageTable.data),
               namesMedia(SessionMessageTable.data),
               inArray(SessionMessageTable.id, parts),
             ),
@@ -527,7 +561,11 @@ const indexSession = Effect.fnUntraced(function* (db: DatabaseService, sessionID
     .orderBy(asc(SessionMessageTable.seq))
     .all()
     .pipe(Effect.orDie)
-  const next = yield* Effect.forEach(rows, (row) => assetRows(db, sessionID, place, row), { concurrency: 4 })
+  const next = yield* Effect.forEach(
+    rows,
+    (row) => assetRows(db, sessionID, place, environments, machinesEnabled, row),
+    { concurrency: 4 },
+  )
   const unchecked = new Set(rows.filter((_, index) => !next[index]!.checked).map((row) => row.id))
   return {
     diff: yield* write(
@@ -546,6 +584,8 @@ const indexMessages = Effect.fnUntraced(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
   place: Placement,
+  environments: Environments.Interface,
+  machinesEnabled: Effect.Effect<boolean>,
   messageIDs: ReadonlyArray<SessionMessage.ID>,
 ) {
   const rows = yield* Effect.forEach(DatabaseBatch.batches(messageIDs, 1, 1), (batch) =>
@@ -556,7 +596,11 @@ const indexMessages = Effect.fnUntraced(function* (
       .all()
       .pipe(Effect.orDie),
   ).pipe(Effect.map((pages) => pages.flat()))
-  const next = yield* Effect.forEach(rows, (row) => assetRows(db, sessionID, place, row), { concurrency: 4 })
+  const next = yield* Effect.forEach(
+    rows,
+    (row) => assetRows(db, sessionID, place, environments, machinesEnabled, row),
+    { concurrency: 4 },
+  )
   const unchecked = new Set(rows.filter((_, index) => !next[index]!.checked).map((row) => row.id))
   return {
     diff: yield* write(
@@ -595,6 +639,8 @@ const sweep = Effect.fnUntraced(function* (db: DatabaseService, sessionID: Sessi
 interface Placement {
   readonly directory: string
   readonly environmentID: Environment.ID
+  /** Whether the session lives in its own workspace sandbox rather than the server's own disk. */
+  readonly sandboxed: boolean
   /** Where the session's files are checked: the server's own disk, or its workspace sandbox. Missing while cold. */
   readonly environment?: Environment.Interface
   readonly home?: string
@@ -687,6 +733,12 @@ const COMPARED = [
 const same = (current: Row, next: Insert) =>
   COMPARED.every((column) => (current[column] ?? null) === (next[column] ?? null))
 
+/** An environment a draft names that is not the session's own, resolved once per message. */
+interface TargetEnvironment {
+  readonly environment: Environment.Interface
+  readonly home?: string
+}
+
 /**
  * What one message shows, as rows, and whether every file it names was checked. Corrupt messages show nothing rather
  * than stopping the index.
@@ -695,6 +747,8 @@ const assetRows = Effect.fnUntraced(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
   place: Placement,
+  environments: Environments.Interface,
+  machinesEnabled: Effect.Effect<boolean>,
   row: typeof SessionMessageTable.$inferSelect,
 ) {
   const [message] = yield* SessionHistory.decodeMessageRowsWithRefs(db, [row]).pipe(
@@ -704,16 +758,65 @@ const assetRows = Effect.fnUntraced(function* (
   const drafts = extract(message, place.directory, place.home)
   const hashes = [...new Set(drafts.flatMap((draft) => (draft.hash ? [draft.hash] : [])))]
   const blobs = hashes.length === 0 ? new Map<string, Blob>() : yield* blobsOf(db, sessionID, hashes)
-  const environment = place.environment
-  // None for a draft whose file could not be checked, as in a cold sandbox or one that stopped answering.
+  // Cross-environment targets need both a server-local session and machines enabled. Otherwise a draft naming one
+  // is dropped as though it named no file, so it is neither indexed nor left unchecked.
+  const allowCrossEnv = !place.sandboxed && (yield* machinesEnabled)
+  // Resolved once per named environment, so several mentions on one machine share its availability and home.
+  const targets = new Map<Environment.ID, Option.Option<TargetEnvironment | undefined>>()
+  if (allowCrossEnv)
+    for (const id of new Set(drafts.flatMap((draft) => (draft.target ? [draft.target.environment] : [])))) {
+      const availability = yield* environments.availability(id)
+      // An unknown machine or workspace holds no file, while one that is merely offline or cold may hold it later.
+      if (
+        availability._tag === "Unavailable" &&
+        (Schema.is(Machines.NotFound)(availability.error) || Schema.is(Workspace.NotFound)(availability.error))
+      ) {
+        targets.set(id, Option.some(undefined))
+        continue
+      }
+      if (availability._tag !== "Ready") {
+        targets.set(id, Option.none())
+        continue
+      }
+      const environment = yield* environments.get(id)
+      const home = environment.home
+        ? yield* environment.home.pipe(
+            Effect.timeout(CHECK_TIMEOUT),
+            Effect.orElseSucceed(() => undefined),
+          )
+        : undefined
+      targets.set(id, Option.some({ environment, home }))
+    }
+  // None for a draft whose file could not be checked, as in a cold sandbox, an offline machine or one that stopped
+  // answering.
   const resolved = yield* Effect.forEach(
     drafts,
-    (draft) =>
-      !draft.candidates
-        ? Effect.succeed(Option.some(undefined))
-        : environment
-          ? findFile(environment, draft.candidates, draft.type, draft.mime)
-          : Effect.succeed(Option.none()),
+    (draft) => {
+      if (draft.target) {
+        if (!allowCrossEnv) return Effect.succeed(Option.some(undefined))
+        const target = targets.get(draft.target.environment)!
+        if (Option.isNone(target)) return Effect.succeed(Option.none())
+        const ready = Option.getOrUndefined(target)
+        if (!ready) return Effect.succeed(Option.some(undefined))
+        return EnvironmentPath.resolvePrefixed({
+          machine: draft.target.environment,
+          written: draft.target.written,
+          text: `${draft.target.environment}:${draft.target.written}`,
+          rules: ready.environment.path,
+          home: Effect.succeed(ready.home),
+          rejectWindowsShare: true,
+        }).pipe(
+          Effect.flatMap((absolute) => findFile(ready.environment, [absolute], draft.type, draft.mime)),
+          Effect.catchTags({
+            "Machine.WindowsShareNotAllowed": () => Effect.succeed(Option.some(undefined)),
+            "Machine.NotAbsolute": () => Effect.succeed(Option.some(undefined)),
+          }),
+        )
+      }
+      if (!draft.candidates) return Effect.succeed(Option.some(undefined))
+      if (!place.environment) return Effect.succeed(Option.none())
+      return findFile(place.environment, draft.candidates, draft.type, draft.mime)
+    },
     { concurrency: 8 },
   )
   const keys = new Set<string>()
@@ -723,8 +826,8 @@ const assetRows = Effect.fnUntraced(function* (
     if (Option.isNone(found) && !draft.hash) return []
     const file = Option.getOrUndefined(found)
     const blob = draft.hash ? blobs.get(draft.hash) : undefined
-    // A file's appearances share its path, whatever bytes each showed.
-    const key = file ? `file:${place.environmentID}:${file.path}` : draft.hash ? `sha256:${draft.hash}` : undefined
+    // A file's appearances share its environment and path, whatever bytes each showed.
+    const key = file ? `file:${file.environmentID}:${file.path}` : draft.hash ? `sha256:${draft.hash}` : undefined
     // A file that is not there shows nothing, and a file the message shows twice shows once.
     if (!key || keys.has(key)) return []
     keys.add(key)
@@ -745,7 +848,7 @@ const assetRows = Effect.fnUntraced(function* (
         key,
         blob_id: blob?.id ?? null,
         path: file?.path ?? null,
-        environment_id: file ? place.environmentID : null,
+        environment_id: file ? file.environmentID : null,
         // The bytes it showed when the message holds them, whether or not they are stored as a blob; else the file's.
         bytes: blob?.bytes ?? draft.bytes ?? file?.bytes ?? null,
         width: blob?.width ?? draft.width ?? file?.width ?? null,
@@ -757,7 +860,8 @@ const assetRows = Effect.fnUntraced(function* (
     ]
   })
   // Without a home, even a completed tool or reply naming ~/… can produce no candidates.
-  const pendingHome = message.type === "assistant" && (!environment || (environment.home && place.home === undefined))
+  const pendingHome =
+    message.type === "assistant" && (!place.environment || (place.environment.home && place.home === undefined))
   return { rows, checked: !pendingHome && resolved.every(Option.isSome) }
 })
 
@@ -813,9 +917,11 @@ const findFile = (
     for (const candidate of candidates) {
       const info = yield* fileInfo(environment, candidate)
       if (info?.type !== "file") continue
-      if (type === "document" || info.size === 0) return { path: candidate, bytes: info.size }
+      if (type === "document" || info.size === 0)
+        return { environmentID: environment.id, path: candidate, bytes: info.size }
       const probed = yield* probeFile(environment, candidate, info.size, mime)
       return {
+        environmentID: environment.id,
         path: candidate,
         bytes: info.size,
         width: probed?.width,
@@ -878,6 +984,15 @@ const readBytes = (files: Environment.Interface["files"], path: string, offset: 
     Effect.orElseSucceed(() => undefined),
   )
 
+/** Where a completed copy or move wrote, from its input or its output. */
+function transferTarget(input: Readonly<Record<string, unknown>>, state: SessionMessage.ToolStateCompleted) {
+  if (typeof input.to === "string") return input.to
+  const output = "output" in state ? state.output : undefined
+  if (typeof output === "string") return output
+  if (typeof output !== "object" || output === null || !("to" in output) || typeof output.to !== "string") return
+  return output.to
+}
+
 /** One asset a message shows, before its bytes or file are looked up. */
 interface Draft {
   readonly slot: string
@@ -897,8 +1012,16 @@ interface Draft {
   readonly durationMs?: number
   /** The paths it may be at, most likely first. */
   readonly candidates?: ReadonlyArray<string>
+  /** The environment and path it was written at, when it names another machine or workspace. */
+  readonly target?: { readonly environment: Environment.ID; readonly written: string }
   /** How a reply named it, as written. */
   readonly text?: string
+}
+
+/** The environment and path a prefixed path names, as `linux:/work/a.png` or `local:~/a.png`. */
+function parseTarget(value: string) {
+  const parsed = EnvironmentPath.parse(value)
+  return parsed ? { environment: parsed.environment, written: parsed.path } : undefined
 }
 
 // A part holds fewer items than this.
@@ -933,6 +1056,17 @@ const nestedFile = Schema.is(
     input: Schema.Struct({ path: Schema.String }),
   }),
 )
+
+const nestedTransfer = Schema.is(
+  Schema.Struct({
+    tool: Schema.Literals(["machine.copy", "machine.move", "machine_copy", "machine_move"]),
+    status: Schema.Literal("completed"),
+    input: Schema.Struct({ to: Schema.String }),
+  }),
+)
+
+/** The tools that write a file where they were told, so the file it wrote is an asset. */
+const TRANSFERS: ReadonlySet<string> = new Set(["machine.copy", "machine.move", "machine_copy", "machine_move"])
 
 function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: string, home?: string): Draft[] {
   if (message.type === "user")
@@ -988,13 +1122,15 @@ function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: 
     const nested = Array.isArray(calls)
       ? calls.flatMap((call, index) => (nestedFile(call) ? [{ call, index }] : []))
       : []
+    const nestedTransfers = Array.isArray(calls)
+      ? calls.flatMap((call, index) => (nestedTransfer(call) ? [{ call, index }] : []))
+      : []
     const reads = new Set(nested.flatMap(({ call }) => (call.tool === "read" ? [call.input.path] : [])))
-    const direct = part.name === "read" && named ? resolve(named) : undefined
+    const directRead = part.name === "read" ? named : undefined
     const files = content.flatMap((item, index): Draft[] => {
       if (item.type !== "file") return []
       const type = assetType(item.mime, item.name)
       if (!type) return []
-      const target = item.name && reads.has(item.name) ? resolve(item.name) : direct
       const common = {
         slot: `tool:${part.id}:${index}`,
         position: ordinal(at, index),
@@ -1005,7 +1141,10 @@ function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: 
         callID: part.id,
       }
       // What `read` shows is a file: its appearances share the file's key, and it stays current.
-      const read = target ? { candidates: [target] } : {}
+      const readPath = item.name && reads.has(item.name) ? item.name : directRead
+      const target = readPath ? parseTarget(readPath) : undefined
+      const resolved = target || !readPath ? undefined : resolve(readPath)
+      const read = target ? { target } : resolved ? { candidates: [resolved] } : {}
       // Any tool may return a URI, so a malformed `media:` one falls through to name nothing.
       if (Schema.is(SessionStored.Ref)(item.uri)) return [{ ...common, ...read, hash: SessionStored.refHash(item.uri) }]
       const data = /^data:[^,]*;base64,(.+)$/s.exec(item.uri)?.[1]
@@ -1029,12 +1168,14 @@ function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: 
     })
     // A document read as text has no file item; the completed call is its only record.
     const pathDraft = (tool: "read" | "write", path: string, index?: number): Draft[] => {
-      const mime = assetMime(path, flavor)
+      const target = parseTarget(path)
+      const rules = target ? pathFlavor(target.written) : flavor
+      const mime = assetMime(target ? target.written : path, rules)
       if (!mime) return []
       const type = assetType(mime)
       if (!type || (tool === "read" && type !== "document")) return []
-      const target = resolve(path)
-      if (!target) return []
+      const resolved = target ? undefined : resolve(path)
+      if (!target && !resolved) return []
       const slot = `${tool === "read" ? "read" : "written"}:${part.id}`
       return [
         {
@@ -1044,7 +1185,29 @@ function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: 
           type,
           mime,
           callID: part.id,
-          candidates: [target],
+          ...(target ? { target } : { candidates: [resolved!] }),
+        },
+      ]
+    }
+    const transferDraft = (to: string, callID: string, index?: number): Draft[] => {
+      const target = parseTarget(to)
+      const rules = target ? pathFlavor(target.written) : flavor
+      const mime = assetMime(target ? target.written : to, rules)
+      if (!mime) return []
+      const type = assetType(mime)
+      if (!type) return []
+      const resolved = target ? undefined : resolve(to)
+      if (!target && !resolved) return []
+      const slot = `written:${callID}`
+      return [
+        {
+          slot: index === undefined ? slot : `${slot}:${index}`,
+          position: ordinal(at, content.length + (index ?? 0)),
+          source: "written",
+          type,
+          mime,
+          callID,
+          ...(target ? { target } : { candidates: [resolved!] }),
         },
       ]
     }
@@ -1056,7 +1219,12 @@ function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: 
           if (call.tool === "read" && returned.has(call.input.path)) return []
           return pathDraft(call.tool, call.input.path, index)
         }),
+        ...nestedTransfers.flatMap(({ call, index }) => transferDraft(call.input.to, part.id, index)),
       ]
+    }
+    if (TRANSFERS.has(part.name)) {
+      const to = transferTarget(input, part.state)
+      return to ? [...files, ...transferDraft(to, part.id)] : files
     }
     if (named && part.name === "write") return [...files, ...pathDraft("write", named)]
     if (named && part.name === "read" && !files.length) return pathDraft("read", named)
@@ -1065,22 +1233,39 @@ function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: 
   // A reply is read once it is finished, not while it streams.
   if (message.time.completed === undefined) return tools
   const texts = message.content.flatMap((part, at) => (part.type === "text" ? [{ text: part.text, at }] : []))
-  const replies = mentionedAssets(
+  const replies = mentionedReplyAssets(
     texts.map((part) => part.text),
     directory,
     home,
   ).flatMap((mentions, part) =>
-    mentions.map(
-      (mention, index): Draft => ({
-        slot: `text:${part}:${index}`,
-        position: ordinal(texts[part]!.at, index),
-        source: "reply",
-        type: assetType(mention.mime)!,
-        mime: mention.mime,
-        candidates: mention.candidates,
-        text: mention.text,
-      }),
-    ),
+    mentions.flatMap((mention, index): Draft[] => {
+      if (mention.kind === "local")
+        return [
+          {
+            slot: `text:${part}:${index}`,
+            position: ordinal(texts[part]!.at, index),
+            source: "reply",
+            type: assetType(mention.mime)!,
+            mime: mention.mime,
+            candidates: mention.candidates,
+            text: mention.text,
+          },
+        ]
+      // A name `parse` reads back is a machine, a workspace or `local`; anything else is not an environment.
+      const parsed = EnvironmentPath.parse(`${mention.environment}:${mention.path}`)
+      if (!parsed) return []
+      return [
+        {
+          slot: `text:${part}:${index}`,
+          position: ordinal(texts[part]!.at, index),
+          source: "reply",
+          type: assetType(mention.mime)!,
+          mime: mention.mime,
+          target: { environment: parsed.environment, written: parsed.path },
+          text: mention.text,
+        },
+      ]
+    }),
   )
   return [...tools, ...replies]
 }
@@ -1102,6 +1287,7 @@ function attachments(metadata: unknown, directory: string): Draft[] {
     const mime = named === "application/rtf" || named === "image/svg+xml" ? named : attachment.mime
     const type = assetType(mime, attachment.name)
     if (!type) return []
+    const target = parseTarget(attachment.path)
     return [
       {
         slot: `attachment:${index}`,
@@ -1110,7 +1296,7 @@ function attachments(metadata: unknown, directory: string): Draft[] {
         type,
         mime,
         name: attachment.name,
-        candidates: [pathFlavor(directory).resolve(directory, attachment.path)],
+        ...(target ? { target } : { candidates: [pathFlavor(directory).resolve(directory, attachment.path)] }),
       },
     ]
   })
@@ -1156,6 +1342,8 @@ const fileContent = (data: SQLiteColumn) => sql`instr(${data}, '"type":"file"')`
 // Direct calls use name; Code Mode keeps nested calls in metadata.toolCalls with a tool field.
 const writeCall = (data: SQLiteColumn) => sql`(instr(${data}, '"name":"write"') or instr(${data}, '"tool":"write"'))`
 const readCall = (data: SQLiteColumn) => sql`(instr(${data}, '"name":"read"') or instr(${data}, '"tool":"read"'))`
+const transferCall = (data: SQLiteColumn) =>
+  sql`(instr(${data}, '"name":"machine_copy"') or instr(${data}, '"name":"machine_move"') or instr(${data}, '"tool":"machine.copy"') or instr(${data}, '"tool":"machine.move"') or instr(${data}, '"tool":"machine_copy"') or instr(${data}, '"tool":"machine_move"'))`
 // LIKE folds ASCII case, as `.PNG` counts too. The extensions are constants written into the statement, so it binds
 // none of them.
 const namesMedia = (data: SQLiteColumn): SQL =>

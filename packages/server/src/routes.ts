@@ -5,7 +5,7 @@ import { CodeModeApi } from "@opencode/core/codemode/api"
 import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { Node } from "@opencode/util/effect/app-node"
+import { makeGlobalNode, Node } from "@opencode/util/effect/app-node"
 import { fetchLayer, httpClient, httpFetch } from "@opencode/util/effect/app-node-platform"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Bus } from "@opencode/core/bus"
@@ -203,6 +203,16 @@ function makeRoutes(
     Bus.node.replace(Bus.configured({ persist: options.events?.persist })),
     App.node.replace(App.configured(options.app)),
     ModelsDev.node.replace(ModelsDev.configured(options.models)),
+    SessionAsset.machinesEnabledNode.replace(
+      makeGlobalNode({
+        service: SessionAsset.MachinesEnabled,
+        layer: Layer.effect(
+          SessionAsset.MachinesEnabled,
+          Effect.map(MachinesFlag.Service, (flag) => flag.enabled),
+        ),
+        deps: [MachinesFlag.node],
+      }),
+    ),
     httpFetch.replace(fetchLayer(options.fetch)),
     Watcher.node.replace(Watcher.configured({ enabled: options.fs?.filewatcher })),
     FileWatch.node.replace(FileWatch.configured({ enabled: options.fs?.filewatcher })),
