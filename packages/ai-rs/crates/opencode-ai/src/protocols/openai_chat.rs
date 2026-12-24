@@ -1142,7 +1142,12 @@ fn lower_tool_result(
 fn lower_media_part(part: &MediaPart, hooks: &LoweringHooks<'_>) -> Result<Value> {
     let mime = part.media.media_type.to_ascii_lowercase();
     if let Some(subtype) = mime.strip_prefix("audio/") {
-        let media = part.media.inline().ok_or_else(|| {
+        let data = if hooks.audio_data_url {
+            part.media.inline_data_url()
+        } else {
+            part.media.inline_base64()
+        }
+        .ok_or_else(|| {
             AiError::invalid_request(
                 "OpenAI Chat requires inline media (bytes or base64); url/ref sources must be materialized first",
             )
@@ -1153,17 +1158,12 @@ fn lower_media_part(part: &MediaPart, hooks: &LoweringHooks<'_>) -> Result<Value
             "wave" | "vnd.wave" => "wav",
             other => other,
         };
-        let data = if hooks.audio_data_url {
-            media.data_url
-        } else {
-            media.base64
-        };
         return Ok(
             json!({ "type": "input_audio", "input_audio": { "data": data, "format": format } }),
         );
     }
     if mime == "application/pdf" {
-        let data_url = part.media.inline_base64().map(|b64| format!("data:{mime};base64,{b64}")).ok_or_else(|| {
+        let data_url = part.media.inline_data_url().ok_or_else(|| {
             AiError::invalid_request(
                 "OpenAI Chat requires inline media (bytes or base64); url/ref sources must be materialized first",
             )
