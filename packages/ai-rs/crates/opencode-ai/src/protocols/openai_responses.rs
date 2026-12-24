@@ -1232,11 +1232,11 @@ fn lower_media(
     let mime = part.media.media_type.to_ascii_lowercase();
     // Inline audio goes as an `input_audio` data URL; headerless PCM also needs its sample rate.
     if mime.starts_with("audio/")
-        && let Some(inline) = part.media.inline()
+        && let Some(data_url) = part.media.inline_data_url()
     {
         let mut obj = Map::new();
         obj.insert("type".into(), Value::String("input_audio".into()));
-        obj.insert("audio_url".into(), Value::String(inline.data_url));
+        obj.insert("audio_url".into(), Value::String(data_url));
         if mime == "audio/pcm" {
             let mut format = Map::new();
             format.insert("type".into(), Value::String("audio/pcm".into()));
@@ -2605,7 +2605,6 @@ impl ResponsesParser {
                         name: name.clone(),
                         namespace: namespace.clone(),
                         text: initial_input.clone(),
-                        input: None,
                     }));
                 }
                 self.tool_order.push(item_id.clone());
@@ -2656,7 +2655,6 @@ impl ResponsesParser {
                 name: tool.name.clone(),
                 namespace: tool.namespace.clone(),
                 text: suffix.to_owned(),
-                input: None,
             }));
         } else if let Some(d) = delta
             && !d.is_empty()
@@ -2668,7 +2666,6 @@ impl ResponsesParser {
                 name: tool.name.clone(),
                 namespace: tool.namespace.clone(),
                 text: d.to_owned(),
-                input: None,
             }));
         }
     }
@@ -2707,7 +2704,6 @@ impl ResponsesParser {
             name: tool.name.clone(),
             namespace: tool.namespace.clone(),
             text: suffix.to_owned(),
-            input: None,
         }));
         if let Some(raw_text) = streamed {
             let (parsed_json, header) = openai_freeform::parse(spec, &raw_text);

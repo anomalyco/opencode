@@ -20,8 +20,8 @@ use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
 use crate::protocols::anthropic_threads::{self, ThreadObserver};
 use crate::protocols::prepare::{
-    adds_tools, effort_update, fit_thinking_budget, parse_partial_json, reported_billing,
-    resolve_effort_updates, tools_update, wrap_system_update,
+    adds_tools, effort_update, fit_thinking_budget, reported_billing, resolve_effort_updates,
+    tools_update, wrap_system_update,
 };
 use crate::protocols::shared::{can_finalize_tools, flatten_tools, json_number_f64, sum_tokens};
 use crate::schema::events::{
@@ -2938,13 +2938,11 @@ impl ParserState {
                     && let Some(OpenBlock::Tool(tool)) = self.blocks.get_mut(&idx)
                 {
                     tool.input.push_str(&partial);
-                    let parsed = parse_partial_json(&tool.input);
                     events.push(StreamEvent::ToolInputDelta(ToolInputDeltaEvent {
                         id: tool.id.clone(),
                         name: tool.name.clone(),
                         namespace: None,
                         text: partial.into_owned(),
-                        input: Some(parsed),
                     }));
                 }
             }

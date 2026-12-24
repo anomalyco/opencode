@@ -1,5 +1,7 @@
 //! Pure protocol helpers shared across all wire API implementations.
 
+#[cfg(any(test, feature = "openai-responses"))]
+use std::borrow::Cow;
 #[cfg(any(
     test,
     feature = "openai-responses",
@@ -260,6 +262,9 @@ pub(crate) fn project_tool_schemas(
                 None
             }
         });
+    if matches!(sanitizer, None | Some(ToolSchemaSanitizer::None)) {
+        return;
+    }
 
     let project_entries = |entries: Vec<ToolEntry>| -> Vec<ToolEntry> {
         entries
@@ -1328,16 +1333,16 @@ pub fn strip_effort_updates(request: &Request) -> Request {
 pub fn resolve_effort_updates(
     request: &Request,
     current: Option<ReasoningEffort>,
-) -> (Request, Option<ReasoningEffort>) {
+) -> (Cow<'_, Request>, Option<ReasoningEffort>) {
     let updates: Vec<&EffortPart> = request.messages.iter().filter_map(effort_update).collect();
     if updates.is_empty() {
-        return (request.clone(), current);
+        return (Cow::Borrowed(request), current);
     }
     if updates.last().and_then(|u| u.effort.as_ref()) != current.as_ref() {
-        return (strip_effort_updates(request), current);
+        return (Cow::Owned(strip_effort_updates(request)), current);
     }
     let initial_effort = updates.first().and_then(|u| u.previous.clone());
-    (request.clone(), initial_effort)
+    (Cow::Borrowed(request), initial_effort)
 }
 
 #[cfg(any(test, feature = "openai-responses"))]
