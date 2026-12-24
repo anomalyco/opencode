@@ -34,6 +34,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Changed
 
+- **Open Responses WebSocket:** deferred HTTP fallback body serialization (when auth does not read the body) and request compression (`zstd`/`gzip`) until a WebSocket turn actually falls back to HTTP, avoiding wasted CPU and retained buffers on successful WebSocket turns.
 - **OpenAI Chat hoisted tool attachments:** image, video, and audio attachments hoisted from tool results into the trailing `user` message now emit a preceding text part with the file's `name` (when non-empty) so parallel tool results remain distinguishable; PDF `file` parts continue to carry `file.filename` directly.
 - **OpenAI Chat streaming:** added a fast-path decoder for common SSE delta frames to reduce per-chunk CPU overhead.
 - **OpenAI Chat `systemUpdates`:** Chat Completions models declaring `capabilities.systemUpdates: true` (such as DeepSeek V4.1-Flash and DeepSeek V4-Pro) now emit mid-conversation system updates as standalone `role: "system"` messages (preserving prefix caches and deferring updates across pending tool calls).
@@ -51,6 +52,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Removed
 
+- **Breaking: Tool input deltas:** removed `ToolInputDelta.input`. Delta events now carry only raw `text` fragments without reparsing accumulated JSON; parsed input remains available on the final `tool-call` event.
 - **Breaking: Structured output:** removed `ai.object`, the `schema` option on `generate`, `stream`, and `loop`, and `ObjectResponse`.
 - **Breaking: Internal entry point:** removed the `@opencode/ai/internal` export.
 - **Breaking: `openaiCompatibleResponses`:** removed `openaiCompatibleResponses` and `@opencode/ai/providers/openai-compatible-responses`. Use `openaiCompatible({ baseURL }).model(id, { api: "responses" })` or `@opencode/ai/providers/openai-compatible/responses`.

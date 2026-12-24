@@ -7,7 +7,7 @@ import { DatabaseMigration } from "@opencode/core/database/migration"
 import workspaceNameMigration from "@opencode/core/database/migration/20260410174513_workspace-name"
 import eventSourcedSessionInputMigration from "@opencode/core/database/migration/20260604172448_event_sourced_session_input"
 import projectDirStrategyMigration from "@opencode/core/database/migration/20260612174303_project_dir_strategy"
-import { sqliteLayer } from "@opencode/core/database/sqlite.workerd"
+import { resultCode, sqliteLayer } from "@opencode/core/database/sqlite.workerd"
 import type { DurableObjectStorage } from "@opencode/core/database/sqlite.workerd"
 import { makeDurableObjectStorage } from "./fixture/durable-object-storage"
 import { tempGlobalLayer } from "./fixture/global"
@@ -262,5 +262,42 @@ describe("sqlite.workerd", () => {
     expect(result.directories).toEqual([
       { project_id: "prj_1", directory: "/repo", type: "main", strategy: null, time_created: 1 },
     ])
+  })
+
+  test.each([
+    ["SQLITE_ERROR", 1],
+    ["SQLITE_BUSY", 5],
+    ["SQLITE_LOCKED", 6],
+    ["SQLITE_READONLY", 8],
+    ["SQLITE_IOERR", 10],
+    ["SQLITE_CORRUPT", 11],
+    ["SQLITE_FULL", 13],
+    ["SQLITE_CANTOPEN", 14],
+    ["SQLITE_NOTADB", 26],
+  ])("resultCode parses %s from the error message suffix without mutating the error", (name, code) => {
+    const error = new Error(`query failed: ${name}`)
+    expect(resultCode(error)).toBe(code)
+    expect(Object.keys(error)).toEqual([])
+  })
+
+  test("resultCode parses the primary code with an offset or extended suffix", () => {
+    expect(resultCode(new Error("no such table: session_search: SQLITE_ERROR"))).toBe(1)
+    expect(resultCode(new Error("no such table: session_search at offset 14: SQLITE_ERROR"))).toBe(1)
+    expect(resultCode(new Error("disk I/O error: SQLITE_IOERR (extended: SQLITE_IOERR_WRITE)"))).toBe(10)
+    expect(
+      resultCode(new Error("no such collation sequence: SQLITE_ERROR (extended: SQLITE_ERROR_MISSING_COLLSEQ)")),
+    ).toBe(1)
+  })
+
+  test("resultCode returns undefined for unmapped codes, non-suffix matches, and non-Error values", () => {
+    expect(resultCode(new Error("not authorized: SQLITE_AUTH"))).toBeUndefined()
+    expect(
+      resultCode(new Error("UNIQUE constraint failed: t.x: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_UNIQUE)")),
+    ).toBeUndefined()
+    expect(resultCode(new Error("SQLITE_ERROR happened earlier"))).toBeUndefined()
+    expect(resultCode(new Error("boom"))).toBeUndefined()
+    expect(resultCode(null)).toBeUndefined()
+    expect(resultCode("SQLITE_ERROR")).toBeUndefined()
+    expect(resultCode({ message: "x: SQLITE_ERROR" })).toBeUndefined()
   })
 })

@@ -659,7 +659,6 @@ impl CohereStreamState {
                             name: existing.name.clone(),
                             namespace: None,
                             text: args.to_owned(),
-                            input: None,
                         }));
                     }
                 } else {
@@ -700,7 +699,6 @@ impl CohereStreamState {
                             name: name.clone(),
                             namespace: None,
                             text: args.to_owned(),
-                            input: None,
                         }));
                     }
                     self.tools.insert(
