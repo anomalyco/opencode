@@ -3367,6 +3367,64 @@ describe("SessionRunnerLLM", () => {
     })
   })
 
+  scenario("keeps compaction hook edits when shrinking a previous checkpoint", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    const compaction = yield* SessionCompaction.Service
+    const canary = "CANARY-7f3a91"
+    s.currentModel = testModel("large-history", { context: 1_000_000, output: 32_000 })
+    yield* s.llm.push(
+      TestLLM.text(`Old answer ${canary}`, "old-answer"),
+      TestLLM.text(`Recent answer ${canary}`, "recent-answer"),
+      TestLLM.text(`## Objective\n- Summary mentions ${canary}`, "summary-1"),
+    )
+    yield* s.runPrompt("Old question")
+    yield* s.runPrompt(`Recent question ${canary}`)
+    yield* s.session.compact({ sessionID })
+    yield* s.resume
+
+    const checkpoint = (yield* s.context).findLast(
+      (message) => message.type === "compaction" && message.status === "completed",
+    )
+    expect(checkpoint?.summary).toContain(canary)
+    expect(checkpoint?.metadata?.recent).toContain(canary)
+
+    yield* s.llm.push(
+      TestLLM.text("Big answer", "big-answer"),
+      TestLLM.text("Small answer 1", "small-answer-1"),
+      TestLLM.text("Small answer 2", "small-answer-2"),
+    )
+    yield* s.runPrompt(`Big request: ${"x".repeat(20_000)}`)
+    yield* s.runPrompt("Small request 1")
+    yield* s.runPrompt("Small request 2")
+    yield* compaction.transform((editor) => editor.configure({ buffer: 3_000, keep: 0 }))
+    s.currentModel = testModel("smaller-history", { context: 7_000, output: 1_000 })
+    let hookOutput = ""
+    yield* hooks.register("session", "compaction", (event) =>
+      Effect.sync(() => {
+        for (const message of event.messages) {
+          const content = message.content as Array<LLMRequest["messages"][number]["content"][number]>
+          for (let index = 0; index < content.length; index++) {
+            const part = content[index]
+            if (part?.type !== "text") continue
+            content[index] = TextPart.make(part.text.replaceAll(canary, "[REDACTED]"))
+          }
+        }
+        hookOutput = event.messages
+          .flatMap((message) => message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])))
+          .join("\n")
+      }),
+    )
+    s.requests.length = 0
+    yield* s.llm.push(TestLLM.text("## Objective\n- Recovered", "summary-2"))
+    yield* s.session.compact({ sessionID })
+    yield* s.resume
+
+    const sent = JSON.stringify(s.requests.at(-1)?.messages)
+    expect(hookOutput).not.toContain(canary)
+    expect(sent).toContain("characters omitted")
+    expect(sent).not.toContain(canary)
+  })
+
   for (const model of [
     languageModel({
       id: "gpt-5",
