@@ -501,7 +501,11 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 // Guarantee 8: the first load or post-gap resync of the open session lands settled,
                 // nothing grows or drips in. One read up from its end stays where it is.
                 session_view::line_reveal::settle(s, tx);
-                session_view::jump::settle(s, tx);
+                if first || cold {
+                    session_view::jump::settle(s, tx);
+                } else {
+                    session_view::jump::settle_in_place(s, tx);
+                }
             }
         }
         Incoming::LookupMissing(id) => {
