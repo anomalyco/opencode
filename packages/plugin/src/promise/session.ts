@@ -71,8 +71,9 @@ export type SessionRequestKind = "primary" | "compaction" | "title" | "generate"
 
 /**
  * Runs whenever a Session resolves the model for a request, before anything is built for it. `model` starts as the
- * Session's or agent's selection; change it to serve this request with another model from the same provider, including
- * models hidden from the picker. The Session keeps its selection, and the request and its records use the new model.
+ * Session's or agent's selection; change it to serve this request with another model from the same provider (including
+ * models hidden from the picker) or an available model from another configured provider (using that provider's
+ * credentials and hooks). The Session keeps its selection, and the request and its records use the new model.
  * Router models such as GitHub Copilot's Auto use it. Experimental.
  */
 export interface SessionModelResolve {

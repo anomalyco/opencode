@@ -143,9 +143,20 @@ const layer = Layer.effect(
         })).model
         if (model.providerID === ref.providerID && model.id === ref.id && model.variant === ref.variant)
           return yield* resolver.resolveModel(selected.info, selected.variant)
-        // Same provider only: the model may be hidden from the picker, and its credentials and hooks stay the selection's.
-        const resolved = model.providerID === ref.providerID ? yield* resolver.resolve(model) : undefined
-        if (resolved) return resolved
+        // Same-provider resolution may target models hidden from the picker.
+        if (model.providerID === ref.providerID) {
+          const resolved = yield* resolver.resolve(model)
+          if (resolved) return resolved
+          return yield* new ModelUnavailableError({ providerID: model.providerID, modelID: model.id })
+        }
+        // Cross-provider resolution requires an available model and uses its provider's credentials and hooks.
+        const target = (yield* available()).find(
+          (item) => item.providerID === model.providerID && item.id === model.id,
+        )
+        if (target) return yield* resolver.resolveModel(target, model.variant)
+        const named = (yield* providers.get(model.providerID))?.experimental?.identity
+        if (named !== undefined)
+          yield* identities.token(named).pipe(Effect.mapError((cause) => new Integration.AuthorizationError({ cause })))
         return yield* new ModelUnavailableError({ providerID: model.providerID, modelID: model.id })
       }),
     })
