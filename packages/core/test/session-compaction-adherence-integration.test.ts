@@ -28,9 +28,17 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Skill as SkillSchema } from "@opencode/schema/skill"
 import { Token } from "@opencode/core/util/token"
 import { DateTime, Effect, Layer, Stream } from "effect"
+import { Permission } from "@opencode/core/permission"
+import { Tool } from "@opencode/core/tool"
+import { SkillTool } from "@opencode/core/tool/plugin/skill"
+import { FSUtil } from "@opencode/util/fs-util"
+import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
+import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { testEffect } from "./lib/effect"
 import { languageModel } from "../../ai/test/lib/model"
 import { TestDatabase } from "./lib/database"
+import { executeTool, registerToolPlugin, toolIdentity, toolNodeReplacements } from "./lib/tool"
+import { permissionLayer } from "./lib/permission"
 
 // WHY (K01): this is the productive compaction path (real SessionCompaction.Service -> durable
 // Compaction.Ended -> SessionSkillAdherenceService), never a direct E injection into measure/afterCompaction.
@@ -59,7 +67,7 @@ const client = TestAI.layer({
     ),
   generate: () => Effect.die("unused"),
 })
-const knownSkills = ["todo"].map((id) =>
+const knownSkills = ["todo", "other"].map((id) =>
   SkillSchema.Info.make({
     id: SkillSchema.ID.make(id),
     name: SkillSchema.Name.make(id),
@@ -68,6 +76,13 @@ const knownSkills = ["todo"].map((id) =>
     content: `body of ${id}`,
   }),
 )
+// WHY (K04): the skill tool is registered exactly as in tool-skill.test.ts so the
+// exclude/include sequence runs through the real tool dispatcher.
+const skillToolNode = makeLocationNode({
+  name: "test/skill-tool-plugin",
+  layer: Layer.effectDiscard(registerToolPlugin(SkillTool.Plugin)),
+  deps: [Tool.node, FSUtil.node, Skill.node, Permission.node, Bus.node],
+})
 const layer = AppNodeBuilder.build(
   LayerNode.group([
     Database.node,
@@ -78,13 +93,25 @@ const layer = AppNodeBuilder.build(
     SessionCompaction.node,
     SessionModelRequest.node,
     PluginHooks.node,
+    Tool.node,
+    skillToolNode,
   ]),
   [
     TestDatabase.replacement,
     Bus.node.replace(Bus.configured({ persist: true })),
     aiClient.replace(client),
     Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
-    Skill.node.replace(Layer.mock(Skill.Service, { list: () => Effect.succeed(knownSkills) })),
+    ...toolNodeReplacements(permissionLayer({ assert: () => Effect.void })),
+    Skill.node.replace(
+      Layer.mock(Skill.Service, {
+        list: () => Effect.succeed(knownSkills),
+        // WHY (K04): the skill tool resolves/approves the same known IDs the dispatcher sequence uses.
+        resolve: (id: string) => Effect.succeed(knownSkills.find((skill) => skill.id === id)),
+        instructions: (id: string) => Effect.succeed(knownSkills.find((skill) => skill.id === id)?.content ?? ""),
+        files: () => Effect.undefined,
+        approval: (id: string) => Effect.succeed({ resources: [id], save: [id] }),
+      }),
+    ),
   ],
 )
 const it = testEffect(layer)
@@ -337,5 +364,108 @@ it.effect("K03 failed native compaction publishes no adherence hint", () =>
     expect(outcome.status).toBe("failed")
     expect(yield* synthetics(sessionID)).toHaveLength(0)
     console.log(`K03 failed native outcome=${JSON.stringify(outcome)}`)
+  }),
+)
+
+// WHY (K04): the full acceptance sequence through the productive skill-tool entrance:
+// load todo+other, exclude todo, compact (only other), include todo, compact (both once).
+it.effect("K04 skill tool exclude/include controls persist and steer re-injection", () =>
+  Effect.gen(function* () {
+    const sessionID = Session.ID.make("ses_k04_controls")
+    const session = yield* insert(sessionID, "body of todo")
+    const db = (yield* Database.Service).db
+    yield* db
+      .insert(SessionMessageTable)
+      .values({
+        id: SessionMessage.ID.create(),
+        session_id: sessionID,
+        type: "skill",
+        seq: 2,
+        time_created: 2,
+        time_updated: 2,
+        data: { skill: "other", name: "other", text: "body of other", time: { created: 2 } },
+      })
+      .run()
+      .pipe(Effect.orDie)
+    const tools = yield* Tool.Service
+    const call = (id: string, action?: string) =>
+      executeTool(tools, {
+        sessionID,
+        ...toolIdentity,
+        call: {
+          type: "tool-call" as const,
+          id: `call_${id}_${action ?? "load"}`,
+          name: "skill",
+          input: action === undefined ? { id } : { id, action },
+        },
+      })
+    expect((yield* call("todo")).status).toBe("completed")
+    expect((yield* call("other")).status).toBe("completed")
+    expect((yield* call("missing", "exclude")).status).toBe("error")
+    expect((yield* call("todo", "exclude")).status).toBe("completed")
+
+    // Durable control is readable back from the database (the restart-equivalent read).
+    const controls = (yield* synthetics(sessionID))
+      .map((row) => row.data as { text?: string; metadata?: Record<string, unknown> })
+      .filter((row) => ["exclude", "include"].includes((row.metadata?.skillAdherence as any)?.kind))
+    expect(controls).toHaveLength(1)
+    expect((controls[0]?.metadata?.skillAdherence as any)?.skill).toBe("todo")
+
+    // Controls never enter the model-visible history.
+    const store = yield* SessionStore.Service
+    const history = yield* store.context(sessionID)
+    const rendered = JSON.stringify(toLLMMessages(history, SessionRunnerModel.resolved(model, {
+      capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+      cost: [],
+      limit: { context: 0, input: 1000000, output: 32000 },
+    }).ref))
+    expect(rendered).not.toContain("will not be re-injected")
+
+    const compaction = yield* SessionCompaction.Service
+    yield* compaction.transform((editor) =>
+      editor.configure({ keep: 0, skillAdherence: { mode: "big", followup: true, warn: { notice: 10, strong: 25, stop: 50 } } }),
+    )
+    const ctx = {
+      session,
+      messages: [
+        SessionMessage.User.make({
+          id: SessionMessage.ID.create(),
+          type: "user",
+          text: "compact me",
+          time: { created: DateTime.makeUnsafe(0) },
+        }),
+      ],
+      model: SessionRunnerModel.resolved(model, {
+        capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+        cost: [],
+        limit: { context: 0, input: 1000000, output: 32000 },
+      }),
+      agent: { id: Agent.defaultID, info: Agent.Info.default(Agent.defaultID) },
+      initial: [] as never[],
+      tools: { definitions: [], execute: () => Effect.die("unused") },
+    }
+    const reinjects = () =>
+      Effect.map(synthetics(sessionID), (rows) =>
+        rows
+          .map((row) => row.data as { metadata?: Record<string, unknown> })
+          .filter((row) => (row.metadata?.skillAdherence as any)?.kind === "reinject")
+          .map((row) => `${(row.metadata?.skillAdherence as any)?.compactionSeq}:${(row.metadata?.skillAdherence as any)?.skill}`),
+      )
+    expect(yield* compaction.compact({ reason: "manual", context: ctx, inputID: SessionMessage.ID.create() })).toEqual({
+      status: "completed",
+    })
+    const first = yield* reinjects()
+    expect(first).toHaveLength(1)
+    expect(first[0]).toEndWith(":other")
+
+    expect((yield* call("todo", "include")).status).toBe("completed")
+    expect(yield* compaction.compact({ reason: "manual", context: ctx, inputID: SessionMessage.ID.create() })).toEqual({
+      status: "completed",
+    })
+    const all = yield* reinjects()
+    const secondEpoch = all.filter((entry) => entry.startsWith(`${first[0]!.split(":")[0]}`) === false)
+    expect(all).toHaveLength(3)
+    expect(secondEpoch.sort()).toEqual([expect.stringContaining(":other"), expect.stringContaining(":todo")].sort())
+    console.log(`K04 reinjects=${all.join(",")}`)
   }),
 )
