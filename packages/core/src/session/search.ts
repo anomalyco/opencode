@@ -210,14 +210,26 @@ const searchSessions = Effect.fnUntraced(function* (
     directory: input.directory,
     subagents: input.sessionID ? true : (input.subagents ?? true),
   })
+  // Cap hits per session before the overall limit, so one long session cannot crowd out the others.
   const runMatch = (expression: string) =>
     db.all<{ source_id: string; session_id: string; score: number }>(sql`
-      SELECT d.source_id AS source_id, d.session_id AS session_id,
-        bm25(session_search, 3.0, 2.0, 1.5, 1.0) AS score
-      FROM session_search
-      JOIN session_search_document AS d ON d.id = session_search.rowid
-      JOIN session_v2 ON session_v2.id = d.session_id
-      WHERE session_search MATCH ${expression}${filters.length > 0 ? sql` AND ${and(...filters)}` : sql``}
+      WITH hit AS MATERIALIZED (
+        SELECT d.source_id AS source_id, d.session_id AS session_id,
+          bm25(session_search, 3.0, 2.0, 1.5, 1.0) AS score
+        FROM session_search
+        JOIN session_search_document AS d ON d.id = session_search.rowid
+        JOIN session_v2 ON session_v2.id = d.session_id
+        WHERE session_search MATCH ${expression}${filters.length > 0 ? sql` AND ${and(...filters)}` : sql``}
+      ),
+      ranked AS (
+        SELECT source_id, session_id, MIN(score) AS score,
+          ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY MIN(score)) AS position
+        FROM hit
+        GROUP BY session_id, source_id
+      )
+      SELECT source_id, session_id, score
+      FROM ranked
+      WHERE position <= ${MAX_MATCHES_PER_SESSION}
       ORDER BY score
       LIMIT ${hitLimit}
     `)

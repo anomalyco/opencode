@@ -143,6 +143,24 @@ const setup = Effect.gen(function* () {
 })
 
 describe("SessionSearch", () => {
+  it.effect("returns every matching session even when one has more hits than the candidate pool", () =>
+    Effect.gen(function* () {
+      const { search, addSession, addMessages, buildIndex } = yield* setup
+      yield* addSession({ id: "long" })
+      yield* addSession({ id: "short" })
+      yield* addMessages(
+        "long",
+        Array.from({ length: 125 }, (_, index) => user(`long${index}`, "zephyrmarker")),
+      )
+      yield* addMessages("short", [user("short1", `zephyrmarker ${"Background context. ".repeat(100)}`)])
+      yield* buildIndex
+
+      const found = yield* search.search({ query: "zephyrmarker" })
+      expect(found.results?.map((r) => r.sessionID)).toEqual([ses("long"), ses("short")])
+      expect(found.results?.[0]?.matches.length).toBe(3)
+    }),
+  )
+
   it.effect("fails with IndexUnavailableError when searching before the index exists, while listing still works", () =>
     Effect.gen(function* () {
       const { search, addSession } = yield* setup
