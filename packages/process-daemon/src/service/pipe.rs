@@ -222,6 +222,8 @@ fn start_pipe(
         killer: Mutex::new(Box::new(ProcessKiller(Arc::clone(&process)))),
         cancel: Mutex::new(Some(cancel)),
         process: Some(process),
+        #[cfg(unix)]
+        pty_child: None,
         info,
         joins: Mutex::new(Some(joins)),
     })

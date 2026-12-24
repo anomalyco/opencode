@@ -564,3 +564,29 @@ fn controller_switches_without_disconnecting_observers() {
         .expect("latest remaining controller is promoted on detach");
     service.terminate(terminal.id).expect("terminal removed");
 }
+
+#[test]
+fn terminate_kills_a_program_that_ignores_sighup() {
+    let service = std::sync::Arc::new(TerminalService::default());
+    let mut request = command("trap '' HUP; echo ready; while :; do sleep 1; done");
+    request
+        .env
+        .insert("PATH".into(), env::var("PATH").unwrap_or_default());
+    let terminal = service.create_pty(request).expect("create terminal");
+    let pid = terminal.pid.expect("pid") as i32;
+    wait_for(|| {
+        service
+            .read_rows(terminal.id, None)
+            .is_ok_and(|rows| rows.lines.iter().any(|line| line == "ready"))
+    });
+
+    let (done, terminated) = std::sync::mpsc::channel();
+    let terminating = std::sync::Arc::clone(&service);
+    thread::spawn(move || done.send(terminating.terminate(terminal.id).is_ok()));
+    let answer = terminated.recv_timeout(Duration::from_secs(10));
+    if answer.is_err() {
+        // SAFETY: kill has no memory preconditions; terminate has not reaped the child.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    assert_eq!(answer, Ok(true), "terminate did not return");
+}
