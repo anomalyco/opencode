@@ -1747,9 +1747,9 @@ describe("ShellTool", () => {
           expect(moved.map((job) => job.type)).toEqual(["codemode"])
           const result = yield* Fiber.join(script)
           const jobID = String(result.metadata?.jobID)
-          expect(result.output.output).toContain(
-            `Script ${jobID} is still running after 1 minute and moved to the background.`,
-          )
+          // Moved by the user before its timeout, so its receipt doesn't say the timeout elapsed.
+          expect(result.output.output).toContain(`Script ${jobID} was moved to the background.`)
+          expect(result.output.output).not.toContain("is still running after")
           yield* Effect.promise(() => Bun.write(path.join(tmp.path, "release"), ""))
           // The script got the shell's real result, not a "moved to the background" stand-in.
           const payload = (yield* Fiber.join(notice)).valueOrUndefined?.data.item.payload

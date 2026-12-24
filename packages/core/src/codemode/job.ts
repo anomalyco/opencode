@@ -314,9 +314,12 @@ export const make = Effect.fnUntraced(function* (
           scope,
           repl,
         })
+        // Only a block that timed out waited its full timeout; the user can move the script to the background sooner.
         const status = options?.background
           ? `Script ${id} started in the background.`
-          : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background.`
+          : Option.isSome(blocked)
+            ? `Script ${id} was moved to the background.`
+            : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background.`
         const text = `${status} You'll be notified when it finishes. Don't poll, sleep, or run it again.`
         return {
           content: [{ type: "text" as const, text }],
