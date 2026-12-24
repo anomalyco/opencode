@@ -25,7 +25,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Hash } from "@opencode/util/hash"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { Context, DateTime, Effect, Fiber, Stream } from "effect"
+import { Context, DateTime, Deferred, Effect, Fiber, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import type { ChildProcessSpawner } from "effect/process"
 import { languageModel } from "../../ai/test/lib/model"
@@ -581,6 +581,7 @@ describe("SessionModelRequest project header fallback", () => {
     Effect.gen(function* () {
       const root = AbsolutePath.make("/home/user")
       const sessionProjectID = Project.ID.make("proj_home")
+      const started = yield* Deferred.make<void>()
       let attempt = 0
       const flakyProject = Project.Service.of({
         list: () => Effect.succeed([]),
@@ -589,7 +590,7 @@ describe("SessionModelRequest project header fallback", () => {
         sweep: () => Effect.void,
         resolve: (input) => {
           attempt++
-          if (attempt === 1) return Effect.never
+          if (attempt === 1) return Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))
           return Effect.succeed(resolvedVcs(input, "proj_recovered"))
         },
       })
@@ -610,6 +611,8 @@ describe("SessionModelRequest project header fallback", () => {
 
       // First request hits the 2s resolve timeout -> falls back to session.projectID
       const first = yield* Effect.forkChild(projectHeader(requests, session, messages), { startImmediately: true })
+      yield* Deferred.await(started)
+      yield* Effect.yieldNow
       yield* TestClock.adjust("2 seconds")
       expect(yield* Fiber.join(first)).toBe(sessionProjectID)
       expect(attempt).toBe(1)
