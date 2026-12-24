@@ -150,8 +150,8 @@ export const DirectOffers = Context.Reference<((id: string) => boolean) | undefi
 )
 
 /**
- * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `path` and `Bun` globals
- * and the `timeout` and `background` inputs, `agents` (`codemode_agents`) adds agent() and llm().
+ * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `path` and `Bun`
+ * globals, `agents` (`codemode_agents`) adds agent() and llm().
  */
 export type Mode = {
   readonly full: boolean
@@ -265,9 +265,9 @@ const description = (full: boolean, repl: boolean) =>
     'Inside `execute`, call only tools listed in the Code Mode catalog instructions or returned by `search`, via `tools` with their exact paths and signatures; ignore tools shown outside that catalog, which this runtime lacks. Don\'t infer or normalize names; keep bracket notation like `tools.<namespace>["tool-name"](input)`.',
     "Prefer an explicit `return`; if omitted, the final top-level expression becomes the result.",
     "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
+    "If a script is still running after its timeout (2 minutes by default), it moves to the background and keeps going; `background: true` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again.",
     ...(full
       ? [
-          "If a script is still running after its timeout (2 minutes by default), it moves to the background and keeps going; `background: true` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again.",
           // Only described with full Code Mode, where scripts can call write, edit and shell.
           "Put multi-line text in an input block and read it as `inputs.<name>`; nothing in it needs escaping. Pick a tag absent from the text and close with a line of just that tag, not a comment; for a trailing newline, leave an empty line before it.",
           "// @input: readme <<'END'",
@@ -279,7 +279,7 @@ const description = (full: boolean, repl: boolean) =>
       : []),
   ].join("\n")
 
-// Mirrors the shell tool's `timeout` and `background`; only with `full_codemode`, where every script runs as a job.
+// Mirrors the shell tool's `timeout` and `background`; every script in a session drain runs as a job.
 export const FullInput = Schema.Struct({
   ...CodeMode.Input.fields,
   timeout: Schema.optionalKey(PositiveInt).annotate({
@@ -1089,7 +1089,7 @@ export const create = (options: {
   const created = {
     name: "execute",
     description: description(options.mode.full, options.mode.full && options.mode.repl === true),
-    input: options.mode.full ? FullInput : CodeMode.Input,
+    input: FullInput,
     freeform: { type: "text", field: "code" },
     output: ExecuteOutput,
     // Typed by what wait settles, which the phases' generic result type widens.

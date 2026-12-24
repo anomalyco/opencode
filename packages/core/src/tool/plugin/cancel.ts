@@ -2,7 +2,6 @@ export * as CancelTool from "./cancel.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Option, Schema } from "effect"
-import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
 import type { JobList } from "../../job/list.js"
 import { Session } from "../../session.js"
@@ -35,7 +34,6 @@ export const Plugin = {
   effect: Effect.fn("CancelTool.Plugin")(function* (ctx: Context) {
     const jobs = yield* Job.Service
     const sessions = yield* Session.Service
-    const flags = yield* Flag.Service
     const { stopTree } = SessionStopTree.make(sessions, jobs)
 
     // Only the caller's own running work; another session's jobs read as missing.
@@ -89,7 +87,6 @@ export const Plugin = {
 
     yield* ctx.tool
       .transform((editor) => {
-        if (!flags.current().full_codemode.enabled) return
         editor.add({
           name,
           description,

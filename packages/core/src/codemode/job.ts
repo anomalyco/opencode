@@ -46,7 +46,7 @@ const waited = (timeout: number | undefined) =>
       : `${timeout / 1000} seconds`
 
 type Execute = (context: Tool.Context) => Effect.Effect<Tool.NormalizedResult, Tool.Error>
-/** The execute call's own `timeout` and `background` inputs, which only exist with `full_codemode`. */
+/** The execute call's own `timeout` and `background` inputs. */
 export type Options = { readonly timeout?: number; readonly background?: boolean }
 type Run = (context: Tool.Context, execute: Execute, options?: Options) => ReturnType<Execute>
 
@@ -248,7 +248,6 @@ export const make = Effect.fnUntraced(function* (
   const repl = Option.getOrUndefined(yield* Effect.serviceOption(CodeModeRepl.Service))
 
   return Effect.fn("CodeModeJob.execute")(function* (context: Tool.Context, execute: Execute, options?: Options) {
-    if (!(yield* flags.enabled("full_codemode"))) return yield* execute(context)
     const id = `cm_${Identifier.ascending()}`
     const sessionID = context.sessionID
     const worker = CodeModeAgents.isOpenWorker(sessionID)
