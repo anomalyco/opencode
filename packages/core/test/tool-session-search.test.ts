@@ -159,14 +159,27 @@ describe("SessionSearchTools", () => {
       yield* drain
       yield* SessionSearchTools.Plugin.effect(yield* PluginHost.make(plugins, "test"))
 
-      // Defaults to the caller's project; scope: "all" widens it.
+      // Defaults to all projects; scope: "project" narrows to the caller's project unless directory is set.
       const searched = yield* runCode(tools, `return await tools.opencode.session.search({ query: "walrus" })`)
       expect(searched.status).toBe("completed")
-      const scoped = JSON.parse(searched.content?.[0]?.type === "text" ? searched.content[0].text : "")
-      expect(scoped.results.map((r: { sessionID: string }) => r.sessionID)).toEqual([targetSession])
-      const everywhere = yield* runCode(tools, `return await tools.opencode.session.search({ query: "walrus", scope: "all" })`)
-      const all = JSON.parse(everywhere.content?.[0]?.type === "text" ? everywhere.content[0].text : "")
-      expect(all.results.map((r: { sessionID: string }) => r.sessionID).toSorted()).toEqual(["ses_elsewhere", targetSession].toSorted())
+      const all = JSON.parse(searched.content?.[0]?.type === "text" ? searched.content[0].text : "")
+      expect(all.items.map((r: { sessionID: string }) => r.sessionID).toSorted()).toEqual(
+        ["ses_elsewhere", targetSession].toSorted(),
+      )
+      const narrowed = yield* runCode(
+        tools,
+        `return await tools.opencode.session.search({ query: "walrus", scope: "project" })`,
+      )
+      expect(narrowed.status).toBe("completed")
+      const scoped = JSON.parse(narrowed.content?.[0]?.type === "text" ? narrowed.content[0].text : "")
+      expect(scoped.items.map((r: { sessionID: string }) => r.sessionID)).toEqual([targetSession])
+      const bypassed = yield* runCode(
+        tools,
+        `return await tools.opencode.session.search({ query: "walrus", scope: "project", directory: "/elsewhere" })`,
+      )
+      expect(bypassed.status).toBe("completed")
+      const byDir = JSON.parse(bypassed.content?.[0]?.type === "text" ? bypassed.content[0].text : "")
+      expect(byDir.items.map((r: { sessionID: string }) => r.sessionID)).toEqual(["ses_elsewhere"])
 
       const read = yield* runCode(
         tools,
