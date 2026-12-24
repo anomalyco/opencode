@@ -1,29 +1,29 @@
-# Plan: Model-dependent compaction thresholds
+# Plan: Modellabhängige Compaction-Schwellen
 
-Date 2026-12-24 · Implementation outline and acceptance (concise; details in `DEVELOPER.md` and `PAPER.md`)
+Stand 2026-12-24 · Umsetzungsvorlage und Abnahme (kurzgefasst, Details in `DEVELOPER.md` und `PAPER.md`)
 
-## Goal
+## Ziel
 
-An optional, local trigger `E = min(B, T)` for automatic compaction, configurable via global context-size classes plus absolute token or percentage values per provider and model. `B` remains the immutable overflow ceiling.
+Optionale, lokale Auslöseschwelle `E = min(B, T)` für automatische Compaction, konfigurierbar über Kontextklassen global sowie absolute Token-/Prozentwerte pro Provider und Modell. `B` bleibt die unveränderliche Overflow-Grenze.
 
-## Order
+## Reihenfolge
 
-1. **Schema (`packages/schema`)**: `Threshold` + `compaction.thresholds`; `compactionThreshold` (`PositiveInt`) and `compactionThresholdPercent` (`Percent`) in `Provider.Settings`; pick both into `Model.Settings`.
-2. **Resolution (`packages/core`)**: `DEFAULT_THRESHOLDS`, `triggerCeiling`, `thresholdTokens`, `shareTokens` in `session/compaction.ts`; carry both values on `model-resolver.ts:Resolved`.
-3. **Config flow**: `config/normalize.ts` decodes `thresholds` (reject the whole field on error); `config/plugin/observers.ts` forwards them to the compaction service.
-4. **Wiring**: switch `due()` and background preparation to `triggerCeiling`; keep the `selectModel` summary budget at `B`.
-5. **Docs**: extend `services/site/src/docs/content/compaction.mdx` without new headings (all 17 locale translations remain structurally valid).
-6. **Tests**: acceptance matrix `C01–C06`, schema rejection cases, normalization, existing compaction suites.
+1. **Schema (`packages/schema`)**: `Threshold` + `compaction.thresholds`; `compactionThreshold` (`PositiveInt`) und `compactionThresholdPercent` (`Percent`) in `Provider.Settings`; beide in `Model.Settings` aufnehmen.
+2. **Auflösung (`packages/core`)**: `DEFAULT_THRESHOLDS`, `triggerCeiling`, `thresholdTokens`, `shareTokens` in `session/compaction.ts`; Werte auf `model-resolver.ts:Resolved` tragen.
+3. **Konfigurationsfluss**: `config/normalize.ts` dekodiert `thresholds` (ganzes Feld bei Fehler verwerfen); `config/plugin/observers.ts` reicht sie an den Compaction-Service weiter.
+4. **Anschluss**: `due()` und Hintergrund-Vorbereitung auf `triggerCeiling` umstellen; `selectModel`-Budget bei `B` belassen.
+5. **Doku**: `services/site/src/docs/content/compaction.mdx` ohne neue Überschriften ergänzen (17 Übersetzungen bleiben strukturgültig).
+6. **Tests**: Akzeptanzmatrix `C01–C06`, Schema-Ablehnungsfälle, Normalisierung, bestehende Compaction-Suiten.
 
-## Acceptance criteria
+## Abnahmekriterien
 
-- `E = min(B, T)` in both paths; unknown window → `E = B`.
-- Precedence: absolute value > model percentage > class > buffer; model > provider.
-- Smallest covering class wins, list order irrelevant; `thresholds: []` = previous behavior.
-- Invalid values fail visibly with field path, no partial adoption.
-- No new fields in the provider request (`nativeSettings`).
-- Deterministic: `bun run check` (35/35), schema/core/site checks, `check-translations.ts`, site build.
+- `E = min(B, T)` in beiden Pfaden; unbekanntes Fenster → `E = B`.
+- Priorität: absoluter Wert > Modell-Prozent > Klasse > Buffer; Modell > Provider.
+- Kleinste deckende Klasse gewinnt, Reihenfolge der Liste irrelevant; `thresholds: []` = altes Verhalten.
+- Ungültige Werte scheitern sichtbar mit Feldpfad, keine teilweise Übernahme.
+- Keine neuen Felder im Provider-Request (`nativeSettings`).
+- Deterministisch: `bun run check` (35/35), Schema/Core-/Site-Checks, `check-translations.ts`, Site-Build.
 
-## Provenance
+## Provenienz
 
-Origin: `pQp/OpenCode-Compaction-Plan.md` (internal), `pQp/OpenCode-Compaction-Ergebnis.md` (internal, including live proof), commits `c09a5f6726` + `bb6902238b` on `origin/dev` @ `32b6188ec4`, rebased onto `upstream/dev` @ `84968efb94` without conflicts.
+Ursprung: `pQp/OpenCode-Compaction-Plan.md` (intern), `pQp/OpenCode-Compaction-Ergebnis.md` (intern, inkl. Live-Nachweis), `c09a5f6726` + `bb6902238b` (Code auf Basis von `origin/dev` @ `32b6188ec4`), rebased auf `upstream/dev` @ `84968efb94` ohne Konflikte.

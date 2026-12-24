@@ -242,6 +242,7 @@ const messageEntries = Effect.fnUntraced(function* (
   sessionID: SessionSchema.ID,
   boundary: Boundary,
   before?: number,
+  omitSkills = false,
 ): Effect.fn.Return<
   ReadonlyArray<{ readonly seq: number; readonly message: SessionMessage.Info }>,
   MessageDecodeError
@@ -274,8 +275,8 @@ const messageEntries = Effect.fnUntraced(function* (
   // A window that cannot replay leaves nothing to start from, so read from the compaction before it.
   const start = decoded[0]
   if (compaction && start && !replayable(start.message, boundary))
-    return yield* messageEntries(db, sessionID, boundary, compaction.seq)
-  const entries = compaction ? yield* withRecentText(db, sessionID, decoded) : decoded
+    return yield* messageEntries(db, sessionID, boundary, compaction.seq, omitSkills)
+  const entries = compaction ? yield* withRecentText(db, sessionID, decoded, omitSkills) : decoded
   // Re-expansion may cross a native checkpoint whose completion already advanced the instruction
   // epoch: the baseline supersedes the chronological updates before it. Forks seed their baseline
   // at sequence 0 but retain parent sequences, so the copied checkpoint still retires them.
@@ -306,6 +307,7 @@ export const recentText = Effect.fnUntraced(function* (
     db: DatabaseService,
     rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>,
   ) => Effect.Effect<ReadonlyArray<SessionMessage.MediaInfo>, MessageDecodeError>,
+  omitSkills = false,
 ) {
   const start = yield* db
     .select({ seq: SessionMessageTable.seq })
@@ -329,21 +331,31 @@ export const recentText = Effect.fnUntraced(function* (
     .pipe(Effect.orDie)
   // The recent text names attachments by mime and name only, so their bytes are never read.
   const kept = yield* decodeRows(db, rows)
-  return kept.map(SessionRecentText.messageToText).filter(Boolean).join("\n\n")
+  return kept
+    .map((message) => SessionRecentText.messageToText(message, { omitSkills }))
+    .filter(Boolean)
+    .join("\n\n")
 })
 
 const withRecentText = Effect.fnUntraced(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
   entries: ReadonlyArray<{ readonly seq: number; readonly message: SessionMessage.Info }>,
+  omitSkills = false,
 ) {
   const first = entries[0]
   const compaction = first?.message
   if (compaction?.type !== "compaction" || compaction.status !== "completed") return entries
   const keepID = compaction.metadata?.keepID
   if (!Schema.is(SessionMessage.ID)(keepID)) return entries
-  const recent = yield* recentText(db, sessionID, keepID, first.seq, (db, rows) =>
-    withParts(db, rows).pipe(Effect.flatMap((rows) => Effect.forEach(rows, decodeStoredRow, { concurrency: 1 }))),
+  const recent = yield* recentText(
+    db,
+    sessionID,
+    keepID,
+    first.seq,
+    (db, rows) =>
+      withParts(db, rows).pipe(Effect.flatMap((rows) => Effect.forEach(rows, decodeStoredRow, { concurrency: 1 }))),
+    omitSkills,
   )
   if (recent === undefined) return entries
   return [{ ...first, message: { ...compaction, metadata: { ...compaction.metadata, recent } } }, ...entries.slice(1)]
@@ -363,11 +375,14 @@ export const entriesForRunner = Effect.fn("SessionHistory.entriesForRunner")(fun
   sessionID: SessionSchema.ID,
   instructions: Instructions.List | undefined,
   boundary: Boundary,
+  // WHY (pQp/Skill-Adherence-Plan.md §03.2): in `big`, Liste B must also disappear from
+  // re-expanded recent text after replay, otherwise the same skills appear twice in the prompt.
+  omitSkills = false,
 ) {
   return yield* db
     .transaction(() =>
       Effect.gen(function* () {
-        const messages = yield* messageEntries(db, sessionID, boundary)
+        const messages = yield* messageEntries(db, sessionID, boundary, undefined, omitSkills)
         return {
           initial: instructions ? yield* InstructionState.initial(db, sessionID, instructions) : [],
           entries: messages,

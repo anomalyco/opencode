@@ -41,6 +41,8 @@ import { SessionHistory } from "./history.js"
 import { InstructionEntry } from "./instruction-entry.js"
 import { SessionMessage } from "./message.js"
 import { SessionModelRequest } from "./model-request.js"
+import { SessionCompaction } from "./compaction.js"
+import { SessionSkillAdherence } from "./skill-adherence.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
@@ -112,6 +114,7 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const agents = yield* Agent.Service
+    const compaction = yield* SessionCompaction.Service
     const builtins = yield* InstructionBuiltIns.Service
     const model = yield* Model.Service
     const db = (yield* Database.Service).db
@@ -298,7 +301,11 @@ const layer = Layer.effect(
       instructions?: Instructions.List,
     ) {
       const model = yield* resolveModel(session, { kind: "primary", agent: agent.id })
-      const history = yield* SessionHistory.entriesForRunner(db, session.id, instructions, model)
+      // WHY (pQp/Skill-Adherence-Plan.md §03.2): in `big` the compaction output omits Liste B
+      // because the full skill bodies are re-injected as durable synthetics after compaction.
+      const adherence = compaction.settings().skillAdherence
+      const omitSkills = adherence !== undefined && SessionSkillAdherence.omitListB(adherence, agent.info)
+      const history = yield* SessionHistory.entriesForRunner(db, session.id, instructions, model, omitSkills)
       const messages = history.entries.map((entry) => entry.message)
       return { model, initial: history.initial, messages, attachmentPaths: yield* attachmentPaths(messages) }
     })
@@ -372,6 +379,7 @@ export const node = makeLocationNode({
     SessionCwdInstructions.node,
     SessionRunnerModel.node,
     SessionModelRequest.node,
+    SessionCompaction.node,
     SessionStore.node,
     SkillInstructions.node,
     ThinkingSignature.node,

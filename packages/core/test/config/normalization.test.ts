@@ -931,4 +931,35 @@ describe("ConfigNormalize", () => {
     })
     expect(result.encoded.share).toBeUndefined()
   })
+
+  // WHY (pQp/Skill-Adherence-Plan.md §04 C1–C5): config decoding must keep valid skill adherence
+  // settings end-to-end and fail loudly with a field path on malformed values.
+  test("decodes compaction.skills and reports malformed values with a field path", () => {
+    const valid = normalized({
+      compaction: {
+        skills: {
+          mode: "custom",
+          custom: { include: ["todo"] },
+          warn: { notice: 10, strong: 25, stop: 50 },
+        },
+      },
+    })
+    expect(valid.diagnostics).toEqual([])
+    expect(decoded({ compaction: valid.encoded.compaction }).compaction?.skills).toMatchObject({
+      mode: "custom",
+      custom: { include: ["todo"] },
+      warn: { notice: 10, strong: 25, stop: 50 },
+    })
+
+    const badMode = normalized({ compaction: { skills: { mode: "unknown" } } })
+    expect(badMode.diagnostics.filter((item) => item.kind === "invalid").map((item) => item.path)).toEqual([
+      ["compaction", "skills"],
+    ])
+    const badWarn = normalized({
+      compaction: { skills: { mode: "big", warn: { notice: 30, strong: 25, stop: 50 } } },
+    })
+    expect(badWarn.diagnostics.filter((item) => item.kind === "invalid").map((item) => item.path)).toEqual([
+      ["compaction", "skills", "warn"],
+    ])
+  })
 })

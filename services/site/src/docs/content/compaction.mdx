@@ -77,6 +77,10 @@ Add `compaction` to any [OpenCode configuration file](/config):
     "auto": false,
     "keep": { "tokens": 24000 },
     "buffer": "20%",
+    "skills": {
+      "mode": "big",
+      "warn": { "notice": 10, "strong": 25, "stop": 50 },
+    },
   },
 }
 ```
@@ -87,8 +91,19 @@ Add `compaction` to any [OpenCode configuration file](/config):
 | `background` | `true` | Write the summary ahead of time so automatic compaction doesn't wait for it. See [Background compaction](#background-compaction). |
 | `keep.tokens` | `15000` | Approximate recent conversation kept beside the summary. Larger values preserve more detail but leave less room for new work. |
 | `buffer` | `"15%"`, at least 16k | Share of the model's context window kept free. Automatic compaction starts once the conversation reaches the rest. Larger values compact earlier. |
+| `skills` | `off` | Re-inject loaded skills after summary compaction so they stay in effect. See the rules below. |
 
 `keep.tokens` accepts a non-negative integer.
+
+Set `skills.mode` to `big` to keep every skill loaded in the session, or to `custom` with `skills.custom.include` for an explicit list of skill IDs.
+
+- In `big`, the skill list in recent context is replaced by a short notice with names, tokens and share, and skills loaded later in the session are picked up automatically.
+- `skills.warn` sets the notice, strong warning and stop thresholds for the skill share of the projected context, at 10%, 25% and 50% by default. Re-injection also stops when the projected context reaches the ceiling, so it cannot drive its own next compaction.
+- At a stop threshold, no skills are injected. A visible notice asks the agent to select skills with the `question` tool, or reports fail-closed when that tool isn't permitted.
+- `skills.agents` opts subagents in by agent ID, for example `{ "general": true }`. Without an entry, subagents stay out.
+- Telling the agent to drop a skill in chat excludes it from later re-injections for that session until it is enabled again.
+
+Native compaction is provider-owned, so skill re-injection applies only to summary compaction.
 
 ### Buffer
 

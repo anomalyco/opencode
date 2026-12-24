@@ -29,6 +29,8 @@ import { SessionEvent } from "./event.js"
 import { SessionHistory } from "./history.js"
 import type { SessionMessage } from "./message.js"
 import { SessionModelRequest } from "./model-request.js"
+import { SessionSkillAdherence } from "./skill-adherence.js"
+import { SessionSkillAdherenceService } from "./skill-adherence-service.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionRunnerRetry } from "./runner/retry.js"
 import { toLLMMessages } from "./runner/to-llm-message.js"
@@ -47,6 +49,8 @@ export type Settings = {
   keep: number
   /** Summarize in the background as the context nears the threshold, so automatic compaction can swap it in. */
   background: boolean
+  /** WHY (pQp/Skill-Adherence-Plan.md §04): global skill-adherence policy, configured beside compaction. */
+  skillAdherence?: SessionSkillAdherence.Settings
 }
 
 /**
@@ -82,6 +86,8 @@ export type Outcome =
   | { readonly status: "failed"; readonly error: SessionError.Error }
 
 export interface Interface extends State.Transformable<Editor> {
+  /** WHY (pQp/Skill-Adherence-Plan.md §05.1): the adherence service reads the settled policy per compaction. */
+  readonly settings: () => Settings
   readonly compact: (trigger: Trigger) => Effect.Effect<Outcome>
   /**
    * Starts a background summary when the context nears the threshold. Never waits for it. Loads `context` only when
@@ -278,6 +284,7 @@ export const layer = Layer.effect(
     const db = (yield* Database.Service).db
     const requests = yield* SessionModelRequest.Service
     const store = yield* SessionStore.Service
+    const adherence = yield* SessionSkillAdherenceService.Service
 
     const scope = yield* Scope.Scope
     const precomputed = new Map<SessionContext.Loaded["session"]["id"], Precomputed>()
@@ -634,7 +641,8 @@ export const layer = Layer.effect(
       keep: number,
     ): Effect.fn.Return<Result, Failure> {
       const context = trigger.context
-      if (!context.messages.some(SessionRecentText.messageToText)) return yield* Effect.fail(NOTHING_TO_COMPACT)
+      if (!context.messages.some((message) => SessionRecentText.messageToText(message)))
+        return yield* Effect.fail(NOTHING_TO_COMPACT)
       const unsupported = (message: string) =>
         Effect.fail<Failure>({ error: { type: "provider.unsupported-operation", message } })
       const prepared = yield* prepare(context, context.messages, budget, "session")
@@ -1006,7 +1014,7 @@ export const layer = Layer.effect(
       const listed = Object.fromEntries(Object.entries(lists).filter(([, items]) => items.length > 0))
       const metadata = Object.keys(listed).length > 0 ? { ...listed, ...outcome.metadata } : outcome.metadata
 
-      yield* bus.publish(
+      const ended = yield* bus.publish(
         SessionEvent.Compaction.Ended,
         {
           sessionID,
@@ -1019,12 +1027,36 @@ export const layer = Layer.effect(
         },
         { metadata },
       )
+      // WHY (pQp/Skill-Adherence-Plan.md §05): skill adherence runs only after a successful,
+      // durable Compaction.Ended; a failure here must not turn a completed compaction into a failure.
+      const whole = state.get()
+      const config = whole.skillAdherence
+      if (config && config.mode !== "off" && outcome.native === undefined)
+        yield* adherence
+          .afterCompaction({
+            sessionID,
+            agent: context.agent.info,
+            session: context.session,
+            compactionSeq: ended.durable.seq,
+            settings: config,
+            ceiling: triggerCeiling(context.model.limit, whole.buffer, context.model.compactionThreshold, {
+              percent: context.model.compactionThresholdPercent,
+              thresholds: whole.thresholds,
+            }),
+            baseTokens: estimateAfterCompaction(context, outcome.text, whole.keep),
+            native: outcome.native !== undefined,
+          })
+          .pipe(
+            Effect.tapCause((cause) => Effect.logWarning("skill adherence failed", { sessionID, cause })),
+            Effect.ignore,
+          )
       return { status: "completed" }
     })
 
     return Service.of({
       transform: state.transform,
       reload: state.reload,
+      settings: () => state.get(),
       // A manual compaction settles through its `/compact` inbox item, which the runner owns.
       compact: (trigger) =>
         compact(trigger).pipe(
@@ -1051,6 +1083,7 @@ export const node = makeLocationNode({
     aiClient,
     Model.node,
     SessionModelRequest.node,
+    SessionSkillAdherenceService.node,
     SessionRunnerModel.node,
     SessionStore.node,
   ],
@@ -1067,7 +1100,13 @@ const heldIndex = (held: Precomputed, context: SessionContext.Loaded) => {
 
 /** Estimated text a swapped-in summary keeps verbatim: every message from `index` on. */
 const tailTokens = (context: SessionContext.Loaded, index: number) =>
-  Token.estimate(context.messages.slice(index).map(SessionRecentText.messageToText).filter(Boolean).join("\n\n"))
+  Token.estimate(
+    context.messages
+      .slice(index)
+      .map((message) => SessionRecentText.messageToText(message))
+      .filter(Boolean)
+      .join("\n\n"),
+  )
 
 const tailLimit = (budget: number) => Math.floor(budget * PRECOMPUTED_TAIL_SHARE)
 
@@ -1086,6 +1125,20 @@ const cacheLifetime = (ttl: string | undefined) => {
 const previousCompaction = (messages: ReadonlyArray<SessionMessage.Info>) => {
   const [first] = messages
   return first?.type === "compaction" && first.status === "completed" ? first : undefined
+}
+
+/**
+ * WHY (pQp/Skill-Adherence-Plan.md §03.3): conservative estimate of the prompt right after
+ * compaction, before adherence injection. Using `keep` as the tail bound (instead of the exact
+ * kept text) avoids a DB read and errs toward stopping early, which is the safe side for loops.
+ */
+const estimateAfterCompaction = (context: SessionContext.Loaded, summary: string, keep: number) => {
+  const base = transcript(context, [])
+  return (
+    estimateRequest({ system: base.system, tools: context.tools.definitions, messages: [] }) +
+    Token.estimate(summary) +
+    keep
+  )
 }
 
 const transcript = (context: SessionContext.Loaded, messages: ReadonlyArray<SessionMessage.Info>) =>

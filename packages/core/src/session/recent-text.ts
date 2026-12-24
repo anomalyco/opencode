@@ -13,7 +13,10 @@ export const kept = (message: SessionMessage.CompactionCompleted) =>
   typeof message.metadata?.recent === "string" ? message.metadata.recent : ""
 
 /** One message as the recent, verbatim part of a summary shows it. Empty for messages that part leaves out. */
-export const messageToText = (message: SessionMessage.Info | SessionStored.User): string => {
+export const messageToText = (
+  message: SessionMessage.Info | SessionStored.User,
+  options: { readonly omitSkills?: boolean } = {},
+): string => {
   switch (message.type) {
     // Earlier summaries and instruction updates are handled outside the recent part.
     case "compaction":
@@ -21,10 +24,13 @@ export const messageToText = (message: SessionMessage.Info | SessionStored.User)
       return ""
 
     case "user": {
-      const skills =
-        message.skills?.flatMap((skill) =>
-          skill.text === undefined ? [] : [`[Skill activated: ${skill.name}]\n${skill.text}`],
-        ) ?? []
+      // WHY (pQp/Skill-Adherence-Plan.md §03.2): in `big` Liste B (skill paths and suggestions)
+      // is omitted from compaction output because the full skills are re-injected as synthetics.
+      const skills = options.omitSkills
+        ? []
+        : (message.skills?.flatMap((skill) =>
+            skill.text === undefined ? [] : [`[Skill activated: ${skill.name}]\n${skill.text}`],
+          ) ?? [])
       const files =
         message.files?.map((file) => {
           const name = file.name ?? (file.source.type === "uri" ? file.source.uri : "inline attachment")
@@ -58,7 +64,7 @@ export const messageToText = (message: SessionMessage.Info | SessionStored.User)
       return `[Synthetic context]: ${message.text}`
 
     case "skill":
-      return `[Skill activated: ${message.name}]\n${message.text}`
+      return options.omitSkills ? "" : `[Skill activated: ${message.name}]\n${message.text}`
 
     case "shell":
       if (message.metadata?.background === true) return ""
