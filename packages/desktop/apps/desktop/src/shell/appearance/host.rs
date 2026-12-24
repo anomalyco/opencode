@@ -13,7 +13,7 @@ use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::SystemTime;
 
-use opencode_feature_settings::Settings;
+use opencode_feature_settings::{HardwareGpu, Settings};
 #[cfg(feature = "knobs")]
 use opencode_feature_settings::preferences::{PreferenceRow, SwitchWrite};
 use opencode_kit::model::Transcript;
@@ -178,6 +178,7 @@ pub(crate) trait AppearanceHost {
 
     fn text_rendering(&self) -> Rendering;
     fn text_rendering_mut(&mut self) -> &mut Rendering;
+    fn hardware_gpu(&self) -> HardwareGpu;
     fn trace_text_renderer(&self, name: &'static str);
     fn announce_text_renderer(&mut self, title: String);
     #[cfg(not(target_arch = "wasm32"))]
