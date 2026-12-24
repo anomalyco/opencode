@@ -1,5 +1,5 @@
 import { TestAI } from "@opencode/ai/testing"
-import { expect, test } from "bun:test"
+import { expect } from "bun:test"
 import { StreamEvent, type LLMRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { and, asc, eq } from "drizzle-orm"
@@ -87,6 +87,7 @@ const skillToolNode = makeLocationNode({
 })
 // WHY (K06): deterministic form answer ("todo") for the question call the halt notice instructs.
 let capturedForm: Form.CreateInput | undefined
+const capturedFormInput = () => capturedForm
 const questionToolNode = makeLocationNode({
   name: "test/question-tool-plugin",
   layer: Layer.effectDiscard(registerToolPlugin(QuestionTool.Plugin)),
@@ -595,8 +596,12 @@ it.effect("K06 productive halt reaches model context, question dispatcher and ne
       },
     })
     expect(answered.status).toBe("completed")
-    expect(capturedForm?.fields[0]?.type).toBe("multiselect")
-    expect(capturedForm?.fields[0]?.options.map((option) => option.value)).toEqual(["todo", "other"])
+    const field = capturedFormInput()?.fields[0]
+    expect(field?.type).toBe("multiselect")
+    expect(field?.type === "multiselect" ? field.options.map((option) => option.value) : undefined).toEqual([
+      "todo",
+      "other",
+    ])
 
     // Apply the deterministic selection (keep todo) through the K04 skill entrance only.
     expect(

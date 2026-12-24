@@ -1005,8 +1005,11 @@ describe("ConfigNormalize", () => {
     expect(counterexample.diagnostics.filter((item) => item.kind === "invalid").map((item) => item.path)).toEqual([
       ["compaction", "skills", "warn"],
     ])
-    expect(counterexample.encoded.compaction?.skills).toBeUndefined()
-    expect(counterexample.encoded.compaction?.thresholds).toEqual(thresholds)
+    // WHY: `encoded` is schemaless normalized output; narrow the compaction slice once here.
+    const compactionOf = (value: unknown) =>
+      value as { readonly skills?: unknown; readonly thresholds?: unknown } | undefined
+    expect(compactionOf(counterexample.encoded.compaction)?.skills).toBeUndefined()
+    expect(compactionOf(counterexample.encoded.compaction)?.thresholds).toEqual(thresholds)
 
     for (const warn of [
       { notice: 25, strong: 25, stop: 50 },
@@ -1017,13 +1020,13 @@ describe("ConfigNormalize", () => {
       expect(invalid.diagnostics.filter((item) => item.kind === "invalid").map((item) => item.path)).toEqual([
         ["compaction", "skills", "warn"],
       ])
-      expect(invalid.encoded.compaction?.skills).toBeUndefined()
+      expect(compactionOf(invalid.encoded.compaction)?.skills).toBeUndefined()
     }
 
     const missingInclude = normalized({ compaction: { skills: { mode: "custom" } } })
     expect(missingInclude.diagnostics.filter((item) => item.kind === "invalid").map((item) => item.path)).toEqual([
       ["compaction", "skills", "custom", "include"],
     ])
-    expect(missingInclude.encoded.compaction?.skills).toBeUndefined()
+    expect(compactionOf(missingInclude.encoded.compaction)?.skills).toBeUndefined()
   })
 })
