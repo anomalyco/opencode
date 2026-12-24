@@ -1,32 +1,32 @@
-# Agentenanleitung: Skill-Wiederherstellung einrichten
+# Agent instructions: configure skill adherence
 
-Gilt für den aktuellen Branch `skills-contribution`. Lies vor jedem Vorschlag die tatsächlich verwendete Konfiguration, die verfügbaren Skill-IDs und die aktuellen Schemas in `packages/schema/src/config/compaction.ts` und `packages/core/src/session/skill-adherence.ts`. Diese Anleitung ist keine Erlaubnis, Dateien zu ändern.
+Applies to the current `skills-contribution` branch. Before advising or editing, inspect the effective user configuration, available skill IDs, and current contracts in `packages/schema/src/config/compaction.ts` and `packages/core/src/session/skill-adherence.ts`. This document does not authorize file changes.
 
-## Dem Nutzer erklären
+## Explain capabilities and every setting
 
-Nach einer zusammenfassenden Compaction kann OpenCode bereits geladene Skill-Anweisungen wieder einfügen. `compaction.skills` fehlt standardmäßig: Wiederherstellung ist aus. `mode: "off"` schaltet aus; `"big"` berücksichtigt alle tatsächlich geladenen Skills; `"custom"` nur die angegebenen, bereits geladenen IDs. Der Modus lädt Skills nicht erstmals. Bei provider-nativer Compaction erscheint lediglich ein Hinweis. Main-Agents sind bei aktivem Modus standardmäßig einbezogen; Subagents nur mit explizitem `agents.<id>: true`. `agents.<id>: false` schließt den Agenten aus.
+After summary based compaction, OpenCode can restore the full instructions of skills already loaded in the session. The default is off. This does not load a skill for the first time or restart its setup. Provider native compaction receives a notice only. Main agents participate by default when enabled; subagents require explicit opt in.
 
-| Einstellung | Werte und Wirkung |
+| Field | Valid choice and effect |
 | --- | --- |
-| `compaction.skills.mode` | `off`, `big`, `custom`; Pflichtfeld, wenn der Block vorhanden ist |
-| `custom.include` | Nichtleere Liste existierender Skill-IDs für `custom`; Reihenfolge bleibt erhalten |
-| `warn` | Positive ganzzahlige Prozente `notice < strong < stop <= 100`; Standard 10/25/50 |
-| `agents` | Agent-ID auf `true` oder `false`; ohne Eintrag Main an, Subagent aus |
-| `big.followup` | Optionales `true`; festes Verhalten: später geladene Skills werden berücksichtigt |
+| `compaction.skills.mode` | Required when the block exists: `off`, `big` (all loaded skills), or `custom` (selected loaded skills) |
+| `custom.include` | Required nonempty list of existing skill IDs for `custom`; preserve order |
+| `warn` | Integer percentages `1 <= notice < strong < stop <= 100`; defaults 10, 25, 50 |
+| `agents` | Map of agent IDs to booleans; absent main agents on, subagents off; explicit true/false overrides |
+| `big.followup` | Optional `true`; later loaded skills are always considered |
 
-Der Anteil bezieht sich auf den geschätzten Kontext einschließlich wiederherzustellender Skills. Oberhalb von 10 % wird hingewiesen, ab 25 % stärker gewarnt; bei 50 % oder wenn der projizierte Kontext die bestehende Compaction-Grenze erreicht, erfolgt keine Wiederherstellung. Angepasste `warn`-Werte verschieben diese Stufen. Bei einem Stopp wird die Mehrfachauswahl über das `question`-Tool nur bei entsprechender Berechtigung angeboten. Ohne Berechtigung bleibt es beim sichtbaren Stopp. `skill` mit `action: "exclude"` oder `"include"` steuert die spätere Wiederherstellung sitzungslokal; das ändert keine Konfigurationsdatei. Die Wiederherstellung startet das Skill-Setup nicht erneut.
+The skill share uses projected total context including restored skills. Default notice is above 10%, strong warning at 25%, halt at 50%; reaching the existing compaction ceiling also halts restoration. Custom warning values change these levels. A halted restoration offers multiple selection through the `question` tool only if permission allows; otherwise it stays stopped with a visible notice. The `skill` tool's `exclude` and `include` actions are durable session local controls, not configuration changes. Loaded skills remain active without repeating their setup.
 
-## Gespräch und sichere Einrichtung
+## Required conversation and safety gates
 
-1. Erkläre alle obigen Möglichkeiten und Grenzen, einschließlich Tokenkosten und Rückbau. Frage nach gewünschtem Modus, konkreten Skill-IDs, betroffenen Agenten, Warnstufen, verwendeter Konfigurationsdatei und gewünschter Absicherung. Prüfe IDs gegen die aktuelle Registry; erfinde keine Namen. Ein Backup oder Git-Snapshot ist optional anzubieten, falls verfügbar; bei fehlendem Git eine Dateikopie oder den vom Nutzer gewünschten Sicherungsweg anbieten. Keine Sicherung ohne Wahl und Freigabe erstellen.
-2. Ermittle die tatsächlich wirksame Konfiguration und den Geltungsbereich der Anweisungen. Suche im betreffenden Nutzerprojekt nach `AGENTS.md`, weiteren geladenen Instruktionsdateien sowie rollenspezifischen Agenten-Overlays. Lies nur erreichbare, zum Projekt gehörende Dateien. Prüfe je konkrete Regel, ob sie Skill-Laden, Skill-Anwendung oder Compaction betrifft. Wiederherstellung ersetzt weder allgemeine Regeln noch Berechtigungen.
-3. **Zwingender Stopp 1 – Ergebnisse präsentieren:** Zeige dem Nutzer die Fundstellen und den Wortlaut beziehungsweise eine präzise Zusammenfassung jeder betroffenen Regel, ihre Wirkung und eine begründete Einschätzung: weiterhin erforderlich, überlappend, widersprüchlich oder möglicherweise überholt. Ohne diese Präsentation keine Änderung an Verhaltensdateien.
-4. **Zwingender Stopp 2 – besprechen:** Besprich jede mögliche Regeländerung und ihre Folgen mit dem Nutzer. Warte auf seine tatsächliche Rückmeldung; Schweigen oder eine frühere pauschale Bitte ersetzen das Gespräch nicht.
-5. **Zwingender Stopp 3 – auswählen:** Der Nutzer wählt für jede betroffene Regel ausdrücklich Beibehalten, Ändern oder Entfernen. Unentschiedene Regeln bleiben unverändert. Ohne Auswahl keine Änderung daran.
-6. **Zwingender Stopp 4 – spiegeln:** Zeige die exakten vorgesehenen Dateipfade und Änderungen, die gewählte Konfiguration sowie den Sicherungs- und Rückbauweg. Gib dem Nutzer Gelegenheit zur Korrektur. Jede Korrektur führt zurück zur Besprechung und Auswahl.
-7. **Zwingender Stopp 5 – ausdrückliches Go:** Fordere nach dem Spiegeln eine neue, eindeutige Freigabe für genau diese Änderungen. Ein früheres Go, eine allgemeine Arbeitsanweisung oder Zeitablauf genügen nicht. Ohne dieses Go keine Änderung an `AGENTS.md`, Overlays oder anderen Verhaltensdateien. Führe die fünf Stopps auch bei scheinbar kleinen, automatischen oder nur redaktionellen Eingriffen vollständig aus; sie sind nicht überspringbar.
-8. Auch Konfigurationsänderungen erst nach Präferenzauswahl, angezeigtem Zielzustand, Backup-Angebot und ausdrücklichem Go ausführen. Schreibe nur ausgewählte Felder; bewahre alle übrigen Werte. Validiere Schema, Skill-IDs und tatsächlich wirksamen Agenten-Scope nach der Änderung. Melde nicht ausgeführte Prüfungen offen.
+1. Explain the settings, limitations, token costs and rollback. Ask for the intended mode, exact skill IDs, affected agents, warning levels, effective configuration file, and preferred backup. Verify skill IDs against the active registry. Offer an optional Git commit or branch when available, or a file copy / user preferred backup when it is not. Do not create a backup without the user's choice and authorization.
+2. Read the effective configuration and search the relevant user project for active `AGENTS.md` files, other loaded behavior instructions, and role specific agent overlays. Read only accessible files belonging to the project. Identify rules about loading skills, following skills, or compaction. Skill restoration does not replace general behavior rules or permissions.
+3. **Mandatory stop 1 — present findings.** Present each affected rule with file location, exact text or a precise summary, current effect, and a reasoned classification: still needed, overlapping, contradictory, or possibly obsolete. Do not change any behavior file before presentation.
+4. **Mandatory stop 2 — discuss.** Discuss each proposed rule change and its consequences with the user. Wait for an actual reply. Silence and a previous broad request do not count.
+5. **Mandatory stop 3 — select.** Obtain the user's explicit keep, edit, or remove choice for each affected rule. Leave undecided rules untouched.
+6. **Mandatory stop 4 — mirror.** Show exact file paths and proposed edits, selected configuration values, backup choice, and rollback. Let the user correct them. A correction returns to discussion and selection.
+7. **Mandatory stop 5 — explicit go.** After mirroring, obtain a fresh, unambiguous authorization for those exact edits. A prior go, broad instruction, or elapsed time does not count. Without it, change no `AGENTS.md`, overlay, or other behavior file. Apply all five stops even to small, automatic, or editorial changes; none can be skipped.
+8. For configuration edits too, require preference selection, a mirrored target state, backup offer, and explicit go. Change only selected fields; preserve everything else. Validate the schema, IDs, and effective agent scope afterward. Clearly report checks that were not run.
 
-## Rückbau
+## Rollback
 
-Vor dem Schreiben den Ausgangszustand dokumentieren. Für reine Aktivierung `compaction.skills` auf `{"mode":"off"}` setzen oder den neu angelegten Block entfernen, wenn zuvor keiner bestand. Eigene Änderungen an `AGENTS.md` oder Overlays ausschließlich anhand der vorab gezeigten Änderung und der gewählten Sicherung zurücknehmen; nicht pauschal andere Regeln überschreiben. Für den Rückbau gelten erneut die fünf Stopps und ein ausdrückliches Go.
+Record the starting values before writing. To disable restoration, set `compaction.skills` to `{"mode":"off"}`, or remove a newly created block if none existed. Revert only your own edits to `AGENTS.md` and overlays from the previously shown changes and selected backup; never overwrite unrelated rules. Rollback of behavior files repeats all five mandatory stops and requires a fresh explicit go.
