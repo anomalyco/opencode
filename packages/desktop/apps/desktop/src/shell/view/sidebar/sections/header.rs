@@ -121,12 +121,40 @@ pub(crate) fn project_end_slot(p: &Pal, status: Option<TabItemStatus>, server: S
 /// End slot that swaps `status` for `action` on hover, or lays them side-by-side when
 /// `hover_none()` keeps `action` permanently visible.
 fn action_end_slot(p: &Pal, status: Option<TabItemStatus>, action: El) -> El {
+    action_end_slot_w(p, status, action, super::row::SLOT)
+}
+
+/// Like [`action_end_slot`] for an `action` wider than one slot (project action clusters): the
+/// status mark stays on the trailing column while the action cluster overlays it on hover.
+fn action_end_slot_w(p: &Pal, status: Option<TabItemStatus>, action: El, width: f32) -> El {
     let hover_none = session_view::style::hover_none();
+    let width = width.max(super::row::SLOT);
     match (hover_none, status) {
-        (true, Some(m)) => super::row::side_by_side_slot("end", super::row::status_mark(p, m), action),
+        (true, Some(m)) => row()
+            .key("end")
+            .h(super::row::SLOT)
+            .gap(2.0)
+            .center_y()
+            .child(row().key("mark").size(super::row::SLOT, super::row::SLOT).center().a11y_hidden().child(super::row::status_mark(p, m)))
+            .child(action),
         (_, status) => {
             let action = if hover_none { action } else { action.group_opacity(0.0, 1.0) };
-            end_slot(p, status, true).child(action.absolute(0.0, 0.0))
+            let slot = el().key("end").size(width, super::row::SLOT);
+            let mark = match (status, hover_none) {
+                (Some(m), true) => Some(row().key("mark").size(super::row::SLOT, super::row::SLOT).center().a11y_hidden().child(super::row::status_mark(p, m))),
+                (Some(m), false) => Some(
+                    row()
+                        .key("mark")
+                        .absolute((width - super::row::SLOT).max(0.0), 0.0)
+                        .size(super::row::SLOT, super::row::SLOT)
+                        .center()
+                        .a11y_hidden()
+                        .child(super::row::status_mark(p, m))
+                        .group_opacity(1.0, 0.0),
+                ),
+                (None, _) => None,
+            };
+            slot.children(mark).child(action.absolute(0.0, 0.0))
         }
     }
 }
@@ -264,15 +292,23 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
                 Some((server, project)) => {
                     let new = project_head::new_button(p, super::row::SLOT, server.clone(), project.clone());
                     let actions = crate::shell::navigation::project_actions::buttons(s, p, &server, &project.id);
-                    Some(match actions {
-                        Some(actions) => row().gap(2.0).center_y().child(actions).child(new),
-                        None => new,
-                    })
+                    let width = if actions.is_some() {
+                        crate::shell::navigation::project_actions::bar_width(s) + 2.0 + super::row::SLOT
+                    } else {
+                        super::row::SLOT
+                    };
+                    Some((
+                        match actions {
+                            Some(actions) => row().gap(2.0).center_y().child(actions).child(new),
+                            None => new,
+                        },
+                        width,
+                    ))
                 }
-                None => (!group).then(|| remove_button(p, &section.id)),
+                None => (!group).then(|| (remove_button(p, &section.id), super::row::SLOT)),
             };
             let slot = match action {
-                Some(action) => action_end_slot(p, status, action),
+                Some((action, width)) => action_end_slot_w(p, status, action, width),
                 None => end_slot(p, status, false),
             };
             let end = section_head::tail(slot);

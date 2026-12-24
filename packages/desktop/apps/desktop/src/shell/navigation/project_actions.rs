@@ -11,6 +11,14 @@ use rune_theme_opencode::icons as ic;
 use super::{project_order, row_actions};
 use crate::App;
 
+pub(crate) fn bar_width(s: &App) -> f32 {
+    let count = s.settings.new_navigation.project_actions.len();
+    if count == 0 {
+        return 0.0;
+    }
+    count as f32 * row_actions::ACTION_BTN + (count as f32 - 1.0) * row_actions::ACTION_GAP
+}
+
 pub(crate) fn buttons(s: &App, p: &Pal, server: &ServerKey, project: &str) -> Option<El> {
     let folder_id = project_order::id(server.as_str(), project);
     let pinned = project_order::preferences().pinned(&folder_id);
