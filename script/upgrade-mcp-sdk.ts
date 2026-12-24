@@ -174,6 +174,50 @@ const edits: ReadonlyArray<Edit> = [
         "",
       ].join("\n"),
   },
+  {
+    // #68068: the error code used when a response stream ends before its response arrives.
+    name: "response stream ended error",
+    chunk: "src",
+    find: () => '\tSdkErrorCode$1["ConnectionClosed"] = "CONNECTION_CLOSED";\n\t/** Failed to send message */\n',
+    replace: () =>
+      [
+        '\tSdkErrorCode$1["ConnectionClosed"] = "CONNECTION_CLOSED";',
+        "\t/** The request's response stream ended, and could not be resumed, before its response arrived */",
+        '\tSdkErrorCode$1["ResponseStreamEnded"] = "RESPONSE_STREAM_ENDED";',
+        "\t/** Failed to send message */",
+        "",
+      ].join("\n"),
+  },
+  {
+    // #68068: fail a pending request when its response stream ends before the response arrives.
+    name: "response stream end callback",
+    chunk: "src",
+    find: () => "\t\t\t\theaders,\n\t\t\t\trequestSignal: requestAbort?.signal\n\t\t\t}).catch((error) => {\n",
+    replace: () =>
+      [
+        "\t\t\t\theaders,",
+        "\t\t\t\trequestSignal: requestAbort?.signal,",
+        "\t\t\t\tonRequestStreamEnd: () => {",
+        '\t\t\t\t\tif (this._responseHandlers.has(messageId)) cancel(new SdkError(SdkErrorCode.ResponseStreamEnded, "Response stream ended before the response arrived"));',
+        "\t\t\t\t}",
+        "\t\t\t}).catch((error) => {",
+        "",
+      ].join("\n"),
+  },
+  {
+    // #68068: expose the response stream error in the SDK types.
+    name: "response stream ended error type",
+    chunk: "index",
+    find: () => '  ConnectionClosed = "CONNECTION_CLOSED",\n  /** Failed to send message */\n',
+    replace: () =>
+      [
+        '  ConnectionClosed = "CONNECTION_CLOSED",',
+        "  /** The request's response stream ended, and could not be resumed, before its response arrived */",
+        '  ResponseStreamEnded = "RESPONSE_STREAM_ENDED",',
+        "  /** Failed to send message */",
+        "",
+      ].join("\n"),
+  },
 ]
 
 const usage = "Usage: bun run script/upgrade-mcp-sdk.ts <version>"
@@ -279,13 +323,15 @@ async function apply(dir: string) {
   return edited
 }
 
-// The one `public-*` and `src-*` chunk and `index-*` type chunk per build under `dir`.
+// The real `public-*` and `src-*` chunk and `index-*` type chunk per build under `dir`.
 async function chunks(dir: string) {
   return Promise.all(
     formats.map(async (format) => {
       const find = async (chunk: Edit["chunk"]) => {
         const pattern = `dist/${chunk}-*.${chunk === "index" ? format.types : format.extension}`
-        const matches = await Array.fromAsync(new Bun.Glob(pattern).scan({ cwd: dir }))
+        const candidates = await Array.fromAsync(new Bun.Glob(pattern).scan({ cwd: dir }))
+        // Some releases include tiny re-export stubs alongside the real chunks.
+        const matches = candidates.filter((match) => Bun.file(path.join(dir, match)).size > 64)
         const [match] = matches
         if (match === undefined || matches.length !== 1)
           throw new Error(`expected one ${pattern} in ${dir}, found ${matches.length}`)
