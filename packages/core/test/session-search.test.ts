@@ -202,6 +202,13 @@ describe("SessionSearch", () => {
 
         // Punctuation-only query returns empty without error.
         expect(yield* search.search({ query: "  --  " })).toEqual({ results: [] })
+
+        // NUL bytes act as separators instead of truncating FTS5 MATCH mid-quote.
+        const nulPlain = yield* search.search({ query: "walrus\0migration" })
+        expect(nulPlain.results?.map((r) => r.sessionID)).toEqual([ses("a")])
+        const nulQuoted = yield* search.search({ query: '"walrus\0"' })
+        expect(nulQuoted.results?.map((r) => r.sessionID)).toEqual([ses("a"), ses("b")])
+        expect(yield* search.search({ query: "\0" })).toEqual({ results: [] })
       }),
   )
 
