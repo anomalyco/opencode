@@ -20332,7 +20332,7 @@
             "$ref": "#/components/schemas/Automation.Trigger.Event"
           }
         ],
-        "description": "When it runs: { type: \"at\", at: \"in 20 minutes\" | \"2026-10-27T09:00\" }, { type: \"every\", every: \"1 hour\" } or { type: \"cron\", cron: \"0 9 * * 1-5\" }, each with an optional tz. Or { type: \"event\", server, event, args? } for a connected MCP server advertising push delivery."
+        "description": "When it runs: { type: \"at\", at: \"in 20 minutes\" | \"2026-10-27T09:00\" }, { type: \"every\", every: \"1 hour\" } or { type: \"cron\", cron: \"0 9 * * 1-5\" }, each with an optional tz. Or { type: \"event\", server, event, args? } for an event from a connected MCP server."
       },
       "Automation.Trigger.At": {
         "type": "object",
@@ -21633,13 +21633,7 @@
               "full_codemode": {
                 "type": "boolean"
               },
-              "subagent_join": {
-                "type": "boolean"
-              },
               "codemode_repl": {
-                "type": "boolean"
-              },
-              "codemode_shell_timeout": {
                 "type": "boolean"
               },
               "codemode_agents": {

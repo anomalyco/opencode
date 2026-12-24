@@ -160,7 +160,7 @@ describe("inference stat normalization", () => {
     expect(RETIRED_STAT_MODELS).not.toContain("step-5-preview")
   })
 
-  test("rolls Hy4 flash Free traffic up under Hy4 flash and Tencent", () => {
+  test("rolls Hy4 flash Free traffic up under Hy4 flash and splits Hy4.1 flash at the rename", () => {
     ;[
       "hy4-flash-free",
       "opencode/hy4-flash-free",
@@ -168,13 +168,27 @@ describe("inference stat normalization", () => {
       "OPENCODE-GO/HY4-FLASH-FREE:global",
     ].forEach((model) => {
       expect(statModel(model, "")).toBe("hy4-flash")
+      expect(statModel(model, "", "2026-12-24T02:59:59Z")).toBe("hy4-flash")
+      expect(statModel(model, "", "2026-12-24T03:00:00Z")).toBe("hy4.1-flash")
       expect(statProvider(model, "", "unknown")).toBe("tencent")
 
-      const row = { ...aggregate(model, "unknown"), provider_model: "tencent/hy4-flash" }
-      expect(toModelAggregate(row)).toMatchObject([{ model: "hy4-flash", provider: "tencent", requests: 1 }])
-      expect(toProviderAggregate(row)).toMatchObject([{ provider: "tencent", requests: 1 }])
+      const before = {
+        ...aggregate(model, "unknown"),
+        provider_model: "tencent/hy4-flash",
+        started_at: "2026-12-24T02:59:00Z",
+      }
+      expect(toModelAggregate(before)).toMatchObject([{ model: "hy4-flash", provider: "tencent", requests: 1 }])
+      const after = {
+        ...aggregate(model, "unknown"),
+        provider_model: "tencent/hy4-flash",
+        started_at: "2026-12-24T03:01:00Z",
+      }
+      expect(toModelAggregate(after)).toMatchObject([{ model: "hy4.1-flash", provider: "tencent", requests: 1 }])
+      expect(toProviderAggregate(before)).toMatchObject([{ provider: "tencent", requests: 1 }])
     })
     expect(modelAuthor("hy4-flash")).toBe("tencent")
+    expect(modelAuthor("hy4.1-flash")).toBe("tencent")
+    expect(statModel("hy4.1-flash", "")).toBe("hy4.1-flash")
     expect(modelAuthor("step-5")).toBe("stepfun")
   })
 
@@ -381,6 +395,9 @@ describe("inference stat normalization", () => {
       expect(query).toContain("= 'opencode/tinsel-alpha' THEN 'tinsel-alpha'")
       expect(query).toContain("= 'hungerg' THEN 'step-5'")
       expect(query).toContain("= 'deepseek-flash' THEN 'deepseek-v4.1-flash'")
+      expect(query).toContain(
+        "IN ('hy4-flash', 'opencode-go/hy4-flash', 'opencode/hy4-flash') AND started_at >= '2026-12-24T03:00:00Z' THEN 'hy4.1-flash'",
+      )
     })
     expect(queries[0]).toContain("'week' AS grain")
     expect(queries[0]).toContain("'2026-W33' AS period_key")
@@ -541,6 +558,9 @@ describe("inference stat normalization", () => {
     expect(queries).toHaveLength(2)
     queries.forEach(({ query }) => {
       expect(query).toContain("= 'deepseek-flash' THEN 'deepseek-v4.1-flash'")
+      expect(query).toContain(
+        "IN ('hy4-flash', 'opencode-go/hy4-flash', 'opencode/hy4-flash') AND started_at >= '2026-12-24T03:00:00Z' THEN 'hy4.1-flash'",
+      )
     })
     expect(queries.map((query) => query.cohortDates)).toEqual([["2026-08-10"], ["2026-08-17"]])
     expect(queries[0]?.query).toContain(
