@@ -2682,6 +2682,54 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
+  it.effect("decodes and replays a server tool result with omitted content as null", () =>
+    Effect.gen(function* () {
+      const response = yield* generateResponse(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              { type: "message_start", message: { usage: { input_tokens: 5 } } },
+              {
+                type: "content_block_start",
+                index: 0,
+                content_block: { type: "server_tool_use", id: "srvtoolu_abc", name: "web_search", input: {} },
+              },
+              { type: "content_block_stop", index: 0 },
+              {
+                type: "content_block_start",
+                index: 1,
+                content_block: { type: "web_search_tool_result", tool_use_id: "srvtoolu_abc" },
+              },
+              { type: "content_block_stop", index: 1 },
+              { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+              { type: "message_stop" },
+            ),
+          ),
+        ),
+      )
+
+      expect(response.events.find((event) => event.type === "tool-result")).toEqual({
+        type: "tool-result",
+        id: "srvtoolu_abc",
+        name: "web_search",
+        result: { type: "json", value: null },
+        providerExecuted: true,
+        native: { anthropic: { blockType: "web_search_tool_result", result: null } },
+      })
+
+      const prepared = yield* compileRequest(ai.request({ model, messages: [response.message], cache: "none" }))
+      expect(prepared.body.messages).toEqual([
+        {
+          role: "assistant",
+          content: [
+            { type: "server_tool_use", id: "srvtoolu_abc", name: "web_search", input: {} },
+            { type: "web_search_tool_result", tool_use_id: "srvtoolu_abc", content: null },
+          ],
+        },
+      ])
+    }),
+  )
+
   it.effect("decodes web_search_tool_result_error as provider-executed error result", () =>
     Effect.gen(function* () {
       const body = sseEvents(
