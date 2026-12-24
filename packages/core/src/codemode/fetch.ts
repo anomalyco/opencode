@@ -107,6 +107,7 @@ const ask = (permission: Permission.Interface, url: string, request: Parameters<
 
 const MAX_REDIRECTS = 20
 const redirectStatuses = new Set([301, 302, 303, 307, 308])
+const apiMethods = new Set(["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"])
 
 // No timeout: the request runs in this process and ends with the execute call.
 const fetchOpencode = (url: string, init: Init) =>
@@ -115,13 +116,16 @@ const fetchOpencode = (url: string, init: Init) =>
     const permission = yield* Permission.Service
     const path = yield* CodeModeApi.path(url)
     const api = Option.getOrElse(yield* Effect.serviceOption(CodeModeApi.Service), () => CodeModeApi.unavailable)
-    const method = (init.method ?? "GET").toUpperCase()
+    const method = typeof init.method === "string" ? init.method.toUpperCase() : init.method === undefined ? "GET" : ""
+    // Match `opencode api`'s methods: wildcards would widen the saved rule, and Bun's Request turns unknown methods into GET.
+    if (!apiMethods.has(method))
+      return yield* Effect.fail(new TypeError(`Unsupported HTTP method "${String(init.method)}" for opencode:// URLs.`))
     // The call is checked as the `opencode api` command that would make it, so shell rules for that command cover it
     // too, and saving approval saves what the shell tool saves for it.
     yield* ask(permission, url, {
       action: "shell",
       resources: [`opencode api ${method.toLowerCase()} ${path}`],
-      save: ["opencode *"],
+      save: [`opencode api ${method.toLowerCase()} *`],
       metadata: display([url, init]),
       ...Permission.invocation(execution),
     })
