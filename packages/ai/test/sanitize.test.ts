@@ -84,4 +84,44 @@ describe("sanitizeSurrogates", () => {
     expect(sanitizeRequest(clean)).toEqual(clean)
     expect(sanitizeSurrogates(clean).messages).toBe(clean.messages)
   })
+
+  test("preserves prototype, __proto__, NaN, and own-enumerable semantics", () => {
+    const withProto = Object.defineProperty({ ok: "a\uD800" }, "__proto__", {
+      value: { nested: "b\uDC00" },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    })
+    const sanitizedProto = sanitizeSurrogates(withProto)
+    expect(Object.getPrototypeOf(sanitizedProto)).toBe(Object.prototype)
+    expect(Object.getOwnPropertyDescriptor(sanitizedProto, "__proto__")?.value).toEqual({ nested: "b\uFFFD" })
+    expect(sanitizedProto.ok).toBe("a\uFFFD")
+
+    const withNaN = { a: 1, b: Number.NaN }
+    const sanitizedNaN = sanitizeSurrogates(withNaN)
+    expect(sanitizedNaN).not.toBe(withNaN)
+    expect(Number.isNaN(sanitizedNaN.b)).toBe(true)
+
+    const nullProto = Object.assign(Object.create(null), { a: "ok" })
+    const sanitizedNullProto = sanitizeSurrogates(nullProto)
+    expect(Object.getPrototypeOf(sanitizedNullProto)).toBe(Object.prototype)
+    expect(sanitizedNullProto).toEqual({ a: "ok" })
+
+    const sanitizedDate = sanitizeSurrogates(new Date(0))
+    expect(Object.getPrototypeOf(sanitizedDate)).toBe(Object.prototype)
+    expect(Object.keys(sanitizedDate)).toEqual([])
+
+    class SubArray extends Array<string> {}
+    const sub = new SubArray("a", "b")
+    const sanitizedSub = sanitizeSurrogates(sub)
+    expect(sanitizedSub).not.toBe(sub)
+    expect(sanitizedSub).toBeInstanceOf(SubArray)
+
+    const sym = Symbol("hidden")
+    const withExtra: Record<PropertyKey, unknown> = { a: "ok", b: "bad\uD800", [sym]: "skip" }
+    Object.defineProperty(withExtra, "nonEnum", { value: "skip", enumerable: false })
+    const sanitizedExtra = sanitizeSurrogates(withExtra)
+    expect(Object.getOwnPropertyNames(sanitizedExtra)).toEqual(["a", "b"])
+    expect(Object.getOwnPropertySymbols(sanitizedExtra)).toEqual([])
+  })
 })
