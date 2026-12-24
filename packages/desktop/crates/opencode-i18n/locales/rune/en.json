@@ -665,6 +665,7 @@
   "rune.textRendering.description": "Choose how text is rendered across the app.",
   "rune.textRendering.first": "First outline renderer (for measuring)",
   "rune.textRendering.hintedGpu": "Hinted GPU",
+  "rune.textRendering.reason.hardwareGpu": "Requires a hardware GPU",
   "rune.textRendering.reason.windowsOnly": "Windows only",
   "rune.textRendering.retina": "Retina-like (CoreText reproduction)",
   "rune.textRendering.slug": "Slug",

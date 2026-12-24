@@ -219,6 +219,43 @@ impl RendererOverride {
     }
 }
 
+/// Whether a window has settled on a hardware GPU capable of GPU-only text renderers such as
+/// [`TextRenderer::Slug`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HardwareGpu {
+    /// Probing, awaiting CPU-first handover, or recovering from GPU loss.
+    #[default]
+    Pending,
+    /// Actively presenting on a settled hardware GPU (`RendererKind::Gpu` + `RenderTier::HardwareGpu`).
+    Ready,
+    /// Pinned to CPU-only launch, permanent web `CpuCanvas`, or settled on a software tier.
+    Unavailable,
+}
+
+impl HardwareGpu {
+    /// Classifies a window's renderer state into hardware-GPU readiness.
+    pub fn classify(
+        active_renderer: rune::RendererKind,
+        render_tier: Option<rune::RenderTier>,
+        launch_cpu_only: bool,
+    ) -> Self {
+        if launch_cpu_only || opencode_ui::style::permanent_cpu_canvas() {
+            return Self::Unavailable;
+        }
+        match (active_renderer, render_tier) {
+            (rune::RendererKind::Gpu, Some(tier)) if tier.is_hardware() => Self::Ready,
+            (_, Some(tier)) if tier.is_software() => Self::Unavailable,
+            _ => Self::Pending,
+        }
+    }
+
+    /// Returns `true` only once the window is actively presenting on a settled hardware GPU.
+    #[inline]
+    pub const fn is_ready(self) -> bool {
+        matches!(self, Self::Ready)
+    }
+}
+
 /// A Text rendering choice, as saved (`textRenderer`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TextRenderer {
@@ -321,11 +358,18 @@ impl TextRenderer {
         })
     }
 
-    /// Whether this machine draws it as named, and why not in a line.
-    pub fn support(self) -> SmoothingSupport {
+    /// Whether this window draws it as named, and why not in a line.
+    pub fn support(self, hardware_gpu: HardwareGpu) -> SmoothingSupport {
         match self.mode() {
             Some(FontSmoothing::ClearType) if !cfg!(target_os = "windows") => {
                 SmoothingSupport::No(opencode_i18n::t!("rune.textRendering.reason.windowsOnly"))
+            }
+            // `CpuPainter` leaves Rune's global outline-shader status untried (`MasksOnly`), so
+            // `FontSmoothing::Slug::support()` still reports `Yes` without a GPU. Gate Slug on a
+            // settled hardware GPU so it never emits non-degradable `NeedsGpu::SlugText` on
+            // `CpuPainter` or escalates `SoftwareDeferred` into a software GPU such as WARP.
+            Some(FontSmoothing::Slug) if !hardware_gpu.is_ready() => {
+                SmoothingSupport::No(opencode_i18n::t!("rune.textRendering.reason.hardwareGpu"))
             }
             Some(mode) => mode.support(),
             None => SmoothingSupport::No(""),
@@ -333,11 +377,11 @@ impl TextRenderer {
     }
 
     /// The next choice after this one that draws here, for the palette.
-    pub fn cycle(self) -> TextRenderer {
+    pub fn cycle(self, hardware_gpu: HardwareGpu) -> TextRenderer {
         let at = Self::ALL.iter().position(|r| *r == self).unwrap_or(0);
         (1..Self::ALL.len())
             .map(|i| Self::ALL[(at + i) % Self::ALL.len()])
-            .find(|r| !matches!(r.support(), SmoothingSupport::No(_)))
+            .find(|r| !matches!(r.support(hardware_gpu), SmoothingSupport::No(_)))
             .unwrap_or(self)
     }
 }
