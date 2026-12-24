@@ -15,7 +15,7 @@ Drei Größen wurden dabei verwechselt, obwohl sie verschieden sind:
 | Overflow-Schutz `B` | Was den Request vor dem Abbruch bewahrt | `buffer`, aber nie nach oben |
 | Kosten-/Qualitäts-Schwelle `T` | Wann Zusammenfassen ökonomisch sinnvoll ist | wir, pro Modell oder Klasse |
 
-Ein 4M-Modell bei 3,2M Token ist weit entfernt davon, teuer oder unübersichtlich zu werden; ein 250k-Modell bei 200k ist es längst. Und eine feste Tokenzahl pro Modell skaliert nicht mit einem Katalog, der sich wöchentlich ändert.
+Ein 250k model benötigt beim agentischen laufen fast seine gesamten context und im mittel 140k pro inference ist ökonomisch vertretbar. Bei einem 4M-Modell würden die selben einstellungen zu max 3,2M Token je inference verursachen und ist damit weit  davon entfernt noch ökonomisch zu laufen. Und eine feste Tokenzahl pro Modell skaliert nicht mit einem Katalog, der sich wöchentlich ändert.
 
 ## 2 · Der Denkweg
 
