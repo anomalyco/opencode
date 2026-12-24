@@ -1901,6 +1901,21 @@ describe("Bedrock Converse route", () => {
     }),
   )
 
+  it.effect("retains non-object AWS JSON payloads with headers", () =>
+    Effect.gen(function* () {
+      const headers = {
+        ":message-type": { type: "string" as const, value: "event" },
+        ":event-type": { type: "string" as const, value: "messageStart" },
+      }
+      const body = "[1,2,3]"
+      const error = yield* ai
+        .generate(baseRequest)
+        .pipe(Effect.provide(fixedBytes(codec.encode({ headers, body: utf8Encoder.encode(body) }))), Effect.flip)
+      expect(error.reason._tag).toBe("InvalidOutput")
+      expect(JSON.parse(error.reason.body ?? "")).toEqual({ headers, body })
+    }),
+  )
+
   it.effect("fails with an authentication error when the default chain cannot resolve credentials", () =>
     Effect.gen(function* () {
       const unsignedModel = AmazonBedrock.amazonBedrock({
