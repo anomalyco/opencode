@@ -165,10 +165,10 @@ const extractTurns = (
 
 const normalizeRemoteUrl = (input: string) => {
   const value = input.trim()
-  if (!value) return undefined
-  const parsed = URL.parse(value)
-  if (parsed) {
-    if (parsed.protocol === "file:") return undefined
+  if (!value || value.startsWith("file:") || /^[A-Za-z]:[/\\]/.test(value)) return undefined
+  if (value.includes("://")) {
+    const parsed = URL.parse(value)
+    if (!parsed || parsed.protocol === "file:") return undefined
     return remoteParts(parsed.hostname, parsed.pathname)
   }
   const scp = value.match(/^([^@/:]+@)?([^/:]+):(.+)$/)
@@ -182,7 +182,7 @@ const remoteParts = (host: string, name: string) => {
     .replace(/\.git\/?$/, "")
     .replace(/\/+$/, "")
   if (!host || !pathname) return undefined
-  return `${host.toLowerCase()}/${pathname}`
+  return `${host.toLowerCase()}/${pathname.toLowerCase()}`
 }
 
 const runRemoteGit = (
@@ -249,6 +249,17 @@ export const make = Effect.gen(function* () {
   const global = Option.getOrUndefined(yield* Effect.serviceOption(Global.Service))
 
   if (!location || location.vcs !== undefined) {
+    return { resolve: (fallback) => Effect.succeed(fallback) } satisfies Resolver
+  }
+
+  // Remote workspaces can carry a resolved Git project ID while leaving location.vcs unset.
+  const directoryID = Project.ID.make(Hash.fast(`directory:${location.directory}`))
+  const hasRemoteProject =
+    location.workspaceID !== undefined &&
+    location.project.id !== Project.ID.global &&
+    !location.project.id.startsWith("scratch-") &&
+    location.project.id !== directoryID
+  if (hasRemoteProject) {
     return { resolve: (fallback) => Effect.succeed(fallback) } satisfies Resolver
   }
 

@@ -586,4 +586,115 @@ describe("SessionModelRequest project header fallback", () => {
       ).toBe(sessionProjectID)
     }),
   )
+
+  it.effect("normalizes mixed-case and userless SCP remote URLs to lowercase hash on remote workspaces", () =>
+    Effect.gen(function* () {
+      const workspaceID = Workspace.ID.make("wrk_remote_url_norm")
+      const root = AbsolutePath.make("/workspace")
+      const sessionProjectID = Project.ID.make(Hash.fast(`directory:${root}`))
+
+      const makeHandle = (stdout: string, exitCode: number) =>
+        ({
+          stdout: Stream.make(new TextEncoder().encode(stdout)),
+          stderr: Stream.empty,
+          exitCode: Effect.succeed(exitCode),
+          kill: () => Effect.void,
+        }) as unknown as ChildProcessSpawner.ChildProcessHandle
+
+      const spawner = {
+        spawn: (cmd: unknown) =>
+          Effect.sync(() => {
+            const standard = cmd as { readonly args: ReadonlyArray<string> }
+            const dir = standard.args[1] ?? ""
+            if (standard.args.includes("get-url")) {
+              if (dir.startsWith("/workspace/mixed")) return makeHandle("https://github.com/Owner/Repo.git\n", 0)
+              if (dir.startsWith("/workspace/scp")) return makeHandle("github.com:Owner/Repo.git\n", 0)
+              if (dir.startsWith("/workspace/win")) return makeHandle("C:/Users/me/repo\n", 0)
+            }
+            return makeHandle("", 128)
+          }),
+      } as unknown as ChildProcessSpawner.ChildProcessSpawner["Service"]
+
+      const remoteEnv = Environment.workspace(workspaceID, { spawner })
+      const loc = {
+        ...location(Location.Ref.make({ directory: root, workspaceID })),
+        project: { id: sessionProjectID, directory: root, canonical: root },
+      }
+
+      const requests = yield* SessionModelRequest.Service.pipe(
+        Effect.provide(SessionModelRequest.layer),
+        Effect.provideService(Location.Service, Location.Service.of(loc)),
+        Effect.provideService(Environment.Service, Environment.Service.of(remoteEnv)),
+        Effect.provideService(SessionModelTransport.Service, transport),
+      )
+
+      const expected = Project.ID.make(Hash.fast("git-remote:github.com/owner/repo"))
+      const session = makeSession(root, sessionProjectID)
+
+      expect(
+        yield* projectHeader(requests, session, [
+          Message.user("edit mixed-case remote"),
+          ...toolStep("edit", { path: "/workspace/mixed/src/a.ts", oldString: "a", newString: "b" }),
+        ]),
+      ).toBe(expected)
+
+      expect(
+        yield* projectHeader(requests, session, [
+          Message.user("edit userless SCP remote"),
+          ...toolStep("edit", { path: "/workspace/scp/src/a.ts", oldString: "a", newString: "b" }),
+        ]),
+      ).toBe(expected)
+
+      expect(
+        yield* projectHeader(requests, session, [
+          Message.user("edit windows-drive remote"),
+          ...toolStep("edit", { path: "/workspace/win/src/a.ts", oldString: "a", newString: "b" }),
+        ]),
+      ).toBe(sessionProjectID)
+    }),
+  )
+
+  it.effect("stays a no-op on remote workspaces whose location.project.id is already a Git ID", () =>
+    Effect.gen(function* () {
+      const workspaceID = Workspace.ID.make("wrk_remote_resolved")
+      const root = AbsolutePath.make("/workspace/main-repo")
+      const sessionProjectID = Project.ID.make(Hash.fast("git-remote:github.com/owner/main-repo"))
+      let spawns = 0
+
+      const spawner = {
+        spawn: () =>
+          Effect.sync(() => {
+            spawns++
+            return {
+              stdout: Stream.make(new TextEncoder().encode("https://github.com/owner/other-repo.git\n")),
+              stderr: Stream.empty,
+              exitCode: Effect.succeed(0),
+              kill: () => Effect.void,
+            } as unknown as ChildProcessSpawner.ChildProcessHandle
+          }),
+      } as unknown as ChildProcessSpawner.ChildProcessSpawner["Service"]
+
+      const remoteEnv = Environment.workspace(workspaceID, { spawner })
+      const loc = {
+        ...location(Location.Ref.make({ directory: root, workspaceID })),
+        project: { id: sessionProjectID, directory: root, canonical: root },
+        vcs: undefined,
+      }
+
+      const requests = yield* SessionModelRequest.Service.pipe(
+        Effect.provide(SessionModelRequest.layer),
+        Effect.provideService(Location.Service, Location.Service.of(loc)),
+        Effect.provideService(Environment.Service, Environment.Service.of(remoteEnv)),
+        Effect.provideService(SessionModelTransport.Service, transport),
+      )
+
+      const header = yield* projectHeader(requests, makeSession(root, sessionProjectID), [
+        Message.user("read reference repo"),
+        ...toolStep("read", { path: "/workspace/ref-repo/src/index.ts" }),
+      ])
+
+      expect(header).toBe(sessionProjectID)
+      expect(spawns).toBe(0)
+    }),
+  )
 })
