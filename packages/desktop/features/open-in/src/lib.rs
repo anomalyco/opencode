@@ -693,8 +693,12 @@ pub fn apps(host: &dyn OpenInHost) -> Vec<(&'static str, &'static str)> {
     if can_open(host) { host.open_in().options() } else { Vec::new() }
 }
 
-/// Menu choices (`app:<id>`) for the host's installed apps, marking the current app when `with_current`.
+/// Menu choices (`app:<id>`) for the host's installed apps when opening is available, marking the
+/// current app when `with_current`.
 pub fn menu_options(host: &dyn OpenInHost, with_current: bool) -> Vec<MenuOption> {
+    if !can_open(host) {
+        return Vec::new();
+    }
     let open_in = host.open_in();
     let cur = open_in.current();
     open_in.request_detect();
@@ -718,7 +722,13 @@ pub fn finder_label(host: &dyn OpenInHost) -> &'static str {
 /// Handles a menu selection (`"copy"` or `"app:<id>"`) for `rel`.
 pub fn pick(host: &mut dyn OpenInHost, rel: &str, id: &str, reveal: bool, tx: &mut Tx) {
     if id == "copy" {
-        if let Some(p) = resolve_path(host, rel) {
+        // Join on the server's reported directory without touching local disk so remote and WSL
+        // sessions (including mirrored loopback) copy cleanly; `resolve_path` stays local-only.
+        if let Some(p) = host
+            .active_session_directory()
+            .map(|dir| opencode_kit::path::join(dir, rel))
+            .filter(|p| !p.is_empty())
+        {
             tx.copy(p.clone());
             host.toast_succeed(opencode_i18n::t!("common.copied").to_owned(), p);
         }
