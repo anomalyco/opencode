@@ -230,3 +230,44 @@ test.concurrent("import reports an existing session without a stack trace", asyn
     await fs.rm(root, { recursive: true, force: true })
   }
 })
+
+test.concurrent("import reports a message ID conflict with a non-zero exit code", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-import-message-conflict-"))
+  const file = path.join(root, "session.json")
+  await fs.writeFile(file, JSON.stringify(transfer))
+  const server = Bun.serve({
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/info") return status()
+      if (url.pathname === "/api/location") {
+        return Response.json({
+          directory: root,
+          project: { id: "global", directory: root, canonical: root },
+        })
+      }
+      if (url.pathname === "/api/experimental/session/import") {
+        return Response.json(
+          {
+            _tag: "ConflictError",
+            message: "Session messages already exist: ses_conflict",
+            resource: "ses_conflict",
+          },
+          { status: 409 },
+        )
+      }
+      return new Response("Not found", { status: 404 })
+    },
+  })
+
+  try {
+    const [stdout, stderr, exitCode] = await run(["session", "import", file, "--server", server.url.toString()])
+
+    expect(exitCode).not.toBe(0)
+    expect(stdout).toBe("")
+    expect(stderr).toContain("messages already exist")
+  } finally {
+    await server.stop(true)
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
