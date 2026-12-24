@@ -1,20 +1,26 @@
 name: check-ai-rs
 
-# Checks packages/ai-rs, the Rust port of @opencode/ai. Pull requests run it when they change packages/ai-rs,
-# the TS bundled catalogs, or the catalog generator; dev pushes also run it when TS cassettes or http-recorder
-# change so cross-language drift surfaces on dev without blocking unrelated TS pull requests.
+# Checks packages/ai-rs, the Rust port of @opencode/ai. Pull requests and dev pushes run it when they change
+# packages/ai-rs, shared TS recording or conformance fixtures, the TS provider list, bundled catalogs, the
+# catalog generator, or http-recorder so cross-language drift is caught before merging.
 on:
   pull_request:
     paths:
       - packages/ai-rs/**
+      - packages/ai/test/fixtures/recordings/**
+      - packages/ai/test/fixtures/conformance/**
+      - packages/ai/src/providers.ts
       - packages/ai/src/providers/catalog/**
       - packages/ai/script/catalog.ts
+      - packages/http-recorder/src/**
       - .github/workflows/check-ai-rs.yml
   push:
     branches: [dev]
     paths:
       - packages/ai-rs/**
       - packages/ai/test/fixtures/recordings/**
+      - packages/ai/test/fixtures/conformance/**
+      - packages/ai/src/providers.ts
       - packages/ai/src/providers/catalog/**
       - packages/ai/script/catalog.ts
       - packages/http-recorder/src/**
