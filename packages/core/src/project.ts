@@ -1,10 +1,10 @@
 export * as Project from "./project.js"
 
-import { Cache, Context, Duration, Effect, Layer, Option, Schedule, Schema, Scope } from "effect"
+import { Cache, Context, Duration, Effect, Exit, Layer, Option, Schedule, Schema, Scope } from "effect"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
-import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, ne, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, ne, notLike, sql } from "drizzle-orm"
 import path, { type PlatformPath } from "path"
-import { AbsolutePath } from "./schema.js"
+import { AbsolutePath, RelativePath } from "./schema.js"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
 import { EnvironmentHost } from "./environment/host.js"
@@ -21,6 +21,7 @@ import { ProjectSchema } from "./project/schema.js"
 import { ProjectTable, upsertProject, visibleProject } from "./project/sql.js"
 import { KV } from "./kv.js"
 import { ProjectIcon } from "./project/icon.js"
+import { SessionTable } from "./session/sql.js"
 import { WorktreeTable } from "./worktree/sql.js"
 
 export const ID = ProjectSchema.ID
@@ -74,8 +75,59 @@ export const ACTIVATE_INTERVAL = 60_000
 const SWEEP_INTERVAL = Duration.hours(1)
 const REMOTE_GIT_TIMEOUT = Duration.seconds(5)
 const REMOTE_CACHE_TTL = Duration.minutes(5)
+const REMOTE_FAILURE_TTL = Duration.seconds(30)
 const REMOTE_GIT_MAX_BYTES = 64 * 1024
 const utf8 = new TextDecoder()
+
+const CASE_INSENSITIVE_HOSTS = new Set([
+  "github.com",
+  "gitlab.com",
+  "bitbucket.org",
+  "dev.azure.com",
+  "ssh.dev.azure.com",
+  "vs-ssh.visualstudio.com",
+])
+
+export interface ParsedRemote {
+  readonly normalized: string
+  readonly legacy?: string
+  readonly userlessScp: boolean
+}
+
+function remoteParts(host: string, name: string, userlessScp: boolean): ParsedRemote | undefined {
+  const clean = (pattern: RegExp) => name.replace(/^\/+/, "").replace(pattern, "").replace(/\/+$/, "")
+  const lowerHost = host.toLowerCase()
+  const caseInsensitive = CASE_INSENSITIVE_HOSTS.has(lowerHost)
+  const pathname = clean(caseInsensitive ? /\.git\/?$/i : /\.git\/?$/)
+  if (!host || !pathname) return undefined
+  const normalized = `${lowerHost}/${caseInsensitive ? pathname.toLowerCase() : pathname}`
+  const legacy = `${lowerHost}/${clean(/\.git\/?$/)}`
+  return {
+    normalized,
+    legacy: !userlessScp && legacy !== normalized ? legacy : undefined,
+    userlessScp,
+  }
+}
+
+export function parseRemote(input: string): ParsedRemote | undefined {
+  const value = input.trim()
+  if (!value) return undefined
+
+  if (value.includes("://")) {
+    const parsed = URL.parse(value)
+    if (!parsed || parsed.protocol === "file:") return undefined
+    return remoteParts(parsed.hostname, parsed.pathname, false)
+  }
+  if (/^file:/i.test(value) || /^[a-zA-Z]:[\\/]/.test(value)) return undefined
+  const scp = value.match(/^([^@/\\:]+@)?([^/\\:]+):(.+)$/)
+  if (scp) return remoteParts(scp[2], scp[3], !scp[1])
+  return undefined
+}
+
+export function remoteID(input: string): ID | undefined {
+  const parsed = parseRemote(input)
+  return parsed ? ID.make(Hash.fast(`git-remote:${parsed.normalized}`)) : undefined
+}
 
 export interface Options {
   readonly now?: () => number
@@ -160,7 +212,23 @@ const layer = Layer.effect(
     const directoryID = (directory: AbsolutePath) => ID.make(Hash.fast(`directory:${directory}`))
     const announcing = new Set<string>()
     const refreshingIcons = new Set<ID>()
-    const persist = Effect.fnUntraced(function* (project: Resolved, local = true, legacy?: ID) {
+    const migrateSnapshot = Effect.fnUntraced(function* (fromID: ID, toID: ID, directory: AbsolutePath) {
+      const worktree = yield* fs.realPath(directory).pipe(Effect.catch(() => fs.resolve(directory)))
+      const key = Hash.fast(worktree)
+      const source = path.join(global.data, "snapshot", fromID, key)
+      const target = path.join(global.data, "snapshot", toID, key)
+      if (!(yield* fs.existsSafe(source))) return
+      if (yield* fs.existsSafe(target)) return
+      yield* fs.ensureDir(path.dirname(target))
+      yield* fs.rename(source, target)
+    })
+
+    const persist = Effect.fnUntraced(function* (
+      project: Resolved,
+      local = true,
+      legacy?: ID,
+      remoteContext?: { readonly workspaceID: Workspace.ID; readonly input: AbsolutePath },
+    ) {
       if (!local) {
         yield* upsertProject(db, project, false).pipe(Effect.orDie)
         const unarchived = yield* db
@@ -171,6 +239,64 @@ const layer = Layer.effect(
           .get()
           .pipe(Effect.orDie)
         if (unarchived) yield* bus.publish(ProjectSchema.Event.Updated, fromRow(unarchived))
+        if (remoteContext) {
+          const inputDirID = directoryID(remoteContext.input)
+          const rootDirID = directoryID(project.directory)
+          const staleDirIDs = [...new Set([inputDirID, rootDirID])].filter((id) => id !== project.id)
+          const candidates = [...new Set([...staleDirIDs, ID.global])].filter((id) => id !== project.id)
+          if (candidates.length > 0 && project.id !== inputDirID) {
+            const rows = yield* db
+              .select({ id: SessionTable.id, directory: SessionTable.directory })
+              .from(SessionTable)
+              .where(
+                and(
+                  eq(SessionTable.workspace_id, remoteContext.workspaceID),
+                  inArray(SessionTable.project_id, candidates),
+                ),
+              )
+              .all()
+              .pipe(Effect.orDie)
+            const prefix = project.directory === "/" ? "/" : `${project.directory}/`
+            const matching = rows.filter(
+              (row) =>
+                row.directory === remoteContext.input ||
+                row.directory === project.directory ||
+                row.directory.startsWith(prefix),
+            )
+            yield* Effect.forEach(
+              matching,
+              (row) =>
+                db
+                  .update(SessionTable)
+                  .set({
+                    project_id: project.id,
+                    path: RelativePath.make(path.posix.relative(project.directory, row.directory)),
+                    time_updated: sql`${SessionTable.time_updated}`,
+                  })
+                  .where(eq(SessionTable.id, row.id))
+                  .run()
+                  .pipe(Effect.orDie),
+              { discard: true },
+            )
+            for (const oldID of staleDirIDs) {
+              const remaining = yield* db
+                .select({ id: SessionTable.id })
+                .from(SessionTable)
+                .where(eq(SessionTable.project_id, oldID))
+                .get()
+                .pipe(Effect.orDie)
+              if (remaining) continue
+              const archived = yield* db
+                .update(ProjectTable)
+                .set({ time_archived: now(), time_updated: sql`${ProjectTable.time_updated}` })
+                .where(and(eq(ProjectTable.id, oldID), isNull(ProjectTable.vcs), isNull(ProjectTable.time_archived)))
+                .returning()
+                .get()
+                .pipe(Effect.orDie)
+              if (archived) yield* bus.publish(ProjectSchema.Event.Updated, fromRow(archived))
+            }
+          }
+        }
         return project
       }
       const existing = yield* db
@@ -260,6 +386,9 @@ const layer = Layer.effect(
             .get()
             .pipe(Effect.orDie)
           if (stored) return
+          if (legacy && legacy !== item.projectID) {
+            yield* migrateSnapshot(legacy, item.projectID, item.directory).pipe(Effect.ignore)
+          }
           const directory = AbsolutePath.make(yield* fs.resolve(item.directory))
           const dirID = directoryID(directory)
           const markerless = yield* db
@@ -410,48 +539,14 @@ const layer = Layer.effect(
     const remote = Effect.fnUntraced(function* (repo: Git.Repository) {
       const origin = yield* git.remote.get(repo)
       if (!origin) return undefined
-      return remoteIdentity(origin)
-    })
-
-    function parseRemote(input: string) {
-      const value = input.trim()
-      if (!value) return undefined
-
-      if (value.includes("://")) {
-        const parsed = URL.parse(value)
-        if (!parsed || parsed.protocol === "file:") return undefined
-        return parts(parsed.hostname, parsed.pathname)
-      }
-      if (/^file:/i.test(value) || /^[a-zA-Z]:[\\/]/.test(value)) return undefined
-      const scp = value.match(/^([^@/\\:]+@)?([^/\\:]+):(.+)$/)
-      if (scp) return parts(scp[2], scp[3])
-      return undefined
-    }
-
-    function parts(host: string, name: string) {
-      const pathname = name
-        .replace(/^\/+/, "")
-        .replace(/\.git\/?$/i, "")
-        .replace(/\/+$/, "")
-      if (!host || !pathname) return undefined
-      const lowerHost = host.toLowerCase()
-      const normalized = `${lowerHost}/${pathname.toLowerCase()}`
-      const legacyPath = name
-        .replace(/^\/+/, "")
-        .replace(/\.git\/?$/, "")
-        .replace(/\/+$/, "")
-      const legacy = `${lowerHost}/${legacyPath}`
-      return { normalized, legacy: legacy !== normalized ? legacy : undefined }
-    }
-
-    function remoteIdentity(origin: string) {
       const parsed = parseRemote(origin)
       if (!parsed) return undefined
       return {
         id: ID.make(Hash.fast(`git-remote:${parsed.normalized}`)),
         legacy: parsed.legacy ? ID.make(Hash.fast(`git-remote:${parsed.legacy}`)) : undefined,
+        userlessScp: parsed.userlessScp,
       }
-    }
+    })
 
     const rootCommit = Effect.fnUntraced(function* (repo: Git.Repository) {
       const root = (yield* git.history.rootCommits(repo))[0]
@@ -470,8 +565,10 @@ const layer = Layer.effect(
         })
       const cachedID = yield* cached(repo.commonDirectory)
       const origin = yield* remote(repo).pipe(fallback(undefined))
-      const id = origin?.id ?? cachedID ?? (yield* rootCommit(repo).pipe(fallback(undefined)))
-      const legacy = origin?.legacy && origin.legacy !== id ? origin.legacy : undefined
+      const root = !origin || origin.userlessScp ? yield* rootCommit(repo).pipe(fallback(undefined)) : undefined
+      const id = origin?.id ?? cachedID ?? root
+      const legacyCandidate = origin?.userlessScp ? root : origin?.legacy
+      const legacy = legacyCandidate && legacyCandidate !== id ? legacyCandidate : undefined
       const canonical =
         repo.gitDirectory === repo.commonDirectory
           ? repo.worktree
@@ -523,48 +620,53 @@ const layer = Layer.effect(
       )
     })
 
+    type RemoteDiscovery =
+      | { readonly status: "ok"; readonly resolved: Resolved | undefined }
+      | { readonly status: "cold"; readonly resolved: undefined }
+      | { readonly status: "failed"; readonly resolved: undefined }
+
     const remoteDiscover = Effect.fnUntraced(function* (workspaceID: Workspace.ID, input: AbsolutePath) {
       // Never wake or provision a cold workspace just to inspect Git metadata.
-      if (!(yield* connector.connected(workspaceID))) return { resolved: undefined, cacheable: false }
-      let cacheable = true
+      if (!(yield* connector.connected(workspaceID))) return { status: "cold", resolved: undefined } satisfies RemoteDiscovery
+      let failed = false
       const probe = Effect.gen(function* () {
         const driver = yield* connector.connect(workspaceID)
         const run = (cwd: string, args: readonly string[]) =>
           runRemoteGit(driver.spawner, cwd, args).pipe(
             Effect.orElseSucceed(() => {
-              cacheable = false
+              failed = true
               return undefined
             }),
           )
         const top = yield* run(input, ["rev-parse", "--show-toplevel"])
         if (!top) return undefined
         if (top.exitCode !== 0 || !top.text) {
-          // Exit 128 is git's clean "not a git repository" signal; any other failure stays uncached.
-          if (top.exitCode !== 128) cacheable = false
+          // Exit 128 is git's clean "not a git repository" signal; any other failure uses the short failure TTL.
+          if (top.exitCode !== 128) failed = true
           return undefined
         }
         const root = top.text.split(/\r?\n/)[0]?.trim()
         if (!root) return undefined
         const directory = AbsolutePath.make(root)
         const origin = yield* run(directory, ["remote", "get-url", "origin"])
-        if (origin && origin.exitCode !== 0 && origin.exitCode !== 2) cacheable = false
-        const originID = origin?.exitCode === 0 && origin.text ? remoteIdentity(origin.text)?.id : undefined
+        if (origin && origin.exitCode !== 0 && origin.exitCode !== 2) failed = true
+        const originID = origin?.exitCode === 0 && origin.text ? remoteID(origin.text) : undefined
         const rootID = originID
           ? undefined
           : yield* run(directory, ["rev-list", "--max-parents=0", "HEAD"]).pipe(
               Effect.map((roots) => {
                 if (!roots) return undefined
                 if (roots.exitCode !== 0) {
-                  // Exit 128 on an unborn repo has no commits yet; other failures stay uncached.
-                  if (roots.exitCode !== 128) cacheable = false
+                  // Exit 128 on an unborn repo has no commits yet; other failures use the short failure TTL.
+                  if (roots.exitCode !== 128) failed = true
                   return undefined
                 }
-                const root = roots.text
+                const commit = roots.text
                   .split(/\r?\n/)
                   .map((item) => item.trim())
                   .filter(Boolean)
                   .toSorted()[0]
-                return root ? ID.make(root) : undefined
+                return commit ? ID.make(commit) : undefined
               }),
             )
         return {
@@ -575,27 +677,67 @@ const layer = Layer.effect(
         } satisfies Resolved
       })
       const timed = yield* probe.pipe(Effect.timeoutOption(REMOTE_GIT_TIMEOUT))
-      if (Option.isNone(timed)) return { resolved: undefined, cacheable: false }
-      return { resolved: timed.value, cacheable }
+      if (Option.isNone(timed)) return { status: "failed", resolved: undefined } satisfies RemoteDiscovery
+      if (failed) return { status: "failed", resolved: undefined } satisfies RemoteDiscovery
+      return { status: "ok", resolved: timed.value } satisfies RemoteDiscovery
     })
 
-    const remoteCache = yield* Cache.make({
-      capacity: 512,
-      timeToLive: REMOTE_CACHE_TTL,
-      lookup: (key: string) => {
+    const remoteCache = yield* Cache.makeWith<string, RemoteDiscovery>(
+      (key) => {
         const split = key.indexOf("\u0000")
         return remoteDiscover(
           Workspace.ID.make(key.slice(0, split)),
           AbsolutePath.make(key.slice(split + 1)),
         )
       },
+      {
+        capacity: 512,
+        timeToLive: (exit) => {
+          if (!Exit.isSuccess(exit)) return Duration.zero
+          if (exit.value.status === "cold") return Duration.zero
+          if (exit.value.status === "failed") return REMOTE_FAILURE_TTL
+          return REMOTE_CACHE_TTL
+        },
+      },
+    )
+
+    const rememberedRemote = Effect.fnUntraced(function* (workspaceID: Workspace.ID, input: AbsolutePath) {
+      const dirID = directoryID(input)
+      const row = yield* db
+        .select({ projectID: SessionTable.project_id, subpath: SessionTable.path })
+        .from(SessionTable)
+        .where(
+          and(
+            eq(SessionTable.workspace_id, workspaceID),
+            eq(SessionTable.directory, input),
+            ne(SessionTable.project_id, dirID),
+            ne(SessionTable.project_id, ID.global),
+            notLike(SessionTable.project_id, "scratch-%"),
+          ),
+        )
+        .orderBy(desc(SessionTable.time_updated), desc(SessionTable.time_created))
+        .get()
+        .pipe(Effect.orDie)
+      if (!row) return undefined
+      const suffix = row.subpath ? `/${row.subpath.replace(/^\/+/, "")}` : ""
+      const directory =
+        suffix && input.endsWith(suffix) && input.length > suffix.length
+          ? AbsolutePath.make(input.slice(0, -suffix.length))
+          : input
+      return {
+        id: row.projectID,
+        directory,
+        canonical: directory,
+        vcs: undefined,
+      } satisfies Resolved
     })
 
     const remoteResolve = Effect.fnUntraced(function* (workspaceID: Workspace.ID, input: AbsolutePath) {
+      // Never wake or provision a cold workspace just to inspect Git metadata.
+      if (!(yield* connector.connected(workspaceID))) return yield* rememberedRemote(workspaceID, input)
       const key = `${workspaceID}\u0000${input}`
-      const discovered = yield* Cache.get(remoteCache, key).pipe(
-        Effect.tap((entry) => (entry.cacheable ? Effect.void : Cache.invalidate(remoteCache, key))),
-      )
+      const discovered = yield* Cache.get(remoteCache, key)
+      if (discovered.status === "cold") return yield* rememberedRemote(workspaceID, input)
       return discovered.resolved
     })
 
@@ -636,8 +778,11 @@ const layer = Layer.effect(
 
     const resolve = Effect.fn("Project.resolve")(function* (input: AbsolutePath, options?: ResolveOptions) {
       const local = hostLocal && options?.local !== false
-      const save = (project: Resolved, legacy?: ID) =>
-        options?.persist === false ? Effect.succeed(project) : persist(project, local, legacy)
+      const save = (
+        project: Resolved,
+        legacy?: ID,
+        remoteContext?: { readonly workspaceID: Workspace.ID; readonly input: AbsolutePath },
+      ) => (options?.persist === false ? Effect.succeed(project) : persist(project, local, legacy, remoteContext))
       if (!local) {
         const resolved = options?.workspaceID ? yield* remoteResolve(options.workspaceID, input) : undefined
         return yield* save(
@@ -647,6 +792,8 @@ const layer = Layer.effect(
             canonical: input,
             vcs: undefined,
           },
+          undefined,
+          options?.workspaceID ? { workspaceID: options.workspaceID, input } : undefined,
         )
       }
       const directory = AbsolutePath.make(yield* fs.resolve(input))
