@@ -1,6 +1,9 @@
 import { App } from "@opencode/core/app"
 import { Agent } from "@opencode/schema/agent"
+import { Bus } from "@opencode/core/bus"
 import { Session } from "@opencode/core/session"
+import { SessionEvent } from "@opencode/core/session/event"
+import { SessionMessage } from "@opencode/schema/session-message"
 import { Location } from "@opencode/core/location"
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
@@ -996,6 +999,190 @@ describe("GithubCopilotPlugin", () => {
       ).toEqual(["efficiency", "balance", "intelligence"].map((tier) => Model.VariantID.make(tier)))
       expect((yield* resolve("balance", ids.child)).model.id).toBe(Model.ID.make("routed"))
       expect(picks.at(-1)).toEqual({ prompt: "", tier: "balance" })
+    }),
+  )
+
+  it.effect("routes Auto from goal, automation, and compacted prompts while ignoring background notices", () =>
+    Effect.gen(function* () {
+      const picks: Array<{ prompt?: string; has_image?: boolean; tier?: string }> = []
+      const state = { listed: false }
+      const api = HttpClient.make((request) =>
+        Effect.sync(() => {
+          if (request.url.endsWith("/copilot_internal/user"))
+            return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }))
+          if (request.url.endsWith("/meta")) {
+            state.listed = true
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                auto: {
+                  tiers: [
+                    { id: "efficiency", type: "auto", status: { enabled: true } },
+                    { id: "intelligence", type: "auto", status: { enabled: true } },
+                  ],
+                },
+              }),
+            )
+          }
+          if (request.url.endsWith("/models"))
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                data: [
+                  {
+                    id: "routed",
+                    name: "Routed",
+                    version: "routed",
+                    model_picker_enabled: false,
+                    auto: true,
+                    capabilities: {
+                      family: "routed",
+                      limits: { max_prompt_tokens: 128_000, max_output_tokens: 64_000 },
+                      supports: { tool_calls: true },
+                    },
+                  },
+                ],
+              }),
+            )
+          const body =
+            request.body._tag === "Uint8Array"
+              ? (JSON.parse(new TextDecoder().decode(request.body.body)) as {
+                  prompt?: string
+                  has_image?: boolean
+                  tier?: string
+                })
+              : {}
+          picks.push(body)
+          // Copilot's /auto router returns 400 when given an empty prompt.
+          if (!body.prompt) return HttpClientResponse.fromWeb(request, new Response("prompt required", { status: 400 }))
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              selected_model: { id: "routed" },
+              session_token: "token-routed",
+              expires_at: 4_000_000_000,
+            }),
+          )
+        }),
+      )
+
+      yield* connect({ apiEndpoint: "https://copilot.test" })
+      yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, api))
+      yield* advance(() => state.listed)
+      yield* drain
+
+      const bus = yield* Bus.Service
+      const service = yield* Session.Service
+      const location = yield* Location.Service
+      const hooks = yield* PluginHooks.Service
+      const createSession = () => service.create({ location: { directory: location.directory } })
+      const deliverUser = (
+        sessionID: Session.ID,
+        text: string,
+        files?: Array<{ data: string; mime: string; source: { type: "inline" } }>,
+      ) =>
+        Effect.gen(function* () {
+          const inboxID = SessionMessage.ID.create()
+          yield* bus.publish(SessionEvent.InboxEnqueued, {
+            sessionID,
+            inboxID,
+            item: { type: "user", payload: { text, ...(files ? { files } : {}) }, delivery: "steer" },
+          })
+          yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID })
+        })
+      const deliverSynthetic = (
+        sessionID: Session.ID,
+        text: string,
+        metadata?: Record<string, unknown>,
+        description?: string,
+      ) =>
+        Effect.gen(function* () {
+          const inboxID = SessionMessage.ID.create()
+          yield* bus.publish(SessionEvent.InboxEnqueued, {
+            sessionID,
+            inboxID,
+            item: {
+              type: "synthetic",
+              payload: { text, ...(description ? { description } : {}), ...(metadata ? { metadata } : {}) },
+              delivery: "steer",
+            },
+          })
+          yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID })
+        })
+      const resolve = (sessionID: Session.ID, tier?: string) =>
+        hooks.trigger("session", "experimental.model.resolve", {
+          sessionID,
+          agent: Agent.ID.make("build"),
+          kind: "primary",
+          model: Model.Ref.make({
+            providerID: Provider.ID.githubCopilot,
+            id: Model.ID.make("auto"),
+            ...(tier ? { variant: Model.VariantID.make(tier) } : {}),
+          }),
+        })
+
+      // 1. Fresh /goal session (only synthetic goal kickoff, no user message).
+      const goalSession = yield* createSession()
+      const goalKickoff = "Goal kickoff: Sort the catalogue."
+      yield* deliverSynthetic(goalSession.id, goalKickoff, { source: "goal", goalID: "goal_1" }, "Goal: Sort")
+      expect((yield* resolve(goalSession.id, "intelligence")).model.id).toBe(Model.ID.make("routed"))
+      expect(picks.at(-1)).toEqual({ prompt: goalKickoff, tier: "intelligence" })
+
+      // 2. A subagent completion notice does not displace the goal prompt on re-route.
+      yield* deliverSynthetic(goalSession.id, "<background-result kind=\"subagent\">done</background-result>", {
+        source: "subagent",
+      })
+      expect((yield* resolve(goalSession.id, "efficiency")).model.id).toBe(Model.ID.make("routed"))
+      expect(picks.at(-1)).toEqual({ prompt: goalKickoff, tier: "efficiency" })
+
+      // 3. A newer user message with an image takes precedence over an earlier goal message.
+      yield* deliverUser(goalSession.id, "Inspect this screenshot", [
+        { data: "AAAA", mime: "image/png", source: { type: "inline" } },
+      ])
+      expect((yield* resolve(goalSession.id, "intelligence")).model.id).toBe(Model.ID.make("routed"))
+      expect(picks.at(-1)).toEqual({ prompt: "Inspect this screenshot", has_image: true, tier: "intelligence" })
+
+      // 4. A newer goal synthetic message takes precedence over an earlier user message.
+      const goalContinuation = "Continue working toward the active goal."
+      yield* deliverSynthetic(goalSession.id, goalContinuation, { source: "goal", goalID: "goal_1" })
+      expect((yield* resolve(goalSession.id, "efficiency")).model.id).toBe(Model.ID.make("routed"))
+      expect(picks.at(-1)).toEqual({ prompt: goalContinuation, tier: "efficiency" })
+
+      // 5. A session with only a subagent report does not forward that notice to /auto.
+      const noticeSession = yield* createSession()
+      yield* deliverSynthetic(
+        noticeSession.id,
+        "<background-result kind=\"subagent\">internal report</background-result>",
+        { source: "subagent" },
+        "Subagent finished",
+      )
+      const noticeFailure = yield* resolve(noticeSession.id, "intelligence").pipe(Effect.exit)
+      expect(String(noticeFailure)).toContain("could not select tier 'intelligence'")
+      expect(picks.at(-1)).toEqual({ prompt: "", tier: "intelligence" })
+
+      // 6. An automation synthetic prompt routes without a user message.
+      const automationSession = yield* createSession()
+      const automationPrompt = "Check open issues and summarize blockers."
+      yield* deliverSynthetic(
+        automationSession.id,
+        automationPrompt,
+        { source: "automation" },
+        "Scheduled automation",
+      )
+      expect((yield* resolve(automationSession.id)).model.id).toBe(Model.ID.make("routed"))
+      expect(picks.at(-1)).toEqual({ prompt: automationPrompt })
+
+      // 7. After compaction with no retained user/goal/automation message, routing falls back to the summary.
+      const compactedSession = yield* createSession()
+      const summary = "## Objective\n- Finish the catalogue migration"
+      yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: compactedSession.id, reason: "manual" })
+      yield* bus.publish(SessionEvent.Compaction.Ended, {
+        sessionID: compactedSession.id,
+        reason: "manual",
+        text: summary,
+      })
+      expect((yield* resolve(compactedSession.id, "intelligence")).model.id).toBe(Model.ID.make("routed"))
+      expect(picks.at(-1)).toEqual({ prompt: summary, tier: "intelligence" })
     }),
   )
 

@@ -14,6 +14,7 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Provider } from "../../provider.js"
 import { SessionAffinity } from "../../session/affinity.js"
 import type { Session } from "@opencode/schema/session"
+import type { SessionMessage } from "@opencode/schema/session-message"
 import { SharedCache } from "../../shared-cache.js"
 import { activeCredential, credentialSettings } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
@@ -387,9 +388,9 @@ export const GithubCopilotPlugin = define({
     ) {
       const loaded = discovered.current
       if (!loaded.baseURL || !loaded.token || !loaded.models) return
-      const user = yield* ctx.session.context({ sessionID }).pipe(
-        Effect.map((messages) => messages.findLast((message) => message.type === "user")),
-        Effect.orElseSucceed(() => undefined),
+      const input = yield* ctx.session.context({ sessionID }).pipe(
+        Effect.map(routeInput),
+        Effect.orElseSucceed(() => ({ prompt: "", hasImage: false })),
       )
       const headers = (yield* providers.get(Provider.ID.githubCopilot))?.headers ?? {}
       const picked = yield* HttpClient.filterStatusOk(http)
@@ -402,8 +403,8 @@ export const GithubCopilotPlugin = define({
               "X-GitHub-Api-Version": apiVersion,
             }),
             HttpClientRequest.bodyJsonUnsafe({
-              prompt: user?.text ?? "",
-              ...(user?.files?.some((file) => file.mime.startsWith("image/")) ? { has_image: true } : {}),
+              prompt: input.prompt,
+              ...(input.hasImage ? { has_image: true } : {}),
               ...(tier ? { tier } : {}),
             }),
           ),
@@ -681,6 +682,29 @@ function interactionType(kind: SessionRequestKind, child: boolean) {
   if (kind === "compaction") return "conversation-compaction"
   if (child) return "conversation-subagent"
   return "conversation-agent"
+}
+
+function routeInput(messages: ReadonlyArray<SessionMessage.Info>) {
+  const input = messages.findLast(
+    (message): message is SessionMessage.User | SessionMessage.Synthetic =>
+      (message.type === "user" && (message.text.trim().length > 0 || (message.files?.length ?? 0) > 0)) ||
+      (message.type === "synthetic" &&
+        (message.metadata?.source === "goal" || message.metadata?.source === "automation") &&
+        message.text.trim().length > 0),
+  )
+  if (input?.type === "user") {
+    return {
+      prompt: input.text,
+      hasImage: input.files?.some((file) => file.mime.startsWith("image/")) ?? false,
+    }
+  }
+  if (input) return { prompt: input.text, hasImage: false }
+  const compacted = messages.findLast(
+    (message): message is SessionMessage.CompactionCompleted =>
+      message.type === "compaction" && message.status === "completed" && message.summary.trim().length > 0,
+  )
+  if (compacted) return { prompt: compacted.summary, hasImage: false }
+  return { prompt: "", hasImage: false }
 }
 
 type RequestMetadata = ReturnType<typeof requestMetadata>
