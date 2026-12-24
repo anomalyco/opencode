@@ -1039,7 +1039,12 @@ export const layer = Layer.effect(
             session: context.session,
             compactionSeq: ended.durable.seq,
             settings: config,
-            ceiling: calculateCeiling(context.model.limit, whole.buffer),
+            // WHY (K01): adherence must measure against the effective trigger E = min(B, T)
+            // for the active model, not the overflow ceiling B; the same resolution as `due()`.
+            ceiling: triggerCeiling(context.model.limit, whole.buffer, context.model.compactionThreshold, {
+              percent: context.model.compactionThresholdPercent,
+              thresholds: whole.thresholds,
+            }),
             baseTokens: estimateAfterCompaction(context, outcome.text, whole.keep),
             native: outcome.native !== undefined,
           })
