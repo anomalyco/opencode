@@ -388,6 +388,52 @@ export const makeMachineLink = Effect.gen(function* () {
 })
 
 /**
+ * Serves one file from an environment: a one-byte probe first, then the file's bytes, sharing the same headers,
+ * validators and range handling as every other file route. Local disk streams through its native handle; a
+ * remote or workspace environment reads ahead over its link and resumes a read lost with it.
+ */
+export const serveEnvironmentFile = Effect.fnUntraced(function* (input: {
+  readonly environment: Environment.Interface
+  readonly absolute: string
+  readonly request: HttpServerRequest.HttpServerRequest
+  readonly label: string
+  readonly mime?: string
+  readonly name?: string
+}) {
+  // A one-byte read follows symlinks, checks the kind, size and mtime, and opens the file, so a file the environment
+  // may not open is refused before any header is sent. A zero-byte read skips opening it.
+  const probe = yield* input.environment.files.read(input.absolute, { offset: 0, length: 1 })
+  const name = input.name ?? input.environment.path.basename(input.absolute)
+  const mime = input.mime ?? FSUtil.mimeType(name)
+  const mtime = probe.info.mtimeMs > 0 ? Option.some(new Date(probe.info.mtimeMs)) : Option.none()
+  const stream = input.environment.local
+    ? (options?: { readonly offset?: number; readonly bytesToRead?: number }) =>
+        Environment.stream(input.environment.files, input.absolute, options).pipe(Stream.orDie)
+    : (options?: { readonly offset?: number; readonly bytesToRead?: number }) =>
+        Environment.readAhead(
+          options,
+          (offset, length) =>
+            input.environment.files.read(input.absolute, { offset, length }).pipe(
+              Effect.retry({
+                while: (error) => error._tag === "Environment.Failed" && error.transient === true,
+                schedule: RESUME,
+              }),
+              Effect.flatMap((result) =>
+                result.info.size === probe.info.size && result.info.mtimeMs === probe.info.mtimeMs
+                  ? Effect.succeed(result.bytes)
+                  : Effect.die(new Error(`${input.label} changed while it was read`)),
+              ),
+            ),
+          READ_IN_FLIGHT,
+        ).pipe(Stream.orDie)
+  return serveFile(
+    input.request,
+    { mime, size: probe.info.size, mtime, stream },
+    ContentHeaders.download({ path: name, mime }),
+  )
+})
+
+/**
  * `machine.*` HTTP routes in the `server.experimental` group. Every route needs the `machines` flag.
  *
  * The home's Iroh endpoint is bound the first time it is needed and kept for the routes' scope: when a join string is
@@ -567,43 +613,16 @@ export const makeMachine = Effect.gen(function* () {
           return yield* new UnauthorizedError({ message: "Authentication required" })
       }
       const file = yield* locate(text)
-      // A one-byte read follows symlinks, checks the kind, size and mtime, and opens the file, so a file the machine may
-      // not open is refused before any header is sent. A zero-byte read skips opening it.
-      const probe = yield* fileErrors(
-        file.environment.files.read(file.absolute, { offset: 0, length: 1 }),
+      return yield* fileErrors(
+        serveEnvironmentFile({
+          environment: file.environment,
+          absolute: file.absolute,
+          request,
+          label: text,
+        }),
         file.machine,
         text,
         "File",
-      )
-      const name = file.environment.path.basename(file.absolute)
-      const mime = FSUtil.mimeType(name)
-      return serveFile(
-        request,
-        {
-          mime,
-          size: probe.info.size,
-          mtime: probe.info.mtimeMs > 0 ? Option.some(new Date(probe.info.mtimeMs)) : Option.none(),
-          // Headers are sent by then: a read lost with the link is asked again once the machine is back, for up to
-          // RESUME, and a file that changed since the probe or a machine still gone ends the response short.
-          stream: (options) =>
-            Environment.readAhead(
-              options,
-              (offset, length) =>
-                file.environment.files.read(file.absolute, { offset, length }).pipe(
-                  Effect.retry({
-                    while: (error) => error._tag === "Environment.Failed" && error.transient === true,
-                    schedule: RESUME,
-                  }),
-                  Effect.flatMap((result) =>
-                    result.info.size === probe.info.size && result.info.mtimeMs === probe.info.mtimeMs
-                      ? Effect.succeed(result.bytes)
-                      : Effect.die(new Error(`${text} changed while it was read`)),
-                  ),
-                ),
-              READ_IN_FLIGHT,
-            ).pipe(Stream.orDie),
-        },
-        ContentHeaders.download({ path: name, mime }),
       )
     }),
     fileList: Effect.fn("MachineHandler.fileList")(function* (text: string) {

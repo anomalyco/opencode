@@ -18,6 +18,7 @@ import type { LayerNode } from "@opencode/util/effect/layer-node"
 import { Npm } from "@opencode/util/npm"
 import { ServerFetch } from "./fetch"
 import { MachinesFlag } from "./handlers/machine"
+import { SessionAssetFlag } from "./handlers/session-asset"
 import type { ServerOptions } from "./options"
 import { withoutParentSpan } from "./request-tracing"
 import { createRoutes } from "./routes"
@@ -176,6 +177,7 @@ export function replacements(options: Options): LayerNode.Replacements {
     // Evaluate `experimental.machines` directly from inline config + overrides so waking a DO with hibernated
     // sockets never boots the config Location or arms `LocationActivity`'s idle-sweep timer.
     MachinesFlag.node.replace(MachinesFlag.inline(options.config?.content)),
+    SessionAssetFlag.node.replace(SessionAssetFlag.inline(options.config?.content)),
     Workspace.node.replace(
       Workspace.configured({
         keepWarm: 0,
