@@ -126,7 +126,9 @@ export const replay = (input: History) => {
     messages: input.messages.flatMap((message) =>
       toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
         (item): SessionHookMessage.RequestMessage =>
-          message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata },
+          message.metadata === undefined || item.id !== message.id
+            ? item
+            : SessionHookMessage.copy(item, { ...item, metadata: message.metadata }),
       ),
     ),
   }

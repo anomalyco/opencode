@@ -1,5 +1,13 @@
 import { describe, expect } from "bun:test"
-import { AssistantMessage, Message, ReasoningPart, SystemPart, TextPart, ToolDefinition } from "@opencode/ai/effect"
+import {
+  AssistantMessage,
+  Message,
+  ReasoningPart,
+  SystemPart,
+  TextPart,
+  ToolDefinition,
+  UserMessage,
+} from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
@@ -10,6 +18,7 @@ import { Location } from "@opencode/core/location"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
+import { SessionMessage } from "@opencode/core/session/message"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionSystemPrompt } from "@opencode/core/session/system-prompt"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
@@ -333,6 +342,47 @@ describe("SessionModelRequest HTTP hooks", () => {
 
       expect(content).toEqual([sent("edited"), sent("stored")])
       expect(seen).toEqual([signed("edited"), signed("stored")])
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
+  it.effect("gives message hooks class instances for messages with metadata or provider metadata", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      const seen: Array<object> = []
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          seen.push(...event.messages)
+        }),
+      )
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const { messages } = SessionModelRequest.replay({
+        model,
+        messages: [
+          SessionMessage.User.make({
+            id: SessionMessage.ID.make("msg_hook_plain"),
+            type: "user",
+            text: "First",
+            time: { created: DateTime.makeUnsafe(0) },
+          }),
+          SessionMessage.User.make({
+            id: SessionMessage.ID.make("msg_hook_metadata"),
+            type: "user",
+            text: "Second",
+            metadata: { probe: true },
+            time: { created: DateTime.makeUnsafe(1) },
+          }),
+        ],
+      })
+      expect(messages.map((message) => message.metadata)).toEqual([undefined, { probe: true }])
+      yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model,
+        system: [],
+        messages: [...messages, ...transcript],
+      })
+
+      expect(seen.map((message) => message.constructor)).toEqual([UserMessage, UserMessage, AssistantMessage])
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 
