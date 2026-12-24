@@ -1908,7 +1908,6 @@ impl ParserState {
                                 name: tool.name.clone(),
                                 namespace: None,
                                 text: args.clone(),
-                                input: None,
                             })],
                             false,
                         ))

@@ -226,8 +226,6 @@ pub(crate) mod speaker_turns;
 pub(crate) mod speech_common;
 #[cfg(feature = "decision")]
 pub mod system_one;
-#[cfg(test)]
-pub(crate) mod tool_stream;
 #[cfg(feature = "venice")]
 pub mod venice_chat;
 #[cfg(feature = "image")]

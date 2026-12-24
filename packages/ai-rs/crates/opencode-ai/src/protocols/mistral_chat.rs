@@ -756,7 +756,6 @@ impl MistralParserState {
                         name: active.name.clone(),
                         namespace: None,
                         text: delta_args,
-                        input: None,
                     }));
                 }
                 continue;
@@ -794,7 +793,6 @@ impl MistralParserState {
                     name: name.to_owned(),
                     namespace: None,
                     text: full_args.clone(),
-                    input: None,
                 }));
             }
             self.tools.insert(

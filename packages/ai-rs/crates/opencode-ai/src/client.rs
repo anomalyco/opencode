@@ -280,7 +280,7 @@ impl Client {
                         }
                         let driver = (ws_support.make_driver)(&compiled.body)?;
                         let executor = executor.clone();
-                        let http_request = compiled.http_request.clone();
+                        let http_request = compiled.http_request;
                         let middlewares = options.middlewares.clone();
                         let fallback = Box::new(move || {
                             Box::pin(async move {

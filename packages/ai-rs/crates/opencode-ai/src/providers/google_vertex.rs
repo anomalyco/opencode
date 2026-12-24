@@ -1254,7 +1254,6 @@ impl LanguageProtocol for VertexResponsesProtocol {
                                                 name: name.clone(),
                                                 namespace: None,
                                                 text: delta.to_owned(),
-                                                input: None,
                                             },
                                         ));
                                     }

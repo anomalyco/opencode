@@ -24,8 +24,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **OpenAI Chat hoisted tool attachments:** image, video, and audio attachments hoisted from tool results into the trailing `user` message now emit a preceding text part with the file's `filename` (when non-empty) so parallel tool results remain distinguishable; PDF `file` parts continue to carry `file.filename` directly.
 - **OpenAI Chat `system_updates`:** Chat Completions models declaring `capabilities.system_updates == Some(true)` (such as DeepSeek V4.1-Flash and DeepSeek V4-Pro) now emit mid-conversation system updates as standalone `role: "system"` messages (preserving prefix caches and deferring updates across pending tool calls).
 
+### Removed
+
+- **Breaking: Tool input deltas:** removed `ToolInputDeltaEvent.input`. Delta events now carry only raw `text` fragments without reparsing accumulated JSON; parsed input remains available on the final `ToolCall` event.
+
 ### Fixed
 
+- **TypeScript parity:** `@opencode/ai` now preserves native `JSON.stringify` errors and represents omitted Anthropic server tool-result content as `null` for stateless replay, matching this crate's existing behavior.
 - **Tool finalization, loop dispatch, and Vertex Mistral:** gated end-of-stream tool finalization (`openai_chat`, `mistral_chat`, `open_responses`, and `openai_responses` `response.completed`) and `agent_loop` tool dispatch on a shared `Stop | ToolCalls` allowlist so truncated, content-filtered, and unrecognized finish reasons never emit or dispatch unconfirmed tool calls, and delegated Google Vertex Mistral to `MistralChatProtocol`.
 - **Unclosed tool calls:** Anthropic Messages, Cohere Chat, and Google Interactions now discard unclosed tool calls at stream end instead of fabricating finalized tool calls without their per-tool stop event.
 - **Anthropic Messages and Bedrock Converse:** deferred releasing a completed `ToolCall` event from `content_block_stop` / `contentBlockStop` until the next non-`fallback` block starts or a safe terminal stop reason (`FinishReason::Stop` / `FinishReason::ToolCalls`, excluding Anthropic's `pause_turn`) arrives, so replies cut off by `refusal`, `content_filtered`, `guardrail_intervened`, `max_tokens`, `model_context_window_exceeded`, `pause_turn`, or `schema_enforcement_failed` drop the trailing tool call instead of dispatching it. Anthropic `content_block_stop` frames with `incomplete: true` now drop incomplete tool and compaction blocks without parsing input or emitting `ToolInputEnd` / `ToolInputError` / `ToolCall`, and close incomplete text/thinking blocks without a thinking signature.
