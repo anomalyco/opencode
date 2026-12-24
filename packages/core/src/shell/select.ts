@@ -170,9 +170,15 @@ function info(file: string, options?: Options, bin?: string): Item {
   }
 }
 
+// Windows PowerShell 5.1 reports 1 for any failed last statement and for merged native stderr (2>&1), never the native exit code.
+// Recover it, unless a real PowerShell error (not a NativeCommandError record) occurred.
+const PS51_EXIT =
+  '\nif ($?) { exit 0 } elseif ($LASTEXITCODE -ne $null -and @($error | Where-Object { $_.FullyQualifiedErrorId -notlike "NativeCommandError*" }).Count -eq 0) { exit $LASTEXITCODE } else { exit 1 }'
+
 export function args(file: string, command: string) {
   const n = name(file)
   if (n === "cmd") return ["/c", command]
+  if (n === "powershell") return ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command + PS51_EXIT]
   if (ps(file)) return ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command]
   // zsh aborts the whole line on an unmatched glob; pass it through literally as bash does.
   if (n === "zsh") return ["+o", "nomatch", "-c", command]
