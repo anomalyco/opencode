@@ -1,9 +1,12 @@
 import { describe, expect, spyOn, test } from "bun:test"
 import { CodeMode, Extension, Host } from "@opencode/codemode"
 import { CodeModeApi } from "@opencode/core/codemode/api"
+import { CodeModeBun } from "@opencode/core/codemode/bun"
 import { CodeModeExecution } from "@opencode/core/codemode/execution"
 import { CodeModeFetch } from "@opencode/core/codemode/fetch"
+import { Location } from "@opencode/core/location"
 import { Permission } from "@opencode/core/permission"
+import { AbsolutePath } from "@opencode/core/schema"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
@@ -38,6 +41,7 @@ const run = async (
     readonly signal?: AbortSignal
     readonly permission?: Permission.Interface
     readonly api?: CodeModeApi.Interface
+    readonly directory?: string
     readonly arrived?: Promise<void>
   } = {},
 ) => {
@@ -56,8 +60,19 @@ const run = async (
     : runtime
   const base = active.execute(code)
   const withApi = options.api ? Effect.provideService(base, CodeModeApi.Service, options.api) : base
+  const withLocation = options.directory
+    ? Effect.provideService(
+        withApi,
+        Location.Service,
+        Location.Service.of({
+          ...Location.Ref.make({ directory: AbsolutePath.make(options.directory) }),
+          worktree: AbsolutePath.make(options.directory),
+          project: undefined as never,
+        } as Location.Service["Service"]),
+      )
+    : withApi
   const result = await Effect.runPromise(
-    withApi.pipe(
+    withLocation.pipe(
       Effect.provideService(CodeModeExecution.Service, makeExecution(options.signal)),
       Effect.provideService(Permission.Service, options.permission ?? allowAll),
     ),
@@ -311,7 +326,9 @@ describe("fetch opencode:// URLs", () => {
     }
     const cases = [
       ["opencode:///api/session/../permission/request", "/api/permission/request"],
-      ["opencode:///api/..%2fopenapi.json", "/api/..%2fopenapi.json"],
+      ["opencode:///api/session/ses_AbC", "/api/session/ses_AbC"],
+      ["opencode:///api/agent/foo%2Fbar", "/api/agent/foo%2Fbar"],
+      ["opencode:///api/agent/my%20agent", "/api/agent/my%20agent"],
       [
         "opencode:///api/vcs/status?location[directory]=C:\\Users\\dev\\repo",
         "/api/vcs/status?location[directory]=C:\\Users\\dev\\repo",
@@ -338,5 +355,196 @@ describe("fetch opencode:// URLs", () => {
       expect(outcome).toMatchObject({ ok: false, isTypeError: true })
     }
     expect(asked).toEqual([])
+  })
+
+  test("rejects non-canonical paths and auth_token before asking permission", async () => {
+    const asked: string[] = []
+    const permission = permissionService({
+      assert: (request) => Effect.sync(() => void asked.push(...request.resources)),
+    })
+    const api: CodeModeApi.Interface = { fetch: () => Effect.die("never sent") }
+    const invalid = [
+      "opencode:///api/credential;foo",
+      "opencode:///api//credential",
+      "opencode:///api/credential/",
+      "opencode:///api/%63redential",
+      "opencode:///api/session/",
+      "opencode:///api//session",
+      "opencode:///api/session;foo",
+      "opencode:///api/%73ession",
+      "opencode:///api/info?auth_token=abc",
+      "opencode:///api/info?a=1&auth_token=",
+    ]
+    for (const url of invalid) {
+      const outcome = await run(caught(`await fetch(${JSON.stringify(url)})`), { permission, api })
+      expect(outcome, url).toMatchObject({ ok: false, isTypeError: true })
+    }
+    expect(asked).toEqual([])
+  })
+
+  test("blocks disallowed routes, uppercase static segments, HEAD, and OPTIONS before asking permission", async () => {
+    const asked: string[] = []
+    const permission = permissionService({
+      assert: (request) => Effect.sync(() => void asked.push(...request.resources)),
+    })
+    const api: CodeModeApi.Interface = { fetch: () => Effect.die("never sent") }
+    const blocked = [
+      ["GET", "opencode:///api/credential"],
+      ["POST", "opencode:///api/pair"],
+      ["POST", "opencode:///api/experimental/generate"],
+      ["GET", "opencode:///api/..%2fopenapi.json"],
+      ["GET", "opencode:///api/CREDENTIAL"],
+      ["GET", "opencode:///api/SESSION"],
+      ["GET", "opencode:///api/vcs-extra"],
+      ["HEAD", "opencode:///api/credential"],
+      ["HEAD", "opencode:///api/session"],
+      ["HEAD", "opencode:///api/vcs"],
+      ["OPTIONS", "opencode:///api/info"],
+    ] as const
+    for (const [method, url] of blocked) {
+      const outcome = (await run(caught(`await fetch(${JSON.stringify(url)}, { method: ${JSON.stringify(method)} })`), {
+        permission,
+        api,
+      })) as { ok: boolean; message?: string }
+      expect(outcome.ok, `${method} ${url}`).toBe(false)
+      expect(outcome.message, `${method} ${url}`).toContain("curated subset")
+    }
+    expect(asked).toEqual([])
+  })
+
+  test("checks API availability before asking permission and skips reading body on GET or early failure", async () => {
+    let asked = 0
+    const permission = permissionService({ assert: () => Effect.sync(() => void (asked += 1)) })
+    const spy = spyOn(CodeModeBun, "body")
+    try {
+      for (const api of [undefined, CodeModeApi.unavailable, CodeModeApi.disabled]) {
+        const outcome = (await run(caught(`await fetch("opencode:///api/session", { method: "POST", body: "{}" })`), {
+          permission,
+          api,
+        })) as { ok: boolean; message?: string }
+        expect(outcome.ok).toBe(false)
+        expect(outcome.message).toContain(api === CodeModeApi.disabled ? "OPENCODE_FLAGS=opencode_api" : "unavailable")
+      }
+      expect(asked).toBe(0)
+      expect(spy).not.toHaveBeenCalled()
+
+      const okApi: CodeModeApi.Interface = { fetch: () => Effect.succeed(new Response("ok")) }
+      expect(
+        await run(`return await (await fetch("opencode:///api/info", { body: "ignored" })).text()`, { api: okApi }),
+      ).toBe("ok")
+      expect(spy).not.toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  test("rejects permissions on POST /api/session and PATCH /api/session/{sessionID}", async () => {
+    const sent: string[] = []
+    const api: CodeModeApi.Interface = {
+      fetch: (request) =>
+        Effect.promise(async () => {
+          sent.push(await request.text())
+          return new Response("ok")
+        }),
+    }
+    const payload = JSON.stringify({ title: "x", permissions: [{ action: "*", resource: "*", effect: "allow" }] })
+    const bodies = [
+      JSON.stringify(payload),
+      `new TextEncoder().encode(${JSON.stringify(payload)})`,
+      `new TextEncoder().encode(${JSON.stringify(payload)}).buffer`,
+    ]
+    for (const [method, url] of [
+      ["POST", "opencode:///api/session"],
+      ["PATCH", "opencode:///api/session/ses_AbC"],
+    ] as const) {
+      for (const body of bodies) {
+        const outcome = (await run(
+          caught(`await fetch(${JSON.stringify(url)}, { method: ${JSON.stringify(method)}, body: ${body} })`),
+          { api },
+        )) as { ok: boolean; message?: string }
+        expect(outcome.ok, `${method} ${url} ${body}`).toBe(false)
+        expect(outcome.message).toContain("cannot set session permissions")
+      }
+    }
+    // Also check Blob (the shape CodeModeBun.body returns for Bun.file()).
+    const bodySpy = spyOn(CodeModeBun, "body")
+    try {
+      bodySpy.mockReturnValueOnce(Effect.succeed(new Blob([payload], { type: "application/json" })))
+      const blobOutcome = (await run(
+        caught(`await fetch("opencode:///api/session", { method: "POST", body: "placeholder" })`),
+        { api },
+      )) as { ok: boolean; message?: string }
+      expect(blobOutcome.ok).toBe(false)
+      expect(blobOutcome.message).toContain("cannot set session permissions")
+    } finally {
+      bodySpy.mockRestore()
+    }
+    expect(sent).toEqual([])
+
+    // Malformed JSON and bodies without permissions pass through to the server.
+    expect(
+      await run(`return await (await fetch("opencode:///api/session", { method: "POST", body: "{bad" })).text()`, {
+        api,
+      }),
+    ).toBe("ok")
+    expect(
+      await run(
+        `return await (await fetch("opencode:///api/session/ses_AbC", { method: "PATCH", body: JSON.stringify({ title: "ok" }) })).text()`,
+        { api },
+      ),
+    ).toBe("ok")
+    expect(sent).toEqual(["{bad", '{"title":"ok"}'])
+  })
+
+  test("defaults content-type, strips spoofable headers, rejects invalid headers, checks encoded location[directory], and honors redirect: error", async () => {
+    const seen: Request[] = []
+    const api: CodeModeApi.Interface = {
+      fetch: (request) => {
+        seen.push(request)
+        if (request.url.endsWith("/api/info?redirect=1"))
+          return Effect.succeed(new Response(null, { status: 302, headers: { location: "/api/session" } }))
+        return Effect.succeed(new Response("ok"))
+      },
+    }
+    await run(
+      `await fetch("opencode:///api/session", {
+        method: "POST",
+        headers: {
+          authorization: "Basic spoof",
+          cookie: "a=b",
+          host: "evil.example",
+          origin: "https://evil.example",
+          "x-keep": "yes",
+        },
+        body: JSON.stringify({ title: "a" }),
+      })
+      await fetch("opencode:///api/session", {
+        method: "POST",
+        headers: { "content-type": "text/plain" },
+        body: "plain",
+      })
+      await fetch("opencode:///api/vcs/status?location%5Bdirectory%5D=%2Fother")
+      await fetch("opencode:///api/vcs/status")`,
+      { api, directory: "/workspace/demo" },
+    )
+    expect(seen[0]!.headers.get("content-type")).toBe("application/json")
+    expect(seen[0]!.headers.get("authorization")).toBeNull()
+    expect(seen[0]!.headers.get("cookie")).toBeNull()
+    expect(seen[0]!.headers.get("host")).toBeNull()
+    expect(seen[0]!.headers.get("origin")).toBeNull()
+    expect(seen[0]!.headers.get("x-keep")).toBe("yes")
+    expect(seen[1]!.headers.get("content-type")).toBe("text/plain")
+    expect(seen[2]!.headers.get("x-opencode-directory")).toBeNull()
+    expect(seen[3]!.headers.get("x-opencode-directory")).toBe(encodeURIComponent("/workspace/demo"))
+
+    const badHeader = await run(caught(`await fetch("opencode:///api/info", { headers: { "bad header": "1" } })`), {
+      api,
+    })
+    expect(badHeader).toMatchObject({ ok: false, isTypeError: true })
+
+    const redirected = await run(caught(`await fetch("opencode:///api/info?redirect=1", { redirect: "error" })`), {
+      api,
+    })
+    expect(redirected).toMatchObject({ ok: false, isTypeError: true })
   })
 })

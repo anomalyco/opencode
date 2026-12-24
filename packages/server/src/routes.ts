@@ -53,7 +53,7 @@ import { Environments } from "@opencode/core/environments"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { FileWatch } from "@opencode/core/filesystem/file-watch"
-import { HttpEffect, HttpRouter, UrlParams } from "effect/http"
+import { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse, UrlParams } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
 import { Context, Effect, Layer, Option } from "effect"
 import { Base64 } from "effect/encoding"
@@ -186,7 +186,7 @@ function makeRoutes(
               if (!handle) return Effect.fail(new Error("The OpenCode API is not ready yet."))
               if (Option.isSome(credential)) request.headers.set("authorization", credential.value)
               return Effect.tryPromise({
-                try: () => handle(request),
+                try: (signal) => handle(new Request(request, { signal: AbortSignal.any([request.signal, signal]) })),
                 catch: (error) => (error instanceof Error ? error : new Error(String(error))),
               })
             }),
@@ -263,6 +263,7 @@ function makeRoutes(
         Layer.provide(authorizationLayer),
         Layer.provide(schemaErrorLayer),
         Layer.provide(auth),
+        Layer.provide(internalAllowlist.layer),
         HttpRouter.provideRequest(requestServices),
         Layer.merge(defectResponseLayer),
         Layer.merge(RemoteAccess.layer.pipe(Layer.provide(auth))),
@@ -277,11 +278,42 @@ function makeRoutes(
           Effect.sync(() => {
             internal = Context.get(context, HttpRouter.HttpRouter)
               .asHttpEffect()
-              .pipe(HttpEffect.toWebHandlerWith(context))
+              .pipe(HttpEffect.toWebHandlerWith(Context.add(context, InternalRequest, true)))
           }),
         ),
       )
       return Layer.merge(api, V1Migration.layer.pipe(Layer.provide(services)))
     }),
   )
+}
+
+const InternalRequest = Context.Reference<boolean>("@opencode/server/InternalRequest", {
+  defaultValue: () => false,
+})
+
+// Authoritative gate for Code Mode `opencode://` requests, checked against the route HttpRouter actually resolved so
+// router normalization (case folding, trailing/duplicate slashes, `;`, percent-decoding, HEAD -> GET) cannot bypass it.
+// External HTTP callers never set InternalRequest and are unaffected.
+const internalAllowlist = HttpRouter.middleware((effect) =>
+  Effect.gen(function* () {
+    if (!(yield* InternalRequest)) return yield* effect
+    const request = yield* HttpServerRequest.HttpServerRequest
+    const route = yield* HttpRouter.RouteContext
+    if (
+      CodeModeApi.allowsRoute(request.method, route.route.path) &&
+      canonicalStaticSegments(request.url, route.route.path)
+    )
+      return yield* effect
+    return HttpServerResponse.jsonUnsafe(
+      { _tag: "ForbiddenError", message: CodeModeApi.disallowed(request.method, route.route.path) },
+      { status: 403 },
+    )
+  }),
+)
+
+function canonicalStaticSegments(url: string, routePath: string) {
+  const actual = url.split("?", 1)[0]!.split("/")
+  const expected = routePath.split("/")
+  if (actual.length !== expected.length) return false
+  return expected.every((segment, i) => segment.startsWith(":") || actual[i] === segment)
 }

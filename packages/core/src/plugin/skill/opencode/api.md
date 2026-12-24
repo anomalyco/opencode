@@ -6,6 +6,7 @@ Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each
 - Requests use the session's directory unless the `location[directory]` query or `x-opencode-directory` header sets one.
 - Failed requests return a non-2xx status with `{ _tag, message }`.
 - `opencode:///` resolves to the current server and is already authenticated, so requests need no host, port, or `Authorization` header.
+- `opencode:///` only exposes this curated subset of the API (use built-in tools or the `opencode api` CLI for anything else), and string request bodies default to `Content-Type: application/json`.
 
 ## api/agent.md
 

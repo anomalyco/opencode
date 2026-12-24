@@ -68,7 +68,6 @@ it.live("sends Code Mode opencode:// requests to the server's own router with th
             const location = await (await fetch("opencode:///api/location")).json()
             const child = await (await fetch("opencode:///api/session", {
               method: "POST",
-              headers: { "content-type": "application/json" },
               body: JSON.stringify({ title: "child", parentID: sessionID }),
             })).json()
             return [info.version, location.directory, child.data.title, child.data.parentID]`,
@@ -86,5 +85,44 @@ it.live("sends Code Mode opencode:// requests to the server's own router with th
 
     expect(result.output.error, result.output.output).toBeUndefined()
     expect(JSON.parse(result.output.output)).toEqual(["test-version", directory, "child", parent.id])
+
+    // The router-level gate blocks disallowed routes and normalization bypasses for internal callers only.
+    const internal = Context.get(app, CodeModeApi.Service)
+    const blocked = [
+      ["GET", "/api/credential"],
+      ["POST", "/api/pair"],
+      ["POST", "/api/experimental/generate"],
+      ["GET", "/openapi.json"],
+      ["GET", "/api/credential;foo"],
+      ["GET", "/api//credential"],
+      ["GET", "/api/credential/"],
+      ["GET", "/api/CREDENTIAL"],
+      ["GET", "/api/%63redential"],
+      ["HEAD", "/api/credential"],
+      ["HEAD", "/api/info"],
+      ["GET", "/api/SESSION"],
+      ["GET", "/api/session/ACTIVE"],
+      ["GET", "/api/vcs/STATUS"],
+    ] as const
+    for (const [method, target] of blocked) {
+      const response = yield* internal.fetch(new Request(`http://opencode.local${target}`, { method }))
+      expect(response.status, `${method} ${target}`).toBe(403)
+    }
+    expect((yield* internal.fetch(new Request("http://opencode.local/api/info", { method: "OPTIONS" }))).status).toBe(
+      404,
+    )
+    expect((yield* internal.fetch(new Request(`http://opencode.local/api/session/${parent.id}`))).status).toBe(200)
+
+    // External HTTP callers remain unrestricted.
+    const authHeader = { authorization: `Basic ${btoa("opencode:secret")}` }
+    expect(
+      (yield* Effect.promise(() =>
+        handler(new Request("http://opencode.local/api/credential", { headers: authHeader })),
+      )).status,
+    ).toBe(200)
+    expect(
+      (yield* Effect.promise(() => handler(new Request("http://opencode.local/api/INFO", { headers: authHeader }))))
+        .status,
+    ).toBe(200)
   }),
 )
