@@ -198,7 +198,9 @@ const searchSessions = Effect.fnUntraced(function* (
   db: DatabaseService,
   input: SearchInput & { readonly query: string },
 ): Effect.fn.Return<SearchOutput, IndexUnavailableError> {
-  const folded = SessionSearchIndex.foldText(input.query)
+  // SQLite's FTS5 MATCH parser truncates at NUL mid-quote, leaving quoted terms unterminated.
+  const query = input.query.replaceAll("\0", " ")
+  const folded = SessionSearchIndex.foldText(query)
   const queryTerms = plainTerms(folded)
   if (queryTerms.length === 0) return { results: [] }
 
@@ -274,7 +276,7 @@ const searchSessions = Effect.fnUntraced(function* (
   const messageMap = new Map(
     (yield* decodeWindowRows(db, messageRows)).map((decoded) => [decoded.row.id, decoded] as const),
   )
-  const terms = parseSnippetTerms(input.query)
+  const terms = parseSnippetTerms(query)
 
   const results: SearchResult[] = []
   for (const [sessionID, sources] of grouped) {
