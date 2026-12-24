@@ -331,6 +331,17 @@ test.each(["agy", "anti", "antigravity"])("search matches Google AI Ultra plan f
   expect(frame).not.toContain("Gemini API key")
 })
 
+test("search for gemini lists Gemini API key before Google AI Ultra plan", async () => {
+  await using fixture = await renderMenu()
+  await fixture.app.waitForFrame(
+    (frame) => frame.includes("OpenAI") && fixture.app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+
+  await fixture.app.mockInput.typeText("gemini")
+  const frame = await fixture.app.waitForFrame((frame) => !frame.includes("OpenAI"))
+  expect(frame).toMatch(/Gemini API key[\s\S]*Google AI Ultra plan/)
+})
+
 test("lists Claude Agent's account and sign-in under Anthropic", async () => {
   await using fixture = await renderMenu()
   await fixture.app.waitForFrame(

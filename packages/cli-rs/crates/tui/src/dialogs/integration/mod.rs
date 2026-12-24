@@ -33,7 +33,7 @@ const PRIORITY: [&str; 8] =
 const LISTED_UNDER: [(&str, &str); 1] = [("claude-agent", "anthropic")];
 /// `SEARCH_TERMS`: extra search terms for integrations people look up by a related product name, without changing the
 /// displayed label.
-const SEARCH_TERMS: [(&str, &[&str]); 1] = [("google-ai-plan", &["antigravity", "agy"])];
+const SEARCH_TERMS: [(&str, &[&str]); 1] = [("google-ai-plan", &["antigravity", "agy", "gemini"])];
 const SIGN_IN: &str = "Sign in required →";
 const POLL: Duration = Duration::from_millis(500);
 

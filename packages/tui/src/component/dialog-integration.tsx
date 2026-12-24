@@ -64,7 +64,7 @@ const INTEGRATION_PRIORITY: Record<string, number> = {
 // that is where people look for a Claude subscription.
 const LISTED_UNDER: Record<string, string> = { "claude-agent": "anthropic" }
 // Extra search terms for integrations people look up by a related product name, without changing the displayed label.
-const SEARCH_TERMS: Record<string, string[]> = { "google-ai-plan": ["antigravity", "agy"] }
+const SEARCH_TERMS: Record<string, string[]> = { "google-ai-plan": ["antigravity", "agy", "gemini"] }
 
 type ConnectMethod = Exclude<IntegrationInfo["methods"][number], { type: "env" }>
 type ConnectChoice = { integration: IntegrationInfo; method: ConnectMethod }
