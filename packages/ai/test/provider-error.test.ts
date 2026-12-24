@@ -22,6 +22,9 @@ describe("provider error classification", () => {
       "This text request is too large for the model's configured input limit.",
       "[400003] Input tokens exceed the model context limit.",
       "The number of input tokens exceeds the model's context limit.",
+      "[400001] Input tokens (1185478) exceed the model context limit 1048576. Please shorten the input.",
+      "[400001] Input tokens (713317) plus max_tokens (376578) total 1089895, which exceeds the model context limit 1048576. Please shorten the input messages or reduce max_tokens.",
+      "[BadRequestError] Input too long: model context limit 1048576 tokens exceeded",
       // LiteLLM's own check, before it calls the model.
       "litellm.ContextWindowExceededError: litellm.BadRequestError: litellm._pre_call_checks: Context Window exceeded for given call. No models have context window large enough for this call.",
     ]

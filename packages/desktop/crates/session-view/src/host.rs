@@ -469,6 +469,12 @@ pub trait TimelineHost: Sized + 'static {
     fn assistive(&self) -> bool {
         true
     }
+    /// Whether a screen reader (rather than a transient UIA/AX probe or inspection tool) is
+    /// active. Gates native timeline and Markdown de-virtualization so idle probes cannot toggle
+    /// windowed blocks and shift a detached reader's scroll position.
+    fn screen_reader(&self) -> bool {
+        self.assistive()
+    }
     /// Whether the host window already wraps this timeline in a root `root_web_area` document
     /// (`anomalyco/rune#11138`), so the timeline exposes `role("feed")` instead of a nested
     /// `role("document")`.

@@ -46,7 +46,6 @@ import { SubagentCompletion } from "../subagent-completion.js"
 import { SubagentJob } from "../subagent-job.js"
 import { SessionStopTree } from "../stop-tree.js"
 import { SessionSynthetic } from "../synthetic.js"
-import { SubagentReport } from "./subagent-report.js"
 
 const CONTINUE_AFTER_SERVER_RESTART =
   "The server restarted while you were working. Continue from where you left off without repeating completed work."
@@ -155,8 +154,6 @@ export const layer = (options?: Options) =>
           Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(false)),
         )
       })
-
-      const subagentJoinFor = SubagentReport.subagentJoinEnabledFor(store, instances)
 
       const prepareResume = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
         // Durable before the resume runs, so a crash inside the resumed turn is
@@ -980,21 +977,11 @@ export const layer = (options?: Options) =>
         notificationID: Job.Background["notificationID"],
         recovery: Extract<Job.Recovery, { kind: "subagent" }>,
         result: Pick<Job.Background, "status" | "output" | "error">,
-        child?: SessionSchema.Info,
       ) {
-        yield* Effect.gen(function* () {
-          const join =
-            (recovery.outstanding?.length ?? 0) > 0 ? yield* subagentJoinFor(child ?? recovery.childSessionID) : false
-          yield* SubagentCompletion.deliver(
-            notices,
-            jobs,
-            {
-              ...result,
-              recovery,
-              notificationID,
-            },
-            { join },
-          )
+        yield* SubagentCompletion.deliver(notices, jobs, {
+          ...result,
+          recovery,
+          notificationID,
         }).pipe(
           // A deleted parent owes nothing to the report; clear its row.
           Effect.catchTag("Session.NotFoundError", () => jobs.completeBackground(notificationID)),
@@ -1044,29 +1031,22 @@ export const layer = (options?: Options) =>
 
         if (background.status !== "running") {
           // Replay the settled report using the work captured with it.
-          yield* deliverSubagentSafe(notices, background.notificationID, recovery, background, child)
+          yield* deliverSubagentSafe(notices, background.notificationID, recovery, background)
           return "none" as const
         }
 
         if (yield* execution.isActive(recovery.childSessionID)) return "none" as const
         // An unclaimed running subagent row is a held child whose turn already settled and released
-        // its execution claim. Keep it out of suspended/resume and rehydrate it as held below, but
-        // only while subagent_join is enabled for the child so flag-off restarts keep old recovery.
-        if (!suspendedClaims.has(recovery.childSessionID) && (yield* subagentJoinFor(child))) return "held" as const
+        // its execution claim. Keep it out of suspended/resume and rehydrate it as held below.
+        if (!suspendedClaims.has(recovery.childSessionID)) return "held" as const
         // prepareResume publishes Execution.Failed directly on the bus outside the
         // coordinator, so the settle hook never reports an exhausted child.
         if (!(yield* prepareResume(recovery.childSessionID))) {
           unaccounted.delete(recovery.childSessionID)
-          yield* deliverSubagentSafe(
-            notices,
-            background.notificationID,
-            recovery,
-            {
-              status: "error",
-              error: RESUME_EXHAUSTED.message,
-            },
-            child,
-          )
+          yield* deliverSubagentSafe(notices, background.notificationID, recovery, {
+            status: "error",
+            error: RESUME_EXHAUSTED.message,
+          })
           return "none" as const
         }
         // Defer the start until every suspended session has counted its attempt; a fast
@@ -1402,7 +1382,7 @@ export const layer = (options?: Options) =>
             for (const background of pending) {
               if (background.status !== "running" || background.recovery.kind !== "subagent") continue
               const childID = background.recovery.childSessionID
-              if (!suspendedClaims.has(childID) && (yield* subagentJoinFor(childID))) continue
+              if (!suspendedClaims.has(childID)) continue
               children.add(childID)
             }
             for (const { status, recovery, error } of pending) {
@@ -1531,16 +1511,8 @@ export const layer = (options?: Options) =>
                 started: script.started,
                 repl,
               })
-            // Under subagent_join a resumed script's wait reads surviving subagent jobs from state.jobs, so keep those
-            // scripts until recoverSubagent and SubagentJob.rehydrate have registered them. Flag-off scripts keep the
-            // original order.
-            const normalScripts: ResumableCodeModeScript[] = []
-            const joinScripts: ResumableCodeModeScript[] = []
-            for (const script of resumableScripts) {
-              if (yield* subagentJoinFor(script.sessionID)) joinScripts.push(script)
-              else normalScripts.push(script)
-            }
-            yield* Effect.forEach([...normalScripts].reverse(), resumeScript, { discard: true })
+            // A resumed script's wait reads surviving subagent jobs from state.jobs, so resume scripts only after
+            // recoverSubagent and SubagentJob.rehydrate have registered them.
             const resumable: ResumableSubagent[] = []
             const heldSubagents: ResumableSubagent[] = []
             yield* Effect.forEach(
@@ -1627,7 +1599,7 @@ export const layer = (options?: Options) =>
               }),
               { discard: true },
             )
-            yield* Effect.forEach([...joinScripts].reverse(), resumeScript, { discard: true })
+            yield* Effect.forEach([...resumableScripts].reverse(), resumeScript, { discard: true })
             yield* Effect.forEach(
               heldSubagents,
               Effect.fnUntraced(function* ({ recovery }) {

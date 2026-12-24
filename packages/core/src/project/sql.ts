@@ -52,11 +52,12 @@ export const ProjectDirectoryTable = sqliteTable(
 export function upsertProject(
   db: DatabaseClient | Transaction,
   project: { readonly id: ProjectSchema.ID; readonly canonical: AbsolutePath; readonly vcs?: ProjectSchema.Vcs },
+  local = true,
 ) {
   const vcs = project.vcs?.type
-  return db
-    .insert(ProjectTable)
-    .values({ id: project.id, worktree: project.canonical, vcs, sandboxes: [] })
+  const insert = db.insert(ProjectTable).values({ id: project.id, worktree: project.canonical, vcs, sandboxes: [] })
+  if (!local) return insert.onConflictDoNothing().run()
+  return insert
     .onConflictDoUpdate({
       target: ProjectTable.id,
       set: { vcs: vcs ?? null },

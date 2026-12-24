@@ -92,6 +92,8 @@ pub struct Speech {
     focus_dock: Option<String>,
     /// Whether an assistive client reads the window, and the speech state kept while it does.
     mode: Mode,
+    /// Whether a screen reader (not just a transient AX/UIA probe) was active at the last poll.
+    screen_reader: bool,
     /// Earliest quiet-window deadline currently armed under `SPEECH_POLL_WAKE_KEY`.
     armed_wake: Cell<Option<f64>>,
     /// Pre-activation silent-mode events (`EARLY_CAP` / `EARLY_TTL`) on split `wasm32`.
@@ -468,15 +470,20 @@ fn event_body(app: &mut App, ty: &str, data: &Value, sid: &str) {
 /// (from `poll`). A poll in one frame says everything queued in it as one announcement, so a
 /// reader hears it all rather than only the last.
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
-    let was = listening_untracked(app);
+    let (was, sr) = (listening_untracked(app), system_screen_reader_active(app, tx));
+    let sr_changed = app.kernel.slots.untracked(&SPEECH).screen_reader != sr;
+    if sr_changed { app.kernel.slots.get_mut(&SPEECH).screen_reader = sr; }
     poll_inner(app, tx);
-    listening_untracked(app) != was
+    sr_changed || listening_untracked(app) != was
 }
 
 /// Whether an assistive client read the window at the last poll (tracked for UI regions).
 pub fn listening(app: &App) -> bool {
     matches!(app.kernel.slots.get(&SPEECH).mode, Mode::Listening(_))
 }
+
+/// Whether a screen reader was active at the last poll (tracked for UI regions).
+pub fn screen_reader(app: &App) -> bool { app.kernel.slots.get(&SPEECH).screen_reader }
 
 /// Resolves whether assistive speech is active for `mode` and a runtime probe result.
 #[inline]

@@ -389,7 +389,7 @@ mod ops {
         fn shimmer(&self, p: &Pal, words: &str, font: TextStyle) -> El;
         fn wire_trigger_press(&self, trigger: El, target: CollapseArgs) -> El;
         fn streaming_motion(&self) -> bool;
-        fn assistive(&self) -> bool;
+        fn screen_reader(&self) -> bool;
         fn has_matching_code_block(&self, src: &str) -> bool;
         fn code_blocks_version(&self) -> u64;
         fn reply_link_help_version(&self) -> Option<u64>;
@@ -423,7 +423,7 @@ mod ops {
             ))
         }
         fn streaming_motion(&self) -> bool { streaming_motion(self) }
-        fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
+        fn screen_reader(&self) -> bool { <S as TimelineHost>::screen_reader(self) }
         fn has_matching_code_block(&self, src: &str) -> bool { S::has_markdown_code_blocks() && crate::style::diff::may_have_matching_code_block::<S>(src) }
         fn code_blocks_version(&self) -> u64 { <S as TimelineHost>::code_blocks_version(self) }
         fn reply_link_help_version(&self) -> Option<u64> { S::reply_link_help_version() }
@@ -471,7 +471,7 @@ mod ops {
 fn reasoning_body_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningBodyArgs<'_>) -> El {
     let ReasoningBodyArgs { key, default_open, fold_row, hold, hint, parts, stream_meta, closing, fade, top_offset } = a;
     let animate = s.streaming_motion();
-    let base_windowed = allow_windowed_markdown(s.assistive());
+    let base_windowed = allow_windowed_markdown(s.screen_reader());
     let last_idx = match parts {
         [_] => Some(0),
         _ => parts

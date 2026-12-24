@@ -1318,6 +1318,47 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
+  it.effect("defaults omitted server tool result content to null for replay", () =>
+    Effect.gen(function* () {
+      const response = yield* generateResponse(ai.request({ model, prompt: "Search." })).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              { type: "message_start", message: { usage: { input_tokens: 5 } } },
+              {
+                type: "content_block_start",
+                index: 0,
+                content_block: { type: "web_search_tool_result", tool_use_id: "srvtoolu_empty" },
+              },
+              { type: "content_block_stop", index: 0 },
+              { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } },
+              { type: "message_stop" },
+            ),
+          ),
+        ),
+      )
+
+      expect(response.message.content).toMatchObject([
+        {
+          type: "tool-result",
+          id: "srvtoolu_empty",
+          name: "web_search",
+          result: { type: "json", value: null },
+          providerExecuted: true,
+          native: { anthropic: { blockType: "web_search_tool_result", result: null } },
+        },
+      ])
+
+      const prepared = yield* compileRequest(ai.request({ model, messages: [response.message], cache: "none" }))
+      expect(prepared.body.messages).toEqual([
+        {
+          role: "assistant",
+          content: [{ type: "web_search_tool_result", tool_use_id: "srvtoolu_empty", content: null }],
+        },
+      ])
+    }),
+  )
+
   it.effect("preserves a reasoning signature when message_stop closes the block", () =>
     Effect.gen(function* () {
       const compatible = languageModel({

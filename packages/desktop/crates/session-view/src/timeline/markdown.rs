@@ -125,7 +125,7 @@ mod ops {
         fn code_links(&self, session: &str, body: &str) -> Option<CodeLinks>;
         fn md_media(&self, session: &str) -> MdMedia;
         fn streaming_motion(&self) -> bool;
-        fn assistive(&self) -> bool;
+        fn screen_reader(&self) -> bool;
         fn has_matching_code_block(&self, src: &str) -> bool;
         fn line_hold(&self) -> &Hold;
         fn pane_width(&self, session: &str) -> f32;
@@ -159,7 +159,7 @@ mod ops {
         fn code_links(&self, session: &str, body: &str) -> Option<CodeLinks> { <S as TimelineHost>::code_links(self, session, body, false) }
         fn md_media(&self, session: &str) -> MdMedia { crate::images::md_media(self, session) }
         fn streaming_motion(&self) -> bool { crate::style::streaming_motion(self) }
-        fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
+        fn screen_reader(&self) -> bool { <S as TimelineHost>::screen_reader(self) }
         fn has_matching_code_block(&self, src: &str) -> bool { S::has_markdown_code_blocks() && crate::style::diff::may_have_matching_code_block::<S>(src) }
         fn line_hold(&self) -> &Hold { <S as TimelineHost>::line_hold(self) }
         fn pane_width(&self, session: &str) -> f32 { crate::genui::pane_width_for(self, Some(session)) }
@@ -551,11 +551,11 @@ fn markdown_view_outlined(
     let hints = scan.map(row_height::TextScan::markdown_hints);
     let animate = s.streaming_motion();
     // Window whole top-level timeline replies (`> 32` top-level blocks or table rows), settled or
-    // streaming, outside Find highlights, native assistive trees (matching `timeline/mod.rs`), and
+    // streaming, outside Find highlights, native screen readers (matching `timeline/mod.rs`), and
     // eager mode.
     let allow_windowed = text_part.is_some()
         && hits.is_none()
-        && crate::style::allow_windowed_markdown(s.assistive())
+        && crate::style::allow_windowed_markdown(s.screen_reader())
         && !(scan.is_none_or(|sc| sc.has(FLAG_FENCE)) && s.has_matching_code_block(src));
     let heading_offset = Cell::new(None);
     let media = OnceCell::new();

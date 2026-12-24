@@ -1,16 +1,17 @@
 //! ⇧⌘O ("Search projects"), Desktop's project and worktree switcher (`new-session/location/dialog.tsx`),
 //! which the new-session page's project and worktree buttons open too.
 //!
-//! Lists this client's recent/used projects first, then any other server projects (`Other projects`),
-//! a Git project's worktrees behind its chevron (its checkout, New worktree, then the server's
-//! inventory), and `+ Add project` (`⌘O`) last. Selecting a project updates the open draft's
-//! folder on a New Session page, or opens a new session in that project from anywhere else.
+//! Lists `+ Add project` (`⌘O`) and the server's home folder at the top, followed by a single
+//! flat list of projects (this client's used ones first, then the rest), with each Git project's
+//! worktrees behind its chevron. Selecting a project updates the open draft's folder on a New
+//! Session page, or opens a new session in that project from anywhere else.
 
 pub mod branches;
 mod location;
 pub mod servers;
 pub mod view;
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 
 use opencode_i18n::t;
@@ -42,11 +43,11 @@ pub trait ProjectSwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppOve
     fn used_projects(&self) -> Vec<&Project>;
     fn other_projects(&self) -> Vec<&Project>;
     fn project_worktrees(&self, id: &str, root: &str) -> Vec<String>;
+    /// The active server's home folder to pin, once known and while the experiment is on.
+    fn home_folder(&self) -> Option<Cow<'_, str>>;
 
     // Route & draft state
     fn is_draft_route(&self) -> bool;
-    fn offers_scratch(&self) -> bool;
-    fn choose_scratch(&mut self, tx: &mut Tx);
     fn is_stage(&self) -> bool { false }
     fn open_draft_tab(&mut self, tx: &mut Tx);
     fn set_composer_focused(&mut self, focused: bool);
@@ -135,7 +136,6 @@ pub enum WorktreePick {
 pub enum StepMode {
     #[default]
     Projects,
-    Others,
     /// Add project with several servers: which one (`servers`).
     Servers,
     /// A project's worktrees, on `server` (None: the window's); `direct` when the dialog opened
@@ -241,9 +241,9 @@ pub enum RowKind {
     /// New worktree: the session starts in a worktree made from the project's checkout.
     Create { project_id: String, directory: String, server: Option<ServerKey> },
     Branch,
-    Other { count: usize },
     Add,
-    NoProject,
+    /// The active server's home folder.
+    Home { directory: String },
     /// A server Add project adds to (the Servers step).
     Server { key: ServerKey },
 }
@@ -340,7 +340,7 @@ fn step_rows(host: &dyn ProjectSwitcherHost, open: &OpenState, q: &str) -> Vec<S
                 branches::worktree_rows(host, servers::worktree_rows(host, &server, project), q)
             }
             StepMode::Servers => servers::server_rows(host, q),
-            mode => servers::project_rows(host, q, *mode == StepMode::Others),
+            _ => servers::project_rows(host, q),
         };
     }
     match &open.mode {
@@ -351,36 +351,40 @@ fn step_rows(host: &dyn ProjectSwitcherHost, open: &OpenState, q: &str) -> Vec<S
             let dirs = host.project_worktrees(&project.id, &project.directory);
             branches::worktree_rows(host, servers::build_worktree_rows(project, dirs, None), q)
         }
-        StepMode::Others => {
-            let mut matcher = QueryMatcher::new(q);
-            host.other_projects()
-                .into_iter()
-                .filter(|p| matcher.matches_any(&[&p.name, &p.directory]))
-                .map(|p| project_row_item(p, false))
-                .collect()
-        }
         StepMode::Projects => {
             let mut matcher = QueryMatcher::new(q);
-            let others = host.other_projects();
-            let other_count = others.len();
-            let mut out: Vec<SwitcherRow> = host
-                .used_projects()
-                .into_iter()
-                .filter(|p| matcher.matches_any(&[&p.name, &p.directory]))
-                .map(|p| project_row_item(p, true))
-                .collect();
-            if !q.is_empty() {
-                out.extend(others.into_iter().filter(|p| matcher.matches_any(&[&p.name, &p.directory])).map(|p| project_row_item(p, false)));
-            }
-            servers::push_project_footer_rows(host, &mut out, &mut matcher, other_count);
+            let mut out = Vec::new();
+            servers::push_project_action_rows(host, &mut out, &mut matcher);
+            let home = host.home_folder();
+            let used = host.used_projects().into_iter().map(|p| (p, true));
+            let others = host.other_projects().into_iter().map(|p| (p, false));
+            out.extend(
+                used.chain(others)
+                    .filter(|(p, _)| !servers::shown_as_home(home.as_deref(), p))
+                    .filter(|(p, _)| matcher.matches_any(&[&p.name, &p.directory]))
+                    .map(|(p, used)| project_row_item(p, used)),
+            );
             out
         }
     }
 }
 
+pub(crate) fn is_top_action(kind: &RowKind) -> bool {
+    matches!(kind, RowKind::Add | RowKind::Home { .. })
+}
+
+/// The lit row. Top actions stay above the projects without taking the default highlight, so Enter
+/// still picks the first matching project (falling back to the home folder, then `Add project`).
 pub fn active(host: &dyn ProjectSwitcherHost, rows: &[SwitcherRow]) -> Option<String> {
     let open = host.project_switcher().state.open_state()?;
-    open.active.resolve(rows.iter().map(|r| r.key.as_str()))
+    if let Highlight::Chosen { key, .. } = &open.active && rows.iter().any(|r| &r.key == key) {
+        return Some(key.clone());
+    }
+    rows.iter()
+        .find(|r| !is_top_action(&r.kind))
+        .or_else(|| rows.iter().find(|r| r.kind != RowKind::Add))
+        .or_else(|| rows.first())
+        .map(|r| r.key.clone())
 }
 
 pub fn toggle(host: &mut dyn ProjectSwitcherHost, tx: &mut Tx) {
@@ -611,12 +615,18 @@ fn choose_here(host: &mut dyn ProjectSwitcherHost, row: SwitcherRow, worktree: b
         RowKind::Branch => {
             location_event(host, location::Event::BranchChosen(row.title), tx);
         }
-        RowKind::Other { .. } => {
-            let lit = active(host, &rows_slice(host));
-            location_event(host, location::Event::Others { active: lit }, tx);
-        }
         RowKind::Add => add_project(host, tx),
-        RowKind::NoProject => host.choose_scratch(tx),
+        RowKind::Home { directory } => {
+            tx.instant();
+            host.enqueue_branch_dir(directory.clone());
+            close(host, false);
+            if host.is_draft_route() {
+                host.set_draft_dir(directory);
+                host.auto_focus_composer(tx);
+            } else {
+                host.open_project_dir(&directory, true, tx);
+            }
+        }
         RowKind::Server { key } => {
             tx.instant();
             close(host, false);
@@ -679,19 +689,10 @@ pub fn key(host: &mut dyn ProjectSwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
         add_project(host, tx);
         return true;
     }
-    if !only && matches!(host.project_switcher().mode(), Some(StepMode::Projects | StepMode::Others)) && host.offers_scratch() {
-        if Bind::NoProject.matches_tx(ev, tx) && host.project_switcher().mode() == Some(&StepMode::Projects) {
-            host.choose_scratch(tx);
-            return true;
-        }
-        // Keep unused numbers in the picker rather than switching tabs behind it.
-        if let Some(index) = Bind::tab_at(ev, tx) {
-            let list_rows = rows_slice(host);
-            if let Some(row) = list_rows.get(index) && matches!(row.kind, RowKind::Project { .. }) {
-                choose(host, &row.key, tx);
-            }
-            return true;
-        }
+    if !only && host.project_switcher().mode() == Some(&StepMode::Projects) && Bind::HomeFolder.matches_tx(ev, tx) && let Some(home) = host.home_folder() {
+        let row = servers::home_row(home.into_owned());
+        choose_here(host, row, false, None, tx);
+        return true;
     }
     let (text_len, at_end, at_start) = {
         let search = &host.project_switcher().search;
@@ -718,7 +719,6 @@ pub fn key(host: &mut dyn ProjectSwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
         let lit = active(host, &list_rows).and_then(|a| list_rows.iter().find(|r| r.key == a)).map(|r| match &r.kind {
             RowKind::Project { id, drillable: d, server: Some(server), .. } => location::Lit::Project { drillable: *d, key: r.key.clone(), id: id.clone(), server: Some(server.clone()) },
             RowKind::Project { id, .. } => location::Lit::Project { drillable: drillable(host, id), key: r.key.clone(), id: id.clone(), server: None },
-            RowKind::Other { .. } => location::Lit::Other,
             RowKind::Add if multi => location::Lit::Add,
             _ => location::Lit::Row,
         });

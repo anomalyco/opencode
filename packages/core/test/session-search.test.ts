@@ -158,7 +158,7 @@ describe("SessionSearch", () => {
   )
 
   it.effect(
-    "ranks OR matches across titles and messages, caps 3 hits per session, and handles FTS syntax fallback",
+    "matches all words by default, caps 3 hits per session, and handles FTS syntax fallback",
     () =>
       Effect.gen(function* () {
         const { search, addSession, addMessages, buildIndex } = yield* setup
@@ -176,11 +176,19 @@ describe("SessionSearch", () => {
         ])
         yield* buildIndex
 
-        const ranked = yield* search.search({ query: "walrus migration" })
+        // Plain multi-word queries require all terms in the same title or message.
+        const allWords = yield* search.search({ query: "walrus migration" })
+        expect(allWords.results?.map((r) => r.sessionID)).toEqual([ses("a")])
+        expect(allWords.results?.[0]?.matches).toHaveLength(1)
+        expect(allWords.results?.[0]?.matches[0]).toMatchObject({ type: "title" })
+        expect(allWords.results?.[0]?.matches[0]?.messageID).toBeUndefined()
+        expect(yield* search.search({ query: "walrus nonexistent" })).toEqual({ results: [] })
+
+        // Explicit OR matches any term, ranks title first, and caps 3 hits per session.
+        const ranked = yield* search.search({ query: "walrus OR migration" })
         expect(ranked.results?.map((r) => r.sessionID)).toEqual([ses("a"), ses("b")])
         expect(ranked.results?.[0]?.matches.length).toBe(3)
         expect(ranked.results?.[0]?.matches[0]).toMatchObject({ type: "title" })
-        expect(ranked.results?.[0]?.matches[0]?.messageID).toBeUndefined()
 
         // Explicit phrase & prefix syntax work.
         const phrase = yield* search.search({ query: '"walrus migration"' })
@@ -194,6 +202,13 @@ describe("SessionSearch", () => {
 
         // Punctuation-only query returns empty without error.
         expect(yield* search.search({ query: "  --  " })).toEqual({ results: [] })
+
+        // NUL bytes act as separators instead of truncating FTS5 MATCH mid-quote.
+        const nulPlain = yield* search.search({ query: "walrus\0migration" })
+        expect(nulPlain.results?.map((r) => r.sessionID)).toEqual([ses("a")])
+        const nulQuoted = yield* search.search({ query: '"walrus\0"' })
+        expect(nulQuoted.results?.map((r) => r.sessionID)).toEqual([ses("a"), ses("b")])
+        expect(yield* search.search({ query: "\0" })).toEqual({ results: [] })
       }),
   )
 
