@@ -155,6 +155,29 @@ it.effect("compaction truncation does not split surrogate pairs", () =>
   }),
 )
 
+test("recent text does not flatten skill adherence synthetics in big mode", () => {
+  const reinjected = SessionMessage.Synthetic.make({
+    id: SessionMessage.ID.create(),
+    type: "synthetic",
+    text: "Skill instructions",
+    metadata: {
+      skillAdherence: { kind: "reinject", skill: "todo", name: "todo", compactionSeq: 1 },
+    },
+    time: { created: DateTime.makeUnsafe(1) },
+  })
+  const notice = SessionMessage.Synthetic.make({
+    id: SessionMessage.ID.create(),
+    type: "synthetic",
+    text: "Skill adherence after compaction",
+    metadata: { skillAdherence: { kind: "notice", compactionSeq: 1 } },
+    time: { created: DateTime.makeUnsafe(2) },
+  })
+
+  expect(SessionRecentText.messageToText(reinjected, { omitSkills: true })).toBe("")
+  expect(SessionRecentText.messageToText(notice, { omitSkills: true })).toBe("")
+  expect(SessionRecentText.messageToText(reinjected)).toBe("[Synthetic context]: Skill instructions")
+})
+
 it.effect("summaries written before kept-message references keep their stored recent text", () =>
   Effect.gen(function* () {
     const id = Session.ID.make("ses_legacy_recent")

@@ -2,6 +2,7 @@ export * as SessionRecentText from "./recent-text.js"
 
 import type { SessionMessage } from "./message.js"
 import type { SessionStored } from "./stored.js"
+import { isRecord } from "@opencode/util/record"
 
 const TOOL_OUTPUT_MAX_CHARS = 1_250
 
@@ -61,6 +62,10 @@ export const messageToText = (
         .join("\n")
 
     case "synthetic":
+      // WHY: skill-adherence control, reinjection and notice synthetics are already rendered
+      // by their own prompt path. In `big` mode they must not be flattened into recent text,
+      // or a replay can expose the skill body or the notice a second time.
+      if (options.omitSkills && isRecord(message.metadata?.skillAdherence)) return ""
       return `[Synthetic context]: ${message.text}`
 
     case "skill":
