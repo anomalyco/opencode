@@ -3,8 +3,8 @@ name: compaction-threshold-setup
 description: Use when a user wants to understand, configure, tune, activate, or roll back automatic context-size compaction thresholds.
 ---
 
-# Compaction-Schwellen gemeinsam einrichten
+# Set up compaction thresholds together
 
-Lies `pQp/compaction-thresholds/INSTRUCTIONS.md` auf diesem Branch und folge der Anleitung vollständig. Erkläre zuerst alle Optionen und Grenzen, frage nach Zielen, Modellen, Fenstern und wirksamer Konfiguration. Begründe den effektiven Auslöser anhand `E = min(B, T)`; prüfe Vorrang und die Untergrenze aus Systemprompt und `keep`.
+Read `pQp/compaction-thresholds/INSTRUCTIONS.md` on this branch and follow it completely. First explain all options and limits; ask about goals, models, windows, and effective configuration. Explain the effective trigger with `E = min(B, T)`; check precedence and the lower bound from the system prompt and `keep`.
 
-Zeige vor jeder Dateiänderung den konkret gewählten Zielzustand, den Rückbau und das optionale Git- oder Backup-Angebot. Warte danach auf ein ausdrückliches Go. Bei fehlenden Angaben oder Änderungen am Vorschlag erneut besprechen und spiegeln. Nutze aktuelle Branch-Quellen; behaupte keine Skill-Wiederherstellung aus dem anderen PR-Branch.
+Before any file edit, show the selected target state, rollback, and optional Git or backup offer. Wait for an explicit go. If information is missing or the proposal changes, discuss and mirror again. Use current branch sources; do not claim skill restoration from the other PR branch.
