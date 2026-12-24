@@ -232,7 +232,11 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
   const api = OpenCode.make(options)
   const location = yield* Effect.tryPromise(() => api.file.list({ location: { directory: process.cwd() } })).pipe(
     Effect.map((response) => response.location),
-    Effect.catch(() => Effect.tryPromise(() => api.location.get())),
+    // A remote server may not see the client's working directory; a local server must not silently open $HOME.
+    Effect.catchIf(
+      () => input.server.local !== true,
+      () => Effect.tryPromise(() => api.location.get()),
+    ),
   )
   const directory = location.directory
   const pluginDirectories = yield* Effect.promise(() => localPluginDirectories(process.cwd(), global.config))

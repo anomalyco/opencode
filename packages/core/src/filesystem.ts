@@ -155,6 +155,13 @@ const baseLayer = Layer.effect(
     // remote sandbox or worker boundary.
     const root = environment.local
       ? yield* fs.realPath(location.directory).pipe(
+          // On Windows, @effect/platform-node uses realpath.native, which fails with EPERM on mapped
+          // SMB drives whose share root is unreadable. Fall back to the non-native realpath walk (or
+          // resolved path when an ancestor cannot be stat'd), and probe listing because Windows
+          // access(R_OK) ignores NTFS ACLs and macOS TCC can deny listing after access succeeds.
+          Effect.catchIf(FSUtil.isAccessDenied, () =>
+            Effect.sync(() => FSUtil.resolve(location.directory)).pipe(Effect.tap((real) => fs.readDirectory(real))),
+          ),
           // Linux realpath succeeds on an unreadable directory, so probe readability explicitly.
           Effect.tap((real) => fs.access(real, { readable: true })),
           Effect.catchReason(

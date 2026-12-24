@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { realpath } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Effect, Stream } from "effect"
@@ -85,7 +86,7 @@ export const localFiles: Files = {
     }),
   mkdir: (value) => attempt(value, () => fs.mkdir(value, { recursive: true }).then(() => undefined)),
   append: (value, bytes) => attempt(value, () => fs.appendFile(value, bytes)),
-  realpath: (value) => attempt(value, () => fs.realpath(value), true),
+  realpath: (value) => attempt(value, () => resolveRealpath(value), true),
   stream: (value, options) =>
     options?.bytesToRead !== undefined && options.bytesToRead <= 0
       ? Stream.empty
@@ -218,8 +219,26 @@ function attempt<A>(value: string, run: () => Promise<A>, missing = false) {
   })
 }
 
-const isMissing = (cause: unknown) =>
-  cause !== null &&
-  typeof cause === "object" &&
-  "code" in cause &&
-  (cause.code === "ENOENT" || cause.code === "ENOTDIR")
+const resolveRealpath = (value: string) =>
+  fs.realpath(value).catch((cause: unknown) => {
+    // node:fs/promises realpath uses the native Windows call, which fails with EPERM on mapped SMB
+    // drives whose share root is unreadable. Fall back to the non-native lstat/readlink walk (never
+    // a lexical path) so symlink and junction containment stays enforced.
+    if (process.platform !== "win32" || !isAccessDenied(cause)) throw cause
+    return new Promise<string>((resolve, reject) =>
+      realpath(value, (error, resolved) => (error ? reject(error) : resolve(resolved))),
+    )
+  })
+
+const errorCode = (cause: unknown) =>
+  cause !== null && typeof cause === "object" && "code" in cause ? cause.code : undefined
+
+const isMissing = (cause: unknown) => {
+  const code = errorCode(cause)
+  return code === "ENOENT" || code === "ENOTDIR"
+}
+
+const isAccessDenied = (cause: unknown) => {
+  const code = errorCode(cause)
+  return code === "EPERM" || code === "EACCES"
+}

@@ -98,12 +98,20 @@ const layer = Layer.effect(
         },
       }),
     })
+    // On Windows, native realPath fails with EPERM when a mapped SMB share root is unreadable;
+    // fall back to FSUtil.resolve (non-native realpath walk, then resolved path) instead of dying.
+    const canonical = (value: string) =>
+      fs.realPath(value).pipe(
+        Effect.catchIf(FSUtil.isAccessDenied, () => Effect.try(() => FSUtil.resolve(value))),
+        Effect.mapError((cause) => failure("capture", cause)),
+      )
+
     // Cache a scope-owned fiber so caller cancellation stops waiting without poisoning shared initialization.
     const repositoryFiber = yield* Effect.cached(
       Effect.gen(function* () {
         const source = yield* git.repo.discover(location.project.directory)
         if (!source) return yield* new Error({ operation: "capture", message: "Project is not a Git repository" })
-        const worktree = AbsolutePath.make(yield* fs.realPath(source.worktree).pipe(Effect.orDie))
+        const worktree = AbsolutePath.make(yield* canonical(source.worktree))
         const gitDirectory = AbsolutePath.make(
           path.join(global.data, "snapshot", location.project.id, Hash.fast(worktree)),
         )
@@ -120,9 +128,7 @@ const layer = Layer.effect(
     // The worktree is a real path, so the Location must be one too: a symlinked or junctioned path would fall outside
     // it, and a path in another letter case would become a pathspec that matches nothing.
     const scope = Effect.fnUntraced(function* (worktree: AbsolutePath) {
-      const directory = yield* fs
-        .realPath(location.directory)
-        .pipe(Effect.mapError((cause) => failure("capture", cause)))
+      const directory = yield* canonical(location.directory)
       if (!FSUtil.contains(worktree, directory))
         return yield* new Error({ operation: "capture", message: "Location is outside the project" })
       return RelativePath.make(path.relative(worktree, directory).replaceAll("\\", "/") || ".")
