@@ -283,7 +283,7 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
     .join(" · ");
     let mut props = SelectProps::new("Usage", options(local, &listed.borrow(), &None, error));
     props.description = Some(description);
-    props.placeholder = Some("Search models".into());
+    props.placeholder = Some("Search limits".into());
     let (app, muted) = (cx.app.clone(), cx.theme.text.muted);
     props.empty_view = Some(Rc::new(move || {
         View::new(&app)
