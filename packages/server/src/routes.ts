@@ -64,6 +64,7 @@ import { CorsConfig } from "./cors"
 import { handlers } from "./handlers"
 import { MachinesFlag } from "./handlers/machine"
 import { SessionAssetFlag } from "./handlers/session-asset"
+import { AssetThumb } from "./handlers/session-asset-thumb"
 import { authorizationLayer } from "./middleware/authorization"
 import { schemaErrorLayer } from "./middleware/schema-error"
 import { defectResponseLayer } from "./middleware/defect-response"
@@ -128,6 +129,7 @@ const applicationServiceNodes = [
   Machines.node,
   MachinesFlag.node,
   SessionAssetFlag.node,
+  AssetThumb.node,
   // The home's key, which the link's handshake signs with.
   Identity.node,
   FileWatch.node,
