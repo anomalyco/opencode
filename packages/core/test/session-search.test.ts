@@ -158,7 +158,7 @@ describe("SessionSearch", () => {
   )
 
   it.effect(
-    "matches all words by default, caps 3 hits per session, and handles FTS syntax fallback",
+    "matches all words by default, caps 3 hits per session, and quotes operators and punctuation safely",
     () =>
       Effect.gen(function* () {
         const { search, addSession, addMessages, buildIndex } = yield* setup
@@ -173,6 +173,7 @@ describe("SessionSearch", () => {
         yield* addMessages("b", [
           user("b1", "mentions GLM-5.3 and decodeMessageRow rows once"),
           assistant("b2", [textPart("only walrus here")]),
+          user("b3", "SQLite NOT NULL constraint failed on INSERT OR REPLACE for foo-bar"),
         ])
         yield* buildIndex
 
@@ -184,8 +185,8 @@ describe("SessionSearch", () => {
         expect(allWords.results?.[0]?.matches[0]?.messageID).toBeUndefined()
         expect(yield* search.search({ query: "walrus nonexistent" })).toEqual({ results: [] })
 
-        // Explicit OR matches any term, ranks title first, and caps 3 hits per session.
-        const ranked = yield* search.search({ query: "walrus OR migration" })
+        // Ranks title first and caps 3 hits per session.
+        const ranked = yield* search.search({ query: "walrus" })
         expect(ranked.results?.map((r) => r.sessionID)).toEqual([ses("a"), ses("b")])
         expect(ranked.results?.[0]?.matches.length).toBe(3)
         expect(ranked.results?.[0]?.matches[0]).toMatchObject({ type: "title" })
@@ -195,13 +196,33 @@ describe("SessionSearch", () => {
         expect(phrase.results?.map((r) => r.sessionID)).toEqual([ses("a")])
         const prefix = yield* search.search({ query: "migrat*" })
         expect(prefix.results?.map((r) => r.sessionID)).toEqual([ses("a")])
+        expect((yield* search.search({ query: '"migrat"*' })).results?.map((r) => r.sessionID)).toEqual([ses("a")])
 
-        // Broken FTS syntax falls back cleanly to plain OR instead of erroring.
-        const fallback = yield* search.search({ query: 'GLM-5.3 OR "rows" NEAR(' })
-        expect(fallback.results?.map((r) => r.sessionID)).toEqual([ses("b")])
+        // Uppercase AND, OR, and NOT match as ordinary words instead of FTS5 operators.
+        expect(yield* search.search({ query: "walrus OR migration" })).toEqual({ results: [] })
+        expect(yield* search.search({ query: "walrus AND migration" })).toEqual({ results: [] })
+        expect((yield* search.search({ query: "GLM-5.3 AND rows" })).results?.map((r) => r.sessionID)).toEqual([
+          ses("b"),
+        ])
+        expect((yield* search.search({ query: "NOT NULL" })).results?.map((r) => r.sessionID)).toEqual([ses("b")])
+        expect((yield* search.search({ query: "INSERT OR REPLACE" })).results?.map((r) => r.sessionID)).toEqual([
+          ses("b"),
+        ])
 
-        // Punctuation-only query returns empty without error.
+        // Unclosed quotes and malformed FTS syntax neither throw nor widen into an OR match.
+        expect((yield* search.search({ query: 'GLM-5.3 "rows' })).results?.map((r) => r.sessionID)).toEqual([ses("b")])
+        expect(yield* search.search({ query: '"unterminated AND (' })).toEqual({ results: [] })
+        expect(yield* search.search({ query: 'GLM-5.3 OR "rows" NEAR(' })).toEqual({ results: [] })
+
+        // Punctuated identifiers and stray wildcards are quoted safely.
+        for (const query of ["GLM-5.3", "foo-bar", "foo*bar", "*foo", "foo**"]) {
+          expect((yield* search.search({ query })).results?.map((r) => r.sessionID)).toEqual([ses("b")])
+        }
+
+        // Punctuation-only, empty-quote, and wildcard-only queries return empty without error.
         expect(yield* search.search({ query: "  --  " })).toEqual({ results: [] })
+        expect(yield* search.search({ query: '""' })).toEqual({ results: [] })
+        expect(yield* search.search({ query: "***" })).toEqual({ results: [] })
 
         // NUL bytes act as separators instead of truncating FTS5 MATCH mid-quote.
         const nulPlain = yield* search.search({ query: "walrus\0migration" })

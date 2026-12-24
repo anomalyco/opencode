@@ -200,9 +200,8 @@ const searchSessions = Effect.fnUntraced(function* (
 ): Effect.fn.Return<SearchOutput, IndexUnavailableError> {
   // SQLite's FTS5 MATCH parser truncates at NUL mid-quote, leaving quoted terms unterminated.
   const query = input.query.replaceAll("\0", " ")
-  const folded = SessionSearchIndex.foldText(query)
-  const queryTerms = plainTerms(folded)
-  if (queryTerms.length === 0) return { results: [] }
+  const expression = matchQuery(SessionSearchIndex.foldText(query))
+  if (!expression) return { results: [] }
 
   const limit = clamp(input.limit ?? 5, 1, 20)
   const hitLimit = Math.min(400, Math.max(100, limit * 20))
@@ -212,8 +211,8 @@ const searchSessions = Effect.fnUntraced(function* (
     directory: input.directory,
     subagents: input.sessionID ? true : (input.subagents ?? true),
   })
-  const runMatch = (expression: string) =>
-    db.all<{ source_id: string; session_id: string; score: number }>(sql`
+  const hits = yield* db
+    .all<{ source_id: string; session_id: string; score: number }>(sql`
       SELECT d.source_id AS source_id, d.session_id AS session_id,
         bm25(session_search, 3.0, 2.0, 1.5, 1.0) AS score
       FROM session_search
@@ -223,23 +222,12 @@ const searchSessions = Effect.fnUntraced(function* (
       ORDER BY score
       LIMIT ${hitLimit}
     `)
-  const explicit = hasFtsSyntax(folded)
-  const raw = explicit ? folded : queryTerms.join(" AND ")
-  const hits = yield* runMatch(raw).pipe(
-    Effect.catch((error) => {
-      if (!SessionSearchIndex.isQueryError(error)) return Effect.die(error)
-      const fallback = queryTerms.join(" OR ")
-      if (explicit && raw !== fallback) {
-        return runMatch(fallback).pipe(
-          Effect.catch((retryError) => {
-            if (!SessionSearchIndex.isQueryError(retryError)) return Effect.die(retryError)
-            return Effect.fail(new IndexUnavailableError({ reason: "Session search index is unavailable." }))
-          }),
-        )
-      }
-      return Effect.fail(new IndexUnavailableError({ reason: "Session search index is unavailable." }))
-    }),
-  )
+    .pipe(
+      Effect.catch((error) => {
+        if (!SessionSearchIndex.isQueryError(error)) return Effect.die(error)
+        return Effect.fail(new IndexUnavailableError({ reason: "Session search index is unavailable." }))
+      }),
+    )
 
   const grouped = new Map<Session.ID, string[]>()
   for (const hit of hits) {
@@ -600,16 +588,29 @@ function escapeLike(value: string) {
   return value.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")
 }
 
-function hasFtsSyntax(query: string) {
-  return /["*]|\b(?:AND|OR|NOT)\b/.test(query)
-}
-
-function plainTerms(folded: string) {
-  return folded.split(/\s+/).flatMap((raw) => {
-    const cleaned = raw.replaceAll('"', "")
-    if (!/[\p{L}\p{N}]/u.test(cleaned)) return []
-    return [`"${cleaned}"`]
-  })
+/**
+ * Builds an FTS5 MATCH expression from plain words, `"quoted phrases"` (including unclosed quotes), and trailing
+ * `prefix*` terms joined with `AND`. Every term is double-quoted so punctuation and uppercase `AND`/`OR`/`NOT`/`NEAR`
+ * are matched as ordinary text instead of FTS5 operators.
+ */
+function matchQuery(folded: string) {
+  return Array.from(folded.matchAll(/"([^"]*)"?(\**)|([^\s"]+)/g))
+    .flatMap((match) => {
+      const quoted = match[1]
+      if (quoted !== undefined) {
+        const inner = quoted.trim()
+        if (!/[\p{L}\p{N}]/u.test(inner)) return []
+        const prefix = Boolean(match[2]) && /[\p{L}\p{N}]$/u.test(inner)
+        return [prefix ? `"${inner}"*` : `"${inner}"`]
+      }
+      const raw = match[3] ?? ""
+      const base = raw.replace(/\*+$/g, "").replaceAll("*", " ").trim()
+      if (!/[\p{L}\p{N}]/u.test(base)) return []
+      // Only attach `*` after a letter or digit so terms like `foo-*` do not end on an empty prefix token.
+      const prefix = raw.endsWith("*") && /[\p{L}\p{N}]$/u.test(base)
+      return [prefix ? `"${base}"*` : `"${base}"`]
+    })
+    .join(" AND ")
 }
 
 /**
