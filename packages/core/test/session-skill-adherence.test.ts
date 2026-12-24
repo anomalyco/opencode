@@ -113,6 +113,30 @@ describe("measurement and loop ladder", () => {
     expect(at(25).inject).toBe(true)
   })
 
+  test("K05: custom warn thresholds use the same strict/inclusive comparisons", () => {
+    // WHY (K05): own warn values must follow the identical ladder semantics as the defaults —
+    // exactly at `notice` stays none, `strong` and `stop` are inclusive.
+    const warn: A.Warn = { notice: 20, strong: 40, stop: 60 }
+    const at = (share: number) => {
+      const target = Math.floor((90_000 * share) / (100 - share))
+      const size = Math.max(0, 4 * target - (A.WRAPPER.length + 2))
+      return A.measure([skill("todo", size)], 90_000, 300_000, warn)
+    }
+    expect(at(19).level).toBe("none")
+    expect(at(20).level).toBe("none")
+    expect(at(21).level).toBe("notice")
+    expect(at(39).level).toBe("notice")
+    expect(at(40).level).toBe("strong")
+    expect(at(59).level).toBe("strong")
+    expect(at(60).level).toBe("stop")
+    expect(at(60).inject).toBe(false)
+    expect(at(40).inject).toBe(true)
+    // WHY (K05): the absolute ceiling stop is independent of the (custom) share ladder.
+    const capped = A.measure([skill("todo", 4_000)], 199_000, 200_000, warn)
+    expect(capped.level).toBe("ceiling")
+    expect(capped.inject).toBe(false)
+  })
+
   test("S07: total >= E stops even at a small skill share", () => {
     const m = A.measure([skill("todo", 4_000)], 199_000, 200_000, A.DEFAULT_WARN)
     expect(m.share).toBeLessThan(10)
@@ -147,5 +171,14 @@ describe("halt, wrapper and idempotency", () => {
     expect(text).toContain("x".repeat(100))
     expect(text).toContain("already active")
     expect(text).toContain("Do not restart")
+  })
+
+  test("wrapper trims only outer whitespace and preserves multiline indentation exactly once", () => {
+    // WHY: wrap() applies trim() by contract; inner lines and their indentation must survive
+    // unchanged, and the wrapper header must appear exactly once per cycle.
+    const body = "\n\n  first line\n    indented second\n\nthird  \n\n"
+    const text = A.wrap({ id: "todo", name: "todo", text: body })
+    expect(text).toBe(`${A.WRAPPER}\n\nfirst line\n    indented second\n\nthird`)
+    expect(text.split(A.WRAPPER)).toHaveLength(2)
   })
 })

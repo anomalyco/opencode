@@ -156,7 +156,9 @@ export const notice = (m: Measurement, names: ReadonlyArray<string>): string => 
     m.level === "ceiling"
       ? "STOP: projected context reaches the compaction ceiling E; skipping re-injection to avoid a loop."
       : m.level === "stop"
-        ? "STOP: skills reach the hard share limit; skipping re-injection. Select skills to keep with question."
+        ? // WHY (K06): the shared notice must not instruct a question call; the service
+          // appends that instruction only in the permitted branch, never when denied.
+          "STOP: skills reach the hard share limit; skipping re-injection."
         : m.level === "strong"
           ? "WARNING: skills take a large share of the context; consider removing unneeded skills for the next compaction."
           : m.level === "notice"

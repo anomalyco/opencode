@@ -113,6 +113,13 @@ const questionDenied = {
   mode: "subagent",
   permissions: [{ action: "question", resource: "*", effect: "deny" }],
 } as unknown as Agent.Info
+// WHY (K06): denied primary keeps agentEnabled true, so the halt branch itself (not the
+// subagent opt-out) decides fail-closed here.
+const questionDeniedPrimary = {
+  id: "Build",
+  mode: "primary",
+  permissions: [{ action: "question", resource: "*", effect: "deny" }],
+} as unknown as Agent.Info
 const session = { id: sessionID, permissions: undefined } as Session.Info
 const settings: A.Settings = { mode: "big", followup: true, warn: { notice: 10, strong: 25, stop: 50 } }
 
@@ -195,6 +202,45 @@ describe("SessionSkillAdherenceService", () => {
       const all = yield* published
       expect(all.filter((row) => kind(row) === "notice").length).toBe(2)
       expect(text(all.at(-1)!)).toContain("not permitted")
+      // WHY (K06): on deny there must be no call instruction anywhere in the shared text.
+      expect(text(all.at(-1)!)).not.toContain("Call the question tool")
+      expect(text(all.at(-1)!)).not.toContain("multiple: true")
+      expect(text(all.at(-1)!)).not.toContain("Select skills to keep")
+    }),
+  )
+
+  it.effect("K06: both halt reasons instruct the question call only when permitted", () =>
+    Effect.gen(function* () {
+      yield* seed
+      yield* insertSkill("todo", 30)
+      // WHY: `stop` = share >= warn.stop at a tiny base; `ceiling` = total >= E at a tiny share.
+      yield* inject({ compactionSeq: 30, baseTokens: 10 })
+      yield* inject({ compactionSeq: 31, agent: questionDeniedPrimary, baseTokens: 10 })
+      // WHY: the wrapped fixture skill estimates 32 tokens, so 99_990 + 32 crosses E=100_000.
+      yield* inject({ compactionSeq: 32, baseTokens: 99_990, ceiling: 100_000 })
+      yield* inject({ compactionSeq: 33, agent: questionDeniedPrimary, baseTokens: 99_990, ceiling: 100_000 })
+      const rows = yield* published
+      const noticeAt = (seq: number) => text(rows.find((row) => kind(row) === "notice" && meta(row)?.compactionSeq === seq)!)
+      const math = /Context: \d+ tokens; skills: \d+ tokens \(\d+%\); E: 100000 tokens\./
+      for (const seq of [30, 32]) {
+        const halted = noticeAt(seq)
+        expect(halted).toContain("Skills: todo")
+        expect(halted).toMatch(math)
+        expect(halted).toContain("E: 100000 tokens")
+        expect(halted).toContain("Call the question tool with multiple: true")
+      }
+      expect(noticeAt(30)).toContain("hard share limit")
+      expect(noticeAt(32)).toContain("compaction ceiling E")
+      for (const seq of [31, 33]) {
+        const denied = noticeAt(seq)
+        expect(denied).toContain("not permitted")
+        expect(denied).not.toContain("Call the question tool")
+        expect(denied).not.toContain("multiple: true")
+        expect(denied).not.toContain("Select skills to keep")
+      }
+      expect(noticeAt(31)).toContain("hard share limit")
+      expect(noticeAt(33)).toContain("compaction ceiling E")
+      expect(rows.filter((row) => kind(row) === "reinject").length).toBe(0)
     }),
   )
 

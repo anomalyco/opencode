@@ -31,6 +31,8 @@ import { DateTime, Effect, Layer, Stream } from "effect"
 import { Permission } from "@opencode/core/permission"
 import { Tool } from "@opencode/core/tool"
 import { SkillTool } from "@opencode/core/tool/plugin/skill"
+import { QuestionTool } from "@opencode/core/tool/plugin/question"
+import { Form } from "@opencode/core/form"
 import { FSUtil } from "@opencode/util/fs-util"
 import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -83,6 +85,13 @@ const skillToolNode = makeLocationNode({
   layer: Layer.effectDiscard(registerToolPlugin(SkillTool.Plugin)),
   deps: [Tool.node, FSUtil.node, Skill.node, Permission.node, Bus.node],
 })
+// WHY (K06): deterministic form answer ("todo") for the question call the halt notice instructs.
+let capturedForm: Form.CreateInput | undefined
+const questionToolNode = makeLocationNode({
+  name: "test/question-tool-plugin",
+  layer: Layer.effectDiscard(registerToolPlugin(QuestionTool.Plugin)),
+  deps: [Tool.node, Permission.node, Form.node],
+})
 const layer = AppNodeBuilder.build(
   LayerNode.group([
     Database.node,
@@ -95,6 +104,7 @@ const layer = AppNodeBuilder.build(
     PluginHooks.node,
     Tool.node,
     skillToolNode,
+    questionToolNode,
   ]),
   [
     TestDatabase.replacement,
@@ -102,6 +112,15 @@ const layer = AppNodeBuilder.build(
     aiClient.replace(client),
     Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
     ...toolNodeReplacements(permissionLayer({ assert: () => Effect.void })),
+    Form.node.replace(
+      Layer.mock(Form.Service, {
+        ask: (input: Form.CreateInput) =>
+          Effect.sync(() => {
+            capturedForm = input
+            return { status: "answered", answer: { q0: ["todo"] } } as Form.TerminalState
+          }),
+      }),
+    ),
     Skill.node.replace(
       Layer.mock(Skill.Service, {
         list: () => Effect.succeed(knownSkills),
@@ -467,5 +486,144 @@ it.effect("K04 skill tool exclude/include controls persist and steer re-injectio
     expect(all).toHaveLength(3)
     expect(secondEpoch.sort()).toEqual([expect.stringContaining(":other"), expect.stringContaining(":todo")].sort())
     console.log(`K04 reinjects=${all.join(",")}`)
+  }),
+)
+
+// WHY (K06): productive ceiling halt -> the built model context carries names/tokens/share/E
+// and the multiple:true instruction -> the deterministic question call runs through the real
+// dispatcher (multiselect form) -> applying the answer via the K04 skill entrance steers the
+// next compaction to exactly the selected skill.
+it.effect("K06 productive halt reaches model context, question dispatcher and next cycle", () =>
+  Effect.gen(function* () {
+    const sessionID = Session.ID.make("ses_k06_halt_context")
+    const session = yield* insert(sessionID, skillText(5_000))
+    const db = (yield* Database.Service).db
+    yield* db
+      .insert(SessionMessageTable)
+      .values({
+        id: SessionMessage.ID.create(),
+        session_id: sessionID,
+        type: "skill",
+        seq: 2,
+        time_created: 2,
+        time_updated: 2,
+        data: { skill: "other", name: "other", text: skillText(15_000), time: { created: 2 } },
+      })
+      .run()
+      .pipe(Effect.orDie)
+    const compaction = yield* SessionCompaction.Service
+    yield* compaction.transform((editor) =>
+      editor.configure({ keep: 0, skillAdherence: { mode: "big", followup: true, warn: { notice: 10, strong: 25, stop: 50 } } }),
+    )
+    const context = {
+      session,
+      messages: [
+        SessionMessage.User.make({
+          id: SessionMessage.ID.create(),
+          type: "user",
+          text: "compact me",
+          time: { created: DateTime.makeUnsafe(0) },
+        }),
+      ],
+      model: SessionRunnerModel.resolved(model, {
+        capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+        cost: [],
+        limit: { context: 0, input: 1000000, output: 32000 },
+      }),
+      agent: {
+        id: Agent.defaultID,
+        info: { ...Agent.Info.default(Agent.defaultID), system: text(290_000 - summaryTokens) },
+      },
+      initial: [],
+      tools: { definitions: [], execute: () => Effect.die("unused") },
+    }
+    const outcome = yield* compaction.compact({
+      reason: "auto",
+      context,
+      estimate: { measured: 400_000, estimated: 0 },
+    })
+    expect(outcome.status).toBe("completed")
+    const haltRows = (yield* synthetics(sessionID)).map((row) => row.data as { text?: string; metadata?: Record<string, unknown> })
+    expect(haltRows.filter((row) => (row.metadata?.skillAdherence as any)?.kind === "reinject")).toHaveLength(0)
+    const haltNotice = haltRows.find((row) => (row.metadata?.skillAdherence as any)?.kind === "notice")?.text ?? ""
+    expect(haltNotice).toContain("Skills: todo, other")
+    expect(haltNotice).toContain("skills: 20000 tokens")
+    expect(haltNotice).toContain("E: 300000 tokens")
+    expect(haltNotice).toContain("Call the question tool with multiple: true")
+
+    // WHY (K06): the durable notice must be inside the actually built model context.
+    const store = yield* SessionStore.Service
+    const history = yield* store.context(sessionID)
+    const rendered = JSON.stringify(
+      toLLMMessages(
+        history,
+        SessionRunnerModel.resolved(model, {
+          capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+          cost: [],
+          limit: { context: 0, input: 1000000, output: 32000 },
+        }).ref,
+      ),
+    )
+    expect(rendered).toContain("Skills: todo, other")
+    expect(rendered).toContain("skills: 20000 tokens")
+    expect(rendered).toContain("E: 300000 tokens")
+    expect(rendered).toContain("multiple: true")
+
+    // Deterministic intended question call through the existing dispatcher.
+    capturedForm = undefined
+    const tools = yield* Tool.Service
+    const answered = yield* executeTool(tools, {
+      sessionID,
+      ...toolIdentity,
+      call: {
+        type: "tool-call" as const,
+        id: "call_k06_question",
+        name: "question",
+        input: {
+          questions: [
+            {
+              question: "Which skills should be kept?",
+              header: "Skills",
+              options: [
+                { label: "todo", description: "todo" },
+                { label: "other", description: "other" },
+              ],
+              multiple: true,
+            },
+          ],
+        },
+      },
+    })
+    expect(answered.status).toBe("completed")
+    expect(capturedForm?.fields[0]?.type).toBe("multiselect")
+    expect(capturedForm?.fields[0]?.options.map((option) => option.value)).toEqual(["todo", "other"])
+
+    // Apply the deterministic selection (keep todo) through the K04 skill entrance only.
+    expect(
+      (
+        yield* executeTool(tools, {
+          sessionID,
+          ...toolIdentity,
+          call: {
+            type: "tool-call" as const,
+            id: "call_k06_exclude_other",
+            name: "skill",
+            input: { id: "other", action: "exclude" },
+          },
+        })
+      ).status,
+    ).toBe("completed")
+    const second = yield* compaction.compact({
+      reason: "auto",
+      context,
+      estimate: { measured: 400_000, estimated: 0 },
+    })
+    expect(second.status).toBe("completed")
+    const reinjected = (yield* synthetics(sessionID))
+      .map((row) => row.data as { metadata?: Record<string, unknown> })
+      .filter((row) => (row.metadata?.skillAdherence as any)?.kind === "reinject")
+      .map((row) => (row.metadata?.skillAdherence as any)?.skill)
+    expect(reinjected).toEqual(["todo"])
+    console.log(`K06 haltNotice=${haltNotice.replace(/\n/g, " | ")} reinjectedNext=${reinjected.join(",")}`)
   }),
 )
