@@ -20,7 +20,7 @@ import { SessionContext } from "@opencode/core/session/context"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SkillInstructions } from "@opencode/core/skill/instructions"
 import { Tool } from "@opencode/core/tool"
-import { modelTools } from "@opencode/core/tool/model-policy"
+import { modelTools, usesFullCodeMode } from "@opencode/core/tool/model-policy"
 import { EditTool } from "@opencode/core/tool/plugin/edit"
 import { PatchTool } from "@opencode/core/tool/plugin/patch"
 import { WriteTool } from "@opencode/core/tool/plugin/write"
@@ -83,11 +83,12 @@ describe("modelTools", () => {
       })
   })
 
-  test("applies patch and websearch rules when fullCodeMode is off", () => {
-    expect(policy(makeModel("openai", "gpt-5"), true, false)).toEqual({ direct: [], hidden: ["edit", "write"] })
+  test("keeps built-ins direct, hides cancel, and applies patch and websearch rules when fullCodeMode is off", () => {
+    const direct = ["edit", "patch", "read", "shell", "websearch", "write"]
+    expect(policy(makeModel("openai", "gpt-5"), true, false)).toEqual({ direct, hidden: ["cancel", "edit", "write"] })
     expect(policy(makeModel("claude-agent", "opus"), false, false)).toEqual({
-      direct: [],
-      hidden: ["patch", "websearch"],
+      direct,
+      hidden: ["cancel", "patch", "websearch"],
     })
   })
 
@@ -100,6 +101,112 @@ describe("modelTools", () => {
       direct: [],
       hidden: ["glob", "grep", "websearch"],
     })
+  })
+})
+
+describe("usesFullCodeMode", () => {
+  const withFamily = (providerID: string, id: string, family: string) =>
+    makeModel(providerID, id, { family: Model.Family.make(family) })
+
+  test("enables supported current and future families by default", () => {
+    for (const model of [
+      withFamily("anthropic", "claude-opus-5-6", "claude-opus"),
+      withFamily("anthropic", "claude-opus-6", "claude-opus"),
+      withFamily("gitlab", "duo-chat-opus-5-5", "claude-opus"),
+      withFamily("gitlab", "duo-chat-fable-5-2", "claude-fable"),
+      withFamily("openai", "gpt-6.3-astra", "gpt-astra"),
+      withFamily("openai", "gpt-7", "gpt"),
+      withFamily("google", "gemini-4-neon", "gemini-neon"),
+      withFamily("google", "gemini-helium", "gemini-helium"),
+      withFamily("opencode", "kimi-k3.1-pro", "kimi-pro"),
+      withFamily("opencode-go", "kimi-k3.2-flash", "kimi-flash"),
+      withFamily("fireworks-ai", "accounts/fireworks/models/kimi-k3p1-pro", "kimi-pro"),
+      withFamily("opencode", "minimax-m3.1-flash", "minimax-m-flash"),
+      withFamily("opencode", "minimax-m4", "minimax-m"),
+      withFamily("opencode", "glm-5.3-flash", "glm-flash"),
+      withFamily("amazon-bedrock", "global.zai.glm-5.4", "glm"),
+      withFamily("opencode", "deepseek-v4.1-flash", "deepseek-flash"),
+      withFamily("opencode", "deepseek-v4-pro", "deepseek-pro"),
+      // Uncatalogued custom / gateway IDs (no family).
+      makeModel("litellm", "bedrock/anthropic.claude_opus_5_6"),
+      makeModel("gitlab", "duo-chat-opus-5-5"),
+      makeModel("gitlab", "duo-chat-fable-5-2"),
+      makeModel("litellm", "sonnet-5.6"),
+      makeModel("litellm", "glm5.3-flash"),
+      makeModel("litellm", "deepseekv4.1-flash-1214"),
+      makeModel("litellm", "k3.2-flash"),
+      makeModel("litellm", "duo-chat-deepseek-v4"),
+      makeModel("azure", "my-deploy", { modelID: Model.ID.make("gpt-6.2-sol") }),
+    ]) {
+      expect(usesFullCodeMode(model)).toBe(true)
+    }
+  })
+
+  test("excludes older generations, smaller families, and opaque custom IDs by default", () => {
+    for (const model of [
+      withFamily("openai", "gpt-4o", "gpt"),
+      withFamily("openai", "gpt-4.1", "gpt"),
+      withFamily("helicone", "chatgpt-4o-latest", "gpt"),
+      withFamily("openrouter", "openai/gpt-oss-120b", "gpt-oss"),
+      withFamily("openrouter", "openai/gpt-oss-safeguard-20b", "gpt-oss-safeguard"),
+      withFamily("anthropic", "claude-3-7-sonnet", "claude-sonnet"),
+      withFamily("google", "gemini-2.5-pro", "gemini-pro"),
+      withFamily("moonshotai", "kimi-k2.5", "kimi"),
+      withFamily("fireworks-ai", "accounts/fireworks/models/kimi-k2p5", "kimi"),
+      withFamily("minimax", "minimax-m2.5", "minimax-m"),
+      withFamily("zai", "glm-4.7-flash", "glm-flash"),
+      withFamily("deepseek", "deepseek-v3.2", "deepseek"),
+      withFamily("deepseek", "deepseek-r1", "deepseek"),
+      withFamily("deepseek", "deepseek-chat", "deepseek"),
+      withFamily("deepseek", "deepseek-reasoner", "deepseek"),
+      withFamily("openrouter", "thinkingmachines/inkling-2-mini", "inkling"),
+      withFamily("openrouter", "qwen/qwen4-35b-a3b", "qwen"),
+      withFamily("openrouter", "nvidia/nemotron-3.5-super-vl", "nemotron-super"),
+      withFamily("openrouter", "google/gemma-4-31b-it", "gemma"),
+      withFamily("openrouter", "mistralai/mistral-5-nano", "mistral-nano"),
+      withFamily("opencode", "muse-ember-1.1", "muse-ember"),
+      withFamily("opencode", "grok-4.7", "grok"),
+      makeModel("litellm", "sonnet-3-7"),
+      makeModel("litellm", "gpt4o"),
+      makeModel("litellm", "glm4.7"),
+      makeModel("litellm", "deepseek-tng-r1t2-chimera"),
+      makeModel("litellm", "qwen3.8-27b-fable"),
+      makeModel("litellm", "kimiko-7b"),
+      makeModel("litellm", "prod-coding-1"),
+      makeModel("ollama", "qwen4:35b"),
+    ]) {
+      expect(usesFullCodeMode(model)).toBe(false)
+    }
+    expect(usesFullCodeMode(undefined)).toBe(false)
+  })
+
+  test("applies explicit booleans and most-specific glob overrides (false wins ties)", () => {
+    const inkling = withFamily("openrouter", "thinkingmachines/inkling-2-mini", "inkling")
+    const deepseek = withFamily("openrouter", "deepseek/deepseek-v4.1-flash", "deepseek-flash")
+    const grok = withFamily("opencode", "grok-4.7", "grok")
+    const gptOss = withFamily("openrouter", "openai/gpt-oss-120b", "gpt-oss")
+    const custom = makeModel("litellm", "prod-coding-1")
+
+    expect(usesFullCodeMode(inkling, true)).toBe(true)
+    expect(usesFullCodeMode(undefined, true)).toBe(true)
+    expect(usesFullCodeMode(deepseek, false)).toBe(false)
+    expect(usesFullCodeMode(deepseek, {})).toBe(true)
+    expect(usesFullCodeMode(inkling, {})).toBe(false)
+
+    const rules = {
+      "grok-*": true,
+      "litellm/*": true,
+      "deepseek-v4.1-flash": false,
+      "openrouter/*": true,
+      "openrouter/thinkingmachines/inkling-2-mini": false,
+    }
+    expect(usesFullCodeMode(grok, rules)).toBe(true)
+    expect(usesFullCodeMode(custom, rules)).toBe(true)
+    expect(usesFullCodeMode(deepseek, rules)).toBe(false)
+    expect(usesFullCodeMode(inkling, rules)).toBe(false)
+
+    expect(usesFullCodeMode(gptOss, { "*": false, "gpt-*": true, "gpt-oss*": false })).toBe(false)
+    expect(usesFullCodeMode(grok, { "grok*": true, "grok?": false, "*-4.7": false })).toBe(false)
   })
 })
 
@@ -226,16 +333,15 @@ const selectExplore = Effect.gen(function* () {
   })
   return yield* context.select(session.id)
 })
+const offIt = testEffect(makeContextLayer("-full_codemode"))
 const defaultIt = testEffect(makeContextLayer(undefined))
 const codeModeIt = testEffect(makeContextLayer("full_codemode"))
 
 describe("SessionContext.select model tool policy", () => {
-  defaultIt.effect("keeps built-in tools direct when full_codemode is off", () =>
+  offIt.effect("keeps built-in tools direct when full_codemode is off", () =>
     Effect.gen(function* () {
       const { select } = yield* setupContext
-      expect(names(yield* select("openai", "gpt-5")).join(",")).toBe(
-        "glob,grep,patch,read,shell,websearch,execute",
-      )
+      expect(names(yield* select("openai", "gpt-5")).join(",")).toBe("glob,grep,patch,read,shell,websearch,execute")
     }),
   )
 
@@ -301,7 +407,21 @@ describe("SessionContext.select model tool policy", () => {
       }),
   )
 
-  defaultIt.effect("keeps the explore agent's tools direct without execute when full_codemode is off", () =>
+  defaultIt.effect("applies the default model allowlist when full_codemode is unset", () =>
+    Effect.gen(function* () {
+      const { select } = yield* setupContext
+      const gpt = yield* select("openai", "gpt-5")
+      expect(gpt.tools.fullCodeMode).toBe(true)
+      expect(names(gpt)).toEqual(["execute"])
+
+      const legacy = yield* select("deepseek", "deepseek-reasoner")
+      expect(legacy.tools.fullCodeMode).toBe(false)
+      expect(names(legacy).join(",")).toBe("edit,glob,grep,read,shell,websearch,write,execute")
+      expect(paths(legacy).join(",")).toBe("alpha.search,opencode.session_move")
+    }),
+  )
+
+  offIt.effect("keeps the explore agent's tools direct without execute when full_codemode is off", () =>
     Effect.gen(function* () {
       expect(names(yield* selectExplore).join(",")).toBe("glob,grep,read,shell,websearch")
     }),
@@ -324,7 +444,9 @@ describe("SessionContext.select model tool policy", () => {
           input: { code: 'try { await Bun.write("notes.txt", "x") } catch (error) { return error.message }' },
         },
       })
-      expect(result.content?.map((part) => (part.type === "text" ? part.text : "")).join("")).toBe("Permission denied: edit")
+      expect(result.content?.map((part) => (part.type === "text" ? part.text : "")).join("")).toBe(
+        "Permission denied: edit",
+      )
     }),
   )
 })

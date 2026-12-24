@@ -6,6 +6,7 @@ import { drain } from "./lib/clock"
 import { App } from "@opencode/core/app"
 import { Config } from "@opencode/core/config"
 import { Flag } from "@opencode/core/flag"
+import { FlagResolve } from "@opencode/core/flag/resolve"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { ConfigFlag } from "@opencode/schema/config/flag"
@@ -34,8 +35,10 @@ const document = (experimental?: ConstructorParameters<typeof ConfigExperimental
 const every = (
   state: Flag.State,
   local: Flag.State = { enabled: false, source: "default" },
+  defaultOn: Flag.State = state.source === "default" ? { enabled: true, source: "default" } : state,
 ): Record<Flag.Key, Flag.State> => ({
   ...Record.map(ConfigFlag.registry, () => state),
+  full_codemode: defaultOn,
   todo: { enabled: false, source: "default" },
   model_speeds: { enabled: false, source: "default" },
   opencode_api: local,
@@ -91,7 +94,43 @@ describe("Flag.resolve", () => {
       ])
   })
 
-  test.each(["full_codemode", "codemode_repl", "sqlite_fts", "mcp_apps", "codemode_agents"] as const)(
+  test("full_codemode defaults to on in every build, accepts an override map, and respects overrides", () => {
+    for (const channel of ["local", "dev", "latest", "unknown"]) {
+      expect(Flag.resolve({ entries: [], channel }).full_codemode).toEqual({ enabled: true, source: "default" })
+    }
+    expect(Flag.resolve({ entries: [document({ full_codemode: false })], channel: "latest" }).full_codemode).toEqual({
+      enabled: false,
+      source: "config",
+    })
+    expect(
+      Flag.resolve({ entries: [document({ full_codemode: { "grok-*": true } })], channel: "latest" }).full_codemode,
+    ).toEqual({ enabled: true, source: "config" })
+    expect(Flag.resolve({ entries: [], channel: "latest", overrides: "-full_codemode" }).full_codemode).toEqual({
+      enabled: false,
+      source: "env",
+    })
+    expect(FlagResolve.fullCodeMode({ entries: [] })).toBeUndefined()
+    expect(FlagResolve.fullCodeMode({ entries: [document({ full_codemode: { "grok-*": true } })] })).toEqual({
+      "grok-*": true,
+    })
+    expect(
+      FlagResolve.fullCodeMode({ entries: [document({ full_codemode: { "grok-*": true } })], overrides: "all" }),
+    ).toEqual({ "grok-*": true })
+    expect(
+      FlagResolve.fullCodeMode({ entries: [document({ full_codemode: false })], overrides: "all" }),
+    ).toBeUndefined()
+    expect(
+      FlagResolve.fullCodeMode({
+        entries: [document({ full_codemode: { "grok-*": false } })],
+        overrides: "full_codemode",
+      }),
+    ).toBe(true)
+    expect(
+      FlagResolve.fullCodeMode({ entries: [document({ full_codemode: true })], overrides: "-full_codemode" }),
+    ).toBe(false)
+  })
+
+  test.each(["codemode_repl", "sqlite_fts", "mcp_apps", "codemode_agents"] as const)(
     "%s defaults to on in local and dev builds, off in releases, and follows overrides and wildcards",
     (key) => {
       expect(Flag.resolve({ entries: [], channel: "local" })[key]).toEqual({
@@ -150,10 +189,10 @@ describe("Flag.resolve", () => {
 
   test("reads experimental from the highest-priority document that sets it, as before", () => {
     const flags = Flag.resolve({
-      entries: [document({ full_codemode: true }), document({ subagent_depth: 2 }), document()],
+      entries: [document({ machines: true }), document({ subagent_depth: 2 }), document()],
       channel: "latest",
     })
-    expect([flags.full_codemode.enabled, flags.full_codemode.source]).toEqual([false, "default"])
+    expect([flags.machines.enabled, flags.machines.source]).toEqual([false, "default"])
   })
 
   test("OPENCODE_FLAGS=all turns every flag on, and a -key in the same list still wins", () => {
@@ -219,17 +258,17 @@ describe("Flag.enabled", () => {
         Effect.forkScoped({ startImmediately: true }),
       )
       expect(flags.current().artifacts.enabled).toBe(true)
-      yield* config.setEntries([document({ artifacts: true, full_codemode: false, subagent_depth: 2 })])
+      yield* config.setEntries([document({ artifacts: true, machines: false, subagent_depth: 2 })])
       yield* bus.publish(Event.Updated, {})
       yield* drain
       expect(changes).toEqual([])
-      expect(flags.current().full_codemode).toEqual({ enabled: false, source: "config" })
+      expect(flags.current().machines).toEqual({ enabled: false, source: "config" })
 
-      yield* config.setEntries([document({ artifacts: false, full_codemode: true })])
+      yield* config.setEntries([document({ artifacts: false, machines: true })])
       yield* bus.publish(Event.Updated, {})
       yield* drain
-      expect(changes).toEqual([new Set(["artifacts", "full_codemode"])])
-      expect(flags.current().full_codemode.enabled).toBe(true)
+      expect(changes).toEqual([new Set(["artifacts", "machines"])])
+      expect(flags.current().machines.enabled).toBe(true)
       yield* bus.publish(Event.Updated, {})
       yield* drain
       expect(changes).toHaveLength(1)
@@ -242,14 +281,16 @@ describe("Flag.enabled", () => {
       const bus = yield* Bus.Service
       expect(yield* Flag.enabled("artifacts")).toBe(true)
       expect(yield* Flag.enabled("media_blob")).toBe(true)
-      expect(yield* Flag.enabled("full_codemode")).toBe(false)
+      expect(yield* Flag.enabled("full_codemode")).toBe(true)
+      expect(yield* Flag.enabled("machines")).toBe(false)
       expect((yield* Flag.all).media_blob).toEqual({ enabled: true, source: "env" })
 
-      yield* config.setEntries([document({ artifacts: false, full_codemode: true })])
+      yield* config.setEntries([document({ artifacts: false, full_codemode: false, machines: true })])
       yield* bus.publish(Event.Updated, {})
       yield* drain
       expect(yield* Flag.enabled("artifacts")).toBe(false)
-      expect(yield* Flag.enabled("full_codemode")).toBe(true)
+      expect(yield* Flag.enabled("full_codemode")).toBe(false)
+      expect(yield* Flag.enabled("machines")).toBe(true)
     }),
   )
 })

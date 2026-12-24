@@ -4,8 +4,9 @@ export * as ConfigFlag from "./flag.js"
 export const wildcard = "all"
 
 /**
- * Flags default to on in local and dev builds and off in releases, except for `optInOnly` flags, which must be
- * named explicitly in `experimental.<key>` or `OPENCODE_FLAGS`. Read a flag with Core's `Flag.enabled("<key>")`.
+ * Flags default to on in local and dev builds and off in releases, except for `defaultOn` flags (on in every build),
+ * `optInOnly` flags (must be named explicitly in `experimental.<key>` or `OPENCODE_FLAGS`), and `localOnly` flags
+ * (off outside local and dev builds). Read a flag with Core's `Flag.enabled("<key>")`.
  */
 export const registry = {
   todo: "Enable the experimental todowrite tool. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=todo or experimental.todo: true.",
@@ -19,7 +20,8 @@ export const registry = {
     "Send a model's promotion from models.dev with it (free, or a share off its price until a day), for the model picker to show what's on offer.",
   model_speeds:
     "Offer a model's faster and slower service tiers (fast, flex…) as speeds of that model: one entry in the model picker with a speed selector, instead of a separate entry per tier such as gpt-5.5-fast.",
-  full_codemode: "Enable the full Code Mode work in progress.",
+  full_codemode:
+    "Run built-in file, shell, and websearch tools through Code Mode's execute tool. Defaults to on for supported model families in every build; set true for all models, false to disable, or a map of model or family glob patterns to booleans to override the defaults.",
   codemode_repl:
     "Keep Code Mode top-level declarations alive across execute calls within a session, persisted to SQLite with lazy unloading of cold bindings. Requires full_codemode.",
   codemode_agents:
@@ -50,6 +52,9 @@ export type Key = keyof typeof registry
 
 /** Flags the server reports to clients at `GET /api/experimental/flag`, so they can adapt their UI. */
 export const ui: readonly Key[] = ["full_codemode", "mcp_apps", "sidebar_multi_select"]
+
+/** Flags that default to on in every build, including releases, unless turned off by config or `OPENCODE_FLAGS`. */
+export const defaultOn: ReadonlySet<Key> = new Set(["full_codemode"])
 
 export const optInOnly: ReadonlySet<Key> = new Set(["todo", "model_speeds"])
 

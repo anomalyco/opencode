@@ -3,7 +3,7 @@
 
 use indexmap::IndexMap;
 
-use crate::generated::flags::{FLAGS, LOCAL_ONLY, OPT_IN_ONLY};
+use crate::generated::flags::{DEFAULT_ON, FLAGS, LOCAL_ONLY, OPT_IN_ONLY};
 
 /// The `OPENCODE_FLAGS` entry that turns on every flag but the opt-in-only ones.
 const WILDCARD: &str = "all";
@@ -62,7 +62,7 @@ pub fn state(
     let configured = setting(key).or((!opt_in && setting("all_flags") == Some(true)).then_some(true));
     match configured {
         Some(value) => (value, Source::Config),
-        None => (!opt_in && local, Source::Default),
+        None => (!opt_in && (DEFAULT_ON.contains(&key) || local), Source::Default),
     }
 }
 

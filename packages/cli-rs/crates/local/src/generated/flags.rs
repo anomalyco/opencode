@@ -25,6 +25,11 @@ pub const FLAGS: &[&str] = &[
     "sidebar_multi_select",
 ];
 
+/// Flags that default to on in every build, including releases, unless turned off by config or OPENCODE_FLAGS.
+pub const DEFAULT_ON: &[&str] = &[
+    "full_codemode",
+];
+
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.
 pub const OPT_IN_ONLY: &[&str] = &[
     "todo",

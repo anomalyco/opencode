@@ -145,7 +145,7 @@ const readLayer = (imageLayer: Layer.Layer<Image.Service>) =>
     config,
     imageLayer,
   )
-const noFlagOverrides = Layer.succeed(Flag.Overrides, undefined)
+const noFlagOverrides = Layer.succeed(Flag.Overrides, "-full_codemode")
 const it = testEffect(readLayer(imageLayer).pipe(Layer.provide(noFlagOverrides)))
 const codeModeIt = testEffect(readLayer(imageLayer).pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))))
 // Real-file tests provide their own layer per temp folder.

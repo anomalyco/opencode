@@ -1,11 +1,14 @@
 export * as ConfigExperimental from "./experimental.js"
 
-import { Record, Schema } from "effect"
+import { Record, Schema, Struct } from "effect"
 import { Machine } from "../machine.js"
 import { NonNegativeInt, optional } from "../schema.js"
 import { ConfigFlag } from "./flag.js"
 import { ConfigModel } from "./model.js"
 import { ConfigPolicy } from "./policy.js"
+
+export const FullCodeMode = Schema.Union([Schema.Boolean, Schema.Record(Schema.String, Schema.Boolean)])
+export type FullCodeMode = typeof FullCodeMode.Type
 
 export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
   portable_shell_scanner: Schema.Boolean.pipe(optional).annotate({
@@ -15,20 +18,24 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
     description: "Deprecated: ignored because Code Mode always runs on the VM.",
   }),
   session_tools: Schema.Boolean.pipe(optional).annotate({
-    description: "Deprecated: opencode.session.create and opencode.session.prompt are now always available in local sessions.",
+    description:
+      "Deprecated: opencode.session.create and opencode.session.prompt are now always available in local sessions.",
   }),
   all_flags: Schema.Boolean.pipe(optional).annotate({
     description:
       "Enable all flags except opt-in-only flags on any build channel, like OPENCODE_FLAGS=all. Per-flag config settings take precedence over all_flags; false leaves the build defaults in effect.",
   }),
-  ...Record.map(ConfigFlag.registry, (description, key) =>
+  ...Record.map(Struct.omit(ConfigFlag.registry, ["full_codemode"]), (description, key) =>
     Schema.Boolean.pipe(optional).annotate({
       description:
-        ConfigFlag.optInOnly.has(key) || ConfigFlag.localOnly.has(key)
+        ConfigFlag.optInOnly.has(key) || ConfigFlag.localOnly.has(key) || ConfigFlag.defaultOn.has(key)
           ? description
           : `${description} Defaults to on in local and dev builds and off in releases.`,
     }),
   ),
+  full_codemode: FullCodeMode.pipe(optional).annotate({
+    description: ConfigFlag.registry.full_codemode,
+  }),
   video_generate: Schema.Union([
     Schema.Boolean,
     Schema.Struct({

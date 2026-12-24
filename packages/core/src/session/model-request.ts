@@ -532,7 +532,7 @@ export const layer = Layer.effect(
           return t ? [[name, { ...t, description: d.description, inputSchema: d.input }] as const] : []
         }),
       )
-      const fullCodeMode = flags !== undefined && (yield* flags.enabled("full_codemode"))
+      const fullCodeMode = input.tools?.fullCodeMode ?? (flags !== undefined && (yield* flags.enabled("full_codemode")))
       const system =
         fullCodeMode && Array.from(hooked.values()).some((t) => t.name === "execute")
           ? replaceCodeModeParallel(shaped.system)

@@ -45,11 +45,11 @@ it.live("reports full_codemode on by default in dev builds", () =>
   }),
 )
 
-it.live("reports full_codemode off by default in releases", () =>
+it.live("reports full_codemode on by default in releases", () =>
   Effect.gen(function* () {
     const result = yield* request({ channel: "latest" })
     expect(result.body.data).toEqual({
-      full_codemode: false,
+      full_codemode: true,
       mcp_apps: false,
       sidebar_multi_select: false,
     })
@@ -58,7 +58,7 @@ it.live("reports full_codemode off by default in releases", () =>
 
 it.live("follows the project's opencode.json", () =>
   Effect.gen(function* () {
-    const on = yield* request({ channel: "latest", project: { experimental: { full_codemode: true } } })
+    const on = yield* request({ channel: "latest", project: { experimental: { full_codemode: { "grok-*": true } } } })
     const off = yield* request({ channel: "dev", project: { experimental: { full_codemode: false } } })
     expect(on.body.data).toEqual({
       full_codemode: true,

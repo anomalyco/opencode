@@ -32,7 +32,7 @@ import { McpTool } from "../tool/mcp.js"
 import { ReferenceInstructions } from "../reference/instructions.js"
 import { SkillInstructions } from "../skill/instructions.js"
 import { Tool } from "../tool.js"
-import { modelTools } from "../tool/model-policy.js"
+import { modelTools, usesFullCodeMode } from "../tool/model-policy.js"
 import { WebSearch } from "../websearch.js"
 import { SessionCwd } from "./cwd.js"
 import { SessionCwdInstructions } from "./cwd-instructions.js"
@@ -211,7 +211,7 @@ const layer = Layer.effect(
           [
             models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
             websearch.available(),
-            flags.enabled("full_codemode"),
+            flags.fullCodeMode,
             flags.enabled("codemode_repl"),
             flags.enabled("opencode_api"),
             flags.enabled("codemode_agents"),
@@ -223,7 +223,7 @@ const layer = Layer.effect(
       const codeModeAgents = agentsFlag && agentsImplementation !== undefined
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
-      const full = fullCodeMode && Tool.codeModeAvailable(policy)
+      const full = usesFullCodeMode(policyModel, fullCodeMode) && Tool.codeModeAvailable(policy)
       const mode = {
         full,
         agents: codeModeAgents,

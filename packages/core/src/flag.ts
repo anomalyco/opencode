@@ -18,6 +18,7 @@ export interface Interface {
   readonly changes: () => Stream.Stream<ReadonlySet<Key>>
   readonly all: Effect.Effect<Record<Key, State>>
   readonly enabled: (key: Key) => Effect.Effect<boolean>
+  readonly fullCodeMode: Effect.Effect<FlagResolve.FullCodeModeSetting>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Flag") {}
@@ -53,6 +54,7 @@ const make = Effect.fnUntraced(function* (updates: Stream.Stream<unknown>) {
     changes: () => Stream.fromPubSub(changes),
     all: Effect.map(config.entries(), resolveEntries),
     enabled: (key) => Effect.map(config.entries(), (entries) => resolveEntries(entries)[key].enabled),
+    fullCodeMode: Effect.map(config.entries(), (entries) => FlagResolve.fullCodeMode({ entries, overrides })),
   })
 })
 
