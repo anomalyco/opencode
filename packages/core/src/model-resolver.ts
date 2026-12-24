@@ -137,6 +137,12 @@ export interface Resolved {
   readonly limit: Info["limit"]
   /** Model policy overrides the provider policy; omitted means summary compaction. */
   readonly compaction?: Provider.Compaction
+  // WHY (pQp): both values are local compaction policy from provider or model settings, carried
+  // on the resolved model so a session resolves its trigger without another configuration lookup.
+  /** Input-token trigger for automatic compaction from provider or model settings; omitted keeps the buffer ceiling. */
+  readonly compactionThreshold?: number
+  /** Share of the window for automatic compaction ("80%"); the absolute threshold wins over it. */
+  readonly compactionThresholdPercent?: string
   /** Prompt-cache settings from the provider, model and variant; omitted keeps the provider defaults. */
   readonly cache?: Provider.Cache
   /** Provider transport policy; omitted means HTTP. */
@@ -674,6 +680,13 @@ export const layer = Layer.effect(
         cost: selected.cost,
         limit: selected.limit,
         compaction: runtimeInfo.settings?.compaction,
+        // WHY (pQp): carry the threshold on the resolved model like the compaction policy. Provider
+        // and model values are already merged in `settings`, so no extra inheritance lookup is
+        // needed, and the value stays local (never part of a request body).
+        compactionThreshold: runtimeInfo.settings?.compactionThreshold,
+        // WHY (pQp): same merge as the absolute threshold - the resolved model carries the
+        // effective share without another lookup.
+        compactionThresholdPercent: runtimeInfo.settings?.compactionThresholdPercent,
         cache: runtimeInfo.settings?.cache,
         // The WebSocket transport can't present a client certificate, so `tls` keeps the model on HTTP.
         transport: Provider.tls(provider?.settings ?? {}) ? "http" : provider?.settings?.transport,

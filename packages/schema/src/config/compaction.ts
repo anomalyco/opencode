@@ -1,7 +1,7 @@
 export * as ConfigCompaction from "./compaction.js"
 
 import { Schema } from "effect"
-import { NonNegativeInt, optional } from "../schema.js"
+import { NonNegativeInt, optional, PositiveInt } from "../schema.js"
 
 export class Keep extends Schema.Class<Keep>("Config.Compaction.Keep")({
   tokens: NonNegativeInt.pipe(optional),
@@ -13,6 +13,21 @@ export const Percent = Schema.String.check(Schema.isPattern(/^([1-9]\d?(\.\d+)?)
 })
 export type Percent = typeof Percent.Type
 
+/**
+ * One context-size class: for a model window up to `context` input tokens, automatic compaction
+ * triggers at `percent` of that window.
+ *
+ * WHY (pQp): one fixed share fits no model fleet - a multi-million window can run at a low share
+ * before the context is expensive, while a small window needs a high share to use what it has.
+ * Classes let one configuration group models by window size instead of repeating a rule per model.
+ */
+export class Threshold extends Schema.Class<Threshold>("Config.Compaction.Threshold")({
+  // WHY (pQp): a share only means something for a positive window; 0 would silently disable the
+  // class and a negative size is nonsense. Both fail with the field path instead of falling through.
+  context: PositiveInt,
+  percent: Percent,
+}) {}
+
 export class Info extends Schema.Class<Info>("Config.Compaction")({
   auto: Schema.Boolean.pipe(optional),
   background: Schema.Boolean.pipe(optional).annotate({
@@ -23,5 +38,12 @@ export class Info extends Schema.Class<Info>("Config.Compaction")({
   buffer: Schema.Union([Percent, NonNegativeInt]).pipe(optional).annotate({
     description:
       'Room kept free below the model\'s context window before automatic compaction, as a share of the window from "1%" to "99%", such as "20%" to compact at 80% full. A token count is also accepted.',
+  }),
+  // WHY (pQp): the trigger share depends on the window size - a large window can run at a much
+  // lower share before the context is expensive, a small one needs a high share to use what it has.
+  // The list is unordered on purpose: the smallest class that covers the window wins.
+  thresholds: Schema.Array(Threshold).pipe(optional).annotate({
+    description:
+      'Context-size classes for automatic compaction, such as [{ "context": 250000, "percent": "80%" }, { "context": 500000, "percent": "50%" }]. The smallest class whose context covers the model window applies; above the last class the last one applies. A per-model percentage or token threshold takes precedence.',
   }),
 }) {}

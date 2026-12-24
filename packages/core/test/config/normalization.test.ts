@@ -588,6 +588,26 @@ describe("ConfigNormalize", () => {
     }
   })
 
+  // WHY (pQp): the classes are user configuration, so one malformed entry must fail loudly instead
+  // of silently narrowing the automatic trigger.
+  test("decodes context-size classes for compaction and rejects a malformed class", () => {
+    expect(
+      normalized({
+        compaction: { thresholds: [{ context: 250_000, percent: "80%" }, { context: 500_000, percent: "50%" }] },
+      }).encoded.compaction,
+    ).toEqual({ thresholds: [{ context: 250_000, percent: "80%" }, { context: 500_000, percent: "50%" }] })
+
+    // WHY: a class without a usable context or share would silently widen the trigger; the whole
+    // field fails with its path instead of keeping a partial rule list.
+    for (const thresholds of [[{ context: 0, percent: "80%" }], [{ context: 250_000, percent: "100%" }], [{}]]) {
+      const result = normalized({ compaction: { thresholds } })
+      expect(result.encoded.compaction).toBeUndefined()
+      expect(result.diagnostics.map((item) => [item.kind, item.path])).toEqual([
+        ["invalid", ["compaction", "thresholds"]],
+      ])
+    }
+  })
+
   test("distinguishes empty, mixed, and wholly malformed enabled provider lists", () => {
     expect(normalized({ enabled_providers: [] }).encoded.policies).toEqual([
       { action: "provider.use", resource: "*", effect: "deny" },

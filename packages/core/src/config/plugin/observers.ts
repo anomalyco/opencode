@@ -77,6 +77,11 @@ export const compaction = observer({
           ...(entry.info.compaction.auto === undefined ? {} : { auto: entry.info.compaction.auto }),
           ...(entry.info.compaction.background === undefined ? {} : { background: entry.info.compaction.background }),
           ...(entry.info.compaction.buffer === undefined ? {} : { buffer: entry.info.compaction.buffer }),
+          // WHY (pQp): pass the configured context-size classes to the compaction service; an
+          // explicit list replaces the built-in defaults.
+          ...(entry.info.compaction.thresholds === undefined
+            ? {}
+            : { thresholds: entry.info.compaction.thresholds }),
           ...(entry.info.compaction.keep?.tokens === undefined ? {} : { keep: entry.info.compaction.keep.tokens }),
         })
       }

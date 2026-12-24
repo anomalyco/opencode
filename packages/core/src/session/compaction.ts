@@ -41,11 +41,26 @@ export type Settings = {
   auto: boolean
   /** Room kept free below the model's limits before compacting: a share such as "20%", or tokens. Unset keeps 15%, and at least 16k, free. */
   buffer?: number | string
+  /** WHHY(pQp) Context-size classes for the automatic trigger: a model window up to `context` tokens uses `percent`. */
+  thresholds?: ReadonlyArray<{ readonly context: number; readonly percent: number | string }>
   /** Tokens of recent conversation kept verbatim beside the summary. */
   keep: number
   /** Summarize in the background as the context nears the threshold, so automatic compaction can swap it in. */
   background: boolean
 }
+
+/**
+ * Default context-size classes.
+ * WHY (pQp): models cluster by context size (250-264k, 500-520k, around 1M, multi-million), so
+ * four boundaries cover every cluster without a rule per model - 300k catches the 250/260/264k
+ * group, 600k the 500/512/520k one, 1.3M the ~1M group and 5M the multi-million ones.
+ */
+export const DEFAULT_THRESHOLDS: NonNullable<Settings["thresholds"]> = [
+  { context: 300_000, percent: "80%" },
+  { context: 600_000, percent: "50%" },
+  { context: 1_300_000, percent: "30%" },
+  { context: 5_000_000, percent: "12%" },
+]
 
 export type Editor = {
   configure: (settings: Partial<Settings>) => void
@@ -269,7 +284,9 @@ export const layer = Layer.effect(
 
     const state = State.create<Settings, Editor>({
       name: "session-compaction",
-      initial: () => ({ auto: true, keep: 15_000, background: true }),
+      // WHY (pQp): the context-size classes are defaults, so every model is grouped by its window
+      // even without configuration; an explicit `compaction.thresholds` replaces the whole list.
+      initial: () => ({ auto: true, keep: 15_000, background: true, thresholds: DEFAULT_THRESHOLDS }),
       editor: (settings) => ({
         configure: (update) => {
           Object.assign(settings, update)
@@ -309,7 +326,16 @@ export const layer = Layer.effect(
       if (trigger.reason !== "manual" && !settings.auto) return { status: "skipped" }
       if (
         trigger.reason === "auto" &&
-        !due(context, calculateCeiling(context.model.limit, settings.buffer), trigger.estimate)
+        // WHY (pQp): the due check uses the effective trigger E = min(B, T) for the model resolved
+        // in this step; selectModel below keeps its own B-based summary budget untouched.
+        !due(
+          context,
+          triggerCeiling(context.model.limit, settings.buffer, context.model.compactionThreshold, {
+            percent: context.model.compactionThresholdPercent,
+            thresholds: settings.thresholds,
+          }),
+          trigger.estimate,
+        )
       )
         return { status: "skipped" }
       const held = precomputed.get(context.session.id)
@@ -363,7 +389,13 @@ export const layer = Layer.effect(
       if (context.model.compaction?.type === "native") return
       // An unknown window has an infinite ceiling, which this never reaches. Past the ceiling it still starts: at the
       // end of a turn, the next prompt then swaps it in instead of waiting for a summary.
-      const ceiling = calculateCeiling(context.model.limit, settings.buffer)
+      // WHY (pQp): background preparation uses the same E as the auto decision, so it starts ahead
+      // of the (possibly lowered) threshold - but preparing and applying stay separate; the summary
+      // is still only swapped in when compaction is due.
+      const ceiling = triggerCeiling(context.model.limit, settings.buffer, context.model.compactionThreshold, {
+        percent: context.model.compactionThresholdPercent,
+        thresholds: settings.thresholds,
+      })
       const estimate = given ?? estimatePrompt(context)
       const first = context.messages.find((message) => hasMeasuredPrompt(message, context.model.ref))
       const cycleStart = first?.type === "assistant" && first.tokens ? promptTokens(first.tokens) : 0
@@ -1235,6 +1267,64 @@ export const calculateCeiling = (limit: SessionContext.Loaded["model"]["limit"],
   if (tokens !== undefined && tokens < window) return window - tokens
   return window - Math.max(Math.floor(window * RESERVE_SHARE), window >= 2 * RESERVE_MIN ? RESERVE_MIN : 0)
 }
+
+/**
+ * The effective automatic-compaction trigger: the `calculateCeiling` result, shortened by a configured
+ * threshold. It is never longer than the ceiling, and never applies to an unknown window.
+ *
+ * WHY (pQp): the built-in ceiling only knows the window and the buffer. A model that gets expensive
+ * earlier (or a test that must compact sooner) needs a lower trigger, and it must never replace the
+ * overflow protection, so it only ever lowers the ceiling.
+ */
+export const triggerCeiling = (
+  limit: SessionContext.Loaded["model"]["limit"],
+  buffer: Settings["buffer"],
+  threshold?: number,
+  options?: { readonly percent?: number | string; readonly thresholds?: Settings["thresholds"] },
+) => {
+  const ceiling = calculateCeiling(limit, buffer)
+  // WHY (pQp): without a threshold, or with no known input window, E = B keeps the previous behavior
+  // exactly - an unknown window must stay overflow-only instead of letting a threshold invent a
+  // window. A threshold otherwise only lowers the trigger: min(B, T), no second buffer.
+  const window = inputWindow(limit)
+  if (window <= 0) return ceiling
+  const target = thresholdTokens(window, threshold, options?.percent, options?.thresholds)
+  if (target === undefined) return ceiling
+  return Math.min(ceiling, target)
+}
+
+/**
+ * The threshold T for a window: the absolute per-model token value wins, then the model's own share,
+ * then the context-size class. Within the classes the smallest class covering the window applies, and
+ * above the last class the last one applies; configuration is ordered here so a user's list order
+ * never changes the result.
+ *
+ * WHY (pQp): three sources can name a trigger, so the precedence has to live in one place. Sorting
+ * here keeps the config order-free and makes the smallest covering class deterministic.
+ */
+const thresholdTokens = (
+  window: number,
+  threshold?: number,
+  percent?: number | string,
+  thresholds?: Settings["thresholds"],
+) => {
+  if (threshold !== undefined) return threshold
+  if (percent !== undefined) return shareTokens(window, percent)
+  if (!thresholds?.length) return undefined
+  const sorted = [...thresholds].sort((a, b) => a.context - b.context)
+  const rule = sorted.find((entry) => window <= entry.context) ?? sorted[sorted.length - 1]
+  return rule === undefined ? undefined : shareTokens(window, rule.percent)
+}
+
+/**
+ * A share of the window as input tokens; a string is a percentage such as "80%", a number is already
+ * a percentage.
+ *
+ * WHY (pQp): the schema stores shares as "80%" strings (same as `buffer`), but settings may already
+ * carry a number, so both forms are accepted and rounded once to whole tokens.
+ */
+const shareTokens = (window: number, percent: number | string) =>
+  Math.round((window * (typeof percent === "string" ? Number.parseFloat(percent) : percent)) / 100)
 
 /**
  * The largest summary request that leaves `RESERVE_MIN` of the window for the summary, or less when the request
