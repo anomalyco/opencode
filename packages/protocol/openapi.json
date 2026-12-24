@@ -21702,9 +21702,6 @@
               "model_speeds": {
                 "type": "boolean"
               },
-              "full_codemode": {
-                "type": "boolean"
-              },
               "codemode_repl": {
                 "type": "boolean"
               },
@@ -21746,6 +21743,19 @@
               },
               "sidebar_multi_select": {
                 "type": "boolean"
+              },
+              "full_codemode": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "boolean"
+                    }
+                  }
+                ]
               },
               "video_generate": {
                 "anyOf": [

@@ -529,6 +529,28 @@ describe("SessionModelRequest Code Mode parallel guidance", () => {
     ),
   )
 
+  it.effect("keeps the original line when the snapshot is not in full Code Mode for the model", () =>
+    Effect.gen(function* () {
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const base = SessionSystemPrompt.make(["execute", "shell"])
+
+      const prepared = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model,
+        system: [SystemPart.make(base)],
+        messages: [],
+        tools: { ...makeTools(["execute", "shell"]), fullCodeMode: false },
+      })
+
+      expect(prepared.request.system[0]?.text).toBe(base)
+      expect(prepared.request.system[0]?.text).not.toContain(SessionSystemPrompt.CODEMODE_PARALLEL_LINE)
+    }).pipe(
+      Effect.provideService(SessionModelTransport.Service, transport),
+      Effect.provide(Flag.testLayer([], { overrides: "full_codemode" })),
+    ),
+  )
+
   it.effect("keeps the original line when execute is not offered or removed by a hook", () =>
     Effect.gen(function* () {
       const hooks = yield* PluginHooks.Service

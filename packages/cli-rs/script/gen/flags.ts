@@ -14,11 +14,20 @@ const lines = [
   "",
   ...list("FLAGS", "Every feature flag, in registry order.", Object.keys(ConfigFlag.registry)),
   ...list(
+    "DEFAULT_ON",
+    "Flags that default to on in every build, including releases, unless turned off by config or OPENCODE_FLAGS.",
+    ConfigFlag.defaultOn,
+  ),
+  ...list(
     "OPT_IN_ONLY",
     "Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.",
     ConfigFlag.optInOnly,
   ),
-  ...list("LOCAL_ONLY", "Flags that stay off outside local and dev builds, whatever turns them on.", ConfigFlag.localOnly),
+  ...list(
+    "LOCAL_ONLY",
+    "Flags that stay off outside local and dev builds, whatever turns them on.",
+    ConfigFlag.localOnly,
+  ),
 ]
 
 const file = new URL("../../crates/local/src/generated/flags.rs", import.meta.url).pathname

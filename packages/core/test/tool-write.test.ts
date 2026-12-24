@@ -114,7 +114,7 @@ const call = (input: typeof WriteTool.Input.Type, id = "call-write") => ({
   call: { type: "tool-call" as const, id, name: "write", input },
 })
 
-const it = testEffect(Layer.succeed(Flag.Overrides, undefined))
+const it = testEffect(Layer.succeed(Flag.Overrides, "-full_codemode"))
 
 describe("WriteTool", () => {
   it.live("registers and creates a relative file through FileMutation once", () =>

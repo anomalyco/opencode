@@ -1483,7 +1483,6 @@ declare module "opencode:plugin" {
       console_watches?: boolean
       model_promotions?: boolean
       model_speeds?: boolean
-      full_codemode?: boolean
       codemode_repl?: boolean
       codemode_agents?: boolean
       machines?: boolean
@@ -1498,6 +1497,7 @@ declare module "opencode:plugin" {
       mcp_apps?: boolean
       no_project?: boolean
       sidebar_multi_select?: boolean
+      full_codemode?: boolean | Record<string, boolean>
       video_generate?: boolean | {
         model?: ConfigModelShort | {
           providerID: string

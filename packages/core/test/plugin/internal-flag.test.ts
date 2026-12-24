@@ -140,10 +140,11 @@ describe("Flag-driven tool reloads", () => {
       yield* drain
       const initial = builds.count
       expect((yield* tools.list()).map((tool) => tool.id)).not.toContain(TodoTool.name)
-      expect((yield* tools.list()).map((tool) => tool.id)).not.toContain(CancelTool.name)
+      // full_codemode defaults to on; cancel stays a top-level tool and websearch moves into Code Mode.
+      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain(CancelTool.name)
       // Not gated on full_codemode.
       expect((yield* tools.list()).map((tool) => tool.id)).toContain("opencode_session_interrupt")
-      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain("websearch")
+      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).not.toContain("websearch")
 
       yield* config.setEntries([new Document({ type: "document", info: new Info({ shell: "/bin/sh" }) })])
       yield* bus.publish(Event.Updated, {})
@@ -154,7 +155,7 @@ describe("Flag-driven tool reloads", () => {
         new Document({
           type: "document",
           info: new Info({
-            experimental: new ConfigExperimental.Info({ todo: true, artifacts: true, full_codemode: true }),
+            experimental: new ConfigExperimental.Info({ todo: true, artifacts: true, full_codemode: false }),
           }),
         }),
       ])
@@ -163,16 +164,16 @@ describe("Flag-driven tool reloads", () => {
       expect(builds.count).toBe(initial + 1)
       expect((yield* tools.list()).map((tool) => tool.id)).toContain(TodoTool.name)
       expect((yield* tools.list()).map((tool) => tool.id)).toContain("opencode_artifact_create")
-      // A top-level tool even with full_codemode.
-      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain(CancelTool.name)
-      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).not.toContain("websearch")
+      expect((yield* tools.list()).map((tool) => tool.id)).not.toContain(CancelTool.name)
+      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain("websearch")
 
       yield* config.setEntries([])
       yield* bus.publish(Event.Updated, {})
       yield* drain
       expect(builds.count).toBe(initial + 2)
       expect((yield* tools.list()).map((tool) => tool.id)).not.toContain(TodoTool.name)
-      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain("websearch")
+      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain(CancelTool.name)
+      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).not.toContain("websearch")
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
   )
 })
