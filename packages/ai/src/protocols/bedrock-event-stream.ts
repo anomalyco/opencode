@@ -143,6 +143,8 @@ export const framing = (route: string): Framing.Definition<Frame> => ({
     const raw = rawBodies.get(frame)
     return raw === undefined ? undefined : ProviderShared.encodeJson(raw)
   },
+  // Copy so callers retaining raw events do not keep the `rawBodies` WeakMap entry alive.
+  raw: (frame) => ({ ...frame }),
   frame: (bytes) =>
     Stream.unwrap(
       loadCodec(route).pipe(

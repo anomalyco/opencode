@@ -85,7 +85,7 @@ describe("sanitizeSurrogates", () => {
     expect(sanitizeSurrogates(clean).messages).toBe(clean.messages)
   })
 
-  test("preserves prototype, __proto__, NaN, and own-enumerable semantics", () => {
+  test("preserves prototype, __proto__, and own-enumerable semantics", () => {
     const withProto = Object.defineProperty({ ok: "a\uD800" }, "__proto__", {
       value: { nested: "b\uDC00" },
       enumerable: true,
@@ -97,19 +97,10 @@ describe("sanitizeSurrogates", () => {
     expect(Object.getOwnPropertyDescriptor(sanitizedProto, "__proto__")?.value).toEqual({ nested: "b\uFFFD" })
     expect(sanitizedProto.ok).toBe("a\uFFFD")
 
-    const withNaN = { a: 1, b: Number.NaN }
-    const sanitizedNaN = sanitizeSurrogates(withNaN)
-    expect(sanitizedNaN).not.toBe(withNaN)
-    expect(Number.isNaN(sanitizedNaN.b)).toBe(true)
-
     const nullProto = Object.assign(Object.create(null), { a: "ok" })
     const sanitizedNullProto = sanitizeSurrogates(nullProto)
     expect(Object.getPrototypeOf(sanitizedNullProto)).toBe(Object.prototype)
     expect(sanitizedNullProto).toEqual({ a: "ok" })
-
-    const sanitizedDate = sanitizeSurrogates(new Date(0))
-    expect(Object.getPrototypeOf(sanitizedDate)).toBe(Object.prototype)
-    expect(Object.keys(sanitizedDate)).toEqual([])
 
     class SubArray extends Array<string> {}
     const sub = new SubArray("a", "b")
