@@ -196,7 +196,7 @@ const fetchOpencode = (url: string, init: Init) =>
     const location = yield* Effect.serviceOption(Location.Service)
     if (
       Option.isSome(location) &&
-      !headers.has("x-opencode-directory") &&
+      !headers.get("x-opencode-directory") &&
       !target.searchParams.get("location[directory]")
     )
       headers.set("x-opencode-directory", encodeURIComponent(location.value.directory))

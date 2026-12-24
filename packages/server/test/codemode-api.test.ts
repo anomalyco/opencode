@@ -112,6 +112,13 @@ it.live("sends Code Mode opencode:// requests to the server's own router with th
       404,
     )
     expect((yield* internal.fetch(new Request(`http://opencode.local/api/session/${parent.id}`))).status).toBe(200)
+    // `??auth_token=` is key `?auth_token` (matching URL.searchParams), so it must not override the injected credential.
+    expect((yield* internal.fetch(new Request("http://opencode.local/api/info??auth_token=bad"))).status).toBe(200)
+    expect(
+      (yield* Effect.promise(() =>
+        handler(new Request(`http://opencode.local/api/info??auth_token=${btoa("opencode:secret")}`)),
+      )).status,
+    ).toBe(401)
 
     // External HTTP callers remain unrestricted.
     const authHeader = { authorization: `Basic ${btoa("opencode:secret")}` }

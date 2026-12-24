@@ -124,6 +124,11 @@ export function disallowed(method: string, route: string) {
 // and the router decodes them before matching, so rejecting encoded forms keeps permission checks aligned with routing.
 const encodedUnreserved = /%(?:2[de]|3[0-9]|4[1-9a-f]|5[0-9af]|6[1-9a-f]|7[0-9ae])/i
 
+// RFC 3986 sub-delims (except `;`, which the router splits queries on) plus `:` and `@`: `! $ & ' ( ) * + , : = @`.
+// Decoding them and uppercasing remaining hex digits gives one canonical spelling for permission checks without
+// breaking callers that pass `encodeURIComponent(id)`.
+const safePathSubDelims = new Set(["21", "24", "26", "27", "28", "29", "2A", "2B", "2C", "3A", "3D", "40"])
+
 /**
  * The canonical API path and query an `opencode:///api/...` URL names.
  * Only that form is accepted: no host (which keeps `opencode://<host>/` free for reaching another server later),
@@ -137,6 +142,8 @@ export function path(raw: string) {
   // path (not the query, which may hold Windows paths; the router splits query strings on `;`), and prepend `origin` so
   // `opencode:////...` cannot supply a host.
   const parsed = raw.startsWith("opencode:///") && !/[\\;]/.test(rawPath) ? URL.parse(`${origin}${rest}`) : null
+  const invalid = () =>
+    new TypeError(`Invalid opencode URI "${raw}": use opencode:///api/..., for example "opencode:///api/session".`)
   if (
     !parsed ||
     parsed.origin !== origin ||
@@ -145,8 +152,17 @@ export function path(raw: string) {
     parsed.pathname.endsWith("/") ||
     encodedUnreserved.test(parsed.pathname)
   )
-    return Effect.fail(
-      new TypeError(`Invalid opencode URI "${raw}": use opencode:///api/..., for example "opencode:///api/session".`),
-    )
-  return Effect.succeed(`${parsed.pathname}${parsed.search}`)
+    return Effect.fail(invalid())
+  if (!parsed.pathname.includes("%")) return Effect.succeed(`${parsed.pathname}${parsed.search}`)
+  return Effect.try({
+    try: () => {
+      decodeURIComponent(parsed.pathname)
+      const pathname = parsed.pathname.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => {
+        const upper = hex.toUpperCase()
+        return safePathSubDelims.has(upper) ? String.fromCharCode(Number.parseInt(upper, 16)) : `%${upper}`
+      })
+      return `${pathname}${parsed.search}`
+    },
+    catch: invalid,
+  })
 }

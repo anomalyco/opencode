@@ -328,6 +328,13 @@ describe("fetch opencode:// URLs", () => {
       ["opencode:///api/session/../permission/request", "/api/permission/request"],
       ["opencode:///api/session/ses_AbC", "/api/session/ses_AbC"],
       ["opencode:///api/agent/foo%2Fbar", "/api/agent/foo%2Fbar"],
+      ["opencode:///api/agent/foo%2fbar", "/api/agent/foo%2Fbar"],
+      ["opencode:///api/agent/a%3ab%40c", "/api/agent/a:b@c"],
+      ["opencode:///api/agent/a%3Ab%40c", "/api/agent/a:b@c"],
+      ["opencode:///api/agent/a:b@c", "/api/agent/a:b@c"],
+      ["opencode:///api/agent/my%21agent", "/api/agent/my!agent"],
+      ["opencode:///api/agent/a%3bb", "/api/agent/a%3Bb"],
+      ["opencode:///api/agent/foo%2521bar", "/api/agent/foo%2521bar"],
       ["opencode:///api/agent/my%20agent", "/api/agent/my%20agent"],
       [
         "opencode:///api/vcs/status?location[directory]=C:\\Users\\dev\\repo",
@@ -372,6 +379,9 @@ describe("fetch opencode:// URLs", () => {
       "opencode:///api//session",
       "opencode:///api/session;foo",
       "opencode:///api/%73ession",
+      "opencode:///api/agent/bad%zz",
+      "opencode:///api/agent/bad%",
+      "opencode:///api/agent/bad%FF",
       "opencode:///api/info?auth_token=abc",
       "opencode:///api/info?a=1&auth_token=",
     ]
@@ -531,6 +541,8 @@ describe("fetch opencode:// URLs", () => {
       })
       await fetch("opencode:///api/vcs/status?location%5Bdirectory%5D=%2Fother")
       await fetch("opencode:///api/vcs/status?location[directory]=")
+      await fetch("opencode:///api/vcs/status", { headers: { "x-opencode-directory": "" } })
+      await fetch("opencode:///api/vcs/status", { headers: { "x-opencode-directory": "  " } })
       await fetch("opencode:///api/vcs/status")`,
       { api, directory: "/workspace/demo" },
     )
@@ -544,6 +556,8 @@ describe("fetch opencode:// URLs", () => {
     expect(seen[2]!.headers.get("x-opencode-directory")).toBeNull()
     expect(seen[3]!.headers.get("x-opencode-directory")).toBe(encodeURIComponent("/workspace/demo"))
     expect(seen[4]!.headers.get("x-opencode-directory")).toBe(encodeURIComponent("/workspace/demo"))
+    expect(seen[5]!.headers.get("x-opencode-directory")).toBe(encodeURIComponent("/workspace/demo"))
+    expect(seen[6]!.headers.get("x-opencode-directory")).toBe(encodeURIComponent("/workspace/demo"))
 
     const badHeader = await run(caught(`await fetch("opencode:///api/info", { headers: { "bad header": "1" } })`), {
       api,
